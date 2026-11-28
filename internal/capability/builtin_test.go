@@ -23,8 +23,8 @@ func TestBuiltins_AllPresent(t *testing.T) {
 }
 
 func TestBuiltins_Count(t *testing.T) {
-	if len(Builtins()) != 28 {
-		t.Errorf("expected 28 built-in capabilities, got %d", len(Builtins()))
+	if len(Builtins()) != 29 {
+		t.Errorf("expected 29 built-in capabilities, got %d", len(Builtins()))
 	}
 }
 
@@ -427,6 +427,16 @@ func TestBuiltin_Ponytail_Paths(t *testing.T) {
 	}
 	if len(c.Readable) != 0 || len(c.Markers) != 0 {
 		t.Errorf("ponytail is write-only and auto-included: %+v", c)
+	}
+}
+
+func TestBuiltin_Rtk_NoStaticPaths(t *testing.T) {
+	c, ok := Builtins()["rtk"]
+	if !ok {
+		t.Fatal("missing built-in capability 'rtk'")
+	}
+	if len(c.Readable) != 0 || len(c.Writable) != 0 {
+		t.Errorf("rtk grants its per-profile dir at launch only; got Readable %v Writable %v", c.Readable, c.Writable)
 	}
 }
 

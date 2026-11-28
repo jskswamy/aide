@@ -363,6 +363,10 @@ func sameDirPath(a, b string) bool {
 }
 
 // configDirName is name as a valid config_dir_name: value.
+// ProfileDirName is the dir-name rule aide uses for per-profile dirs:
+// characters outside [a-zA-Z0-9_-] become "-", cut to 64 characters.
+func ProfileDirName(name string) string { return configDirName(name) }
+
 func configDirName(name string) string {
 	s := invalidDirNameChars.ReplaceAllString(name, "-")
 	if len(s) > 64 {

@@ -317,6 +317,7 @@ func init() {
 			Description: "ponytail's task ledger (read/write) so the band can record each task under the sandbox (auto-included when ponytail is set up).",
 			Writable:    []string{"~/.config/ponytail/band"},
 		},
+		"rtk": rtkCapability(),
 		// Readable paths depend on XDG dirs and Skillshare's config, so
 		// sandbox.AddDynamicPaths adds them at launch.
 		"skillshare": {
@@ -349,6 +350,16 @@ func init() {
 			Description: "Unrestricted network access (inbound and outbound)",
 			NetworkMode: "unrestricted",
 		},
+	}
+}
+
+// rtk's shared dirs hold its trust store and config, which rtk also uses
+// outside the sandbox, so only <data dir>/profiles/<profile> is granted
+// (sandbox.AddDynamicPathsWithEnv).
+func rtkCapability() Capability {
+	return Capability{
+		Name:        "rtk",
+		Description: "rtk's per-profile tracking dir, granted at launch so its command-rewrite hook records savings under the sandbox; rtk's shared data and config dirs are not granted (auto-included when rtk's data dir exists).",
 	}
 }
 

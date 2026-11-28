@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -517,6 +518,16 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 				return fmt.Errorf("never_allow_env strips %s, which keyless gateway %q needs so %s does not send its login; "+
 					"remove it from never_allow_env or use a gateway with a token", k, b.Name, cfg.HarnessOf(agentName))
 			}
+		}
+	}
+	// rtk records into the profile's own dir, the sandbox's only rtk
+	// grant; it must exist before the policy is built.
+	if rtkDir, rtkEnv := rtkSessionEnv(resolvedCapSet, rc.Name, rc.Context.Env, blockedVars, homeDir, runtime.GOOS); rtkDir != "" {
+		// A dir rtk cannot use must not stop the agent from launching.
+		if err := os.MkdirAll(filepath.Join(rtkDir, "tee"), 0o700); err != nil {
+			fmt.Fprintf(l.stderr(), "aide: warning: rtk tracking is off for this session: %v\n", err)
+		} else {
+			env = mergeEnv(env, rtkEnv)
 		}
 	}
 	if len(blockedVars) > 0 {

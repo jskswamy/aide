@@ -1,12 +1,16 @@
 package launcher
 
 import (
+	"os"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
+	"github.com/jskswamy/aide/internal/rtk"
 )
 
 func TestResolveSandbox_CapabilitiesOverridesAndNoNetworkFlag(t *testing.T) {
@@ -55,5 +59,31 @@ func TestResolveSandbox_UnknownCapabilityErrors(t *testing.T) {
 	_, err := ResolveSandbox(&config.Config{}, rc, SandboxInputs{ProjectRoot: t.TempDir(), HomeDir: t.TempDir()})
 	if err == nil {
 		t.Fatal("want an error for an unknown capability")
+	}
+}
+
+func TestResolveSandbox_RtkGrantUsesProfileName(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dataDir := rtk.DataDir(home, runtime.GOOS)
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rc := &aidectx.ResolvedContext{Name: "work", Context: config.Context{Agent: "claude"}}
+	in := SandboxInputs{ProjectRoot: t.TempDir(), HomeDir: home, Getenv: func(string) string { return "" }}
+
+	got, err := ResolveSandbox(&config.Config{}, rc, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := rtk.ProfileDir(home, runtime.GOOS, "work")
+	if !slices.Contains(got.Overrides.WritableExtra, want) {
+		t.Errorf("WritableExtra = %v, want it to contain %s", got.Overrides.WritableExtra, want)
+	}
+	for _, p := range append(got.Overrides.WritableExtra, got.Overrides.ReadableExtra...) {
+		if strings.HasPrefix(p, dataDir) && p != want {
+			t.Errorf("grant %s under rtk's data dir besides the profile dir", p)
+		}
 	}
 }

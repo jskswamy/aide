@@ -18,6 +18,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/consent"
 	"github.com/jskswamy/aide/internal/provision/skillshare"
+	"github.com/jskswamy/aide/internal/rtk"
 	"github.com/jskswamy/aide/internal/sliceutil"
 )
 
@@ -153,6 +154,11 @@ func AddDynamicPathsWithEnv(caps []capability.ResolvedCapability, cfg *config.Co
 		rc := &caps[i]
 		if slices.Contains(rc.Sources, "skillshare") {
 			rc.Readable = sliceutil.Dedup(append(rc.Readable, skillshare.ReadableDirs(cfg, home, getenv)...))
+		}
+		if slices.Contains(rc.Sources, "rtk") {
+			if dir := rtk.ProfileDir(home, runtime.GOOS, getenv("AIDE_PROFILE")); dir != "" {
+				rc.Writable = sliceutil.Dedup(append(rc.Writable, dir))
+			}
 		}
 		if slices.Contains(rc.Sources, "terminal-browser") {
 			g := resolveTerminalBrowserGrants(cfg, home, getenv, runtime.GOOS)

@@ -81,6 +81,18 @@ func ResolveSandbox(cfg *config.Config, rc *aidectx.ResolvedContext, in SandboxI
 	opts.ProjectRoot = in.ProjectRoot
 	opts.FS = os.DirFS(in.ProjectRoot)
 	opts.YAMLPins = yamlVariantPins(cfg.ProjectOverride)
+	// The rtk capability's per-profile dir is a dynamic path keyed on
+	// AIDE_PROFILE, which the session env only gets after resolution.
+	lookup := opts.EnvLookup
+	if lookup == nil {
+		lookup = getenv
+	}
+	opts.EnvLookup = func(k string) string {
+		if k == "AIDE_PROFILE" {
+			return rc.Name
+		}
+		return lookup(k)
+	}
 	res.Caps, res.Overrides, res.Provenance, err = sandbox.ResolveCapabilitiesWithVariants(capNames, cfg, opts)
 	if err != nil {
 		return res, fmt.Errorf("resolving capabilities: %w", err)

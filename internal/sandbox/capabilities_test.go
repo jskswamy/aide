@@ -1,10 +1,13 @@
 package sandbox
 
 import (
+	"runtime"
 	"slices"
 	"testing"
 
+	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/rtk"
 )
 
 func TestMergeCapNames_ContextOnly(t *testing.T) {
@@ -292,5 +295,26 @@ func TestUnrestrictedNetworkFlag_ClearsPortRules(t *testing.T) {
 	}
 	if sandboxCfg.Network.DenyPorts != nil {
 		t.Error("expected DenyPorts nil")
+	}
+}
+
+func TestAddDynamicPaths_RtkProfileDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	caps := []capability.ResolvedCapability{{Name: "rtk", Sources: []string{"rtk"}}}
+	AddDynamicPathsWithEnv(caps, &config.Config{}, func(k string) string {
+		if k == "AIDE_PROFILE" {
+			return "work"
+		}
+		return ""
+	})
+	if want := []string{rtk.ProfileDir(home, runtime.GOOS, "work")}; !slices.Equal(caps[0].Writable, want) || len(caps[0].Readable) != 0 {
+		t.Errorf("Writable = %v Readable = %v, want only %v", caps[0].Writable, caps[0].Readable, want)
+	}
+
+	caps = []capability.ResolvedCapability{{Name: "rtk", Sources: []string{"rtk"}}}
+	AddDynamicPathsWithEnv(caps, &config.Config{}, func(string) string { return "" })
+	if len(caps[0].Writable) != 0 {
+		t.Errorf("no profile: Writable = %v, want none", caps[0].Writable)
 	}
 }

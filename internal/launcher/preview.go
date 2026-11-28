@@ -3,6 +3,7 @@ package launcher
 import (
 	"fmt"
 	"os"
+	"runtime"
 
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
@@ -62,7 +63,13 @@ func PreviewSessionEnv(cfg *config.Config, cwd, contextName, homeDir, agent stri
 	autoApprove := config.ResolveYolo(prefYolo, ctx.Yolo, nil)
 
 	envSlice := injectAideSessionEnv(nil, sbDisabled, sandboxCfg, autoApprove, caps, name, ctx.Agent, res.Gate.Primary(), res.Sel.Gateway.Segment())
-	return envSliceToMap(envSlice), nil
+	env := envSliceToMap(envSlice)
+	// Same variables launch sets; the preview creates no dir.
+	_, rtkEnv := rtkSessionEnv(caps, name, ctx.Env, cfg.NeverAllowEnv, homeDir, runtime.GOOS)
+	for k, v := range rtkEnv {
+		env[k] = v
+	}
+	return env, nil
 }
 
 func envSliceToMap(env []string) map[string]string {

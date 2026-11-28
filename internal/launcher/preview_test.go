@@ -3,9 +3,11 @@ package launcher
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/rtk"
 )
 
 func TestPreviewSessionEnv_MinimalConfig_ResolvesSyntheticDefaultContext(t *testing.T) {
@@ -181,5 +183,36 @@ contexts:
 	}
 	if env["AIDE_AGENT"] != "pi" {
 		t.Errorf("AIDE_AGENT = %q, want pi", env["AIDE_AGENT"])
+	}
+}
+
+func TestPreviewSessionEnv_IncludesRTKEnv(t *testing.T) {
+	configDir := t.TempDir()
+	cwd := t.TempDir()
+	homeDir := t.TempDir()
+	if err := os.MkdirAll(rtk.DataDir(homeDir, runtime.GOOS), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeMinimalConfig(t, configDir, `
+contexts:
+  work:
+    agent: claude
+    match:
+      - path: `+cwd+`
+`)
+	cfg, err := config.Load(configDir, cwd)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	// The profile is matched from cwd, not named with --profile.
+	env, err := PreviewSessionEnv(cfg, cwd, "", homeDir, "")
+	if err != nil {
+		t.Fatalf("PreviewSessionEnv: %v", err)
+	}
+	if want := filepath.Join(rtk.ProfileDir(homeDir, runtime.GOOS, "work"), "history.db"); env["RTK_DB_PATH"] != want {
+		t.Errorf("RTK_DB_PATH = %q, want %q", env["RTK_DB_PATH"], want)
+	}
+	if _, err := os.Stat(rtk.ProfileDir(homeDir, runtime.GOOS, "work")); !os.IsNotExist(err) {
+		t.Errorf("preview must not create the profile dir (stat err %v)", err)
 	}
 }

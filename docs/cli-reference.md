@@ -182,6 +182,31 @@ authoritative 5-hour/weekly percentages remain in the agent's own `/usage`.
 
 ---
 
+## aide rtk gain
+
+```
+aide rtk gain
+aide rtk gain --profile NAME [--] [rtk-gain-args...]
+```
+
+Shows [rtk](https://github.com/rtk-ai/rtk)'s token savings. With no
+arguments it prints one row per profile's rtk database
+(`<rtk data dir>/profiles/<profile>`), a row for usage recorded outside
+aide (rtk's shared `history.db`), and a total; the savings % of the total
+is recomputed from the summed tokens. A database that cannot be read
+shows as an `unreadable` row, with the reason below the table; the
+other rows still count.
+
+With `--profile`, it runs rtk's own `rtk gain` on that profile's
+database and passes every following argument through, for example
+`--graph`, `--history`, `--project` or `--format json`. Any other
+argument without `--profile` is an error.
+
+Run it outside an aide session: inside one, the sandbox only grants the
+current profile's rtk dir. aide sets `RTK_DB_PATH`, `RTK_TEE_DIR` and
+`RTK_RECALL_DB` for each session when the `rtk` capability is on (see
+[capabilities](capabilities.md)).
+
 ## aide gateway
 
 ```

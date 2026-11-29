@@ -163,7 +163,9 @@ func AddDynamicPathsWithEnv(caps []capability.ResolvedCapability, cfg *config.Co
 			rc.Readable = sliceutil.Dedup(append(rc.Readable, skillshare.ReadableDirs(cfg, home, getenv)...))
 		}
 		if slices.Contains(rc.Sources, "rtk") {
-			if dir := rtk.ProfileDir(home, runtime.GOOS, getenv("AIDE_PROFILE")); dir != "" {
+			// A dir that fails the check gets no grant (and the launcher
+			// sets no rtk env for it), so a link never widens access.
+			if dir := rtk.ProfileDir(home, runtime.GOOS, getenv("AIDE_PROFILE")); dir != "" && rtk.CheckProfileDir(home, runtime.GOOS, dir) == nil {
 				rc.Writable = sliceutil.Dedup(append(rc.Writable, dir))
 			}
 		}

@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"testing"
@@ -326,5 +328,27 @@ func TestAddDynamicPaths_IgnoresSessionProfile(t *testing.T) {
 	AddDynamicPaths(caps, &config.Config{})
 	if len(caps[0].Writable) != 0 {
 		t.Errorf("aide cap has no session profile; Writable = %v, want none", caps[0].Writable)
+	}
+}
+
+func TestAddDynamicPaths_RtkRefusesSymlinkedProfileDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := rtk.ProfileDir(home, runtime.GOOS, "work")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".ssh"), dir); err != nil {
+		t.Fatal(err)
+	}
+	caps := []capability.ResolvedCapability{{Name: "rtk", Sources: []string{"rtk"}}}
+	AddDynamicPathsWithEnv(caps, &config.Config{}, func(k string) string {
+		if k == "AIDE_PROFILE" {
+			return "work"
+		}
+		return ""
+	})
+	if len(caps[0].Writable) != 0 {
+		t.Errorf("Writable = %v, want no grant through a symlinked profile dir", caps[0].Writable)
 	}
 }

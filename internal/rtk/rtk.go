@@ -3,7 +3,12 @@
 package rtk
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/jskswamy/aide/internal/config"
 )
@@ -26,6 +31,31 @@ func ProfileDir(home, goos, profile string) string {
 		return ""
 	}
 	return filepath.Join(DataDir(home, goos), "profiles", name)
+}
+
+// CheckProfileDir refuses a profile dir that aide must not create or
+// grant: the sandbox can write inside the dir, so an agent can replace
+// it (or its tee/) with a symlink, and the next launch would then grant
+// or mkdir the link's target. profiles/, the dir and tee/ must each be
+// missing or a real directory, and the dir must sit under home.
+func CheckProfileDir(home, goos, dir string) error {
+	if !strings.HasPrefix(dir, filepath.Join(home)+string(filepath.Separator)) {
+		return fmt.Errorf("rtk profile dir %s is not under %s", dir, home)
+	}
+	for _, p := range []string{filepath.Join(DataDir(home, goos), "profiles"), dir, filepath.Join(dir, "tee")} {
+		info, err := os.Lstat(p)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil // nothing below a missing dir exists either
+		case err != nil:
+			return err
+		case info.Mode()&fs.ModeSymlink != 0:
+			return fmt.Errorf("rtk profile path %s is a symlink", p)
+		case !info.IsDir():
+			return fmt.Errorf("rtk profile path %s is not a directory", p)
+		}
+	}
+	return nil
 }
 
 // SessionEnv points rtk's tracking database, tee spool and recall

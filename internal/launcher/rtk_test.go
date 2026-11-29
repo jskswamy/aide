@@ -1,6 +1,8 @@
 package launcher
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -71,5 +73,19 @@ func TestRtkSessionEnv_NothingToSet(t *testing.T) {
 	all := map[string]string{"RTK_DB_PATH": "/x", "RTK_TEE_DIR": "/y", "RTK_RECALL_DB": "/z"}
 	if dir, env := rtkSessionEnv(rtkCaps(capability.ResolvedCapability{Name: "rtk"}), "work", all, nil, "/h", "linux"); dir != "" || env != nil {
 		t.Errorf("got (%q, %v), want no dir when the profile sets every variable", dir, env)
+	}
+}
+
+func TestRtkSessionEnv_SymlinkedProfileDir(t *testing.T) {
+	home := t.TempDir()
+	dir := rtk.ProfileDir(home, "linux", "work")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, env := rtkSessionEnv(rtkCaps(capability.ResolvedCapability{Name: "rtk"}), "work", nil, nil, home, "linux"); got != "" || env != nil {
+		t.Errorf("got (%q, %v), want nothing for a symlinked profile dir", got, env)
 	}
 }

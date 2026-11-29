@@ -26,10 +26,10 @@ func rtkSessionEnv(caps *capability.Set, profile string, profileEnv map[string]s
 		return "", nil
 	}
 	dir := rtk.ProfileDir(home, goos, profile)
-	env := rtk.SessionEnv(dir)
-	if env == nil {
-		return "", nil
+	if dir == "" || rtk.CheckProfileDir(home, goos, dir) != nil {
+		return "", nil // the sandbox grant refuses the same dir
 	}
+	env := rtk.SessionEnv(dir)
 	for k := range env {
 		if _, set := profileEnv[k]; set || slices.Contains(blocked, k) {
 			delete(env, k)

@@ -861,6 +861,10 @@ internal/
   launcher/
     launcher.go           # Full launch flow (sandbox, credential scrub, materialization)
     sandbox_resolve.go    # Capability + sandbox step shared by launch, which, status and doctor
+    rtk.go                # rtk session env and the profile dir created at launch
+  rtk/
+    rtk.go                # rtk's data dir, per-profile dir (<data>/profiles/<profile>), symlink check, session env
+    report.go             # aide rtk gain: sums rtk gain --format json per profile DB; never reads rtk's SQLite
     runtime.go            # Ephemeral runtime dir management
   sandbox/
     sandbox.go            # Sandbox interface and default policy
@@ -869,6 +873,8 @@ internal/
     policy.go             # Policy resolution from config
   trust/
     trust.go              # Content-addressed trust store
+  usage/
+    usage.go              # Backend runner shared by aide usage (ccusage) and aide rtk gain
   ui/
     banner.go             # Startup banner rendering
     formatter.go          # Output formatting

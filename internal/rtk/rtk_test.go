@@ -1,7 +1,10 @@
 package rtk
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -37,5 +40,47 @@ func TestSessionEnv(t *testing.T) {
 	}
 	if got := SessionEnv(""); got != nil {
 		t.Errorf("SessionEnv(\"\") = %v, want nil", got)
+	}
+}
+
+func TestCheckProfileDir(t *testing.T) {
+	home := t.TempDir()
+	dir := ProfileDir(home, "linux", "work")
+	// Nothing exists yet: aide will create a real dir.
+	if err := CheckProfileDir(home, "linux", dir); err != nil {
+		t.Errorf("missing dir: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "tee"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckProfileDir(home, "linux", dir); err != nil {
+		t.Errorf("real dir: %v", err)
+	}
+	// An agent can replace its own dir, or tee/, with a link to anywhere.
+	for _, link := range []string{dir, filepath.Join(dir, "tee"), filepath.Dir(dir)} {
+		t.Run(filepath.Base(link), func(t *testing.T) {
+			h := t.TempDir()
+			d := ProfileDir(h, "linux", "work")
+			if err := os.MkdirAll(filepath.Dir(d), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rel, _ := filepath.Rel(dir, link)
+			target := filepath.Clean(filepath.Join(d, rel))
+			if link != dir && link != filepath.Join(dir, "tee") {
+				target = filepath.Dir(d)
+				if err := os.RemoveAll(target); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), target); err != nil {
+				t.Fatal(err)
+			}
+			err := CheckProfileDir(h, "linux", d)
+			if err == nil || !strings.Contains(err.Error(), "symlink") {
+				t.Errorf("link at %s: err = %v, want a symlink refusal", target, err)
+			}
+		})
 	}
 }

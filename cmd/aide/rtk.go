@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,6 +135,9 @@ func runRtkGain(cmd *cobra.Command, args []string) error {
 	if _, err := usage.ResolveProfile(env.Config(), profile); err != nil {
 		return err
 	}
+	if data := rtk.DataDir(home, runtime.GOOS); !exists(data) {
+		return fmt.Errorf("no rtk data dir at %s; run rtk gain once outside aide", data)
+	}
 	dir := rtk.ProfileDir(home, runtime.GOOS, profile)
 	if _, err := os.Stat(filepath.Join(dir, "history.db")); dir == "" || err != nil {
 		return fmt.Errorf("no rtk history for profile %q yet", profile)
@@ -141,4 +145,9 @@ func runRtkGain(cmd *cobra.Command, args []string) error {
 	childEnv := rtk.WithEnv(os.Environ(), rtk.SessionEnv(dir))
 	return usage.Run(rtkBackend, append([]string{"gain"}, rest...), childEnv,
 		cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return !errors.Is(err, fs.ErrNotExist)
 }

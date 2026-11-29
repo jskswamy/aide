@@ -35,5 +35,8 @@ func rtkSessionEnv(caps *capability.Set, profile string, profileEnv map[string]s
 			delete(env, k)
 		}
 	}
+	if len(env) == 0 {
+		return "", nil // nothing points rtk at the dir, so do not create it
+	}
 	return dir, env
 }

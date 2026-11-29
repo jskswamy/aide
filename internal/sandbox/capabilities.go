@@ -135,7 +135,14 @@ func ResolveCapabilitiesWithVariants(capNames []string, cfg *config.Config, opts
 // capability in caps that is or extends a dynamic built-in ("skillshare" or
 // "terminal-browser"), reading overrides from os.Getenv.
 func AddDynamicPaths(caps []capability.ResolvedCapability, cfg *config.Config) {
-	AddDynamicPathsWithEnv(caps, cfg, os.Getenv)
+	// Inspection commands have no session profile; an AIDE_PROFILE
+	// inherited from the aide session running them is not theirs.
+	AddDynamicPathsWithEnv(caps, cfg, func(k string) string {
+		if k == "AIDE_PROFILE" {
+			return ""
+		}
+		return os.Getenv(k)
+	})
 }
 
 // AddDynamicPathsWithEnv is like AddDynamicPaths but reads environment

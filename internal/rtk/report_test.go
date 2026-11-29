@@ -213,3 +213,15 @@ func TestSources_SymlinkedHistoryIsAnError(t *testing.T) {
 		t.Errorf("sources = %+v, want work as an error row so firmus is not counted twice", srcs)
 	}
 }
+
+func TestWriteTable_ProfileColumnLeftAligned(t *testing.T) {
+	var buf strings.Builder
+	WriteTable(&buf, []Row{{Label: "work", Summary: Summary{Commands: 1, Input: 10, Saved: 5}}, {Label: OutsideAide}}, Summary{})
+	lines := strings.Split(buf.String(), "\n")
+	col := strings.Index(lines[0], "Profile")
+	for i, label := range []string{"work", OutsideAide, "Total"} {
+		if got := strings.Index(lines[i+1], label); got != col {
+			t.Errorf("line %q: %q starts at column %d, want %d (left-aligned under Profile)", lines[i+1], label, got, col)
+		}
+	}
+}

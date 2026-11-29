@@ -216,3 +216,31 @@ contexts:
 		t.Errorf("preview must not create the profile dir (stat err %v)", err)
 	}
 }
+
+func TestPreviewSessionEnv_RTKFromExtendingCapability(t *testing.T) {
+	configDir := t.TempDir()
+	cwd := t.TempDir()
+	homeDir := t.TempDir() // no rtk data dir: rtk itself is not auto-included
+	writeMinimalConfig(t, configDir, `
+capabilities:
+  my-rtk:
+    extends: rtk
+contexts:
+  work:
+    agent: claude
+    capabilities: [my-rtk]
+    match:
+      - path: `+cwd+`
+`)
+	cfg, err := config.Load(configDir, cwd)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	env, err := PreviewSessionEnv(cfg, cwd, "", homeDir, "")
+	if err != nil {
+		t.Fatalf("PreviewSessionEnv: %v", err)
+	}
+	if want := filepath.Join(rtk.ProfileDir(homeDir, runtime.GOOS, "work"), "history.db"); env["RTK_DB_PATH"] != want {
+		t.Errorf("RTK_DB_PATH = %q, want %q (launch activates rtk through extends)", env["RTK_DB_PATH"], want)
+	}
+}

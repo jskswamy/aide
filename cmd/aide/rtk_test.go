@@ -149,3 +149,13 @@ func TestRtkGain_NoDataDir(t *testing.T) {
 		t.Errorf("stderr = %q", stderr)
 	}
 }
+
+func TestRtkGain_ProfileNoDataDir(t *testing.T) {
+	_, home := setupUsageFixture(t)
+	fakeRtk(t)
+	_, _, err := execRtkGain(t, "--profile", "forge")
+	want := "no rtk data dir at " + rtk.DataDir(home, runtime.GOOS) + "; run rtk gain once outside aide"
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}

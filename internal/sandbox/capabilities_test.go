@@ -318,3 +318,13 @@ func TestAddDynamicPaths_RtkProfileDir(t *testing.T) {
 		t.Errorf("no profile: Writable = %v, want none", caps[0].Writable)
 	}
 }
+
+func TestAddDynamicPaths_IgnoresSessionProfile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AIDE_PROFILE", "work") // as inside an aide session
+	caps := []capability.ResolvedCapability{{Name: "rtk", Sources: []string{"rtk"}}}
+	AddDynamicPaths(caps, &config.Config{})
+	if len(caps[0].Writable) != 0 {
+		t.Errorf("aide cap has no session profile; Writable = %v, want none", caps[0].Writable)
+	}
+}

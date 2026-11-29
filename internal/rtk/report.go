@@ -173,17 +173,24 @@ func firstLine(s string) string {
 // for each row that could not be read.
 func WriteTable(w io.Writer, rows []Row, total Summary) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
-	fmt.Fprintln(tw, "Profile\tCommands\tTokens in\tTokens saved\tSavings %\t")
+	// AlignRight pads every cell on the left; padding labels to one
+	// width keeps the Profile column left-aligned.
+	width := len("Total")
+	for _, r := range rows {
+		width = max(width, len(r.Label))
+	}
+	pad := func(s string) string { return fmt.Sprintf("%-*s", width, s) }
+	fmt.Fprintf(tw, "%s\tCommands\tTokens in\tTokens saved\tSavings %%\t\n", pad("Profile"))
 	var failed []Row
 	for _, r := range rows {
 		if r.Err != "" {
-			fmt.Fprintf(tw, "%s\tunreadable\t-\t-\t-\t\n", r.Label)
+			fmt.Fprintf(tw, "%s\tunreadable\t-\t-\t-\t\n", pad(r.Label))
 			failed = append(failed, r)
 			continue
 		}
-		writeLine(tw, r.Label, r.Summary)
+		writeLine(tw, pad(r.Label), r.Summary)
 	}
-	writeLine(tw, "Total", total)
+	writeLine(tw, pad("Total"), total)
 	_ = tw.Flush()
 	if len(failed) > 0 {
 		fmt.Fprintln(w)

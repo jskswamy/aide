@@ -66,3 +66,10 @@ func TestRtkSessionEnv_ReplacesShell(t *testing.T) {
 		t.Errorf("merged env = %v", got)
 	}
 }
+
+func TestRtkSessionEnv_NothingToSet(t *testing.T) {
+	all := map[string]string{"RTK_DB_PATH": "/x", "RTK_TEE_DIR": "/y", "RTK_RECALL_DB": "/z"}
+	if dir, env := rtkSessionEnv(rtkCaps(capability.ResolvedCapability{Name: "rtk"}), "work", all, nil, "/h", "linux"); dir != "" || env != nil {
+		t.Errorf("got (%q, %v), want no dir when the profile sets every variable", dir, env)
+	}
+}

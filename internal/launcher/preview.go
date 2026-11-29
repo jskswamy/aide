@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
@@ -65,7 +66,13 @@ func PreviewSessionEnv(cfg *config.Config, cwd, contextName, homeDir, agent stri
 	envSlice := injectAideSessionEnv(nil, sbDisabled, sandboxCfg, autoApprove, caps, name, ctx.Agent, res.Gate.Primary(), res.Sel.Gateway.Segment())
 	env := envSliceToMap(envSlice)
 	// Same variables launch sets; the preview creates no dir.
-	_, rtkEnv := rtkSessionEnv(caps, name, ctx.Env, cfg.NeverAllowEnv, homeDir, runtime.GOOS)
+	// Resolve extends like launch does, so a capability extending rtk
+	// counts; fall back to the names when the set does not resolve.
+	rtkCaps, blocked := caps, cfg.NeverAllowEnv
+	if set, _, err := sandbox.ResolveCapabilities(capNames, cfg); err == nil && set != nil {
+		rtkCaps, blocked = set, append(slices.Clone(cfg.NeverAllowEnv), set.NeverAllowEnv...)
+	}
+	_, rtkEnv := rtkSessionEnv(rtkCaps, name, ctx.Env, blocked, homeDir, runtime.GOOS)
 	for k, v := range rtkEnv {
 		env[k] = v
 	}

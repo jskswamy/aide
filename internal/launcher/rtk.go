@@ -20,23 +20,28 @@ func rtkActive(caps *capability.Set) bool {
 
 // rtkSessionEnv is the profile's rtk dir and the env that points rtk at
 // it, minus keys the profile's own env sets or never_allow_env blocks.
-// It creates nothing.
-func rtkSessionEnv(caps *capability.Set, profile string, profileEnv map[string]string, blocked []string, home, goos string) (string, map[string]string) {
+// It creates nothing. err is set when the dir fails rtk.CheckProfileDir
+// (the sandbox grant refuses the same dir), so the caller can say why
+// the session has no rtk tracking.
+func rtkSessionEnv(caps *capability.Set, profile string, profileEnv map[string]string, blocked []string, home, goos string) (dir string, env map[string]string, err error) {
 	if !rtkActive(caps) {
-		return "", nil
+		return "", nil, nil
 	}
-	dir := rtk.ProfileDir(home, goos, profile)
-	if dir == "" || rtk.CheckProfileDir(home, goos, dir) != nil {
-		return "", nil // the sandbox grant refuses the same dir
+	dir = rtk.ProfileDir(home, goos, profile)
+	if dir == "" {
+		return "", nil, nil
 	}
-	env := rtk.SessionEnv(dir)
+	if err := rtk.CheckProfileDir(home, goos, dir); err != nil {
+		return "", nil, err
+	}
+	env = rtk.SessionEnv(dir)
 	for k := range env {
 		if _, set := profileEnv[k]; set || slices.Contains(blocked, k) {
 			delete(env, k)
 		}
 	}
 	if len(env) == 0 {
-		return "", nil // nothing points rtk at the dir, so do not create it
+		return "", nil, nil // nothing points rtk at the dir, so do not create it
 	}
-	return dir, env
+	return dir, env, nil
 }

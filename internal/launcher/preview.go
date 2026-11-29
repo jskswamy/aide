@@ -72,7 +72,7 @@ func PreviewSessionEnv(cfg *config.Config, cwd, contextName, homeDir, agent stri
 	if set, _, err := sandbox.ResolveCapabilities(capNames, cfg); err == nil && set != nil {
 		rtkCaps, blocked = set, append(slices.Clone(cfg.NeverAllowEnv), set.NeverAllowEnv...)
 	}
-	_, rtkEnv := rtkSessionEnv(rtkCaps, name, ctx.Env, blocked, homeDir, runtime.GOOS)
+	_, rtkEnv, _ := rtkSessionEnv(rtkCaps, name, ctx.Env, blocked, homeDir, runtime.GOOS)
 	for k, v := range rtkEnv {
 		env[k] = v
 	}

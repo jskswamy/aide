@@ -4,6 +4,7 @@ package sessionhost
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -62,19 +63,38 @@ func (e *ExitError) ExitCode() int {
 
 // GenerationSpec contains everything needed to spawn one child generation.
 type GenerationSpec struct {
-	Binary         string
-	Args           []string // un-remapped argv (starts with binary); sessionhost applies sandbox.RemapArgvFDs
-	Env            []string // OSC7577_TOKEN scrubbed; sessionhost injects innerToken
-	ApplyRes       sandbox.ApplyResult
-	State          session.State
-	HarnessDesc    harness.Descriptor
-	HasHarnessDesc bool
-	TUIKey         byte
-	ReloadKey      []byte
-	Prefix         PrefixConfig
-	KeptCLIArgs    []string
-	DiagPre        diag.PreInput
+	Binary           string
+	Args             []string // un-remapped argv (starts with binary); sessionhost applies sandbox.RemapArgvFDs
+	Env              []string // OSC7577_TOKEN scrubbed; sessionhost injects innerToken
+	ApplyRes         sandbox.ApplyResult
+	State            session.State
+	HarnessDesc      harness.Descriptor
+	HasHarnessDesc   bool
+	TUIKey           byte
+	ReloadKey        []byte
+	Prefix           PrefixConfig
+	KeptCLIArgs      []string
+	DiagPre          diag.PreInput
+	SecretValues     []string // memory-only decrypted secret values for handoff scrubbing; never persisted
+	RuntimeDirDenied bool     // true when sandbox deny rules block $AIDE_RUNTIME_DIR
 }
+
+// SwitchRequest carries post-exit context for a mid-session harness switch.
+type SwitchRequest struct {
+	PrevSpec        *GenerationSpec
+	NextSpec        *GenerationSpec // pre-validated fresh target spec (ApplyRes still open)
+	Candidate       session.State
+	ChangeSet       *session.ChangeSet
+	GenNum          int
+	SourceSessionID string
+	PrevStarted     time.Time
+	VTFallback      string
+}
+
+// PrepareSwitchFunc runs post-exit on a harness switch to perform conversation
+// handoff and optionally rebuild NextSpec. Returning (nil, notice, nil) reuses
+// NextSpec as-is. Returning a non-nil error degrades non-fatally to NextSpec.
+type PrepareSwitchFunc func(ctx context.Context, req SwitchRequest) (rebuilt *GenerationSpec, notice string, err error)
 
 // PrepareGenerationFunc builds and validates the next child generation before
 // any running child is signaled.
@@ -88,6 +108,7 @@ type Config struct {
 	Stderr                io.Writer
 	Initial               *GenerationSpec
 	PrepareGeneration     PrepareGenerationFunc
+	PrepareSwitch         PrepareSwitchFunc
 	SessionStore          *session.Store
 	RuntimeDir            string
 	HomeDir               string
@@ -151,6 +172,8 @@ type Host struct {
 
 	stateMu          sync.Mutex
 	runCtx           context.Context
+	hostLifeCtx      context.Context
+	hostLifeCancel   context.CancelFunc
 	ctlSrv           *sessionctl.Server
 	sessionState     session.State
 	stagedChangeSet  *session.ChangeSet
@@ -338,9 +361,13 @@ func Run(cfg Config) error {
 func (h *Host) Run(ctx context.Context) error {
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
+	hostLifeCtx, hostLifeCancel := context.WithCancel(runCtx)
+	defer hostLifeCancel()
 
 	h.stateMu.Lock()
 	h.runCtx = runCtx
+	h.hostLifeCtx = hostLifeCtx
+	h.hostLifeCancel = hostLifeCancel
 	h.stateMu.Unlock()
 
 	ws := h.queryWinsize()
@@ -643,16 +670,15 @@ func (h *Host) requestRestart(
 	if !switchingHarness && cs != nil && cs.Harness != "" {
 		copyCS := *cs
 		copyCS.Harness = ""
+		copyCS.TransferMode = ""
 		csForPrep = &copyCS
 	}
-	if !switchingHarness {
-		if trackedID := readTrackedSessionID(h.cfg.RuntimeDir); trackedID != "" {
-			prevState.HarnessSessionID = trackedID
-		}
-		if prevState.HarnessSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc {
-			if discovered, derr := h.discoverSessionIDForGen(ctx, prevSpec, prevGen.started); derr == nil && discovered != "" {
-				prevState.HarnessSessionID = discovered
-			}
+	if trackedID := readTrackedSessionID(h.cfg.RuntimeDir); trackedID != "" {
+		prevState.HarnessSessionID = trackedID
+	}
+	if prevState.HarnessSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc {
+		if discovered, derr := h.discoverSessionIDForGen(ctx, prevSpec, prevGen.started); derr == nil && discovered != "" {
+			prevState.HarnessSessionID = discovered
 		}
 	}
 
@@ -663,6 +689,13 @@ func (h *Host) requestRestart(
 		if aerr != nil {
 			return false, aerr
 		}
+	}
+
+	// Capture active terminal viewport BEFORE stopping prevGen so alt-screen
+	// harnesses cannot wipe their buffer during SIGTERM teardown.
+	var preKillVT string
+	if switchingHarness && h.vt != nil {
+		preKillVT, _ = h.vt.SnapshotPlain()
 	}
 
 	// Validate config, trust, SOPS secrets, and sandbox policy BEFORE signaling child.
@@ -726,7 +759,12 @@ func (h *Host) requestRestart(
 
 	if cs == nil || !cs.Quiet {
 		harnessLabel := nonEmpty(nextSpec.State.Harness, prevState.Harness)
-		_, _ = h.writeStdout([]byte("\r\n↻ Restarting " + harnessLabel + " with updated permissions…\r\n"))
+		if switchingHarness {
+			srcLabel := nonEmpty(prevState.Harness, "agent")
+			_, _ = h.writeStdout([]byte("\r\n↻ Switching " + srcLabel + " -> " + harnessLabel + "…\r\n"))
+		} else {
+			_, _ = h.writeStdout([]byte("\r\n↻ Restarting " + harnessLabel + " with updated permissions…\r\n"))
+		}
 	}
 
 	h.terminateGen(prevGen, syscall.SIGTERM)
@@ -749,15 +787,63 @@ func (h *Host) requestRestart(
 	}
 
 	// Re-check $AIDE_RUNTIME_DIR/session_id in case a hook updated it while prevGen was shutting down.
-	// On a harness switch, remove any stale prior-harness session_id so exit sync and
-	// subsequent non-switching restarts cannot attach it to the new harness.
+	// On a harness switch, capture the final source session ID first, clear the stale file, and
+	// delegate post-exit handoff/rebuild via PrepareSwitch (non-fatal fallback to nextSpec).
 	if switchingHarness {
+		transferCtx, transferCancel := context.WithTimeout(h.lifeContext(), 8*time.Second)
+		defer transferCancel()
+
+		h.stateMu.Lock()
+		liveSessionID := h.sessionState.HarnessSessionID
+		h.stateMu.Unlock()
+		trackedID := readTrackedSessionID(h.cfg.RuntimeDir)
+		srcSessionID := cmp.Or(liveSessionID, prevState.HarnessSessionID, trackedID)
+		if srcSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc {
+			if discovered, derr := h.discoverSessionIDForGen(transferCtx, prevSpec, prevGen.started); derr == nil && discovered != "" {
+				srcSessionID = discovered
+			}
+		}
+
 		if h.cfg.RuntimeDir != "" {
 			if rerr := os.Remove(filepath.Join(h.cfg.RuntimeDir, "session_id")); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 				fmt.Fprintf(h.stderr, "aide: removing stale session_id: %v\n", rerr)
 			}
 		}
+
+		if h.cfg.PrepareSwitch != nil {
+			rebuilt, notice, serr := h.cfg.PrepareSwitch(transferCtx, SwitchRequest{
+				PrevSpec:        prevSpec,
+				NextSpec:        nextSpec,
+				Candidate:       candidate,
+				ChangeSet:       csForPrep,
+				GenNum:          prevGenNum + 1,
+				SourceSessionID: srcSessionID,
+				PrevStarted:     prevGen.started,
+				VTFallback:      preKillVT,
+			})
+			if serr != nil {
+				srcLabel := nonEmpty(prevState.Harness, "source")
+				dstLabel := nonEmpty(nextSpec.State.Harness, "target")
+				warn := fmt.Sprintf("aide: conversation transfer skipped (%v); starting %s fresh", serr, dstLabel)
+				if srcSessionID != "" {
+					warn += fmt.Sprintf(" (source %s session: %s)", srcLabel, srcSessionID)
+				}
+				fmt.Fprintln(h.stderr, warn)
+				if cs == nil || !cs.Quiet {
+					_, _ = h.writeStdout([]byte(warn + "\r\n"))
+				}
+			} else {
+				if rebuilt != nil {
+					_ = nextSpec.ApplyRes.Close()
+					nextSpec = rebuilt
+				}
+				if notice != "" && (cs == nil || !cs.Quiet) {
+					_, _ = h.writeStdout([]byte(notice + "\r\n"))
+				}
+			}
+		}
 	} else {
+		cleanStaleHandoffFiles(h.cfg.RuntimeDir)
 		if trackedID := readTrackedSessionID(h.cfg.RuntimeDir); trackedID != "" && trackedID != nextSpec.State.HarnessSessionID {
 			candidate = nextSpec.State.Clone()
 			candidate.HarnessSessionID = trackedID
@@ -812,7 +898,7 @@ func (h *Host) requestRestart(
 	h.stateMu.Unlock()
 
 	if switchingHarness && nextSpec.HasHarnessDesc && nextSpec.State.HarnessSessionID == "" {
-		snapCtx, snapCancel := context.WithTimeout(ctx, time.Second)
+		snapCtx, snapCancel := context.WithTimeout(h.lifeContext(), time.Second)
 		ids := nextSpec.HarnessDesc.Resume.SnapshotSessionIDs(snapCtx, envSliceToMap(nextSpec.Env))
 		snapCancel()
 		h.stateMu.Lock()
@@ -1554,6 +1640,39 @@ func (h *Host) hostContext() context.Context {
 	return h.runCtx
 }
 
+func (h *Host) lifeContext() context.Context {
+	h.stateMu.Lock()
+	ctx := h.hostLifeCtx
+	runCtx := h.runCtx
+	h.stateMu.Unlock()
+	if ctx != nil {
+		return ctx
+	}
+	if runCtx != nil {
+		return runCtx
+	}
+	return context.Background()
+}
+
+// cleanStaleHandoffFiles removes any prior handoff-*.md files from runtimeDir
+// via non-following os.Remove so non-switching restarts do not leave stale
+// transcripts behind.
+func cleanStaleHandoffFiles(runtimeDir string) {
+	if runtimeDir == "" {
+		return
+	}
+	entries, err := os.ReadDir(runtimeDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, "handoff-") && strings.HasSuffix(name, ".md") {
+			_ = os.Remove(filepath.Join(runtimeDir, name))
+		}
+	}
+}
+
 // ValidateRestart performs a dry-run generation preparation for cs without
 // signaling the running child or mutating Host state. It uses a non-blocking
 // restartMu.TryLock so concurrent external restarts never race with modal
@@ -2032,7 +2151,11 @@ func (h *Host) signalLoop(ctx context.Context, sigCh <-chan os.Signal, rawSigCh 
 				h.stateMu.Lock()
 				h.hostExiting = true
 				cur := h.curGen
+				lifeCancel := h.hostLifeCancel
 				h.stateMu.Unlock()
+				if lifeCancel != nil {
+					lifeCancel()
+				}
 				if cur != nil {
 					h.terminateGen(cur, sig)
 					go func(target *genHandle) {

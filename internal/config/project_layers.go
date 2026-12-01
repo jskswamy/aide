@@ -234,6 +234,7 @@ func mergePreferences(base, top *Preferences) *Preferences {
 		out.Bindings = mergeKeyBindings(out.Bindings, p.Bindings)
 		out.TUIKey = firstNonEmpty(p.TUIKey, out.TUIKey)
 		out.ReloadKey = firstNonEmpty(p.ReloadKey, out.ReloadKey)
+		out.HarnessSwitch = firstNonEmpty(p.HarnessSwitch, out.HarnessSwitch)
 	}
 	return out
 }

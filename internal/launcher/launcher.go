@@ -720,6 +720,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	// stdin/stdout/stderr + ExtraFiles.
 	var sandboxExtraFiles []*os.File
 	var applyRes sandbox.ApplyResult
+	var runtimeDirDenied bool
 	defer func() { _ = applyRes.Close() }()
 	if sbDisabled {
 		diagSandbox.Disabled = true
@@ -754,6 +755,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 				policy.ExtraReadable = session.FilterNeverAllowPaths(policy.ExtraReadable, resolvedNever, homeDir)
 				policy.ExtraWritable = session.FilterNeverAllowPaths(policy.ExtraWritable, resolvedNever, homeDir)
 			}
+			runtimeDirDenied = isPathDenied(rtDir.Path(), policy.ExtraDenied)
 			// 12b. Propagate merged env and capability EnvAllow so modules and
 			// CleanEnv filtering see the active session's allowed keys.
 			policy.Env = env
@@ -918,18 +920,20 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		keptCLIArgs := l.buildKeptCLIArgs(origAgentOverride, origWithCaps, origWithoutCaps, cleanEnv)
 		ephemeralSecretArgs := harness.ExtractSecretArgs(origExtraArgs)
 		initialSpec := &sessionhost.GenerationSpec{
-			Binary:         binary,
-			Args:           args,
-			Env:            env,
-			ApplyRes:       applyRes,
-			State:          initialState,
-			HarnessDesc:    harnessDesc,
-			HasHarnessDesc: hasHarnessDesc,
-			TUIKey:         tuiKey,
-			ReloadKey:      reloadKey,
-			Prefix:         prefixCfg,
-			KeptCLIArgs:    keptCLIArgs,
-			DiagPre:        l.buildDiagPreInput(binary, args, env, dc),
+			Binary:           binary,
+			Args:             args,
+			Env:              env,
+			ApplyRes:         applyRes,
+			State:            initialState,
+			HarnessDesc:      harnessDesc,
+			HasHarnessDesc:   hasHarnessDesc,
+			TUIKey:           tuiKey,
+			ReloadKey:        reloadKey,
+			Prefix:           prefixCfg,
+			KeptCLIArgs:      keptCLIArgs,
+			DiagPre:          l.buildDiagPreInput(binary, args, env, dc),
+			SecretValues:     collectSecretValues(credEnv, sessionSecretEnv, secretsMap),
+			RuntimeDirDenied: runtimeDirDenied,
 		}
 		// Transfer ApplyRes ownership to sessionhost so Launch's defer does not close it early.
 		applyRes = sandbox.ApplyResult{}
@@ -954,6 +958,10 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 			DiagnoseTrace: l.DiagnoseTrace,
 			ModalRunner:   modalRunner,
 			PrepareGeneration: l.makePrepareGeneration(
+				cwd, homeDir, projectRoot, rtDir.Path(), sbDir.Path(),
+				cleanEnv, origProfile, origAgentOverride, harnessName, keptCLIArgs, ephemeralSecretArgs,
+			),
+			PrepareSwitch: l.makePrepareSwitch(
 				cwd, homeDir, projectRoot, rtDir.Path(), sbDir.Path(),
 				cleanEnv, origProfile, origAgentOverride, harnessName, keptCLIArgs, ephemeralSecretArgs,
 			),

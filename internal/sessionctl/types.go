@@ -147,11 +147,12 @@ type InspectPolicy struct {
 
 // InspectAvailable lists all available capabilities, gateways, harnesses, guards, and network modes.
 type InspectAvailable struct {
-	Capabilities []CapabilitySummary `json:"capabilities,omitempty"`
-	Gateways     []GatewaySummary    `json:"gateways,omitempty"`
-	Harnesses    []string            `json:"harnesses,omitempty"`
-	Guards       []GuardSummary      `json:"guards,omitempty"`
-	NetworkModes []string            `json:"network_modes,omitempty"`
+	Capabilities         []CapabilitySummary `json:"capabilities,omitempty"`
+	Gateways             []GatewaySummary    `json:"gateways,omitempty"`
+	Harnesses            []string            `json:"harnesses,omitempty"`
+	Guards               []GuardSummary      `json:"guards,omitempty"`
+	NetworkModes         []string            `json:"network_modes,omitempty"`
+	DefaultHarnessSwitch string              `json:"default_harness_switch,omitempty"`
 }
 
 // InspectResponse is returned by GET /v1/inspect.

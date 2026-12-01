@@ -68,5 +68,8 @@ func BuildFallbackInspect(
 			SecretRefNames: slices.Sorted(maps.Keys(st.SessionSecretRefs)),
 			ConfigDrift:    drift,
 		},
+		Available: InspectAvailable{
+			DefaultHarnessSwitch: "transfer",
+		},
 	}
 }

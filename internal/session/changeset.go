@@ -48,6 +48,7 @@ type ChangeSet struct {
 	AutoApprove         *bool                `json:"auto_approve,omitempty"`
 	Gateway             string               `json:"gateway,omitempty"`
 	Harness             string               `json:"harness,omitempty"`
+	TransferMode        string               `json:"transfer_mode,omitempty"` // "" (inherit config), "transfer", or "fresh"
 	Scope               Scope                `json:"scope,omitempty"`
 	SessionEnv          map[string]string    `json:"session_env,omitempty"`
 	UnsetSessionEnv     []string             `json:"unset_session_env,omitempty"`
@@ -72,6 +73,7 @@ func (cs ChangeSet) IsEmpty() bool {
 		cs.AutoApprove == nil &&
 		cs.Gateway == "" &&
 		cs.Harness == "" &&
+		cs.TransferMode == "" &&
 		len(cs.SessionEnv) == 0 &&
 		len(cs.UnsetSessionEnv) == 0 &&
 		len(cs.SessionSecretRefs) == 0 &&
@@ -165,6 +167,14 @@ func (cs ChangeSet) Validate() error {
 
 	if hasControlOrNUL(cs.Gateway) || hasControlOrNUL(cs.Harness) {
 		return errors.New("session: invalid control character in gateway or harness")
+	}
+	switch cs.TransferMode {
+	case "", config.HarnessSwitchTransfer, config.HarnessSwitchFresh:
+	default:
+		return fmt.Errorf("session: invalid transfer_mode %q (expected %q or %q)", cs.TransferMode, config.HarnessSwitchTransfer, config.HarnessSwitchFresh)
+	}
+	if cs.TransferMode != "" && cs.Harness == "" {
+		return errors.New("session: transfer_mode requires harness switch")
 	}
 	if err := validateSessionEnv(cs.SessionEnv); err != nil {
 		return err
@@ -370,6 +380,10 @@ func (cs ChangeSet) Apply(st State) (State, error) {
 		next.Agent = cs.Harness
 		next.Harness = cs.Harness
 		next.HarnessSessionID = ""
+		if cs.Gateway == "" {
+			next.Gateway = ""
+		}
+		next.UserArgs = nil
 	}
 
 	// Session env: unset first, then merge.
@@ -432,6 +446,7 @@ func (cs ChangeSet) Hash() string {
 	b.Field(optBoolStr(cs.AutoApprove))
 	b.Field(cs.Gateway)
 	b.Field(cs.Harness)
+	b.Field(cs.TransferMode)
 	b.Field(string(cs.Scope))
 
 	envKeys := slices.Sorted(maps.Keys(cs.SessionEnv))

@@ -910,6 +910,13 @@ type ActionBinding struct {
 	IsDirectChord bool
 }
 
+// HarnessSwitchTransfer and HarnessSwitchFresh are the valid values for
+// Preferences.HarnessSwitch.
+const (
+	HarnessSwitchTransfer = "transfer"
+	HarnessSwitchFresh    = "fresh"
+)
+
 // Preferences holds global display/behavior settings.
 type Preferences struct {
 	ShowInfo      *bool        `yaml:"show_info,omitempty"`
@@ -921,6 +928,7 @@ type Preferences struct {
 	Bindings      *KeyBindings `yaml:"bindings,omitempty"`
 	TUIKey        string       `yaml:"tui_key,omitempty"`
 	ReloadKey     string       `yaml:"reload_key,omitempty"`
+	HarnessSwitch string       `yaml:"harness_switch,omitempty"`
 }
 
 // ParsePrefixKey parses a leader prefix specification (e.g. "ctrl+b").
@@ -1117,6 +1125,11 @@ func (p *Preferences) Validate() error {
 			return fmt.Errorf("invalid preferences.reload_key %q: cannot match preferences.tui_key %q", p.ReloadKey, p.TUIKey)
 		}
 	}
+	switch p.HarnessSwitch {
+	case "", HarnessSwitchTransfer, HarnessSwitchFresh:
+	default:
+		return fmt.Errorf("invalid preferences.harness_switch %q (expected %q or %q)", p.HarnessSwitch, HarnessSwitchTransfer, HarnessSwitchFresh)
+	}
 	return nil
 }
 
@@ -1176,13 +1189,14 @@ func ResolvePreferences(global, project *Preferences) Preferences {
 	t := true
 	defaultBindings := DefaultKeyBindings()
 	result := Preferences{
-		ShowInfo:   &t,
-		InfoStyle:  "compact",
-		InfoDetail: "normal",
-		Prefix:     DefaultPrefixKey,
-		Bindings:   &defaultBindings,
-		TUIKey:     DefaultTUIKey,
-		ReloadKey:  DefaultReloadKey,
+		ShowInfo:      &t,
+		InfoStyle:     "compact",
+		InfoDetail:    "normal",
+		Prefix:        DefaultPrefixKey,
+		Bindings:      &defaultBindings,
+		TUIKey:        DefaultTUIKey,
+		ReloadKey:     DefaultReloadKey,
+		HarnessSwitch: HarnessSwitchTransfer,
 	}
 	for _, p := range []*Preferences{global, project} {
 		if p == nil {
@@ -1211,6 +1225,9 @@ func ResolvePreferences(global, project *Preferences) Preferences {
 		}
 		if p.ReloadKey != "" {
 			result.ReloadKey = p.ReloadKey
+		}
+		if p.HarnessSwitch != "" {
+			result.HarnessSwitch = p.HarnessSwitch
 		}
 	}
 	if (global == nil || global.ReloadKey == "") && (project == nil || project.ReloadKey == "") {

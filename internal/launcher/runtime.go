@@ -33,6 +33,12 @@ func NewRuntimeDir() (*RuntimeDir, error) {
 	base := os.Getenv("XDG_RUNTIME_DIR")
 	if base == "" {
 		base = os.TempDir()
+	} else if info, err := os.Lstat(base); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		// Canonicalize symlinked XDG_RUNTIME_DIR while leaving system /var/folders
+		// and os.TempDir() prefixes intact (handled natively by Seatbelt guards).
+		if resolved, rerr := filepath.EvalSymlinks(base); rerr == nil && resolved != "" {
+			base = resolved
+		}
 	}
 	return newRuntimeDirIn(base)
 }

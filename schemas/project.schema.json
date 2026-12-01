@@ -228,6 +228,11 @@
           "description": "Override the hotkey or 2-key chord that silently hot-reloads the running session for this project (e.g. 'ctrl+\\', 'ctrl+]>r', 'ctrl+a>ctrl+r').",
           "pattern": "^[Cc][Tt][Rr][Ll]\\+([A-Za-z\\[\\\\\\]\\^_])(>([Cc][Tt][Rr][Ll]\\+)?([A-Za-z\\[\\\\\\]\\^_]))?$",
           "examples": ["ctrl+\\", "ctrl+]>r", "ctrl+a>ctrl+r"]
+        },
+        "harness_switch": {
+          "type": "string",
+          "description": "Override default conversation behavior when switching harnesses mid-session for this project ('transfer' or 'fresh').",
+          "enum": ["transfer", "fresh"]
         }
       }
     },

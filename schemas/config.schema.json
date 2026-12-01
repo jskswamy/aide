@@ -109,6 +109,12 @@
           "default": "ctrl+\\",
           "pattern": "^[Cc][Tt][Rr][Ll]\\+([A-Za-z\\[\\\\\\]\\^_])(>([Cc][Tt][Rr][Ll]\\+)?([A-Za-z\\[\\\\\\]\\^_]))?$",
           "examples": ["ctrl+\\", "ctrl+]>r", "ctrl+a>ctrl+r"]
+        },
+        "harness_switch": {
+          "type": "string",
+          "description": "Default conversation behavior when switching harnesses mid-session: 'transfer' carries scrubbed context forward, 'fresh' starts blank.",
+          "enum": ["transfer", "fresh"],
+          "default": "transfer"
         }
       }
     },

@@ -127,6 +127,22 @@ func (l *Launcher) prepareGeneration(
 	candidate session.State,
 	cs *session.ChangeSet,
 ) (*sessionhost.GenerationSpec, error) {
+	return l.prepareGenerationWithOpts(
+		cwd, homeDir, projectRoot, rtDirPath, sbDirPath,
+		cleanEnv, origProfile, origAgentOverride, origHarness,
+		keptCLIArgs, ephemeralSecretArgs, candidate, cs, prepareGenerationOpts{},
+	)
+}
+
+func (l *Launcher) prepareGenerationWithOpts(
+	cwd, homeDir, projectRoot, rtDirPath, sbDirPath string,
+	cleanEnv bool,
+	origProfile, origAgentOverride, origHarness string,
+	keptCLIArgs, ephemeralSecretArgs []string,
+	candidate session.State,
+	cs *session.ChangeSet,
+	opts prepareGenerationOpts,
+) (*sessionhost.GenerationSpec, error) {
 	if err := EnsureRuntimeDir(rtDirPath); err != nil {
 		return nil, fmt.Errorf("ensuring runtime dir: %w", err)
 	}
@@ -169,6 +185,12 @@ func (l *Launcher) prepareGeneration(
 	agentForGen := cmp.Or(candidate.Agent, origAgentOverride, candidate.Harness)
 	if cs != nil && cs.Harness != "" {
 		agentForGen = cs.Harness
+		if cs.Gateway == "" {
+			// Clear inherited CLI --gateway flags so switching away from a
+			// single-harness gateway falls back to the target harness's default.
+			l2.Credentials = nil
+			l2.CredentialsSet = false
+		}
 	}
 
 	res, err := l2.ResolveSelection(cfg, cwd, homeDir, SelectionInputs{
@@ -285,6 +307,9 @@ func (l *Launcher) prepareGeneration(
 		if err != nil {
 			return nil, err
 		}
+	}
+	if opts.HandoffPath != "" && hasHarnessDesc && harnessDesc.HandoffArgs != nil {
+		extraArgs = append(extraArgs, harnessDesc.HandoffArgs(opts.HandoffPath, opts.SourceHarness)...)
 	}
 
 	var secretsMap map[string]string
@@ -441,6 +466,7 @@ func (l *Launcher) prepareGeneration(
 
 	var diagSandbox diag.SandboxInfo
 	var applyRes sandbox.ApplyResult
+	var runtimeDirDenied bool
 	if sbDisabled {
 		diagSandbox.Disabled = true
 	} else {
@@ -476,6 +502,11 @@ func (l *Launcher) prepareGeneration(
 				}
 				policy.ExtraReadable = session.FilterNeverAllowPaths(policy.ExtraReadable, resolvedNever, homeDir)
 				policy.ExtraWritable = session.FilterNeverAllowPaths(policy.ExtraWritable, resolvedNever, homeDir)
+			}
+			runtimeDirDenied = isPathDenied(rtDirPath, policy.ExtraDenied)
+			if opts.HandoffPath != "" && (runtimeDirDenied || isPathDenied(opts.HandoffPath, policy.ExtraDenied)) {
+				_ = os.Remove(opts.HandoffPath)
+				return nil, fmt.Errorf("sandbox denies access to handoff file %s", opts.HandoffPath)
 			}
 			policy.Env = env
 			policy.EnvAllow = capOverrides.EnvAllow
@@ -560,18 +591,20 @@ func (l *Launcher) prepareGeneration(
 	args := append([]string{binary}, extraArgs...)
 	dc := l2.buildDiagContext(cfg, rc, credPlan, diagSandbox)
 	return &sessionhost.GenerationSpec{
-		Binary:         binary,
-		Args:           args,
-		Env:            env,
-		ApplyRes:       applyRes,
-		State:          nextState,
-		HarnessDesc:    harnessDesc,
-		HasHarnessDesc: hasHarnessDesc,
-		TUIKey:         tuiKey,
-		ReloadKey:      reloadKey,
-		Prefix:         resolvePrefixConfig(cfg, rc.Preferences),
-		KeptCLIArgs:    keptCLIArgs,
-		DiagPre:        l2.buildDiagPreInput(binary, args, env, dc),
+		Binary:           binary,
+		Args:             args,
+		Env:              env,
+		ApplyRes:         applyRes,
+		State:            nextState,
+		HarnessDesc:      harnessDesc,
+		HasHarnessDesc:   hasHarnessDesc,
+		TUIKey:           tuiKey,
+		ReloadKey:        reloadKey,
+		Prefix:           resolvePrefixConfig(cfg, rc.Preferences),
+		KeptCLIArgs:      keptCLIArgs,
+		DiagPre:          l2.buildDiagPreInput(binary, args, env, dc),
+		SecretValues:     collectSecretValues(credEnv, sessionSecretEnv, secretsMap),
+		RuntimeDirDenied: runtimeDirDenied,
 	}, nil
 }
 
@@ -870,11 +903,12 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 				TrustFiles:      trustFiles,
 			},
 			Available: sessionctl.InspectAvailable{
-				Capabilities: availCaps,
-				Gateways:     availGateways,
-				Harnesses:    availHarnesses,
-				Guards:       availGuards,
-				NetworkModes: []string{"outbound", "unrestricted", "none"},
+				Capabilities:         availCaps,
+				Gateways:             availGateways,
+				Harnesses:            availHarnesses,
+				Guards:               availGuards,
+				NetworkModes:         []string{"outbound", "unrestricted", "none"},
+				DefaultHarnessSwitch: cmp.Or(rc.Preferences.HarnessSwitch, config.HarnessSwitchTransfer),
 			},
 		}, nil
 	}

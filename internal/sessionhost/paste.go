@@ -31,6 +31,8 @@ const (
 	HotkeySandbox
 	// HotkeyGateway indicates the gateway screen binding was pressed.
 	HotkeyGateway
+	// HotkeyHarness indicates the harness switcher binding was pressed.
+	HotkeyHarness
 	// HotkeyDiagnostics indicates the diagnostics screen binding was pressed.
 	HotkeyDiagnostics
 	// HotkeyConfig indicates the standalone config overlay binding was pressed.
@@ -39,7 +41,7 @@ const (
 
 func (a HotkeyAction) isModalAction() bool {
 	switch a {
-	case HotkeyModal, HotkeyCapabilities, HotkeySandbox, HotkeyGateway, HotkeyDiagnostics, HotkeyConfig:
+	case HotkeyModal, HotkeyCapabilities, HotkeySandbox, HotkeyGateway, HotkeyHarness, HotkeyDiagnostics, HotkeyConfig:
 		return true
 	default:
 		return false

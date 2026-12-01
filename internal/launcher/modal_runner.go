@@ -229,6 +229,8 @@ func modalTargetForAction(action sessionhost.HotkeyAction) (tab, section string)
 		return "permissions", "paths"
 	case sessionhost.HotkeyGateway:
 		return "runtime", ""
+	case sessionhost.HotkeyHarness:
+		return "runtime", "harness"
 	case sessionhost.HotkeyDiagnostics:
 		return "usage", ""
 	case sessionhost.HotkeyModal, sessionhost.HotkeyNone, sessionhost.HotkeyReload, sessionhost.HotkeyConfig:

@@ -731,7 +731,11 @@ func (m RuntimeModel) harnessSwitchInfoMsg() string {
 	if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
 		return "Starts fresh conversation on restart"
 	}
-	return "Transfers conversation: " + transferDetailForHarness(m.draft.ChangeSet.Harness)
+	detail := transferDetailForHarness(m.draft.ChangeSet.Harness)
+	if detail == "" {
+		return "Transfers conversation on restart"
+	}
+	return strings.ToUpper(detail[:1]) + detail[1:]
 }
 
 func (m RuntimeModel) updateTrust(km tea.KeyMsg) (RuntimeModel, tea.Cmd) {
@@ -1719,7 +1723,11 @@ func (m RuntimeModel) renderSelectedHarnessDesc(maxW int) []string {
 	if line1 == "" {
 		line1 = "AI coding harness"
 	}
-	line2 := "Transfers conversation (" + transferDetailForHarness(sel.ID) + ") — press t to toggle Fresh."
+	detail := transferDetailForHarness(sel.ID)
+	line2 := "Transfers conversation on restart — press t to toggle Fresh."
+	if detail != "" {
+		line2 = strings.ToUpper(detail[:1]) + detail[1:] + " — press t to toggle Fresh."
+	}
 	if m.draft != nil {
 		if sel.ID == m.draft.Baseline.Harness {
 			line2 = "Currently running harness — conversation continuity is preserved."

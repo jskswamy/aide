@@ -1462,7 +1462,7 @@ func (h *Host) dispatchStdinChunk(ctx context.Context, filter *pasteFilter, chun
 			if ctx.Err() == nil {
 				switch act := filter.FlushPendingEscActionGen(gen); act {
 				case HotkeyNone:
-				case HotkeyModal, HotkeyCapabilities, HotkeySandbox, HotkeyGateway, HotkeyDiagnostics, HotkeyConfig:
+				case HotkeyModal, HotkeyCapabilities, HotkeySandbox, HotkeyGateway, HotkeyHarness, HotkeyDiagnostics, HotkeyConfig:
 					switch HostState(h.state.Load()) {
 					case StatePassThrough:
 						h.openModal(ctx, act)

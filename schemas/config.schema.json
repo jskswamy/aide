@@ -140,7 +140,12 @@
         },
         "gateway": {
           "type": "string",
-          "description": "Key to open the gateway / harness / approval mode switcher.",
+          "description": "Key to open the gateway / runtime switcher.",
+          "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
+        },
+        "harness": {
+          "type": "string",
+          "description": "Key to open the harness switcher directly.",
           "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
         },
         "diagnostics": {
@@ -196,6 +201,7 @@
         "capabilities": { "type": "string" },
         "sandbox": { "type": "string" },
         "gateway": { "type": "string" },
+        "harness": { "type": "string" },
         "diagnostics": { "type": "string" },
         "reload": { "type": "string" },
         "config": { "type": "string" }

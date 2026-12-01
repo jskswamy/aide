@@ -42,6 +42,7 @@ func renderRexDefaultKeys(bindings map[string]string) string {
 		{"capabilities", "aide_capabilities"},
 		{"sandbox", "aide_sandbox"},
 		{"gateway", "aide_gateway"},
+		{"harness", "aide_harness"},
 		{"diagnostics", "aide_diagnostics"},
 		{"reload", "aide_reload"},
 	}
@@ -588,6 +589,57 @@ const rexAideLuaActionsBlock = `
     apply_with_confirmation(target_args, change_args, harness .. " (" .. val .. ")")
   end)
 
+  register_action("aide_harness", nil, "Aide: Switch Harness...", function(ctx)
+    local data, target_args, err = inspect_session(ctx)
+    if not data then
+      if rex.log then
+        rex.log("error", "aide inspect failed: " .. tostring(err))
+      end
+      return
+    end
+
+    local current = (type(data.meta) == "table" and data.meta.harness) or ""
+    local available = type(data.available) == "table" and data.available or {}
+    local items = {}
+    for _, h in ipairs(available.harnesses or {}) do
+      if type(h) == "string" and h ~= "" and h ~= current then
+        table.insert(items, { id = h, title = h, icon = "terminal" })
+      end
+    end
+    if #items == 0 then
+      return
+    end
+
+    local picked = rex.ui.pick({
+      title = "Switch harness (from " .. (current ~= "" and current or "agent") .. ")",
+      placeholder = "Filter harnesses",
+      items = items,
+    })
+    local target = type(picked) == "table" and (picked.id or picked.value) or picked
+    if type(target) ~= "string" or target == "" then
+      return
+    end
+
+    local def_mode = available.default_harness_switch == "fresh" and "fresh" or "transfer"
+    local mode_items = {
+      { id = "transfer", title = "Transfer conversation" .. (def_mode == "transfer" and " (default)" or ""), icon = "terminal" },
+      { id = "fresh", title = "Start fresh conversation" .. (def_mode == "fresh" and " (default)" or ""), icon = "terminal" },
+    }
+    if def_mode == "fresh" then
+      mode_items = { mode_items[2], mode_items[1] }
+    end
+    local picked_mode = rex.ui.pick({
+      title = "Conversation mode (" .. current .. " -> " .. target .. ")",
+      items = mode_items,
+    })
+    local mode = type(picked_mode) == "table" and (picked_mode.id or picked_mode.value) or picked_mode
+    if mode ~= "transfer" and mode ~= "fresh" then
+      return
+    end
+
+    apply_with_confirmation(target_args, { "--agent", target, "--transfer", mode }, current .. " -> " .. target .. " (" .. mode .. ")")
+  end)
+
   register_action("aide_diagnostics", nil, "Aide: Session Diagnostics...", function(ctx)
     local data, _, err = inspect_session(ctx)
     if not data then
@@ -663,6 +715,7 @@ const rexAideLuaBindLoop = `    local action_order = {
       "aide_capabilities",
       "aide_sandbox",
       "aide_gateway",
+      "aide_harness",
       "aide_diagnostics",
       "aide_reload",
       "aide_permissions",

@@ -2017,6 +2017,7 @@ done
 			{Action: HotkeyCapabilities, Key: 'c'},
 			{Action: HotkeySandbox, Key: 's'},
 			{Action: HotkeyGateway, Key: 'g'},
+			{Action: HotkeyHarness, Key: 'h'},
 			{Action: HotkeyDiagnostics, Key: 'd'},
 			{Action: HotkeyReload, Key: 'r'},
 			{Action: HotkeyConfig, Key: 'u'},
@@ -2099,6 +2100,7 @@ done
 	expectModalAction(HotkeyCapabilities, []byte{0x02, 'c'})
 	expectModalAction(HotkeySandbox, []byte("\x1b[98;5:1u\x1b[98;5:3u\x1b[115;1u"))
 	expectModalAction(HotkeyGateway, []byte{0x02, 'g'})
+	expectModalAction(HotkeyHarness, []byte{0x02, 'h'})
 	expectModalAction(HotkeyDiagnostics, []byte{0x02, 'd'})
 	expectModalAction(HotkeyConfig, []byte{0x02, 'u'})
 	expectModalAction(HotkeyModal, []byte{0x10}) // direct chord ctrl+p
@@ -2151,8 +2153,8 @@ done
 
 	modalActionsMu.Lock()
 	defer modalActionsMu.Unlock()
-	if len(modalActions) != 7 {
-		t.Fatalf("recorded modalActions = %v, want 7 actions", modalActions)
+	if len(modalActions) != 8 {
+		t.Fatalf("recorded modalActions = %v, want 8 actions", modalActions)
 	}
 }
 

@@ -1010,6 +1010,7 @@ func resolvePrefixConfig(_ *config.Config, prefs config.Preferences) sessionhost
 			{prefs.Bindings.Capabilities, sessionhost.HotkeyCapabilities},
 			{prefs.Bindings.Sandbox, sessionhost.HotkeySandbox},
 			{prefs.Bindings.Gateway, sessionhost.HotkeyGateway},
+			{prefs.Bindings.Harness, sessionhost.HotkeyHarness},
 			{prefs.Bindings.Diagnostics, sessionhost.HotkeyDiagnostics},
 			{prefs.Bindings.Reload, sessionhost.HotkeyReload},
 			{prefs.Bindings.Config, sessionhost.HotkeyConfig},

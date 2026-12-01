@@ -438,6 +438,7 @@ default_profile: work
 		{"capabilities", sessionhost.HotkeyCapabilities, "space:toggle"},
 		{"sandbox", sessionhost.HotkeySandbox, "a:read  w:write"},
 		{"gateway", sessionhost.HotkeyGateway, "Auto-approve"},
+		{"harness", sessionhost.HotkeyHarness, "Default on switch:"},
 		{"diagnostics", sessionhost.HotkeyDiagnostics, "Usage"},
 	}
 	for _, tc := range cases {

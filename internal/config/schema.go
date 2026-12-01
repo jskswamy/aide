@@ -876,6 +876,7 @@ type KeyBindings struct {
 	Capabilities string `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
 	Sandbox      string `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
 	Gateway      string `yaml:"gateway,omitempty" json:"gateway,omitempty"`
+	Harness      string `yaml:"harness,omitempty" json:"harness,omitempty"`
 	Diagnostics  string `yaml:"diagnostics,omitempty" json:"diagnostics,omitempty"`
 	Reload       string `yaml:"reload,omitempty" json:"reload,omitempty"`
 	Config       string `yaml:"config,omitempty" json:"config,omitempty"`
@@ -888,6 +889,7 @@ func DefaultKeyBindings() KeyBindings {
 		Capabilities: "c",
 		Sandbox:      "s",
 		Gateway:      "g",
+		Harness:      "h",
 		Diagnostics:  "d",
 		Reload:       "r",
 		Config:       "u",
@@ -1084,6 +1086,7 @@ func (p *Preferences) Validate() error {
 			{"capabilities", p.Bindings.Capabilities},
 			{"sandbox", p.Bindings.Sandbox},
 			{"gateway", p.Bindings.Gateway},
+			{"harness", p.Bindings.Harness},
 			{"diagnostics", p.Bindings.Diagnostics},
 			{"reload", p.Bindings.Reload},
 			{"config", p.Bindings.Config},
@@ -1176,6 +1179,7 @@ func mergeKeyBindings(base, top *KeyBindings) *KeyBindings {
 		out.Capabilities = firstNonEmpty(src.Capabilities, out.Capabilities)
 		out.Sandbox = firstNonEmpty(src.Sandbox, out.Sandbox)
 		out.Gateway = firstNonEmpty(src.Gateway, out.Gateway)
+		out.Harness = firstNonEmpty(src.Harness, out.Harness)
 		out.Diagnostics = firstNonEmpty(src.Diagnostics, out.Diagnostics)
 		out.Reload = firstNonEmpty(src.Reload, out.Reload)
 		out.Config = firstNonEmpty(src.Config, out.Config)

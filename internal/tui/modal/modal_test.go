@@ -247,8 +247,8 @@ func TestModalConfirmValidationErrorKeepsOpenAndAppliesOnSuccess(t *testing.T) {
 	m := modal.NewModel(req)
 	m1, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	mConf := mustModel(t, m1)
-	if !strings.Contains(mConf.View(), "fresh conversation") {
-		t.Fatalf("expected fresh-conversation warning on harness switch:\n%s", mConf.View())
+	if !strings.Contains(mConf.View(), "transfers conversation") {
+		t.Fatalf("expected transfer preview on harness switch:\n%s", mConf.View())
 	}
 
 	// Press 'y' -> returns async validation command.

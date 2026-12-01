@@ -586,11 +586,47 @@ func TestSessionApply_SameTTYRejectedAndSeparateTTYPromptsYN(t *testing.T) {
 func TestFormatChangeSetSummary_HarnessSwitchNotice(t *testing.T) {
 	t.Parallel()
 	cs := &session.ChangeSet{Harness: "codex"}
-	got := formatChangeSetSummary(cs, "claude", "")
-	if !strings.Contains(got, "codex") || !strings.Contains(got, "fresh conversation") {
-		t.Errorf("summary missing harness switch notice: %q", got)
+	gotTransfer := formatChangeSetSummary(cs, "claude", "transfer", "")
+	if !strings.Contains(gotTransfer, "codex") || !strings.Contains(gotTransfer, "transfers conversation") {
+		t.Errorf("summary missing transfer notice: %q", gotTransfer)
 	}
-	_ = fmt.Sprint(got)
+	gotFreshDef := formatChangeSetSummary(cs, "claude", "fresh", "")
+	if !strings.Contains(gotFreshDef, "fresh conversation") {
+		t.Errorf("summary missing fresh default notice: %q", gotFreshDef)
+	}
+	csFresh := &session.ChangeSet{Harness: "codex", TransferMode: "fresh"}
+	gotFreshOverride := formatChangeSetSummary(csFresh, "claude", "transfer", "")
+	if !strings.Contains(gotFreshOverride, "fresh conversation") {
+		t.Errorf("summary missing fresh override notice: %q", gotFreshOverride)
+	}
+	_ = fmt.Sprint(gotTransfer)
+}
+
+func TestSessionStage_TransferFlag(t *testing.T) {
+	_, stateDir, repoDir := setupIsolatedSessionCtlEnv(t)
+	srv, ctrl, _ := startMockSessionServer(t, stateDir, repoDir, "", sessionctl.Panes{})
+	pidStr := strconv.Itoa(srv.Meta().PID)
+
+	// --transfer without --harness must fail validation.
+	rootBad := buildRootCmd(nil)
+	rootBad.SetOut(&bytes.Buffer{})
+	rootBad.SetErr(&bytes.Buffer{})
+	rootBad.SetArgs([]string{"session", "stage", "--pid", pidStr, "--transfer", "fresh"})
+	if err := rootBad.Execute(); err == nil {
+		t.Fatal("expected error when --transfer is passed without --harness")
+	}
+
+	// --harness codex --transfer fresh stages TransferMode: "fresh".
+	rootOK := buildRootCmd(nil)
+	rootOK.SetOut(&bytes.Buffer{})
+	rootOK.SetErr(&bytes.Buffer{})
+	rootOK.SetArgs([]string{"session", "stage", "--pid", pidStr, "--harness", "codex", "--transfer", "fresh"})
+	if err := rootOK.Execute(); err != nil {
+		t.Fatalf("session stage --harness codex --transfer fresh failed: %v", err)
+	}
+	if len(ctrl.stageCalls) != 1 || ctrl.stageCalls[0].ChangeSet.TransferMode != "fresh" {
+		t.Fatalf("unexpected stage calls: %+v", ctrl.stageCalls)
+	}
 }
 
 func TestSessionApplyAndRestart_QuietFlag(t *testing.T) {

@@ -1,12 +1,14 @@
 package modal
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
@@ -86,12 +88,22 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 	}
 	if cs.Harness != "" {
 		if d.Baseline.Harness != "" && cs.Harness != d.Baseline.Harness {
-			lines = append(lines, tui.DiffLine{
-				Kind:    tui.DiffWarning,
-				Section: "harness",
-				Label:   fmt.Sprintf("%s -> %s", d.Baseline.Harness, cs.Harness),
-				Detail:  "starts fresh conversation",
-			})
+			mode := cmp.Or(cs.TransferMode, d.DefaultTransferMode(), config.HarnessSwitchTransfer)
+			if mode == config.HarnessSwitchFresh {
+				lines = append(lines, tui.DiffLine{
+					Kind:    tui.DiffWarning,
+					Section: "harness",
+					Label:   fmt.Sprintf("%s -> %s", d.Baseline.Harness, cs.Harness),
+					Detail:  "starts fresh conversation",
+				})
+			} else {
+				lines = append(lines, tui.DiffLine{
+					Kind:    tui.DiffModified,
+					Section: "harness",
+					Label:   fmt.Sprintf("%s -> %s", d.Baseline.Harness, cs.Harness),
+					Detail:  transferDetailForHarness(cs.Harness),
+				})
+			}
 		} else {
 			lines = append(lines, tui.DiffLine{Kind: tui.DiffModified, Section: "harness", Label: cs.Harness})
 		}
@@ -179,14 +191,21 @@ func FormatChangeDiffText(d *DraftState) string {
 	return strings.Join(out, "\n")
 }
 
-// BuildResumePreview computes the exact aide + harness resume command and
-// whether switching harnesses starts a fresh conversation.
+// BuildResumePreview computes the exact aide + harness resume command using
+// the default harness switch mode ("transfer").
 func BuildResumePreview(baseline session.State, cs *session.ChangeSet) ResumePreview {
+	return BuildResumePreviewWithDefault(baseline, cs, config.HarnessSwitchTransfer)
+}
+
+// BuildResumePreviewWithDefault computes the exact aide + harness resume
+// command and transfer behavior using defaultTransferMode when cs.TransferMode
+// is empty.
+func BuildResumePreviewWithDefault(baseline session.State, cs *session.ChangeSet, defaultTransferMode string) ResumePreview {
 	target := baseline.Harness
-	fresh := false
+	switching := false
 	if cs != nil && cs.Harness != "" && cs.Harness != baseline.Harness {
 		target = cs.Harness
-		fresh = true
+		switching = true
 	}
 
 	aideCmd := "aide --resume"
@@ -194,7 +213,8 @@ func BuildResumePreview(baseline session.State, cs *session.ChangeSet) ResumePre
 		aideCmd = "aide --resume " + baseline.AideSessionID
 	}
 
-	if fresh {
+	if switching {
+		mode := cmp.Or(cs.TransferMode, defaultTransferMode, config.HarnessSwitchTransfer)
 		harnessCmd := target
 		if d, ok := harness.Lookup(target); ok {
 			if seed := d.Resume.LaunchSeedArgs("<new-session-id>"); len(seed) > 0 {
@@ -203,20 +223,31 @@ func BuildResumePreview(baseline session.State, cs *session.ChangeSet) ResumePre
 				harnessCmd = d.Name
 			}
 		}
-		prevID := baseline.HarnessSessionID
-		if prevID == "" {
-			prevID = "none"
+		if mode == config.HarnessSwitchFresh {
+			prevID := baseline.HarnessSessionID
+			if prevID == "" {
+				prevID = "none"
+			}
+			warning := fmt.Sprintf("Switching harness %s -> %s starts a fresh conversation (previous session ID %s will not carry over).",
+				nonEmptyStr(baseline.Harness, "current"), target, prevID)
+			return ResumePreview{
+				Command:           fmt.Sprintf("%s (%s — starts fresh conversation)", aideCmd, harnessCmd),
+				AideCmd:           aideCmd,
+				HarnessCmd:        harnessCmd,
+				Harness:           target,
+				HarnessSessionID:  "",
+				FreshConversation: true,
+				Warning:           warning,
+			}
 		}
-		warning := fmt.Sprintf("Switching harness %s -> %s starts a fresh conversation (previous session ID %s will not carry over).",
-			nonEmptyStr(baseline.Harness, "current"), target, prevID)
+		detail := transferDetailForHarness(target)
 		return ResumePreview{
-			Command:           fmt.Sprintf("%s (%s — starts fresh conversation)", aideCmd, harnessCmd),
+			Command:           fmt.Sprintf("%s (%s — %s)", aideCmd, harnessCmd, detail),
 			AideCmd:           aideCmd,
 			HarnessCmd:        harnessCmd,
 			Harness:           target,
 			HarnessSessionID:  "",
-			FreshConversation: true,
-			Warning:           warning,
+			FreshConversation: false,
 		}
 	}
 
@@ -261,4 +292,15 @@ func nonEmptyStr(s, fallback string) string {
 		return fallback
 	}
 	return s
+}
+
+func transferDetailForHarness(target string) string {
+	d, ok := harness.Lookup(target)
+	if !ok || d.HandoffArgs == nil {
+		return "writes handoff file (prints path on start)"
+	}
+	if d.HandoffPassive {
+		return "transfers conversation silently (idle prompt)"
+	}
+	return "transfers conversation via initial catch-up prompt"
 }

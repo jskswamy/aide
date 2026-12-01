@@ -60,7 +60,7 @@ func TestBuildResumePreviewAllLaunchableHarnesses(t *testing.T) {
 	}
 }
 
-func TestBuildResumePreviewHarnessSwitchStartsFresh(t *testing.T) {
+func TestBuildResumePreviewHarnessSwitchModes(t *testing.T) {
 	t.Parallel()
 	st := session.State{
 		AideSessionID:    "550e8400-e29b-41d4-a716-446655440000",
@@ -68,19 +68,52 @@ func TestBuildResumePreviewHarnessSwitchStartsFresh(t *testing.T) {
 		HarnessSessionID: "claude-sid-999",
 		CWD:              "/tmp/proj",
 	}
-	cs := &session.ChangeSet{Harness: "codex"}
-	prev := modal.BuildResumePreview(st, cs)
-	if !prev.FreshConversation {
-		t.Fatal("expected FreshConversation=true on harness switch")
+
+	// 1. Default transfer into interactive harness (codex).
+	prevInteractive := modal.BuildResumePreview(st, &session.ChangeSet{Harness: "codex"})
+	if prevInteractive.FreshConversation {
+		t.Fatal("expected FreshConversation=false when transferring")
 	}
-	if prev.HarnessSessionID != "" {
-		t.Fatalf("expected cleared HarnessSessionID, got %q", prev.HarnessSessionID)
+	if !strings.Contains(prevInteractive.Command, "transfers conversation via initial catch-up prompt") {
+		t.Fatalf("unexpected interactive preview: %+v", prevInteractive)
 	}
-	if !strings.Contains(strings.ToLower(prev.Warning), "fresh conversation") {
-		t.Fatalf("expected fresh conversation warning, got %q", prev.Warning)
+
+	// 2. Transfer into passive harness (pi).
+	prevPassive := modal.BuildResumePreview(st, &session.ChangeSet{Harness: "pi"})
+	if !strings.Contains(prevPassive.Command, "transfers conversation silently (idle prompt)") {
+		t.Fatalf("unexpected passive preview: %+v", prevPassive)
 	}
-	if !strings.Contains(prev.Command, "codex") || strings.Contains(prev.HarnessCmd, "claude-sid-999") {
-		t.Fatalf("unexpected HarnessCmd on switch: %+v", prev)
+
+	// 3. Transfer into notice-only harness (goose).
+	prevNotice := modal.BuildResumePreview(st, &session.ChangeSet{Harness: "goose"})
+	if !strings.Contains(prevNotice.Command, "writes handoff file (prints path on start)") {
+		t.Fatalf("unexpected notice-only preview: %+v", prevNotice)
+	}
+
+	// 4. Fresh mode (explicit override or config default "fresh").
+	for _, tc := range []struct {
+		name string
+		cs   *session.ChangeSet
+		def  string
+	}{
+		{"explicit fresh", &session.ChangeSet{Harness: "codex", TransferMode: "fresh"}, "transfer"},
+		{"default fresh", &session.ChangeSet{Harness: "codex"}, "fresh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := modal.BuildResumePreviewWithDefault(st, tc.cs, tc.def)
+			if !prev.FreshConversation {
+				t.Fatal("expected FreshConversation=true")
+			}
+			if prev.HarnessSessionID != "" {
+				t.Fatalf("expected cleared HarnessSessionID, got %q", prev.HarnessSessionID)
+			}
+			if !strings.Contains(strings.ToLower(prev.Warning), "fresh conversation") {
+				t.Fatalf("expected fresh conversation warning, got %q", prev.Warning)
+			}
+			if !strings.Contains(prev.Command, "codex") || strings.Contains(prev.HarnessCmd, "claude-sid-999") {
+				t.Fatalf("unexpected HarnessCmd on switch: %+v", prev)
+			}
+		})
 	}
 }
 
@@ -129,7 +162,7 @@ func TestBuildChangeDiffAndFormatText(t *testing.T) {
 		"+ port: 5432",
 		"~ auto-approve: true",
 		"~ gateway: gw-beta",
-		"! harness: claude -> codex (starts fresh conversation)",
+		"~ harness: claude -> codex (transfers conversation via initial catch-up prompt)",
 		"+ env: RUST_BACKTRACE=1",
 		"+ secret: API_TOKEN -> work:api_tok (SOPS ref)",
 		"! trust: /tmp/proj/.aide.yaml",

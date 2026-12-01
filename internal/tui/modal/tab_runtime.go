@@ -576,6 +576,16 @@ func (m RuntimeModel) updateMouse(mm tea.MouseMsg) (RuntimeModel, tea.Cmd) {
 		}
 		return m, cmd
 	case rtSecHarnesses:
+		if mm.Button == tea.MouseButtonLeft && mm.Action == tea.MouseActionPress &&
+			zone.DefaultManager != nil && m.zonePrefix != "" &&
+			zone.Get(m.zonePrefix+"transfer-toggle").InBounds(mm) {
+			if m.isHarnessSwitchStaged() {
+				m.draft.ToggleTransferMode()
+				m.infoMsg = m.harnessSwitchInfoMsg()
+				m.Refresh()
+			}
+			return m, nil
+		}
 		var toggled *tui.ListItem
 		var cmd tea.Cmd
 		m.harnessList, toggled, cmd = m.harnessList.Update(mm)
@@ -584,11 +594,7 @@ func (m RuntimeModel) updateMouse(mm tea.MouseMsg) (RuntimeModel, tea.Cmd) {
 				m.errMsg = err.Error()
 			} else {
 				m.errMsg = ""
-				if m.draft.ChangeSet.Harness != "" && m.draft.ChangeSet.Harness != m.draft.Baseline.Harness {
-					m.infoMsg = "Starts fresh conversation on restart"
-				} else {
-					m.infoMsg = ""
-				}
+				m.infoMsg = m.harnessSwitchInfoMsg()
 			}
 			m.Refresh()
 		}
@@ -693,6 +699,12 @@ func (m RuntimeModel) gatewayCompatibilityNote(gwName string) string {
 }
 
 func (m RuntimeModel) updateHarnesses(km tea.KeyMsg) (RuntimeModel, tea.Cmd) {
+	if !m.harnessList.IsFiltering() && km.Type == tea.KeyRunes && string(km.Runes) == "t" && m.isHarnessSwitchStaged() {
+		m.draft.ToggleTransferMode()
+		m.infoMsg = m.harnessSwitchInfoMsg()
+		m.Refresh()
+		return m, nil
+	}
 	var toggled *tui.ListItem
 	var cmd tea.Cmd
 	m.harnessList, toggled, cmd = m.harnessList.Update(km)
@@ -701,15 +713,25 @@ func (m RuntimeModel) updateHarnesses(km tea.KeyMsg) (RuntimeModel, tea.Cmd) {
 			m.errMsg = err.Error()
 		} else {
 			m.errMsg = ""
-			if m.draft.ChangeSet.Harness != "" && m.draft.ChangeSet.Harness != m.draft.Baseline.Harness {
-				m.infoMsg = "Starts fresh conversation on restart"
-			} else {
-				m.infoMsg = ""
-			}
+			m.infoMsg = m.harnessSwitchInfoMsg()
 		}
 		m.Refresh()
 	}
 	return m, cmd
+}
+
+func (m RuntimeModel) isHarnessSwitchStaged() bool {
+	return m.draft != nil && m.draft.ChangeSet.Harness != "" && m.draft.ChangeSet.Harness != m.draft.Baseline.Harness
+}
+
+func (m RuntimeModel) harnessSwitchInfoMsg() string {
+	if !m.isHarnessSwitchStaged() {
+		return ""
+	}
+	if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
+		return "Starts fresh conversation on restart"
+	}
+	return "Transfers conversation: " + transferDetailForHarness(m.draft.ChangeSet.Harness)
 }
 
 func (m RuntimeModel) updateTrust(km tea.KeyMsg) (RuntimeModel, tea.Cmd) {
@@ -977,15 +999,26 @@ func (m RuntimeModel) View(width, height int) string {
 			lines = append(lines, tui.RenderKeyHints(m.theme, "space:select gateway (resumes conversation)  /:filter  ←/→:sec", maxW))
 		}
 	case rtSecHarnesses:
-		if m.draft != nil && m.draft.ChangeSet.Harness != "" && m.draft.ChangeSet.Harness != m.draft.Baseline.Harness {
-			warnBanner := tui.Banner{
-				Level:   tui.BannerWarn,
-				Prefix:  "!",
-				Message: "Switching harness starts a fresh conversation",
-			}.Render(m.theme, maxW)
-			lines = append(lines, warnBanner)
-			listH = max(listH-(strings.Count(warnBanner, "\n")+1), 1)
+		// Fixed 1-line conversation transfer slot above the list (no layout jump).
+		var toggleLine string
+		if m.isHarnessSwitchStaged() {
+			if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
+				toggleLine = m.theme.StatusWarn.Render("Conversation: [○ Transfer] [● Fresh]  (t:toggle)")
+			} else {
+				toggleLine = m.theme.StatusOK.Render("Conversation: [● Transfer] [○ Fresh]  (t:toggle)")
+			}
+		} else {
+			defLabel := "Transfer"
+			if m.draft != nil && m.draft.DefaultTransferMode() == config.HarnessSwitchFresh {
+				defLabel = "Fresh"
+			}
+			toggleLine = m.theme.Muted.Render("Default on switch: " + defLabel + " (select another harness to override)")
 		}
+		if m.zonePrefix != "" {
+			toggleLine = zone.Mark(m.zonePrefix+"transfer-toggle", toggleLine)
+		}
+		lines = append(lines, toggleLine)
+		listH = max(listH-1, 1)
 		fl := m.harnessList
 		hasDetail := inputView == "" && maxH >= 10 && listH >= 5
 		if hasDetail {
@@ -999,7 +1032,7 @@ func (m RuntimeModel) View(width, height int) string {
 			lines = append(lines, m.renderSelectedHarnessDesc(maxW)...)
 		}
 		if inputView == "" {
-			lines = append(lines, tui.RenderKeyHints(m.theme, "space:switch harness  /:filter  ←/→:sec", maxW))
+			lines = append(lines, tui.RenderKeyHints(m.theme, "space:switch harness  t:transfer/fresh  /:filter  ←/→:sec", maxW))
 		}
 	case rtSecTrust:
 		bodyH := max(maxH-1-headerRows-extraBottom, 2)

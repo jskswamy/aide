@@ -742,6 +742,7 @@ func (d *DraftState) SetHarness(name string) error {
 	}
 	if name == "" || name == baseHarness {
 		d.ChangeSet.Harness = ""
+		d.ChangeSet.TransferMode = ""
 		return nil
 	}
 	desc, ok := harness.Lookup(name)
@@ -750,6 +751,41 @@ func (d *DraftState) SetHarness(name string) error {
 	}
 	d.ChangeSet.Harness = desc.Name
 	return nil
+}
+
+// DefaultTransferMode returns the configured default harness switch transfer
+// mode ("transfer" or "fresh") from Inspect, defaulting to "transfer".
+func (d *DraftState) DefaultTransferMode() string {
+	if d != nil && d.Inspect != nil && d.Inspect.Available.DefaultHarnessSwitch != "" {
+		return d.Inspect.Available.DefaultHarnessSwitch
+	}
+	return config.HarnessSwitchTransfer
+}
+
+// EffectiveTransferMode returns the effective transfer mode for a staged
+// harness switch (explicit ChangeSet override or configured default).
+func (d *DraftState) EffectiveTransferMode() string {
+	if d != nil && d.ChangeSet.TransferMode != "" {
+		return d.ChangeSet.TransferMode
+	}
+	return d.DefaultTransferMode()
+}
+
+// ToggleTransferMode flips TransferMode between "transfer" and "fresh" when a
+// harness switch is staged, clearing the override if it matches the default.
+func (d *DraftState) ToggleTransferMode() {
+	if d == nil || d.ChangeSet.Harness == "" {
+		return
+	}
+	next := config.HarnessSwitchFresh
+	if d.EffectiveTransferMode() == config.HarnessSwitchFresh {
+		next = config.HarnessSwitchTransfer
+	}
+	if next == d.DefaultTransferMode() {
+		d.ChangeSet.TransferMode = ""
+		return
+	}
+	d.ChangeSet.TransferMode = next
 }
 
 // StageTrustApproval records intent to trust a reviewed .aide.yaml on apply

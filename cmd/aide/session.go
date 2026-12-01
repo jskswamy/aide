@@ -239,7 +239,7 @@ func runSessionApply(
 		}
 		warnGuardPaths(cmd.ErrOrStderr(), *effectiveCS, resp.Effective.ActiveGuards, userHomeDir(), projRoot)
 	}
-	summary := formatChangeSetSummary(effectiveCS, resp.Meta.Harness, defaultSummary)
+	summary := formatChangeSetSummary(effectiveCS, resp.Meta.Harness, resp.Available.DefaultHarnessSwitch, defaultSummary)
 	key, err := acquireApplyProof(cmd, resp, stateDir, uiBridgeStdin, summary, formatResumeSummary(resp, effectiveCS))
 	if err != nil {
 		return err
@@ -342,7 +342,7 @@ func printInspectHuman(w io.Writer, resp sessionctl.InspectResponse) {
 		fmt.Fprintf(w, "Guards:        %s\n", strings.Join(resp.Effective.ActiveGuards, ", "))
 	}
 	if resp.Staged != nil {
-		fmt.Fprintf(w, "Staged:        %s (hash %s)\n", formatChangeSetSummary(resp.Staged, resp.Meta.Harness, ""), resp.StagedHash)
+		fmt.Fprintf(w, "Staged:        %s (hash %s)\n", formatChangeSetSummary(resp.Staged, resp.Meta.Harness, resp.Available.DefaultHarnessSwitch, ""), resp.StagedHash)
 	}
 }
 

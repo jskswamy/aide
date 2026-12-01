@@ -111,6 +111,7 @@ type changeSetFlags struct {
 	gateway      string
 	agent        string
 	harnessAlias string
+	transfer     string
 	autoApprove  bool
 	scope        string
 }
@@ -130,6 +131,7 @@ func (f *changeSetFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.gateway, "gateway", "", "LLM gateway name (or 'none')")
 	cmd.Flags().StringVar(&f.agent, "agent", "", "Target agent/harness name")
 	cmd.Flags().StringVar(&f.harnessAlias, "harness", "", "Alias for --agent")
+	cmd.Flags().StringVar(&f.transfer, "transfer", "", "Conversation handling on harness switch: transfer or fresh")
 	cmd.Flags().BoolVar(&f.autoApprove, "auto-approve", false, "Enable or disable agent auto-approve (--auto-approve=true|false)")
 	cmd.Flags().StringVar(&f.scope, "scope", "", "Where changes apply: session, project, or profile")
 }
@@ -182,7 +184,16 @@ func (f *changeSetFlags) build(cmd *cobra.Command) (session.ChangeSet, error) {
 		AutoApprove:   autoApprovePtr,
 		Gateway:       f.gateway,
 		Harness:       harnessName,
+		TransferMode:  f.transfer,
 		Scope:         session.Scope(f.scope),
+	}
+	if cs.TransferMode != "" {
+		if cs.TransferMode != "transfer" && cs.TransferMode != "fresh" {
+			return session.ChangeSet{}, fmt.Errorf("invalid --transfer %q (want transfer or fresh)", cs.TransferMode)
+		}
+		if cs.Harness == "" {
+			return session.ChangeSet{}, fmt.Errorf("--transfer requires --harness or --agent")
+		}
 	}
 	if cs.Scope != "" {
 		switch cs.Scope {
@@ -305,7 +316,7 @@ func prepareRestartProofWithCheck(
 	}
 	promptSummary := summary
 	if resp.Staged != nil && !resp.Staged.IsEmpty() {
-		stagedSummary := formatChangeSetSummary(resp.Staged, resp.Meta.Harness, "")
+		stagedSummary := formatChangeSetSummary(resp.Staged, resp.Meta.Harness, resp.Available.DefaultHarnessSwitch, "")
 		if promptSummary != "" {
 			promptSummary += "\nStaged: " + stagedSummary
 		} else {
@@ -473,10 +484,10 @@ func formatResumeSummary(resp sessionctl.InspectResponse, cs *session.ChangeSet)
 	if st.HarnessSessionID == "" {
 		st.HarnessSessionID = resp.Meta.HarnessSessionID
 	}
-	return modal.BuildResumePreview(st, cs).Command
+	return modal.BuildResumePreviewWithDefault(st, cs, resp.Available.DefaultHarnessSwitch).Command
 }
 
-func formatChangeSetSummary(cs *session.ChangeSet, currentHarness, fallback string) string {
+func formatChangeSetSummary(cs *session.ChangeSet, currentHarness, defaultTransferMode, fallback string) string {
 	if cs == nil || cs.IsEmpty() {
 		if fallback != "" {
 			return fallback
@@ -530,7 +541,15 @@ func formatChangeSetSummary(cs *session.ChangeSet, currentHarness, fallback stri
 	if cs.Harness != "" {
 		note := ""
 		if currentHarness != "" && cs.Harness != currentHarness {
-			note = " (starts fresh conversation)"
+			mode := cs.TransferMode
+			if mode == "" {
+				mode = defaultTransferMode
+			}
+			if mode == "fresh" {
+				note = " (starts fresh conversation)"
+			} else {
+				note = " (transfers conversation)"
+			}
 		}
 		parts = append(parts, "harness="+cs.Harness+note)
 	}

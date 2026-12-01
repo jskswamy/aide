@@ -660,7 +660,7 @@ func (m *Model) enterConfirmation() {
 	m.applying = false
 	m.confirmErr = ""
 	m.infoMsg = ""
-	m.resumePrev = BuildResumePreview(m.draft.Baseline, m.draft.ChangeSetPtr())
+	m.resumePrev = BuildResumePreviewWithDefault(m.draft.Baseline, m.draft.ChangeSetPtr(), m.draft.DefaultTransferMode())
 	m.diffView.SetLines(BuildChangeDiff(m.draft))
 	m.syncSubSizes()
 }

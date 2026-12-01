@@ -242,6 +242,7 @@ var conflictValueFlags = map[string]bool{
 	"--resume":       true,
 	"--session":      true,
 	"--conversation": true,
+	"--prompt":       true,
 }
 
 var secretExactFlags = map[string]bool{
@@ -585,7 +586,7 @@ func readRuntimeSessionID(env map[string]string) (string, error) {
 }
 
 func isValidSessionToken(id string) bool {
-	if id == "" || len(id) > 256 || strings.HasPrefix(id, "-") {
+	if id == "" || id == "." || id == ".." || len(id) > 256 || strings.HasPrefix(id, "-") {
 		return false
 	}
 	for i := 0; i < len(id); i++ {
@@ -595,6 +596,39 @@ func isValidSessionToken(id string) bool {
 		}
 	}
 	return true
+}
+
+// ClaudeConfigDir returns Claude Code's config directory from env or $HOME/.claude.
+func ClaudeConfigDir(env map[string]string) string {
+	if dir := lookupEnv(env, "CLAUDE_CONFIG_DIR"); dir != "" {
+		return dir
+	}
+	home := resolveHome(env)
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".claude")
+}
+
+// PiSessionsDir returns Pi's sessions directory from env or $HOME/.pi/agent/sessions.
+func PiSessionsDir(env map[string]string) string { return piSessionsDir(env) }
+
+// OMPSessionsDir returns OMP's sessions directory from env or $HOME/.omp/agent/sessions.
+func OMPSessionsDir(env map[string]string) string { return ompSessionsDir(env) }
+
+// CodexSessionsDir returns Codex's sessions directory from env or $HOME/.codex/sessions.
+func CodexSessionsDir(env map[string]string) string { return codexSessionsDir(env) }
+
+// GeminiTmpDir returns Gemini's tmp directory from env or $HOME/.gemini/tmp.
+func GeminiTmpDir(env map[string]string) string { return geminiTmpDir(env) }
+
+// AgyBrainDir returns Antigravity's brain directory from env ($HOME/.gemini/antigravity-cli/brain).
+func AgyBrainDir(env map[string]string) string {
+	home := resolveHome(env)
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli", "brain")
 }
 
 var uuidFindRE = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)

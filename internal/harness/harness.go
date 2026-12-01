@@ -73,6 +73,25 @@ type Descriptor struct {
 	// Resume defines session ID seeding, resume/continue args,
 	// conflicting flag stripping, and session ID discovery.
 	Resume ResumeSpec
+	// HandoffArgs returns transient CLI args to deliver handoffPath (written
+	// inside $AIDE_RUNTIME_DIR) when switching from srcHarness. Nil means the
+	// harness has no verified interactive handoff flag (aide still writes
+	// handoffPath and prints its path in the restart notice).
+	HandoffArgs func(handoffPath, srcHarness string) []string
+	// HandoffPassive is true when HandoffArgs attaches context silently
+	// without firing an initial LLM turn on startup.
+	HandoffPassive bool
+}
+
+func passiveHandoffPrompt(handoffPath, srcHarness string) string {
+	src := srcHarness
+	if src == "" {
+		src = "previous"
+	}
+	return fmt.Sprintf(
+		"Read the prior conversation handoff at %s to recover context from the %s session. Briefly summarize where we left off without running any tools, commands, or file edits, then wait for my next instruction.",
+		handoffPath, src,
+	)
 }
 
 // Reach is how a harness uses gateways.
@@ -317,11 +336,15 @@ var descriptors = []Descriptor{
 		YoloFlag:      "--dangerously-skip-permissions",
 		Icon:          "🛸",
 		Resume: ResumeSpec{
-			CaptureMode:  CaptureDirScan,
-			resumeIDArgs: func(id string) []string { return []string{"--conversation", id} },
-			continueArgs: func() []string { return []string{"--continue"} },
-			discover:     discoverAgySessionID,
-			snapshot:     snapshotAgySessionIDs,
+			CaptureMode:             CaptureDirScan,
+			extraConflictValueFlags: map[string]bool{"-i": true},
+			resumeIDArgs:            func(id string) []string { return []string{"--conversation", id} },
+			continueArgs:            func() []string { return []string{"--continue"} },
+			discover:                discoverAgySessionID,
+			snapshot:                snapshotAgySessionIDs,
+		},
+		HandoffArgs: func(handoffPath, srcHarness string) []string {
+			return []string{"-i", passiveHandoffPrompt(handoffPath, srcHarness)}
 		},
 	},
 	{
@@ -333,6 +356,10 @@ var descriptors = []Descriptor{
 			extraValueFlags: map[string]bool{"-f": true},
 			continueArgs:    func() []string { return []string{"--restore-chat-history"} },
 		},
+		HandoffArgs: func(handoffPath, _ string) []string {
+			return []string{"--read", handoffPath}
+		},
+		HandoffPassive: true,
 	},
 	{
 		Name:          "amp",
@@ -366,6 +393,10 @@ var descriptors = []Descriptor{
 				return readRuntimeSessionID(env)
 			},
 		},
+		HandoffArgs: func(handoffPath, _ string) []string {
+			return []string{"--append-system-prompt-file", handoffPath}
+		},
+		HandoffPassive: true,
 	},
 	{
 		Name:             "codex",
@@ -395,6 +426,9 @@ var descriptors = []Descriptor{
 			discover:        discoverCodexSessionID,
 			snapshot:        snapshotCodexSessionIDs,
 		},
+		HandoffArgs: func(handoffPath, srcHarness string) []string {
+			return []string{passiveHandoffPrompt(handoffPath, srcHarness)}
+		},
 	},
 	{
 		Name:             "copilot",
@@ -407,9 +441,13 @@ var descriptors = []Descriptor{
 		YoloFlag:         "--yolo",
 		Icon:             "✈️",
 		Resume: ResumeSpec{
-			CaptureMode:  CaptureTap,
-			resumeIDArgs: func(id string) []string { return []string{"--resume", id} },
-			continueArgs: func() []string { return []string{"--continue"} },
+			CaptureMode:             CaptureTap,
+			extraConflictValueFlags: map[string]bool{"-i": true},
+			resumeIDArgs:            func(id string) []string { return []string{"--resume", id} },
+			continueArgs:            func() []string { return []string{"--continue"} },
+		},
+		HandoffArgs: func(handoffPath, srcHarness string) []string {
+			return []string{"-i", passiveHandoffPrompt(handoffPath, srcHarness)}
 		},
 	},
 	{
@@ -438,11 +476,15 @@ var descriptors = []Descriptor{
 		YoloFlag:         "--yolo",
 		Icon:             "✨",
 		Resume: ResumeSpec{
-			CaptureMode:  CaptureDirScan,
-			resumeIDArgs: func(id string) []string { return []string{"--resume", id} },
-			continueArgs: func() []string { return []string{"--resume", "latest"} },
-			discover:     discoverGeminiSessionID,
-			snapshot:     snapshotGeminiSessionIDs,
+			CaptureMode:             CaptureDirScan,
+			extraConflictValueFlags: map[string]bool{"-i": true},
+			resumeIDArgs:            func(id string) []string { return []string{"--resume", id} },
+			continueArgs:            func() []string { return []string{"--resume", "latest"} },
+			discover:                discoverGeminiSessionID,
+			snapshot:                snapshotGeminiSessionIDs,
+		},
+		HandoffArgs: func(handoffPath, srcHarness string) []string {
+			return []string{"-i", passiveHandoffPrompt(handoffPath, srcHarness)}
 		},
 	},
 	{
@@ -502,6 +544,10 @@ var descriptors = []Descriptor{
 			discover:     discoverOMPSessionID,
 			snapshot:     snapshotOMPSessionIDs,
 		},
+		HandoffArgs: func(handoffPath, _ string) []string {
+			return []string{"--append-system-prompt", handoffPath}
+		},
+		HandoffPassive: true,
 	},
 	{
 		Name:             "opencode",
@@ -524,6 +570,9 @@ var descriptors = []Descriptor{
 			discover: func(_ context.Context, env map[string]string, _ time.Time) (string, error) {
 				return readRuntimeSessionID(env)
 			},
+		},
+		HandoffArgs: func(handoffPath, srcHarness string) []string {
+			return []string{"--prompt", passiveHandoffPrompt(handoffPath, srcHarness)}
 		},
 	},
 	{
@@ -556,6 +605,10 @@ var descriptors = []Descriptor{
 			discover:       discoverPiSessionID,
 			snapshot:       snapshotPiSessionIDs,
 		},
+		HandoffArgs: func(handoffPath, _ string) []string {
+			return []string{"--append-system-prompt", handoffPath}
+		},
+		HandoffPassive: true,
 	},
 }
 

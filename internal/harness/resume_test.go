@@ -625,3 +625,145 @@ func jsonQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+func TestHandoffArgs_All12Harnesses(t *testing.T) {
+	const handoffPath = "/tmp/aide-123/handoff-abc.md"
+	const src = "claude"
+
+	tests := []struct {
+		name        string
+		wantPassive bool
+		wantNil     bool
+		wantPrefix  []string // exact match when wantPassive, or prefix before prompt text
+	}{
+		{"claude", true, false, []string{"--append-system-prompt-file", handoffPath}},
+		{"pi", true, false, []string{"--append-system-prompt", handoffPath}},
+		{"omp", true, false, []string{"--append-system-prompt", handoffPath}},
+		{"aider", true, false, []string{"--read", handoffPath}},
+		{"opencode", false, false, []string{"--prompt"}},
+		{"agy", false, false, []string{"-i"}},
+		{"gemini", false, false, []string{"-i"}},
+		{"copilot", false, false, []string{"-i"}},
+		{"codex", false, false, nil},
+		{"goose", false, true, nil},
+		{"amp", false, true, nil},
+		{"cursor-agent", false, true, nil},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d, ok := Lookup(tc.name)
+			if !ok {
+				t.Fatalf("Lookup(%q) failed", tc.name)
+			}
+			if d.HandoffPassive != tc.wantPassive {
+				t.Fatalf("HandoffPassive = %v, want %v", d.HandoffPassive, tc.wantPassive)
+			}
+			if tc.wantNil {
+				if d.HandoffArgs != nil {
+					t.Fatalf("expected nil HandoffArgs for %q", tc.name)
+				}
+				return
+			}
+			if d.HandoffArgs == nil {
+				t.Fatalf("expected non-nil HandoffArgs for %q", tc.name)
+			}
+			args := d.HandoffArgs(handoffPath, src)
+			if tc.wantPassive {
+				if !slices.Equal(args, tc.wantPrefix) {
+					t.Fatalf("HandoffArgs = %v, want %v", args, tc.wantPrefix)
+				}
+				return
+			}
+			if len(args) != len(tc.wantPrefix)+1 {
+				t.Fatalf("HandoffArgs len = %d (%v), want %d", len(args), args, len(tc.wantPrefix)+1)
+			}
+			if !slices.Equal(args[:len(tc.wantPrefix)], tc.wantPrefix) {
+				t.Fatalf("HandoffArgs prefix = %v, want %v", args[:len(tc.wantPrefix)], tc.wantPrefix)
+			}
+			prompt := args[len(args)-1]
+			if !containsAll(prompt, handoffPath, src, "without running any tools") {
+				t.Fatalf("prompt %q missing expected path/source/passive guard", prompt)
+			}
+		})
+	}
+}
+
+func TestStripConflictingArgs_PromptAndInteractiveShortI(t *testing.T) {
+	opencode, _ := Lookup("opencode")
+	agy, _ := Lookup("agy")
+	gemini, _ := Lookup("gemini")
+	copilot, _ := Lookup("copilot")
+	codex, _ := Lookup("codex")
+
+	if got := opencode.Resume.StripConflictingArgs([]string{"--standalone", "--prompt", "hello world", "--model", "x"}); !slices.Equal(got, []string{"--standalone", "--model", "x"}) {
+		t.Errorf("opencode --prompt strip = %v", got)
+	}
+	for _, tc := range []struct {
+		name string
+		d    Descriptor
+	}{
+		{"agy", agy},
+		{"gemini", gemini},
+		{"copilot", copilot},
+	} {
+		got := tc.d.Resume.StripConflictingArgs([]string{"-i", "initial prompt", "--model", "m"})
+		if !slices.Equal(got, []string{"--model", "m"}) {
+			t.Errorf("%s -i strip = %v, want [--model m]", tc.name, got)
+		}
+	}
+	// Codex preserves -i <image>.
+	if got := codex.Resume.StripConflictingArgs([]string{"-i", "shot.png", "--model", "o3"}); !slices.Equal(got, []string{"-i", "shot.png", "--model", "o3"}) {
+		t.Errorf("codex -i preserved = %v, want [-i shot.png --model o3]", got)
+	}
+}
+
+func TestSessionDirHelpers(t *testing.T) {
+	env := map[string]string{
+		"HOME":                "/home/u",
+		"CLAUDE_CONFIG_DIR":   "/home/u/.claude-work",
+		"CODEX_HOME":          "/home/u/.codex-work",
+		"PI_CODING_AGENT_DIR": "/home/u/.pi-work",
+		"GEMINI_HOME":         "/home/u/.gemini-work",
+	}
+	if got := ClaudeConfigDir(env); got != "/home/u/.claude-work" {
+		t.Errorf("ClaudeConfigDir = %q", got)
+	}
+	if got := CodexSessionsDir(env); got != "/home/u/.codex-work/sessions" {
+		t.Errorf("CodexSessionsDir = %q", got)
+	}
+	if got := PiSessionsDir(env); got != "/home/u/.pi-work/sessions" {
+		t.Errorf("PiSessionsDir = %q", got)
+	}
+	if got := OMPSessionsDir(map[string]string{"HOME": "/home/u"}); got != "/home/u/.omp/agent/sessions" {
+		t.Errorf("OMPSessionsDir default = %q", got)
+	}
+	if got := GeminiTmpDir(env); got != "/home/u/.gemini-work/tmp" {
+		t.Errorf("GeminiTmpDir = %q", got)
+	}
+	if got := AgyBrainDir(env); got != "/home/u/.gemini/antigravity-cli/brain" {
+		t.Errorf("AgyBrainDir = %q", got)
+	}
+	if isValidSessionToken(".") || isValidSessionToken("..") || isValidSessionToken("../x") {
+		t.Errorf("isValidSessionToken should reject dot segments")
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if len(sub) == 0 {
+			continue
+		}
+		found := false
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}

@@ -1,21 +1,94 @@
 version: 2
 
 builds:
-  - binary: aide
+  - id: darwin-arm64
+    binary: aide
     main: ./cmd/aide
-    env:
-      - CGO_ENABLED=0
     goos:
       - darwin
-      - linux
     goarch:
-      - amd64
       - arm64
+    env:
+      - CGO_ENABLED=1
+      - PKG_CONFIG=true
+      - CC=/usr/bin/clang -arch arm64
+      - CXX=/usr/bin/clang++ -arch arm64
+      - CGO_CFLAGS=-I{{ abs ".cache/libghostty-vt/darwin-arm64/include" }} -DGHOSTTY_STATIC
+      - CGO_LDFLAGS={{ abs ".cache/libghostty-vt/darwin-arm64/lib/libghostty-vt.a" }}
     mod_timestamp: "{{ .CommitTimestamp }}"
     flags:
       - -trimpath
     ldflags:
       - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.ShortCommit}}
+      - -X main.date={{.CommitDate}}
+
+  - id: darwin-amd64
+    binary: aide
+    main: ./cmd/aide
+    goos:
+      - darwin
+    goarch:
+      - amd64
+    env:
+      - CGO_ENABLED=1
+      - PKG_CONFIG=true
+      - CC=/usr/bin/clang -arch x86_64
+      - CXX=/usr/bin/clang++ -arch x86_64
+      - CGO_CFLAGS=-I{{ abs ".cache/libghostty-vt/darwin-amd64/include" }} -DGHOSTTY_STATIC
+      - CGO_LDFLAGS={{ abs ".cache/libghostty-vt/darwin-amd64/lib/libghostty-vt.a" }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.ShortCommit}}
+      - -X main.date={{.CommitDate}}
+
+  - id: linux-amd64
+    binary: aide
+    main: ./cmd/aide
+    goos:
+      - linux
+    goarch:
+      - amd64
+    env:
+      - CGO_ENABLED=1
+      - PKG_CONFIG=true
+      - CC=zig cc -target x86_64-linux-musl
+      - CXX=zig c++ -target x86_64-linux-musl
+      - CGO_CFLAGS=-I{{ abs ".cache/libghostty-vt/linux-amd64/include" }} -DGHOSTTY_STATIC
+      - CGO_LDFLAGS={{ abs ".cache/libghostty-vt/linux-amd64/lib/libghostty-vt.a" }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -extldflags=-static
+      - -X main.version={{.Version}}
+      - -X main.commit={{.ShortCommit}}
+      - -X main.date={{.CommitDate}}
+
+  - id: linux-arm64
+    binary: aide
+    main: ./cmd/aide
+    goos:
+      - linux
+    goarch:
+      - arm64
+    env:
+      - CGO_ENABLED=1
+      - PKG_CONFIG=true
+      - CC=zig cc -target aarch64-linux-musl
+      - CXX=zig c++ -target aarch64-linux-musl
+      - CGO_CFLAGS=-I{{ abs ".cache/libghostty-vt/linux-arm64/include" }} -DGHOSTTY_STATIC
+      - CGO_LDFLAGS={{ abs ".cache/libghostty-vt/linux-arm64/lib/libghostty-vt.a" }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -extldflags=-static
       - -X main.version={{.Version}}
       - -X main.commit={{.ShortCommit}}
       - -X main.date={{.CommitDate}}

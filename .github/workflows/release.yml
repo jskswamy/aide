@@ -35,7 +35,7 @@ jobs:
   goreleaser:
     name: Release
     needs: [test, test-macos, gosec, govulncheck]
-    runs-on: ubuntu-26.04
+    runs-on: macos-15
     permissions:
       contents: write
     steps:
@@ -46,6 +46,18 @@ jobs:
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - uses: actions/cache@v6.1.0
+        with:
+          path: .cache
+          key: libghostty-vt-all-${{ runner.os }}-${{ hashFiles('scripts/build-libghostty-vt.sh') }}
+
+      - name: Build static libghostty-vt for all release targets
+        run: ./scripts/build-libghostty-vt.sh --all
 
       - uses: goreleaser/goreleaser-action@v7.3.0
         with:

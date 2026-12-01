@@ -14,7 +14,7 @@ on:
         default: false
       timeout-minutes:
         type: number
-        default: 10
+        default: 20
 
 jobs:
   test:
@@ -28,9 +28,18 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Install bubblewrap
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install Linux packages
         if: startsWith(inputs.runner, 'ubuntu')
-        run: sudo apt-get update -q && sudo apt-get install -y bubblewrap
+        run: sudo apt-get update -q && sudo apt-get install -y bubblewrap pkg-config
+
+      - uses: actions/cache@v6.1.0
+        with:
+          path: .cache
+          key: libghostty-vt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-libghostty-vt.sh') }}
 
       - name: Run tests
         if: ${{ !inputs.integration && !inputs.coverage }}

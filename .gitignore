@@ -18,6 +18,7 @@
 # Go build output and devshell tool binaries
 bin/
 .gobin/
+.cache/
 /aide
 *.exe
 

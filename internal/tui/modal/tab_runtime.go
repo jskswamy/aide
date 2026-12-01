@@ -1196,7 +1196,11 @@ func (m RuntimeModel) renderOverviewLines(maxW int) []string {
 	// 3. Harness
 	hLine := "Harness: " + nonEmptyStr(effHarness, "unknown")
 	if m.draft.ChangeSet.Harness != "" && m.draft.ChangeSet.Harness != m.draft.Baseline.Harness {
-		hLine += " (! starts fresh conversation)"
+		if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
+			hLine += " (! starts fresh conversation)"
+		} else {
+			hLine += " (transfers conversation)"
+		}
 	} else {
 		hLine += " (resumes conversation)"
 	}
@@ -1281,7 +1285,11 @@ func (m RuntimeModel) renderOverviewDetail(maxW int) []string {
 			avail = strings.Join(availHarnesses, ", ")
 		}
 		line1 = fmt.Sprintf("Active harness: %s  (available: %s)", nonEmptyStr(effHarness, "unknown"), avail)
-		line2 = "Switching harness starts a fresh conversation on restart."
+		if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
+			line2 = "Switching harness starts a fresh conversation (toggle Transfer/Fresh in Harness)."
+		} else {
+			line2 = "Switching harness transfers conversation via handoff (toggle Transfer/Fresh in Harness)."
+		}
 	case 3:
 		untrustedNames, firstSummary := m.overviewUntrustedSummary()
 		if len(untrustedNames) > 0 {
@@ -1607,7 +1615,11 @@ func (m RuntimeModel) buildHarnessItems() []tui.ListItem {
 		case m.draft.Baseline.Harness:
 			badge = "current"
 		case eff:
-			badge = "staged (fresh conversation)"
+			if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
+				badge = "staged (fresh)"
+			} else {
+				badge = "staged (transfer)"
+			}
 		}
 		desc := ""
 		if d, ok := harness.Lookup(name); ok {
@@ -1707,9 +1719,13 @@ func (m RuntimeModel) renderSelectedHarnessDesc(maxW int) []string {
 	if line1 == "" {
 		line1 = "AI coding harness"
 	}
-	line2 := "Switching to another harness starts a fresh conversation on restart."
-	if m.draft != nil && sel.ID == m.draft.Baseline.Harness {
-		line2 = "Currently running harness — conversation continuity is preserved."
+	line2 := "Transfers conversation (" + transferDetailForHarness(sel.ID) + ") — press t to toggle Fresh."
+	if m.draft != nil {
+		if sel.ID == m.draft.Baseline.Harness {
+			line2 = "Currently running harness — conversation continuity is preserved."
+		} else if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
+			line2 = "Starts a fresh conversation on restart — press t to toggle Transfer."
+		}
 	}
 	return m.renderInspectorLines(sel.Title, line1, line2, maxW)
 }

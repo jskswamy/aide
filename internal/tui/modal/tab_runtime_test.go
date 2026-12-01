@@ -159,8 +159,13 @@ func TestRuntimeModelGatewaysHarnessTrustEnvAndSecretRefs(t *testing.T) {
 	if draft.ChangeSet.Harness != "codex" {
 		t.Fatalf("expected Harness=codex, got %q", draft.ChangeSet.Harness)
 	}
+	if !strings.Contains(strings.ToLower(m.View(80, 24)), "transfers conversation") {
+		t.Fatalf("expected transfer status in harness view: %s", m.View(80, 24))
+	}
+	// Toggling 't' switches to fresh conversation.
+	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
 	if !strings.Contains(strings.ToLower(m.View(80, 24)), "fresh conversation") {
-		t.Fatalf("expected fresh conversation warning in harness view: %s", m.View(80, 24))
+		t.Fatalf("expected fresh conversation warning after toggling 't': %s", m.View(80, 24))
 	}
 
 	// 40x12 viewport stability.

@@ -181,6 +181,7 @@ type Host struct {
 	stdoutMu sync.Mutex
 
 	termSignalReceived atomic.Bool
+	termSignal         atomic.Int32
 	outerDisconnected  atomic.Bool
 	epermNotified      atomic.Bool
 }
@@ -427,6 +428,11 @@ func (h *Host) Run(ctx context.Context) error {
 	finalGen.exitMu.Lock()
 	exitCode := finalGen.exitCode
 	finalGen.exitMu.Unlock()
+	if exitCode == 0 {
+		if sig := h.termSignal.Load(); sig > 0 {
+			exitCode = 128 + int(sig)
+		}
+	}
 
 	if !h.termSignalReceived.Load() && !h.outerDisconnected.Load() {
 		h.emitOuter7577(true)
@@ -1514,11 +1520,17 @@ func (h *Host) hostContext() context.Context {
 }
 
 // ValidateRestart performs a dry-run generation preparation for cs without
-// acquiring restartMu, signaling the running child, or mutating Host state.
+// signaling the running child or mutating Host state. It uses a non-blocking
+// restartMu.TryLock so concurrent external restarts never race with modal
+// validation and modal cancellation never deadlocks waiting on restartMu.
 func (h *Host) ValidateRestart(ctx context.Context, cs *session.ChangeSet) error {
 	if h.cfg.PrepareGeneration == nil {
 		return errors.New("sessionhost: PrepareGeneration callback not configured")
 	}
+	if !h.restartMu.TryLock() {
+		return errHostRestarting
+	}
+	defer h.restartMu.Unlock()
 
 	h.stateMu.Lock()
 	prevState := h.sessionState.Clone()
@@ -1943,7 +1955,7 @@ func (h *Host) startSignals() (<-chan os.Signal, chan os.Signal, func()) {
 		return h.cfg.SignalCh, nil, func() {}
 	}
 	ch := make(chan os.Signal, 16)
-	signal.Notify(ch, syscall.SIGWINCH, syscall.SIGTSTP, syscall.SIGCONT, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(ch, syscall.SIGWINCH, syscall.SIGTSTP, syscall.SIGCONT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT)
 	return ch, ch, func() { signal.Stop(ch) }
 }
 
@@ -1975,17 +1987,18 @@ func (h *Host) signalLoop(ctx context.Context, sigCh <-chan os.Signal, rawSigCh 
 				h.ensureRaw()
 				h.handleWinch()
 				h.emitOuter7577(false)
-			case syscall.SIGTERM, syscall.SIGHUP:
+			case syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT:
+				sig := syscall.SIGTERM
+				if typed, ok2 := s.(syscall.Signal); ok2 {
+					sig = typed
+				}
 				h.termSignalReceived.Store(true)
+				h.termSignal.CompareAndSwap(0, int32(sig))
 				h.stateMu.Lock()
 				cur := h.curGen
 				h.stateMu.Unlock()
 				if cur != nil {
-					if sig, ok2 := s.(syscall.Signal); ok2 {
-						h.terminateGen(cur, sig)
-					} else {
-						h.terminateGen(cur, syscall.SIGTERM)
-					}
+					h.terminateGen(cur, sig)
 				}
 			}
 		}

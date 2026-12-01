@@ -259,18 +259,48 @@ func TestDarwinSandbox_Apply_RecreatesMissingDirAndRefusesSymlink(t *testing.T) 
 	}
 	defer func() { _ = res.Close() }()
 
-	profilePath := filepath.Join(missingDir, "sandbox.sb")
+	if len(cmd.Args) < 3 || cmd.Args[0] != "sandbox-exec" || cmd.Args[1] != "-f" {
+		t.Fatalf("unexpected sandbox-exec args: %v", cmd.Args)
+	}
+	profilePath := cmd.Args[2]
+	if filepath.Dir(profilePath) != missingDir || !strings.HasPrefix(filepath.Base(profilePath), "sandbox-") || !strings.HasSuffix(profilePath, ".sb") {
+		t.Fatalf("unexpected profilePath = %q (want %s/sandbox-*.sb)", profilePath, missingDir)
+	}
 	info, err := os.Stat(profilePath)
 	if err != nil {
-		t.Fatalf("expected sandbox.sb to be written in recreated dir: %v", err)
+		t.Fatalf("expected seatbelt profile to be written in recreated dir: %v", err)
 	}
 	if info.Mode().Perm() != 0o600 {
-		t.Errorf("sandbox.sb perm = %04o, want 0600", info.Mode().Perm())
+		t.Errorf("seatbelt profile perm = %04o, want 0600", info.Mode().Perm())
 	}
-	// Verify atomic rename left no leftover temp files.
 	entries, err := os.ReadDir(missingDir)
-	if err != nil || len(entries) != 1 || entries[0].Name() != "sandbox.sb" {
+	if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(profilePath) {
 		t.Fatalf("unexpected entries in %s: %v (err=%v)", missingDir, entries, err)
+	}
+
+	// Second Apply in the same runtimeDir must produce a distinct profile file
+	// without overwriting the first launch's policy (prevents concurrent restart/modal race).
+	cmdOther := exec.Command("/usr/bin/echo", "hi2")
+	policyOther := policy
+	policyOther.Network = NetworkUnrestricted
+	resOther, err := s.Apply(cmdOther, policyOther, missingDir)
+	if err != nil {
+		t.Fatalf("second Apply() failed: %v", err)
+	}
+	defer func() { _ = resOther.Close() }()
+	if cmdOther.Args[2] == profilePath {
+		t.Fatalf("second Apply() reused first profilePath %q", profilePath)
+	}
+	p1Bytes, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatalf("reading first profile: %v", err)
+	}
+	p2Bytes, err := os.ReadFile(cmdOther.Args[2])
+	if err != nil {
+		t.Fatalf("reading second profile: %v", err)
+	}
+	if string(p1Bytes) == string(p2Bytes) {
+		t.Fatal("expected distinct policies for first (NetworkNone) and second (NetworkFull) profiles")
 	}
 
 	// Verify symlink dir is rejected.

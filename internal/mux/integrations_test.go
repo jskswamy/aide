@@ -132,8 +132,8 @@ func TestMux_AllSixInstallStatusRemoveIdempotentAndZeroMarkers(t *testing.T) {
 				if rerr != nil {
 					t.Fatalf("read %s: %v", installRes.Files[0], rerr)
 				}
-				if !strings.Contains(string(raw), "|| aide config") || strings.Contains(string(raw), "aide ui") {
-					t.Errorf("Install(%s) fallback mismatch in %s:\n%s", name, installRes.Files[0], string(raw))
+				if strings.Contains(string(raw), "aide ui") {
+					t.Errorf("Install(%s) contains deprecated aide ui in %s:\n%s", name, installRes.Files[0], string(raw))
 				}
 			}
 
@@ -417,7 +417,12 @@ func TestMux_LiveToolsCheckIfInstalled(t *testing.T) {
 
 	if tmuxBin, err := exec.LookPath("tmux"); err == nil {
 		t.Run("tmux_source_check", func(t *testing.T) {
-			if _, err := Install(MuxTmux, opts); err != nil {
+			tmuxOpts := opts
+			tmuxOpts.MuxConfig = &config.MuxIntegrationConfig{
+				Prefix: "prefix",
+				Keys:   config.KeyBindings{Menu: "A"},
+			}
+			if _, err := Install(MuxTmux, tmuxOpts); err != nil {
 				t.Fatalf("Install(tmux): %v", err)
 			}
 			sockDir, err := os.MkdirTemp("", "tmux-mux-*")
@@ -714,5 +719,101 @@ func TestMux_RexScopeOrderAndResumeActionsFlags(t *testing.T) {
 	}
 	if strings.Contains(noActionsLua, "rex.action(") {
 		t.Errorf("expected rex.action( registrations to be omitted when Actions=false")
+	}
+}
+
+func TestMux_NonRexInstallersZeroDefaultBindingsAndHonorConfiguredKeys(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		muxName      string
+		readPath     func(opts Options, env map[string]string) string
+		forbiddenDef string
+		cfg          config.MuxIntegrationConfig
+		wantSubstr   []string
+	}{
+		{
+			muxName:      MuxHerdr,
+			readPath:     func(_ Options, env map[string]string) string { return env["HERDR_CONFIG_PATH"] },
+			forbiddenDef: "[[keys.command]]",
+			cfg: config.MuxIntegrationConfig{
+				Prefix: "ctrl+a>a",
+				Keys:   config.KeyBindings{Capabilities: "c", Reload: "r"},
+			},
+			wantSubstr: []string{"[[keys.command]]", `key = "ctrl+a>a>c"`, `key = "ctrl+a>a>r"`, "aide restart --pane"},
+		},
+		{
+			muxName:      MuxTmux,
+			readPath:     func(opts Options, _ map[string]string) string { return filepath.Join(opts.ConfigHome, "tmux", "aide.conf") },
+			forbiddenDef: "bind-key",
+			cfg: config.MuxIntegrationConfig{
+				Prefix: "prefix",
+				Keys:   config.KeyBindings{Menu: "m", Reload: "r"},
+			},
+			wantSubstr: []string{"bind-key m display-popup", "bind-key r display-popup", "aide restart --pane"},
+		},
+		{
+			muxName:      MuxWezterm,
+			readPath:     func(_ Options, env map[string]string) string { return filepath.Join(env["WEZTERM_CONFIG_DIR"], "aide.lua") },
+			forbiddenDef: "table.insert(config.keys",
+			cfg: config.MuxIntegrationConfig{
+				Keys: config.KeyBindings{Menu: "ctrl+shift+m"},
+			},
+			wantSubstr: []string{"table.insert(config.keys", `key = "m"`, `mods = "CTRL|SHIFT"`},
+		},
+		{
+			muxName:      MuxZellij,
+			readPath:     func(_ Options, env map[string]string) string { return filepath.Join(env["ZELLIJ_CONFIG_DIR"], "config.kdl") },
+			forbiddenDef: `bind "`,
+			cfg: config.MuxIntegrationConfig{
+				Keys: config.KeyBindings{Menu: "alt+m"},
+			},
+			wantSubstr: []string{`bind "Alt m"`, "floating true"},
+		},
+		{
+			muxName:      MuxKitty,
+			readPath:     func(_ Options, env map[string]string) string { return filepath.Join(env["KITTY_CONFIG_DIRECTORY"], "aide.conf") },
+			forbiddenDef: "map ",
+			cfg: config.MuxIntegrationConfig{
+				Prefix: "ctrl+a>a",
+				Keys:   config.KeyBindings{Capabilities: "c"},
+			},
+			wantSubstr: []string{"map ctrl+a>a>c launch --type=overlay"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.muxName, func(t *testing.T) {
+			t.Parallel()
+			opts, env := isolatedOpts(t)
+
+			// 1. Default install MUST bind zero keys.
+			if _, err := Install(tc.muxName, opts); err != nil {
+				t.Fatalf("default Install(%s): %v", tc.muxName, err)
+			}
+			rawDef, err := os.ReadFile(tc.readPath(opts, env))
+			if err != nil {
+				t.Fatalf("read default %s output: %v", tc.muxName, err)
+			}
+			if strings.Contains(string(rawDef), tc.forbiddenDef) {
+				t.Fatalf("default Install(%s) unexpectedly emitted %q:\n%s", tc.muxName, tc.forbiddenDef, string(rawDef))
+			}
+
+			// 2. Configured install MUST emit native bindings from MuxConfig.
+			cfg := tc.cfg
+			opts.MuxConfig = &cfg
+			if _, err := Install(tc.muxName, opts); err != nil {
+				t.Fatalf("configured Install(%s): %v", tc.muxName, err)
+			}
+			rawCfg, err := os.ReadFile(tc.readPath(opts, env))
+			if err != nil {
+				t.Fatalf("read configured %s output: %v", tc.muxName, err)
+			}
+			for _, want := range tc.wantSubstr {
+				if !strings.Contains(string(rawCfg), want) {
+					t.Errorf("configured Install(%s) missing %q:\n%s", tc.muxName, want, string(rawCfg))
+				}
+			}
+		})
 	}
 }

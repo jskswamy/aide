@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 
-	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -52,9 +50,23 @@ func (d *darwinSandbox) Apply(cmd *exec.Cmd, policy Policy, runtimeDir string) (
 		return ApplyResult{}, fmt.Errorf("checking seatbelt profile dir: %w", statErr)
 	}
 
-	profilePath := filepath.Join(runtimeDir, "sandbox.sb")
-	if err := fsutil.AtomicWrite(profilePath, []byte(profile)); err != nil {
+	// Write each prepared launch to its own unique 0600 Seatbelt profile file
+	// inside runtimeDir so concurrent PrepareGeneration / ValidateRestart calls
+	// can never overwrite another launch's sandbox policy before sandbox-exec
+	// reads it. runtimeDir is owner-only and cleaned up on host exit.
+	f, err := os.CreateTemp(runtimeDir, "sandbox-*.sb")
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("creating seatbelt profile: %w", err)
+	}
+	profilePath := f.Name()
+	if _, err := f.WriteString(profile); err != nil {
+		_ = f.Close()
+		_ = os.Remove(profilePath)
 		return ApplyResult{}, fmt.Errorf("writing seatbelt profile: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(profilePath)
+		return ApplyResult{}, fmt.Errorf("closing seatbelt profile: %w", err)
 	}
 
 	// 3. Rewrite cmd to wrap with sandbox-exec

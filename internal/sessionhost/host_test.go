@@ -2484,3 +2484,143 @@ func TestHost_SyncDiscoveredSessionID_IgnoresStaleGenAndExcludesSavedSibling(t *
 		t.Fatalf("stale Gen 1 scan overwrote Gen 2 HarnessSessionID with %q, want empty", gotID)
 	}
 }
+
+func TestHost_ValidateRestartNonBlockingUnderRestartMu(t *testing.T) {
+	t.Parallel()
+
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open: %v", err)
+	}
+	defer func() { _ = ptmx.Close(); _ = tty.Close() }()
+
+	st := testSessionState(t)
+	h, err := NewHost(Config{
+		OuterStdin:  tty,
+		OuterStdout: tty,
+		Stderr:      io.Discard,
+		Initial: &GenerationSpec{
+			Binary: "/bin/sh",
+			Args:   []string{"/bin/sh", "-c", "exit 0"},
+			State:  st,
+		},
+		PrepareGeneration: func(_ context.Context, _ session.State, _ *session.ChangeSet, _ int) (*GenerationSpec, error) {
+			t.Fatal("PrepareGeneration must not run while restartMu is held")
+			return nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewHost: %v", err)
+	}
+	h.stateMu.Lock()
+	h.curGen = &genHandle{}
+	h.stateMu.Unlock()
+
+	h.restartMu.Lock()
+	defer h.restartMu.Unlock()
+
+	if verr := h.ValidateRestart(context.Background(), &session.ChangeSet{WithCaps: []string{"k8s"}}); !errors.Is(verr, errHostRestarting) {
+		t.Fatalf("ValidateRestart while restartMu held = %v, want errHostRestarting", verr)
+	}
+}
+
+func TestHost_ExternalSIGINTAndSIGQUITCleanupAndExitStatus(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		sig      syscall.Signal
+		wantCode int
+	}{
+		{name: "SIGINT", sig: syscall.SIGINT, wantCode: 128 + int(syscall.SIGINT)},
+		{name: "SIGQUIT", sig: syscall.SIGQUIT, wantCode: 128 + int(syscall.SIGQUIT)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ptmx, tty, err := pty.Open()
+			if err != nil {
+				t.Fatalf("pty.Open: %v", err)
+			}
+			_ = pty.Setsize(ptmx, &pty.Winsize{Rows: 24, Cols: 80})
+
+			var outBuf syncBuffer
+			ready := make(chan struct{})
+			var readyOnce sync.Once
+			drainDone := make(chan struct{})
+			go func() {
+				defer close(drainDone)
+				buf := make([]byte, 4096)
+				for {
+					n, rerr := ptmx.Read(buf)
+					if n > 0 {
+						_, _ = outBuf.Write(buf[:n])
+						if strings.Contains(outBuf.String(), "SIG_CHILD_READY") {
+							readyOnce.Do(func() { close(ready) })
+						}
+					}
+					if rerr != nil {
+						return
+					}
+				}
+			}()
+
+			sigCh := make(chan os.Signal, 4)
+			stateDir, err := os.MkdirTemp("", "sh-sig-*")
+			if err != nil {
+				t.Fatalf("MkdirTemp: %v", err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+			st := testSessionState(t)
+			h, err := NewHost(Config{
+				OuterToken:  "outer-tok-sig-test",
+				OuterStdin:  tty,
+				OuterStdout: tty,
+				Stderr:      io.Discard,
+				HomeDir:     t.TempDir(),
+				StateDir:    stateDir,
+				SignalCh:    sigCh,
+				Initial: &GenerationSpec{
+					Binary: "/bin/sh",
+					Args:   []string{"/bin/sh", "-c", "printf 'SIG_CHILD_READY\\n'; sleep 30"},
+					Env:    []string{"PATH=" + os.Getenv("PATH"), "TERM=xterm-256color"},
+					State:  st,
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewHost: %v", err)
+			}
+
+			errCh := make(chan error, 1)
+			go func() { errCh <- h.Run(context.Background()) }()
+
+			select {
+			case <-ready:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("child did not become ready; out=%q", outBuf.String())
+			}
+
+			sigCh <- tc.sig
+
+			var runErr error
+			select {
+			case runErr = <-errCh:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("Host.Run did not exit after %s", tc.name)
+			}
+			closeTestPTY(ptmx, tty, drainDone)
+
+			var exitErr *ExitError
+			if !errors.As(runErr, &exitErr) || exitErr.Code != tc.wantCode {
+				t.Fatalf("Host.Run error after %s = %v, want ExitError{Code: %d}", tc.name, runErr, tc.wantCode)
+			}
+			if strings.Contains(outBuf.String(), "clear=1") {
+				t.Fatalf("%s must not emit OSC 7577 clear=1; got %q", tc.name, outBuf.String())
+			}
+			ctlDir := filepath.Join(stateDir, "ctl", fmt.Sprintf("%d", os.Getpid()))
+			if _, statErr := os.Stat(ctlDir); !os.IsNotExist(statErr) {
+				t.Errorf("ctl dir %s not cleaned up after %s (err=%v)", ctlDir, tc.name, statErr)
+			}
+		})
+	}
+}

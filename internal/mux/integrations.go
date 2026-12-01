@@ -516,15 +516,33 @@ func herdrConfigCandidates(ro resolvedOpts) []string {
 }
 
 func installHerdr(ro resolvedOpts) (ActionResult, error) {
+	bindings, err := ResolveMuxKeyBindings(MuxHerdr, ro.muxConfig)
+	if err != nil {
+		return ActionResult{}, err
+	}
 	cfgPath := herdrConfigPath(ro)
-	block := strings.Join([]string{
-		"[[keys.command]]",
-		`key = "prefix+a"`,
-		`type = "popup"`,
-		`width = "85%"`,
-		`height = "85%"`,
-		`command = "sh -c 'aide session inspect --pane \"${HERDR_PANE_ID:-$HERDR_PANE}\" || aide config'"`,
-	}, "\n")
+	ordered := muxOrderedBindings(bindings)
+	var block string
+	var instructions string
+	if len(ordered) == 0 {
+		block = "# No keybindings bound by default; configure mux.herdr.prefix and mux.herdr.keys in ~/.config/aide/config.yaml"
+		instructions = fmt.Sprintf("Installed Herdr integration in %s (zero default keybindings; configure mux.herdr.keys to bind shortcuts)", cfgPath)
+	} else {
+		var sections []string
+		for _, b := range ordered {
+			cmd := muxActionShellCommand(b.action, `"${HERDR_PANE_ID:-$HERDR_PANE}"`)
+			sections = append(sections, strings.Join([]string{
+				"[[keys.command]]",
+				fmt.Sprintf("key = %q", b.seq),
+				`type = "popup"`,
+				`width = "85%"`,
+				`height = "85%"`,
+				fmt.Sprintf("command = %q", "sh -c '"+strings.ReplaceAll(cmd, "'", "'\"'\"'")+"'"),
+			}, "\n"))
+		}
+		block = strings.Join(sections, "\n\n")
+		instructions = fmt.Sprintf("Installed %d Herdr popup binding(s) in %s", len(ordered), cfgPath)
+	}
 	if err := upsertFencedBlock(cfgPath, hashBeginMarker, hashEndMarker, block); err != nil {
 		return ActionResult{}, fmt.Errorf("installing herdr integration in %s: %w", cfgPath, err)
 	}
@@ -533,7 +551,7 @@ func installHerdr(ro resolvedOpts) (ActionResult, error) {
 		Action:       "install",
 		Installed:    true,
 		Files:        []string{cfgPath},
-		Instructions: fmt.Sprintf("Installed Herdr popup binding (prefix+a) in %s", cfgPath),
+		Instructions: instructions,
 	}, nil
 }
 
@@ -596,10 +614,20 @@ func tmuxConfCandidates(ro resolvedOpts) []string {
 }
 
 func installTmux(ro resolvedOpts) (ActionResult, error) {
+	bindings, err := ResolveMuxKeyBindings(MuxTmux, ro.muxConfig)
+	if err != nil {
+		return ActionResult{}, err
+	}
 	aideConf := tmuxAideConfPath(ro)
-	aideConfBody := "# Managed by aide mux tmux install\n" +
-		`bind-key A display-popup -E -w 85% -h 85% "aide session inspect --pane '#{pane_id}' || aide config"` + "\n"
-	if err := writeMuxFile(aideConf, aideConfBody); err != nil {
+	ordered := muxOrderedBindings(bindings)
+	var sb strings.Builder
+	sb.WriteString("# Managed by aide mux tmux install\n")
+	if len(ordered) == 0 {
+		sb.WriteString("# No keybindings bound by default; configure mux.tmux.prefix and mux.tmux.keys in ~/.config/aide/config.yaml\n")
+	} else {
+		sb.WriteString(renderTmuxBindings(ordered))
+	}
+	if err := writeMuxFile(aideConf, sb.String()); err != nil {
 		return ActionResult{}, fmt.Errorf("writing %s: %w", aideConf, err)
 	}
 
@@ -609,12 +637,16 @@ func installTmux(ro resolvedOpts) (ActionResult, error) {
 		return ActionResult{}, fmt.Errorf("updating %s: %w", tmuxConf, err)
 	}
 
+	instructions := fmt.Sprintf("Installed tmux integration via %s (zero default keybindings; configure mux.tmux.keys to bind shortcuts, then reload with: tmux source-file %q)", aideConf, tmuxConf)
+	if len(ordered) > 0 {
+		instructions = fmt.Sprintf("Installed %d tmux binding(s) via %s (reload with: tmux source-file %q)", len(ordered), aideConf, tmuxConf)
+	}
 	return ActionResult{
 		Mux:          MuxTmux,
 		Action:       "install",
 		Installed:    true,
 		Files:        []string{aideConf, tmuxConf},
-		Instructions: fmt.Sprintf("Installed tmux binding (<prefix> A) via %s (reload with: tmux source-file %q)", aideConf, tmuxConf),
+		Instructions: instructions,
 	}, nil
 }
 
@@ -678,8 +710,9 @@ func weztermAideLuaPath(ro resolvedOpts) string {
 	return filepath.Join(weztermDir(ro), "aide.lua")
 }
 
-func weztermAideLua() string {
-	return `-- Managed by aide mux wezterm install. Load from wezterm.lua via:
+func weztermAideLua(bindings []muxKeyBinding) string {
+	var sb strings.Builder
+	sb.WriteString(`-- Managed by aide mux wezterm install. Load from wezterm.lua via:
 --   require("aide").apply_to_config(config)
 
 local wezterm = require("wezterm")
@@ -688,9 +721,16 @@ local M = {}
 
 function M.apply_to_config(config)
   config.keys = config.keys or {}
-  table.insert(config.keys, {
-    key = "A",
-    mods = "CTRL|SHIFT",
+`)
+	if len(bindings) == 0 {
+		sb.WriteString("  -- No keybindings bound by default; configure mux.wezterm.keys in ~/.config/aide/config.yaml\n")
+	} else {
+		for _, b := range bindings {
+			key, mods := formatWeztermKey(b.seq)
+			cmdFmt := weztermActionLuaExpr(b.action)
+			fmt.Fprintf(&sb, `  table.insert(config.keys, {
+    key = %q,
+    mods = %q,
     action = wezterm.action_callback(function(window, pane)
       local pane_id = tostring(pane:pane_id())
       window:perform_action(
@@ -698,32 +738,45 @@ function M.apply_to_config(config)
           args = {
             "sh",
             "-c",
-            string.format("WEZTERM_PANE=%q aide session inspect --pane %q || aide config", pane_id, pane_id),
+            %s,
           },
         }),
         pane
       )
     end),
   })
-end
+`, key, mods, cmdFmt)
+		}
+	}
+	sb.WriteString(`end
 
 M.setup = M.apply_to_config
 
 return M
-`
+`)
+	return sb.String()
 }
 
 func installWezterm(ro resolvedOpts) (ActionResult, error) {
+	bindings, err := ResolveMuxKeyBindings(MuxWezterm, ro.muxConfig)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	ordered := muxOrderedBindings(bindings)
 	luaPath := weztermAideLuaPath(ro)
-	if err := writeMuxFile(luaPath, weztermAideLua()); err != nil {
+	if err := writeMuxFile(luaPath, weztermAideLua(ordered)); err != nil {
 		return ActionResult{}, fmt.Errorf("writing %s: %w", luaPath, err)
+	}
+	instructions := fmt.Sprintf("Add to your WezTerm config:\n  require(\"aide\").apply_to_config(config)\nModule written to %s (zero default keybindings; configure mux.wezterm.keys to bind shortcuts)", luaPath)
+	if len(ordered) > 0 {
+		instructions = fmt.Sprintf("Add to your WezTerm config:\n  require(\"aide\").apply_to_config(config)\nModule written to %s (%d binding(s) configured)", luaPath, len(ordered))
 	}
 	return ActionResult{
 		Mux:          MuxWezterm,
 		Action:       "install",
 		Installed:    true,
 		Files:        []string{luaPath},
-		Instructions: fmt.Sprintf("Add to your WezTerm config:\n  require(\"aide\").apply_to_config(config)\nModule written to %s", luaPath),
+		Instructions: instructions,
 	}, nil
 }
 
@@ -804,18 +857,34 @@ func zellijConfigPath(ro resolvedOpts) string {
 }
 
 func installZellij(ro resolvedOpts) (ActionResult, error) {
+	bindings, err := ResolveMuxKeyBindings(MuxZellij, ro.muxConfig)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	ordered := muxOrderedBindings(bindings)
 	cfgPath := zellijConfigPath(ro)
-	block := strings.Join([]string{
-		"keybinds {",
-		`    shared_except "locked" {`,
-		`        bind "Alt a" {`,
-		`            Run "sh" "-c" "aide session inspect --pane \"$ZELLIJ_PANE_ID\" || aide config" {`,
-		`                floating true`,
-		`            }`,
-		`        }`,
-		`    }`,
-		"}",
-	}, "\n")
+	var block string
+	var instructions string
+	if len(ordered) == 0 {
+		block = "// No keybindings bound by default; configure mux.zellij.keys in ~/.config/aide/config.yaml"
+		instructions = fmt.Sprintf("Installed Zellij integration in %s (zero default keybindings; configure mux.zellij.keys to bind shortcuts)", cfgPath)
+	} else {
+		var lines []string
+		lines = append(lines, "keybinds {", `    shared_except "locked" {`)
+		for _, b := range ordered {
+			cmd := muxActionShellCommand(b.action, `"$ZELLIJ_PANE_ID"`)
+			lines = append(lines,
+				fmt.Sprintf("        bind %q {", formatZellijKey(b.seq)),
+				fmt.Sprintf("            Run \"sh\" \"-c\" %q {", cmd),
+				"                floating true",
+				"            }",
+				"        }",
+			)
+		}
+		lines = append(lines, "    }", "}")
+		block = strings.Join(lines, "\n")
+		instructions = fmt.Sprintf("Installed %d Zellij keybind(s) in %s", len(ordered), cfgPath)
+	}
 	if err := upsertFencedBlock(cfgPath, slashBeginMarker, slashEndMarker, block); err != nil {
 		return ActionResult{}, fmt.Errorf("installing zellij integration in %s: %w", cfgPath, err)
 	}
@@ -824,7 +893,7 @@ func installZellij(ro resolvedOpts) (ActionResult, error) {
 		Action:       "install",
 		Installed:    true,
 		Files:        []string{cfgPath},
-		Instructions: fmt.Sprintf("Installed Zellij keybind (Alt+a) in %s", cfgPath),
+		Instructions: instructions,
 	}, nil
 }
 
@@ -900,22 +969,39 @@ func kittyConfPath(ro resolvedOpts) string {
 }
 
 func installKitty(ro resolvedOpts) (ActionResult, error) {
+	bindings, err := ResolveMuxKeyBindings(MuxKitty, ro.muxConfig)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	ordered := muxOrderedBindings(bindings)
 	aideConf := kittyAideConfPath(ro)
-	aideBody := "# Managed by aide mux kitty install\n" +
-		`map ctrl+shift+a launch --type=overlay sh -c 'aide session inspect --pane "$KITTY_WINDOW_ID" || aide config'` + "\n"
-	if err := writeMuxFile(aideConf, aideBody); err != nil {
+	var sb strings.Builder
+	sb.WriteString("# Managed by aide mux kitty install\n")
+	if len(ordered) == 0 {
+		sb.WriteString("# No keybindings bound by default; configure mux.kitty.prefix and mux.kitty.keys in ~/.config/aide/config.yaml\n")
+	} else {
+		for _, b := range ordered {
+			cmd := muxActionShellCommand(b.action, `"$KITTY_WINDOW_ID"`)
+			fmt.Fprintf(&sb, "map %s launch --type=overlay sh -c '%s'\n", b.seq, strings.ReplaceAll(cmd, "'", "'\"'\"'"))
+		}
+	}
+	if err := writeMuxFile(aideConf, sb.String()); err != nil {
 		return ActionResult{}, fmt.Errorf("writing %s: %w", aideConf, err)
 	}
 	kittyConf := kittyConfPath(ro)
 	if err := upsertFencedBlock(kittyConf, hashBeginMarker, hashEndMarker, "include aide.conf"); err != nil {
 		return ActionResult{}, fmt.Errorf("updating %s: %w", kittyConf, err)
 	}
+	instructions := fmt.Sprintf("Installed Kitty integration in %s and included from %s (zero default keybindings; configure mux.kitty.keys to bind shortcuts)", aideConf, kittyConf)
+	if len(ordered) > 0 {
+		instructions = fmt.Sprintf("Installed %d Kitty overlay mapping(s) in %s and included from %s", len(ordered), aideConf, kittyConf)
+	}
 	return ActionResult{
 		Mux:          MuxKitty,
 		Action:       "install",
 		Installed:    true,
 		Files:        []string{aideConf, kittyConf},
-		Instructions: fmt.Sprintf("Installed Kitty overlay mapping (ctrl+shift+a) in %s and included from %s", aideConf, kittyConf),
+		Instructions: instructions,
 	}, nil
 }
 
@@ -980,6 +1066,177 @@ func statusKitty(ro resolvedOpts) (ActionResult, error) {
 		Installed: hasAide && hasInclude,
 		Files:     files,
 	}, nil
+}
+
+type muxKeyBinding struct {
+	action string
+	seq    string
+}
+
+func muxOrderedBindings(bindings map[string]string) []muxKeyBinding {
+	var out []muxKeyBinding
+	for _, action := range muxActionOrder {
+		if seq, ok := bindings[action]; ok && seq != "" {
+			out = append(out, muxKeyBinding{action: action, seq: seq})
+		}
+	}
+	return out
+}
+
+func muxActionShellCommand(action, paneExpr string) string {
+	switch action {
+	case "reload":
+		return fmt.Sprintf("aide restart --pane %s", paneExpr)
+	case "config":
+		return "aide config"
+	case "capabilities":
+		return fmt.Sprintf("aide session inspect --pane %s || aide config capabilities", paneExpr)
+	case "sandbox":
+		return fmt.Sprintf("aide session inspect --pane %s || aide config sandbox", paneExpr)
+	case "gateway":
+		return fmt.Sprintf("aide session inspect --pane %s || aide config gateways", paneExpr)
+	case "diagnostics":
+		return fmt.Sprintf("aide session inspect --pane %s || aide config doctor", paneExpr)
+	default:
+		return fmt.Sprintf("aide session inspect --pane %s || aide config", paneExpr)
+	}
+}
+
+func weztermActionLuaExpr(action string) string {
+	switch action {
+	case "reload":
+		return `string.format("WEZTERM_PANE=%q aide restart --pane %q", pane_id, pane_id)`
+	case "config":
+		return `"aide config"`
+	case "capabilities":
+		return `string.format("WEZTERM_PANE=%q aide session inspect --pane %q || aide config capabilities", pane_id, pane_id)`
+	case "sandbox":
+		return `string.format("WEZTERM_PANE=%q aide session inspect --pane %q || aide config sandbox", pane_id, pane_id)`
+	case "gateway":
+		return `string.format("WEZTERM_PANE=%q aide session inspect --pane %q || aide config gateways", pane_id, pane_id)`
+	case "diagnostics":
+		return `string.format("WEZTERM_PANE=%q aide session inspect --pane %q || aide config doctor", pane_id, pane_id)`
+	default:
+		return `string.format("WEZTERM_PANE=%q aide session inspect --pane %q || aide config", pane_id, pane_id)`
+	}
+}
+
+func renderTmuxBindings(bindings []muxKeyBinding) string {
+	var sb strings.Builder
+	emittedSwitches := make(map[string]bool)
+	for _, b := range bindings {
+		cmd := muxActionShellCommand(b.action, `'#{pane_id}'`)
+		parts := strings.Split(b.seq, ">")
+		switch len(parts) {
+		case 1:
+			fmt.Fprintf(&sb, "bind-key -n %s display-popup -E -w 85%% -h 85%% %q\n", formatTmuxKey(parts[0]), cmd)
+		default:
+			// Support 2-level ("prefix>a", "ctrl+a>c") and deeper chords ("ctrl+a>a>c")
+			// via dedicated tmux key tables so existing root/prefix shortcuts stay intact.
+			curTable := "root"
+			for idx := 0; idx < len(parts)-1; idx++ {
+				seg := strings.TrimSpace(parts[idx])
+				if idx == 0 && strings.EqualFold(seg, "prefix") {
+					curTable = "prefix"
+					continue
+				}
+				nextTable := "aide"
+				if idx < len(parts)-2 {
+					nextTable = fmt.Sprintf("aide-%d", idx)
+				}
+				keyTok := formatTmuxKey(seg)
+				switchKey := curTable + "|" + keyTok + "|" + nextTable
+				if !emittedSwitches[switchKey] {
+					emittedSwitches[switchKey] = true
+					fmt.Fprintf(&sb, "bind-key -T %s %s switch-client -T %s\n", curTable, keyTok, nextTable)
+				}
+				curTable = nextTable
+			}
+			leaf := formatTmuxKey(strings.TrimSpace(parts[len(parts)-1]))
+			if curTable == "prefix" {
+				fmt.Fprintf(&sb, "bind-key %s display-popup -E -w 85%% -h 85%% %q\n", leaf, cmd)
+			} else {
+				fmt.Fprintf(&sb, "bind-key -T %s %s display-popup -E -w 85%% -h 85%% %q\n", curTable, leaf, cmd)
+			}
+		}
+	}
+	return sb.String()
+}
+
+func formatTmuxKey(tok string) string {
+	parts := strings.Split(strings.TrimSpace(tok), "+")
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	var prefix strings.Builder
+	for _, mod := range parts[:len(parts)-1] {
+		switch strings.ToLower(strings.TrimSpace(mod)) {
+		case "ctrl", "control":
+			prefix.WriteString("C-")
+		case "alt", "meta", "opt":
+			prefix.WriteString("M-")
+		case "shift":
+			prefix.WriteString("S-")
+		}
+	}
+	return prefix.String() + strings.TrimSpace(parts[len(parts)-1])
+}
+
+func formatWeztermKey(seq string) (key, mods string) {
+	// WezTerm key bindings take a single key + mods string; for chords take the leaf segment.
+	parts := strings.Split(seq, ">")
+	leaf := strings.TrimSpace(parts[len(parts)-1])
+	segs := strings.Split(leaf, "+")
+	if len(segs) == 1 {
+		// If a chord had a prefix like "ctrl+a>c" and bare leaf "c", inherit prefix modifiers.
+		if len(parts) > 1 {
+			prev := strings.Split(strings.TrimSpace(parts[0]), "+")
+			if len(prev) > 1 {
+				segs = slices.Concat(prev[:len(prev)-1], []string{leaf})
+			}
+		}
+	}
+	var modList []string
+	for _, mod := range segs[:len(segs)-1] {
+		switch strings.ToLower(strings.TrimSpace(mod)) {
+		case "ctrl", "control":
+			modList = append(modList, "CTRL")
+		case "alt", "meta", "opt":
+			modList = append(modList, "ALT")
+		case "shift":
+			modList = append(modList, "SHIFT")
+		case "cmd", "super":
+			modList = append(modList, "SUPER")
+		}
+	}
+	return strings.TrimSpace(segs[len(segs)-1]), strings.Join(modList, "|")
+}
+
+func formatZellijKey(seq string) string {
+	parts := strings.Split(seq, ">")
+	leaf := strings.TrimSpace(parts[len(parts)-1])
+	segs := strings.Split(leaf, "+")
+	if len(segs) == 1 && len(parts) > 1 {
+		prev := strings.Split(strings.TrimSpace(parts[0]), "+")
+		if len(prev) > 1 {
+			segs = slices.Concat(prev[:len(prev)-1], []string{leaf})
+		}
+	}
+	var out []string
+	for _, mod := range segs[:len(segs)-1] {
+		switch strings.ToLower(strings.TrimSpace(mod)) {
+		case "ctrl", "control":
+			out = append(out, "Ctrl")
+		case "alt", "meta", "opt":
+			out = append(out, "Alt")
+		case "shift":
+			out = append(out, "Shift")
+		case "cmd", "super":
+			out = append(out, "Super")
+		}
+	}
+	out = append(out, strings.TrimSpace(segs[len(segs)-1]))
+	return strings.Join(out, " ")
 }
 
 // --- File & Fenced-Block Helpers ---

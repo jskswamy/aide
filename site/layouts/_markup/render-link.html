@@ -1,0 +1,20 @@
+{{- /*
+  The guides link to each other as other.md#anchor so the links work on GitHub.
+  1. A destination with a scheme, or a bare #fragment, is left unchanged.
+  2. A published guide (listed in data/docs.yaml) becomes its page on this site.
+  3. Any other relative path points at the file on GitHub.
+*/ -}}
+{{- $u := urls.Parse .Destination -}}
+{{- $dest := .Destination -}}
+{{- if and (not $u.Scheme) (not (hasPrefix .Destination "#")) -}}
+  {{- $published := false -}}
+  {{- range hugo.Data.docs.groups }}{{ range .pages }}{{ if eq .file $u.Path }}{{ $published = true }}{{ end }}{{ end }}{{ end -}}
+  {{- $frag := "" }}{{ with $u.Fragment }}{{ $frag = printf "#%s" . }}{{ end -}}
+  {{- if $published -}}
+    {{- $dest = printf "%s%s" (relURL (printf "docs/%s/" (strings.TrimSuffix ".md" $u.Path))) $frag -}}
+  {{- else -}}
+    {{- $dest = printf "%s/blob/main/%s%s" site.Params.repo (path.Join "docs" $u.Path) $frag -}}
+  {{- end -}}
+{{- end -}}
+<a href="{{ $dest }}"{{ with .Title }} title="{{ . }}"{{ end }}>{{ .Text }}</a>
+{{- /**/ -}}

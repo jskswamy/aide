@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en">
+<head>
+{{ partial "head.html" . }}
+<title>{{ block "title" . }}{{ site.Title }}{{ end }}</title>
+</head>
+<body class="{{ .Kind }}">
+{{ block "main" . }}{{ end }}
+</body>
+</html>

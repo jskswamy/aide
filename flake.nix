@@ -163,6 +163,9 @@
           };
         };
 
+        # Hugo only, so the website workflow does not build Go or Zig.
+        devShells.site = pkgs.mkShell { buildInputs = [ pkgs.hugo ]; };
+
         devShells.default = pkgs.mkShell {
           buildInputs = [
             go
@@ -175,6 +178,7 @@
             pkgs.gitleaks
             pkgs.yq-go
             stable.pre-commit
+            pkgs.hugo
           ];
 
           shellHook = ''

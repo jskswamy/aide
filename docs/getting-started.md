@@ -9,11 +9,18 @@ If one agent is on PATH with its API key in the environment, `aide` launches it 
 
 ```
 $ aide
-Detected agent: claude (/usr/local/bin/claude)
-No config file found. Launching with environment credentials.
+🔧 aide · default (🤖 claude → /usr/local/bin/claude (dir: ~/.claude))
+   📁 default_context (default)
+
+   🛡 sandbox: primary (Seatbelt), network outbound only, code-only
 ```
 
-If multiple agents are on PATH, aide cannot pick automatically. Use `--agent`:
+The launch uses the built-in `default` profile, which aide creates on first
+run. On Linux the sandbox line reads `primary (Landlock ABI N)`.
+
+If several agents are on PATH, an interactive terminal lists them and asks
+which one the `default` profile should use. In a script aide picks one
+without asking. To choose for a single launch, use `--agent`:
 
 ```
 $ aide --agent codex
@@ -89,31 +96,21 @@ agent: claude
 
 Add secrets, environment variables, and profiles by editing the file directly.
 
-## Empty-State Experience
+## Folders with No Matching Profile
 
-The first time you run `aide` in a folder that has no matching profile configured,
-aide detects the gap and guides you through fixing it rather than failing silently.
-
-In a TTY you see:
+When no profile's `match:` rules cover the current folder, aide uses the
+built-in `default` profile. It always exists and it uses each agent's own
+config directory (`~/.claude`, `~/.codex` and so on).
 
 ```
-aide: no profile matches this folder.
+$ aide
+🔧 aide · default (🤖 claude → /usr/local/bin/claude (dir: ~/.claude))
+   📁 default_context (default)
 
-What do you want to do?
-  [1] Bind this folder to an existing profile
-  [2] Create a new profile for this folder
-  [3] Launch once with an existing profile (don't save)
-  [c] Cancel
-
-Choose [1]:
+   🛡 sandbox: primary (Seatbelt), network outbound only, code-only
 ```
 
-Pick `[2]` to create a new profile - aide walks you through naming it, picking
-an agent (auto-detected if you have only one supported agent on PATH), optionally
-binding a secret store, and attaching the current folder.
-
-If you already have a profile (say `work`) and want this folder to also resolve
-to it, pick `[1]`, or run directly:
+To make this folder resolve to a profile you already have (say `work`), bind it:
 
 ```
 aide profile bind work
@@ -123,16 +120,12 @@ By default `bind` matches by git remote URL when the folder is a git repo with
 an `origin` remote - so the same profile resolves correctly for any worktree
 or fresh checkout of the same repo.
 
-In non-interactive mode (CI, scripts) aide prints concrete next-command hints:
+Other ways to change what an unmatched folder gets:
 
 ```
-aide: no profile matches this folder, and no default_profile is configured.
-
-To proceed, run one of:
-  aide profile bind <name>            # attach this folder to existing profile
-  aide profile create [name]          # create a new profile for this folder
-  aide use <name> -- <agent-args>     # launch once without persisting
-  aide profile set-default <name>     # use a fallback for unmatched folders
+aide profile create [name]          # create a new profile for this folder
+aide use <name> -- <agent-args>     # launch once without persisting
+aide profile set-default <name>     # use another profile for unmatched folders
 ```
 
 ## Using a Gateway

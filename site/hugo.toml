@@ -1,0 +1,88 @@
+baseURL = "https://jskswamy.github.io/aide/"
+title = "aide"
+locale = "en"
+disableKinds = ["taxonomy", "term", "RSS", "section"]
+
+[params]
+repo = "https://github.com/jskswamy/aide"
+installCommand = "curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | sh"
+
+[markup.goldmark.parser]
+# GitHub-style heading IDs, so the other.md#anchor links in the guides resolve.
+autoHeadingIDType = "github"
+
+[markup.highlight]
+noClasses = false
+
+# Every page under /docs/ uses the layouts in layouts/docs/.
+[[cascade]]
+type = "docs"
+[cascade.target]
+path = "/docs/**"
+
+# Declaring any mount removes Hugo's defaults, so the five default mounts are
+# restated here.
+[[module.mounts]]
+source = "content"
+target = "content"
+[[module.mounts]]
+source = "layouts"
+target = "layouts"
+[[module.mounts]]
+source = "assets"
+target = "assets"
+[[module.mounts]]
+source = "static"
+target = "static"
+[[module.mounts]]
+source = "data"
+target = "data"
+
+# The published guides, one mount per file. Keep this list in step with
+# data/docs.yaml; site/check.sh fails when they differ. Nothing else under
+# docs/ is published.
+[[module.mounts]]
+source = "../docs/install.md"
+target = "content/docs/install.md"
+[[module.mounts]]
+source = "../docs/getting-started.md"
+target = "content/docs/getting-started.md"
+[[module.mounts]]
+source = "../docs/profiles.md"
+target = "content/docs/profiles.md"
+[[module.mounts]]
+source = "../docs/gateways.md"
+target = "content/docs/gateways.md"
+[[module.mounts]]
+source = "../docs/sandbox.md"
+target = "content/docs/sandbox.md"
+[[module.mounts]]
+source = "../docs/capabilities.md"
+target = "content/docs/capabilities.md"
+[[module.mounts]]
+source = "../docs/secrets.md"
+target = "content/docs/secrets.md"
+[[module.mounts]]
+source = "../docs/environment.md"
+target = "content/docs/environment.md"
+[[module.mounts]]
+source = "../docs/provisioning.md"
+target = "content/docs/provisioning.md"
+[[module.mounts]]
+source = "../docs/sessions.md"
+target = "content/docs/sessions.md"
+[[module.mounts]]
+source = "../docs/deployment.md"
+target = "content/docs/deployment.md"
+[[module.mounts]]
+source = "../docs/skillshare.md"
+target = "content/docs/skillshare.md"
+[[module.mounts]]
+source = "../docs/multiplexers.md"
+target = "content/docs/multiplexers.md"
+[[module.mounts]]
+source = "../docs/cli-reference.md"
+target = "content/docs/cli-reference.md"
+[[module.mounts]]
+source = "../docs/configuration.md"
+target = "content/docs/configuration.md"

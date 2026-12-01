@@ -1,0 +1,34 @@
+{{- /*
+  One homepage terminal. Call it with a dict:
+    id       scene id in data/scenes.yaml (required)
+    page     the calling page
+    title    text in the terminal's header
+    cls      "bad" or "good": a without-aide or with-aide terminal
+    verdict  header text shown once the scene has finished
+    rows     minimum height of the screen, for example "17em"
+    auto     true for the hero, which plays alone and has no replay button
+
+  The finished scene is written into the page, so a reader without
+  JavaScript, a crawler or a screen reader gets the full text. The steps
+  follow as JSON; assets/js/scenes.js reads them and retypes the scene.
+  The screen is a pre element, so the minifier keeps the spaces that indent
+  and align the output. No white space may sit between the lines.
+*/ -}}
+{{- $steps := index hugo.Data.scenes .id -}}
+{{- $cls := .cls -}}
+{{- $modal := false -}}
+{{- range $steps }}{{ if isset . "modal" }}{{ $modal = true }}{{ end }}{{ end -}}
+<div class="term done{{ with $cls }} {{ . }}{{ end }}" data-scene="{{ .id }}"{{ if .auto }} data-auto{{ end }}{{ with .rows }} style="--rows: {{ . }}"{{ end }}><header><i></i><i></i><i></i> {{ .title }}{{ with .verdict }} <span class="verdict {{ if eq $cls "bad" }}err{{ else }}ok{{ end }}">{{ . }}</span>{{ end }}</header><pre class="screen">
+{{- range $steps -}}
+  {{- if isset . "cmd" -}}<span class="l"><span class="p">$ </span><span>{{ .cmd }}</span></span>
+  {{- else if .cap -}}<span class="l capl">{{ .cap }}</span>
+  {{- else if .key -}}<span class="l"><span class="key">{{ .key }}</span></span>
+  {{- else if isset . "out" -}}<span class="l{{ with .cls }} {{ . }}{{ end }}">{{ .out }}</span>
+  {{- end -}}
+{{- end -}}
+</pre>
+{{- if $modal }}
+<div class="modal"><div class="tabs"><span class="on">Permissions</span><span>Runtime</span><span>Usage</span><span>Sessions</span></div>
+  <div class="body"><div><span class="err">denied</span>  ~/.docker/config.json</div><div><span class="key">Tab</span>  stage capability: <span class="ok">docker</span></div><div><span class="key">y</span>  confirm and restart</div></div></div>
+{{- end }}
+<script type="application/json">{{ $steps | jsonify | safeJS }}</script></div>

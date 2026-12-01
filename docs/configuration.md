@@ -249,7 +249,6 @@ hooks:
   pre_tool:
     - command: "rtk hook {agent}"
       matcher: shell   # optional: "shell" → agent-native name (e.g. Bash)
-      timeout: 30      # optional: seconds; 0 = driver default
 ```
 
 The `{agent}` template variable is replaced with the resolved agent name for each profile. Reconciled by `aide sync`. See [Hooks](#hooks) below.
@@ -365,9 +364,9 @@ profile files (`<name>.config.toml`). Only the names are read, never
 values or `experimental_bearer_token`; names of process essentials
 (`PATH`, `HOME`, ...) and `AIDE_*` are ignored. A missing file
 declares nothing. When the Codex home being launched has an
-unreadable or invalid file, the launch prints `aide: note:
-<dir>/config.toml is not valid TOML (line N): custom model provider
-keys it names are not scrubbed from the shell` and continues. To
+unreadable or invalid file, the launch prints
+`aide: note: <dir>/config.toml is not valid TOML (line N): custom model
+provider keys it names are not scrubbed from the shell` and continues. To
 inject such a key, bind it with a custom `credentials:` entry
 (`env: [CORP_LLM_KEY]`, `agents: [codex]`). Limits: a project's
 `.codex/config.toml` and Codex homes outside these are not read; list
@@ -564,7 +563,7 @@ lists the marked gateways (URL, store and key name, never a value) and
 `none (use <agent>'s own login)`, with nothing preselected and no
 secret decrypted. Then it asks whether to apply the choice "Just this
 once", "Always in this repo" (when the repository has an `origin`), or
-"Always in profile <name>". A read-only config directory falls back to
+"Always in profile `<name>`". A read-only config directory falls back to
 "Just this once" with a notice.
 
 #### Exit code 78

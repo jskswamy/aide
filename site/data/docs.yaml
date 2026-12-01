@@ -1,0 +1,24 @@
+groups:
+  - name: Start
+    pages:
+      - { file: install.md, title: Install }
+      - { file: getting-started.md, title: Getting started }
+  - name: Guides
+    pages:
+      - { file: profiles.md, title: Profiles }
+      - { file: gateways.md, title: Gateways }
+      - { file: sandbox.md, title: Sandbox }
+      - { file: capabilities.md, title: Capabilities }
+      - { file: secrets.md, title: Secrets }
+      - { file: environment.md, title: Environment variables }
+      - { file: provisioning.md, title: Provisioning }
+      - { file: sessions.md, title: Sessions }
+      - { file: deployment.md, title: Deployment }
+  - name: Integrations
+    pages:
+      - { file: skillshare.md, title: Skillshare }
+      - { file: multiplexers.md, title: Terminal multiplexers }
+  - name: Reference
+    pages:
+      - { file: cli-reference.md, title: CLI reference }
+      - { file: configuration.md, title: Configuration }

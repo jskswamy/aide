@@ -1,0 +1,11 @@
+{{ define "title" }}Page not found · {{ site.Title }}{{ end }}
+{{ define "main" }}
+{{ partial "topbar.html" . }}
+<div class="wrap">
+  <section class="hero">
+    <div class="eyebrow">404</div>
+    <h1>Page <em>not found.</em></h1>
+    <p class="lede">Nothing lives at this address. Go to the <a href="{{ "" | relURL }}">homepage</a> or read <a href="{{ "docs/getting-started/" | relURL }}">Getting started</a>.</p>
+  </section>
+</div>
+{{ end }}

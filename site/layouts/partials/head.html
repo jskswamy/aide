@@ -1,0 +1,13 @@
+{{- /* Everything in <head> except <title>, which each layout sets in baseof. */ -}}
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{- /* Link-preview title and description. A guide takes its title from data/docs.yaml. */}}
+{{- $title := site.Title }}
+{{- with .File }}{{ $name := .LogicalName }}{{ range hugo.Data.docs.groups }}{{ range .pages }}{{ if eq .file $name }}{{ $title = printf "%s · %s" .title site.Title }}{{ end }}{{ end }}{{ end }}{{ end }}
+<link rel="icon" type="image/svg+xml" href="{{ "favicon.svg" | relURL }}">
+<meta property="og:title" content="{{ $title }}">
+<meta property="og:description" content="One command. The right agent, credentials and sandbox for every project.">
+{{- /* Sets the theme before first paint: the saved choice, else the system setting. */}}
+<script>(function(){var t;try{t=localStorage.getItem('aide-theme')}catch(e){}document.documentElement.dataset.theme=t==='light'||t==='dark'?t:matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'})()</script>
+{{ with resources.Get "css/site.css" | minify | fingerprint }}<link rel="stylesheet" href="{{ .RelPermalink }}">{{ end }}
+{{ with resources.Get "js/site.js" | minify | fingerprint }}<script defer src="{{ .RelPermalink }}"></script>{{ end }}

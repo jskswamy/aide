@@ -1,0 +1,5 @@
+<header class="top">
+  <a class="logo" href="{{ "" | relURL }}">aide</a><span class="tag">{{ if eq .Type "docs" }}docs{{ end }}</span>
+  <a{{ if eq .Type "docs" }} class="on"{{ end }} href="{{ "docs/getting-started/" | relURL }}">Docs</a><a href="{{ "docs/capabilities/" | relURL }}">Capabilities</a><a href="{{ site.Params.repo }}">GitHub</a>
+  <button id="theme" type="button">light / dark</button>
+</header>

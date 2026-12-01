@@ -28,7 +28,7 @@ The sandbox remains deny-default. Capabilities punch precise holes in it.
 
 ## Built-in Capabilities
 
-aide ships with 34 built-in capabilities (33 active plus retired `git-remote`) covering cloud providers, containers,
+aide ships with 35 built-in capabilities (34 active plus retired `git-remote`) covering cloud providers, containers,
 orchestration, infrastructure tools, language runtimes, developer tools,
 terminal multiplexers, and network access.
 

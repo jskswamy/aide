@@ -53,3 +53,8 @@ CLAUDE.md
 
 # bd gate lock
 .beads.gate.lock
+
+# Website build output (Hugo)
+site/public/
+site/resources/
+site/.hugo_build.lock

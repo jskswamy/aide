@@ -1,0 +1,59 @@
+name: Site
+
+on:
+  pull_request:
+    paths:
+      - site/**
+      - docs/*.md
+      - README.md
+      - internal/harness/harness.go
+      - flake.nix
+      - flake.lock
+      - .github/workflows/site.yml
+  workflow_dispatch:
+  # enable at launch
+  # release:
+  #   types: [published]
+
+permissions:
+  contents: read
+
+# One Pages deployment at a time; a running deployment is not cancelled.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: cachix/install-nix-action@v32.1.0
+
+      # Hugo comes from the flake, so flake.lock is the only version pin.
+      - name: Build site
+        run: nix develop .#site --command hugo --source site --minify
+
+      - name: Check built site
+        run: nix develop .#site --command site/check.sh
+
+      - uses: actions/upload-pages-artifact@v5.0.0
+        with:
+          path: site/public
+
+  deploy:
+    name: Deploy
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5.0.1

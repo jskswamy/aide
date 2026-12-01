@@ -1,0 +1,7 @@
+<aside class="toc">
+{{- /* Levels 2 to 3, Hugo's default range. A page with no sections gets an empty column. */ -}}
+{{- if strings.Contains .TableOfContents "<li" }}
+  <h4>On this page</h4>
+  {{ .TableOfContents }}
+{{- end }}
+</aside>

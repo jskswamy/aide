@@ -1,0 +1,40 @@
+{{- /*
+  The guides have no front matter. Title, group and order come from
+  data/docs.yaml, matched on the file name. $flat is every listed guide that
+  exists, in order; $at is this page's place in it.
+*/ -}}
+{{- define "title" -}}
+{{- $file := .File.LogicalName -}}
+{{- range hugo.Data.docs.groups }}{{ range .pages }}{{ if eq .file $file }}{{ .title }}{{ end }}{{ end }}{{ end }} · {{ site.Title -}}
+{{- end -}}
+{{ define "main" }}
+{{- $file := .File.LogicalName -}}
+{{- $flat := slice -}}
+{{- $at := -1 -}}
+{{- range hugo.Data.docs.groups }}{{ $group := .name }}{{ range .pages }}{{ $entry := . }}
+  {{- with site.GetPage (printf "/docs/%s" (strings.TrimSuffix ".md" .file)) }}
+    {{- if eq $entry.file $file }}{{ $at = len $flat }}{{ end }}
+    {{- $flat = $flat | append (dict "title" $entry.title "group" $group "url" .RelPermalink) }}
+  {{- end }}
+{{- end }}{{ end -}}
+{{- $here := index $flat $at -}}
+{{ partial "topbar.html" . }}
+<div class="layout">
+  {{- /* Below 900px the sidebar is hidden and this block takes its place. */}}
+  <details class="docnav">
+    <summary>{{ $here.group }} / {{ $here.title }}</summary>
+    {{ partial "sidebar.html" . }}
+  </details>
+  {{ partial "sidebar.html" . }}
+  <article>
+    <div class="crumb">{{ $here.group }} / {{ $here.title }}</div>
+    {{ .Content }}
+    <div class="pager">
+      {{- if gt $at 0 }}{{ with index $flat (sub $at 1) }}<a href="{{ .url }}"><small>Previous</small><span>{{ .title }}</span></a>{{ end }}{{ else }}<span></span>{{ end }}
+      {{- if lt (add $at 1) (len $flat) }}{{ with index $flat (add $at 1) }}<a href="{{ .url }}"><small>Next</small><span>{{ .title }}</span></a>{{ end }}{{ end }}
+    </div>
+    <div class="meta"><a href="{{ site.Params.repo }}/edit/main/docs/{{ $file }}">Edit this page on GitHub</a></div>
+  </article>
+  {{ partial "toc.html" . }}
+</div>
+{{ end }}

@@ -4,6 +4,16 @@
 [![Security](https://github.com/jskswamy/aide/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/jskswamy/aide/actions/workflows/security.yml)
 [![Release](https://img.shields.io/github/v/release/jskswamy/aide)](https://github.com/jskswamy/aide/releases/latest)
 
+**One command. The right agent, credentials and sandbox for every project.**
+
+- **Profiles** - Stop rewiring your shell every time you change directory.
+- **Gateways** - Company proxy, hosted service, local model. One place to say which.
+- **Sandbox** - Stop babysitting your agent.
+
+Website and documentation: [jskswamy.github.io/aide](https://jskswamy.github.io/aide/)
+
+---
+
 Stop babysitting your agent.
 
 One command. Any agent. Sandboxed, reproducible, macOS and Linux.
@@ -42,10 +52,13 @@ aide    # agent launches sandboxed automatically
 ```
 
 ```
-🔧 aide · work (claude)
-   📁 github.com/acme/api
-   🛡 sandbox: network outbound, code-only
+🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude))
+   📁 remote match: github.com/acme/*
+
+   🛡 sandbox: primary (Seatbelt), network outbound only, code-only
 ```
+
+On Linux the tier reads `primary (Landlock ABI N)`.
 
 Code-only mode. Your agent can read your code, run tests, hit the network - but it physically cannot touch your SSH keys, cloud credentials, or browser data. 13 guards active out of the box (across 14 built-in guards: 9 always-on including `aide-control`, 4 default including `multiplexer`, plus 1 opt-in `ssh`) - zero configuration. See [docs/sandbox.md](docs/sandbox.md) for the full list.
 
@@ -58,14 +71,21 @@ aide --with docker,k8s,gcp  # debug cloud infra too
 ```
 
 ```
-🔧 aide · work (claude)
-   📁 github.com/acme/api
-   🛡 sandbox: network outbound
-      ✓ docker     ~/.docker/config.json
-      ✓ k8s        ~/.kube/config (KUBECONFIG)
-      ✓ gcp        ~/.config/gcloud
+🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude))
+   📁 remote match: github.com/acme/*
 
-      ⚠ credentials exposed: GOOGLE_APPLICATION_CREDENTIALS
+   📦 env: 🔧 CLOUDSDK_CONFIG                ← gcp
+           🔧 DOCKER_CONFIG                  ← docker
+           🔧 DOCKER_HOST                    ← docker
+           🔧 GCLOUD_PROJECT                 ← gcp
+           🔧 GOOGLE_APPLICATION_CREDENTIALS ← gcp  ⚠ credential
+           🔧 GOOGLE_CLOUD_PROJECT           ← gcp
+           🔧 KUBECONFIG                     ← k8s
+
+   🛡 sandbox: primary (Seatbelt), network outbound only
+     ✓ docker     ~/.docker  ← --with
+     ✓ k8s        ~/.kube  ← --with
+     ✓ gcp        ~/.config/gcloud  ← --with
 ```
 
 Each capability unlocks only the access that tool needs. Docker gets registry creds. Kubernetes gets kubeconfig. GCP gets gcloud auth. Everything else stays locked. Some capabilities also have to expose a credential as an environment variable rather than a scoped file path - aide flags those explicitly (see the ⚠ above) so you know what the agent can see.
@@ -80,10 +100,12 @@ aide cap never-allow --env PRODUCTION_DB_PASSWORD
 Now no capability - not even `k8s` - can ever read your production kubeconfig. `never-allow` paths are appended to the sandbox's own deny list, so this is enforced by the OS sandbox's deny-wins semantics, not just aide's own resolution logic - a capability that tries to grant broader access still can't override it. (On Linux, this holds under the bubblewrap backend; the Landlock backend can't deny a single file nested inside an already-granted directory - see [docs/capabilities.md](docs/capabilities.md#never_allow-the-hard-ceiling) for the platform-specific workaround.) The agent sees your dev and staging clusters but production is a hard wall:
 
 ```
-🔧 aide · work (claude)
-   🛡 sandbox: network outbound
-      ✓ k8s        ~/.kube/dev-config, ~/.kube/staging-config
-      ✗ denied     ~/.kube/prod-config (never-allow)
+🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude))
+   📁 remote match: github.com/acme/*
+
+   🛡 sandbox: primary (Seatbelt), network outbound only
+     ✓ k8s        ~/.kube  ← --with
+     ✗ denied    /Users/you/.kube/prod-config (never-allow)
 ```
 
 **Make it permanent for a project:**
@@ -109,7 +131,7 @@ aide cap create k8s-dev --extends k8s --deny ~/.kube/prod-config
 aide --with k8s-dev,docker    # dev clusters only, production blocked
 ```
 
-34 built-in capabilities (33 active plus retired `git-remote`): `aws`, `gcp`, `azure`, `docker`, `k8s`, `helm`, `terraform`, `vault`, `ssh`, `npm`, `go`, `rust`, `python`, `ruby`, `java`, `github`, `gpg`, `gpu`, `terminal-browser`, 6 opt-in multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`), and more. Or define your own.
+35 built-in capabilities (34 active plus retired `git-remote`): `aws`, `gcp`, `azure`, `docker`, `k8s`, `helm`, `terraform`, `vault`, `ssh`, `npm`, `go`, `rust`, `python`, `ruby`, `java`, `github`, `gpg`, `gpu`, `terminal-browser`, 6 opt-in multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`), and more. Or define your own.
 
 ### Unified UX - one command, any agent
 
@@ -205,34 +227,10 @@ Config and encrypted secrets live in git. Clone your config on a new machine and
 ## Quick Start
 
 ```bash
-# Install latest release (macOS and Linux)
 curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | sh
-
-# Install to a specific directory
-curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | sudo INSTALL_DIR=/usr/local/bin sh
-
-# Install a specific version
-curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=v0.1.0 sh
-
-# Install from source
-go install github.com/jskswamy/aide/cmd/aide@latest
-
-# Or build locally (requires Zig 0.17.1 + CGO_ENABLED=1 for libghostty-vt, or use nix develop)
-git clone https://github.com/jskswamy/aide.git
-cd aide && make build   # Builds static libghostty-vt via Zig and compiles ./bin/aide
 ```
 
-Prebuilt release binaries are static zero-dependency archives (no Zig or C runtime required). Five commands to know:
-
-```bash
-aide                        # Resolve profile and launch the agent (sandboxed)
-aide config                 # Open the 5-area standalone configuration dashboard
-aide --resume               # Resume the latest session for this directory
-aide --with k8s,docker      # Enable capabilities for this session
-aide cap list               # See all available capabilities
-```
-
-No config file required. If one agent exists on PATH with its API key in the environment, `aide` launches it sandboxed - zero setup.
+Other install methods, verifying the install, the first commands and upgrading are in [docs/install.md](docs/install.md).
 
 ### Passing args to your agent
 

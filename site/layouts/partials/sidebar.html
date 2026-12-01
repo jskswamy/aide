@@ -1,0 +1,11 @@
+{{- /* The guides in data/docs.yaml order. A guide is listed once its file exists. */ -}}
+{{- $current := .File.LogicalName -}}
+<nav class="sidebar" aria-label="Documentation">
+{{- range hugo.Data.docs.groups }}
+  <h4>{{ .name }}</h4>
+  {{- range .pages }}{{ $title := .title }}{{ $file := .file }}
+  {{- with site.GetPage (printf "/docs/%s" (strings.TrimSuffix ".md" .file)) }}
+  <a href="{{ .RelPermalink }}"{{ if eq $file $current }} class="on" aria-current="page"{{ end }}>{{ $title }}</a>
+  {{- end }}{{ end }}
+{{- end }}
+</nav>

@@ -2675,7 +2675,7 @@ gateway_choice:
 		t.Fatalf("claude gen2 did not start")
 	}
 
-	// Part B: Harness switch flags fresh conversation and launches codex without claude's SID.
+	// Part B: Harness switch transfers conversation by default and launches codex without claude's SID.
 	if _, serr, code := env.runAide(t, env.Root, "session", "stage", "--pid", pidStr, "--agent", "codex"); code != 0 {
 		t.Fatalf("stage --agent codex failed (%d): %s", code, serr)
 	}
@@ -2692,9 +2692,9 @@ gateway_choice:
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[enterB:]))
-		return strings.Contains(plain, "codex") && (strings.Contains(plain, "fresh") || strings.Contains(plain, "new"))
+		return strings.Contains(plain, "codex") && strings.Contains(plain, "transfers conversation")
 	}) {
-		t.Fatalf("harness switch gate did not flag fresh conversation:\n%s", stripANSI(sess.Snapshot()))
+		t.Fatalf("harness switch gate did not show conversation transfer:\n%s", stripANSI(sess.Snapshot()))
 	}
 	restartBOff := sess.SnapshotLen()
 	_ = sess.WriteBytes([]byte("y\r"))
@@ -2721,6 +2721,9 @@ gateway_choice:
 
 	xGens := parseStubLogGenerations(t, codexLog)
 	if len(xGens) != 1 || slices.Contains(xGens[0].Args, sid1) {
-		t.Errorf("codex should start fresh without claude SID %q; got %+v", sid1, xGens)
+		t.Errorf("codex should launch without claude SID %q; got %+v", sid1, xGens)
+	}
+	if len(xGens) == 1 && !strings.Contains(strings.Join(xGens[0].Args, " "), "handoff-") {
+		t.Errorf("codex default harness switch missing catch-up handoff prompt arg; args=%v", xGens[0].Args)
 	}
 }

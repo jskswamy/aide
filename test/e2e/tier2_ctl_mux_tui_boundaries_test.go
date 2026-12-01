@@ -1331,6 +1331,7 @@ func TestTier2_F29_HarnessSwitchFlagsFreshConversationInGate(t *testing.T) {
 	}
 	waitForCtlMeta(t, env, sess.cmd.Process.Pid, 5*time.Second)
 
+	// Default harness switch transfers conversation via initial catch-up prompt.
 	_, stderr, code := env.runAide(t, env.Root,
 		"session", "stage", "--pid", fmt.Sprintf("%d", sess.cmd.Process.Pid), "--agent", "codex")
 	if code != 0 {
@@ -1343,9 +1344,37 @@ func TestTier2_F29_HarnessSwitchFlagsFreshConversationInGate(t *testing.T) {
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return strings.Contains(plain, "codex") && (strings.Contains(plain, "fresh") || strings.Contains(plain, "new"))
+		return strings.Contains(plain, "codex") && strings.Contains(plain, "transfers conversation")
 	}) {
-		t.Errorf("confirmation gate did not flag fresh conversation on harness switch:\n%s", stripANSI(sess.Snapshot()))
+		t.Errorf("confirmation gate did not show conversation transfer on default harness switch:\n%s", stripANSI(sess.Snapshot()))
+	}
+
+	_ = sess.WriteBytes([]byte{0x1B})
+	time.Sleep(100 * time.Millisecond)
+	_ = sess.WriteBytes([]byte{0x1B})
+
+	// Explicit --transfer fresh flags fresh conversation in the confirmation gate.
+	_, stderr, code = env.runAide(t, env.Root,
+		"session", "stage", "--pid", fmt.Sprintf("%d", sess.cmd.Process.Pid), "--agent", "codex", "--transfer", "fresh")
+	if code != 0 {
+		t.Fatalf("stage --agent codex --transfer fresh failed (%d): %s", code, stderr)
+	}
+
+	modal2Off := sess.SnapshotLen()
+	_ = sess.WriteBytes([]byte{0x1D})
+	_, _ = sess.WaitForOutputAfter("\x1b[?1049h", modal2Off, 5*time.Second)
+	enterFresh := sess.SnapshotLen()
+	_ = sess.WriteBytes([]byte("\r"))
+
+	if !waitForCondition(5*time.Second, func() bool {
+		snap := sess.Snapshot()
+		if len(snap) <= enterFresh {
+			return false
+		}
+		plain := strings.ToLower(stripANSI(snap[enterFresh:]))
+		return strings.Contains(plain, "codex") && strings.Contains(plain, "fresh conversation")
+	}) {
+		t.Errorf("confirmation gate did not flag fresh conversation with --transfer fresh:\n%s", stripANSI(sess.Snapshot()))
 	}
 
 	_ = sess.WriteBytes([]byte{0x1B})

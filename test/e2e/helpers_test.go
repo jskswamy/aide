@@ -719,8 +719,9 @@ func (s *ptySession) WaitForOutputAfter(substr string, startOffset int, timeout 
 
 func (s *ptySession) WaitForRestartMarker(restartOff int, marker string, timeout time.Duration) (string, bool) {
 	deadline := time.Now().Add(timeout)
-	const banner = "Restarting "
-	snap, ok := s.WaitForOutputAfter(banner, restartOff, timeout)
+	// Matches both same-harness ("↻ Restarting ...") and harness-switch ("↻ Switching ...") banners.
+	const bannerPrefix = "↻ "
+	snap, ok := s.WaitForOutputAfter(bannerPrefix, restartOff, timeout)
 	if !ok {
 		return snap, false
 	}
@@ -731,11 +732,11 @@ func (s *ptySession) WaitForRestartMarker(restartOff int, marker string, timeout
 	if clamped > len(snap) {
 		clamped = len(snap)
 	}
-	relIdx := strings.Index(snap[clamped:], banner)
+	relIdx := strings.Index(snap[clamped:], bannerPrefix)
 	if relIdx < 0 {
 		return snap, false
 	}
-	afterBannerOff := clamped + relIdx + len(banner)
+	afterBannerOff := clamped + relIdx + len(bannerPrefix)
 	rem := time.Until(deadline)
 	if rem < 0 {
 		rem = 0

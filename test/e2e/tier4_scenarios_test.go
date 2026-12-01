@@ -1058,9 +1058,9 @@ gateway_choice:
 		t.Fatalf("claude gen2 did not start")
 	}
 
-	// Harness switch -> flags fresh conversation.
-	if _, serr, code := env.runAide(t, env.Root, "session", "stage", "--pid", pidStr, "--agent", "codex"); code != 0 {
-		t.Fatalf("stage --agent codex failed (%d): %s", code, serr)
+	// Harness switch with --transfer fresh -> flags fresh conversation and skips handoff prompt.
+	if _, serr, code := env.runAide(t, env.Root, "session", "stage", "--pid", pidStr, "--agent", "codex", "--transfer", "fresh"); code != 0 {
+		t.Fatalf("stage --agent codex --transfer fresh failed (%d): %s", code, serr)
 	}
 	_ = sess.WriteBytes([]byte{0x1D})
 	if !waitForCondition(5*time.Second, func() bool {
@@ -1105,6 +1105,9 @@ gateway_choice:
 	xGens := parseStubLogGenerations(t, codexLog)
 	if len(xGens) != 1 || slices.Contains(xGens[0].Args, sid) {
 		t.Errorf("codex did not start fresh without claude SID %q: %+v", sid, xGens)
+	}
+	if len(xGens) == 1 && strings.Contains(strings.Join(xGens[0].Args, " "), "handoff-") {
+		t.Errorf("codex --transfer fresh unexpectedly received handoff prompt arg: %v", xGens[0].Args)
 	}
 }
 

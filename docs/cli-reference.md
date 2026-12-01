@@ -1822,6 +1822,7 @@ open the centered mid-session modal to review and confirm staged changes.
 | `--reguard <guards>` | Default guards to re-enable |
 | `--gateway <name\|none>` | LLM gateway name (or `'none'`) |
 | `--agent <name>` | Target agent/harness name (alias `--harness`) |
+| `--transfer <mode>` | Conversation handling on harness switch: `transfer` (carry scrubbed context) or `fresh` (start blank); requires `--harness` / `--agent`; defaults to `preferences.harness_switch` (`transfer`) |
 | `--auto-approve` | Enable or disable agent auto-approve (`--auto-approve=true\|false`) |
 | `--scope <scope>` | Where changes apply: `session`, `project`, or `profile` |
 | `--open-tui` | Open the in-session centered modal to review staged changes |

@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/provision"
+	"github.com/jskswamy/aide/internal/session"
 )
 
 func TestHookListEmpty(t *testing.T) {
@@ -181,5 +183,119 @@ func TestRenderHookTableWithHooks(t *testing.T) {
 	}
 	if !strings.Contains(s, "✓") {
 		t.Errorf("expected managed ✓ in output: %s", s)
+	}
+}
+
+func TestHookSessionTrack_WritesRuntimeSessionID(t *testing.T) {
+	rtDir := t.TempDir()
+	t.Setenv("AIDE_RUNTIME_DIR", rtDir)
+	t.Setenv("AIDE_SESSION_ID", "")
+
+	for _, event := range []string{
+		`{"session_id":"claude-abc-123","source":"startup","hook_event_name":"SessionStart"}`,
+		`{"session_id":"claude-clear-456","source":"clear","cwd":"/repo"}`,
+		`{"session_id":"claude-fork-789","source":"fork"}`,
+	} {
+		cmd := hookSessionTrackCmd()
+		cmd.SetIn(strings.NewReader(event))
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("Execute() error = %v", err)
+		}
+	}
+
+	p := filepath.Join(rtDir, "session_id")
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("reading session_id: %v", err)
+	}
+	if strings.TrimSpace(string(data)) != "claude-fork-789" {
+		t.Errorf("session_id = %q, want claude-fork-789", string(data))
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("session_id mode = %04o, want 0600", perm)
+	}
+}
+
+func TestHookSessionTrack_UpdatesExistingSessionFileBestEffort(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	rtDir := t.TempDir()
+	t.Setenv("AIDE_RUNTIME_DIR", rtDir)
+
+	store, err := session.DefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := session.NewState(time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.CWD = "/repo"
+	st.ProjectRoot = "/repo"
+	st.Harness = "claude"
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIDE_SESSION_ID", st.AideSessionID)
+
+	cmd := hookSessionTrackCmd()
+	cmd.SetIn(strings.NewReader(`{"session_id":"new-claude-sid"}`))
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	reloaded, err := store.Load(st.AideSessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.HarnessSessionID != "new-claude-sid" {
+		t.Errorf("HarnessSessionID = %q, want new-claude-sid", reloaded.HarnessSessionID)
+	}
+}
+
+func TestHookSessionTrack_NoOpsSafely(t *testing.T) {
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	// Use a bogus XDG_CONFIG_HOME to prove config.yaml is never loaded.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "nonexistent-cfg"))
+	t.Setenv("AIDE_SESSION_ID", "")
+
+	cases := []struct {
+		name  string
+		rtDir string
+		stdin string
+	}{
+		{"unset runtime dir", "", `{"session_id":"abc"}`},
+		{"missing runtime dir", missingDir, `{"session_id":"abc"}`},
+		{"empty stdin", t.TempDir(), ""},
+		{"invalid json", t.TempDir(), "{not-json"},
+		{"missing session_id", t.TempDir(), `{"source":"startup"}`},
+		{"path traversal", t.TempDir(), `{"session_id":"../evil"}`},
+		{"backslash traversal", t.TempDir(), `{"session_id":"a\\b"}`},
+		{"leading dash", t.TempDir(), `{"session_id":"--help"}`},
+		{"control char", t.TempDir(), "{\"session_id\":\"a\nb\"}"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AIDE_RUNTIME_DIR", tc.rtDir)
+			cmd := hookSessionTrackCmd()
+			cmd.SetIn(strings.NewReader(tc.stdin))
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("expected nil error, got %v", err)
+			}
+			if tc.rtDir != "" && tc.rtDir != missingDir {
+				if _, err := os.Stat(filepath.Join(tc.rtDir, "session_id")); !os.IsNotExist(err) {
+					t.Errorf("unexpected session_id file written for %s", tc.name)
+				}
+			}
+			if _, err := os.Stat(missingDir); !os.IsNotExist(err) {
+				t.Errorf("missingDir should not have been created")
+			}
+		})
 	}
 }

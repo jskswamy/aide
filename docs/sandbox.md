@@ -30,7 +30,7 @@ aide reads those capabilities and produces a sandbox profile that grants Docker 
 
 ## On by Default
 
-If no `sandbox:` block appears in your config, aide applies a default policy automatically. With 11 guards active out of the box (see [Guard inventory](#guard-inventory) below for the full list), the sandbox covers filesystem, network, credentials, cloud providers, toolchains, and common development tools.
+If no `sandbox:` block appears in your config, aide applies a default policy automatically. With 13 guards active out of the box (9 always-on and 4 default across 14 built-in guards; see [Guard inventory](#guard-inventory) below), the sandbox covers filesystem, network, credentials, cloud providers, toolchains, aide control state, terminal multiplexers, and common development tools.
 
 Run `aide status` to see what is active for the current profile.
 
@@ -209,21 +209,27 @@ aide --ignore-project-config
 
 When aide itself modifies `.aide.yaml` (via `aide cap enable`, `aide sandbox allow`, etc.), it auto-re-trusts the file if the previous version was trusted.
 
+Trust is keyed on the file's canonical parent directory path and contents (a symlinked `.aide.yaml` is keyed on its own location, never via its target). When `.aide.yaml` is absent at launch, bubblewrap does not create a placeholder file on the host (keeping `git status` clean); any newly created or modified `.aide.yaml` is caught by `internal/trust` SHA-256 verification before launch or hot restart. When a symlinked `.aide.yaml` sits inside a writable ancestor such as `projectRoot`, bubblewrap binds the resolved target read-only and emits a warning on stderr because bubblewrap cannot prevent unlinking the symlink itself (`internal/trust` still catches replacement).
+
 ## Under the Hood
 
 Capabilities are the user-facing concept, but under the hood aide translates them into **guards** - small, composable policy modules that each protect a specific resource. Guards are the low-level mechanism that generates the actual sandbox profile.
 
 ### Guard inventory
 
-aide ships with 13 built-in guards across three tiers:
+aide ships with 14 built-in guards across three tiers (13 active out of the box):
 
-**Always guards** (8) - cannot be disabled, form the baseline policy:
+**Always guards** (9) - cannot be disabled, form the baseline policy:
 
-`base`, `system-runtime`, `network`, `filesystem`, `git-integration`, `keychain`, `node-toolchain`, `nix-toolchain`
+`base`, `system-runtime`, `network`, `aide-control`, `filesystem`, `git-integration`, `keychain`, `node-toolchain`, `nix-toolchain`
 
-**Default guards** (3) - active out of the box, can be disabled with `unguard`:
+- `aide-control` protects aide's own control, trust, and config state against tampering from inside the sandbox: full read+write deny on `$XDG_STATE_HOME/aide` (`~/.local/state/aide`, holding `ctl/<pid>/`, `runtime/`, `ui-bridge.key`, `sessions/`, `preferences.json`) and `$XDG_CONFIG_HOME/aide/secrets`; write-only deny on `$XDG_DATA_HOME/aide` (`~/.local/share/aide`), `$XDG_CONFIG_HOME/aide`, `<projectRoot>/.aide.yaml`, and `<mainWorktree>/.aide.yaml`. (`filesystem` no longer grants write access to `~/.local/share/aide`.)
 
-`project-secrets`, `dev-credentials`, `aide-secrets`
+**Default guards** (4) - active out of the box, can be disabled with `unguard`:
+
+`project-secrets`, `dev-credentials`, `aide-secrets`, `multiplexer`
+
+- `multiplexer` isolates parent terminal multiplexers by blocking Unix control sockets, `$XDG_RUNTIME_DIR` globs, state directories, and control environment variables across **Rex** (`rex`), **Herdr** (`herdr`), **tmux** (`tmux`), **WezTerm** (`wezterm`), **Zellij** (`zellij`), and **Kitty** (`kitty`). Enable the corresponding opt-in capability (`--with rex`, etc.) only when you explicitly want out-of-sandbox multiplexer access. When `bivouac` is active without `--with herdr`, `multiplexer` keeps `~/.local/state/herdr/client` (saved-machine metadata) writable while blocking `herdr` multiplexer control sockets and state.
 
 **Opt-in guards** (1) - not active by default; enabled automatically when a capability that needs it is active (the `ssh` capability):
 
@@ -261,7 +267,13 @@ aide sandbox network unrestricted
 
 # Revert sandbox config for the profile to defaults
 aide sandbox reset
+
+# Save a change and hot-restart a matching active session (with confirmation)
+aide sandbox allow ~/shared-docs --write --restart
+aide sandbox network outbound --restart
 ```
+
+`aide sandbox allow`, `aide sandbox deny`, and `aide sandbox network` (as well as `aide cap enable|disable` and `aide gateway use`) accept `--restart`, `--ui-bridge-stdin`, and target flags (`--pid`, `--pane`, `--rex-block`, `--cwd`) to hot-restart an active session after saving. Confirmation proof runs before mutating config, and a failed apply rolls back config and trust snapshots.
 
 ## Platform Details
 
@@ -289,10 +301,20 @@ When neither is available, aide logs `aide: warning: OS-level sandboxing unavail
 ### Linux vs macOS differences
 
 - **Filesystem**: macOS Seatbelt enforces per-subpath rules including glob patterns. Landlock enforces directory- and file-level allow rules without native deny rules: aide enforces a deny nested inside a **read-only** grant by splitting that directory grant into per-entry file-read grants at launch while keeping directory listing (`LANDLOCK_ACCESS_FS_READ_DIR`) on the split tree (denied file contents are unreadable, though directory entry names under the split tree remain listable, and entries created inside a split directory after launch are not readable until the next launch), whereas a deny nested inside a **writable** grant (such as the project directory) cannot be enforced by Landlock; bubblewrap enforces both. See the `never_allow` platform note in [docs/capabilities.md](capabilities.md#never_allow-the-hard-ceiling).
-- **Network**: Both enforce mode (outbound / none / unrestricted). Port allow/deny lists require Landlock ABI ≥ 4 on Linux; all ports apply on earlier kernels.
+- **`/run` narrowing and `WriteDenied` separation**: On Linux, `linuxSystemWritable` includes only `/dev`, `/dev/pts`, and `/dev/shm` and excludes blanket `/run` (explicitly mounting `/run/systemd/resolve` read-only for DNS) so `/run/user/<uid>/` multiplexer and session sockets are never exposed by default. For `WriteDenied` paths (`.aide.yaml`, `~/.config/aide`, `~/.local/share/aide`), `bwrap` mounts existing write-denied files and covered directories read-only (`--ro-bind-try`) and re-binds strict agent-vouched writable descendants (such as `~/.config/aide/claude`) afterward, whereas Landlock marks write-denied paths inside a writable ancestor `# not enforced` in `aide sandbox test`.
+- **Network and Unix sockets**: Both enforce mode (outbound / none / unrestricted). Port allow/deny lists require Landlock ABI ≥ 4 on Linux; all ports apply on earlier kernels. Abstract Unix sockets (`unix:@...`, such as `KITTY_LISTEN_ON=unix:@...`) live in the kernel network namespace rather than the filesystem and require `network: none` (`--unshare-net` under `bwrap`) to block. For filesystem pathname Unix sockets (`multiplexer` guard), macOS Seatbelt and Linux `bwrap` block `connect(AF_UNIX)` at the kernel/namespace layer; Linux Landlock (ABI ≤ 5) blocks `open`/`readdir` on multiplexer socket and state directories (paired with `envscrub` stripping multiplexer env vars), while `aide`'s own `api.sock` enforces `SO_PEERCRED` peer-PID ancestry rejection unconditionally.
+- **Per-generation `memfd` and Seatbelt profile lifecycle**: On Linux, policy and seccomp `memfd`s (`ApplyResult.ExtraFiles`) are tracked per generation and closed immediately after child launch (`ApplyResult.Close()`), avoiding fd leaks across `sessionhost` hot restarts. On macOS, generated Seatbelt profiles (`sandbox.sb`, secret-free) are written atomically to `$XDG_STATE_HOME/aide/runtime/aide-<pid>/` (`0700` dir, `0600` file, shielded from OS temp-dir reaping and denied to agents by `aide-control`), recreated/verified before each hot-restart generation, and removed on exit, signals, or next-launch stale cleanup.
 - **Subprocess containment**: macOS Seatbelt denies `process-exec` directly in the profile. Linux additionally layers seccomp BPF plus a PID namespace to block subprocess spawning (`clone`/`fork`/`vfork`/`clone3`) when a profile doesn't allow subprocesses.
 - **GPU**: device nodes are reachable under Landlock but not under the bwrap fallback, which mounts a fresh `/dev`. The `gpu` capability adds the sysfs and driver-registry reads GPU libraries need on Linux, and two Metal/IOSurface rules on macOS. See [GPU](capabilities.md#gpu).
 - **Diagnostics**: `aide sandbox test` on Linux prints a human-readable profile; on macOS it prints the raw `.sb` file.
+
+## Control API and Restart Security
+
+Interactive `sessionhost` runs expose a daemonless per-instance control endpoint at `$XDG_STATE_HOME/aide/ctl/<pid>/{meta.json,api.sock}` (`0600` files in a `0700` directory) protected by three independent layers:
+
+1. **`aide-control` guard**: always-on, non-unguardable read+write deny on `$XDG_STATE_HOME/aide` (covering `ctl/<pid>/`, `runtime/`, `ui-bridge.key`, `sessions/`, `preferences.json`) and write-deny on aide config/trust/`.aide.yaml` paths.
+2. **Kernel peer-PID ancestry rejection**: every `api.sock` connection verifies `peerUID == os.Getuid()` and walks the OS parent-PID chain via `LOCAL_PEERPID`/`LOCAL_PEERCRED` (macOS) or `SO_PEERCRED` + `/proc/<pid>/stat` (Linux), returning `403 Forbidden` if `peerPID == aidePID`, `aidePID` is an ancestor, or PID lookup fails (enforced even with `sandbox: false`).
+3. **`ui-bridge.key` HMAC confirmation proof**: `POST /v1/apply` requires `HMAC-SHA256(ui-bridge.key, "<aidePID>:<changeSetHash>")` supplied via `--ui-bridge-stdin` or an interactive `[y/N]` prompt on a separate TTY. Non-TTY or same-TTY callers without `--ui-bridge-stdin` exit with code `78` (`EX_CONFIG`).
 
 ## Debugging
 

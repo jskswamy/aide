@@ -39,7 +39,7 @@ func ProfileDir(home, goos, profile string) string {
 // or mkdir the link's target. profiles/, the dir and tee/ must each be
 // missing or a real directory, and the dir must sit under home.
 func CheckProfileDir(home, goos, dir string) error {
-	if !strings.HasPrefix(dir, filepath.Join(home)+string(filepath.Separator)) {
+	if !strings.HasPrefix(dir, filepath.Clean(home)+string(filepath.Separator)) {
 		return fmt.Errorf("rtk profile dir %s is not under %s", dir, home)
 	}
 	for _, p := range []string{filepath.Join(DataDir(home, goos), "profiles"), dir, filepath.Join(dir, "tee")} {

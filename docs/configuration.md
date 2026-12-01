@@ -58,6 +58,26 @@ preferences:
   show_info: true
   info_style: compact
   info_detail: normal
+  prefix: "ctrl+b"
+  bindings:
+    menu: "m"
+    capabilities: "c"
+    sandbox: "s"
+    gateway: "g"
+    diagnostics: "d"
+    reload: "r"
+    config: "u"
+  tui_key: "ctrl+]"
+  reload_key: "ctrl+\\"
+
+mux:
+  rex:
+    enabled: true
+    resume: true
+    actions: true
+    prefix: "ctrl+a>a"
+    keys:
+      reload: "r"
 ```
 
 ```yaml
@@ -122,7 +142,7 @@ auto_approve: true
 
 The `agents:` block in `config.yaml` maps names to binaries. The agent name is the map key. `binary:` is the executable name or absolute path; if omitted, aide uses the agent name as the binary. Agents are binary definitions only. Credentials and environment variables belong on profiles.
 
-Known agents that aide detects automatically on `PATH`: `claude`, `codex`, `aider`, `goose`, `amp`, `gemini`, `copilot`, `cursor-agent`.
+Known agents that aide detects automatically on `PATH`: `agy`, `aider`, `amp`, `claude`, `codex`, `copilot`, `cursor-agent`, `gemini`, `goose`, `omp`, `opencode`, `pi`. (`hermes` is also recognized for hook provisioning.)
 
 ```yaml
 # ~/.config/aide/config.yaml
@@ -144,7 +164,8 @@ The `icon` field (optional) sets a Unicode symbol displayed alongside the agent 
 
 - `default_profile:` (string) - Fallback profile name when no profile match rules apply (defaults to `"default"`).
 - `agents:` (map) - Agent binary definitions.
-- `preferences:` (map) - Startup banner display settings (see [Preferences](#preferences)).
+- `preferences:` (map) - Startup banner display, mid-session prefix/hotkey bindings, and launch preferences (see [Preferences](#preferences)).
+- `mux:` (map) - Terminal multiplexer integration settings keyed by multiplexer name (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`) (see [Multiplexer Integrations](#multiplexer-integrations-mux)).
 - `statusline:` (map) - Configures the `aide statusline claude` renderer. Controls module order, per-module icons, state strings, and disabled state. Field-by-field merge with the project override; `order` is replaced wholesale when set in the project.
 
 ```yaml
@@ -269,7 +290,8 @@ not `--clean-env` is set:
   `GCLOUD_PROJECT`, and the Azure default-credential variables
   (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET`,
   `AZURE_CLIENT_CERTIFICATE_PATH`, `AZURE_FEDERATED_TOKEN_FILE`, ...);
-- aide's own secret material: `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE`;
+- aide's own secret material and terminal resume protocol token: `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE`, and `OSC7577_TOKEN` (`OSC7577_TOKEN` is pinned unconditionally and cannot be re-admitted by any capability, `env:`, or `clean_env: false`);
+- parent terminal multiplexer control variables (`REX_*`, `HERDR_*`, `TMUX*`, `WEZTERM_*`, `ZELLIJ*`, `KITTY_*`), unless the corresponding opt-in multiplexer capability (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, or `kitty`) is active;
 - names you list in `scrub_env:`;
 - every agent config-dir redirect (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
   `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`,
@@ -400,7 +422,7 @@ credentials:
   is accepted as a legacy alias). `agents:` matches the agent an `agents:`
   entry runs (`my-claude` with `binary: claude` is `claude`).
 - A binding cannot set `PATH`, `HOME` and other process essentials,
-  `AIDE_*`, `SOPS_AGE_KEY*`, or an agent config-dir variable such as
+  `AIDE_*`, `SOPS_AGE_KEY*`, `OSC7577_TOKEN`, or an agent config-dir variable such as
   `CLAUDE_CONFIG_DIR`.
 - A launch decrypts only the stores of the bindings it injects. Other
   profiles' bindings never are: a profile without a key does not
@@ -793,7 +815,7 @@ Each file in `~/.config/aide/profiles/<name>.yaml` defines one profile (the file
 - `gateways:` (map, optional): LLM gateways and the harnesses they serve. Manage them with `aide gateway`; see [Gateways](#gateways).
 - `gateway_choice:` (map, optional): per harness, the gateway a launch uses, or `none` for the harness's own login. Set with `aide gateway use`; see [Choosing a gateway](#choosing-a-gateway-no-silent-billing-changes).
 - `icon:` (string, optional): Unicode symbol displayed alongside the profile name in the banner and `aide prompt` output.
-- `config_dir_name:` (string, optional): names the profile's native agent config dirs. Driver derives the agent's config-dir env var (e.g. `CLAUDE_CONFIG_DIR=~/.claude-<name>`) and injects it at launch + sync + adopt + list. Avoids hand-rolling per-agent env vars. See [Provisioning § Profile interaction](provisioning.md#profile-interaction) and [Profiles](profiles.md).
+- `config_dir_name:` (string, optional): names the profile's native agent config dirs (validated against `[a-zA-Z0-9_-]{1,64}`, or empty to clear back to profile default). Driver derives the agent's config-dir env var (e.g. `CLAUDE_CONFIG_DIR=~/.claude-<name>`) and injects it at launch + sync + adopt + list. Avoids hand-rolling per-agent env vars. See [Provisioning § Profile interaction](provisioning.md#profile-interaction) and [Profiles](profiles.md).
 - `config_dir:` (string, optional): override the derived `~/.<agent>-<name>` path with an explicit absolute or HOME-rooted path for every agent.
 - `config_dirs:` (map, optional): per-agent config dir, e.g. `{claude: ~/.claude-work}`; needs `config_dir_name:` as well.
 - `plugins:` / `mcp_servers:` (per-profile overrides, optional): mapping with `extra:` / `exclude:` / `only:` deltas applied on top of the global set in `provisioning.yaml`. See [Provisioning](provisioning.md).
@@ -823,15 +845,53 @@ sandbox:
 
 ## Preferences
 
-The top-level `preferences:` block controls the startup display.
+The top-level `preferences:` block controls the startup display and mid-session keybindings.
 
 - `show_info:` (bool, default `true`). Show the startup banner before launching the agent.
 - `info_style:` (`compact` | `boxed` | `clean`, default `compact`). Banner style.
 - `info_detail:` (`normal` | `detailed`, default `normal`). Banner verbosity.
 - `yolo:` (bool, optional). Global default for yolo mode. Profile-level and project-level `yolo:` override this.
 - `prompt_gateway:` (bool, default `false`). Include the active harness's gateway choice (`⇄<gw>`, `⇄login`, or `⇄?` when unset; omitted on harnesses without gateway support) in `aide prompt`. Computed passively from config and repository preferences without decrypting secret stores or writing to disk.
+- `prefix:` (string, default `"ctrl+b"`). Leader prefix key for mid-session actions during interactive `sessionhost` launches. Accepts `ctrl+<key>` (matching `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$`) or `"none"` / `""` to disable prefix mode. Pressing the prefix twice in a row passes a single literal prefix key through to the child agent (for example, `Ctrl+B Ctrl+B` forwards `Ctrl+B`).
+- `bindings:` (map). Maps mid-session actions to either a single printable ASCII key (combined with `prefix`) or a direct `ctrl+<key>` chord. Defaults:
+  - `menu:` `"m"` — open the mid-session control menu
+  - `capabilities:` `"c"` — open the capabilities screen
+  - `sandbox:` `"s"` — open the sandbox & `EPERM` repair screen
+  - `gateway:` `"g"` — open the gateway / harness / approval mode switcher
+  - `diagnostics:` `"d"` — open session diagnostics
+  - `reload:` `"r"` — trigger a silent hot-reload from disk
+  - `config:` `"u"` — open the full `aide config` overlay
+- `tui_key:` (string, default `"ctrl+]"`). Direct single-key hotkey that opens the mid-session centered modal during interactive `sessionhost` launches. Must match `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$` with no surrounding whitespace (for example `"ctrl+]"`, `"ctrl+k"`, `"ctrl+a"`..`"ctrl+z"`, `"ctrl+["`, `"ctrl+\\"`, `"ctrl+^"`, `"ctrl+_"`), validated at config load/save.
+- `reload_key:` (string, default `"ctrl+\\"`). Direct hotkey or 2-key chord that triggers a silent hot-reload of the active session (applying any staged changes or reloading config without opening the modal or printing the restarting banner). Must match `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])(>([Cc][Tt][Rr][Ll]\+)?([A-Za-z\[\\\]\^_]))?$` with no surrounding whitespace — either a single control key (`"ctrl+\\"`, `"ctrl+r"`) or a 2-key combination (`"ctrl+]>r"`, `"ctrl+a>ctrl+r"`). Note that setting `tui_key` to `"ctrl+\\"` without setting `reload_key` disables the default `reload_key` instead of conflicting, whereas setting both in the same `preferences` block to the same single key is rejected by validation.
 
-Override any of these per-project in `.aide.yaml` under a `preferences:` key.
+Override any of these per-project in `.aide.yaml` under a `preferences:` key (including `preferences.prefix`, `preferences.bindings`, `preferences.tui_key`, and `preferences.reload_key`).
+
+---
+
+## Multiplexer Integrations (`mux:`)
+
+The top-level `mux:` block configures native integrations per multiplexer (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`):
+
+```yaml
+mux:
+  rex:
+    enabled: true
+    resume: true
+    actions: true
+    prefix: "ctrl+a>a"
+    keys:
+      capabilities: "c"
+      sandbox: "s"
+      gateway: "g"
+      diagnostics: "d"
+      reload: "r"
+```
+
+- `enabled:` (bool, optional). When `false`, `aide mux <name> install` skips installation unless `--force` is passed.
+- `resume:` (bool, optional, default `true`). Registers `OSC 7577` auto-resume trust rules for the multiplexer.
+- `actions:` (bool, optional, default `true`). Registers Command Palette / menu actions for the multiplexer.
+- `prefix:` (string, optional). Multiplexer prefix or 2-level sub-table sequence (for example `"ctrl+a>a"`, or `"none"` / `""` for no prefix). Joined with each non-empty `keys.*` entry as `<prefix>><key>` unless that key already contains `>` or an `alt+`/`cmd+`/`super+` modifier. When `prefix` is empty or `"none"`, `keys.*` entries must already be chords or use a modifier (`ctrl+`, `alt+`, etc.).
+- `keys:` (map, optional). Binds `menu`, `capabilities`, `sandbox`, `gateway`, `diagnostics`, `reload`, and/or `config` in the generated multiplexer config. **Zero keybindings are bound by default** so `aide` never collides with existing multiplexer shortcuts; Command Palette actions and `OSC 7577` resume trust still work out of the box. For Rex, configured bindings are checked pre-flight against Rex's built-in `ctrl+a` bindings and `~/.config/rex/init.lua` `rex.bind(...)` calls (pass `--force` to override).
 
 ---
 

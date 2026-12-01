@@ -287,3 +287,58 @@ func TestSandboxTest_AgentAliasGetsHarnessModule(t *testing.T) {
 		t.Errorf("alias profile's claude config dir missing from sandbox profile:\n%s", out)
 	}
 }
+
+func TestSandboxTestAndShow_ProtectBothXDGAndDefaultHomeAideDirs(t *testing.T) {
+	dir := isolatedConfigDir(t)
+	writeClaudeAgentConfig(t, dir, "claude")
+
+	xdgConfig := filepath.Join(dir, "xdg")
+	xdgState := filepath.Join(dir, "xdg-state")
+	xdgData := filepath.Join(dir, "xdg-data")
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_STATE_HOME", xdgState)
+	t.Setenv("XDG_DATA_HOME", xdgData)
+
+	out, err := runSandboxCmd(t, "test")
+	if err != nil {
+		t.Fatalf("sandbox test: %v\n%s", err, out)
+	}
+	wantAll := []string{
+		filepath.Join(xdgState, "aide"),
+		filepath.Join(dir, ".local", "state", "aide"),
+		filepath.Join(xdgConfig, "aide", "secrets"),
+		filepath.Join(dir, ".config", "aide", "secrets"),
+		filepath.Join(xdgData, "aide"),
+		filepath.Join(dir, ".local", "share", "aide"),
+		filepath.Join(xdgConfig, "aide"),
+		filepath.Join(dir, ".config", "aide"),
+	}
+	for _, want := range wantAll {
+		if !strings.Contains(out, want) {
+			t.Errorf("sandbox test missing protected path %q in:\n%s", want, out)
+		}
+	}
+
+	showOut, err := runSandboxCmdFormat(t, "show", "--format", "json")
+	if err != nil {
+		t.Fatalf("sandbox show: %v\n%s", err, showOut)
+	}
+	var got sandboxShowResult
+	if err := json.Unmarshal([]byte(showOut), &got); err != nil {
+		t.Fatalf("unmarshal sandbox show: %v\n%s", err, showOut)
+	}
+	deniedSet := make(map[string]bool, len(got.Denied))
+	for _, e := range got.Denied {
+		deniedSet[e.Path] = true
+	}
+	for _, want := range []string{
+		filepath.Join(xdgState, "aide"),
+		filepath.Join(dir, ".local", "state", "aide"),
+		filepath.Join(xdgConfig, "aide", "secrets"),
+		filepath.Join(dir, ".config", "aide", "secrets"),
+	} {
+		if !deniedSet[want] {
+			t.Errorf("sandbox show denied missing %q; got %+v", want, got.Denied)
+		}
+	}
+}

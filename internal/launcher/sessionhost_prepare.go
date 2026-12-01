@@ -1,0 +1,1155 @@
+package launcher
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"math"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+
+	"golang.org/x/term"
+
+	"github.com/google/uuid"
+	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/config"
+	aidectx "github.com/jskswamy/aide/internal/context"
+	"github.com/jskswamy/aide/internal/diag"
+	"github.com/jskswamy/aide/internal/envscrub"
+	"github.com/jskswamy/aide/internal/gateway"
+	"github.com/jskswamy/aide/internal/harness"
+	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/sandbox"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/sessionhost"
+	"github.com/jskswamy/aide/internal/sliceutil"
+	"github.com/jskswamy/aide/internal/trust"
+	"github.com/jskswamy/aide/pkg/seatbelt/guards"
+)
+
+// ShouldUseSessionHost reports whether Launch should supervise the child in
+// sessionhost rather than replacing the process via direct exec.
+func ShouldUseSessionHost(interactive, noSessionHost bool, desc harness.Descriptor, hasDesc bool, extraArgs []string) bool {
+	return interactive && !noSessionHost && !isNonSessionLaunch(desc, hasDesc, extraArgs)
+}
+
+func isTerminalFile(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	fd := f.Fd()
+	if fd > math.MaxInt {
+		return false
+	}
+	return term.IsTerminal(int(fd))
+}
+
+func (l *Launcher) buildKeptCLIArgs(agentOverride string, withCaps, withoutCaps []string, cleanEnv bool) []string {
+	var args []string
+	if l.Profile != "" {
+		args = append(args, "--profile", l.Profile)
+	}
+	if agentOverride != "" {
+		args = append(args, "--agent", agentOverride)
+	}
+	for _, c := range withCaps {
+		if c != "" {
+			args = append(args, "--with", c)
+		}
+	}
+	for _, c := range withoutCaps {
+		if c != "" {
+			args = append(args, "--without", c)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(l.VariantOverrides)) {
+		for _, v := range l.VariantOverrides[k] {
+			args = append(args, "--variant", k+"="+v)
+		}
+	}
+	if len(l.Credentials) > 0 {
+		for _, c := range l.Credentials {
+			if c != "" {
+				args = append(args, "--gateway", c)
+			}
+		}
+	} else if l.CredentialsSet {
+		args = append(args, "--gateway", "")
+	}
+	if l.Auth != "" {
+		args = append(args, "--auth", string(l.Auth))
+	}
+	if l.Yolo {
+		args = append(args, "--auto-approve")
+	}
+	if l.NoYolo {
+		args = append(args, "--no-auto-approve")
+	}
+	if cleanEnv {
+		args = append(args, "--clean-env")
+	}
+	if l.UnrestrictedNetwork {
+		args = append(args, "-N")
+	}
+	if l.IgnoreProjectConfig {
+		args = append(args, "--ignore-project-config")
+	}
+	return args
+}
+
+func (l *Launcher) makePrepareGeneration(
+	cwd, homeDir, projectRoot, rtDirPath, sbDirPath string,
+	cleanEnv bool,
+	origProfile, origAgentOverride, origHarness string,
+	keptCLIArgs, ephemeralSecretArgs []string,
+) sessionhost.PrepareGenerationFunc {
+	secretArgs := slices.Clone(ephemeralSecretArgs)
+	return func(ctx context.Context, candidate session.State, cs *session.ChangeSet, _ int) (*sessionhost.GenerationSpec, error) {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return l.prepareGeneration(cwd, homeDir, projectRoot, rtDirPath, sbDirPath, cleanEnv, origProfile, origAgentOverride, origHarness, keptCLIArgs, secretArgs, candidate, cs)
+	}
+}
+
+func (l *Launcher) prepareGeneration(
+	cwd, homeDir, projectRoot, rtDirPath, sbDirPath string,
+	cleanEnv bool,
+	origProfile, origAgentOverride, origHarness string,
+	keptCLIArgs, ephemeralSecretArgs []string,
+	candidate session.State,
+	cs *session.ChangeSet,
+) (*sessionhost.GenerationSpec, error) {
+	if err := EnsureRuntimeDir(rtDirPath); err != nil {
+		return nil, fmt.Errorf("ensuring runtime dir: %w", err)
+	}
+	if sbDirPath == "" {
+		sbDirPath = rtDirPath
+	}
+	if err := EnsureRuntimeDir(sbDirPath); err != nil {
+		return nil, fmt.Errorf("ensuring sandbox profile dir: %w", err)
+	}
+	cfg, err := config.Load(l.configDir(), cwd)
+	if err != nil {
+		return nil, fmt.Errorf("loading config: %w", err)
+	}
+	if cs != nil && !cs.IsEmpty() {
+		if err := cs.ValidateWithConfigVars(cfg, candidate.Profile, session.PathVars{
+			Home:        homeDir,
+			ProjectRoot: projectRoot,
+			RuntimeDir:  rtDirPath,
+		}); err != nil {
+			return nil, err
+		}
+		if cs.Scope == session.ScopeProfile && len(cs.Variants) > 0 {
+			return nil, fmt.Errorf("profile scope does not support capability_variants; use session or project scope")
+		}
+	}
+
+	// Copy Launcher so restarts never mutate parent state or prompt on TTY.
+	l2 := *l
+	l2.Interactive = false
+	l2.promptProjectTrust = false
+	l2.Prompter = nil
+	if candidate.Profile != "" {
+		l2.Profile = candidate.Profile
+	} else {
+		l2.Profile = origProfile
+	}
+	l2.VariantOverrides = cloneVariantsMap(candidate.Variants)
+	l2.UnrestrictedNetwork = candidate.UnrestrictedNetwork || candidate.NetworkMode == "unrestricted"
+
+	agentForGen := cmp.Or(candidate.Agent, origAgentOverride, candidate.Harness)
+	if cs != nil && cs.Harness != "" {
+		agentForGen = cs.Harness
+	}
+
+	res, err := l2.ResolveSelection(cfg, cwd, homeDir, SelectionInputs{
+		Agent:          agentForGen,
+		Credentials:    l2.Credentials,
+		CredentialsSet: l2.CredentialsSet,
+		Auth:           l2.Auth,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res.Refused != nil {
+		return nil, res.Refused
+	}
+	cfg, rc, inputs, sel := res.Config, res.RC, res.Inputs, res.Sel
+
+	agentName := rc.Context.Agent
+	harnessName := cfg.HarnessOf(agentName)
+	harnessDesc, hasHarnessDesc := launchableHarness(harnessName)
+	scrubNames := ScrubNames(cfg, homeDir)
+
+	binary, err := ResolveAgentBinary(cfg, agentName)
+	if err != nil {
+		return nil, err
+	}
+
+	sel.prompt = nil
+	credInputs := inputs
+	switch candidate.Gateway {
+	case gatewayNone:
+		if len(rc.Context.GatewayCandidates(harnessName)) > 0 {
+			credInputs.GatewayOverride = gatewayNone
+			credInputs.GatewaySet = true
+		}
+	case "":
+		// Preserve CLI/profile default gateway selection.
+	default:
+		credInputs.GatewayOverride = candidate.Gateway
+		credInputs.GatewaySet = true
+	}
+
+	profileCtx, credPlan, err := PlanProfileCredentials(cfg, rc, credInputs, &sel)
+	if err != nil {
+		return nil, err
+	}
+	rc.Context = profileCtx
+	for _, b := range credPlan.Bindings {
+		if gw, ok := profileCtx.Gateways[b.Name]; ok {
+			if err := config.ValidateGatewayTarget(b.Name, gw); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	loadStore := CachingStoreLoader(loadStoreFrom(filepath.Join(l2.configDir(), "secrets")))
+	credEnv, withheld, err := resolveCredentialEnv(credPlan, loadStore)
+	if err != nil {
+		return nil, err
+	}
+	credPlan.Bindings = slices.DeleteFunc(credPlan.Bindings, func(b PlannedCredential) bool { return withheld[b.Name] != nil })
+
+	var prefYolo *bool
+	if cfg.Preferences != nil {
+		prefYolo = cfg.Preferences.Yolo
+	}
+	effectiveYolo := l2.resolveEffectiveYolo(prefYolo, rc.Context.Yolo, candidate.AutoApprove)
+	if candidate.AutoApprove != nil {
+		effectiveYolo = *candidate.AutoApprove
+	}
+
+	sameHarness := (cs == nil || cs.Harness == "") && (origHarness == "" || harnessName == origHarness)
+	var extraArgs []string
+	if hasHarnessDesc {
+		userArgs := harnessDesc.Resume.StripConflictingArgs(candidate.UserArgs)
+		if cs != nil && cs.Harness != "" {
+			// Mid-session harness switch starts a fresh conversation on the new harness.
+			seedID := uuid.NewString()
+			if seedArgs := harnessDesc.Resume.LaunchSeedArgs(seedID); len(seedArgs) > 0 {
+				extraArgs = slices.Concat(seedArgs, userArgs)
+				candidate.HarnessSessionID = seedID
+			} else {
+				extraArgs = userArgs
+				candidate.HarnessSessionID = ""
+			}
+		} else {
+			var resumeArgs []string
+			if candidate.HarnessSessionID != "" {
+				resumeArgs = harnessDesc.Resume.ResumeIDArgs(candidate.HarnessSessionID)
+			}
+			if len(resumeArgs) == 0 {
+				if harnessDesc.Resume.HasDirDiscovery() {
+					return nil, fmt.Errorf("cannot restart %s without a verified conversation ID (send a message first, close concurrent %s sessions in this directory, or switch harness)", harnessName, harnessName)
+				}
+				resumeArgs = harnessDesc.Resume.ContinueArgs()
+			}
+			if sameHarness && len(ephemeralSecretArgs) > 0 {
+				extraArgs = slices.Concat(userArgs, ephemeralSecretArgs, resumeArgs)
+			} else {
+				extraArgs = slices.Concat(userArgs, resumeArgs)
+			}
+		}
+	} else {
+		if sameHarness && len(ephemeralSecretArgs) > 0 {
+			extraArgs = slices.Concat(candidate.UserArgs, ephemeralSecretArgs)
+		} else {
+			extraArgs = slices.Clone(candidate.UserArgs)
+		}
+	}
+
+	extraArgs, choiceEnv := l2.applyGatewayChoice(rc.Name, harnessName, rc.Context, sel.Gateway, homeDir, extraArgs)
+	extraArgs = ApplyLaunchArgs(harnessName, extraArgs)
+	if effectiveYolo {
+		extraArgs, err = ApplyYoloArgs(agentName, extraArgs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var secretsMap map[string]string
+	if rc.Context.Secret != "" {
+		secretsPath := config.ResolveSecretPath(rc.Context.Secret)
+		secretsMap, err = loadStore(secretsPath)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	templateData := &config.TemplateData{
+		Secrets:     secretsMap,
+		ProjectRoot: projectRoot,
+		RuntimeDir:  rtDirPath,
+	}
+	resolvedEnv, err := config.ResolveTemplates(rc.Context.Env, templateData)
+	if err != nil {
+		return nil, wrapTemplateError(err, rc.Name, rc.Context.Secret)
+	}
+	for k, v := range resolvedEnv {
+		if envscrub.IsProtocolSecretName(k) {
+			delete(resolvedEnv, k)
+			continue
+		}
+		resolvedEnv[k] = homepath.Expand(v, homeDir)
+	}
+
+	for k, v := range candidate.SessionEnv {
+		if envscrub.IsProtocolSecretName(k) || envscrub.IsSecretMaterialName(k) ||
+			envscrub.IsProviderSecretName(k) || envscrub.IsProviderEndpointName(k) ||
+			strings.HasPrefix(k, "AIDE_") {
+			continue
+		}
+		resolvedEnv[k] = homepath.Expand(v, homeDir)
+	}
+
+	var sessionSecretEnv map[string]string
+	if len(candidate.SessionSecretRefs) > 0 {
+		sessionSecretEnv = make(map[string]string, len(candidate.SessionSecretRefs))
+		for _, k := range slices.Sorted(maps.Keys(candidate.SessionSecretRefs)) {
+			ref := candidate.SessionSecretRefs[k]
+			val, serr := ResolveStoreKey(loadStore, fmt.Sprintf("session secret %q", k), ref.Store, ref.Key)
+			if serr != nil {
+				return nil, serr
+			}
+			sessionSecretEnv[k] = val
+		}
+	}
+
+	if !filepath.IsAbs(binary) {
+		resolved, lookErr := l2.lookPath()(binary)
+		if lookErr != nil {
+			return nil, fmt.Errorf("agent %q not found on PATH: %w", binary, lookErr)
+		}
+		binary = resolved
+	}
+
+	sessionGetenv := func(k string) string {
+		if v, ok := resolvedEnv[k]; ok {
+			return v
+		}
+		return os.Getenv(k)
+	}
+
+	sbRes, err := ResolveSandbox(cfg, rc, SandboxInputs{
+		ProjectRoot:         projectRoot,
+		HomeDir:             homeDir,
+		Getenv:              sessionGetenv,
+		WithCaps:            candidate.WithCaps,
+		WithoutCaps:         candidate.WithoutCaps,
+		UnrestrictedNetwork: l2.UnrestrictedNetwork,
+		Variants: sandbox.VariantSelectionOptions{
+			CLIOverrides: candidate.Variants,
+			Consent:      l2.ConsentStore,
+			Interactive:  false,
+			AutoYes:      l2.AutoYes,
+			EnvLookup:    sessionGetenv,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	sandboxCfg, sbDisabled := sbRes.Config, sbRes.Disabled
+	if !sbDisabled {
+		sandboxCfg = applySessionSandboxOverrides(sandboxCfg, &candidate, false, cfg.NeverAllow, session.PathVars{
+			Home:        homeDir,
+			ProjectRoot: projectRoot,
+			RuntimeDir:  rtDirPath,
+		})
+	}
+	resolvedCapSet, capOverrides, capProvenance := sbRes.Caps, sbRes.Overrides, sbRes.Provenance
+
+	baseEnv := os.Environ()
+	if cleanEnv {
+		baseEnv = filterEssentialEnv(baseEnv, capOverrides.EnvAllow)
+	}
+	permitted := slices.Clone(capOverrides.EnvAllow)
+	for _, b := range credPlan.Bindings {
+		permitted = append(permitted, b.Permit...)
+	}
+	baseEnv = envscrub.ScrubCredentials(baseEnv, launchScrubRegistry(rc.Context, permitted), scrubNames)
+	env := mergeEnv(baseEnv, resolvedEnv)
+	env = mergeEnv(env, credEnv)
+	if len(sessionSecretEnv) > 0 {
+		env = mergeEnv(env, sessionSecretEnv)
+	}
+
+	var blockedVars []string
+	if len(cfg.NeverAllowEnv) > 0 {
+		blockedVars = append(blockedVars, cfg.NeverAllowEnv...)
+	}
+	if resolvedCapSet != nil && len(resolvedCapSet.NeverAllowEnv) > 0 {
+		blockedVars = append(blockedVars, resolvedCapSet.NeverAllowEnv...)
+	}
+	for _, b := range credPlan.Bindings {
+		for k, v := range b.Set {
+			if v == config.KeylessPlaceholder && slices.Contains(blockedVars, k) {
+				return nil, fmt.Errorf("never_allow_env strips %s, which keyless gateway %q needs so %s does not send its login; "+
+					"remove it from never_allow_env or use a gateway with a token", k, b.Name, cfg.HarnessOf(agentName))
+			}
+		}
+	}
+	rtkDir, rtkEnv, rtkErr := rtkSessionEnv(resolvedCapSet, rc.Name, rc.Context.Env, blockedVars, homeDir, runtime.GOOS)
+	if rtkErr == nil && rtkDir != "" {
+		rtkErr = os.MkdirAll(filepath.Join(rtkDir, "tee"), 0o700)
+	}
+	if rtkErr != nil {
+		fmt.Fprintf(l2.stderr(), "aide: warning: rtk tracking is off for this session: %v\n", rtkErr)
+	} else if rtkDir != "" {
+		env = mergeEnv(env, rtkEnv)
+	}
+	if len(blockedVars) > 0 {
+		env = filterNeverAllowEnv(env, blockedVars)
+	}
+	env = l2.mergeChoiceEnv(env, choiceEnv, sel.Gateway.Source == SourceFlag, blockedVars)
+	env = slices.DeleteFunc(env, func(e string) bool {
+		k, _, _ := strings.Cut(e, "=")
+		return envscrub.IsProtocolSecretName(k)
+	})
+
+	var openCodeDB string
+	if harnessName == "opencode" && rc.Context.SelectsConfigDir() && opensOpenCodeProfileDB(extraArgs) {
+		if openCodeDB, err = openCodeProfileDB(env, blockedVars); err != nil {
+			return nil, err
+		}
+	}
+	var ompConfigRoot string
+	if harnessName == "omp" && rc.Context.SelectsConfigDir() {
+		if ompConfigRoot, err = ompProfileConfigRoot(env, homeDir, blockedVars); err != nil {
+			return nil, err
+		}
+	}
+
+	var diagSandbox diag.SandboxInfo
+	var applyRes sandbox.ApplyResult
+	if sbDisabled {
+		diagSandbox.Disabled = true
+	} else {
+		tempDir := os.TempDir()
+		mainWorktree := aidectx.MainWorktree(cwd)
+		policy, _, perr := sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{
+			ProjectRoot:  projectRoot,
+			MainWorktree: mainWorktree,
+			RuntimeDir:   rtDirPath,
+			HomeDir:      homeDir,
+			TempDir:      tempDir,
+		})
+		if perr != nil {
+			return nil, fmt.Errorf("building sandbox policy: %w", perr)
+		}
+		if policy != nil {
+			if len(cfg.NeverAllow) > 0 {
+				templateVars := map[string]string{
+					"project_root": projectRoot,
+					"runtime_dir":  rtDirPath,
+					"home":         homeDir,
+					"config_dir":   filepath.Join(homeDir, ".config", "aide"),
+				}
+				resolvedNever, rerr := sandbox.ResolvePaths(cfg.NeverAllow, templateVars)
+				if rerr != nil {
+					resolvedNever = cfg.NeverAllow
+				}
+				for _, na := range resolvedNever {
+					expanded := filepath.Clean(homepath.Expand(na, homeDir))
+					if !slices.Contains(policy.ExtraDenied, expanded) {
+						policy.ExtraDenied = append(policy.ExtraDenied, expanded)
+					}
+				}
+				policy.ExtraReadable = session.FilterNeverAllowPaths(policy.ExtraReadable, resolvedNever, homeDir)
+				policy.ExtraWritable = session.FilterNeverAllowPaths(policy.ExtraWritable, resolvedNever, homeDir)
+			}
+			policy.Env = env
+			policy.EnvAllow = capOverrides.EnvAllow
+			if slices.Contains(policy.Guards, "multiplexer") {
+				policy.MuxDenied = sandbox.CollectPreScrubMuxDenied(sessionGetenv, policy.AllowedMultiplexers)
+			}
+			policy.AgentModule = ResolveAgentModule(harnessName)
+			env = applyAgentEnv(env, policy)
+			policy.Env = env
+			if err := PrepareAgentSandbox(policy, cfg, harnessName, binary); err != nil {
+				return nil, err
+			}
+
+			cmd := &exec.Cmd{
+				Path: binary,
+				Args: append([]string{binary}, extraArgs...),
+				Env:  env,
+			}
+			if l2.PolicyHook != nil {
+				l2.PolicyHook(*policy)
+			}
+			sb := sandbox.NewSandbox()
+			applyRes, err = sb.Apply(cmd, *policy, sbDirPath)
+			if err != nil {
+				return nil, fmt.Errorf("applying sandbox: %w", err)
+			}
+			binary = cmd.Path
+			extraArgs = cmd.Args[1:]
+			env = cmd.Env
+
+			diagSandbox.GuardNames = append([]string(nil), policy.Guards...)
+			if rendered, gerr := sb.GenerateProfile(*policy); gerr == nil {
+				diagSandbox.RenderedSB = rendered
+			}
+		}
+	}
+
+	if openCodeDB != "" {
+		env = mergeEnv(env, map[string]string{"OPENCODE_DB": openCodeDB})
+	}
+	if ompConfigRoot != "" {
+		env = mergeEnv(env, map[string]string{"PI_CONFIG_DIR": ompConfigRoot})
+	}
+	if resolvedCapSet != nil {
+		seen := make(map[string]bool)
+		for _, rcap := range resolvedCapSet.Capabilities {
+			prov := capProvenance[rcap.Name]
+			for _, v := range prov.Variants {
+				key := rcap.Name + "=" + v
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				diagSandbox.Variants = append(diagSandbox.Variants, key)
+			}
+		}
+	}
+
+	env = injectAideSessionEnv(env, sbDisabled, sandboxCfg, effectiveYolo, resolvedCapSet, rc.Name, agentName, res.Gate.Primary(), sel.Gateway.Segment())
+	extraAideEnv := map[string]string{
+		"AIDE_RUNTIME_DIR": rtDirPath,
+	}
+	if candidate.AideSessionID != "" {
+		extraAideEnv["AIDE_SESSION_ID"] = candidate.AideSessionID
+	}
+	env = mergeEnv(env, extraAideEnv)
+
+	tuiKey, reloadKey := resolveSessionKeys(rc.Preferences)
+
+	nextState := candidate.Clone()
+	nextState.CWD = cwd
+	nextState.ProjectRoot = projectRoot
+	nextState.Profile = rc.Name
+	nextState.Agent = agentName
+	nextState.Harness = harnessName
+	if sel.Gateway.Source != SourceNoCandidates {
+		nextState.Gateway = sel.Gateway.Value
+	} else {
+		nextState.Gateway = ""
+	}
+
+	args := append([]string{binary}, extraArgs...)
+	dc := l2.buildDiagContext(cfg, rc, credPlan, diagSandbox)
+	return &sessionhost.GenerationSpec{
+		Binary:         binary,
+		Args:           args,
+		Env:            env,
+		ApplyRes:       applyRes,
+		State:          nextState,
+		HarnessDesc:    harnessDesc,
+		HasHarnessDesc: hasHarnessDesc,
+		TUIKey:         tuiKey,
+		ReloadKey:      reloadKey,
+		Prefix:         resolvePrefixConfig(cfg, rc.Preferences),
+		KeptCLIArgs:    keptCLIArgs,
+		DiagPre:        l2.buildDiagPreInput(binary, args, env, dc),
+	}, nil
+}
+
+func resolveSessionKeys(prefs config.Preferences) (byte, []byte) {
+	tuiKey := byte(0x1D)
+	if prefs.TUIKey != "" {
+		if k, kerr := config.ParseTUIKey(prefs.TUIKey); kerr == nil {
+			tuiKey = k
+		}
+	}
+	var reloadKey []byte
+	if prefs.ReloadKey != "" {
+		if rk, rerr := config.ParseReloadKey(prefs.ReloadKey); rerr == nil {
+			if len(rk) != 1 || rk[0] != tuiKey {
+				reloadKey = rk
+			}
+		}
+	}
+	return tuiKey, reloadKey
+}
+
+func (l *Launcher) makeValidateChangeSet(cwd, homeDir, projectRoot, rtDirPath string) func(ctx context.Context, profile string, cs session.ChangeSet) error {
+	return func(ctx context.Context, profile string, cs session.ChangeSet) error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := cs.Validate(); err != nil {
+			return &sessionctl.APIError{
+				StatusCode: http.StatusBadRequest,
+				Code:       "invalid_changeset",
+				Message:    err.Error(),
+			}
+		}
+		cfg, err := config.Load(l.configDir(), cwd)
+		if err != nil {
+			return &sessionctl.APIError{
+				StatusCode: http.StatusUnprocessableEntity,
+				Code:       "invalid_config",
+				Message:    fmt.Sprintf("loading config: %v", err),
+			}
+		}
+		if err := cs.ValidateWithConfigVars(cfg, profile, session.PathVars{
+			Home:        homeDir,
+			ProjectRoot: projectRoot,
+			RuntimeDir:  rtDirPath,
+		}); err != nil {
+			return &sessionctl.APIError{
+				StatusCode: http.StatusUnprocessableEntity,
+				Code:       "validation_failed",
+				Message:    err.Error(),
+			}
+		}
+		if cs.Scope == session.ScopeProfile && len(cs.Variants) > 0 {
+			return &sessionctl.APIError{
+				StatusCode: http.StatusUnprocessableEntity,
+				Code:       "validation_failed",
+				Message:    "profile scope does not support capability_variants; use session or project scope",
+			}
+		}
+		return nil
+	}
+}
+
+func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string) func(ctx context.Context, st session.State, staged *session.ChangeSet, gen, childPID int, hostState string, meta sessionctl.Meta) (*sessionctl.InspectResponse, error) {
+	return func(_ context.Context, st session.State, staged *session.ChangeSet, gen, childPID int, hostState string, meta sessionctl.Meta) (*sessionctl.InspectResponse, error) {
+		var stagedHash string
+		if staged != nil {
+			stagedHash = staged.Hash()
+		}
+
+		cfg, err := config.Load(l.configDir(), cwd)
+		if err != nil {
+			return buildFallbackInspect(st, staged, stagedHash, gen, childPID, hostState, meta, true), nil
+		}
+
+		l2 := *l
+		l2.Interactive = false
+		l2.promptProjectTrust = false
+		l2.Prompter = nil
+		if st.Profile != "" {
+			l2.Profile = st.Profile
+		}
+		l2.VariantOverrides = cloneVariantsMap(st.Variants)
+		l2.UnrestrictedNetwork = st.UnrestrictedNetwork || st.NetworkMode == "unrestricted"
+
+		res, selErr := l2.ResolveSelection(cfg, cwd, homeDir, SelectionInputs{
+			Agent:          st.Harness,
+			Credentials:    l2.Credentials,
+			CredentialsSet: l2.CredentialsSet,
+			Auth:           l2.Auth,
+		})
+		if selErr != nil || res.Refused != nil {
+			return buildFallbackInspect(st, staged, stagedHash, gen, childPID, hostState, meta, true), nil
+		}
+
+		cfg, rc := res.Config, res.RC
+		registry := capability.MergedRegistry(capability.FromConfigDefs(cfg.Capabilities))
+		getenv := PreviewGetenv(rc.Context.Env, homeDir)
+		sbRes, sbErr := ResolveSandbox(cfg, rc, SandboxInputs{
+			ProjectRoot:         projectRoot,
+			HomeDir:             homeDir,
+			Getenv:              getenv,
+			WithCaps:            st.WithCaps,
+			WithoutCaps:         st.WithoutCaps,
+			UnrestrictedNetwork: l2.UnrestrictedNetwork,
+			Variants: sandbox.VariantSelectionOptions{
+				CLIOverrides: st.Variants,
+				Consent:      l2.ConsentStore,
+				Interactive:  false,
+				AutoYes:      l2.AutoYes,
+				EnvLookup:    getenv,
+			},
+		})
+		if sbErr != nil {
+			return buildFallbackInspect(st, staged, stagedHash, gen, childPID, hostState, meta, true), nil
+		}
+
+		sandboxCfg, sbDisabled := sbRes.Config, sbRes.Disabled
+		if !sbDisabled {
+			sandboxCfg = applySessionSandboxOverrides(sandboxCfg, &st, false, cfg.NeverAllow, session.PathVars{
+				Home:        homeDir,
+				ProjectRoot: projectRoot,
+				RuntimeDir:  rtDirPath,
+			})
+		}
+
+		var prefYolo *bool
+		if cfg.Preferences != nil {
+			prefYolo = cfg.Preferences.Yolo
+		}
+		effectiveYolo := l2.resolveEffectiveYolo(prefYolo, rc.Context.Yolo, st.AutoApprove)
+		if st.AutoApprove != nil {
+			effectiveYolo = *st.AutoApprove
+		}
+
+		var policy *sandbox.Policy
+		if !sbDisabled {
+			policy, _, _ = sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{
+				ProjectRoot:  projectRoot,
+				MainWorktree: aidectx.MainWorktree(cwd),
+				RuntimeDir:   rtDirPath,
+				HomeDir:      homeDir,
+				TempDir:      os.TempDir(),
+			})
+		}
+
+		activeSet := make(map[string]bool)
+		var activeCaps []sessionctl.CapabilitySummary
+		if sbRes.Caps != nil {
+			for _, rcap := range sbRes.Caps.Capabilities {
+				activeSet[rcap.Name] = true
+				source := "--with"
+				if sbRes.ContextCaps[rcap.Name] {
+					source = "context config"
+				}
+				prov := sbRes.Provenance[rcap.Name]
+				def := registry[rcap.Name]
+				activeCaps = append(activeCaps, sessionctl.CapabilitySummary{
+					Name:          rcap.Name,
+					Description:   def.Description,
+					Source:        source,
+					Variants:      slices.Clone(prov.Variants),
+					ReadablePaths: slices.Clone(rcap.Readable),
+					WritablePaths: slices.Clone(rcap.Writable),
+				})
+			}
+		}
+
+		var suggestedCaps []sessionctl.CapabilitySummary
+		if projectRoot != "" {
+			fsys := os.DirFS(projectRoot)
+			for _, name := range capability.DetectProject(fsys) {
+				if activeSet[name] {
+					continue
+				}
+				def := registry[name]
+				suggestedCaps = append(suggestedCaps, sessionctl.CapabilitySummary{
+					Name:          name,
+					Description:   def.Description,
+					Source:        "detected",
+					ReadablePaths: slices.Clone(def.Readable),
+					WritablePaths: slices.Clone(def.Writable),
+					DetectionHint: capability.WhyDetected(fsys, name),
+				})
+			}
+		}
+
+		netMode := "outbound"
+		var allowPorts []int
+		var activeGuards, availGuardNames, readable, writable, denied []string
+		if policy != nil {
+			if policy.Network != "" {
+				netMode = string(policy.Network)
+			}
+			allowPorts = slices.Clone(policy.AllowPorts)
+			activeGuards = slices.Clone(policy.Guards)
+			availGuardNames = sandbox.AvailableGuardNames(policy.Guards)
+			readable = slices.Clone(policy.ExtraReadable)
+			writable = slices.Clone(policy.ExtraWritable)
+			denied = slices.Clone(policy.ExtraDenied)
+		} else if sbDisabled {
+			if st.NetworkMode != "" {
+				netMode = st.NetworkMode
+			} else if st.UnrestrictedNetwork {
+				netMode = "unrestricted"
+			}
+			allowPorts = slices.Clone(st.AllowPorts)
+			readable = slices.Clone(st.ExtraReadable)
+			writable = slices.Clone(st.ExtraWritable)
+			denied = slices.Clone(st.ExtraDenied)
+		}
+
+		envNamesMap := make(map[string]bool)
+		for k := range rc.Context.Env {
+			envNamesMap[k] = true
+		}
+		for k := range st.SessionEnv {
+			envNamesMap[k] = true
+		}
+		envNames := slices.Sorted(maps.Keys(envNamesMap))
+		secretRefNames := slices.Sorted(maps.Keys(st.SessionSecretRefs))
+
+		var trustFiles []sessionctl.TrustSummary
+		ts := l2.trustStore()
+		for _, layer := range cfg.ProjectLayers {
+			status := "trusted"
+			if layer.Rejected {
+				status = "untrusted"
+				if ts != nil && ts.Check(layer.Path, layer.Contents) == trust.Denied {
+					status = "denied"
+				}
+			}
+			trustFiles = append(trustFiles, sessionctl.TrustSummary{
+				Status: status,
+				Path:   layer.Path,
+			})
+		}
+
+		var unguarded []string
+		if sandboxCfg != nil {
+			unguarded = slices.Clone(sandboxCfg.Unguard)
+		} else {
+			unguarded = slices.Clone(st.Unguard)
+		}
+
+		availCaps := buildCapabilitySummaries(registry)
+		availGateways := buildGatewaySummaries(rc.Context, st.Gateway)
+
+		var availHarnesses []string
+		for _, d := range harness.All() {
+			if d.Launchable() {
+				availHarnesses = append(availHarnesses, d.Name)
+			}
+		}
+		slices.Sort(availHarnesses)
+
+		allGuards := guards.AllGuards()
+		availGuards := make([]sessionctl.GuardSummary, 0, len(allGuards))
+		for _, g := range allGuards {
+			availGuards = append(availGuards, sessionctl.GuardSummary{
+				Name:   g.Name(),
+				Type:   g.Type(),
+				Active: slices.Contains(activeGuards, g.Name()),
+			})
+		}
+
+		return &sessionctl.InspectResponse{
+			SchemaVersion: sessionctl.SchemaVersion,
+			Meta:          meta,
+			Generation:    gen,
+			ChildPID:      childPID,
+			HostState:     hostState,
+			State:         st,
+			Staged:        staged,
+			StagedHash:    stagedHash,
+			Effective: sessionctl.InspectPolicy{
+				Profile:         st.Profile,
+				Harness:         st.Harness,
+				Gateway:         st.Gateway,
+				AutoApprove:     effectiveYolo,
+				SandboxDisabled: sbDisabled,
+				NetworkMode:     netMode,
+				AllowPorts:      allowPorts,
+				ActiveCaps:      activeCaps,
+				DisabledCaps:    slices.Clone(st.WithoutCaps),
+				SuggestedCaps:   suggestedCaps,
+				ActiveGuards:    activeGuards,
+				Unguarded:       unguarded,
+				AvailableGuards: availGuardNames,
+				ReadablePaths:   readable,
+				WritablePaths:   writable,
+				DeniedPaths:     denied,
+				NeverAllow:      slices.Clone(cfg.NeverAllow),
+				EnvNames:        envNames,
+				SecretRefNames:  secretRefNames,
+				TrustFiles:      trustFiles,
+			},
+			Available: sessionctl.InspectAvailable{
+				Capabilities: availCaps,
+				Gateways:     availGateways,
+				Harnesses:    availHarnesses,
+				Guards:       availGuards,
+				NetworkModes: []string{"outbound", "unrestricted", "none"},
+			},
+		}, nil
+	}
+}
+
+func buildFallbackInspect(
+	st session.State,
+	staged *session.ChangeSet,
+	stagedHash string,
+	gen, childPID int,
+	hostState string,
+	meta sessionctl.Meta,
+	drift bool,
+) *sessionctl.InspectResponse {
+	resp := sessionctl.BuildFallbackInspect(st, staged, stagedHash, gen, childPID, hostState, meta, drift)
+	return &resp
+}
+
+func (l *Launcher) makePersistScope(cwd string) func(ctx context.Context, prev, next session.State, cs *session.ChangeSet) error {
+	return func(ctx context.Context, prev, next session.State, cs *session.ChangeSet) error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if cs == nil || cs.IsEmpty() {
+			return nil
+		}
+		switch cs.Scope {
+		case "", session.ScopeSession:
+			return nil
+
+		case session.ScopeProject:
+			poPath, err := config.ProjectConfigWriteTarget(cwd, false)
+			if err != nil {
+				return err
+			}
+			po, err := config.LoadProjectOverrideFile(poPath)
+			if err != nil {
+				return fmt.Errorf("loading project config %s: %w", poPath, err)
+			}
+			applyChangeSetToProjectOverride(po, cs)
+			return config.WriteProjectOverrideWithTrust(poPath, po, l.trustStore())
+
+		case session.ScopeProfile:
+			fresh, err := config.Load(l.configDir(), "")
+			if err != nil {
+				return fmt.Errorf("loading config for profile persistence: %w", err)
+			}
+			profileName := next.Profile
+			if profileName == "" {
+				profileName = prev.Profile
+			}
+			if profileName == "" {
+				profileName = fresh.DefaultContext
+			}
+			pctx, ok := fresh.Contexts[profileName]
+			if !ok {
+				return fmt.Errorf("profile %q not found in %s", profileName, l.configDir())
+			}
+			if err := applyChangeSetToContext(&pctx, cs, profileName, next.Harness); err != nil {
+				return err
+			}
+			fresh.Contexts[profileName] = pctx
+			return config.WriteConfigTo(fresh, filepath.Join(l.configDir(), "config.yaml"))
+
+		default:
+			return fmt.Errorf("unsupported change set scope %q", cs.Scope)
+		}
+	}
+}
+
+func applyChangeSetToProjectOverride(po *config.ProjectOverride, cs *session.ChangeSet) {
+	if len(cs.WithCaps) > 0 {
+		po.Capabilities = sliceutil.Dedup(append(po.Capabilities, cs.WithCaps...))
+		po.DisabledCapabilities = removeStrings(po.DisabledCapabilities, cs.WithCaps)
+	}
+	if len(cs.WithoutCaps) > 0 {
+		po.Capabilities = removeStrings(po.Capabilities, cs.WithoutCaps)
+		po.DisabledCapabilities = sliceutil.Dedup(append(po.DisabledCapabilities, cs.WithoutCaps...))
+	}
+	if len(cs.Variants) > 0 {
+		if po.CapabilityVariants == nil {
+			po.CapabilityVariants = make(map[string][]string, len(cs.Variants))
+		}
+		for k, v := range cs.Variants {
+			if len(v) == 0 {
+				delete(po.CapabilityVariants, k)
+			} else {
+				po.CapabilityVariants[k] = sliceutil.Dedup(v)
+			}
+		}
+	}
+	if hasSandboxMutations(cs) {
+		if po.Sandbox == nil {
+			po.Sandbox = &config.SandboxPolicy{}
+		}
+		applyChangeSetToSandboxPolicy(po.Sandbox, cs)
+	}
+	if cs.AutoApprove != nil {
+		v := *cs.AutoApprove
+		po.Yolo = &v
+	}
+	if cs.Harness != "" {
+		po.Agent = cs.Harness
+	}
+	for _, k := range cs.UnsetSessionEnv {
+		delete(po.Env, k)
+	}
+	if len(cs.SessionEnv) > 0 {
+		if po.Env == nil {
+			po.Env = make(map[string]string, len(cs.SessionEnv))
+		}
+		maps.Copy(po.Env, cs.SessionEnv)
+	}
+}
+
+func applyChangeSetToContext(pctx *config.Context, cs *session.ChangeSet, profileName, harnessName string) error {
+	if len(cs.Variants) > 0 {
+		return fmt.Errorf("profile scope does not support capability_variants; use session or project scope")
+	}
+	if len(cs.WithCaps) > 0 {
+		pctx.Capabilities = sliceutil.Dedup(append(pctx.Capabilities, cs.WithCaps...))
+	}
+	if len(cs.WithoutCaps) > 0 {
+		pctx.Capabilities = removeStrings(pctx.Capabilities, cs.WithoutCaps)
+	}
+	if hasSandboxMutations(cs) {
+		if pctx.Sandbox != nil && !pctx.Sandbox.Disabled && pctx.Sandbox.Inline == nil && pctx.Sandbox.ProfileName != "" {
+			return fmt.Errorf("profile %q uses named sandbox %q; edit that sandbox profile directly", profileName, pctx.Sandbox.ProfileName)
+		}
+		if pctx.Sandbox == nil {
+			pctx.Sandbox = &config.SandboxRef{Inline: &config.SandboxPolicy{}}
+		}
+		if pctx.Sandbox.Disabled {
+			pctx.Sandbox.Disabled = false
+		}
+		if pctx.Sandbox.Inline == nil {
+			pctx.Sandbox.Inline = &config.SandboxPolicy{}
+		}
+		applyChangeSetToSandboxPolicy(pctx.Sandbox.Inline, cs)
+	}
+	if cs.AutoApprove != nil {
+		v := *cs.AutoApprove
+		pctx.Yolo = &v
+	}
+	if cs.Harness != "" {
+		pctx.Agent = cs.Harness
+		harnessName = cs.Harness
+	}
+	if cs.Gateway != "" && harnessName != "" {
+		pctx.GatewayChoice = maps.Clone(pctx.GatewayChoice)
+		if pctx.GatewayChoice == nil {
+			pctx.GatewayChoice = make(map[string]string)
+		}
+		pctx.GatewayChoice[harnessName] = cs.Gateway
+	}
+	for _, k := range cs.UnsetSessionEnv {
+		delete(pctx.Env, k)
+	}
+	if len(cs.SessionEnv) > 0 {
+		if pctx.Env == nil {
+			pctx.Env = make(map[string]string, len(cs.SessionEnv))
+		}
+		maps.Copy(pctx.Env, cs.SessionEnv)
+	}
+	return nil
+}
+
+func hasSandboxMutations(cs *session.ChangeSet) bool {
+	return len(cs.ExtraReadable) > 0 ||
+		len(cs.ExtraWritable) > 0 ||
+		len(cs.ExtraDenied) > 0 ||
+		len(cs.Unguard) > 0 ||
+		len(cs.Reguard) > 0 ||
+		cs.NetworkMode != "" ||
+		cs.UnrestrictedNetwork != nil ||
+		len(cs.AllowPorts) > 0
+}
+
+func applyChangeSetToSandboxPolicy(sp *config.SandboxPolicy, cs *session.ChangeSet) {
+	if len(cs.ExtraReadable) > 0 {
+		sp.ReadableExtra = sliceutil.Dedup(append(sp.ReadableExtra, cs.ExtraReadable...))
+	}
+	if len(cs.ExtraWritable) > 0 {
+		sp.WritableExtra = sliceutil.Dedup(append(sp.WritableExtra, cs.ExtraWritable...))
+	}
+	if len(cs.ExtraDenied) > 0 {
+		sp.DeniedExtra = sliceutil.Dedup(append(sp.DeniedExtra, cs.ExtraDenied...))
+	}
+	if len(cs.Unguard) > 0 {
+		sp.Unguard = sliceutil.Dedup(append(sp.Unguard, cs.Unguard...))
+	}
+	if len(cs.Reguard) > 0 {
+		sp.Unguard = removeStrings(sp.Unguard, cs.Reguard)
+	}
+	if cs.NetworkMode != "" || cs.UnrestrictedNetwork != nil || len(cs.AllowPorts) > 0 {
+		if sp.Network == nil {
+			sp.Network = &config.NetworkPolicy{}
+		}
+		if cs.NetworkMode != "" {
+			sp.Network.Mode = cs.NetworkMode
+		}
+		if cs.UnrestrictedNetwork != nil {
+			if *cs.UnrestrictedNetwork {
+				sp.Network.Mode = "unrestricted"
+			} else if cs.NetworkMode == "" && sp.Network.Mode == "unrestricted" {
+				sp.Network.Mode = "outbound"
+			}
+		}
+		for _, port := range cs.AllowPorts {
+			if !slices.Contains(sp.Network.AllowPorts, port) {
+				sp.Network.AllowPorts = append(sp.Network.AllowPorts, port)
+			}
+		}
+	}
+}
+
+func removeStrings(base, drop []string) []string {
+	if len(base) == 0 || len(drop) == 0 {
+		return base
+	}
+	dropSet := make(map[string]bool, len(drop))
+	for _, d := range drop {
+		dropSet[d] = true
+	}
+	var out []string
+	for _, s := range base {
+		if !dropSet[s] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func buildCapabilitySummaries(registry map[string]capability.Capability) []sessionctl.CapabilitySummary {
+	availCaps := make([]sessionctl.CapabilitySummary, 0, len(registry))
+	for _, name := range slices.Sorted(maps.Keys(registry)) {
+		def := registry[name]
+		var varNames []string
+		for _, v := range def.Variants {
+			varNames = append(varNames, v.Name)
+		}
+		availCaps = append(availCaps, sessionctl.CapabilitySummary{
+			Name:            name,
+			Description:     def.Description,
+			Variants:        varNames,
+			DefaultVariants: slices.Clone(def.DefaultVariants),
+			ReadablePaths:   slices.Clone(def.Readable),
+			WritablePaths:   slices.Clone(def.Writable),
+		})
+	}
+	return availCaps
+}
+
+func buildGatewaySummaries(ctx config.Context, activeGateway string) []sessionctl.GatewaySummary {
+	gws := launchGateways(ctx)
+	availGateways := make([]sessionctl.GatewaySummary, 0, len(gws))
+	for _, name := range slices.Sorted(maps.Keys(gws)) {
+		gw := gws[name]
+		kind := "gateway"
+		url := gateway.Endpoint(gw).BaseURL
+		if gw.SwitchSpec() != nil {
+			kind = "switch"
+			url = ""
+		} else if !gw.RequiresToken() {
+			kind = "keyless"
+		}
+		availGateways = append(availGateways, sessionctl.GatewaySummary{
+			Name:      name,
+			Kind:      kind,
+			URL:       url,
+			Store:     gw.Store,
+			Key:       gw.Key,
+			Harnesses: slices.Clone(gw.EffectiveHarnesses()),
+			Active:    name == activeGateway,
+		})
+	}
+	return availGateways
+}

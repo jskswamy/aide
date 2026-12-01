@@ -5,16 +5,22 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/provision"
+	"github.com/jskswamy/aide/internal/session"
 	"github.com/spf13/cobra"
 )
 
@@ -26,6 +32,7 @@ func hookCmd() *cobra.Command {
 	cmd.AddCommand(hookListCmd())
 	cmd.AddCommand(hookAddCmd())
 	cmd.AddCommand(hookRemoveCmd())
+	cmd.AddCommand(hookSessionTrackCmd())
 	return cmd
 }
 
@@ -381,4 +388,70 @@ func promptHookCommand(out io.Writer, reader *bufio.Reader) (string, error) {
 
 func isValidEvent(event string) bool {
 	return slices.Contains([]string{"pre_tool", "post_tool", "session_start", "session_end", "notification", "stop"}, event)
+}
+
+func hookSessionTrackCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:           "session-track",
+		Short:         "Record the active harness session ID from a hook event",
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runHookSessionTrack(cmd.InOrStdin())
+		},
+	}
+}
+
+// runHookSessionTrack parses bounded stdin JSON for session_id and updates
+// $AIDE_RUNTIME_DIR/session_id (and best-effort the session state file when
+// outside a sandbox). Always returns nil so hooks never block SessionStart.
+func runHookSessionTrack(in io.Reader) error {
+	if in == nil {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(in, 1<<20))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var payload struct {
+		SessionID string `json:"session_id"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return nil
+	}
+	sessionID := strings.TrimSpace(payload.SessionID)
+	if !isValidHookSessionID(sessionID) {
+		return nil
+	}
+
+	if rtDir := os.Getenv("AIDE_RUNTIME_DIR"); rtDir != "" {
+		if info, statErr := os.Stat(rtDir); statErr == nil && info.IsDir() {
+			_ = fsutil.AtomicWrite(filepath.Join(rtDir, "session_id"), []byte(sessionID+"\n"))
+		}
+	}
+
+	if aideSID := strings.TrimSpace(os.Getenv("AIDE_SESSION_ID")); aideSID != "" && session.ValidateSessionID(aideSID) == nil {
+		if store, serr := session.DefaultStore(); serr == nil {
+			if st, lerr := store.Load(aideSID); lerr == nil {
+				st.HarnessSessionID = sessionID
+				st.UpdatedAt = time.Now().UTC()
+				_ = store.Save(st)
+			}
+		}
+	}
+	return nil
+}
+
+func isValidHookSessionID(id string) bool {
+	if id == "" || len(id) > 256 || strings.HasPrefix(id, "-") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if c < 0x20 || c == 0x7f || c == '/' || c == '\\' {
+			return false
+		}
+	}
+	return true
 }

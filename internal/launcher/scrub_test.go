@@ -301,3 +301,136 @@ default_context: work
 		}
 	}
 }
+
+func TestLauncher_ScrubsOSC7577TokenAndGatesMultiplexerEnv(t *testing.T) {
+	muxEnv := map[string]string{
+		"OSC7577_TOKEN":       "outer-secret-token",
+		"REX_SERVER":          "unix:///tmp/rex.sock",
+		"REX_BLOCK":           "block:1",
+		"HERDR_ENV":           "1",
+		"HERDR_PANE_ID":       "herdr-p1",
+		"TMUX":                "/tmp/tmux-501/default,1,0",
+		"TMUX_PANE":           "%1",
+		"WEZTERM_UNIX_SOCKET": "/tmp/wez.sock",
+		"ZELLIJ_SESSION_NAME": "work",
+		"KITTY_LISTEN_ON":     "unix:/tmp/kitty-1",
+	}
+
+	t.Run("default scrubs OSC7577_TOKEN and all mux vars", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		for k, v := range muxEnv {
+			t.Setenv(k, v)
+		}
+		env, _ := launchCapturingEnvAndStderr(t, `
+agents:
+  claude: {binary: claude}
+profiles:
+  work: {agent: claude}
+default_profile: work
+`, "")
+		for k := range muxEnv {
+			if v, ok := envValue(env, k); ok {
+				t.Errorf("%s leaked to child: %q", k, v)
+			}
+		}
+	})
+
+	t.Run("--with rex permits rex only and still scrubs OSC7577_TOKEN", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		for k, v := range muxEnv {
+			t.Setenv(k, v)
+		}
+		env, _ := launchCapturingEnvAndStderr(t, `
+agents:
+  claude: {binary: claude}
+profiles:
+  work:
+    agent: claude
+    capabilities: [rex]
+default_profile: work
+`, "")
+		if v, ok := envValue(env, "OSC7577_TOKEN"); ok {
+			t.Errorf("OSC7577_TOKEN leaked under --with rex: %q", v)
+		}
+		if v, _ := envValue(env, "REX_BLOCK"); v != "block:1" {
+			t.Errorf("REX_BLOCK = %q, want block:1", v)
+		}
+		if v, ok := envValue(env, "TMUX"); ok {
+			t.Errorf("TMUX leaked under --with rex: %q", v)
+		}
+	})
+
+	t.Run("clean_env with herdr keeps HERDR_* and drops OSC7577_TOKEN", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		for k, v := range muxEnv {
+			t.Setenv(k, v)
+		}
+		env, _ := launchCapturingEnvAndStderr(t, `
+agents:
+  claude: {binary: claude}
+profiles:
+  work:
+    agent: claude
+    capabilities: [herdr]
+    sandbox:
+      clean_env: true
+default_profile: work
+`, "")
+		if v, ok := envValue(env, "OSC7577_TOKEN"); ok {
+			t.Errorf("OSC7577_TOKEN leaked under clean_env: %q", v)
+		}
+		if v, _ := envValue(env, "HERDR_PANE_ID"); v != "herdr-p1" {
+			t.Errorf("HERDR_PANE_ID = %q, want herdr-p1", v)
+		}
+		if v, ok := envValue(env, "REX_BLOCK"); ok {
+			t.Errorf("REX_BLOCK leaked under --with herdr: %q", v)
+		}
+	})
+
+	t.Run("scrub_env overrides mux capability", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		for k, v := range muxEnv {
+			t.Setenv(k, v)
+		}
+		env, _ := launchCapturingEnvAndStderr(t, `
+agents:
+  claude: {binary: claude}
+scrub_env: [REX_BLOCK]
+profiles:
+  work:
+    agent: claude
+    capabilities: [rex]
+default_profile: work
+`, "")
+		if v, ok := envValue(env, "REX_BLOCK"); ok {
+			t.Errorf("REX_BLOCK leaked despite scrub_env: %q", v)
+		}
+		if v, _ := envValue(env, "REX_SERVER"); v != "unix:///tmp/rex.sock" {
+			t.Errorf("REX_SERVER = %q, want unix:///tmp/rex.sock", v)
+		}
+	})
+
+	t.Run("profile env cannot re-inject OSC7577_TOKEN when clean_env is false", func(t *testing.T) {
+		for _, sbLine := range []string{"", "\n    sandbox: false"} {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("OSC7577_TOKEN", "outer-secret-token")
+			env, _ := launchCapturingEnvAndStderr(t, `
+agents:
+  claude: {binary: claude}
+profiles:
+  work:
+    agent: claude`+sbLine+`
+    env:
+      OSC7577_TOKEN: forged-via-profile-env
+      KEEP_ME: ok
+default_profile: work
+`, "")
+			if v, ok := envValue(env, "OSC7577_TOKEN"); ok {
+				t.Errorf("OSC7577_TOKEN leaked from profile env (sandbox=%q): %q", sbLine, v)
+			}
+			if v, _ := envValue(env, "KEEP_ME"); v != "ok" {
+				t.Errorf("KEEP_ME = %q, want ok", v)
+			}
+		}
+	})
+}

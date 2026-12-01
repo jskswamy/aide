@@ -1,8 +1,12 @@
 package main
 
+// Pre-initialize Lipgloss dark background polarity before bubbletea's init().
+import _ "github.com/jskswamy/aide/internal/tui/darkbg"
+
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 
@@ -11,6 +15,7 @@ import (
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/ui"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 var (
@@ -19,7 +24,19 @@ var (
 	date    = "unknown"
 )
 
+type launchRunner func(l *launcher.Launcher, cwd, agentOverride string, args []string, cleanEnv, resolve bool, withCaps, withoutCaps []string) error
+
 func main() {
+	os.Exit(runMain(buildRootCmd(nil)))
+}
+
+func buildRootCmd(runLaunch launchRunner) *cobra.Command {
+	if runLaunch == nil {
+		runLaunch = func(l *launcher.Launcher, cwd, agentOverride string, args []string, cleanEnv, resolve bool, withCaps, withoutCaps []string) error {
+			return l.Launch(cwd, agentOverride, args, cleanEnv, resolve, withCaps, withoutCaps)
+		}
+	}
+
 	var sf selectionFlags
 	var cleanEnv bool
 	var yolo bool
@@ -35,6 +52,8 @@ func main() {
 	var autoYes bool
 	var diagnose bool
 	var diagnoseTrace bool
+	var noSessionHost bool
+	var resumeID string
 
 	rootCmd := &cobra.Command{
 		Use:   "aide [flags] [-- agent-args...]",
@@ -51,10 +70,21 @@ capture sandbox-deny events from the failed run.`,
 		DisableFlagParsing: false,
 		SilenceUsage:       true,
 		SilenceErrors:      true,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 && !cmd.Flags().Changed("resume") && cmd.ArgsLenAtDash() != 0 {
+				return fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cwd, err := os.Getwd()
 			if err != nil {
 				return fmt.Errorf("getting working directory: %w", err)
+			}
+
+			resumeSet := cmd.Flags().Changed("resume")
+			if resumeSet {
+				resumeID, args = normalizeResumeArgs(cmd, resumeID, args)
 			}
 
 			variantOverrides, verr := parseVariantFlag(variantFlag, withCaps)
@@ -74,10 +104,11 @@ capture sandbox-deny events from the failed run.`,
 				UnrestrictedNetwork: unrestrictedNetwork,
 				VariantOverrides:    variantOverrides,
 				AutoYes:             autoYes,
-				Interactive:         isInteractiveTerminal(os.Stdin),
+				Interactive:         isInteractiveTerminal(os.Stdin) && isInteractiveTerminal(os.Stdout),
 				ConsentStore:        consent.DefaultStore(),
 				Diagnose:            diagnose || diagnoseTrace,
 				DiagnoseTrace:       diagnoseTrace,
+				NoSessionHost:       noSessionHost,
 				Version:             version,
 				Commit:              commit,
 				BuildDate:           date,
@@ -85,9 +116,11 @@ capture sandbox-deny events from the failed run.`,
 				Credentials:         sel.Credentials,
 				CredentialsSet:      sel.CredentialsSet,
 				Auth:                sel.Auth,
+				Resume:              resumeID,
+				ResumeSet:           resumeSet,
 			}
 
-			return l.Launch(cwd, sf.agent, args, cleanEnv, resolve, withCaps, withoutCaps)
+			return runLaunch(l, cwd, sf.agent, args, cleanEnv, resolve, withCaps, withoutCaps)
 		},
 	}
 
@@ -108,9 +141,12 @@ capture sandbox-deny events from the failed run.`,
 		"Allow unrestricted network access, ignoring config port rules")
 	rootCmd.Flags().BoolVar(&diagnose, "diagnose", false, "wrap the run and write a redacted post-mortem on exit (to check setup before a run, use aide doctor)")
 	rootCmd.Flags().BoolVar(&diagnoseTrace, "diagnose-trace", false, "implies --diagnose; also capture macOS sandbox denials (Darwin only)")
+	rootCmd.Flags().BoolVar(&noSessionHost, "no-session-host", false, "Disable the interactive PTY session host and run the agent directly")
 	rootCmd.Flags().StringSliceVar(&variantFlag, "variant", nil,
 		"Pin variants for capabilities in --with (format: capability=variant). Repeatable. Must match a --with capability.")
 	rootCmd.Flags().BoolVar(&autoYes, "yes", false, "Auto-approve variant consent prompts (non-interactive workflows).")
+	rootCmd.Flags().StringVar(&resumeID, "resume", "", "Resume a previous aide or harness session (optionally pass a session ID, or 'latest')")
+	rootCmd.Flags().Lookup("resume").NoOptDefVal = "latest"
 	rootCmd.PersistentFlags().BoolVar(&resolve, "resolve", false, "Show detailed startup info")
 
 	registerCommands(rootCmd)
@@ -123,8 +159,20 @@ capture sandbox-deny events from the failed run.`,
 	})
 
 	output.RegisterFlag(rootCmd)
+	return rootCmd
+}
 
-	os.Exit(runMain(rootCmd))
+// normalizeResumeArgs promotes a space-separated session ID argument
+// (`aide --resume <id>`) into resumeFlag when pflag's NoOptDefVal defaulted it
+// to "latest". Arguments after `--` or multi-word prompts are left in args.
+func normalizeResumeArgs(cmd *cobra.Command, resumeFlag string, args []string) (string, []string) {
+	if resumeFlag == "latest" && len(args) > 0 {
+		dash := cmd.ArgsLenAtDash()
+		if (dash == -1 || dash > 0) && !strings.HasPrefix(args[0], "-") && !strings.ContainsAny(args[0], " \t\r\n") {
+			return args[0], args[1:]
+		}
+	}
+	return resumeFlag, args
 }
 
 // runMain executes cmd and returns the process exit code. Extracted
@@ -192,16 +240,16 @@ func effectiveBannerStyle(preference string, isTTY bool, explicitOverride string
 	return ui.EffectiveBannerStyle(preference, isTTY, explicitOverride)
 }
 
-// isInteractiveTerminal reports whether f is a character device (TTY).
-// Returns false when stdin is a pipe or redirected file, so CI runs
-// default to non-interactive variant selection.
+// isInteractiveTerminal reports whether f is connected to a terminal (TTY).
+// Returns false for nil, pipes, redirected files, and /dev/null (which has
+// os.ModeCharDevice set despite not being a TTY).
 func isInteractiveTerminal(f *os.File) bool {
 	if f == nil {
 		return false
 	}
-	fi, err := f.Stat()
-	if err != nil {
+	fd := f.Fd()
+	if fd > math.MaxInt {
 		return false
 	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
+	return term.IsTerminal(int(fd))
 }

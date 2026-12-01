@@ -25,18 +25,23 @@ import (
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
+	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/ui"
 	"github.com/spf13/cobra"
 )
 
 func initCmd() *cobra.Command {
 	var force bool
+	var useUI bool
 
 	cmd := &cobra.Command{
 		Use:          "init",
 		Short:        "Initialize aide configuration",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if useUI {
+				return runStandaloneDashboard(cmd, dashboard.AreaOnboarding, force, "")
+			}
 			out := cmd.OutOrStdout()
 			configPath := config.FilePath()
 
@@ -190,6 +195,7 @@ func initCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite existing config (creates .bak backup)")
+	cmd.Flags().BoolVar(&useUI, "ui", false, "Launch the interactive onboarding wizard TUI")
 
 	return cmd
 }
@@ -372,7 +378,7 @@ func whichCmd() *cobra.Command {
 				data.Sandbox = &ui.SandboxInfo{Disabled: true}
 			} else {
 				tempDir := os.TempDir()
-				policy, pathWarnings, policyErr := sandbox.PolicyFromConfig(resolvedSandbox, sandbox.Paths{ProjectRoot: projectRoot, RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: tempDir})
+				policy, pathWarnings, policyErr := sandbox.PolicyFromConfig(resolvedSandbox, sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: aidectx.MainWorktree(cwd), RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: tempDir, Env: previewPolicyEnv(resolved.Context.Env, homeDir)})
 				if policyErr == nil && policy != nil {
 					tier := sandbox.PlatformIsolationTier(*policy)
 					data.IsolationTier = &tier
@@ -647,6 +653,11 @@ func setupCmd() *cobra.Command {
 		Hidden:       true,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if inFile, inOK := cmd.InOrStdin().(*os.File); inOK {
+				if outFile, outOK := cmd.OutOrStdout().(*os.File); outOK && isInteractiveTerminal(inFile) && isInteractiveTerminal(outFile) {
+					return runStandaloneDashboard(cmd, dashboard.AreaAuto, false, "")
+				}
+			}
 			fmt.Fprintln(cmd.ErrOrStderr(), "aide setup is deprecated; use 'aide profile bind' to attach a folder to an existing profile or 'aide profile create' to create a new one")
 			env, err := cmdEnv(cmd)
 			if err != nil {
@@ -773,7 +784,7 @@ func statusCmd() *cobra.Command {
 			})
 			capSet := sbRes.Caps
 			sandboxPolicy, sandboxDisabled := sbRes.Config, sbRes.Disabled
-			previewPaths := sandbox.Paths{ProjectRoot: projectRoot, RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: os.TempDir()}
+			previewPaths := sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: aidectx.MainWorktree(cwd), RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: os.TempDir(), Env: previewPolicyEnv(resolved.Context.Env, homeDir)}
 			var guardCount int
 			if !sandboxDisabled {
 				pol, _, _ := sandbox.PolicyFromConfig(sandboxPolicy, previewPaths)

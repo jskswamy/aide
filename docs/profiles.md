@@ -54,6 +54,8 @@ match:
 
 Remote URLs and non-glob rules are normalized to `host[:port]/org/repo` before comparison, so SSH (`git@host:org/repo.git`), `ssh://` and `https://` forms all match the same rule. The host is lowercased, a trailing `.git` or `/` is dropped, a port is kept unless it is the scheme's default (`ssh://git@git.example.com:2222/org/repo.git` becomes `git.example.com:2222/org/repo`, while `ssh://git@github.com:22/org/repo.git` becomes `github.com/org/repo`), and user names, passwords or tokens embedded in the URL are discarded. Match reasons shown by `aide which`, `aide status` and the launch banner never include those credentials either. `aide profile bind` saves remote rules in this normalized form.
 
+Both `path:` and `remote:` patterns are validated on load, save, and in `aide config profiles` (Profiles & Match Rules): patterns cannot be empty after trimming whitespace, and glob patterns (containing `*`, `?`, `[`, or `{`) must parse as valid globs. Remote patterns are canonicalized before glob validation.
+
 ## Resolution Order
 
 aide scores every match rule and picks the highest-scoring profile:
@@ -199,7 +201,9 @@ side - different API keys or logins, different MCP servers, separate
 conversation history, no cross-contamination. aide composes two
 primitives to make this clean:
 
-1. **One native config dir per profile.** `config_dir_name: work`
+You can also create, edit, clone, and test match rules interactively in `aide config profiles` (Profiles & Match Rules).
+
+1. **One native config dir per profile.** `config_dir_name: work` (validated as `[a-zA-Z0-9_-]{1,64}` or empty to clear back to default)
    makes aide set the agent's config-dir variable
    (`CLAUDE_CONFIG_DIR=~/.claude-work`, `CODEX_HOME=~/.codex-work`,
    ...) at launch, sync, adopt and list, so each profile keeps its own

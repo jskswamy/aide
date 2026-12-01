@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -12,8 +13,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jskswamy/aide/internal/launcher"
+	"github.com/jskswamy/aide/internal/osc"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/prefs"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/sessionhost"
 	"github.com/jskswamy/aide/internal/trust"
 )
 
@@ -483,5 +487,64 @@ func TestProvisioningCommands_NoteSavedHarness(t *testing.T) {
 		if strings.Contains(out.String(), "saved harness") {
 			t.Errorf("%s: note went to stdout", name)
 		}
+	}
+}
+
+func TestGatewayOSC7577RoundTrip(t *testing.T) {
+	selectionEnv(t, selectionTestConfig)
+	root := buildRootCmd(nil)
+	if err := root.ParseFlags([]string{"--profile", "work", "--gateway", "anthropic"}); err != nil {
+		t.Fatalf("initial ParseFlags: %v", err)
+	}
+	gwVal, err := root.Flags().GetString("gateway")
+	if err != nil || gwVal != "anthropic" {
+		t.Fatalf("initial --gateway = (%q, %v), want anthropic", gwVal, err)
+	}
+	// Simulate Launcher.buildKeptCLIArgs + BuildKeptAideArgv + FormatOuter7577 round-trip.
+	kept := []string{"--profile", "work", "--gateway", gwVal}
+	st := session.State{AideSessionID: "bf5bfa3f-62e6-4e00-908d-164a58f2d906"}
+	emittedArgv := sessionhost.BuildKeptAideArgv(st, kept)
+	frame := osc.FormatOuter7577("outer-secret-token", 1234, 1700000000, emittedArgv, "/tmp/repo", false)
+	payload := strings.TrimSuffix(strings.TrimPrefix(frame, "\x1b]7577;"), "\x1b\\")
+	body, macHex, hasMAC := strings.Cut(payload, ":mac=")
+	if !hasMAC || !osc.Verify7577(body, macHex, "outer-secret-token") {
+		t.Fatalf("Verify7577(%q) failed", frame)
+	}
+	var parsedArgv []string
+	for _, field := range strings.Split(body, ":") {
+		if raw, ok := strings.CutPrefix(field, "argv="); ok {
+			for _, enc := range strings.Split(raw, ",") {
+				dec, err := base64.RawURLEncoding.DecodeString(enc)
+				if err != nil {
+					dec, err = base64.StdEncoding.DecodeString(enc)
+				}
+				if err != nil {
+					t.Fatalf("decode argv part %q: %v", enc, err)
+				}
+				parsedArgv = append(parsedArgv, string(dec))
+			}
+		}
+	}
+	if len(parsedArgv) < 4 || parsedArgv[0] != "aide" {
+		t.Fatalf("unexpected OSC 7577 argv: %v", parsedArgv)
+	}
+	for _, a := range parsedArgv {
+		if a == "--credential" {
+			t.Fatalf("OSC 7577 emitted nonexistent --credential flag: %v", parsedArgv)
+		}
+	}
+
+	// Re-parse emitted argv[1:] into rootCmd to confirm zero unknown-flag errors.
+	root2 := buildRootCmd(nil)
+	if err := root2.ParseFlags(parsedArgv[1:]); err != nil {
+		t.Fatalf("round-trip root2.ParseFlags(%v) failed: %v", parsedArgv[1:], err)
+	}
+	rawResume, _ := root2.Flags().GetString("resume")
+	gotResume, remArgs := normalizeResumeArgs(root2, rawResume, root2.Flags().Args())
+	if gotResume != st.AideSessionID || len(remArgs) != 0 {
+		t.Errorf("round-trip --resume = (%q, rem=%v), want (%q, nil)", gotResume, remArgs, st.AideSessionID)
+	}
+	if gotGW, _ := root2.Flags().GetString("gateway"); gotGW != "anthropic" {
+		t.Errorf("round-trip --gateway = %q, want anthropic", gotGW)
 	}
 }

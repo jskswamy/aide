@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -91,17 +92,7 @@ To explain a run that already failed, use aide --diagnose.`,
 
 // fixRefusal says why --fix must not run at all.
 func fixRefusal(r doctor.Report) error {
-	switch {
-	case r.InsideSandbox:
-		return errors.New("--fix refused: running inside an aide sandbox, which cannot write the config; run aide doctor --fix in a separate terminal")
-	case r.Directory == nil || r.Directory.Profile == "":
-		return errors.New("--fix refused: the config does not load")
-	case r.LegacyLayout:
-		return errors.New("--fix refused: the config uses the legacy single-file layout; run aide config migrate first")
-	case r.GatewayMigration:
-		return errors.New("--fix refused: a gateway migration is pending; run aide once to migrate first")
-	}
-	return nil
+	return doctor.FixRefusal(r)
 }
 
 // askFix shows one fix and asks for a yes on the terminal.
@@ -124,18 +115,7 @@ func askFix(f doctor.Finding) bool {
 // runFixCommand runs an aide command with this binary, stdin closed and
 // output captured.
 func runFixCommand(argv []string) (string, int, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return "", -1, err
-	}
-	c := exec.Command(self, argv[1:]...)
-	c.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "AIDE_FORMAT=") })
-	out, err := c.CombinedOutput()
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return string(out), exitErr.ExitCode(), nil
-	}
-	return string(out), 0, err
+	return doctor.RunFixCommand(context.Background(), argv)
 }
 
 // runDoctor builds the report. It never fails: problems, including a
@@ -364,7 +344,7 @@ func doctorDirectory(cmd *cobra.Command, cfg *config.Config, cwd string, sf *sel
 	if sbErr != nil {
 		dir.Network = "unknown: the sandbox does not resolve"
 	} else if !sb.Disabled {
-		paths := sandbox.Paths{ProjectRoot: projectRoot, RuntimeDir: "/tmp/aide-preview", HomeDir: home, TempDir: os.TempDir()}
+		paths := sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: aidectx.MainWorktree(cwd), RuntimeDir: "/tmp/aide-preview", HomeDir: home, TempDir: os.TempDir(), Env: previewPolicyEnv(rc.Context.Env, home)}
 		pol, pathWarnings, err := sandbox.PolicyFromConfig(sb.Config, paths)
 		switch {
 		case err != nil:

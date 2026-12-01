@@ -21,6 +21,8 @@ import (
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/sandbox"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/trust"
 )
 
@@ -677,6 +679,8 @@ func capEditCmd() *cobra.Command {
 func capEnableCmd() *cobra.Command {
 	var contextName string
 	var global, main bool
+	var restart, uiBridgeStdin bool
+	var targetFlags sessionTargetFlags
 	cmd := &cobra.Command{
 		Use:               "enable <capability>[,capability...]",
 		Short:             "Enable capabilities (project-level by default)",
@@ -692,6 +696,9 @@ func capEnableCmd() *cobra.Command {
 			if err := validateMainScope(global, main); err != nil {
 				return err
 			}
+			if err := targetFlags.validate(cmd); err != nil {
+				return err
+			}
 
 			if global {
 				cfg, ctxName, ctx, err := resolveContextForMutation(contextName)
@@ -705,16 +712,42 @@ func capEnableCmd() *cobra.Command {
 						return fmt.Errorf("unknown capability: %q", capName)
 					}
 				}
+				var prep *preparedRestart
+				if restart {
+					prep, err = prepareRestartProof(cmd, targetFlags, uiBridgeStdin,
+						fmt.Sprintf("Changes: enable capabilities [%s] in profile %q (global)", strings.Join(capNames, ","), ctxName))
+					if err != nil {
+						return err
+					}
+				}
+				var msgs []string
 				for _, capName := range capNames {
 					if slices.Contains(ctx.Capabilities, capName) {
-						fmt.Fprintf(cmd.OutOrStdout(), "Capability %q is already enabled for context %q\n", capName, ctxName)
+						msgs = append(msgs, fmt.Sprintf("Capability %q is already enabled for context %q\n", capName, ctxName))
 						continue
 					}
 					ctx.Capabilities = append(ctx.Capabilities, capName)
-					fmt.Fprintf(cmd.OutOrStdout(), "Capability %q enabled for context %q (global)\n", capName, ctxName)
+					msgs = append(msgs, fmt.Sprintf("Capability %q enabled for context %q (global)\n", capName, ctxName))
+				}
+				var snaps []fileSnapshot
+				if prep != nil {
+					snaps = captureFileSnapshots(
+						config.FilePath(),
+						filepath.Join(config.Dir(), "profiles", ctxName+".yaml"),
+					)
 				}
 				cfg.Contexts[ctxName] = ctx
-				return saveConfigWithMigrationPrompt(cmd, cfg)
+				if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+					return err
+				}
+				if err := executePreparedRestart(cmd, prep); err != nil {
+					restoreFileSnapshots(snaps)
+					return err
+				}
+				for _, msg := range msgs {
+					fmt.Fprint(cmd.OutOrStdout(), msg)
+				}
+				return nil
 			}
 
 			// Project path: write to .aide.yaml
@@ -729,30 +762,62 @@ func capEnableCmd() *cobra.Command {
 					return fmt.Errorf("unknown capability: %q", capName)
 				}
 			}
+			var prep *preparedRestart
+			if restart {
+				prep, err = prepareRestartProof(cmd, targetFlags, uiBridgeStdin,
+					fmt.Sprintf("Changes: enable capabilities [%s] in %s", strings.Join(capNames, ","), poPath))
+				if err != nil {
+					return err
+				}
+			}
+			var msgs []string
 			for _, capName := range capNames {
 				// Remove from disabled if present
 				po.DisabledCapabilities = display.RemoveFromSlice(po.DisabledCapabilities, capName)
 				// Add if not already present
 				if slices.Contains(po.Capabilities, capName) {
-					fmt.Fprintf(cmd.OutOrStdout(), "Capability %q is already enabled in project\n", capName)
+					msgs = append(msgs, fmt.Sprintf("Capability %q is already enabled in project\n", capName))
 					continue
 				}
 				po.Capabilities = append(po.Capabilities, capName)
-				fmt.Fprintf(cmd.OutOrStdout(), "Capability %q enabled in project (%s)\n", capName, poPath)
+				msgs = append(msgs, fmt.Sprintf("Capability %q enabled in project (%s)\n", capName, poPath))
 			}
-			return config.WriteProjectOverrideWithTrust(poPath, po, trust.DefaultStore())
+			rb := captureProjectRollback(poPath, trust.DefaultStore())
+			if err := config.WriteProjectOverrideWithTrust(poPath, po, trust.DefaultStore()); err != nil {
+				return err
+			}
+			var cs *session.ChangeSet
+			if prep != nil && (!rb.snap.existed || !rb.wasTrusted) {
+				cs = mergeRestartChangeSet(prep, func(c *session.ChangeSet) {
+					c.WithCaps = sliceutil.Dedup(append(c.WithCaps, capNames...))
+				})
+			}
+			if err := executePreparedRestartWithChangeSet(cmd, prep, cs); err != nil {
+				rb.rollback()
+				return err
+			}
+			trustIfNewlyCreatedForRestart(poPath, rb.snap.existed, prep)
+			for _, msg := range msgs {
+				fmt.Fprint(cmd.OutOrStdout(), msg)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
 	addMainFlag(cmd, &main)
 	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
 	addProfileFlag(cmd, &contextName)
+	cmd.Flags().BoolVar(&restart, "restart", false, "Hot-restart the matching active aide session after saving")
+	cmd.Flags().BoolVar(&uiBridgeStdin, "ui-bridge-stdin", false, "Read ui-bridge.key confirmation proof from stdin (with --restart)")
+	targetFlags.register(cmd)
 	return cmd
 }
 
 func capDisableCmd() *cobra.Command {
 	var contextName string
 	var global, main bool
+	var restart, uiBridgeStdin bool
+	var targetFlags sessionTargetFlags
 	cmd := &cobra.Command{
 		Use:               "disable <capability>[,capability...]",
 		Short:             "Disable capabilities (project-level by default)",
@@ -768,22 +833,51 @@ func capDisableCmd() *cobra.Command {
 			if err := validateMainScope(global, main); err != nil {
 				return err
 			}
+			if err := targetFlags.validate(cmd); err != nil {
+				return err
+			}
 
 			if global {
 				cfg, ctxName, ctx, err := resolveContextForMutation(contextName)
 				if err != nil {
 					return err
 				}
+				var prep *preparedRestart
+				if restart {
+					prep, err = prepareRestartProof(cmd, targetFlags, uiBridgeStdin,
+						fmt.Sprintf("Changes: disable capabilities [%s] in profile %q (global)", strings.Join(capNames, ","), ctxName))
+					if err != nil {
+						return err
+					}
+				}
+				var msgs []string
 				for _, capName := range capNames {
 					if !slices.Contains(ctx.Capabilities, capName) {
 						fmt.Fprintf(cmd.ErrOrStderr(), "warning: capability %q is not enabled for context %q\n", capName, ctxName)
 						continue
 					}
 					ctx.Capabilities = display.RemoveFromSlice(ctx.Capabilities, capName)
-					fmt.Fprintf(cmd.OutOrStdout(), "Capability %q disabled for context %q (global)\n", capName, ctxName)
+					msgs = append(msgs, fmt.Sprintf("Capability %q disabled for context %q (global)\n", capName, ctxName))
+				}
+				var snaps []fileSnapshot
+				if prep != nil {
+					snaps = captureFileSnapshots(
+						config.FilePath(),
+						filepath.Join(config.Dir(), "profiles", ctxName+".yaml"),
+					)
 				}
 				cfg.Contexts[ctxName] = ctx
-				return saveConfigWithMigrationPrompt(cmd, cfg)
+				if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+					return err
+				}
+				if err := executePreparedRestart(cmd, prep); err != nil {
+					restoreFileSnapshots(snaps)
+					return err
+				}
+				for _, msg := range msgs {
+					fmt.Fprint(cmd.OutOrStdout(), msg)
+				}
+				return nil
 			}
 
 			// Project path
@@ -791,27 +885,65 @@ func capDisableCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var prep *preparedRestart
+			if restart {
+				prep, err = prepareRestartProof(cmd, targetFlags, uiBridgeStdin,
+					fmt.Sprintf("Changes: disable capabilities [%s] in %s", strings.Join(capNames, ","), poPath))
+				if err != nil {
+					return err
+				}
+			}
+			var msgs []string
 			for _, capName := range capNames {
 				if slices.Contains(po.Capabilities, capName) {
 					po.Capabilities = display.RemoveFromSlice(po.Capabilities, capName)
-					fmt.Fprintf(cmd.OutOrStdout(), "Capability %q removed from project (%s)\n", capName, poPath)
+					msgs = append(msgs, fmt.Sprintf("Capability %q removed from project (%s)\n", capName, poPath))
 				} else {
 					// Not in project caps — add to disabled to negate global
 					if slices.Contains(po.DisabledCapabilities, capName) {
-						fmt.Fprintf(cmd.OutOrStdout(), "Capability %q is already disabled in project\n", capName)
+						msgs = append(msgs, fmt.Sprintf("Capability %q is already disabled in project\n", capName))
 						continue
 					}
 					po.DisabledCapabilities = append(po.DisabledCapabilities, capName)
-					fmt.Fprintf(cmd.OutOrStdout(), "Capability %q disabled in project (%s)\n", capName, poPath)
+					msgs = append(msgs, fmt.Sprintf("Capability %q disabled in project (%s)\n", capName, poPath))
 				}
 			}
-			return config.WriteProjectOverrideWithTrust(poPath, po, trust.DefaultStore())
+			rb := captureProjectRollback(poPath, trust.DefaultStore())
+			if err := config.WriteProjectOverrideWithTrust(poPath, po, trust.DefaultStore()); err != nil {
+				return err
+			}
+			var cs *session.ChangeSet
+			if prep != nil {
+				var sessionWithout []string
+				for _, capName := range capNames {
+					if !rb.snap.existed || !rb.wasTrusted || slices.Contains(prep.state.WithCaps, capName) {
+						sessionWithout = append(sessionWithout, capName)
+					}
+				}
+				if len(sessionWithout) > 0 {
+					cs = mergeRestartChangeSet(prep, func(c *session.ChangeSet) {
+						c.WithoutCaps = sliceutil.Dedup(append(c.WithoutCaps, sessionWithout...))
+					})
+				}
+			}
+			if err := executePreparedRestartWithChangeSet(cmd, prep, cs); err != nil {
+				rb.rollback()
+				return err
+			}
+			trustIfNewlyCreatedForRestart(poPath, rb.snap.existed, prep)
+			for _, msg := range msgs {
+				fmt.Fprint(cmd.OutOrStdout(), msg)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
 	addMainFlag(cmd, &main)
 	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
 	addProfileFlag(cmd, &contextName)
+	cmd.Flags().BoolVar(&restart, "restart", false, "Hot-restart the matching active aide session after saving")
+	cmd.Flags().BoolVar(&uiBridgeStdin, "ui-bridge-stdin", false, "Read ui-bridge.key confirmation proof from stdin (with --restart)")
+	targetFlags.register(cmd)
 	return cmd
 }
 

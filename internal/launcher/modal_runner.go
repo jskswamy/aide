@@ -1,0 +1,574 @@
+package launcher
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/envscrub"
+	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/provision"
+	"github.com/jskswamy/aide/internal/sandbox"
+	"github.com/jskswamy/aide/internal/secrets"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/sessionhost"
+	"github.com/jskswamy/aide/internal/trust"
+	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/modal"
+)
+
+type launcherModalRunner struct {
+	launcher    *Launcher
+	cwd         string
+	homeDir     string
+	projectRoot string
+}
+
+func (l *Launcher) newModalRunner(cwd, homeDir, projectRoot string) sessionhost.ModalRunner {
+	return &launcherModalRunner{
+		launcher:    l,
+		cwd:         cwd,
+		homeDir:     homeDir,
+		projectRoot: projectRoot,
+	}
+}
+
+func (r *launcherModalRunner) Run(ctx context.Context, req sessionhost.ModalRequest) (sessionhost.ModalResult, error) {
+	return r.RunWithAction(ctx, req, sessionhost.HotkeyModal)
+}
+
+func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost.ModalRequest, action sessionhost.HotkeyAction) (sessionhost.ModalResult, error) {
+	openDashboard := func(dctx context.Context) error {
+		dashReq := req
+		if bridged := tui.BridgedInputFromContext(dctx); bridged != nil {
+			dashReq.Input = bridged
+		}
+		if r.launcher.DashboardRunner != nil {
+			return r.launcher.DashboardRunner(dctx, dashReq)
+		}
+		return r.runDefaultDashboard(dctx, dashReq)
+	}
+
+	if action == sessionhost.HotkeyConfig {
+		if err := openDashboard(ctx); err != nil {
+			return sessionhost.ModalResult{Outcome: sessionhost.ModalOutcomeClose}, err
+		}
+		return sessionhost.ModalResult{Outcome: sessionhost.ModalOutcomeClose}, nil
+	}
+
+	home := req.HomeDir
+	if home == "" {
+		home = r.homeDir
+	}
+
+	reg := capability.Builtins()
+	if cfg, err := config.Load(r.launcher.configDir(), r.cwd); err == nil && cfg != nil {
+		reg = capability.MergedRegistry(capability.FromConfigDefs(cfg.Capabilities))
+	}
+
+	deps := modal.Deps{
+		Inspect:    req.Inspect,
+		StateDir:   req.StateDir,
+		HomeDir:    home,
+		RuntimeDir: req.RuntimeDir,
+		ConfigDir:  r.launcher.configDir(),
+		HostPID:    req.HostPID,
+		Runtime: modal.RuntimeDeps{
+			ListTrustReviews: r.listTrustReviews,
+			ListSecretStores: r.listSecretStores,
+			ListSecretKeys:   r.listSecretKeys,
+		},
+		Usage: modal.UsageDeps{
+			LoadUsage:   modal.DefaultUsageLoader(r.launcher.configDir(), r.cwd, home),
+			RunDiagnose: modal.DefaultDiagnoseWriter(diagCacheDirFor(home), req.BuildDiagnose),
+		},
+		Sessions: modal.SessionsDeps{
+			SelfPID:  req.HostPID,
+			StateDir: req.StateDir,
+			Discover: sessionctl.Discover,
+			InspectPeer: func(pctx context.Context, sockPath string) (sessionctl.InspectResponse, error) {
+				return sessionctl.NewClient(sockPath).Inspect(pctx)
+			},
+		},
+		ApproveTrust: func(_ context.Context, approvals []modal.TrustApproval) error {
+			_, err := r.approveTrustWithRollback(approvals)
+			return err
+		},
+		ApplyDirectoryGrants: func(actx context.Context, grants []modal.DirectoryGrantIntent) error {
+			return r.applyDirectoryGrants(actx, req.SessionState.Profile, req.Staged, grants)
+		},
+		CreateCustomCapability: func(_ context.Context, spec modal.CustomCapabilitySpec) (capability.Capability, error) {
+			return r.createCustomCapability(home, req.RuntimeDir, spec)
+		},
+		ValidateRestart: req.ValidateRestart,
+		OpenDashboard:   openDashboard,
+		ReloadState: func(_ context.Context) (map[string]capability.Capability, *sessionctl.InspectResponse) {
+			cfg, err := config.Load(r.launcher.configDir(), r.cwd)
+			if err != nil || cfg == nil {
+				return nil, nil
+			}
+			reg := capability.MergedRegistry(capability.FromConfigDefs(cfg.Capabilities))
+			if req.Inspect == nil {
+				return reg, nil
+			}
+			inspCopy := *req.Inspect
+			inspCopy.Available.Capabilities = buildCapabilitySummaries(reg)
+			profileName := req.SessionState.Profile
+			if profileName == "" {
+				profileName = cfg.DefaultContext
+			}
+			if ctxCfg, ok := cfg.Contexts[profileName]; ok {
+				gwMap := make(map[string]sessionctl.GatewaySummary, len(req.Inspect.Available.Gateways))
+				for _, gw := range req.Inspect.Available.Gateways {
+					gwMap[gw.Name] = gw
+				}
+				for _, gw := range buildGatewaySummaries(ctxCfg, req.SessionState.Gateway) {
+					gwMap[gw.Name] = gw
+				}
+				merged := make([]sessionctl.GatewaySummary, 0, len(gwMap))
+				for _, name := range slices.Sorted(maps.Keys(gwMap)) {
+					merged = append(merged, gwMap[name])
+				}
+				inspCopy.Available.Gateways = merged
+			} else {
+				inspCopy.Available.Gateways = slices.Clone(req.Inspect.Available.Gateways)
+			}
+			return reg, &inspCopy
+		},
+	}
+
+	initialTab, initialSection := modalTargetForAction(action)
+	mReq := modal.Request{
+		PlainBackdrop:      req.PlainBackdrop,
+		Cols:               req.Cols,
+		Rows:               req.Rows,
+		Hotkey:             req.Hotkey,
+		InitialTab:         initialTab,
+		InitialSection:     initialSection,
+		SessionState:       req.SessionState,
+		Staged:             req.Staged,
+		Input:              req.Input,
+		Output:             req.Output,
+		ResizeCh:           req.ResizeCh,
+		CapabilityRegistry: reg,
+		Deps:               deps,
+		ValidateApply: func(vctx context.Context, draft *modal.DraftState) error {
+			if draft == nil {
+				return errors.New("modal: draft state unavailable")
+			}
+			cs := draft.ChangeSetPtr()
+			if cs != nil {
+				if err := cs.Validate(); err != nil {
+					return err
+				}
+			}
+			approvals := sortedTrustApprovals(draft.TrustApprovals)
+			rollback, err := r.approveTrustWithRollback(approvals)
+			if err != nil {
+				return err
+			}
+			defer rollback()
+			if req.ValidateRestart != nil {
+				return req.ValidateRestart(vctx, cs)
+			}
+			return nil
+		},
+	}
+
+	res, err := modal.Run(ctx, mReq)
+	if err != nil {
+		return sessionhost.ModalResult{Outcome: sessionhost.ModalOutcomeClose}, err
+	}
+
+	out := sessionhost.ModalResult{
+		ChangeSet:    res.ChangeSet,
+		ForwardBytes: res.ForwardBytes,
+	}
+	switch res.Outcome {
+	case modal.OutcomeForwardHotkey:
+		out.Outcome = sessionhost.ModalOutcomeForwardHotkey
+	case modal.OutcomeOpenDashboard:
+		out.Outcome = sessionhost.ModalOutcomeOpenDashboard
+	case modal.OutcomeRestart:
+		out.Outcome = sessionhost.ModalOutcomeRestart
+		if len(res.TrustApprovals) > 0 {
+			approvals := slices.Clone(res.TrustApprovals)
+			out.BeforeRestart = func(_ context.Context) (func(), error) {
+				return r.approveTrustWithRollback(approvals)
+			}
+		}
+		if res.ChangeSet != nil && res.ChangeSet.Scope != "" && res.ChangeSet.Scope != session.ScopeSession && len(res.DirectoryGrants) > 0 {
+			csCopy := *res.ChangeSet
+			grants := slices.Clone(res.DirectoryGrants)
+			baseProfile := req.SessionState.Profile
+			out.AfterRestart = func(actx context.Context) error {
+				return r.applyDirectoryGrants(actx, baseProfile, &csCopy, grants)
+			}
+		}
+	default:
+		out.Outcome = sessionhost.ModalOutcomeClose
+	}
+	return out, nil
+}
+
+func modalTargetForAction(action sessionhost.HotkeyAction) (tab, section string) {
+	switch action {
+	case sessionhost.HotkeyCapabilities:
+		return "permissions", "capabilities"
+	case sessionhost.HotkeySandbox:
+		return "permissions", "paths"
+	case sessionhost.HotkeyGateway:
+		return "runtime", ""
+	case sessionhost.HotkeyDiagnostics:
+		return "usage", ""
+	case sessionhost.HotkeyModal, sessionhost.HotkeyNone, sessionhost.HotkeyReload, sessionhost.HotkeyConfig:
+		return "permissions", ""
+	default:
+		return "permissions", ""
+	}
+}
+
+func (r *launcherModalRunner) listTrustReviews(_ context.Context) ([]modal.TrustFileReview, error) {
+	cfg, err := config.Load(r.launcher.configDir(), r.cwd)
+	if err != nil {
+		return nil, err
+	}
+	r.launcher.ensureProjectLayers(cfg)
+	if len(cfg.ProjectLayers) == 0 {
+		return nil, nil
+	}
+	store := r.launcher.trustStore()
+	reviews := make([]modal.TrustFileReview, 0, len(cfg.ProjectLayers))
+	for _, layer := range cfg.ProjectLayers {
+		fc := store.CheckContents(layer.Path, layer.Contents)
+		display := homepath.Collapse(fc.Path, r.homeDir)
+		ti := buildTrustInfo(display, layer.Source, layer.Override)
+		target := ""
+		if fc.Target != "" {
+			target = homepath.Collapse(fc.Target, r.homeDir)
+		}
+		reviews = append(reviews, modal.TrustFileReview{
+			Path:      fc.Path,
+			Source:    layer.Source,
+			Status:    fc.Status.String(),
+			Target:    target,
+			SHA256:    trust.FileHash(fc.Path, fc.Contents),
+			Summary:   formatTrustWants(ti.Wants),
+			DiffLines: nonEmptyContentLines(string(fc.Contents)),
+			RawBytes:  slices.Clone(fc.Contents),
+		})
+	}
+	return reviews, nil
+}
+
+func (r *launcherModalRunner) listSecretStores() ([]string, error) {
+	pattern := filepath.Join(r.launcher.configDir(), "secrets", "*.enc.yaml")
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		return nil, err
+	}
+	stores := make([]string, 0, len(matches))
+	for _, m := range matches {
+		base := filepath.Base(m)
+		name := strings.TrimSuffix(base, ".enc.yaml")
+		if name != "" {
+			stores = append(stores, name)
+		}
+	}
+	sort.Strings(stores)
+	return stores, nil
+}
+
+func (r *launcherModalRunner) listSecretKeys(store string) ([]string, error) {
+	if store == "" || strings.ContainsAny(store, `/\`) || store == "." || store == ".." {
+		return nil, fmt.Errorf("invalid secret store name %q", store)
+	}
+	path := filepath.Join(r.launcher.configDir(), "secrets", store+".enc.yaml")
+	names, ok := secrets.KeyNames(path)
+	if !ok {
+		return nil, fmt.Errorf("secret store %q unreadable", store)
+	}
+	return names, nil
+}
+
+func (r *launcherModalRunner) approveTrustWithRollback(approvals []modal.TrustApproval) (func(), error) {
+	if len(approvals) == 0 {
+		return func() {}, nil
+	}
+	ts := r.launcher.trustStore()
+	var undos []func()
+	rollback := func() {
+		for i := len(undos) - 1; i >= 0; i-- {
+			undos[i]()
+		}
+	}
+
+	for _, a := range approvals {
+		canonical, cerr := trust.CanonicalPath(a.Path)
+		if cerr != nil {
+			rollback()
+			return nil, fmt.Errorf("resolving %s: %w", a.Path, cerr)
+		}
+		diskBytes, rerr := os.ReadFile(canonical) // #nosec G304 -- user's .aide.yaml reviewed in modal
+		if rerr != nil {
+			rollback()
+			return nil, fmt.Errorf("reading %s: %w", canonical, rerr)
+		}
+		if a.SHA256 != "" && trust.FileHash(canonical, diskBytes) != a.SHA256 {
+			rollback()
+			return nil, fmt.Errorf("file %s changed on disk since review; re-open modal to review", canonical)
+		}
+		prevStatus := ts.Check(canonical, diskBytes)
+		if err := ts.Trust(canonical, diskBytes); err != nil {
+			rollback()
+			return nil, err
+		}
+		switch prevStatus {
+		case trust.Denied:
+			undos = append(undos, func() {
+				_ = ts.Untrust(canonical, diskBytes)
+				_ = ts.Deny(canonical)
+			})
+		case trust.Untrusted:
+			undos = append(undos, func() {
+				_ = ts.Untrust(canonical, diskBytes)
+			})
+		case trust.Trusted:
+			// Already trusted; nothing to undo.
+		}
+	}
+	return rollback, nil
+}
+
+func (r *launcherModalRunner) applyDirectoryGrants(
+	_ context.Context,
+	baseProfile string,
+	cs *session.ChangeSet,
+	grants []modal.DirectoryGrantIntent,
+) error {
+	if len(grants) == 0 || cs == nil || cs.Scope == "" || cs.Scope == session.ScopeSession {
+		return nil
+	}
+	cfg, err := config.Load(r.launcher.configDir(), r.cwd)
+	if err != nil {
+		return fmt.Errorf("loading config for directory grants: %w", err)
+	}
+	profileName := baseProfile
+	if profileName == "" {
+		profileName = cfg.DefaultContext
+	}
+	ctxCfg, ok := cfg.Contexts[profileName]
+	if !ok {
+		return fmt.Errorf("profile %q not found", profileName)
+	}
+	harnessName := cfg.HarnessOf(ctxCfg.Agent)
+	if cs.Harness != "" {
+		harnessName = cs.Harness
+	}
+	prov, found := provision.ProvisionerFor(harnessName)
+	if !found && ctxCfg.Agent != "" && ctxCfg.Agent != harnessName {
+		prov, found = provision.ProvisionerFor(ctxCfg.Agent)
+	}
+	if !found {
+		return nil
+	}
+	granter, ok := prov.(provision.DirectoryGranter)
+	if !ok {
+		return nil
+	}
+
+	pRoot := r.projectRoot
+	if cs.Scope == session.ScopeProfile {
+		pRoot = ""
+	}
+	pCtx, err := r.buildProvisionContext(cfg, profileName, harnessName, ctxCfg, pRoot)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+	for _, g := range grants {
+		if g.Revoke {
+			if rerr := granter.RevokeDirectory(pCtx, g.Path); rerr != nil {
+				errs = append(errs, rerr)
+			}
+			continue
+		}
+		if gerr := granter.GrantDirectory(pCtx, g.Path, g.Write); gerr != nil {
+			errs = append(errs, gerr)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ResolveProvisionContext wraps provision.ResolveContext and, when the context
+// launches sandboxed, layers in the agent module's launch-time env overrides
+// (e.g. Claude's CLAUDE_CONFIG_DIR redirect on Linux) and ScrubNames.
+func ResolveProvisionContext(
+	cfg *config.Config,
+	profileName string,
+	ctxCfg config.Context,
+	homeDir, projectRoot string,
+) (provision.Context, error) {
+	var envMap map[string]string
+	if len(ctxCfg.Env) > 0 {
+		envMap = make(map[string]string, len(ctxCfg.Env))
+		for k, v := range ctxCfg.Env {
+			if strings.Contains(v, "{{") {
+				continue
+			}
+			envMap[k] = homepath.Expand(v, homeDir)
+		}
+	}
+	harnessName := cfg.HarnessOf(ctxCfg.Agent)
+	pCtx, err := provision.ResolveContext(profileName, harnessName, ctxCfg, homeDir, projectRoot, envMap)
+	if err != nil {
+		return pCtx, err
+	}
+	scrubNames := ScrubNames(cfg, homeDir)
+	pCtx.ScrubEnv = scrubNames
+	if _, disabled, sbErr := sandbox.ResolveSandboxRef(ctxCfg.Sandbox, cfg.Sandboxes); sbErr != nil || disabled {
+		return pCtx, nil
+	}
+
+	env := make([]string, 0, len(pCtx.Env))
+	for k, v := range pCtx.Env {
+		env = append(env, k+"="+v)
+	}
+	env = append(env, envscrub.ScrubCredentials(os.Environ(), envscrub.Credentials(), scrubNames)...)
+	overrides := SandboxAgentEnv(harnessName, homeDir, env)
+	if len(overrides) == 0 {
+		return pCtx, nil
+	}
+	merged := maps.Clone(pCtx.Env)
+	if merged == nil {
+		merged = map[string]string{}
+	}
+	for k, v := range overrides {
+		if _, set := merged[k]; !set {
+			merged[k] = v
+		}
+	}
+	pCtx.Env = merged
+	return pCtx, nil
+}
+
+func (r *launcherModalRunner) buildProvisionContext(
+	cfg *config.Config,
+	profileName, _ string,
+	ctxCfg config.Context,
+	projectRoot string,
+) (provision.Context, error) {
+	return ResolveProvisionContext(cfg, profileName, ctxCfg, r.homeDir, projectRoot)
+}
+
+func sortedTrustApprovals(m map[string]modal.TrustApproval) []modal.TrustApproval {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]modal.TrustApproval, 0, len(m))
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		out = append(out, m[k])
+	}
+	return out
+}
+
+func nonEmptyContentLines(s string) []string {
+	norm := strings.ReplaceAll(s, "\r\n", "\n")
+	var out []string
+	for _, line := range strings.Split(norm, "\n") {
+		if strings.TrimSpace(line) != "" {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+var customCapIdentRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+
+func (r *launcherModalRunner) createCustomCapability(home, runtimeDir string, spec modal.CustomCapabilitySpec) (capability.Capability, error) {
+	name := strings.TrimSpace(spec.Name)
+	if name == "" {
+		return capability.Capability{}, errors.New("capability name cannot be empty")
+	}
+	if !customCapIdentRE.MatchString(name) {
+		return capability.Capability{}, fmt.Errorf("capability name %q must match [a-z0-9][a-z0-9_-]*", name)
+	}
+	if _, isBuiltin := capability.Builtins()[name]; isBuiltin {
+		return capability.Capability{}, fmt.Errorf("capability %q is a built-in and cannot be overridden", name)
+	}
+
+	rawPath := strings.TrimSpace(spec.Path)
+	if rawPath == "" || strings.ContainsAny(rawPath, "\x00\r\n") {
+		return capability.Capability{}, fmt.Errorf("invalid path %q", spec.Path)
+	}
+
+	cfg, err := config.Load(r.launcher.configDir(), r.cwd)
+	if err != nil {
+		return capability.Capability{}, fmt.Errorf("loading config for custom capability: %w", err)
+	}
+	if _, exists := cfg.Capabilities[name]; exists {
+		return capability.Capability{}, fmt.Errorf("custom capability %q already exists", name)
+	}
+
+	vars := session.PathVars{
+		Home:        home,
+		ConfigDir:   r.launcher.configDir(),
+		ProjectRoot: r.projectRoot,
+		RuntimeDir:  runtimeDir,
+	}
+	if err := session.CheckControlPlanePath(rawPath, spec.Write, vars); err != nil {
+		return capability.Capability{}, err
+	}
+	if session.MatchesNeverAllowWithVars(rawPath, cfg.NeverAllow, vars) {
+		return capability.Capability{}, fmt.Errorf("path %q is blocked by never_allow", spec.Path)
+	}
+
+	storedPath := rawPath
+	if home != "" {
+		storedPath = homepath.Tilde(homepath.Expand(rawPath, home), home)
+	}
+	desc := strings.TrimSpace(spec.Description)
+	if desc == "" {
+		desc = fmt.Sprintf("Custom capability for %s", storedPath)
+	}
+
+	def := config.CapabilityDef{
+		Description: desc,
+	}
+	if spec.Write {
+		def.Writable = []string{storedPath}
+	} else {
+		def.Readable = []string{storedPath}
+	}
+
+	if cfg.Capabilities == nil {
+		cfg.Capabilities = make(map[string]config.CapabilityDef)
+	}
+	cfg.Capabilities[name] = def
+	cfg.ProfileSchema = true
+	if err := config.WriteConfigTo(cfg, filepath.Join(r.launcher.configDir(), "config.yaml")); err != nil {
+		return capability.Capability{}, err
+	}
+	return capability.FromConfigDefs(cfg.Capabilities)[name], nil
+}
+
+func diagCacheDirFor(homeDir string) string {
+	if base := os.Getenv("XDG_CACHE_HOME"); base != "" {
+		return filepath.Join(base, "aide", "diagnose")
+	}
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
+	}
+	return filepath.Join(homeDir, ".cache", "aide", "diagnose")
+}

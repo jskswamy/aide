@@ -6,44 +6,19 @@ package main
 import (
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"slices"
 	"sort"
-	"strings"
 	"text/tabwriter"
 
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
-	"github.com/jskswamy/aide/internal/envscrub"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/prefs"
 	"github.com/jskswamy/aide/internal/provision"
-	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/spf13/cobra"
 )
-
-// resolveContextEnv materializes the context's env map for use by
-// provisioning subprocesses. Values are tilde-expanded so paths like
-// `~/.claude-prod` reach the agent as absolute paths. Values still
-// containing template syntax (`{{ ... }}`) are skipped — they belong
-// to the launch path's template renderer (with secrets) and aren't
-// needed for plugin/MCP reconciliation.
-func resolveContextEnv(ctx config.Context, homeDir string) map[string]string {
-	if len(ctx.Env) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(ctx.Env))
-	for k, v := range ctx.Env {
-		if strings.Contains(v, "{{") {
-			continue
-		}
-		out[k] = homepath.Expand(v, homeDir)
-	}
-	return out
-}
 
 // resolveProvisionContext wraps provision.ResolveContext and, when the
 // context launches sandboxed, layers in the agent module's launch-time
@@ -52,42 +27,7 @@ func resolveContextEnv(ctx config.Context, homeDir string) map[string]string {
 // config dir while the sandboxed agent reads the redirected one. Values
 // the context already sets, such as a profile dir, win.
 func resolveProvisionContext(cfg *config.Config, name string, ctx config.Context, homeDir, projectRoot string) (provision.Context, error) {
-	// Every provisioning entry point resolves its context here, so this
-	// is where the user's scrub_env:, binding names and Codex custom
-	// provider names reach provisioning subprocesses.
-	scrubNames := launcher.ScrubNames(cfg, homeDir)
-	harnessName := cfg.HarnessOf(ctx.Agent)
-	pCtx, err := provision.ResolveContext(name, harnessName, ctx, homeDir, projectRoot, resolveContextEnv(ctx, homeDir))
-	if err != nil {
-		return pCtx, err
-	}
-	pCtx.ScrubEnv = scrubNames
-	if _, disabled, err := sandbox.ResolveSandboxRef(ctx.Sandbox, cfg.Sandboxes); err != nil || disabled {
-		return pCtx, nil
-	}
-	// Context values go first: the module's env lookup returns the first
-	// match, so they must shadow the host environment, which is
-	// credential-scrubbed like every other launch-side env.
-	env := make([]string, 0, len(pCtx.Env))
-	for k, v := range pCtx.Env {
-		env = append(env, k+"="+v)
-	}
-	env = append(env, envscrub.ScrubCredentials(os.Environ(), envscrub.Credentials(), scrubNames)...)
-	overrides := launcher.SandboxAgentEnv(harnessName, homeDir, env)
-	if len(overrides) == 0 {
-		return pCtx, nil
-	}
-	merged := maps.Clone(pCtx.Env)
-	if merged == nil {
-		merged = map[string]string{}
-	}
-	for k, v := range overrides {
-		if _, set := merged[k]; !set {
-			merged[k] = v
-		}
-	}
-	pCtx.Env = merged
-	return pCtx, nil
+	return launcher.ResolveProvisionContext(cfg, name, ctx, homeDir, projectRoot)
 }
 
 // pluginCmd is the `aide plugin` parent.

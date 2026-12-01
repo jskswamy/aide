@@ -18,6 +18,7 @@
       "base",
       "system-runtime",
       "network",
+      "aide-control",
       "filesystem",
       "git-integration",
       "keychain",
@@ -25,7 +26,8 @@
       "nix-toolchain",
       "project-secrets",
       "dev-credentials",
-      "aide-secrets"
+      "aide-secrets",
+      "multiplexer"
     ],
     "match_reason": "default_context (work)",
     "network": "outbound",

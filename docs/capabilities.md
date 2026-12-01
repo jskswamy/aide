@@ -6,7 +6,7 @@ which guards to unguard, which paths to make readable, which env vars to pass
 through. With capabilities:
 
 ```
-aide --with k8s docker aws
+aide --with k8s,docker,aws
 ```
 
 Three words. The sandbox opens exactly the right paths, passes exactly the right
@@ -28,9 +28,9 @@ The sandbox remains deny-default. Capabilities punch precise holes in it.
 
 ## Built-in Capabilities
 
-aide ships with 24 built-in capabilities covering cloud providers, containers,
-orchestration, infrastructure tools, language runtimes, developer tools, and
-network access.
+aide ships with 34 built-in capabilities (33 active plus retired `git-remote`) covering cloud providers, containers,
+orchestration, infrastructure tools, language runtimes, developer tools,
+terminal multiplexers, and network access.
 
 ### Cloud Providers
 
@@ -193,9 +193,9 @@ Limits on Linux:
   without GPU nodes, so programs fall back to the CPU.
 - **PCI GPUs only.** GPUs under `/sys/devices/platform` (ARM boards) or
   virtio GPUs in VMs are not covered.
-- **The sandbox-level `readable:` key replaces the default read list**, and
-  then capability reads, including `gpu`'s, are ignored. Use `readable_extra:`
-  instead.
+- **Capability reads (`readable_extra:`) still append even when `readable:` is
+  set**, though explicit `readable:` replaces the default read list. Use
+  `readable_extra:` when you only want to add paths to the defaults.
 - The PCI paths also show read-only information about other PCI devices.
 
 When the GPU does not work under `aide --with gpu`, please open an issue
@@ -207,6 +207,32 @@ the failing command and its error, and `ls -l /dev/dri /dev/nvidia* /dev/kfd`.
 | Capability | What it unlocks | Paths | Key env vars |
 |------------|----------------|-------|-------------|
 | `network` | Unrestricted network access (inbound and outbound), overriding the default outbound-only sandbox network mode | - | - |
+
+### Terminal Multiplexers
+
+All six terminal multiplexer capabilities are **explicit opt-in only** (never
+auto-detected). By default, the `multiplexer` guard blocks multiplexer Unix
+control sockets and state directories and `envscrub` strips multiplexer control
+variables. Activating a multiplexer capability (`--with <mux>` or
+`capabilities: [<mux>]`) exempts only that multiplexer in `multiplexer` and
+`envscrub` and resolves its validated socket/state paths at launch:
+
+| Capability | What it unlocks | Paths / sockets | Key env vars |
+|------------|----------------|-----------------|-------------|
+| `rex` | Rex multiplexer socket and control env | `~/Library/Application Support/rex`, `~/.local/state/rex`, `$REX_SERVER` | `REX_SERVER`, `REX_BLOCK`, `REX_BIN_DIR`, `REX_PANE`, `REX_SESSION`, `REX_TAB` |
+| `herdr` | Herdr multiplexer socket, state dir, and control env | `~/.local/state/herdr`, `$HERDR_SOCKET_PATH` | `HERDR_ENV`, `HERDR_PANE`, `HERDR_PANE_ID`, `HERDR_SOCKET_PATH`, `HERDR_CONFIG_PATH`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID` |
+| `tmux` | tmux multiplexer socket and control env | `/tmp/tmux-<uid>`, `$TMUX_TMPDIR/tmux-<uid>`, `$TMUX` socket | `TMUX`, `TMUX_PANE`, `TMUX_TMPDIR` |
+| `wezterm` | WezTerm multiplexer socket and control env | `~/.local/share/wezterm`, `$WEZTERM_UNIX_SOCKET` | `WEZTERM_UNIX_SOCKET`, `WEZTERM_PANE`, `WEZTERM_EXECUTABLE`, `WEZTERM_CONFIG_FILE`, `WEZTERM_CONFIG_DIR` |
+| `zellij` | Zellij multiplexer socket and control env | `/tmp/zellij-<uid>`, `$ZELLIJ_SOCKET_DIR` | `ZELLIJ`, `ZELLIJ_SESSION_NAME`, `ZELLIJ_PANE_ID`, `ZELLIJ_SOCKET_DIR` |
+| `kitty` | Kitty remote-control socket and control env | `/tmp/kitty*`, `$KITTY_LISTEN_ON` (`unix:/...`) | `KITTY_LISTEN_ON`, `KITTY_WINDOW_ID`, `KITTY_PUBLIC_KEY`, `KITTY_PID` |
+
+Each active multiplexer capability emits a composition warning at launch and in
+`aide cap audit` because multiplexer socket access allows sandboxed processes to
+inject keystrokes or execute commands outside the sandbox. Note also that
+`bivouac` grants `~/.local/state/herdr/client` (saved-machine metadata) while
+`herdr` multiplexer control stays blocked by the `multiplexer` guard unless
+`--with herdr` is active; `aide cap audit` and launch warnings note this
+interaction whenever `bivouac` is active.
 
 Run `aide cap list` to see all available capabilities including any custom ones
 you've defined. Run `aide cap show <name>` to inspect a specific capability's
@@ -220,7 +246,7 @@ config.
 ### Session-scoped: --with
 
 ```bash
-aide --with k8s docker         # enable for this session
+aide --with k8s,docker         # enable for this session
 aide --with my-deploy          # works with custom capabilities too
 ```
 
@@ -249,10 +275,13 @@ If your profile config includes `docker` but you don't need it right now,
 ### How they combine
 
 CLI `--with` appends to profile capabilities. CLI `--without` removes from
-profile capabilities. The result is resolved once at session start and baked
-into the immutable Seatbelt profile. The agent cannot escalate permissions
-mid-session - this is a hard security constraint. To change capabilities, start
-a new session.
+profile capabilities. The result is resolved once per process generation and
+baked into an immutable sandbox policy; the running agent can never
+self-escalate permissions mid-session. To change capabilities for an active
+interactive session, use the human-confirmed hot restart flow (`Ctrl+]` modal,
+`aide session apply`, or `aide cap enable --restart`), which validates the new
+policy, confirms with the human, and restarts into a fresh sandboxed child via
+`aide --resume`.
 
 ## Custom Capabilities
 
@@ -431,6 +460,12 @@ composition warning:
 ⚠ 3 capabilities combine credential + network access
 ```
 
+Multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`)
+also emit out-of-sandbox execution warnings, and `bivouac` emits a
+reconciliation notice explaining whether `herdr` multiplexer control is blocked
+or active. All composition warnings are surfaced at launch, in `aide cap audit`,
+and in `aide doctor`.
+
 ## CLI Reference
 
 All capability management lives under `aide cap`.
@@ -470,7 +505,7 @@ All capability management lives under `aide cap`.
 
 | Command | Purpose |
 |---------|---------|
-| `aide cap check <cap1> [cap2...]` | Preview composition - shows merged permissions before launching |
+| `aide cap check <cap1>[,cap2...]` | Preview composition - shows merged permissions before launching |
 | `aide cap audit` | All active capabilities with full resolved permissions |
 | `aide cap suggest-for-path <path>` | Map a path to the capability that would grant access (used by sandbox error interception) |
 

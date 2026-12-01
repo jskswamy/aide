@@ -47,14 +47,14 @@ aide    # agent launches sandboxed automatically
    🛡 sandbox: network outbound, code-only
 ```
 
-Code-only mode. Your agent can read your code, run tests, hit the network - but it physically cannot touch your SSH keys, cloud credentials, or browser data. 11 guards active by default - filesystem, network, credentials, cloud providers, toolchains, and common dev tools (full list in [docs/sandbox.md](docs/sandbox.md)) - zero configuration.
+Code-only mode. Your agent can read your code, run tests, hit the network - but it physically cannot touch your SSH keys, cloud credentials, or browser data. 13 guards active out of the box (across 14 built-in guards: 9 always-on including `aide-control`, 4 default including `multiplexer`, plus 1 opt-in `ssh`) - zero configuration. See [docs/sandbox.md](docs/sandbox.md) for the full list.
 
 **Ready to deploy?** Tell aide what you're doing:
 
 ```bash
 aide --with docker          # build and push images
-aide --with docker k8s      # deploy to your cluster
-aide --with docker k8s gcp  # debug cloud infra too
+aide --with docker,k8s      # deploy to your cluster
+aide --with docker,k8s,gcp  # debug cloud infra too
 ```
 
 ```
@@ -106,10 +106,10 @@ aide deny     # block it permanently
 
 ```bash
 aide cap create k8s-dev --extends k8s --deny ~/.kube/prod-config
-aide --with k8s-dev docker    # dev clusters only, production blocked
+aide --with k8s-dev,docker    # dev clusters only, production blocked
 ```
 
-24 built-in capabilities: `aws`, `gcp`, `azure`, `docker`, `k8s`, `helm`, `terraform`, `vault`, `ssh`, `npm`, `go`, `rust`, `python`, `ruby`, `java`, `github`, `gpg`, and more. Or define your own.
+34 built-in capabilities (33 active plus retired `git-remote`): `aws`, `gcp`, `azure`, `docker`, `k8s`, `helm`, `terraform`, `vault`, `ssh`, `npm`, `go`, `rust`, `python`, `ruby`, `java`, `github`, `gpg`, `gpu`, `terminal-browser`, 6 opt-in multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`), and more. Or define your own.
 
 ### Unified UX - one command, any agent
 
@@ -165,6 +165,23 @@ Each indicator reflects live session state - sandbox mode, network mode, active 
 
 **Configurable:** reorder modules, swap icons, or silence individual states in `~/.config/aide/config.yaml` or `.aide.yaml`. See [CLI Reference](docs/cli-reference.md#aide-statusline) and [Configuration](docs/configuration.md).
 
+### Mid-session modal (`Ctrl+B` prefix / `Ctrl+]`) and `--resume`
+
+Interactive TTY launches run `aide` as a pass-through PTY and shadow `libghostty-vt` terminal supervisor (`sessionhost`) with three states: `PassThrough`, `ModalOpen`, and `Restarting` (pass `--no-session-host` for direct exec):
+
+- **Press `Ctrl+B m`** (configurable via `preferences.prefix` / `preferences.bindings`, or `Ctrl+]` via `preferences.tui_key`) to open a centered 4-tab modal over the dimmed terminal screen: Permissions & Sandbox, Runtime & Route, Usage & Diagnostics (with `[d]` redacted diagnostics without restarting), and Active Sessions. Double-pressing the prefix (`Ctrl+B Ctrl+B`) passes a literal `Ctrl+B` to the agent.
+- **Smart `EPERM` quick-stage**: scans recent terminal output for denied paths and offers `Tab` to stage the matching capability or path grant.
+- **Human-confirmed hot restart**: a running child's sandbox stays immutable (`DD-31`); applying staged changes validates policy and secrets first, asks for explicit human confirmation, closes prior generation `memfd`s, and restarts into a fresh sandboxed child via `aide --resume [<id>]` across all 12 launchable harnesses.
+- **Terminal integration signals**: emits signed `OSC 7577` session metadata (with child `OSC7577_TOKEN` scrubbing and `clear=1` gated on normal user exit) and `OSC 7501` status updates (`state=blocked` / `state=clear`).
+
+### Standalone dashboard (`aide config`, `aide init --ui`)
+
+Run `aide config` (or `aide init --ui`, or `aide setup` on an interactive TTY, or press `Ctrl+O` inside the mid-session modal) for a full-screen 5-area BubbleTea configuration dashboard covering onboarding, profiles and match rules, capabilities and sandbox, provisioning sync and `aide doctor`, and cross-profile `ccusage` spend reporting.
+
+### Multiplexer control and integrations (`aide session`, `aide restart`, `aide mux`)
+
+Each interactive `sessionhost` exposes a daemonless per-instance control socket at `~/.local/state/aide/ctl/<pid>/{meta.json,api.sock}` (`0600`) protected by `aide-control`, kernel peer-PID ancestry rejection (`403` for the sandboxed agent and any descendant), and `ui-bridge.key` HMAC confirmation proof (non-TTY or same-TTY apply/restart without `--ui-bridge-stdin` exits `78`). Inspect, stage, apply, discard, or restart from another pane via `aide session` and `aide restart`, and install native keybindings and UI bridges with `aide mux <rex|herdr|tmux|wezterm|zellij|kitty> install`.
+
 ### Reproducibility - secrets that don't leak
 
 Without aide:
@@ -200,17 +217,18 @@ curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VER
 # Install from source
 go install github.com/jskswamy/aide/cmd/aide@latest
 
-# Or build locally
+# Or build locally (requires Zig 0.17.1 + CGO_ENABLED=1 for libghostty-vt, or use nix develop)
 git clone https://github.com/jskswamy/aide.git
-cd aide && make build   # Binary at ./bin/aide
+cd aide && make build   # Builds static libghostty-vt via Zig and compiles ./bin/aide
 ```
 
-Four commands to know:
+Prebuilt release binaries are static zero-dependency archives (no Zig or C runtime required). Five commands to know:
 
 ```bash
 aide                        # Resolve profile and launch the agent (sandboxed)
-aide setup                  # Interactive first-time configuration
-aide --with k8s docker      # Enable capabilities for this session
+aide config                 # Open the 5-area standalone configuration dashboard
+aide --resume               # Resume the latest session for this directory
+aide --with k8s,docker      # Enable capabilities for this session
 aide cap list               # See all available capabilities
 ```
 
@@ -277,7 +295,7 @@ Capabilities are task-oriented permission bundles. Instead of configuring low-le
 **Session-scoped** (this launch only):
 
 ```bash
-aide --with k8s docker
+aide --with k8s,docker
 ```
 
 **Profile-scoped** (always for this project):
@@ -320,7 +338,7 @@ capabilities: [docker, k8s, bazel]
 
 ```bash
 aide cap show bazel           # inspect what it grants
-aide cap check bazel docker   # preview composition before launching
+aide cap check bazel,docker   # preview composition before launching
 ```
 
 **Global protection:**
@@ -529,13 +547,14 @@ Whichever limit is reached first wins.
 
 ## Supported Agents
 
-Aider, Amp, Claude, Codex, Copilot, Cursor, Gemini, Goose, OpenCode, Pi. Any binary on PATH works as an agent target.
+Launchable harnesses (12): Agy (Antigravity), Aider, Amp, Claude, Codex, Copilot, Cursor (`cursor-agent`), Gemini, Goose, OMP, OpenCode, Pi. (`hermes` is also supported for hook provisioning.) Any binary on PATH works as an agent target.
 
 ## Development
 
 ```bash
-nix develop                 # Full dev environment with all tools
-make build                  # Build to ./bin/aide
+nix develop                 # Full dev environment (Go 1.26, Zig 0.17.1, pkg-config, linters)
+make libghostty-vt          # Build static libghostty-vt with Zig 0.17.1
+make build                  # Build ./bin/aide (CGO_ENABLED=1 against libghostty-vt)
 make test/unit              # Run tests
 make lint                   # Run golangci-lint
 ```

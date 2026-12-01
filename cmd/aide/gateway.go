@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,6 +32,8 @@ import (
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/prefs"
 	"github.com/jskswamy/aide/internal/secrets"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/ui"
 )
 
@@ -549,6 +552,8 @@ func gatewayListCmd(profile *string) *cobra.Command {
 func gatewayUseCmd(profile *string) *cobra.Command {
 	var harnessName string
 	var repo, unset bool
+	var restart, uiBridgeStdin bool
+	var targetFlags sessionTargetFlags
 	cmd := &cobra.Command{
 		Use:   "use [<name|none>] --agent <a> [--repo] [--unset]",
 		Short: "Choose the gateway an agent uses",
@@ -570,25 +575,20 @@ and prompts, with nothing preselected.`,
 			if unset && len(args) == 1 {
 				return errors.New("--unset takes no gateway name")
 			}
+			if err := targetFlags.validate(cmd); err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
 			env, err := cmdEnv(cmd)
 			if err != nil {
 				return err
 			}
-			cfg, err := env.MigratedConfig()
-			if err != nil {
-				return err
-			}
+			cfg := env.Config()
 			profileName, ctx, err := resolveGatewayProfile(cfg, env.CWD(), *profile)
 			if err != nil {
 				return err
 			}
-			var candidates []string
-			for _, name := range slices.Sorted(maps.Keys(ctx.Gateways)) {
-				if slices.Contains(ctx.Gateways[name].EffectiveHarnesses(), harnessName) {
-					candidates = append(candidates, name)
-				}
-			}
+			candidates := ctx.GatewayCandidates(harnessName)
 			name := ""
 			switch {
 			case unset:
@@ -605,10 +605,73 @@ and prompts, with nothing preselected.`,
 				return fmt.Errorf("profile %q has no gateway %q marked for %s (marked: %s)",
 					profileName, name, harnessName, strings.Join(append(candidates, "none"), ", "))
 			}
+			if repo {
+				key := launcher.PreferenceKey(profileName, aidectx.GitRemotes(env.CWD()))
+				if err := key.Validate(); err != nil {
+					return fmt.Errorf("cannot save repository preferences: %w", err)
+				}
+			}
+
+			var prep *preparedRestart
+			if restart {
+				desc := fmt.Sprintf("Changes: set gateway=%s for %s on profile %q", name, harnessName, profileName)
+				if name == "" {
+					desc = fmt.Sprintf("Changes: unset gateway for %s on profile %q", harnessName, profileName)
+				}
+				prep, err = prepareRestartProofWithCheck(cmd, targetFlags, uiBridgeStdin, desc, func(resp sessionctl.InspectResponse) error {
+					if resp.Meta.Harness != "" && !strings.EqualFold(resp.Meta.Harness, harnessName) {
+						return fmt.Errorf("target session (PID %d) runs harness %q, not %q", resp.Meta.PID, resp.Meta.Harness, harnessName)
+					}
+					return nil
+				})
+				if err != nil {
+					return err
+				}
+			}
+
+			applyGatewayRestart := func(snaps []fileSnapshot) error {
+				if prep == nil {
+					return nil
+				}
+				gatewayForApply := name
+				if gatewayForApply == "" {
+					targetProfile := cmp.Or(prep.meta.Profile, profileName)
+					targetCWD := cmp.Or(prep.meta.CWD, env.CWD())
+					gatewayForApply = resolvePostUnsetGateway(targetProfile, targetCWD, harnessName, userHomeDir())
+				}
+				applyCS := mergeRestartChangeSet(prep, func(c *session.ChangeSet) {
+					c.Gateway = gatewayForApply
+				})
+				if err := executePreparedRestartWithChangeSet(cmd, prep, applyCS); err != nil {
+					restoreFileSnapshots(snaps)
+					return err
+				}
+				return nil
+			}
 
 			if repo {
-				return saveRepoGatewayChoice(cmd, profileName, env.CWD(), harnessName, name)
+				var snaps []fileSnapshot
+				if prep != nil {
+					snaps = captureFileSnapshots(prefs.DefaultPath(userHomeDir()))
+				}
+				if err := saveRepoGatewayChoice(cmd, profileName, env.CWD(), harnessName, name); err != nil {
+					return err
+				}
+				return applyGatewayRestart(snaps)
 			}
+			var snaps []fileSnapshot
+			if prep != nil {
+				snaps = captureFileSnapshots(
+					config.FilePath(),
+					filepath.Join(config.Dir(), "profiles", profileName+".yaml"),
+				)
+			}
+			cfg, err = env.MigratedConfig()
+			if err != nil {
+				restoreFileSnapshots(snaps)
+				return err
+			}
+			ctx = cfg.Contexts[profileName]
 			ctx.GatewayChoice = maps.Clone(ctx.GatewayChoice)
 			if name == "" {
 				delete(ctx.GatewayChoice, harnessName)
@@ -621,6 +684,9 @@ and prompts, with nothing preselected.`,
 			cfg.Contexts[profileName] = ctx
 			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
 				return fmt.Errorf("writing config: %w", err)
+			}
+			if err := applyGatewayRestart(snaps); err != nil {
+				return err
 			}
 			if name == "" {
 				fmt.Fprintf(out, "✓ Unset the gateway choice for %s on profile %q\n", harnessName, profileName)
@@ -641,7 +707,27 @@ and prompts, with nothing preselected.`,
 	_ = cmd.Flags().MarkDeprecated("harness", "use --agent")
 	cmd.Flags().BoolVar(&repo, "repo", false, "Save for this repository only, not in the profile")
 	cmd.Flags().BoolVar(&unset, "unset", false, "Remove the saved choice")
+	cmd.Flags().BoolVar(&restart, "restart", false, "Hot-restart the matching active aide session after saving")
+	cmd.Flags().BoolVar(&uiBridgeStdin, "ui-bridge-stdin", false, "Read ui-bridge.key confirmation proof from stdin (with --restart)")
+	targetFlags.register(cmd)
 	return cmd
+}
+
+func resolvePostUnsetGateway(targetProfile, targetCWD, harnessName, home string) string {
+	cfg, err := config.Load(config.Dir(), targetCWD)
+	if err != nil {
+		return "none"
+	}
+	ctx, ok := cfg.Contexts[targetProfile]
+	if !ok {
+		return "none"
+	}
+	saved, _ := launcher.SavedPreference(prefs.DefaultPath(home), targetProfile, aidectx.GitRemotes(targetCWD))
+	c, _, err := launcher.ResolveChoice(cfg, targetProfile, ctx.Residual(), harnessName, launcher.SelectionInputs{Saved: saved}, nil)
+	if err != nil || c.Value == "" {
+		return "none"
+	}
+	return c.Value
 }
 
 // promptGatewayUse asks which of candidates (or none) harnessName

@@ -111,6 +111,9 @@ func TestGolden_WhichStatus(t *testing.T) {
 	} {
 		t.Run(fx.name, func(t *testing.T) {
 			selectionEnv(t, fx.config)
+			for _, k := range []string{"XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "REX_SERVER", "HERDR_SOCKET_PATH", "TMUX", "TMUX_TMPDIR", "WEZTERM_UNIX_SOCKET", "ZELLIJ_SOCKET_DIR", "KITTY_LISTEN_ON"} {
+				t.Setenv(k, "")
+			}
 			home, _ := os.UserHomeDir()
 			// claude and pi too: status looks agents up by harness name,
 			// not by the configured binary.
@@ -144,8 +147,13 @@ func scrubHostProbes(v map[string]any) map[string]any {
 			list, _ := sb[key].([]any)
 			kept := list[:0]
 			for _, e := range list {
-				if m, ok := e.(map[string]any); ok && m["name"] == "nix-toolchain" {
-					continue
+				if m, ok := e.(map[string]any); ok {
+					if m["name"] == "nix-toolchain" {
+						continue
+					}
+					if m["name"] == "multiplexer" {
+						delete(m, "protected")
+					}
 				}
 				kept = append(kept, e)
 			}

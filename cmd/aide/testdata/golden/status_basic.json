@@ -97,5 +97,5 @@
   "network": "outbound only (all ports)",
   "profile": "work",
   "profile_source": "default",
-  "sandbox_guard_count": 11
+  "sandbox_guard_count": 13
 }

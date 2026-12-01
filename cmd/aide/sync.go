@@ -10,11 +10,9 @@ import (
 	"os"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/provision"
-	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/spf13/cobra"
 )
 
@@ -74,39 +72,9 @@ func runSync(out io.Writer, in io.Reader, contextName string, planOnly, yes, for
 	// resolveMCPSecretsForSync can substitute already-installed values
 	// for secret-templated env keys instead of decrypting, when nothing
 	// that could affect them has changed. See resolveMCPSecretsForSync.
-	installed := provision.Installed{
-		MCPServers:   map[string]provision.MCPServer{},
-		Marketplaces: map[string]provision.Marketplace{},
-	}
-	if hi, ok := env.prov.(provision.HookInstaller); ok {
-		hooks, err := hi.ReadHooks(env.provCtx)
-		if err != nil {
-			return fmt.Errorf("listing installed hooks: %w", err)
-		}
-		installed.Hooks = hooks
-	}
-	if env.prov.SupportsPlugins() {
-		got, err := env.prov.InstalledPlugins(env.provCtx)
-		if err != nil {
-			return fmt.Errorf("listing installed plugins: %w", err)
-		}
-		installed.Plugins = provision.InstalledPluginKeys(got, desired.Plugins, managedCtxState.Plugins)
-		// Marketplaces are an attribute of plugin-supporting agents.
-		mks, err := env.prov.InstalledMarketplaces(env.provCtx)
-		if err != nil {
-			return fmt.Errorf("listing installed marketplaces: %w", err)
-		}
-		for _, m := range mks {
-			installed.Marketplaces[m.Key] = m
-		}
-	}
-	if env.prov.SupportsMCP() {
-		names := provision.MCPQueryNames(desired.MCPServers, managedCtxState.MCPServers)
-		got, err := provision.ReadInstalledMCP(env.prov, env.provCtx, names)
-		if err != nil {
-			return err
-		}
-		installed.MCPServers = got
+	installed, err := provision.ReadInstalled(env.prov, env.provCtx, desired, managedCtxState, true)
+	if err != nil {
+		return err
 	}
 
 	// Template-resolve MCP env values against context secrets so the
@@ -130,11 +98,7 @@ func runSync(out io.Writer, in io.Reader, contextName string, planOnly, yes, for
 	// (a profile switch, or the Linux sandbox's CLAUDE_CONFIG_DIR
 	// redirect) the new dir has never been provisioned, so plan as if
 	// nothing were managed there.
-	planState := managedCtxState
-	if managedCtxState.AgentDir != agentDir {
-		planState.MCPServers = nil
-	}
-	plan := provision.ComputePlan(env.provCtx, desired, installed, planState)
+	plan := provision.ComputeSyncPlan(env.provCtx, agentDir, desired, installed, managedCtxState)
 	renderPlan(out, plan)
 
 	if planOnly {
@@ -264,171 +228,21 @@ func countOps(plan provision.Plan) (installs, updates, uninstalls int) {
 // becomes the managed set, the config-hash is refreshed, and SyncedAt
 // is bumped.
 func updateStateAfterSync(env *provisionEnv, desired provision.Desired, plan provision.Plan) error {
-	hash, err := provision.ConfigHash(config.FilePath())
-	if err != nil {
-		return err
-	}
-	secretsHash, err := provision.ContextSecretsHash(env.ctx)
-	if err != nil {
-		return err
-	}
-	if env.state.Contexts == nil {
-		env.state.Contexts = map[string]*provision.ContextState{}
-	}
-	cs := env.state.Contexts[env.contextName]
-	if cs == nil {
-		cs = &provision.ContextState{}
-		env.state.Contexts[env.contextName] = cs
-	}
-	if cs.Plugins == nil {
-		cs.Plugins = map[string]provision.ManagedItem{}
-	}
-	if cs.MCPServers == nil {
-		cs.MCPServers = map[string]provision.ManagedItem{}
-	}
-	if cs.Marketplaces == nil {
-		cs.Marketplaces = map[string]provision.ManagedItem{}
-	}
-	// Drop managed entries that were uninstalled.
-	for _, op := range plan.Ops {
-		if op.OpKind == provision.OpUninstall {
-			switch op.Kind {
-			case provision.KindPlugin:
-				delete(cs.Plugins, op.Name)
-			case provision.KindMCP:
-				delete(cs.MCPServers, op.Name)
-			case provision.KindMarketplace:
-				delete(cs.Marketplaces, op.Name)
-			case provision.KindHook:
-				// hooks are managed via WriteHooks; no per-name map entry to delete
-			}
-		}
-	}
-	now := time.Now().UTC()
-	for k, p := range desired.Plugins {
-		mi := cs.Plugins[k]
-		if mi.InstalledAt.IsZero() {
-			mi.InstalledAt = now
-		}
-		mi.Version = pluginVersion(p.Name)
-		if p.Direct {
-			mi.Source = p.Name
-		}
-		cs.Plugins[k] = mi
-	}
-	for k := range desired.MCPServers {
-		mi := cs.MCPServers[k]
-		if mi.InstalledAt.IsZero() {
-			mi.InstalledAt = now
-		}
-		cs.MCPServers[k] = mi
-	}
-	for k, m := range desired.Marketplaces {
-		mi := cs.Marketplaces[k]
-		if mi.InstalledAt.IsZero() {
-			mi.InstalledAt = now
-		}
-		mi.Source = m.Source
-		cs.Marketplaces[k] = mi
-	}
-	// Hooks: replace managed list entirely with the desired set after sync.
-	cs.Hooks = nil
-	for _, h := range desired.Hooks {
-		cs.Hooks = append(cs.Hooks, provision.ManagedHook{
-			Event:   h.Event,
-			Matcher: h.Matcher,
-			Command: h.Command,
-		})
-	}
-	cs.ConfigHash = hash
-	cs.SecretsHash = secretsHash
-	cs.SyncedAt = now
-	cs.AgentDir = provision.ResolveAgentDir(env.prov, env.provCtx)
-	if err := os.MkdirAll(parentDir(env.statePath), 0o750); err != nil {
-		return err
-	}
-	return provision.SaveState(env.statePath, env.state)
+	return provision.UpdateStateAfterSync(
+		env.statePath,
+		config.FilePath(),
+		env.contextName,
+		provision.ResolveAgentDir(env.prov, env.provCtx),
+		env.ctx,
+		env.state,
+		desired,
+		plan,
+	)
 }
 
-func pluginVersion(name string) string {
-	for i := len(name) - 1; i >= 0; i-- {
-		if name[i] == '@' {
-			return name[i+1:]
-		}
-	}
-	return ""
-}
-
-func parentDir(path string) string {
-	for i := len(path) - 1; i >= 0; i-- {
-		if path[i] == '/' {
-			return path[:i]
-		}
-	}
-	return "."
-}
-
-// secretsGateOK reports whether ctx's config.yaml and secrets file are
-// both byte-identical to the last successful sync recorded in cs — the
-// only two things that can make a secret-templated MCP env value need
-// re-resolution (see docs/superpowers/specs/2026-09-06-sync-secrets-hash-gate-design.md).
-// When true, resolveMCPSecretsForSync can skip decryption entirely and
-// substitute already-installed values instead.
-func secretsGateOK(env *provisionEnv, cs provision.ContextState) (bool, error) {
-	configHash, err := provision.ConfigHash(config.FilePath())
-	if err != nil {
-		return false, err
-	}
-	secretsHash, err := provision.ContextSecretsHash(env.ctx)
-	if err != nil {
-		return false, err
-	}
-	return provision.ConfigUnchanged(configHash, cs.ConfigHash) && secretsHash == cs.SecretsHash, nil
-}
-
-// resolveMCPSecretsForSync resolves {{ .secrets.X }} placeholders in
-// desired's MCP server env maps so the plan diff compares already-
-// resolved values against the agent's installed state. See
-// docs/superpowers/specs/2026-09-06-sync-secrets-hash-gate-design.md.
-//
-// When force is false and secretsGateOK holds, decryption is skipped
-// entirely: every templated env key is filled in from installed
-// instead — sound because an unchanged config+secrets pair guarantees
-// today's true resolved value is exactly what the last successful sync
-// already applied. If any templated key has no installed counterpart
-// (e.g. manually deleted), that guarantee doesn't hold and the code
-// falls back to decrypting for real.
-//
-// RuntimeDir is left empty: sync writes to the agent's config FILE, not
-// the agent's runtime, so {{ .runtime_dir }} has no meaning here.
-// Referencing it in an MCP env will silently substitute an empty string
-// — a known v1 quirk; the canonical use case is {{ .secrets.X }}.
 func resolveMCPSecretsForSync(env *provisionEnv, desired *provision.Desired, installed provision.Installed, cs provision.ContextState, force bool) error {
-	if !force {
-		ok, err := secretsGateOK(env, cs)
-		if err != nil {
-			return err
-		}
-		if ok && provision.MCPTemplatesSatisfiedByInstalled(desired, installed) {
-			provision.SubstituteFromInstalled(desired, installed)
-			return nil
-		}
-	}
-
-	var td *config.TemplateData
-	if env.ctx.Secret != "" {
-		secretsPath := config.ResolveSecretPath(env.ctx.Secret)
-		secretsMap, err := secrets.LoadSecretsMap(secretsPath)
-		if err != nil {
-			return fmt.Errorf("resolving secrets for context %q: %w", env.contextName, err)
-		}
-		cwd, _ := os.Getwd()
-		td = &config.TemplateData{
-			Secrets:     secretsMap,
-			ProjectRoot: cwd,
-		}
-	}
-	return provision.ResolveSecretsInMCPEnv(desired, td)
+	cwd, _ := os.Getwd()
+	return provision.ResolveMCPSecretsForSync(config.FilePath(), cwd, env.contextName, env.ctx, desired, installed, cs, force)
 }
 
 // warnAndFilterDesired emits a warning and zeros out Desired fields

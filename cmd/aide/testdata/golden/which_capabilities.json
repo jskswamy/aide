@@ -108,13 +108,21 @@
         "name": "network"
       },
       {
+        "name": "aide-control",
+        "protected": [
+          "$HOME/.local/state/aide",
+          "$HOME/xdg/aide/secrets",
+          "$HOME/.config/aide/secrets"
+        ]
+      },
+      {
         "name": "filesystem"
       },
       {
         "name": "git-integration",
         "readable": [
           "$HOME/.gitconfig",
-          "$HOME/.config/git/config",
+          "$HOME/xdg/git/config",
           "/etc/gitconfig",
           "$HOME/.config/git/ignore",
           "$HOME/.config/git/attributes",
@@ -132,6 +140,9 @@
         "protected": [
           "$HOME/repo/.git/hooks"
         ]
+      },
+      {
+        "name": "multiplexer"
       }
     ],
     "available": [

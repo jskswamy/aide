@@ -20,6 +20,8 @@ import (
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/sandbox"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 	"github.com/spf13/cobra"
@@ -51,6 +53,8 @@ func sandboxCmd() *cobra.Command {
 func sandboxNetworkCmd() *cobra.Command {
 	var contextName string
 	var global bool
+	var restart, uiBridgeStdin bool
+	var targetFlags sessionTargetFlags
 	cmd := &cobra.Command{
 		Use:          "network <mode>",
 		Short:        "Set network mode for a context's sandbox (outbound|none|unrestricted) (project-level by default)",
@@ -61,6 +65,10 @@ func sandboxNetworkCmd() *cobra.Command {
 			if err := config.ValidateNetworkMode(mode); err != nil {
 				return err
 			}
+			if err := targetFlags.validate(cmd); err != nil {
+				return err
+			}
+			var prep *preparedRestart
 			return runScopedMutation(cmd.OutOrStdout(), global, contextName, scopedMutation{
 				contextMutate: func(ctx *config.Context) error {
 					ensureInlineSandbox(ctx).Network = &config.NetworkPolicy{Mode: mode}
@@ -68,6 +76,31 @@ func sandboxNetworkCmd() *cobra.Command {
 				},
 				projectMutate: func(po *config.ProjectOverride) error {
 					ensureProjectSandbox(po).Network = &config.NetworkPolicy{Mode: mode}
+					return nil
+				},
+				preSave: func() error {
+					if !restart {
+						return nil
+					}
+					var perr error
+					prep, perr = prepareRestartProof(cmd, targetFlags, uiBridgeStdin,
+						fmt.Sprintf("Changes: set sandbox network=%s", mode))
+					return perr
+				},
+				postGlobalWrite: func() error {
+					return executePreparedRestart(cmd, prep)
+				},
+				postProjectWrite: func(poPath string, existedBefore, wasTrusted bool) error {
+					var cs *session.ChangeSet
+					if prep != nil && (!existedBefore || !wasTrusted) {
+						cs = mergeRestartChangeSet(prep, func(c *session.ChangeSet) {
+							c.NetworkMode = mode
+						})
+					}
+					if err := executePreparedRestartWithChangeSet(cmd, prep, cs); err != nil {
+						return err
+					}
+					trustIfNewlyCreatedForRestart(poPath, existedBefore, prep)
 					return nil
 				},
 				successGlobal: func(ctxName string) string {
@@ -80,6 +113,9 @@ func sandboxNetworkCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
 	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
 	addProfileFlag(cmd, &contextName)
+	cmd.Flags().BoolVar(&restart, "restart", false, "Hot-restart the matching active aide session after saving")
+	cmd.Flags().BoolVar(&uiBridgeStdin, "ui-bridge-stdin", false, "Read ui-bridge.key confirmation proof from stdin (with --restart)")
+	targetFlags.register(cmd)
 	return cmd
 }
 
@@ -154,7 +190,7 @@ func sandboxShowCmd() *cobra.Command {
 			tempDir := os.TempDir()
 			projectRoot := aidectx.ProjectRoot(cwd)
 
-			policy, _, err := sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{ProjectRoot: projectRoot, RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: tempDir})
+			policy, _, err := sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: aidectx.MainWorktree(cwd), RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: tempDir, Env: previewPolicyEnv(rc.Context.Env, homeDir)})
 			if err != nil {
 				return fmt.Errorf("building sandbox policy: %w", err)
 			}
@@ -285,7 +321,7 @@ func sandboxTestCmd() *cobra.Command {
 			tempDir := os.TempDir()
 			projectRoot := aidectx.ProjectRoot(cwd)
 
-			policy, _, err := sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{ProjectRoot: projectRoot, RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: tempDir})
+			policy, _, err := sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: aidectx.MainWorktree(cwd), RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: tempDir, Env: previewPolicyEnv(rc.Context.Env, homeDir)})
 			if err != nil {
 				return fmt.Errorf("building sandbox policy: %w", err)
 			}
@@ -306,21 +342,6 @@ func sandboxTestCmd() *cobra.Command {
 				}
 			}
 
-			// Project the context's env, with the profile's own config
-			// dir injected as at launch (sandboxSelection), into
-			// policy.Env so the agent module's EnvLookup can see
-			// CLAUDE_CONFIG_DIR and similar per-profile overrides.
-			// Without this, the test command's diagnostic output
-			// diverges from what the launcher actually generates at
-			// run time.
-			if ctxEnv := rc.Context.Env; len(ctxEnv) > 0 {
-				envSlice := make([]string, 0, len(ctxEnv))
-				for k, v := range ctxEnv {
-					envSlice = append(envSlice, k+"="+homepath.Expand(v, homeDir))
-				}
-				policy.Env = envSlice
-			}
-
 			if err := preparePiSandboxPreview(policy, cfg, rc); err != nil {
 				return err
 			}
@@ -339,6 +360,39 @@ func sandboxTestCmd() *cobra.Command {
 	cmd.Flags().StringSliceVar(&withCaps, "with", nil, "additional capabilities to enable")
 	cmd.Flags().StringSliceVar(&withoutCaps, "without", nil, "capabilities to disable")
 	return cmd
+}
+
+// previewPolicyEnv merges os.Environ() with tilde-expanded context env
+// overrides so preview commands (`sandbox show`, `sandbox test`, `which`,
+// `status`, `doctor`) observe host XDG_* / multiplexer / tool env vars as well
+// as profile env overrides.
+func previewPolicyEnv(ctxEnv map[string]string, homeDir string) []string {
+	envMap := make(map[string]string)
+	var order []string
+	for _, entry := range os.Environ() {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			if _, seen := envMap[k]; !seen {
+				order = append(order, k)
+			}
+			envMap[k] = v
+		}
+	}
+	ctxKeys := make([]string, 0, len(ctxEnv))
+	for k := range ctxEnv {
+		ctxKeys = append(ctxKeys, k)
+	}
+	sort.Strings(ctxKeys)
+	for _, k := range ctxKeys {
+		if _, seen := envMap[k]; !seen {
+			order = append(order, k)
+		}
+		envMap[k] = homepath.Expand(ctxEnv[k], homeDir)
+	}
+	out := make([]string, 0, len(order))
+	for _, k := range order {
+		out = append(out, k+"="+envMap[k])
+	}
+	return out
 }
 
 // preparePiSandboxPreview uses launch's selected binary and bootstrap env,
@@ -739,6 +793,8 @@ func sandboxDenyCmd() *cobra.Command {
 	var contextName string
 	var global bool
 	var noAgentGrant bool
+	var restart, uiBridgeStdin bool
+	var targetFlags sessionTargetFlags
 	cmd := &cobra.Command{
 		Use:          "deny <path>",
 		Short:        "Add a path to the denied_extra list (project-level by default)",
@@ -746,6 +802,10 @@ func sandboxDenyCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			path := args[0]
+			if err := targetFlags.validate(cmd); err != nil {
+				return err
+			}
+			var prep *preparedRestart
 			if err := runScopedMutation(cmd.OutOrStdout(), global, contextName, scopedMutation{
 				contextMutate: func(ctx *config.Context) error {
 					sp := ensureInlineSandbox(ctx)
@@ -755,6 +815,31 @@ func sandboxDenyCmd() *cobra.Command {
 				projectMutate: func(po *config.ProjectOverride) error {
 					sp := ensureProjectSandbox(po)
 					sp.DeniedExtra = append(sp.DeniedExtra, path)
+					return nil
+				},
+				preSave: func() error {
+					if !restart {
+						return nil
+					}
+					var perr error
+					prep, perr = prepareRestartProof(cmd, targetFlags, uiBridgeStdin,
+						fmt.Sprintf("Changes: add %s to denied_extra", path))
+					return perr
+				},
+				postGlobalWrite: func() error {
+					return executePreparedRestart(cmd, prep)
+				},
+				postProjectWrite: func(poPath string, existedBefore, wasTrusted bool) error {
+					var cs *session.ChangeSet
+					if prep != nil && (!existedBefore || !wasTrusted) {
+						cs = mergeRestartChangeSet(prep, func(c *session.ChangeSet) {
+							c.ExtraDenied = sliceutil.Dedup(append(c.ExtraDenied, path))
+						})
+					}
+					if err := executePreparedRestartWithChangeSet(cmd, prep, cs); err != nil {
+						return err
+					}
+					trustIfNewlyCreatedForRestart(poPath, existedBefore, prep)
 					return nil
 				},
 				successGlobal: func(ctxName string) string {
@@ -776,6 +861,9 @@ func sandboxDenyCmd() *cobra.Command {
 	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
 	addProfileFlag(cmd, &contextName)
 	cmd.Flags().BoolVar(&noAgentGrant, "no-agent-grant", false, "skip revoking this path in the agent's own permission store")
+	cmd.Flags().BoolVar(&restart, "restart", false, "Hot-restart the matching active aide session after saving")
+	cmd.Flags().BoolVar(&uiBridgeStdin, "ui-bridge-stdin", false, "Read ui-bridge.key confirmation proof from stdin (with --restart)")
+	targetFlags.register(cmd)
 	return cmd
 }
 
@@ -784,6 +872,8 @@ func sandboxAllowCmd() *cobra.Command {
 	var global bool
 	var write bool
 	var noAgentGrant, remove bool
+	var restart, uiBridgeStdin bool
+	var targetFlags sessionTargetFlags
 	cmd := &cobra.Command{
 		Use:          "allow <path>",
 		Short:        "Add a path to readable_extra or writable_extra, or --remove one (project-level by default)",
@@ -791,6 +881,9 @@ func sandboxAllowCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			path := args[0]
+			if err := targetFlags.validate(cmd); err != nil {
+				return err
+			}
 			listName := "readable_extra"
 			if write {
 				listName = "writable_extra"
@@ -803,8 +896,9 @@ func sandboxAllowCmd() *cobra.Command {
 				}
 			}
 			if remove {
-				return removeAllowed(cmd, global, contextName, path, write, listName)
+				return removeAllowed(cmd, global, contextName, path, write, listName, restart, uiBridgeStdin, targetFlags)
 			}
+			var prep *preparedRestart
 			if err := runScopedMutation(cmd.OutOrStdout(), global, contextName, scopedMutation{
 				contextMutate: func(ctx *config.Context) error {
 					apply(ensureInlineSandbox(ctx))
@@ -812,6 +906,35 @@ func sandboxAllowCmd() *cobra.Command {
 				},
 				projectMutate: func(po *config.ProjectOverride) error {
 					apply(ensureProjectSandbox(po))
+					return nil
+				},
+				preSave: func() error {
+					if !restart {
+						return nil
+					}
+					var perr error
+					prep, perr = prepareRestartProof(cmd, targetFlags, uiBridgeStdin,
+						fmt.Sprintf("Changes: add %s to %s", path, listName))
+					return perr
+				},
+				postGlobalWrite: func() error {
+					return executePreparedRestart(cmd, prep)
+				},
+				postProjectWrite: func(poPath string, existedBefore, wasTrusted bool) error {
+					var cs *session.ChangeSet
+					if prep != nil && (!existedBefore || !wasTrusted) {
+						cs = mergeRestartChangeSet(prep, func(c *session.ChangeSet) {
+							if write {
+								c.ExtraWritable = sliceutil.Dedup(append(c.ExtraWritable, path))
+							} else {
+								c.ExtraReadable = sliceutil.Dedup(append(c.ExtraReadable, path))
+							}
+						})
+					}
+					if err := executePreparedRestartWithChangeSet(cmd, prep, cs); err != nil {
+						return err
+					}
+					trustIfNewlyCreatedForRestart(poPath, existedBefore, prep)
 					return nil
 				},
 				successGlobal: func(ctxName string) string {
@@ -835,6 +958,9 @@ func sandboxAllowCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&write, "write", false, "add to writable_extra instead of readable_extra")
 	cmd.Flags().BoolVar(&noAgentGrant, "no-agent-grant", false, "skip granting this path in the agent's own permission store")
 	cmd.Flags().BoolVar(&remove, "remove", false, "remove the path from readable_extra (or writable_extra with --write) instead of adding it")
+	cmd.Flags().BoolVar(&restart, "restart", false, "Hot-restart the matching active aide session after saving")
+	cmd.Flags().BoolVar(&uiBridgeStdin, "ui-bridge-stdin", false, "Read ui-bridge.key confirmation proof from stdin (with --restart)")
+	targetFlags.register(cmd)
 	return cmd
 }
 
@@ -842,7 +968,7 @@ func sandboxAllowCmd() *cobra.Command {
 // block or the project's. It changes config only: the agent's
 // permission store keeps the path, since a broader rule may still grant
 // it. A profile using a named sandbox is left alone.
-func removeAllowed(cmd *cobra.Command, global bool, contextName, path string, write bool, listName string) error {
+func removeAllowed(cmd *cobra.Command, global bool, contextName, path string, write bool, listName string, restart, uiBridgeStdin bool, targetFlags sessionTargetFlags) error {
 	drop := func(sp *config.SandboxPolicy, where string) error {
 		list := &sp.ReadableExtra
 		if write {
@@ -854,6 +980,7 @@ func removeAllowed(cmd *cobra.Command, global bool, contextName, path string, wr
 		*list = display.RemoveFromSlice(*list, path)
 		return nil
 	}
+	var prep *preparedRestart
 	return runScopedMutation(cmd.OutOrStdout(), global, contextName, scopedMutation{
 		contextMutate: func(ctx *config.Context) error {
 			if ctx.Sandbox != nil && ctx.Sandbox.ProfileName != "" {
@@ -870,6 +997,21 @@ func removeAllowed(cmd *cobra.Command, global bool, contextName, path string, wr
 				return fmt.Errorf("%s is not in the project's %s", path, listName)
 			}
 			return drop(po.Sandbox, "the project's")
+		},
+		preSave: func() error {
+			if !restart {
+				return nil
+			}
+			var perr error
+			prep, perr = prepareRestartProof(cmd, targetFlags, uiBridgeStdin,
+				fmt.Sprintf("Changes: remove %s from %s", path, listName))
+			return perr
+		},
+		postGlobalWrite: func() error {
+			return executePreparedRestart(cmd, prep)
+		},
+		postProjectWrite: func(_ string, _, _ bool) error {
+			return executePreparedRestart(cmd, prep)
 		},
 		successGlobal: func(ctxName string) string {
 			return fmt.Sprintf("Removed %s from %s for context %q (global)", path, listName, ctxName)

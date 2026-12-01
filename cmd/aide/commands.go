@@ -46,6 +46,9 @@ func registerCommands(rootCmd *cobra.Command) {
 	rootCmd.AddCommand(sandboxApplyCmd())
 	rootCmd.AddCommand(usageCmd())
 	rootCmd.AddCommand(rtkCmd())
+	rootCmd.AddCommand(sessionCmd())
+	rootCmd.AddCommand(restartCmd())
+	rootCmd.AddCommand(muxCmd())
 }
 
 // resolveContextForMutation loads config via cmdEnv, resolves the context name,

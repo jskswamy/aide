@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jskswamy/aide/internal/session"
 )
 
 func TestNewRuntimeDir_Creates(t *testing.T) {
@@ -123,6 +126,7 @@ func TestRuntimeDir_CleanupIdempotent(t *testing.T) {
 }
 
 func TestCleanStale_RemovesOrphanedDirs(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	base := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", base)
 
@@ -142,6 +146,7 @@ func TestCleanStale_RemovesOrphanedDirs(t *testing.T) {
 }
 
 func TestCleanStale_PreservesLiveDirs(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	base := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", base)
 
@@ -157,6 +162,47 @@ func TestCleanStale_PreservesLiveDirs(t *testing.T) {
 
 	if _, err := os.Stat(liveDir); os.IsNotExist(err) {
 		t.Errorf("expected live dir to be preserved, but it was removed")
+	}
+}
+
+func TestCleanStale_PrunesExpiredSessions(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
+	store := session.NewStore(session.DefaultSessionsDir(home))
+	oldTime := time.Now().UTC().Add(-35 * 24 * time.Hour)
+	expired, err := session.NewState(oldTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired.CWD = "/repo"
+	expired.ProjectRoot = "/repo"
+	expired.Harness = "claude"
+	if err := store.Save(expired); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh, err := session.NewState(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.CWD = "/repo"
+	fresh.ProjectRoot = "/repo"
+	fresh.Harness = "claude"
+	if err := store.Save(fresh); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CleanStale(); err != nil {
+		t.Fatalf("CleanStale() error: %v", err)
+	}
+
+	if _, err := store.Load(expired.AideSessionID); !os.IsNotExist(err) {
+		t.Errorf("expired session still exists: %v", err)
+	}
+	if _, err := store.Load(fresh.AideSessionID); err != nil {
+		t.Errorf("fresh session missing: %v", err)
 	}
 }
 
@@ -192,6 +238,62 @@ func TestNewRuntimeDir_ReplacesExisting(t *testing.T) {
 	}
 	if !info.IsDir() {
 		t.Fatal("new dir is not a directory")
+	}
+}
+
+func TestSandboxProfileDir_CreateCleanStaleAndEnsure(t *testing.T) {
+	home := t.TempDir()
+	stateHome := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
+	sbDir, err := NewSandboxProfileDir(home)
+	if err != nil {
+		t.Fatalf("NewSandboxProfileDir() error: %v", err)
+	}
+	defer sbDir.Cleanup() //nolint:errcheck // best-effort test cleanup
+
+	wantBase := filepath.Join(stateHome, "aide", "runtime")
+	if !strings.HasPrefix(sbDir.Path(), wantBase) {
+		t.Fatalf("sbDir.Path() = %q, want prefix %q", sbDir.Path(), wantBase)
+	}
+
+	// Create an orphaned dead-PID dir alongside live sbDir and verify CleanStale reaps only the dead one.
+	deadDir := filepath.Join(wantBase, "aide-999999")
+	if err := os.MkdirAll(deadDir, 0o700); err != nil {
+		t.Fatalf("mkdir deadDir: %v", err)
+	}
+	if err := CleanStale(); err != nil {
+		t.Fatalf("CleanStale() error: %v", err)
+	}
+	if _, err := os.Stat(deadDir); !os.IsNotExist(err) {
+		t.Fatalf("expected dead sandbox profile dir to be removed, stat err = %v", err)
+	}
+	if _, err := os.Stat(sbDir.Path()); err != nil {
+		t.Fatalf("expected live sandbox profile dir to remain, stat err = %v", err)
+	}
+
+	// Delete sbDir externally and verify Ensure() recreates it with mode 0700.
+	if err := os.RemoveAll(sbDir.Path()); err != nil {
+		t.Fatalf("remove sbDir: %v", err)
+	}
+	if err := sbDir.Ensure(); err != nil {
+		t.Fatalf("Ensure() after external deletion failed: %v", err)
+	}
+	info, err := os.Stat(sbDir.Path())
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("recreated sbDir info=%v err=%v", info, err)
+	}
+
+	// Plant a symlink at a target path and verify EnsureRuntimeDir refuses it.
+	target := t.TempDir()
+	linkPath := filepath.Join(t.TempDir(), "aide-link")
+	if err := os.Symlink(target, linkPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := EnsureRuntimeDir(linkPath); err == nil {
+		t.Fatal("expected EnsureRuntimeDir to refuse symlink path")
 	}
 }
 

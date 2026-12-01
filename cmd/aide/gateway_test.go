@@ -1657,6 +1657,9 @@ func (e *gatewayEnv) readOnlyConfig(t *testing.T) {
 }
 
 func TestGatewayCmd_FailedConfigWriteRestoresSecret(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses chmod 0o500 directory permissions")
+	}
 	const previous = "previous-token"
 	secretsDirOf := func(e *gatewayEnv) string { return filepath.Join(e.xdg, "aide", "secrets") }
 

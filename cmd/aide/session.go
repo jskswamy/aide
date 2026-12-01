@@ -1,0 +1,379 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/jskswamy/aide/internal/mux"
+	"github.com/jskswamy/aide/internal/output"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/spf13/cobra"
+)
+
+func sessionCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "session",
+		Short: "Inspect and control running aide PTY session hosts",
+	}
+	cmd.AddCommand(sessionListCmd())
+	cmd.AddCommand(sessionInspectCmd())
+	cmd.AddCommand(sessionStageCmd())
+	cmd.AddCommand(sessionApplyCmd())
+	cmd.AddCommand(sessionDiscardCmd())
+	return cmd
+}
+
+func sessionListCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:          "list",
+		Short:        "List active aide session hosts",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			format, err := output.FromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			metas, err := sessionctl.Discover(sessionStateDir())
+			if err != nil {
+				return err
+			}
+			if metas == nil {
+				metas = make([]sessionctl.Meta, 0)
+			}
+			return output.Emit(cmd.OutOrStdout(), format, metas, func(w io.Writer) error {
+				if len(metas) == 0 {
+					fmt.Fprintln(w, "No active aide sessions.")
+					return nil
+				}
+				tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+				fmt.Fprintln(tw, "PID\tHARNESS\tPROFILE\tPROJECT_ROOT\tTTY\tPANES")
+				for _, m := range metas {
+					panes := strings.Join(mux.NonEmptyPanes(m.Panes), ",")
+					if panes == "" {
+						panes = "-"
+					}
+					prof := m.Profile
+					if prof == "" {
+						prof = "-"
+					}
+					tty := m.TTY
+					if tty == "" {
+						tty = "-"
+					}
+					root := m.ProjectRoot
+					if root == "" {
+						root = m.CWD
+					}
+					fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", m.PID, m.Harness, prof, root, tty, panes)
+				}
+				return tw.Flush()
+			})
+		},
+	}
+}
+
+func sessionInspectCmd() *cobra.Command {
+	var tf sessionTargetFlags
+	cmd := &cobra.Command{
+		Use:          "inspect",
+		Short:        "Inspect live policy, capabilities, and staged changes of an active session",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			format, err := output.FromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			meta, _, err := tf.resolve(cmd)
+			if err != nil {
+				return err
+			}
+			client := sessionctl.NewClient(meta.Socket)
+			ctx, cancel := context.WithTimeout(cmdContext(cmd), controlInspectTimeout)
+			defer cancel()
+			resp, err := client.Inspect(ctx)
+			if err != nil {
+				return err
+			}
+			return output.Emit(cmd.OutOrStdout(), format, resp, func(w io.Writer) error {
+				printInspectHuman(w, resp)
+				return nil
+			})
+		},
+	}
+	tf.register(cmd)
+	return cmd
+}
+
+func sessionStageCmd() *cobra.Command {
+	var tf sessionTargetFlags
+	var cf changeSetFlags
+	var openTUI bool
+	cmd := &cobra.Command{
+		Use:          "stage",
+		Short:        "Stage permission or runtime changes without restarting the agent",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			format, err := output.FromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			cs, err := cf.build(cmd)
+			if err != nil {
+				return err
+			}
+			meta, _, err := tf.resolve(cmd)
+			if err != nil {
+				return err
+			}
+			if err := validateControlPlanePaths(cs, userHomeDir(), meta.ProjectRoot); err != nil {
+				return err
+			}
+			warnGuardPaths(cmd.ErrOrStderr(), cs, nil, userHomeDir(), meta.ProjectRoot)
+			client := sessionctl.NewClient(meta.Socket)
+			ctx, cancel := context.WithTimeout(cmdContext(cmd), controlInspectTimeout)
+			defer cancel()
+			resp, err := client.Stage(ctx, sessionctl.StageRequest{
+				ChangeSet: cs,
+				OpenModal: openTUI,
+			})
+			if err != nil {
+				return err
+			}
+			return output.Emit(cmd.OutOrStdout(), format, resp, func(w io.Writer) error {
+				fmt.Fprintf(w, "Staged changes for PID %d (hash %s)\n", resp.PID, resp.ChangeSetHash)
+				if resp.ModalOpened {
+					fmt.Fprintln(w, "Opened in-session modal for human review.")
+				}
+				return nil
+			})
+		},
+	}
+	tf.register(cmd)
+	cf.register(cmd)
+	cmd.Flags().BoolVar(&openTUI, "open-tui", false, "Open the in-session centered modal to review staged changes")
+	return cmd
+}
+
+func sessionApplyCmd() *cobra.Command {
+	var tf sessionTargetFlags
+	var cf changeSetFlags
+	var uiBridgeStdin bool
+	var quiet bool
+	cmd := &cobra.Command{
+		Use:          "apply",
+		Short:        "Confirm and apply changes, hot-restarting the agent in place",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cs, err := cf.build(cmd)
+			if err != nil {
+				return err
+			}
+			var csPtr *session.ChangeSet
+			if !cs.IsEmpty() {
+				if verr := cs.Validate(); verr != nil {
+					return verr
+				}
+				cp := cs
+				cp.Quiet = quiet
+				csPtr = &cp
+			} else if quiet {
+				csPtr = &session.ChangeSet{Quiet: true}
+			}
+			return runSessionApply(cmd, tf, csPtr, uiBridgeStdin, "Apply current/reloaded configuration")
+		},
+	}
+	tf.register(cmd)
+	cf.register(cmd)
+	cmd.Flags().BoolVar(&uiBridgeStdin, "ui-bridge-stdin", false, "Read ui-bridge.key confirmation proof from stdin")
+	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Suppress the in-pane restarting banner during hot restart")
+	return cmd
+}
+
+func runSessionApply(
+	cmd *cobra.Command,
+	tf sessionTargetFlags,
+	csPtr *session.ChangeSet,
+	uiBridgeStdin bool,
+	defaultSummary string,
+) error {
+	format, err := output.FromCmd(cmd)
+	if err != nil {
+		return err
+	}
+	meta, stateDir, err := tf.resolve(cmd)
+	if err != nil {
+		return err
+	}
+	if csPtr != nil {
+		if err := validateControlPlanePaths(*csPtr, userHomeDir(), meta.ProjectRoot); err != nil {
+			return err
+		}
+	}
+	client := sessionctl.NewClient(meta.Socket)
+	inspectCtx, cancelInspect := context.WithTimeout(cmdContext(cmd), controlInspectTimeout)
+	defer cancelInspect()
+	resp, err := client.Inspect(inspectCtx)
+	if err != nil {
+		return err
+	}
+
+	effectiveCS := csPtr
+	if effectiveCS == nil || effectiveCS.IsEmpty() {
+		effectiveCS = resp.Staged
+	}
+	if effectiveCS != nil {
+		projRoot := resp.Meta.ProjectRoot
+		if projRoot == "" {
+			projRoot = meta.ProjectRoot
+		}
+		if err := validateControlPlanePaths(*effectiveCS, userHomeDir(), projRoot); err != nil {
+			return err
+		}
+		warnGuardPaths(cmd.ErrOrStderr(), *effectiveCS, resp.Effective.ActiveGuards, userHomeDir(), projRoot)
+	}
+	summary := formatChangeSetSummary(effectiveCS, resp.Meta.Harness, defaultSummary)
+	key, err := acquireApplyProof(cmd, resp, stateDir, uiBridgeStdin, summary, formatResumeSummary(resp, effectiveCS))
+	if err != nil {
+		return err
+	}
+
+	stagedHash := (session.ChangeSet{}).Hash()
+	if resp.Staged != nil {
+		stagedHash = resp.Staged.Hash()
+	}
+
+	applyCtx, cancelApply := context.WithTimeout(cmdContext(cmd), controlApplyTimeout)
+	defer cancelApply()
+	var applyResp sessionctl.ApplyResponse
+	if csPtr == nil || csPtr.IsEmpty() {
+		sendCS := effectiveCS
+		if csPtr != nil && csPtr.Quiet {
+			var qcs session.ChangeSet
+			if sendCS != nil {
+				qcs = *sendCS
+			}
+			qcs.Quiet = true
+			sendCS = &qcs
+		}
+		applyResp, err = client.ApplyReviewed(applyCtx, key, meta.PID, sendCS, stagedHash, stagedHash)
+	} else {
+		applyResp, err = client.ApplyReviewed(applyCtx, key, meta.PID, csPtr, csPtr.Hash(), "")
+	}
+	if err != nil {
+		return err
+	}
+	return output.Emit(cmd.OutOrStdout(), format, applyResp, func(w io.Writer) error {
+		fmt.Fprintf(w, "Restarted %s (host PID %d, generation %d, child PID %d)\n",
+			applyResp.State.Harness, applyResp.PID, applyResp.Generation, applyResp.ChildPID)
+		return nil
+	})
+}
+
+func sessionDiscardCmd() *cobra.Command {
+	var tf sessionTargetFlags
+	cmd := &cobra.Command{
+		Use:          "discard",
+		Short:        "Discard any staged changes on an active session",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			format, err := output.FromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			meta, _, err := tf.resolve(cmd)
+			if err != nil {
+				return err
+			}
+			client := sessionctl.NewClient(meta.Socket)
+			ctx, cancel := context.WithTimeout(cmdContext(cmd), controlInspectTimeout)
+			defer cancel()
+			resp, err := client.Discard(ctx)
+			if err != nil {
+				return err
+			}
+			return output.Emit(cmd.OutOrStdout(), format, resp, func(w io.Writer) error {
+				if resp.Discarded {
+					fmt.Fprintf(w, "Discarded staged changes for PID %d\n", resp.PID)
+				} else {
+					fmt.Fprintf(w, "No staged changes for PID %d\n", resp.PID)
+				}
+				return nil
+			})
+		},
+	}
+	tf.register(cmd)
+	return cmd
+}
+
+func printInspectHuman(w io.Writer, resp sessionctl.InspectResponse) {
+	fmt.Fprintf(w, "PID:           %d (child %d, gen %d, state %s)\n", resp.Meta.PID, resp.ChildPID, resp.Generation, resp.HostState)
+	fmt.Fprintf(w, "Session ID:    %s\n", resp.Meta.AideSessionID)
+	fmt.Fprintf(w, "Harness:       %s", resp.Effective.Harness)
+	if resp.Meta.HarnessSessionID != "" {
+		fmt.Fprintf(w, " (%s)", resp.Meta.HarnessSessionID)
+	}
+	fmt.Fprintln(w)
+	if resp.Effective.Profile != "" {
+		fmt.Fprintf(w, "Profile:       %s\n", resp.Effective.Profile)
+	}
+	fmt.Fprintf(w, "CWD:           %s\n", resp.Meta.CWD)
+	if resp.Effective.Gateway != "" {
+		fmt.Fprintf(w, "Gateway:       %s\n", resp.Effective.Gateway)
+	}
+	fmt.Fprintf(w, "Network:       %s\n", resp.Effective.NetworkMode)
+	fmt.Fprintf(w, "Auto-approve:  %t\n", resp.Effective.AutoApprove)
+	if len(resp.Effective.ActiveCaps) > 0 {
+		names := make([]string, len(resp.Effective.ActiveCaps))
+		for i, c := range resp.Effective.ActiveCaps {
+			names[i] = c.Name
+		}
+		fmt.Fprintf(w, "Capabilities:  %s\n", strings.Join(names, ", "))
+	}
+	if len(resp.Effective.ActiveGuards) > 0 {
+		fmt.Fprintf(w, "Guards:        %s\n", strings.Join(resp.Effective.ActiveGuards, ", "))
+	}
+	if resp.Staged != nil {
+		fmt.Fprintf(w, "Staged:        %s (hash %s)\n", formatChangeSetSummary(resp.Staged, resp.Meta.Harness, ""), resp.StagedHash)
+	}
+}
+
+func validateControlPlanePaths(cs session.ChangeSet, home, projectRoot string) error {
+	vars := session.PathVars{Home: home, ProjectRoot: projectRoot}
+	for _, p := range cs.ExtraReadable {
+		if err := session.CheckControlPlanePath(p, false, vars); err != nil {
+			return err
+		}
+	}
+	for _, p := range cs.ExtraWritable {
+		if err := session.CheckControlPlanePath(p, true, vars); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func warnGuardPaths(w io.Writer, cs session.ChangeSet, activeGuards []string, home, projectRoot string) {
+	if w == nil {
+		return
+	}
+	vars := session.PathVars{Home: home, ProjectRoot: projectRoot}
+	for _, p := range cs.ExtraReadable {
+		if warn := session.CheckGuardPathWarning(p, false, activeGuards, vars); warn != "" {
+			fmt.Fprintln(w, warn)
+		}
+	}
+	for _, p := range cs.ExtraWritable {
+		if warn := session.CheckGuardPathWarning(p, true, activeGuards, vars); warn != "" {
+			fmt.Fprintln(w, warn)
+		}
+	}
+}

@@ -34,10 +34,13 @@ sandbox policy.
 | `--no-yolo` | false | Alias for `--no-auto-approve` (kept for backwards compatibility) |
 | `--clean-env` | false | Start agent with only essential environment variables |
 | `--ignore-project-config` | false | Launch without applying .aide.yaml |
+| `--no-session-host` | false | Disable the interactive PTY session host and run the agent directly |
+| `--resume [<id>]` | `"latest"` when bare `--resume` | Resume a previous aide or harness session (pass a session UUID, harness ID, or `'latest'`) |
 | `--unrestricted-network`, `-N` | false | Allow unrestricted network access, ignoring config port rules |
 | `--diagnose` | false | Wrap the run and write a redacted post-mortem on exit |
 | `--diagnose-trace` | false | Implies `--diagnose`; also capture macOS sandbox denials (Darwin only) |
 | `--variant <cap=variant>` | | Pin variants for capabilities in `--with` (repeatable; must match a `--with` capability) |
+| `--version`, `-v` | | Print aide version, commit, and build timestamp and exit |
 | `--yes` | false | Auto-approve variant consent prompts (non-interactive workflows) |
 
 ```
@@ -65,9 +68,11 @@ One-time flags never change saved preferences. Precedence:
   `--gateway none` injects none. Bindings outside it are not injected.
 
 **Exit codes:** `78` (`EX_CONFIG`) when a `claude` or `codex` gateway
-choice is unset in a script; stderr names the gateways and the command
-to choose one (`aide gateway use <name|none> --agent <a>` or
-`--gateway <name|none>`). Other failures exit `1`.
+choice is unset in a script (stderr names the gateways and the command
+to choose one: `aide gateway use <name|none> --agent <a>` or
+`--gateway <name|none>`), and when `aide session apply`, `aide restart`,
+or `--restart` runs non-interactively or from the target session's own
+TTY without `--ui-bridge-stdin`. Other failures exit `1`.
 
 ---
 
@@ -210,10 +215,10 @@ current profile's rtk dir. aide sets `RTK_DB_PATH`, `RTK_TEE_DIR` and
 ## aide gateway
 
 ```
-aide gateway add [<preset>|<name>] [--url <url>] [--api <protocol>] [--no-auth] [--region <r>] [--project <p>] [--from-env[=VAR] | --key-stdin] [--agents <list>] [--default | --default-for <a>]... [--profile <name>]
+aide gateway add [<preset>|<name>] [--url <url>] [--api <protocol>] [--no-auth] [--region <r>] [--project <p>] [--from-env[=VAR] | --key-stdin] [--key <name>] [--secret-store <name>] [--age-key <key>] [--generate-age-key] [--model <id>] [--refresh-ttl <dur>] [--agents <list>] [--default | --default-for <a>]... [--force] [--profile <name>]
 aide gateway list [--all] [--models] [--format json]
 aide gateway use [<name|none>] --agent <a> [--repo] [--unset]
-aide gateway edit [<name>] [--name <new>] [--url <url>] [--agents <list>] [--rotate-token] [--profile <name>]
+aide gateway edit [<name>] [--name <new>] [--url <url>] [--ttl <dur>] [--agents <list>] [--rotate-token] [--token-stdin] [--token-env <var>] [--store <name>] [--key <name>] [--age-key <key>] [--force] [--profile <name>]
 aide gateway sync [<name>]
 aide gateway remove <name> [--keep-secret]
 ```
@@ -231,10 +236,35 @@ the directory) applies to every subcommand.
   read from a hidden prompt, `--key-stdin` or `--from-env`, never from a
   flag value. `--token-stdin`, `--token-env`, `--ttl`, `--store` and
   `--harnesses` remain as deprecated aliases; `--no-credentials` is removed.
+
+  | Flag | Default | Description |
+  |------|---------|-------------|
+  | `--url <url>` | | Gateway base URL (`https://`, or `http://` for localhost only) |
+  | `--api <protocol>` | | Wire protocol for a custom gateway (`anthropic-messages`, `openai-chat`, or `openai-responses`) |
+  | `--no-auth` | false | Gateway takes no key (loopback URLs only) |
+  | `--region <r>` | | Cloud region for a provider switch (`bedrock`, `vertex`) |
+  | `--project <p>` | | Cloud project for a provider switch (`vertex`) |
+  | `--from-env[=VAR]` | | Read the key from `VAR` (bare `--from-env` reads the preset's usual variable) |
+  | `--key-stdin` | false | Read the key from stdin |
+  | `--key <name>` | `<name>_token` | Secret key name inside the secret store |
+  | `--secret-store <name>` | profile store or profile name | Secret store for the gateway key |
+  | `--age-key <key>` | discovered age identity | `age1...` recipient for a new secret store |
+  | `--generate-age-key` | false | Create an age identity when none exists, even without a terminal |
+  | `--model <id>` | none | Model the agents start on |
+  | `--refresh-ttl <dur>` | `"24h"` | Launch-time model refresh interval (e.g. `12h`, `24h`, `168h`) |
+  | `--agents <list>` | preset's, else `claude,pi,omp,opencode,codex` | Comma-separated agents to configure |
+  | `--default` | false | Make this gateway the choice for every agent it serves |
+  | `--default-for <agent>` | | Make this gateway the choice for these agents (repeatable) |
+  | `--force` | false | Replace a gateway of the same name with another URL, or overwrite an existing secret key |
+  | `--profile <name>` | matched profile | Target profile |
 - `use` sets the choice for one agent in the profile (or this
   repository with `--repo`); `none` is the agent's own login and `--unset`
   removes the choice (`--harness` is a deprecated alias for `--agent`). On a
-  terminal without a name it shows the picker.
+  terminal without a name it shows the picker. Pass `--restart` (with
+  optional `--ui-bridge-stdin` and target flags `--pid`, `--pane`,
+  `--rex-block`, `--cwd`) to hot-restart a matching active session after
+  saving; confirmation proof runs before mutating config and rolls back on
+  failure.
 - `edit --name <new>` renames a gateway (there is no `rename`),
   migrating its key, cache, choices and agent entries.
 - `list` shows each gateway's URL, store and key name, cache age, file
@@ -333,10 +363,33 @@ aide validate
 
 ---
 
+## aide explain
+
+```
+aide explain [topic] [--format human|agent|json]
+```
+
+Explains how to configure `aide` using embedded recipes plus a redacted,
+read-only snapshot of your current configuration. Secret values are never shown;
+only `{{ .secrets.X }}` template references and store names appear. Passing an
+optional `[topic]` prints that single recipe and exits.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--format <fmt>` | `human` | Output format: `human`, `agent` (markdown for injection), or `json` |
+
+```
+aide explain
+aide explain --format agent
+aide explain --format json
+```
+
+---
+
 ## aide doctor
 
 ```
-aide doctor [--profile <name>] [--fix] [--format human|json]
+aide doctor [--profile <name>] [--agent <name>] [--gateway <name|none>] [--fix] [--format human|json]
 ```
 
 Reports what launch would use in the current directory (profile and why it
@@ -345,6 +398,14 @@ and network, the trust state of each `.aide.yaml`, and capabilities whose
 project markers are present), then every problem found here and in the rest
 of the config. Each finding has a severity (error, warning or tip) and either
 an `aide` command that fixes it or written steps.
+
+| Flag | Description |
+|------|-------------|
+| `--profile <name>` | Use this profile instead of the one matched for this directory |
+| `--agent <name>` | Report as if launched with `--agent` (agent and profile directory) |
+| `--gateway <name\|none>` | Use this gateway (or `none` for the harness's own login) for this run; replaces the saved and default choice |
+| `--fix` | Run each finding's fix command, asking before each one |
+| `--auth <mode>` | Deprecated: use `--gateway none` instead of `--auth login` |
 
 It changes nothing, never prompts and never decrypts secrets. It exits
 non-zero only when it finds an error, as `aide validate` does. Inside an aide
@@ -368,19 +429,23 @@ Claude Code plugin. To explain a run that already failed, use
 ## aide init
 
 ```
-aide init [--force]
+aide init [--force] [--ui]
 ```
 
 Creates an initial config file. Detects agents on PATH and prompts for the
 primary agent. Optionally sets up a secrets file. With `--force`, backs up the
-existing config to `<path>.bak` before overwriting.
+existing config to `<path>.bak` before overwriting. With `--ui`, opens the
+interactive onboarding wizard in the Standalone Configuration Dashboard
+(requires a TTY on stdin and stdout).
 
 | Flag | Description |
 |------|-------------|
 | `--force` | Overwrite existing config, creating a .bak backup |
+| `--ui` | Launch the interactive onboarding wizard TUI |
 
 ```
 aide init --force
+aide init --ui
 ```
 
 ---
@@ -391,9 +456,10 @@ aide init --force
 aide setup
 ```
 
-Interactive guided wizard for the current directory. Steps through agent
-selection, secrets selection or creation, environment variable wiring, and
-sandbox policy. If profiles already exist, offers to reuse or inherit from one.
+When run on an interactive terminal (TTY on both stdin and stdout), `aide setup`
+opens the Standalone Configuration Dashboard (`aide config`). In non-interactive or
+scripted runs, it prints the legacy deprecation notice pointing to
+`aide profile bind` or `aide profile create`.
 
 ```
 aide setup
@@ -514,10 +580,16 @@ Adds one or more capabilities to the current profile (or globally with `--global
 | `--global` | Apply to user-level config instead of the project |
 | `--profile <name>` | Target a specific profile name (requires `--global`) |
 | `--main` | In a linked git worktree, edit the main checkout's `.aide.yaml` instead of the worktree's own |
+| `--restart` | Hot-restart the matching active aide session after saving (confirmation proof runs before config mutation) |
+| `--ui-bridge-stdin` | Read `ui-bridge.key` confirmation proof from stdin (with `--restart`) |
+| `--pid <pid>` | Target aide host PID (with `--restart`) |
+| `--pane <id>` | Target multiplexer pane ID (with `--restart`) |
+| `--rex-block <id>` | Target Rex block ID (with `--restart`) |
+| `--cwd <dir>` | Target session working directory or project root (with `--restart`) |
 
 ```
 aide cap enable docker
-aide cap enable docker,k8s
+aide cap enable docker,k8s --restart
 ```
 
 ### aide cap disable
@@ -533,10 +605,16 @@ Removes one or more capabilities from the current profile (or globally with `--g
 | `--global` | Apply to user-level config instead of the project |
 | `--profile <name>` | Target a specific profile name (requires `--global`) |
 | `--main` | In a linked git worktree, edit the main checkout's `.aide.yaml` instead of the worktree's own |
+| `--restart` | Hot-restart the matching active aide session after saving (confirmation proof runs before config mutation) |
+| `--ui-bridge-stdin` | Read `ui-bridge.key` confirmation proof from stdin (with `--restart`) |
+| `--pid <pid>` | Target aide host PID (with `--restart`) |
+| `--pane <id>` | Target multiplexer pane ID (with `--restart`) |
+| `--rex-block <id>` | Target Rex block ID (with `--restart`) |
+| `--cwd <dir>` | Target session working directory or project root (with `--restart`) |
 
 ```
 aide cap disable docker
-aide cap disable docker,k8s
+aide cap disable docker,k8s --restart
 ```
 
 ### aide cap never-allow
@@ -601,6 +679,49 @@ Maps a filesystem path to capability names that would grant access to it.
 
 ```
 aide cap suggest-for-path /var/run/docker.sock
+```
+
+### aide cap variants
+
+```
+aide cap variants
+```
+
+Lists every `(capability/variant)` pair across all capabilities (`--format json`
+supported).
+
+```
+aide cap variants
+```
+
+### aide cap consent
+
+Manages detection consents (granted variant selections) recorded for a project.
+
+#### `aide cap consent list`
+
+```
+aide cap consent list [--project <path>]
+```
+
+Lists granted consents for a project (default: current directory). Supports
+`--format json`.
+
+| Flag | Description |
+|------|-------------|
+| `--project <path>` | Project root (defaults to current directory) |
+
+#### `aide cap consent revoke`
+
+```
+aide cap consent revoke <capability>
+```
+
+Revokes all granted consents for `<capability>` in the current project.
+
+```
+aide cap consent list
+aide cap consent revoke python
 ```
 
 ---
@@ -717,7 +838,7 @@ refused; expand it by hand first.
 |------|-------------|
 | `--write` | Write the migrated config (default: preview only) |
 
-See [Profiles § Migrating from contexts](profiles.md#migrating-from-contexts).
+See [Profiles § Migrating from contexts](profiles.md#migrating-from-contexts-and-monolithic-configyaml).
 
 ### aide profile set-default
 
@@ -944,7 +1065,7 @@ aide untrust
 ### aide sandbox show
 
 ```
-aide sandbox show [--profile name]
+aide sandbox show [--profile name] [--with <caps>] [--without <caps>]
 ```
 
 Shows the effective sandbox policy (writable, readable, denied paths; network
@@ -953,15 +1074,18 @@ mode) for the current or named profile.
 | Flag | Description |
 |------|-------------|
 | `--profile <name>` | Show policy for a specific profile |
+| `--with <caps>` | Additional capabilities to enable |
+| `--without <caps>` | Capabilities to disable |
 
 ```
 aide sandbox show --profile work
+aide sandbox show --with k8s,docker
 ```
 
 ### aide sandbox test
 
 ```
-aide sandbox test [--profile name]
+aide sandbox test [--profile name] [--with <caps>] [--without <caps>]
 ```
 
 Generates and prints the platform-specific sandbox profile without launching the
@@ -970,9 +1094,12 @@ agent. Useful for auditing what the OS sandbox will enforce.
 | Flag | Description |
 |------|-------------|
 | `--profile <name>` | Generate the sandbox profile for a specific profile |
+| `--with <caps>` | Additional capabilities to enable |
+| `--without <caps>` | Capabilities to disable |
 
 ```
 aide sandbox test
+aide sandbox test --with gpu
 ```
 
 ### aide sandbox list
@@ -1043,29 +1170,38 @@ aide sandbox remove strict
 ### aide sandbox allow
 
 ```
-aide sandbox allow <path> [--write] [--remove] [--profile name]
+aide sandbox allow <path> [--write] [--remove] [--profile name] [flags]
 ```
 
 Adds a path to `readable_extra` (default) or `writable_extra` for a profile's
-inline sandbox policy. When the profile's agent supports it (currently
-Claude), the path is also granted in the agent's own permission store; pass
-`--no-agent-grant` to skip this.
+inline sandbox policy (project-level by default; `--global` applies to user
+config). When the profile's agent supports it (currently Claude), the path is
+also granted in the agent's own permission store; pass `--no-agent-grant` to
+skip this.
 
 | Flag | Description |
 |------|-------------|
 | `--write` | Add to writable_extra instead of readable_extra |
 | `--remove` | Remove the exact path from readable_extra (or writable_extra with `--write`) instead of adding it. Changes config only; the agent's permission store keeps the path. A profile using a named sandbox is left alone: use `aide sandbox edit <name> --remove-readable` or `--remove-writable` |
-| `--profile <name>` | Target profile (default: CWD-matched) |
+| `--global` | Apply to user-level config instead of project |
+| `--profile <name>` | Target profile (requires `--global`) |
 | `--no-agent-grant` | Skip granting/revoking this path in the agent's own permission store (e.g. Claude's additionalDirectories) |
+| `--restart` | Hot-restart the matching active aide session after saving |
+| `--ui-bridge-stdin` | Read `ui-bridge.key` confirmation proof from stdin (with `--restart`) |
+| `--pid <pid>` | Target aide host PID (with `--restart`) |
+| `--pane <id>` | Target multiplexer pane ID (with `--restart`) |
+| `--rex-block <id>` | Target Rex block ID (with `--restart`) |
+| `--cwd <dir>` | Target session working directory or project root (with `--restart`) |
 
 ```
 aide sandbox allow ~/shared-docs --write
+aide sandbox allow ~/shared-docs --write --restart
 ```
 
 ### aide sandbox deny
 
 ```
-aide sandbox deny <path> [--profile name]
+aide sandbox deny <path> [--profile name] [flags]
 ```
 
 Adds a path to `denied_extra` for a profile's inline sandbox policy. When the
@@ -1074,8 +1210,15 @@ the agent's own permission store; pass `--no-agent-grant` to skip this.
 
 | Flag | Description |
 |------|-------------|
-| `--profile <name>` | Target profile (default: CWD-matched) |
+| `--global` | Apply to user-level config instead of project |
+| `--profile <name>` | Target profile (requires `--global`) |
 | `--no-agent-grant` | Skip granting/revoking this path in the agent's own permission store (e.g. Claude's additionalDirectories) |
+| `--restart` | Hot-restart the matching active aide session after saving |
+| `--ui-bridge-stdin` | Read `ui-bridge.key` confirmation proof from stdin (with `--restart`) |
+| `--pid <pid>` | Target aide host PID (with `--restart`) |
+| `--pane <id>` | Target multiplexer pane ID (with `--restart`) |
+| `--rex-block <id>` | Target Rex block ID (with `--restart`) |
+| `--cwd <dir>` | Target session working directory or project root (with `--restart`) |
 
 ```
 aide sandbox deny ~/private
@@ -1084,7 +1227,7 @@ aide sandbox deny ~/private
 ### aide sandbox network
 
 ```
-aide sandbox network <mode> [--profile name]
+aide sandbox network <mode> [--profile name] [flags]
 ```
 
 Sets the network mode for a profile's inline sandbox policy. Mode must be one of
@@ -1092,24 +1235,65 @@ Sets the network mode for a profile's inline sandbox policy. Mode must be one of
 
 | Flag | Description |
 |------|-------------|
-| `--profile <name>` | Target profile (default: CWD-matched) |
+| `--global` | Apply to user-level config instead of project |
+| `--profile <name>` | Target profile (requires `--global`) |
+| `--restart` | Hot-restart the matching active aide session after saving |
+| `--ui-bridge-stdin` | Read `ui-bridge.key` confirmation proof from stdin (with `--restart`) |
+| `--pid <pid>` | Target aide host PID (with `--restart`) |
+| `--pane <id>` | Target multiplexer pane ID (with `--restart`) |
+| `--rex-block <id>` | Target Rex block ID (with `--restart`) |
+| `--cwd <dir>` | Target session working directory or project root (with `--restart`) |
 
 ```
-aide sandbox network none --profile restricted
+aide sandbox network none --profile restricted --global
 ```
+
+### aide sandbox guards
+
+```
+aide sandbox guards [--profile name] [--with caps] [--without caps]
+```
+
+Lists all built-in and custom guards with type (`always`, `default`, `opt-in`),
+status, and description. Supports `--format json`.
+
+### aide sandbox guard
+
+```
+aide sandbox guard <name> [--global] [--profile name]
+```
+
+Enables an opt-in or disabled guard on a project (default) or profile (`--global`).
+
+### aide sandbox unguard
+
+```
+aide sandbox unguard <name> [--global] [--profile name]
+```
+
+Disables a `default` or `opt-in` guard on a project (default) or profile (`--global`). Refuses `always` guards.
+
+### aide sandbox types
+
+```
+aide sandbox types
+```
+
+Lists the built-in guard types (`always`, `default`, `opt-in`) with their default state and description.
 
 ### aide sandbox ports
 
 ```
-aide sandbox ports <port>... [--profile name]
+aide sandbox ports <port>... [--global] [--profile name]
 ```
 
 Sets the allowed outbound ports for a profile's inline sandbox policy (implies
-network mode `outbound`).
+network mode `outbound`, project-level by default).
 
 | Flag | Description |
 |------|-------------|
-| `--profile <name>` | Target profile (default: CWD-matched) |
+| `--global` | Apply to user-level config instead of project |
+| `--profile <name>` | Target profile name (requires `--global`) |
 
 ```
 aide sandbox ports 443 8080
@@ -1118,15 +1302,16 @@ aide sandbox ports 443 8080
 ### aide sandbox reset
 
 ```
-aide sandbox reset [--profile name]
+aide sandbox reset [--global] [--profile name]
 ```
 
 Resets a profile's sandbox configuration to defaults by removing its inline
-sandbox ref.
+sandbox ref (project-level by default).
 
 | Flag | Description |
 |------|-------------|
-| `--profile <name>` | Target profile (default: CWD-matched) |
+| `--global` | Apply to user-level config instead of project |
+| `--profile <name>` | Target profile name (requires `--global`) |
 
 ```
 aide sandbox reset
@@ -1145,7 +1330,9 @@ aide agents list
 Lists configured agents (with binary path and which profiles use them) and
 agents detected on PATH that are not yet configured.
 
-Supported agents: Claude, Copilot, Codex, Aider, Goose, Amp, Gemini.
+Supported launchable agents (12): Agy, Aider, Amp, Claude, Codex, Copilot,
+Cursor (`cursor-agent`), Gemini, Goose, OMP, OpenCode, Pi. (`hermes` is also
+recognized for hook provisioning.)
 
 ```
 aide agents list
@@ -1316,7 +1503,7 @@ Flags:
 ### aide hook add
 
 ```
-aide hook add --event <event> --command <cmd> [--matcher <matcher>] [--timeout <seconds>] [--profile <name>]
+aide hook add --event <event> --command <cmd> [--matcher <matcher>] [--profile <name>]
 ```
 
 Appends a hook entry to `profiles/<name>.yaml` under the profile's `hooks.extra`
@@ -1326,7 +1513,6 @@ Flags:
 - `--event <event>`: hook event (required): `pre_tool`, `post_tool`, `session_start`, `session_end`, `notification`, `stop`.
 - `--command <cmd>`: shell command to run (required). Shell metacharacters (`;|&\`$(){}` etc.) are rejected to prevent injection.
 - `--matcher <matcher>`: narrow the hook to a tool class (optional). `shell` targets the Bash/shell tool only (mapped to the agent's native name, e.g. `Bash` for Claude).
-- `--timeout <seconds>`: override the agent default timeout (optional, 0 = driver default).
 - `--profile <name>`: defaults to CWD match.
 
 ---
@@ -1343,9 +1529,51 @@ until you run `aide sync`.
 Flags mirror `hook add`. The hook is identified by the `(event, matcher,
 command)` triple: all three must match the entry to remove.
 
+### aide hook session-track
+
+```
+aide hook session-track
+```
+
+Records the active harness session ID from a hook event (`SessionStart`) read
+from stdin (`{"session_id": "..."}`). Validates the ID, writes
+`$AIDE_RUNTIME_DIR/session_id` atomically (`0600`), and updates
+`$XDG_STATE_HOME/aide/sessions/$AIDE_SESSION_ID.json` when running inside an
+aide session. Always exits `0` safely outside active sessions so hooks never
+block agent startup.
+
 ---
 
 ## aide config
+
+```
+aide config [section] [--section <name>] [--tab <name>] [--area <name>] [--profile <name>]
+```
+
+With no subcommand, opens the full-screen 5-area Standalone Configuration and
+Onboarding Dashboard (also reachable mid-session via `<prefix> u` — default
+`Ctrl+B u` — or `Ctrl+O` inside the modal). Requires a real interactive TTY on
+both stdin and stdout; exits `1` in non-TTY runs.
+
+| Section / Flag | Description |
+|----------------|-------------|
+| `[section]` | Optional positional section: `home`/`auto` (default), `onboarding` (`1`/`onboard`/`init`/`secrets`/`vault`), `profiles` (`2`/`profile`/`agents`/`gateways`/`gateway`), `capabilities` (`3`/`cap`/`caps`/`sandbox`), `provision` (`4`/`provisioning`/`sync`/`doctor`/`health`/`keys`/`mux`/`preferences`), `usage` (`5`/`spend`) |
+| `--section <name>` | Initial section (equivalent to positional `[section]`) |
+| `--tab <name>` | Alias for `--section` |
+| `--area <name>` | Alias for `--section` |
+| `--profile <name>` | Initial profile to focus |
+
+```
+aide config
+aide config profiles --profile work
+aide config --tab usage
+aide config capabilities
+aide config sandbox
+aide config gateways
+aide config secrets
+aide config doctor
+aide config keys
+```
 
 ### aide config show
 
@@ -1469,7 +1697,7 @@ argument, or `AIDE_AGENT`) returns an error instead of silently rendering.
 directly): stdin is not read at all in this mode. Since there's no
 aide-launched session to read real `AIDE_*` env vars from, TTY mode instead
 *simulates* one: it resolves the CWD-matched aide profile and computes what
-a real `aide launch` would set (sandbox, network, capabilities, trust,
+a real `aide` launch would set (sandbox, network, capabilities, trust,
 auto-approve) without actually launching: no secret decryption, no
 interactive capability-variant prompts. The agent is resolved via
 `--agent`/positional argument, `AIDE_AGENT`, the aide profile matched to the
@@ -1535,4 +1763,143 @@ follow the instructions printed with the script.
 
 ```
 aide completion fish | source
+```
+
+---
+
+## aide session
+
+Inspect and control running interactive `aide` PTY session hosts via their
+daemonless per-instance Unix socket (`$XDG_STATE_HOME/aide/ctl/<pid>/api.sock`).
+
+**Target resolution precedence** (shared across `inspect`, `stage`, `apply`,
+`discard`, `aide restart`, and `--restart`):
+`--pid` > `--rex-block` > `--pane` (`REX_BLOCK`, `HERDR_PANE_ID`,
+`TMUX_PANE`, `WEZTERM_PANE`, `ZELLIJ_PANE_ID`, `KITTY_WINDOW_ID`) > `--cwd`
+(matching `cwd` or `project_root`).
+
+### aide session list
+
+```
+aide session list [--format json]
+```
+
+Lists active `aide` session hosts discovered from `ctl/*/meta.json` (pruning dead
+PIDs and PID-reuse mismatches). Displays `PID`, `HARNESS`, `PROFILE`,
+`PROJECT_ROOT`, `TTY`, and `PANES`.
+
+### aide session inspect
+
+```
+aide session inspect [--pid <pid> | --rex-block <id> | --pane <id> | --cwd <dir>] [--format json]
+```
+
+Prints the live policy, active capabilities, guards, and any staged `ChangeSet`
+for the target session (`schema_version: 1` in JSON).
+
+### aide session stage
+
+```
+aide session stage [target-flags] [change-flags] [--open-tui]
+```
+
+Stages permission or runtime changes on the target session without restarting
+the child agent, and emits `OSC 7501` `state=blocked` (rejected with `409
+Conflict` while the session host is restarting or exiting). Pass `--open-tui` to
+open the centered mid-session modal to review and confirm staged changes.
+
+| Flag | Description |
+|------|-------------|
+| `--with <caps>` | Capabilities to enable (repeatable / comma-separated) |
+| `--without <caps>` | Capabilities to disable |
+| `--variant <cap=variant>` | Pin capability variants |
+| `--allow-read <paths>` | Extra readable paths to allow |
+| `--allow-write <paths>` | Extra writable paths to allow |
+| `--allow-deny <paths>` | Extra paths to deny |
+| `--network <mode>` | Network mode (`outbound`, `none`, or `unrestricted`) |
+| `--allow-port <ports>` | Allowed outbound TCP ports (alias `--port`) |
+| `--unguard <guards>` | Default guards to disable |
+| `--reguard <guards>` | Default guards to re-enable |
+| `--gateway <name\|none>` | LLM gateway name (or `'none'`) |
+| `--agent <name>` | Target agent/harness name (alias `--harness`) |
+| `--auto-approve` | Enable or disable agent auto-approve (`--auto-approve=true\|false`) |
+| `--scope <scope>` | Where changes apply: `session`, `project`, or `profile` |
+| `--open-tui` | Open the in-session centered modal to review staged changes |
+
+### aide session apply
+
+```
+aide session apply [target-flags] [change-flags] [--ui-bridge-stdin] [--quiet]
+```
+
+Confirms and applies staged or flag-supplied changes, hot-restarting the agent in
+place. On a separate interactive TTY, prints the diff and resume summary and
+prompts `[y/N]`. With `--ui-bridge-stdin`, reads `ui-bridge.key` from stdin to
+compute the `HMAC-SHA256` confirmation proof. With `--quiet` (`-q`), suppresses
+the in-pane restarting banner during hot restart. Non-TTY callers and same-TTY
+callers without `--ui-bridge-stdin` exit with code `78` (`EX_CONFIG`). Requests
+sent while a restart is already in flight or the session host is exiting are
+rejected with `409 Conflict`.
+
+### aide session discard
+
+```
+aide session discard [target-flags]
+```
+
+Clears any staged changes on the target session and emits `OSC 7501`
+`state=clear`.
+
+---
+
+## aide restart
+
+```
+aide restart [--pid <pid> | --rex-block <id> | --pane <id> | --cwd <dir>] [--with <caps>] [--ui-bridge-stdin] [--quiet]
+```
+
+Confirms and hot-restarts an active `aide` session (reloading config from disk,
+plus optional `--with` capabilities or any staged `ChangeSet`). Uses the same
+separate-TTY `[y/N]` prompt or `--ui-bridge-stdin` proof as `aide session apply`
+(exits `78` otherwise), and supports `--quiet` (`-q`) to suppress the in-pane
+restarting banner.
+
+---
+
+## aide mux
+
+```
+aide mux <name> <install|remove|status> [--wire] [--force]
+```
+
+Manages native keybindings and UI bridges across supported terminal multiplexers:
+`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`. Behavior is configurable per
+multiplexer under top-level `mux.<name>` (`enabled`, `resume`, `actions`, `prefix`,
+`keys`) in `config.yaml`.
+
+- `install [--wire] [--force]`: Installs the multiplexer's native integration
+  snippet/plugin and initializes `ui-bridge.key`.
+  - For `rex`, writes `~/.config/rex/aide.lua` (`resume.trust.aide` plus Command
+    Palette actions `aide_capabilities`, `aide_sandbox`, `aide_gateway`,
+    `aide_diagnostics`, and `aide_reload`, along with aliases `aide_permissions`,
+    `aide_allow_path`, `aide_runtime`, and `aide_restart`), and with `--wire`
+    adds `require("aide").setup()` into `~/.config/rex/init.lua`.
+  - Zero keybindings are bound by default so `aide` never collides with existing
+    multiplexer bindings. Configure `mux.<name>.prefix` / `mux.<name>.keys` in
+    `config.yaml` to bind keys. Pre-flight conflict checks abort if a configured
+    Rex binding collides with Rex built-ins or `init.lua` unless `--force` is
+    passed; `--force` also overrides `mux.<name>.enabled: false`.
+- `remove`: Removes managed integration files and wiring without clobbering
+  unrelated user configuration.
+- `status`: Shows installation status (`--format json` supported on all actions).
+
+```
+aide mux rex install --wire
+aide mux herdr install
+aide mux tmux install
+aide mux wezterm install
+aide mux zellij install
+aide mux kitty install
+aide mux tmux status
+aide mux tmux remove
 ```

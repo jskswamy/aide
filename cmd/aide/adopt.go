@@ -335,7 +335,7 @@ func runAdopt(out io.Writer, in io.Reader, contextName string, yes bool) error {
 	}
 	now := time.Now().UTC()
 	for _, p := range adoptedPlugins {
-		cs.Plugins[p.Key] = provision.ManagedItem{InstalledAt: now, Version: pluginVersion(p.Name)}
+		cs.Plugins[p.Key] = provision.ManagedItem{InstalledAt: now, Version: provision.PluginVersionFromName(p.Name)}
 	}
 	for _, k := range adoptedMCP {
 		cs.MCPServers[k] = provision.ManagedItem{InstalledAt: now}

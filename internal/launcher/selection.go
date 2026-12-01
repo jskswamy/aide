@@ -92,12 +92,17 @@ type ChoicePrompter func(harness, profile string, options []ui.PickerOption) (st
 // repository's saved preference.
 type SelectionInputs struct {
 	Agent string // --agent
-	// Credentials is the --credential selection; CredentialsSet
+	// Credentials is the --gateway selection; CredentialsSet
 	// reports the flag was given, so an empty selection is explicit.
 	Credentials    []string
 	CredentialsSet bool
-	Auth           AuthMode
-	Saved          prefs.Preference
+	// GatewayOverride / GatewaySet restores or overrides the resolved
+	// gateway choice (e.g. from session state on hot restart or --resume)
+	// without overriding plain default_credentials.
+	GatewayOverride string
+	GatewaySet      bool
+	Auth            AuthMode
+	Saved           prefs.Preference
 }
 
 // Selection records what a launch selected and where each choice came
@@ -306,6 +311,13 @@ func ResolveChoice(cfg *config.Config, profile string, ctx config.Context, harne
 
 	if in.Auth == AuthLogin {
 		return Choice{Value: gatewayNone, Source: SourceFlag}, nil, nil
+	}
+	if in.GatewaySet {
+		v, err := flagChoice(ctx, harnessName, []string{in.GatewayOverride}, allRenames[harnessName], candidates)
+		if err != nil {
+			return Choice{}, nil, err
+		}
+		return Choice{Value: v, Source: SourceFlag}, nil, nil
 	}
 	if in.CredentialsSet {
 		v, err := flagChoice(ctx, harnessName, in.Credentials, allRenames[harnessName], candidates)

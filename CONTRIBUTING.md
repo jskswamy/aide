@@ -10,7 +10,7 @@ Welcome to aide. We appreciate contributions of all kinds - bug fixes, features,
 nix develop
 ```
 
-This provides: Go, GNU Make, golangci-lint, gosec, govulncheck, gitleaks, yq-go, and pre-commit.
+This provides: Go (1.26), Zig (0.17.1), pkg-config, GNU Make, golangci-lint, gosec, govulncheck, gitleaks, yq-go, and pre-commit.
 
 On shell entry, the devshell automatically:
 - Sets `GOBIN` to a project-local `.gobin/` so Go-installed tools match the devshell Go version
@@ -23,7 +23,10 @@ Install the following manually:
 | Tool | Minimum Version |
 |------|----------------|
 | Go | 1.26 |
+| Zig | 0.17.1 (for static `libghostty-vt` / `CGO_ENABLED=1`) |
+| C compiler | `clang` (macOS Xcode SDK) or `zig cc` (Linux musl) |
 | GNU Make | any |
+| pkg-config | optional (Makefile falls back to direct `CGO_CFLAGS`/`CGO_LDFLAGS`) |
 | golangci-lint | 2.x |
 | pre-commit | any |
 | gitleaks | 8.x |
@@ -40,7 +43,8 @@ pre-commit install --hook-type pre-push
 | Target | Command | Description |
 |--------|---------|-------------|
 | `all` | `make all` | Build, vet, and test (default) |
-| `build` | `make build` | Compile binary to `bin/aide` |
+| `libghostty-vt` | `make libghostty-vt` | Build static `libghostty-vt` archive via Zig 0.17.1 (`scripts/build-libghostty-vt.sh`) |
+| `build` | `make build` | Compile binary to `bin/aide` (`CGO_ENABLED=1`) |
 | `install` | `make install` | Install via goreleaser (matches release binary exactly) |
 | `install-dev` | `make install-dev` | Install quickly without goreleaser (dev iteration) |
 | `test/unit` | `make test/unit` | Run unit tests with race detector |
@@ -61,7 +65,7 @@ pre-commit install --hook-type pre-push
 
 ```
 cmd/aide/       CLI entry point
-internal/       Private packages (config, context, launcher, sandbox, capability, trust, secrets, ui)
+internal/       Private packages (config, context, launcher, sandbox, capability, trust, secrets, sessionhost, sessionctl, session, osc, harness, mux, tui, provision, ui)
 pkg/seatbelt/   Public Seatbelt profile library (reusable outside aide)
 docs/           User-facing documentation
 scripts/        Development scripts

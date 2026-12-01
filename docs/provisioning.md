@@ -220,7 +220,7 @@ value stays out of version-controlled config.
 
 ## CLI commands
 
-Four commands drive the workflow.
+Four commands drive the workflow (also available interactively in `aide config provision` — Provisioning & Doctor, which combines `aide sync` plan/apply with `aide doctor [--fix]`):
 
 ### `aide sync`
 
@@ -350,20 +350,25 @@ servers".
 ## Per-agent capability matrix
 
 Not every agent supports every shape. The provisioner driver advertises
-what it consumes via `SupportedSourceShapes`.
+what it consumes via `SupportedSourceShapes` and optional interfaces
+(`HookInstaller`, `AgentDirProvider`, `DirectoryGranter`).
 
-| Agent | Plugin marketplaces | URL-direct plugins | MCP servers |
-|---|---|---|---|
-| `claude` | ✅ | - | ✅ (`~/.claude.json`) |
-| `copilot` | ✅ | - | ✅ (`~/.copilot/mcp-config.json`) |
-| `codex` | ✅ (via TOML edit) | - | ✅ (`~/.codex/config.toml`) |
-| `gemini` | - | ✅ (`extensions` block) | ✅ (`~/.gemini/settings.json`) |
-| `cursor-agent` | - (no plugin surface) | - | partial (see below) |
+| Agent | Plugin marketplaces | URL-direct plugins | MCP servers | Hooks | Config dir / directory grants |
+|---|---|---|---|---|---|
+| `claude` | ✅ | - | ✅ (`claude mcp` / `~/.claude.json`) | ✅ (`pre_tool`, `post_tool`, `session_start`, `session_end`, `notification`, `stop` in `settings.json`) | `CLAUDE_CONFIG_DIR`, `DirectoryGranter` (`additionalDirectories`) |
+| `codex` | ✅ (via TOML edit) | - | ✅ (`config.toml`) | - | `CODEX_HOME` |
+| `copilot` | ✅ | - | ✅ (`~/.copilot/mcp-config.json`) | ✅ (`pre_tool`) | `COPILOT_HOME` |
+| `gemini` | - | ✅ (`extensions` block) | ✅ (`~/.gemini/settings.json`) | ✅ (`pre_tool`) | `GEMINI_HOME` |
+| `pi` | - | ✅ (packages) | ✅ | ✅ (`pre_tool`, `post_tool`, `session_start`, `session_end`) | `PI_CODING_AGENT_DIR` |
+| `omp` | - | ✅ | ✅ | ✅ (`pre_tool`, `post_tool`, `session_start`, `session_end`) | `PI_CODING_AGENT_DIR` |
+| `opencode` | - | ✅ | ✅ | ✅ (`pre_tool`, `post_tool`, `session_start`, `session_end`) | `OPENCODE_CONFIG_DIR` |
+| `cursor-agent` | - | - | - (manual `~/.cursor/mcp.json` / `.cursor/mcp.json`) | ✅ (`pre_tool` in `~/.cursor/hooks.json`) | - |
+| `hermes` | - | - | - | ✅ (`pre_tool` in `~/.hermes/plugins/aide_<hash>/`) | - |
 
-For `cursor-agent`, MCP lives at `~/.cursor/mcp.json` globally and
-`.cursor/mcp.json` per-project. The provisioner driver for cursor is
-tracked separately (the agent has no plugin/marketplace CLI surface;
-project-scope MCP handling lands with the project-override work).
+For `claude`, `DirectoryGranter` updates `permissions.additionalDirectories`
+in `.claude/settings.local.json` (project scope) or the profile's
+`settings.json` (global scope) when granting or revoking paths via
+`aide sandbox allow/deny` or the mid-session modal.
 
 If a profile declares a shape the driver doesn't support (e.g.
 URL-direct plugins for `claude`), `aide sync --plan` reports a
@@ -396,7 +401,7 @@ sync is tracked separately.
 
 ## Out of scope (today)
 
-- Goose, Amp, and Aider provisioning - drivers not implemented yet.
+- Goose, Amp, Aider, and Agy provisioning - drivers not implemented yet.
 - Project-scope `.aide.yaml` plugin/MCP merging into `aide sync` -
   separate work (trust gate).
 - Plugin pinning by version - sync currently installs whatever the

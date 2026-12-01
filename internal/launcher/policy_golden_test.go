@@ -48,6 +48,11 @@ func TestGolden_LaunchPolicy(t *testing.T) {
 			// create runtime dirs outside the test tree.
 			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 			t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+			// Clear host multiplexer env vars so running tests inside Rex/tmux/etc.
+			// does not leak host socket paths into MuxDenied.
+			for _, k := range []string{"REX_SERVER", "HERDR_SOCKET_PATH", "TMUX", "TMUX_TMPDIR", "WEZTERM_UNIX_SOCKET", "ZELLIJ_SOCKET_DIR", "KITTY_LISTEN_ON"} {
+				t.Setenv(k, "")
+			}
 			mkGoldenDirs(t, home)
 			configDir, cwd := t.TempDir(), t.TempDir()
 			writeMinimalConfig(t, configDir, goldenPolicyConfig)

@@ -37,37 +37,15 @@ into Codex's separate `--sandbox` option. Pass native Codex options after
 
 ## First-Time Setup
 
-`aide setup` runs a guided wizard for the current directory. It detects agents on PATH, optionally creates an encrypted secrets file, and writes a profile to `~/.config/aide/profiles/<name>.yaml`.
+Run `aide config` (or `aide init --ui`, or `aide setup` in an interactive terminal) to launch the 5-area Standalone Configuration and Onboarding Dashboard. It handles age/YubiKey setup, default agent and gateway presets, profile match rules, capabilities and sandbox settings, provisioning sync and `aide doctor`, and `ccusage` spend reporting.
+
+In non-interactive scripts, `aide setup` prints the legacy deprecation hint pointing to `aide profile bind` and `aide profile create` (see [CLI Reference](cli-reference.md#aide-setup)). During an interactive agent session, press `Ctrl+B m` (configurable via `preferences.prefix` / `preferences.bindings`) or `Ctrl+]` (`preferences.tui_key`) to open the Mid-Session Modal, or use `aide --resume` to resume a previous session.
 
 ```
 $ cd ~/work/myproject
-$ aide setup
-
-Setting up aide for /home/user/work/myproject
-
-Step 1: Agent
-  Detected on PATH: claude, codex, copilot
-  Agent for this folder [claude]:
-
-Step 2: Secrets
-  No secrets files found.
-  Create one? (y/N): n
-  Skipping secrets.
-
-Step 4: Sandbox
-  Default policy protects SSH keys, cloud credentials, and browser profiles.
-  [1] Use defaults (recommended)
-  [2] Add extra denied paths
-  [3] Disable sandbox (not recommended)
-  Select [1]:
-  Using default sandbox policy.
-
-Created profile "myproject":
-  Agent:    claude
-  Match:    /home/user/work/myproject
+$ aide config            # interactive 5-area configuration dashboard
+$ aide init --ui         # open directly on the onboarding wizard
 ```
-
-The wizard asks for the agent to launch, an optional secrets file (and, when it has keys, which to wire as env vars) and a sandbox policy. It names the profile after the directory and binds this folder as its match rule. When profiles already exist it first offers to add this folder to one of them, or to inherit from one.
 
 ## Using Capabilities
 
@@ -76,7 +54,7 @@ Capabilities grant the sandbox additional permissions (filesystem paths, environ
 For session-scoped capabilities, use `--with`:
 
 ```
-$ aide --with k8s docker
+$ aide --with k8s,docker
 ```
 
 For persistent capabilities, add them to a profile in config:

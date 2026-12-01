@@ -11,6 +11,7 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/sandbox"
+	"github.com/jskswamy/aide/internal/sliceutil"
 )
 
 // SandboxInputs are what the capability and sandbox step reads besides
@@ -98,6 +99,10 @@ func ResolveSandbox(cfg *config.Config, rc *aidectx.ResolvedContext, in SandboxI
 		return res, fmt.Errorf("resolving capabilities: %w", err)
 	}
 	sandbox.ApplyOverrides(&res.Config, res.Overrides)
+	if len(cfg.NeverAllow) > 0 && !res.Disabled && len(capNames) == 0 {
+		res.Overrides.DeniedExtra = sliceutil.Dedup(append(res.Overrides.DeniedExtra, cfg.NeverAllow...))
+		sandbox.ApplyOverrides(&res.Config, config.SandboxOverrides{DeniedExtra: cfg.NeverAllow})
+	}
 
 	if in.UnrestrictedNetwork {
 		if res.Config == nil {

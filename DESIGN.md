@@ -124,7 +124,7 @@ Capabilities are task-oriented permission bundles. Users declare
 what they are doing, not which security rules to adjust.
 
 ```bash
-aide --with k8s docker aws
+aide --with k8s,docker,aws
 ```
 
 Three words. The sandbox opens exactly the right paths, passes
@@ -132,7 +132,7 @@ exactly the right environment variables, and denies everything
 else. See [docs/capabilities.md](docs/capabilities.md) for the
 full reference.
 
-aide ships with 23 built-in capabilities:
+aide ships with 34 built-in capabilities (33 active plus retired `git-remote`):
 
 | Category | Capabilities |
 |----------|-------------|
@@ -140,7 +140,9 @@ aide ships with 23 built-in capabilities:
 | Containers & orchestration | `docker`, `k8s`, `helm` |
 | Infrastructure & access | `terraform`, `vault`, `ssh`, `npm` |
 | Language runtimes | `go`, `rust`, `python`, `ruby`, `java` |
-| Developer tools | `github`, `gpg` |
+| Developer & CLI tools | `github`, `gpg`, `clipboard`, `gpu`, `ccstatusline`, `bivouac`, `ponytail`, `skillshare`, `terminal-browser`, `git-remote` (retired) |
+| Terminal multiplexers (opt-in) | `rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty` |
+| Network | `network` |
 
 Each capability bundles readable/writable paths, environment
 variables to pass through the sandbox boundary, and per-capability
@@ -161,9 +163,13 @@ capabilities are active. `never_allow_env` strips environment
 variables even if a capability lists them. Both override everything
 because Seatbelt uses deny-wins semantics.
 
-**No mid-session escalation.** Permissions are baked into an
-immutable Seatbelt profile at launch. The agent cannot escalate
-mid-session. To change capabilities, start a new session.
+**No mid-session self-escalation.** Permissions are baked into an
+immutable OS sandbox policy per child process generation (`DD-31`). The
+agent cannot escalate mid-session. Interactive sessions can only change
+permissions via a validated, human-confirmed hot restart (`sessionhost`
+`Restarting` state + `sessionctl` `ui-bridge.key` HMAC proof), which
+validates policy and secrets first, closes prior generation `memfd`s,
+stops the child, and spawns a fresh sandboxed child via `aide --resume`.
 
 **Project detection.** aide scans for tool markers (`go.mod`,
 `Dockerfile`, `*.tf`) and suggests capabilities. It never
@@ -191,16 +197,22 @@ manage.
 | default | active | Protects important data. On by default, can be disabled. |
 | opt-in | inactive | Extra restriction. Off by default, user enables. |
 
-**Built-in guards.** aide ships with 13 guards across three tiers:
+**Built-in guards.** aide ships with 14 built-in guards across three
+tiers (13 active out of the box):
 
-- **Always guards (8):** `base`, `system-runtime`, `network`,
-  `filesystem`, `git-integration`, `keychain`, `node-toolchain`,
-  `nix-toolchain`. These form the baseline policy and cannot be
-  disabled.
+- **Always guards (9):** `base`, `system-runtime`, `network`,
+  `aide-control`, `filesystem`, `git-integration`, `keychain`,
+  `node-toolchain`, `nix-toolchain`. These form the baseline policy and
+  cannot be disabled. (`aide-control` protects `$XDG_STATE_HOME/aide`,
+  `$XDG_CONFIG_HOME/aide/secrets`, `$XDG_DATA_HOME/aide`,
+  `$XDG_CONFIG_HOME/aide`, and `.aide.yaml`; `filesystem` no longer
+  grants write access to `~/.local/share/aide`.)
 
-- **Default guards (3):** `project-secrets`, `dev-credentials`,
-  `aide-secrets`. Active out of the box, can be disabled with
-  `unguard`.
+- **Default guards (4):** `project-secrets`, `dev-credentials`,
+  `aide-secrets`, `multiplexer`. Active out of the box, can be disabled
+  with `unguard`. (`multiplexer` isolates sockets, `$XDG_RUNTIME_DIR`
+  globs, and state dirs for Rex, Herdr, tmux, WezTerm, Zellij, and
+  Kitty unless the matching opt-in multiplexer capability is active.)
 
 - **Opt-in guards (1):** `ssh`. Inactive by default, enabled
   automatically when the `ssh` capability is active. (`git-remote` is
@@ -271,8 +283,8 @@ Key design decisions:
 | Platform | Mechanism | Status |
 |----------|-----------|--------|
 | macOS | `sandbox-exec` (Seatbelt profiles) | Implemented |
-| Linux | Landlock (kernel 5.13+) | Planned |
-| Linux fallback | bubblewrap (`bwrap`) | Planned |
+| Linux | Landlock (kernel 5.13+, TCP ports ABI 4+) + seccomp + PID namespace | Implemented |
+| Linux fallback | bubblewrap (`bwrap`) | Implemented |
 
 ### Known Constraints
 
@@ -362,16 +374,19 @@ ALL decrypted material must die with the process. Nothing persists.
 | Decrypted secrets | Process memory only | Dies with process |
 | Env vars for child | Passed to exec'd agent | Dies with agent process |
 | Generated MCP/aggregator configs | `$XDG_RUNTIME_DIR/aide-<pid>/` (tmpfs, mode 0700) | Cleaned on exit |
+| macOS Seatbelt profiles (`sandbox.sb`, secret-free) | `$XDG_STATE_HOME/aide/runtime/aide-<pid>/` (mode 0700, file 0600, protected by `aide-control`) | Cleaned on exit |
 | Config, encrypted secrets | `$XDG_CONFIG_HOME/aide/` | Persistent, safe on disk |
 
 **Cleanup guarantees:**
 
 - Signal handlers registered for SIGTERM, SIGINT, SIGQUIT, SIGHUP - all trigger
-  cleanup of the runtime directory before exit.
+  cleanup of both the ephemeral runtime directory and the per-PID Seatbelt
+  profile directory before exit.
 - `defer` cleanup in the main launch path for normal exit.
 - SIGKILL edge case: tmpfs (`$XDG_RUNTIME_DIR`) cleans on reboot. Next aide
-  launch detects and cleans stale `aide-*` dirs.
-- Decrypted secrets are NEVER written to `$XDG_CONFIG_HOME`.
+  launch runs `CleanStale()` across both `$XDG_RUNTIME_DIR`/`$TMPDIR` and
+  `$XDG_STATE_HOME/aide/runtime/` to remove stale `aide-*` dirs from dead PIDs.
+- Decrypted secrets are NEVER written to `$XDG_CONFIG_HOME` or `$XDG_STATE_HOME`.
 
 #### Launch Flow
 
@@ -763,17 +778,18 @@ aide provides detailed, actionable error messages:
 ## CLI Interface
 
 ```bash
-aide                    # Auto-resolve context and launch agent
+aide                    # Auto-resolve profile and launch agent
 aide --agent claude     # Override agent selection
-aide --context work     # Override context
-aide -v                 # Verbose: show resolution steps before launching
+aide --profile work     # Override profile (deprecated alias: --context)
+aide --resolve          # Verbose: show resolution steps before launching
+aide -v                 # Print version, commit, and build timestamp and exit
 aide --clean-env        # Launch agent with clean environment (only aide-injected vars)
-aide which              # Show resolved context, match reasoning, and alternatives
+aide which              # Show resolved profile, match reasoning, and alternatives
 aide validate           # Validate config without launching
-aide init               # Create .aide.yaml in current project
-aide setup              # Interactive wizard (age key generation, first config)
-aide contexts           # List all configured contexts
-aide agents             # List all configured agents
+aide init               # Create ~/.config/aide/config.yaml (add --ui for wizard)
+aide config             # Open 5-area interactive dashboard (aide setup opens it on TTY)
+aide profile list       # List all configured profiles
+aide agents list        # List all configured and detected agents
 aide completion bash    # Generate shell completions
 
 # Secrets management
@@ -782,17 +798,17 @@ aide secrets edit <name>               # Edit existing secrets file
 aide secrets list                      # List available secrets files
 aide secrets rotate <name> [flags]     # Add/remove age key recipients
 
-# Args forwarded to agent - everything aide doesn't recognize passes through
-aide --context work --model opus -p "fix the bug"
-# → resolves work context, launches: claude --model opus -p "fix the bug"
+# Args forwarded to agent after '--'
+aide --profile work -- --model opus -p "fix the bug"
+# -> resolves work profile, launches: claude --model opus -p "fix the bug"
 
 # Capabilities
 aide cap list                    # All available capabilities
 aide cap show <name>             # Inspect a capability
 aide cap create <name> [flags]   # Create custom capability
-aide cap enable <name>           # Persist in current context
-aide cap disable <name>          # Remove from current context
-aide cap check <caps>            # Preview composition
+aide cap enable <name>           # Persist in current project/profile
+aide cap disable <name>          # Remove from current project/profile
+aide cap check <caps>            # Preview composition (comma-separated)
 aide cap audit                   # Full resolved permissions
 aide cap never-allow <path>      # Add global deny
 
@@ -813,81 +829,165 @@ aide deny                        # Block .aide.yaml
 aide untrust                     # Remove trust
 
 # Status
-aide status                      # Current context + capabilities + sandbox
+aide status                      # Current profile + capabilities + sandbox
 aide --with k8s,docker           # Session-scoped capabilities
 aide --without docker            # Exclude capability for session
-aide --yolo                      # Auto-approve agent actions
+aide --auto-approve              # Auto-approve agent actions (deprecated alias: --yolo)
 ```
 
 ### Setup Wizard
 
-`aide setup` handles first-time configuration:
+`aide init --ui` (or `aide config`, or `aide setup` on an interactive TTY) opens the
+5-area Standalone Configuration Dashboard (`internal/tui/dashboard`) for
+first-time onboarding and ongoing configuration:
 
-1. Detect if age key exists (YubiKey, key file, env var)
+1. Detect if an age key exists (YubiKey, key file, env var)
 2. Offer to generate an age key or configure YubiKey
 3. "Skip" path for users who do not need secrets management
-4. Create a minimal config.yaml based on detected agents on PATH
+4. Create `config.yaml` and profiles based on detected agents on PATH, gateway presets, and match rules
+(In non-TTY scripts, `aide setup` prints a deprecation notice and delegates to `aide profile bind` or `aide profile create`.)
+
+## Runtime Session Control, `libghostty-vt` TUI & Multiplexer Architecture
+
+Interactive TTY launches (excluding management commands, `-p`/`--print`,
+`--help`/`--version`, and `--no-session-host`) route from
+`internal/launcher` into `internal/sessionhost` instead of direct
+`syscall.Exec`. `sessionhost` runs a pass-through PTY (`creack/pty`) +
+shadow `libghostty-vt` (`go.mitchellh.com/libghostty`) terminal
+supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
+
+- **VT concurrency invariant:** `libghostty.Terminal` C state is not
+  thread-safe; `shadowVT` serializes all `Terminal` and `Formatter`
+  calls (`Write`, `Resize`, `NewFormatter`, `Close`) behind a leaf
+  `sync.Mutex` (`stateMu -> ptmxMu -> modalMu -> stdoutMu -> vt.mu`).
+- **Mid-session modal (`ModalOpen`):** Triggered by `preferences.prefix`
+  + `preferences.bindings.menu` (default `Ctrl+B m`; double-press prefix
+  passes a literal prefix key through to the child) or `preferences.tui_key`
+  (default `Ctrl+]`). Switches to alternate screen (`\x1b[?1049h`),
+  keeps draining child PTY output into `vt`, scans recent output for
+  `EPERM` denials (`Tab` quick-stage), displays 4 tabs (Permissions &
+  Sandbox, Runtime & Route, Usage & Diagnostics, Active Sessions),
+  supports `Ctrl+O` handoff to the Standalone Dashboard, and restores
+  child terminal state losslessly on `Esc` via `FormatterFormatVT`.
+- **Validated hot restart (`Restarting`):** Runs policy and SOPS secret
+  validation before signaling the child (`-pgid` `SIGTERM`, 5s grace,
+  `SIGKILL`), preserves and closes prior-generation Linux `memfd`s via
+  `ApplyResult.Close()` + `sandbox.RemapArgvFDs`, and restarts the
+  selected harness via `ResumeSpec`.
+- **`internal/osc`:** Strips all child `OSC 7577` sequences, validates
+  child session reports using a fresh 32-byte base64url `innerToken`,
+  and emits signed outer `OSC 7577` reports (emitting `clear=1` only on
+  normal user exit, never on `SIGTERM`/`SIGHUP`/PTY EOF/hot restart) plus
+  `OSC 7501` status updates (`state=blocked` on stage, `state=clear` on
+  apply/discard). `OSC7577_TOKEN` is pinned in `internal/envscrub` and
+  forbidden in `credentials:` bindings.
+- **`internal/harness` & `internal/session`:** Provides `ResumeSpec`
+  (`LaunchSeedArgs`, `ResumeIDArgs`, `ContinueArgs`,
+  `StripConflictingArgs`, and ID capture) across all 12 launchable
+  harnesses (`agy`, `aider`, `amp`, `claude`, `codex`, `copilot`,
+  `cursor-agent`, `gemini`, `goose`, `omp`, `opencode`, `pi`), `aide hook
+  session-track`, `aide --resume [<id>]`, and `0600` secretless
+  `sessions/<uuid>.json` state (bounded to 20 per project, 30-day TTL).
+- **`internal/sessionctl`:** Exposes daemonless per-instance control at
+  `$XDG_STATE_HOME/aide/ctl/<pid>/{meta.json,api.sock}` (`0600` in
+  `0700` dir, strict `sun_path` bounds with no `/tmp` fallback). Kernel
+  peer-PID ancestry checks (`LOCAL_PEERPID`/`LOCAL_PEERCRED` + `sysctl`
+  on Darwin; `SO_PEERCRED` + `/proc/<pid>/stat` + `btime` on Linux)
+  return `403 Forbidden` for UID mismatches, `aidePID`, or descendants
+  even with `sandbox: false`. `POST /v1/apply` requires `HMAC-SHA256`
+  proof from `ui-bridge.key` (`--ui-bridge-stdin` or separate-TTY
+  `[y/N]`; non-TTY / same-TTY without `--ui-bridge-stdin` exits `78`).
+- **`internal/mux`:** Unified pane discovery and targeting (`--pid >
+  --rex-block > --pane > --cwd`) plus native integration installers
+  (`aide mux <name> <install|remove|status>`) across Rex,
+  Herdr, tmux, WezTerm, Zellij, and Kitty, configured via top-level
+  `mux.<name>` (`enabled`, `resume`, `actions`, `prefix`, `keys`) with
+  zero keybindings bound by default and `<prefix>><key>` sub-table joining.
+- **`internal/tui`:** Shared BubbleTea, Bubbles, and Lipgloss primitives
+  powering `internal/tui/modal` and `internal/tui/dashboard` (`aide config`,
+  `aide setup`, `aide init --ui`, `Ctrl+O` modal handoff) with `NO_COLOR`
+  and `COLORFGBG` adaptive theming (without terminal OSC stdin queries).
 
 ## Architecture
 
 ```
 cmd/
   aide/
-    main.go               # Entry point, cobra root command
+    main.go               # Entry point, cobra root command (--resume, --no-session-host)
+    session.go            # aide session {list|inspect|stage|apply|discard}
+    restart.go            # aide restart + --restart confirmation helpers
+    mux.go                # aide mux native multiplexer integrations
+    config.go             # aide config (interactive 5-area dashboard + show/edit/migrate/schema)
 internal/
   capability/
     capability.go         # Capability types, resolution, inheritance
-    builtin.go            # 19 built-in capability definitions
+    builtin.go            # 34 built-in capability definitions (33 active + retired git-remote)
     detect.go             # Project marker detection
     config.go             # Capability config management
+    audit.go              # Composition & bivouac/mux warnings
   config/
     config.go             # Config loading, merging, normalization
-    schema.go             # Config types and validation
+    schema.go             # Config types and validation (incl. preferences.prefix/bindings/tui_key/reload_key, mux)
     paths.go              # XDG path resolution (via adrg/xdg)
     template.go           # text/template resolution for env vars
+  context/
+    resolver.go           # Context matching engine
+    git.go                # Git remote detection + project root
+  diag/                   # Redacted --diagnose reports & sessionhost telemetry
   doctor/
     finding.go            # Typed findings: ID, severity, fix command or steps
     configchecks.go       # Config-wide checks shared with aide validate
     report.go             # Report ordering, text and JSON (schema_version)
     redundant.go          # Redundant sandbox allow rules
     fix.go, run.go        # Fix suggestions and the --fix loop
-  context/
-    resolver.go           # Context matching engine
-    git.go                # Git remote detection + project root
+  envscrub/               # Provider, OSC7577_TOKEN, and 6-mux env scrubbing
+  harness/                # 12-harness registry, ResumeSpec, arg stripping, ID capture
+  launcher/
+    launcher.go           # Full launch flow (sessionhost vs direct exec, sandbox, scrub)
+    sandbox_resolve.go    # Capability + sandbox step shared by launch, which, status and doctor
+    sessionhost_prepare.go # Per-generation policy/env/ExtraFiles preparation for restarts
+    dashboard_runner.go   # Bridges modal Ctrl+O to standalone dashboard
+    rtk.go                # rtk session env and the profile dir created at launch
+    runtime.go            # Ephemeral runtime dir management
+  mux/                    # 6-multiplexer pane discovery, targeting, native integrations
+  osc/                    # OSC 7577 / OSC 7501 parser, formatter, HMAC signer, streaming tap
+  provision/              # Declarative plugins, MCP servers, hooks, DirectoryGranter
+  rtk/
+    rtk.go                # rtk's data dir, per-profile dir (<data>/profiles/<profile>), symlink check, session env
+    report.go             # aide rtk gain: sums rtk gain --format json per profile DB; never reads rtk's SQLite
+  sandbox/
+    sandbox.go            # Sandbox interface, ApplyResult.Close(), RemapArgvFDs, WriteDenied
+    darwin.go             # macOS Seatbelt profile generation
+    linux.go              # Linux Landlock + seccomp + bwrap (/run narrowing, memfds)
+    policy.go             # Policy resolution from config
   secrets/
     sops.go               # Sops decryption (library-based)
     manager.go            # Secrets lifecycle (create, edit, rotate)
     age.go                # Age key discovery
-  launcher/
-    launcher.go           # Full launch flow (sandbox, credential scrub, materialization)
-    sandbox_resolve.go    # Capability + sandbox step shared by launch, which, status and doctor
-    rtk.go                # rtk session env and the profile dir created at launch
-  rtk/
-    rtk.go                # rtk's data dir, per-profile dir (<data>/profiles/<profile>), symlink check, session env
-    report.go             # aide rtk gain: sums rtk gain --format json per profile DB; never reads rtk's SQLite
-    runtime.go            # Ephemeral runtime dir management
-  sandbox/
-    sandbox.go            # Sandbox interface and default policy
-    darwin.go             # macOS Seatbelt profile generation
-    linux.go              # Linux Landlock + bwrap (planned)
-    policy.go             # Policy resolution from config
+  session/                # SessionState (sessions/<uuid>.json), GC, --resume, ChangeSet
+  sessionctl/             # ctl/<pid>/{meta.json,api.sock}, peer-PID ancestry, ui-bridge.key HMAC
+  sessionhost/            # Pass-through PTY + shadow libghostty-vt supervisor
   trust/
-    trust.go              # Content-addressed trust store
-  usage/
-    usage.go              # Backend runner shared by aide usage (ccusage) and aide rtk gain
+    trust.go              # Content-addressed trust store (canonical parent path)
+  tui/                    # Shared BubbleTea primitives, Theme (NO_COLOR/COLORFGBG)
+    modal/                # Mid-session centered modal (Ctrl+])
+    dashboard/            # Standalone 5-area config/onboarding dashboard (aide config)
   ui/
     banner.go             # Startup banner rendering
     formatter.go          # Output formatting
+  usage/
+    usage.go              # Backend runner shared by aide usage (ccusage) and aide rtk gain
 pkg/seatbelt/
     profile.go            # Profile builder (composable modules)
     module.go             # Module/Guard interfaces
     context.go            # Runtime context for modules
     rule.go               # Seatbelt rule types
   guards/
-    registry.go           # Guard registry
+    registry.go           # 14 built-in guards registry
     guard_base.go         # (deny default), (version 1)
     guard_system_runtime.go  # ~120 OS rules
     guard_network.go      # Network modes + port filtering
+    guard_aide_control.go # Non-unguardable protection for aide state/config/.aide.yaml
     guard_filesystem.go   # Project rw, home ro, user denies
     guard_keychain.go     # macOS Keychain access
     guard_node_toolchain.go  # npm/yarn/pnpm paths
@@ -896,21 +996,28 @@ pkg/seatbelt/
     guard_project_secrets.go # .env, .git/hooks protection
     guard_dev_credentials.go # Dev credential files
     guard_aide_secrets.go    # aide secrets directory
-  agents/
-    claude.go             # Claude Code config paths
-    codex.go              # Codex config paths
+    guard_multiplexer.go  # Isolates Rex, Herdr, tmux, WezTerm, Zellij, Kitty
+    guard_ssh.go          # Opt-in SSH guard
+  agents/                 # Per-agent config path modules
+scripts/
+  build-libghostty-vt.sh  # Zig 0.17.1 static libghostty-vt cross-build script
+flake.nix                 # Offline-reproducible libghostty-vt derivation & devShell
+.goreleaser.yml           # CGO_ENABLED=1 + Zig musl/macOS release matrix (macos-15)
 ```
 
 ## Dependencies
 
 - `filippo.io/age` for age encryption/decryption primitives
 - `github.com/adrg/xdg` for XDG base directory resolution
+- `github.com/charmbracelet/bubbletea`, `github.com/charmbracelet/bubbles`, `github.com/charmbracelet/lipgloss` for the modal and standalone TUI
+- `github.com/creack/pty` for pass-through PTY supervision in `sessionhost`
 - `github.com/fatih/color` for colored terminal output
 - `github.com/getsops/sops/v3` for in-process secret decryption
 - `github.com/go-git/go-git/v5` for pure-Go git operations (remote detection, project root)
 - `github.com/gobwas/glob` for glob matching
-- `github.com/landlock-lsm/go-landlock` for Linux Landlock sandboxing (native Go, no CGo)
+- `github.com/landlock-lsm/go-landlock` for Linux Landlock sandboxing
 - `github.com/spf13/cobra` for CLI framework
+- `go.mitchellh.com/libghostty` linked statically against `libghostty-vt.a` (`CGO_ENABLED=1`, built via Zig `0.17.1` and `scripts/build-libghostty-vt.sh`; `flake.nix` provides an offline derivation; `.goreleaser.yml` builds on `macos-15` using Xcode SDK for macOS and `zig cc` musl for Linux)
 - `gopkg.in/yaml.v3` for YAML parsing
 - Shells out to `sandbox-exec` on macOS for Seatbelt sandboxing
 - Shells out to `bwrap` on Linux as Landlock fallback (optional)
@@ -939,10 +1046,12 @@ functional, used by Anthropic and agent-safehouse). bwrap as Linux fallback
 for older kernels without Landlock support.
 
 ### DD-15: Default Sandbox Policy - Guards-Based
-**Decision:** Default policy activates 7 always guards (base, system-runtime,
-network, filesystem, keychain, node-toolchain, nix-toolchain) plus 3 default
-guards (project-secrets, dev-credentials, aide-secrets). Network defaults to
-outbound. Subprocesses allowed.
+**Decision:** Default policy activates 9 always guards (`base`, `system-runtime`,
+`network`, `aide-control`, `filesystem`, `git-integration`, `keychain`,
+`node-toolchain`, `nix-toolchain`) plus 4 default guards (`project-secrets`,
+`dev-credentials`, `aide-secrets`, `multiplexer`), with 1 opt-in guard (`ssh`)
+for a total of 14 built-in guards. Network defaults to outbound.
+Subprocesses allowed.
 **Why:** The original DD-15 described path-based defaults (writable/readable/denied
 lists). The guard system replaced this with composable modules that each own
 their resource's security. Guards are easier to reason about, test independently,
@@ -1011,17 +1120,23 @@ profile generation. Contract tested.
 validation-time blocking (doesn't prevent runtime composition from
 accidentally granting access).
 
-### DD-31: No Mid-Session Escalation
-**Decision:** Capabilities are resolved at session start and baked into the
-immutable Seatbelt profile. The agent cannot request additional permissions
-mid-session.
+### DD-31: No Mid-Session Self-Escalation (Human-Confirmed Hot Restart Only)
+**Decision:** Capabilities and sandbox rules are resolved per child process
+generation and baked into an immutable OS sandbox profile. The running
+agent can never request or apply additional permissions mid-session.
+Interactive `sessionhost` runs support changing permissions only via a
+human-confirmed hot restart (`Ctrl+]` modal or `aide session apply` /
+`--restart` with `ui-bridge.key` HMAC proof), which validates policy and
+secrets first, tears down the running child, closes prior `memfd`s, and
+spawns a fresh sandboxed child via `aide --resume`.
 **Why:** Prevents prompt injection attacks from escalating sandbox
-permissions. To change capabilities, start a new session. This is a hard
-security constraint - the Seatbelt profile is written to disk and loaded
-by sandbox-exec at process start; there is no mechanism to modify it after.
-**Alternatives considered:** Dynamic permission grants (breaks Seatbelt's
-static profile model), agent-requested capability prompts (social
-engineering attack surface).
+permissions while removing the friction of losing session context on a
+denied path. Kernel peer-PID ancestry rejection (`403`) plus separate-TTY
+or `ui-bridge.key` HMAC confirmation ensures the agent and its descendants
+cannot trigger restarts autonomously.
+**Alternatives considered:** Dynamic in-place permission grants (impossible
+under Seatbelt/Landlock static profiles), agent-requested capability
+prompts (social engineering attack surface).
 
 ### Secrets & Portability Decisions
 
@@ -1044,12 +1159,18 @@ practical reproducibility over spec pedantry.
 
 ### DD-10: Ephemeral Runtime Security
 **Decision:** All decrypted material dies with the process. Generated configs
-go to `$XDG_RUNTIME_DIR/aide-<pid>/` (tmpfs, mode 0700) with signal handler
-cleanup.
+with secrets go to `$XDG_RUNTIME_DIR/aide-<pid>/` (tmpfs, mode 0700) with
+signal handler cleanup. Secret-free macOS Seatbelt profiles (`sandbox.sb`)
+go to `$XDG_STATE_HOME/aide/runtime/aide-<pid>/` (mode 0700, file 0600) so
+macOS temp-dir reaping cannot delete them during long-lived `sessionhost`
+runs, while `aide-control` blocks sandboxed agents from reading or tampering
+with them.
 **Why:** sops-style security model. API keys and MCP server tokens in generated
 config files must not persist on disk. tmpfs ensures cleanup even on crash.
-Signal handlers cover normal termination. Stale dir cleanup on next launch
-covers SIGKILL edge case.
+Signal handlers cover normal termination; `EnsureRuntimeDir` verifies
+non-symlink `0700` ownership and refreshes mtime before every hot-restart
+generation, and dual-root `CleanStale()` on next launch covers the SIGKILL
+edge case across both roots.
 
 ### DD-11: Optional Secrets (Gradual Adoption)
 **Decision:** `secret` is optional. Env values without `{{ }}` syntax
@@ -1147,8 +1268,20 @@ selected per launch by `internal/sandbox/tier_linux.go::ComputeIsolationTier`:
 - **memfd-inherited policy** via `memfd_create` + fd inheritance:
   policy bytes (including decrypted SOPS-secret env values) never
   reach the filesystem, so a SIGKILL before cleanup cannot strand
-  plaintext on disk. Memfds are pinned in a package-level slice to
-  block the `os.NewFile` finalizer from closing them mid-handoff.
+  plaintext on disk. `Sandbox.Apply` returns closeable per-generation
+  `ApplyResult.ExtraFiles` handles (`ApplyResult.Close()`) instead of a
+  package-level slice, so `sessionhost` hot restarts close prior
+  generation `memfd`s immediately after child start.
+- **Narrowed `/run` and `WriteDenied` separation:** `linuxSystemWritable`
+  excludes blanket `/run` (allowing `/dev`, `/dev/pts`, `/dev/shm`
+  writable and `/run/systemd/resolve` read-only) so `/run/user/<uid>/`
+  multiplexer and session sockets are not exposed by default.
+  `WriteDenied` paths (`.aide.yaml`, `~/.config/aide`,
+  `~/.local/share/aide`) are mounted `--ro-bind-try` under `bwrap` with
+  strict agent-vouched writable descendants (e.g. `~/.config/aide/claude`)
+  re-bound afterward, and absent `.aide.yaml` files never create
+  placeholder files on the host (new `.aide.yaml` files are caught by
+  `internal/trust` SHA-256 verification before launch or restart).
 **Why:** Reaches parity with DD-14 / DD-28's macOS Seatbelt + guards
 model without requiring root or a custom kernel module. The discovery
 → serialise → re-exec → apply pipeline mirrors the macOS pattern (guards
@@ -1216,5 +1349,33 @@ Complete context names, agent names, secrets file names.
 **Why:** Minimal effort (cobra generates them), big UX improvement for daily use.
 
 ### DD-25: Preferences System
-**Decision:** Global display and behavior settings live in a `preferences:` block at config top level. Currently controls: `show_info` (bool), `info_style` (compact|boxed|clean), `info_detail` (normal|detailed). Project-level `.aide.yaml` can override field-by-field.
-**Why:** Startup banners and info display are personal preferences that shouldn't be buried in context config or require CLI flags. A top-level `preferences:` block keeps them separate from context/agent config and allows per-project overrides for cases where a project needs different verbosity.
+**Decision:** Global display and behavior settings live in a `preferences:` block at config top level. Controls: `show_info` (bool), `info_style` (compact|boxed|clean), `info_detail` (normal|detailed), `yolo` (bool), `prompt_gateway` (bool), `prefix` (string, default `"ctrl+b"`, double-press passthrough), `bindings` (`menu: "m"`, `capabilities: "c"`, `sandbox: "s"`, `gateway: "g"`, `diagnostics: "d"`, `reload: "r"`, `config: "u"`), `tui_key` (string, default `"ctrl+]"`), and `reload_key` (string, default `"ctrl+\\"`). Project-level `.aide.yaml` can override field-by-field.
+**Why:** Startup banners, prompt gateway indicators, and mid-session leader/hotkey bindings are user preferences that shouldn't be buried in context config or require CLI flags. Keeping them in `preferences:` separates personal UX from profile/agent config and supports per-project overrides.
+
+### DD-34: Pass-Through PTY + Shadow `libghostty-vt` Supervisor (`sessionhost`)
+**Decision:** Interactive TTY launches run `aide` as a lightweight pass-through PTY (`creack/pty`) + shadow `libghostty-vt` (`go.mitchellh.com/libghostty`) supervisor (`internal/sessionhost`) statically linked via `CGO_ENABLED=1` and Zig `0.17.1`, while non-interactive, management, and `--no-session-host` runs stay on direct `syscall.Exec`.
+**Why:** Gives aide a true terminal screen buffer to dim and restore losslessly (`FormatterFormatVT`) across modal open/close and clean hot restarts without building a terminal multiplexer inside `aide`. Serializing all `libghostty.Terminal` calls behind a single leaf mutex avoids C-state data races.
+
+### DD-35: Universal 12-Harness Resume & Secretless Session State
+**Decision:** Store session metadata and mutable overrides in `$XDG_STATE_HOME/aide/sessions/<uuid>.json` (`0600` in `0700` dir, bounded 20/project, 30d TTL) with zero plaintext secrets (`session_secret_refs` only), paired with per-harness `ResumeSpec` across all 12 launchable harnesses, `aide hook session-track`, and `aide --resume [<id>]`.
+**Why:** Enables both human-initiated resume and clean mid-session hot restarts across every supported harness without persisting decrypted credentials on disk.
+
+### DD-36: `OSC 7577` / `OSC 7501` Signaling & `OSC7577_TOKEN` Pinning
+**Decision:** Capture outer `OSC7577_TOKEN`, strip it unconditionally from children (`envscrub` pinned protocol secret, forbidden in `credentials:`), inject a fresh 32-byte `innerToken` per run, filter/verify child `OSC 7577` bytes via a streaming tap, emit outer `OSC 7577` (`clear=1` only on normal user exit), and emit `OSC 7501` (`state=blocked`/`clear`) for staged changes.
+**Why:** Lets host terminal multiplexers track live aide session state and blocked-permission notifications without trusting the sandboxed child to forge outer multiplexer tokens.
+
+### DD-37: `aide-control` Always-Guard, `multiplexer` Default Guard & 6 Mux Capabilities
+**Decision:** Enforce non-unguardable `aide-control` over aide state/config/trust/`.aide.yaml`, enforce default `multiplexer` + `envscrub` isolation across Rex, Herdr, tmux, WezTerm, Zellij, and Kitty, and provide 6 explicit opt-in mux capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`) with `bivouac` reconciliation (`~/.local/state/herdr/client`) and out-of-sandbox warnings.
+**Why:** Prevents a sandboxed agent from mutating `aide` control files, reading `ui-bridge.key`, or injecting keystrokes into parent multiplexer panes unless the user explicitly opts in.
+
+### DD-38: Daemonless Per-Instance Control API & Confirmation Proof (`sessionctl`)
+**Decision:** Expose per-instance `$XDG_STATE_HOME/aide/ctl/<pid>/{meta.json,api.sock}` (`0600`) with OS peer-PID ancestry rejection (`LOCAL_PEERPID`/`SO_PEERCRED` returning `403` for `aidePID` and descendants even with `sandbox: false`) and `HMAC-SHA256(ui-bridge.key, "<aidePID>:<changeSetHash>")` confirmation on `POST /v1/apply` (non-TTY / same-TTY without `--ui-bridge-stdin` exits `78`).
+**Why:** Eliminates background daemons and socket-spoofing / self-restart attacks while allowing external panes, scripts, and multiplexer keybindings to inspect, stage, and human-confirm restarts.
+
+### DD-39: 6-Multiplexer Pane Discovery & Native Integrations (`internal/mux`)
+**Decision:** Record all 6 multiplexer pane IDs in `meta.json`, resolve targets with precedence `--pid > --rex-block > --pane > --cwd`, and provide `aide mux <name> <install|remove|status>` across Rex, Herdr, tmux, WezTerm, Zellij, and Kitty, configured via top-level `mux.<name>` (`enabled`, `resume`, `actions`, `prefix`, `keys`) with zero keybindings bound by default and `<prefix>><key>` sub-table joining.
+**Why:** Gives users consistent pane targeting and conflict-free one-command keybinding/bridge installation regardless of which terminal multiplexer they run.
+
+### DD-40: Shared BubbleTea TUI (`modal/` + `dashboard/`)
+**Decision:** Share BubbleTea/Bubbles/Lipgloss primitives (`internal/tui`) across the Mid-Session Centered Modal (`internal/tui/modal`) and Standalone 5-Area Config & Onboarding Dashboard (`internal/tui/dashboard` via `aide config`, `aide setup`, `aide init --ui`, and `Ctrl+O`), honoring `NO_COLOR` and `COLORFGBG` without sending terminal OSC 11 stdin queries.
+**Why:** Keeps modal and standalone UI behavior consistent without duplicate widget code or terminal OSC query interference inside `sessionhost`.

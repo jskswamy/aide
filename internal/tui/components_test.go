@@ -1,0 +1,503 @@
+package tui_test
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/jskswamy/aide/internal/tui"
+	"github.com/muesli/termenv"
+)
+
+func TestTabBarNavigationAndNarrowWidth(t *testing.T) {
+	t.Parallel()
+	th := tui.NewTheme()
+	items := []tui.TabItem{
+		{ID: "perms", Label: "Permissions", Shortcut: "1"},
+		{ID: "runtime", Label: "Runtime", Shortcut: "2", Badge: "*"},
+		{ID: "usage", Label: "Usage", Shortcut: "3"},
+		{ID: "sessions", Label: "Sessions", Shortcut: "4"},
+	}
+	tb := tui.NewTabBar(th, items)
+	if tb.ActiveIndex() != 0 {
+		t.Fatalf("initial active = %d, want 0", tb.ActiveIndex())
+	}
+	tb.Prev()
+	if tb.ActiveIndex() != 3 {
+		t.Fatalf("Prev wrapped = %d, want 3", tb.ActiveIndex())
+	}
+	tb.Next()
+	if tb.ActiveIndex() != 0 {
+		t.Fatalf("Next wrapped = %d, want 0", tb.ActiveIndex())
+	}
+	if !tb.SelectByID("runtime") {
+		t.Fatal("SelectByID(runtime) returned false")
+	}
+	if got, ok := tb.ActiveItem(); !ok || got.ID != "runtime" {
+		t.Fatalf("ActiveItem = %+v, %v", got, ok)
+	}
+	if tb.SelectByID("missing") {
+		t.Fatal("SelectByID(missing) returned true")
+	}
+	tb.Select(99)
+	tb.Select(-1)
+
+	if out := tb.View(100); !strings.Contains(out, "Permissions") || !strings.Contains(out, "[*]") {
+		t.Fatalf("wide TabBar view missing labels: %q", out)
+	}
+	if out := tb.View(36); out == "" {
+		t.Fatal("narrow TabBar view returned empty")
+	}
+	tb.SetTheme(th)
+	tb.SetItems(items[:2])
+	if tb.ActiveIndex() != 1 {
+		t.Fatalf("clamped active = %d, want 1", tb.ActiveIndex())
+	}
+	tb.SetItems(nil)
+	if _, ok := tb.ActiveItem(); ok {
+		t.Fatal("expected no active item on empty TabBar")
+	}
+	if out := tb.View(40); out != "" {
+		t.Fatalf("expected empty view for empty TabBar, got %q", out)
+	}
+}
+
+func TestFilterListFilteringNavigationAndToggle(t *testing.T) {
+	t.Parallel()
+	th := tui.NewTheme()
+	fl := tui.NewFilterList(th, []tui.ListItem{
+		{ID: "ssh", Title: "ssh", Description: "SSH keys", Checkable: true},
+		{ID: "aide-control", Title: "aide-control", Badge: "always", Checkable: true, Locked: true, Selected: true},
+		{ID: "k8s", Title: "k8s", Description: "Kubernetes", Checkable: true},
+	})
+	fl.SetSize(40, 2)
+
+	// Move down to locked item and try toggling (must stay selected).
+	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	fl, toggled, _ := fl.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if toggled == nil || !toggled.Selected {
+		t.Fatalf("expected locked item to remain selected, got %+v", toggled)
+	}
+
+	// Move down to k8s and toggle it.
+	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyDown})
+	fl, toggled, _ = fl.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if toggled == nil || toggled.ID != "k8s" || !toggled.Selected {
+		t.Fatalf("expected k8s toggled on, got %+v", toggled)
+	}
+
+	// Filter with '/' for 'ssh'.
+	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	if !fl.IsFiltering() {
+		t.Fatal("expected IsFiltering() == true after '/'")
+	}
+	for _, r := range "ssh" {
+		fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if fl.FilterValue() != "ssh" || len(fl.FilteredItems()) != 1 {
+		t.Fatalf("filtered=%v filter=%q", fl.FilteredItems(), fl.FilterValue())
+	}
+	// Confirm filter with Enter, then Esc clears on next '/' + Esc.
+	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if fl.IsFiltering() {
+		t.Fatal("expected filtering=false after Enter")
+	}
+	if out := fl.View(); !strings.Contains(out, "ssh") {
+		t.Fatalf("expected ssh in view: %q", out)
+	}
+	fl.ClearFilter()
+	if len(fl.FilteredItems()) != 3 {
+		t.Fatalf("expected 3 items after ClearFilter, got %d", len(fl.FilteredItems()))
+	}
+
+	fl.SetSize(30, 1)
+	fl.SetCursor(2)
+	if sel, ok := fl.SelectedItem(); !ok || sel.ID != "k8s" {
+		t.Fatalf("SelectedItem = %+v, %v", sel, ok)
+	}
+	fl.SetItems(nil)
+	if !strings.Contains(fl.View(), "(none)") {
+		t.Fatalf("expected empty placeholder, got %q", fl.View())
+	}
+}
+
+func TestFilterListAndKeyValueExitOnCtrlCArrowsAndMouse(t *testing.T) {
+	t.Parallel()
+	th := tui.NewTheme()
+	fl := tui.NewFilterList(th, []tui.ListItem{
+		{ID: "a", Title: "alpha"},
+		{ID: "b", Title: "beta"},
+		{ID: "c", Title: "gamma"},
+	})
+	fl.SetSize(80, 5)
+
+	// Enter filtering mode: hint visible in View().
+	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	if !fl.IsFiltering() {
+		t.Fatal("expected filtering=true")
+	}
+	if v := fl.View(); !strings.Contains(v, "(Enter/↓:done  Esc:cancel)") {
+		t.Fatalf("filter view missing exit hint: %q", v)
+	}
+
+	// Down arrow exits filtering and moves cursor.
+	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if fl.IsFiltering() || fl.Cursor() != 1 {
+		t.Fatalf("after Down: filtering=%v cursor=%d, want false/1", fl.IsFiltering(), fl.Cursor())
+	}
+
+	// Up arrow while filtering exits filtering and moves cursor up.
+	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if fl.IsFiltering() || fl.Cursor() != 0 {
+		t.Fatalf("after Up: filtering=%v cursor=%d, want false/0", fl.IsFiltering(), fl.Cursor())
+	}
+
+	// Ctrl+C while filtering clears filter and exits filtering.
+	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if fl.IsFiltering() || fl.FilterValue() != "" || len(fl.FilteredItems()) != 3 {
+		t.Fatalf("after Ctrl+C: filtering=%v val=%q len=%d", fl.IsFiltering(), fl.FilterValue(), len(fl.FilteredItems()))
+	}
+
+	// Mouse wheel while filtering exits filtering and moves cursor.
+	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	fl, _, _ = fl.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+	if fl.IsFiltering() || fl.Cursor() != 1 {
+		t.Fatalf("after wheel while filtering: filtering=%v cursor=%d, want false/1", fl.IsFiltering(), fl.Cursor())
+	}
+
+	// KeyValueInput cancels on Ctrl+C.
+	kv := tui.NewKeyValueInput(th)
+	kv.FocusSingle("Val: ", "x")
+	kv, sub, _ := kv.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if !sub.Cancelled || kv.Focused() {
+		t.Fatalf("KeyValueInput Ctrl+C: sub=%+v focused=%v, want Cancelled=true focused=false", sub, kv.Focused())
+	}
+}
+
+func TestSelectorCycling(t *testing.T) {
+	t.Parallel()
+	th := tui.NewTheme()
+	sel := tui.NewSelector(th, "Scope", []tui.SelectorOption{
+		{Value: "session", Label: "Session", Hint: "this run"},
+		{Value: "project", Label: ".aide.yaml", Hint: "repo"},
+		{Value: "profile", Label: "Profile", Hint: "global"},
+	})
+	if sel.Selected().Value != "session" {
+		t.Fatalf("initial = %q", sel.Selected().Value)
+	}
+	sel, changed := sel.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if !changed || sel.Selected().Value != "project" {
+		t.Fatalf("after Right = %q (changed=%v)", sel.Selected().Value, changed)
+	}
+	sel, changed = sel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	if !changed || sel.Selected().Value != "session" {
+		t.Fatalf("after h = %q (changed=%v)", sel.Selected().Value, changed)
+	}
+	if out := sel.View(60); !strings.Contains(out, "Scope:") || !strings.Contains(out, "Session") {
+		t.Fatalf("unexpected selector view: %q", out)
+	}
+
+	boolSel := tui.NewSelector(th, "Auto-approve", []tui.SelectorOption{
+		{Value: "false", Label: "Off"},
+		{Value: "true", Label: "On"},
+	})
+	boolSel.SelectValue("true")
+	if out := boolSel.View(40); !strings.Contains(out, "[x]") {
+		t.Fatalf("expected [x] in boolean selector view: %q", out)
+	}
+}
+
+func TestKeyValueInputSingleAndPairValidation(t *testing.T) {
+	t.Parallel()
+	th := tui.NewTheme()
+	kv := tui.NewKeyValueInput(th)
+	kv.SetWidth(40)
+	kv.Validate = func(_, val string) error {
+		if val == "bad" {
+			return errors.New("invalid value")
+		}
+		return nil
+	}
+
+	kv.FocusSingle("Path: ", "/tmp/dir")
+	if !kv.IsCapturing() {
+		t.Fatal("expected IsCapturing() == true")
+	}
+	for _, r := range "bad" {
+		kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	kv, sub, _ := kv.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if sub.Submitted || kv.Error() != "invalid value" || !kv.Focused() {
+		t.Fatalf("expected validation error keeping focus, sub=%+v err=%q", sub, kv.Error())
+	}
+	if out := kv.View(40); !strings.Contains(out, "invalid value") {
+		t.Fatalf("expected inline error in View: %q", out)
+	}
+
+	kv, sub, _ = kv.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if !sub.Cancelled || kv.Focused() {
+		t.Fatalf("expected cancel on Esc, sub=%+v focused=%v", sub, kv.Focused())
+	}
+
+	kv.Validate = nil
+	kv.FocusPair("Key: ", "FOO", "Val: ", "bar")
+	for _, r := range "MY_VAR" {
+		kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyTab})
+	for _, r := range "123" {
+		kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	kv, sub, _ = kv.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !sub.Submitted || sub.Key != "MY_VAR" || sub.Value != "123" {
+		t.Fatalf("expected pair submit MY_VAR=123, got %+v", sub)
+	}
+}
+
+func TestDiffViewAndBannerSafeAt40x12(t *testing.T) {
+	t.Parallel()
+	noColor := true
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	dv := tui.NewDiffView(th, []tui.DiffLine{
+		{Kind: tui.DiffAdded, Section: "caps", Label: "k8s"},
+		{Kind: tui.DiffRemoved, Section: "caps", Label: "aws"},
+		{Kind: tui.DiffModified, Section: "network", Label: "none", Detail: "was outbound"},
+		{Kind: tui.DiffWarning, Section: "harness", Label: "codex", Detail: "starts fresh conversation"},
+		{Kind: tui.DiffUnchanged, Label: "baseline"},
+	})
+	dv.SetSize(40, 4)
+	out := dv.View()
+	assertNoSGRColors(t, "DiffView NO_COLOR", out)
+	if !strings.Contains(out, "+ caps: k8s") {
+		t.Fatalf("DiffView missing added line: %q", out)
+	}
+
+	dv.SetLines(nil)
+	if !strings.Contains(dv.View(), "no pending changes") {
+		t.Fatalf("empty DiffView unexpected: %q", dv.View())
+	}
+
+	b := tui.Banner{
+		Level:   tui.BannerAction,
+		Prefix:  "!",
+		Message: "EPERM on /Users/example/very/long/path/to/acme-proto/schema.json",
+		Hint:    "Tab to quick-stage",
+	}
+	rendered := b.Render(th, 40)
+	assertNoSGRColors(t, "Banner NO_COLOR", rendered)
+	if !strings.Contains(rendered, "Tab to quick-stage") {
+		t.Fatalf("Banner missing hint: %q", rendered)
+	}
+	if empty := (tui.Banner{}).Render(th, 40); empty != "" {
+		t.Fatalf("expected empty banner render, got %q", empty)
+	}
+}
+
+func assertBalancedANSI(t *testing.T, label, s string) {
+	t.Helper()
+	for lineIdx, line := range strings.Split(s, "\n") {
+		inSGR := false
+		for i := 0; i < len(line); {
+			if line[i] != '\x1b' {
+				i++
+				continue
+			}
+			if i+1 >= len(line) || line[i+1] != '[' {
+				t.Fatalf("%s line %d: dangling/invalid ESC at byte %d in %q", label, lineIdx, i, line)
+			}
+			j := i + 2
+			for j < len(line) && line[j] >= 0x20 && line[j] <= 0x3F {
+				j++
+			}
+			if j >= len(line) || line[j] < 0x40 || line[j] > 0x7E {
+				t.Fatalf("%s line %d: unterminated CSI escape at byte %d in %q", label, lineIdx, i, line)
+			}
+			if line[j] == 'm' {
+				params := line[i+2 : j]
+				inSGR = params != "" && params != "0"
+			}
+			i = j + 1
+		}
+		if inSGR {
+			t.Fatalf("%s line %d: unclosed SGR sequence (missing \\x1b[0m) in %q", label, lineIdx, line)
+		}
+	}
+}
+
+func TestTruncateAndKeyValueInputColorModeANSI(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	noColor := false
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, Output: &buf})
+	th.Renderer.SetColorProfile(termenv.TrueColor)
+
+	styled := th.Header.Render("This is a very long colored header string that exceeds width")
+	if !strings.Contains(styled, "\x1b[") {
+		t.Fatalf("expected ANSI sequences in TrueColor render, got %q", styled)
+	}
+	for _, w := range []int{3, 10, 20, 40} {
+		tr := tui.Truncate(styled, w)
+		assertBalancedANSI(t, "Truncate", tr)
+		if gotW := lipgloss.Width(tr); gotW > w {
+			t.Fatalf("Truncate(..., %d) visual width = %d > %d: %q", w, gotW, w, tr)
+		}
+	}
+
+	kv := tui.NewKeyValueInput(th)
+	kv.SetWidth(30)
+	kv.FocusPair("Env var: ", "FOO", "Value: ", "bar")
+	for _, r := range "VERY_LONG_ENVIRONMENT_VARIABLE_NAME_FOR_COLOR_TEST" {
+		kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyTab})
+	for _, r := range "very_long_value_string_that_must_truncate_cleanly" {
+		kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	for _, w := range []int{20, 30, 40} {
+		out := kv.View(w)
+		assertBalancedANSI(t, "KeyValueInput.View", out)
+	}
+}
+
+func TestTabBar80ColPreservesLabels(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	noColor := false
+	prof := termenv.ANSI
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, Output: &buf, ColorProfile: &prof})
+	tabs := []tui.TabItem{
+		{ID: "home", Label: "Home", Shortcut: "0"},
+		{ID: "onboarding", Label: "Onboarding", Shortcut: "1"},
+		{ID: "profiles", Label: "Profiles", Shortcut: "2"},
+		{ID: "caps", Label: "Capabilities", Shortcut: "3"},
+		{ID: "provision", Label: "Provision & Doctor", Shortcut: "4"},
+		{ID: "settings", Label: "Settings", Shortcut: "5"},
+	}
+	tb := tui.NewTabBar(th, tabs)
+
+	for _, w := range []int{80, 74, 68} {
+		out := tb.View(w)
+		if lipgloss.Width(out) > w {
+			t.Fatalf("TabBar.View(%d) width = %d > %d: %q", w, lipgloss.Width(out), w, out)
+		}
+		for _, want := range []string{"0:Home", "1:Onboarding", "2:Profiles", "3:Capabilities", "4:Provision", "5:Settings"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("TabBar.View(%d) collapsed label %q: %q", w, want, out)
+			}
+		}
+	}
+
+	out62 := tb.View(62)
+	if lipgloss.Width(out62) > 62 {
+		t.Fatalf("TabBar.View(62) width = %d > 62", lipgloss.Width(out62))
+	}
+	if !strings.Contains(out62, "1:Onboa...") {
+		t.Fatalf("TabBar.View(62) unexpected compact rendering: %q", out62)
+	}
+
+	modalTB := tui.NewTabBar(th, []tui.TabItem{
+		{ID: "perms", Label: "Permissions", Shortcut: "1"},
+		{ID: "runtime", Label: "Runtime", Shortcut: "2"},
+		{ID: "usage", Label: "Usage", Shortcut: "3"},
+		{ID: "sessions", Label: "Sessions", Shortcut: "4"},
+	})
+	out44 := modalTB.View(44)
+	if lipgloss.Width(out44) > 44 || !strings.Contains(out44, "1:Permissions") {
+		t.Fatalf("modal TabBar.View(44) unexpected rendering (w=%d): %q", lipgloss.Width(out44), out44)
+	}
+	out40 := modalTB.View(40)
+	if lipgloss.Width(out40) > 40 || !strings.Contains(out40, "1:Permi...") {
+		t.Fatalf("modal TabBar.View(40) unexpected compact rendering (w=%d): %q", lipgloss.Width(out40), out40)
+	}
+}
+
+func TestDesignSystemHelpersAndMultiSegmentWidgets(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	noColor := false
+	prof := termenv.ANSI
+	thColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, Output: &buf, ColorProfile: &prof})
+
+	noColorTrue := true
+	thNoColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorTrue, Output: &buf})
+
+	// RenderDivider
+	div := tui.RenderDivider(thColor, 20)
+	if lipgloss.Width(div) != 20 {
+		t.Fatalf("RenderDivider width = %d, want 20", lipgloss.Width(div))
+	}
+	assertNoSGRColors(t, "RenderDivider NO_COLOR", tui.RenderDivider(thNoColor, 20))
+
+	// RenderKeyHints
+	hints := tui.RenderKeyHints(thColor, "Enter:select  Tab:next  Esc:close", 40)
+	assertBalancedANSI(t, "RenderKeyHints", hints)
+	if lipgloss.Width(hints) > 40 {
+		t.Fatalf("RenderKeyHints width = %d > 40", lipgloss.Width(hints))
+	}
+	hintsNC := tui.RenderKeyHints(thNoColor, "Enter:select  Tab:next  Esc:close", 40)
+	assertNoSGRColors(t, "RenderKeyHints NO_COLOR", hintsNC)
+	if !strings.Contains(hintsNC, "Enter:select  Tab:next") {
+		t.Fatalf("RenderKeyHints NO_COLOR missing hints: %q", hintsNC)
+	}
+
+	// RenderTitledBox
+	for _, focused := range []bool{true, false} {
+		box := tui.RenderTitledBox(thColor, "Capabilities", "line1\nline2\nline3\nline4", 30, 3, focused)
+		lines := strings.Split(box, "\n")
+		if len(lines) != 5 {
+			t.Fatalf("RenderTitledBox height = %d, want 5", len(lines))
+		}
+		for i, l := range lines {
+			assertBalancedANSI(t, "RenderTitledBox", l)
+			if lipgloss.Width(l) != 30 {
+				t.Fatalf("RenderTitledBox line %d width = %d, want 30 (%q)", i, lipgloss.Width(l), l)
+			}
+		}
+	}
+	assertNoSGRColors(t, "RenderTitledBox NO_COLOR", tui.RenderTitledBox(thNoColor, "Caps", "a", 20, 2, true))
+
+	// RenderCalloutBox
+	cb := tui.RenderCalloutBox(thColor, "Warning", []string{"first line", "second line"}, 54, thColor.StatusWarn)
+	cbLines := strings.Split(cb, "\n")
+	if len(cbLines) != 4 {
+		t.Fatalf("RenderCalloutBox height = %d, want 4", len(cbLines))
+	}
+	for i, l := range cbLines {
+		assertBalancedANSI(t, "RenderCalloutBox", l)
+		if lipgloss.Width(l) != 54 {
+			t.Fatalf("RenderCalloutBox line %d width = %d, want 54", i, lipgloss.Width(l))
+		}
+	}
+	assertNoSGRColors(t, "RenderCalloutBox NO_COLOR", tui.RenderCalloutBox(thNoColor, "Warn", []string{"msg"}, 54, thNoColor.StatusWarn))
+
+	// Multi-segment FilterList & Selector in color mode
+	fl := tui.NewFilterList(thColor, []tui.ListItem{
+		{ID: "ssh", Title: "ssh", Badge: "active", Description: "SSH keys", Checkable: true, Selected: true},
+		{ID: "k8s", Title: "k8s", Badge: "staged", Description: "Kubernetes", Checkable: true},
+		{ID: "aide-control", Title: "aide-control", Badge: "always, locked", Checkable: true, Locked: true, Selected: true},
+	})
+	fl.SetSize(70, 4)
+	flView := fl.View()
+	for i, l := range strings.Split(flView, "\n") {
+		assertBalancedANSI(t, "FilterList.View color", l)
+		if lipgloss.Width(l) > 70 {
+			t.Fatalf("FilterList line %d width = %d > 70", i, lipgloss.Width(l))
+		}
+	}
+	if !strings.Contains(flView, "\x1b[") {
+		t.Fatalf("expected ANSI styling in color FilterList.View: %q", flView)
+	}
+
+	sel := tui.NewSelector(thColor, "Scope", []tui.SelectorOption{{Value: "session", Label: "Session", Hint: "this run"}})
+	assertBalancedANSI(t, "Selector enum color", sel.View(60))
+	boolSel := tui.NewSelector(thColor, "Auto", []tui.SelectorOption{{Value: "false", Label: "Off"}, {Value: "true", Label: "On"}})
+	boolSel.SelectValue("true")
+	assertBalancedANSI(t, "Selector bool color", boolSel.View(50))
+}

@@ -1,0 +1,454 @@
+package dashboard_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"filippo.io/age"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/gateway"
+	"github.com/jskswamy/aide/internal/secrets"
+	"github.com/jskswamy/aide/internal/trust"
+	"github.com/jskswamy/aide/internal/tui/dashboard"
+)
+
+func sendRunes(t *testing.T, m tea.Model, s string) tea.Model {
+	t.Helper()
+	var cur = m
+	for _, r := range s {
+		cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	return cur
+}
+
+func runModelCmd(t *testing.T, m tea.Model, cmd tea.Cmd) tea.Model {
+	t.Helper()
+	if cmd == nil {
+		return m
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, sub := range batch {
+			if sub != nil {
+				m = runModelCmd(t, m, sub)
+			}
+		}
+		return m
+	}
+	next, nextCmd := m.Update(msg)
+	if nextCmd != nil {
+		return runModelCmd(t, next, nextCmd)
+	}
+	return next
+}
+
+func TestOnboardingWizardFullFlowWithEncryptedGatewayAndProjectTrust(t *testing.T) {
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, ".config")
+	xdgData := filepath.Join(home, ".local", "share")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_DATA_HOME", xdgData)
+
+	configDir := filepath.Join(xdgConfig, "aide")
+	projectDir := t.TempDir()
+
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(home, "keys.txt")
+	if err := os.WriteFile(keyPath, []byte(id.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var syncCalled bool
+	deps := testStubDeps()
+	deps.DiscoverAgeKey = func() (*secrets.AgeIdentity, error) {
+		return &secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: keyPath}, nil
+	}
+	deps.DiscoverRecipients = func() ([]secrets.AgeRecipient, error) {
+		return []secrets.AgeRecipient{{PublicKey: id.Recipient().String(), Source: keyPath}}, nil
+	}
+	deps.GenerateAgeKey = func(_ string) (secrets.AgeRecipient, error) {
+		return secrets.AgeRecipient{PublicKey: id.Recipient().String(), Source: keyPath}, nil
+	}
+	deps.SyncGateway = func(_ context.Context, opts gateway.SyncOptions) (*gateway.SyncResult, error) {
+		syncCalled = true
+		if opts.Token != "sk-ant-test-secret" {
+			t.Errorf("SyncGateway token = %q, want sk-ant-test-secret", opts.Token)
+		}
+		return &gateway.SyncResult{}, nil
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:   configDir,
+		CWD:         projectDir,
+		HomeDir:     home,
+		Cols:        100,
+		Rows:        28,
+		InitialArea: dashboard.AreaOnboarding,
+		Deps:        deps,
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	// Step 1 -> Step 2 (Accept discovered age recipient).
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(cur.View(), "2. Default Harness") {
+		t.Fatalf("expected Step 2 Harness picker, got:\n%s", cur.View())
+	}
+
+	// Step 2 -> Step 3 (Select default harness claude).
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(cur.View(), "3. Gateway") {
+		t.Fatalf("expected Step 3 Gateway picker, got:\n%s", cur.View())
+	}
+
+	// Move down 1 from (skip) to "anthropic" and press Enter.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyDown})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(cur.View(), "API Key") {
+		t.Fatalf("expected secret input for anthropic, got:\n%s", cur.View())
+	}
+
+	// Enter secret value and submit.
+	cur = sendRunes(t, cur, "sk-ant-test-secret")
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(cur.View(), "4. Review & Write") {
+		t.Fatalf("expected Step 4 Review & Write, got:\n%s", cur.View())
+	}
+
+	// Toggle .aide.yaml initialization ('p') and apply ('a').
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	var applyCmd tea.Cmd
+	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur = runModelCmd(t, cur, applyCmd)
+
+	if !strings.Contains(cur.View(), "Onboarding complete!") {
+		t.Fatalf("expected completion view, got:\n%s", cur.View())
+	}
+	if !syncCalled {
+		t.Error("expected SyncGateway called during onboarding apply")
+	}
+
+	// Verify config.yaml has NO plaintext secret and loads cleanly.
+	cfgPath := filepath.Join(configDir, "config.yaml")
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read config.yaml: %v", err)
+	}
+	if strings.Contains(string(rawCfg), "sk-ant-test-secret") {
+		t.Fatal("plaintext secret leaked into config.yaml")
+	}
+
+	// Verify secrets/default.enc.yaml decrypts back to sk-ant-test-secret.
+	encPath := filepath.Join(configDir, "secrets", "default.enc.yaml")
+	dec, err := secrets.DecryptSecretsFile(encPath, &secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: keyPath})
+	if err != nil {
+		t.Fatalf("DecryptSecretsFile: %v", err)
+	}
+	if dec["anthropic_token"] != "sk-ant-test-secret" {
+		t.Fatalf("decrypted anthropic_token = %q, want sk-ant-test-secret", dec["anthropic_token"])
+	}
+
+	// Verify .aide.yaml created and trusted.
+	poPath := filepath.Join(projectDir, ".aide.yaml")
+	poBytes, err := os.ReadFile(poPath)
+	if err != nil {
+		t.Fatalf("read .aide.yaml: %v", err)
+	}
+	if trust.DefaultStore().Check(poPath, poBytes) != trust.Trusted {
+		t.Fatalf("expected created .aide.yaml to be trusted")
+	}
+
+	loaded, err := config.Load(configDir, projectDir)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if loaded.Contexts["default"].Gateways["anthropic"].Store != "default" {
+		t.Fatalf("unexpected gateway config: %+v", loaded.Contexts["default"].Gateways)
+	}
+}
+
+func TestOnboardingExistingConfigOverwriteGuardAndForce(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	configDir := filepath.Join(home, ".config", "aide")
+	writeTestConfig(t, configDir)
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:   configDir,
+		CWD:         home,
+		HomeDir:     home,
+		Cols:        100,
+		Rows:        28,
+		InitialArea: dashboard.AreaOnboarding,
+		Deps:        testStubDeps(),
+	})
+
+	// Advance Step 1 -> Step 2 -> Step 3 -> Skip to Step 4.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+
+	// Attempting apply without force must refuse.
+	cur, cmd := cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if cmd != nil {
+		cur = runModelCmd(t, cur, cmd)
+	}
+	if !strings.Contains(cur.View(), "already exists") {
+		t.Fatalf("expected overwrite guard error, got:\n%s", cur.View())
+	}
+
+	// Toggle force ('f') and apply ('a') creates .bak and succeeds.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	cur, applyCmd := cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur = runModelCmd(t, cur, applyCmd)
+	if !strings.Contains(cur.View(), "Onboarding complete!") {
+		t.Fatalf("expected completion with force overwrite, got:\n%s", cur.View())
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "config.yaml.bak")); err != nil {
+		t.Fatalf("expected config.yaml.bak created: %v", err)
+	}
+}
+
+func TestOnboardingKeyGenerationManualRecipientAndProviderSwitch(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	configDir := filepath.Join(home, ".config", "aide")
+
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := testStubDeps()
+	deps.GenerateAgeKey = func(_ string) (secrets.AgeRecipient, error) {
+		return secrets.AgeRecipient{PublicKey: id.Recipient().String(), Source: "generated"}, nil
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:   configDir,
+		CWD:         home,
+		HomeDir:     home,
+		Cols:        100,
+		Rows:        28,
+		InitialArea: dashboard.AreaOnboarding,
+		Deps:        deps,
+	})
+
+	// Step 1: generate age key ('g') and also enter manual key ('k').
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
+	if !strings.Contains(cur.View(), id.Recipient().String()) {
+		t.Fatalf("expected generated key shown:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	cur = sendRunes(t, cur, id.Recipient().String())
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	// Next to Step 2 ('n'), select harness ('Enter'), go to Step 3.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	// Filter for "bedrock" and enter region "us-east-1".
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	cur = sendRunes(t, cur, "bedrock")
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur = sendRunes(t, cur, "us-east-1")
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	if !strings.Contains(cur.View(), "4. Review & Write") || !strings.Contains(cur.View(), "bedrock") {
+		t.Fatalf("expected Step 4 with bedrock gateway:\n%s", cur.View())
+	}
+	// Back with Esc -> Step 3 -> custom gateway flow -> Esc back.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if !strings.Contains(cur.View(), "3. Gateway") {
+		t.Fatalf("expected Esc to return to Step 3:\n%s", cur.View())
+	}
+}
+
+func TestOnboardingCustomKeylessLoopbackAndNonLoopbackRejection(t *testing.T) {
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, ".config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	configDir := filepath.Join(xdgConfig, "aide")
+
+	// 1. Custom non-loopback gateway with empty token must be rejected cleanly.
+	var badCur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:   configDir,
+		CWD:         home,
+		HomeDir:     home,
+		Cols:        100,
+		Rows:        28,
+		InitialArea: dashboard.AreaOnboarding,
+		Deps:        testStubDeps(),
+	})
+	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Step 1 -> 2
+	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Step 2 -> 3
+	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	badCur = sendRunes(t, badCur, "custom")
+	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // select custom gateway...
+	badCur = sendRunes(t, badCur, "corp")
+	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // focus URL
+	badCur = sendRunes(t, badCur, "https://gateway.example.com")
+	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // -> secret prompt
+	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // submit empty secret
+
+	badView := badCur.View()
+	if strings.Contains(badView, "4. Review & Write") {
+		t.Fatalf("non-loopback keyless custom gateway unexpectedly reached Step 4:\n%s", badView)
+	}
+	if !strings.Contains(badView, "keyless") {
+		t.Fatalf("expected keyless non-loopback rejection error, got:\n%s", badView)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "config.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("config.yaml should not exist after rejected non-loopback keyless gateway")
+	}
+
+	// 2. Custom loopback gateway named "local" with empty bearer token reaches Step 4 and writes valid config.
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:   configDir,
+		CWD:         home,
+		HomeDir:     home,
+		Cols:        100,
+		Rows:        28,
+		InitialArea: dashboard.AreaOnboarding,
+		Deps:        testStubDeps(),
+	})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Step 1 -> 2
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Step 2 -> 3
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	cur = sendRunes(t, cur, "custom")
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // select custom gateway...
+	cur = sendRunes(t, cur, "local")
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // focus URL
+	cur = sendRunes(t, cur, "http://127.0.0.1:8080")
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // -> secret prompt
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // submit empty bearer token
+
+	view := cur.View()
+	if !strings.Contains(view, "4. Review & Write") || !strings.Contains(view, "local") {
+		t.Fatalf("custom loopback keyless gateway did not reach Step 4:\n%s", view)
+	}
+
+	var applyCmd tea.Cmd
+	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur = runModelCmd(t, cur, applyCmd)
+	if !strings.Contains(cur.View(), "Onboarding complete!") {
+		t.Fatalf("expected completion view for custom loopback gateway, got:\n%s", cur.View())
+	}
+
+	loaded, err := config.Load(configDir, home)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	gw, ok := loaded.Contexts["default"].Gateways["local"]
+	if !ok {
+		t.Fatalf("expected gateway 'local' in default profile: %+v", loaded.Contexts["default"].Gateways)
+	}
+	if gw.BaseURL != "http://127.0.0.1:8080" || gw.Store != "" || gw.Key != "" {
+		t.Fatalf("unexpected custom loopback gateway config: %+v", gw)
+	}
+}
+
+func TestOnboardingHumanFirstRecipientLabelAndFullID(t *testing.T) {
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, ".config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	configDir := filepath.Join(xdgConfig, "aide")
+
+	id1, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(home, "keys.txt")
+	if err := os.WriteFile(keyPath, []byte(id1.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pub1 := id1.Recipient().String()
+	pub2 := id2.Recipient().String()
+	abbrev1 := pub1[:14] + "..." + pub1[len(pub1)-6:]
+	abbrev2 := pub2[:14] + "..." + pub2[len(pub2)-6:]
+
+	deps := testStubDeps()
+	deps.DiscoverAgeKey = func() (*secrets.AgeIdentity, error) {
+		return &secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: keyPath}, nil
+	}
+	deps.DiscoverRecipients = func() ([]secrets.AgeRecipient, error) {
+		return []secrets.AgeRecipient{
+			{PublicKey: pub1, Source: "yubikey", Label: "YubiKey 5C Work"},
+			{PublicKey: pub2, Source: "keys.txt", Label: ""},
+		}, nil
+	}
+	deps.SyncGateway = func(_ context.Context, _ gateway.SyncOptions) (*gateway.SyncResult, error) {
+		return &gateway.SyncResult{}, nil
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:   configDir,
+		CWD:         home,
+		HomeDir:     home,
+		Cols:        110,
+		Rows:        28,
+		InitialArea: dashboard.AreaOnboarding,
+		Deps:        deps,
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	view := cur.View()
+	if !strings.Contains(view, "YubiKey 5C Work") {
+		t.Fatalf("expected human label 'YubiKey 5C Work' in Title, got:\n%s", view)
+	}
+	if !strings.Contains(view, abbrev1) || !strings.Contains(view, abbrev2) {
+		t.Fatalf("expected abbreviated keys %q and %q in view, got:\n%s", abbrev1, abbrev2, view)
+	}
+	for _, line := range strings.Split(stripDashboardANSI(view), "\n") {
+		if !strings.Contains(line, "Public key:") && strings.Contains(line, pub1) {
+			t.Fatalf("did not expect full 62-char recipient %q in list row:\n%s", pub1, view)
+		}
+	}
+	if !strings.Contains(stripDashboardANSI(view), "Public key: "+pub1) {
+		t.Fatalf("expected Selected Key Inspector to show full recipient %q:\n%s", pub1, view)
+	}
+
+	// Select first item (YubiKey 5C Work) and complete onboarding with static-key gateway to prove ID holds full pub1.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyDown}) // anthropic
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur = sendRunes(t, cur, "sk-ant-label-test")
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	var applyCmd tea.Cmd
+	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur = runModelCmd(t, cur, applyCmd)
+	if !strings.Contains(cur.View(), "Onboarding complete!") {
+		t.Fatalf("expected onboarding completion using full recipient ID, got:\n%s", cur.View())
+	}
+	dec, err := secrets.DecryptSecretsFile(
+		filepath.Join(configDir, "secrets", "default.enc.yaml"),
+		&secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: keyPath},
+	)
+	if err != nil {
+		t.Fatalf("DecryptSecretsFile: %v", err)
+	}
+	if dec["anthropic_token"] != "sk-ant-label-test" {
+		t.Fatalf("decrypted token = %q, want sk-ant-label-test", dec["anthropic_token"])
+	}
+}

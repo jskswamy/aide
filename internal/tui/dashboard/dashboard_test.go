@@ -1,0 +1,764 @@
+package dashboard_test
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"filippo.io/age"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/doctor"
+	"github.com/jskswamy/aide/internal/gateway"
+	"github.com/jskswamy/aide/internal/secrets"
+	"github.com/jskswamy/aide/internal/tui/dashboard"
+)
+
+var sgrColorRE = regexp.MustCompile(`\x1b\[[0-9;]*(?:3[0-7]|4[0-7]|9[0-7]|10[0-7]|(?:38|48);[0-9;]+)m`)
+
+var dashANSIRE = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+
+func stripDashboardANSI(s string) string {
+	return dashANSIRE.ReplaceAllString(s, "")
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func writeTestConfig(t *testing.T, configDir string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	cfgYAML := "default_profile: default\nagents:\n  claude:\n    binary: claude\n"
+	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profYAML := "agent: claude\n"
+	if err := os.WriteFile(filepath.Join(configDir, "profiles", "default.yaml"), []byte(profYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testStubDeps() dashboard.Deps {
+	return dashboard.Deps{
+		DiscoverAgeKey: func() (*secrets.AgeIdentity, error) {
+			return nil, os.ErrNotExist
+		},
+		DiscoverRecipients: func() ([]secrets.AgeRecipient, error) {
+			return nil, nil
+		},
+		ScanAgents: func() []string { return []string{"claude"} },
+		LoadProvisionPlan: func(_ context.Context, _, _, _, profile string, _ bool) (dashboard.ProvisionSnapshot, error) {
+			return dashboard.ProvisionSnapshot{ProfileName: profile, AgentName: "claude"}, nil
+		},
+		LoadDoctor: func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
+			return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, nil), nil
+		},
+		LoadUsage: func(_ context.Context, scope dashboard.UsageScope, profile string) (dashboard.UsageReport, error) {
+			return dashboard.UsageReport{Scope: scope, ProfileName: profile, TotalCostUSD: 1.23, TotalTokens: 100}, nil
+		},
+	}
+}
+
+func TestDashboardAutoAreaSelection(t *testing.T) {
+	t.Parallel()
+
+	emptyDir := t.TempDir()
+	mMissing := dashboard.NewModel(dashboard.Config{
+		ConfigDir: emptyDir,
+		CWD:       emptyDir,
+		HomeDir:   emptyDir,
+		Cols:      100,
+		Rows:      28,
+		Output:    io.Discard,
+		Deps:      testStubDeps(),
+	})
+	if mMissing.ActiveArea() != dashboard.AreaOnboarding {
+		t.Fatalf("missing config.yaml selected %q, want AreaOnboarding", mMissing.ActiveArea())
+	}
+
+	cfgDir := t.TempDir()
+	writeTestConfig(t, cfgDir)
+	mPresent := dashboard.NewModel(dashboard.Config{
+		ConfigDir: cfgDir,
+		CWD:       cfgDir,
+		HomeDir:   cfgDir,
+		Cols:      100,
+		Rows:      28,
+		Output:    io.Discard,
+		Deps:      testStubDeps(),
+	})
+	if mPresent.ActiveArea() != dashboard.AreaHome {
+		t.Fatalf("existing config.yaml selected %q, want AreaHome", mPresent.ActiveArea())
+	}
+
+	mEmbedded := dashboard.NewModel(dashboard.Config{
+		ConfigDir: cfgDir,
+		CWD:       cfgDir,
+		HomeDir:   cfgDir,
+		Cols:      100,
+		Rows:      28,
+		Embedded:  true,
+		Output:    io.Discard,
+		Deps:      testStubDeps(),
+	})
+	if mEmbedded.ActiveArea() != dashboard.AreaProfiles {
+		t.Fatalf("embedded existing config.yaml selected %q, want AreaProfiles", mEmbedded.ActiveArea())
+	}
+}
+
+func mustDashboardModel(t *testing.T, m tea.Model) dashboard.Model {
+	t.Helper()
+	dm, ok := m.(dashboard.Model)
+	if !ok {
+		t.Fatalf("unexpected model type %T", m)
+	}
+	return dm
+}
+
+func TestDashboardNavigationAndRapidDigitBurst(t *testing.T) {
+	t.Parallel()
+
+	cfgDir := t.TempDir()
+	writeTestConfig(t, cfgDir)
+
+	var usageCalled int
+	deps := testStubDeps()
+	deps.LoadUsage = func(_ context.Context, scope dashboard.UsageScope, profile string) (dashboard.UsageReport, error) {
+		usageCalled++
+		return dashboard.UsageReport{Scope: scope, ProfileName: profile, TotalCostUSD: 9.87, TotalTokens: 2500}, nil
+	}
+
+	m := dashboard.NewModel(dashboard.Config{
+		ConfigDir: cfgDir,
+		CWD:       cfgDir,
+		HomeDir:   cfgDir,
+		Cols:      110,
+		Rows:      32,
+		Output:    io.Discard,
+		Deps:      deps,
+	})
+
+	// Rapid "2","3","4","5" digit burst must land on Usage and return loadUsage cmd.
+	var cur tea.Model = m
+	var lastCmd tea.Cmd
+	for _, r := range []rune{'2', '3', '4', '5'} {
+		cur, lastCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	dm := mustDashboardModel(t, cur)
+	if dm.ActiveArea() != dashboard.AreaUsage {
+		t.Fatalf("after 2,3,4,5 burst ActiveArea() = %q, want AreaUsage", dm.ActiveArea())
+	}
+	if lastCmd == nil {
+		t.Fatal("expected AreaUsage activation to return loadUsage tea.Cmd")
+	}
+	msg := lastCmd()
+	cur, _ = dm.Update(msg)
+	dm = mustDashboardModel(t, cur)
+	view := dm.View()
+	if !strings.Contains(view, "9.87") || !strings.Contains(view, "2,500") {
+		t.Fatalf("AreaUsage view missing loaded spend/tokens:\n%s", view)
+	}
+	if usageCalled == 0 {
+		t.Fatal("expected LoadUsage callback to run")
+	}
+
+	// Tab and Shift+Tab wrap cleanly through 0:Home.
+	cur, _ = dm.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if got := mustDashboardModel(t, cur).ActiveArea(); got != dashboard.AreaHome {
+		t.Fatalf("Tab from AreaUsage = %q, want AreaHome", got)
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if got := mustDashboardModel(t, cur).ActiveArea(); got != dashboard.AreaUsage {
+		t.Fatalf("Shift+Tab from AreaHome = %q, want AreaUsage", got)
+	}
+
+	// Coalesced multi-rune KeyMsg ("2345") must also navigate cleanly to AreaUsage and load usage.
+	cur, lastCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2', '3', '4', '5'}})
+	dmCoalesced := mustDashboardModel(t, cur)
+	if dmCoalesced.ActiveArea() != dashboard.AreaUsage {
+		t.Fatalf("after coalesced 2345 KeyMsg ActiveArea() = %q, want AreaUsage", dmCoalesced.ActiveArea())
+	}
+	if lastCmd == nil {
+		t.Fatal("expected tea.Batch cmd after coalesced 2345")
+	}
+}
+
+func TestDashboardNoColorAndSmallViewports(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("COLORFGBG", "0;15")
+
+	cfgDir := t.TempDir()
+	writeTestConfig(t, cfgDir)
+
+	for _, area := range []dashboard.Area{
+		dashboard.AreaHome,
+		dashboard.AreaOnboarding,
+		dashboard.AreaProfiles,
+		dashboard.AreaCapabilities,
+		dashboard.AreaProvision,
+		dashboard.AreaUsage,
+	} {
+		for _, sz := range [][2]int{{40, 12}, {18, 8}, {110, 32}} {
+			m := dashboard.NewModel(dashboard.Config{
+				ConfigDir:   cfgDir,
+				CWD:         cfgDir,
+				HomeDir:     cfgDir,
+				Cols:        sz[0],
+				Rows:        sz[1],
+				InitialArea: area,
+				Output:      io.Discard,
+				Deps:        testStubDeps(),
+			})
+			view := m.View()
+			if strings.TrimSpace(view) == "" {
+				t.Fatalf("area=%s size=%dx%d rendered empty view", area, sz[0], sz[1])
+			}
+			if sgrColorRE.MatchString(view) {
+				t.Fatalf("NO_COLOR=1 area=%s size=%dx%d emitted SGR color:\n%q", area, sz[0], sz[1], view)
+			}
+			lines := strings.Split(view, "\n")
+			if len(lines) > sz[1] {
+				t.Fatalf("area=%s size=%dx%d exceeded height: %d > %d", area, sz[0], sz[1], len(lines), sz[1])
+			}
+			for i, line := range lines {
+				if w := lipgloss.Width(line); w > sz[0] {
+					t.Fatalf("area=%s size=%dx%d line %d width %d > %d: %q", area, sz[0], sz[1], i, w, sz[0], line)
+				}
+			}
+		}
+	}
+}
+
+func TestDashboardRunEmbeddedAndResizeNoAltScreenLeak(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+
+	cfgDir := t.TempDir()
+	writeTestConfig(t, cfgDir)
+
+	inR, inW := io.Pipe()
+	resizeCh := make(chan [2]int, 2)
+	var out syncBuffer
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- dashboard.Run(context.Background(), dashboard.Config{
+			ConfigDir:    cfgDir,
+			CWD:          cfgDir,
+			HomeDir:      cfgDir,
+			Cols:         90,
+			Rows:         24,
+			Embedded:     true,
+			UseAltScreen: false,
+			Input:        inR,
+			Output:       &out,
+			ResizeCh:     resizeCh,
+			Deps:         testStubDeps(),
+		})
+	}()
+
+	resizeCh <- [2]int{80, 22}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(out.String(), "Profiles & Match Rules") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !strings.Contains(out.String(), "Profiles & Match Rules") {
+		t.Fatalf("embedded Run did not render:\n%s", out.String())
+	}
+
+	_, _ = inW.Write([]byte("q"))
+	close(resizeCh)
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("dashboard.Run error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for dashboard.Run exit on q")
+	}
+	_ = inW.Close()
+
+	if strings.Contains(out.String(), "\x1b[?1049l") {
+		t.Fatalf("embedded dashboard emitted \\x1b[?1049l:\n%q", out.String())
+	}
+	if !strings.Contains(out.String(), "\x1b[?1002h") {
+		t.Fatalf("embedded dashboard did not enable mouse cell motion (\\x1b[?1002h):\n%q", out.String())
+	}
+	if !strings.Contains(out.String(), "\x1b[?1002l") {
+		t.Fatalf("embedded dashboard did not disable mouse cell motion on exit (\\x1b[?1002l):\n%q", out.String())
+	}
+	if !strings.Contains(out.String(), "q/Esc/Ctrl+C:back to modal") {
+		t.Fatalf("embedded footer hint mismatch:\n%s", out.String())
+	}
+}
+
+func TestDashboardReloadsStateAfterOnboardingApply(t *testing.T) {
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, ".config")
+	xdgData := filepath.Join(home, ".local", "share")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_DATA_HOME", xdgData)
+
+	configDir := filepath.Join(xdgConfig, "aide")
+	projectDir := t.TempDir()
+
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(home, "keys.txt")
+	if err := os.WriteFile(keyPath, []byte(id.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var docCalls, usageCalls int
+	deps := testStubDeps()
+	deps.DiscoverAgeKey = func() (*secrets.AgeIdentity, error) {
+		return &secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: keyPath}, nil
+	}
+	deps.DiscoverRecipients = func() ([]secrets.AgeRecipient, error) {
+		return []secrets.AgeRecipient{{PublicKey: id.Recipient().String(), Source: keyPath}}, nil
+	}
+	deps.SyncGateway = func(_ context.Context, _ gateway.SyncOptions) (*gateway.SyncResult, error) {
+		return &gateway.SyncResult{}, nil
+	}
+	deps.LoadDoctor = func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
+		docCalls++
+		return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, nil), nil
+	}
+	deps.LoadUsage = func(_ context.Context, scope dashboard.UsageScope, profile string) (dashboard.UsageReport, error) {
+		usageCalls++
+		return dashboard.UsageReport{Scope: scope, ProfileName: profile, TotalCostUSD: 1.23, TotalTokens: 100}, nil
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir: configDir,
+		CWD:       projectDir,
+		HomeDir:   home,
+		Cols:      110,
+		Rows:      32,
+		Output:    io.Discard,
+		Deps:      deps,
+	})
+	if !strings.Contains(cur.View(), "uninitialized") {
+		t.Fatalf("expected uninitialized header before onboarding:\n%s", cur.View())
+	}
+
+	cur = runModelCmd(t, cur, cur.Init())
+	// Visit Area 4 and Area 5 before onboarding so their loaded flags are initially true.
+	var cmd tea.Cmd
+	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	cur = runModelCmd(t, cur, cmd)
+	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'5'}})
+	cur = runModelCmd(t, cur, cmd)
+	if docCalls != 1 || usageCalls != 1 {
+		t.Fatalf("expected initial Area 4/5 loads once, got doc=%d usage=%d", docCalls, usageCalls)
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Step 1 -> 2
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Step 2 -> 3
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyDown})  // anthropic
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // secret input
+	cur = sendRunes(t, cur, "sk-ant-reload-check")
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Step 4
+	var applyCmd tea.Cmd
+	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur = runModelCmd(t, cur, applyCmd)
+
+	viewAfter := cur.View()
+	if strings.Contains(viewAfter, "uninitialized") {
+		t.Fatalf("header still says uninitialized after onboarding apply:\n%s", viewAfter)
+	}
+	headerLine := strings.Split(viewAfter, "\n")[0]
+	if !strings.Contains(headerLine, "aide config  config: ") {
+		t.Fatalf("header missing config prefix after onboarding apply:\n%s", headerLine)
+	}
+
+	// Switch to Area 2 (Profiles) without pressing Ctrl+R and inspect Secret & Gateways.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	profView := stripDashboardANSI(cur.View())
+	if !strings.Contains(profView, "Secret (k): default") {
+		t.Fatalf("Area 2 did not reflect newly onboarded secret store without Ctrl+R:\n%s", profView)
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}}) // Match Rules
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}}) // Sandbox
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}}) // Gateways
+	gwView := cur.View()
+	if !strings.Contains(gwView, "anthropic") {
+		t.Fatalf("Area 2 Gateways did not reflect newly onboarded anthropic gateway without Ctrl+R:\n%s", gwView)
+	}
+
+	// Saving ('w') in Area 2 must NOT clobber the newly onboarded config.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
+	_ = cur.View()
+	loaded, err := config.Load(configDir, projectDir)
+	if err != nil {
+		t.Fatalf("config.Load after Area 2 save: %v", err)
+	}
+	if loaded.Contexts["default"].Secret != "default" {
+		t.Fatalf("default.Secret = %q, want default (clobbered by stale state?)", loaded.Contexts["default"].Secret)
+	}
+	if _, ok := loaded.Contexts["default"].Gateways["anthropic"]; !ok {
+		t.Fatalf("default.Gateways missing anthropic after Area 2 save: %+v", loaded.Contexts["default"].Gateways)
+	}
+
+	// Visiting Area 4 and Area 5 after onboarding apply must reload against the new config.
+	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	cur = runModelCmd(t, cur, cmd)
+	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'5'}})
+	cur = runModelCmd(t, cur, cmd)
+	_ = cur.View()
+	if docCalls != 2 || usageCalls != 2 {
+		t.Fatalf("expected Area 4/5 reload after onboarding apply, got doc=%d usage=%d", docCalls, usageCalls)
+	}
+}
+
+func findViewCoords(view, substr string) (x, y int, ok bool) {
+	for row, line := range strings.Split(view, "\n") {
+		if idx := strings.Index(line, substr); idx >= 0 {
+			return len([]rune(line[:idx])), row, true
+		}
+	}
+	return 0, 0, false
+}
+
+func TestDashboardHomeScreenAndMouseInteraction(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+
+	cfgDir := t.TempDir()
+	writeTestConfig(t, cfgDir)
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir: cfgDir,
+		CWD:       cfgDir,
+		HomeDir:   cfgDir,
+		Cols:      110,
+		Rows:      34,
+		Output:    io.Discard,
+		Deps:      testStubDeps(),
+	})
+
+	homeView := cur.View()
+	for _, want := range []string{
+		"Default Agent: claude (Standard)",
+		"Profiles: 1",
+		"1. Onboarding, Secrets & Age Key",
+		"2. Default Agent & Profiles",
+		"3. Capabilities & Tool Packs",
+		"4. Skillshare, MCP & Doctor",
+		"5. Usage & Spend",
+		"6. Sandbox, Guards & Network",
+		"7. LLM Gateways & Routing",
+	} {
+		if !strings.Contains(homeView, want) {
+			t.Fatalf("Home view missing %q:\n%s", want, homeView)
+		}
+	}
+
+	// Wait briefly for bubblezone's background worker to process zone.Scan from homeView.
+	time.Sleep(25 * time.Millisecond)
+
+	// 1. Click on "3:Capabilities" in TabBar -> switches to AreaCapabilities.
+	tabX, tabY, ok := findViewCoords(homeView, "3:Capabilities")
+	if !ok {
+		t.Fatalf("missing 3:Capabilities tab in view:\n%s", homeView)
+	}
+	cur, _ = cur.Update(tea.MouseMsg{X: tabX, Y: tabY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if got := mustDashboardModel(t, cur).ActiveArea(); got != dashboard.AreaCapabilities {
+		t.Fatalf("after clicking 3:Capabilities tab ActiveArea() = %q, want AreaCapabilities", got)
+	}
+
+	// 2. Render Capabilities view, wheel down to move selection, then click a list item.
+	capView1 := cur.View()
+	time.Sleep(25 * time.Millisecond)
+	cur, _ = cur.Update(tea.MouseMsg{X: 10, Y: 10, Button: tea.MouseButtonWheelDown})
+	capView2 := cur.View()
+	if capView2 == capView1 {
+		t.Fatalf("expected mouse wheel down to advance capability cursor/detail:\n%s", capView2)
+	}
+
+	// Find a non-selected capability row (starts with "  " inside left panel) and click it.
+	var itemX, itemY int
+	var itemLabel string
+	for row, line := range strings.Split(capView2, "\n") {
+		if row < 5 || !strings.Contains(line, "[builtin]") {
+			continue
+		}
+		if strings.Contains(line, "> ") {
+			continue
+		}
+		// Locate "[builtin]" which is always inside the left box item row.
+		if idx := strings.Index(line, "[builtin]"); idx > 0 {
+			itemX = len([]rune(line[:idx]))
+			itemY = row
+			leftText := strings.Split(line, "[builtin]")[0]
+			itemLabel = strings.TrimSpace(strings.TrimLeft(leftText, "│┃ "))
+			itemLabel = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(itemLabel, "[ ]"), "[x]"))
+			break
+		}
+	}
+	if itemLabel == "" {
+		t.Fatalf("could not find non-selected [builtin] item row in:\n%s", capView2)
+	}
+	cur, _ = cur.Update(tea.MouseMsg{X: itemX, Y: itemY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	capView3 := cur.View()
+	if !strings.Contains(capView3, "> [x] "+itemLabel) && !strings.Contains(capView3, "> [ ] "+itemLabel) {
+		t.Fatalf("expected left click at (%d,%d) to select/toggle %q, got:\n%s", itemX, itemY, itemLabel, capView3)
+	}
+
+	// 3. Pressing Esc from a sub-area returns to AreaHome; clicking Home card 6 opens Capabilities -> Guards & Network.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if got := mustDashboardModel(t, cur).ActiveArea(); got != dashboard.AreaHome {
+		t.Fatalf("Esc from AreaCapabilities = %q, want AreaHome", got)
+	}
+	homeView2 := cur.View()
+	time.Sleep(25 * time.Millisecond)
+	cardX, cardY, ok := findViewCoords(homeView2, "6. Sandbox, Guards & Network")
+	if !ok {
+		t.Fatalf("missing Home card 6 in:\n%s", homeView2)
+	}
+	cur, _ = cur.Update(tea.MouseMsg{X: cardX, Y: cardY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if got := mustDashboardModel(t, cur).ActiveArea(); got != dashboard.AreaCapabilities {
+		t.Fatalf("clicking Home card 6 opened %q, want AreaCapabilities", got)
+	}
+	if !strings.Contains(cur.View(), "Left/Right:target") {
+		t.Fatalf("expected Home card 6 to open Guards & Network section, got:\n%s", cur.View())
+	}
+}
+
+func TestDashboardHomeShortcutsAndNoHKeyHijack(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+
+	cfgDir := t.TempDir()
+	writeTestConfig(t, cfgDir)
+
+	newHome := func() tea.Model {
+		return dashboard.NewModel(dashboard.Config{
+			ConfigDir: cfgDir,
+			CWD:       cfgDir,
+			HomeDir:   cfgDir,
+			Cols:      110,
+			Rows:      34,
+			Output:    io.Discard,
+			Deps:      testStubDeps(),
+		})
+	}
+
+	// Home shortcuts 1..5 match top tabs 1..5; 'h' inside sub-area stays in sub-area; '0' returns Home.
+	cases := []struct {
+		key  rune
+		want dashboard.Area
+	}{
+		{'1', dashboard.AreaOnboarding},
+		{'2', dashboard.AreaProfiles},
+		{'3', dashboard.AreaCapabilities},
+		{'4', dashboard.AreaProvision},
+		{'5', dashboard.AreaUsage},
+		{'6', dashboard.AreaCapabilities},
+		{'7', dashboard.AreaProfiles},
+	}
+	for _, tc := range cases {
+		m := newHome()
+		cur, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{tc.key}})
+		if got := mustDashboardModel(t, cur).ActiveArea(); got != tc.want {
+			t.Fatalf("Home key %q opened %q, want %q", tc.key, got, tc.want)
+		}
+		// Pressing 'h' must NOT jump back to AreaHome.
+		cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+		if got := mustDashboardModel(t, cur).ActiveArea(); got != tc.want {
+			t.Fatalf("pressing 'h' inside %q jumped to %q", tc.want, got)
+		}
+		// Pressing '0' returns to AreaHome.
+		cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'0'}})
+		if got := mustDashboardModel(t, cur).ActiveArea(); got != dashboard.AreaHome {
+			t.Fatalf("pressing '0' inside %q went to %q, want AreaHome", tc.want, got)
+		}
+	}
+}
+
+func TestDashboardSectionNavigationKeysAndMousePills(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+
+	cfgDir := t.TempDir()
+	writeTestConfig(t, cfgDir)
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir: cfgDir,
+		CWD:       cfgDir,
+		HomeDir:   cfgDir,
+		Cols:      110,
+		Rows:      34,
+		Embedded:  true,
+		Output:    io.Discard,
+		Deps:      testStubDeps(),
+	})
+
+	if got := mustDashboardModel(t, cur).ActiveArea(); got != dashboard.AreaProfiles {
+		t.Fatalf("embedded initial area = %q, want AreaProfiles", got)
+	}
+
+	// Verify 2:Profiles renders updated section hint and starts on Identity.
+	v0 := cur.View()
+	if !strings.Contains(v0, "(←/→ or [/]:section  f:pane)") {
+		t.Fatalf("expected updated Profiles section pill hint, got:\n%s", v0)
+	}
+	if !strings.Contains(v0, "Agent (a):") {
+		t.Fatalf("expected initial Identity section content, got:\n%s", v0)
+	}
+
+	// Forward navigation: Right -> Match Rules, l -> Sandbox, ] -> Gateways, Right -> wraps to Identity.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if !strings.Contains(cur.View(), "t:test CWD") {
+		t.Fatalf("expected Right to enter Match Rules section, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	if !strings.Contains(cur.View(), "Sandbox mode (m):") {
+		t.Fatalf("expected 'l' to enter Sandbox section, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	if !strings.Contains(cur.View(), "u:gateway_choice") {
+		t.Fatalf("expected ']' to enter Gateways section, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if !strings.Contains(cur.View(), "Agent (a):") {
+		t.Fatalf("expected Right from Gateways to wrap to Identity, got:\n%s", cur.View())
+	}
+
+	// Backward navigation: Left -> Gateways, h -> Sandbox, [ -> Match Rules, Left -> Identity.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if !strings.Contains(cur.View(), "u:gateway_choice") {
+		t.Fatalf("expected Left from Identity to wrap to Gateways, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	if !strings.Contains(cur.View(), "Sandbox mode (m):") {
+		t.Fatalf("expected 'h' from Gateways to enter Sandbox, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'['}})
+	if !strings.Contains(cur.View(), "t:test CWD") {
+		t.Fatalf("expected '[' from Sandbox to enter Match Rules, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if !strings.Contains(cur.View(), "Agent (a):") {
+		t.Fatalf("expected Left from Match Rules to enter Identity, got:\n%s", cur.View())
+	}
+
+	// Mouse clicks on all 4 section pills in 2:Profiles.
+	pillCases := []struct {
+		label string
+		want  string
+	}{
+		{"Match Rules", "t:test CWD"},
+		{"Sandbox", "Sandbox mode (m):"},
+		{"Gateways", "u:gateway_choice"},
+		{"Identity", "Agent (a):"},
+	}
+	for _, pc := range pillCases {
+		v := cur.View()
+		time.Sleep(25 * time.Millisecond)
+		var px, py int
+		var ok bool
+		for row, line := range strings.Split(v, "\n") {
+			if strings.Contains(line, "Section:") {
+				if idx := strings.Index(line, pc.label); idx >= 0 {
+					px = len([]rune(line[:idx]))
+					py = row
+					ok = true
+					break
+				}
+			}
+		}
+		if !ok {
+			t.Fatalf("could not find section pill %q in view:\n%s", pc.label, v)
+		}
+		cur, _ = cur.Update(tea.MouseMsg{X: px, Y: py, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+		if !strings.Contains(cur.View(), pc.want) {
+			t.Fatalf("clicking %q pill did not switch section (want %q), got:\n%s", pc.label, pc.want, cur.View())
+		}
+	}
+
+	// Switch to 4:Provision & Doctor and verify '[' / ']' and Doctor Left/Right/h/l switching.
+	var cmd tea.Cmd
+	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	cur = runModelCmd(t, cur, cmd)
+	// Narrow width (< 88) renders only the focused pane so Sync vs Doctor focus is directly observable.
+	cur, _ = cur.Update(tea.WindowSizeMsg{Width: 76, Height: 28})
+	if !strings.Contains(cur.View(), "Provisioning Sync") {
+		t.Fatalf("expected initial Sync pane in narrow 4:Provision & Doctor, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	if !strings.Contains(cur.View(), "Doctor: 0 err") {
+		t.Fatalf("expected ']' to switch to Doctor pane, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'['}})
+	if !strings.Contains(cur.View(), "Provisioning Sync") {
+		t.Fatalf("expected '[' to switch back to Sync pane, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if !strings.Contains(cur.View(), "Provisioning Sync") {
+		t.Fatalf("expected Left from Doctor pane to switch to Sync pane, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	if !strings.Contains(cur.View(), "Provisioning Sync") {
+		t.Fatalf("expected 'h' from Doctor pane to switch to Sync pane, got:\n%s", cur.View())
+	}
+
+	// 3:Capabilities: Custom Caps and never_allow sections support Left/Right/h/l switching.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}}) // Custom Caps
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRight})                     // -> never_allow
+	if !strings.Contains(cur.View(), "never_allow_env") {
+		t.Fatalf("expected Right in Custom Caps to enter never_allow, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}}) // -> Custom Caps
+	if !strings.Contains(cur.View(), "n:new  Enter/e:edit") {
+		t.Fatalf("expected 'h' in never_allow to return to Custom Caps, got:\n%s", cur.View())
+	}
+
+	// 5:Usage: Left/Right/h/l/[/] cycle Daily -> Sessions -> Models.
+	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'5'}})
+	cur = runModelCmd(t, cur, cmd)
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if !strings.Contains(cur.View(), "no session breakdown") {
+		t.Fatalf("expected Right in Usage to switch to Sessions view, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	if !strings.Contains(cur.View(), "no per-model breakdown") {
+		t.Fatalf("expected 'l' in Usage to switch to Models view, got:\n%s", cur.View())
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if !strings.Contains(cur.View(), "no session breakdown") {
+		t.Fatalf("expected Left in Usage to switch back to Sessions view, got:\n%s", cur.View())
+	}
+}

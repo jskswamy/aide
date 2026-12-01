@@ -1,0 +1,1219 @@
+package modal
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/tui"
+	zone "github.com/lrstanley/bubblezone"
+)
+
+// Outcome describes why the mid-session modal exited.
+type Outcome int
+
+const (
+	// OutcomeClose closes the modal and restores the shadow VT screen.
+	OutcomeClose Outcome = iota
+	// OutcomeForwardHotkey closes the modal, restores VT, and forwards ForwardBytes to the child PTY.
+	OutcomeForwardHotkey
+	// OutcomeRestart confirms a validated hot restart with optional ChangeSet and persistent actions.
+	OutcomeRestart
+	// OutcomeOpenDashboard hands off temporarily to the standalone dashboard.
+	OutcomeOpenDashboard
+)
+
+// Request configures and snapshots the state needed to run the mid-session modal.
+type Request struct {
+	PlainBackdrop      string
+	Cols               int
+	Rows               int
+	Hotkey             byte
+	InitialTab         string
+	InitialSection     string
+	SessionState       session.State
+	Staged             *session.ChangeSet
+	Input              io.Reader
+	Output             io.Writer
+	ResizeCh           <-chan [2]int
+	CapabilityRegistry map[string]capability.Capability
+	Deps               Deps
+	// ValidateApply optionally overrides default restart pre-flight validation
+	// (which calls ChangeSet.Validate + Deps.ValidateRestart).
+	ValidateApply func(ctx context.Context, draft *DraftState) error
+}
+
+// Result carries the modal's exit outcome and any confirmed mutations.
+type Result struct {
+	Outcome         Outcome
+	ChangeSet       *session.ChangeSet
+	ForwardBytes    []byte
+	DirectoryGrants []DirectoryGrantIntent
+	TrustApprovals  []TrustApproval
+}
+
+type validateRestartDoneMsg struct {
+	err error
+}
+
+// Model is the top-level BubbleTea model for aide's mid-session centered modal.
+type Model struct {
+	req      Request
+	theme    tui.Theme
+	draft    *DraftState
+	registry map[string]capability.Capability
+	eperm    EPERMScanResult
+
+	tabBar   tui.TabBar
+	perm     PermissionsModel
+	rt       RuntimeModel
+	usage    UsageModel
+	sessions SessionsModel
+
+	width  int
+	height int
+
+	confirming bool
+	applying   bool
+	confirmErr string
+	infoMsg    string
+	diffView   tui.DiffView
+	resumePrev ResumePreview
+	result     Result
+	zonePrefix string
+}
+
+var modalZoneSeq uint64
+
+// NewModel builds the top-level modal BubbleTea model from req.
+func NewModel(req Request) Model {
+	tui.EnsureZoneManager()
+	w, h := req.Cols, req.Rows
+	if w <= 0 {
+		w = 80
+	}
+	if h <= 0 {
+		h = 24
+	}
+
+	theme := buildModalTheme(req.Output)
+	draft := NewDraftState(req.SessionState, req.Deps.Inspect, req.Staged, req.Deps.HomeDir)
+	if req.Deps.RuntimeDir != "" {
+		draft.RuntimeDir = req.Deps.RuntimeDir
+	}
+
+	reg := capability.Builtins()
+	if len(req.CapabilityRegistry) > 0 {
+		reg = make(map[string]capability.Capability, len(req.CapabilityRegistry))
+		maps.Copy(reg, req.CapabilityRegistry)
+	}
+
+	activeCaps := make(map[string]bool)
+	for name := range reg {
+		if draft.IsCapabilityActiveBaseline(name) {
+			activeCaps[name] = true
+		}
+	}
+	if draft.Inspect != nil {
+		for _, c := range draft.Inspect.Effective.ActiveCaps {
+			activeCaps[c.Name] = true
+		}
+	}
+
+	eperm := ScanEPERMWithVars(req.PlainBackdrop, DefaultEPERMScanLines, reg, activeCaps, draft.NeverAllow, session.PathVars{
+		Home:        draft.HomeDir,
+		ProjectRoot: draft.ProjectRoot,
+		RuntimeDir:  draft.RuntimeDir,
+	})
+
+	rtDeps := req.Deps.Runtime
+	usageDeps := req.Deps.Usage
+	sessDeps := req.Deps.Sessions
+	if sessDeps.Draft == nil {
+		sessDeps.Draft = draft
+	}
+	if sessDeps.SelfPID == 0 {
+		sessDeps.SelfPID = req.Deps.HostPID
+	}
+	if sessDeps.StateDir == "" {
+		sessDeps.StateDir = req.Deps.StateDir
+	}
+
+	tabs := []tui.TabItem{
+		{ID: "permissions", Label: "Permissions", Shortcut: "1"},
+		{ID: "runtime", Label: "Runtime", Shortcut: "2"},
+		{ID: "usage", Label: "Usage", Shortcut: "3"},
+		{ID: "sessions", Label: "Sessions", Shortcut: "4"},
+	}
+
+	m := Model{
+		req:        req,
+		theme:      theme,
+		draft:      draft,
+		registry:   reg,
+		eperm:      eperm,
+		tabBar:     tui.NewTabBar(theme, tabs),
+		perm:       NewPermissionsModel(draft, reg, theme),
+		rt:         NewRuntimeModel(draft, rtDeps, theme),
+		usage:      NewUsageModel(draft, usageDeps, theme),
+		sessions:   NewSessionsModel(sessDeps, theme),
+		width:      w,
+		height:     h,
+		diffView:   tui.NewDiffView(theme, nil),
+		result:     Result{Outcome: OutcomeClose},
+		zonePrefix: fmt.Sprintf("modal-%d-", atomic.AddUint64(&modalZoneSeq, 1)),
+	}
+	if req.Deps.CreateCustomCapability != nil {
+		m.perm.SetCreateCapFunc(req.Deps.CreateCustomCapability)
+	}
+	if req.InitialTab != "" {
+		m.tabBar.SelectByID(req.InitialTab)
+	}
+	if req.InitialSection != "" {
+		if m.tabBar.ActiveIndex() == 1 {
+			m.rt.SelectSection(req.InitialSection)
+		} else {
+			m.perm.SelectSection(req.InitialSection)
+		}
+	}
+	m.syncSubSizes()
+	return m
+}
+
+func buildModalTheme(out io.Writer) tui.Theme {
+	return tui.NewOutputTheme(out)
+}
+
+// Init kicks off asynchronous data loading across Tabs 1–4.
+func (m Model) Init() tea.Cmd {
+	return tea.Batch(
+		m.perm.Init(),
+		m.rt.Init(),
+		m.usage.Init(),
+		m.sessions.Init(),
+	)
+}
+
+// Draft returns the shared DraftState managed by the modal.
+func (m Model) Draft() *DraftState {
+	return m.draft
+}
+
+// EPERMResult returns the EPERM scan result captured when the modal opened.
+func (m Model) EPERMResult() EPERMScanResult {
+	return m.eperm
+}
+
+// Result returns the exit outcome and staged mutations.
+func (m Model) Result() Result {
+	return m.result
+}
+
+// ActiveTabIndex returns the zero-based active tab index (0..3).
+func (m Model) ActiveTabIndex() int {
+	return m.tabBar.ActiveIndex()
+}
+
+// Confirming reports whether the confirmation gate screen is currently active.
+func (m Model) Confirming() bool {
+	return m.confirming
+}
+
+// ApplyZoneID returns the bubblezone ID used for the clickable footer apply badge.
+func (m Model) ApplyZoneID() string {
+	return m.zonePrefix + "modal-apply"
+}
+
+// EPERMTabZoneID returns the bubblezone ID for the EPERM banner [Tab] action badge.
+func (m Model) EPERMTabZoneID() string {
+	return m.zonePrefix + "eperm-tab"
+}
+
+// EPERMPathZoneID returns the bubblezone ID for the EPERM banner [P] action badge.
+func (m Model) EPERMPathZoneID() string {
+	return m.zonePrefix + "eperm-path"
+}
+
+// EPERMCapZoneID returns the bubblezone ID for the EPERM banner [C] action badge.
+func (m Model) EPERMCapZoneID() string {
+	return m.zonePrefix + "eperm-cap"
+}
+
+// ScopeZoneID returns the bubblezone ID for the clickable scope selector in Tab 1.
+func (m Model) ScopeZoneID() string {
+	return m.perm.ScopeZoneID()
+}
+
+// ReloadFromDashboard refreshes the modal's capability registry and inspect
+// availability after returning from the embedded standalone dashboard.
+func (m *Model) ReloadFromDashboard(reg map[string]capability.Capability, insp *sessionctl.InspectResponse) {
+	if len(reg) > 0 {
+		if m.registry == nil {
+			m.registry = make(map[string]capability.Capability, len(reg))
+		} else {
+			clear(m.registry)
+		}
+		maps.Copy(m.registry, reg)
+		m.perm.SetRegistry(m.registry)
+	}
+	if insp != nil && m.draft != nil {
+		cp := cloneInspectResponse(*insp)
+		if m.draft.Inspect == nil {
+			m.draft.Inspect = &cp
+		} else {
+			if cp.Available.Capabilities != nil {
+				m.draft.Inspect.Available.Capabilities = cp.Available.Capabilities
+			}
+			if cp.Available.Gateways != nil {
+				m.draft.Inspect.Available.Gateways = cp.Available.Gateways
+			}
+			if len(cp.Available.Harnesses) > 0 {
+				m.draft.Inspect.Available.Harnesses = cp.Available.Harnesses
+			}
+			if len(cp.Available.Guards) > 0 {
+				m.draft.Inspect.Available.Guards = cp.Available.Guards
+			}
+			if len(cp.Available.NetworkModes) > 0 {
+				m.draft.Inspect.Available.NetworkModes = cp.Available.NetworkModes
+			}
+		}
+	}
+	m.perm.Refresh()
+	m.rt.Refresh()
+}
+
+func (m Model) activeTabIsCapturing() bool {
+	switch m.tabBar.ActiveIndex() {
+	case 0:
+		return m.perm.IsCapturingInput()
+	case 1:
+		return m.rt.IsCapturingInput()
+	case 2:
+		return m.usage.IsCapturingInput()
+	case 3:
+		return m.sessions.IsCapturingInput()
+	default:
+		return false
+	}
+}
+
+// Update processes keyboard, resize, and async tab/validation messages.
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		if msg.Width > 0 {
+			m.width = msg.Width
+		}
+		if msg.Height > 0 {
+			m.height = msg.Height
+		}
+		m.syncSubSizes()
+		return m, nil
+
+	case validateRestartDoneMsg:
+		m.applying = false
+		if msg.err != nil {
+			m.confirmErr = msg.err.Error()
+			return m, nil
+		}
+		approvals := make([]TrustApproval, 0, len(m.draft.TrustApprovals))
+		for _, k := range slices.Sorted(maps.Keys(m.draft.TrustApprovals)) {
+			approvals = append(approvals, m.draft.TrustApprovals[k])
+		}
+		m.result = Result{
+			Outcome:         OutcomeRestart,
+			ChangeSet:       m.draft.ChangeSetPtr(),
+			DirectoryGrants: slices.Clone(m.draft.DirectoryGrants),
+			TrustApprovals:  approvals,
+		}
+		return m, tea.Quit
+
+	case trustLoadedMsg, secretStoresLoadedMsg:
+		var cmd tea.Cmd
+		m.rt, cmd = m.rt.Update(msg)
+		return m, cmd
+
+	case usageLoadedMsg, diagnoseDoneMsg:
+		var cmd tea.Cmd
+		m.usage, cmd = m.usage.Update(msg)
+		return m, cmd
+
+	case sessionsLoadedMsg:
+		var cmd tea.Cmd
+		m.sessions, cmd = m.sessions.Update(msg)
+		return m, cmd
+
+	case tea.MouseMsg:
+		if !m.confirming && !m.activeTabIsCapturing() {
+			if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress && zone.DefaultManager != nil {
+				if m.draft != nil && m.draft.HasPendingChanges() && zone.Get(m.ApplyZoneID()).InBounds(msg) {
+					m.enterConfirmation()
+					return m, nil
+				}
+				if m.hasActionableEPERM() {
+					if zone.Get(m.EPERMTabZoneID()).InBounds(msg) {
+						m.quickStageEPERMTab()
+						return m, nil
+					}
+					if m.eperm.Primary.Kind == EPERMKindCapability && zone.Get(m.EPERMPathZoneID()).InBounds(msg) {
+						m.quickStageEPERMPath()
+						return m, nil
+					}
+					if zone.Get(m.EPERMCapZoneID()).InBounds(msg) {
+						return m, m.startCreateCapFromEPERM()
+					}
+				}
+			}
+			if idx, clicked := m.tabBar.HandleMouse(msg); clicked {
+				m.selectTab(idx)
+				return m, nil
+			}
+		}
+		return m.forwardToActiveTab(msg)
+
+	case tea.KeyMsg:
+		return m.handleKey(msg)
+	}
+
+	// Forward remaining async messages (such as textinput blink) to the active tab.
+	return m.forwardToActiveTab(msg)
+}
+
+func (m Model) handleKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Never treat Esc (0x1b) as a forwarded hotkey when tui_key is "ctrl+[".
+	if m.req.Hotkey != 0 && m.req.Hotkey != 0x1b && len(km.Runes) == 0 && isControlKey(km.Type, m.req.Hotkey) {
+		m.result = Result{
+			Outcome:      OutcomeForwardHotkey,
+			ForwardBytes: []byte{m.req.Hotkey},
+		}
+		return m, tea.Quit
+	}
+
+	if m.confirming {
+		return m.handleConfirmKey(km)
+	}
+
+	if m.activeTabIsCapturing() {
+		return m.forwardToActiveTab(km)
+	}
+
+	if km.Paste {
+		return m, nil
+	}
+
+	switch km.Type {
+	case tea.KeyEsc:
+		if m.clearActiveTabFilter() {
+			return m, nil
+		}
+		m.result = Result{Outcome: OutcomeClose}
+		return m, tea.Quit
+
+	case tea.KeyCtrlC:
+		m.result = Result{Outcome: OutcomeClose}
+		return m, tea.Quit
+
+	case tea.KeyCtrlO:
+		if m.req.Deps.OpenDashboard != nil {
+			m.result = Result{Outcome: OutcomeOpenDashboard}
+			return m, tea.Quit
+		}
+		m.infoMsg = "Standalone dashboard unavailable in modal (run: aide config)"
+		return m, nil
+
+	case tea.KeyTab:
+		if m.quickStageEPERMTab() {
+			return m, nil
+		}
+		m.nextTab()
+		return m, nil
+
+	case tea.KeyShiftTab:
+		m.prevTab()
+		return m, nil
+
+	case tea.KeyLeft, tea.KeyRight:
+		if idx := m.tabBar.ActiveIndex(); idx == 0 || idx == 1 {
+			return m.forwardToActiveTab(km)
+		}
+		if km.Type == tea.KeyLeft {
+			m.prevTab()
+		} else {
+			m.nextTab()
+		}
+		return m, nil
+
+	case tea.KeyCtrlS:
+		if !m.draft.HasPendingChanges() {
+			m.infoMsg = "No staged changes to apply"
+			return m, nil
+		}
+		m.enterConfirmation()
+		return m, nil
+
+	case tea.KeyEnter:
+		if idx := m.tabBar.ActiveIndex(); idx == 0 || idx == 1 {
+			if !m.draft.HasPendingChanges() || m.activeTabCanConsumeEnter() {
+				m.infoMsg = ""
+				return m.forwardToActiveTab(km)
+			}
+			m.enterConfirmation()
+			return m, nil
+		}
+		if !m.draft.HasPendingChanges() {
+			m.infoMsg = "No staged changes to apply"
+			return m, nil
+		}
+		m.enterConfirmation()
+		return m, nil
+
+	case tea.KeyRunes:
+		switch string(km.Runes) {
+		case "P":
+			if m.eperm.Primary != nil && m.eperm.Primary.BlockedBy == "" && m.eperm.Primary.Kind == EPERMKindCapability {
+				if m.quickStageEPERMPath() {
+					return m, nil
+				}
+			}
+		case "C":
+			if m.hasActionableEPERM() {
+				return m, m.startCreateCapFromEPERM()
+			}
+		case "A":
+			if !m.draft.HasPendingChanges() {
+				m.infoMsg = "No staged changes to apply"
+				return m, nil
+			}
+			m.enterConfirmation()
+			return m, nil
+		case "h", "l":
+			if idx := m.tabBar.ActiveIndex(); idx == 2 || idx == 3 {
+				if string(km.Runes) == "h" {
+					m.prevTab()
+				} else {
+					m.nextTab()
+				}
+				return m, nil
+			}
+		case "q":
+			m.result = Result{Outcome: OutcomeClose}
+			return m, tea.Quit
+		case "1":
+			m.selectTab(0)
+			return m, nil
+		case "2":
+			m.selectTab(1)
+			return m, nil
+		case "3":
+			m.selectTab(2)
+			return m, nil
+		case "4":
+			m.selectTab(3)
+			return m, nil
+		}
+	default:
+	}
+
+	m.infoMsg = ""
+	return m.forwardToActiveTab(km)
+}
+
+func (m Model) handleConfirmKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.applying {
+		return m, nil
+	}
+	if km.Paste {
+		return m, nil
+	}
+	switch km.Type {
+	case tea.KeyCtrlC:
+		m.result = Result{Outcome: OutcomeClose}
+		return m, tea.Quit
+	case tea.KeyCtrlO:
+		if m.req.Deps.OpenDashboard != nil {
+			m.result = Result{Outcome: OutcomeOpenDashboard}
+			return m, tea.Quit
+		}
+		m.confirmErr = "Standalone dashboard unavailable in modal (run: aide config)"
+		return m, nil
+	case tea.KeyEsc:
+		m.confirming = false
+		m.confirmErr = ""
+		return m, nil
+	case tea.KeyEnter:
+		return m.startApplyValidation()
+	case tea.KeyUp, tea.KeyDown, tea.KeyPgUp, tea.KeyPgDown:
+		var cmd tea.Cmd
+		m.diffView, cmd = m.diffView.Update(km)
+		return m, cmd
+	case tea.KeyRunes:
+		switch string(km.Runes) {
+		case "n", "N":
+			m.confirming = false
+			m.confirmErr = ""
+			return m, nil
+		case "y", "Y":
+			return m.startApplyValidation()
+		case "s":
+			m.cycleConfirmScope()
+			return m, nil
+		case "j":
+			var cmd tea.Cmd
+			m.diffView, cmd = m.diffView.Update(tea.KeyMsg{Type: tea.KeyDown})
+			return m, cmd
+		case "k":
+			var cmd tea.Cmd
+			m.diffView, cmd = m.diffView.Update(tea.KeyMsg{Type: tea.KeyUp})
+			return m, cmd
+		}
+	default:
+	}
+	return m, nil
+}
+
+func (m *Model) cycleConfirmScope() {
+	if m.draft == nil {
+		return
+	}
+	var next session.Scope
+	switch m.draft.EffectiveScope() {
+	case session.ScopeSession, "":
+		next = session.ScopeProject
+	case session.ScopeProject:
+		next = session.ScopeProfile
+	case session.ScopeProfile:
+		next = session.ScopeSession
+	default:
+		next = session.ScopeSession
+	}
+	if err := m.draft.SetScope(next); err != nil {
+		// Profile scope rejects capability variants; skip to Session so 's' never stalls.
+		_ = m.draft.SetScope(session.ScopeSession)
+		m.confirmErr = err.Error()
+	} else {
+		m.confirmErr = ""
+	}
+	m.perm.Refresh()
+	m.diffView.SetLines(BuildChangeDiff(m.draft))
+}
+
+func confirmScopeLabel(scope session.Scope) string {
+	switch scope {
+	case session.ScopeProject:
+		return ".aide.yaml (project)"
+	case session.ScopeProfile:
+		return "Profile (global)"
+	case session.ScopeSession, "":
+		return "Session (this run only)"
+	default:
+		return string(scope)
+	}
+}
+
+func (m Model) startApplyValidation() (tea.Model, tea.Cmd) {
+	if !m.draft.HasPendingChanges() {
+		m.confirming = false
+		m.infoMsg = "No staged changes to apply"
+		return m, nil
+	}
+	m.applying = true
+	m.confirmErr = ""
+
+	draft := m.draft
+	validateApply := m.req.ValidateApply
+	validateRestart := m.req.Deps.ValidateRestart
+	cs := draft.ChangeSetPtr()
+
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if validateApply != nil {
+			return validateRestartDoneMsg{err: validateApply(ctx, draft)}
+		}
+		if cs != nil {
+			if err := cs.Validate(); err != nil {
+				return validateRestartDoneMsg{err: err}
+			}
+		}
+		if validateRestart != nil {
+			return validateRestartDoneMsg{err: validateRestart(ctx, cs)}
+		}
+		return validateRestartDoneMsg{}
+	}
+}
+
+func (m *Model) enterConfirmation() {
+	m.confirming = true
+	m.applying = false
+	m.confirmErr = ""
+	m.infoMsg = ""
+	m.resumePrev = BuildResumePreview(m.draft.Baseline, m.draft.ChangeSetPtr())
+	m.diffView.SetLines(BuildChangeDiff(m.draft))
+	m.syncSubSizes()
+}
+
+func (m Model) hasActionableEPERM() bool {
+	return m.eperm.Primary != nil &&
+		m.eperm.Primary.BlockedBy == "" &&
+		!m.eperm.IsAlreadyStagedWithRegistry(m.draft, m.registry)
+}
+
+func (m *Model) quickStageEPERMTab() bool {
+	if !m.hasActionableEPERM() {
+		return false
+	}
+	if ok, action := m.eperm.QuickStage(m.draft); ok {
+		m.perm.Refresh()
+		m.rt.Refresh()
+		m.infoMsg = "Quick-staged " + action + " (press Enter/A to apply)"
+		return true
+	}
+	return false
+}
+
+func (m *Model) quickStageEPERMPath() bool {
+	if m.eperm.Primary == nil || m.eperm.Primary.BlockedBy != "" {
+		return false
+	}
+	// If the user previously pressed Tab (+cap:<PrimaryCap>) and now presses P,
+	// switch from the broad capability grant to the narrower single-path grant.
+	if m.draft != nil && m.eperm.Primary.Kind == EPERMKindCapability && m.eperm.Primary.PrimaryCap != "" {
+		if slices.Contains(m.draft.ChangeSet.WithCaps, m.eperm.Primary.PrimaryCap) {
+			_ = m.draft.ToggleCapability(m.eperm.Primary.PrimaryCap)
+		}
+	}
+	if ok, action := m.eperm.QuickStagePath(m.draft); ok {
+		m.perm.Refresh()
+		m.rt.Refresh()
+		m.infoMsg = "Quick-staged " + action + " (press Enter/A to apply)"
+		return true
+	}
+	return false
+}
+
+func (m *Model) startCreateCapFromEPERM() tea.Cmd {
+	if m.eperm.Primary == nil {
+		return nil
+	}
+	m.selectTab(0)
+	m.perm.SelectSection("caps")
+	return m.perm.StartCreateCapFromEPERM(*m.eperm.Primary)
+}
+
+func (m *Model) selectTab(idx int) {
+	m.tabBar.Select(idx)
+	m.infoMsg = ""
+	m.refreshActiveTab()
+}
+
+func (m *Model) nextTab() {
+	m.tabBar.Next()
+	m.infoMsg = ""
+	m.refreshActiveTab()
+}
+
+func (m *Model) prevTab() {
+	m.tabBar.Prev()
+	m.infoMsg = ""
+	m.refreshActiveTab()
+}
+
+func (m Model) activeTabCanConsumeEnter() bool {
+	switch m.tabBar.ActiveIndex() {
+	case 0:
+		return m.perm.CanConsumeEnter()
+	case 1:
+		return m.rt.CanConsumeEnter()
+	default:
+		return false
+	}
+}
+
+func (m *Model) clearActiveTabFilter() bool {
+	switch m.tabBar.ActiveIndex() {
+	case 0:
+		return m.perm.ClearActiveFilter()
+	case 1:
+		return m.rt.ClearActiveFilter()
+	default:
+		return false
+	}
+}
+
+func (m *Model) refreshActiveTab() {
+	switch m.tabBar.ActiveIndex() {
+	case 0:
+		m.perm.Refresh()
+	case 1:
+		m.rt.Refresh()
+	default:
+	}
+}
+
+func (m Model) forwardToActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	switch m.tabBar.ActiveIndex() {
+	case 0:
+		m.perm, cmd = m.perm.Update(msg)
+	case 1:
+		m.rt, cmd = m.rt.Update(msg)
+	case 2:
+		m.usage, cmd = m.usage.Update(msg)
+	case 3:
+		m.sessions, cmd = m.sessions.Update(msg)
+	default:
+	}
+	return m, cmd
+}
+
+func (m Model) boxGeometry() (outerW, outerH, innerW, innerH int) {
+	w := max(m.width, 1)
+	h := max(m.height, 1)
+
+	frameW, frameH := m.theme.ModalBox.GetFrameSize()
+
+	switch {
+	case w >= 120:
+		outerW = min(w-6, 160)
+	case w >= 32:
+		outerW = w - 4
+	case w >= 24:
+		outerW = max(w-2, 1)
+	default:
+		outerW = w
+	}
+
+	switch {
+	case h >= 12:
+		outerH = min(h-2, 48)
+	default:
+		outerH = h
+	}
+
+	innerW = max(outerW-frameW, 1)
+	innerH = max(outerH-frameH, 1)
+	return outerW, outerH, innerW, innerH
+}
+
+func (m *Model) syncSubSizes() {
+	_, _, innerW, innerH := m.boxGeometry()
+	tabBodyH := max(innerH-2, 1) // reserve header + footer
+	wsMsg := tea.WindowSizeMsg{Width: innerW, Height: tabBodyH}
+	m.perm, _ = m.perm.Update(wsMsg)
+	m.rt, _ = m.rt.Update(wsMsg)
+	m.usage, _ = m.usage.Update(wsMsg)
+	m.sessions, _ = m.sessions.Update(wsMsg)
+
+	diffH := max(innerH-5, 2)
+	m.diffView.SetSize(innerW, diffH)
+}
+
+// View renders the centered modal card composited over the dimmed VT backdrop.
+func (m Model) View() string {
+	w := max(m.width, 1)
+	h := max(m.height, 1)
+	outerW, outerH, innerW, innerH := m.boxGeometry()
+
+	var boxLines []string
+	if m.confirming {
+		boxLines = m.buildConfirmLines(innerW, innerH)
+	} else {
+		boxLines = m.buildTabLines(innerW, innerH)
+	}
+
+	// Ensure every inner line fits innerW and total inner rows == innerH so
+	// switching tabs or sections never changes the modal's width or height.
+	if len(boxLines) > innerH {
+		boxLines = clampBoxLines(boxLines, innerH)
+	} else if len(boxLines) < innerH {
+		boxLines = padBoxLines(boxLines, innerH)
+	}
+	for i := range boxLines {
+		boxLines[i] = tui.Truncate(boxLines[i], innerW)
+	}
+
+	content := strings.Join(boxLines, "\n")
+
+	var card string
+	switch {
+	case outerW < 8 || outerH < 4:
+		card = content
+	case outerW >= 48 && outerH >= 6:
+		modalTitle := "aide session"
+		if m.draft != nil {
+			hName := nonEmptyStr(m.draft.EffectiveHarness(), "agent")
+			pName := nonEmptyStr(m.draft.Baseline.Profile, "default")
+			modalTitle = fmt.Sprintf("aide session • %s (%s)", hName, pName)
+		}
+		card = tui.RenderTitledBox(m.theme, modalTitle, content, outerW, innerH, true)
+	default:
+		borderW := m.theme.ModalBox.GetHorizontalBorderSize()
+		boxStyle := m.theme.ModalBox.Width(max(outerW-borderW, 1)).Height(innerH)
+		card = boxStyle.Render(content)
+	}
+
+	// Enforce hard bounds on rendered card against terminal dimensions.
+	cardLines := strings.Split(card, "\n")
+	if len(cardLines) > h {
+		cardLines = cardLines[:h]
+	}
+	for i := range cardLines {
+		cardLines[i] = tui.Truncate(cardLines[i], w)
+	}
+	card = strings.Join(cardLines, "\n")
+
+	out := compositeBackdrop(m.req.PlainBackdrop, card, w, h, m.theme)
+	if zone.DefaultManager != nil {
+		return zone.Scan(out)
+	}
+	return out
+}
+
+func (m Model) buildTabLines(innerW, innerH int) []string {
+	header := m.tabBar.View(innerW)
+	footer := m.renderFooter(innerW)
+
+	homeDir := ""
+	if m.draft != nil {
+		homeDir = m.draft.HomeDir
+	}
+	stagedAction, isStaged := m.eperm.StagedActionWithRegistry(m.draft, m.registry)
+	banner := m.eperm.RenderBannerWithZones(m.theme, innerW, isStaged, homeDir, m.zonePrefix, stagedAction)
+	var bannerLines []string
+	if banner != "" {
+		bannerLines = strings.Split(banner, "\n")
+	}
+
+	var infoLine string
+	if m.infoMsg != "" && innerH >= 6 {
+		infoLine = m.theme.StatusInfo.Render(tui.Truncate(m.infoMsg, innerW))
+	}
+
+	hasFooterDiv := innerH >= 16
+	reserved := 2 + len(bannerLines) // header + footer + banner
+	if hasFooterDiv {
+		reserved++
+	}
+	if infoLine != "" {
+		reserved++
+	}
+	bodyH := max(innerH-reserved, 1)
+
+	var body string
+	switch m.tabBar.ActiveIndex() {
+	case 0:
+		body = m.perm.View(innerW, bodyH)
+	case 1:
+		body = m.rt.View(innerW, bodyH)
+	case 2:
+		body = m.usage.View(innerW, bodyH)
+	case 3:
+		body = m.sessions.View(innerW, bodyH)
+	default:
+	}
+
+	lines := []string{header}
+	lines = append(lines, bannerLines...)
+	var bodyLines []string
+	if body != "" {
+		bodyLines = strings.Split(body, "\n")
+		if len(bodyLines) > bodyH {
+			bodyLines = bodyLines[:bodyH]
+		}
+	}
+	for len(bodyLines) < bodyH {
+		bodyLines = append(bodyLines, "")
+	}
+	lines = append(lines, bodyLines...)
+	if infoLine != "" {
+		lines = append(lines, infoLine)
+	}
+	if hasFooterDiv {
+		lines = append(lines, tui.RenderDivider(m.theme, innerW))
+	}
+	lines = append(lines, footer)
+	return lines
+}
+
+func (m Model) buildConfirmLines(innerW, innerH int) []string {
+	header := m.theme.Header.Render(tui.Truncate("Confirm Restart & Apply Changes", innerW))
+	scopeLine := m.theme.StatusInfo.Render(tui.Truncate("Apply scope: "+confirmScopeLabel(m.draft.EffectiveScope()), innerW))
+	var footer string
+	if m.applying {
+		footer = m.theme.KeyBadge.Render(tui.Truncate("Validating policy & config before restart...", innerW))
+	} else {
+		footer = tui.RenderKeyHints(m.theme, "y/Enter:confirm  s:scope  n/Esc:back  j/k:scroll", innerW)
+	}
+
+	var warnLines []string
+	if m.resumePrev.FreshConversation && m.resumePrev.Warning != "" {
+		warn := tui.Banner{
+			Level:   tui.BannerWarn,
+			Prefix:  "!",
+			Message: m.resumePrev.Warning,
+		}.Render(m.theme, innerW)
+		warnLines = strings.Split(warn, "\n")
+	}
+
+	var cmdLines []string
+	if m.resumePrev.Command != "" {
+		cmdStr := "Resume: " + m.resumePrev.Command
+		for _, wl := range tui.WrapText(cmdStr, innerW) {
+			cmdLines = append(cmdLines, m.theme.StatusInfo.Render(tui.Truncate(wl, innerW)))
+		}
+	}
+
+	var errLines []string
+	if m.confirmErr != "" {
+		eb := tui.Banner{
+			Level:   tui.BannerError,
+			Prefix:  "!",
+			Message: m.confirmErr,
+		}.Render(m.theme, innerW)
+		errLines = strings.Split(eb, "\n")
+	}
+
+	hasTopDiv := innerH >= 10
+	reserved := 3 + len(warnLines) + len(cmdLines) + len(errLines)
+	if hasTopDiv {
+		reserved++
+	}
+	diffH := max(innerH-reserved, 0)
+	var diffLines []string
+	if diffH > 0 {
+		dv := m.diffView
+		dv.SetSize(innerW, diffH)
+		diffLines = strings.Split(dv.View(), "\n")
+		if len(diffLines) > diffH {
+			diffLines = diffLines[:diffH]
+		}
+		for len(diffLines) < diffH {
+			diffLines = append(diffLines, "")
+		}
+	}
+
+	lines := []string{header, scopeLine}
+	if hasTopDiv {
+		lines = append(lines, tui.RenderDivider(m.theme, innerW))
+	}
+	lines = append(lines, warnLines...)
+	lines = append(lines, diffLines...)
+	lines = append(lines, cmdLines...)
+	lines = append(lines, errLines...)
+	lines = append(lines, footer)
+	return lines
+}
+
+func (m Model) renderFooter(innerW int) string {
+	stagedCount := m.draft.ChangeCount()
+	stagedLabel := fmt.Sprintf("%d staged", stagedCount)
+
+	if stagedCount > 0 {
+		stagedStyled := m.theme.StatusWarn.Render(stagedLabel)
+		markApply := func(label string) string {
+			rendered := m.theme.KeyBadge.Render(label)
+			if zone.DefaultManager != nil {
+				return zone.Mark(m.ApplyZoneID(), rendered)
+			}
+			return rendered
+		}
+		candidates := []string{
+			stagedStyled + "  " + markApply("[ Enter/A: Apply & Restart ]") + "  " + tui.RenderKeyHints(m.theme, "1-4:tab  ^O:ui  Esc:close", innerW),
+			stagedStyled + "  " + markApply("[ Enter/A: Apply ]") + "  " + tui.RenderKeyHints(m.theme, "Esc:close", innerW),
+			stagedStyled + " " + markApply("[Apply]") + " " + tui.RenderKeyHints(m.theme, "Esc", innerW),
+		}
+		for _, cand := range candidates {
+			if lipgloss.Width(cand) <= innerW {
+				return cand
+			}
+		}
+		return tui.Truncate(stagedLabel+" "+markApply("[Apply]"), innerW)
+	}
+
+	var hints string
+	switch {
+	case innerW >= 72:
+		hints = "Enter:select  Tab:quick/next  1-4:tabs  ^O:ui  Esc:close"
+	case innerW >= 50:
+		hints = "Enter:select  1-4:tab  ^O:ui  Esc:close"
+	default:
+		hints = "Ret:sel Esc:exit"
+	}
+
+	stagedStyled := m.theme.Muted.Render(stagedLabel)
+	availW := max(innerW-lipgloss.Width(stagedLabel)-2, 1)
+	full := stagedStyled + "  " + tui.RenderKeyHints(m.theme, hints, availW)
+	if lipgloss.Width(full) <= innerW {
+		return full
+	}
+	return tui.Truncate(stagedLabel+" "+hints, innerW)
+}
+
+func clampBoxLines(lines []string, maxRows int) []string {
+	if maxRows <= 0 {
+		return nil
+	}
+	if len(lines) <= maxRows {
+		return lines
+	}
+	if maxRows == 1 {
+		return []string{lines[len(lines)-1]}
+	}
+	if maxRows == 2 {
+		return []string{lines[0], lines[len(lines)-1]}
+	}
+	out := make([]string, 0, maxRows)
+	out = append(out, lines[:maxRows-1]...)
+	out = append(out, lines[len(lines)-1])
+	return out
+}
+
+func padBoxLines(lines []string, targetRows int) []string {
+	if targetRows <= 0 || len(lines) >= targetRows {
+		return lines
+	}
+	if len(lines) == 0 {
+		return make([]string, targetRows)
+	}
+	out := make([]string, 0, targetRows)
+	out = append(out, lines[:len(lines)-1]...)
+	for len(out) < targetRows-1 {
+		out = append(out, "")
+	}
+	out = append(out, lines[len(lines)-1])
+	return out
+}
+
+func compositeBackdrop(plainBackdrop, card string, width, height int, theme tui.Theme) string {
+	if strings.TrimSpace(plainBackdrop) == "" {
+		return theme.Renderer.Place(width, height, lipgloss.Center, lipgloss.Center, card)
+	}
+
+	cardLines := strings.Split(card, "\n")
+	cardH := len(cardLines)
+	cardW := lipgloss.Width(card)
+	startY := max((height-cardH)/2, 0)
+	startX := max((width-cardW)/2, 0)
+
+	norm := strings.ReplaceAll(plainBackdrop, "\r\n", "\n")
+	bgLines := strings.Split(norm, "\n")
+	for len(bgLines) > 0 && bgLines[len(bgLines)-1] == "" {
+		bgLines = bgLines[:len(bgLines)-1]
+	}
+	if len(bgLines) > height {
+		bgLines = bgLines[len(bgLines)-height:]
+	}
+
+	out := make([]string, height)
+	for y := range height {
+		bg := ""
+		if y < len(bgLines) {
+			bg = sanitizePlainBackdropLine(bgLines[y])
+		}
+		if y < startY || y >= startY+cardH {
+			row := theme.Backdrop.Render(slicePlainCols(bg, 0, width))
+			out[y] = tui.Truncate(row, width)
+			continue
+		}
+		fg := cardLines[y-startY]
+		fgW := lipgloss.Width(fg)
+		left := slicePlainCols(bg, 0, startX)
+		rightStart := startX + fgW
+		right := ""
+		if rightStart < width {
+			right = slicePlainCols(bg, rightStart, width)
+		}
+		row := fg
+		if left != "" {
+			row = theme.Backdrop.Render(left) + row
+		}
+		if right != "" {
+			row += theme.Backdrop.Render(right)
+		}
+		out[y] = tui.Truncate(row, width)
+	}
+	return strings.Join(out, "\n")
+}
+
+func sanitizePlainBackdropLine(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\t':
+			b.WriteByte(' ')
+		case unicode.IsControl(r):
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// slicePlainCols extracts plain-text columns [startCol, endCol), space-padding
+// to endCol-startCol display columns without splitting multi-byte or wide runes.
+func slicePlainCols(s string, startCol, endCol int) string {
+	if endCol <= startCol {
+		return ""
+	}
+	targetW := endCol - startCol
+	var b strings.Builder
+	b.Grow(targetW)
+	col := 0
+	written := 0
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		rw := 1
+		if r < 0x20 || r > 0x7E {
+			rw = lipgloss.Width(string(r))
+		}
+		if rw <= 0 {
+			continue
+		}
+		nextCol := col + rw
+		if nextCol <= startCol {
+			col = nextCol
+			continue
+		}
+		if col < startCol && nextCol > startCol {
+			// Wide rune straddles startCol: pad the overlapping columns with spaces.
+			pad := min(nextCol-startCol, targetW-written)
+			b.WriteString(strings.Repeat(" ", pad))
+			written += pad
+			col = nextCol
+			continue
+		}
+		if written+rw > targetW {
+			break
+		}
+		b.WriteRune(r)
+		written += rw
+		col = nextCol
+		if written >= targetW {
+			break
+		}
+	}
+	if written < targetW {
+		b.WriteString(strings.Repeat(" ", targetW-written))
+	}
+	return b.String()
+}
+
+func isControlKey(kt tea.KeyType, b byte) bool {
+	return kt >= 0x01 && kt <= 0x1f && byte(kt) == b // #nosec G115 -- KeyType bounded to 0x01..0x1f
+}

@@ -1,0 +1,674 @@
+package modal
+
+import (
+	"cmp"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/tui"
+	zone "github.com/lrstanley/bubblezone"
+)
+
+// DefaultEPERMScanLines is the maximum number of trailing VT plain-text
+// lines inspected for permission-denied errors.
+const DefaultEPERMScanLines = 60
+
+// EPERMKind classifies whether a detected permission error maps to a built-in
+// capability or requires a direct path grant.
+type EPERMKind string
+
+const (
+	// EPERMKindCapability indicates at least one capability matches the denied path.
+	EPERMKindCapability EPERMKind = "capability"
+	// EPERMKindPath indicates no capability matched and a direct path grant is suggested.
+	EPERMKindPath EPERMKind = "path"
+)
+
+// EPERMSuggestion describes one permission-denied path extracted from VT output.
+type EPERMSuggestion struct {
+	Kind         EPERMKind
+	RawLine      string
+	Path         string
+	GrantPath    string
+	Write        bool
+	Capabilities []string
+	PrimaryCap   string
+	BlockedBy    string
+}
+
+// EPERMScanResult holds all suggestions found in the trailing VT window and
+// the top actionable suggestion (excluding never_allow-blocked paths).
+type EPERMScanResult struct {
+	Suggestions []EPERMSuggestion
+	Primary     *EPERMSuggestion
+}
+
+var (
+	epermLineRE = regexp.MustCompile(`(?i)\b(eperm|eacces|erofs)\b|operation not permitted|permission denied|read-only file system|access denied|sandbox:.*deny`)
+	quotedRE    = regexp.MustCompile(`['"](~?/[^'"]+)['"]`)
+	verbPathRE  = regexp.MustCompile(`(?i)\b(?:open|write|stat|read|mkdir|unlink|chmod|access)\s+(~?/[^\s:'",;)]+)`)
+	colonPathRE = regexp.MustCompile(`:\s*(~?/[^\s:'",;)]+)`)
+	spacePathRE = regexp.MustCompile(`\s+(~?/[^\s:'",;)]+)`)
+)
+
+// ScanEPERM scans at most maxLines (default 60) trailing lines of plainVT for
+// permission-denied errors, extracts paths, maps them via capability.SuggestForPath
+// semantics, and falls back to direct path grants while honoring neverAllow.
+func ScanEPERM(
+	plainVT string,
+	maxLines int,
+	registry map[string]capability.Capability,
+	activeCaps map[string]bool,
+	neverAllow []string,
+	homeDir string,
+) EPERMScanResult {
+	return ScanEPERMWithVars(plainVT, maxLines, registry, activeCaps, neverAllow, session.PathVars{Home: homeDir})
+}
+
+// ScanEPERMWithVars scans trailing lines of plainVT like ScanEPERM while
+// expanding template variables in vars when matching neverAllow.
+func ScanEPERMWithVars(
+	plainVT string,
+	maxLines int,
+	registry map[string]capability.Capability,
+	activeCaps map[string]bool,
+	neverAllow []string,
+	vars session.PathVars,
+) EPERMScanResult {
+	if strings.TrimSpace(plainVT) == "" {
+		return EPERMScanResult{}
+	}
+	if maxLines <= 0 {
+		maxLines = DefaultEPERMScanLines
+	}
+	if vars.Home == "" {
+		vars.Home, _ = os.UserHomeDir()
+	}
+	homeDir := vars.Home
+	if len(registry) == 0 {
+		registry = capability.Builtins()
+	}
+
+	norm := strings.ReplaceAll(plainVT, "\r\n", "\n")
+	lines := strings.Split(norm, "\n")
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+
+	var out EPERMScanResult
+	seen := make(map[string]bool)
+
+	// Scan bottom-up so the most recent error becomes Primary.
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || !epermLineRE.MatchString(line) {
+			continue
+		}
+		rawPath := extractEPERMPath(line)
+		if rawPath == "" {
+			continue
+		}
+		cleanPath := normalizeEPERMPath(rawPath, homeDir)
+		if cleanPath == "" || seen[cleanPath] {
+			continue
+		}
+		seen[cleanPath] = true
+
+		sugg := EPERMSuggestion{
+			RawLine:   line,
+			Path:      cleanPath,
+			GrantPath: inferGrantPath(cleanPath),
+			Write:     isWriteDeniedLine(line),
+		}
+
+		matchedCaps := matchCapabilitiesForPath(cleanPath, registry, activeCaps, homeDir)
+		if len(matchedCaps) > 0 {
+			sugg.Kind = EPERMKindCapability
+			sugg.Capabilities = matchedCaps
+			sugg.PrimaryCap = matchedCaps[0]
+		} else {
+			sugg.Kind = EPERMKindPath
+		}
+
+		checkPath := cleanPath
+		if sugg.GrantPath != "" {
+			checkPath = sugg.GrantPath
+		}
+		if session.MatchesNeverAllowWithVars(cleanPath, neverAllow, vars) ||
+			session.MatchesNeverAllowWithVars(checkPath, neverAllow, vars) {
+			sugg.BlockedBy = "never_allow"
+		} else if session.CheckControlPlanePath(cleanPath, true, vars) != nil ||
+			session.CheckControlPlanePath(checkPath, true, vars) != nil {
+			// Check with write=true: control-plane paths that are read-allowed by
+			// default (e.g. ~/.config/aide/config.yaml) still fail EPERM on write
+			// even when the log line ("open ...: operation not permitted") lacks
+			// an explicit write keyword.
+			sugg.BlockedBy = "aide-control (immutable guard)"
+		}
+
+		out.Suggestions = append(out.Suggestions, sugg)
+		if out.Primary == nil && sugg.BlockedBy == "" {
+			cp := sugg
+			out.Primary = &cp
+		}
+	}
+
+	return out
+}
+
+func extractEPERMPath(line string) string {
+	for _, re := range []*regexp.Regexp{quotedRE, verbPathRE, colonPathRE, spacePathRE} {
+		if m := re.FindStringSubmatch(line); len(m) > 1 {
+			p := strings.TrimRight(m[1], ":,.'\")")
+			if p != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func normalizeEPERMPath(raw, homeDir string) string {
+	expanded := homepath.Expand(raw, homeDir)
+	if expanded == "" {
+		return ""
+	}
+	return filepath.Clean(expanded)
+}
+
+func isWriteDeniedLine(line string) bool {
+	low := strings.ToLower(line)
+	for _, kw := range []string{
+		"write ",
+		"read-only file system",
+		"erofs",
+		"mkdir",
+		"unlink",
+		"create",
+		"chmod",
+		"o_wronly",
+		"o_rdwr",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func inferGrantPath(cleanPath string) string {
+	if info, err := os.Stat(cleanPath); err == nil {
+		if !info.IsDir() {
+			return filepath.Dir(cleanPath)
+		}
+		return cleanPath
+	}
+	base := filepath.Base(cleanPath)
+	if filepath.Ext(base) != "" {
+		return filepath.Dir(cleanPath)
+	}
+	return cleanPath
+}
+
+type capMatch struct {
+	name      string
+	prefixLen int
+}
+
+func matchCapabilitiesForPath(
+	cleanPath string,
+	registry map[string]capability.Capability,
+	activeCaps map[string]bool,
+	homeDir string,
+) []string {
+	var matches []capMatch
+	for name, capDef := range registry {
+		if activeCaps[name] {
+			continue
+		}
+		bestLen := longestMatchingPrefixLen(cleanPath, capDef.Readable, homeDir)
+		if wLen := longestMatchingPrefixLen(cleanPath, capDef.Writable, homeDir); wLen > bestLen {
+			bestLen = wLen
+		}
+		if bestLen > 0 {
+			matches = append(matches, capMatch{name: name, prefixLen: bestLen})
+		}
+	}
+
+	if len(matches) == 0 {
+		return nil
+	}
+
+	slices.SortFunc(matches, func(a, b capMatch) int {
+		if c := cmp.Compare(b.prefixLen, a.prefixLen); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.name, b.name)
+	})
+	out := make([]string, len(matches))
+	for i, m := range matches {
+		out[i] = m.name
+	}
+	return out
+}
+
+func longestMatchingPrefixLen(cleanPath string, paths []string, homeDir string) int {
+	best := 0
+	sep := string(filepath.Separator)
+	for _, p := range paths {
+		rawExp := homepath.Expand(p, homeDir)
+		if rawExp == "" {
+			continue
+		}
+		expanded := filepath.Clean(rawExp)
+		matched := false
+		if expanded == sep {
+			matched = strings.HasPrefix(cleanPath, sep)
+		} else {
+			matched = cleanPath == expanded || strings.HasPrefix(cleanPath, expanded+sep)
+		}
+		if matched && len(expanded) > best {
+			best = len(expanded)
+		}
+	}
+	return best
+}
+
+// SuggestCapabilityName derives a clean capability slug from filepath.Base(grantPath),
+// stripping leading dots, lowercasing, and avoiding collisions in registry.
+func SuggestCapabilityName(grantPath string, registry map[string]capability.Capability) string {
+	trimmed := strings.TrimSpace(grantPath)
+	base := filepath.Base(trimmed)
+	var slug string
+	if trimmed == "" || base == "" || base == "." || base == string(filepath.Separator) || base == "/" {
+		slug = "custom-path"
+	} else {
+		base = strings.TrimLeft(base, ".")
+		var b strings.Builder
+		b.Grow(len(base))
+		prevDash := false
+		for _, r := range strings.ToLower(base) {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				b.WriteRune(r)
+				prevDash = false
+			} else if !prevDash {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		}
+		slug = strings.Trim(b.String(), "-")
+		if slug == "" {
+			slug = "custom-path"
+		}
+	}
+
+	if _, exists := registry[slug]; !exists {
+		return slug
+	}
+	cand := slug + "-custom"
+	for n := 2; ; n++ {
+		if _, taken := registry[cand]; !taken {
+			return cand
+		}
+		cand = fmt.Sprintf("%s-custom-%d", slug, n)
+	}
+}
+
+// IsAlreadyStaged reports whether the Primary suggestion is already reflected
+// in draft (matching QuickStage idempotency).
+func (r EPERMScanResult) IsAlreadyStaged(draft *DraftState) bool {
+	return r.IsAlreadyStagedWithRegistry(draft, nil)
+}
+
+// StagedActionWithRegistry reports the actual staged action (e.g. "+cap:ssh"
+// or "+read:~/.ssh/id_ed25519") that currently satisfies the Primary EPERM
+// suggestion in draft, or ("", false) when not staged.
+func (r EPERMScanResult) StagedActionWithRegistry(draft *DraftState, registry map[string]capability.Capability) (string, bool) {
+	if draft == nil || r.Primary == nil || r.Primary.BlockedBy != "" {
+		return "", false
+	}
+	p := r.Primary
+	if p.Kind == EPERMKindCapability && p.PrimaryCap != "" && draft.IsCapabilityEffective(p.PrimaryCap) {
+		return "+cap:" + p.PrimaryCap, true
+	}
+
+	homeDir := draft.HomeDir
+	targets := nonEmptyTargets(p.GrantPath, p.Path)
+	if len(targets) == 0 {
+		return "", false
+	}
+	tilde := func(path string) string {
+		if path == "" {
+			return ""
+		}
+		return homepath.Tilde(path, homeDir)
+	}
+	grantPath := p.GrantPath
+	if grantPath == "" {
+		grantPath = p.Path
+	}
+	if p.Write {
+		if anyTargetCovered(targets, draft.ChangeSet.ExtraWritable, homeDir) {
+			return "+write:" + tilde(grantPath), true
+		}
+	} else {
+		if anyTargetCovered(targets, draft.ChangeSet.ExtraWritable, homeDir) {
+			return "+write:" + tilde(grantPath), true
+		}
+		if anyTargetCovered(targets, draft.ChangeSet.ExtraReadable, homeDir) {
+			return "+read:" + tilde(grantPath), true
+		}
+	}
+
+	for _, capName := range draft.ChangeSet.WithCaps {
+		readable, writable, ok := lookupCapPaths(capName, registry, draft.Inspect)
+		if !ok {
+			continue
+		}
+		if p.Write {
+			if anyTargetCovered(targets, writable, homeDir) {
+				return "+cap:" + capName, true
+			}
+		} else {
+			if anyTargetCovered(targets, readable, homeDir) ||
+				anyTargetCovered(targets, writable, homeDir) {
+				return "+cap:" + capName, true
+			}
+		}
+	}
+	return "", false
+}
+
+// IsAlreadyStagedWithRegistry reports whether the Primary suggestion is already
+// satisfied by draft's staged capabilities (evaluated against registry) or
+// staged extra paths.
+func (r EPERMScanResult) IsAlreadyStagedWithRegistry(draft *DraftState, registry map[string]capability.Capability) bool {
+	_, ok := r.StagedActionWithRegistry(draft, registry)
+	return ok
+}
+
+func nonEmptyTargets(a, b string) []string {
+	var out []string
+	if a != "" {
+		out = append(out, filepath.Clean(a))
+	}
+	if b != "" {
+		cb := filepath.Clean(b)
+		if !slices.Contains(out, cb) {
+			out = append(out, cb)
+		}
+	}
+	return out
+}
+
+func anyTargetCovered(targets, paths []string, homeDir string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	for _, t := range targets {
+		if longestMatchingPrefixLen(t, paths, homeDir) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func lookupCapPaths(capName string, registry map[string]capability.Capability, inspect *sessionctl.InspectResponse) (readable, writable []string, ok bool) {
+	if c, found := registry[capName]; found {
+		return c.Readable, c.Writable, true
+	}
+	if inspect != nil {
+		for _, c := range inspect.Available.Capabilities {
+			if c.Name == capName {
+				return c.ReadablePaths, c.WritablePaths, true
+			}
+		}
+		for _, c := range inspect.Effective.ActiveCaps {
+			if c.Name == capName {
+				return c.ReadablePaths, c.WritablePaths, true
+			}
+		}
+	}
+	if c, found := capability.Builtins()[capName]; found {
+		return c.Readable, c.Writable, true
+	}
+	return nil, nil, false
+}
+
+// QuickStage stages the Primary suggestion onto draft idempotently without
+// triggering a restart. Returns true and a short action description if staged.
+func (r EPERMScanResult) QuickStage(draft *DraftState) (bool, string) {
+	if draft == nil || r.Primary == nil || r.Primary.BlockedBy != "" {
+		return false, ""
+	}
+	p := r.Primary
+	if p.Kind == EPERMKindCapability && p.PrimaryCap != "" {
+		if draft.IsCapabilityEffective(p.PrimaryCap) {
+			return false, ""
+		}
+		if err := draft.AddCapability(p.PrimaryCap); err != nil {
+			return false, ""
+		}
+		return true, "+cap:" + p.PrimaryCap
+	}
+	if p.Kind == EPERMKindPath && p.GrantPath != "" {
+		return r.QuickStagePath(draft)
+	}
+	return false, ""
+}
+
+// QuickStagePath stages the Primary suggestion's GrantPath directly as a read
+// or write path rule idempotently, even when a capability also matched.
+func (r EPERMScanResult) QuickStagePath(draft *DraftState) (bool, string) {
+	if draft == nil || r.Primary == nil || r.Primary.BlockedBy != "" || r.Primary.GrantPath == "" {
+		return false, ""
+	}
+	p := r.Primary
+	kind := PathKindRead
+	tag := "+read:"
+	if p.Write {
+		kind = PathKindWrite
+		tag = "+write:"
+		if slices.Contains(draft.ChangeSet.ExtraWritable, p.GrantPath) {
+			return false, ""
+		}
+	} else if slices.Contains(draft.ChangeSet.ExtraReadable, p.GrantPath) ||
+		slices.Contains(draft.ChangeSet.ExtraWritable, p.GrantPath) {
+		return false, ""
+	}
+	if err := draft.AddPath(kind, p.GrantPath); err != nil {
+		return false, ""
+	}
+	return true, tag + p.GrantPath
+}
+
+// RenderBanner renders the smart EPERM quick-stage banner (or never_allow warning)
+// cleanly within width columns. Returns "" when no EPERM suggestions exist.
+func (r EPERMScanResult) RenderBanner(theme tui.Theme, width int, alreadyStaged bool) string {
+	return r.RenderBannerWithZones(theme, width, alreadyStaged, "", "")
+}
+
+// RenderBannerWithZones renders the guided EPERM permission suggestion card with
+// optional tilde path collapsing and clickable bubblezone markers for actions.
+func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alreadyStaged bool, homeDir, zonePrefix string, stagedActionOverride ...string) string {
+	if len(r.Suggestions) == 0 {
+		return ""
+	}
+	tilde := func(p string) string {
+		if p == "" {
+			return ""
+		}
+		return homepath.Tilde(p, homeDir)
+	}
+	if r.Primary == nil {
+		blocked := r.Suggestions[0]
+		return tui.Banner{
+			Level:   tui.BannerWarn,
+			Prefix:  "!",
+			Message: fmt.Sprintf("Blocked by %s: %s (cannot be granted inside sandbox; edit on host)", blocked.BlockedBy, tilde(blocked.Path)),
+		}.Render(theme, width)
+	}
+
+	p := r.Primary
+	tildePath := tilde(p.Path)
+	grantPath := p.GrantPath
+	if grantPath == "" {
+		grantPath = p.Path
+	}
+	tildeGrantPath := tilde(grantPath)
+
+	if alreadyStaged {
+		var action string
+		switch {
+		case len(stagedActionOverride) > 0 && stagedActionOverride[0] != "":
+			action = stagedActionOverride[0]
+		case p.Kind == EPERMKindCapability:
+			action = "+cap:" + p.PrimaryCap
+		default:
+			mode := "+read:"
+			if p.Write {
+				mode = "+write:"
+			}
+			action = mode + tildeGrantPath
+		}
+		maxW := max(width, 20)
+		msg := fmt.Sprintf("* EPERM (%s): staged %s — press Enter/A to apply & restart", tildePath, action)
+		wrapped := tui.WrapText(msg, maxW)
+		out := make([]string, 0, len(wrapped))
+		for _, line := range wrapped {
+			out = append(out, theme.StatusOK.Render(line))
+		}
+		return strings.Join(out, "\n")
+	}
+
+	maxW := max(width, 20)
+	modeLabel := "read"
+	if p.Write {
+		modeLabel = "write"
+	}
+	alertStyle := theme.StatusWarn
+	if p.Write {
+		alertStyle = theme.StatusErr
+	}
+	msgText := fmt.Sprintf("! Permission denied (%s): %s", modeLabel, tildePath)
+	if p.Kind == EPERMKindCapability && len(p.Capabilities) > 1 {
+		msgText += fmt.Sprintf(" (caps: %s)", strings.Join(p.Capabilities, ", "))
+	}
+
+	if maxW >= 54 {
+		innerW := maxW - 4
+		msgWrapped := tui.WrapText(msgText, innerW)
+		bodyLines := make([]string, 0, len(msgWrapped)+2)
+		for _, line := range msgWrapped {
+			bodyLines = append(bodyLines, alertStyle.Render(line))
+		}
+
+		markBadge := func(suffix, label string, primary bool) string {
+			var rendered string
+			if !theme.NoColor {
+				pillText := " " + tui.Truncate(label, max(innerW-2, 1)) + " "
+				if primary {
+					rendered = theme.PillWarn.Render(pillText)
+				} else {
+					rendered = theme.PillAccent.Render(pillText)
+				}
+			} else {
+				rendered = theme.KeyBadge.Render(tui.Truncate(label, innerW))
+			}
+			if zone.DefaultManager != nil && zonePrefix != "" {
+				return zone.Mark(zonePrefix+suffix, rendered)
+			}
+			return rendered
+		}
+
+		var badges []string
+		if p.Kind == EPERMKindCapability {
+			badges = []string{
+				markBadge("eperm-tab", fmt.Sprintf("[Tab] Enable '%s' cap", p.PrimaryCap), true),
+				markBadge("eperm-path", fmt.Sprintf("[P] Allow %s %s", modeLabel, tildeGrantPath), false),
+				markBadge("eperm-cap", "[C] New custom cap", false),
+			}
+		} else {
+			badges = []string{
+				markBadge("eperm-tab", fmt.Sprintf("[Tab] Allow %s %s", modeLabel, tildeGrantPath), true),
+				markBadge("eperm-cap", "[C] Save as custom capability", false),
+			}
+		}
+
+		cur := ""
+		for _, b := range badges {
+			bw := lipgloss.Width(b)
+			switch {
+			case cur == "":
+				cur = b
+			case lipgloss.Width(cur)+2+bw <= innerW:
+				cur += "  " + b
+			default:
+				bodyLines = append(bodyLines, cur)
+				cur = b
+			}
+		}
+		if cur != "" {
+			bodyLines = append(bodyLines, cur)
+		}
+		return tui.RenderCalloutBox(theme, "⚠ Sandbox Permission Denied ("+modeLabel+")", bodyLines, maxW, alertStyle)
+	}
+
+	msgWrapped := tui.WrapText(msgText, maxW)
+	lines := make([]string, 0, len(msgWrapped)+2)
+	for _, line := range msgWrapped {
+		lines = append(lines, alertStyle.Render(line))
+	}
+
+	markBadge := func(suffix, label string) string {
+		rendered := theme.KeyBadge.Render(tui.Truncate(label, maxW))
+		if zone.DefaultManager != nil && zonePrefix != "" {
+			return zone.Mark(zonePrefix+suffix, rendered)
+		}
+		return rendered
+	}
+
+	var badges []string
+	if p.Kind == EPERMKindCapability {
+		badges = []string{
+			markBadge("eperm-tab", fmt.Sprintf("[Tab] Enable '%s' cap", p.PrimaryCap)),
+			markBadge("eperm-path", fmt.Sprintf("[P] Allow %s %s", modeLabel, tildeGrantPath)),
+			markBadge("eperm-cap", "[C] New custom cap"),
+		}
+	} else {
+		badges = []string{
+			markBadge("eperm-tab", fmt.Sprintf("[Tab] Allow %s %s", modeLabel, tildeGrantPath)),
+			markBadge("eperm-cap", "[C] Save as custom capability"),
+		}
+	}
+
+	cur := ""
+	for _, b := range badges {
+		bw := lipgloss.Width(b)
+		switch {
+		case cur == "":
+			cur = b
+		case lipgloss.Width(cur)+2+bw <= maxW:
+			cur += "  " + b
+		default:
+			lines = append(lines, cur)
+			cur = b
+		}
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return strings.Join(lines, "\n")
+}

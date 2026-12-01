@@ -1,0 +1,1111 @@
+package modal_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/modal"
+	zone "github.com/lrstanley/bubblezone"
+)
+
+var modalSGRColorRE = regexp.MustCompile(`\x1b\[[0-9;]*(?:3[0-7]|4[0-7]|9[0-7]|10[0-7]|(?:38|48);[0-9;]+)m`)
+var modalANSIRE = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+
+func stripModalANSI(s string) string {
+	return modalANSIRE.ReplaceAllString(s, "")
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func mustModel(t *testing.T, tm tea.Model) modal.Model {
+	t.Helper()
+	m, ok := tm.(modal.Model)
+	if !ok {
+		t.Fatalf("expected modal.Model, got %T", tm)
+	}
+	return m
+}
+
+func testModalRequest(home string) modal.Request {
+	st := session.State{
+		AideSessionID:    "sess-123",
+		Profile:          "default",
+		Harness:          "claude",
+		HarnessSessionID: "claude-abc",
+		Gateway:          "gw-a",
+	}
+	insp := modal.NewInspectFromSessionState(st)
+	insp.Available.Gateways = []sessionctl.GatewaySummary{
+		{Name: "gw-a", Kind: "gateway", Harnesses: []string{"claude"}},
+		{Name: "gw-b", Kind: "gateway", Harnesses: []string{"claude", "codex"}},
+	}
+	insp.Available.Harnesses = []string{"claude", "codex", "gemini"}
+	return modal.Request{
+		PlainBackdrop:      "BACKDROP_ROW_1\nBACKDROP_ROW_2\nEPERM: " + filepath.Join(home, ".ssh", "id_ed25519"),
+		Cols:               80,
+		Rows:               24,
+		Hotkey:             0x1D,
+		SessionState:       st,
+		CapabilityRegistry: capability.Builtins(),
+		Deps: modal.Deps{
+			Inspect: &insp,
+			HomeDir: home,
+			HostPID: 4242,
+		},
+	}
+}
+
+func TestModalViewLayout40x12AndNarrowNoOverflow(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+
+	home := t.TempDir()
+	req := testModalRequest(home)
+	req.PlainBackdrop = strings.Repeat("BG_ALPHA_WIDE_日本語_1234567890_BACKDROP\n", 14)
+
+	for _, sz := range [][2]int{{40, 12}, {18, 8}, {100, 30}} {
+		req.Cols, req.Rows = sz[0], sz[1]
+		m := modal.NewModel(req)
+		view := m.View()
+		lines := strings.Split(view, "\n")
+		if len(lines) > sz[1] {
+			t.Fatalf("size %dx%d: rendered %d rows (> %d)", sz[0], sz[1], len(lines), sz[1])
+		}
+		for i, line := range lines {
+			if w := lipgloss.Width(line); w > sz[0] {
+				t.Fatalf("size %dx%d row %d: width=%d (> %d): %q", sz[0], sz[1], i, w, sz[0], line)
+			}
+		}
+		if sz[0] >= 40 {
+			if !strings.Contains(view, "0 staged") {
+				t.Fatalf("size %dx%d: footer missing '0 staged':\n%s", sz[0], sz[1], view)
+			}
+			if !strings.Contains(view, "BG_ALPHA") {
+				t.Fatalf("size %dx%d: expected dimmed VT backdrop preserved around modal:\n%s", sz[0], sz[1], view)
+			}
+			if !modalSGRColorRE.MatchString(view) {
+				t.Fatalf("size %dx%d: expected real ANSI colors when NO_COLOR is unset", sz[0], sz[1])
+			}
+		}
+	}
+}
+
+func TestModalNoColorStripsAllSGRColors(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	req := testModalRequest(t.TempDir())
+	var out bytes.Buffer
+	req.Output = &out
+
+	m := modal.NewModel(req)
+	view := m.View()
+	if modalSGRColorRE.MatchString(view) {
+		t.Fatalf("NO_COLOR=1 modal emitted SGR color codes:\n%q", view)
+	}
+	if !strings.Contains(view, "Permissions") || !strings.Contains(view, "0 staged") {
+		t.Fatalf("unexpected NO_COLOR view:\n%s", view)
+	}
+
+	var tm tea.Model = m
+	for _, key := range []rune{'2', '3', '4'} {
+		tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{key}})
+		tabView := mustModel(t, tm).View()
+		if modalSGRColorRE.MatchString(tabView) {
+			t.Fatalf("NO_COLOR=1 modal tab %c emitted SGR color codes:\n%q", key, tabView)
+		}
+	}
+}
+
+func TestModalEPERMQuickStageAndTabRefresh(t *testing.T) {
+	t.Parallel()
+	req := testModalRequest(t.TempDir())
+	m := modal.NewModel(req)
+
+	if m.EPERMResult().Primary == nil || m.EPERMResult().Primary.PrimaryCap != "ssh" {
+		t.Fatalf("expected ssh EPERM suggestion, got %+v", m.EPERMResult())
+	}
+
+	// First Tab quick-stages ssh without exiting or advancing tabs.
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if cmd != nil {
+		t.Fatal("quick-stage Tab must not quit modal")
+	}
+	m2 := mustModel(t, next)
+	if m2.ActiveTabIndex() != 0 {
+		t.Fatalf("expected to stay on Tab 0 after quick-stage, got %d", m2.ActiveTabIndex())
+	}
+	if m2.Draft().ChangeCount() != 1 || !m2.Draft().IsCapabilityEffective("ssh") {
+		t.Fatalf("expected ssh quick-staged, count=%d", m2.Draft().ChangeCount())
+	}
+	if !strings.Contains(m2.View(), "1 staged") {
+		t.Fatalf("expected footer '1 staged':\n%s", m2.View())
+	}
+
+	// Second Tab advances to Tab 2 since EPERM is already staged.
+	next3, _ := m2.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m3 := mustModel(t, next3)
+	if m3.ActiveTabIndex() != 1 {
+		t.Fatalf("expected second Tab to switch to Tab 1, got %d", m3.ActiveTabIndex())
+	}
+
+	// Numeric shortcuts 1..4 switch tabs.
+	next4, _ := m3.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	if mustModel(t, next4).ActiveTabIndex() != 3 {
+		t.Fatalf("key '4' did not switch to Tab 3")
+	}
+}
+
+func TestModalPreStagedFooterAndZeroChangeEnterNoRestart(t *testing.T) {
+	t.Parallel()
+	req := testModalRequest(t.TempDir())
+	mZero := modal.NewModel(req)
+
+	// Enter with 0 staged changes must NOT enter confirm or quit.
+	next, cmd := mZero.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil {
+		t.Fatal("Enter with 0 staged changes must not emit quit cmd")
+	}
+	if mustModel(t, next).Confirming() {
+		t.Fatal("Enter with 0 staged changes must not enter confirmation screen")
+	}
+
+	// Pre-staged ChangeSet shows count immediately and enters confirm on Enter.
+	req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}, Gateway: "gw-b"}
+	mStaged := modal.NewModel(req)
+	if got := mStaged.Draft().ChangeCount(); got != 2 {
+		t.Fatalf("pre-staged ChangeCount = %d, want 2", got)
+	}
+	if !strings.Contains(mStaged.View(), "2 staged") {
+		t.Fatalf("expected '2 staged' in footer:\n%s", mStaged.View())
+	}
+
+	nextConf, _ := mStaged.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mConf := mustModel(t, nextConf)
+	if !mConf.Confirming() {
+		t.Fatal("expected Enter with staged changes to open confirmation screen")
+	}
+	confView := mConf.View()
+	if !strings.Contains(confView, "k8s") || !strings.Contains(confView, "aide --resume sess-123") {
+		t.Fatalf("confirmation view missing diff/resume cmd:\n%s", confView)
+	}
+
+	// Esc cancels confirmation and keeps modal open without restarting.
+	nextEsc, cmdEsc := mConf.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if cmdEsc != nil {
+		t.Fatal("Esc in confirmation must not quit modal")
+	}
+	if mustModel(t, nextEsc).Confirming() {
+		t.Fatal("Esc in confirmation must exit confirming state")
+	}
+}
+
+func TestModalConfirmValidationErrorKeepsOpenAndAppliesOnSuccess(t *testing.T) {
+	t.Parallel()
+	req := testModalRequest(t.TempDir())
+	req.Staged = &session.ChangeSet{Harness: "codex"}
+
+	var calls atomic.Int32
+	req.Deps.ValidateRestart = func(_ context.Context, _ *session.ChangeSet) error {
+		if calls.Add(1) == 1 {
+			return errors.New("corrupt .aide.yaml")
+		}
+		return nil
+	}
+
+	m := modal.NewModel(req)
+	m1, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mConf := mustModel(t, m1)
+	if !strings.Contains(mConf.View(), "fresh conversation") {
+		t.Fatalf("expected fresh-conversation warning on harness switch:\n%s", mConf.View())
+	}
+
+	// Press 'y' -> returns async validation command.
+	m2, cmd := mConf.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if cmd == nil {
+		t.Fatal("expected async validation cmd on confirm")
+	}
+	// Second immediate Enter while applying must be ignored (no double submit).
+	m2b, cmd2b := mustModel(t, m2).Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd2b != nil {
+		t.Fatal("expected duplicate submit while applying to be ignored")
+	}
+
+	msgFail := cmd()
+	m3, quitCmd := mustModel(t, m2b).Update(msgFail)
+	if quitCmd != nil {
+		t.Fatal("failed validation must NOT quit modal")
+	}
+	mErr := mustModel(t, m3)
+	if !mErr.Confirming() || !strings.Contains(mErr.View(), "corrupt .aide.yaml") {
+		t.Fatalf("expected inline validation error on confirm screen:\n%s", mErr.View())
+	}
+
+	// Retry confirm -> succeeds and quits with OutcomeRestart.
+	m4, cmd2 := mErr.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	msgOK := cmd2()
+	m5, quitOK := mustModel(t, m4).Update(msgOK)
+	if quitOK == nil {
+		t.Fatal("expected tea.Quit on validated confirm")
+	}
+	res := mustModel(t, m5).Result()
+	if res.Outcome != modal.OutcomeRestart || res.ChangeSet == nil || res.ChangeSet.Harness != "codex" {
+		t.Fatalf("unexpected restart result: %+v", res)
+	}
+}
+
+func TestModalHotkeyAndEscHandling(t *testing.T) {
+	t.Parallel()
+	req := testModalRequest(t.TempDir())
+	req.Hotkey = 0x1b // tui_key: "ctrl+["
+	m := modal.NewModel(req)
+
+	// Esc with Hotkey==0x1b closes modal cleanly without forwarding 0x1b.
+	m1, cmd1 := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if cmd1 == nil {
+		t.Fatal("expected tea.Quit on Esc")
+	}
+	if res := mustModel(t, m1).Result(); res.Outcome != modal.OutcomeClose || len(res.ForwardBytes) != 0 {
+		t.Fatalf("Esc with Hotkey=0x1b leaked bytes or wrong outcome: %+v", res)
+	}
+
+	// Non-0x1b hotkey forwards literal byte.
+	req.Hotkey = 0x1d
+	mCtrl := modal.NewModel(req)
+	m2, cmd2 := mCtrl.Update(tea.KeyMsg{Type: tea.KeyCtrlCloseBracket})
+	if cmd2 == nil {
+		t.Fatal("expected tea.Quit on Ctrl+]")
+	}
+	if res := mustModel(t, m2).Result(); res.Outcome != modal.OutcomeForwardHotkey || string(res.ForwardBytes) != "\x1d" {
+		t.Fatalf("expected forward 0x1d, got %+v", res)
+	}
+}
+
+func TestModalCtrlONilAndWiredDashboardViaRun(t *testing.T) {
+	t.Parallel()
+	req := testModalRequest(t.TempDir())
+
+	// When OpenDashboard == nil, Ctrl+O stays open with info notice.
+	m := modal.NewModel(req)
+	m1, cmd1 := m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	if cmd1 != nil {
+		t.Fatal("Ctrl+O with nil OpenDashboard must not quit")
+	}
+	if view := mustModel(t, m1).View(); !strings.Contains(view, "Standalone dashboard unavailable in modal (run: aide config)") {
+		t.Fatalf("expected info notice on Ctrl+O:\n%s", view)
+	}
+
+	// When OpenDashboard != nil, modal.Run invokes OpenDashboard and re-enters modal preserving state.
+	var dashCalls atomic.Int32
+	inR, inW := io.Pipe()
+	resizeCh := make(chan [2]int, 2)
+	var outBuf syncBuffer
+	req.Input = inR
+	req.Output = &outBuf
+	req.ResizeCh = resizeCh
+	req.Deps.OpenDashboard = func(_ context.Context) error {
+		dashCalls.Add(1)
+		return nil
+	}
+
+	done := make(chan modal.Result, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, err := modal.Run(context.Background(), req)
+		errCh <- err
+		done <- res
+	}()
+
+	// Send resize, Ctrl+O, then Esc to close after returning from dashboard.
+	resizeCh <- [2]int{90, 26}
+	_, _ = inW.Write([]byte{0x0F})
+	deadline := time.Now().Add(3 * time.Second)
+	for dashCalls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if dashCalls.Load() != 1 {
+		t.Fatalf("expected OpenDashboard called once, got %d", dashCalls.Load())
+	}
+	// Small pause for modal re-entry, then Esc.
+	time.Sleep(50 * time.Millisecond)
+	_, _ = inW.Write([]byte{0x1B})
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("modal.Run error: %v", err)
+	}
+	res := <-done
+	if res.Outcome != modal.OutcomeClose {
+		t.Fatalf("expected OutcomeClose after dashboard return + Esc, got %v", res.Outcome)
+	}
+	if !strings.Contains(outBuf.String(), "\x1b[?1002h") {
+		t.Fatalf("expected modal.Run with non-file Output to enable mouse cell motion (\\x1b[?1002h)")
+	}
+	close(resizeCh)
+	_ = inW.Close()
+}
+
+func TestModalInnerSectionArrowsAndEscFilterClear(t *testing.T) {
+	t.Parallel()
+	req := testModalRequest(t.TempDir())
+	m := modal.NewModel(req)
+
+	// Left arrow on Tab 0 (Permissions) wraps inner section Caps -> Network without changing outer tab.
+	m1, _ := m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	mNet := mustModel(t, m1)
+	if mNet.ActiveTabIndex() != 0 {
+		t.Fatalf("Left arrow in Permissions switched outer tab to %d", mNet.ActiveTabIndex())
+	}
+	if !strings.Contains(mNet.View(), "Outbound (filtered)") {
+		t.Fatalf("expected Left from Caps to enter Network section:\n%s", mNet.View())
+	}
+
+	// 'm' in Network section cycles network mode to 'unrestricted'.
+	m2, _ := mNet.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
+	mAfter := mustModel(t, m2)
+	if mAfter.Draft().EffectiveNetworkMode() != "unrestricted" {
+		t.Fatalf("expected network mode 'unrestricted', got %q", mAfter.Draft().EffectiveNetworkMode())
+	}
+
+	// Right arrow wraps Network -> Caps.
+	m3, _ := mAfter.Update(tea.KeyMsg{Type: tea.KeyRight})
+	mCaps := mustModel(t, m3)
+	if !strings.Contains(stripModalANSI(mCaps.View()), "space:toggle") {
+		t.Fatalf("expected Right from Network to return to Caps section:\n%s", mCaps.View())
+	}
+
+	// Switch to Tab 1 (Runtime) and verify Left/Right cycles inner sections (Overview -> Gateways).
+	mRT0, _ := mCaps.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	mRT1, _ := mustModel(t, mRT0).Update(tea.KeyMsg{Type: tea.KeyRight})
+	mGW := mustModel(t, mRT1)
+	if mGW.ActiveTabIndex() != 1 {
+		t.Fatalf("Right arrow in Runtime switched outer tab to %d", mGW.ActiveTabIndex())
+	}
+	if !strings.Contains(mGW.View(), "select gateway") {
+		t.Fatalf("expected Right in Runtime to enter Gateways section:\n%s", mGW.View())
+	}
+
+	// Confirm filter with Enter, then first Esc clears filter (stays open), second Esc closes modal.
+	var tm tea.Model = mGW
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(mustModel(t, tm).View(), "filter: g") {
+		t.Fatalf("expected active filter in view:\n%s", mustModel(t, tm).View())
+	}
+	tm, cmdClear := tm.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if cmdClear != nil {
+		t.Fatal("first Esc with active filter must clear filter instead of quitting modal")
+	}
+	if strings.Contains(mustModel(t, tm).View(), "filter: g") {
+		t.Fatalf("expected filter cleared after Esc:\n%s", mustModel(t, tm).View())
+	}
+	tm, cmdQuit := tm.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if cmdQuit == nil || mustModel(t, tm).Result().Outcome != modal.OutcomeClose {
+		t.Fatal("second Esc must close modal")
+	}
+}
+
+func TestModalBackdropShowsVisibleViewportTailNotStaleScrollback(t *testing.T) {
+	t.Parallel()
+	req := testModalRequest(t.TempDir())
+	var sb strings.Builder
+	sb.WriteString("STALE_TOP_SCROLLBACK_EPERM\n")
+	for i := 1; i <= 40; i++ {
+		sb.WriteString("RECENT_VIEWPORT_LINE\n")
+	}
+	req.PlainBackdrop = sb.String()
+	req.Cols = 80
+	req.Rows = 16
+
+	m := modal.NewModel(req)
+	view := m.View()
+	if strings.Contains(view, "STALE_TOP_SCROLLBACK_EPERM") {
+		t.Fatalf("backdrop rendered stale scrollback line instead of visible viewport tail:\n%s", view)
+	}
+	if !strings.Contains(view, "RECENT_VIEWPORT_LINE") {
+		t.Fatalf("backdrop missing recent viewport lines:\n%s", view)
+	}
+}
+
+func TestModal_PrevTab_And_ConfirmKeyPaths(t *testing.T) {
+	t.Parallel()
+	req := testModalRequest(t.TempDir())
+	req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
+	m := modal.NewModel(req)
+
+	// Shift+Tab from tab 0 wraps to tab 3 (Sessions); Left arrow moves back to tab 2 (Usage).
+	m1, _ := m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if mustModel(t, m1).ActiveTabIndex() != 3 {
+		t.Fatalf("ShiftTab active tab = %d, want 3", mustModel(t, m1).ActiveTabIndex())
+	}
+	m2, _ := m1.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if mustModel(t, m2).ActiveTabIndex() != 2 {
+		t.Fatalf("Left active tab = %d, want 2", mustModel(t, m2).ActiveTabIndex())
+	}
+
+	// Enter confirmation screen, scroll with j/k/Up/Down, paste ignored, 'n' cancels, Ctrl+C closes.
+	m3, _ := m2.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !mustModel(t, m3).Confirming() {
+		t.Fatal("expected confirming=true")
+	}
+	m4, _ := m3.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	m5, _ := m4.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m6, _ := m5.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}, Paste: true})
+	if !mustModel(t, m6).Confirming() {
+		t.Fatal("pasted 'y' must be ignored on confirm screen")
+	}
+	m7, _ := m6.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if mustModel(t, m7).Confirming() {
+		t.Fatal("'n' must cancel confirmation")
+	}
+
+	// Re-enter confirm and press Ctrl+C -> OutcomeClose + Quit.
+	m8, _ := m7.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m9, quitCmd := m8.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if quitCmd == nil || mustModel(t, m9).Result().Outcome != modal.OutcomeClose {
+		t.Fatalf("Ctrl+C in confirm = (%v, %v), want OutcomeClose+Quit", mustModel(t, m9).Result().Outcome, quitCmd)
+	}
+}
+
+func TestModalInitialTabAndSectionTargeting(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+
+	cases := []struct {
+		name           string
+		tab            string
+		section        string
+		wantTabIdx     int
+		wantViewSubstr string
+	}{
+		{"capabilities", "permissions", "capabilities", 0, "space:toggle"},
+		{"paths", "permissions", "paths", 0, "a:read  w:write"},
+		{"runtime", "runtime", "", 1, "Auto-approve"},
+		{"usage", "usage", "", 2, "Usage"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := testModalRequest(home)
+			req.InitialTab = tc.tab
+			req.InitialSection = tc.section
+			m := modal.NewModel(req)
+			if m.ActiveTabIndex() != tc.wantTabIdx {
+				t.Fatalf("ActiveTabIndex() = %d, want %d", m.ActiveTabIndex(), tc.wantTabIdx)
+			}
+			if view := m.View(); !strings.Contains(stripModalANSI(view), tc.wantViewSubstr) {
+				t.Fatalf("view missing %q:\n%s", tc.wantViewSubstr, view)
+			}
+		})
+	}
+}
+
+func TestModalPathsLiveDirAutosuggestAndConfirmScopeCycle(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	targetDir := filepath.Join(home, "work", "myrepo")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	req := testModalRequest(home)
+	req.InitialTab = "permissions"
+	req.InitialSection = "paths"
+	m := modal.NewModel(req)
+
+	// Start adding a readable path ('a'), type ~/work/my, press Tab to autocomplete, then Enter.
+	var tm tea.Model = m
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	for _, r := range "~/work/my" {
+		tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if view := mustModel(t, tm).View(); !strings.Contains(view, "~/work/myrepo/") {
+		t.Fatalf("expected live directory suggestion ~/work/myrepo/ in view:\n%s", view)
+	}
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if view := mustModel(t, tm).View(); !strings.Contains(view, "[✓ exists]") {
+		t.Fatalf("expected [✓ exists] badge after Tab completion:\n%s", view)
+	}
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mAfterAdd := mustModel(t, tm)
+	if got := mAfterAdd.Draft().ChangeSet.ExtraReadable; len(got) != 1 || got[0] != "~/work/myrepo/" {
+		t.Fatalf("ExtraReadable = %v, want [~/work/myrepo/]", got)
+	}
+
+	// Enter Confirmation Gate, press 's' to cycle Session -> Project -> Profile -> Session.
+	tm, _ = mAfterAdd.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mConf := mustModel(t, tm)
+	if !mConf.Confirming() || mConf.Draft().EffectiveScope() != session.ScopeSession {
+		t.Fatalf("expected confirming with default ScopeSession, got confirming=%v scope=%q", mConf.Confirming(), mConf.Draft().EffectiveScope())
+	}
+
+	tm, _ = mConf.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	mProj := mustModel(t, tm)
+	if mProj.Draft().EffectiveScope() != session.ScopeProject {
+		t.Fatalf("scope after 1st 's' = %q, want project", mProj.Draft().EffectiveScope())
+	}
+	if view := mProj.View(); !strings.Contains(view, "scope: project") {
+		t.Fatalf("confirm diff missing project scope:\n%s", view)
+	}
+
+	tm, _ = mProj.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	mProf := mustModel(t, tm)
+	if mProf.Draft().EffectiveScope() != session.ScopeProfile {
+		t.Fatalf("scope after 2nd 's' = %q, want profile", mProf.Draft().EffectiveScope())
+	}
+	if view := mProf.View(); !strings.Contains(view, "scope: profile") {
+		t.Fatalf("confirm diff missing profile scope:\n%s", view)
+	}
+
+	// Confirm restart with Profile scope.
+	tm, cmd := mProf.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected async validation cmd")
+	}
+	msg := cmd()
+	tmDone, quitCmd := tm.Update(msg)
+	if quitCmd == nil {
+		t.Fatal("expected tea.Quit on confirm")
+	}
+	res := mustModel(t, tmDone).Result()
+	if res.Outcome != modal.OutcomeRestart || res.ChangeSet == nil || res.ChangeSet.Scope != session.ScopeProfile {
+		t.Fatalf("unexpected restart result: %+v", res)
+	}
+}
+
+func TestModalEnterBehavior_InteractiveTabsApplyKeysAndFooterClick(t *testing.T) {
+	home := t.TempDir()
+	req := testModalRequest(home)
+	m := modal.NewModel(req)
+
+	// 1. With 0 staged changes on TabPermissions > Caps, Enter toggles the highlighted cap (no "No staged changes" flash).
+	var tm tea.Model = m
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mAfterCap := mustModel(t, tm)
+	if mAfterCap.Confirming() {
+		t.Fatal("Enter with 0 staged on Caps must toggle cap, not open confirm")
+	}
+	if mAfterCap.Draft().ChangeCount() != 1 {
+		t.Fatalf("expected 1 staged cap after Enter, got %d", mAfterCap.Draft().ChangeCount())
+	}
+	if strings.Contains(mAfterCap.View(), "No staged changes") {
+		t.Fatalf("must not flash 'No staged changes' on interactive tab:\n%s", mAfterCap.View())
+	}
+
+	// 2. With >0 staged changes, 'A' opens confirm gate; Esc closes it.
+	tm, _ = mAfterCap.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'A'}})
+	if !mustModel(t, tm).Confirming() {
+		t.Fatal("expected 'A' with staged changes to open confirm gate")
+	}
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// 3. On TabPermissions > Network with pending changes:
+	//    Arrow down to unselected "unrestricted" and press Enter -> selects it; press Enter again -> opens confirm gate.
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyLeft}) // Caps -> Network
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyDown}) // cursor to unrestricted
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mNet := mustModel(t, tm)
+	if mNet.Confirming() || mNet.Draft().EffectiveNetworkMode() != "unrestricted" {
+		t.Fatalf("expected first Enter on unselected mode to select unrestricted (confirming=%v mode=%q)", mNet.Confirming(), mNet.Draft().EffectiveNetworkMode())
+	}
+	tm, _ = mNet.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !mustModel(t, tm).Confirming() {
+		t.Fatal("expected second Enter on already-selected mode with pending changes to open confirm gate")
+	}
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// 4. On TabRuntime > Overview -> Enter jumps to Gateways; Enter on unselected gw-b selects it; Enter again confirms.
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}}) // Runtime tab (Overview)
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyDown})                      // Row 1: Gateway
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEnter})                     // Jump to Gateways
+	if mustModel(t, tm).Confirming() || !strings.Contains(mustModel(t, tm).View(), "select gateway") {
+		t.Fatalf("expected Enter on Overview Gateway row to jump to Gateways:\n%s", mustModel(t, tm).View())
+	}
+	// Gateway list: 0=default, 1=none, 2=gw-a (selected), 3=gw-b. Move down 3x to gw-b.
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyDown})
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyDown})
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyDown})
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mGW := mustModel(t, tm)
+	if mGW.Confirming() || mGW.Draft().EffectiveGateway() != "gw-b" {
+		t.Fatalf("expected Enter on unselected gw-b to select it (confirming=%v gw=%q)", mGW.Confirming(), mGW.Draft().EffectiveGateway())
+	}
+	tm, _ = mGW.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !mustModel(t, tm).Confirming() {
+		t.Fatal("expected Enter on already-selected gw-b with pending changes to open confirm gate")
+	}
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// 5. Footer [ Enter/A: Apply & Restart ] is clickable via bubblezone (ApplyZoneID).
+	mFooter := mustModel(t, tm)
+	view := mFooter.View()
+	if !strings.Contains(view, "[ Enter/A: Apply & Restart ]") {
+		t.Fatalf("expected clickable apply badge in footer:\n%s", view)
+	}
+	var applyZone *zone.ZoneInfo
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		applyZone = zone.Get(mFooter.ApplyZoneID())
+		if !applyZone.IsZero() {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if applyZone == nil || applyZone.IsZero() {
+		t.Fatal("expected non-zero bubblezone for modal-apply")
+	}
+	tm, _ = tm.Update(tea.MouseMsg{
+		X:      applyZone.StartX + 1,
+		Y:      applyZone.StartY,
+		Button: tea.MouseButtonLeft,
+		Action: tea.MouseActionPress,
+	})
+	if !mustModel(t, tm).Confirming() {
+		t.Fatal("expected clicking modal-apply footer badge to open confirm gate")
+	}
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// Ctrl+S also opens confirm gate directly.
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if !mustModel(t, tm).Confirming() {
+		t.Fatal("expected Ctrl+S with staged changes to open confirm gate")
+	}
+}
+
+func TestModalEPERMGuidedCard_PAndCAndCustomCapabilityCreator(t *testing.T) {
+	home := t.TempDir()
+	wantSSHDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(wantSSHDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wantSSHDir, "id_ed25519"), []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Capability match: [P] quick-stages only GrantPath without enabling ssh cap.
+	reqCap := testModalRequest(home)
+	reqCap.Cols = 96
+	reqCap.Rows = 26
+	mCap := modal.NewModel(reqCap)
+	viewCap := mCap.View()
+	for _, want := range []string{
+		"Permission denied (read): ~/.ssh/id_ed25519",
+		"[Tab] Enable 'ssh' cap",
+		"[P] Allow read ~/.ssh",
+		"[C] New custom cap",
+	} {
+		if !strings.Contains(viewCap, want) {
+			t.Fatalf("capability banner missing %q:\n%s", want, viewCap)
+		}
+	}
+
+	tmP, cmdP := mCap.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'P'}})
+	if cmdP != nil {
+		t.Fatal("pressing 'P' must not quit modal")
+	}
+	mAfterP := mustModel(t, tmP)
+	if mAfterP.Draft().IsCapabilityEffective("ssh") {
+		t.Fatal("pressing 'P' must not enable ssh capability")
+	}
+	if got := mAfterP.Draft().ChangeSet.ExtraReadable; len(got) != 1 || got[0] != wantSSHDir {
+		t.Fatalf("ExtraReadable = %v, want [%s]", got, wantSSHDir)
+	}
+	if !strings.Contains(mAfterP.View(), "staged") {
+		t.Fatalf("expected staged banner after [P]:\n%s", mAfterP.View())
+	}
+
+	// 2. Path fallback: [C] opens pre-filled 2-field prompt, persists via CreateCustomCapability, and stages +cap:<name>.
+	dsFile := filepath.Join(home, "Downloads", "dataset", "data.csv")
+	reqPath := testModalRequest(home)
+	reqPath.Cols = 96
+	reqPath.Rows = 26
+	reqPath.InitialTab = "runtime" // verify 'C' switches to Tab 0 Caps automatically
+	reqPath.PlainBackdrop = "write " + dsFile + ": EPERM"
+
+	var createdSpecs []modal.CustomCapabilitySpec
+	reqPath.Deps.CreateCustomCapability = func(_ context.Context, spec modal.CustomCapabilitySpec) (capability.Capability, error) {
+		createdSpecs = append(createdSpecs, spec)
+		return capability.Capability{
+			Name:        spec.Name,
+			Description: spec.Description,
+			Writable:    []string{"~/Downloads/dataset"},
+		}, nil
+	}
+
+	mPath := modal.NewModel(reqPath)
+	viewPath := mPath.View()
+	for _, want := range []string{
+		"Permission denied (write): ~/Downloads/dataset/data.csv",
+		"[Tab] Allow write ~/Downloads/dataset",
+		"[C] Save as custom capability",
+	} {
+		if !strings.Contains(viewPath, want) {
+			t.Fatalf("path banner missing %q:\n%s", want, viewPath)
+		}
+	}
+
+	// Press 'C' -> switches to Tab 0 and shows pre-filled 2-field prompt.
+	var tm tea.Model = mPath
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'C'}})
+	mPrompt := mustModel(t, tm)
+	if mPrompt.ActiveTabIndex() != 0 {
+		t.Fatalf("ActiveTabIndex() = %d, want 0 after pressing C", mPrompt.ActiveTabIndex())
+	}
+	promptView := mPrompt.View()
+	if !strings.Contains(promptView, "Capability name:") || !strings.Contains(promptView, "Writable path:") {
+		t.Fatalf("expected 2-field custom capability prompt:\n%s", promptView)
+	}
+	if !strings.Contains(promptView, "dataset") || !strings.Contains(promptView, "~/Downloads/dataset") {
+		t.Fatalf("expected pre-filled slug and tilde path:\n%s", promptView)
+	}
+
+	// Press Tab (Field 1 -> Field 2) then Enter to accept defaults.
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyTab})
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mCreated := mustModel(t, tm)
+	if len(createdSpecs) != 1 || createdSpecs[0].Name != "dataset" || createdSpecs[0].Path != "~/Downloads/dataset" || !createdSpecs[0].Write {
+		t.Fatalf("unexpected CreateCustomCapability call: %+v", createdSpecs)
+	}
+	if !mCreated.Draft().IsCapabilityEffective("dataset") || mCreated.Draft().ChangeCount() != 1 {
+		t.Fatalf("expected dataset staged in draft, WithCaps=%v count=%d", mCreated.Draft().ChangeSet.WithCaps, mCreated.Draft().ChangeCount())
+	}
+	afterView := mCreated.View()
+	if !strings.Contains(afterView, "staged") || !strings.Contains(afterView, "1 staged") {
+		t.Fatalf("expected staged banner & footer after custom capability creation:\n%s", afterView)
+	}
+
+	// 3. In-memory fallback when CreateCustomCapability == nil still registers & stages +cap:<name>,
+	// and clicking the [C] bubblezone badge triggers it.
+	reqMem := testModalRequest(home)
+	reqMem.Cols = 96
+	reqMem.Rows = 26
+	reqMem.PlainBackdrop = "write " + dsFile + ": EPERM"
+	mMem := modal.NewModel(reqMem)
+	_ = mMem.View()
+
+	var capZone *zone.ZoneInfo
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		capZone = zone.Get(mMem.EPERMCapZoneID())
+		if !capZone.IsZero() {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if capZone == nil || capZone.IsZero() {
+		t.Fatal("expected non-zero bubblezone for EPERM [C] badge")
+	}
+
+	var tmMem tea.Model = mMem
+	tmMem, _ = tmMem.Update(tea.MouseMsg{
+		X:      capZone.StartX + 1,
+		Y:      capZone.StartY,
+		Button: tea.MouseButtonLeft,
+		Action: tea.MouseActionPress,
+	})
+	tmMem, _ = tmMem.Update(tea.KeyMsg{Type: tea.KeyTab})
+	tmMem, _ = tmMem.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mMemDone := mustModel(t, tmMem)
+	if !mMemDone.Draft().IsCapabilityEffective("dataset") {
+		t.Fatal("expected dataset staged via mouse-clicked [C] with nil CreateCustomCapability")
+	}
+
+	// 4. Mouse click on [Tab] badge in capability EPERM stages primary capability.
+	mClickTab := modal.NewModel(reqCap)
+	_ = mClickTab.View()
+	var tabZone *zone.ZoneInfo
+	deadline = time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		tabZone = zone.Get(mClickTab.EPERMTabZoneID())
+		if !tabZone.IsZero() {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if tabZone == nil || tabZone.IsZero() {
+		t.Fatal("expected non-zero bubblezone for EPERM [Tab] badge")
+	}
+	tmTabClick, _ := mClickTab.Update(tea.MouseMsg{
+		X:      tabZone.StartX + 1,
+		Y:      tabZone.StartY,
+		Button: tea.MouseButtonLeft,
+		Action: tea.MouseActionPress,
+	})
+	if !mustModel(t, tmTabClick).Draft().IsCapabilityEffective("ssh") {
+		t.Fatal("expected ssh staged after clicking EPERM [Tab] badge")
+	}
+}
+
+func TestModalClickScopePillCyclesScope(t *testing.T) {
+	req := testModalRequest(t.TempDir())
+	m := modal.NewModel(req)
+	_ = m.View()
+
+	waitZone := func(id string) *zone.ZoneInfo {
+		t.Helper()
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			z := zone.Get(id)
+			if !z.IsZero() {
+				return z
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for non-zero bubblezone %q", id)
+		return nil
+	}
+
+	if got := m.Draft().EffectiveScope(); got != session.ScopeSession {
+		t.Fatalf("initial scope = %q, want session", got)
+	}
+
+	var tm tea.Model = m
+	for _, wantScope := range []session.Scope{session.ScopeProject, session.ScopeProfile, session.ScopeSession} {
+		id := mustModel(t, tm).ScopeZoneID()
+		z := waitZone(id)
+		tm, _ = tm.Update(tea.MouseMsg{
+			X:      z.StartX + 1,
+			Y:      z.StartY,
+			Button: tea.MouseButtonLeft,
+			Action: tea.MouseActionPress,
+		})
+		if got := mustModel(t, tm).Draft().EffectiveScope(); got != wantScope {
+			t.Fatalf("scope after clicking pill = %q, want %q", got, wantScope)
+		}
+		zone.Clear(id)
+		_ = mustModel(t, tm).View()
+	}
+}
+
+func TestModalCtrlOReloadStateRefreshesCapabilitiesAndGateways(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	req := testModalRequest(home)
+
+	// 1. Direct ReloadFromDashboard updates both Permissions capabilities and Runtime gateways.
+	mDirect := modal.NewModel(req)
+	regUpdated := make(map[string]capability.Capability, len(req.CapabilityRegistry)+1)
+	maps.Copy(regUpdated, req.CapabilityRegistry)
+	regUpdated["custom-db"] = capability.Capability{
+		Name:        "custom-db",
+		Description: "Custom database socket access",
+		Readable:    []string{"~/db"},
+	}
+	inspUpdated := *req.Deps.Inspect
+	inspUpdated.Available.Capabilities = append(
+		append([]sessionctl.CapabilitySummary(nil), req.Deps.Inspect.Available.Capabilities...),
+		sessionctl.CapabilitySummary{Name: "custom-db", Description: "Custom database socket access"},
+	)
+	inspUpdated.Available.Gateways = append(
+		append([]sessionctl.GatewaySummary(nil), req.Deps.Inspect.Available.Gateways...),
+		sessionctl.GatewaySummary{Name: "gw-new", Kind: "gateway", URL: "http://127.0.0.1:19999", Harnesses: []string{"claude"}},
+	)
+	mDirect.ReloadFromDashboard(regUpdated, &inspUpdated)
+
+	// Filter for custom-db in Tab 1:Permissions > Caps and verify it is selectable.
+	var tm tea.Model = mDirect
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	for _, r := range "custom-db" {
+		tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if view := mustModel(t, tm).View(); !strings.Contains(view, "custom-db") {
+		t.Fatalf("expected custom-db in reloaded capabilities view:\n%s", view)
+	}
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if !mustModel(t, tm).Draft().IsCapabilityEffective("custom-db") {
+		t.Fatal("expected custom-db to be toggleable after ReloadFromDashboard")
+	}
+
+	// Switch to Tab 2:Runtime > Gateways and verify gw-new appears.
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
+	if view := mustModel(t, tm).View(); !strings.Contains(view, "gw-new") {
+		t.Fatalf("expected gw-new in reloaded gateways view:\n%s", view)
+	}
+
+	// 2. End-to-end modal.Run Ctrl+O triggers OpenDashboard -> ReloadState -> refreshes modal before re-entry.
+	inR, inW := io.Pipe()
+	var outBuf syncBuffer
+	reqRun := testModalRequest(home)
+	reqRun.Input = inR
+	reqRun.Output = &outBuf
+
+	regAAA := make(map[string]capability.Capability, len(regUpdated)+1)
+	maps.Copy(regAAA, regUpdated)
+	regAAA["aaa-custom-db"] = capability.Capability{Name: "aaa-custom-db", Description: "Custom DB"}
+	inspAAA := inspUpdated
+	inspAAA.Available.Capabilities = append(
+		[]sessionctl.CapabilitySummary{{Name: "aaa-custom-db", Description: "Custom DB"}},
+		inspUpdated.Available.Capabilities...,
+	)
+
+	var dashAdded atomic.Bool
+	var reloadCalls atomic.Int32
+	reqRun.Deps.OpenDashboard = func(_ context.Context) error {
+		dashAdded.Store(true)
+		return nil
+	}
+	reqRun.Deps.ReloadState = func(_ context.Context) (map[string]capability.Capability, *sessionctl.InspectResponse) {
+		reloadCalls.Add(1)
+		if !dashAdded.Load() {
+			return nil, nil
+		}
+		return regAAA, &inspAAA
+	}
+
+	done := make(chan modal.Result, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, err := modal.Run(context.Background(), reqRun)
+		errCh <- err
+		done <- res
+	}()
+
+	// Trigger Ctrl+O -> OpenDashboard -> ReloadState.
+	_, _ = inW.Write([]byte{0x0F})
+	deadline := time.Now().Add(3 * time.Second)
+	for reloadCalls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if reloadCalls.Load() != 1 {
+		t.Fatalf("expected ReloadState called once after Ctrl+O, got %d", reloadCalls.Load())
+	}
+
+	deadline = time.Now().Add(3 * time.Second)
+	for !strings.Contains(outBuf.String(), "aaa-custom-db") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(outBuf.String(), "aaa-custom-db") {
+		t.Fatalf("expected aaa-custom-db in re-entered modal view after ReloadState:\n%s", outBuf.String())
+	}
+	_, _ = inW.Write([]byte{'q'})
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("modal.Run error: %v", err)
+	}
+	res := <-done
+	if res.Outcome != modal.OutcomeClose {
+		t.Fatalf("expected OutcomeClose after Ctrl+O reload + q, got %+v", res)
+	}
+	_ = inW.Close()
+}
+
+func TestModalRuntimeEnvInputNotClipped(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	req := testModalRequest(home)
+	req.Cols = 70
+	req.Rows = 16
+	req.InitialTab = "runtime"
+	req.InitialSection = "env"
+	req.Deps.Inspect.Effective.EnvNames = []string{"ENV_1", "ENV_2", "ENV_3", "ENV_4", "ENV_5", "ENV_6", "ENV_7", "ENV_8"}
+
+	m := modal.NewModel(req)
+	tm, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	mCapturing := mustModel(t, tm)
+	view := stripModalANSI(mCapturing.View())
+	for _, want := range []string{"Env var:", "Value:", "Enter:apply  Esc:cancel"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("2-field env input clipped; missing %q in modal view:\n%s", want, view)
+		}
+	}
+
+	// Verify RuntimeModel.View directly at a tight height with both 2-field input and inline validation error.
+	draft := modal.NewDraftState(req.SessionState, req.Deps.Inspect, nil, home)
+	rt := modal.NewRuntimeModel(draft, modal.RuntimeDeps{}, tui.NewTheme())
+	rt.SelectSection("env")
+	rt, _ = rt.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	// Tab to Value field and press Enter with empty Env var to trigger inline error (4-line KeyValueInput).
+	rt, _ = rt.Update(tea.KeyMsg{Type: tea.KeyTab})
+	rt, _ = rt.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	tight := stripModalANSI(rt.View(50, 10))
+	lines := strings.Split(tight, "\n")
+	if len(lines) > 10 {
+		t.Fatalf("RuntimeModel.View(50, 10) returned %d lines (> 10):\n%s", len(lines), tight)
+	}
+	for _, want := range []string{"Env var:", "Value:", "Enter:apply  Esc:cancel", "cannot be empty"} {
+		if !strings.Contains(tight, want) {
+			t.Fatalf("RuntimeModel.View(50, 10) clipped %q:\n%s", want, tight)
+		}
+	}
+}
+
+func TestModalOverhaul_GeometryTitleDividerAndConfirmPolish(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+
+	home := t.TempDir()
+	req := testModalRequest(home)
+	req.Cols = 180
+	req.Rows = 52
+	req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
+	m := modal.NewModel(req)
+	view := stripModalANSI(m.View())
+
+	// Top-border embedded session title & expanded 160x48 modal card.
+	if !strings.Contains(view, "aide session • claude (default)") {
+		t.Fatalf("expected border-embedded session title:\n%s", view)
+	}
+	lines := strings.Split(view, "\n")
+	if len(lines) != 52 {
+		t.Fatalf("expected 52 terminal rows, got %d", len(lines))
+	}
+	// At 180x52, outerH=48 so 2 top + 2 bottom backdrop rows remain; card border starts at row 2.
+	if !strings.Contains(lines[2], "╭─ aide session • claude (default)") {
+		t.Fatalf("expected card top border at row 2 (outerH=48), got row 2=%q", lines[2])
+	}
+	start := strings.Index(lines[2], "╭")
+	end := strings.Index(lines[2], "╮")
+	if start < 0 || end < start {
+		t.Fatalf("missing rounded top border in row 2=%q", lines[2])
+	}
+	if w := lipgloss.Width(lines[2][start : end+len("╮")]); w != 160 {
+		t.Fatalf("expected expanded outerW=160 at 180 cols, got %d (%q)", w, lines[2])
+	}
+	// Structural horizontal divider above global footer.
+	if !strings.Contains(view, strings.Repeat("─", 40)) {
+		t.Fatalf("expected horizontal divider above global footer:\n%s", view)
+	}
+
+	// Confirm gate uses RenderKeyHints style without bracketed prompt.
+	tm, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	confView := stripModalANSI(mustModel(t, tm).View())
+	for _, want := range []string{"y/Enter:confirm", "s:scope", "n/Esc:back", "j/k:scroll"} {
+		if !strings.Contains(confView, want) {
+			t.Fatalf("confirm view missing %q:\n%s", want, confView)
+		}
+	}
+}

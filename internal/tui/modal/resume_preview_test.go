@@ -1,0 +1,142 @@
+package modal_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/jskswamy/aide/internal/harness"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/tui/modal"
+)
+
+func TestBuildResumePreviewAllLaunchableHarnesses(t *testing.T) {
+	t.Parallel()
+	var count int
+	for _, d := range harness.All() {
+		if !d.Launchable() {
+			continue
+		}
+		count++
+		st := session.State{
+			AideSessionID:    "550e8400-e29b-41d4-a716-446655440000",
+			Harness:          d.Name,
+			HarnessSessionID: "native-sid-123",
+			CWD:              "/tmp/proj",
+		}
+		// Gateway switch preserves HarnessSessionID.
+		prev := modal.BuildResumePreview(st, &session.ChangeSet{Gateway: "gw-beta"})
+		if prev.FreshConversation {
+			t.Fatalf("harness %s gateway switch unexpectedly marked FreshConversation", d.Name)
+		}
+		if prev.HarnessSessionID != "native-sid-123" {
+			t.Fatalf("harness %s gateway switch cleared HarnessSessionID", d.Name)
+		}
+		if !strings.Contains(prev.Command, "aide --resume 550e8400-e29b-41d4-a716-446655440000") {
+			t.Fatalf("harness %s command missing aide --resume: %q", d.Name, prev.Command)
+		}
+		if !strings.Contains(prev.HarnessCmd, d.Name) {
+			t.Fatalf("harness %s HarnessCmd missing name: %q", d.Name, prev.HarnessCmd)
+		}
+
+		// Empty HarnessSessionID falls back to ContinueArgs only when the harness
+		// does not use directory discovery (which avoids --last / --resume latest).
+		stNoID := st
+		stNoID.HarnessSessionID = ""
+		prevCont := modal.BuildResumePreview(stNoID, nil)
+		if prevCont.FreshConversation || !strings.Contains(prevCont.HarnessCmd, d.Name) {
+			t.Fatalf("harness %s continue preview unexpected: %+v", d.Name, prevCont)
+		}
+		if d.Resume.HasDirDiscovery() {
+			if prevCont.HarnessCmd != d.Name {
+				t.Fatalf("dir-scanned harness %s with empty ID unexpectedly previewed continue args: %q", d.Name, prevCont.HarnessCmd)
+			}
+			if prevCont.Warning == "" {
+				t.Fatalf("dir-scanned harness %s with empty ID missing warning in preview", d.Name)
+			}
+		}
+	}
+	if count != 12 {
+		t.Fatalf("expected 12 launchable harnesses, got %d", count)
+	}
+}
+
+func TestBuildResumePreviewHarnessSwitchStartsFresh(t *testing.T) {
+	t.Parallel()
+	st := session.State{
+		AideSessionID:    "550e8400-e29b-41d4-a716-446655440000",
+		Harness:          "claude",
+		HarnessSessionID: "claude-sid-999",
+		CWD:              "/tmp/proj",
+	}
+	cs := &session.ChangeSet{Harness: "codex"}
+	prev := modal.BuildResumePreview(st, cs)
+	if !prev.FreshConversation {
+		t.Fatal("expected FreshConversation=true on harness switch")
+	}
+	if prev.HarnessSessionID != "" {
+		t.Fatalf("expected cleared HarnessSessionID, got %q", prev.HarnessSessionID)
+	}
+	if !strings.Contains(strings.ToLower(prev.Warning), "fresh conversation") {
+		t.Fatalf("expected fresh conversation warning, got %q", prev.Warning)
+	}
+	if !strings.Contains(prev.Command, "codex") || strings.Contains(prev.HarnessCmd, "claude-sid-999") {
+		t.Fatalf("unexpected HarnessCmd on switch: %+v", prev)
+	}
+}
+
+func TestBuildChangeDiffAndFormatText(t *testing.T) {
+	t.Parallel()
+	st := session.State{
+		AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
+		Harness:       "claude",
+		CWD:           "/tmp/proj",
+	}
+	d := modal.NewDraftState(st, nil, nil, "/tmp")
+	if text := modal.FormatChangeDiffText(d); !strings.Contains(text, "no pending changes") {
+		t.Fatalf("empty diff text = %q", text)
+	}
+
+	_ = d.SetScope(session.ScopeProject)
+	_ = d.AddCapability("k8s")
+	_ = d.SetVariants("python", []string{"uv"})
+	_ = d.AddPath(modal.PathKindRead, "/tmp/ro")
+	_ = d.AddPath(modal.PathKindWrite, "/tmp/rw")
+	_ = d.AddPath(modal.PathKindDeny, "/tmp/deny")
+	_ = d.ToggleGuard("multiplexer")
+	_ = d.SetNetworkMode("none")
+	_ = d.AddAllowPort(5432)
+	b := true
+	d.SetAutoApprove(&b)
+	_ = d.SetGateway("gw-beta")
+	_ = d.SetHarness("codex")
+	_ = d.SetSessionEnv("RUST_BACKTRACE", "1")
+	_ = d.SetSessionSecretRef("API_TOKEN", "work", "api_tok")
+	_ = d.StageTrustApproval(modal.TrustFileReview{
+		Path:     "/tmp/proj/.aide.yaml",
+		RawBytes: []byte("capabilities: [k8s]\n"),
+	})
+
+	diffText := modal.FormatChangeDiffText(d)
+	for _, want := range []string{
+		"+ cap: k8s",
+		"~ scope: project",
+		"~ variants: python=uv",
+		"+ read: /tmp/ro",
+		"+ write: /tmp/rw",
+		"- deny: /tmp/deny",
+		"- guard: multiplexer",
+		"~ network: none",
+		"+ port: 5432",
+		"~ auto-approve: true",
+		"~ gateway: gw-beta",
+		"! harness: claude -> codex (starts fresh conversation)",
+		"+ env: RUST_BACKTRACE=1",
+		"+ secret: API_TOKEN -> work:api_tok (SOPS ref)",
+		"! trust: /tmp/proj/.aide.yaml",
+		"~ agent-dir: /tmp/rw (grant RW)",
+	} {
+		if !strings.Contains(diffText, want) {
+			t.Errorf("diff text missing %q\nfull diff:\n%s", want, diffText)
+		}
+	}
+}

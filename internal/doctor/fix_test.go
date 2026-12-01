@@ -1,7 +1,9 @@
 package doctor
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -34,5 +36,21 @@ func TestSuggestedCapability_CommandOnlyForTrustedLocalFile(t *testing.T) {
 				t.Errorf("fix = %+v, want steps ending in aide trust and no command", f.Fix)
 			}
 		})
+	}
+}
+
+func TestFixRefusalAndRunFixCommand(t *testing.T) {
+	if err := FixRefusal(Report{InsideSandbox: true}); err == nil || !strings.Contains(err.Error(), "inside an aide sandbox") {
+		t.Fatalf("expected inside-sandbox refusal, got %v", err)
+	}
+	if err := FixRefusal(Report{}); err == nil || !strings.Contains(err.Error(), "config does not load") {
+		t.Fatalf("expected missing directory refusal, got %v", err)
+	}
+	okRep := Report{Directory: &Directory{Profile: "default"}}
+	if err := FixRefusal(okRep); err != nil {
+		t.Fatalf("unexpected FixRefusal error: %v", err)
+	}
+	if _, code, err := RunFixCommand(context.Background(), nil); err == nil || code != -1 {
+		t.Fatalf("expected empty argv error, got code=%d err=%v", code, err)
 	}
 }

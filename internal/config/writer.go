@@ -176,6 +176,9 @@ func ValidateForWrite(cfg *Config, home string) error {
 		if !gatewayIdentRE.MatchString(name) {
 			return fmt.Errorf("%w: %q must match %s", ErrInvalidProfileFilename, name, gatewayIdentRE.String())
 		}
+		if err := ValidateConfigDirName(target.Contexts[name].Profile); err != nil {
+			return fmt.Errorf("profiles.%s: %w", name, err)
+		}
 	}
 	return nil
 }
@@ -186,6 +189,8 @@ func validateConfigStruct(cfg *Config, home, what string) error {
 		cfg.validateCredentials,
 		cfg.ValidatePlugins,
 		cfg.ValidateHooks,
+		cfg.ValidatePreferences,
+		cfg.ValidateMux,
 	}
 	if home != "" {
 		checks = append(checks,

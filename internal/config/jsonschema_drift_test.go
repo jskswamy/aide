@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +36,9 @@ func TestJSONSchemaStructParity(t *testing.T) {
 		{name: "config/root", kind: schemas.KindConfig, goType: reflect.TypeFor[CoreConfig]()},
 		{name: "config/AgentDef", kind: schemas.KindConfig, defName: "AgentDef", goType: reflect.TypeFor[AgentDef]()},
 		{name: "config/Preferences", kind: schemas.KindConfig, defName: "Preferences", goType: reflect.TypeFor[Preferences]()},
+		{name: "config/KeyBindings", kind: schemas.KindConfig, defName: "KeyBindings", goType: reflect.TypeFor[KeyBindings]()},
+		{name: "config/MuxIntegrationConfig", kind: schemas.KindConfig, defName: "MuxIntegrationConfig", goType: reflect.TypeFor[MuxIntegrationConfig]()},
+		{name: "config/MuxKeyBindings", kind: schemas.KindConfig, defName: "MuxKeyBindings", goType: reflect.TypeFor[KeyBindings]()},
 		{name: "config/StatuslineConfig", kind: schemas.KindConfig, defName: "StatuslineConfig", goType: reflect.TypeFor[StatuslineConfig]()},
 		{name: "config/ModuleConfig", kind: schemas.KindConfig, defName: "ModuleConfig", goType: reflect.TypeFor[ModuleConfig]()},
 
@@ -73,6 +77,7 @@ func TestJSONSchemaStructParity(t *testing.T) {
 		{name: "project/root", kind: schemas.KindProject, goType: reflect.TypeFor[ProjectOverride]()},
 		{name: "project/SandboxPolicy", kind: schemas.KindProject, defName: "SandboxPolicy", goType: reflect.TypeFor[SandboxPolicy]()},
 		{name: "project/Preferences", kind: schemas.KindProject, defName: "Preferences", goType: reflect.TypeFor[Preferences]()},
+		{name: "project/KeyBindings", kind: schemas.KindProject, defName: "KeyBindings", goType: reflect.TypeFor[KeyBindings]()},
 		{name: "project/StatuslineConfig", kind: schemas.KindProject, defName: "StatuslineConfig", goType: reflect.TypeFor[StatuslineConfig]()},
 		{name: "project/ModuleConfig", kind: schemas.KindProject, defName: "ModuleConfig", goType: reflect.TypeFor[ModuleConfig]()},
 	}
@@ -221,11 +226,13 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 		cfgPath := filepath.Join(dir, "config.yaml")
 		yolo := false
 		showInfo := true
+		enabled := true
 		cfg := &Config{
 			ProfileSchema:  true,
 			DefaultContext: "work",
 			Agents:         map[string]AgentDef{"claude": {Binary: "claude", Icon: "🤖"}},
-			Preferences:    &Preferences{ShowInfo: &showInfo, InfoStyle: "compact", InfoDetail: "normal", Yolo: &yolo},
+			Preferences:    &Preferences{ShowInfo: &showInfo, InfoStyle: "compact", InfoDetail: "normal", Yolo: &yolo, Prefix: "ctrl+b", Bindings: &KeyBindings{Menu: "m", Reload: "r"}, TUIKey: "ctrl+]"},
+			Mux:            map[string]MuxIntegrationConfig{"rex": {Enabled: &enabled, Resume: &enabled, Actions: &enabled, Prefix: "ctrl+a>a", Keys: KeyBindings{Capabilities: "c"}}},
 			Statusline:     &StatuslineConfig{Order: []string{"sandbox", "network"}, Sandbox: &ModuleConfig{On: "on"}},
 			Capabilities:   map[string]CapabilityDef{"custom": {Extends: "go", Ports: []int{22}}},
 			Sandboxes:      map[string]SandboxPolicy{"strict": {Network: &NetworkPolicy{Mode: "none"}, WritableExtra: []string{"/tmp"}}},
@@ -237,13 +244,13 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 			Hooks:          HooksMap{"PreToolUse": {{Name: "guard", Command: "echo ok", Timeout: 5}}},
 			Contexts: map[string]Context{
 				"work": {
-					Agent:        "claude",
-					Match:        []MatchRule{{Remote: "github.com/org/*"}},
-					Capabilities: []string{"k8s", "network"},
-					Env:          map[string]string{"FOO": "bar"},
-					Profile:      "work",
-					Sandbox:      &SandboxRef{Inline: &SandboxPolicy{WritableExtra: []string{"~/src"}, Network: &NetworkPolicy{Mode: "outbound", AllowPorts: []int{443}}}},
-					Gateways:     map[string]GatewayConfig{"gw": {Preset: "anthropic", Store: "work", Key: "k", Harnesses: []string{"claude"}}},
+					Agent:         "claude",
+					Match:         []MatchRule{{Remote: "github.com/org/*"}},
+					Capabilities:  []string{"k8s", "network"},
+					Env:           map[string]string{"FOO": "bar"},
+					Profile:       "work",
+					Sandbox:       &SandboxRef{Inline: &SandboxPolicy{WritableExtra: []string{"~/src"}, Network: &NetworkPolicy{Mode: "outbound", AllowPorts: []int{443}}}},
+					Gateways:      map[string]GatewayConfig{"gw": {Preset: "anthropic", Store: "work", Key: "k", Harnesses: []string{"claude"}}},
 					GatewayChoice: map[string]string{"claude": "gw"},
 				},
 			},
@@ -309,6 +316,41 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 			name: "project sandbox false and string network",
 			kind: schemas.KindProject,
 			yaml: "profile: work\nsandbox: false\n",
+		},
+		{
+			name: "config preferences tui_key valid",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  tui_key: ctrl+k\n",
+		},
+		{
+			name: "config preferences tui_key uppercase valid",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  tui_key: Ctrl+]\n",
+		},
+		{
+			name: "project preferences tui_key valid",
+			kind: schemas.KindProject,
+			yaml: "preferences:\n  tui_key: ctrl+\\\n",
+		},
+		{
+			name: "config preferences prefix and bindings valid",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  prefix: ctrl+b\n  bindings:\n    menu: m\n    reload: ctrl+r\n",
+		},
+		{
+			name: "config preferences prefix none valid",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  prefix: none\n",
+		},
+		{
+			name: "project preferences prefix and bindings valid",
+			kind: schemas.KindProject,
+			yaml: "preferences:\n  prefix: \"\"\n  bindings:\n    capabilities: c\n",
+		},
+		{
+			name: "config mux rex valid",
+			kind: schemas.KindConfig,
+			yaml: "mux:\n  rex:\n    enabled: true\n    resume: true\n    actions: true\n    prefix: ctrl+a>a\n    keys:\n      capabilities: c\n      reload: alt+cmd+r\n",
 		},
 	}
 	for _, tc := range positiveCases {
@@ -380,6 +422,51 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 			kind: schemas.KindProject,
 			yaml: "secret: work\n",
 		},
+		{
+			name: "config preferences tui_key invalid modifier",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  tui_key: alt+x\n",
+		},
+		{
+			name: "config preferences tui_key empty",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  tui_key: \"\"\n",
+		},
+		{
+			name: "config preferences tui_key wrong type",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  tui_key: 123\n",
+		},
+		{
+			name: "project preferences tui_key invalid",
+			kind: schemas.KindProject,
+			yaml: "preferences:\n  tui_key: ctrl+space\n",
+		},
+		{
+			name: "config preferences prefix invalid",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  prefix: alt+b\n",
+		},
+		{
+			name: "config preferences bindings empty",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  bindings:\n    menu: \"\"\n",
+		},
+		{
+			name: "config preferences bindings invalid chord",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  bindings:\n    menu: alt+m\n",
+		},
+		{
+			name: "project preferences bindings unknown key",
+			kind: schemas.KindProject,
+			yaml: "preferences:\n  bindings:\n    bogus: x\n",
+		},
+		{
+			name: "config mux unknown property on entry",
+			kind: schemas.KindConfig,
+			yaml: "mux:\n  rex:\n    bogus: true\n",
+		},
 	}
 	for _, tc := range negativeCases {
 		t.Run("invalid/"+tc.name, func(t *testing.T) {
@@ -412,8 +499,8 @@ func validateYAMLAgainstSchema(t *testing.T, kind schemas.Kind, yamlBytes []byte
 }
 
 // validateJSONNode checks the Draft 2020-12 subset used by aide's schemas:
-// $ref, type, const, enum, required, properties, additionalProperties, items,
-// minimum, maximum, oneOf, and anyOf.
+// $ref, type, const, enum, pattern, required, properties, additionalProperties,
+// items, minimum, maximum, oneOf, and anyOf.
 func validateJSONNode(val any, schema map[string]any, defs map[string]any, path string) error {
 	if ref, ok := schema["$ref"].(string); ok {
 		name, cut := strings.CutPrefix(ref, "#/$defs/")
@@ -522,6 +609,16 @@ func validateJSONNode(val any, schema map[string]any, defs map[string]any, path 
 		}
 		if maxV, ok := schema["maximum"].(float64); ok && v > maxV {
 			return fmt.Errorf("%s: %v > maximum %v", path, v, maxV)
+		}
+	case string:
+		if pat, ok := schema["pattern"].(string); ok {
+			matched, err := regexp.MatchString(pat, v)
+			if err != nil {
+				return fmt.Errorf("%s: invalid schema pattern %q: %w", path, pat, err)
+			}
+			if !matched {
+				return fmt.Errorf("%s: %q does not match pattern %q", path, v, pat)
+			}
 		}
 	}
 	return nil

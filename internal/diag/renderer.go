@@ -58,6 +58,40 @@ func Markdown(r Report) string {
 		fmt.Fprintf(&b, "## Sandbox denials\n\n_unavailable: %s_\n\n", r.TraceUnavailable)
 	}
 
+	if len(r.Generations) > 1 {
+		fmt.Fprintf(&b, "## Generations\n\n")
+		for _, g := range r.Generations {
+			fmt.Fprintf(&b, "### Generation %d (pid=%d, exit=%d, runtime=%s)\n\n", g.Generation, g.PID, g.ExitCode, g.Runtime)
+			if g.Signal != "" {
+				fmt.Fprintf(&b, "- signal: %s\n", g.Signal)
+			}
+			fmt.Fprintf(&b, "- argv: `%s`\n", strings.Join(g.Argv, " "))
+			if len(g.EnvKeys) > 0 {
+				keys := make([]string, 0, len(g.EnvKeys))
+				for _, k := range g.EnvKeys {
+					keys = append(keys, fmt.Sprintf("%s(len=%d)", k.Name, k.Length))
+				}
+				fmt.Fprintf(&b, "- env keys: %s\n", strings.Join(keys, ", "))
+			}
+			fmt.Fprintf(&b, "- sandbox: disabled=%v variants=[%s] guards=[%s]\n",
+				g.Sandbox.Disabled, strings.Join(g.Sandbox.Variants, ", "), strings.Join(g.Sandbox.GuardNames, ", "))
+			if g.StderrTruncated > 0 {
+				fmt.Fprintf(&b, "- output tail (last %d bytes, %d dropped):\n\n```\n%s```\n", len(g.OutputTail), g.StderrTruncated, g.OutputTail)
+			} else if g.OutputTail != "" {
+				fmt.Fprintf(&b, "- output tail (last %d bytes):\n\n```\n%s```\n", len(g.OutputTail), g.OutputTail)
+			}
+			if len(g.Denials) > 0 {
+				fmt.Fprintf(&b, "\n| op | path | pid |\n|---|---|---|\n")
+				for _, d := range g.Denials {
+					fmt.Fprintf(&b, "| %s | %s | %d |\n", d.Operation, d.Path, d.PID)
+				}
+			} else if g.TraceUnavailable != "" {
+				fmt.Fprintf(&b, "- denials unavailable: %s\n", g.TraceUnavailable)
+			}
+			b.WriteString("\n")
+		}
+	}
+
 	if len(r.Argv) > 0 {
 		fmt.Fprintf(&b, "## Reproduction\n\n```\ncd %s && aide --diagnose -- %s\n```\n",
 			r.CWD, strings.Join(r.Argv, " "))

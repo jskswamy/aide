@@ -79,10 +79,11 @@ func (p ProvisioningFile) IsEmpty() bool {
 // CoreConfig holds the global settings that remain in ~/.config/aide/config.yaml
 // under the split layout.
 type CoreConfig struct {
-	DefaultProfile string            `yaml:"default_profile,omitempty"`
-	Agents         map[string]AgentDef `yaml:"agents,omitempty"`
-	Preferences    *Preferences      `yaml:"preferences,omitempty"`
-	Statusline     *StatuslineConfig `yaml:"statusline,omitempty"`
+	DefaultProfile string                          `yaml:"default_profile,omitempty"`
+	Agents         map[string]AgentDef             `yaml:"agents,omitempty"`
+	Preferences    *Preferences                    `yaml:"preferences,omitempty"`
+	Mux            map[string]MuxIntegrationConfig `yaml:"mux,omitempty"`
+	Statusline     *StatuslineConfig               `yaml:"statusline,omitempty"`
 }
 
 func (c *Config) hasInlineSandbox() bool {
@@ -126,6 +127,7 @@ func (c *Config) extractCoreConfig() CoreConfig {
 		DefaultProfile: defaultProfile,
 		Agents:         c.Agents,
 		Preferences:    c.Preferences,
+		Mux:            c.Mux,
 		Statusline:     c.Statusline,
 	}
 }

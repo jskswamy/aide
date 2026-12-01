@@ -19,6 +19,10 @@ import (
 // config dir, so their logins would not be isolated.
 var ErrProfileDirAlias = errors.New("profiles share a native config dir")
 
+// ErrInvalidConfigDirName reports a config_dir_name (Context.Profile) that does
+// not match [a-zA-Z0-9_-]+ (1..64 chars).
+var ErrInvalidConfigDirName = errors.New("invalid config_dir_name")
+
 // DefaultProfileName is the reserved name of the built-in profile that always
 // uses each harness's native configuration directory (~/.claude, ~/.codex,
 // ~/.pi/agent, ~/.omp/agent, ~/.config/opencode).
@@ -362,7 +366,6 @@ func sameDirPath(a, b string) bool {
 	return filepath.IsAbs(a) && fsutil.SameDir(a, b)
 }
 
-// configDirName is name as a valid config_dir_name: value.
 // ProfileDirName is the dir-name rule aide uses for per-profile dirs:
 // characters outside [a-zA-Z0-9_-] become "-", cut to 64 characters.
 func ProfileDirName(name string) string { return configDirName(name) }
@@ -375,7 +378,23 @@ func configDirName(name string) string {
 	return s
 }
 
-var invalidDirNameChars = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+var (
+	invalidDirNameChars  = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+	validConfigDirNameRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+)
+
+// ValidateConfigDirName validates a config_dir_name (Context.Profile) value.
+// Empty is permitted to clear config_dir_name back to the profile default;
+// non-empty values must match [a-zA-Z0-9_-]+ and be at most 64 characters.
+func ValidateConfigDirName(name string) error {
+	if name == "" {
+		return nil
+	}
+	if !validConfigDirNameRE.MatchString(name) {
+		return fmt.Errorf("%w: %q (allowed: [a-zA-Z0-9_-]+, max 64 chars)", ErrInvalidConfigDirName, name)
+	}
+	return nil
+}
 
 // profileDirAliasError explains why profiles a and b collide on
 // harness h's dir and how to separate them without losing a login.

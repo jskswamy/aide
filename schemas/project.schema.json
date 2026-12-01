@@ -72,7 +72,8 @@
             "docker", "k8s", "helm", "terraform", "vault", "ssh",
             "npm", "go", "rust", "python", "ruby", "java",
             "github", "git-remote", "gpg", "clipboard",
-            "ccstatusline", "bivouac", "ponytail", "rtk", "skillshare", "network"
+            "ccstatusline", "bivouac", "ponytail", "rtk", "skillshare", "network",
+            "rex", "herdr", "tmux", "wezterm", "zellij", "kitty"
           ]
         },
         { "type": "string" }
@@ -206,6 +207,69 @@
         "prompt_gateway": {
           "type": "boolean",
           "description": "Prompt interactively to pick a gateway on launch."
+        },
+        "prefix": {
+          "type": "string",
+          "description": "Override the leader key prefix for mid-session aide keybindings (e.g. 'ctrl+b', or 'none' / '' to disable).",
+          "pattern": "^(|[Nn][Oo][Nn][Ee]|[Cc][Tt][Rr][Ll]\\+([A-Za-z\\[\\\\\\]\\^_]))$",
+          "examples": ["ctrl+b", "ctrl+a", "none"]
+        },
+        "bindings": {
+          "$ref": "#/$defs/KeyBindings"
+        },
+        "tui_key": {
+          "type": "string",
+          "description": "Override the hotkey that opens the mid-session aide modal for this project (e.g. 'ctrl+]', 'ctrl+k').",
+          "pattern": "^[Cc][Tt][Rr][Ll]\\+([A-Za-z\\[\\\\\\]\\^_])$",
+          "examples": ["ctrl+]", "ctrl+k", "ctrl+\\"]
+        },
+        "reload_key": {
+          "type": "string",
+          "description": "Override the hotkey or 2-key chord that silently hot-reloads the running session for this project (e.g. 'ctrl+\\', 'ctrl+]>r', 'ctrl+a>ctrl+r').",
+          "pattern": "^[Cc][Tt][Rr][Ll]\\+([A-Za-z\\[\\\\\\]\\^_])(>([Cc][Tt][Rr][Ll]\\+)?([A-Za-z\\[\\\\\\]\\^_]))?$",
+          "examples": ["ctrl+\\", "ctrl+]>r", "ctrl+a>ctrl+r"]
+        }
+      }
+    },
+    "KeyBindings": {
+      "type": "object",
+      "description": "Mid-session action keybindings (single printable ASCII key relative to prefix, or direct ctrl+<key> chord).",
+      "additionalProperties": false,
+      "properties": {
+        "menu": {
+          "type": "string",
+          "description": "Key to open the mid-session control menu.",
+          "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
+        },
+        "capabilities": {
+          "type": "string",
+          "description": "Key to open the capabilities screen.",
+          "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
+        },
+        "sandbox": {
+          "type": "string",
+          "description": "Key to open the sandbox & EPERM repair screen.",
+          "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
+        },
+        "gateway": {
+          "type": "string",
+          "description": "Key to open the gateway / harness / approval mode switcher.",
+          "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
+        },
+        "diagnostics": {
+          "type": "string",
+          "description": "Key to open session diagnostics.",
+          "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
+        },
+        "reload": {
+          "type": "string",
+          "description": "Key to trigger a silent hot-reload from disk.",
+          "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
+        },
+        "config": {
+          "type": "string",
+          "description": "Key to open the full aide config overlay.",
+          "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
         }
       }
     },

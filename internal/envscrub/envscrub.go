@@ -266,6 +266,54 @@ var secretMaterialNames = []string{
 	"SOPS_AGE_KEY_FILE",
 }
 
+// protocolSecretNames are aide's terminal-protocol authentication tokens.
+// Pinned unconditionally in Credentials() so no capability or --clean-env
+// override can pass the outer terminal's token into a restricted child.
+var protocolSecretNames = []string{
+	"OSC7577_TOKEN",
+}
+
+// multiplexerNames are terminal multiplexer control variables scrubbed by
+// default during launch unless the matching opt-in capability (rex, herdr,
+// tmux, wezterm, zellij, kitty) re-admits them via Permit.
+var multiplexerNames = []string{
+	// Rex
+	"REX_SERVER",
+	"REX_BLOCK",
+	"REX_BIN_DIR",
+	"REX_PANE",
+	"REX_SESSION",
+	"REX_TAB",
+	// Herdr
+	"HERDR_*",
+	// tmux
+	"TMUX",
+	"TMUX_PANE",
+	"TMUX_TMPDIR",
+	// WezTerm
+	"WEZTERM_UNIX_SOCKET",
+	"WEZTERM_PANE",
+	"WEZTERM_EXECUTABLE",
+	"WEZTERM_CONFIG_FILE",
+	"WEZTERM_CONFIG_DIR",
+	// Zellij
+	"ZELLIJ",
+	"ZELLIJ_SESSION_NAME",
+	"ZELLIJ_PANE_ID",
+	"ZELLIJ_SOCKET_DIR",
+	// Kitty
+	"KITTY_LISTEN_ON",
+	"KITTY_WINDOW_ID",
+	"KITTY_PUBLIC_KEY",
+	"KITTY_PID",
+}
+
+// MultiplexerNames returns a copy of the terminal multiplexer environment
+// variable patterns scrubbed by default during launch.
+func MultiplexerNames() []string {
+	return slices.Clone(multiplexerNames)
+}
+
 // IsProviderSecretName reports whether name is a secret-bearing
 // provider credential (API key, token, auth-file or profile selector).
 // Such names reach an agent only through an explicit credential
@@ -299,6 +347,12 @@ func IsSecretMaterialName(name string) bool {
 		return true
 	}
 	return slices.Contains(secretMaterialNames, name)
+}
+
+// IsProtocolSecretName reports whether name is an aide terminal-protocol
+// authentication secret (such as OSC7577_TOKEN).
+func IsProtocolSecretName(name string) bool {
+	return slices.Contains(protocolSecretNames, name)
 }
 
 // nameSet holds exact names and prefixes (entries ending in "*").
@@ -352,10 +406,11 @@ type Registry struct {
 func New(names ...string) Registry { return Registry{}.With(names...) }
 
 // Credentials returns the registry for a configured launch: provider
-// keys and tokens, federation and cloud selectors, and secret material.
-// Only the cloud names can be exempted with Permit.
+// keys and tokens, federation and cloud selectors, protocol secrets, and
+// secret material. Only the cloud names (and multiplexer names when
+// layered with With(MultiplexerNames()...)) can be exempted with Permit.
 func Credentials() Registry {
-	return Registry{}.Pin(secretMaterialNames...).Pin(gatewayKeyNames...).Pin(providerSecretNames...).Pin(providerSelectorNames...).Pin(providerEndpointNames...).With(cloudNames...)
+	return Registry{}.Pin(secretMaterialNames...).Pin(protocolSecretNames...).Pin(gatewayKeyNames...).Pin(providerSecretNames...).Pin(providerSelectorNames...).Pin(providerEndpointNames...).With(cloudNames...)
 }
 
 // ConfigDirRedirects returns, sorted, every harness config-dir redirect
@@ -387,16 +442,16 @@ func (r Registry) Pin(names ...string) Registry {
 }
 
 // Permit returns a copy of r that no longer matches those of names that
-// are ambient cloud variables. Pinned names stay matched whenever they
-// were pinned.
+// are ambient cloud or multiplexer variables. Pinned names stay matched
+// whenever they were pinned.
 func (r Registry) Permit(names ...string) Registry {
-	cloud := nameSet{}.with(cloudNames...)
+	permittable := nameSet{}.with(cloudNames...).with(multiplexerNames...)
 	permitted := maps.Clone(r.permitted)
 	if permitted == nil {
 		permitted = map[string]bool{}
 	}
 	for _, n := range names {
-		if cloud.matches(n) {
+		if permittable.matches(n) {
 			permitted[n] = true
 		}
 	}

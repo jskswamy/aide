@@ -259,6 +259,9 @@ func TestApplyBacksUpWritesAndIsIdempotent(t *testing.T) {
 }
 
 func TestApplyReadOnlyConfigDirKeepsInMemoryTranslation(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses chmod 0o500 directory permissions")
+	}
 	cfgDir, cfg := loadLegacy(t, legacyProfile)
 	for _, d := range []string{filepath.Join(cfgDir, "profiles"), cfgDir} {
 		if err := os.Chmod(d, 0o500); err != nil {

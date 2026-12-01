@@ -454,6 +454,8 @@ func reservedEnvReason(e string) string {
 	switch {
 	case envscrub.IsSecretMaterialName(e):
 		return "aide's own secret material"
+	case envscrub.IsProtocolSecretName(e):
+		return "aide's terminal resume protocol token"
 	case strings.HasPrefix(e, "AIDE_"):
 		return "reserved for aide"
 	case slices.Contains(reservedEssentialEnv, e):

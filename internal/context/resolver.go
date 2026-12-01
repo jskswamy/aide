@@ -452,6 +452,38 @@ func canonicalizeRemote(s string) string {
 	return s
 }
 
+// ValidatePathPattern checks that a profile path match rule is non-empty and
+// compiles cleanly if it contains glob metacharacters.
+func ValidatePathPattern(pattern string) error {
+	p := strings.TrimSpace(pattern)
+	if p == "" {
+		return fmt.Errorf("path rule cannot be empty")
+	}
+	if strings.ContainsAny(p, "*?[{") {
+		expanded := homepath.Expand(p, "")
+		if _, err := glob.Compile(expanded, filepath.Separator); err != nil {
+			return fmt.Errorf("invalid path glob %q: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// ValidateRemotePattern checks that a profile remote match rule is non-empty
+// and compiles cleanly if its canonicalized form contains glob metacharacters.
+func ValidateRemotePattern(pattern string) error {
+	p := strings.TrimSpace(pattern)
+	if p == "" {
+		return fmt.Errorf("remote pattern cannot be empty")
+	}
+	canon := canonicalizeRemotePattern(p)
+	if strings.ContainsAny(canon, "*?[{") {
+		if _, err := glob.Compile(canon); err != nil {
+			return fmt.Errorf("invalid remote glob %q: %w", p, err)
+		}
+	}
+	return nil
+}
+
 // CanonicalizeRemotePattern normalizes a remote match pattern (exact or glob)
 // into the canonical host[:port]/path form used by scoreRemoteRule.
 func CanonicalizeRemotePattern(pattern string) string {

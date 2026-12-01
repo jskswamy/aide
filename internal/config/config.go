@@ -111,6 +111,12 @@ func Load(configDir, projectDir string) (*Config, error) {
 	if err := cfg.ValidateHooks(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	if err := cfg.ValidatePreferences(); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	if err := cfg.ValidateMux(); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
 	if err := registerCustomGuards(cfg); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -135,6 +141,9 @@ func LoadProjectOverrideFile(path string) (*ProjectOverride, error) {
 func parseProjectOverride(path string, data []byte) (*ProjectOverride, error) {
 	var override ProjectOverride
 	if err := yaml.Unmarshal(data, &override); err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	if err := override.Preferences.Validate(); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
 	}
 	return &override, nil

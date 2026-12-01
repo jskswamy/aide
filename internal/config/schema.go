@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -10,21 +11,22 @@ import (
 
 // Config is the top-level configuration.
 type Config struct {
-	Agents         map[string]AgentDef      `yaml:"agents,omitempty"`
-	Contexts       map[string]Context       `yaml:"contexts,omitempty"`
-	DefaultContext string                   `yaml:"default_context,omitempty"`
-	Sandboxes      map[string]SandboxPolicy `yaml:"sandboxes,omitempty"`
-	CustomGuards   map[string]CustomGuard   `yaml:"custom_guards,omitempty"`
-	GuardTypes     map[string]GuardType     `yaml:"guard_types,omitempty"`
-	Capabilities   map[string]CapabilityDef `yaml:"capabilities,omitempty"`
-	NeverAllow     []string                 `yaml:"never_allow,omitempty"`
-	NeverAllowEnv  []string                 `yaml:"never_allow_env,omitempty"`
-	ScrubEnv       []string                 `yaml:"scrub_env,omitempty"` // extra names for internal/envscrub
-	Plugins        PluginMap                `yaml:"plugins,omitempty"`
-	MCPServers     MCPServerMap             `yaml:"mcp_servers,omitempty"`
-	Hooks          HooksMap                 `yaml:"hooks,omitempty"`
-	Preferences    *Preferences             `yaml:"preferences,omitempty"`
-	Statusline     *StatuslineConfig        `yaml:"statusline,omitempty"`
+	Agents         map[string]AgentDef             `yaml:"agents,omitempty"`
+	Contexts       map[string]Context              `yaml:"contexts,omitempty"`
+	DefaultContext string                          `yaml:"default_context,omitempty"`
+	Sandboxes      map[string]SandboxPolicy        `yaml:"sandboxes,omitempty"`
+	CustomGuards   map[string]CustomGuard          `yaml:"custom_guards,omitempty"`
+	GuardTypes     map[string]GuardType            `yaml:"guard_types,omitempty"`
+	Capabilities   map[string]CapabilityDef        `yaml:"capabilities,omitempty"`
+	NeverAllow     []string                        `yaml:"never_allow,omitempty"`
+	NeverAllowEnv  []string                        `yaml:"never_allow_env,omitempty"`
+	ScrubEnv       []string                        `yaml:"scrub_env,omitempty"` // extra names for internal/envscrub
+	Plugins        PluginMap                       `yaml:"plugins,omitempty"`
+	MCPServers     MCPServerMap                    `yaml:"mcp_servers,omitempty"`
+	Hooks          HooksMap                        `yaml:"hooks,omitempty"`
+	Preferences    *Preferences                    `yaml:"preferences,omitempty"`
+	Mux            map[string]MuxIntegrationConfig `yaml:"mux,omitempty"`
+	Statusline     *StatuslineConfig               `yaml:"statusline,omitempty"`
 
 	// --- Project override (populated by loader, not from YAML) ---
 	// Holds .aide.yaml data to be merged on top of the matched context at
@@ -684,15 +686,16 @@ func (n *NetworkPolicy) UnmarshalYAML(unmarshal func(interface{}) error) error {
 // SandboxOverrides carries external overrides (typically from resolved
 // capabilities) to merge into a SandboxPolicy before policy evaluation.
 type SandboxOverrides struct {
-	Unguard       []string
-	ReadableExtra []string
-	WritableExtra []string
-	DeniedExtra   []string
-	EnvAllow      []string
-	EnableGuard   []string
-	Allow         []string
-	NetworkMode   string // "unrestricted" or "" (no override)
-	SSHPorts      []int  // ports for the ssh guard, from capabilities.ssh.ports
+	Unguard             []string
+	ReadableExtra       []string
+	WritableExtra       []string
+	DeniedExtra         []string
+	EnvAllow            []string
+	EnableGuard         []string
+	Allow               []string
+	NetworkMode         string   // "unrestricted" or "" (no override)
+	SSHPorts            []int    // ports for the ssh guard, from capabilities.ssh.ports
+	AllowedMultiplexers []string // multiplexer names opted-in via capabilities
 }
 
 // (SandboxPolicy continues below.)
@@ -724,6 +727,10 @@ type SandboxPolicy struct {
 	// capabilities.ssh.ports (and unioned with auto-detected channels at
 	// guard time). Not directly settable in sandbox YAML.
 	SSHPorts []int `yaml:"-"`
+
+	// AllowedMultiplexers lists multiplexer names opted-in via capabilities
+	// (rex, herdr, tmux, wezterm, zellij, kitty). Not settable in sandbox YAML.
+	AllowedMultiplexers []string `yaml:"-"`
 }
 
 // UnmarshalYAML handles both `sandbox: false` (bool) and `sandbox: { ... }` (map).
@@ -852,50 +859,365 @@ type ProjectOverride struct {
 	CapabilityVariants map[string][]string `yaml:"capability_variants,omitempty"`
 }
 
+// DefaultPrefixKey is the default leader prefix key for mid-session actions.
+const DefaultPrefixKey = "ctrl+b"
+
+// DefaultTUIKey is the default hotkey for opening the mid-session aide modal.
+const DefaultTUIKey = "ctrl+]"
+
+// DefaultReloadKey is the default hotkey for triggering a silent hot-reload of
+// the running session without opening the modal.
+const DefaultReloadKey = "ctrl+\\"
+
+// KeyBindings maps mid-session actions to either single printable ASCII keys
+// (relative to Preferences.Prefix) or direct ctrl+<key> chords.
+type KeyBindings struct {
+	Menu         string `yaml:"menu,omitempty" json:"menu,omitempty"`
+	Capabilities string `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
+	Sandbox      string `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
+	Gateway      string `yaml:"gateway,omitempty" json:"gateway,omitempty"`
+	Diagnostics  string `yaml:"diagnostics,omitempty" json:"diagnostics,omitempty"`
+	Reload       string `yaml:"reload,omitempty" json:"reload,omitempty"`
+	Config       string `yaml:"config,omitempty" json:"config,omitempty"`
+}
+
+// DefaultKeyBindings returns the default mid-session action bindings.
+func DefaultKeyBindings() KeyBindings {
+	return KeyBindings{
+		Menu:         "m",
+		Capabilities: "c",
+		Sandbox:      "s",
+		Gateway:      "g",
+		Diagnostics:  "d",
+		Reload:       "r",
+		Config:       "u",
+	}
+}
+
+// MuxIntegrationConfig configures integration behavior for a single terminal
+// multiplexer under top-level `mux.<name>`.
+type MuxIntegrationConfig struct {
+	Enabled *bool       `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Resume  *bool       `yaml:"resume,omitempty" json:"resume,omitempty"`
+	Actions *bool       `yaml:"actions,omitempty" json:"actions,omitempty"`
+	Prefix  string      `yaml:"prefix,omitempty" json:"prefix,omitempty"`
+	Keys    KeyBindings `yaml:"keys,omitempty" json:"keys,omitempty"`
+}
+
+// ActionBinding is a parsed mid-session action key binding.
+type ActionBinding struct {
+	Key           byte
+	IsDirectChord bool
+}
+
 // Preferences holds global display/behavior settings.
 type Preferences struct {
-	ShowInfo      *bool  `yaml:"show_info,omitempty"`
-	InfoStyle     string `yaml:"info_style,omitempty"`
-	InfoDetail    string `yaml:"info_detail,omitempty"`
-	Yolo          *bool  `yaml:"yolo,omitempty"`
-	PromptGateway *bool  `yaml:"prompt_gateway,omitempty"`
+	ShowInfo      *bool        `yaml:"show_info,omitempty"`
+	InfoStyle     string       `yaml:"info_style,omitempty"`
+	InfoDetail    string       `yaml:"info_detail,omitempty"`
+	Yolo          *bool        `yaml:"yolo,omitempty"`
+	PromptGateway *bool        `yaml:"prompt_gateway,omitempty"`
+	Prefix        string       `yaml:"prefix,omitempty"`
+	Bindings      *KeyBindings `yaml:"bindings,omitempty"`
+	TUIKey        string       `yaml:"tui_key,omitempty"`
+	ReloadKey     string       `yaml:"reload_key,omitempty"`
+}
+
+// ParsePrefixKey parses a leader prefix specification (e.g. "ctrl+b").
+// Empty string or "none" (case-insensitive) disables the prefix and returns (0, false, nil).
+func ParsePrefixKey(raw string) (byte, bool, error) {
+	if raw == "" || strings.EqualFold(raw, "none") {
+		return 0, false, nil
+	}
+	b, err := parseCtrlKey(raw, "preferences.prefix", DefaultPrefixKey)
+	if err != nil {
+		return 0, false, err
+	}
+	return b, true, nil
+}
+
+// ParseActionBinding parses a single binding value into either a single printable
+// ASCII byte (normalized lowercase) or a direct ctrl+<key> modifier chord.
+func ParseActionBinding(raw, fieldName string) (ActionBinding, error) {
+	if raw == "" || raw != strings.TrimSpace(raw) {
+		return ActionBinding{}, fmt.Errorf("invalid %s %q: expected single printable ASCII character or ctrl+<key>", fieldName, raw)
+	}
+	if len(raw) >= len("ctrl+") && isCtrlPrefix(raw[:len("ctrl+")]) {
+		b, err := parseCtrlKey(raw, fieldName, "ctrl+p")
+		if err != nil {
+			return ActionBinding{}, err
+		}
+		return ActionBinding{Key: b, IsDirectChord: true}, nil
+	}
+	if len(raw) != 1 || raw[0] < 0x21 || raw[0] > 0x7E {
+		return ActionBinding{}, fmt.Errorf("invalid %s %q: expected single printable ASCII character or ctrl+<key>", fieldName, raw)
+	}
+	ch := raw[0]
+	if ch >= 'A' && ch <= 'Z' {
+		ch += 'a' - 'A'
+	}
+	return ActionBinding{Key: ch, IsDirectChord: false}, nil
+}
+
+// ParseTUIKey parses a hotkey specification (e.g. "ctrl+]", "ctrl+k") into
+// its single-byte ASCII control character (0x01–0x1F).
+//
+// Validation matches the JSON Schema pattern ^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$
+// strictly: no surrounding whitespace and single ASCII byte after "ctrl+".
+func ParseTUIKey(raw string) (byte, error) {
+	return parseCtrlKey(raw, "preferences.tui_key", DefaultTUIKey)
+}
+
+// ParseReloadKey parses a silent-reload hotkey specification into a 1- or 2-byte
+// sequence. Supported forms are a single control key (e.g. "ctrl+\\") or a
+// 2-key chord (e.g. "ctrl+]>r", "ctrl+a>ctrl+r").
+//
+// Validation matches the JSON Schema pattern
+// ^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])(>([Cc][Tt][Rr][Ll]\+)?([A-Za-z\[\\\]\^_]))?$
+// strictly: no surrounding whitespace.
+func ParseReloadKey(raw string) ([]byte, error) {
+	if raw == "" || raw != strings.TrimSpace(raw) {
+		return nil, fmt.Errorf("invalid preferences.reload_key %q: expected ctrl+<key> or ctrl+<key>><key> (e.g. %q)", raw, DefaultReloadKey)
+	}
+	firstRaw, secondRaw, hasChord := strings.Cut(raw, ">")
+	if !hasChord {
+		first, err := parseCtrlKey(raw, "preferences.reload_key", DefaultReloadKey)
+		if err != nil {
+			return nil, err
+		}
+		return []byte{first}, nil
+	}
+	first, err := parseCtrlKey(firstRaw, "preferences.reload_key", DefaultReloadKey)
+	if err != nil {
+		return nil, err
+	}
+	if secondRaw == "" || secondRaw != strings.TrimSpace(secondRaw) {
+		return nil, fmt.Errorf("invalid preferences.reload_key %q: expected ctrl+<key>><key> (e.g. %q)", raw, DefaultReloadKey)
+	}
+	if len(secondRaw) >= len("ctrl+") && isCtrlPrefix(secondRaw[:len("ctrl+")]) {
+		second, err := parseCtrlKey(secondRaw, "preferences.reload_key", DefaultReloadKey)
+		if err != nil {
+			return nil, fmt.Errorf("invalid preferences.reload_key %q: invalid second key %q (e.g. %q)", raw, secondRaw, DefaultReloadKey)
+		}
+		return []byte{first, second}, nil
+	}
+	if len(secondRaw) != 1 {
+		return nil, fmt.Errorf("invalid preferences.reload_key %q: invalid second key %q (e.g. %q)", raw, secondRaw, DefaultReloadKey)
+	}
+	second, ok := normalizePlainHotkeyByte(secondRaw[0])
+	if !ok {
+		return nil, fmt.Errorf("invalid preferences.reload_key %q: unsupported second key %q (e.g. %q)", raw, secondRaw, DefaultReloadKey)
+	}
+	return []byte{first, second}, nil
+}
+
+func parseCtrlKey(raw, fieldName, example string) (byte, error) {
+	if raw == "" || raw != strings.TrimSpace(raw) {
+		return 0, fmt.Errorf("invalid %s %q: expected ctrl+<key> (e.g. %q)", fieldName, raw, example)
+	}
+	const prefixLen = len("ctrl+")
+	if len(raw) < prefixLen+1 || !isCtrlPrefix(raw[:prefixLen]) {
+		return 0, fmt.Errorf("invalid %s %q: expected ctrl+<key> (e.g. %q)", fieldName, raw, example)
+	}
+	rest := raw[prefixLen:]
+	if len(rest) != 1 || rest[0] > 0x7F {
+		return 0, fmt.Errorf("invalid %s %q: expected ctrl+<key> (e.g. %q)", fieldName, raw, example)
+	}
+	ch, ok := normalizePlainHotkeyByte(rest[0])
+	if !ok {
+		return 0, fmt.Errorf("invalid %s %q: unsupported control key %q (e.g. %q)", fieldName, raw, rest, example)
+	}
+	if ch >= 'a' && ch <= 'z' {
+		return ch - 'a' + 1, nil
+	}
+	return ch - '@', nil
+}
+
+func normalizePlainHotkeyByte(ch byte) (byte, bool) {
+	if ch >= 'A' && ch <= 'Z' {
+		ch += 'a' - 'A'
+	}
+	if (ch >= 'a' && ch <= 'z') || ch == '[' || ch == '\\' || ch == ']' || ch == '^' || ch == '_' {
+		return ch, true
+	}
+	return 0, false
+}
+
+func isCtrlPrefix(prefix string) bool {
+	return len(prefix) == 5 &&
+		(prefix[0] == 'c' || prefix[0] == 'C') &&
+		(prefix[1] == 't' || prefix[1] == 'T') &&
+		(prefix[2] == 'r' || prefix[2] == 'R') &&
+		(prefix[3] == 'l' || prefix[3] == 'L') &&
+		prefix[4] == '+'
+}
+
+// Validate checks that any configured preference fields are syntactically valid.
+func (p *Preferences) Validate() error {
+	if p == nil {
+		return nil
+	}
+	var prefixByte byte
+	var hasPrefix bool
+	if p.Prefix != "" {
+		b, ok, err := ParsePrefixKey(p.Prefix)
+		if err != nil {
+			return err
+		}
+		prefixByte = b
+		hasPrefix = ok
+	}
+	if p.Bindings != nil {
+		fields := []struct {
+			name string
+			val  string
+		}{
+			{"menu", p.Bindings.Menu},
+			{"capabilities", p.Bindings.Capabilities},
+			{"sandbox", p.Bindings.Sandbox},
+			{"gateway", p.Bindings.Gateway},
+			{"diagnostics", p.Bindings.Diagnostics},
+			{"reload", p.Bindings.Reload},
+			{"config", p.Bindings.Config},
+		}
+		seen := make(map[ActionBinding]string, len(fields))
+		for _, f := range fields {
+			if f.val == "" {
+				continue
+			}
+			b, err := ParseActionBinding(f.val, "preferences.bindings."+f.name)
+			if err != nil {
+				return err
+			}
+			if prev, dup := seen[b]; dup {
+				return fmt.Errorf("invalid preferences.bindings.%s %q: duplicates preferences.bindings.%s", f.name, f.val, prev)
+			}
+			seen[b] = f.name
+			if b.IsDirectChord && hasPrefix && b.Key == prefixByte {
+				return fmt.Errorf("invalid preferences.bindings.%s %q: cannot match preferences.prefix %q", f.name, f.val, p.Prefix)
+			}
+		}
+	}
+	var tuiByte byte
+	var hasTUI bool
+	if p.TUIKey != "" {
+		b, err := ParseTUIKey(p.TUIKey)
+		if err != nil {
+			return err
+		}
+		tuiByte = b
+		hasTUI = true
+	}
+	if p.ReloadKey != "" {
+		seq, err := ParseReloadKey(p.ReloadKey)
+		if err != nil {
+			return err
+		}
+		if hasTUI && len(seq) == 1 && seq[0] == tuiByte {
+			return fmt.Errorf("invalid preferences.reload_key %q: cannot match preferences.tui_key %q", p.ReloadKey, p.TUIKey)
+		}
+	}
+	return nil
+}
+
+var knownMuxNames = []string{"rex", "herdr", "tmux", "wezterm", "zellij", "kitty"}
+
+// ValidateMux checks that top-level mux entries use known multiplexer names
+// and that configured prefixes do not contain surrounding whitespace.
+func (c *Config) ValidateMux() error {
+	for _, name := range slices.Sorted(maps.Keys(c.Mux)) {
+		if !slices.Contains(knownMuxNames, name) {
+			return fmt.Errorf("unknown mux %q (expected one of: %s)", name, strings.Join(knownMuxNames, ", "))
+		}
+		m := c.Mux[name]
+		if m.Prefix != strings.TrimSpace(m.Prefix) {
+			return fmt.Errorf("invalid mux.%s.prefix %q: must not have surrounding whitespace", name, m.Prefix)
+		}
+	}
+	return nil
+}
+
+// ValidatePreferences validates global and project-override preferences.
+func (c *Config) ValidatePreferences() error {
+	if err := c.Preferences.Validate(); err != nil {
+		return err
+	}
+	if c.ProjectOverride != nil {
+		if err := c.ProjectOverride.Preferences.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func mergeKeyBindings(base, top *KeyBindings) *KeyBindings {
+	if base == nil && top == nil {
+		return nil
+	}
+	var out KeyBindings
+	for _, src := range []*KeyBindings{base, top} {
+		if src == nil {
+			continue
+		}
+		out.Menu = firstNonEmpty(src.Menu, out.Menu)
+		out.Capabilities = firstNonEmpty(src.Capabilities, out.Capabilities)
+		out.Sandbox = firstNonEmpty(src.Sandbox, out.Sandbox)
+		out.Gateway = firstNonEmpty(src.Gateway, out.Gateway)
+		out.Diagnostics = firstNonEmpty(src.Diagnostics, out.Diagnostics)
+		out.Reload = firstNonEmpty(src.Reload, out.Reload)
+		out.Config = firstNonEmpty(src.Config, out.Config)
+	}
+	return &out
 }
 
 // ResolvePreferences merges global and project preferences,
 // applying defaults for unset fields.
 func ResolvePreferences(global, project *Preferences) Preferences {
 	t := true
+	defaultBindings := DefaultKeyBindings()
 	result := Preferences{
 		ShowInfo:   &t,
 		InfoStyle:  "compact",
 		InfoDetail: "normal",
+		Prefix:     DefaultPrefixKey,
+		Bindings:   &defaultBindings,
+		TUIKey:     DefaultTUIKey,
+		ReloadKey:  DefaultReloadKey,
 	}
-	if global != nil {
-		if global.ShowInfo != nil {
-			result.ShowInfo = global.ShowInfo
+	for _, p := range []*Preferences{global, project} {
+		if p == nil {
+			continue
 		}
-		if global.InfoStyle != "" {
-			result.InfoStyle = global.InfoStyle
+		if p.ShowInfo != nil {
+			result.ShowInfo = p.ShowInfo
 		}
-		if global.InfoDetail != "" {
-			result.InfoDetail = global.InfoDetail
+		if p.InfoStyle != "" {
+			result.InfoStyle = p.InfoStyle
 		}
-		if global.PromptGateway != nil {
-			result.PromptGateway = global.PromptGateway
+		if p.InfoDetail != "" {
+			result.InfoDetail = p.InfoDetail
+		}
+		if p.PromptGateway != nil {
+			result.PromptGateway = p.PromptGateway
+		}
+		if p.Prefix != "" {
+			result.Prefix = p.Prefix
+		}
+		if p.Bindings != nil {
+			result.Bindings = mergeKeyBindings(result.Bindings, p.Bindings)
+		}
+		if p.TUIKey != "" {
+			result.TUIKey = p.TUIKey
+		}
+		if p.ReloadKey != "" {
+			result.ReloadKey = p.ReloadKey
 		}
 	}
-	if project != nil {
-		if project.ShowInfo != nil {
-			result.ShowInfo = project.ShowInfo
-		}
-		if project.InfoStyle != "" {
-			result.InfoStyle = project.InfoStyle
-		}
-		if project.InfoDetail != "" {
-			result.InfoDetail = project.InfoDetail
-		}
-		if project.PromptGateway != nil {
-			result.PromptGateway = project.PromptGateway
+	if (global == nil || global.ReloadKey == "") && (project == nil || project.ReloadKey == "") {
+		if tb, err1 := ParseTUIKey(result.TUIKey); err1 == nil {
+			if rb, err2 := ParseReloadKey(result.ReloadKey); err2 == nil && len(rb) == 1 && rb[0] == tb {
+				result.ReloadKey = ""
+			}
 		}
 	}
 	return result

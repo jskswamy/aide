@@ -1,10 +1,16 @@
 package config_test
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/schemas"
 	"gopkg.in/yaml.v3"
 )
 
@@ -1272,5 +1278,380 @@ contexts:
 	}
 	if cfg.Contexts["personal"].Icon != "" {
 		t.Errorf("personal icon = %q, want empty", cfg.Contexts["personal"].Icon)
+	}
+}
+
+func TestParseTUIKey(t *testing.T) {
+	t.Parallel()
+
+	valid := []struct {
+		input string
+		want  byte
+	}{
+		{"ctrl+]", 0x1D},
+		{"ctrl+a", 0x01},
+		{"ctrl+A", 0x01},
+		{"ctrl+k", 0x0B},
+		{"ctrl+z", 0x1A},
+		{"cTrL+Z", 0x1A},
+		{"ctrl+[", 0x1B},
+		{"ctrl+\\", 0x1C},
+		{"ctrl+^", 0x1E},
+		{"ctrl+_", 0x1F},
+		{"Ctrl+]", 0x1D},
+		{"CTRL+K", 0x0B},
+	}
+	for _, tc := range valid {
+		got, err := config.ParseTUIKey(tc.input)
+		if err != nil {
+			t.Errorf("ParseTUIKey(%q) unexpected error: %v", tc.input, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("ParseTUIKey(%q) = 0x%02x, want 0x%02x", tc.input, got, tc.want)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		" ctrl+]",
+		"ctrl+] ",
+		"  Ctrl+]  ",
+		"  ctrl+k  ",
+		"\tctrl+]\n",
+		"ctrl+]\n",
+		"\nctrl+]",
+		"ctrl+ ",
+		"ctrl+\t",
+		"ctrl+\u212A", // Kelvin sign (U+212A) must not fold to 'k'
+		"ctrl+\u017f", // Latin small letter long s
+		"ctrl+\u00e9",
+		"ctrl+\x80",
+		"alt+]",
+		"shift+a",
+		"ctrl+shift+a",
+		"ctrl+",
+		"ctrl+ab",
+		"ctrl+space",
+		"ctrl+1",
+		"ctrl+@",
+		"^]",
+		"ctrl-a",
+	}
+	for _, raw := range invalid {
+		if b, err := config.ParseTUIKey(raw); err == nil {
+			t.Errorf("ParseTUIKey(%q) = 0x%02x, want error", raw, b)
+		}
+	}
+}
+
+func TestParseTUIKey_JSONSchemaParity(t *testing.T) {
+	t.Parallel()
+
+	extractPattern := func(kind schemas.Kind) string {
+		t.Helper()
+		raw, err := schemas.Bytes(kind)
+		if err != nil {
+			t.Fatalf("schemas.Bytes(%q): %v", kind, err)
+		}
+		var doc struct {
+			Defs struct {
+				Preferences struct {
+					Properties struct {
+						TUIKey struct {
+							Pattern string `json:"pattern"`
+						} `json:"tui_key"`
+					} `json:"properties"`
+				} `json:"Preferences"`
+			} `json:"$defs"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("unmarshal %s schema: %v", kind, err)
+		}
+		pattern := doc.Defs.Preferences.Properties.TUIKey.Pattern
+		if pattern == "" {
+			t.Fatalf("%s schema missing $defs.Preferences.properties.tui_key.pattern", kind)
+		}
+		return pattern
+	}
+
+	configPattern := extractPattern(schemas.KindConfig)
+	projectPattern := extractPattern(schemas.KindProject)
+	if configPattern != projectPattern {
+		t.Fatalf("schema tui_key pattern mismatch: config=%q project=%q", configPattern, projectPattern)
+	}
+	re := regexp.MustCompile(configPattern)
+
+	var candidates []string
+	// All 128 ASCII bytes with multiple prefix casings.
+	for b := 0; b <= 0x7F; b++ {
+		ch := string(rune(b))
+		candidates = append(candidates, "ctrl+"+ch, "CTRL+"+ch, "Ctrl+"+ch)
+	}
+	// All 16 case permutations of "ctrl+" with ']'.
+	for mask := range 16 {
+		word := []byte("ctrl")
+		for i := range 4 {
+			if mask&(1<<i) != 0 {
+				word[i] -= 'a' - 'A'
+			}
+		}
+		candidates = append(candidates, fmt.Sprintf("%s+]", word))
+	}
+	// Adversarial whitespace, multi-byte Unicode, and malformed inputs.
+	candidates = append(candidates,
+		"", " ", "   ",
+		" ctrl+]", "ctrl+] ", "  ctrl+k  ", "\tctrl+]\n", "ctrl+]\n", "\nctrl+]",
+		"ctrl+\u212A", "CTRL+\u212A", "\u212Atrl+]", "c\u212A+]",
+		"ctrl+\u00e9", "ctrl+\x80", "ctrl+\xff",
+		"ctrl+", "ctrl", "alt+]", "ctrl+ab", "ctrl+space", "ctrl+@",
+	)
+
+	for _, in := range candidates {
+		_, err := config.ParseTUIKey(in)
+		goOK := err == nil
+		schemaOK := re.MatchString(in)
+		if goOK != schemaOK {
+			t.Errorf("parity mismatch for %q: ParseTUIKey=%v (err=%v), schema=%v", in, goOK, err, schemaOK)
+		}
+	}
+}
+
+func TestResolvePreferences_TUIKey(t *testing.T) {
+	t.Parallel()
+
+	def := config.ResolvePreferences(nil, nil)
+	if def.TUIKey != config.DefaultTUIKey {
+		t.Errorf("default TUIKey = %q, want %q", def.TUIKey, config.DefaultTUIKey)
+	}
+
+	global := &config.Preferences{TUIKey: "ctrl+k"}
+	if got := config.ResolvePreferences(global, nil); got.TUIKey != "ctrl+k" {
+		t.Errorf("global TUIKey = %q, want %q", got.TUIKey, "ctrl+k")
+	}
+
+	// Partial project override without tui_key preserves global tui_key.
+	f := false
+	if got := config.ResolvePreferences(global, &config.Preferences{ShowInfo: &f}); got.TUIKey != "ctrl+k" {
+		t.Errorf("partial project override TUIKey = %q, want %q", got.TUIKey, "ctrl+k")
+	}
+
+	// Project override replaces global tui_key.
+	if got := config.ResolvePreferences(global, &config.Preferences{TUIKey: "ctrl+\\"}); got.TUIKey != "ctrl+\\" {
+		t.Errorf("project override TUIKey = %q, want %q", got.TUIKey, "ctrl+\\")
+	}
+}
+
+func TestPreferencesValidate(t *testing.T) {
+	t.Parallel()
+
+	var nilPrefs *config.Preferences
+	if err := nilPrefs.Validate(); err != nil {
+		t.Errorf("nil Preferences.Validate() = %v, want nil", err)
+	}
+	if err := (&config.Preferences{}).Validate(); err != nil {
+		t.Errorf("empty Preferences.Validate() = %v, want nil", err)
+	}
+	if err := (&config.Preferences{TUIKey: "ctrl+k"}).Validate(); err != nil {
+		t.Errorf("valid TUIKey Validate() = %v, want nil", err)
+	}
+	if err := (&config.Preferences{TUIKey: "alt+k"}).Validate(); err == nil {
+		t.Error("expected error for invalid TUIKey alt+k")
+	}
+	if err := (&config.Preferences{TUIKey: "   "}).Validate(); err == nil {
+		t.Error("expected error for whitespace-only TUIKey")
+	}
+
+	cfg := &config.Config{
+		Preferences:     &config.Preferences{TUIKey: "ctrl+]"},
+		ProjectOverride: &config.ProjectOverride{Preferences: &config.Preferences{TUIKey: "bad"}},
+	}
+	if err := cfg.ValidatePreferences(); err == nil {
+		t.Error("expected ValidatePreferences error for invalid project override tui_key")
+	}
+
+	// Identical 1-byte tui_key and reload_key in same Preferences struct must be rejected.
+	if err := (&config.Preferences{TUIKey: "ctrl+k", ReloadKey: "CTRL+K"}).Validate(); err == nil {
+		t.Error("expected Validate() error when tui_key and reload_key resolve to identical byte")
+	} else if !strings.Contains(err.Error(), "invalid preferences.reload_key") {
+		t.Errorf("error = %q, want invalid preferences.reload_key", err)
+	}
+	// Chord reload_key sharing prefix with tui_key is valid.
+	if err := (&config.Preferences{TUIKey: "ctrl+]", ReloadKey: "ctrl+]>r"}).Validate(); err != nil {
+		t.Errorf("valid chord sharing tui_key prefix rejected: %v", err)
+	}
+	// Invalid reload_key rejected.
+	if err := (&config.Preferences{ReloadKey: "alt+r"}).Validate(); err == nil {
+		t.Error("expected error for invalid ReloadKey alt+r")
+	}
+}
+
+func TestParseReloadKey(t *testing.T) {
+	t.Parallel()
+
+	valid := []struct {
+		input string
+		want  []byte
+	}{
+		{"ctrl+\\", []byte{0x1C}},
+		{"ctrl+r", []byte{0x12}},
+		{"CTRL+R", []byte{0x12}},
+		{"ctrl+]>r", []byte{0x1D, 'r'}},
+		{"ctrl+]>R", []byte{0x1D, 'r'}},
+		{"Ctrl+]>ctrl+r", []byte{0x1D, 0x12}},
+		{"ctrl+a>ctrl+r", []byte{0x01, 0x12}},
+		{"ctrl+]>\\", []byte{0x1D, '\\'}},
+		{"ctrl+]>[", []byte{0x1D, '['}},
+		{"ctrl+]>]", []byte{0x1D, ']'}},
+		{"ctrl+]>^", []byte{0x1D, '^'}},
+		{"ctrl+]>_", []byte{0x1D, '_'}},
+	}
+	for _, tc := range valid {
+		got, err := config.ParseReloadKey(tc.input)
+		if err != nil {
+			t.Errorf("ParseReloadKey(%q) unexpected error: %v", tc.input, err)
+			continue
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("ParseReloadKey(%q) = %x, want %x", tc.input, got, tc.want)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		" ctrl+\\",
+		"ctrl+\\ ",
+		"ctrl+] >r",
+		"ctrl+]> r",
+		"ctrl+]>r ",
+		"ctrl+>",
+		"ctrl+]>ctrl+",
+		"ctrl+]>ctrl+ab",
+		"ctrl+]>ab",
+		"ctrl+]>1",
+		"ctrl+]>@",
+		"ctrl+]>alt+r",
+		"ctrl+]>r>x",
+		"ctrl+a>ctrl+b>c",
+		"ctrl+space",
+		"alt+r",
+		"r",
+		"ctrl+]\n",
+		"ctrl+]>\u212A",
+		"ctrl+]> ",
+	}
+	for _, raw := range invalid {
+		got, err := config.ParseReloadKey(raw)
+		if err == nil {
+			t.Errorf("ParseReloadKey(%q) = %x, want error", raw, got)
+			continue
+		}
+		if !strings.Contains(err.Error(), "invalid preferences.reload_key") {
+			t.Errorf("ParseReloadKey(%q) error = %q, want substring 'invalid preferences.reload_key'", raw, err)
+		}
+	}
+}
+
+func TestParseReloadKey_JSONSchemaParity(t *testing.T) {
+	t.Parallel()
+
+	extractPattern := func(kind schemas.Kind) (string, string) {
+		t.Helper()
+		raw, err := schemas.Bytes(kind)
+		if err != nil {
+			t.Fatalf("schemas.Bytes(%q): %v", kind, err)
+		}
+		var doc struct {
+			Defs struct {
+				Preferences struct {
+					Properties struct {
+						ReloadKey struct {
+							Default string `json:"default"`
+							Pattern string `json:"pattern"`
+						} `json:"reload_key"`
+					} `json:"properties"`
+				} `json:"Preferences"`
+			} `json:"$defs"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("unmarshal %s schema: %v", kind, err)
+		}
+		rk := doc.Defs.Preferences.Properties.ReloadKey
+		if rk.Pattern == "" {
+			t.Fatalf("%s schema missing $defs.Preferences.properties.reload_key.pattern", kind)
+		}
+		return rk.Pattern, rk.Default
+	}
+
+	configPattern, configDefault := extractPattern(schemas.KindConfig)
+	projectPattern, projectDefault := extractPattern(schemas.KindProject)
+	if configPattern != projectPattern {
+		t.Fatalf("schema reload_key pattern mismatch: config=%q project=%q", configPattern, projectPattern)
+	}
+	if configDefault != config.DefaultReloadKey {
+		t.Errorf("config schema reload_key default = %q, want %q", configDefault, config.DefaultReloadKey)
+	}
+	if projectDefault != "" {
+		t.Errorf("project schema reload_key default = %q, want empty", projectDefault)
+	}
+	re := regexp.MustCompile(configPattern)
+
+	var candidates []string
+	for b := 0; b <= 0x7F; b++ {
+		ch := string(rune(b))
+		candidates = append(candidates,
+			"ctrl+"+ch, "CTRL+"+ch,
+			"ctrl+]>"+ch, "ctrl+]>ctrl+"+ch, "CTRL+]>CTRL+"+ch,
+		)
+	}
+	candidates = append(candidates,
+		"", " ", "   ",
+		" ctrl+\\", "ctrl+\\ ", "ctrl+] >r", "ctrl+]> r", "ctrl+]>r ",
+		"ctrl+>", "ctrl+]>ctrl+", "ctrl+]>ab", "ctrl+]>ctrl+ab",
+		"ctrl+]>r>x", "ctrl+space", "alt+r", "r",
+		"ctrl+]\n", "ctrl+]>\u212A", "ctrl+a>ctrl+\u212A", "ctrl+a>\x80",
+	)
+	for _, in := range candidates {
+		_, err := config.ParseReloadKey(in)
+		goOK := err == nil
+		schemaOK := re.MatchString(in)
+		if goOK != schemaOK {
+			t.Errorf("parity mismatch for %q: ParseReloadKey=%v (err=%v), schema=%v", in, goOK, err, schemaOK)
+		}
+	}
+}
+
+func TestResolvePreferences_ReloadKey(t *testing.T) {
+	t.Parallel()
+
+	def := config.ResolvePreferences(nil, nil)
+	if def.ReloadKey != config.DefaultReloadKey {
+		t.Errorf("default ReloadKey = %q, want %q", def.ReloadKey, config.DefaultReloadKey)
+	}
+
+	global := &config.Preferences{ReloadKey: "ctrl+]>r"}
+	if got := config.ResolvePreferences(global, nil); got.ReloadKey != "ctrl+]>r" {
+		t.Errorf("global ReloadKey = %q, want ctrl+]>r", got.ReloadKey)
+	}
+
+	// Partial project override preserves global reload_key.
+	f := false
+	if got := config.ResolvePreferences(global, &config.Preferences{ShowInfo: &f}); got.ReloadKey != "ctrl+]>r" {
+		t.Errorf("partial project override ReloadKey = %q, want ctrl+]>r", got.ReloadKey)
+	}
+
+	// Project override replaces global reload_key.
+	if got := config.ResolvePreferences(global, &config.Preferences{ReloadKey: "ctrl+a>ctrl+r"}); got.ReloadKey != "ctrl+a>ctrl+r" {
+		t.Errorf("project override ReloadKey = %q, want ctrl+a>ctrl+r", got.ReloadKey)
+	}
+
+	// If user sets tui_key: "ctrl+\\" without setting reload_key, default reload_key clears to "".
+	if got := config.ResolvePreferences(&config.Preferences{TUIKey: "ctrl+\\"}, nil); got.ReloadKey != "" {
+		t.Errorf("ReloadKey when tui_key=ctrl+\\ and reload_key unset = %q, want empty", got.ReloadKey)
+	}
+	if got := config.ResolvePreferences(nil, &config.Preferences{TUIKey: "CTRL+\\"}); got.ReloadKey != "" {
+		t.Errorf("ReloadKey when project tui_key=CTRL+\\ and reload_key unset = %q, want empty", got.ReloadKey)
 	}
 }

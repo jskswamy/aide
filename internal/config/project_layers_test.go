@@ -219,17 +219,42 @@ func TestMergeProjectOverrides_SandboxOneSided(t *testing.T) {
 func TestMergeProjectOverrides_PreferencesAndStatusline(t *testing.T) {
 	yes, no := boolPtr(true), boolPtr(false)
 	base := &ProjectOverride{
-		Preferences: &Preferences{ShowInfo: yes, InfoStyle: "compact", Yolo: yes, PromptGateway: yes},
-		Statusline:  &StatuslineConfig{Order: []string{"sandbox"}},
+		Preferences: &Preferences{
+			ShowInfo:      yes,
+			InfoStyle:     "compact",
+			Yolo:          yes,
+			PromptGateway: yes,
+			Prefix:        "ctrl+a",
+			Bindings:      &KeyBindings{Menu: "p", Capabilities: "k", Sandbox: "x"},
+			TUIKey:        "ctrl+k",
+			ReloadKey:     "ctrl+]>r",
+		},
+		Statusline: &StatuslineConfig{Order: []string{"sandbox"}},
 	}
 	top := &ProjectOverride{
-		Preferences: &Preferences{ShowInfo: no, InfoDetail: "full", PromptGateway: no},
-		Statusline:  &StatuslineConfig{Order: []string{"caps", "sandbox", "gateway"}},
+		Preferences: &Preferences{
+			ShowInfo:      no,
+			InfoDetail:    "full",
+			PromptGateway: no,
+			Prefix:        "ctrl+g",
+			Bindings:      &KeyBindings{Menu: "m", Reload: "ctrl+r"},
+			TUIKey:        "ctrl+\\",
+			ReloadKey:     "ctrl+a>ctrl+r",
+		},
+		Statusline: &StatuslineConfig{Order: []string{"caps", "sandbox", "gateway"}},
 	}
 	got := MergeProjectOverrides(base, top)
 	p := got.Preferences
-	if p.ShowInfo == nil || *p.ShowInfo || p.InfoStyle != "compact" || p.InfoDetail != "full" || p.Yolo == nil || !*p.Yolo || p.PromptGateway == nil || *p.PromptGateway {
+	if p.ShowInfo == nil || *p.ShowInfo || p.InfoStyle != "compact" || p.InfoDetail != "full" || p.Yolo == nil || !*p.Yolo || p.PromptGateway == nil || *p.PromptGateway || p.Prefix != "ctrl+g" || p.TUIKey != "ctrl+\\" || p.ReloadKey != "ctrl+a>ctrl+r" {
 		t.Errorf("Preferences = %+v", p)
+	}
+	if p.Bindings == nil || p.Bindings.Menu != "m" || p.Bindings.Capabilities != "k" || p.Bindings.Sandbox != "x" || p.Bindings.Reload != "ctrl+r" {
+		t.Errorf("Preferences.Bindings = %+v", p.Bindings)
+	}
+	// When top omits prefix/bindings/tui_key/reload_key, inherited values are kept.
+	kept := MergeProjectOverrides(base, &ProjectOverride{Preferences: &Preferences{ShowInfo: no}})
+	if kept.Preferences.Prefix != "ctrl+a" || kept.Preferences.Bindings == nil || kept.Preferences.Bindings.Menu != "p" || kept.Preferences.TUIKey != "ctrl+k" || kept.Preferences.ReloadKey != "ctrl+]>r" {
+		t.Errorf("kept Preferences = %+v", kept.Preferences)
 	}
 	if !reflect.DeepEqual(got.Statusline.Order, []string{"caps", "sandbox", "gateway"}) {
 		t.Errorf("Statusline.Order = %v, want the local order", got.Statusline.Order)

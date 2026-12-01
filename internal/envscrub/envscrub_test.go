@@ -339,3 +339,72 @@ func TestCredentialsScrubsInheritedGatewayKeysAndVertexRegion(t *testing.T) {
 		t.Error("CLOUD_ML_REGION is not a provider selector")
 	}
 }
+
+func TestOSC7577TokenIsUnconditionallyPinned(t *testing.T) {
+	if !envscrub.IsProtocolSecretName("OSC7577_TOKEN") {
+		t.Fatal("IsProtocolSecretName(OSC7577_TOKEN) = false, want true")
+	}
+	if envscrub.IsProtocolSecretName("REX_SERVER") {
+		t.Fatal("IsProtocolSecretName(REX_SERVER) = true, want false")
+	}
+	reg := envscrub.Credentials().Permit("OSC7577_TOKEN")
+	if !reg.Matches("OSC7577_TOKEN") {
+		t.Fatal("OSC7577_TOKEN must remain pinned even when Permit is called")
+	}
+	got := names(envscrub.ScrubCredentials([]string{"PATH=/bin", "OSC7577_TOKEN=secret"}, reg, nil))
+	if !slices.Equal(got, []string{"PATH"}) {
+		t.Errorf("scrubbed env = %v, want [PATH]", got)
+	}
+}
+
+func TestMultiplexerNamesScrubbedByDefaultAndPermittable(t *testing.T) {
+	muxVars := []string{
+		"REX_SERVER=unix:///tmp/rex.sock",
+		"REX_BLOCK=block:1",
+		"REX_BIN_DIR=/opt/rex",
+		"HERDR_ENV=1",
+		"HERDR_PANE_ID=p1",
+		"HERDR_SOCKET_PATH=/tmp/herdr.sock",
+		"TMUX=/tmp/tmux-501/default,1,0",
+		"TMUX_PANE=%1",
+		"TMUX_TMPDIR=/tmp",
+		"WEZTERM_UNIX_SOCKET=/tmp/wez.sock",
+		"WEZTERM_PANE=2",
+		"WEZTERM_EXECUTABLE=/usr/bin/wezterm",
+		"WEZTERM_CONFIG_FILE=/home/u/.wezterm.lua",
+		"WEZTERM_CONFIG_DIR=/home/u/.config/wezterm",
+		"ZELLIJ=0",
+		"ZELLIJ_SESSION_NAME=dev",
+		"ZELLIJ_PANE_ID=3",
+		"ZELLIJ_SOCKET_DIR=/tmp/zellij-501",
+		"KITTY_LISTEN_ON=unix:/tmp/kitty-1",
+		"KITTY_WINDOW_ID=4",
+		"KITTY_PUBLIC_KEY=pk",
+		"KITTY_PID=99",
+	}
+	// Credentials() alone does not include multiplexer names (they are layered in launchScrubRegistry).
+	if envscrub.Credentials().Matches("TMUX") {
+		t.Fatal("Credentials() alone must not scrub TMUX (filterEssentialEnv uses Credentials())")
+	}
+
+	reg := envscrub.Credentials().With(envscrub.MultiplexerNames()...)
+	env := append([]string{"PATH=/usr/bin"}, muxVars...)
+	got := names(envscrub.ScrubCredentials(env, reg, nil))
+	if !slices.Equal(got, []string{"PATH"}) {
+		t.Errorf("expected all mux vars scrubbed, remaining: %v", got)
+	}
+
+	// Permit re-admits only the requested mux vars, never pinned names or other muxes.
+	regTmux := reg.Permit("TMUX", "TMUX_PANE", "TMUX_TMPDIR", "OSC7577_TOKEN")
+	gotTmux := names(envscrub.ScrubCredentials(env, regTmux, nil))
+	wantTmux := []string{"PATH", "TMUX", "TMUX_PANE", "TMUX_TMPDIR"}
+	if !slices.Equal(gotTmux, wantTmux) {
+		t.Errorf("with tmux permitted: got %v, want %v", gotTmux, wantTmux)
+	}
+
+	// scrub_env (extra pin) beats Permit.
+	gotPinned := names(envscrub.ScrubCredentials(env, regTmux, []string{"TMUX"}))
+	if want := []string{"PATH", "TMUX_PANE", "TMUX_TMPDIR"}; !slices.Equal(gotPinned, want) {
+		t.Errorf("scrub_env must beat Permit: got %v, want %v", gotPinned, want)
+	}
+}

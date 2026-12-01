@@ -1,0 +1,627 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestAllLaunchableHaveResumeSpec(t *testing.T) {
+	var launchable int
+	for _, d := range All() {
+		if d.Launchable() {
+			launchable++
+			if d.Resume.CaptureMode == CaptureNone {
+				t.Errorf("launchable harness %q has empty CaptureMode", d.Name)
+			}
+			if len(d.Resume.ContinueArgs()) == 0 {
+				t.Errorf("launchable harness %q has empty ContinueArgs()", d.Name)
+			}
+		} else {
+			if d.Name != "hermes" {
+				t.Errorf("unexpected non-launchable harness %q", d.Name)
+			}
+			if d.Resume.CaptureMode != CaptureNone {
+				t.Errorf("hermes CaptureMode = %q, want empty", d.Resume.CaptureMode)
+			}
+			if d.Resume.ContinueArgs() != nil || d.Resume.ResumeIDArgs("id") != nil || d.Resume.LaunchSeedArgs("id") != nil {
+				t.Errorf("hermes should return nil resume args")
+			}
+		}
+	}
+	if launchable != 12 {
+		t.Errorf("launchable harness count = %d, want 12", launchable)
+	}
+}
+
+func TestResumeSpec_All12Harnesses(t *testing.T) {
+	id := "550e8400-e29b-41d4-a716-446655440000"
+	tests := []struct {
+		name     string
+		mode     CaptureMode
+		wantSeed []string
+		wantID   []string
+		wantCont []string
+		shortC   bool
+	}{
+		{"agy", CaptureDirScan, nil, []string{"--conversation", id}, []string{"--continue"}, false},
+		{"aider", CaptureFallback, nil, nil, []string{"--restore-chat-history"}, false},
+		{"amp", CaptureFallback, nil, []string{"threads", "continue", id}, []string{"threads", "continue", "--last"}, false},
+		{"claude", CaptureSeededHook, []string{"--session-id", id}, []string{"--resume", id}, []string{"--continue"}, false},
+		{"codex", CaptureDirScan, nil, []string{"resume", id}, []string{"resume", "--last"}, true},
+		{"copilot", CaptureTap, nil, []string{"--resume", id}, []string{"--continue"}, false},
+		{"cursor-agent", CaptureFallback, nil, []string{"--resume", id}, []string{"--continue"}, false},
+		{"gemini", CaptureDirScan, nil, []string{"--resume", id}, []string{"--resume", "latest"}, false},
+		{"goose", CaptureFallback, nil, []string{"session", "--resume", "--name", id}, []string{"session", "--resume"}, false},
+		{"omp", CaptureHookScan, nil, []string{"--resume=" + id}, []string{"--continue"}, false},
+		{"opencode", CaptureHookScan, nil, []string{"--session", id}, []string{"--continue"}, false},
+		{"pi", CaptureSeededTap, []string{"--session-id", id}, []string{"--session", id}, []string{"--continue"}, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d, ok := Lookup(tc.name)
+			if !ok {
+				t.Fatalf("Lookup(%q) failed", tc.name)
+			}
+			if d.Resume.CaptureMode != tc.mode {
+				t.Errorf("CaptureMode = %q, want %q", d.Resume.CaptureMode, tc.mode)
+			}
+			if d.Resume.PreserveShortC != tc.shortC {
+				t.Errorf("PreserveShortC = %v, want %v", d.Resume.PreserveShortC, tc.shortC)
+			}
+			if got := d.Resume.LaunchSeedArgs(id); !slices.Equal(got, tc.wantSeed) {
+				t.Errorf("LaunchSeedArgs = %v, want %v", got, tc.wantSeed)
+			}
+			if got := d.Resume.ResumeIDArgs(id); !slices.Equal(got, tc.wantID) {
+				t.Errorf("ResumeIDArgs = %v, want %v", got, tc.wantID)
+			}
+			if got := d.Resume.ContinueArgs(); !slices.Equal(got, tc.wantCont) {
+				t.Errorf("ContinueArgs = %v, want %v", got, tc.wantCont)
+			}
+			// Empty ID guard.
+			if got := d.Resume.LaunchSeedArgs(""); got != nil {
+				t.Errorf("LaunchSeedArgs(\"\") = %v, want nil", got)
+			}
+			if got := d.Resume.ResumeIDArgs(""); got != nil {
+				t.Errorf("ResumeIDArgs(\"\") = %v, want nil", got)
+			}
+		})
+	}
+}
+
+func TestStripConflictingArgs(t *testing.T) {
+	claude, _ := Lookup("claude")
+	codex, _ := Lookup("codex")
+	opencode, _ := Lookup("opencode")
+	goose, _ := Lookup("goose")
+	amp, _ := Lookup("amp")
+
+	in := []string{"--model", "opus", "-c", "--session-id", "old-id", "--resume=prev", "--fork-session", "--dangerously-skip-permissions", "explain this repo", "--", "trailing"}
+	orig := slices.Clone(in)
+	got := claude.Resume.StripConflictingArgs(in)
+	want := []string{"--model", "opus", "--dangerously-skip-permissions"}
+	if !slices.Equal(got, want) {
+		t.Errorf("claude StripConflictingArgs = %v, want %v", got, want)
+	}
+	if !slices.Equal(in, orig) {
+		t.Errorf("input slice mutated: %v -> %v", orig, in)
+	}
+
+	// Codex preserves -c <val> and strips `resume <id>` / `resume --last`.
+	gotCodex := codex.Resume.StripConflictingArgs([]string{"-c", "model_provider=corp", "-c", "model=gpt-5", "--approve-for-me", "resume", "old-codex-id"})
+	wantCodex := []string{"-c", "model_provider=corp", "-c", "model=gpt-5", "--approve-for-me"}
+	if !slices.Equal(gotCodex, wantCodex) {
+		t.Errorf("codex StripConflictingArgs = %v, want %v", gotCodex, wantCodex)
+	}
+
+	// OpenCode preserves --standalone and --auto while stripping `run` and prompt.
+	gotOC := opencode.Resume.StripConflictingArgs([]string{"run", "--standalone", "--auto", "--model", "corp/sonnet", "do work"})
+	wantOC := []string{"--standalone", "--auto", "--model", "corp/sonnet"}
+	if !slices.Equal(gotOC, wantOC) {
+		t.Errorf("opencode StripConflictingArgs = %v, want %v", gotOC, wantOC)
+	}
+
+	// Goose strips `session --resume --name <id>` while keeping `--model`.
+	gotGoose := goose.Resume.StripConflictingArgs([]string{"--model", "haiku", "session", "--resume", "--name", "goose-sess"})
+	wantGoose := []string{"--model", "haiku"}
+	if !slices.Equal(gotGoose, wantGoose) {
+		t.Errorf("goose StripConflictingArgs = %v, want %v", gotGoose, wantGoose)
+	}
+
+	// Amp strips `threads continue <id>` and `--last`, keeps `--effort`.
+	gotAmp := amp.Resume.StripConflictingArgs([]string{"--effort", "high", "threads", "continue", "--last"})
+	wantAmp := []string{"--effort", "high"}
+	if !slices.Equal(gotAmp, wantAmp) {
+		t.Errorf("amp StripConflictingArgs = %v, want %v", gotAmp, wantAmp)
+	}
+
+	// Additional conflicting flags: --session, --conversation, --restore-chat-history, -r, --fork.
+	gotExtra := claude.Resume.StripConflictingArgs([]string{"--session", "s1", "--conversation=c1", "--restore-chat-history", "-r", "r1", "--fork", "--verbose"})
+	if !slices.Equal(gotExtra, []string{"--verbose"}) {
+		t.Errorf("extra conflicting flags = %v, want [--verbose]", gotExtra)
+	}
+}
+
+func TestStripConflictingArgs_GooseOrderAndHarnessValueFlags(t *testing.T) {
+	goose, _ := Lookup("goose")
+	codex, _ := Lookup("codex")
+	aider, _ := Lookup("aider")
+	claude, _ := Lookup("claude")
+	gemini, _ := Lookup("gemini")
+	opencode, _ := Lookup("opencode")
+	pi, _ := Lookup("pi")
+	cursor, _ := Lookup("cursor-agent")
+	agy, _ := Lookup("agy")
+	copilot, _ := Lookup("copilot")
+
+	tests := []struct {
+		name string
+		spec ResumeSpec
+		in   []string
+		want []string
+	}{
+		{
+			name: "goose session --name before --resume",
+			spec: goose.Resume,
+			in:   []string{"session", "--name", "g-123", "--resume", "--model", "gpt"},
+			want: []string{"--model", "gpt"},
+		},
+		{
+			name: "goose preserves --name when not session --resume",
+			spec: goose.Resume,
+			in:   []string{"--name", "custom-run", "--model", "gpt", "initial prompt"},
+			want: []string{"--name", "custom-run", "--model", "gpt"},
+		},
+		{
+			name: "codex --ask-for-approval value preserved",
+			spec: codex.Resume,
+			in:   []string{"--ask-for-approval", "never", "--model", "o3"},
+			want: []string{"--ask-for-approval", "never", "--model", "o3"},
+		},
+		{
+			name: "codex short and long value flags",
+			spec: codex.Resume,
+			in:   []string{"-a", "never", "-s", "workspace-write", "-C", "/repo", "-i", "shot.png", "-p", "work", "--sandbox", "read-only", "--cd", "/other", "--image", "a.png", "fix bug"},
+			want: []string{"-a", "never", "-s", "workspace-write", "-C", "/repo", "-i", "shot.png", "-p", "work", "--sandbox", "read-only", "--cd", "/other", "--image", "a.png"},
+		},
+		{
+			name: "aider value flags",
+			spec: aider.Resume,
+			in:   []string{"--read", "SPEC.md", "--file", "main.go", "-f", "util.go", "--editor-model", "sonnet", "--weak-model", "haiku", "--restore-chat-history", "fix it"},
+			want: []string{"--read", "SPEC.md", "--file", "main.go", "-f", "util.go", "--editor-model", "sonnet", "--weak-model", "haiku"},
+		},
+		{
+			name: "claude kebab-case allowed/disallowed tools and name",
+			spec: claude.Resume,
+			in:   []string{"--allowed-tools", "Bash,Edit", "--disallowed-tools", "WebFetch", "-n", "my-sess", "--model", "opus", "explain"},
+			want: []string{"--allowed-tools", "Bash,Edit", "--disallowed-tools", "WebFetch", "-n", "my-sess", "--model", "opus"},
+		},
+		{
+			name: "gemini approval-mode and include-directories",
+			spec: gemini.Resume,
+			in:   []string{"--approval-mode", "auto_edit", "--include-directories", "/extra", "--resume", "latest", "do task"},
+			want: []string{"--approval-mode", "auto_edit", "--include-directories", "/extra"},
+		},
+		{
+			name: "opencode strips -s session id while preserving --log-level",
+			spec: opencode.Resume,
+			in:   []string{"-s", "oc-sess-9", "--log-level", "debug", "--model", "corp/sonnet", "prompt"},
+			want: []string{"--log-level", "debug", "--model", "corp/sonnet"},
+		},
+		{
+			name: "pi -a bool does not eat prompt while -e and -t keep values",
+			spec: pi.Resume,
+			in:   []string{"-a", "-e", "ext.ts", "-t", "read,bash", "--thinking", "high", "do task"},
+			want: []string{"-a", "-e", "ext.ts", "-t", "read,bash", "--thinking", "high"},
+		},
+		{
+			name: "cursor-agent keeps workspace and mode while stripping -H header",
+			spec: cursor.Resume,
+			in:   []string{"--workspace", "/repo", "-H", "X-Test: 1", "--mode", "plan", "--continue", "go"},
+			want: []string{"--workspace", "/repo", "--mode", "plan"},
+		},
+		{
+			name: "agy project and mode flags",
+			spec: agy.Resume,
+			in:   []string{"--project", "my-proj", "--mode", "auto", "--conversation", "conv-1", "hi"},
+			want: []string{"--project", "my-proj", "--mode", "auto"},
+		},
+		{
+			name: "copilot allow-tool and log-dir flags",
+			spec: copilot.Resume,
+			in:   []string{"--allow-tool", "shell(git)", "--log-dir", "/logs", "--resume", "cop-1", "prompt"},
+			want: []string{"--allow-tool", "shell(git)", "--log-dir", "/logs"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.spec.StripConflictingArgs(tc.in)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("StripConflictingArgs(%v) = %v, want %v", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDiscoverSessionID(t *testing.T) {
+	now := time.Now()
+	since := now.Add(-5 * time.Second)
+
+	t.Run("claude runtime dir", func(t *testing.T) {
+		rtDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(rtDir, "session_id"), []byte("claude-sid-123\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d, _ := Lookup("claude")
+		id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{"AIDE_RUNTIME_DIR": rtDir}, since)
+		if err != nil || id != "claude-sid-123" {
+			t.Errorf("claude DiscoverSessionID = (%q, %v), want (claude-sid-123, nil)", id, err)
+		}
+	})
+
+	t.Run("omp jsonl scan and since filter", func(t *testing.T) {
+		agentDir := t.TempDir()
+		projDir := t.TempDir()
+		sessDir := filepath.Join(agentDir, "sessions")
+		if err := os.MkdirAll(sessDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		oldFile := filepath.Join(sessDir, "old.jsonl")
+		if err := os.WriteFile(oldFile, []byte(`{"id":"old-id","cwd":`+jsonQuote(projDir)+`}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		oldTime := now.Add(-1 * time.Hour)
+		if err := os.Chtimes(oldFile, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+		newFile := filepath.Join(sessDir, "new.jsonl")
+		if err := os.WriteFile(newFile, []byte(`{"id":"omp-new-456","cwd":`+jsonQuote(projDir)+`}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d, _ := Lookup("omp")
+		id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{"PI_CODING_AGENT_DIR": agentDir, "AIDE_SESSION_CWD": projDir}, since)
+		if err != nil || id != "omp-new-456" {
+			t.Errorf("omp DiscoverSessionID = (%q, %v), want (omp-new-456, nil)", id, err)
+		}
+	})
+
+	t.Run("codex rollout scan", func(t *testing.T) {
+		codexHome := t.TempDir()
+		projDir := t.TempDir()
+		dir := filepath.Join(codexHome, "sessions", "2026", "11", "28")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		f := filepath.Join(dir, "rollout-2026-11-28T10-00-00-550e8400-e29b-41d4-a716-446655440000.jsonl")
+		if err := os.WriteFile(f, []byte(`{"type":"session_meta","payload":{"id":"550e8400-e29b-41d4-a716-446655440000","cwd":`+jsonQuote(projDir)+`}}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d, _ := Lookup("codex")
+		id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{"CODEX_HOME": codexHome, "AIDE_SESSION_CWD": projDir}, since)
+		if err != nil || id != "550e8400-e29b-41d4-a716-446655440000" {
+			t.Errorf("codex DiscoverSessionID = (%q, %v)", id, err)
+		}
+		// Unscoped call without CWD/project root must return empty (never scan profile-wide).
+		if unscoped, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{"CODEX_HOME": codexHome}, since); err != nil || unscoped != "" {
+			t.Errorf("codex unscoped DiscoverSessionID = (%q, %v), want (\"\", nil)", unscoped, err)
+		}
+	})
+
+	t.Run("gemini json scan", func(t *testing.T) {
+		gemHome := t.TempDir()
+		projDir := t.TempDir()
+		dir := filepath.Join(gemHome, "tmp", "proj", "chats")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(gemHome, "tmp", "proj", ".project_root"), []byte(projDir+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "session-1.json"), []byte(`{"sessionId":"gem-abc-999"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d, _ := Lookup("gemini")
+		id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{"GEMINI_HOME": gemHome, "AIDE_SESSION_CWD": projDir}, since)
+		if err != nil || id != "gem-abc-999" {
+			t.Errorf("gemini DiscoverSessionID = (%q, %v)", id, err)
+		}
+	})
+
+	t.Run("agy brain dir scan", func(t *testing.T) {
+		home := t.TempDir()
+		projDir := t.TempDir()
+		uuidDir := "8f2c1d4a-9b1e-4d3a-8c2f-0192837465ab"
+		logDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", uuidDir, ".system_generated", "logs")
+		if err := os.MkdirAll(logDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(`{"cwd":`+jsonQuote(projDir)+`}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Non-UUID dir must be ignored.
+		if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli", "brain", "not-a-uuid"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		d, _ := Lookup("agy")
+		id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{"HOME": home, "AIDE_SESSION_CWD": projDir}, since)
+		if err != nil || id != uuidDir {
+			t.Errorf("agy DiscoverSessionID = (%q, %v), want (%q, nil)", id, err, uuidDir)
+		}
+	})
+
+	t.Run("cancelled context returns error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		d, _ := Lookup("codex")
+		if _, err := d.Resume.DiscoverSessionID(ctx, map[string]string{"CODEX_HOME": t.TempDir(), "AIDE_SESSION_CWD": t.TempDir()}, since); err == nil {
+			t.Error("expected error on cancelled context")
+		}
+	})
+
+	t.Run("pi runtime session_id and session dir jsonl scan", func(t *testing.T) {
+		d, ok := Lookup("pi")
+		if !ok {
+			t.Fatal("pi harness missing")
+		}
+		projDir := t.TempDir()
+		// 1. AIDE_RUNTIME_DIR/session_id wins.
+		rtDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(rtDir, "session_id"), []byte("pi-rt-123\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{"AIDE_RUNTIME_DIR": rtDir}, since); err != nil || id != "pi-rt-123" {
+			t.Errorf("pi runtime session_id = (%q, %v), want pi-rt-123", id, err)
+		}
+
+		// 2. PI_CODING_AGENT_SESSION_DIR JSONL scan.
+		sessDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(sessDir, "2026-11-29T01-00-00Z_550e8400-e29b-41d4-a716-446655440001.jsonl"), []byte(`{"id":"550e8400-e29b-41d4-a716-446655440001","cwd":`+jsonQuote(projDir)+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{"PI_CODING_AGENT_SESSION_DIR": sessDir, "AIDE_SESSION_CWD": projDir}, since); err != nil || id != "550e8400-e29b-41d4-a716-446655440001" {
+			t.Errorf("pi PI_CODING_AGENT_SESSION_DIR = (%q, %v)", id, err)
+		}
+
+		// 3. HOME/.pi/agent/sessions fallback.
+		home := t.TempDir()
+		piSess := filepath.Join(home, ".pi", "agent", "sessions")
+		if err := os.MkdirAll(piSess, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(piSess, "sess.jsonl"), []byte(`{"sessionId":"pi-home-777","cwd":`+jsonQuote(projDir)+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{"HOME": home, "AIDE_SESSION_CWD": projDir}, since); err != nil || id != "pi-home-777" {
+			t.Errorf("pi HOME fallback = (%q, %v)", id, err)
+		}
+	})
+}
+
+func TestStripConflictingArgs_ExcludesSecretFlags(t *testing.T) {
+	t.Parallel()
+
+	aiderDesc, _ := Lookup("aider")
+	codexDesc, _ := Lookup("codex")
+
+	inAider := []string{
+		"--model", "gpt-4o",
+		"--openai-api-key", "sk-live-secret-1",
+		"--anthropic-api-key=sk-ant-secret-2",
+		"--api-key", "raw-key-3",
+		"-H", "Authorization: Bearer tok-4",
+		"--header=X-API-Key: tok-5",
+		"--max-chat-history-tokens", "4096",
+		"--remote-auth-token-env", "MY_TOKEN_VAR",
+		"initial prompt",
+	}
+	gotAider := aiderDesc.Resume.StripConflictingArgs(inAider)
+	wantAider := []string{"--model", "gpt-4o", "--max-chat-history-tokens", "4096", "--remote-auth-token-env", "MY_TOKEN_VAR"}
+	if !slices.Equal(gotAider, wantAider) {
+		t.Fatalf("aider StripConflictingArgs = %v, want %v", gotAider, wantAider)
+	}
+
+	extracted := ExtractSecretArgs(inAider)
+	wantExtracted := []string{
+		"--openai-api-key", "sk-live-secret-1",
+		"--anthropic-api-key=sk-ant-secret-2",
+		"--api-key", "raw-key-3",
+		"-H", "Authorization: Bearer tok-4",
+		"--header=X-API-Key: tok-5",
+	}
+	if !slices.Equal(extracted, wantExtracted) {
+		t.Fatalf("ExtractSecretArgs = %v, want %v", extracted, wantExtracted)
+	}
+
+	inCodex := []string{"-c", "model=o3", "-c", "openai_api_key=sk-codex-secret", "-c", "api_key_env=OPENAI_API_KEY", "--custom-secret", "shh"}
+	gotCodex := codexDesc.Resume.StripConflictingArgs(inCodex)
+	wantCodex := []string{"-c", "model=o3", "-c", "api_key_env=OPENAI_API_KEY"}
+	if !slices.Equal(gotCodex, wantCodex) {
+		t.Fatalf("codex StripConflictingArgs = %v, want %v", gotCodex, wantCodex)
+	}
+
+	strippedCustom := StripSecretArgs([]string{"--model", "foo", "--openai-api-key", "sk-1", "AGE-SECRET-KEY-1ABC"})
+	if !slices.Equal(strippedCustom, []string{"--model", "foo"}) {
+		t.Fatalf("StripSecretArgs = %v, want [--model foo]", strippedCustom)
+	}
+}
+
+func TestDiscoverSessionID_ConcurrentIsolationByCWDTimestampAndExcludes(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	since := now.Add(-10 * time.Second)
+
+	projA := filepath.Join(t.TempDir(), "proj-a")
+	projB := filepath.Join(t.TempDir(), "proj-b")
+	if err := os.MkdirAll(projA, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projB, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("codex ignores newer concurrent session in other cwd and older created session in same cwd", func(t *testing.T) {
+		codexHome := t.TempDir()
+		sessDir := filepath.Join(codexHome, "sessions", "2026", "12", "01")
+		if err := os.MkdirAll(sessDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Session A: belongs to projA, created after since.
+		fileA := filepath.Join(sessDir, "rollout-a.jsonl")
+		metaA := `{"type":"session_meta","payload":{"id":"codex-a","cwd":` + jsonQuote(projA) + `,"timestamp":"` + now.Add(-4*time.Second).Format(time.RFC3339Nano) + `"}}` + "\n"
+		if err := os.WriteFile(fileA, []byte(metaA), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tA := now.Add(-3 * time.Second)
+		_ = os.Chtimes(fileA, tA, tA)
+
+		// Session B: belongs to projB, modified MORE recently than A.
+		fileB := filepath.Join(sessDir, "rollout-b.jsonl")
+		metaB := `{"type":"session_meta","payload":{"id":"codex-b","cwd":` + jsonQuote(projB) + `,"timestamp":"` + now.Add(-2*time.Second).Format(time.RFC3339Nano) + `"}}` + "\n"
+		if err := os.WriteFile(fileB, []byte(metaB), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tB := now.Add(-1 * time.Second)
+		_ = os.Chtimes(fileB, tB, tB)
+
+		// Session C: belongs to projA, modified newest, BUT created 1h before since.
+		fileC := filepath.Join(sessDir, "rollout-c.jsonl")
+		metaC := `{"type":"session_meta","payload":{"id":"codex-old-active","cwd":` + jsonQuote(projA) + `,"timestamp":"` + now.Add(-1*time.Hour).Format(time.RFC3339Nano) + `"}}` + "\n"
+		if err := os.WriteFile(fileC, []byte(metaC), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(fileC, now, now)
+
+		d, _ := Lookup("codex")
+		id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{
+			"CODEX_HOME":       codexHome,
+			"AIDE_SESSION_CWD": projA,
+		}, since)
+		if err != nil || id != "codex-a" {
+			t.Fatalf("codex DiscoverSessionID = (%q, %v), want (codex-a, nil)", id, err)
+		}
+
+		// Excluding codex-a leaves no valid match for projA (must NOT return codex-b or codex-old-active).
+		idExcl, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{
+			"CODEX_HOME":               codexHome,
+			"AIDE_SESSION_CWD":         projA,
+			"AIDE_EXCLUDE_SESSION_IDS": "codex-a",
+		}, since)
+		if err != nil || idExcl != "" {
+			t.Fatalf("codex DiscoverSessionID with exclude = (%q, %v), want (\"\", nil)", idExcl, err)
+		}
+	})
+
+	t.Run("gemini filters by cwd and project_root marker", func(t *testing.T) {
+		gemHome := t.TempDir()
+		dirA := filepath.Join(gemHome, "tmp", "hash-a", "chats")
+		dirB := filepath.Join(gemHome, "tmp", "hash-b", "chats")
+		if err := os.MkdirAll(dirA, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dirB, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(gemHome, "tmp", "hash-a", ".project_root"), []byte(projA+"\n"), 0o600)
+		_ = os.WriteFile(filepath.Join(gemHome, "tmp", "hash-b", ".project_root"), []byte(projB+"\n"), 0o600)
+
+		fA := filepath.Join(dirA, "s1.json")
+		fB := filepath.Join(dirB, "s2.json")
+		_ = os.WriteFile(fA, []byte(`{"sessionId":"gem-a","startTime":"`+now.Add(-4*time.Second).Format(time.RFC3339Nano)+`"}`), 0o600)
+		_ = os.WriteFile(fB, []byte(`{"sessionId":"gem-b","startTime":"`+now.Add(-1*time.Second).Format(time.RFC3339Nano)+`"}`), 0o600)
+		tA := now.Add(-3 * time.Second)
+		_ = os.Chtimes(fA, tA, tA)
+		_ = os.Chtimes(fB, now, now)
+
+		d, _ := Lookup("gemini")
+		id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{
+			"GEMINI_HOME":      gemHome,
+			"AIDE_SESSION_CWD": projA,
+		}, since)
+		if err != nil || id != "gem-a" {
+			t.Fatalf("gemini DiscoverSessionID = (%q, %v), want (gem-a, nil)", id, err)
+		}
+	})
+
+	t.Run("agy filters by transcript workspace and created_at", func(t *testing.T) {
+		home := t.TempDir()
+		idA := "550e8400-e29b-41d4-a716-4466554400aa"
+		idB := "550e8400-e29b-41d4-a716-4466554400bb"
+		logA := filepath.Join(home, ".gemini", "antigravity-cli", "brain", idA, ".system_generated", "logs")
+		logB := filepath.Join(home, ".gemini", "antigravity-cli", "brain", idB, ".system_generated", "logs")
+		_ = os.MkdirAll(logA, 0o700)
+		_ = os.MkdirAll(logB, 0o700)
+		_ = os.WriteFile(filepath.Join(logA, "transcript.jsonl"), []byte(`{"created_at":"`+now.Add(-4*time.Second).Format(time.RFC3339Nano)+`","cwd":`+jsonQuote(projA)+`}`+"\n"), 0o600)
+		_ = os.WriteFile(filepath.Join(logB, "transcript.jsonl"), []byte(`{"created_at":"`+now.Add(-1*time.Second).Format(time.RFC3339Nano)+`","cwd":`+jsonQuote(projB)+`}`+"\n"), 0o600)
+		tA := now.Add(-3 * time.Second)
+		_ = os.Chtimes(filepath.Join(home, ".gemini", "antigravity-cli", "brain", idA), tA, tA)
+		_ = os.Chtimes(filepath.Join(home, ".gemini", "antigravity-cli", "brain", idB), now, now)
+
+		d, _ := Lookup("agy")
+		id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{
+			"HOME":             home,
+			"AIDE_SESSION_CWD": projA,
+		}, since)
+		if err != nil || id != idA {
+			t.Fatalf("agy DiscoverSessionID = (%q, %v), want (%q, nil)", id, err, idA)
+		}
+	})
+
+	t.Run("unconditional strict cwd rejects unknown-cwd files and ambiguous concurrent sessions", func(t *testing.T) {
+		codexHome := t.TempDir()
+		sessDir := filepath.Join(codexHome, "sessions", "2026", "12", "01")
+		if err := os.MkdirAll(sessDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Unknown-CWD file MUST be rejected even without any special env flag.
+		unknownFile := filepath.Join(sessDir, "unknown.jsonl")
+		_ = os.WriteFile(unknownFile, []byte(`{"type":"session_meta","payload":{"id":"codex-unknown"}}`+"\n"), 0o600)
+
+		d, _ := Lookup("codex")
+		if id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{
+			"CODEX_HOME":       codexHome,
+			"AIDE_SESSION_CWD": projA,
+		}, since); err != nil || id != "" {
+			t.Fatalf("unknown-cwd file = (%q, %v), want (\"\", nil)", id, err)
+		}
+
+		// Two simultaneous unclaimed post-since sessions in the SAME cwd are ambiguous:
+		// discovery unconditionally refuses to guess, and once the sibling is excluded it resolves.
+		earlyFile := filepath.Join(sessDir, "early.jsonl")
+		lateFile := filepath.Join(sessDir, "late.jsonl")
+		_ = os.WriteFile(earlyFile, []byte(`{"type":"session_meta","payload":{"id":"codex-early","cwd":`+jsonQuote(projA)+`,"timestamp":"`+now.Add(-8*time.Second).Format(time.RFC3339Nano)+`"}}`+"\n"), 0o600)
+		_ = os.WriteFile(lateFile, []byte(`{"type":"session_meta","payload":{"id":"codex-late","cwd":`+jsonQuote(projA)+`,"timestamp":"`+now.Add(-2*time.Second).Format(time.RFC3339Nano)+`"}}`+"\n"), 0o600)
+		_ = os.Chtimes(earlyFile, now.Add(-5*time.Second), now.Add(-5*time.Second))
+		_ = os.Chtimes(lateFile, now, now)
+
+		if id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{
+			"CODEX_HOME":       codexHome,
+			"AIDE_SESSION_CWD": projA,
+		}, since); err != nil || id != "" {
+			t.Fatalf("2 ambiguous unclaimed sessions = (%q, %v), want (\"\", nil)", id, err)
+		}
+
+		if id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{
+			"CODEX_HOME":               codexHome,
+			"AIDE_SESSION_CWD":         projA,
+			"AIDE_EXCLUDE_SESSION_IDS": "codex-late",
+		}, since); err != nil || id != "codex-early" {
+			t.Fatalf("after excluding sibling = (%q, %v), want (codex-early, nil)", id, err)
+		}
+
+		snap := d.Resume.SnapshotSessionIDs(context.Background(), map[string]string{"CODEX_HOME": codexHome})
+		if !slices.Contains(snap, "codex-early") || !slices.Contains(snap, "codex-late") {
+			t.Fatalf("SnapshotSessionIDs = %v, missing expected IDs", snap)
+		}
+	})
+}
+
+func jsonQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

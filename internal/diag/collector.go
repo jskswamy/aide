@@ -139,3 +139,39 @@ func Post(r Report, in PostInput) Report {
 	r.StderrTruncated = int(in.StderrTruncated)
 	return r
 }
+
+// GenerationInput holds raw per-generation telemetry prior to redaction.
+type GenerationInput struct {
+	Generation       int
+	PID              int
+	Argv             []string
+	Env              []string
+	Sandbox          SandboxInfo
+	ExitCode         int
+	Signal           string
+	Runtime          time.Duration
+	OutputTail       string
+	StderrTruncated  int64
+	HomeDir          string
+	Denials          []Denial
+	TraceUnavailable string
+}
+
+// BuildGeneration redacts argv, env values (preserving only names and lengths),
+// and home paths in OutputTail into a paste-safe GenerationReport.
+func BuildGeneration(in GenerationInput) GenerationReport {
+	return GenerationReport{
+		Generation:       in.Generation,
+		PID:              in.PID,
+		Argv:             redactArgv(in.Argv),
+		EnvKeys:          collectEnvKeys(in.Env),
+		Sandbox:          in.Sandbox,
+		ExitCode:         in.ExitCode,
+		Signal:           in.Signal,
+		Runtime:          in.Runtime,
+		OutputTail:       homepath.Collapse(in.OutputTail, in.HomeDir),
+		StderrTruncated:  int(in.StderrTruncated),
+		Denials:          append([]Denial(nil), in.Denials...),
+		TraceUnavailable: in.TraceUnavailable,
+	}
+}

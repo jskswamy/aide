@@ -272,3 +272,9 @@ func ProjectRoot(cwd string) string {
 	}
 	return cwd
 }
+
+// MainWorktree returns the main worktree root when cwd is inside a
+// verified linked git worktree, or "" otherwise.
+func MainWorktree(cwd string) string {
+	return config.DiscoverProject(cwd).MainCheckoutRoot
+}

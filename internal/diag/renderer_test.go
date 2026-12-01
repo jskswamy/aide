@@ -110,3 +110,55 @@ func TestMarkdown_HeaderShowsTruncatedBytes(t *testing.T) {
 		t.Errorf("expected '12345 dropped' in header, got:\n%s", out)
 	}
 }
+
+func TestMarkdown_GenerationsRenderedOnlyWhenMultiple(t *testing.T) {
+	single := fixtureReport()
+	single.Generations = []GenerationReport{
+		BuildGeneration(GenerationInput{
+			Generation: 1,
+			PID:        1001,
+			Argv:       []string{"claude", "--api-key=secret-123"},
+			Env:        []string{"OPENAI_API_KEY=sk-secret-val"},
+			ExitCode:   0,
+			Runtime:    100 * time.Millisecond,
+			OutputTail: "/Users/alice/output",
+			HomeDir:    "/Users/alice",
+		}),
+	}
+	if strings.Contains(Markdown(single), "## Generations") {
+		t.Errorf("single generation should not emit ## Generations section")
+	}
+
+	multi := fixtureReport()
+	multi.Generations = []GenerationReport{
+		single.Generations[0],
+		BuildGeneration(GenerationInput{
+			Generation:      2,
+			PID:             1002,
+			Argv:            []string{"claude", "--token", "secret-456"},
+			Env:             []string{"OPENAI_API_KEY=sk-secret-val"},
+			ExitCode:        1,
+			Signal:          "SIGTERM",
+			Runtime:         200 * time.Millisecond,
+			OutputTail:      "/Users/alice/gen2",
+			StderrTruncated: 42,
+			HomeDir:         "/Users/alice",
+			Denials:         []Denial{{Operation: "file-read-data", Path: "/etc/passwd", PID: 1002}},
+		}),
+	}
+	md := Markdown(multi)
+	if !strings.Contains(md, "## Generations") || !strings.Contains(md, "### Generation 1") || !strings.Contains(md, "### Generation 2") {
+		t.Errorf("multi-generation report missing Generations headings:\n%s", md)
+	}
+	for _, secret := range []string{"secret-123", "secret-456", "sk-secret-val"} {
+		if strings.Contains(md, secret) {
+			t.Errorf("multi-generation report leaked secret %q:\n%s", secret, md)
+		}
+	}
+	if !strings.Contains(md, "<redacted:") || !strings.Contains(md, "OPENAI_API_KEY(len=13)") {
+		t.Errorf("multi-generation report missing redaction markers:\n%s", md)
+	}
+	if !strings.Contains(md, "~/gen2") || strings.Contains(md, "/Users/alice/gen2") {
+		t.Errorf("multi-generation report did not collapse home path:\n%s", md)
+	}
+}

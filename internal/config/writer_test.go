@@ -496,9 +496,9 @@ func TestWriteConfig_TwoSpaceIndentAndPreservesUntouchedFiles(t *testing.T) {
 		persSrc = "---\n# personal profile\nagent: claude # personal agent\nconfig_dir_name: personal\nmatch:\n  - path: ~/personal/*\n"
 	)
 	files := map[string]string{
-		filepath.Join(dir, "config.yaml"):  coreSrc,
-		filepath.Join(dir, "sandbox.yaml"): sbxSrc,
-		filepath.Join(profDir, "work.yaml"): workSrc,
+		filepath.Join(dir, "config.yaml"):       coreSrc,
+		filepath.Join(dir, "sandbox.yaml"):      sbxSrc,
+		filepath.Join(profDir, "work.yaml"):     workSrc,
 		filepath.Join(profDir, "personal.yaml"): persSrc,
 	}
 	past := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
@@ -661,8 +661,8 @@ func TestWriteConfigTo_SchemaModelineInjectAndPreserve(t *testing.T) {
 	}
 
 	files := map[string]schemas.Kind{
-		path:                             schemas.KindConfig,
-		ProfileFilePath(dir, "work"):     schemas.KindProfile,
+		path:                                    schemas.KindConfig,
+		ProfileFilePath(dir, "work"):            schemas.KindProfile,
 		filepath.Join(dir, "sandbox.yaml"):      schemas.KindSandbox,
 		filepath.Join(dir, "provisioning.yaml"): schemas.KindProvisioning,
 	}
@@ -697,5 +697,61 @@ func TestWriteConfigTo_SchemaModelineInjectAndPreserve(t *testing.T) {
 	}
 	if strings.Count(string(after), "# yaml-language-server:") != 1 {
 		t.Errorf("expected exactly 1 modeline, got:\n%s", after)
+	}
+}
+
+func TestWriteConfigTo_RejectsInvalidTUIKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	cfg := &Config{
+		ProfileSchema: true,
+		Preferences:   &Preferences{TUIKey: "ctrl+space"},
+	}
+	if err := WriteConfigTo(cfg, path); err == nil {
+		t.Fatal("expected WriteConfigTo to reject invalid preferences.tui_key")
+	}
+}
+
+func TestValidateForWrite_ConfigDirNameValidation(t *testing.T) {
+	for _, bad := range []string{"../../escape", "has space", "a/b", strings.Repeat("a", 65)} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.yaml")
+		cfg := &Config{
+			ProfileSchema:  true,
+			DefaultContext: "work",
+			Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
+			Contexts: map[string]Context{
+				"work": {Agent: "claude", Profile: bad},
+			},
+		}
+		err := WriteConfigTo(cfg, path)
+		if !errors.Is(err, ErrInvalidConfigDirName) {
+			t.Fatalf("WriteConfigTo(%q) error = %v, want ErrInvalidConfigDirName", bad, err)
+		}
+		if _, statErr := os.Stat(ProfileFilePath(dir, "work")); !os.IsNotExist(statErr) {
+			t.Fatalf("WriteConfigTo(%q) wrote profiles/work.yaml despite validation failure", bad)
+		}
+	}
+
+	// Empty Profile clears config_dir_name back to profile default cleanly.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	cfg := &Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
+		Contexts: map[string]Context{
+			"work": {Agent: "claude", Profile: ""},
+		},
+	}
+	if err := WriteConfigTo(cfg, path); err != nil {
+		t.Fatalf("WriteConfigTo(empty Profile) error = %v", err)
+	}
+	raw, err := os.ReadFile(ProfileFilePath(dir, "work"))
+	if err != nil {
+		t.Fatalf("read profiles/work.yaml: %v", err)
+	}
+	if strings.Contains(string(raw), "config_dir_name:") {
+		t.Fatalf("expected omitted config_dir_name when reverted to default, got:\n%s", raw)
 	}
 }

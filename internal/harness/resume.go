@@ -1,0 +1,1254 @@
+package harness
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// CaptureMode documents how aide discovers or tracks a harness's native session ID.
+type CaptureMode string
+
+const (
+	// CaptureNone indicates the harness is not launchable.
+	CaptureNone CaptureMode = ""
+	// CaptureSeededHook seeds the ID via CLI flags and updates via hook.
+	CaptureSeededHook CaptureMode = "seeded+hook"
+	// CaptureSeededTap seeds the ID via CLI flags and observes OSC 7577 / session files.
+	CaptureSeededTap CaptureMode = "seeded+tap"
+	// CaptureHookScan discovers the ID via hook output or session directory scan.
+	CaptureHookScan CaptureMode = "hook+scan"
+	// CaptureDirScan discovers the ID via post-launch session directory scan.
+	CaptureDirScan CaptureMode = "dir-scan"
+	// CaptureTap observes child OSC 7577 reports when emitted.
+	CaptureTap CaptureMode = "tap"
+	// CaptureFallback relies on continue flags unless a session ID is given on CLI.
+	CaptureFallback CaptureMode = "fallback"
+)
+
+// ResumeSpec describes how a harness seeds, resumes, cleans args for,
+// and discovers its native session ID.
+type ResumeSpec struct {
+	CaptureMode CaptureMode
+	// PreserveShortC keeps -c as a value-taking flag (e.g. codex -c/--config)
+	// rather than stripping -c as shorthand for --continue.
+	PreserveShortC bool
+
+	extraValueFlags         map[string]bool
+	extraConflictValueFlags map[string]bool
+
+	launchSeedArgs func(sessionID string) []string
+	resumeIDArgs   func(id string) []string
+	continueArgs   func() []string
+	discover       func(ctx context.Context, env map[string]string, since time.Time) (string, error)
+	snapshot       func(ctx context.Context, env map[string]string) []string
+}
+
+// LaunchSeedArgs returns CLI arguments to seed a fresh session with sessionID,
+// or nil if the harness does not support seeding or sessionID is empty.
+func (r ResumeSpec) LaunchSeedArgs(sessionID string) []string {
+	if sessionID == "" || r.launchSeedArgs == nil {
+		return nil
+	}
+	return r.launchSeedArgs(sessionID)
+}
+
+// ResumeIDArgs returns CLI arguments to resume a specific native session ID,
+// or nil if the harness does not support exact-ID resume or id is empty.
+func (r ResumeSpec) ResumeIDArgs(id string) []string {
+	if id == "" || r.resumeIDArgs == nil {
+		return nil
+	}
+	return r.resumeIDArgs(id)
+}
+
+// ContinueArgs returns CLI arguments to continue the most recent conversation
+// in the current working directory.
+func (r ResumeSpec) ContinueArgs() []string {
+	if r.continueArgs == nil {
+		return nil
+	}
+	return r.continueArgs()
+}
+
+// DiscoverSessionID attempts to discover a harness-native session ID created
+// or updated at or after since.
+func (r ResumeSpec) DiscoverSessionID(ctx context.Context, env map[string]string, since time.Time) (string, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if r.discover == nil {
+		return "", nil
+	}
+	return r.discover(ctx, env, since)
+}
+
+// SnapshotSessionIDs lists harness-native session IDs already present on disk
+// prior to launching a fresh generation so directory-based discovery cannot
+// later claim an older concurrent run's conversation.
+func (r ResumeSpec) SnapshotSessionIDs(ctx context.Context, env map[string]string) []string {
+	if (ctx != nil && ctx.Err() != nil) || r.snapshot == nil {
+		return nil
+	}
+	return r.snapshot(ctx, env)
+}
+
+// HasDirDiscovery reports whether this harness relies on directory scanning to
+// discover its native session ID. When true and no unambiguous session ID was
+// captured, restart/resume must not fall back to generic ContinueArgs (such as
+// --last or --resume latest) that could attach to another concurrent session.
+func (r ResumeSpec) HasDirDiscovery() bool {
+	return r.snapshot != nil
+}
+
+var preserveValueFlags = map[string]bool{
+	"--model":                              true,
+	"-m":                                   true,
+	"--effort":                             true,
+	"--provider":                           true,
+	"--config":                             true,
+	"--agent":                              true,
+	"--agents":                             true,
+	"--permission-mode":                    true,
+	"--permission-prompts":                 true,
+	"--system-prompt":                      true,
+	"--system-prompt-file":                 true,
+	"--system-prompt-snapshot":             true,
+	"--append-system-prompt":               true,
+	"--append-system-prompt-file":          true,
+	"--allowedTools":                       true,
+	"--allowed-tools":                      true,
+	"--allowed-mcp-server-names":           true,
+	"--disallowedTools":                    true,
+	"--disallowed-tools":                   true,
+	"--tools":                              true,
+	"-t":                                   true,
+	"--exclude-tools":                      true,
+	"-xt":                                  true,
+	"--allow-tool":                         true,
+	"--deny-tool":                          true,
+	"--max-turns":                          true,
+	"--max-budget-usd":                     true,
+	"--add-dir":                            true,
+	"--mcp-config":                         true,
+	"--settings":                           true,
+	"--settings-file":                      true,
+	"--setting-sources":                    true,
+	"--output-format":                      true,
+	"--input-format":                       true,
+	"--fallback-model":                     true,
+	"--server":                             true,
+	"--variant":                            true,
+	"--profile":                            true,
+	"--context":                            true,
+	"--gateway":                            true,
+	"--credential":                         true,
+	"--ask-for-approval":                   true,
+	"--approval-mode":                      true,
+	"--sandbox":                            true,
+	"--cd":                                 true,
+	"--image":                              true,
+	"--enable":                             true,
+	"--disable":                            true,
+	"--remote":                             true,
+	"--remote-auth-token-env":              true,
+	"--remote-control-session-name-prefix": true,
+	"--local-provider":                     true,
+	"--name":                               true,
+	"-n":                                   true,
+	"--autocompact":                        true,
+	"--betas":                              true,
+	"--debug-file":                         true,
+	"--environment":                        true,
+	"--file":                               true,
+	"--read":                               true,
+	"--editor-model":                       true,
+	"--weak-model":                         true,
+	"--edit-format":                        true,
+	"--chat-mode":                          true,
+	"--reasoning-effort":                   true,
+	"--thinking-tokens":                    true,
+	"--model-settings-file":                true,
+	"--model-metadata-file":                true,
+	"--env-file":                           true,
+	"--openai-api-base":                    true,
+	"--chat-history-file":                  true,
+	"--input-history-file":                 true,
+	"--llm-history-file":                   true,
+	"--map-tokens":                         true,
+	"--max-chat-history-tokens":            true,
+	"--encoding":                           true,
+	"--voice-format":                       true,
+	"--voice-language":                     true,
+	"--voice-input-device":                 true,
+	"--lint-cmd":                           true,
+	"--test-cmd":                           true,
+	"--json-schema":                        true,
+	"--plugin-dir":                         true,
+	"--plugin-url":                         true,
+	"--mode":                               true,
+	"--session-dir":                        true,
+	"--models":                             true,
+	"--thinking":                           true,
+	"--extension":                          true,
+	"--extensions":                         true,
+	"-e":                                   true,
+	"--skill":                              true,
+	"--prompt-template":                    true,
+	"--theme":                              true,
+	"--use-theme":                          true,
+	"--tui-mode":                           true,
+	"--log-level":                          true,
+	"--log-file":                           true,
+	"--log-dir":                            true,
+	"--config-dir":                         true,
+	"--stream":                             true,
+	"--completions":                        true,
+	"--endpoint":                           true,
+	"--workspace":                          true,
+	"--worktree-base":                      true,
+	"--print-timeout":                      true,
+	"--project":                            true,
+	"--include-directories":                true,
+	"--policy":                             true,
+	"--system":                             true,
+	"--instructions":                       true,
+	"--with-builtin":                       true,
+	"--with-extension":                     true,
+	"--with-remote-extension":              true,
+	"--with-streamable-http-extension":     true,
+	"--visibility":                         true,
+}
+
+var conflictBoolFlags = map[string]bool{
+	"--continue":             true,
+	"--fork":                 true,
+	"--fork-session":         true,
+	"--restore-chat-history": true,
+	"--last":                 true,
+}
+
+var conflictValueFlags = map[string]bool{
+	"--session-id":   true,
+	"--resume":       true,
+	"--session":      true,
+	"--conversation": true,
+}
+
+var secretExactFlags = map[string]bool{
+	"-H":                  true,
+	"--header":            true,
+	"--api-key":           true,
+	"--apikey":            true,
+	"--openai-api-key":    true,
+	"--anthropic-api-key": true,
+	"--token":             true,
+	"--auth-token":        true,
+	"--access-token":      true,
+	"--bearer-token":      true,
+	"--password":          true,
+	"--passwd":            true,
+	"--secret":            true,
+	"--secret-key":        true,
+	"--client-secret":     true,
+}
+
+var nonSecretFlagAllowlist = map[string]bool{
+	"--remote-auth-token-env":   true,
+	"--max-chat-history-tokens": true,
+	"--map-tokens":              true,
+	"--thinking-tokens":         true,
+}
+
+// IsSecretArgFlag reports whether flag name (without =value) carries secret
+// material such as API keys, auth headers, bearer tokens, or passwords and
+// must never be persisted to session state on disk.
+func IsSecretArgFlag(name string) bool {
+	if name == "" || !strings.HasPrefix(name, "-") {
+		return false
+	}
+	if secretExactFlags[name] {
+		return true
+	}
+	lower := strings.ToLower(name)
+	if nonSecretFlagAllowlist[lower] {
+		return false
+	}
+	if secretExactFlags[lower] {
+		return true
+	}
+	if !strings.HasPrefix(lower, "--") {
+		return false
+	}
+	key := strings.TrimPrefix(lower, "--")
+	if strings.HasSuffix(key, "-env") {
+		return false
+	}
+	for _, suffix := range []string{
+		"-api-key",
+		"_api_key",
+		"-apikey",
+		"-token",
+		"_token",
+		"-secret",
+		"_secret",
+		"-secret-key",
+		"-password",
+		"-passwd",
+		"-authorization",
+		"-auth-header",
+	} {
+		if strings.HasSuffix(key, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsSecretConfigPair reports whether a key=value config override (such as
+// codex -c key=value) appears to assign secret material.
+func IsSecretConfigPair(val string) bool {
+	if strings.Contains(val, "AGE-SECRET-KEY-") {
+		return true
+	}
+	k, _, hasEq := strings.Cut(val, "=")
+	if !hasEq {
+		return false
+	}
+	norm := strings.ToLower(strings.TrimSpace(k))
+	norm = strings.ReplaceAll(norm, ".", "_")
+	norm = strings.ReplaceAll(norm, "-", "_")
+	if strings.HasSuffix(norm, "_env") || strings.HasSuffix(norm, "_env_var") {
+		return false
+	}
+	for _, pat := range []string{
+		"api_key",
+		"apikey",
+		"secret",
+		"password",
+		"passwd",
+		"token",
+		"authorization",
+		"bearer",
+	} {
+		if norm == pat || strings.HasSuffix(norm, "_"+pat) {
+			return true
+		}
+	}
+	return false
+}
+
+// StripSecretArgs removes secret-bearing CLI flags and their values from args
+// without mutating the input slice.
+func StripSecretArgs(args []string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			out = append(out, args[i:]...)
+			break
+		}
+		if strings.Contains(arg, "AGE-SECRET-KEY-") {
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && arg != "-" {
+			name, val, hasEq := strings.Cut(arg, "=")
+			if IsSecretArgFlag(name) {
+				if !hasEq && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+					i++
+				}
+				continue
+			}
+			if name == "-c" || name == "--config" {
+				if hasEq && IsSecretConfigPair(val) {
+					continue
+				}
+				if !hasEq && i+1 < len(args) && IsSecretConfigPair(args[i+1]) {
+					i++
+					continue
+				}
+			}
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+// ExtractSecretArgs returns only secret-bearing CLI flags (and their values)
+// from args so a resumed launch can forward user-supplied secrets in memory
+// without persisting them to disk.
+func ExtractSecretArgs(args []string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	var out []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			continue
+		}
+		name, val, hasEq := strings.Cut(arg, "=")
+		if IsSecretArgFlag(name) {
+			out = append(out, arg)
+			if !hasEq && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+				out = append(out, args[i+1])
+				i++
+			}
+			continue
+		}
+		if name == "-c" || name == "--config" {
+			if hasEq && IsSecretConfigPair(val) {
+				out = append(out, arg)
+				continue
+			}
+			if !hasEq && i+1 < len(args) && IsSecretConfigPair(args[i+1]) {
+				out = append(out, arg, args[i+1])
+				i++
+				continue
+			}
+		}
+	}
+	return out
+}
+
+// StripConflictingArgs removes one-shot or conflicting startup/resume flags
+// and positional prompts from userArgs while preserving session-shaping flags
+// such as --model, --effort, --standalone, yolo flags, and (when PreserveShortC
+// is true) codex's -c <val>. The input slice is never mutated.
+func (r ResumeSpec) StripConflictingArgs(userArgs []string) []string {
+	if len(userArgs) == 0 {
+		return nil
+	}
+
+	var hasSessionSubcmd, hasResumeFlag bool
+	for _, arg := range userArgs {
+		if arg == "--" {
+			break
+		}
+		if arg == "session" {
+			hasSessionSubcmd = true
+			continue
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		if name == "--resume" || (name == "-r" && !r.PreserveShortC) {
+			hasResumeFlag = true
+		}
+	}
+	isSessionResume := hasSessionSubcmd && hasResumeFlag
+
+	out := make([]string, 0, len(userArgs))
+
+	for i := 0; i < len(userArgs); i++ {
+		arg := userArgs[i]
+		if arg == "--" {
+			// Strip "--" and any trailing positional prompt arguments.
+			break
+		}
+
+		// Positional (non-flag) argument: initial prompts and resume subcommands
+		// ("codex resume <id>", "amp threads continue <id>", "goose session ...",
+		// "opencode run ...") are all stripped.
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			continue
+		}
+
+		name, val, hasEq := strings.Cut(arg, "=")
+
+		// Never preserve secret-bearing flags or age secret keys in saved args.
+		if strings.Contains(arg, "AGE-SECRET-KEY-") || IsSecretArgFlag(name) {
+			if IsSecretArgFlag(name) && !hasEq && i+1 < len(userArgs) && !strings.HasPrefix(userArgs[i+1], "--") {
+				i++
+			}
+			continue
+		}
+
+		// Handle -c specially based on PreserveShortC.
+		if name == "-c" {
+			if r.PreserveShortC {
+				switch {
+				case hasEq:
+					if !IsSecretConfigPair(val) {
+						out = append(out, arg)
+					}
+				case i+1 < len(userArgs):
+					if !IsSecretConfigPair(userArgs[i+1]) {
+						out = append(out, arg, userArgs[i+1])
+					}
+					i++
+				default:
+					out = append(out, arg)
+				}
+			}
+			continue
+		}
+
+		if name == "--config" {
+			if hasEq {
+				if IsSecretConfigPair(val) {
+					continue
+				}
+			} else if i+1 < len(userArgs) && IsSecretConfigPair(userArgs[i+1]) {
+				i++
+				continue
+			}
+		}
+
+		// Handle -r (short resume flag on non-codex harnesses).
+		if name == "-r" && !r.PreserveShortC {
+			if !hasEq && i+1 < len(userArgs) && !strings.HasPrefix(userArgs[i+1], "-") {
+				i++
+			}
+			continue
+		}
+
+		// Strip --name / -n when paired with `goose session --resume` (in any order).
+		if (name == "--name" || name == "-n") && isSessionResume {
+			if !hasEq && i+1 < len(userArgs) && !strings.HasPrefix(userArgs[i+1], "-") {
+				i++
+			}
+			continue
+		}
+
+		if conflictBoolFlags[name] {
+			continue
+		}
+
+		if conflictValueFlags[name] || r.extraConflictValueFlags[name] {
+			if !hasEq && i+1 < len(userArgs) && !strings.HasPrefix(userArgs[i+1], "-") {
+				i++
+			}
+			continue
+		}
+
+		if preserveValueFlags[name] || r.extraValueFlags[name] {
+			out = append(out, arg)
+			if !hasEq && i+1 < len(userArgs) && !strings.HasPrefix(userArgs[i+1], "-") {
+				out = append(out, userArgs[i+1])
+				i++
+			}
+			continue
+		}
+
+		// Preserve all other flags (--standalone, yolo flags, --verbose, etc.).
+		out = append(out, arg)
+	}
+	return out
+}
+
+func lookupEnv(env map[string]string, key string) string {
+	if env != nil {
+		return env[key]
+	}
+	return os.Getenv(key)
+}
+
+func resolveHome(env map[string]string) string {
+	if h := lookupEnv(env, "HOME"); h != "" {
+		return h
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+func readRuntimeSessionID(env map[string]string) (string, error) {
+	rtDir := lookupEnv(env, "AIDE_RUNTIME_DIR")
+	if rtDir == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(filepath.Join(rtDir, "session_id"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	id := strings.TrimSpace(string(data))
+	if !isValidSessionToken(id) {
+		return "", nil
+	}
+	return id, nil
+}
+
+func isValidSessionToken(id string) bool {
+	if id == "" || len(id) > 256 || strings.HasPrefix(id, "-") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if c < 0x20 || c == 0x7f || c == '/' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+var uuidFindRE = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+
+type discoveryScope struct {
+	cwd          string
+	projectRoot  string
+	excludeIDs   map[string]bool
+	encodedDirs  map[string]bool
+	projectHashs map[string]bool
+}
+
+func newDiscoveryScope(env map[string]string) discoveryScope {
+	cwd := canonicalDiscoveryDir(cmp.Or(lookupEnv(env, "AIDE_SESSION_CWD"), lookupEnv(env, "PWD")))
+	proj := canonicalDiscoveryDir(lookupEnv(env, "AIDE_PROJECT_ROOT"))
+	sc := discoveryScope{
+		cwd:         cwd,
+		projectRoot: proj,
+	}
+	if raw := strings.TrimSpace(lookupEnv(env, "AIDE_EXCLUDE_SESSION_IDS")); raw != "" {
+		sc.excludeIDs = make(map[string]bool)
+		for part := range strings.SplitSeq(raw, ",") {
+			if id := strings.TrimSpace(part); id != "" {
+				sc.excludeIDs[id] = true
+			}
+		}
+	}
+	for _, dir := range []string{cwd, proj} {
+		if dir == "" {
+			continue
+		}
+		if sc.encodedDirs == nil {
+			sc.encodedDirs = make(map[string]bool)
+			sc.projectHashs = make(map[string]bool)
+		}
+		sc.encodedDirs[encodePiSessionDir(dir)] = true
+		sum := sha256.Sum256([]byte(dir))
+		sc.projectHashs[hex.EncodeToString(sum[:])] = true
+	}
+	return sc
+}
+
+func (s discoveryScope) hasTargetDir() bool {
+	return s.cwd != "" || s.projectRoot != ""
+}
+
+func (s discoveryScope) isExcluded(id string) bool {
+	return id != "" && s.excludeIDs[id]
+}
+
+// dirMatch classifies how candidateDir compares to this discoveryScope:
+// +1 = explicit match, 0 = candidateDir unknown/empty, -1 = explicit mismatch.
+func (s discoveryScope) dirMatch(candidateDir string) int {
+	if !s.hasTargetDir() {
+		return 0
+	}
+	cand := canonicalDiscoveryDir(candidateDir)
+	if cand == "" {
+		return 0
+	}
+	if (s.cwd != "" && cand == s.cwd) || (s.projectRoot != "" && cand == s.projectRoot) {
+		return 1
+	}
+	return -1
+}
+
+// encodedParentMatch checks whether any ancestor directory name matches the
+// pi/omp encoded CWD directory convention (e.g. "--Users-alice-repo--").
+func (s discoveryScope) encodedParentMatch(path, root string) int {
+	if !s.hasTargetDir() {
+		return 0
+	}
+	rel, err := filepath.Rel(root, filepath.Dir(path))
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return 0
+	}
+	for seg := range strings.SplitSeq(filepath.ToSlash(rel), "/") {
+		if strings.HasPrefix(seg, "--") && strings.HasSuffix(seg, "--") && len(seg) > 4 {
+			if s.encodedDirs[seg] {
+				return 1
+			}
+			return -1
+		}
+	}
+	return 0
+}
+
+func canonicalDiscoveryDir(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(dir)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return cleaned
+}
+
+func encodePiSessionDir(dir string) string {
+	trimmed := strings.TrimPrefix(filepath.ToSlash(dir), "/")
+	replacer := strings.NewReplacer("/", "-", "\\", "-", ":", "-")
+	return "--" + replacer.Replace(trimmed) + "--"
+}
+
+func parseDiscoveryTime(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+func discoverPiSessionID(ctx context.Context, env map[string]string, since time.Time) (string, error) {
+	if id, err := readRuntimeSessionID(env); err != nil || id != "" {
+		return id, err
+	}
+	return scanNewestJSONLSession(ctx, piSessionsDir(env), since, newDiscoveryScope(env))
+}
+
+func snapshotPiSessionIDs(ctx context.Context, env map[string]string) []string {
+	return snapshotJSONLSessionIDs(ctx, piSessionsDir(env))
+}
+
+func piSessionsDir(env map[string]string) string {
+	if sessDir := lookupEnv(env, "PI_CODING_AGENT_SESSION_DIR"); sessDir != "" {
+		return sessDir
+	}
+	agentDir := lookupEnv(env, "PI_CODING_AGENT_DIR")
+	if agentDir == "" {
+		home := resolveHome(env)
+		if home == "" {
+			return ""
+		}
+		agentDir = filepath.Join(home, ".pi", "agent")
+	}
+	return filepath.Join(agentDir, "sessions")
+}
+
+func discoverOMPSessionID(ctx context.Context, env map[string]string, since time.Time) (string, error) {
+	if id, err := readRuntimeSessionID(env); err != nil || id != "" {
+		return id, err
+	}
+	return scanNewestJSONLSession(ctx, ompSessionsDir(env), since, newDiscoveryScope(env))
+}
+
+func snapshotOMPSessionIDs(ctx context.Context, env map[string]string) []string {
+	return snapshotJSONLSessionIDs(ctx, ompSessionsDir(env))
+}
+
+func ompSessionsDir(env map[string]string) string {
+	if sessDir := lookupEnv(env, "PI_CODING_AGENT_SESSION_DIR"); sessDir != "" {
+		return sessDir
+	}
+	agentDir := lookupEnv(env, "PI_CODING_AGENT_DIR")
+	if agentDir == "" {
+		home := resolveHome(env)
+		if home == "" {
+			return ""
+		}
+		agentDir = filepath.Join(home, ".omp", "agent")
+	}
+	return filepath.Join(agentDir, "sessions")
+}
+
+func discoverCodexSessionID(ctx context.Context, env map[string]string, since time.Time) (string, error) {
+	return scanNewestJSONLSession(ctx, codexSessionsDir(env), since, newDiscoveryScope(env))
+}
+
+func snapshotCodexSessionIDs(ctx context.Context, env map[string]string) []string {
+	return snapshotJSONLSessionIDs(ctx, codexSessionsDir(env))
+}
+
+func codexSessionsDir(env map[string]string) string {
+	base := lookupEnv(env, "CODEX_HOME")
+	if base == "" {
+		home := resolveHome(env)
+		if home == "" {
+			return ""
+		}
+		base = filepath.Join(home, ".codex")
+	}
+	return filepath.Join(base, "sessions")
+}
+
+func geminiTmpDir(env map[string]string) string {
+	base := lookupEnv(env, "GEMINI_HOME")
+	if base == "" {
+		home := resolveHome(env)
+		if home == "" {
+			return ""
+		}
+		base = filepath.Join(home, ".gemini")
+	}
+	return filepath.Join(base, "tmp")
+}
+
+func snapshotGeminiSessionIDs(ctx context.Context, env map[string]string) []string {
+	root := geminiTmpDir(env)
+	if root == "" {
+		return nil
+	}
+	var ids []string
+	seen := make(map[string]bool)
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".json") {
+			return nil
+		}
+		id, _, _ := extractGeminiSessionMeta(path)
+		if id == "" {
+			if m := uuidFindRE.FindString(filepath.Base(path)); m != "" {
+				id = strings.ToLower(m)
+			}
+		}
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		return nil
+	})
+	return ids
+}
+
+func discoverGeminiSessionID(ctx context.Context, env map[string]string, since time.Time) (string, error) {
+	root := geminiTmpDir(env)
+	if root == "" {
+		return "", nil
+	}
+	scope := newDiscoveryScope(env)
+	if !scope.hasTargetDir() {
+		return "", nil
+	}
+	cutoff := since.Add(-time.Second)
+	createCutoff := since.Add(-2 * time.Second)
+
+	var matchedID string
+	matchedIDs := make(map[string]bool)
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".json") {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if !since.IsZero() && info.ModTime().Before(cutoff) {
+			return nil
+		}
+
+		id, cwd, createdAt := extractGeminiSessionMeta(path)
+		if id == "" {
+			if m := uuidFindRE.FindString(filepath.Base(path)); m != "" {
+				id = strings.ToLower(m)
+			}
+		}
+		if id == "" || scope.isExcluded(id) {
+			return nil
+		}
+		if !since.IsZero() && !createdAt.IsZero() && createdAt.Before(createCutoff) {
+			return nil
+		}
+
+		match := scope.dirMatch(cwd)
+		if match == 0 {
+			match = geminiProjectDirMatch(path, root, scope)
+		}
+		if match <= 0 {
+			return nil
+		}
+		matchedIDs[id] = true
+		matchedID = id
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(matchedIDs) != 1 {
+		return "", nil
+	}
+	return matchedID, nil
+}
+
+func extractGeminiSessionMeta(path string) (id, cwd string, createdAt time.Time) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", time.Time{}
+	}
+	var meta struct {
+		SessionID   string `json:"sessionId"`
+		ID          string `json:"id"`
+		CWD         string `json:"cwd"`
+		ProjectRoot string `json:"projectRoot"`
+		Workspace   string `json:"workspace"`
+		StartTime   string `json:"startTime"`
+		CreatedAt   string `json:"createdAt"`
+	}
+	if json.Unmarshal(data, &meta) != nil {
+		return "", "", time.Time{}
+	}
+	candID := cmp.Or(strings.TrimSpace(meta.SessionID), strings.TrimSpace(meta.ID))
+	if isValidSessionToken(candID) {
+		id = candID
+	}
+	cwd = cmp.Or(strings.TrimSpace(meta.CWD), strings.TrimSpace(meta.ProjectRoot), strings.TrimSpace(meta.Workspace))
+	createdAt = parseDiscoveryTime(cmp.Or(meta.StartTime, meta.CreatedAt))
+	return id, cwd, createdAt
+}
+
+func geminiProjectDirMatch(path, root string, scope discoveryScope) int {
+	if !scope.hasTargetDir() {
+		return 0
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return 0
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) < 2 {
+		return 0
+	}
+	projDirName := parts[0]
+	projDirPath := filepath.Join(root, projDirName)
+	if data, err := os.ReadFile(filepath.Join(projDirPath, ".project_root")); err == nil {
+		if m := scope.dirMatch(string(data)); m != 0 {
+			return m
+		}
+	}
+	if isHex64(projDirName) {
+		if scope.projectHashs[strings.ToLower(projDirName)] {
+			return 1
+		}
+		return -1
+	}
+	return 0
+}
+
+func isHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+func snapshotAgySessionIDs(ctx context.Context, env map[string]string) []string {
+	home := resolveHome(env)
+	if home == "" {
+		return nil
+	}
+	brainDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
+	entries, err := os.ReadDir(brainDir)
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, entry := range entries {
+		if ctx != nil && ctx.Err() != nil {
+			return ids
+		}
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if uuidFindRE.FindString(name) == name {
+			ids = append(ids, name)
+		}
+	}
+	return ids
+}
+
+func discoverAgySessionID(ctx context.Context, env map[string]string, since time.Time) (string, error) {
+	home := resolveHome(env)
+	if home == "" {
+		return "", nil
+	}
+	scope := newDiscoveryScope(env)
+	if !scope.hasTargetDir() {
+		return "", nil
+	}
+	brainDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
+	entries, err := os.ReadDir(brainDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	cutoff := since.Add(-time.Second)
+	createCutoff := since.Add(-2 * time.Second)
+	var matchedID string
+	matchedIDs := make(map[string]bool)
+	for _, entry := range entries {
+		if ctx != nil && ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if uuidFindRE.FindString(name) != name || scope.isExcluded(name) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if !since.IsZero() && info.ModTime().Before(cutoff) {
+			continue
+		}
+		cwd, createdAt := extractAgySessionMeta(filepath.Join(brainDir, name))
+		if !since.IsZero() && !createdAt.IsZero() && createdAt.Before(createCutoff) {
+			continue
+		}
+		if scope.dirMatch(cwd) <= 0 {
+			continue
+		}
+		matchedIDs[name] = true
+		matchedID = name
+	}
+	if len(matchedIDs) != 1 {
+		return "", nil
+	}
+	return matchedID, nil
+}
+
+func extractAgySessionMeta(convDir string) (cwd string, createdAt time.Time) {
+	transcript := filepath.Join(convDir, ".system_generated", "logs", "transcript.jsonl")
+	f, err := os.Open(transcript)
+	if err != nil {
+		return "", time.Time{}
+	}
+	defer func() { _ = f.Close() }()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+	for i := 0; i < 8 && scanner.Scan(); i++ {
+		var line struct {
+			CreatedAt   string   `json:"created_at"`
+			Timestamp   string   `json:"timestamp"`
+			CWD         string   `json:"cwd"`
+			Workspace   string   `json:"workspace"`
+			Workspaces  []string `json:"workspaces"`
+			ProjectRoot string   `json:"project_root"`
+			Content     string   `json:"content"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &line) != nil {
+			continue
+		}
+		if createdAt.IsZero() {
+			createdAt = parseDiscoveryTime(cmp.Or(line.CreatedAt, line.Timestamp))
+		}
+		if cwd == "" {
+			cwd = cmp.Or(strings.TrimSpace(line.CWD), strings.TrimSpace(line.Workspace), strings.TrimSpace(line.ProjectRoot))
+			if cwd == "" && len(line.Workspaces) > 0 {
+				cwd = strings.TrimSpace(line.Workspaces[0])
+			}
+			if cwd == "" && line.Content != "" {
+				cwd = extractWorkspaceFromText(line.Content)
+			}
+		}
+		if cwd != "" && !createdAt.IsZero() {
+			break
+		}
+	}
+	return cwd, createdAt
+}
+
+func extractWorkspaceFromText(content string) string {
+	for _, marker := range []string{"Command Working Directory:", "Active Workspaces:"} {
+		idx := strings.Index(content, marker)
+		if idx < 0 {
+			continue
+		}
+		rest := content[idx+len(marker):]
+		for line := range strings.SplitSeq(rest, "\n") {
+			trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "-"))
+			if trimmed == "" {
+				continue
+			}
+			if filepath.IsAbs(trimmed) {
+				return trimmed
+			}
+			break
+		}
+	}
+	return ""
+}
+
+type jsonlSessionMeta struct {
+	id        string
+	cwd       string
+	createdAt time.Time
+}
+
+func snapshotJSONLSessionIDs(ctx context.Context, root string) []string {
+	if root == "" {
+		return nil
+	}
+	var ids []string
+	seen := make(map[string]bool)
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+			return nil
+		}
+		meta := extractSessionMetaFromJSONL(path)
+		id := meta.id
+		if id == "" {
+			if m := uuidFindRE.FindString(filepath.Base(path)); m != "" {
+				id = strings.ToLower(m)
+			}
+		}
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		return nil
+	})
+	return ids
+}
+
+func scanNewestJSONLSession(ctx context.Context, root string, since time.Time, scope discoveryScope) (string, error) {
+	if root == "" || !scope.hasTargetDir() {
+		return "", nil
+	}
+	cutoff := since.Add(-time.Second)
+	createCutoff := since.Add(-2 * time.Second)
+	var matchedID string
+	matchedIDs := make(map[string]bool)
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if !since.IsZero() && info.ModTime().Before(cutoff) {
+			return nil
+		}
+
+		meta := extractSessionMetaFromJSONL(path)
+		id := meta.id
+		if id == "" {
+			if m := uuidFindRE.FindString(filepath.Base(path)); m != "" {
+				id = strings.ToLower(m)
+			}
+		}
+		if id == "" || scope.isExcluded(id) {
+			return nil
+		}
+		if !since.IsZero() && !meta.createdAt.IsZero() && meta.createdAt.Before(createCutoff) {
+			return nil
+		}
+
+		match := scope.dirMatch(meta.cwd)
+		if match == 0 {
+			match = scope.encodedParentMatch(path, root)
+		}
+		if match <= 0 {
+			return nil
+		}
+		matchedIDs[id] = true
+		matchedID = id
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(matchedIDs) != 1 {
+		return "", nil
+	}
+	return matchedID, nil
+}
+
+func extractSessionMetaFromJSONL(path string) jsonlSessionMeta {
+	f, err := os.Open(path)
+	if err != nil {
+		return jsonlSessionMeta{}
+	}
+	defer func() { _ = f.Close() }()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+	var out jsonlSessionMeta
+	for i := 0; i < 8 && scanner.Scan(); i++ {
+		var line struct {
+			ID          string `json:"id"`
+			SessionID   string `json:"sessionId"`
+			CWD         string `json:"cwd"`
+			ProjectRoot string `json:"projectRoot"`
+			Workspace   string `json:"workspace"`
+			Timestamp   string `json:"timestamp"`
+			CreatedAt   string `json:"createdAt"`
+			Payload     struct {
+				ID          string `json:"id"`
+				CWD         string `json:"cwd"`
+				ProjectRoot string `json:"projectRoot"`
+				Timestamp   string `json:"timestamp"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &line) != nil {
+			continue
+		}
+		if out.id == "" {
+			cand := cmp.Or(strings.TrimSpace(line.Payload.ID), strings.TrimSpace(line.SessionID), strings.TrimSpace(line.ID))
+			if isValidSessionToken(cand) {
+				out.id = cand
+			}
+		}
+		if out.cwd == "" {
+			out.cwd = cmp.Or(
+				strings.TrimSpace(line.Payload.CWD),
+				strings.TrimSpace(line.Payload.ProjectRoot),
+				strings.TrimSpace(line.CWD),
+				strings.TrimSpace(line.ProjectRoot),
+				strings.TrimSpace(line.Workspace),
+			)
+		}
+		if out.createdAt.IsZero() {
+			out.createdAt = parseDiscoveryTime(cmp.Or(line.Payload.Timestamp, line.Timestamp, line.CreatedAt))
+		}
+		if out.id != "" && out.cwd != "" && !out.createdAt.IsZero() {
+			break
+		}
+	}
+	return out
+}

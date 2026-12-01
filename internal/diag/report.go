@@ -53,6 +53,25 @@ type Report struct {
 
 	Denials          []Denial // populated only by --diagnose-trace
 	TraceUnavailable string   // reason if trace mode requested but failed
+
+	Generations []GenerationReport // populated by sessionhost across generations
+}
+
+// GenerationReport captures redacted per-generation telemetry when sessionhost
+// runs one or more child generations (e.g., across hot restarts).
+type GenerationReport struct {
+	Generation       int
+	PID              int
+	Argv             []string
+	EnvKeys          []EnvKey
+	Sandbox          SandboxInfo
+	ExitCode         int
+	Signal           string
+	Runtime          time.Duration
+	OutputTail       string // already redacted ($HOME -> ~)
+	StderrTruncated  int
+	Denials          []Denial
+	TraceUnavailable string
 }
 
 // Classification categorizes the failure for the TL;DR line.

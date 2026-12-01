@@ -230,6 +230,10 @@ func mergePreferences(base, top *Preferences) *Preferences {
 		out.PromptGateway = firstNonNil(p.PromptGateway, out.PromptGateway)
 		out.InfoStyle = firstNonEmpty(p.InfoStyle, out.InfoStyle)
 		out.InfoDetail = firstNonEmpty(p.InfoDetail, out.InfoDetail)
+		out.Prefix = firstNonEmpty(p.Prefix, out.Prefix)
+		out.Bindings = mergeKeyBindings(out.Bindings, p.Bindings)
+		out.TUIKey = firstNonEmpty(p.TUIKey, out.TUIKey)
+		out.ReloadKey = firstNonEmpty(p.ReloadKey, out.ReloadKey)
 	}
 	return out
 }

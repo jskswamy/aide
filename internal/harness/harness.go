@@ -9,6 +9,7 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/pkg/seatbelt"
@@ -68,6 +70,9 @@ type Descriptor struct {
 	// model, a subcommand, or a server the launch does not own). Nil
 	// means the harness takes no startup env.
 	ChoiceEnv func(args []string, entry, model string) map[string]string
+	// Resume defines session ID seeding, resume/continue args,
+	// conflicting flag stripping, and session ID discovery.
+	Resume ResumeSpec
 }
 
 // Reach is how a harness uses gateways.
@@ -311,17 +316,34 @@ var descriptors = []Descriptor{
 		YoloSupported: true,
 		YoloFlag:      "--dangerously-skip-permissions",
 		Icon:          "🛸",
+		Resume: ResumeSpec{
+			CaptureMode:  CaptureDirScan,
+			resumeIDArgs: func(id string) []string { return []string{"--conversation", id} },
+			continueArgs: func() []string { return []string{"--continue"} },
+			discover:     discoverAgySessionID,
+			snapshot:     snapshotAgySessionIDs,
+		},
 	},
 	{
 		Name:    "aider",
 		Binary:  "aider",
 		Sandbox: modules.AiderAgent,
+		Resume: ResumeSpec{
+			CaptureMode:     CaptureFallback,
+			extraValueFlags: map[string]bool{"-f": true},
+			continueArgs:    func() []string { return []string{"--restore-chat-history"} },
+		},
 	},
 	{
 		Name:          "amp",
 		Binary:        "amp",
 		ConfigEnvKeys: []string{"AMP_HOME"},
 		Sandbox:       modules.AmpAgent,
+		Resume: ResumeSpec{
+			CaptureMode:  CaptureFallback,
+			resumeIDArgs: func(id string) []string { return []string{"threads", "continue", id} },
+			continueArgs: func() []string { return []string{"threads", "continue", "--last"} },
+		},
 	},
 	{
 		Name:             "claude",
@@ -335,6 +357,15 @@ var descriptors = []Descriptor{
 		Icon:             "🤖",
 		Reach:            ReachSlot,
 		ManagementArgs:   claudeManagementArgs,
+		Resume: ResumeSpec{
+			CaptureMode:    CaptureSeededHook,
+			launchSeedArgs: func(id string) []string { return []string{"--session-id", id} },
+			resumeIDArgs:   func(id string) []string { return []string{"--resume", id} },
+			continueArgs:   func() []string { return []string{"--continue"} },
+			discover: func(_ context.Context, env map[string]string, _ time.Time) (string, error) {
+				return readRuntimeSessionID(env)
+			},
+		},
 	},
 	{
 		Name:             "codex",
@@ -355,6 +386,15 @@ var descriptors = []Descriptor{
 			}
 			return args
 		},
+		Resume: ResumeSpec{
+			CaptureMode:     CaptureDirScan,
+			PreserveShortC:  true,
+			extraValueFlags: map[string]bool{"-a": true, "-s": true, "-C": true, "-i": true, "-p": true},
+			resumeIDArgs:    func(id string) []string { return []string{"resume", id} },
+			continueArgs:    func() []string { return []string{"resume", "--last"} },
+			discover:        discoverCodexSessionID,
+			snapshot:        snapshotCodexSessionIDs,
+		},
 	},
 	{
 		Name:             "copilot",
@@ -366,6 +406,11 @@ var descriptors = []Descriptor{
 		YoloSupported:    true,
 		YoloFlag:         "--yolo",
 		Icon:             "✈️",
+		Resume: ResumeSpec{
+			CaptureMode:  CaptureTap,
+			resumeIDArgs: func(id string) []string { return []string{"--resume", id} },
+			continueArgs: func() []string { return []string{"--continue"} },
+		},
 	},
 	{
 		Name:          "cursor-agent",
@@ -374,6 +419,11 @@ var descriptors = []Descriptor{
 		ConfigEnvKeys: []string{"CURSOR_CONFIG_DIR"},
 		Sandbox:       modules.CursorAgent,
 		Icon:          "🖱",
+		Resume: ResumeSpec{
+			CaptureMode:  CaptureFallback,
+			resumeIDArgs: func(id string) []string { return []string{"--resume", id} },
+			continueArgs: func() []string { return []string{"--continue"} },
+		},
 	},
 	{
 		// GEMINI_HOME is what aide has always used; upstream Gemini CLI
@@ -387,18 +437,33 @@ var descriptors = []Descriptor{
 		YoloSupported:    true,
 		YoloFlag:         "--yolo",
 		Icon:             "✨",
+		Resume: ResumeSpec{
+			CaptureMode:  CaptureDirScan,
+			resumeIDArgs: func(id string) []string { return []string{"--resume", id} },
+			continueArgs: func() []string { return []string{"--resume", "latest"} },
+			discover:     discoverGeminiSessionID,
+			snapshot:     snapshotGeminiSessionIDs,
+		},
 	},
 	{
 		Name:          "goose",
 		Binary:        "goose",
 		ConfigEnvKeys: []string{"GOOSE_PATH_ROOT"},
 		Sandbox:       modules.GooseAgent,
+		Resume: ResumeSpec{
+			CaptureMode:  CaptureFallback,
+			resumeIDArgs: func(id string) []string { return []string{"session", "--resume", "--name", id} },
+			continueArgs: func() []string { return []string{"session", "--resume"} },
+		},
 	},
 	{
 		// Hermes has a hook provisioning driver but no sandbox module, so
 		// it is not launchable and not discovered on PATH.
 		Name:   "hermes",
 		Binary: "hermes",
+		Resume: ResumeSpec{
+			CaptureMode: CaptureNone,
+		},
 	},
 	{
 		// OMP (Oh My Pi) keeps default agent state in ~/.omp/agent,
@@ -430,6 +495,13 @@ var descriptors = []Descriptor{
 			}
 			return []string{"--model", entry + "/" + model}
 		},
+		Resume: ResumeSpec{
+			CaptureMode:  CaptureHookScan,
+			resumeIDArgs: func(id string) []string { return []string{"--resume=" + id} },
+			continueArgs: func() []string { return []string{"--continue"} },
+			discover:     discoverOMPSessionID,
+			snapshot:     snapshotOMPSessionIDs,
+		},
 	},
 	{
 		Name:             "opencode",
@@ -444,6 +516,15 @@ var descriptors = []Descriptor{
 		Reach:            ReachMulti,
 		ManagementArgs:   commonManagementArgs,
 		ChoiceEnv:        opencodeChoiceEnv,
+		Resume: ResumeSpec{
+			CaptureMode:             CaptureHookScan,
+			extraConflictValueFlags: map[string]bool{"-s": true},
+			resumeIDArgs:            func(id string) []string { return []string{"--session", id} },
+			continueArgs:            func() []string { return []string{"--continue"} },
+			discover: func(_ context.Context, env map[string]string, _ time.Time) (string, error) {
+				return readRuntimeSessionID(env)
+			},
+		},
 	},
 	{
 		// Pi's --approve trusts project-local files, a separate decision
@@ -466,6 +547,14 @@ var descriptors = []Descriptor{
 				return nil
 			}
 			return []string{"--provider", entry, "--model", model}
+		},
+		Resume: ResumeSpec{
+			CaptureMode:    CaptureSeededTap,
+			launchSeedArgs: func(id string) []string { return []string{"--session-id", id} },
+			resumeIDArgs:   func(id string) []string { return []string{"--session", id} },
+			continueArgs:   func() []string { return []string{"--continue"} },
+			discover:       discoverPiSessionID,
+			snapshot:       snapshotPiSessionIDs,
 		},
 	},
 }

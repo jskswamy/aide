@@ -900,4 +900,53 @@ func TestMux_NonRexInstallersZeroDefaultBindingsAndHonorConfiguredKeys(t *testin
 			t.Errorf("zellij config.kdl should not have been written on rejected chord")
 		}
 	})
+
+	t.Run("tmux preserves case in prefix tables and shares canonical modifier aliases", func(t *testing.T) {
+		t.Parallel()
+		opts, _ := isolatedOpts(t)
+		opts.MuxConfig = &config.MuxIntegrationConfig{
+			Keys: config.KeyBindings{
+				Capabilities: "prefix>a>c",
+				Sandbox:      "prefix>A>c",
+				Gateway:      "ctrl+a>g",
+				Reload:       "control+a>r",
+			},
+		}
+		if _, err := Install(MuxTmux, opts); err != nil {
+			t.Fatalf("Install(tmux): %v", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(opts.ConfigHome, "tmux", "aide.conf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		tLower := muxKeyTableName("aide-", "-", []string{"prefix", "a"})
+		tUpper := muxKeyTableName("aide-", "-", []string{"prefix", "A"})
+		if tLower == tUpper {
+			t.Fatalf("prefix>a and prefix>A collided on table %q", tLower)
+		}
+		tCtrlA := muxKeyTableName("aide-", "-", []string{"ctrl+a"})
+		if got := strings.Count(text, "bind-key -T root C-a switch-client -T "+tCtrlA); got != 1 {
+			t.Errorf("expected exactly 1 root C-a switch-client binding, got %d:\n%s", got, text)
+		}
+		for _, want := range []string{
+			"bind-key -T prefix a switch-client -T " + tLower,
+			"bind-key -T " + tLower + " c display-popup",
+			"bind-key -T prefix A switch-client -T " + tUpper,
+			"bind-key -T " + tUpper + " c display-popup",
+			"bind-key -T " + tCtrlA + " g display-popup",
+			"bind-key -T " + tCtrlA + " r display-popup",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("tmux aide.conf missing %q:\n%s", want, text)
+			}
+		}
+
+		// Prefix-vs-leaf collision must be rejected.
+		if _, err := ResolveMuxKeyBindings(MuxTmux, &config.MuxIntegrationConfig{
+			Keys: config.KeyBindings{Menu: "ctrl+a", Reload: "ctrl+a>r"},
+		}); err == nil {
+			t.Fatal("expected prefix-vs-leaf conflict error for ctrl+a vs ctrl+a>r")
+		}
+	})
 }

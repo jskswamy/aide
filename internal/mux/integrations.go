@@ -311,9 +311,14 @@ func ResolveMuxKeyBindings(muxName string, cfg *config.MuxIntegrationConfig) (ma
 		default:
 			seq = prefix + ">" + key
 		}
-		norm := strings.ToLower(seq)
+		norm := canonicalMuxSequence(seq)
 		if prev, dup := seen[norm]; dup {
 			return nil, fmt.Errorf("mux.%s key conflict: actions %q and %q both resolve to %q", muxName, prev, entry.action, seq)
+		}
+		for prevNorm, prevAction := range seen {
+			if strings.HasPrefix(norm, prevNorm+">") || strings.HasPrefix(prevNorm, norm+">") {
+				return nil, fmt.Errorf("mux.%s key conflict: action %q (%q) is a prefix of action %q (%q)", muxName, prevAction, prevNorm, entry.action, norm)
+			}
 		}
 		seen[norm] = entry.action
 		out[entry.action] = seq
@@ -1198,16 +1203,67 @@ func weztermActionLuaExpr(action string) string {
 	}
 }
 
+// canonicalMuxSegment normalizes modifier aliases (control->ctrl, meta/opt->alt,
+// cmd->super) and modifier order while preserving the case of the key token
+// (e.g. "a" vs "A" remain distinct).
+func canonicalMuxSegment(tok string) string {
+	trimmed := strings.TrimSpace(tok)
+	if strings.EqualFold(trimmed, "prefix") {
+		return "prefix"
+	}
+	parts := strings.Split(trimmed, "+")
+	if len(parts) == 1 {
+		return trimmed
+	}
+	var hasCtrl, hasAlt, hasShift, hasSuper bool
+	for _, mod := range parts[:len(parts)-1] {
+		switch strings.ToLower(strings.TrimSpace(mod)) {
+		case "ctrl", "control":
+			hasCtrl = true
+		case "alt", "meta", "opt":
+			hasAlt = true
+		case "shift":
+			hasShift = true
+		case "cmd", "super":
+			hasSuper = true
+		}
+	}
+	var out []string
+	if hasCtrl {
+		out = append(out, "ctrl")
+	}
+	if hasAlt {
+		out = append(out, "alt")
+	}
+	if hasShift {
+		out = append(out, "shift")
+	}
+	if hasSuper {
+		out = append(out, "super")
+	}
+	out = append(out, strings.TrimSpace(parts[len(parts)-1]))
+	return strings.Join(out, "+")
+}
+
+func canonicalMuxSequence(seq string) string {
+	parts := strings.Split(seq, ">")
+	norm := make([]string, len(parts))
+	for i, p := range parts {
+		norm[i] = canonicalMuxSegment(p)
+	}
+	return strings.Join(norm, ">")
+}
+
 func muxKeyTableName(prefix, sep string, seqParts []string) string {
 	normParts := make([]string, len(seqParts))
 	var slug strings.Builder
 	for i, p := range seqParts {
-		norm := strings.ToLower(strings.TrimSpace(p))
+		norm := canonicalMuxSegment(p)
 		normParts[i] = norm
 		if i > 0 {
 			slug.WriteString(sep)
 		}
-		for _, r := range norm {
+		for _, r := range strings.ToLower(norm) {
 			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 				slug.WriteRune(r)
 			} else {

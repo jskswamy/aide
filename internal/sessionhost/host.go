@@ -182,6 +182,7 @@ type Host struct {
 
 	termSignalReceived atomic.Bool
 	termSignal         atomic.Int32
+	termEscalated      atomic.Bool
 	outerDisconnected  atomic.Bool
 	epermNotified      atomic.Bool
 }
@@ -428,10 +429,8 @@ func (h *Host) Run(ctx context.Context) error {
 	finalGen.exitMu.Lock()
 	exitCode := finalGen.exitCode
 	finalGen.exitMu.Unlock()
-	if exitCode == 0 {
-		if sig := h.termSignal.Load(); sig > 0 {
-			exitCode = 128 + int(sig)
-		}
+	if sig := h.termSignal.Load(); sig > 0 && (exitCode == 0 || h.termEscalated.Load()) {
+		exitCode = 128 + int(sig)
 	}
 
 	if !h.termSignalReceived.Load() && !h.outerDisconnected.Load() {
@@ -842,14 +841,7 @@ func (h *Host) requestRestart(
 		if sig == 0 {
 			sig = syscall.SIGTERM
 		}
-		h.terminateGen(nextGen, sig)
-		select {
-		case <-nextGen.waitDone:
-		case <-time.After(h.cfg.GraceTimeout):
-			h.terminateGen(nextGen, syscall.SIGKILL)
-			<-nextGen.waitDone
-		}
-		_ = nextGen.ptmx.Close()
+		h.reapUnpublishedGen(nextGen, sig)
 		cleanupRestartAbort()
 		return false, errors.New("sessionhost: host is already exiting")
 	}
@@ -2043,6 +2035,15 @@ func (h *Host) signalLoop(ctx context.Context, sigCh <-chan os.Signal, rawSigCh 
 				h.stateMu.Unlock()
 				if cur != nil {
 					h.terminateGen(cur, sig)
+					go func(target *genHandle) {
+						select {
+						case <-target.waitDone:
+						case <-ctx.Done():
+						case <-time.After(h.cfg.GraceTimeout):
+							h.termEscalated.Store(true)
+							h.terminateGen(target, syscall.SIGKILL)
+						}
+					}(cur)
 				}
 			}
 		}
@@ -2067,6 +2068,33 @@ func (h *Host) handleWinch() {
 		case ms.resizeCh <- [2]int{int(ws.Cols), int(ws.Rows)}:
 		default:
 		}
+	}
+}
+
+// reapUnpublishedGen terminates and reaps a freshly spawned generation whose
+// waitGeneration pump has not been started (so nextGen.waitDone will never be
+// closed by a pump). Closing ptmx first avoids child output backpressure while
+// Waiting directly on nextGen.cmd.
+func (h *Host) reapUnpublishedGen(gen *genHandle, sig syscall.Signal) {
+	if gen == nil {
+		return
+	}
+	if gen.ptmx != nil {
+		_ = gen.ptmx.Close()
+	}
+	reapDone := make(chan struct{})
+	go func() {
+		defer close(reapDone)
+		if gen.cmd != nil {
+			_ = gen.cmd.Wait()
+		}
+	}()
+	h.terminateGen(gen, sig)
+	select {
+	case <-reapDone:
+	case <-time.After(h.cfg.GraceTimeout):
+		h.terminateGen(gen, syscall.SIGKILL)
+		<-reapDone
 	}
 }
 

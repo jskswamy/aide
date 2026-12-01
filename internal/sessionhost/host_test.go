@@ -2573,13 +2573,14 @@ func TestHost_ExternalSIGINTAndSIGQUITCleanupAndExitStatus(t *testing.T) {
 			t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
 			st := testSessionState(t)
 			h, err := NewHost(Config{
-				OuterToken:  "outer-tok-sig-test",
-				OuterStdin:  tty,
-				OuterStdout: tty,
-				Stderr:      io.Discard,
-				HomeDir:     t.TempDir(),
-				StateDir:    stateDir,
-				SignalCh:    sigCh,
+				OuterToken:   "outer-tok-sig-test",
+				OuterStdin:   tty,
+				OuterStdout:  tty,
+				Stderr:       io.Discard,
+				HomeDir:      t.TempDir(),
+				StateDir:     stateDir,
+				SignalCh:     sigCh,
+				GraceTimeout: 300 * time.Millisecond,
 				Initial: &GenerationSpec{
 					Binary: "/bin/sh",
 					Args:   []string{"/bin/sh", "-c", "printf 'SIG_CHILD_READY\\n'; sleep 30"},
@@ -2734,5 +2735,57 @@ func TestHost_InterruptDuringRestartAbortsBeforeSpawningNewChild(t *testing.T) {
 	wantCode := 128 + int(syscall.SIGINT)
 	if !errors.As(runErr, &exitErr) || exitErr.Code != wantCode {
 		t.Fatalf("Host.Run error = %v, want ExitError{Code: %d}", runErr, wantCode)
+	}
+}
+
+func TestHost_ReapUnpublishedGenDoesNotHang(t *testing.T) {
+	t.Parallel()
+
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open: %v", err)
+	}
+	defer func() { _ = ptmx.Close(); _ = tty.Close() }()
+
+	st := testSessionState(t)
+	h, err := NewHost(Config{
+		OuterStdin:   tty,
+		OuterStdout:  tty,
+		Stderr:       io.Discard,
+		HomeDir:      t.TempDir(),
+		GraceTimeout: 150 * time.Millisecond,
+		Initial: &GenerationSpec{
+			Binary: "/bin/sh",
+			Args:   []string{"/bin/sh", "-c", "exit 0"},
+			State:  st,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewHost: %v", err)
+	}
+
+	// Spawn a child without starting startGenerationPumps (so gen.waitDone is never closed),
+	// trapping SIGINT to also exercise the SIGKILL escalation path.
+	spec := &GenerationSpec{
+		Binary: "/bin/sh",
+		Args:   []string{"/bin/sh", "-c", "trap '' INT; sleep 30"},
+		Env:    []string{"PATH=" + os.Getenv("PATH"), "TERM=xterm-256color"},
+		State:  st,
+	}
+	gen, err := h.spawnGeneration(spec, 2, &pty.Winsize{Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatalf("spawnGeneration: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.reapUnpublishedGen(gen, syscall.SIGINT)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reapUnpublishedGen hung waiting on unpublished generation")
 	}
 }

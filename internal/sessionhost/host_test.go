@@ -2624,3 +2624,115 @@ func TestHost_ExternalSIGINTAndSIGQUITCleanupAndExitStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestHost_InterruptDuringRestartAbortsBeforeSpawningNewChild(t *testing.T) {
+	t.Parallel()
+
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open: %v", err)
+	}
+	_ = pty.Setsize(ptmx, &pty.Winsize{Rows: 24, Cols: 80})
+
+	var outBuf syncBuffer
+	ready := make(chan struct{})
+	var readyOnce sync.Once
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := ptmx.Read(buf)
+			if n > 0 {
+				_, _ = outBuf.Write(buf[:n])
+				if strings.Contains(outBuf.String(), "INT_RESTART_G1") {
+					readyOnce.Do(func() { close(ready) })
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 4)
+	gen2Started := filepath.Join(t.TempDir(), "gen2-started")
+	st := testSessionState(t)
+	h, err := NewHost(Config{
+		OuterStdin:   tty,
+		OuterStdout:  tty,
+		Stderr:       io.Discard,
+		HomeDir:      t.TempDir(),
+		SignalCh:     sigCh,
+		GraceTimeout: 300 * time.Millisecond,
+		Initial: &GenerationSpec{
+			Binary: "/bin/sh",
+			Args:   []string{"/bin/sh", "-c", "trap 'sleep 0.2; exit 0' TERM; printf 'INT_RESTART_G1\\n'; sleep 30"},
+			Env:    []string{"PATH=" + os.Getenv("PATH"), "TERM=xterm-256color"},
+			State:  st,
+		},
+		PrepareGeneration: func(_ context.Context, cand session.State, _ *session.ChangeSet, _ int) (*GenerationSpec, error) {
+			return &GenerationSpec{
+				Binary: "/bin/sh",
+				Args:   []string{"/bin/sh", "-c", fmt.Sprintf("touch %q; sleep 30", gen2Started)},
+				Env:    []string{"PATH=" + os.Getenv("PATH"), "TERM=xterm-256color"},
+				State:  cand,
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewHost: %v", err)
+	}
+
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- h.Run(context.Background()) }()
+
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("gen1 did not start; out=%q", outBuf.String())
+	}
+
+	// Start restart in background; once h.restarting flips true while Gen 1 is
+	// draining SIGTERM, deliver SIGINT to the host.
+	restartErrCh := make(chan error, 1)
+	go func() {
+		restartErrCh <- h.RequestRestart(context.Background(), &session.ChangeSet{WithCaps: []string{"k8s"}})
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for !h.restarting.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !h.restarting.Load() {
+		t.Fatal("host never entered restarting state")
+	}
+
+	sigCh <- syscall.SIGINT
+
+	select {
+	case rerr := <-restartErrCh:
+		if rerr == nil {
+			t.Fatal("expected RequestRestart to abort when SIGINT arrived during restart")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RequestRestart did not return after SIGINT")
+	}
+
+	var runErr error
+	select {
+	case runErr = <-runErrCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Host.Run did not exit after SIGINT during restart")
+	}
+	closeTestPTY(ptmx, tty, drainDone)
+
+	if _, statErr := os.Stat(gen2Started); !os.IsNotExist(statErr) {
+		t.Fatalf("Gen 2 child was spawned despite SIGINT during restart!")
+	}
+	var exitErr *ExitError
+	wantCode := 128 + int(syscall.SIGINT)
+	if !errors.As(runErr, &exitErr) || exitErr.Code != wantCode {
+		t.Fatalf("Host.Run error = %v, want ExitError{Code: %d}", runErr, wantCode)
+	}
+}

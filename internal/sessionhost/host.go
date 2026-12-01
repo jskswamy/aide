@@ -798,6 +798,12 @@ func (h *Host) requestRestart(
 	}
 
 	h.stateMu.Lock()
+	if h.hostExiting || h.termSignalReceived.Load() {
+		h.stateMu.Unlock()
+		_ = nextSpec.ApplyRes.Close()
+		cleanupRestartAbort()
+		return false, errors.New("sessionhost: host is already exiting")
+	}
 	h.sessionState = nextSpec.State.Clone()
 	h.stagedChangeSet = nil
 	h.keptCLIArgs = slices.Clone(nextSpec.KeptCLIArgs)
@@ -815,6 +821,15 @@ func (h *Host) requestRestart(
 		h.stateMu.Unlock()
 	}
 
+	h.stateMu.Lock()
+	exitingBeforeSpawn := h.hostExiting || h.termSignalReceived.Load()
+	h.stateMu.Unlock()
+	if exitingBeforeSpawn {
+		_ = nextSpec.ApplyRes.Close()
+		cleanupRestartAbort()
+		return false, errors.New("sessionhost: host is already exiting")
+	}
+
 	ws := h.queryWinsize()
 	nextGen, err := h.spawnGeneration(nextSpec, prevGenNum+1, ws)
 	if err != nil {
@@ -822,7 +837,22 @@ func (h *Host) requestRestart(
 		return false, err
 	}
 
-	h.setCurrentGen(nextGen)
+	if !h.publishRestartGen(nextGen) {
+		sig := syscall.Signal(h.termSignal.Load())
+		if sig == 0 {
+			sig = syscall.SIGTERM
+		}
+		h.terminateGen(nextGen, sig)
+		select {
+		case <-nextGen.waitDone:
+		case <-time.After(h.cfg.GraceTimeout):
+			h.terminateGen(nextGen, syscall.SIGKILL)
+			<-nextGen.waitDone
+		}
+		_ = nextGen.ptmx.Close()
+		cleanupRestartAbort()
+		return false, errors.New("sessionhost: host is already exiting")
+	}
 	h.syncControlMeta()
 	h.state.Store(int32(StatePassThrough))
 	h.startGenerationPumps(nextGen)
@@ -856,7 +886,19 @@ func (h *Host) requestRestart(
 }
 
 func (h *Host) setCurrentGen(gen *genHandle) {
+	_ = h.setCurrentGenInternal(gen, false)
+}
+
+func (h *Host) publishRestartGen(gen *genHandle) bool {
+	return h.setCurrentGenInternal(gen, true)
+}
+
+func (h *Host) setCurrentGenInternal(gen *genHandle, abortIfExiting bool) bool {
 	h.stateMu.Lock()
+	if abortIfExiting && (h.hostExiting || h.termSignalReceived.Load()) {
+		h.stateMu.Unlock()
+		return false
+	}
 	h.genNum = gen.num
 	h.genPID = gen.pid
 	h.curGen = gen
@@ -893,6 +935,7 @@ func (h *Host) setCurrentGen(gen *genHandle) {
 	h.ptmxMu.Lock()
 	h.ptmx = gen.ptmx
 	h.ptmxMu.Unlock()
+	return true
 }
 
 func (h *Host) spawnGeneration(spec *GenerationSpec, genNum int, ws *pty.Winsize) (*genHandle, error) {
@@ -1995,6 +2038,7 @@ func (h *Host) signalLoop(ctx context.Context, sigCh <-chan os.Signal, rawSigCh 
 				h.termSignalReceived.Store(true)
 				h.termSignal.CompareAndSwap(0, int32(sig))
 				h.stateMu.Lock()
+				h.hostExiting = true
 				cur := h.curGen
 				h.stateMu.Unlock()
 				if cur != nil {

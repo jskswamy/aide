@@ -816,4 +816,88 @@ func TestMux_NonRexInstallersZeroDefaultBindingsAndHonorConfiguredKeys(t *testin
 			}
 		})
 	}
+
+	t.Run("tmux distinct prefixes do not share key table", func(t *testing.T) {
+		t.Parallel()
+		opts, _ := isolatedOpts(t)
+		opts.MuxConfig = &config.MuxIntegrationConfig{
+			Keys: config.KeyBindings{
+				Capabilities: "ctrl+a>c",
+				Reload:       "ctrl+b>c",
+			},
+		}
+		if _, err := Install(MuxTmux, opts); err != nil {
+			t.Fatalf("Install(tmux): %v", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(opts.ConfigHome, "tmux", "aide.conf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		tA := muxKeyTableName("aide-", "-", []string{"ctrl+a"})
+		tB := muxKeyTableName("aide-", "-", []string{"ctrl+b"})
+		if tA == tB {
+			t.Fatalf("distinct prefixes produced identical table name %q", tA)
+		}
+		for _, want := range []string{
+			"bind-key -T root C-a switch-client -T " + tA,
+			"bind-key -T " + tA + " c display-popup",
+			"bind-key -T root C-b switch-client -T " + tB,
+			"bind-key -T " + tB + " c display-popup",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("tmux aide.conf missing %q:\n%s", want, text)
+			}
+		}
+	})
+
+	t.Run("wezterm preserves multi-key prefix via key_tables without binding Ctrl+C", func(t *testing.T) {
+		t.Parallel()
+		opts, env := isolatedOpts(t)
+		opts.MuxConfig = &config.MuxIntegrationConfig{
+			Prefix: "ctrl+a",
+			Keys:   config.KeyBindings{Capabilities: "c", Reload: "r"},
+		}
+		if _, err := Install(MuxWezterm, opts); err != nil {
+			t.Fatalf("Install(wezterm): %v", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(env["WEZTERM_CONFIG_DIR"], "aide.lua"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		tbl := muxKeyTableName("aide_", "_", []string{"ctrl+a"})
+		for _, want := range []string{
+			"config.key_tables = config.key_tables or {}",
+			`key = "a"`,
+			`mods = "CTRL"`,
+			`ActivateKeyTable`,
+			tbl,
+			`key = "c"`,
+			`mods = "NONE"`,
+			`key = "r"`,
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("wezterm aide.lua missing %q:\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "key = \"c\",\n    mods = \"CTRL\"") {
+			t.Fatalf("wezterm aide.lua dropped prefix and bound Ctrl+C:\n%s", text)
+		}
+	})
+
+	t.Run("zellij rejects unsupported multi-key chords before writing file", func(t *testing.T) {
+		t.Parallel()
+		opts, env := isolatedOpts(t)
+		opts.MuxConfig = &config.MuxIntegrationConfig{
+			Prefix: "ctrl+a",
+			Keys:   config.KeyBindings{Capabilities: "c"},
+		}
+		if _, err := Install(MuxZellij, opts); err == nil {
+			t.Fatal("expected Zellij Install to reject multi-key chord")
+		}
+		if _, statErr := os.Stat(filepath.Join(env["ZELLIJ_CONFIG_DIR"], "config.kdl")); !os.IsNotExist(statErr) {
+			t.Errorf("zellij config.kdl should not have been written on rejected chord")
+		}
+	})
 }

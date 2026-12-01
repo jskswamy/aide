@@ -1,6 +1,8 @@
 package mux
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -725,10 +727,31 @@ function M.apply_to_config(config)
 	if len(bindings) == 0 {
 		sb.WriteString("  -- No keybindings bound by default; configure mux.wezterm.keys in ~/.config/aide/config.yaml\n")
 	} else {
+		hasTables := false
 		for _, b := range bindings {
-			key, mods := formatWeztermKey(b.seq)
-			cmdFmt := weztermActionLuaExpr(b.action)
-			fmt.Fprintf(&sb, `  table.insert(config.keys, {
+			if strings.Contains(b.seq, ">") {
+				hasTables = true
+				break
+			}
+		}
+		if hasTables {
+			sb.WriteString("  config.key_tables = config.key_tables or {}\n")
+		}
+		emittedSwitches := make(map[string]bool)
+		createdTables := make(map[string]bool)
+		ensureTable := func(name string) {
+			if createdTables[name] {
+				return
+			}
+			createdTables[name] = true
+			fmt.Fprintf(&sb, "  config.key_tables[%q] = config.key_tables[%q] or {}\n", name, name)
+		}
+		for _, b := range bindings {
+			parts := strings.Split(b.seq, ">")
+			if len(parts) == 1 {
+				key, mods := formatWeztermSingleKey(parts[0])
+				cmdFmt := weztermActionLuaExpr(b.action)
+				fmt.Fprintf(&sb, `  table.insert(config.keys, {
     key = %q,
     mods = %q,
     action = wezterm.action_callback(function(window, pane)
@@ -746,6 +769,55 @@ function M.apply_to_config(config)
     end),
   })
 `, key, mods, cmdFmt)
+				continue
+			}
+
+			// Multi-key chord: chain ActivateKeyTable transitions using tables named
+			// from the full preceding sequence so prefixes are never dropped or shared.
+			parentTable := ""
+			for idx := 0; idx < len(parts)-1; idx++ {
+				key, mods := formatWeztermSingleKey(parts[idx])
+				nextTable := muxKeyTableName("aide_", "_", parts[:idx+1])
+				ensureTable(nextTable)
+				switchID := parentTable + "|" + mods + "+" + key + "|" + nextTable
+				if !emittedSwitches[switchID] {
+					emittedSwitches[switchID] = true
+					targetExpr := "config.keys"
+					if parentTable != "" {
+						targetExpr = fmt.Sprintf("config.key_tables[%q]", parentTable)
+					}
+					fmt.Fprintf(&sb, `  table.insert(%s, {
+    key = %q,
+    mods = %q,
+    action = wezterm.action.ActivateKeyTable({
+      name = %q,
+      one_shot = true,
+    }),
+  })
+`, targetExpr, key, mods, nextTable)
+				}
+				parentTable = nextTable
+			}
+			leafKey, leafMods := formatWeztermSingleKey(parts[len(parts)-1])
+			cmdFmt := weztermActionLuaExpr(b.action)
+			fmt.Fprintf(&sb, `  table.insert(config.key_tables[%q], {
+    key = %q,
+    mods = %q,
+    action = wezterm.action_callback(function(window, pane)
+      local pane_id = tostring(pane:pane_id())
+      window:perform_action(
+        wezterm.action.SpawnCommandInNewTab({
+          args = {
+            "sh",
+            "-c",
+            %s,
+          },
+        }),
+        pane
+      )
+    end),
+  })
+`, parentTable, leafKey, leafMods, cmdFmt)
 		}
 	}
 	sb.WriteString(`end
@@ -862,6 +934,11 @@ func installZellij(ro resolvedOpts) (ActionResult, error) {
 		return ActionResult{}, err
 	}
 	ordered := muxOrderedBindings(bindings)
+	for _, b := range ordered {
+		if strings.Contains(b.seq, ">") {
+			return ActionResult{}, fmt.Errorf("mux.zellij.keys.%s %q uses a multi-key chord; Zellij config.kdl only supports single-key bindings (set mux.zellij.prefix: \"none\" and use e.g. \"alt+a\" or \"ctrl+shift+a\")", b.action, b.seq)
+		}
+	}
 	cfgPath := zellijConfigPath(ro)
 	var block string
 	var instructions string
@@ -1121,6 +1198,32 @@ func weztermActionLuaExpr(action string) string {
 	}
 }
 
+func muxKeyTableName(prefix, sep string, seqParts []string) string {
+	normParts := make([]string, len(seqParts))
+	var slug strings.Builder
+	for i, p := range seqParts {
+		norm := strings.ToLower(strings.TrimSpace(p))
+		normParts[i] = norm
+		if i > 0 {
+			slug.WriteString(sep)
+		}
+		for _, r := range norm {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				slug.WriteRune(r)
+			} else {
+				slug.WriteString(sep)
+			}
+		}
+	}
+	sum := sha256.Sum256([]byte(strings.Join(normParts, ">")))
+	tag := hex.EncodeToString(sum[:4])
+	clean := strings.Trim(slug.String(), sep)
+	if clean == "" {
+		return prefix + tag
+	}
+	return prefix + clean + sep + tag
+}
+
 func renderTmuxBindings(bindings []muxKeyBinding) string {
 	var sb strings.Builder
 	emittedSwitches := make(map[string]bool)
@@ -1132,7 +1235,8 @@ func renderTmuxBindings(bindings []muxKeyBinding) string {
 			fmt.Fprintf(&sb, "bind-key -n %s display-popup -E -w 85%% -h 85%% %q\n", formatTmuxKey(parts[0]), cmd)
 		default:
 			// Support 2-level ("prefix>a", "ctrl+a>c") and deeper chords ("ctrl+a>a>c")
-			// via dedicated tmux key tables so existing root/prefix shortcuts stay intact.
+			// via key tables named from the full preceding sequence so distinct
+			// prefixes never collide on shared leaf keys.
 			curTable := "root"
 			for idx := 0; idx < len(parts)-1; idx++ {
 				seg := strings.TrimSpace(parts[idx])
@@ -1140,10 +1244,7 @@ func renderTmuxBindings(bindings []muxKeyBinding) string {
 					curTable = "prefix"
 					continue
 				}
-				nextTable := "aide"
-				if idx < len(parts)-2 {
-					nextTable = fmt.Sprintf("aide-%d", idx)
-				}
+				nextTable := muxKeyTableName("aide-", "-", parts[:idx+1])
 				keyTok := formatTmuxKey(seg)
 				switchKey := curTable + "|" + keyTok + "|" + nextTable
 				if !emittedSwitches[switchKey] {
@@ -1182,20 +1283,8 @@ func formatTmuxKey(tok string) string {
 	return prefix.String() + strings.TrimSpace(parts[len(parts)-1])
 }
 
-func formatWeztermKey(seq string) (key, mods string) {
-	// WezTerm key bindings take a single key + mods string; for chords take the leaf segment.
-	parts := strings.Split(seq, ">")
-	leaf := strings.TrimSpace(parts[len(parts)-1])
-	segs := strings.Split(leaf, "+")
-	if len(segs) == 1 {
-		// If a chord had a prefix like "ctrl+a>c" and bare leaf "c", inherit prefix modifiers.
-		if len(parts) > 1 {
-			prev := strings.Split(strings.TrimSpace(parts[0]), "+")
-			if len(prev) > 1 {
-				segs = slices.Concat(prev[:len(prev)-1], []string{leaf})
-			}
-		}
-	}
+func formatWeztermSingleKey(tok string) (key, mods string) {
+	segs := strings.Split(strings.TrimSpace(tok), "+")
 	var modList []string
 	for _, mod := range segs[:len(segs)-1] {
 		switch strings.ToLower(strings.TrimSpace(mod)) {
@@ -1209,19 +1298,15 @@ func formatWeztermKey(seq string) (key, mods string) {
 			modList = append(modList, "SUPER")
 		}
 	}
-	return strings.TrimSpace(segs[len(segs)-1]), strings.Join(modList, "|")
+	mods = "NONE"
+	if len(modList) > 0 {
+		mods = strings.Join(modList, "|")
+	}
+	return strings.TrimSpace(segs[len(segs)-1]), mods
 }
 
 func formatZellijKey(seq string) string {
-	parts := strings.Split(seq, ">")
-	leaf := strings.TrimSpace(parts[len(parts)-1])
-	segs := strings.Split(leaf, "+")
-	if len(segs) == 1 && len(parts) > 1 {
-		prev := strings.Split(strings.TrimSpace(parts[0]), "+")
-		if len(prev) > 1 {
-			segs = slices.Concat(prev[:len(prev)-1], []string{leaf})
-		}
-	}
+	segs := strings.Split(strings.TrimSpace(seq), "+")
 	var out []string
 	for _, mod := range segs[:len(segs)-1] {
 		switch strings.ToLower(strings.TrimSpace(mod)) {

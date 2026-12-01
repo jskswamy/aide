@@ -1,0 +1,718 @@
+package mux
+
+import (
+	"context"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/sessionctl"
+)
+
+func isolatedOpts(t *testing.T) (Options, map[string]string) {
+	t.Helper()
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	cfgHome := filepath.Join(root, "xdg-config")
+	stateHome := filepath.Join(root, "xdg-state")
+	for _, d := range []string{home, cfgHome, stateHome} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envMap := map[string]string{
+		"HOME":                   home,
+		"XDG_CONFIG_HOME":        cfgHome,
+		"XDG_STATE_HOME":         stateHome,
+		"REX_CONFIG":             filepath.Join(root, "custom-rex.lua"),
+		"HERDR_CONFIG_PATH":      filepath.Join(root, "custom-herdr.toml"),
+		"WEZTERM_CONFIG_DIR":     filepath.Join(root, "custom-wezterm"),
+		"ZELLIJ_CONFIG_DIR":      filepath.Join(root, "custom-zellij"),
+		"KITTY_CONFIG_DIRECTORY": filepath.Join(root, "custom-kitty"),
+	}
+	opts := Options{
+		ConfigHome: cfgHome,
+		StateDir:   filepath.Join(stateHome, "aide"),
+		HomeDir:    home,
+		Getenv:     func(k string) string { return envMap[k] },
+	}
+	return opts, envMap
+}
+
+func scanAideMarkers(t *testing.T, roots ...string) []string {
+	t.Helper()
+	var hits []string
+	seen := make(map[string]bool)
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		info, err := os.Stat(root)
+		if err != nil {
+			continue
+		}
+		if !info.IsDir() {
+			if seen[root] {
+				continue
+			}
+			seen[root] = true
+			raw, rerr := os.ReadFile(root)
+			if rerr == nil && (strings.Contains(strings.ToLower(string(raw)), "aide") || strings.HasPrefix(strings.ToLower(filepath.Base(root)), "aide")) {
+				hits = append(hits, root)
+			}
+			continue
+		}
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil || d.IsDir() || seen[p] {
+				return nil
+			}
+			seen[p] = true
+			raw, rerr := os.ReadFile(p)
+			if rerr == nil && (strings.Contains(strings.ToLower(string(raw)), "aide") || strings.HasPrefix(strings.ToLower(d.Name()), "aide")) {
+				hits = append(hits, p)
+			}
+			return nil
+		})
+	}
+	return hits
+}
+
+func TestMux_UnknownNameRejected(t *testing.T) {
+	t.Parallel()
+	opts, _ := isolatedOpts(t)
+	if _, err := Install("bogus", opts); err == nil {
+		t.Error("Install(bogus) succeeded")
+	}
+	if _, err := Remove("bogus", opts); err == nil {
+		t.Error("Remove(bogus) succeeded")
+	}
+	if _, err := Status("bogus", opts); err == nil {
+		t.Error("Status(bogus) succeeded")
+	}
+	if len(ValidMuxNames()) != 6 {
+		t.Errorf("ValidMuxNames() = %v, want 6", ValidMuxNames())
+	}
+}
+
+func TestMux_AllSixInstallStatusRemoveIdempotentAndZeroMarkers(t *testing.T) {
+	t.Parallel()
+	opts, envMap := isolatedOpts(t)
+
+	for _, name := range ValidMuxNames() {
+		t.Run(name, func(t *testing.T) {
+			// Remove when absent is a safe no-op.
+			if _, err := Remove(name, opts); err != nil {
+				t.Fatalf("clean Remove(%s): %v", name, err)
+			}
+			st0, err := Status(name, opts)
+			if err != nil || st0.Installed {
+				t.Fatalf("initial Status(%s) = (%+v, %v), want Installed=false", name, st0, err)
+			}
+
+			// Idempotent Install twice.
+			var installRes ActionResult
+			for range 2 {
+				res, ierr := Install(name, opts)
+				if ierr != nil {
+					t.Fatalf("Install(%s): %v", name, ierr)
+				}
+				if !res.Installed {
+					t.Errorf("Install(%s) Installed=false", name)
+				}
+				installRes = res
+			}
+			if name != MuxRex && len(installRes.Files) > 0 {
+				raw, rerr := os.ReadFile(installRes.Files[0])
+				if rerr != nil {
+					t.Fatalf("read %s: %v", installRes.Files[0], rerr)
+				}
+				if !strings.Contains(string(raw), "|| aide config") || strings.Contains(string(raw), "aide ui") {
+					t.Errorf("Install(%s) fallback mismatch in %s:\n%s", name, installRes.Files[0], string(raw))
+				}
+			}
+
+			st1, err := Status(name, opts)
+			if err != nil || !st1.Installed {
+				t.Fatalf("post-install Status(%s) = (%+v, %v), want Installed=true", name, st1, err)
+			}
+
+			roots := []string{
+				filepath.Join(opts.ConfigHome, name),
+				envMap["REX_CONFIG"],
+				envMap["HERDR_CONFIG_PATH"],
+				filepath.Dir(envMap["HERDR_CONFIG_PATH"]),
+				filepath.Join(opts.HomeDir, ".tmux.conf"),
+				envMap["WEZTERM_CONFIG_DIR"],
+				filepath.Join(opts.HomeDir, ".wezterm.lua"),
+				envMap["ZELLIJ_CONFIG_DIR"],
+				envMap["KITTY_CONFIG_DIRECTORY"],
+			}
+			if markers := scanAideMarkers(t, roots...); len(markers) == 0 {
+				t.Errorf("Install(%s) produced zero aide markers", name)
+			}
+
+			// Idempotent Remove twice.
+			for range 2 {
+				res, rerr := Remove(name, opts)
+				if rerr != nil {
+					t.Fatalf("Remove(%s): %v", name, rerr)
+				}
+				if res.Installed {
+					t.Errorf("Remove(%s) Installed=true", name)
+				}
+			}
+			if markers := scanAideMarkers(t, roots...); len(markers) != 0 {
+				t.Errorf("Remove(%s) left markers behind: %v", name, markers)
+			}
+			st2, err := Status(name, opts)
+			if err != nil || st2.Installed {
+				t.Fatalf("post-remove Status(%s) = (%+v, %v), want Installed=false", name, st2, err)
+			}
+		})
+	}
+}
+
+func TestMux_RexBridgeKeyAndLuaContract(t *testing.T) {
+	t.Parallel()
+	opts, _ := isolatedOpts(t)
+
+	// Pre-seed custom init.lua to verify Install never clobbers it and Remove preserves it.
+	rexDir := filepath.Join(opts.ConfigHome, "rex")
+	if err := os.MkdirAll(rexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initLua := filepath.Join(rexDir, "init.lua")
+	userContent := "-- user-custom-rex-config-keep\n"
+	if err := os.WriteFile(initLua, []byte(userContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Install(MuxRex, opts); err != nil {
+		t.Fatalf("Install(rex): %v", err)
+	}
+
+	keyPath := sessionctl.UIBridgeKeyPath(opts.StateDir)
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("stat ui-bridge.key: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("ui-bridge.key mode = %o, want 0600", info.Mode().Perm())
+	}
+	key1, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Second Install must preserve the existing key.
+	if _, err := Install(MuxRex, opts); err != nil {
+		t.Fatalf("second Install(rex): %v", err)
+	}
+	key2, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(key1) != string(key2) {
+		t.Errorf("second Install(rex) overwrote ui-bridge.key")
+	}
+
+	// aide.lua must be at XDG_CONFIG_HOME/rex/aide.lua even when REX_CONFIG is set elsewhere.
+	luaPath := filepath.Join(rexDir, "aide.lua")
+	rawLua, err := os.ReadFile(luaPath)
+	if err != nil {
+		t.Fatalf("read aide.lua: %v", err)
+	}
+	lua := string(rawLua)
+	for _, tok := range []string{
+		"resume.trust.aide", "rex.match.uuid",
+		"--with", "--without", "--variant", "--profile", "--context",
+		"--agent", "--gateway", "--auth", "--auto-approve", "--no-auto-approve",
+		"--yolo", "--no-yolo", "--clean-env", "--unrestricted-network",
+		"-N", "--ignore-project-config",
+		"aide_capabilities", "aide_sandbox", "aide_gateway", "aide_diagnostics", "aide_reload",
+		"aide_permissions", "aide_allow_path", "aide_runtime", "aide_restart",
+		"rex.ui.pick", "rex.ui.input", "ui-bridge.key", "--ui-bridge-stdin", "--quiet",
+		"title =", "multiple = true", "selected = true", "id =",
+		"M.confirm", "opts.keys", "rex.bind",
+		"local default_keys = {}",
+		"apply_session(target_args, {})",
+		"run = fn",
+		"function(ctx)",
+		`{ id = "session", title = "This session only (Default)"`,
+	} {
+		if !strings.Contains(lua, tok) {
+			t.Errorf("aide.lua missing token %q", tok)
+		}
+	}
+	for _, forbidden := range []string{
+		"ctrl+a>ctrl+r", "ctrl+a>e", "ctrl+a>ctrl+e", "ctrl+a>ctrl+d", "ctrl+a>ctrl+g",
+		"alt+cmd+r", "alt+cmd+e", "alt+cmd+d", "alt+cmd+g", "--credential",
+	} {
+		if strings.Contains(lua, forbidden) {
+			t.Errorf("default aide.lua must not contain %q", forbidden)
+		}
+	}
+
+	// Verify init.lua wasn't overwritten.
+	gotInit, err := os.ReadFile(initLua)
+	if err != nil || string(gotInit) != userContent {
+		t.Errorf("init.lua modified by default Install: got %q, want %q", string(gotInit), userContent)
+	}
+
+	if _, err := Remove(MuxRex, opts); err != nil {
+		t.Fatalf("Remove(rex): %v", err)
+	}
+	if _, err := os.Stat(luaPath); !os.IsNotExist(err) {
+		t.Errorf("aide.lua still exists after Remove")
+	}
+	gotInitAfter, err := os.ReadFile(initLua)
+	if err != nil || string(gotInitAfter) != userContent {
+		t.Errorf("init.lua clobbered by Remove: got %q", string(gotInitAfter))
+	}
+}
+
+func TestMux_PreservesUserConfigsAcrossOtherMuxes(t *testing.T) {
+	t.Parallel()
+	opts, envMap := isolatedOpts(t)
+
+	// Seed user configs for herdr, tmux, wezterm, zellij, kitty.
+	userFiles := map[string]string{
+		envMap["HERDR_CONFIG_PATH"]:                                   "# user-herdr-keep\n[ui]\nfont_size = 14\n",
+		filepath.Join(opts.ConfigHome, "tmux", "tmux.conf"):           "# user-tmux-keep\nset -g mouse on\n",
+		filepath.Join(envMap["WEZTERM_CONFIG_DIR"], "wezterm.lua"):    "-- user-wezterm-keep\n" + luaBeginMarker + "\n-- aide stale\n" + luaEndMarker + "\n",
+		filepath.Join(envMap["ZELLIJ_CONFIG_DIR"], "config.kdl"):      "// user-zellij-keep\ntheme \"default\"\n",
+		filepath.Join(envMap["KITTY_CONFIG_DIRECTORY"], "kitty.conf"): "# user-kitty-keep\nfont_size 13.0\n",
+	}
+	for p, body := range userFiles {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, name := range []string{MuxHerdr, MuxTmux, MuxWezterm, MuxZellij, MuxKitty} {
+		if _, err := Install(name, opts); err != nil {
+			t.Fatalf("Install(%s): %v", name, err)
+		}
+		if _, err := Remove(name, opts); err != nil {
+			t.Fatalf("Remove(%s): %v", name, err)
+		}
+	}
+
+	for p, orig := range userFiles {
+		got, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("reading %q after Remove: %v", p, err)
+		}
+		markerLine := strings.Split(orig, "\n")[0]
+		if !strings.Contains(string(got), markerLine) {
+			t.Errorf("%q lost user line %q:\n%s", p, markerLine, string(got))
+		}
+		if strings.Contains(strings.ToLower(string(got)), "aide") {
+			t.Errorf("%q still contains 'aide' after Remove:\n%s", p, string(got))
+		}
+	}
+}
+
+func TestMux_TmuxHomeFallbackWhenXDGUnset(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	homeTmux := filepath.Join(home, ".tmux.conf")
+	if err := os.WriteFile(homeTmux, []byte("# home-tmux-keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{
+		HomeDir: home,
+		Getenv:  func(k string) string { return map[string]string{"HOME": home}[k] },
+	}
+	if _, err := Install(MuxTmux, opts); err != nil {
+		t.Fatalf("Install(tmux): %v", err)
+	}
+	raw, err := os.ReadFile(homeTmux)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "source-file") || !strings.Contains(string(raw), "# home-tmux-keep") {
+		t.Errorf("unexpected ~/.tmux.conf:\n%s", string(raw))
+	}
+	if _, err := Remove(MuxTmux, opts); err != nil {
+		t.Fatalf("Remove(tmux): %v", err)
+	}
+	rawAfter, err := os.ReadFile(homeTmux)
+	if err != nil || strings.Contains(strings.ToLower(string(rawAfter)), "aide") || !strings.Contains(string(rawAfter), "# home-tmux-keep") {
+		t.Errorf("unexpected ~/.tmux.conf after Remove:\n%s", string(rawAfter))
+	}
+}
+
+func TestMux_LiveToolsCheckIfInstalled(t *testing.T) {
+	t.Parallel()
+	opts, envMap := isolatedOpts(t)
+
+	if rexBin, err := exec.LookPath("rex"); err == nil {
+		t.Run("rex_config_check", func(t *testing.T) {
+			if _, err := Install(MuxRex, opts); err != nil {
+				t.Fatalf("Install(rex): %v", err)
+			}
+			rexDir := filepath.Join(opts.ConfigHome, "rex")
+			initLua := filepath.Join(rexDir, "init.lua")
+			body := "package.path = " + `"` + filepath.Join(rexDir, "?.lua") + `"` + " .. ';' .. package.path\nrequire('aide').setup()\n"
+			if err := os.WriteFile(initLua, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, rexBin, "config", "check", "--autostart=false", "--json", initLua)
+			cmd.Env = []string{
+				"PATH=" + os.Getenv("PATH"),
+				"HOME=" + opts.HomeDir,
+				"XDG_CONFIG_HOME=" + opts.ConfigHome,
+				"XDG_STATE_HOME=" + filepath.Dir(opts.StateDir),
+				"REX_AUTOSTART=0",
+			}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("rex config check failed: %v\n%s", err, out)
+			}
+			var doc map[string]any
+			if jerr := json.Unmarshal(out, &doc); jerr != nil {
+				t.Fatalf("invalid JSON: %v\n%s", jerr, out)
+			}
+			if diags, ok := doc["diagnostics"].([]any); !ok || len(diags) != 0 {
+				t.Errorf("rex diagnostics = %v, want empty", doc["diagnostics"])
+			}
+		})
+	}
+
+	if herdrBin, err := exec.LookPath("herdr"); err == nil {
+		t.Run("herdr_config_check", func(t *testing.T) {
+			if _, err := Install(MuxHerdr, opts); err != nil {
+				t.Fatalf("Install(herdr): %v", err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, herdrBin, "config", "check")
+			cmd.Env = []string{
+				"PATH=" + os.Getenv("PATH"),
+				"HOME=" + opts.HomeDir,
+				"XDG_CONFIG_HOME=" + opts.ConfigHome,
+				"HERDR_CONFIG_PATH=" + envMap["HERDR_CONFIG_PATH"],
+			}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("herdr config check failed: %v\n%s", err, out)
+			}
+		})
+	}
+
+	if tmuxBin, err := exec.LookPath("tmux"); err == nil {
+		t.Run("tmux_source_check", func(t *testing.T) {
+			if _, err := Install(MuxTmux, opts); err != nil {
+				t.Fatalf("Install(tmux): %v", err)
+			}
+			sockDir, err := os.MkdirTemp("", "tmux-mux-*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+			sock := filepath.Join(sockDir, "t.sock")
+			tmuxConf := filepath.Join(opts.ConfigHome, "tmux", "tmux.conf")
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			start := exec.CommandContext(ctx, tmuxBin, "-S", sock, "-f", tmuxConf, "new-session", "-d")
+			if out, err := start.CombinedOutput(); err != nil {
+				t.Fatalf("tmux new-session failed: %v\n%s", err, out)
+			}
+			t.Cleanup(func() { _ = exec.Command(tmuxBin, "-S", sock, "kill-server").Run() })
+			keys, err := exec.CommandContext(ctx, tmuxBin, "-S", sock, "list-keys", "-T", "prefix").CombinedOutput()
+			if err != nil {
+				t.Fatalf("tmux list-keys failed: %v\n%s", err, keys)
+			}
+			if !strings.Contains(string(keys), "aide session inspect") {
+				t.Errorf("tmux prefix keymap missing aide binding:\n%s", string(keys))
+			}
+		})
+	}
+}
+
+func TestMux_RexInstallWireRespectsREXConfigAndRemoves(t *testing.T) {
+	t.Parallel()
+	opts, envMap := isolatedOpts(t)
+	opts.WireInit = true
+
+	customInit := envMap["REX_CONFIG"]
+	userContent := "-- user-custom-rex-keep\n"
+	if err := os.WriteFile(customInit, []byte(userContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	xdgInit := filepath.Join(opts.ConfigHome, "rex", "init.lua")
+	if err := os.MkdirAll(filepath.Dir(xdgInit), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	xdgUserContent := "-- xdg-init-should-stay-untouched\n"
+	if err := os.WriteFile(xdgInit, []byte(xdgUserContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Install(MuxRex, opts)
+	if err != nil {
+		t.Fatalf("Install(rex --wire): %v", err)
+	}
+	if !strings.Contains(res.Instructions, customInit) {
+		t.Errorf("Instructions = %q, want path %q", res.Instructions, customInit)
+	}
+
+	rawCustom, err := os.ReadFile(customInit)
+	if err != nil {
+		t.Fatalf("read REX_CONFIG: %v", err)
+	}
+	if !strings.Contains(string(rawCustom), `require("aide").setup()`) || !strings.Contains(string(rawCustom), userContent) {
+		t.Errorf("REX_CONFIG missing wired setup or user content:\n%s", string(rawCustom))
+	}
+	rawXDG, err := os.ReadFile(xdgInit)
+	if err != nil || string(rawXDG) != xdgUserContent {
+		t.Errorf("xdg init.lua unexpectedly modified: %q", string(rawXDG))
+	}
+
+	if _, err := Remove(MuxRex, opts); err != nil {
+		t.Fatalf("Remove(rex): %v", err)
+	}
+	rawCustomAfter, err := os.ReadFile(customInit)
+	if err != nil {
+		t.Fatalf("read REX_CONFIG after Remove: %v", err)
+	}
+	if string(rawCustomAfter) != userContent {
+		t.Errorf("REX_CONFIG after Remove = %q, want %q", string(rawCustomAfter), userContent)
+	}
+	if markers := scanAideMarkers(t, customInit, filepath.Join(opts.ConfigHome, "rex")); len(markers) != 0 {
+		t.Errorf("Remove left aide markers behind: %v", markers)
+	}
+}
+
+func TestMux_RexZeroDefaultBindingsAndLuaOptsOverride(t *testing.T) {
+	t.Parallel()
+	opts, _ := isolatedOpts(t)
+
+	// Nil and empty MuxConfig both yield empty default_keys.
+	for _, cfg := range []*config.MuxIntegrationConfig{nil, {}} {
+		lua := RexAideLuaWithConfig(cfg)
+		if !strings.Contains(lua, "local default_keys = {}") {
+			t.Errorf("expected empty default_keys in Lua:\n%s", lua)
+		}
+		if !strings.Contains(lua, "rex.bind(binding, action_name)") {
+			t.Errorf("expected opts.keys binding loop to remain intact")
+		}
+	}
+
+	if rexBin, err := exec.LookPath("rex"); err == nil {
+		if _, err := Install(MuxRex, opts); err != nil {
+			t.Fatalf("Install(rex): %v", err)
+		}
+		rexDir := filepath.Join(opts.ConfigHome, "rex")
+		initLua := filepath.Join(rexDir, "init.lua")
+		body := "package.path = " + `"` + filepath.Join(rexDir, "?.lua") + `"` + " .. ';' .. package.path\n" +
+			"require('aide').setup({ keys = { aide_capabilities = 'alt+c', aide_reload = 'alt+r' } })\n"
+		if err := os.WriteFile(initLua, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, rexBin, "config", "check", "--autostart=false", "--json", initLua)
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + opts.HomeDir,
+			"XDG_CONFIG_HOME=" + opts.ConfigHome,
+			"XDG_STATE_HOME=" + filepath.Dir(opts.StateDir),
+			"REX_AUTOSTART=0",
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("rex config check with opts.keys override failed: %v\n%s", err, out)
+		}
+	}
+}
+
+func TestMux_ResolveMuxKeyBindingsAndSubTablePrefix(t *testing.T) {
+	t.Parallel()
+	opts, _ := isolatedOpts(t)
+
+	cfg := &config.MuxIntegrationConfig{
+		Prefix: "ctrl+a>a",
+		Keys: config.KeyBindings{
+			Capabilities: "c",
+			Reload:       "r",
+			Gateway:      "alt+cmd+g",
+		},
+	}
+	bindings, err := ResolveMuxKeyBindings(MuxRex, cfg)
+	if err != nil {
+		t.Fatalf("ResolveMuxKeyBindings: %v", err)
+	}
+	if bindings["capabilities"] != "ctrl+a>a>c" {
+		t.Errorf("capabilities = %q, want ctrl+a>a>c", bindings["capabilities"])
+	}
+	if bindings["reload"] != "ctrl+a>a>r" {
+		t.Errorf("reload = %q, want ctrl+a>a>r", bindings["reload"])
+	}
+	if bindings["gateway"] != "alt+cmd+g" {
+		t.Errorf("gateway = %q, want alt+cmd+g", bindings["gateway"])
+	}
+
+	opts.MuxConfig = cfg
+	if _, err := Install(MuxRex, opts); err != nil {
+		t.Fatalf("Install(rex) with sub-table prefix: %v", err)
+	}
+	luaRaw, err := os.ReadFile(filepath.Join(opts.ConfigHome, "rex", "aide.lua"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lua := string(luaRaw)
+	for _, want := range []string{
+		`aide_capabilities = "ctrl+a>a>c"`,
+		`aide_reload = "ctrl+a>a>r"`,
+		`aide_gateway = "alt+cmd+g"`,
+	} {
+		if !strings.Contains(lua, want) {
+			t.Errorf("aide.lua missing resolved default_keys entry %q", want)
+		}
+	}
+
+	// Standalone chord without prefix works; bare key without prefix fails.
+	standalone, err := ResolveMuxKeyBindings(MuxRex, &config.MuxIntegrationConfig{
+		Keys: config.KeyBindings{Reload: "ctrl+r"},
+	})
+	if err != nil || standalone["reload"] != "ctrl+r" {
+		t.Errorf("standalone ResolveMuxKeyBindings = (%v, %v), want reload=ctrl+r", standalone, err)
+	}
+	if _, err := ResolveMuxKeyBindings(MuxRex, &config.MuxIntegrationConfig{
+		Keys: config.KeyBindings{Capabilities: "c"},
+	}); err == nil {
+		t.Error("expected error for bare key without prefix or modifier")
+	}
+}
+
+func TestMux_RexKeyConflictDetection(t *testing.T) {
+	t.Parallel()
+	opts, _ := isolatedOpts(t)
+
+	// Built-in ctrl+a>r conflict.
+	conflictCfg := &config.MuxIntegrationConfig{
+		Prefix: "ctrl+a",
+		Keys:   config.KeyBindings{Reload: "r"},
+	}
+	bindings, err := ResolveMuxKeyBindings(MuxRex, conflictCfg)
+	if err != nil {
+		t.Fatalf("ResolveMuxKeyBindings: %v", err)
+	}
+	if err := CheckRexKeyConflicts(opts.HomeDir, bindings); err == nil {
+		t.Fatal("expected CheckRexKeyConflicts error for ctrl+a>r")
+	}
+	opts.MuxConfig = conflictCfg
+	if _, err := Install(MuxRex, opts); err == nil {
+		t.Fatal("expected Install(rex) to fail on ctrl+a>r conflict")
+	}
+
+	// Non-conflicting ctrl+a>e and ctrl+a>ctrl+r succeed.
+	okCfg := &config.MuxIntegrationConfig{
+		Prefix: "ctrl+a",
+		Keys: config.KeyBindings{
+			Capabilities: "e",
+			Reload:       "ctrl+r",
+		},
+	}
+	okBindings, err := ResolveMuxKeyBindings(MuxRex, okCfg)
+	if err != nil {
+		t.Fatalf("ResolveMuxKeyBindings(okCfg): %v", err)
+	}
+	if err := CheckRexKeyConflicts(opts.HomeDir, okBindings); err != nil {
+		t.Fatalf("unexpected conflict for ctrl+a>e / ctrl+a>ctrl+r: %v", err)
+	}
+	opts.MuxConfig = okCfg
+	if _, err := Install(MuxRex, opts); err != nil {
+		t.Fatalf("Install(rex) with ctrl+a>e / ctrl+a>ctrl+r: %v", err)
+	}
+
+	// Conflict with existing rex.bind in ~/.config/rex/init.lua.
+	homeRexDir := filepath.Join(opts.HomeDir, ".config", "rex")
+	if err := os.MkdirAll(homeRexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	initContent := "-- commented rex.bind(\"ctrl+a>a>x\", \"ignored\")\nrex.bind(\"ctrl+r\", \"custom_reload\")\n"
+	if err := os.WriteFile(filepath.Join(homeRexDir, "init.lua"), []byte(initContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	userBindings := map[string]string{"reload": "ctrl+r"}
+	if err := CheckRexKeyConflicts(opts.HomeDir, userBindings); err == nil {
+		t.Fatal("expected conflict error against ~/.config/rex/init.lua rex.bind")
+	}
+}
+
+func TestMux_EnabledFalseSkipsInstall(t *testing.T) {
+	t.Parallel()
+	opts, _ := isolatedOpts(t)
+	disabled := false
+	opts.MuxConfig = &config.MuxIntegrationConfig{Enabled: &disabled}
+
+	res, err := Install(MuxRex, opts)
+	if err != nil {
+		t.Fatalf("Install(rex, enabled=false): %v", err)
+	}
+	if res.Installed {
+		t.Errorf("Installed = true, want false when disabled")
+	}
+	if !strings.Contains(res.Instructions, "mux.rex.enabled: false") {
+		t.Errorf("Instructions = %q, want disabled message", res.Instructions)
+	}
+	if len(res.Files) != 0 {
+		t.Errorf("Files = %v, want empty when disabled", res.Files)
+	}
+	if _, err := os.Stat(filepath.Join(opts.ConfigHome, "rex", "aide.lua")); !os.IsNotExist(err) {
+		t.Errorf("aide.lua should not exist when disabled")
+	}
+
+	// Force overrides enabled: false.
+	opts.Force = true
+	resForce, err := Install(MuxRex, opts)
+	if err != nil || !resForce.Installed {
+		t.Fatalf("Install(rex, force=true) = (%+v, %v), want Installed=true", resForce, err)
+	}
+}
+
+func TestMux_RexScopeOrderAndResumeActionsFlags(t *testing.T) {
+	t.Parallel()
+
+	defaultLua := RexAideLua()
+	sessIdx := strings.Index(defaultLua, `id = "session"`)
+	projIdx := strings.Index(defaultLua, `id = "project"`)
+	globIdx := strings.Index(defaultLua, `id = "global"`)
+	if sessIdx < 0 || projIdx < 0 || globIdx < 0 || sessIdx >= projIdx || projIdx >= globIdx {
+		t.Errorf("pick_scope() order invalid: session=%d project=%d global=%d", sessIdx, projIdx, globIdx)
+	}
+
+	no := false
+	noResumeLua := RexAideLuaWithConfig(&config.MuxIntegrationConfig{Resume: &no})
+	if strings.Contains(noResumeLua, "resume.trust.aide") {
+		t.Errorf("expected resume.trust.aide to be omitted when Resume=false")
+	}
+	if !strings.Contains(noResumeLua, "aide_capabilities") {
+		t.Errorf("expected actions to remain when only Resume=false")
+	}
+
+	noActionsLua := RexAideLuaWithConfig(&config.MuxIntegrationConfig{Actions: &no})
+	if !strings.Contains(noActionsLua, "resume.trust.aide") {
+		t.Errorf("expected resume.trust.aide to remain when only Actions=false")
+	}
+	if strings.Contains(noActionsLua, "rex.action(") {
+		t.Errorf("expected rex.action( registrations to be omitted when Actions=false")
+	}
+}

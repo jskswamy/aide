@@ -1,4 +1,4 @@
-baseURL = "https://aide.krishnaswamy.dev/"
+baseURL = "https://getaide.dev/"
 title = "aide"
 locale = "en"
 disableKinds = ["taxonomy", "term", "RSS", "section"]

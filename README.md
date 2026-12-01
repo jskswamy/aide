@@ -10,7 +10,7 @@
 - **Gateways** - Company proxy, hosted service, local model. One place to say which.
 - **Sandbox** - Stop babysitting your agent.
 
-Website and documentation: [aide.krishnaswamy.dev](https://aide.krishnaswamy.dev/)
+Website and documentation: [getaide.dev](https://getaide.dev/)
 
 ---
 

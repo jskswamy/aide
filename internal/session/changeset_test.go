@@ -1,0 +1,534 @@
+package session
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jskswamy/aide/internal/config"
+)
+
+func TestChangeSetValidate(t *testing.T) {
+	if !(ChangeSet{}).IsEmpty() {
+		t.Error("zero ChangeSet should report IsEmpty() == true")
+	}
+
+	tr := true
+	valid := ChangeSet{
+		WithCaps:          []string{"k8s"},
+		WithoutCaps:       []string{"docker"},
+		Variants:          map[string][]string{"python": {"uv"}},
+		ExtraReadable:     []string{"~/docs"},
+		ExtraWritable:     []string{"~/out"},
+		ExtraDenied:       []string{"~/.ssh"},
+		NetworkMode:       "outbound",
+		AllowPorts:        []int{443},
+		Unguard:           []string{"project-secrets"},
+		Reguard:           []string{"dev-credentials"},
+		AutoApprove:       &tr,
+		Gateway:           "corp",
+		Harness:           "claude",
+		Scope:             ScopeSession,
+		SessionEnv:        map[string]string{"FOO": "bar"},
+		SessionSecretRefs: map[string]SecretRef{"TOK": {Store: "work", Key: "tok"}},
+	}
+	if valid.IsEmpty() {
+		t.Error("populated ChangeSet reported IsEmpty() == true")
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid ChangeSet failed Validate(): %v", err)
+	}
+
+	invalidCases := []struct {
+		name string
+		cs   ChangeSet
+	}{
+		{"invalid scope", ChangeSet{Scope: "global"}},
+		{"invalid network", ChangeSet{NetworkMode: "magic"}},
+		{"conflict unrestricted + outbound", ChangeSet{UnrestrictedNetwork: &tr, NetworkMode: "outbound"}},
+		{"port 0", ChangeSet{AllowPorts: []int{0}}},
+		{"port 70000", ChangeSet{AllowPorts: []int{70000}}},
+		{"cap overlap", ChangeSet{WithCaps: []string{"k8s"}, WithoutCaps: []string{"k8s"}}},
+		{"always guard aide-control", ChangeSet{Unguard: []string{"aide-control"}}},
+		{"always guard base", ChangeSet{Unguard: []string{"base"}}},
+		{"unknown guard", ChangeSet{Unguard: []string{"bogus"}}},
+		{"guard overlap", ChangeSet{Unguard: []string{"project-secrets"}, Reguard: []string{"project-secrets"}}},
+		{"secret env key", ChangeSet{SessionEnv: map[string]string{"OPENAI_API_KEY": "sk-123"}}},
+		{"bad secret ref", ChangeSet{SessionSecretRefs: map[string]SecretRef{"TOK": {Store: "../bad", Key: "k"}}}},
+	}
+	for _, tc := range invalidCases {
+		if err := tc.cs.Validate(); err == nil {
+			t.Errorf("%s: expected validation error, got nil", tc.name)
+		}
+	}
+}
+
+func TestChangeSetValidateWithConfig(t *testing.T) {
+	cfg := &config.Config{
+		NeverAllow: []string{"~/.ssh"},
+		Contexts: map[string]config.Context{
+			"work": {
+				Gateways: map[string]config.GatewayConfig{"corp": {}},
+			},
+		},
+	}
+
+	okCS := ChangeSet{
+		WithCaps:      []string{"k8s"},
+		ExtraReadable: []string{"~/src"},
+		Gateway:       "corp",
+	}
+	if err := okCS.ValidateWithConfig(cfg, "work"); err != nil {
+		t.Fatalf("ValidateWithConfig valid failed: %v", err)
+	}
+
+	for _, bad := range []ChangeSet{
+		{WithCaps: []string{"no-such-cap"}},
+		{Variants: map[string][]string{"python": {"no-such-variant"}}},
+		{ExtraWritable: []string{"~/.ssh"}},
+		{ExtraReadable: []string{"~/.ssh/id_ed25519"}},
+		{ExtraWritable: []string{"~/.ssh/nested/config"}},
+		{Gateway: "missing-gw"},
+	} {
+		if err := bad.ValidateWithConfig(cfg, "work"); err == nil {
+			t.Errorf("ValidateWithConfig(%+v) unexpectedly passed", bad)
+		}
+	}
+
+	// Sibling prefix (~/.ssh_other) must NOT be falsely blocked by ~/.ssh.
+	if err := (ChangeSet{ExtraReadable: []string{"~/.ssh_other/key"}}).ValidateWithConfig(cfg, "work"); err != nil {
+		t.Errorf("sibling path ~/.ssh_other/key unexpectedly blocked: %v", err)
+	}
+}
+
+func TestChangeSetValidateWithConfig_NeverAllowSymlinkAndSubpath(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real-ssh")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	realKey := filepath.Join(realDir, "id_ed25519")
+	if err := os.WriteFile(realKey, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(root, "link-ssh")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{NeverAllow: []string{realDir}}
+	blockedPaths := []string{
+		realDir,
+		realKey,
+		filepath.Join(realDir, "does-not-exist-yet"),
+		linkDir,
+		filepath.Join(linkDir, "id_ed25519"),
+		filepath.Join(linkDir, "nonexistent-under-symlink"),
+	}
+	for _, p := range blockedPaths {
+		if err := (ChangeSet{ExtraReadable: []string{p}}).ValidateWithConfig(cfg, ""); err == nil {
+			t.Errorf("ExtraReadable %q should be blocked by never_allow %q", p, realDir)
+		}
+		if err := (ChangeSet{ExtraWritable: []string{p}}).ValidateWithConfig(cfg, ""); err == nil {
+			t.Errorf("ExtraWritable %q should be blocked by never_allow %q", p, realDir)
+		}
+	}
+
+	// Sibling outside realDir must still be allowed.
+	sibling := filepath.Join(root, "real-ssh-public", "readme")
+	if err := (ChangeSet{ExtraReadable: []string{sibling}}).ValidateWithConfig(cfg, ""); err != nil {
+		t.Errorf("sibling path %q unexpectedly blocked: %v", sibling, err)
+	}
+}
+
+func TestChangeSetApply_UnrestrictedFalseResetsUnrestrictedMode(t *testing.T) {
+	base := validTestState(t)
+	base.NetworkMode = "unrestricted"
+	base.UnrestrictedNetwork = true
+
+	fa := false
+	next, err := (ChangeSet{UnrestrictedNetwork: &fa}).Apply(base)
+	if err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if next.UnrestrictedNetwork {
+		t.Error("expected UnrestrictedNetwork = false")
+	}
+	if next.NetworkMode != "outbound" {
+		t.Errorf("NetworkMode = %q, want %q", next.NetworkMode, "outbound")
+	}
+
+	// Explicit NetworkMode ("none") should be preserved over "outbound" fallback.
+	baseNone := validTestState(t)
+	baseNone.NetworkMode = "none"
+	baseNone.UnrestrictedNetwork = false
+	nextNone, err := (ChangeSet{UnrestrictedNetwork: &fa}).Apply(baseNone)
+	if err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if nextNone.NetworkMode != "none" {
+		t.Errorf("NetworkMode = %q, want %q", nextNone.NetworkMode, "none")
+	}
+}
+
+func TestChangeSetApply(t *testing.T) {
+	base := validTestState(t)
+	base.WithCaps = []string{"docker"}
+	base.WithoutCaps = []string{"k8s"}
+	base.Unguard = []string{"project-secrets", "dev-credentials"}
+	base.SessionEnv = map[string]string{"KEEP": "1", "DROP": "2"}
+	base.SessionSecretRefs = map[string]SecretRef{"K1": {Store: "work", Key: "k1"}, "K2": {Store: "work", Key: "k2"}}
+
+	tr := true
+	cs := ChangeSet{
+		WithCaps:          []string{"k8s"},
+		WithoutCaps:       []string{"docker"},
+		Reguard:           []string{"dev-credentials"},
+		NetworkMode:       "unrestricted",
+		AllowPorts:        []int{5432, 443, 5432},
+		AutoApprove:       &tr,
+		Gateway:           "corp",
+		Harness:           "pi", // switch harness from claude -> pi; must clear HarnessSessionID
+		UnsetSessionEnv:   []string{"DROP"},
+		SessionEnv:        map[string]string{"ADD": "3"},
+		UnsetSecretRefs:   []string{"K2"},
+		SessionSecretRefs: map[string]SecretRef{"K3": {Store: "work", Key: "k3"}},
+	}
+
+	next, err := cs.Apply(base)
+	if err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+
+	// Base must remain unmutated.
+	if base.Harness != "claude" || base.HarnessSessionID == "" {
+		t.Errorf("Apply mutated base state: %+v", base)
+	}
+	if next.Harness != "pi" || next.HarnessSessionID != "" {
+		t.Errorf("harness switch did not clear HarnessSessionID: %+v", next)
+	}
+	if len(next.WithCaps) != 1 || next.WithCaps[0] != "k8s" {
+		t.Errorf("WithCaps = %v, want [k8s]", next.WithCaps)
+	}
+	if len(next.WithoutCaps) != 1 || next.WithoutCaps[0] != "docker" {
+		t.Errorf("WithoutCaps = %v, want [docker]", next.WithoutCaps)
+	}
+	if len(next.Unguard) != 1 || next.Unguard[0] != "project-secrets" {
+		t.Errorf("Unguard = %v, want [project-secrets]", next.Unguard)
+	}
+	if !next.UnrestrictedNetwork || next.NetworkMode != "unrestricted" {
+		t.Errorf("network = (%q, %v)", next.NetworkMode, next.UnrestrictedNetwork)
+	}
+	if len(next.AllowPorts) != 2 || next.AllowPorts[0] != 443 || next.AllowPorts[1] != 5432 {
+		t.Errorf("AllowPorts = %v, want [443 5432]", next.AllowPorts)
+	}
+	if next.SessionEnv["KEEP"] != "1" || next.SessionEnv["ADD"] != "3" || next.SessionEnv["DROP"] != "" {
+		t.Errorf("SessionEnv = %v", next.SessionEnv)
+	}
+	if _, hasK2 := next.SessionSecretRefs["K2"]; hasK2 || next.SessionSecretRefs["K3"].Key != "k3" {
+		t.Errorf("SessionSecretRefs = %v", next.SessionSecretRefs)
+	}
+
+	// Error must not mutate base.
+	if _, err := (ChangeSet{Unguard: []string{"aide-control"}}).Apply(base); err == nil {
+		t.Error("expected Apply error for always guard")
+	}
+}
+
+func TestChangeSetApply_WithoutCapsDeletesVariants(t *testing.T) {
+	base := validTestState(t)
+	base.WithCaps = []string{"python", "node"}
+	base.Variants = map[string][]string{
+		"python": {"uv"},
+		"node":   {"pnpm"},
+	}
+
+	next, err := (ChangeSet{WithoutCaps: []string{"python"}}).Apply(base)
+	if err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if _, exists := next.Variants["python"]; exists {
+		t.Errorf("expected python variant deleted when python disabled, got %v", next.Variants)
+	}
+	if !slices.Equal(next.Variants["node"], []string{"pnpm"}) {
+		t.Errorf("expected node variant preserved, got %v", next.Variants)
+	}
+	if !slices.Equal(base.Variants["python"], []string{"uv"}) {
+		t.Errorf("Apply mutated base Variants: %v", base.Variants)
+	}
+
+	// Disabling the last remaining capability with a variant clears Variants cleanly.
+	nextAllOff, err := (ChangeSet{WithoutCaps: []string{"node"}}).Apply(next)
+	if err != nil {
+		t.Fatalf("Apply() second disable error = %v", err)
+	}
+	if len(nextAllOff.Variants) != 0 {
+		t.Errorf("expected empty Variants after disabling all variant caps, got %v", nextAllOff.Variants)
+	}
+
+	// Simultaneous WithoutCaps and Variants for the same capability must not retain the variant.
+	nextBoth, err := (ChangeSet{
+		WithoutCaps: []string{"python"},
+		Variants:    map[string][]string{"python": {"uv"}},
+	}).Apply(base)
+	if err != nil {
+		t.Fatalf("Apply() simultaneous error = %v", err)
+	}
+	if _, exists := nextBoth.Variants["python"]; exists {
+		t.Errorf("expected python variant deleted when simultaneously in WithoutCaps, got %v", nextBoth.Variants)
+	}
+}
+
+func TestChangeSetHash_CanonicalDeterminism(t *testing.T) {
+	tr := true
+	fa := false
+
+	cs1 := ChangeSet{
+		WithCaps:      []string{"k8s", "docker", "k8s"},
+		WithoutCaps:   []string{},
+		Variants:      map[string][]string{"python": {"uv", "pip"}, "node": {"pnpm"}},
+		AllowPorts:    []int{5432, 443},
+		SessionEnv:    map[string]string{"B": "2", "A": "1"},
+		AutoApprove:   &tr,
+		ExtraReadable: []string{},
+	}
+	cs2 := ChangeSet{
+		WithCaps:    []string{"docker", "k8s"},
+		WithoutCaps: nil,
+		Variants:    map[string][]string{"node": {"pnpm"}, "python": {"pip", "uv"}, "empty": {}},
+		AllowPorts:  []int{443, 5432, 443},
+		SessionEnv:  map[string]string{"A": "1", "B": "2"},
+		AutoApprove: &tr,
+	}
+
+	h1 := cs1.Hash()
+	h2 := cs2.Hash()
+	if len(h1) != 64 || h1 != h2 {
+		t.Errorf("canonical hashes differ: %s vs %s", h1, h2)
+	}
+
+	// JSON round-trip must preserve exact hash.
+	raw, err := json.Marshal(cs1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded ChangeSet
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Hash() != h1 {
+		t.Errorf("hash changed across JSON roundtrip: %s vs %s", decoded.Hash(), h1)
+	}
+
+	// Distinct boolean pointer states (*true vs *false vs nil) must hash differently.
+	hFalse := (ChangeSet{AutoApprove: &fa}).Hash()
+	hTrue := (ChangeSet{AutoApprove: &tr}).Hash()
+	hNil := (ChangeSet{}).Hash()
+	if hFalse == hTrue || hTrue == hNil || hFalse == hNil {
+		t.Errorf("AutoApprove states collided: false=%s true=%s nil=%s", hFalse, hTrue, hNil)
+	}
+}
+
+func TestChangeSetValidateWithConfig_HarnessAndNeverAllowTemplates(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	cfg := &config.Config{
+		NeverAllow: []string{"{{ .home }}/.ssh"},
+		Agents: map[string]config.AgentDef{
+			"custom-agent": {Binary: "/usr/bin/true"},
+		},
+	}
+
+	if err := (ChangeSet{Harness: "no-such-harness"}).ValidateWithConfig(cfg, ""); err == nil {
+		t.Error("expected unknown harness error")
+	}
+	if err := (ChangeSet{Harness: "hermes"}).ValidateWithConfig(cfg, ""); err == nil {
+		t.Error("expected non-launchable harness hermes to be rejected")
+	}
+	if err := (ChangeSet{Harness: "codex"}).ValidateWithConfig(cfg, ""); err != nil {
+		t.Errorf("launchable harness codex rejected: %v", err)
+	}
+	if err := (ChangeSet{Harness: "custom-agent"}).ValidateWithConfig(cfg, ""); err != nil {
+		t.Errorf("configured agent alias custom-agent rejected: %v", err)
+	}
+	if err := (ChangeSet{ExtraReadable: []string{filepath.Join(home, ".ssh", "id_rsa")}}).ValidateWithConfig(cfg, ""); err == nil {
+		t.Error("expected {{ .home }}/.ssh never_allow template to block subpath")
+	}
+
+	projRoot := t.TempDir()
+	rtDir := t.TempDir()
+	cfgProj := &config.Config{
+		NeverAllow: []string{"{{ .project_root }}/topsecret", "{{ .runtime_dir }}/tok"},
+	}
+	vars := PathVars{Home: home, ProjectRoot: projRoot, RuntimeDir: rtDir}
+	if err := (ChangeSet{ExtraWritable: []string{filepath.Join(projRoot, "topsecret")}}).ValidateWithConfigVars(cfgProj, "", vars); err == nil {
+		t.Error("expected {{ .project_root }}/topsecret never_allow template to block project subpath")
+	}
+	if err := (ChangeSet{ExtraReadable: []string{filepath.Join(projRoot, "topsecret", "nested")}}).ValidateWithConfigVars(cfgProj, "", vars); err == nil {
+		t.Error("expected {{ .project_root }}/topsecret never_allow template to block nested subpath")
+	}
+	if err := (ChangeSet{ExtraReadable: []string{filepath.Join(rtDir, "tok")}}).ValidateWithConfigVars(cfgProj, "", vars); err == nil {
+		t.Error("expected {{ .runtime_dir }}/tok never_allow template to block runtime subpath")
+	}
+	if err := (ChangeSet{ExtraWritable: []string{filepath.Join(projRoot, "public")}}).ValidateWithConfigVars(cfgProj, "", vars); err != nil {
+		t.Errorf("sibling path under project_root unexpectedly blocked: %v", err)
+	}
+}
+
+func TestFilterNeverAllowPaths(t *testing.T) {
+	home := t.TempDir()
+	sshKey := filepath.Join(home, ".ssh", "id_ed25519")
+	safeDir := filepath.Join(home, "docs")
+	paths := []string{sshKey, safeDir, "{{ .home }}/.ssh/config"}
+	filtered := FilterNeverAllowPaths(paths, []string{"{{ .home }}/.ssh"}, home)
+	if !slices.Equal(filtered, []string{safeDir}) {
+		t.Errorf("FilterNeverAllowPaths = %v, want [%s]", filtered, safeDir)
+	}
+	if got := FilterNeverAllowPaths(nil, []string{"~/.ssh"}, home); got != nil {
+		t.Errorf("FilterNeverAllowPaths(nil) = %v, want nil", got)
+	}
+	if got := FilterNeverAllowPaths(paths, nil, home); !slices.Equal(got, paths) {
+		t.Errorf("FilterNeverAllowPaths(empty neverAllow) = %v, want %v", got, paths)
+	}
+}
+
+func TestChangeSet_QuietDoesNotAffectIsEmptyOrHash(t *testing.T) {
+	if !(ChangeSet{Quiet: true}).IsEmpty() {
+		t.Error("ChangeSet{Quiet: true}.IsEmpty() = false, want true")
+	}
+	base := ChangeSet{WithCaps: []string{"k8s"}}
+	withQuiet := ChangeSet{WithCaps: []string{"k8s"}, Quiet: true}
+	if base.Hash() != withQuiet.Hash() {
+		t.Errorf("Hash mismatch with Quiet: base=%s quiet=%s", base.Hash(), withQuiet.Hash())
+	}
+	if (ChangeSet{}).Hash() != (ChangeSet{Quiet: true}).Hash() {
+		t.Error("empty ChangeSet Hash differs when Quiet=true")
+	}
+}
+
+func TestCheckControlPlanePath(t *testing.T) {
+	home := t.TempDir()
+	projRoot := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+	stateDir := filepath.Join(home, ".local", "state", "aide")
+	shareDir := filepath.Join(home, ".local", "share", "aide")
+	xdgState := t.TempDir()
+	xdgConfig := t.TempDir()
+	xdgData := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", xdgState)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_DATA_HOME", xdgData)
+
+	// Symlinked ~/.config/aide -> ~/nixos-config/modules/shared/config/aide
+	nixDir := filepath.Join(home, "nixos-config", "modules", "shared", "config", "aide")
+	if err := os.MkdirAll(nixDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(cfgDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(nixDir, cfgDir); err != nil {
+		t.Fatal(err)
+	}
+
+	vars := PathVars{Home: home, ConfigDir: cfgDir, ProjectRoot: projRoot}
+
+	// Read+Write blocked paths.
+	rwBlocked := []string{
+		stateDir,
+		filepath.Join(stateDir, "sessions.json"),
+		"~/.local/state/aide",
+		filepath.Join(xdgState, "aide", "ui-bridge.key"),
+		filepath.Join(cfgDir, "secrets"),
+		filepath.Join(cfgDir, "secrets", "sops.yaml"),
+		"~/.config/aide/secrets",
+		filepath.Join(nixDir, "secrets", "key.age"),
+		filepath.Join(xdgConfig, "aide", "secrets", "prod"),
+	}
+	for _, p := range rwBlocked {
+		for _, write := range []bool{false, true} {
+			err := CheckControlPlanePath(p, write, vars)
+			if err == nil || !strings.Contains(err.Error(), "aide-control") || !strings.Contains(err.Error(), "read and write") {
+				t.Errorf("CheckControlPlanePath(%q, write=%v) = %v, want read+write aide-control error", p, write, err)
+			}
+		}
+	}
+
+	// Write-only blocked paths (writes blocked, reads allowed).
+	woBlocked := []string{
+		cfgDir,
+		filepath.Join(cfgDir, "config.yaml"),
+		"~/.config/aide",
+		"~/.config/aide/config.yaml",
+		filepath.Join(nixDir, "config.yaml"),
+		filepath.Join(xdgConfig, "aide", "config.yaml"),
+		shareDir,
+		filepath.Join(shareDir, "approvals.db"),
+		"~/.local/share/aide",
+		filepath.Join(xdgData, "aide", "trust.json"),
+		filepath.Join(projRoot, ".aide.yaml"),
+		".aide.yaml",
+	}
+	for _, p := range woBlocked {
+		if err := CheckControlPlanePath(p, true, vars); err == nil || !strings.Contains(err.Error(), "aide-control") || !strings.Contains(err.Error(), "aide config") {
+			t.Errorf("CheckControlPlanePath(%q, write=true) = %v, want write aide-control error", p, err)
+		}
+		if err := CheckControlPlanePath(p, false, vars); err != nil {
+			t.Errorf("CheckControlPlanePath(%q, write=false) = %v, want nil", p, err)
+		}
+	}
+
+	// Sibling & unrelated paths must be allowed.
+	allowed := []string{
+		filepath.Join(home, ".config", "aide_other", "config.yaml"),
+		filepath.Join(home, "projects", "app"),
+		filepath.Join(projRoot, "src", "main.go"),
+	}
+	for _, p := range allowed {
+		for _, write := range []bool{false, true} {
+			if err := CheckControlPlanePath(p, write, vars); err != nil {
+				t.Errorf("CheckControlPlanePath(%q, write=%v) unexpectedly blocked: %v", p, write, err)
+			}
+		}
+	}
+
+	// ChangeSet.ValidateWithConfigVars rejects control-plane paths.
+	if err := (ChangeSet{ExtraWritable: []string{"~/.config/aide/config.yaml"}}).ValidateWithConfigVars(&config.Config{}, "", vars); err == nil {
+		t.Error("ValidateWithConfigVars should reject ExtraWritable ~/.config/aide/config.yaml")
+	}
+	if err := (ChangeSet{ExtraReadable: []string{"~/.config/aide/secrets"}}).ValidateWithConfigVars(&config.Config{}, "", vars); err == nil {
+		t.Error("ValidateWithConfigVars should reject ExtraReadable ~/.config/aide/secrets")
+	}
+}
+
+func TestCheckGuardPathWarning(t *testing.T) {
+	home := t.TempDir()
+	projRoot := t.TempDir()
+	vars := PathVars{Home: home, ProjectRoot: projRoot}
+
+	if got := CheckGuardPathWarning(filepath.Join(projRoot, ".git", "hooks"), true, []string{"project-secrets"}, vars); !strings.Contains(got, "project-secrets") {
+		t.Errorf("expected project-secrets warning for .git/hooks write, got %q", got)
+	}
+	if got := CheckGuardPathWarning(".git/hooks/pre-commit", true, []string{"project-secrets"}, vars); !strings.Contains(got, "project-secrets") {
+		t.Errorf("expected project-secrets warning for relative .git/hooks/pre-commit write, got %q", got)
+	}
+	if got := CheckGuardPathWarning(filepath.Join(projRoot, ".git", "hooks"), true, nil, vars); got != "" {
+		t.Errorf("expected no warning when project-secrets inactive, got %q", got)
+	}
+	if got := CheckGuardPathWarning("~/.config/aide", false, nil, vars); !strings.Contains(got, "already readable by default") {
+		t.Errorf("expected already-readable notice for ~/.config/aide read, got %q", got)
+	}
+	if got := CheckGuardPathWarning("~/.config/aide/secrets", false, nil, vars); got != "" {
+		t.Errorf("expected no read warning for secrets, got %q", got)
+	}
+	if got := CheckGuardPathWarning("~/.local/state/herdr", true, []string{"multiplexer"}, vars); !strings.Contains(got, "multiplexer") {
+		t.Errorf("expected multiplexer warning for ~/.local/state/herdr, got %q", got)
+	}
+	if got := CheckGuardPathWarning("~/.local/state/herdr/client", false, []string{"multiplexer"}, vars); got != "" {
+		t.Errorf("expected no multiplexer warning for ~/.local/state/herdr/client, got %q", got)
+	}
+}

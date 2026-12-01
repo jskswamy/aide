@@ -1,0 +1,788 @@
+package session
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/fsutil"
+	"github.com/jskswamy/aide/internal/harness"
+	"github.com/jskswamy/aide/internal/hashutil"
+	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/sliceutil"
+	"github.com/jskswamy/aide/pkg/seatbelt/guards"
+)
+
+// Scope identifies where a staged ChangeSet should take effect.
+type Scope string
+
+const (
+	// ScopeSession applies changes only to the active session state.
+	ScopeSession Scope = "session"
+	// ScopeProject persists changes to the project's .aide.yaml.
+	ScopeProject Scope = "project"
+	// ScopeProfile persists changes to the active profile YAML.
+	ScopeProfile Scope = "profile"
+)
+
+// ChangeSet describes staged permission or runtime changes for a session.
+type ChangeSet struct {
+	WithCaps            []string             `json:"with_caps,omitempty"`
+	WithoutCaps         []string             `json:"without_caps,omitempty"`
+	Variants            map[string][]string  `json:"variants,omitempty"`
+	ExtraReadable       []string             `json:"extra_readable,omitempty"`
+	ExtraWritable       []string             `json:"extra_writable,omitempty"`
+	ExtraDenied         []string             `json:"extra_denied,omitempty"`
+	NetworkMode         string               `json:"network_mode,omitempty"`
+	UnrestrictedNetwork *bool                `json:"unrestricted_network,omitempty"`
+	AllowPorts          []int                `json:"allow_ports,omitempty"`
+	Unguard             []string             `json:"unguard,omitempty"`
+	Reguard             []string             `json:"reguard,omitempty"`
+	AutoApprove         *bool                `json:"auto_approve,omitempty"`
+	Gateway             string               `json:"gateway,omitempty"`
+	Harness             string               `json:"harness,omitempty"`
+	Scope               Scope                `json:"scope,omitempty"`
+	SessionEnv          map[string]string    `json:"session_env,omitempty"`
+	UnsetSessionEnv     []string             `json:"unset_session_env,omitempty"`
+	SessionSecretRefs   map[string]SecretRef `json:"session_secret_refs,omitempty"` // #nosec G117 -- stores SOPS store/key names only, never secret values
+	UnsetSecretRefs     []string             `json:"unset_secret_refs,omitempty"`
+	Quiet               bool                 `json:"quiet,omitempty"` // Suppress in-pane restart banner; excluded from IsEmpty/Hash.
+}
+
+// IsEmpty reports whether cs carries no changes.
+func (cs ChangeSet) IsEmpty() bool {
+	return len(cs.WithCaps) == 0 &&
+		len(cs.WithoutCaps) == 0 &&
+		len(cs.Variants) == 0 &&
+		len(cs.ExtraReadable) == 0 &&
+		len(cs.ExtraWritable) == 0 &&
+		len(cs.ExtraDenied) == 0 &&
+		cs.NetworkMode == "" &&
+		cs.UnrestrictedNetwork == nil &&
+		len(cs.AllowPorts) == 0 &&
+		len(cs.Unguard) == 0 &&
+		len(cs.Reguard) == 0 &&
+		cs.AutoApprove == nil &&
+		cs.Gateway == "" &&
+		cs.Harness == "" &&
+		len(cs.SessionEnv) == 0 &&
+		len(cs.UnsetSessionEnv) == 0 &&
+		len(cs.SessionSecretRefs) == 0 &&
+		len(cs.UnsetSecretRefs) == 0
+}
+
+// Validate verifies structural invariants, guard constraints, and
+// zero-plaintext-secret rules on cs.
+func (cs ChangeSet) Validate() error {
+	switch cs.Scope {
+	case "", ScopeSession, ScopeProject, ScopeProfile:
+	default:
+		return fmt.Errorf("session: invalid scope %q", cs.Scope)
+	}
+	if cs.NetworkMode != "" {
+		if err := config.ValidateNetworkMode(cs.NetworkMode); err != nil {
+			return err
+		}
+	}
+	if cs.UnrestrictedNetwork != nil && *cs.UnrestrictedNetwork && cs.NetworkMode != "" && cs.NetworkMode != "unrestricted" {
+		return fmt.Errorf("session: unrestricted_network=true conflicts with network_mode=%q", cs.NetworkMode)
+	}
+	for _, p := range cs.AllowPorts {
+		if p < 1 || p > 65535 {
+			return fmt.Errorf("session: port %d out of range [1, 65535]", p)
+		}
+	}
+
+	withSet := make(map[string]bool, len(cs.WithCaps))
+	for _, c := range cs.WithCaps {
+		if c == "" || hasControlOrNUL(c) {
+			return fmt.Errorf("session: invalid capability name %q", c)
+		}
+		withSet[c] = true
+	}
+	for _, c := range cs.WithoutCaps {
+		if c == "" || hasControlOrNUL(c) {
+			return fmt.Errorf("session: invalid capability name %q", c)
+		}
+		if withSet[c] {
+			return fmt.Errorf("session: capability %q cannot appear in both with_caps and without_caps", c)
+		}
+	}
+	for capName, vars := range cs.Variants {
+		if capName == "" || hasControlOrNUL(capName) {
+			return fmt.Errorf("session: invalid variant capability name %q", capName)
+		}
+		for _, v := range vars {
+			if v == "" || hasControlOrNUL(v) {
+				return fmt.Errorf("session: invalid variant %q for capability %q", v, capName)
+			}
+		}
+	}
+	for _, p := range cs.ExtraReadable {
+		if p == "" || hasControlOrNUL(p) {
+			return fmt.Errorf("session: invalid extra_readable path %q", p)
+		}
+	}
+	for _, p := range cs.ExtraWritable {
+		if p == "" || hasControlOrNUL(p) {
+			return fmt.Errorf("session: invalid extra_writable path %q", p)
+		}
+	}
+	for _, p := range cs.ExtraDenied {
+		if p == "" || hasControlOrNUL(p) {
+			return fmt.Errorf("session: invalid extra_denied path %q", p)
+		}
+	}
+
+	if err := validateUnguardNames(cs.Unguard); err != nil {
+		return err
+	}
+	unguardSet := expandGuardSet(cs.Unguard)
+	for _, raw := range cs.Reguard {
+		if raw == "" {
+			return errors.New("session: empty guard name in reguard")
+		}
+		expanded := guards.ExpandGuardName(raw)
+		if len(expanded) == 0 && raw != guards.RetiredGuardGitRemote {
+			return fmt.Errorf("session: unknown guard %q", raw)
+		}
+		for _, name := range expanded {
+			if _, ok := guards.GuardByName(name); !ok {
+				return fmt.Errorf("session: unknown guard %q", name)
+			}
+			if unguardSet[name] {
+				return fmt.Errorf("session: guard %q cannot appear in both unguard and reguard", name)
+			}
+		}
+	}
+
+	if hasControlOrNUL(cs.Gateway) || hasControlOrNUL(cs.Harness) {
+		return errors.New("session: invalid control character in gateway or harness")
+	}
+	if err := validateSessionEnv(cs.SessionEnv); err != nil {
+		return err
+	}
+	for _, k := range cs.UnsetSessionEnv {
+		if !envNameRE.MatchString(k) {
+			return fmt.Errorf("session: invalid unset_session_env name %q", k)
+		}
+	}
+	if err := validateSessionSecretRefs(cs.SessionSecretRefs); err != nil {
+		return err
+	}
+	for _, k := range cs.UnsetSecretRefs {
+		if !envNameRE.MatchString(k) {
+			return fmt.Errorf("session: invalid unset_secret_refs name %q", k)
+		}
+	}
+	return nil
+}
+
+// ValidateWithConfig checks cs against loaded configuration (capability registry,
+// variants, never_allow paths, and profile gateways).
+func (cs ChangeSet) ValidateWithConfig(cfg *config.Config, profileName string) error {
+	return cs.ValidateWithConfigVars(cfg, profileName, PathVars{})
+}
+
+// ValidateWithConfigVars checks cs against loaded configuration while expanding
+// template variables (home, config_dir, project_root, runtime_dir) in never_allow.
+func (cs ChangeSet) ValidateWithConfigVars(cfg *config.Config, profileName string, vars PathVars) error {
+	if err := cs.Validate(); err != nil {
+		return err
+	}
+	for _, p := range cs.ExtraReadable {
+		if err := CheckControlPlanePath(p, false, vars); err != nil {
+			return fmt.Errorf("session: %w", err)
+		}
+	}
+	for _, p := range cs.ExtraWritable {
+		if err := CheckControlPlanePath(p, true, vars); err != nil {
+			return fmt.Errorf("session: %w", err)
+		}
+	}
+	if cfg == nil {
+		return nil
+	}
+
+	registry := capability.MergedRegistry(capability.FromConfigDefs(cfg.Capabilities))
+	for _, c := range cs.WithCaps {
+		if _, ok := registry[c]; !ok {
+			return fmt.Errorf("session: unknown capability %q", c)
+		}
+	}
+	for _, c := range cs.WithoutCaps {
+		if _, ok := registry[c]; !ok {
+			return fmt.Errorf("session: unknown capability %q", c)
+		}
+	}
+	for capName, vars := range cs.Variants {
+		capDef, ok := registry[capName]
+		if !ok {
+			return fmt.Errorf("session: unknown capability %q in variants", capName)
+		}
+		for _, v := range vars {
+			found := false
+			for _, defined := range capDef.Variants {
+				if defined.Name == v {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("session: capability %q has no variant %q", capName, v)
+			}
+		}
+	}
+
+	if len(cfg.NeverAllow) > 0 {
+		for _, p := range cs.ExtraReadable {
+			if MatchesNeverAllowWithVars(p, cfg.NeverAllow, vars) {
+				return fmt.Errorf("session: extra_readable path %q is blocked by never_allow", p)
+			}
+		}
+		for _, p := range cs.ExtraWritable {
+			if MatchesNeverAllowWithVars(p, cfg.NeverAllow, vars) {
+				return fmt.Errorf("session: extra_writable path %q is blocked by never_allow", p)
+			}
+		}
+	}
+
+	if cs.Harness != "" {
+		if _, configured := cfg.Agents[cs.Harness]; !configured {
+			hName := cfg.HarnessOf(cs.Harness)
+			if d, ok := harness.Lookup(hName); !ok || !d.Launchable() {
+				return fmt.Errorf("session: unknown harness %q", cs.Harness)
+			}
+		}
+	}
+
+	if cs.Gateway != "" && cs.Gateway != "none" && profileName != "" {
+		if ctx, ok := cfg.Contexts[profileName]; ok {
+			_, inRaw := ctx.Gateways[cs.Gateway]
+			_, inConv := ctx.ConvertedGateways[cs.Gateway]
+			if !inRaw && !inConv {
+				return fmt.Errorf("session: profile %q has no gateway %q", profileName, cs.Gateway)
+			}
+		}
+	}
+	return nil
+}
+
+// Apply merges cs onto a clone of st and validates the resulting State.
+// On error, st is untouched.
+func (cs ChangeSet) Apply(st State) (State, error) {
+	if err := cs.Validate(); err != nil {
+		return State{}, err
+	}
+	next := st.Clone()
+
+	// Capabilities: WithCaps adds and removes from WithoutCaps; WithoutCaps adds and removes from WithCaps.
+	if len(cs.WithCaps) > 0 {
+		next.WithCaps = sliceutil.Dedup(append(next.WithCaps, cs.WithCaps...))
+		next.WithoutCaps = removeFromSlice(next.WithoutCaps, cs.WithCaps)
+	}
+	if len(cs.WithoutCaps) > 0 {
+		next.WithoutCaps = sliceutil.Dedup(append(next.WithoutCaps, cs.WithoutCaps...))
+		next.WithCaps = removeFromSlice(next.WithCaps, cs.WithoutCaps)
+		for _, c := range cs.WithoutCaps {
+			delete(next.Variants, c)
+		}
+	}
+
+	// Variants: replace per-capability slice, delete if empty.
+	if len(cs.Variants) > 0 {
+		if next.Variants == nil {
+			next.Variants = make(map[string][]string, len(cs.Variants))
+		}
+		for k, v := range cs.Variants {
+			if len(v) == 0 {
+				delete(next.Variants, k)
+			} else {
+				next.Variants[k] = sliceutil.Dedup(v)
+			}
+		}
+	}
+	for _, c := range cs.WithoutCaps {
+		delete(next.Variants, c)
+	}
+	if len(next.Variants) == 0 {
+		next.Variants = nil
+	}
+
+	// Paths.
+	if len(cs.ExtraReadable) > 0 {
+		next.ExtraReadable = sliceutil.Dedup(append(next.ExtraReadable, cs.ExtraReadable...))
+	}
+	if len(cs.ExtraWritable) > 0 {
+		next.ExtraWritable = sliceutil.Dedup(append(next.ExtraWritable, cs.ExtraWritable...))
+	}
+	if len(cs.ExtraDenied) > 0 {
+		next.ExtraDenied = sliceutil.Dedup(append(next.ExtraDenied, cs.ExtraDenied...))
+	}
+
+	// Guards.
+	if len(cs.Unguard) > 0 {
+		next.Unguard = sliceutil.Dedup(append(next.Unguard, cs.Unguard...))
+	}
+	if len(cs.Reguard) > 0 {
+		reguardSet := expandGuardSet(cs.Reguard)
+		var kept []string
+		for _, g := range next.Unguard {
+			if !reguardSet[g] {
+				kept = append(kept, g)
+			}
+		}
+		next.Unguard = kept
+	}
+
+	// Network & ports.
+	if cs.NetworkMode != "" {
+		next.NetworkMode = cs.NetworkMode
+		next.UnrestrictedNetwork = cs.NetworkMode == "unrestricted"
+	}
+	if cs.UnrestrictedNetwork != nil {
+		next.UnrestrictedNetwork = *cs.UnrestrictedNetwork
+		if *cs.UnrestrictedNetwork {
+			next.NetworkMode = "unrestricted"
+		} else if cs.NetworkMode == "" && next.NetworkMode == "unrestricted" {
+			next.NetworkMode = "outbound"
+		}
+	}
+	if len(cs.AllowPorts) > 0 {
+		next.AllowPorts = dedupSortedInts(append(next.AllowPorts, cs.AllowPorts...))
+	}
+
+	if cs.AutoApprove != nil {
+		v := *cs.AutoApprove
+		next.AutoApprove = &v
+	}
+	if cs.Gateway != "" {
+		next.Gateway = cs.Gateway
+	}
+	if cs.Harness != "" && cs.Harness != next.Harness && cs.Harness != next.Agent {
+		next.Agent = cs.Harness
+		next.Harness = cs.Harness
+		next.HarnessSessionID = ""
+	}
+
+	// Session env: unset first, then merge.
+	for _, k := range cs.UnsetSessionEnv {
+		delete(next.SessionEnv, k)
+	}
+	if len(cs.SessionEnv) > 0 {
+		if next.SessionEnv == nil {
+			next.SessionEnv = make(map[string]string, len(cs.SessionEnv))
+		}
+		maps.Copy(next.SessionEnv, cs.SessionEnv)
+	}
+
+	// Secret refs: unset first, then merge.
+	for _, k := range cs.UnsetSecretRefs {
+		delete(next.SessionSecretRefs, k)
+	}
+	if len(cs.SessionSecretRefs) > 0 {
+		if next.SessionSecretRefs == nil {
+			next.SessionSecretRefs = make(map[string]SecretRef, len(cs.SessionSecretRefs))
+		}
+		maps.Copy(next.SessionSecretRefs, cs.SessionSecretRefs)
+	}
+
+	if err := next.Validate(); err != nil {
+		return State{}, err
+	}
+	return next, nil
+}
+
+// Hash computes a deterministic, canonical 64-char hex SHA-256 digest of cs
+// suitable for HMAC confirmation proofs across JSON round-trips.
+func (cs ChangeSet) Hash() string {
+	b := hashutil.New("changeset-v1")
+	writeSortedStrings(b, cs.WithCaps)
+	writeSortedStrings(b, cs.WithoutCaps)
+
+	// Canonicalize Variants map (ignore keys whose deduped value list is empty).
+	var varKeys []string
+	for k, vals := range cs.Variants {
+		if len(vals) > 0 {
+			varKeys = append(varKeys, k)
+		}
+	}
+	slices.Sort(varKeys)
+	b.Field(strconv.Itoa(len(varKeys)))
+	for _, k := range varKeys {
+		b.Field(k)
+		writeSortedStrings(b, cs.Variants[k])
+	}
+
+	writeSortedStrings(b, cs.ExtraReadable)
+	writeSortedStrings(b, cs.ExtraWritable)
+	writeSortedStrings(b, cs.ExtraDenied)
+	b.Field(cs.NetworkMode)
+	b.Field(optBoolStr(cs.UnrestrictedNetwork))
+	writeSortedInts(b, cs.AllowPorts)
+	writeSortedStrings(b, cs.Unguard)
+	writeSortedStrings(b, cs.Reguard)
+	b.Field(optBoolStr(cs.AutoApprove))
+	b.Field(cs.Gateway)
+	b.Field(cs.Harness)
+	b.Field(string(cs.Scope))
+
+	envKeys := slices.Sorted(maps.Keys(cs.SessionEnv))
+	b.Field(strconv.Itoa(len(envKeys)))
+	for _, k := range envKeys {
+		b.Field(k)
+		b.Field(cs.SessionEnv[k])
+	}
+	writeSortedStrings(b, cs.UnsetSessionEnv)
+
+	refKeys := slices.Sorted(maps.Keys(cs.SessionSecretRefs))
+	b.Field(strconv.Itoa(len(refKeys)))
+	for _, k := range refKeys {
+		ref := cs.SessionSecretRefs[k]
+		b.Field(k)
+		b.Field(ref.Store)
+		b.Field(ref.Key)
+	}
+	writeSortedStrings(b, cs.UnsetSecretRefs)
+
+	return b.HexSum()
+}
+
+func optBoolStr(v *bool) string {
+	if v == nil {
+		return "unset"
+	}
+	if *v {
+		return "true"
+	}
+	return "false"
+}
+
+func writeSortedStrings(b *hashutil.Builder, items []string) {
+	norm := dedupSortedStrings(items)
+	b.Field(strconv.Itoa(len(norm)))
+	for _, s := range norm {
+		b.Field(s)
+	}
+}
+
+func writeSortedInts(b *hashutil.Builder, nums []int) {
+	norm := dedupSortedInts(nums)
+	b.Field(strconv.Itoa(len(norm)))
+	for _, n := range norm {
+		b.Field(strconv.Itoa(n))
+	}
+}
+
+func dedupSortedStrings(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	cp := slices.Clone(items)
+	slices.Sort(cp)
+	return slices.Compact(cp)
+}
+
+func dedupSortedInts(nums []int) []int {
+	if len(nums) == 0 {
+		return nil
+	}
+	cp := slices.Clone(nums)
+	slices.Sort(cp)
+	return slices.Compact(cp)
+}
+
+func removeFromSlice(base []string, drop []string) []string {
+	if len(base) == 0 || len(drop) == 0 {
+		return base
+	}
+	dropSet := make(map[string]bool, len(drop))
+	for _, d := range drop {
+		dropSet[d] = true
+	}
+	var out []string
+	for _, s := range base {
+		if !dropSet[s] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func expandGuardSet(names []string) map[string]bool {
+	out := make(map[string]bool, len(names))
+	for _, raw := range names {
+		for _, exp := range guards.ExpandGuardName(raw) {
+			out[exp] = true
+		}
+	}
+	return out
+}
+
+// PathVars holds template variables expanded when matching never_allow paths.
+type PathVars struct {
+	Home        string
+	ConfigDir   string
+	ProjectRoot string
+	RuntimeDir  string
+}
+
+// MatchesNeverAllow reports whether target matches or is contained within any
+// entry of neverAllow, checking both cleaned expanded paths and symlink-resolved
+// paths (including missing subpaths under symlinked/real directories).
+func MatchesNeverAllow(target string, neverAllow []string, home string) bool {
+	return MatchesNeverAllowWithVars(target, neverAllow, PathVars{Home: home})
+}
+
+// MatchesNeverAllowWithVars reports whether target matches or is contained within
+// any entry of neverAllow while expanding template variables in vars.
+func MatchesNeverAllowWithVars(target string, neverAllow []string, vars PathVars) bool {
+	if target == "" || len(neverAllow) == 0 {
+		return false
+	}
+	if vars.Home == "" {
+		vars.Home, _ = os.UserHomeDir()
+	}
+	targetVariants := pathContainmentVariantsWithVars(target, vars)
+	for _, na := range neverAllow {
+		if na == "" {
+			continue
+		}
+		neverVariants := pathContainmentVariantsWithVars(na, vars)
+		for _, tv := range targetVariants {
+			for _, nv := range neverVariants {
+				if isPathContained(tv, nv) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// FilterNeverAllowPaths returns a copy of paths with any entry matching
+// neverAllow removed.
+func FilterNeverAllowPaths(paths, neverAllow []string, home string) []string {
+	return FilterNeverAllowPathsWithVars(paths, neverAllow, PathVars{Home: home})
+}
+
+// FilterNeverAllowPathsWithVars returns a copy of paths with any entry matching
+// neverAllow (expanded with vars) removed.
+func FilterNeverAllowPathsWithVars(paths, neverAllow []string, vars PathVars) []string {
+	if len(paths) == 0 || len(neverAllow) == 0 {
+		return paths
+	}
+	if vars.Home == "" {
+		vars.Home, _ = os.UserHomeDir()
+	}
+	var out []string
+	for _, p := range paths {
+		if !MatchesNeverAllowWithVars(p, neverAllow, vars) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func pathContainmentVariantsWithVars(raw string, vars PathVars) []string {
+	var pairs []string
+	if vars.Home != "" {
+		pairs = append(pairs, "{{ .home }}", vars.Home, "{{.home}}", vars.Home)
+		cfgDir := vars.ConfigDir
+		if cfgDir == "" {
+			cfgDir = filepath.Join(vars.Home, ".config", "aide")
+		}
+		pairs = append(pairs, "{{ .config_dir }}", cfgDir, "{{.config_dir}}", cfgDir)
+	} else if vars.ConfigDir != "" {
+		pairs = append(pairs, "{{ .config_dir }}", vars.ConfigDir, "{{.config_dir}}", vars.ConfigDir)
+	}
+	if vars.ProjectRoot != "" {
+		pairs = append(pairs, "{{ .project_root }}", vars.ProjectRoot, "{{.project_root}}", vars.ProjectRoot)
+	}
+	if vars.RuntimeDir != "" {
+		pairs = append(pairs, "{{ .runtime_dir }}", vars.RuntimeDir, "{{.runtime_dir}}", vars.RuntimeDir)
+	}
+	expanded := raw
+	if len(pairs) > 0 {
+		expanded = strings.NewReplacer(pairs...).Replace(expanded)
+	}
+	cleaned := filepath.Clean(homepath.Expand(expanded, vars.Home))
+	variants := []string{cleaned}
+	if resolved := fsutil.ResolveOrSelf(cleaned); resolved != "" && !slices.Contains(variants, resolved) {
+		variants = append(variants, resolved)
+	}
+	if nearest := fsutil.ResolveNearest(cleaned); nearest != "" && !slices.Contains(variants, nearest) {
+		variants = append(variants, nearest)
+	}
+	return variants
+}
+
+func isPathContained(target, base string) bool {
+	if target == "" || base == "" {
+		return false
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// CheckControlPlanePath reports an error if rawPath targets or lies inside any
+// path protected by the immutable 'aide-control' guard. Read+write protected
+// paths (~/.local/state/aide, ~/.config/aide/secrets) are always rejected;
+// write-protected paths (~/.config/aide, ~/.local/share/aide, <project>/.aide.yaml)
+// are rejected when write is true.
+func CheckControlPlanePath(rawPath string, write bool, vars PathVars) error {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return nil
+	}
+	if vars.Home == "" {
+		vars.Home, _ = os.UserHomeDir()
+	}
+	targetVariants := targetPathVariantsWithVars(trimmed, vars)
+	rwProtected, woProtected := controlPlaneProtectedPaths(vars)
+
+	if matchesAnyProtectedPath(targetVariants, rwProtected, vars) {
+		return fmt.Errorf("path %q is protected by the immutable 'aide-control' guard (read and write are always blocked inside the sandbox)", rawPath)
+	}
+	if write && matchesAnyProtectedPath(targetVariants, woProtected, vars) {
+		return fmt.Errorf("write access to %q is blocked by the immutable 'aide-control' guard (aide config/state cannot be modified from inside the sandbox; edit on the host or via 'aide config')", rawPath)
+	}
+	return nil
+}
+
+// CheckGuardPathWarning returns a non-empty user-facing notice when rawPath
+// would still be blocked or overridden by an active guard (such as .git/hooks
+// under 'project-secrets', ~/.local/state/herdr under 'multiplexer', or reading
+// ~/.config/aide which is already readable while writes stay blocked).
+func CheckGuardPathWarning(rawPath string, write bool, activeGuards []string, vars PathVars) string {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return ""
+	}
+	if vars.Home == "" {
+		vars.Home, _ = os.UserHomeDir()
+	}
+	targetVariants := targetPathVariantsWithVars(trimmed, vars)
+
+	if write && vars.ProjectRoot != "" && slices.Contains(activeGuards, "project-secrets") {
+		hooksDir := filepath.Join(vars.ProjectRoot, ".git", "hooks")
+		if matchesAnyProtectedPath(targetVariants, []string{hooksDir}, vars) {
+			return "Note: writes to .git/hooks are blocked while the 'project-secrets' guard is active (disable 'project-secrets' in Guards or enable 'git-hooks' capability)"
+		}
+	}
+
+	if !write {
+		rwProtected, _ := controlPlaneProtectedPaths(vars)
+		if !matchesAnyProtectedPath(targetVariants, rwProtected, vars) &&
+			matchesAnyProtectedPath(targetVariants, aideConfigDirs(vars), vars) {
+			return "Note: ~/.config/aide is already readable by default; writes remain blocked by the immutable 'aide-control' guard"
+		}
+	}
+
+	if slices.Contains(activeGuards, "multiplexer") {
+		var herdrDirs, herdrClientDirs []string
+		if vars.Home != "" {
+			hd := filepath.Join(vars.Home, ".local", "state", "herdr")
+			herdrDirs = append(herdrDirs, hd)
+			herdrClientDirs = append(herdrClientDirs, filepath.Join(hd, "client"))
+		}
+		if v := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(v) {
+			hd := filepath.Join(filepath.Clean(v), "herdr")
+			herdrDirs = append(herdrDirs, hd)
+			herdrClientDirs = append(herdrClientDirs, filepath.Join(hd, "client"))
+		}
+		if matchesAnyProtectedPath(targetVariants, herdrDirs, vars) &&
+			!matchesAnyProtectedPath(targetVariants, herdrClientDirs, vars) {
+			return "Note: ~/.local/state/herdr is blocked while the 'multiplexer' guard is active (disable 'multiplexer' in Guards or enable 'herdr' capability)"
+		}
+	}
+
+	return ""
+}
+
+func targetPathVariantsWithVars(raw string, vars PathVars) []string {
+	variants := pathContainmentVariantsWithVars(raw, vars)
+	if vars.ProjectRoot != "" && len(variants) > 0 && !filepath.IsAbs(variants[0]) {
+		for _, pv := range pathContainmentVariantsWithVars(filepath.Join(vars.ProjectRoot, variants[0]), vars) {
+			if !slices.Contains(variants, pv) {
+				variants = append(variants, pv)
+			}
+		}
+	}
+	return variants
+}
+
+func aideConfigDirs(vars PathVars) []string {
+	var dirs []string
+	if vars.Home != "" {
+		dirs = append(dirs, filepath.Join(vars.Home, ".config", "aide"))
+	}
+	if vars.ConfigDir != "" {
+		dirs = append(dirs, vars.ConfigDir)
+	}
+	if v := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(v) {
+		dirs = append(dirs, filepath.Join(filepath.Clean(v), "aide"))
+	}
+	return dirs
+}
+
+func controlPlaneProtectedPaths(vars PathVars) (rwProtected, woProtected []string) {
+	if vars.Home != "" {
+		rwProtected = append(rwProtected,
+			filepath.Join(vars.Home, ".local", "state", "aide"),
+			filepath.Join(vars.Home, ".config", "aide", "secrets"),
+		)
+		woProtected = append(woProtected,
+			filepath.Join(vars.Home, ".config", "aide"),
+			filepath.Join(vars.Home, ".local", "share", "aide"),
+		)
+	}
+	if vars.ConfigDir != "" {
+		rwProtected = append(rwProtected, filepath.Join(vars.ConfigDir, "secrets"))
+		woProtected = append(woProtected, vars.ConfigDir)
+	}
+	if v := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(v) {
+		rwProtected = append(rwProtected, filepath.Join(filepath.Clean(v), "aide"))
+	}
+	if v := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(v) {
+		cfg := filepath.Join(filepath.Clean(v), "aide")
+		rwProtected = append(rwProtected, filepath.Join(cfg, "secrets"))
+		woProtected = append(woProtected, cfg)
+	}
+	if v := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(v) {
+		woProtected = append(woProtected, filepath.Join(filepath.Clean(v), "aide"))
+	}
+	if vars.ProjectRoot != "" {
+		woProtected = append(woProtected, filepath.Join(vars.ProjectRoot, ".aide.yaml"))
+	}
+	return rwProtected, woProtected
+}
+
+func matchesAnyProtectedPath(targetVariants, protected []string, vars PathVars) bool {
+	for _, p := range protected {
+		if p == "" {
+			continue
+		}
+		for _, pv := range pathContainmentVariantsWithVars(p, vars) {
+			for _, tv := range targetVariants {
+				if isPathContained(tv, pv) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

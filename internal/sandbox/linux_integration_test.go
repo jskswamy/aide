@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/pkg/seatbelt/modules"
 )
 
 // These tests require bwrap to be available (e.g. in the devcontainer).
@@ -68,8 +69,10 @@ func TestLinuxIntegration_BwrapDeniedPathBlocked(t *testing.T) {
 
 	s := &LinuxSandbox{}
 	bwrapPath, _ := exec.LookPath("bwrap")
-	if err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
+	if res, err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
 		t.Fatalf("applyBwrap failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -96,8 +99,10 @@ func TestLinuxIntegration_BwrapWritablePath(t *testing.T) {
 
 	s := &LinuxSandbox{}
 	bwrapPath, _ := exec.LookPath("bwrap")
-	if err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
+	if res, err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
 		t.Fatalf("applyBwrap failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -128,8 +133,10 @@ func TestLinuxIntegration_MinimalPolicyExecEcho(t *testing.T) {
 
 	s := &LinuxSandbox{}
 	bwrapPath, _ := exec.LookPath("bwrap")
-	if err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
+	if res, err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
 		t.Fatalf("applyBwrap failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -174,8 +181,10 @@ func TestLinuxIntegration_DefaultPolicy_SSHNotReadable(t *testing.T) {
 
 	s := &LinuxSandbox{}
 	bwrapPath, _ := exec.LookPath("bwrap")
-	if err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
+	if res, err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
 		t.Fatalf("applyBwrap failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	_, err = cmd.CombinedOutput()
@@ -270,8 +279,10 @@ func TestLinuxIntegration_AllowSubprocessFalse_Bwrap_BlocksFork(t *testing.T) {
 	// and fork() failed.
 	cmd := exec.Command("/bin/sh", "-c",
 		`echo SHELL_STARTED; /bin/true && echo FORK_WORKED || echo FORK_BLOCKED`)
-	if err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
+	if res, err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
 		t.Fatalf("applyBwrap: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 	// applyBwrap records the parent-side memfd FD for raw syscall.Exec;
 	// exec.Cmd.CombinedOutput remaps ExtraFiles[0] to FD 3 in the child.
@@ -310,8 +321,10 @@ func TestLinuxIntegration_AllowSubprocessFalse_BwrapUsesSeccomp(t *testing.T) {
 		AllowSubprocess: false,
 	}
 	cmd := exec.Command("/bin/echo", "hello")
-	if err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
+	if res, err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
 		t.Fatalf("applyBwrap: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 	args := strings.Join(cmd.Args, " ")
 	if strings.Contains(args, "--unshare-pid") {
@@ -372,8 +385,10 @@ func TestLinuxIntegration_SandboxRefResolution(t *testing.T) {
 
 	s := &LinuxSandbox{}
 	bwrapPath, _ := exec.LookPath("bwrap")
-	if err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
+	if res, err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
 		t.Fatalf("applyBwrap failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -382,5 +397,73 @@ func TestLinuxIntegration_SandboxRefResolution(t *testing.T) {
 	}
 	if !strings.Contains(string(output), "ref resolution works") {
 		t.Errorf("unexpected output: %s", output)
+	}
+}
+
+func TestLinuxIntegration_Bwrap_ExtraWritableConfigAncestorProtectsAideControl(t *testing.T) {
+	skipIfNoBwrap(t)
+
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	proj := filepath.Join(base, "proj")
+	dotConfig := filepath.Join(home, ".config")
+	aideConfig := filepath.Join(dotConfig, "aide")
+	claudeDir := filepath.Join(aideConfig, "claude")
+	secretsDir := filepath.Join(aideConfig, "secrets")
+	otherConfig := filepath.Join(dotConfig, "other")
+	for _, d := range []string{proj, claudeDir, secretsDir, otherConfig} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configFile := filepath.Join(aideConfig, "config.yaml")
+	if err := os.WriteFile(configFile, []byte("default_profile: work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(secretsDir, "prod.enc.yaml")
+	if err := os.WriteFile(secretFile, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	policy := Policy{
+		Guards:          []string{"aide-control"},
+		HomeDir:         home,
+		ProjectRoot:     proj,
+		TempDir:         os.TempDir(),
+		ExtraWritable:   []string{dotConfig},
+		AgentModule:     modules.ClaudeAgent(),
+		Network:         NetworkNone,
+		AllowSubprocess: true,
+	}
+
+	script := `set -e
+echo ok > ` + filepath.Join(otherConfig, "ok.txt") + `
+echo ok > ` + filepath.Join(claudeDir, "state.txt") + `
+if (echo PWN > ` + configFile + `) 2>/dev/null; then echo CONFIG_WRITABLE; exit 1; fi
+if cat ` + secretFile + ` 2>/dev/null; then echo SECRET_READABLE; exit 1; fi
+echo PROTECTED_OK`
+	cmd := exec.Command("/bin/sh", "-c", script)
+	cmd.Env = os.Environ()
+
+	s := &LinuxSandbox{}
+	bwrapPath, _ := exec.LookPath("bwrap")
+	res, err := s.applyBwrap(cmd, policy, bwrapPath)
+	if err != nil {
+		t.Fatalf("applyBwrap: %v", err)
+	}
+	t.Cleanup(func() { _ = res.Close() })
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bwrap probe failed: %v\noutput: %s", err, out)
+	}
+	if !strings.Contains(string(out), "PROTECTED_OK") {
+		t.Errorf("expected PROTECTED_OK in output, got:\n%s", out)
+	}
+	if data, rerr := os.ReadFile(configFile); rerr != nil || string(data) != "default_profile: work\n" {
+		t.Errorf("config.yaml was modified or unreadable: err=%v data=%q", rerr, data)
 	}
 }

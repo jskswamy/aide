@@ -67,15 +67,16 @@ type EnvKeyProvider interface {
 // are silently dropped under Landlock (Seatbelt s-expressions are not parsed
 // by the Linux backend).
 type GuardResult struct {
-	Name      string // guard name, set by the profile builder from Module.Name()
-	Rules     []Rule
-	Protected []string   // paths being denied
-	Allowed   []string   // paths exempted from this guard's deny (opt-outs)
-	Writable  []string   // paths the agent may read and write
-	Readable  []string   // paths the agent may read (but not write)
-	Skipped   []string   // "~/.config/op not found" etc.
-	Overrides []Override // env var overrides detected
-	Hints     []string   // user-facing suggestions (e.g. "enable 'ssh' capability for SSH push")
+	Name           string // guard name, set by the profile builder from Module.Name()
+	Rules          []Rule
+	Protected      []string   // paths being denied (read+write)
+	WriteProtected []string   // paths being write-denied (still readable)
+	Allowed        []string   // paths exempted from this guard's deny (opt-outs)
+	Writable       []string   // paths the agent may read and write
+	Readable       []string   // paths the agent may read (but not write)
+	Skipped        []string   // "~/.config/op not found" etc.
+	Overrides      []Override // env var overrides detected
+	Hints          []string   // user-facing suggestions (e.g. "enable 'ssh' capability for SSH push")
 }
 
 // Override records when an env var changed a guard's default path.
@@ -87,23 +88,26 @@ type Override struct {
 
 // Context provides runtime information to modules.
 type Context struct {
-	HomeDir     string
-	ProjectRoot string
-	TempDir     string
-	RuntimeDir  string
-	Env         []string // for env var overrides (AWS_CONFIG_FILE, KUBECONFIG, etc.)
-	GOOS        string   // for OS-specific paths ("darwin", "linux")
+	HomeDir      string
+	ProjectRoot  string
+	MainWorktree string // main worktree root when running inside a linked git worktree
+	TempDir      string
+	RuntimeDir   string
+	Env          []string // for env var overrides (AWS_CONFIG_FILE, KUBECONFIG, etc.)
+	GOOS         string   // for OS-specific paths ("darwin", "linux")
 
 	// Fields consumed by specific always-guards
-	Network         string   // consumed by network guard: "outbound", "none", "unrestricted", or ""
-	AllowPorts      []int    // consumed by network guard
-	DenyPorts       []int    // consumed by network guard
-	SSHPorts        []int    // consumed by ssh guard (from capabilities.ssh.ports)
-	ExtraDenied     []string // consumed by filesystem guard (user-configured denied: paths)
-	ExtraWritable   []string // consumed by filesystem guard (user-configured writable paths)
-	ExtraReadable   []string // consumed by filesystem guard (user-configured readable paths)
-	AllowSubprocess bool     // consumed by system-runtime guard
-	ExtraAllow      []string // non-filesystem operations to allow (e.g. "mach-lookup", "iokit-open")
+	Network             string   // consumed by network guard: "outbound", "none", "unrestricted", or ""
+	AllowPorts          []int    // consumed by network guard
+	DenyPorts           []int    // consumed by network guard
+	SSHPorts            []int    // consumed by ssh guard (from capabilities.ssh.ports)
+	ExtraDenied         []string // consumed by filesystem guard (user-configured denied: paths)
+	ExtraWritable       []string // consumed by filesystem guard (user-configured writable paths)
+	ExtraReadable       []string // consumed by filesystem guard (user-configured readable paths)
+	AllowSubprocess     bool     // consumed by system-runtime guard
+	ExtraAllow          []string // non-filesystem operations to allow (e.g. "mach-lookup", "iokit-open")
+	AllowedMultiplexers []string // multiplexer names opted-in via capabilities (e.g. "rex", "tmux")
+	MuxDenied           []string // pre-scrub custom multiplexer socket paths denied by multiplexer guard
 }
 
 // HomePath returns homeDir joined with a relative path.

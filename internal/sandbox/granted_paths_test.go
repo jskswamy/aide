@@ -348,3 +348,151 @@ func containsPath(list []string, target string) bool {
 	}
 	return false
 }
+
+func TestDeriveGrantedPathSet_WriteDeniedPreservesAgentClaudeAndReadableAideYAML(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	proj := filepath.Join(base, "proj")
+	mainWT := filepath.Join(base, "main-wt")
+	claudeDir := filepath.Join(home, ".config", "aide", "claude")
+	stateDir := filepath.Join(home, ".local", "state", "aide")
+	secretsDir := filepath.Join(home, ".config", "aide", "secrets")
+	dataDir := filepath.Join(home, ".local", "share", "aide")
+	configDir := filepath.Join(home, ".config", "aide")
+	for _, d := range []string{proj, mainWT, claudeDir, stateDir, secretsDir, dataDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projYAML := filepath.Join(proj, ".aide.yaml")
+	if err := os.WriteFile(projYAML, []byte("agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	policy := Policy{
+		Guards:       []string{"aide-control"},
+		HomeDir:      home,
+		ProjectRoot:  proj,
+		MainWorktree: mainWT,
+		ExtraWritable: []string{
+			configDir,
+			dataDir,
+			stateDir,
+			secretsDir,
+			filepath.Join(configDir, "profiles"),
+		},
+		ExtraReadable: []string{
+			projYAML,
+			stateDir,
+			secretsDir,
+		},
+		agentWritable: []string{claudeDir},
+	}
+
+	gps := DeriveGrantedPathSet(policy)
+
+	// Agent-vouched ~/.config/aide/claude stays Writable, while user ExtraWritable
+	// targeting ~/.config/aide, ~/.config/aide/profiles, ~/.local/share/aide are stripped.
+	if !containsPath(gps.Writable, claudeDir) {
+		t.Errorf("agent-vouched %q must stay Writable, got %v", claudeDir, gps.Writable)
+	}
+	for _, banned := range []string{configDir, filepath.Join(configDir, "profiles"), dataDir, stateDir, secretsDir} {
+		if containsPath(gps.Writable, banned) {
+			t.Errorf("%q must NOT appear in Writable: %v", banned, gps.Writable)
+		}
+	}
+	// Readable .aide.yaml stays Readable, while full-denied state/secrets are stripped from Readable.
+	if !containsPath(gps.Readable, projYAML) {
+		t.Errorf("%q must remain Readable, got %v", projYAML, gps.Readable)
+	}
+	for _, rwDenied := range []string{stateDir, secretsDir} {
+		if containsPath(gps.Readable, rwDenied) {
+			t.Errorf("read+write denied %q must NOT remain Readable: %v", rwDenied, gps.Readable)
+		}
+	}
+	// ProjectRoot stays Writable while .aide.yaml is in WriteDenied.
+	if !containsPath(gps.Writable, proj) {
+		t.Errorf("ProjectRoot %q must stay Writable: %v", proj, gps.Writable)
+	}
+	if !containsPath(gps.WriteDenied, projYAML) || !containsPath(gps.WriteDenied, filepath.Join(mainWT, ".aide.yaml")) {
+		t.Errorf("WriteDenied = %v, missing .aide.yaml entries", gps.WriteDenied)
+	}
+}
+
+func TestDeriveGrantedPathSet_BivouacPreservesHerdrClientWithoutHerdrCapability(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	herdrDir := filepath.Join(home, ".local", "state", "herdr")
+	clientDir := filepath.Join(herdrDir, "client")
+	serverSock := filepath.Join(herdrDir, "server.sock")
+	if err := os.MkdirAll(clientDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(serverSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	policy := Policy{
+		Guards:        []string{"multiplexer"},
+		HomeDir:       home,
+		ExtraWritable: []string{clientDir},
+	}
+	gps := DeriveGrantedPathSet(policy)
+	if !containsPath(gps.Writable, clientDir) {
+		t.Errorf("bivouac %q must remain Writable, got %v", clientDir, gps.Writable)
+	}
+	if containsPath(gps.Readable, clientDir) {
+		t.Errorf("bivouac %q must NOT also appear in Readable (would overmount Writable in bwrap), got %v", clientDir, gps.Readable)
+	}
+	if !containsPath(gps.Denied, serverSock) {
+		t.Errorf("non-client %q must be Denied: %v", serverSock, gps.Denied)
+	}
+}
+
+func TestDeriveGrantedPathSet_SymlinkedAideYAMLPreservesLiteralAndTarget(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(base, "proj")
+	if err := os.MkdirAll(proj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside.yaml")
+	if err := os.WriteFile(outside, []byte("agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aideYAML := filepath.Join(proj, ".aide.yaml")
+	if err := os.Symlink(outside, aideYAML); err != nil {
+		t.Skip("cannot create symlink:", err)
+	}
+
+	gps := DeriveGrantedPathSet(Policy{
+		Guards:      []string{"aide-control"},
+		HomeDir:     filepath.Join(base, "home"),
+		ProjectRoot: proj,
+	})
+
+	foundLiteral := false
+	foundTarget := false
+	for _, wd := range gps.WriteDenied {
+		if wd == aideYAML {
+			foundLiteral = true
+		}
+		if wd == outside {
+			foundTarget = true
+		}
+	}
+	if !foundLiteral {
+		t.Errorf("WriteDenied missing literal symlink path %q; got %v", aideYAML, gps.WriteDenied)
+	}
+	if !foundTarget {
+		t.Errorf("WriteDenied missing symlink target %q; got %v", outside, gps.WriteDenied)
+	}
+}

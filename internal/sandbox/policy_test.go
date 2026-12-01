@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -356,10 +358,10 @@ func TestPolicyFromConfig_DeniedAndDeniedExtra(t *testing.T) {
 		t.Errorf("expected ExtraDenied=[/home/user/.custom_denied_*], got %v", policy2.ExtraDenied)
 	}
 
-	// Both denied and denied_extra: denied wins
+	// Both denied and denied_extra: additive merge (deduplicated)
 	cfg3 := &config.SandboxPolicy{
 		Denied:      []string{"~/.custom_denied_*"},
-		DeniedExtra: []string{"~/.extra_denied_*"},
+		DeniedExtra: []string{"~/.extra_denied_*", "~/.custom_denied_*"},
 	}
 
 	policy3, _, err := PolicyFromConfig(cfg3, Paths{ProjectRoot: "/tmp/proj", RuntimeDir: "/tmp/rt", HomeDir: "/home/user", TempDir: "/tmp"})
@@ -367,8 +369,49 @@ func TestPolicyFromConfig_DeniedAndDeniedExtra(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if len(policy3.ExtraDenied) != 1 || policy3.ExtraDenied[0] != "/home/user/.custom_denied_*" {
-		t.Errorf("expected ExtraDenied=[/home/user/.custom_denied_*] (override wins), got %v", policy3.ExtraDenied)
+	wantDenied := []string{"/home/user/.custom_denied_*", "/home/user/.extra_denied_*"}
+	if !slices.Equal(policy3.ExtraDenied, wantDenied) {
+		t.Errorf("expected ExtraDenied=%v, got %v", wantDenied, policy3.ExtraDenied)
+	}
+}
+
+func TestPolicyFromConfig_AdditiveExtraPaths(t *testing.T) {
+	homeDir := t.TempDir()
+	projDir := filepath.Join(homeDir, "proj")
+	extraW := filepath.Join(homeDir, "extra_w")
+	baseR := filepath.Join(homeDir, "base_r")
+	extraR := filepath.Join(homeDir, "extra_r")
+	for _, d := range []string{projDir, extraW, baseR, extraR} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := &config.SandboxPolicy{
+		Writable:      []string{"{{ .project_root }}"},
+		WritableExtra: []string{extraW, "{{ .project_root }}"},
+		Readable:      []string{baseR},
+		ReadableExtra: []string{extraR, baseR},
+		Denied:        []string{"~/.ssh/*"},
+		DeniedExtra:   []string{"~/.kube/*", "~/.ssh/*"},
+	}
+	policy, _, err := PolicyFromConfig(cfg, Paths{
+		ProjectRoot: projDir,
+		RuntimeDir:  filepath.Join(homeDir, "rt"),
+		HomeDir:     homeDir,
+		TempDir:     os.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig: %v", err)
+	}
+	if want := []string{projDir, extraW}; !slices.Equal(policy.ExtraWritable, want) {
+		t.Errorf("ExtraWritable = %v, want %v", policy.ExtraWritable, want)
+	}
+	if want := []string{baseR, extraR}; !slices.Equal(policy.ExtraReadable, want) {
+		t.Errorf("ExtraReadable = %v, want %v", policy.ExtraReadable, want)
+	}
+	if want := []string{filepath.Join(homeDir, ".ssh", "*"), filepath.Join(homeDir, ".kube", "*")}; !slices.Equal(policy.ExtraDenied, want) {
+		t.Errorf("ExtraDenied = %v, want %v", policy.ExtraDenied, want)
 	}
 }
 
@@ -568,16 +611,30 @@ func TestPolicyFromConfig_UnguardRemoves(t *testing.T) {
 }
 
 func TestPolicyFromConfig_UnguardAlways_Error(t *testing.T) {
-	cfg := &config.SandboxPolicy{
-		Unguard: []string{"base"},
+	for _, guardName := range []string{"base", "aide-control"} {
+		cfg := &config.SandboxPolicy{
+			Unguard: []string{guardName},
+		}
+
+		_, _, err := PolicyFromConfig(cfg, Paths{ProjectRoot: "/tmp/proj", RuntimeDir: "/tmp/rt", HomeDir: "/home/user", TempDir: "/tmp"})
+		if err == nil {
+			t.Errorf("expected error when unguarding always guard %q, got nil", guardName)
+		}
+		if err != nil && !strings.Contains(err.Error(), "cannot unguard") {
+			t.Errorf("expected 'cannot unguard' error for %q, got: %v", guardName, err)
+		}
 	}
 
-	_, _, err := PolicyFromConfig(cfg, Paths{ProjectRoot: "/tmp/proj", RuntimeDir: "/tmp/rt", HomeDir: "/home/user", TempDir: "/tmp"})
-	if err == nil {
-		t.Error("expected error when unguarding always guard, got nil")
+	// Unguarding aide-secrets succeeds, while aide-control still protects secrets.
+	pol, _, err := PolicyFromConfig(&config.SandboxPolicy{
+		Unguard: []string{"aide-secrets"},
+	}, Paths{ProjectRoot: "/tmp/proj", RuntimeDir: "/tmp/rt", HomeDir: "/home/user", TempDir: "/tmp"})
+	if err != nil {
+		t.Fatalf("unguard aide-secrets failed: %v", err)
 	}
-	if !strings.Contains(err.Error(), "cannot unguard") {
-		t.Errorf("expected 'cannot unguard' error, got: %v", err)
+	gps := DeriveGrantedPathSet(*pol)
+	if !slices.Contains(gps.Denied, "/home/user/.config/aide/secrets") {
+		t.Errorf("aide-control must still protect secrets even when aide-secrets is unguarded; Denied=%v", gps.Denied)
 	}
 }
 

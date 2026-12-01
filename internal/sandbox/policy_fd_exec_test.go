@@ -158,9 +158,11 @@ func runSeccompFDExecHelper() {
 	}
 	// bwrap binary path is a placeholder — applyBwrap only writes it into argv,
 	// it does not exec or stat it.
-	if err := s.applyBwrap(cmd, policy, "/usr/bin/bwrap"); err != nil {
+	if res, err := s.applyBwrap(cmd, policy, "/usr/bin/bwrap"); err != nil {
 		fmt.Fprintf(os.Stderr, "applyBwrap: %v\n", err)
 		os.Exit(2)
+	} else {
+		defer func() { _ = res.Close() }()
 	}
 
 	fdNum, ok := extractSeccompFD(cmd.Args)
@@ -282,6 +284,8 @@ func runPolicyFDExecAfterGCHelper() {
 	}
 	policyFDNum := int(memFile.Fd())
 	cmd.ExtraFiles = []*os.File{memFile}
+	applyRes := ApplyResult{ExtraFiles: []*os.File{memFile}}
+	defer func() { _ = applyRes.Close() }()
 
 	// Mirror the launcher: extract the fields the Execer needs, then drop cmd.
 	args := []string{os.Args[0], "-test.run=TestPolicyFD_SurvivesSyscallExec_AfterGC"}
@@ -308,7 +312,9 @@ func runPolicyFDExecAfterGCHelper() {
 	runtime.GC()
 	runtime.GC()
 
-	if err := syscall.Exec(os.Args[0], args, envv); err != nil {
+	err = syscall.Exec(os.Args[0], args, envv)
+	runtime.KeepAlive(applyRes)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "syscall.Exec: %v\n", err)
 		os.Exit(4)
 	}

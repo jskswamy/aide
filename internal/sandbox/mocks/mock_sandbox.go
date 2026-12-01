@@ -42,11 +42,12 @@ func (m *MockSandbox) EXPECT() *MockSandboxMockRecorder {
 }
 
 // Apply mocks base method.
-func (m *MockSandbox) Apply(cmd *exec.Cmd, policy sandbox.Policy, runtimeDir string) error {
+func (m *MockSandbox) Apply(cmd *exec.Cmd, policy sandbox.Policy, runtimeDir string) (sandbox.ApplyResult, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Apply", cmd, policy, runtimeDir)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret0, _ := ret[0].(sandbox.ApplyResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // Apply indicates an expected call of Apply.

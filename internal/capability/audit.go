@@ -1,7 +1,10 @@
 // Package capability defines task-oriented permission bundles and their resolution logic.
 package capability
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // credentialEnvVars lists env vars known to contain credentials.
 var credentialEnvVars = map[string]bool{
@@ -31,8 +34,11 @@ func CredentialWarnings(envAllow []string) []string {
 	return warnings
 }
 
-// CompositionWarnings checks if capabilities combine credential + network access.
-// It returns human-readable warning strings when dangerous combinations are detected.
+var multiplexerCapabilities = []string{"rex", "herdr", "tmux", "wezterm", "zellij", "kitty"}
+
+// CompositionWarnings checks if capabilities combine credential + network access,
+// enable terminal multiplexer control, or interact with multiplexer guards (such
+// as bivouac's ~/.local/state/herdr/client access).
 func CompositionWarnings(caps []ResolvedCapability) []string {
 	var allEnvAllow []string
 	var allUnguard []string
@@ -55,6 +61,31 @@ func CompositionWarnings(caps []ResolvedCapability) []string {
 		credVars := CredentialWarnings(allEnvAllow)
 		warnings = append(warnings,
 			fmt.Sprintf("credential env vars %v combined with network-capable unguards — credentials could be exfiltrated", credVars))
+	}
+
+	activeMux := make(map[string]bool)
+	hasBivouac := false
+	for _, cap := range caps {
+		for _, mux := range multiplexerCapabilities {
+			if slices.Contains(cap.Sources, mux) && !activeMux[mux] {
+				activeMux[mux] = true
+				warnings = append(warnings,
+					fmt.Sprintf("capability %q grants %s multiplexer socket access — sandboxed processes can inject keystrokes or execute commands outside the sandbox", cap.Name, mux))
+			}
+		}
+		if slices.Contains(cap.Sources, "bivouac") {
+			hasBivouac = true
+		}
+	}
+
+	if hasBivouac {
+		if activeMux["herdr"] {
+			warnings = append(warnings,
+				"bivouac grants ~/.local/state/herdr/client (saved-machine metadata) alongside active herdr multiplexer access")
+		} else {
+			warnings = append(warnings,
+				"bivouac grants ~/.local/state/herdr/client (saved-machine metadata) while herdr multiplexer control stays blocked by the multiplexer guard unless --with herdr is active")
+		}
 	}
 	return warnings
 }

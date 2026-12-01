@@ -359,7 +359,6 @@ func TestFilesystemGuard_ScopedHomeReads(t *testing.T) {
 	// Should have narrow baseline paths
 	narrowPaths := []string{
 		`"/Users/testuser/.config/aide"`,
-		`"/Users/testuser/.local/share/aide"`,
 		`"/Users/testuser/.cache"`,
 		`"/Users/testuser/Library/Caches"`,
 	}
@@ -367,6 +366,9 @@ func TestFilesystemGuard_ScopedHomeReads(t *testing.T) {
 		if !strings.Contains(output, p) {
 			t.Errorf("expected narrow baseline path %s in output", p)
 		}
+	}
+	if strings.Contains(output, `"/Users/testuser/.local/share/aide"`) {
+		t.Error("should NOT grant .local/share/aide access in filesystem guard")
 	}
 
 	// Should NOT have broad dev paths
@@ -498,7 +500,6 @@ func TestFilesystemGuard_NarrowBaseline(t *testing.T) {
 		kind string // "literal" or "subpath"
 	}{
 		{`(subpath "/Users/testuser/.config/aide")`, "aide config"},
-		{`(subpath "/Users/testuser/.local/share/aide")`, "aide data"},
 		{`(subpath "/Users/testuser/.cache")`, "cache dir"},
 		{`(subpath "/Users/testuser/Library/Caches")`, "Library Caches"},
 	}
@@ -506,6 +507,9 @@ func TestFilesystemGuard_NarrowBaseline(t *testing.T) {
 		if !strings.Contains(output, ap.path) {
 			t.Errorf("expected %s: %s", ap.kind, ap.path)
 		}
+	}
+	if strings.Contains(output, `(subpath "/Users/testuser/.local/share/aide")`) {
+		t.Error("should NOT grant .local/share/aide in filesystem guard")
 	}
 
 	// Should NOT have broad paths that are now removed

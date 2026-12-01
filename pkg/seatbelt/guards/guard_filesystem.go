@@ -69,10 +69,6 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 			seatbelt.AllowRule(`(allow file-read*
     `+seatbelt.HomeSubpath(home, ".config/aide")+`
 )`),
-			seatbelt.SectionAllow("aide data (read-write)"),
-			seatbelt.AllowRule(`(allow file-read* file-write*
-    `+seatbelt.HomeSubpath(home, ".local/share/aide")+`
-)`),
 
 			// Build caches (read-write)
 			seatbelt.SectionAllow("Build caches (read-write)"),

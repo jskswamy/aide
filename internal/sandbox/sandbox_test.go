@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -84,9 +85,12 @@ func TestNoopSandbox_Apply_ReturnsNil(t *testing.T) {
 	cmd := exec.Command("echo", "hello")
 	policy := DefaultPolicy(Paths{ProjectRoot: "/tmp/proj", RuntimeDir: "/tmp/rt", TempDir: "/tmp"}, nil)
 
-	err := s.Apply(cmd, policy, "/tmp/rt")
+	res, err := s.Apply(cmd, policy, "/tmp/rt")
 	if err != nil {
 		t.Errorf("expected nil error, got %v", err)
+	}
+	if err := res.Close(); err != nil {
+		t.Errorf("expected nil Close() error, got %v", err)
 	}
 }
 
@@ -347,5 +351,90 @@ func TestReadablePaths_UnmatchedGlobSilentMissingPlainWarns(t *testing.T) {
 	}
 	if got := expandGlobs(kept); !slices.Equal(got, []string{present}) {
 		t.Errorf("expandGlobs = %v, want [%s]", got, present)
+	}
+}
+
+func TestRemapArgvFDs_StopsAtDashDashAndHandlesNil(t *testing.T) {
+	f0, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f0.Close() }()
+	parent0 := int(f0.Fd())
+	p0Str := strconv.Itoa(parent0)
+
+	in := []string{
+		"aide", "__sandbox-apply",
+		"--policy-fd=" + p0Str,
+		"--seccomp", p0Str,
+		"--",
+		"claude", "--policy-fd=" + p0Str, "--seccomp", p0Str,
+	}
+	got := RemapArgvFDs(in, []*os.File{f0, nil})
+	want := []string{
+		"aide", "__sandbox-apply",
+		"--policy-fd=3",
+		"--seccomp", "3",
+		"--",
+		"claude", "--policy-fd=" + p0Str, "--seccomp", p0Str,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("RemapArgvFDs = %v, want %v", got, want)
+	}
+	if in[2] != "--policy-fd="+p0Str {
+		t.Fatal("RemapArgvFDs mutated input slice")
+	}
+	if gotNil := RemapArgvFDs(in, nil); !slices.Equal(gotNil, in) {
+		t.Errorf("RemapArgvFDs(nil) = %v, want %v", gotNil, in)
+	}
+}
+
+func TestRemapArgvFDs_NoSequentialCollision(t *testing.T) {
+	fLow, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fLow.Close() }()
+	fHigh, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fHigh.Close() }()
+
+	lowFD := int(fLow.Fd())
+	highFD := int(fHigh.Fd())
+	if lowFD < 3 {
+		t.Fatalf("unexpected lowFD %d", lowFD)
+	}
+	// Place fHigh at index (lowFD - 3) so its child FD equals lowFD, and fLow at
+	// index (lowFD - 2) so its parent FD equals lowFD -> child (lowFD + 1).
+	// A sequential per-file replacement loop would double-remap highFD -> lowFD -> lowFD+1.
+	idxA := lowFD - 3
+	idxB := idxA + 1
+	extraFiles := make([]*os.File, idxB+1)
+	extraFiles[idxA] = fHigh
+	extraFiles[idxB] = fLow
+
+	lowStr := strconv.Itoa(lowFD)
+	highStr := strconv.Itoa(highFD)
+	nextStr := strconv.Itoa(lowFD + 1)
+
+	in := []string{
+		"aide", "__sandbox-apply",
+		"--policy-fd=" + highStr,
+		"--seccomp", lowStr,
+		"--",
+		"claude", "--policy-fd=" + highStr, "--seccomp", lowStr,
+	}
+	got := RemapArgvFDs(in, extraFiles)
+	want := []string{
+		"aide", "__sandbox-apply",
+		"--policy-fd=" + lowStr,
+		"--seccomp", nextStr,
+		"--",
+		"claude", "--policy-fd=" + highStr, "--seccomp", lowStr,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("RemapArgvFDs swap = %v, want %v", got, want)
 	}
 }

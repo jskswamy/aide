@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jskswamy/aide/internal/envscrub"
@@ -15,6 +16,76 @@ import (
 )
 
 //go:generate mockgen -destination=mocks/mock_sandbox.go -package=mocks github.com/jskswamy/aide/internal/sandbox Sandbox
+
+// ApplyResult holds OS resources (such as Linux memfd handles) allocated by
+// Sandbox.Apply that must stay open until the child inherits them, and can
+// then be closed via Close().
+type ApplyResult struct {
+	ExtraFiles []*os.File
+}
+
+// Close closes every file handle in ExtraFiles. Safe to call on a nil or
+// zero-value ApplyResult, or multiple times.
+func (r *ApplyResult) Close() error {
+	if r == nil {
+		return nil
+	}
+	var firstErr error
+	for i, f := range r.ExtraFiles {
+		if f == nil {
+			continue
+		}
+		if err := f.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		r.ExtraFiles[i] = nil
+	}
+	r.ExtraFiles = nil
+	return firstErr
+}
+
+// RemapArgvFDs rewrites parent-side memfd numbers embedded in argv before "--"
+// to the child-side numbers that exec.Cmd.Start assigns via ExtraFiles
+// (extraFiles[i] becomes child fd 3+i). Two argv formats are matched:
+//
+//   - "--policy-fd=N" (joined; Landlock policy via aide __sandbox-apply)
+//   - "--seccomp N"   (split; bwrap seccomp BPF)
+//
+// Scanning stops at "--" so user arguments passed to the agent are never
+// modified. Returns a defensive copy when extraFiles is non-empty.
+func RemapArgvFDs(args []string, extraFiles []*os.File) []string {
+	if len(extraFiles) == 0 {
+		return args
+	}
+	out := append([]string(nil), args...)
+	limit := len(out)
+	if dash := slices.Index(out, "--"); dash >= 0 {
+		limit = dash
+	}
+	parentToChild := make(map[string]string, len(extraFiles))
+	for i, f := range extraFiles {
+		if f == nil {
+			continue
+		}
+		parent := strconv.Itoa(int(f.Fd())) // #nosec G115 -- file descriptors are small non-negative integers
+		parentToChild[parent] = strconv.Itoa(3 + i)
+	}
+	for j := 0; j < limit; j++ {
+		if after, ok := strings.CutPrefix(out[j], "--policy-fd="); ok {
+			if child, found := parentToChild[after]; found {
+				out[j] = "--policy-fd=" + child
+			}
+			continue
+		}
+		if out[j] == "--seccomp" && j+1 < limit {
+			if child, found := parentToChild[out[j+1]]; found {
+				out[j+1] = child
+			}
+			j++
+		}
+	}
+	return out
+}
 
 // Sandbox applies a security policy to a command before execution.
 // OS-specific implementations live in darwin.go and linux.go.
@@ -25,11 +96,14 @@ type Sandbox interface {
 	//   - Write temporary policy files to runtimeDir
 	//   - Modify cmd.Env (for clean_env support)
 	//
-	// runtimeDir is the ephemeral $XDG_RUNTIME_DIR/aide-<pid>/ directory
-	// that is cleaned on exit. Policy files should be written here.
+	// runtimeDir is the per-PID directory cleaned on exit where policy
+	// files are written (e.g. $XDG_STATE_HOME/aide/runtime/aide-<pid>/
+	// for secret-free macOS Seatbelt profiles, or $XDG_RUNTIME_DIR/aide-<pid>/).
 	//
-	// Returns an error if the policy cannot be enforced on this OS/kernel.
-	Apply(cmd *exec.Cmd, policy Policy, runtimeDir string) error
+	// Returns an ApplyResult holding any extra file handles (e.g. Linux memfds)
+	// that the caller should keep alive until exec and Close() afterwards, or
+	// an error if the policy cannot be enforced on this OS/kernel.
+	Apply(cmd *exec.Cmd, policy Policy, runtimeDir string) (ApplyResult, error)
 
 	// GenerateProfile returns the platform-specific sandbox profile that
 	// would be applied for the given policy. On macOS this is the Seatbelt
@@ -52,6 +126,9 @@ type Policy struct {
 
 	// ProjectRoot is the git root (or cwd if not a repo).
 	ProjectRoot string
+
+	// MainWorktree is the main checkout root when running inside a linked git worktree.
+	MainWorktree string `json:"MainWorktree,omitempty"`
 
 	// RuntimeDir is the ephemeral $XDG_RUNTIME_DIR/aide-<pid>/ directory.
 	RuntimeDir string
@@ -103,6 +180,17 @@ type Policy struct {
 	// EnvAllow holds capability-declared environment variable names that
 	// should survive CleanEnv filtering (still subject to credential scrubbing).
 	EnvAllow []string
+
+	// AllowedMultiplexers lists multiplexer names opted-in via capabilities.
+	AllowedMultiplexers []string `json:"AllowedMultiplexers,omitempty"`
+
+	// MuxDenied lists pre-scrub custom multiplexer socket paths to deny.
+	MuxDenied []string `json:"MuxDenied,omitempty"`
+
+	// agentWritable preserves AgentModule-vouched writable paths across
+	// Linux policyToJSON -> policyFromJSON without conflating them with
+	// user ExtraWritable (which WriteDenied strips).
+	agentWritable []string
 }
 
 // NetworkMode describes the network access policy for a sandboxed agent.
@@ -123,6 +211,8 @@ const (
 type Paths struct {
 	// ProjectRoot is the git root (or cwd if not a repo).
 	ProjectRoot string
+	// MainWorktree is the main checkout root when inside a linked git worktree.
+	MainWorktree string
 	// RuntimeDir is the $XDG_RUNTIME_DIR/aide-<pid>/ directory.
 	RuntimeDir string
 	// HomeDir is the user's home directory. Copied into Policy.HomeDir by
@@ -133,15 +223,21 @@ type Paths struct {
 	HomeDir string
 	// TempDir is the os.TempDir() result.
 	TempDir string
+	// Env is the environment variables used during guard evaluation (optional).
+	Env []string
 }
 
 // DefaultPolicy returns the sandbox policy applied when no sandbox: block
 // exists in the context config.
 func DefaultPolicy(p Paths, env []string) Policy {
+	if env == nil {
+		env = p.Env
+	}
 	return Policy{
 		Guards:          guards.DefaultGuardNames(),
 		CustomGuards:    guards.CustomGuardConfigs(),
 		ProjectRoot:     p.ProjectRoot,
+		MainWorktree:    p.MainWorktree,
 		RuntimeDir:      p.RuntimeDir,
 		TempDir:         p.TempDir,
 		HomeDir:         p.HomeDir,
@@ -156,8 +252,8 @@ func DefaultPolicy(p Paths, env []string) Policy {
 
 type noopSandbox struct{}
 
-func (n *noopSandbox) Apply(_ *exec.Cmd, _ Policy, _ string) error {
-	return nil
+func (n *noopSandbox) Apply(_ *exec.Cmd, _ Policy, _ string) (ApplyResult, error) {
+	return ApplyResult{}, nil
 }
 
 func (n *noopSandbox) GenerateProfile(_ Policy) (string, error) {
@@ -252,21 +348,24 @@ func pathCoveredBy(p string, writable, readable []string) bool {
 // sandbox.go and darwin.go.
 func (p *Policy) ToSeatbeltContext() *seatbelt.Context {
 	return &seatbelt.Context{
-		HomeDir:         p.HomeDir,
-		ProjectRoot:     p.ProjectRoot,
-		TempDir:         p.TempDir,
-		RuntimeDir:      p.RuntimeDir,
-		Env:             p.Env,
-		GOOS:            runtime.GOOS,
-		Network:         string(p.Network),
-		AllowPorts:      p.AllowPorts,
-		DenyPorts:       p.DenyPorts,
-		SSHPorts:        p.SSHPorts,
-		ExtraDenied:     p.ExtraDenied,
-		ExtraWritable:   p.ExtraWritable,
-		ExtraReadable:   p.ExtraReadable,
-		AllowSubprocess: p.AllowSubprocess,
-		ExtraAllow:      p.ExtraAllow,
+		HomeDir:             p.HomeDir,
+		ProjectRoot:         p.ProjectRoot,
+		MainWorktree:        p.MainWorktree,
+		TempDir:             p.TempDir,
+		RuntimeDir:          p.RuntimeDir,
+		Env:                 p.Env,
+		GOOS:                runtime.GOOS,
+		Network:             string(p.Network),
+		AllowPorts:          p.AllowPorts,
+		DenyPorts:           p.DenyPorts,
+		SSHPorts:            p.SSHPorts,
+		ExtraDenied:         p.ExtraDenied,
+		ExtraWritable:       p.ExtraWritable,
+		ExtraReadable:       p.ExtraReadable,
+		AllowSubprocess:     p.AllowSubprocess,
+		ExtraAllow:          p.ExtraAllow,
+		AllowedMultiplexers: p.AllowedMultiplexers,
+		MuxDenied:           p.MuxDenied,
 	}
 }
 
@@ -288,6 +387,10 @@ type GrantedPathSet struct {
 	// Denied is the set of absolute paths that are explicitly inaccessible,
 	// regardless of any allow rule in Writable or Readable.
 	Denied []string
+
+	// WriteDenied is the set of absolute paths that are write-denied while
+	// remaining readable (e.g., .aide.yaml, ~/.config/aide, ~/.local/share/aide).
+	WriteDenied []string
 
 	// OriginGuard maps each path to the guard name that produced the rule.
 	// Used by aide sandbox show for annotated output.
@@ -314,13 +417,23 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 	// that resolution errors never silently drop a protected path — dropping
 	// a deny entry could allow a later writable grant to bypass deny-wins.
 	deniedSet := make(map[string]bool)
+	writeDeniedSet := make(map[string]bool)
 	guardResults := EvaluateGuards(&policy)
 	for _, gr := range guardResults {
 		for _, p := range gr.Protected {
-			resolved := resolveSymlinkForDeny(p)
-			deniedSet[resolved] = true
-			if origin[resolved] == "" {
-				origin[resolved] = gr.Name
+			for _, candidate := range denyPathVariants(p) {
+				deniedSet[candidate] = true
+				if origin[candidate] == "" {
+					origin[candidate] = gr.Name
+				}
+			}
+		}
+		for _, p := range gr.WriteProtected {
+			for _, candidate := range denyPathVariants(p) {
+				writeDeniedSet[candidate] = true
+				if origin[candidate] == "" {
+					origin[candidate] = gr.Name + ":write-denied"
+				}
 			}
 		}
 	}
@@ -367,13 +480,29 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 	// path-vouching evaluator — origin tracking, deny-wins, and conflict
 	// detection all apply uniformly.
 	writableExtra := make(map[string]bool)
+	agentVouchedWritable := make(map[string]bool)
+	agentName := ""
+	if policy.AgentModule != nil {
+		agentName = policy.AgentModule.Name()
+	}
 	for _, gr := range guardResults {
 		for _, p := range gr.Writable {
 			resolved := resolveSymlink(p)
 			writableExtra[resolved] = true
+			if agentName != "" && gr.Name == agentName {
+				agentVouchedWritable[resolved] = true
+			}
 			if origin[resolved] == "" {
 				origin[resolved] = gr.Name + ":writable"
 			}
+		}
+	}
+	for _, p := range policy.agentWritable {
+		resolved := resolveSymlink(p)
+		writableExtra[resolved] = true
+		agentVouchedWritable[resolved] = true
+		if origin[resolved] == "" {
+			origin[resolved] = "agent:writable"
 		}
 	}
 
@@ -426,10 +555,14 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 	for w := range writableSet {
 		if isUnderDeniedTree(w, deniedSet) {
 			delete(writableSet, w)
+			continue
+		}
+		if writeDeniedSet[w] || (isUnderDeniedTree(w, writeDeniedSet) && !agentVouchedWritable[w]) {
+			delete(writableSet, w)
 		}
 	}
 	for r := range readableSet {
-		if isUnderDeniedTree(r, deniedSet) {
+		if isUnderDeniedTree(r, deniedSet) || writableSet[r] {
 			delete(readableSet, r)
 		}
 	}
@@ -438,6 +571,7 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 		Writable:    sortedKeys(writableSet),
 		Readable:    sortedKeys(readableSet),
 		Denied:      sortedKeys(deniedSet),
+		WriteDenied: sortedKeys(writeDeniedSet),
 		OriginGuard: origin,
 	}
 }
@@ -470,6 +604,28 @@ func resolveSymlink(p string) string {
 // a body.
 func resolveSymlinkForDeny(p string) string {
 	return resolveSymlink(p)
+}
+
+// denyPathVariants returns the cleaned path, the parent-resolved path (without
+// following a leaf symlink), and the symlink-resolved target so deny rules cover
+// both a symlink itself (e.g. <projectRoot>/.aide.yaml) and its target.
+func denyPathVariants(p string) []string {
+	if p == "" {
+		return nil
+	}
+	clean := filepath.Clean(p)
+	variants := []string{clean}
+	if clean != string(filepath.Separator) {
+		parentResolved := filepath.Join(seatbelt.ResolveNearest(filepath.Dir(clean)), filepath.Base(clean))
+		if !slices.Contains(variants, parentResolved) {
+			variants = append(variants, parentResolved)
+		}
+	}
+	resolved := resolveSymlinkForDeny(clean)
+	if !slices.Contains(variants, resolved) {
+		variants = append(variants, resolved)
+	}
+	return variants
 }
 
 // isUnderDeniedTree reports whether p is exactly in the denied set, or is a

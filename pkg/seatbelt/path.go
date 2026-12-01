@@ -107,6 +107,27 @@ func ResolveOrSelf(path string) string {
 	return path
 }
 
+// ResolveNearest is ResolveOrSelf for paths that may not exist yet: it
+// resolves the nearest existing ancestor of the cleaned path and
+// re-attaches the missing tail, so two spellings of a path that will be
+// created later compare equal when an ancestor is a symlink. When no
+// ancestor resolves, the cleaned path is returned.
+func ResolveNearest(path string) string {
+	path = filepath.Clean(path)
+	tail := ""
+	for cur := path; ; {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(resolved, tail)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return path
+		}
+		tail = filepath.Join(filepath.Base(cur), tail)
+		cur = parent
+	}
+}
+
 // IsUnderDir reports whether path is dir itself or nested below it, using
 // path-separator-aware comparison after filepath.Clean.
 func IsUnderDir(path, dir string) bool {

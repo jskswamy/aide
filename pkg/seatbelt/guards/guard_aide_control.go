@@ -1,0 +1,141 @@
+// Aide control-plane guard for macOS Seatbelt and Linux sandbox enforcement.
+//
+// Protects aide's own control state, confirmation key, session store,
+// secrets store, approval/trust stores, configuration, and project
+// .aide.yaml files from tampering by sandboxed agents. This is an
+// "always" guard and cannot be unguarded.
+
+package guards
+
+import (
+	"fmt"
+	"path/filepath"
+
+	"github.com/jskswamy/aide/pkg/seatbelt"
+)
+
+type aideControlGuard struct{}
+
+// AideControlGuard returns an "always" Guard that protects aide's control
+// plane, secrets, approval/trust stores, config, and .aide.yaml files.
+func AideControlGuard() seatbelt.Guard { return &aideControlGuard{} }
+
+func (g *aideControlGuard) Name() string { return "aide-control" }
+func (g *aideControlGuard) Type() string { return "always" }
+func (g *aideControlGuard) Description() string {
+	return "Protects aide control state, secrets, config, approval store, and .aide.yaml from tampering"
+}
+
+func (g *aideControlGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
+	if ctx == nil {
+		return seatbelt.GuardResult{}
+	}
+
+	var result seatbelt.GuardResult
+	rwSeen := make(map[string]bool)
+	woSeen := make(map[string]bool)
+
+	addRWDir := func(p string, denySockets bool) {
+		for _, v := range pathVariants(p) {
+			if rwSeen[v] {
+				continue
+			}
+			rwSeen[v] = true
+			result.Rules = append(result.Rules, DenyDir(v)...)
+			if denySockets {
+				result.Rules = append(result.Rules,
+					seatbelt.DenyRule(fmt.Sprintf(`(deny network-outbound (remote unix-socket (subpath %q)))`, v)),
+					seatbelt.DenyRule(fmt.Sprintf(`(deny network-bind (local unix-socket (subpath %q)))`, v)),
+				)
+			}
+			result.Protected = append(result.Protected, v)
+		}
+	}
+
+	addWODir := func(p string) {
+		for _, v := range pathVariants(p) {
+			if woSeen[v] {
+				continue
+			}
+			woSeen[v] = true
+			result.Rules = append(result.Rules, seatbelt.DenySubpath(v, "file-write*"))
+			result.WriteProtected = append(result.WriteProtected, v)
+		}
+	}
+
+	addWOConfigFile := func(root string) {
+		if root == "" {
+			return
+		}
+		literal := filepath.Join(root, ".aide.yaml")
+		nearest := filepath.Join(seatbelt.ResolveNearest(root), ".aide.yaml")
+		resolved := seatbelt.ResolveOrSelf(literal)
+		for _, v := range []string{literal, nearest, resolved} {
+			if v == "" || woSeen[v] {
+				continue
+			}
+			woSeen[v] = true
+			result.Rules = append(result.Rules, seatbelt.DenyLiteral(v, "file-write*"))
+			result.WriteProtected = append(result.WriteProtected, v)
+		}
+	}
+
+	if ctx.HomeDir != "" {
+		stateHome := xdgBase(ctx, "XDG_STATE_HOME", ".local/state")
+		dataHome := xdgBase(ctx, "XDG_DATA_HOME", ".local/share")
+		configHome := xdgBase(ctx, "XDG_CONFIG_HOME", ".config")
+
+		result.Rules = append(result.Rules, seatbelt.SectionDeny("aide control plane (read+write deny)"))
+		// Full read+write+socket deny: $XDG_STATE_HOME/aide and legacy ~/.local/state/aide
+		// (blocks ctl/<pid>/api.sock connects and binds at the OS Seatbelt layer too).
+		addRWDir(filepath.Join(stateHome, "aide"), true)
+		addRWDir(ctx.HomePath(".local/state/aide"), true)
+
+		// Full read+write deny: $XDG_CONFIG_HOME/aide/secrets and ~/.config/aide/secrets.
+		addRWDir(filepath.Join(configHome, "aide", "secrets"), false)
+		addRWDir(ctx.HomePath(".config/aide/secrets"), false)
+
+		result.Rules = append(result.Rules, seatbelt.SectionDeny("aide control plane (write deny)"))
+		// Write-deny: $XDG_DATA_HOME/aide and ~/.local/share/aide (approvalstore/trust/consent).
+		addWODir(filepath.Join(dataHome, "aide"))
+		addWODir(ctx.HomePath(".local/share/aide"))
+
+		// Write-deny: $XDG_CONFIG_HOME/aide and ~/.config/aide (config.yaml & profiles).
+		addWODir(filepath.Join(configHome, "aide"))
+		addWODir(ctx.HomePath(".config/aide"))
+	}
+
+	if ctx.ProjectRoot != "" || ctx.MainWorktree != "" {
+		if ctx.HomeDir == "" {
+			result.Rules = append(result.Rules, seatbelt.SectionDeny("aide control plane (write deny)"))
+		}
+		addWOConfigFile(ctx.ProjectRoot)
+		addWOConfigFile(ctx.MainWorktree)
+	}
+
+	return result
+}
+
+func xdgBase(ctx *seatbelt.Context, envKey, relDefault string) string {
+	if val, ok := ctx.EnvLookup(envKey); ok && filepath.IsAbs(val) {
+		return filepath.Clean(val)
+	}
+	return ctx.HomePath(relDefault)
+}
+
+func pathVariants(p string) []string {
+	if p == "" {
+		return nil
+	}
+	clean := filepath.Clean(p)
+	nearest := seatbelt.ResolveNearest(clean)
+	resolved := seatbelt.ResolveOrSelf(clean)
+	out := []string{clean}
+	if nearest != clean {
+		out = append(out, nearest)
+	}
+	if resolved != clean && resolved != nearest {
+		out = append(out, resolved)
+	}
+	return out
+}

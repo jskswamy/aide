@@ -35,8 +35,10 @@ func TestSandbox_DeniedPathBlocked(t *testing.T) {
 	cmd.Env = os.Environ()
 
 	s := NewSandbox()
-	if err := s.Apply(cmd, policy, runtimeDir); err != nil {
+	if res, err := s.Apply(cmd, policy, runtimeDir); err != nil {
 		t.Fatalf("Apply failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -62,8 +64,10 @@ func TestSandbox_AllowedPathReadable(t *testing.T) {
 	cmd.Env = os.Environ()
 
 	s := NewSandbox()
-	if err := s.Apply(cmd, policy, runtimeDir); err != nil {
+	if res, err := s.Apply(cmd, policy, runtimeDir); err != nil {
 		t.Fatalf("Apply failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -86,8 +90,10 @@ func TestSandbox_WritablePath(t *testing.T) {
 	cmd.Env = os.Environ()
 
 	s := NewSandbox()
-	if err := s.Apply(cmd, policy, runtimeDir); err != nil {
+	if res, err := s.Apply(cmd, policy, runtimeDir); err != nil {
 		t.Fatalf("Apply failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -112,8 +118,10 @@ func TestSandbox_ExtraWritablePath(t *testing.T) {
 	cmd.Env = os.Environ()
 
 	s := NewSandbox()
-	if err := s.Apply(cmd, policy, runtimeDir); err != nil {
+	if res, err := s.Apply(cmd, policy, runtimeDir); err != nil {
 		t.Fatalf("Apply failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -152,8 +160,10 @@ func TestSandbox_WriteToReadOnlyBlocked(t *testing.T) {
 	cmd.Env = os.Environ()
 
 	s := NewSandbox()
-	if err := s.Apply(cmd, policy, runtimeDir); err != nil {
+	if res, err := s.Apply(cmd, policy, runtimeDir); err != nil {
 		t.Fatalf("Apply failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -189,8 +199,10 @@ func TestSandbox_HomeDocumentsNotReadable(t *testing.T) {
 	cmd.Env = os.Environ()
 
 	s := NewSandbox()
-	if err := s.Apply(cmd, policy, runtimeDir); err != nil {
+	if res, err := s.Apply(cmd, policy, runtimeDir); err != nil {
 		t.Fatalf("Apply failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -222,8 +234,10 @@ func TestSandbox_HomeDotfileReadable(t *testing.T) {
 	cmd.Env = os.Environ()
 
 	s := NewSandbox()
-	if err := s.Apply(cmd, policy, runtimeDir); err != nil {
+	if res, err := s.Apply(cmd, policy, runtimeDir); err != nil {
 		t.Fatalf("Apply failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()

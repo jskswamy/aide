@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/net/bpf"
@@ -154,11 +155,10 @@ func buildNoSubprocessFilter() ([]bpf.RawInstruction, error) {
 // current process. The filter survives execve so a wrapper process can install
 // it before exec'ing the agent and the agent inherits the restriction.
 // PR_SET_NO_NEW_PRIVS is applied first so the install does not require
-// CAP_SYS_ADMIN.
+// CAP_SYS_ADMIN. The calling goroutine is pinned to its OS thread before
+// setting PR_SET_NO_NEW_PRIVS so Go's scheduler (especially under CGO_ENABLED=1)
+// cannot migrate it to another thread before PR_SET_SECCOMP or execve.
 func installNoSubprocessSeccomp() error {
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		return fmt.Errorf("prctl PR_SET_NO_NEW_PRIVS: %w", err)
-	}
 	raw, err := buildNoSubprocessFilter()
 	if err != nil {
 		return err
@@ -178,6 +178,14 @@ func installNoSubprocessSeccomp() error {
 		Len:    uint16(len(filter)),
 		Filter: &filter[0],
 	}
+
+	// PR_SET_NO_NEW_PRIVS and PR_SET_SECCOMP are per-thread on Linux.
+	// Keep the OS thread locked so both prctl calls and the subsequent
+	// execve (or test fork probe) execute on the same thread.
+	runtime.LockOSThread()
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		return fmt.Errorf("prctl PR_SET_NO_NEW_PRIVS: %w", err)
+	}
 	// #nosec G103 -- prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &fprog) is
 	// the documented Linux ABI for installing a seccomp filter; the kernel
 	// requires a sock_fprog pointer passed as uintptr. fprog lives on the
@@ -192,9 +200,9 @@ func installNoSubprocessSeccomp() error {
 // noSubprocessSeccompMemfd creates an in-memory file holding the
 // no-subprocess BPF program as raw sock_filter bytes, suitable for handing
 // to bwrap via its `--seccomp <fd>` option. The returned *os.File owns the
-// underlying memfd; pass it via cmd.ExtraFiles so the launched child
-// inherits a duplicated fd, and let the parent's *os.File close on
-// cmd.Wait() / GC normally.
+// underlying memfd; pass it via cmd.ExtraFiles and return it in
+// ApplyResult.ExtraFiles so callers keep it alive across exec and close it via
+// ApplyResult.Close() after child start / on hot restarts.
 func noSubprocessSeccompMemfd() (*os.File, error) {
 	raw, err := buildNoSubprocessFilter()
 	if err != nil {
@@ -236,11 +244,5 @@ func noSubprocessSeccompMemfd() (*os.File, error) {
 		return nil, fmt.Errorf("seek memfd: %w", err)
 	}
 	f := os.NewFile(uintptr(memfd), "aide-seccomp-bpf")
-	// Pin against GC so the launcher's runtime finalizer cannot close the fd
-	// after applyBwrap returns and cmd is dropped. Symmetric to the policy
-	// memfd in writePolicyToMemfd; same EBADF-in-child symptom otherwise.
-	// (runtime.SetFinalizer(f, nil) does not work — finalizer is on the
-	// unexported f.file inner struct.)
-	pinSandboxMemfd(f)
 	return f, nil
 }

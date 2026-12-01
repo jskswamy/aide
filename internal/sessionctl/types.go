@@ -1,0 +1,300 @@
+package sessionctl
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/jskswamy/aide/internal/session"
+)
+
+// SchemaVersion is the schema version for sessionctl metadata and API payloads.
+const SchemaVersion = 1
+
+// Panes records multiplexer pane/block identifiers captured from the outer
+// environment prior to envscrub. All 6 JSON keys are always emitted (no omitempty).
+type Panes struct {
+	RexBlock    string `json:"rex_block"`
+	HerdrPane   string `json:"herdr_pane"`
+	TmuxPane    string `json:"tmux_pane"`
+	WeztermPane string `json:"wezterm_pane"`
+	ZellijPane  string `json:"zellij_pane"`
+	KittyWindow string `json:"kitty_window"`
+}
+
+// CapturePanesFromEnv extracts all 6 multiplexer pane identifiers from getenv.
+// When getenv is nil, os.Getenv is used.
+func CapturePanesFromEnv(getenv func(string) string) Panes {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	herdr := getenv("HERDR_PANE_ID")
+	if herdr == "" {
+		herdr = getenv("HERDR_PANE")
+	}
+	return Panes{
+		RexBlock:    getenv("REX_BLOCK"),
+		HerdrPane:   herdr,
+		TmuxPane:    getenv("TMUX_PANE"),
+		WeztermPane: getenv("WEZTERM_PANE"),
+		ZellijPane:  getenv("ZELLIJ_PANE_ID"),
+		KittyWindow: getenv("KITTY_WINDOW_ID"),
+	}
+}
+
+// IsEmpty reports whether all 6 multiplexer pane identifiers are empty.
+func (p Panes) IsEmpty() bool {
+	return p.RexBlock == "" &&
+		p.HerdrPane == "" &&
+		p.TmuxPane == "" &&
+		p.WeztermPane == "" &&
+		p.ZellijPane == "" &&
+		p.KittyWindow == ""
+}
+
+// Matches reports whether paneID is non-empty and matches any recorded pane identifier.
+func (p Panes) Matches(paneID string) bool {
+	if paneID == "" {
+		return false
+	}
+	return paneID == p.RexBlock ||
+		paneID == p.HerdrPane ||
+		paneID == p.TmuxPane ||
+		paneID == p.WeztermPane ||
+		paneID == p.ZellijPane ||
+		paneID == p.KittyWindow
+}
+
+// Meta is the per-instance discovery record written to ctl/<pid>/meta.json.
+type Meta struct {
+	SchemaVersion    int    `json:"schema_version"`
+	PID              int    `json:"pid"`
+	StartTime        int64  `json:"start_time"`
+	AideSessionID    string `json:"aide_session_id"`
+	Socket           string `json:"socket"`
+	CWD              string `json:"cwd"`
+	ProjectRoot      string `json:"project_root"`
+	Profile          string `json:"profile,omitempty"`
+	Harness          string `json:"harness"`
+	HarnessSessionID string `json:"harness_session_id,omitempty"`
+	TTY              string `json:"tty,omitempty"`
+	Panes            Panes  `json:"panes"`
+}
+
+// CapabilitySummary describes an active, suggested, or available capability without secrets.
+type CapabilitySummary struct {
+	Name            string   `json:"name"`
+	Description     string   `json:"description,omitempty"`
+	Source          string   `json:"source,omitempty"`
+	Variants        []string `json:"variants,omitempty"`
+	DefaultVariants []string `json:"default_variants,omitempty"`
+	ReadablePaths   []string `json:"readable_paths,omitempty"`
+	WritablePaths   []string `json:"writable_paths,omitempty"`
+	DetectionHint   string   `json:"detection_hint,omitempty"`
+}
+
+// GatewaySummary describes a configured gateway without secret values.
+type GatewaySummary struct {
+	Name      string   `json:"name"`
+	Kind      string   `json:"kind,omitempty"`
+	URL       string   `json:"url,omitempty"`
+	Store     string   `json:"store,omitempty"`
+	Key       string   `json:"key,omitempty"`
+	Harnesses []string `json:"harnesses,omitempty"`
+	Active    bool     `json:"active,omitempty"`
+}
+
+// GuardSummary describes a sandbox guard and whether it is currently active.
+type GuardSummary struct {
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Active bool   `json:"active"`
+}
+
+// TrustSummary describes the trust status of a .aide.yaml file.
+type TrustSummary struct {
+	Status string `json:"status"`
+	Path   string `json:"path"`
+}
+
+// InspectPolicy summarizes the effective, secret-free runtime policy.
+type InspectPolicy struct {
+	Profile         string              `json:"profile,omitempty"`
+	Harness         string              `json:"harness"`
+	Gateway         string              `json:"gateway,omitempty"`
+	AutoApprove     bool                `json:"auto_approve"`
+	SandboxDisabled bool                `json:"sandbox_disabled,omitempty"`
+	NetworkMode     string              `json:"network_mode"`
+	AllowPorts      []int               `json:"allow_ports,omitempty"`
+	ActiveCaps      []CapabilitySummary `json:"active_caps,omitempty"`
+	DisabledCaps    []string            `json:"disabled_caps,omitempty"`
+	SuggestedCaps   []CapabilitySummary `json:"suggested_caps,omitempty"`
+	ActiveGuards    []string            `json:"active_guards,omitempty"`
+	Unguarded       []string            `json:"unguarded,omitempty"`
+	AvailableGuards []string            `json:"available_guards,omitempty"`
+	ReadablePaths   []string            `json:"readable_paths,omitempty"`
+	WritablePaths   []string            `json:"writable_paths,omitempty"`
+	DeniedPaths     []string            `json:"denied_paths,omitempty"`
+	NeverAllow      []string            `json:"never_allow,omitempty"`
+	EnvNames        []string            `json:"env_names,omitempty"`
+	SecretRefNames  []string            `json:"secret_ref_names,omitempty"`
+	TrustFiles      []TrustSummary      `json:"trust_files,omitempty"`
+	ConfigDrift     bool                `json:"config_drift,omitempty"`
+}
+
+// InspectAvailable lists all available capabilities, gateways, harnesses, guards, and network modes.
+type InspectAvailable struct {
+	Capabilities []CapabilitySummary `json:"capabilities,omitempty"`
+	Gateways     []GatewaySummary    `json:"gateways,omitempty"`
+	Harnesses    []string            `json:"harnesses,omitempty"`
+	Guards       []GuardSummary      `json:"guards,omitempty"`
+	NetworkModes []string            `json:"network_modes,omitempty"`
+}
+
+// InspectResponse is returned by GET /v1/inspect.
+type InspectResponse struct {
+	SchemaVersion int                `json:"schema_version"`
+	Meta          Meta               `json:"meta"`
+	Generation    int                `json:"generation"`
+	ChildPID      int                `json:"child_pid"`
+	HostState     string             `json:"host_state"`
+	State         session.State      `json:"state"`
+	Staged        *session.ChangeSet `json:"staged,omitempty"`
+	StagedHash    string             `json:"staged_hash,omitempty"`
+	Effective     InspectPolicy      `json:"effective"`
+	Available     InspectAvailable   `json:"available"`
+}
+
+// StageRequest is accepted by POST /v1/stage in either wrapped form
+// ({"change_set": {...}, "open_modal": true}) or flat ChangeSet form
+// ({"with_caps": [...], "open_modal": true}).
+type StageRequest struct {
+	ChangeSet session.ChangeSet `json:"change_set"`
+	OpenModal bool              `json:"open_modal,omitempty"`
+}
+
+// UnmarshalJSON decodes either wrapped {"change_set": ...} or flat ChangeSet JSON
+// with optional top-level "open_modal".
+func (r *StageRequest) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if _, wrapped := raw["change_set"]; wrapped {
+		type wrappedStage struct {
+			ChangeSet session.ChangeSet `json:"change_set"`
+			OpenModal bool              `json:"open_modal,omitempty"`
+		}
+		var ws wrappedStage
+		if err := decodeStrictJSON(data, &ws); err != nil {
+			return err
+		}
+		r.ChangeSet = ws.ChangeSet
+		r.OpenModal = ws.OpenModal
+		return nil
+	}
+
+	type flatStage struct {
+		session.ChangeSet
+		OpenModal bool `json:"open_modal,omitempty"`
+	}
+	var fs flatStage
+	if err := decodeStrictJSON(data, &fs); err != nil {
+		return err
+	}
+	r.ChangeSet = fs.ChangeSet
+	r.OpenModal = fs.OpenModal
+	return nil
+}
+
+// StageResponse is returned by POST /v1/stage.
+type StageResponse struct {
+	SchemaVersion int               `json:"schema_version"`
+	PID           int               `json:"pid"`
+	Staged        session.ChangeSet `json:"staged"`
+	ChangeSetHash string            `json:"change_set_hash"`
+	ModalOpened   bool              `json:"modal_opened,omitempty"`
+}
+
+// ApplyRequest represents the wrapped payload form for POST /v1/apply.
+type ApplyRequest struct {
+	ChangeSet          *session.ChangeSet `json:"change_set,omitempty"`
+	ChangeSetHash      string             `json:"change_set_hash,omitempty"`
+	ExpectedStagedHash string             `json:"expected_staged_hash,omitempty"`
+	HMAC               string             `json:"hmac,omitempty"`
+}
+
+type expectedStagedHashCtxKey struct{}
+
+// WithExpectedStagedHash attaches the expected server staged ChangeSet hash to
+// ctx so Controller.Apply can reject apply requests when staging changed after
+// the caller inspected it.
+func WithExpectedStagedHash(ctx context.Context, hash string) context.Context {
+	if hash == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, expectedStagedHashCtxKey{}, hash)
+}
+
+// ExpectedStagedHashFromContext returns the expected staged ChangeSet hash
+// attached by WithExpectedStagedHash, or "".
+func ExpectedStagedHashFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(expectedStagedHashCtxKey{}).(string)
+	return v
+}
+
+// ApplyResponse is returned by POST /v1/apply.
+type ApplyResponse struct {
+	SchemaVersion int           `json:"schema_version"`
+	PID           int           `json:"pid"`
+	Generation    int           `json:"generation"`
+	ChildPID      int           `json:"child_pid"`
+	ChangeSetHash string        `json:"change_set_hash"`
+	State         session.State `json:"state"`
+}
+
+// DiscardResponse is returned by POST /v1/discard.
+type DiscardResponse struct {
+	SchemaVersion int  `json:"schema_version"`
+	PID           int  `json:"pid"`
+	Discarded     bool `json:"discarded"`
+}
+
+// ErrorResponse is the JSON error payload returned by the control server.
+type ErrorResponse struct {
+	SchemaVersion int    `json:"schema_version"`
+	Error         string `json:"error"`
+	Code          string `json:"code,omitempty"`
+}
+
+// APIError is a typed HTTP error returned by Controller implementations and Client calls.
+type APIError struct {
+	StatusCode int
+	Code       string
+	Message    string
+}
+
+func (e *APIError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("sessionctl: HTTP %d (%s): %s", e.StatusCode, e.Code, e.Message)
+	}
+	return fmt.Sprintf("sessionctl: HTTP %d: %s", e.StatusCode, e.Message)
+}
+
+func decodeStrictJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if dec.More() {
+		return errors.New("trailing JSON data")
+	}
+	return nil
+}

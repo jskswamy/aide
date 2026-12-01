@@ -18,7 +18,9 @@ func piManagedApply(t *testing.T, cmd *exec.Cmd, policy Policy, _ string) {
 		}
 		t.Fatalf("Seatbelt preflight: %v %s", err, out)
 	}
-	if err := NewSandbox().Apply(cmd, policy, policy.RuntimeDir); err != nil {
+	res, err := NewSandbox().Apply(cmd, policy, policy.RuntimeDir)
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = res.Close() })
 }

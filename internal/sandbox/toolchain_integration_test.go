@@ -28,8 +28,10 @@ func TestNixGuard_StatNix(t *testing.T) {
 	cmd.Env = os.Environ()
 
 	s := NewSandbox()
-	if err := s.Apply(cmd, policy, runtimeDir); err != nil {
+	if res, err := s.Apply(cmd, policy, runtimeDir); err != nil {
 		t.Fatalf("Apply failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -51,8 +53,10 @@ func TestNixGuard_StatRunCurrentSystem(t *testing.T) {
 	cmd.Env = os.Environ()
 
 	s := NewSandbox()
-	if err := s.Apply(cmd, policy, runtimeDir); err != nil {
+	if res, err := s.Apply(cmd, policy, runtimeDir); err != nil {
 		t.Fatalf("Apply failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -79,8 +83,10 @@ func TestNixGuard_GoToolchain(t *testing.T) {
 	cmd.Env = os.Environ()
 
 	s := NewSandbox()
-	if err := s.Apply(cmd, policy, runtimeDir); err != nil {
+	if res, err := s.Apply(cmd, policy, runtimeDir); err != nil {
 		t.Fatalf("Apply failed: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	output, err := cmd.CombinedOutput()

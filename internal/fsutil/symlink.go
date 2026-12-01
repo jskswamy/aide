@@ -81,17 +81,5 @@ func IsSymlinkCycle(err error) bool {
 // cleaned lexically first, so "link/../x" means "x", not the parent of
 // link's target.
 func ResolveNearest(path string) string {
-	path = filepath.Clean(path)
-	tail := ""
-	for cur := path; ; {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Join(resolved, tail)
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return path
-		}
-		tail = filepath.Join(filepath.Base(cur), tail)
-		cur = parent
-	}
+	return seatbelt.ResolveNearest(path)
 }

@@ -195,10 +195,11 @@ func TestDarwinSandbox_Apply_RewritesCmd(t *testing.T) {
 	}
 
 	s := &darwinSandbox{}
-	err := s.Apply(cmd, policy, runtimeDir)
+	res, err := s.Apply(cmd, policy, runtimeDir)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	defer func() { _ = res.Close() }()
 
 	if cmd.Path != "/usr/bin/sandbox-exec" {
 		t.Errorf("expected cmd.Path=/usr/bin/sandbox-exec, got %q", cmd.Path)
@@ -239,6 +240,48 @@ func TestDarwinSandbox_Apply_RewritesCmd(t *testing.T) {
 	}
 	if !strings.Contains(string(content), "(deny default)") {
 		t.Error("profile file should contain (deny default)")
+	}
+}
+
+func TestDarwinSandbox_Apply_RecreatesMissingDirAndRefusesSymlink(t *testing.T) {
+	missingDir := filepath.Join(t.TempDir(), "aide-deleted")
+	cmd := exec.Command("/usr/bin/echo", "hi")
+	policy := Policy{
+		Guards:          guards.DefaultGuardNames(),
+		Network:         NetworkNone,
+		AllowSubprocess: true,
+	}
+
+	s := &darwinSandbox{}
+	res, err := s.Apply(cmd, policy, missingDir)
+	if err != nil {
+		t.Fatalf("Apply() on missing runtimeDir failed: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	profilePath := filepath.Join(missingDir, "sandbox.sb")
+	info, err := os.Stat(profilePath)
+	if err != nil {
+		t.Fatalf("expected sandbox.sb to be written in recreated dir: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("sandbox.sb perm = %04o, want 0600", info.Mode().Perm())
+	}
+	// Verify atomic rename left no leftover temp files.
+	entries, err := os.ReadDir(missingDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "sandbox.sb" {
+		t.Fatalf("unexpected entries in %s: %v (err=%v)", missingDir, entries, err)
+	}
+
+	// Verify symlink dir is rejected.
+	realDir := t.TempDir()
+	symlinkDir := filepath.Join(t.TempDir(), "aide-symlink")
+	if err := os.Symlink(realDir, symlinkDir); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	cmd2 := exec.Command("/usr/bin/echo", "hi")
+	if _, err := s.Apply(cmd2, policy, symlinkDir); err == nil {
+		t.Fatal("expected Apply() to reject symlink runtimeDir")
 	}
 }
 
@@ -564,10 +607,11 @@ func TestDarwinSandbox_Apply_CleanEnv(t *testing.T) {
 	}
 
 	s := &darwinSandbox{}
-	err := s.Apply(cmd, policy, runtimeDir)
+	res, err := s.Apply(cmd, policy, runtimeDir)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	defer func() { _ = res.Close() }()
 
 	// Should keep essential vars but not secrets
 	envMap := make(map[string]string)
@@ -679,5 +723,45 @@ func TestPlatformIsolationTier_ReturnsValidTier(t *testing.T) {
 	}
 	if info.Backend != BackendSeatbelt {
 		t.Errorf("Backend = %q, want %q", info.Backend, BackendSeatbelt)
+	}
+}
+
+func TestSeatbeltProfile_AideControlAndMultiplexerCompilesSBPL(t *testing.T) {
+	home := t.TempDir()
+	clientDir := filepath.Join(home, ".local", "state", "herdr", "client")
+	if err := os.MkdirAll(clientDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	policy := DefaultPolicy(Paths{
+		ProjectRoot:  t.TempDir(),
+		MainWorktree: t.TempDir(),
+		RuntimeDir:   t.TempDir(),
+		TempDir:      "/tmp",
+		HomeDir:      home,
+	}, nil)
+	policy.ExtraWritable = []string{clientDir}
+	policy.AllowedMultiplexers = []string{"tmux"}
+	policy.MuxDenied = []string{"/var/run/custom-rex.sock"}
+
+	profile, err := generateSeatbeltProfile(policy)
+	if err != nil {
+		t.Fatalf("generateSeatbeltProfile: %v", err)
+	}
+	if !strings.Contains(profile, "aide-control") || !strings.Contains(profile, "multiplexer") {
+		t.Errorf("profile missing aide-control or multiplexer section")
+	}
+	if !strings.Contains(profile, "require-not") || !strings.Contains(profile, `(subpath "`+clientDir+`")`) {
+		t.Errorf("profile missing bivouac herdr/client exemption:\n%s", profile)
+	}
+	if strings.Contains(profile, "/.local/share/aide") && strings.Contains(profile, `(allow file-read* file-write*`+"\n    "+`(subpath "`+filepath.Join(home, ".local/share/aide")) {
+		t.Errorf("profile must not grant write to .local/share/aide")
+	}
+
+	// Verify SBPL syntax compiles cleanly via sandbox-exec (exit 65 = compile error).
+	cmd := exec.Command("/usr/bin/sandbox-exec", "-p", profile, "/usr/bin/true")
+	if out, runErr := cmd.CombinedOutput(); runErr != nil {
+		if strings.Contains(string(out), "unbound variable") || strings.Contains(string(out), "Backtrace") || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 65) {
+			t.Fatalf("SBPL compile error: %v\n%s", runErr, out)
+		}
 	}
 }

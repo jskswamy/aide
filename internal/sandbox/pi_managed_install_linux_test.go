@@ -36,9 +36,11 @@ func piManagedApply(t *testing.T, cmd *exec.Cmd, policy Policy, backend string) 
 		if !caps.LandlockEnabled || caps.LandlockABI < 4 {
 			t.Skip("managed Pi integration requires Landlock ABI >=4")
 		}
-		if err := s.applyLandlock(cmd, policy, policy.RuntimeDir); err != nil {
+		res, err := s.applyLandlock(cmd, policy, policy.RuntimeDir)
+		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = res.Close() })
 		// exec.Cmd remaps ExtraFiles to fd 3; the normal launcher instead uses raw exec.
 		args := append([]string{cmd.Path, "__pi-managed-landlock"}, cmd.Args[4:]...)
 		cmd.Args = args
@@ -48,9 +50,11 @@ func piManagedApply(t *testing.T, cmd *exec.Cmd, policy Policy, backend string) 
 		if err != nil {
 			t.Skip("bubblewrap unavailable")
 		}
-		if err := s.applyBwrap(cmd, policy, binary); err != nil {
+		res, err := s.applyBwrap(cmd, policy, binary)
+		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = res.Close() })
 		if !policy.AllowSubprocess {
 			// The seccomp memfd is also remapped by exec.Cmd rather than raw exec.
 			for i, arg := range cmd.Args {

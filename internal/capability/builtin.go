@@ -344,6 +344,74 @@ func init() {
 			},
 		},
 
+		// Multiplexers — explicit opt-in only (not auto-detected). Dynamic
+		// socket and state paths are resolved at launch by sandbox.AddDynamicPathsWithEnv.
+		"rex": {
+			Name:        "rex",
+			Description: "Rex multiplexer socket and control environment (explicit opt-in; permits out-of-sandbox command execution)",
+			EnvAllow: []string{
+				"REX_SERVER",
+				"REX_BLOCK",
+				"REX_BIN_DIR",
+				"REX_PANE",
+				"REX_SESSION",
+				"REX_TAB",
+			},
+		},
+		"herdr": {
+			Name:        "herdr",
+			Description: "Herdr multiplexer socket, state dir, and control environment (explicit opt-in; permits out-of-sandbox command execution)",
+			EnvAllow: []string{
+				"HERDR_ENV",
+				"HERDR_PANE",
+				"HERDR_PANE_ID",
+				"HERDR_SOCKET_PATH",
+				"HERDR_CONFIG_PATH",
+				"HERDR_WORKSPACE_ID",
+				"HERDR_TAB_ID",
+			},
+		},
+		"tmux": {
+			Name:        "tmux",
+			Description: "tmux multiplexer socket and control environment (explicit opt-in; permits out-of-sandbox command execution)",
+			EnvAllow: []string{
+				"TMUX",
+				"TMUX_PANE",
+				"TMUX_TMPDIR",
+			},
+		},
+		"wezterm": {
+			Name:        "wezterm",
+			Description: "WezTerm multiplexer socket and control environment (explicit opt-in; permits out-of-sandbox command execution)",
+			EnvAllow: []string{
+				"WEZTERM_UNIX_SOCKET",
+				"WEZTERM_PANE",
+				"WEZTERM_EXECUTABLE",
+				"WEZTERM_CONFIG_FILE",
+				"WEZTERM_CONFIG_DIR",
+			},
+		},
+		"zellij": {
+			Name:        "zellij",
+			Description: "Zellij multiplexer socket and control environment (explicit opt-in; permits out-of-sandbox command execution)",
+			EnvAllow: []string{
+				"ZELLIJ",
+				"ZELLIJ_SESSION_NAME",
+				"ZELLIJ_PANE_ID",
+				"ZELLIJ_SOCKET_DIR",
+			},
+		},
+		"kitty": {
+			Name:        "kitty",
+			Description: "Kitty remote-control socket and control environment (explicit opt-in; permits out-of-sandbox command execution)",
+			EnvAllow: []string{
+				"KITTY_LISTEN_ON",
+				"KITTY_WINDOW_ID",
+				"KITTY_PUBLIC_KEY",
+				"KITTY_PID",
+			},
+		},
+
 		// Network
 		"network": {
 			Name:        "network",

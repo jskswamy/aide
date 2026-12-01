@@ -141,4 +141,12 @@ func TestPathPrimitives(t *testing.T) {
 	if !changed || !underHome || resolved != realDir {
 		t.Errorf("ResolveWidening = (%q, %v, %v), want (%q, true, true)", resolved, changed, underHome, realDir)
 	}
+
+	missingUnderLink := filepath.Join(linkDir, "sub", "missing.yaml")
+	if got := ResolveNearest(missingUnderLink); got != filepath.Join(realDir, "sub", "missing.yaml") {
+		t.Errorf("ResolveNearest(%q) = %q, want %q", missingUnderLink, got, filepath.Join(realDir, "sub", "missing.yaml"))
+	}
+	if got := ResolveNearest("/nonexistent/root/missing.yaml"); got != "/nonexistent/root/missing.yaml" {
+		t.Errorf("ResolveNearest(nonexistent) = %q", got)
+	}
 }

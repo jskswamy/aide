@@ -1,6 +1,7 @@
 package capability
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -79,5 +80,31 @@ func TestCompositionWarnings_CredentialWithoutNetwork(t *testing.T) {
 	warnings := CompositionWarnings(caps)
 	if len(warnings) != 0 {
 		t.Errorf("expected no warnings when no network unguards, got %v", warnings)
+	}
+}
+
+func TestCompositionWarnings_MultiplexersAndBivouac(t *testing.T) {
+	for _, mux := range []string{"rex", "herdr", "tmux", "wezterm", "zellij", "kitty"} {
+		warnings := CompositionWarnings([]ResolvedCapability{
+			{Name: "custom-" + mux, Sources: []string{"custom-" + mux, mux}},
+		})
+		if len(warnings) != 1 || !strings.Contains(warnings[0], mux) || !strings.Contains(warnings[0], "outside the sandbox") {
+			t.Errorf("CompositionWarnings(%s) = %v, want out-of-sandbox warning", mux, warnings)
+		}
+	}
+
+	bivOnly := CompositionWarnings([]ResolvedCapability{
+		{Name: "bivouac", Sources: []string{"bivouac"}},
+	})
+	if len(bivOnly) != 1 || !strings.Contains(bivOnly[0], ".local/state/herdr/client") || !strings.Contains(bivOnly[0], "--with herdr") {
+		t.Errorf("CompositionWarnings(bivouac only) = %v", bivOnly)
+	}
+
+	bivWithHerdr := CompositionWarnings([]ResolvedCapability{
+		{Name: "bivouac", Sources: []string{"bivouac"}},
+		{Name: "herdr", Sources: []string{"herdr"}},
+	})
+	if len(bivWithHerdr) != 2 {
+		t.Errorf("CompositionWarnings(bivouac+herdr) = %v, want 2 warnings", bivWithHerdr)
 	}
 }

@@ -35,14 +35,14 @@ func NewSandbox() Sandbox {
 // Landlock is preferred; bubblewrap is used as a fallback when Landlock is
 // absent. Returns an error when the policy requires enforcement that the
 // available backend cannot honour.
-func (l *LinuxSandbox) Apply(cmd *exec.Cmd, policy Policy, runtimeDir string) error {
+func (l *LinuxSandbox) Apply(cmd *exec.Cmd, policy Policy, runtimeDir string) (ApplyResult, error) {
 	caps := DetectKernelCapabilities()
 	tier := ComputeIsolationTier(caps, policy)
 	l.lastTier = &tier
 
 	if tier.Tier == TierUnavailable {
 		fmt.Fprintf(os.Stderr, "aide: warning: OS-level sandboxing unavailable: %s\n", tier.Reason)
-		return nil
+		return ApplyResult{}, nil
 	}
 
 	// Dispatch on the backend ComputeIsolationTier selected, not on raw
@@ -57,13 +57,13 @@ func (l *LinuxSandbox) Apply(cmd *exec.Cmd, policy Policy, runtimeDir string) er
 			if hasPortRules {
 				remedy = "upgrade to kernel ≥ 6.7 (Landlock ABI 4) or remove port rules"
 			}
-			return fmt.Errorf("sandbox: %s; %s", tier.Reason, remedy)
+			return ApplyResult{}, fmt.Errorf("sandbox: %s; %s", tier.Reason, remedy)
 		}
 		return l.applyLandlock(cmd, policy, runtimeDir)
 	case BackendBwrap:
 		bwrapPath, err := exec.LookPath("bwrap")
 		if err != nil {
-			return fmt.Errorf("sandbox: tier selected bubblewrap but `bwrap` not found on PATH: %w", err)
+			return ApplyResult{}, fmt.Errorf("sandbox: tier selected bubblewrap but `bwrap` not found on PATH: %w", err)
 		}
 		if tier.Tier == TierDegraded {
 			fmt.Fprintf(os.Stderr, "aide: warning: sandbox degraded: %s\n", tier.Reason)
@@ -76,7 +76,7 @@ func (l *LinuxSandbox) Apply(cmd *exec.Cmd, policy Policy, runtimeDir string) er
 		// new Backend constant that was added without a matching case here.
 		// Fail closed: refuse to run the agent rather than silently launching
 		// it unsandboxed with a misleading "no Landlock and no bwrap" message.
-		return fmt.Errorf("sandbox: unsupported backend %q for tier %q", tier.Backend, tier.Tier)
+		return ApplyResult{}, fmt.Errorf("sandbox: unsupported backend %q for tier %q", tier.Backend, tier.Tier)
 	}
 }
 
@@ -106,6 +106,9 @@ var linuxSystemReadable = []string{
 	"/etc/group",
 	"/etc/localtime",
 	"/etc/timezone",
+	// systemd-resolved DNS stub target (/etc/resolv.conf often symlinks here);
+	// narrowed from blanket /run so /run/user/<uid>/ multiplexer sockets stay hidden.
+	"/run/systemd/resolve",
 	// /nix/store and Linuxbrew's prefix hold the real binaries that /usr/bin
 	// symlinks resolve to on Nix(OS) and Linuxbrew hosts. Stat-probed at use
 	// time, so non-Nix / non-Linuxbrew hosts pay nothing.
@@ -115,12 +118,12 @@ var linuxSystemReadable = []string{
 
 // /dev/pts and /dev/shm are listed even though /dev is present because
 // Landlock evaluates rules per mount point and these are typically separate
-// devpts/tmpfs mounts.
+// devpts/tmpfs mounts. Blanket /run is intentionally excluded so /run/user/<uid>/
+// multiplexer and session sockets are never exposed by default.
 var linuxSystemWritable = []string{
 	"/dev",
 	"/dev/pts",
 	"/dev/shm",
-	"/run",
 }
 
 func linuxGrantedPaths(policy Policy) GrantedPathSet {
@@ -181,14 +184,36 @@ func linuxLandlockGrantedPaths(policy Policy) GrantedPathSet {
 	return gps
 }
 
-// landlockUnenforcedDenies returns the denied paths that sit inside a
-// writable grant. Landlock cannot block them, and splitting a writable
-// directory would stop the agent creating files in it.
+func isSameOrDescendant(p, ancestor string) bool {
+	if p == ancestor {
+		return true
+	}
+	if ancestor == "/" {
+		return strings.HasPrefix(p, "/")
+	}
+	return strings.HasPrefix(p, strings.TrimSuffix(ancestor, "/")+"/")
+}
+
+func isStrictDescendant(p, ancestor string) bool {
+	return p != ancestor && isSameOrDescendant(p, ancestor)
+}
+
+// landlockUnenforcedDenies returns the denied and write-denied paths that sit
+// inside or equal a writable grant. Landlock cannot block them, and splitting a
+// writable directory would stop the agent creating files in it.
 func landlockUnenforcedDenies(gps GrantedPathSet) map[string]string {
 	out := map[string]string{}
 	for _, d := range gps.Denied {
 		for _, w := range gps.Writable {
-			if strings.HasPrefix(d, w+"/") {
+			if isSameOrDescendant(d, w) {
+				out[d] = w
+				break
+			}
+		}
+	}
+	for _, d := range gps.WriteDenied {
+		for _, w := range gps.Writable {
+			if isSameOrDescendant(d, w) {
 				out[d] = w
 				break
 			}
@@ -206,48 +231,54 @@ func landlockUnenforcedDenies(gps GrantedPathSet) map[string]string {
 // guards to fall back to HOME-based defaults and their actual paths are
 // absent from the Landlock allow-list, silently denying agent reads.
 type landlockPolicyJSON struct {
-	Guards          []string                            `json:"Guards,omitempty"`
-	CustomGuards    map[string]guards.CustomGuardConfig `json:"CustomGuards,omitempty"`
-	HomeDir         string                              `json:"HomeDir,omitempty"`
-	Env             []string                            `json:"Env,omitempty"`
-	ProjectRoot     string                              `json:"ProjectRoot,omitempty"`
-	RuntimeDir      string                              `json:"RuntimeDir,omitempty"`
-	TempDir         string                              `json:"TempDir,omitempty"`
-	Network         NetworkMode                         `json:"Network,omitempty"`
-	AllowPorts      []int                               `json:"AllowPorts,omitempty"`
-	DenyPorts       []int                               `json:"DenyPorts,omitempty"`
-	SSHPorts        []int                               `json:"SSHPorts,omitempty"`
-	ExtraDenied     []string                            `json:"ExtraDenied,omitempty"`
-	ExtraWritable   []string                            `json:"ExtraWritable,omitempty"`
-	ExtraReadable   []string                            `json:"ExtraReadable,omitempty"`
-	ExtraAllow      []string                            `json:"ExtraAllow,omitempty"`
-	AllowSubprocess bool                                `json:"AllowSubprocess"`
-	CleanEnv        bool                                `json:"CleanEnv"`
-	EnvAllow        []string                            `json:"EnvAllow,omitempty"`
-	AgentReadable   []string                            `json:"AgentReadable,omitempty"`
-	AgentWritable   []string                            `json:"AgentWritable,omitempty"`
+	Guards              []string                            `json:"Guards,omitempty"`
+	CustomGuards        map[string]guards.CustomGuardConfig `json:"CustomGuards,omitempty"`
+	HomeDir             string                              `json:"HomeDir,omitempty"`
+	Env                 []string                            `json:"Env,omitempty"`
+	ProjectRoot         string                              `json:"ProjectRoot,omitempty"`
+	MainWorktree        string                              `json:"MainWorktree,omitempty"`
+	RuntimeDir          string                              `json:"RuntimeDir,omitempty"`
+	TempDir             string                              `json:"TempDir,omitempty"`
+	Network             NetworkMode                         `json:"Network,omitempty"`
+	AllowPorts          []int                               `json:"AllowPorts,omitempty"`
+	DenyPorts           []int                               `json:"DenyPorts,omitempty"`
+	SSHPorts            []int                               `json:"SSHPorts,omitempty"`
+	ExtraDenied         []string                            `json:"ExtraDenied,omitempty"`
+	ExtraWritable       []string                            `json:"ExtraWritable,omitempty"`
+	ExtraReadable       []string                            `json:"ExtraReadable,omitempty"`
+	ExtraAllow          []string                            `json:"ExtraAllow,omitempty"`
+	AllowedMultiplexers []string                            `json:"AllowedMultiplexers,omitempty"`
+	MuxDenied           []string                            `json:"MuxDenied,omitempty"`
+	AllowSubprocess     bool                                `json:"AllowSubprocess"`
+	CleanEnv            bool                                `json:"CleanEnv"`
+	EnvAllow            []string                            `json:"EnvAllow,omitempty"`
+	AgentReadable       []string                            `json:"AgentReadable,omitempty"`
+	AgentWritable       []string                            `json:"AgentWritable,omitempty"`
 }
 
 func policyToJSON(p Policy) (landlockPolicyJSON, error) {
 	j := landlockPolicyJSON{
-		Guards:          p.Guards,
-		CustomGuards:    p.CustomGuards,
-		HomeDir:         p.HomeDir,
-		Env:             p.Env,
-		ProjectRoot:     p.ProjectRoot,
-		RuntimeDir:      p.RuntimeDir,
-		TempDir:         p.TempDir,
-		Network:         p.Network,
-		AllowPorts:      p.AllowPorts,
-		DenyPorts:       p.DenyPorts,
-		SSHPorts:        p.SSHPorts,
-		ExtraDenied:     p.ExtraDenied,
-		ExtraWritable:   p.ExtraWritable,
-		ExtraReadable:   p.ExtraReadable,
-		ExtraAllow:      p.ExtraAllow,
-		AllowSubprocess: p.AllowSubprocess,
-		CleanEnv:        p.CleanEnv,
-		EnvAllow:        p.EnvAllow,
+		Guards:              p.Guards,
+		CustomGuards:        p.CustomGuards,
+		HomeDir:             p.HomeDir,
+		Env:                 p.Env,
+		ProjectRoot:         p.ProjectRoot,
+		MainWorktree:        p.MainWorktree,
+		RuntimeDir:          p.RuntimeDir,
+		TempDir:             p.TempDir,
+		Network:             p.Network,
+		AllowPorts:          p.AllowPorts,
+		DenyPorts:           p.DenyPorts,
+		SSHPorts:            p.SSHPorts,
+		ExtraDenied:         p.ExtraDenied,
+		ExtraWritable:       p.ExtraWritable,
+		ExtraReadable:       p.ExtraReadable,
+		ExtraAllow:          p.ExtraAllow,
+		AllowedMultiplexers: p.AllowedMultiplexers,
+		MuxDenied:           p.MuxDenied,
+		AllowSubprocess:     p.AllowSubprocess,
+		CleanEnv:            p.CleanEnv,
+		EnvAllow:            p.EnvAllow,
 	}
 	if p.AgentModule != nil {
 		// Re-evaluate the module so we can serialise its per-platform path
@@ -278,61 +309,61 @@ func policyToJSON(p Policy) (landlockPolicyJSON, error) {
 // enforcement); AgentReadable / AgentWritable are folded into the policy's
 // extra-readable / extra-writable lists.
 func policyFromJSON(j landlockPolicyJSON) Policy {
-	extraWritable := append([]string{}, j.ExtraWritable...)
-	extraWritable = append(extraWritable, j.AgentWritable...)
 	extraReadable := append([]string{}, j.ExtraReadable...)
 	extraReadable = append(extraReadable, j.AgentReadable...)
 	return Policy{
-		Guards:          j.Guards,
-		CustomGuards:    j.CustomGuards,
-		HomeDir:         j.HomeDir,
-		Env:             j.Env,
-		ProjectRoot:     j.ProjectRoot,
-		RuntimeDir:      j.RuntimeDir,
-		TempDir:         j.TempDir,
-		Network:         j.Network,
-		AllowPorts:      j.AllowPorts,
-		DenyPorts:       j.DenyPorts,
-		SSHPorts:        j.SSHPorts,
-		ExtraDenied:     j.ExtraDenied,
-		ExtraWritable:   extraWritable,
-		ExtraReadable:   extraReadable,
-		ExtraAllow:      j.ExtraAllow,
-		AllowSubprocess: j.AllowSubprocess,
-		CleanEnv:        j.CleanEnv,
-		EnvAllow:        j.EnvAllow,
+		Guards:              j.Guards,
+		CustomGuards:        j.CustomGuards,
+		HomeDir:             j.HomeDir,
+		Env:                 j.Env,
+		ProjectRoot:         j.ProjectRoot,
+		MainWorktree:        j.MainWorktree,
+		RuntimeDir:          j.RuntimeDir,
+		TempDir:             j.TempDir,
+		Network:             j.Network,
+		AllowPorts:          j.AllowPorts,
+		DenyPorts:           j.DenyPorts,
+		SSHPorts:            j.SSHPorts,
+		ExtraDenied:         j.ExtraDenied,
+		ExtraWritable:       append([]string{}, j.ExtraWritable...),
+		ExtraReadable:       extraReadable,
+		ExtraAllow:          j.ExtraAllow,
+		AllowedMultiplexers: j.AllowedMultiplexers,
+		MuxDenied:           j.MuxDenied,
+		AllowSubprocess:     j.AllowSubprocess,
+		CleanEnv:            j.CleanEnv,
+		EnvAllow:            j.EnvAllow,
+		agentWritable:       append([]string{}, j.AgentWritable...),
 	}
 }
 
 // applyLandlock re-execs aide with __sandbox-apply (Landlock can only restrict
 // the calling process; the re-exec target self-applies the filter then execs
 // the agent).
-func (l *LinuxSandbox) applyLandlock(cmd *exec.Cmd, policy Policy, _ string) error {
+func (l *LinuxSandbox) applyLandlock(cmd *exec.Cmd, policy Policy, _ string) (ApplyResult, error) {
 	policyJSON, err := policyToJSON(policy)
 	if err != nil {
-		return fmt.Errorf("build sandbox policy: %w", err)
+		return ApplyResult{}, fmt.Errorf("build sandbox policy: %w", err)
 	}
 	policyBytes, err := json.Marshal(policyJSON)
 	if err != nil {
-		return fmt.Errorf("marshal sandbox policy: %w", err)
+		return ApplyResult{}, fmt.Errorf("marshal sandbox policy: %w", err)
 	}
 
 	policyFD, err := writePolicyToMemfd(policyBytes)
 	if err != nil {
-		return err
+		return ApplyResult{}, err
 	}
 
 	aideBin, err := os.Executable()
 	if err != nil {
 		_ = policyFD.Close()
-		return fmt.Errorf("resolve aide binary: %w", err)
+		return ApplyResult{}, fmt.Errorf("resolve aide binary: %w", err)
 	}
 
-	// Pass the kernel-allocated fd number explicitly in argv. cmd.ExtraFiles
-	// is irrelevant at runtime — the launcher uses raw syscall.Exec which
-	// does not honour it — but we still attach the *os.File there to keep a
-	// Go-level reference alive (preventing the runtime finalizer from closing
-	// the fd before exec) and to give tests a stable introspection handle.
+	// Pass the kernel-allocated fd number explicitly in argv and return policyFD
+	// in ApplyResult so callers keep it alive until exec and can Close() it after
+	// cmd.Start() or on hot restarts.
 	policyFDNum := int(policyFD.Fd())
 	cmd.ExtraFiles = []*os.File{policyFD}
 
@@ -348,7 +379,7 @@ func (l *LinuxSandbox) applyLandlock(cmd *exec.Cmd, policy Policy, _ string) err
 		cmd.Env = filterEnv(cmd.Env, policy)
 	}
 
-	return nil
+	return ApplyResult{ExtraFiles: []*os.File{policyFD}}, nil
 }
 
 // shouldGateNetwork decides whether to enable Landlock network gating.
@@ -393,21 +424,10 @@ func shouldGateNetwork(mode NetworkMode, portPolicy PortPolicyEffective) bool {
 // the fd avoids that collision and is sufficient because the fd number is
 // passed explicitly in argv.
 //
-// CRITICAL — Pinned against GC: os.NewFile installs a runtime finalizer
-// (on its unexported *file inner struct) that calls Close(). Once the
-// launcher extracts cmd.Path/Args/Env and drops the cmd reference, the
-// *os.File becomes unreachable; the finalizer can fire during the
-// allocation-heavy work that follows (banner rendering, signal setup) and
-// silently close fd N. The re-exec child then sees EBADF on read, with the
-// symptom "read landlock-policy: bad file descriptor" appearing only
-// sometimes (whenever GC happens to run in the race window).
-//
-// runtime.SetFinalizer(f, nil) does NOT help here — the finalizer lives on
-// the unexported f.file pointer, not on f itself. The only reliable way to
-// suppress it is to keep the *os.File reachable. We do that by appending
-// it to pinnedSandboxMemfds; the launcher process is short-lived (it
-// syscall.Exec's into the re-exec child shortly after this returns), so
-// the pin is reclaimed by process image replacement and not a real leak.
+// The caller receives the *os.File in ApplyResult.ExtraFiles and MUST keep it
+// reachable across syscall.Exec (e.g. via runtime.KeepAlive / defer Close) so
+// os.NewFile's runtime finalizer does not close the fd prematurely, and close
+// it after child start on supervisor/diagnose paths.
 func writePolicyToMemfd(policyBytes []byte) (*os.File, error) {
 	fd, err := unix.MemfdCreate("landlock-policy", 0)
 	if err != nil {
@@ -422,22 +442,7 @@ func writePolicyToMemfd(policyBytes []byte) (*os.File, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("seek sandbox policy memfd: %w", err)
 	}
-	pinSandboxMemfd(f)
 	return f, nil
-}
-
-// pinnedSandboxMemfds keeps *os.File references alive past the launcher's
-// drop of cmd.ExtraFiles, suppressing the runtime finalizer that would
-// otherwise close the kernel fd before syscall.Exec inherits it. See the
-// CRITICAL comment in writePolicyToMemfd for details.
-//
-// The slice is intentionally append-only and never read from; its purpose is
-// reachability, not retrieval. It is freed by syscall.Exec replacing the
-// process image, or by process exit on error paths.
-var pinnedSandboxMemfds []*os.File
-
-func pinSandboxMemfd(f *os.File) {
-	pinnedSandboxMemfds = append(pinnedSandboxMemfds, f)
 }
 
 // RunSandboxApply is the __sandbox-apply re-exec handler. Runs in the child
@@ -536,22 +541,30 @@ func RunSandboxApply(policyFDStr string, agentCmd []string) error {
 func buildLandlockFSRules(gps GrantedPathSet, execPaths []string) []landlock.Rule {
 	var rules []landlock.Rule
 	for _, p := range gps.Writable {
-		if !pathExists(p) {
+		info, err := os.Stat(p)
+		if err != nil {
 			continue
 		}
-		// WithRefer adds LANDLOCK_ACCESS_FS_REFER, which is required for any
-		// rename or hard-link operation whose source dirfd differs from the
-		// destination dirfd — even within the same writable subtree on the
-		// same filesystem. Without it, the kernel returns synthetic EXDEV.
-		// This breaks ordinary tooling that relies on cross-directory
-		// renames (cargo/rustc rmeta staging, npm/pnpm pack, git temp-rename
-		// commits, atomic-write-via-tempfile patterns), so we grant REFER on
-		// every writable directory rule. REFER is safe to grant: the kernel
-		// still verifies that the destination's parent has at least the same
-		// access rights as the source's parent, so it cannot be used to
-		// escape the sandbox.
-		rule := landlock.RWDirs(p).WithRefer()
-		// /dev needs ioctl for TIOCGWINSZ/TCGETS on tty devices; RWDirs omits it.
+		var rule landlock.FSRule
+		if info.IsDir() {
+			// WithRefer adds LANDLOCK_ACCESS_FS_REFER, which is required for any
+			// rename or hard-link operation whose source dirfd differs from the
+			// destination dirfd — even within the same writable subtree on the
+			// same filesystem. Without it, the kernel returns synthetic EXDEV.
+			// This breaks ordinary tooling that relies on cross-directory
+			// renames (cargo/rustc rmeta staging, npm/pnpm pack, git temp-rename
+			// commits, atomic-write-via-tempfile patterns), so we grant REFER on
+			// every writable directory rule. REFER is safe to grant: the kernel
+			// still verifies that the destination's parent has at least the same
+			// access rights as the source's parent, so it cannot be used to
+			// escape the sandbox.
+			rule = landlock.RWDirs(p).WithRefer()
+		} else {
+			// Non-directory paths (such as multiplexer Unix sockets) cannot
+			// receive directory access rights under Landlock (EINVAL).
+			rule = landlock.RWFiles(p)
+		}
+		// /dev needs ioctl for TIOCGWINSZ/TCGETS on tty devices; RWDirs/RWFiles omit it.
 		if p == "/dev" || strings.HasPrefix(p, "/dev/") {
 			rule = rule.WithIoctlDev()
 		}
@@ -786,13 +799,23 @@ func (l *LinuxSandbox) GenerateProfile(policy Policy) (string, error) {
 		fmt.Fprintf(&b, "  %s\n", p)
 	}
 
+	var unenforced map[string]string
+	if tier.Backend == BackendLandlock {
+		unenforced = landlockUnenforcedDenies(gps)
+	}
 	if len(denied) > 0 {
 		b.WriteString("\n## Denied paths\n")
-		unenforced := map[string]string{}
-		if tier.Backend == BackendLandlock {
-			unenforced = landlockUnenforcedDenies(gps)
-		}
 		for _, p := range denied {
+			if w, ok := unenforced[p]; ok {
+				fmt.Fprintf(&b, "  %s  # not enforced: Landlock cannot block inside writable %s\n", p, w)
+				continue
+			}
+			fmt.Fprintf(&b, "  %s\n", p)
+		}
+	}
+	if len(gps.WriteDenied) > 0 {
+		b.WriteString("\n## Write-denied paths\n")
+		for _, p := range gps.WriteDenied {
 			if w, ok := unenforced[p]; ok {
 				fmt.Fprintf(&b, "  %s  # not enforced: Landlock cannot block inside writable %s\n", p, w)
 				continue
@@ -833,7 +856,7 @@ func (l *LinuxSandbox) GenerateProfile(policy Policy) (string, error) {
 }
 
 // applyBwrap wraps the command with bubblewrap for filesystem isolation.
-func (l *LinuxSandbox) applyBwrap(cmd *exec.Cmd, policy Policy, bwrapPath string) error {
+func (l *LinuxSandbox) applyBwrap(cmd *exec.Cmd, policy Policy, bwrapPath string) (ApplyResult, error) {
 	var bwrapArgs []string
 
 	gps := linuxGrantedPaths(policy)
@@ -846,43 +869,35 @@ func (l *LinuxSandbox) applyBwrap(cmd *exec.Cmd, policy Policy, bwrapPath string
 	// under /tmp (such as RuntimeDir or temp project roots) are bound on top.
 	// Mirror linuxSystemReadable so the bwrap fallback grants the same
 	// baseline the Landlock backend grants — TLS bundle, NSS resolution,
-	// passwd/group lookup, ld.so cache, /nix/store and Linuxbrew on those
-	// hosts. Without this, Go/Node TLS lookups and getpwuid resolution fail
-	// under bwrap with no equivalent failure under Landlock. --ro-bind-try
-	// silently skips paths absent on this host (e.g. /lib32 on pure-64-bit
-	// distros).
+	// passwd/group lookup, ld.so cache, /run/systemd/resolve, /nix/store and
+	// Linuxbrew on those hosts.
 	for _, p := range linuxSystemReadable {
 		if p == "/proc" {
 			continue // bwrap mounts a fresh procfs via --proc below
 		}
 		bwrapArgs = append(bwrapArgs, "--ro-bind-try", p, p)
 	}
-	// Mirror linuxSystemWritable. bwrap mount-point flags are heterogeneous
-	// per path so this can't be a uniform loop: --dev creates a fresh
-	// minimal devtmpfs with the standard nodes (covers /dev and bwrap's
-	// auto-handled /dev/pts entries), --tmpfs /dev/shm provides the shared-
-	// memory tmpfs that Node V8 heap-snapshot sharing needs (without it
-	// shm_open returns ENOENT and Electron-based agents like Claude Code
-	// CLI crash on startup), and /run is bind-mounted from the host so the
-	// XDG runtime dir, D-Bus session bus socket, and socket-activation
-	// sockets stay reachable. --perms 01777 matches the host /dev/shm
-	// sticky-bit semantics so anything that probes the mode does not see a
-	// surprising value.
+	// Mirror linuxSystemWritable without blanket /run (so /run/user/<uid>/
+	// multiplexer sockets are never exposed by default).
 	bwrapArgs = append(bwrapArgs,
 		"--proc", "/proc",
 		"--dev", "/dev",
 		"--perms", "01777", "--tmpfs", "/dev/shm",
-		"--bind-try", "/run", "/run",
 		"--tmpfs", "/tmp",
 	)
 
 	// Writable paths: --bind-try src src
+	writableSet := make(map[string]bool, len(writable))
 	for _, p := range writable {
+		writableSet[p] = true
 		bwrapArgs = append(bwrapArgs, "--bind-try", p, p)
 	}
 
-	// Readable paths: --ro-bind-try src src
+	// Readable paths: --ro-bind-try src src (skip paths already bound writable).
 	for _, p := range readable {
+		if writableSet[p] {
+			continue
+		}
 		bwrapArgs = append(bwrapArgs, "--ro-bind-try", p, p)
 	}
 
@@ -892,9 +907,87 @@ func (l *LinuxSandbox) applyBwrap(cmd *exec.Cmd, policy Policy, bwrapPath string
 	mounted = append(mounted, linuxSystemWritable...)
 	linkArgs, err := piManagedSymlinkArgs(policy, mounted)
 	if err != nil {
-		return err
+		return ApplyResult{}, err
 	}
 	bwrapArgs = append(bwrapArgs, linkArgs...)
+
+	// Write-denied paths (e.g. <projectRoot>/.aide.yaml, ~/.config/aide,
+	// ~/.local/share/aide):
+	//   - Existing regular files get --ro-bind-try <p> <p>.
+	//   - Symlinks get --ro-bind-try on their resolved target when it exists,
+	//     without creating untracked files in projectRoot; warn when the symlink
+	//     itself lives inside a writable bind (bwrap cannot block unlinking it).
+	//   - Existing directories covered by any writable ancestor (e.g. ExtraWritable
+	//     ~/.config or ~) get --ro-bind-try <p> <p> so the writable parent cannot
+	//     leave aide state writable.
+	// Absent files are NOT created on the host (keeping git status clean; SHA-256
+	// trust verification catches new files).
+	seenWriteDenied := make(map[string]bool, len(gps.WriteDenied))
+	var overlaidWriteDeniedDirs []string
+	coveringWritableAncestor := func(p string) (string, bool) {
+		for _, w := range writable {
+			if isSameOrDescendant(p, w) {
+				return w, true
+			}
+		}
+		return "", false
+	}
+	for _, p := range gps.WriteDenied {
+		linfo, err := os.Lstat(p)
+		if err != nil {
+			continue
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			if anc, ok := coveringWritableAncestor(p); ok {
+				fmt.Fprintf(os.Stderr, "aide: warning: write-denied symlink %s lives inside writable %s; bubblewrap cannot prevent unlink of the symlink\n", p, anc)
+			}
+			target, rerr := filepath.EvalSymlinks(p)
+			if rerr != nil {
+				continue
+			}
+			tinfo, serr := os.Stat(target)
+			if serr != nil {
+				continue
+			}
+			if tinfo.IsDir() {
+				if _, ok := coveringWritableAncestor(target); ok && !seenWriteDenied[target] {
+					seenWriteDenied[target] = true
+					bwrapArgs = append(bwrapArgs, "--ro-bind-try", target, target)
+					overlaidWriteDeniedDirs = append(overlaidWriteDeniedDirs, target)
+				}
+				continue
+			}
+			if !seenWriteDenied[target] {
+				seenWriteDenied[target] = true
+				bwrapArgs = append(bwrapArgs, "--ro-bind-try", target, target)
+			}
+			continue
+		}
+		if linfo.IsDir() {
+			if _, ok := coveringWritableAncestor(p); ok && !seenWriteDenied[p] {
+				seenWriteDenied[p] = true
+				bwrapArgs = append(bwrapArgs, "--ro-bind-try", p, p)
+				overlaidWriteDeniedDirs = append(overlaidWriteDeniedDirs, p)
+			}
+			continue
+		}
+		if !seenWriteDenied[p] {
+			seenWriteDenied[p] = true
+			bwrapArgs = append(bwrapArgs, "--ro-bind-try", p, p)
+		}
+	}
+
+	// Re-bind any writable strict descendant of an overlaid WriteDenied
+	// directory (e.g. agent-vouched ~/.config/aide/claude inside ~/.config/aide)
+	// AFTER WriteDenied overlays and BEFORE Denied overlays and --remount-ro /.
+	for _, w := range writable {
+		for _, wd := range overlaidWriteDeniedDirs {
+			if isStrictDescendant(w, wd) {
+				bwrapArgs = append(bwrapArgs, "--bind-try", w, w)
+				break
+			}
+		}
+	}
 
 	// Denied paths: directories get a fresh empty tmpfs; files get a
 	// /dev/null overlay. The earlier "parent dir restriction handles it"
@@ -955,13 +1048,14 @@ func (l *LinuxSandbox) applyBwrap(cmd *exec.Cmd, policy Policy, bwrapPath string
 	if !policy.AllowSubprocess {
 		memFile, err := noSubprocessSeccompMemfd()
 		if err != nil {
-			return fmt.Errorf("seccomp setup: %w", err)
+			return ApplyResult{}, fmt.Errorf("seccomp setup: %w", err)
 		}
 		// Same exec-boundary problem as the Landlock policy fd: cmd.ExtraFiles
 		// is honoured only by *exec.Cmd.Start(); the launcher uses raw
 		// syscall.Exec to spawn bwrap. The seccomp memfd is created without
 		// MFD_CLOEXEC (see noSubprocessSeccompMemfd) so the kernel-allocated
-		// fd survives exec; pass that fd number explicitly to bwrap.
+		// fd survives exec; pass that fd number explicitly to bwrap and
+		// return it in ApplyResult so callers control its lifetime.
 		seccompFDNum := int(memFile.Fd())
 		cmd.ExtraFiles = []*os.File{memFile}
 		bwrapArgs = append(bwrapArgs, "--seccomp", strconv.Itoa(seccompFDNum))
@@ -979,7 +1073,7 @@ func (l *LinuxSandbox) applyBwrap(cmd *exec.Cmd, policy Policy, bwrapPath string
 		cmd.Env = filterEnv(cmd.Env, policy)
 	}
 
-	return nil
+	return ApplyResult{ExtraFiles: cmd.ExtraFiles}, nil
 }
 
 // pathExists is a stat-only existence probe. Landlock fails at restrict time

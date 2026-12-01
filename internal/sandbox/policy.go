@@ -35,7 +35,7 @@ func PolicyFromConfig(
 	cfg *config.SandboxPolicy,
 	p Paths,
 ) (*Policy, []string, error) {
-	defaults := DefaultPolicy(p, nil)
+	defaults := DefaultPolicy(p, p.Env)
 
 	if cfg == nil {
 		return &defaults, nil, nil
@@ -62,49 +62,52 @@ func PolicyFromConfig(
 		policy.Guards = resolvedGuards
 	}
 
-	// --- ExtraDenied from denied/denied_extra ---
+	// --- ExtraDenied from denied + denied_extra ---
 	if len(cfg.Denied) > 0 {
 		d, err := ResolvePaths(cfg.Denied, templateVars)
 		if err != nil {
 			return nil, nil, err
 		}
 		policy.ExtraDenied = validateAndFilterPaths(d, &warnings)
-	} else if len(cfg.DeniedExtra) > 0 {
+	}
+	if len(cfg.DeniedExtra) > 0 {
 		extra, err := ResolvePaths(cfg.DeniedExtra, templateVars)
 		if err != nil {
 			return nil, nil, err
 		}
-		policy.ExtraDenied = append(policy.ExtraDenied, validateAndFilterPaths(extra, &warnings)...)
+		policy.ExtraDenied = sliceutil.Dedup(append(policy.ExtraDenied, validateAndFilterPaths(extra, &warnings)...))
 	}
 
-	// --- ExtraWritable from writable/writable_extra ---
+	// --- ExtraWritable from writable + writable_extra ---
 	if len(cfg.Writable) > 0 {
 		w, err := ResolvePaths(cfg.Writable, templateVars)
 		if err != nil {
 			return nil, nil, err
 		}
 		policy.ExtraWritable = validateAndFilterPaths(w, &warnings)
-	} else if len(cfg.WritableExtra) > 0 {
+	}
+	if len(cfg.WritableExtra) > 0 {
 		extra, err := ResolvePaths(cfg.WritableExtra, templateVars)
 		if err != nil {
 			return nil, nil, err
 		}
-		policy.ExtraWritable = validateAndFilterPaths(extra, &warnings)
+		policy.ExtraWritable = sliceutil.Dedup(append(policy.ExtraWritable, validateAndFilterPaths(extra, &warnings)...))
 	}
 
-	// --- ExtraReadable from readable/readable_extra ---
+	// --- ExtraReadable from readable + readable_extra ---
 	if len(cfg.Readable) > 0 {
 		r, err := ResolvePaths(cfg.Readable, templateVars)
 		if err != nil {
 			return nil, nil, err
 		}
 		policy.ExtraReadable = validateAndFilterPaths(r, &warnings)
-	} else if len(cfg.ReadableExtra) > 0 {
+	}
+	if len(cfg.ReadableExtra) > 0 {
 		extra, err := ResolvePaths(cfg.ReadableExtra, templateVars)
 		if err != nil {
 			return nil, nil, err
 		}
-		policy.ExtraReadable = validateAndFilterPaths(extra, &warnings)
+		policy.ExtraReadable = sliceutil.Dedup(append(policy.ExtraReadable, validateAndFilterPaths(extra, &warnings)...))
 	}
 
 	if cfg.Network != nil && cfg.Network.Mode != "" {
@@ -131,6 +134,10 @@ func PolicyFromConfig(
 
 	if len(cfg.SSHPorts) > 0 {
 		policy.SSHPorts = cfg.SSHPorts
+	}
+
+	if len(cfg.AllowedMultiplexers) > 0 {
+		policy.AllowedMultiplexers = slices.Clone(cfg.AllowedMultiplexers)
 	}
 
 	return &policy, warnings, nil
@@ -316,19 +323,19 @@ func ValidateSandboxConfigDetailed(cfg *config.SandboxPolicy) *seatbelt.Validati
 		}
 	}
 
-	// Warn if both denied and denied_extra are set (extra is ignored when override is present)
+	// Warn if both denied and denied_extra are set
 	if len(cfg.Denied) > 0 && len(cfg.DeniedExtra) > 0 {
-		result.AddWarning("sandbox: both denied and denied_extra are set; denied_extra is ignored when denied is specified")
+		result.AddWarning("sandbox: both denied and denied_extra are set; denied_extra is appended to denied")
 	}
 
 	// Warn if both writable and writable_extra are set
 	if len(cfg.Writable) > 0 && len(cfg.WritableExtra) > 0 {
-		result.AddWarning("sandbox: both writable and writable_extra are set; writable_extra is ignored when writable is specified")
+		result.AddWarning("sandbox: both writable and writable_extra are set; writable_extra is appended to writable")
 	}
 
 	// Warn if both readable and readable_extra are set
 	if len(cfg.Readable) > 0 && len(cfg.ReadableExtra) > 0 {
-		result.AddWarning("sandbox: both readable and readable_extra are set; readable_extra is ignored when readable is specified")
+		result.AddWarning("sandbox: both readable and readable_extra are set; readable_extra is appended to readable")
 	}
 
 	// Warn if both guards and guards_extra are set

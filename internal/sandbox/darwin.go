@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -25,17 +26,35 @@ type darwinSandbox struct{}
 // Apply generates a Seatbelt .sb profile from the policy, writes it to
 // runtimeDir, and rewrites cmd to invoke the original command through
 // sandbox-exec -f <profile-path>.
-func (d *darwinSandbox) Apply(cmd *exec.Cmd, policy Policy, runtimeDir string) error {
+func (d *darwinSandbox) Apply(cmd *exec.Cmd, policy Policy, runtimeDir string) (ApplyResult, error) {
 	// 1. Generate Seatbelt profile string from policy
 	profile, err := generateSeatbeltProfile(policy)
 	if err != nil {
-		return fmt.Errorf("generating seatbelt profile: %w", err)
+		return ApplyResult{}, fmt.Errorf("generating seatbelt profile: %w", err)
 	}
 
-	// 2. Write profile to runtimeDir
+	// 2. Ensure profile directory exists safely (never a symlink) and write atomically.
+	info, statErr := os.Lstat(runtimeDir)
+	switch {
+	case statErr == nil:
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return ApplyResult{}, fmt.Errorf("writing seatbelt profile: %s is not a real directory", runtimeDir)
+		}
+	case os.IsNotExist(statErr):
+		if mkErr := os.MkdirAll(runtimeDir, 0o700); mkErr != nil {
+			return ApplyResult{}, fmt.Errorf("creating seatbelt profile dir: %w", mkErr)
+		}
+		// #nosec G302 -- 0700 required for owner-only seatbelt profile dir
+		if chErr := os.Chmod(runtimeDir, 0o700); chErr != nil {
+			return ApplyResult{}, fmt.Errorf("setting seatbelt profile dir permissions: %w", chErr)
+		}
+	default:
+		return ApplyResult{}, fmt.Errorf("checking seatbelt profile dir: %w", statErr)
+	}
+
 	profilePath := filepath.Join(runtimeDir, "sandbox.sb")
-	if err := os.WriteFile(profilePath, []byte(profile), 0600); err != nil {
-		return fmt.Errorf("writing seatbelt profile: %w", err)
+	if err := fsutil.AtomicWrite(profilePath, []byte(profile)); err != nil {
+		return ApplyResult{}, fmt.Errorf("writing seatbelt profile: %w", err)
 	}
 
 	// 3. Rewrite cmd to wrap with sandbox-exec
@@ -52,7 +71,7 @@ func (d *darwinSandbox) Apply(cmd *exec.Cmd, policy Policy, runtimeDir string) e
 		cmd.Env = filterEnv(cmd.Env, policy)
 	}
 
-	return nil
+	return ApplyResult{}, nil
 }
 
 // GenerateProfile returns the Seatbelt .sb profile string for the given policy.

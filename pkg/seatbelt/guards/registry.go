@@ -19,6 +19,7 @@ func init() {
 		BaseGuard(),
 		SystemRuntimeGuard(),
 		NetworkGuard(),
+		AideControlGuard(),
 		FilesystemGuard(),
 		GitIntegrationGuard(), // git config parsing (read-only)
 		KeychainGuard(),
@@ -30,6 +31,7 @@ func init() {
 		ProjectSecretsGuard(),
 		DevCredentialsGuard(),
 		AideSecretsGuard(),
+		MultiplexerGuard(),
 	)
 	// opt-in guards (activated via capability EnableGuard)
 	builtinGuards = append(builtinGuards,

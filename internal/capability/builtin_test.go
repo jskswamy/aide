@@ -14,6 +14,7 @@ func TestBuiltins_AllPresent(t *testing.T) {
 		"docker", "k8s", "helm",
 		"terraform", "vault",
 		"ssh", "npm",
+		"rex", "herdr", "tmux", "wezterm", "zellij", "kitty",
 	}
 	for _, name := range expected {
 		if _, ok := Builtins()[name]; !ok {
@@ -23,8 +24,37 @@ func TestBuiltins_AllPresent(t *testing.T) {
 }
 
 func TestBuiltins_Count(t *testing.T) {
-	if len(Builtins()) != 29 {
-		t.Errorf("expected 29 built-in capabilities, got %d", len(Builtins()))
+	if len(Builtins()) != 35 {
+		t.Errorf("expected 35 built-in capabilities, got %d", len(Builtins()))
+	}
+}
+
+func TestBuiltins_MultiplexerOptInOnly(t *testing.T) {
+	bs := Builtins()
+	cases := []struct {
+		name     string
+		wantEnvs []string
+	}{
+		{"rex", []string{"REX_SERVER", "REX_BLOCK", "REX_BIN_DIR"}},
+		{"herdr", []string{"HERDR_ENV", "HERDR_PANE", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_CONFIG_PATH"}},
+		{"tmux", []string{"TMUX", "TMUX_PANE", "TMUX_TMPDIR"}},
+		{"wezterm", []string{"WEZTERM_UNIX_SOCKET", "WEZTERM_PANE"}},
+		{"zellij", []string{"ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID", "ZELLIJ_SOCKET_DIR"}},
+		{"kitty", []string{"KITTY_LISTEN_ON", "KITTY_WINDOW_ID"}},
+	}
+	for _, tc := range cases {
+		c, ok := bs[tc.name]
+		if !ok {
+			t.Fatalf("missing multiplexer capability %q", tc.name)
+		}
+		if len(c.Markers) != 0 {
+			t.Errorf("%s should be explicit opt-in (Markers == nil), got %v", tc.name, c.Markers)
+		}
+		for _, env := range tc.wantEnvs {
+			if !slices.Contains(c.EnvAllow, env) {
+				t.Errorf("%s.EnvAllow = %v, missing %q", tc.name, c.EnvAllow, env)
+			}
+		}
 	}
 }
 

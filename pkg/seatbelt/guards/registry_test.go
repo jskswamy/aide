@@ -8,8 +8,8 @@ import (
 
 func TestRegistry_AllGuards(t *testing.T) {
 	guards := guards.AllGuards()
-	if len(guards) != 12 {
-		t.Errorf("expected 12 guards, got %d", len(guards))
+	if len(guards) != 14 {
+		t.Errorf("expected 14 guards, got %d", len(guards))
 	}
 
 	// Verify each guard has a non-empty name and type.
@@ -40,8 +40,8 @@ func TestRegistry_GuardByName(t *testing.T) {
 
 func TestRegistry_GuardsByType(t *testing.T) {
 	always := guards.ByType("always")
-	if len(always) != 8 {
-		t.Errorf("expected 8 always guards, got %d", len(always))
+	if len(always) != 9 {
+		t.Errorf("expected 9 always guards, got %d", len(always))
 	}
 	for _, g := range always {
 		if g.Type() != "always" {
@@ -50,8 +50,8 @@ func TestRegistry_GuardsByType(t *testing.T) {
 	}
 
 	defaults := guards.ByType("default")
-	if len(defaults) != 3 {
-		t.Errorf("expected 3 default guards, got %d", len(defaults))
+	if len(defaults) != 4 {
+		t.Errorf("expected 4 default guards, got %d", len(defaults))
 	}
 	for _, g := range defaults {
 		if g.Type() != "default" {

@@ -4,13 +4,17 @@ package sandbox
 
 import (
 	"bytes"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/modules"
@@ -83,10 +87,11 @@ func TestLinuxSandbox_ApplyBwrap_BasicArgs(t *testing.T) {
 		t.Skip("bwrap not on PATH")
 	}
 
-	err = s.applyBwrap(cmd, policy, bwrapPath)
+	res, err := s.applyBwrap(cmd, policy, bwrapPath)
 	if err != nil {
 		t.Fatalf("applyBwrap error: %v", err)
 	}
+	t.Cleanup(func() { _ = res.Close() })
 
 	if cmd.Path != bwrapPath {
 		t.Errorf("cmd.Path = %q, want %q", cmd.Path, bwrapPath)
@@ -123,8 +128,10 @@ func TestLinuxSandbox_ApplyBwrap_MirrorsLinuxSystemReadable(t *testing.T) {
 	if err != nil {
 		t.Skip("bwrap not on PATH")
 	}
-	if err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
+	if res, err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
 		t.Fatalf("applyBwrap error: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	args := strings.Join(cmd.Args, " ")
@@ -137,22 +144,16 @@ func TestLinuxSandbox_ApplyBwrap_MirrorsLinuxSystemReadable(t *testing.T) {
 			t.Errorf("bwrap fallback omits %q from system readables; missing %q in: %s", p, want, args)
 		}
 	}
-	for _, want := range []string{"--proc /proc", "--dev /dev", "--tmpfs /tmp"} {
+	for _, want := range []string{"--proc /proc", "--dev /dev", "--tmpfs /tmp", "--ro-bind-try /run/systemd/resolve /run/systemd/resolve"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("bwrap mount-point flag %q missing in: %s", want, args)
 		}
 	}
-	// linuxSystemWritable contains /dev/shm and /run, both critical to
-	// runtime parity with Landlock:
-	//   - /dev/shm tmpfs: V8 heap-snapshot sharing (shm_open) crashes
-	//     Electron/Node agents with ENOENT under bwrap when absent.
-	//   - /run bind: D-Bus session bus socket, XDG_RUNTIME_DIR, socket
-	//     activation. Silent failure under bwrap with no equivalent under
-	//     Landlock.
-	for _, want := range []string{"--tmpfs /dev/shm", "--bind-try /run /run"} {
-		if !strings.Contains(args, want) {
-			t.Errorf("bwrap fallback omits writable system mount %q (mirrors linuxSystemWritable); args: %s", want, args)
-		}
+	if strings.Contains(args, "--bind-try /run /run") {
+		t.Errorf("bwrap fallback must NOT bind-mount blanket /run: %s", args)
+	}
+	if !strings.Contains(args, "--tmpfs /dev/shm") {
+		t.Errorf("bwrap fallback omits writable system mount --tmpfs /dev/shm; args: %s", args)
 	}
 }
 
@@ -187,8 +188,10 @@ func TestLinuxSandbox_ApplyBwrap_MasksDeniedFileWithDevNull(t *testing.T) {
 	if err != nil {
 		t.Skip("bwrap not on PATH")
 	}
-	if err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
+	if res, err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
 		t.Fatalf("applyBwrap error: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	args := strings.Join(cmd.Args, " ")
@@ -230,8 +233,10 @@ func TestLinuxSandbox_ApplyBwrap_RootReadOnlyAndDeniedDirsNotWritable(t *testing
 	if err != nil {
 		t.Skip("bwrap not on PATH")
 	}
-	if err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
+	if res, err := s.applyBwrap(cmd, policy, bwrapPath); err != nil {
 		t.Fatalf("applyBwrap error: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	args := strings.Join(cmd.Args, " ")
@@ -273,10 +278,11 @@ func TestLinuxSandbox_ApplyBwrap_NetworkNone(t *testing.T) {
 		t.Skip("bwrap not on PATH")
 	}
 
-	err = s.applyBwrap(cmd, policy, bwrapPath)
+	res, err := s.applyBwrap(cmd, policy, bwrapPath)
 	if err != nil {
 		t.Fatalf("applyBwrap error: %v", err)
 	}
+	t.Cleanup(func() { _ = res.Close() })
 
 	args := strings.Join(cmd.Args, " ")
 	if !strings.Contains(args, "--unshare-net") {
@@ -297,10 +303,11 @@ func TestLinuxSandbox_ApplyBwrap_NoSubprocess(t *testing.T) {
 		t.Skip("bwrap not on PATH")
 	}
 
-	err = s.applyBwrap(cmd, policy, bwrapPath)
+	res, err := s.applyBwrap(cmd, policy, bwrapPath)
 	if err != nil {
 		t.Fatalf("applyBwrap error: %v", err)
 	}
+	t.Cleanup(func() { _ = res.Close() })
 
 	args := strings.Join(cmd.Args, " ")
 	// Subprocess enforcement is via seccomp (--seccomp <fd>), not --unshare-pid.
@@ -332,10 +339,11 @@ func TestLinuxSandbox_ApplyBwrap_CleanEnv(t *testing.T) {
 		t.Skip("bwrap not on PATH")
 	}
 
-	err = s.applyBwrap(cmd, policy, bwrapPath)
+	res, err := s.applyBwrap(cmd, policy, bwrapPath)
 	if err != nil {
 		t.Fatalf("applyBwrap error: %v", err)
 	}
+	t.Cleanup(func() { _ = res.Close() })
 
 	for _, e := range cmd.Env {
 		if strings.HasPrefix(e, "SECRET_KEY=") {
@@ -365,10 +373,11 @@ func TestLinuxSandbox_Apply_FallsBackGracefully(t *testing.T) {
 	// On systems with bwrap (our devcontainer), it will use bwrap.
 	// On systems with Landlock, it will use Landlock.
 	// Either way, it should not error.
-	err := s.Apply(cmd, policy, runtimeDir)
+	res, err := s.Apply(cmd, policy, runtimeDir)
 	if err != nil {
 		t.Fatalf("Apply should not error: %v", err)
 	}
+	t.Cleanup(func() { _ = res.Close() })
 }
 
 // TestApplyLandlock_NoSubprocess_NoCLONE_NEWPID pins that applyLandlock no
@@ -387,8 +396,10 @@ func TestApplyLandlock_NoSubprocess_NoCLONE_NEWPID(t *testing.T) {
 		AllowSubprocess: false,
 	}
 
-	if err := s.applyLandlock(cmd, policy, runtimeDir); err != nil {
+	if res, err := s.applyLandlock(cmd, policy, runtimeDir); err != nil {
 		t.Fatalf("applyLandlock: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	if cmd.SysProcAttr != nil && (cmd.SysProcAttr.Cloneflags&syscall.CLONE_NEWPID) != 0 {
@@ -490,10 +501,11 @@ func TestLandlock_PortFiltering_RewritesCmd(t *testing.T) {
 	}
 
 	runtimeDir := t.TempDir()
-	err := s.applyLandlock(cmd, policy, runtimeDir)
+	res, err := s.applyLandlock(cmd, policy, runtimeDir)
 	if err != nil {
 		t.Fatalf("applyLandlock error: %v", err)
 	}
+	t.Cleanup(func() { _ = res.Close() })
 
 	policyJSON := readPolicyFromExtraFiles(t, cmd)
 
@@ -523,10 +535,11 @@ func TestLandlock_PortFiltering_DenyPorts(t *testing.T) {
 	}
 
 	runtimeDir := t.TempDir()
-	err := s.applyLandlock(cmd, policy, runtimeDir)
+	res, err := s.applyLandlock(cmd, policy, runtimeDir)
 	if err != nil {
 		t.Fatalf("applyLandlock error: %v", err)
 	}
+	t.Cleanup(func() { _ = res.Close() })
 
 	policyJSON := readPolicyFromExtraFiles(t, cmd)
 	if !strings.Contains(policyJSON, `"DenyPorts":[22,25]`) {
@@ -556,7 +569,8 @@ func TestBwrap_PortFiltering_Warning(t *testing.T) {
 	origStderr := os.Stderr
 	os.Stderr = w
 
-	err = s.applyBwrap(cmd, policy, bwrapPath)
+	var res ApplyResult
+	res, err = s.applyBwrap(cmd, policy, bwrapPath)
 
 	_ = w.Close()
 	os.Stderr = origStderr
@@ -567,6 +581,7 @@ func TestBwrap_PortFiltering_Warning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("applyBwrap error: %v", err)
 	}
+	t.Cleanup(func() { _ = res.Close() })
 
 	stderrOutput := stderrBuf.String()
 	if !strings.Contains(stderrOutput, "Port-level filtering not supported by bwrap") {
@@ -660,13 +675,13 @@ func TestApply_Unavailable_DoesNotMutateCmd(t *testing.T) {
 		Network:     NetworkOutbound,
 	}
 
-	// Arrange
-	err := s.Apply(cmd, policy, runtimeDir)
+	res, err := s.Apply(cmd, policy, runtimeDir)
 
 	// Assert
 	if err != nil {
 		t.Errorf("Apply returned unexpected error: %v", err)
 	}
+	_ = res.Close()
 	if cmd.Path != originalPath {
 		t.Errorf("cmd.Path mutated: got %q, want %q", cmd.Path, originalPath)
 	}
@@ -706,8 +721,10 @@ func TestApply_LandlockDegradedNetworkNone_PrefersBwrap(t *testing.T) {
 		Network:     NetworkNone,
 	}
 
-	if applyErr := s.Apply(cmd, policy, runtimeDir); applyErr != nil {
+	if res, applyErr := s.Apply(cmd, policy, runtimeDir); applyErr != nil {
 		t.Fatalf("Apply returned error: %v (regression: degraded Landlock + bwrap-supported policy must fall back, not error)", applyErr)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 	tier := s.lastTier
 	if tier == nil || tier.Backend != BackendBwrap {
@@ -754,8 +771,10 @@ func TestApply_PolicyJSON_UsesGrantedPathSet(t *testing.T) {
 	s := &LinuxSandbox{}
 	cmd := exec.Command("/usr/bin/echo", "hi")
 
-	if err := s.applyLandlock(cmd, policy, runtimeDir); err != nil {
+	if res, err := s.applyLandlock(cmd, policy, runtimeDir); err != nil {
 		t.Fatalf("applyLandlock error: %v", err)
+	} else {
+		t.Cleanup(func() { _ = res.Close() })
 	}
 
 	content := readPolicyFromExtraFiles(t, cmd)
@@ -1165,11 +1184,324 @@ func TestLinuxSystemReadable_SysfsScope(t *testing.T) {
 
 func TestLandlockUnenforcedDenies(t *testing.T) {
 	gps := GrantedPathSet{
-		Writable: []string{"/proj"},
-		Denied:   []string{"/proj/.git/hooks", "/home/u/.ssh/prod_db"},
+		Writable:    []string{"/proj", "/home/u/.config"},
+		Denied:      []string{"/proj/.git/hooks", "/home/u/.ssh/prod_db", "/home/u/.config/aide/secrets"},
+		WriteDenied: []string{"/home/u/.config/aide", "/proj/.aide.yaml", "/other/.aide.yaml"},
 	}
 	got := landlockUnenforcedDenies(gps)
-	if len(got) != 1 || got["/proj/.git/hooks"] != "/proj" {
-		t.Errorf("landlockUnenforcedDenies() = %v, want only /proj/.git/hooks", got)
+	if len(got) != 4 {
+		t.Fatalf("landlockUnenforcedDenies() = %v, want 4 entries", got)
+	}
+	if got["/proj/.git/hooks"] != "/proj" {
+		t.Errorf("got[/proj/.git/hooks] = %q, want /proj", got["/proj/.git/hooks"])
+	}
+	if got["/home/u/.config/aide/secrets"] != "/home/u/.config" {
+		t.Errorf("got[/home/u/.config/aide/secrets] = %q, want /home/u/.config", got["/home/u/.config/aide/secrets"])
+	}
+	if got["/home/u/.config/aide"] != "/home/u/.config" {
+		t.Errorf("got[/home/u/.config/aide] = %q, want /home/u/.config", got["/home/u/.config/aide"])
+	}
+	if got["/proj/.aide.yaml"] != "/proj" {
+		t.Errorf("got[/proj/.aide.yaml] = %q, want /proj", got["/proj/.aide.yaml"])
+	}
+}
+
+func TestLinuxSystemWritable_ExcludesBlanketRun(t *testing.T) {
+	for _, p := range linuxSystemWritable {
+		if p == "/run" {
+			t.Fatal("linuxSystemWritable must NOT contain blanket /run")
+		}
+	}
+	foundResolve := false
+	for _, p := range linuxSystemReadable {
+		if p == "/run/systemd/resolve" {
+			foundResolve = true
+		}
+	}
+	if !foundResolve {
+		t.Fatal("linuxSystemReadable must contain /run/systemd/resolve")
+	}
+}
+
+func TestLinuxSandbox_ApplyBwrap_WriteDeniedAideYAML(t *testing.T) {
+	bwrapPath, err := exec.LookPath("bwrap")
+	if err != nil {
+		t.Skip("bwrap not on PATH")
+	}
+
+	s := &LinuxSandbox{}
+	t.Run("existing .aide.yaml gets ro-bind-try", func(t *testing.T) {
+		proj := t.TempDir()
+		aideYAML := filepath.Join(proj, ".aide.yaml")
+		if err := os.WriteFile(aideYAML, []byte("agent: claude\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/usr/bin/echo")
+		policy := Policy{
+			Guards:          []string{"aide-control"},
+			ProjectRoot:     proj,
+			HomeDir:         t.TempDir(),
+			Network:         NetworkOutbound,
+			AllowSubprocess: true,
+		}
+		res, err := s.applyBwrap(cmd, policy, bwrapPath)
+		if err != nil {
+			t.Fatalf("applyBwrap: %v", err)
+		}
+		t.Cleanup(func() { _ = res.Close() })
+		args := strings.Join(cmd.Args, " ")
+		want := "--ro-bind-try " + aideYAML + " " + aideYAML
+		if !strings.Contains(args, want) {
+			t.Errorf("expected %q in bwrap args: %s", want, args)
+		}
+		if strings.Index(args, want) > strings.Index(args, "--remount-ro /") {
+			t.Errorf("WriteDenied overlay must precede --remount-ro /: %s", args)
+		}
+	})
+
+	t.Run("absent .aide.yaml is not created on host", func(t *testing.T) {
+		proj := t.TempDir()
+		aideYAML := filepath.Join(proj, ".aide.yaml")
+		cmd := exec.Command("/usr/bin/echo")
+		policy := Policy{
+			Guards:          []string{"aide-control"},
+			ProjectRoot:     proj,
+			HomeDir:         t.TempDir(),
+			Network:         NetworkOutbound,
+			AllowSubprocess: true,
+		}
+		res, err := s.applyBwrap(cmd, policy, bwrapPath)
+		if err != nil {
+			t.Fatalf("applyBwrap: %v", err)
+		}
+		t.Cleanup(func() { _ = res.Close() })
+		if _, err := os.Lstat(aideYAML); !os.IsNotExist(err) {
+			t.Fatalf("absent .aide.yaml must not be created on host, stat err = %v", err)
+		}
+		args := strings.Join(cmd.Args, " ")
+		if strings.Contains(args, aideYAML) {
+			t.Errorf("absent .aide.yaml should not appear in bwrap args: %s", args)
+		}
+	})
+}
+
+func TestLinuxSandbox_ApplyResult_CloseClosesMemfd(t *testing.T) {
+	s := &LinuxSandbox{}
+	cmd := exec.Command("/usr/bin/echo", "hi")
+	policy := Policy{
+		ProjectRoot:     t.TempDir(),
+		RuntimeDir:      t.TempDir(),
+		TempDir:         "/tmp",
+		Network:         NetworkOutbound,
+		AllowSubprocess: true,
+	}
+	res, err := s.applyLandlock(cmd, policy, policy.RuntimeDir)
+	if err != nil {
+		t.Fatalf("applyLandlock: %v", err)
+	}
+	if len(res.ExtraFiles) != 1 || res.ExtraFiles[0] == nil {
+		t.Fatalf("expected 1 ExtraFile in ApplyResult, got %+v", res.ExtraFiles)
+	}
+	fd := int(res.ExtraFiles[0].Fd())
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil {
+		t.Fatalf("expected fd %d open before Close(): %v", fd, err)
+	}
+	if err := res.Close(); err != nil {
+		t.Fatalf("Close(): %v", err)
+	}
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != unix.EBADF {
+		t.Errorf("expected EBADF on fd %d after Close(), got %v", fd, err)
+	}
+	// Idempotent second Close().
+	if err := res.Close(); err != nil {
+		t.Errorf("second Close() error: %v", err)
+	}
+}
+
+func TestLinuxSandbox_ApplyBwrap_BivouacDoesNotOvermountHerdrClient(t *testing.T) {
+	bwrapPath, err := exec.LookPath("bwrap")
+	if err != nil {
+		t.Skip("bwrap not on PATH")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	herdrDir := filepath.Join(home, ".local", "state", "herdr")
+	clientDir := filepath.Join(herdrDir, "client")
+	serverSock := filepath.Join(herdrDir, "server.sock")
+	if err := os.MkdirAll(clientDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(serverSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &LinuxSandbox{}
+	cmd := exec.Command("/usr/bin/echo")
+	res, err := s.applyBwrap(cmd, Policy{
+		Guards:          []string{"multiplexer"},
+		HomeDir:         home,
+		ExtraWritable:   []string{clientDir},
+		Network:         NetworkOutbound,
+		AllowSubprocess: true,
+	}, bwrapPath)
+	if err != nil {
+		t.Fatalf("applyBwrap: %v", err)
+	}
+	t.Cleanup(func() { _ = res.Close() })
+
+	args := strings.Join(cmd.Args, " ")
+	wantBind := "--bind-try " + clientDir + " " + clientDir
+	if !strings.Contains(args, wantBind) {
+		t.Errorf("expected %q in bwrap args: %s", wantBind, args)
+	}
+	overmount := "--ro-bind-try " + clientDir + " " + clientDir
+	if strings.Contains(args, overmount) {
+		t.Errorf("bwrap args must NOT overmount clientDir read-only (%q): %s", overmount, args)
+	}
+}
+
+func TestLinuxSandbox_ApplyBwrap_ExtraWritableAncestorProtectsAideControlDirs(t *testing.T) {
+	bwrapPath, err := exec.LookPath("bwrap")
+	if err != nil {
+		t.Skip("bwrap not on PATH")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	proj := filepath.Join(base, "proj")
+	dotConfig := filepath.Join(home, ".config")
+	aideConfig := filepath.Join(dotConfig, "aide")
+	claudeDir := filepath.Join(aideConfig, "claude")
+	secretsDir := filepath.Join(aideConfig, "secrets")
+	localShare := filepath.Join(home, ".local", "share")
+	aideData := filepath.Join(localShare, "aide")
+	for _, d := range []string{proj, claudeDir, secretsDir, aideData} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s := &LinuxSandbox{}
+	cmd := exec.Command("/usr/bin/echo")
+	res, err := s.applyBwrap(cmd, Policy{
+		Guards:          []string{"aide-control"},
+		HomeDir:         home,
+		ProjectRoot:     proj,
+		ExtraWritable:   []string{dotConfig, localShare},
+		AgentModule:     modules.ClaudeAgent(),
+		Network:         NetworkOutbound,
+		AllowSubprocess: true,
+	}, bwrapPath)
+	if err != nil {
+		t.Fatalf("applyBwrap: %v", err)
+	}
+	t.Cleanup(func() { _ = res.Close() })
+
+	args := strings.Join(cmd.Args, " ")
+	bindDotConfig := "--bind-try " + dotConfig + " " + dotConfig
+	roAideConfig := "--ro-bind-try " + aideConfig + " " + aideConfig
+	roAideData := "--ro-bind-try " + aideData + " " + aideData
+	bindClaude := "--bind-try " + claudeDir + " " + claudeDir
+	denySecrets := "--perms 0555 --tmpfs " + secretsDir
+	remountRoot := "--remount-ro /"
+
+	for _, needle := range []string{bindDotConfig, roAideConfig, roAideData, bindClaude, denySecrets, remountRoot} {
+		if !strings.Contains(args, needle) {
+			t.Fatalf("missing %q in bwrap args:\n%s", needle, args)
+		}
+	}
+
+	idxConfig := strings.Index(args, bindDotConfig)
+	idxROAide := strings.Index(args, roAideConfig)
+	idxLastClaude := strings.LastIndex(args, bindClaude)
+	idxSecrets := strings.Index(args, denySecrets)
+	idxRemount := strings.Index(args, remountRoot)
+
+	if idxConfig > idxROAide {
+		t.Errorf("%q must precede %q in: %s", bindDotConfig, roAideConfig, args)
+	}
+	if idxROAide > idxLastClaude {
+		t.Errorf("agent-vouched %q must be re-bound AFTER %q in: %s", bindClaude, roAideConfig, args)
+	}
+	if idxLastClaude > idxSecrets {
+		t.Errorf("%q must come AFTER %q in: %s", denySecrets, bindClaude, args)
+	}
+	if idxSecrets > idxRemount {
+		t.Errorf("%q must precede %q in: %s", denySecrets, remountRoot, args)
+	}
+}
+
+func TestLinuxSandbox_ApplyBwrap_SymlinkedAideYAML(t *testing.T) {
+	bwrapPath, err := exec.LookPath("bwrap")
+	if err != nil {
+		t.Skip("bwrap not on PATH")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(base, "proj")
+	if err := os.MkdirAll(proj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside.yaml")
+	if err := os.WriteFile(outside, []byte("agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aideYAML := filepath.Join(proj, ".aide.yaml")
+	if err := os.Symlink(outside, aideYAML); err != nil {
+		t.Skip("cannot create symlink:", err)
+	}
+
+	s := &LinuxSandbox{}
+	cmd := exec.Command("/usr/bin/echo")
+	res, err := s.applyBwrap(cmd, Policy{
+		Guards:          []string{"aide-control"},
+		HomeDir:         filepath.Join(base, "home"),
+		ProjectRoot:     proj,
+		Network:         NetworkOutbound,
+		AllowSubprocess: true,
+	}, bwrapPath)
+	if err != nil {
+		t.Fatalf("applyBwrap: %v", err)
+	}
+	t.Cleanup(func() { _ = res.Close() })
+
+	args := strings.Join(cmd.Args, " ")
+	wantTarget := "--ro-bind-try " + outside + " " + outside
+	if !strings.Contains(args, wantTarget) {
+		t.Errorf("expected %q in bwrap args: %s", wantTarget, args)
+	}
+	if info, lerr := os.Lstat(aideYAML); lerr != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("host symlink %q must remain untouched symlink (err=%v)", aideYAML, lerr)
+	}
+}
+
+func TestBuildLandlockFSRules_HandlesNonDirWritableSocket(t *testing.T) {
+	sockDir := t.TempDir()
+	sockPath := filepath.Join(sockDir, "mux.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("net.Listen unix: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	writableDir := t.TempDir()
+	gps := GrantedPathSet{
+		Writable: []string{writableDir, sockPath, filepath.Join(sockDir, "missing.sock")},
+	}
+	rules := buildLandlockFSRules(gps, nil)
+	if len(rules) != 2 {
+		t.Fatalf("len(rules) = %d, want 2 (dir + existing socket)", len(rules))
+	}
+	// Socket rule must use file-level RWFiles (no dir/refer rights that cause EINVAL).
+	sockDesc := fmt.Sprint(rules[1])
+	if strings.Contains(sockDesc, "read_dir") || strings.Contains(sockDesc, "refer") {
+		t.Errorf("socket writable rule unexpectedly contains directory rights: %s", sockDesc)
 	}
 }

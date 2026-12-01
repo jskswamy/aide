@@ -36,6 +36,7 @@ func ApplyOverrides(cfg **config.SandboxPolicy, overrides config.SandboxOverride
 	(*cfg).GuardsExtra = append((*cfg).GuardsExtra, overrides.EnableGuard...)
 	(*cfg).Allow = append((*cfg).Allow, overrides.Allow...)
 	(*cfg).SSHPorts = append((*cfg).SSHPorts, overrides.SSHPorts...)
+	(*cfg).AllowedMultiplexers = sliceutil.Dedup(append((*cfg).AllowedMultiplexers, overrides.AllowedMultiplexers...))
 	if overrides.NetworkMode != "" {
 		if (*cfg).Network == nil {
 			(*cfg).Network = &config.NetworkPolicy{}
@@ -174,6 +175,14 @@ func AddDynamicPathsWithEnv(caps []capability.ResolvedCapability, cfg *config.Co
 			rc.Readable = sliceutil.Dedup(append(rc.Readable, g.Readable...))
 			rc.Writable = sliceutil.Dedup(append(rc.Writable, g.Writable...))
 			rc.Allow = sliceutil.Dedup(append(rc.Allow, g.Allow...))
+		}
+		for _, mux := range knownMultiplexers {
+			if slices.Contains(rc.Sources, mux) {
+				rc.AllowedMultiplexers = sliceutil.Dedup(append(rc.AllowedMultiplexers, mux))
+				g := resolveMultiplexerGrants(mux, cfg, home, getenv, runtime.GOOS)
+				rc.Writable = sliceutil.Dedup(append(rc.Writable, g.Writable...))
+				rc.Allow = sliceutil.Dedup(append(rc.Allow, g.Allow...))
+			}
 		}
 	}
 }

@@ -45,17 +45,18 @@ type Capability struct {
 
 // ResolvedCapability is the flattened result after inheritance resolution.
 type ResolvedCapability struct {
-	Name        string
-	Sources     []string // trace: ["k8s-dev", "k8s"]
-	Unguard     []string
-	Readable    []string
-	Writable    []string
-	Deny        []string
-	EnvAllow    []string
-	EnableGuard []string
-	Allow       []string
-	NetworkMode string
-	Ports       []int
+	Name                string
+	Sources             []string // trace: ["k8s-dev", "k8s"]
+	Unguard             []string
+	Readable            []string
+	Writable            []string
+	Deny                []string
+	EnvAllow            []string
+	EnableGuard         []string
+	Allow               []string
+	NetworkMode         string
+	Ports               []int
+	AllowedMultiplexers []string
 }
 
 // Set is the merged result of multiple activated capabilities.
@@ -144,17 +145,18 @@ func mergeChild(parent *ResolvedCapability, child *Capability) *ResolvedCapabili
 		networkMode = child.NetworkMode
 	}
 	return &ResolvedCapability{
-		Name:        child.Name,
-		Sources:     append([]string{child.Name}, parent.Sources...),
-		Unguard:     sliceutil.Dedup(append(parent.Unguard, child.Unguard...)),
-		Readable:    sliceutil.Dedup(append(parent.Readable, child.Readable...)),
-		Writable:    sliceutil.Dedup(append(parent.Writable, child.Writable...)),
-		Deny:        sliceutil.Dedup(append(parent.Deny, child.Deny...)),
-		EnvAllow:    sliceutil.Dedup(append(parent.EnvAllow, child.EnvAllow...)),
-		EnableGuard: sliceutil.Dedup(append(parent.EnableGuard, child.EnableGuard...)),
-		Allow:       sliceutil.Dedup(append(parent.Allow, child.Allow...)),
-		NetworkMode: networkMode,
-		Ports:       sliceutil.Dedup(append(parent.Ports, child.Ports...)),
+		Name:                child.Name,
+		Sources:             append([]string{child.Name}, parent.Sources...),
+		Unguard:             sliceutil.Dedup(append(parent.Unguard, child.Unguard...)),
+		Readable:            sliceutil.Dedup(append(parent.Readable, child.Readable...)),
+		Writable:            sliceutil.Dedup(append(parent.Writable, child.Writable...)),
+		Deny:                sliceutil.Dedup(append(parent.Deny, child.Deny...)),
+		EnvAllow:            sliceutil.Dedup(append(parent.EnvAllow, child.EnvAllow...)),
+		EnableGuard:         sliceutil.Dedup(append(parent.EnableGuard, child.EnableGuard...)),
+		Allow:               sliceutil.Dedup(append(parent.Allow, child.Allow...)),
+		NetworkMode:         networkMode,
+		Ports:               sliceutil.Dedup(append(parent.Ports, child.Ports...)),
+		AllowedMultiplexers: slices.Clone(parent.AllowedMultiplexers),
 	}
 }
 
@@ -175,6 +177,7 @@ func MergeSelectedVariants(rc *ResolvedCapability, selected []Variant) *Resolved
 	out.Unguard = slices.Clone(rc.Unguard)
 	out.Deny = slices.Clone(rc.Deny)
 	out.Allow = slices.Clone(rc.Allow)
+	out.AllowedMultiplexers = slices.Clone(rc.AllowedMultiplexers)
 	for _, v := range selected {
 		if v.Name != "" {
 			out.Sources = append(out.Sources, rc.Name+"/"+v.Name)
@@ -193,17 +196,18 @@ func mergeAdditive(a, b *ResolvedCapability) *ResolvedCapability {
 		networkMode = b.NetworkMode
 	}
 	return &ResolvedCapability{
-		Name:        a.Name,
-		Sources:     append(a.Sources, b.Sources...),
-		Unguard:     sliceutil.Dedup(append(a.Unguard, b.Unguard...)),
-		Readable:    sliceutil.Dedup(append(a.Readable, b.Readable...)),
-		Writable:    sliceutil.Dedup(append(a.Writable, b.Writable...)),
-		Deny:        sliceutil.Dedup(append(a.Deny, b.Deny...)),
-		EnvAllow:    sliceutil.Dedup(append(a.EnvAllow, b.EnvAllow...)),
-		EnableGuard: sliceutil.Dedup(append(a.EnableGuard, b.EnableGuard...)),
-		Allow:       sliceutil.Dedup(append(a.Allow, b.Allow...)),
-		NetworkMode: networkMode,
-		Ports:       sliceutil.Dedup(append(a.Ports, b.Ports...)),
+		Name:                a.Name,
+		Sources:             append(a.Sources, b.Sources...),
+		Unguard:             sliceutil.Dedup(append(a.Unguard, b.Unguard...)),
+		Readable:            sliceutil.Dedup(append(a.Readable, b.Readable...)),
+		Writable:            sliceutil.Dedup(append(a.Writable, b.Writable...)),
+		Deny:                sliceutil.Dedup(append(a.Deny, b.Deny...)),
+		EnvAllow:            sliceutil.Dedup(append(a.EnvAllow, b.EnvAllow...)),
+		EnableGuard:         sliceutil.Dedup(append(a.EnableGuard, b.EnableGuard...)),
+		Allow:               sliceutil.Dedup(append(a.Allow, b.Allow...)),
+		NetworkMode:         networkMode,
+		Ports:               sliceutil.Dedup(append(a.Ports, b.Ports...)),
+		AllowedMultiplexers: sliceutil.Dedup(append(a.AllowedMultiplexers, b.AllowedMultiplexers...)),
 	}
 }
 
@@ -310,6 +314,7 @@ func (cs *Set) ToSandboxOverrides() SandboxOverrides {
 		o.EnableGuard = append(o.EnableGuard, rc.EnableGuard...)
 		o.Allow = append(o.Allow, rc.Allow...)
 		o.SSHPorts = append(o.SSHPorts, rc.Ports...)
+		o.AllowedMultiplexers = append(o.AllowedMultiplexers, rc.AllowedMultiplexers...)
 		if o.NetworkMode == "" && rc.NetworkMode != "" {
 			o.NetworkMode = rc.NetworkMode
 		}
@@ -340,6 +345,7 @@ func (cs *Set) ToSandboxOverrides() SandboxOverrides {
 	o.EnvAllow = sliceutil.Dedup(o.EnvAllow)
 	o.EnableGuard = sliceutil.Dedup(o.EnableGuard)
 	o.Allow = sliceutil.Dedup(o.Allow)
+	o.AllowedMultiplexers = sliceutil.Dedup(o.AllowedMultiplexers)
 
 	return o
 }

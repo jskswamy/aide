@@ -240,31 +240,36 @@ func (tb TabBar) View(width int) string {
 
 // ListItem represents an item in a FilterList.
 type ListItem struct {
-	ID          string
-	Title       string
-	Description string
-	Badge       string
-	Locked      bool
-	Selected    bool
-	Checkable   bool
-	Meta        any
+	ID            string
+	Prefix        string
+	Title         string
+	Description   string
+	Badge         string
+	SearchText    string
+	Locked        bool
+	Selected      bool
+	Checkable     bool
+	NonSelectable bool
+	Meta          any
 }
 
 // FilterList is a scrollable, `/` filterable list widget safe down to 40x12.
 type FilterList struct {
-	theme           Theme
-	items           []ListItem
-	filtered        []int // indices into items
-	cursor          int
-	offset          int
-	width           int
-	height          int
-	filtering       bool
-	filterInput     textinput.Model
-	EmptyText       string
-	HideDescription bool
-	HideCursor      bool
-	zonePrefix      string
+	theme                Theme
+	items                []ListItem
+	filtered             []int // indices into items
+	cursor               int
+	offset               int
+	width                int
+	height               int
+	filtering            bool
+	filterInput          textinput.Model
+	EmptyText            string
+	HideDescription      bool
+	HideCursor           bool
+	ExternalFilter       bool
+	AlignBadgesAcrossAll bool
+	zonePrefix           string
 }
 
 // NewFilterList creates a FilterList initialized with items.
@@ -284,6 +289,7 @@ func NewFilterList(theme Theme, items []ListItem) FilterList {
 		zonePrefix:  fmt.Sprintf("fl-%d-", atomic.AddUint64(&zoneSeq, 1)),
 	}
 	fl.rebuildFiltered()
+	fl.clampCursor()
 	return fl
 }
 
@@ -311,13 +317,25 @@ func (fl *FilterList) SetItems(items []ListItem) {
 	fl.rebuildFiltered()
 	if currentID != "" {
 		for idx, origIdx := range fl.filtered {
-			if fl.items[origIdx].ID == currentID {
+			if fl.items[origIdx].ID == currentID && !fl.items[origIdx].NonSelectable {
 				fl.cursor = idx
 				break
 			}
 		}
 	}
 	fl.clampCursor()
+}
+
+// SelectByID moves the cursor to the first selectable filtered item matching id.
+func (fl *FilterList) SelectByID(id string) bool {
+	for idx, origIdx := range fl.filtered {
+		if fl.items[origIdx].ID == id && !fl.items[origIdx].NonSelectable {
+			fl.cursor = idx
+			fl.ensureVisible()
+			return true
+		}
+	}
+	return false
 }
 
 // Items returns a copy of all items.
@@ -339,7 +357,7 @@ func (fl FilterList) Cursor() int {
 	return fl.cursor
 }
 
-// SetCursor moves the cursor within bounds.
+// SetCursor moves the cursor within bounds, snapping to a selectable item.
 func (fl *FilterList) SetCursor(idx int) {
 	fl.cursor = idx
 	fl.clampCursor()
@@ -347,7 +365,7 @@ func (fl *FilterList) SetCursor(idx int) {
 
 // SelectedItem returns the currently highlighted ListItem.
 func (fl FilterList) SelectedItem() (ListItem, bool) {
-	if fl.cursor < 0 || fl.cursor >= len(fl.filtered) {
+	if !fl.isSelectable(fl.cursor) {
 		return ListItem{}, false
 	}
 	return fl.items[fl.filtered[fl.cursor]], true
@@ -392,6 +410,9 @@ func (fl FilterList) Update(msg tea.Msg) (FilterList, *ListItem, tea.Cmd) {
 				end := min(fl.offset+fl.visibleRows(), len(fl.filtered))
 				for i := fl.offset; i < end; i++ {
 					if zone.Get(fl.zonePrefix + strconv.Itoa(i)).InBounds(mm) {
+						if !fl.isSelectable(i) {
+							return fl, nil, nil
+						}
 						wasSelected := fl.cursor == i
 						fl.SetCursor(i)
 						if wasSelected || fl.items[fl.filtered[i]].Checkable {
@@ -444,6 +465,7 @@ func (fl FilterList) Update(msg tea.Msg) (FilterList, *ListItem, tea.Cmd) {
 				fl.rebuildFiltered()
 				fl.cursor = 0
 				fl.offset = 0
+				fl.clampCursor()
 			}
 			return fl, nil, cmd
 		}
@@ -475,7 +497,11 @@ func (fl FilterList) Update(msg tea.Msg) (FilterList, *ListItem, tea.Cmd) {
 		case "g":
 			fl.SetCursor(0)
 		case "G":
-			fl.SetCursor(max(len(fl.filtered)-1, 0))
+			if last := fl.lastSelectable(); last >= 0 {
+				fl.SetCursor(last)
+			} else {
+				fl.SetCursor(max(len(fl.filtered)-1, 0))
+			}
 		case "/":
 			fl.filtering = true
 			cmd := fl.filterInput.Focus()
@@ -490,8 +516,55 @@ func (fl FilterList) Update(msg tea.Msg) (FilterList, *ListItem, tea.Cmd) {
 	return fl, nil, nil
 }
 
+func (fl FilterList) isSelectable(filteredIdx int) bool {
+	return filteredIdx >= 0 && filteredIdx < len(fl.filtered) && !fl.items[fl.filtered[filteredIdx]].NonSelectable
+}
+
+func (fl FilterList) lastSelectable() int {
+	for i := len(fl.filtered) - 1; i >= 0; i-- {
+		if fl.isSelectable(i) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (fl FilterList) nearestSelectable(idx, dir int) int {
+	if len(fl.filtered) == 0 {
+		return -1
+	}
+	idx = min(max(idx, 0), len(fl.filtered)-1)
+	if fl.isSelectable(idx) {
+		return idx
+	}
+	if dir < 0 {
+		for i := idx - 1; i >= 0; i-- {
+			if fl.isSelectable(i) {
+				return i
+			}
+		}
+		for i := idx + 1; i < len(fl.filtered); i++ {
+			if fl.isSelectable(i) {
+				return i
+			}
+		}
+		return -1
+	}
+	for i := idx + 1; i < len(fl.filtered); i++ {
+		if fl.isSelectable(i) {
+			return i
+		}
+	}
+	for i := idx - 1; i >= 0; i-- {
+		if fl.isSelectable(i) {
+			return i
+		}
+	}
+	return -1
+}
+
 func (fl *FilterList) toggleCurrent() *ListItem {
-	if fl.cursor < 0 || fl.cursor >= len(fl.filtered) {
+	if !fl.isSelectable(fl.cursor) {
 		return nil
 	}
 	idx := fl.filtered[fl.cursor]
@@ -509,7 +582,31 @@ func (fl *FilterList) moveCursor(delta int) {
 		fl.offset = 0
 		return
 	}
-	fl.cursor += delta
+	switch delta {
+	case 1:
+		for i := fl.cursor + 1; i < len(fl.filtered); i++ {
+			if fl.isSelectable(i) {
+				fl.cursor = i
+				break
+			}
+		}
+	case -1:
+		for i := fl.cursor - 1; i >= 0; i-- {
+			if fl.isSelectable(i) {
+				fl.cursor = i
+				break
+			}
+		}
+	default:
+		target := min(max(fl.cursor+delta, 0), len(fl.filtered)-1)
+		dir := 1
+		if delta < 0 {
+			dir = -1
+		}
+		if next := fl.nearestSelectable(target, dir); next >= 0 {
+			fl.cursor = next
+		}
+	}
 	fl.clampCursor()
 }
 
@@ -524,6 +621,13 @@ func (fl *FilterList) clampCursor() {
 	}
 	if fl.cursor >= len(fl.filtered) {
 		fl.cursor = len(fl.filtered) - 1
+	}
+	if !fl.isSelectable(fl.cursor) {
+		if next := fl.nearestSelectable(fl.cursor, 1); next >= 0 {
+			fl.cursor = next
+		} else {
+			fl.cursor = 0
+		}
 	}
 	fl.ensureVisible()
 }
@@ -541,8 +645,19 @@ func (fl *FilterList) ensureVisible() {
 	if fl.cursor < fl.offset {
 		fl.offset = fl.cursor
 	}
+	headerStart := fl.cursor
+	for headerStart > 0 && !fl.isSelectable(headerStart-1) {
+		headerStart--
+	}
+	headerStart = max(headerStart, fl.cursor-(vis-1))
+	if fl.offset > headerStart {
+		fl.offset = headerStart
+	}
 	if fl.cursor >= fl.offset+vis {
 		fl.offset = fl.cursor - vis + 1
+	}
+	if maxOff := max(len(fl.filtered)-vis, 0); fl.offset > maxOff {
+		fl.offset = maxOff
 	}
 	if fl.offset < 0 {
 		fl.offset = 0
@@ -550,11 +665,18 @@ func (fl *FilterList) ensureVisible() {
 }
 
 func (fl *FilterList) rebuildFiltered() {
-	q := strings.ToLower(strings.TrimSpace(fl.filterInput.Value()))
 	fl.filtered = fl.filtered[:0]
+	if fl.ExternalFilter {
+		for i := range fl.items {
+			fl.filtered = append(fl.filtered, i)
+		}
+		return
+	}
+	q := strings.ToLower(strings.TrimSpace(fl.filterInput.Value()))
 	for i, it := range fl.items {
 		if q == "" ||
 			strings.Contains(strings.ToLower(it.Title), q) ||
+			strings.Contains(strings.ToLower(it.SearchText), q) ||
 			strings.Contains(strings.ToLower(it.Description), q) ||
 			strings.Contains(strings.ToLower(it.Badge), q) ||
 			strings.Contains(strings.ToLower(it.ID), q) {
@@ -586,12 +708,14 @@ func (fl FilterList) View() string {
 
 	vis := fl.visibleRows()
 	end := min(fl.offset+vis, len(fl.filtered))
+	titlePadW, checkPadW := fl.computePadWidths(maxW, end)
 
 	if fl.theme.NoColor {
 		for i := fl.offset; i < end; i++ {
 			it := fl.items[fl.filtered[i]]
+			isCursor := !fl.HideCursor && !it.NonSelectable && i == fl.cursor
 			prefix := "  "
-			if !fl.HideCursor && i == fl.cursor {
+			if isCursor {
 				prefix = "> "
 			}
 			check := ""
@@ -612,16 +736,27 @@ func (fl FilterList) View() string {
 			}
 			var raw string
 			if desc == "" && badge != "" {
-				availTitleW := max(maxW-lipgloss.Width(prefix+check+badge), 8)
-				raw = Truncate(prefix+check+Truncate(it.Title, availTitleW)+badge, maxW)
+				if fl.AlignBadgesAcrossAll && titlePadW > 0 {
+					prefixW := lipgloss.Width(it.Prefix)
+					availTitleW := max(titlePadW-prefixW, 4)
+					titleText := Truncate(it.Title, availTitleW)
+					pad := ""
+					if curW := prefixW + lipgloss.Width(titleText); curW < titlePadW {
+						pad = strings.Repeat(" ", titlePadW-curW)
+					}
+					raw = Truncate(prefix+check+it.Prefix+titleText+pad+badge, maxW)
+				} else {
+					availTitleW := max(maxW-lipgloss.Width(prefix+check+it.Prefix+badge), 8)
+					raw = Truncate(prefix+check+it.Prefix+Truncate(it.Title, availTitleW)+badge, maxW)
+				}
 			} else {
-				raw = Truncate(prefix+check+it.Title+badge+desc, maxW)
+				raw = Truncate(prefix+check+it.Prefix+it.Title+badge+desc, maxW)
 			}
 			var rendered string
 			switch {
-			case !fl.HideCursor && i == fl.cursor:
+			case isCursor:
 				rendered = fl.theme.Cursor.Render(raw)
-			case it.Locked:
+			case it.Locked || it.NonSelectable:
 				rendered = fl.theme.Muted.Render(raw)
 			default:
 				rendered = fl.theme.Text.Render(raw)
@@ -634,47 +769,11 @@ func (fl FilterList) View() string {
 		return strings.Join(lines, "\n")
 	}
 
-	titlePadW := 0
-	checkPadW := 0
-	if maxW >= 24 {
-		hasDesc := false
-		hasBadge := false
-		hasCheckable := false
-		hasNonCheckable := false
-		for i := fl.offset; i < end; i++ {
-			it := fl.items[fl.filtered[i]]
-			if it.Badge != "" {
-				hasBadge = true
-			}
-			if it.Checkable {
-				hasCheckable = true
-			} else {
-				hasNonCheckable = true
-			}
-			if !fl.HideDescription && it.Description != "" && maxW >= 54 {
-				hasDesc = true
-			}
-			if w := utf8.RuneCountInString(it.Title); w > titlePadW {
-				titlePadW = w
-			}
-		}
-		if hasCheckable && hasNonCheckable && hasBadge {
-			checkPadW = 4
-		}
-		switch {
-		case hasDesc:
-			titlePadW = min(titlePadW, max(maxW/3, 24))
-		case hasBadge:
-			titlePadW = min(titlePadW, max(maxW-16, 14))
-		default:
-			titlePadW = 0
-		}
-	}
-
 	for i := fl.offset; i < end; i++ {
 		it := fl.items[fl.filtered[i]]
+		isCursor := !fl.HideCursor && !it.NonSelectable && i == fl.cursor
 		prefix := "  "
-		if !fl.HideCursor && i == fl.cursor {
+		if isCursor {
 			prefix = fl.theme.Cursor.Render("> ")
 		}
 		check := ""
@@ -693,6 +792,13 @@ func (fl FilterList) View() string {
 			}
 		}
 
+		itemPrefixStyled := ""
+		itemPrefixW := 0
+		if it.Prefix != "" {
+			itemPrefixStyled = fl.theme.Muted.Render(it.Prefix)
+			itemPrefixW = lipgloss.Width(it.Prefix)
+		}
+
 		badgeStyled := ""
 		badgeW := 0
 		if it.Badge != "" {
@@ -702,28 +808,35 @@ func (fl FilterList) View() string {
 
 		hasRowDesc := !fl.HideDescription && it.Description != "" && maxW >= 48
 		titleText := it.Title
+		itemPadW := titlePadW
+		if checkPadW > 0 && !it.Checkable && itemPadW > 0 {
+			itemPadW += checkPadW
+		}
+
 		if !hasRowDesc && badgeW > 0 {
-			availTitleW := max(maxW-lipgloss.Width(prefix+check)-badgeW, 8)
+			var availTitleW int
+			if fl.AlignBadgesAcrossAll && itemPadW > 0 {
+				availTitleW = max(itemPadW-itemPrefixW, 4)
+			} else {
+				availTitleW = max(maxW-lipgloss.Width(prefix+check)-itemPrefixW-badgeW, 8)
+				itemPadW = min(itemPadW, max(maxW-lipgloss.Width(prefix+check)-badgeW, 0))
+			}
 			if lipgloss.Width(titleText) > availTitleW {
 				titleText = Truncate(titleText, availTitleW)
 			}
 		}
 
-		itemPadW := titlePadW
-		if checkPadW > 0 && !it.Checkable && itemPadW > 0 {
-			itemPadW += checkPadW
-		}
-		if !hasRowDesc && badgeW > 0 {
-			itemPadW = min(itemPadW, max(maxW-lipgloss.Width(prefix+check)-badgeW, 0))
-		}
-		if itemPadW > 0 && lipgloss.Width(titleText) < itemPadW && (it.Badge != "" || it.Description != "") {
-			titleText += strings.Repeat(" ", itemPadW-lipgloss.Width(titleText))
+		pad := ""
+		if itemPadW > 0 && (it.Badge != "" || it.Description != "") {
+			if curW := itemPrefixW + lipgloss.Width(titleText); curW < itemPadW {
+				pad = strings.Repeat(" ", itemPadW-curW)
+			}
 		}
 		var titleStyled string
 		switch {
-		case !fl.HideCursor && i == fl.cursor:
+		case isCursor:
 			titleStyled = fl.theme.Cursor.Render(titleText)
-		case it.Locked:
+		case it.Locked || it.NonSelectable:
 			titleStyled = fl.theme.Muted.Render(titleText)
 		default:
 			titleStyled = fl.theme.Title.Render(titleText)
@@ -731,19 +844,97 @@ func (fl FilterList) View() string {
 
 		descStyled := ""
 		if hasRowDesc {
-			usedW := lipgloss.Width(prefix + check + titleStyled + badgeStyled)
+			usedW := lipgloss.Width(prefix + check + itemPrefixStyled + titleStyled + pad + badgeStyled)
 			if remW := maxW - usedW; remW >= 6 {
 				descStyled = fl.theme.Muted.Render(Truncate(" — "+it.Description, remW))
 			}
 		}
 
-		rendered := Truncate(prefix+check+titleStyled+badgeStyled+descStyled, maxW)
+		rendered := Truncate(prefix+check+itemPrefixStyled+titleStyled+pad+badgeStyled+descStyled, maxW)
 		if zone.DefaultManager != nil && fl.zonePrefix != "" {
 			rendered = zone.Mark(fl.zonePrefix+strconv.Itoa(i), rendered)
 		}
 		lines = append(lines, rendered)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (fl FilterList) computePadWidths(maxW, end int) (titlePadW, checkPadW int) {
+	if fl.AlignBadgesAcrossAll {
+		maxBadgeW := 0
+		maxLabelW := 0
+		hasCheckable := false
+		hasNonCheckable := false
+		for _, it := range fl.items {
+			if it.Badge == "" {
+				continue
+			}
+			if bw := lipgloss.Width(" [" + it.Badge + "]"); bw > maxBadgeW {
+				maxBadgeW = bw
+			}
+			if lw := lipgloss.Width(it.Prefix) + lipgloss.Width(it.Title); lw > maxLabelW {
+				maxLabelW = lw
+			}
+			if it.Checkable {
+				hasCheckable = true
+			} else {
+				hasNonCheckable = true
+			}
+		}
+		if maxBadgeW == 0 {
+			return 0, 0
+		}
+		checkReserve := 0
+		if hasCheckable {
+			checkReserve = 4
+			if hasNonCheckable {
+				checkPadW = 4
+			}
+		}
+		maxAllowed := max(maxW-2-checkReserve-maxBadgeW, 8)
+		gap := 0
+		if maxAllowed > 12 {
+			gap = 1
+		}
+		return min(maxLabelW+gap, maxAllowed), checkPadW
+	}
+
+	if maxW < 24 {
+		return 0, 0
+	}
+	hasDesc := false
+	hasBadge := false
+	hasCheckable := false
+	hasNonCheckable := false
+	for i := fl.offset; i < end; i++ {
+		it := fl.items[fl.filtered[i]]
+		if it.Badge != "" {
+			hasBadge = true
+		}
+		if it.Checkable {
+			hasCheckable = true
+		} else {
+			hasNonCheckable = true
+		}
+		if !fl.HideDescription && it.Description != "" && maxW >= 54 {
+			hasDesc = true
+		}
+		if w := lipgloss.Width(it.Prefix) + utf8.RuneCountInString(it.Title); w > titlePadW {
+			titlePadW = w
+		}
+	}
+	if hasCheckable && hasNonCheckable && hasBadge {
+		checkPadW = 4
+	}
+	switch {
+	case hasDesc:
+		titlePadW = min(titlePadW, max(maxW/3, 24))
+	case hasBadge:
+		titlePadW = min(titlePadW, max(maxW-16, 14))
+	default:
+		titlePadW = 0
+	}
+	return titlePadW, checkPadW
 }
 
 func (fl FilterList) badgeStyle(badge string, locked bool) lipgloss.Style {

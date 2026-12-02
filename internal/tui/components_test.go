@@ -501,3 +501,131 @@ func TestDesignSystemHelpersAndMultiSegmentWidgets(t *testing.T) {
 	boolSel.SelectValue("true")
 	assertBalancedANSI(t, "Selector bool color", boolSel.View(50))
 }
+
+func TestFilterListNonSelectableHeadersAndBadgeAlignment(t *testing.T) {
+	t.Parallel()
+	items := []tui.ListItem{
+		{ID: "hdr-root", Title: "~", NonSelectable: true},
+		{ID: "hdr-cfg", Prefix: "├─ ", Title: ".config", NonSelectable: true},
+		{ID: "a", Prefix: "│  ├─ ", Title: "agenix", Badge: "RO"},
+		{ID: "b", Prefix: "│  └─ ", Title: "ghostty", Badge: "RW staged"},
+		{ID: "hdr-ssh", Prefix: "└─ ", Title: ".ssh", NonSelectable: true},
+		{ID: "c", Prefix: "   └─ ", Title: "id_ed25519", Badge: "LOCKED never_allow", Locked: true},
+	}
+
+	var buf bytes.Buffer
+	noColorFalse := false
+	prof := termenv.TrueColor
+	thColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse, Output: &buf, ColorProfile: &prof})
+	noColorTrue := true
+	thNoColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorTrue})
+
+	for _, tc := range []struct {
+		name  string
+		theme tui.Theme
+	}{
+		{"color", thColor},
+		{"nocolor", thNoColor},
+	} {
+		fl := tui.NewFilterList(tc.theme, items)
+		fl.AlignBadgesAcrossAll = true
+		fl.SetSize(64, 6)
+
+		// Initial cursor skips headers 0 and 1 and lands on item "a" (index 2).
+		sel, ok := fl.SelectedItem()
+		if !ok || sel.ID != "a" || fl.Cursor() != 2 {
+			t.Fatalf("%s: initial selection = (%+v, %v, cursor=%d), want a at 2", tc.name, sel, ok, fl.Cursor())
+		}
+
+		// Moving down skips header "hdr-ssh" (4) to land on "c" (5).
+		fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyDown})
+		if sel, _ := fl.SelectedItem(); sel.ID != "b" {
+			t.Fatalf("%s: after 1st Down = %q, want b", tc.name, sel.ID)
+		}
+		fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyDown})
+		if sel, _ := fl.SelectedItem(); sel.ID != "c" || fl.Cursor() != 5 {
+			t.Fatalf("%s: after 2nd Down = %q (cursor=%d), want c (5)", tc.name, sel.ID, fl.Cursor())
+		}
+
+		// Moving up skips header "hdr-ssh" back to "b".
+		fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyUp})
+		if sel, _ := fl.SelectedItem(); sel.ID != "b" {
+			t.Fatalf("%s: after Up = %q, want b", tc.name, sel.ID)
+		}
+
+		// SelectByID rejects header IDs and jumps to valid selectable IDs.
+		if fl.SelectByID("hdr-root") {
+			t.Fatalf("%s: SelectByID should refuse NonSelectable header", tc.name)
+		}
+		if !fl.SelectByID("c") || fl.Cursor() != 5 {
+			t.Fatalf("%s: SelectByID(c) failed, cursor=%d", tc.name, fl.Cursor())
+		}
+
+		// g jumps back to first selectable ("a") and keeps root header "~" visible at top.
+		fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
+		if sel, _ := fl.SelectedItem(); sel.ID != "a" {
+			t.Fatalf("%s: after g = %q, want a", tc.name, sel.ID)
+		}
+
+		view := fl.View()
+		if tc.name == "color" {
+			assertBalancedANSI(t, "FilterList tree color", view)
+		}
+		lines := strings.Split(view, "\n")
+		if len(lines) != 6 || !strings.Contains(lines[0], "~") {
+			t.Fatalf("%s: expected root header ~ visible on row 0, got:\n%s", tc.name, view)
+		}
+
+		// Verify every badged row aligns '[' at the exact same visual column.
+		badgeCol := -1
+		for idx, line := range lines {
+			if lipgloss.Width(line) > 64 {
+				t.Fatalf("%s: line %d exceeded width 64: %d (%q)", tc.name, idx, lipgloss.Width(line), line)
+			}
+			plain := stripANSI(line)
+			if pos := strings.Index(plain, "["); pos >= 0 {
+				col := lipgloss.Width(plain[:pos])
+				if badgeCol == -1 {
+					badgeCol = col
+				} else if col != badgeCol {
+					t.Fatalf("%s: misaligned badge on line %d (col %d != %d):\n%s", tc.name, idx, col, badgeCol, view)
+				}
+			}
+		}
+		if badgeCol < 0 {
+			t.Fatalf("%s: no badges found in view:\n%s", tc.name, view)
+		}
+
+		// Verify scrolling with smaller viewport keeps the exact same badge column.
+		fl.SetSize(64, 3)
+		fl.SelectByID("c")
+		scrolledView := fl.View()
+		for _, line := range strings.Split(scrolledView, "\n") {
+			plain := stripANSI(line)
+			if pos := strings.Index(plain, "["); pos >= 0 {
+				if col := lipgloss.Width(plain[:pos]); col != badgeCol {
+					t.Fatalf("%s: badge column drifted on scroll (%d != %d):\n%s", tc.name, col, badgeCol, scrolledView)
+				}
+			}
+		}
+	}
+}
+
+func stripANSI(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && (s[j] < 0x40 || s[j] > 0x7E) {
+				j++
+			}
+			if j < len(s) {
+				i = j + 1
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}

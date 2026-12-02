@@ -677,6 +677,9 @@ func (m *Model) quickStageEPERMTab() bool {
 	}
 	if ok, action := m.eperm.QuickStage(m.draft); ok {
 		m.perm.Refresh()
+		if m.eperm.Primary != nil && m.eperm.Primary.Kind == EPERMKindCapability && m.eperm.Primary.PrimaryCap != "" {
+			m.perm.SelectCapability(m.eperm.Primary.PrimaryCap)
+		}
 		m.rt.Refresh()
 		m.infoMsg = "Quick-staged " + action + " (press Enter/A to apply)"
 		return true

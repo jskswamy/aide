@@ -37,11 +37,17 @@ const (
 	permSecCount
 )
 
+type stagedPathRef struct {
+	kind PathKind
+	path string
+}
+
 type pathItemMeta struct {
-	kind   PathKind
-	path   string
-	staged bool
-	locked bool
+	kind          PathKind
+	path          string
+	staged        bool
+	locked        bool
+	pendingStaged []stagedPathRef
 }
 
 type portItemMeta struct {
@@ -73,6 +79,7 @@ type PermissionsModel struct {
 
 	capList       tui.FilterList
 	pathList      tui.FilterList
+	pathTreeWidth int
 	guardList     tui.FilterList
 	portList      tui.FilterList
 	netFocusPorts bool
@@ -118,6 +125,9 @@ func NewPermissionsModel(draft *DraftState, registry map[string]capability.Capab
 	}
 	m.capList.EmptyText = "(no capabilities)"
 	m.pathList.EmptyText = "(no extra paths)"
+	m.pathList.ExternalFilter = true
+	m.pathList.AlignBadgesAcrossAll = true
+	m.pathTreeWidth = 72
 	m.guardList.EmptyText = "(no guards)"
 	m.guardList.HideDescription = true
 	m.portList.EmptyText = "(no allow_ports)"
@@ -256,6 +266,11 @@ func (m *PermissionsModel) SelectSection(name string) bool {
 	return true
 }
 
+// SelectCapability moves the capability list cursor to name if present.
+func (m *PermissionsModel) SelectCapability(name string) bool {
+	return m.capList.SelectByID(name)
+}
+
 // IsCapturingInput reports whether a text filter or path/port/variant input
 // is currently focused.
 func (m PermissionsModel) IsCapturingInput() bool {
@@ -295,6 +310,9 @@ func (m *PermissionsModel) ClearActiveFilter() bool {
 		return false
 	}
 	fl.ClearFilter()
+	if m.section == permSecPaths {
+		m.syncPathTree()
+	}
 	return true
 }
 
@@ -311,9 +329,17 @@ func (m *PermissionsModel) Refresh() {
 		m.netPicker.SetFocused(true)
 	}
 	m.capList.SetItems(m.buildCapItems())
-	m.pathList.SetItems(m.buildPathItems())
+	m.syncPathTree()
 	m.guardList.SetItems(m.buildGuardItems())
 	m.portList.SetItems(m.buildPortItems())
+}
+
+func (m *PermissionsModel) syncPathTree() {
+	w := m.pathTreeWidth
+	if w <= 0 {
+		w = 72
+	}
+	m.pathList.SetItems(buildPathTreeItems(m.buildPathEntries(), m.pathList.FilterValue(), w))
 }
 
 // UpdateTab implements TabModel for polymorphic modal hosting.
@@ -333,6 +359,10 @@ func (m PermissionsModel) Update(msg tea.Msg) (PermissionsModel, tea.Cmd) {
 		}
 		m.capList.SetSize(maxW, max(listH-2, 1))
 		m.pathList.SetSize(maxW, listH)
+		if m.pathTreeWidth != maxW {
+			m.pathTreeWidth = maxW
+			m.syncPathTree()
+		}
 		m.guardList.SetSize(maxW, max(listH-2, 1))
 		m.portList.SetSize(maxW, max(listH-4, 1))
 		m.input.SetWidth(maxW)
@@ -593,8 +623,13 @@ func (m PermissionsModel) updatePaths(km tea.KeyMsg) (PermissionsModel, tea.Cmd)
 		default:
 		}
 	}
+	prevFilter := m.pathList.FilterValue()
 	var cmd tea.Cmd
 	m.pathList, _, cmd = m.pathList.Update(km)
+	if m.pathList.FilterValue() != prevFilter {
+		m.syncPathTree()
+		m.pathList.SetCursor(0)
+	}
 	return m, cmd
 }
 
@@ -649,6 +684,7 @@ func (m *PermissionsModel) toggleSelectedPathMode() {
 		m.errMsg = fmt.Sprintf("path %q is protected by never_allow", meta.path)
 		return
 	}
+	targetID := ""
 	switch meta.kind {
 	case PathKindRead:
 		_ = m.draft.RemoveStagedPath(PathKindRead, meta.path)
@@ -656,12 +692,14 @@ func (m *PermissionsModel) toggleSelectedPathMode() {
 			m.errMsg = err.Error()
 			return
 		}
+		targetID = string(PathKindWrite) + ":" + meta.path
 		m.errMsg = ""
 		m.infoMsg = "Upgraded to writable: " + homepath.Tilde(meta.path, m.draft.HomeDir)
 	case PathKindWrite:
 		if meta.staged {
 			_ = m.draft.RemoveStagedPath(PathKindWrite, meta.path)
 			_ = m.draft.AddPath(PathKindRead, meta.path)
+			targetID = string(PathKindRead) + ":" + meta.path
 			m.errMsg = ""
 			m.infoMsg = "Downgraded to read-only: " + homepath.Tilde(meta.path, m.draft.HomeDir)
 		} else {
@@ -676,6 +714,9 @@ func (m *PermissionsModel) toggleSelectedPathMode() {
 		}
 	}
 	m.Refresh()
+	if targetID != "" {
+		m.pathList.SelectByID(targetID)
+	}
 }
 
 func (m *PermissionsModel) removeSelectedPath() {
@@ -690,9 +731,23 @@ func (m *PermissionsModel) removeSelectedPath() {
 	if !ok {
 		return
 	}
+	if !meta.staged && len(meta.pendingStaged) > 0 {
+		for _, ref := range meta.pendingStaged {
+			m.draft.RemoveStagedPath(ref.kind, ref.path)
+		}
+		m.errMsg = ""
+		m.infoMsg = "Unstaged pending change(s): " + homepath.Tilde(meta.path, m.draft.HomeDir)
+		m.Refresh()
+		m.pathList.SelectByID(sel.ID)
+		return
+	}
 	if meta.locked {
 		m.errMsg = fmt.Sprintf("path %q is protected by never_allow", meta.path)
 		return
+	}
+	targetID := ""
+	if !meta.staged && meta.kind != PathKindDeny {
+		targetID = string(PathKindDeny) + ":" + meta.path
 	}
 	if err := m.draft.DemoteActivePathToDenied(meta.kind, meta.path); err != nil {
 		m.errMsg = err.Error()
@@ -701,6 +756,9 @@ func (m *PermissionsModel) removeSelectedPath() {
 	m.errMsg = ""
 	portFocus := m.inputKind == permInputPort
 	m.Refresh()
+	if targetID != "" {
+		m.pathList.SelectByID(targetID)
+	}
 	if portFocus {
 		m.portList.SetCursor(0)
 	}
@@ -943,13 +1001,42 @@ func (m *PermissionsModel) handleInputSubmit(key, val string) {
 	m.errMsg = ""
 	m.infoMsg = info
 	portFocus := m.inputKind == permInputPort
-	pathAdded := m.inputKind == permInputReadPath || m.inputKind == permInputWritePath || m.inputKind == permInputDenyPath
+	var addedPathID string
+	switch m.inputKind {
+	case permInputReadPath:
+		addedPathID = string(PathKindRead) + ":" + strings.TrimSpace(val)
+	case permInputWritePath:
+		addedPathID = string(PathKindWrite) + ":" + strings.TrimSpace(val)
+	case permInputDenyPath:
+		addedPathID = string(PathKindDeny) + ":" + strings.TrimSpace(val)
+	default:
+	}
 	m.Refresh()
 	if portFocus {
 		m.portList.SetCursor(0)
-	} else if pathAdded {
+	} else if addedPathID != "" && !m.pathList.SelectByID(addedPathID) && !m.selectPathByCanonical(val) {
 		m.pathList.SetCursor(0)
 	}
+}
+
+func (m *PermissionsModel) selectPathByCanonical(rawPath string) bool {
+	homeDir := ""
+	if m.draft != nil {
+		homeDir = m.draft.HomeDir
+	}
+	wantKey := canonicalTreePathKey(homepath.Tilde(strings.TrimSpace(rawPath), homeDir))
+	if wantKey == "" {
+		return false
+	}
+	for _, it := range m.pathList.FilteredItems() {
+		if it.NonSelectable {
+			continue
+		}
+		if canonicalTreePathKey(it.SearchText) == wantKey {
+			return m.pathList.SelectByID(it.ID)
+		}
+	}
+	return false
 }
 
 // View renders Tab 1 safely within width x height.
@@ -1042,16 +1129,9 @@ func (m PermissionsModel) View(width, height int) string {
 		} else {
 			fl.SetSize(maxW, listH)
 		}
-		items := fl.Items()
-		for i := range items {
-			badgeW := 0
-			if items[i].Badge != "" {
-				badgeW = lipgloss.Width(" [" + items[i].Badge + "]")
-			}
-			avail := max(maxW-2-badgeW, 12)
-			items[i].Title = middleTruncatePath(items[i].Title, avail)
+		if maxW != m.pathTreeWidth {
+			fl.SetItems(buildPathTreeItems(m.buildPathEntries(), fl.FilterValue(), maxW))
 		}
-		fl.SetItems(items)
 		lines = append(lines, fl.View())
 		if hasPathDetail {
 			lines = append(lines, tui.RenderDivider(m.theme, maxW))
@@ -1189,8 +1269,14 @@ func (m PermissionsModel) renderSelectedPathDesc(maxW int) []string {
 	if !ok {
 		return []string{"", ""}
 	}
+	fullTitle := sel.Title
 	modeDesc := "Filesystem sandbox mount"
 	if meta, mok := sel.Meta.(pathItemMeta); mok {
+		homeDir := ""
+		if m.draft != nil {
+			homeDir = m.draft.HomeDir
+		}
+		fullTitle = homepath.Tilde(meta.path, homeDir)
 		switch meta.kind {
 		case PathKindRead:
 			modeDesc = "Read-only sandbox path mount"
@@ -1205,9 +1291,7 @@ func (m PermissionsModel) renderSelectedPathDesc(maxW int) []string {
 		}
 	}
 	subDetail := "Keys: Space:toggle RO/RW  •  a:add RO  •  w:add RW  •  x:deny  •  d:remove"
-	return m.renderSelectedItemDetail(m.pathList, func(_ string) string {
-		return modeDesc
-	}, subDetail, maxW)
+	return m.renderItemDetailText(fullTitle, modeDesc, subDetail, maxW)
 }
 
 func (m PermissionsModel) renderNetworkModeDesc(mode, line1, line2 string, maxW int) []string {
@@ -1267,7 +1351,11 @@ func (m PermissionsModel) renderSelectedItemDetail(fl tui.FilterList, fallbackDe
 	if desc == "" && fallbackDesc != nil {
 		desc = fallbackDesc(sel.ID)
 	}
-	text := sel.Title
+	return m.renderItemDetailText(sel.Title, desc, subDetail, maxW)
+}
+
+func (m PermissionsModel) renderItemDetailText(title, desc, subDetail string, maxW int) []string {
+	text := title
 	if desc != "" {
 		text += ": " + desc
 	}
@@ -1306,8 +1394,8 @@ func (m PermissionsModel) renderSelectedItemDetail(fl tui.FilterList, fallbackDe
 		}
 		var styled string
 		if i == 0 {
-			if rest, ok := strings.CutPrefix(line, sel.Title); ok {
-				styled = m.theme.Title.Render(sel.Title) + m.theme.Muted.Render(rest)
+			if rest, ok := strings.CutPrefix(line, title); ok {
+				styled = m.theme.Title.Render(title) + m.theme.Muted.Render(rest)
 			} else {
 				styled = m.theme.Title.Render(line)
 			}
@@ -1380,10 +1468,11 @@ func (m PermissionsModel) buildCapItems() []tui.ListItem {
 	}
 
 	names := slices.Sorted(maps.Keys(namesMap))
-	// Sort: suggested first, then active, then alphabetical.
+	// Sort once by baseline state: suggested first, then baseline-active, then alphabetical.
+	// Ranking on baseline (not live effective) state keeps rows frozen in place while toggling.
 	slices.SortStableFunc(names, func(a, b string) int {
-		aRank := capSortRank(m.draft.IsCapabilityEffective(a), suggestedMap[a])
-		bRank := capSortRank(m.draft.IsCapabilityEffective(b), suggestedMap[b])
+		aRank := capSortRank(m.draft.IsCapabilityActiveBaseline(a), suggestedMap[a])
+		bRank := capSortRank(m.draft.IsCapabilityActiveBaseline(b), suggestedMap[b])
 		if aRank != bRank {
 			return aRank - bRank
 		}
@@ -1442,11 +1531,11 @@ func joinBadge(a, b string) string {
 	return a + " " + b
 }
 
-func (m PermissionsModel) buildPathItems() []tui.ListItem {
+func (m PermissionsModel) buildPathEntries() []pathEntry {
 	if m.draft == nil {
 		return nil
 	}
-	var items []tui.ListItem
+	var entries []pathEntry
 	add := func(kind PathKind, tag, p string, staged, locked bool) {
 		badge := tag
 		if staged {
@@ -1455,13 +1544,16 @@ func (m PermissionsModel) buildPathItems() []tui.ListItem {
 		if locked {
 			badge += " never_allow"
 		}
+		id := string(kind) + ":" + p
+		if locked {
+			id = "locked:" + p
+		}
 		display := homepath.Tilde(p, m.draft.HomeDir)
-		items = append(items, tui.ListItem{
-			ID:     string(kind) + ":" + p,
-			Title:  display,
-			Badge:  badge,
-			Locked: locked,
-			Meta:   pathItemMeta{kind: kind, path: p, staged: staged, locked: locked},
+		entries = append(entries, pathEntry{
+			id:      id,
+			display: display,
+			badge:   badge,
+			meta:    pathItemMeta{kind: kind, path: p, staged: staged, locked: locked},
 		})
 	}
 
@@ -1497,7 +1589,7 @@ func (m PermissionsModel) buildPathItems() []tui.ListItem {
 	for _, p := range m.draft.NeverAllow {
 		add(PathKindDeny, "LOCKED", p, false, true)
 	}
-	return items
+	return entries
 }
 
 func (m PermissionsModel) buildGuardItems() []tui.ListItem {
@@ -1602,10 +1694,21 @@ func middleTruncatePath(p string, maxW int) string {
 	if lipgloss.Width(p) <= maxW {
 		return p
 	}
-	if maxW <= 5 {
-		return tui.Truncate(p, maxW)
-	}
 	runes := []rune(p)
+	if maxW <= 5 {
+		if maxW == 1 {
+			return "…"
+		}
+		tailLen := min(maxW-1, len(runes))
+		for tailLen > 0 {
+			cand := "…" + string(runes[len(runes)-tailLen:])
+			if lipgloss.Width(cand) <= maxW {
+				return cand
+			}
+			tailLen--
+		}
+		return "…"
+	}
 	avail := maxW - 3
 	headLen := max(avail/3, 1)
 	tailLen := max(avail-headLen, 1)

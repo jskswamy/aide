@@ -1,0 +1,746 @@
+package usageview
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/usage"
+	zone "github.com/lrstanley/bubblezone"
+)
+
+// View renders the usage dashboard safely within width x height.
+func (m Model) View(width, height int) string {
+	maxW := max(width, 20)
+	maxH := max(height, 6)
+
+	var lines []string
+	lines = append(lines, m.renderHeader(maxW))
+
+	if m.confirmSetup {
+		lines = append(lines, tui.Banner{
+			Level:   tui.BannerAction,
+			Prefix:  "?",
+			Message: "Configure ccusage Pi named stores for isolated profiles?",
+			Hint:    "y:confirm  n/Esc:cancel",
+		}.Render(m.theme, maxW))
+		return strings.Join(lines, "\n")
+	}
+
+	if m.showHelp {
+		lines = append(lines, m.renderHelp(maxW)...)
+		return strings.Join(lines, "\n")
+	}
+
+	lines = append(lines, m.renderViewPills(maxW))
+	lines = append(lines, m.renderScopePills(maxW))
+	if maxH >= 12 {
+		lines = append(lines, tui.RenderDivider(m.theme, maxW))
+	}
+	if m.setupErr != "" {
+		lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.setupErr}.Render(m.theme, maxW))
+	} else if m.infoMsg != "" {
+		lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate(m.infoMsg, maxW)))
+	}
+
+	usedLines := len(lines) + 1 // +1 for footer
+	vp := m.viewport
+	vp.Width = maxW
+	vp.Height = max(maxH-usedLines, 2)
+	vp.SetContent(strings.Join(m.buildBodyLines(maxW), "\n"))
+	lines = append(lines, vp.View())
+	lines = append(lines, m.renderFooter(maxW))
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) renderHeader(maxW int) string {
+	title := "Usage & Spend"
+	badge := m.freshnessBadge()
+	if badge == "" {
+		return m.theme.SectionHeader.Render(tui.Truncate(title, maxW))
+	}
+	left := m.theme.SectionHeader.Render(title)
+	gap := maxW - lipgloss.Width(left) - lipgloss.Width(badge)
+	if gap >= 2 {
+		return left + strings.Repeat(" ", gap) + badge
+	}
+	return tui.Truncate(left+"  "+badge, maxW)
+}
+
+func (m Model) freshnessBadge() string {
+	if !m.loaded {
+		return m.theme.Muted.Render("Loading usage cache...")
+	}
+	snap := m.result.Snapshot
+	now := m.cfg.Now()
+
+	switch m.result.State {
+	case usage.CacheUnavailable:
+		return m.theme.StatusWarn.Render("ccusage unavailable")
+	case usage.CacheMiss:
+		if m.refreshing {
+			return m.theme.StatusInfo.Render("Refreshing usage data...")
+		}
+		if snap != nil && snap.LastError != "" {
+			return m.theme.StatusWarn.Render("! refresh failed: " + shortError(snap.LastError) + " (r:retry)")
+		}
+		if m.cfg.RefreshInterval == 0 {
+			return m.theme.Muted.Render("No cached data (refresh disabled — press r to load)")
+		}
+		return m.theme.Muted.Render("No cached usage data yet (press r to load)")
+	case usage.CacheStale, usage.CacheFresh:
+		if snap == nil || snap.UpdatedAt.IsZero() {
+			return m.theme.Muted.Render("No cached usage data yet (press r to load)")
+		}
+		localAt := snap.UpdatedAt.In(time.Local).Format("15:04")
+		age := formatRelativeAge(now.Sub(snap.UpdatedAt))
+		if snap.LastError != "" && !m.refreshing {
+			warnGlyph := "⚠"
+			if m.theme.NoColor {
+				warnGlyph = "!"
+			}
+			return m.theme.StatusWarn.Render(fmt.Sprintf("Updated @ %s · %s refresh failed: %s (r:retry)", localAt, warnGlyph, shortError(snap.LastError)))
+		}
+		if m.refreshing && (m.result.State == usage.CacheStale || m.forceInFlight) {
+			return m.theme.StatusInfo.Render(fmt.Sprintf("Updated @ %s · refreshing...", localAt))
+		}
+		return m.theme.Muted.Render(fmt.Sprintf("Updated @ %s (%s)", localAt, age))
+	}
+	return ""
+}
+
+func formatRelativeAge(d time.Duration) string {
+	if d < time.Minute {
+		return "just now"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm ago", int(d/time.Minute))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%dh ago", int(d/time.Hour))
+	}
+	return fmt.Sprintf("%dd ago", int(d/(24*time.Hour)))
+}
+
+func shortError(s string) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	if len(s) > 48 {
+		return s[:45] + "..."
+	}
+	return s
+}
+
+func (m Model) renderViewPills(maxW int) string {
+	names := []string{"Overview", "Trends", "Breakdown", "Sessions"}
+	if m.cfg.Mode == ModeStandalone {
+		names = []string{"1 Overview", "2 Trends", "3 Breakdown", "4 Sessions"}
+	}
+	hints := []string{"(h/l or click)"}
+	if m.cfg.Mode == ModeStandalone {
+		hints = []string{"(1-4 / h/l / click)"}
+	}
+	return tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
+		ZonePrefix:   m.zonePrefix,
+		Names:        names,
+		CompactNames: []string{"Overview", "Trends", "Break", "Sess"},
+		TightNames:   []string{"Ovr", "Trd", "Brk", "Ses"},
+		Active:       int(m.view),
+		Hints:        hints,
+		MinPrefixW:   60,
+	}, maxW)
+}
+
+func (m Model) renderScopePills(maxW int) string {
+	markPill := func(id, text string, active bool) string {
+		var rendered string
+		switch {
+		case m.theme.NoColor && active:
+			rendered = "[" + text + "]"
+		case m.theme.NoColor:
+			rendered = " " + text + " "
+		case active:
+			rendered = m.theme.TabActive.Padding(0, 1).Render(text)
+		default:
+			rendered = m.theme.TabInactive.Padding(0, 1).Render(text)
+		}
+		if zone.DefaultManager != nil && m.zonePrefix != "" {
+			rendered = zone.Mark(m.zonePrefix+id, rendered)
+		}
+		return rendered
+	}
+
+	prefix := m.theme.Muted.Render("Scope: ")
+	allPill := markPill("scope-all", "All Profiles", m.scope.Kind == usage.ScopeAll)
+	pills := []string{allPill}
+	for i, p := range m.profileList {
+		active := m.scope.Kind == usage.ScopeProfile && m.scope.Profile == p
+		pills = append(pills, markPill("scope-"+strconv.Itoa(i), p, active))
+	}
+	hint := " " + m.theme.Muted.Render("(p / click)")
+	line := prefix + strings.Join(pills, " ") + hint
+	if lipgloss.Width(line) <= maxW {
+		return line
+	}
+	lineNoHint := prefix + strings.Join(pills, " ")
+	if lipgloss.Width(lineNoHint) <= maxW {
+		return lineNoHint
+	}
+	if m.scope.Kind == usage.ScopeProfile {
+		compact := prefix + allPill + " " + markPill("scope-cycle", "Profile: "+m.scope.Profile, true)
+		if lipgloss.Width(compact) <= maxW {
+			return compact
+		}
+	}
+	return tui.Truncate(lineNoHint, maxW)
+}
+
+func (m Model) renderFooter(maxW int) string {
+	var parts []string
+	if m.cfg.Mode == ModeStandalone {
+		parts = append(parts, "1-4/h/l:view")
+	} else {
+		parts = append(parts, "h/l:view")
+	}
+	parts = append(parts, "p:scope", "r:refresh")
+	switch m.view {
+	case ViewOverview:
+		// No extra view-specific hints on Overview.
+	case ViewTrends:
+		parts = append(parts, "d/w/m:period", "$:cost/tok")
+	case ViewBreakdown:
+		parts = append(parts, "a:agent", "m:model")
+		if m.scope.Kind == usage.ScopeAll {
+			parts = append(parts, "c:profile")
+		}
+	case ViewSessions:
+		parts = append(parts, "o:sort", "/:filter", "Enter:detail")
+	}
+	if m.cfg.OnSetupPi != nil {
+		parts = append(parts, "s:setup Pi")
+	}
+	parts = append(parts, "?:help")
+	if m.cfg.Mode == ModeStandalone {
+		parts = append(parts, "q:quit")
+	}
+	return tui.RenderKeyHints(m.theme, strings.Join(parts, "  "), maxW)
+}
+
+func (m Model) renderHelp(maxW int) []string {
+	rows := []string{
+		m.theme.Title.Render("Usage Dashboard Shortcuts"),
+		"  h / l / [ / ] / ← / →   Switch view (Overview, Trends, Breakdown, Sessions)",
+		"  p / click                Cycle scope (All Profiles + configured profiles)",
+		"  r                        Force refresh current scope (or all profiles on By Profile)",
+		"  d / w / m                Trends: Daily / Weekly / Monthly",
+		"  $ / t                    Trends: Toggle Cost (USD) vs Tokens",
+		"  a / m / c                Breakdown: By Agent / By Model / By Profile (All scope)",
+		"  o / / / Enter            Sessions: Cycle sort / Filter / Expand model breakdown",
+		"  j / k / PgUp / PgDn      Scroll / navigate rows",
+		"  s                        Configure ccusage Pi named stores",
+		"  ? / Esc                  Close help",
+	}
+	if m.cfg.Mode == ModeStandalone {
+		rows = append(rows, "  1-4 / q                  Jump directly to view / Quit")
+	}
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, tui.Truncate(r, maxW))
+	}
+	return out
+}
+
+func (m Model) buildBodyLines(maxW int) []string {
+	if !m.loaded {
+		return []string{m.theme.Muted.Render(tui.Truncate("  Loading cached usage data...", maxW))}
+	}
+	snap := m.result.Snapshot
+	if m.result.State == usage.CacheUnavailable && snap != nil && snap.Report.Unavailable != "" {
+		return []string{tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: snap.Report.Unavailable}.Render(m.theme, maxW)}
+	}
+	if m.result.State == usage.CacheMiss {
+		if m.refreshing {
+			return []string{m.theme.StatusInfo.Render(tui.Truncate("  Refreshing usage data in the background...", maxW))}
+		}
+		if snap != nil && snap.LastError != "" {
+			return []string{tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: "Usage refresh failed: " + snap.LastError + " (press r to retry)"}.Render(m.theme, maxW)}
+		}
+		msg := "  No cached usage data yet (press r to load)."
+		if m.cfg.RefreshInterval == 0 {
+			msg = "  No cached usage data (background refresh disabled — press r to load)."
+		}
+		return []string{m.theme.Muted.Render(tui.Truncate(msg, maxW))}
+	}
+
+	var rep usage.Report
+	if snap != nil {
+		rep = snap.Report
+	}
+
+	var lines []string
+	for _, w := range rep.Warnings {
+		lines = append(lines, m.theme.StatusWarn.Render(tui.Truncate("Warning: "+w, maxW)))
+	}
+
+	switch m.view {
+	case ViewOverview:
+		lines = append(lines, m.renderOverview(rep, maxW)...)
+	case ViewTrends:
+		lines = append(lines, m.renderTrends(rep, maxW)...)
+	case ViewBreakdown:
+		lines = append(lines, m.renderBreakdown(rep, maxW)...)
+	case ViewSessions:
+		lines = append(lines, m.renderSessions(maxW)...)
+	}
+	return lines
+}
+
+func (m Model) renderOverview(rep usage.Report, maxW int) []string {
+	now := m.cfg.Now()
+	kpis := ComputeKPIs(rep, now)
+	var lines []string
+	lines = append(lines, m.renderKPICards(kpis, maxW)...)
+
+	if blkBar := RenderActiveBlockBar(m.theme, rep.ActiveBlock, now, maxW); blkBar != "" {
+		lines = append(lines, "", blkBar)
+	}
+
+	// 14d or 30d sparkline depending on width.
+	sparkDays := 14
+	if maxW >= 100 {
+		sparkDays = 30
+	}
+	labels, vals := ZeroFilledDailySeries(rep.Days, now, sparkDays, true)
+	spark := RenderSparkline(m.theme, vals)
+	peakVal, sumVal := 0.0, 0.0
+	peakDate := ""
+	for i, v := range vals {
+		sumVal += v
+		if v > peakVal {
+			peakVal = v
+			peakDate = shortPeriodLabel(labels[i])
+		}
+	}
+	avg := 0.0
+	if len(vals) > 0 {
+		avg = sumVal / float64(len(vals))
+	}
+	sparkMeta := fmt.Sprintf("  peak %s", FormatUSD(peakVal))
+	if peakDate != "" {
+		sparkMeta += fmt.Sprintf(" (%s)", peakDate)
+	}
+	sparkMeta += fmt.Sprintf(" · avg %s/d", FormatUSD(avg))
+	lines = append(lines, "", tui.Truncate(m.theme.Title.Render(fmt.Sprintf("%dd Spend: ", sparkDays))+spark+m.theme.Muted.Render(sparkMeta), maxW))
+
+	// Top Agents & Top Models side-by-side when wide, stacked when narrow.
+	lines = append(lines, "")
+	if maxW >= 96 {
+		colW := (maxW - 2) / 2
+		agentLines := m.renderTopAgentsList(rep, colW)
+		modelLines := m.renderTopModelsList(rep, colW)
+		rows := max(len(agentLines), len(modelLines))
+		for i := range rows {
+			l, r := "", ""
+			if i < len(agentLines) {
+				l = agentLines[i]
+			}
+			if i < len(modelLines) {
+				r = modelLines[i]
+			}
+			pad := max(colW-lipgloss.Width(l), 0)
+			lines = append(lines, tui.Truncate(l+strings.Repeat(" ", pad)+"  "+r, maxW))
+		}
+	} else {
+		lines = append(lines, m.renderTopAgentsList(rep, maxW)...)
+		lines = append(lines, "")
+		lines = append(lines, m.renderTopModelsList(rep, maxW)...)
+	}
+	return lines
+}
+
+func (m Model) renderKPICards(kpis [4]KPIWindow, maxW int) []string {
+	renderCard := func(w KPIWindow, cardW int) string {
+		costLine := m.theme.StatusOK.Render(FormatUSD(w.CostUSD))
+		sub := CompactTokens(w.TotalTokens) + " · " + FormatCacheHit(w.InputTokens, w.CacheCreate, w.CacheRead, m.theme.NoColor)
+		body := costLine + "\n" + m.theme.Muted.Render(sub)
+		return tui.RenderTitledBox(m.theme, w.Title, body, cardW, 2, false)
+	}
+
+	switch {
+	case maxW >= 84:
+		cardW := (maxW - 3) / 4
+		cards := []string{
+			renderCard(kpis[0], cardW),
+			renderCard(kpis[1], cardW),
+			renderCard(kpis[2], cardW),
+			renderCard(kpis[3], cardW),
+		}
+		return strings.Split(lipgloss.JoinHorizontal(lipgloss.Top, cards[0], " ", cards[1], " ", cards[2], " ", cards[3]), "\n")
+	case maxW >= 46:
+		cardW := (maxW - 1) / 2
+		row1 := lipgloss.JoinHorizontal(lipgloss.Top, renderCard(kpis[0], cardW), " ", renderCard(kpis[1], cardW))
+		row2 := lipgloss.JoinHorizontal(lipgloss.Top, renderCard(kpis[2], cardW), " ", renderCard(kpis[3], cardW))
+		return append(strings.Split(row1, "\n"), strings.Split(row2, "\n")...)
+	default:
+		var out []string
+		for _, k := range kpis {
+			line := fmt.Sprintf("  %-8s %8s  %6s  %s", k.Title, FormatUSD(k.CostUSD), CompactTokens(k.TotalTokens), FormatCacheHit(k.InputTokens, k.CacheCreate, k.CacheRead, m.theme.NoColor))
+			out = append(out, m.theme.Text.Render(tui.Truncate(line, maxW)))
+		}
+		return out
+	}
+}
+
+func (m Model) renderTopAgentsList(rep usage.Report, maxW int) []string {
+	lines := []string{m.theme.Title.Render("By Agent")}
+	if !rep.ByAgentIncluded && len(rep.Agents) == 0 {
+		return append(lines, m.theme.Muted.Render(tui.Truncate("  (requires ccusage --by-agent)", maxW)))
+	}
+	if len(rep.Agents) == 0 {
+		return append(lines, m.theme.Muted.Render("  (no agent data)"))
+	}
+	total := rep.TotalCostUSD
+	limit := min(len(rep.Agents), 5)
+	barW := max(min(maxW-30, 14), 4)
+	for _, ag := range rep.Agents[:limit] {
+		share := 0.0
+		if total > 0 {
+			share = ag.TotalCostUSD / total
+		}
+		name := tui.Truncate(ag.Agent, 10)
+		bar := RenderHBar(m.theme, share, barW, m.theme.StatusInfo)
+		row := fmt.Sprintf("  %-10s %s %3.0f%% %8s", name, bar, share*100, FormatUSD(ag.TotalCostUSD))
+		lines = append(lines, tui.Truncate(row, maxW))
+	}
+	return lines
+}
+
+func (m Model) renderTopModelsList(rep usage.Report, maxW int) []string {
+	lines := []string{m.theme.Title.Render("By Model")}
+	if len(rep.Models) == 0 {
+		return append(lines, m.theme.Muted.Render("  (no model data)"))
+	}
+	total := rep.TotalCostUSD
+	limit := min(len(rep.Models), 5)
+	barW := max(min(maxW-36, 12), 4)
+	for _, mod := range rep.Models[:limit] {
+		share := 0.0
+		if total > 0 {
+			share = mod.TotalCostUSD / total
+		}
+		name := tui.Truncate(mod.Model, 16)
+		bar := RenderHBar(m.theme, share, barW, m.theme.StatusOK)
+		row := fmt.Sprintf("  %-16s %s %3.0f%% %8s", name, bar, share*100, FormatUSD(mod.TotalCostUSD))
+		lines = append(lines, tui.Truncate(row, maxW))
+	}
+	return lines
+}
+
+func (m Model) renderTrends(rep usage.Report, maxW int) []string {
+	granLabel := "Daily"
+	switch m.granularity {
+	case GranularityDaily:
+		granLabel = "Daily"
+	case GranularityWeekly:
+		granLabel = "Weekly"
+	case GranularityMonthly:
+		granLabel = "Monthly"
+	}
+	metricLabel := "Cost (USD)"
+	if m.metricTokens {
+		metricLabel = "Tokens"
+	}
+	lines := []string{
+		m.theme.Title.Render(tui.Truncate(fmt.Sprintf("Trends: %s · %s  (d:daily w:weekly m:monthly $:toggle metric)", granLabel, metricLabel), maxW)),
+	}
+
+	var (
+		labels  []string
+		vals    []float64
+		entries []usage.PeriodEntry
+	)
+	now := m.cfg.Now()
+	switch m.granularity {
+	case GranularityDaily:
+		entries = rep.Days
+		labels, vals = ZeroFilledDailySeries(rep.Days, now, min(max(maxW-12, 14), 30), !m.metricTokens)
+	case GranularityWeekly:
+		entries = rep.Weeks
+		for _, e := range entries {
+			labels = append(labels, e.Period)
+			if m.metricTokens {
+				vals = append(vals, float64(e.TotalTokens))
+			} else {
+				vals = append(vals, e.TotalCostUSD)
+			}
+		}
+	case GranularityMonthly:
+		entries = rep.Months
+		for _, e := range entries {
+			labels = append(labels, e.Period)
+			if m.metricTokens {
+				vals = append(vals, float64(e.TotalTokens))
+			} else {
+				vals = append(vals, e.TotalCostUSD)
+			}
+		}
+	}
+
+	if chart := RenderVBarChart(m.theme, labels, vals, maxW, 6, !m.metricTokens); len(chart) > 0 {
+		lines = append(lines, "")
+		lines = append(lines, chart...)
+	}
+
+	if m.granularity == GranularityDaily {
+		if hm := RenderCalendarHeatmap(m.theme, rep.Days, now, maxW, !m.metricTokens); len(hm) > 0 {
+			lines = append(lines, "")
+			lines = append(lines, hm...)
+		}
+	}
+
+	lines = append(lines, "", m.theme.Title.Render(tui.Truncate("  PERIOD      COST       TOKENS         CACHE    MODELS", maxW)))
+	if len(entries) == 0 {
+		lines = append(lines, m.theme.Muted.Render("  (no rows for selected period)"))
+		return lines
+	}
+	// Render newest first in the ledger for immediate scannability.
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		cachePct := FormatCacheHit(e.InputTokens, e.CacheCreate, e.CacheRead, m.theme.NoColor)
+		row := fmt.Sprintf("  %-10s  %8s  %12s  %-7s  %s",
+			e.Period, FormatUSD(e.TotalCostUSD), usage.FormatCount(e.TotalTokens), cachePct, strings.Join(e.Models, ","))
+		lines = append(lines, m.theme.Text.Render(tui.Truncate(row, maxW)))
+	}
+	return lines
+}
+
+func (m Model) renderBreakdown(rep usage.Report, maxW int) []string {
+	sub := "By Agent"
+	switch m.breakdown {
+	case BreakdownAgent:
+		sub = "By Agent"
+	case BreakdownModel:
+		sub = "By Model"
+	case BreakdownProfile:
+		sub = "By Profile"
+	}
+	hint := "(a:agent  m:model)"
+	if m.scope.Kind == usage.ScopeAll {
+		hint = "(a:agent  m:model  c:profile)"
+	}
+	lines := []string{
+		m.theme.Title.Render(tui.Truncate(fmt.Sprintf("Breakdown: %s  %s", sub, hint), maxW)),
+		"",
+	}
+
+	switch m.breakdown {
+	case BreakdownAgent:
+		if !rep.ByAgentIncluded && len(rep.Agents) == 0 {
+			return append(lines, m.theme.Muted.Render(tui.Truncate("  Per-agent breakdown requires a newer ccusage (--by-agent).", maxW)))
+		}
+		if len(rep.Agents) == 0 {
+			return append(lines, m.theme.Muted.Render("  (no per-agent rows)"))
+		}
+		barW := max(min(maxW-54, 18), 6)
+		for _, ag := range rep.Agents {
+			share := 0.0
+			if rep.TotalCostUSD > 0 {
+				share = ag.TotalCostUSD / rep.TotalCostUSD
+			}
+			bar := RenderHBar(m.theme, share, barW, m.theme.StatusInfo)
+			row := fmt.Sprintf("  %-12s %s %3.0f%%  %8s  %9s  (%dd)  %s",
+				tui.Truncate(ag.Agent, 12), bar, share*100, FormatUSD(ag.TotalCostUSD), CompactTokens(ag.TotalTokens), ag.Days, strings.Join(ag.Models, ","))
+			lines = append(lines, tui.Truncate(row, maxW))
+		}
+
+	case BreakdownModel:
+		if len(rep.Models) == 0 {
+			return append(lines, m.theme.Muted.Render("  (no per-model rows)"))
+		}
+		legend := "In/Out/Cache"
+		if m.theme.NoColor {
+			legend = "I=in O=out C=cache"
+		}
+		lines = append(lines, m.theme.Muted.Render("  Token composition: "+legend))
+		barW := max(min(maxW-56, 18), 6)
+		for _, mod := range rep.Models {
+			share := 0.0
+			if rep.TotalCostUSD > 0 {
+				share = mod.TotalCostUSD / rep.TotalCostUSD
+			}
+			bar := RenderStackedTokenBar(m.theme, mod.InputTokens, mod.OutputTokens, mod.CacheCreate+mod.CacheRead, barW)
+			row := fmt.Sprintf("  %-22s %s %3.0f%%  %8s  %8s (%dd)",
+				tui.Truncate(mod.Model, 22), bar, share*100, FormatUSD(mod.TotalCostUSD), CompactTokens(mod.TotalTokens), mod.Days)
+			lines = append(lines, tui.Truncate(row, maxW))
+		}
+
+	case BreakdownProfile:
+		if len(m.profileSummaries) == 0 {
+			return append(lines, m.theme.Muted.Render("  (no configured profiles found)"))
+		}
+		var total float64
+		for _, ps := range m.profileSummaries {
+			total += ps.TotalCostUSD
+		}
+		barW := max(min(maxW-48, 18), 6)
+		for _, ps := range m.profileSummaries {
+			if ps.State == usage.CacheMiss {
+				status := "(refreshing...)"
+				if m.cfg.RefreshInterval == 0 && !m.profilesRefreshing {
+					status = "(not cached — press r)"
+				} else if ps.LastError != "" && !m.profilesRefreshing {
+					status = "(error: " + shortError(ps.LastError) + ")"
+				}
+				lines = append(lines, m.theme.Muted.Render(tui.Truncate(fmt.Sprintf("  %-14s %s", ps.Profile, status), maxW)))
+				continue
+			}
+			share := 0.0
+			if total > 0 {
+				share = ps.TotalCostUSD / total
+			}
+			bar := RenderHBar(m.theme, share, barW, m.theme.StatusOK)
+			row := fmt.Sprintf("  %-14s %s %3.0f%%  %8s  %9s",
+				tui.Truncate(ps.Profile, 14), bar, share*100, FormatUSD(ps.TotalCostUSD), CompactTokens(ps.TotalTokens))
+			lines = append(lines, tui.Truncate(row, maxW))
+		}
+	}
+	return lines
+}
+
+func (m Model) renderSessions(maxW int) []string {
+	sortLabel := "Cost"
+	switch m.sessionSort {
+	case SortByCost:
+		sortLabel = "Cost"
+	case SortByTokens:
+		sortLabel = "Tokens"
+	case SortByRecent:
+		sortLabel = "Recent"
+	}
+	lines := []string{
+		m.theme.Title.Render(tui.Truncate(fmt.Sprintf("Sessions (sort: %s · o:cycle  /:filter  Enter:detail)", sortLabel), maxW)),
+	}
+	if m.filtering {
+		lines = append(lines, m.filterInput.View())
+	} else if m.filterQuery != "" {
+		lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate("  Filter: "+m.filterQuery+" (Esc:clear)", maxW)))
+	}
+
+	sess := m.filteredSortedSessions()
+	if len(sess) == 0 {
+		return append(lines, m.theme.Muted.Render("  (no matching sessions)"))
+	}
+	lines = append(lines, m.theme.Title.Render(tui.Truncate("    SESSION                 AGENT     COST       TOKENS        LAST ACTIVITY", maxW)))
+	for i, s := range sess {
+		cursor := "  "
+		if i == m.sessionCursor {
+			cursor = "> "
+		}
+		row := fmt.Sprintf("%s%-22s  %-8s  %8s  %12s  %s",
+			cursor,
+			tui.Truncate(s.SessionID, 22),
+			tui.Truncate(s.Agent, 8),
+			FormatUSD(s.TotalCostUSD),
+			usage.FormatCount(s.TotalTokens),
+			s.LastActivity,
+		)
+		if i == m.sessionCursor {
+			lines = append(lines, m.theme.Cursor.Render(tui.Truncate(row, maxW)))
+		} else {
+			lines = append(lines, m.theme.Text.Render(tui.Truncate(row, maxW)))
+		}
+		if s.SessionID == m.expandedSessionID {
+			if s.Project != "" {
+				lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Project: "+s.Project, maxW)))
+			}
+			if len(s.ModelBreakdowns) == 0 {
+				lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Models: "+strings.Join(s.Models, ", "), maxW)))
+			} else {
+				for _, mb := range s.ModelBreakdowns {
+					detail := fmt.Sprintf("      - %-20s %8s  in:%s out:%s cache:%s",
+						tui.Truncate(mb.ModelName, 20),
+						FormatUSD(mb.TotalCostUSD),
+						CompactTokens(mb.InputTokens),
+						CompactTokens(mb.OutputTokens),
+						CompactTokens(mb.CacheCreate+mb.CacheRead),
+					)
+					lines = append(lines, m.theme.Muted.Render(tui.Truncate(detail, maxW)))
+				}
+			}
+		}
+	}
+	return lines
+}
+
+func (m Model) filteredSortedSessions() []usage.Session {
+	if m.result.Snapshot == nil {
+		return nil
+	}
+	all := m.result.Snapshot.Report.Sessions
+	if len(all) == 0 {
+		return nil
+	}
+	q := strings.ToLower(strings.TrimSpace(m.filterQuery))
+	out := make([]usage.Session, 0, len(all))
+	for _, s := range all {
+		if q != "" {
+			hay := strings.ToLower(s.SessionID + " " + s.Agent + " " + s.Project + " " + strings.Join(s.Models, " "))
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, s)
+	}
+	switch m.sessionSort {
+	case SortByTokens:
+		slices.SortFunc(out, func(a, b usage.Session) int {
+			if c := cmp.Compare(b.TotalTokens, a.TotalTokens); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.SessionID, b.SessionID)
+		})
+	case SortByRecent:
+		slices.SortFunc(out, func(a, b usage.Session) int {
+			ta, oka := parseActivityTime(a.LastActivity)
+			tb, okb := parseActivityTime(b.LastActivity)
+			if oka && okb && !ta.Equal(tb) {
+				if tb.After(ta) {
+					return 1
+				}
+				return -1
+			}
+			if oka != okb {
+				if oka {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(b.LastActivity, a.LastActivity)
+		})
+	default:
+		slices.SortFunc(out, func(a, b usage.Session) int {
+			if c := cmp.Compare(b.TotalCostUSD, a.TotalCostUSD); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.SessionID, b.SessionID)
+		})
+	}
+	return out
+}
+
+func parseActivityTime(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339, time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02"} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}

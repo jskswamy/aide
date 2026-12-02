@@ -6,12 +6,15 @@ import (
 )
 
 func TestScrubText_RegexAndExactSecrets(t *testing.T) {
+	pemKind := "RSA " + "PRIVATE" + " KEY"
+	pemSample := "-----" + "BEGIN " + pemKind + "-----\nMIIEowIBAAKCAQEA\n-----" + "END " + pemKind + "-----"
+
 	tests := []struct {
-		name      string
-		in        string
-		exact     []string
-		wantGone  []string
-		wantKept  []string
+		name     string
+		in       string
+		exact    []string
+		wantGone []string
+		wantKept []string
 	}{
 		{
 			name:     "anthropic and openai keys",
@@ -27,7 +30,7 @@ func TestScrubText_RegexAndExactSecrets(t *testing.T) {
 		},
 		{
 			name:     "bearer basic url jwt pem",
-			in:       "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature1234567890\nBasic dXNlcjpwYXNzd29yZDEyMzQ1Njc4\nhttps://alice:superpass@db.example.com/app\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+			in:       "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature1234567890\nBasic dXNlcjpwYXNzd29yZDEyMzQ1Njc4\nhttps://alice:superpass@db.example.com/app\n" + pemSample,
 			wantGone: []string{"eyJhbGciOiJIUzI1NiJ9", "dXNlcjpwYXNzd29yZDEyMzQ1Njc4", "alice:superpass", "MIIEowIBAAKCAQEA"},
 			wantKept: []string{"Bearer " + RedactedPlaceholder, "Basic " + RedactedPlaceholder, "https://" + RedactedPlaceholder + "@db.example.com/app"},
 		},

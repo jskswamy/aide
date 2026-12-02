@@ -300,6 +300,9 @@ func ResolveMuxKeyBindings(muxName string, cfg *config.MuxIntegrationConfig) (ma
 		if key == "" {
 			continue
 		}
+		if entry.action == "harness" && muxName != "rex" {
+			return nil, fmt.Errorf("mux.%s.keys.harness is only supported for rex (use preferences.bindings.harness for in-session switching)", muxName)
+		}
 		var seq string
 		switch {
 		case prefix == "":

@@ -84,9 +84,21 @@ func openSafeRegular(rootDir, relPath string) (*os.File, os.FileInfo, error) {
 // readJSONLLines streams lines from r via bufio.Reader, skipping single lines
 // exceeding maxJSONLLineBytes without aborting and stopping at MaxInputBytes.
 func readJSONLLines(r io.Reader, handle func(line []byte)) error {
+	return readJSONLLinesUntil(context.Background(), r, func(line []byte) bool {
+		handle(line)
+		return true
+	})
+}
+
+// readJSONLLinesUntil streams lines from r until EOF, ctx cancellation,
+// MaxInputBytes, or handle returning false.
+func readJSONLLinesUntil(ctx context.Context, r io.Reader, handle func(line []byte) bool) error {
 	br := bufio.NewReaderSize(io.LimitReader(r, MaxInputBytes), 64*1024)
 	var buf []byte
 	for {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		buf = buf[:0]
 		oversized := false
 		for {
@@ -112,8 +124,8 @@ func readJSONLLines(r io.Reader, handle func(line []byte)) error {
 			}
 			if !oversized {
 				trimmed := bytes.TrimSpace(buf)
-				if len(trimmed) > 0 {
-					handle(trimmed)
+				if len(trimmed) > 0 && !handle(trimmed) {
+					return nil
 				}
 			}
 			if err != nil {
@@ -149,11 +161,11 @@ func extractTurns(ctx context.Context, req Request) ([]Turn, error) {
 	case "claude":
 		return extractClaude(req)
 	case "pi":
-		return extractPiOrOMP(harness.PiSessionsDir(req.SourceEnv), req.SourceSessionID)
+		return extractPiOrOMP(ctx, harness.PiSessionsDir(req.SourceEnv), req.SourceSessionID)
 	case "omp":
-		return extractPiOrOMP(harness.OMPSessionsDir(req.SourceEnv), req.SourceSessionID)
+		return extractPiOrOMP(ctx, harness.OMPSessionsDir(req.SourceEnv), req.SourceSessionID)
 	case "codex":
-		return extractCodex(req)
+		return extractCodex(ctx, req)
 	case "agy", "antigravity":
 		return extractAgy(req)
 	case "gemini":
@@ -291,11 +303,11 @@ func parseContentBlocks(raw json.RawMessage) (string, []string) {
 	return strings.Join(parts, "\n"), tools
 }
 
-func extractPiOrOMP(rootDir, sessionID string) ([]Turn, error) {
+func extractPiOrOMP(ctx context.Context, rootDir, sessionID string) ([]Turn, error) {
 	if rootDir == "" {
 		return nil, nil
 	}
-	rel, err := findJSONLBySessionID(rootDir, sessionID)
+	rel, err := findJSONLBySessionID(ctx, rootDir, sessionID)
 	if err != nil || rel == "" {
 		return nil, err
 	}
@@ -341,12 +353,12 @@ func extractPiOrOMP(rootDir, sessionID string) ([]Turn, error) {
 	return turns, err
 }
 
-func extractCodex(req Request) ([]Turn, error) {
+func extractCodex(ctx context.Context, req Request) ([]Turn, error) {
 	rootDir := harness.CodexSessionsDir(req.SourceEnv)
 	if rootDir == "" {
 		return nil, nil
 	}
-	rel, err := findJSONLBySessionID(rootDir, req.SourceSessionID)
+	rel, err := findJSONLBySessionID(ctx, rootDir, req.SourceSessionID)
 	if err != nil || rel == "" {
 		return nil, err
 	}
@@ -716,7 +728,10 @@ func sliceAiderSection(raw string, prevStarted time.Time) string {
 	return ""
 }
 
-func findJSONLBySessionID(rootDir, sessionID string) (string, error) {
+func findJSONLBySessionID(ctx context.Context, rootDir, sessionID string) (string, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if _, err := os.Stat(rootDir); err != nil {
 		if os.IsNotExist(err) {
 			return "", nil
@@ -725,6 +740,9 @@ func findJSONLBySessionID(rootDir, sessionID string) (string, error) {
 	}
 	var matched string
 	err := filepath.WalkDir(rootDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
 		}
@@ -742,7 +760,7 @@ func findJSONLBySessionID(rootDir, sessionID string) (string, error) {
 		if ferr != nil {
 			return nil
 		}
-		found := jsonlHeaderHasSessionID(f, sessionID)
+		found := jsonlHeaderHasSessionID(ctx, f, sessionID)
 		_ = f.Close()
 		if found {
 			matched = rel
@@ -756,13 +774,10 @@ func findJSONLBySessionID(rootDir, sessionID string) (string, error) {
 	return matched, nil
 }
 
-func jsonlHeaderHasSessionID(r io.Reader, sessionID string) bool {
+func jsonlHeaderHasSessionID(ctx context.Context, r io.Reader, sessionID string) bool {
 	seen := 0
 	matched := false
-	_ = readJSONLLines(r, func(line []byte) {
-		if matched || seen >= 4 {
-			return
-		}
+	_ = readJSONLLinesUntil(ctx, r, func(line []byte) bool {
 		seen++
 		var meta struct {
 			ID        string `json:"id"`
@@ -771,14 +786,15 @@ func jsonlHeaderHasSessionID(r io.Reader, sessionID string) bool {
 				ID string `json:"id"`
 			} `json:"payload"`
 		}
-		if json.Unmarshal(line, &meta) != nil {
-			return
+		if json.Unmarshal(line, &meta) == nil {
+			if strings.TrimSpace(meta.ID) == sessionID ||
+				strings.TrimSpace(meta.SessionID) == sessionID ||
+				strings.TrimSpace(meta.Payload.ID) == sessionID {
+				matched = true
+				return false
+			}
 		}
-		if strings.TrimSpace(meta.ID) == sessionID ||
-			strings.TrimSpace(meta.SessionID) == sessionID ||
-			strings.TrimSpace(meta.Payload.ID) == sessionID {
-			matched = true
-		}
+		return seen < 4
 	})
 	return matched
 }

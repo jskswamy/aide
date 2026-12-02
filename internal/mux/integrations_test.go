@@ -604,6 +604,21 @@ func TestMux_ResolveMuxKeyBindingsAndSubTablePrefix(t *testing.T) {
 	}); err == nil {
 		t.Error("expected error for bare key without prefix or modifier")
 	}
+
+	// Harness keybinding is supported on Rex and rejected on non-Rex multiplexers.
+	rexHarness, err := ResolveMuxKeyBindings(MuxRex, &config.MuxIntegrationConfig{
+		Prefix: "ctrl+a>a",
+		Keys:   config.KeyBindings{Harness: "h"},
+	})
+	if err != nil || rexHarness["harness"] != "ctrl+a>a>h" {
+		t.Errorf("Rex ResolveMuxKeyBindings(harness) = (%v, %v), want ctrl+a>a>h", rexHarness, err)
+	}
+	if _, err := ResolveMuxKeyBindings(MuxTmux, &config.MuxIntegrationConfig{
+		Prefix: "prefix>a",
+		Keys:   config.KeyBindings{Harness: "h"},
+	}); err == nil {
+		t.Error("expected error for unsupported mux.tmux.keys.harness")
+	}
 }
 
 func TestMux_RexKeyConflictDetection(t *testing.T) {

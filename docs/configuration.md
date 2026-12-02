@@ -892,7 +892,7 @@ mux:
 - `resume:` (bool, optional, default `true`). Registers `OSC 7577` auto-resume trust rules for the multiplexer.
 - `actions:` (bool, optional, default `true`). Registers Command Palette / menu actions for the multiplexer.
 - `prefix:` (string, optional). Multiplexer prefix or 2-level sub-table sequence (for example `"ctrl+a>a"`, or `"none"` / `""` for no prefix). Joined with each non-empty `keys.*` entry as `<prefix>><key>` unless that key already contains `>` or an `alt+`/`cmd+`/`super+` modifier. When `prefix` is empty or `"none"`, `keys.*` entries must already be chords or use a modifier (`ctrl+`, `alt+`, etc.).
-- `keys:` (map, optional). Binds `menu`, `capabilities`, `sandbox`, `gateway`, `harness`, `diagnostics`, `reload`, and/or `config` in the generated multiplexer config. **Zero keybindings are bound by default** so `aide` never collides with existing multiplexer shortcuts; Command Palette actions and `OSC 7577` resume trust still work out of the box. For Rex, configured bindings are checked pre-flight against Rex's built-in `ctrl+a` bindings and `~/.config/rex/init.lua` `rex.bind(...)` calls (pass `--force` to override).
+- `keys:` (map, optional). Binds `menu`, `capabilities`, `sandbox`, `gateway`, `harness` (`rex` only; for other multiplexers use `preferences.bindings.harness`), `diagnostics`, `reload`, and/or `config` in the generated multiplexer config. **Zero keybindings are bound by default** so `aide` never collides with existing multiplexer shortcuts; Command Palette actions and `OSC 7577` resume trust still work out of the box. For Rex, configured bindings are checked pre-flight against Rex's built-in `ctrl+a` bindings and `~/.config/rex/init.lua` `rex.bind(...)` calls (pass `--force` to override).
 
 ---
 

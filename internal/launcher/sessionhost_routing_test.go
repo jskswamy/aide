@@ -828,7 +828,7 @@ default_profile: work
 		ConfigDir: configDir,
 		LookPath:  func(string) (string, error) { return "/bin/echo", nil },
 	}
-	prep := l.makePrepareGeneration(projectRoot, home, projectRoot, rtDir, sbDir, false, "work", "", "claude", nil, nil)
+	prep := l.makePrepareGeneration(projectRoot, home, projectRoot, rtDir, sbDir, false, "work", "", "claude", nil, nil, nil)
 	spec, err := prep(context.Background(), session.State{
 		AideSessionID: "43dc4423-5186-4289-a898-d873ae5040ef",
 		Profile:       "work",

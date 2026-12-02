@@ -17,7 +17,42 @@ import (
 
 type prepareGenerationOpts struct {
 	HandoffPath   string
+	PriorBlock    string // scrubbed in-memory prior block for passive same-harness restart re-attachment
 	SourceHarness string
+}
+
+// handoffMemory retains the scrubbed prior-conversation block in host memory
+// across mid-session harness switches and passive same-harness restarts so
+// neither multi-hop switches (e.g. Claude -> Codex -> Pi) nor permission
+// restarts on passive harnesses (e.g. Claude --append-system-prompt-file)
+// drop transferred context. Never persisted to disk.
+type handoffMemory struct {
+	mu            sync.Mutex
+	priorBlock    string
+	sourceHarness string
+}
+
+func (m *handoffMemory) get() (priorBlock, sourceHarness string) {
+	if m == nil {
+		return "", ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.priorBlock, m.sourceHarness
+}
+
+func (m *handoffMemory) set(priorBlock, sourceHarness string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.priorBlock = priorBlock
+	m.sourceHarness = sourceHarness
+	m.mu.Unlock()
+}
+
+func (m *handoffMemory) clear() {
+	m.set("", "")
 }
 
 // collectSecretValues extracts unique decrypted secret values (length >=
@@ -81,10 +116,12 @@ func (l *Launcher) makePrepareSwitch(
 	cleanEnv bool,
 	origProfile, origAgentOverride, origHarness string,
 	keptCLIArgs, ephemeralSecretArgs []string,
+	mem *handoffMemory,
 ) sessionhost.PrepareSwitchFunc {
 	secretArgs := slices.Clone(ephemeralSecretArgs)
-	var mu sync.Mutex
-	var lastPriorBlock string
+	if mem == nil {
+		mem = &handoffMemory{}
+	}
 
 	return func(ctx context.Context, req sessionhost.SwitchRequest) (*sessionhost.GenerationSpec, string, error) {
 		if ctx != nil && ctx.Err() != nil {
@@ -102,9 +139,7 @@ func (l *Launcher) makePrepareSwitch(
 			mode = l.resolveDefaultHarnessSwitch(cwd)
 		}
 		if mode == config.HarnessSwitchFresh {
-			mu.Lock()
-			lastPriorBlock = ""
-			mu.Unlock()
+			mem.clear()
 			return nil, "", nil
 		}
 
@@ -127,9 +162,7 @@ func (l *Launcher) makePrepareSwitch(
 			nextRuntimeDenied = req.NextSpec.RuntimeDirDenied
 		}
 
-		mu.Lock()
-		prior := lastPriorBlock
-		mu.Unlock()
+		prior, _ := mem.get()
 
 		res, err := handoff.Build(ctx, handoff.Request{
 			SourceHarness:   srcHarness,
@@ -157,9 +190,7 @@ func (l *Launcher) makePrepareSwitch(
 				_ = os.Remove(res.HandoffFile)
 				return nil, "", fmt.Errorf("sandbox denies access to runtime dir %s", rtDirPath)
 			}
-			mu.Lock()
-			lastPriorBlock = res.PriorBlock
-			mu.Unlock()
+			mem.set(res.PriorBlock, srcHarness)
 			notice := fmt.Sprintf("aide: conversation handoff written to %s", res.HandoffFile)
 			return nil, notice, nil
 		}
@@ -178,13 +209,10 @@ func (l *Launcher) makePrepareSwitch(
 			return nil, "", rerr
 		}
 
-		mu.Lock()
-		if req.NextSpec.HarnessDesc.HandoffPassive {
-			lastPriorBlock = res.PriorBlock
-		} else {
-			lastPriorBlock = ""
-		}
-		mu.Unlock()
+		// Retain the scrubbed prior block across both passive and interactive
+		// targets so subsequent switches (e.g. Claude -> Codex -> Pi) do not
+		// lose earlier turns whose tool-read output was omitted on extraction.
+		mem.set(res.PriorBlock, srcHarness)
 
 		var notice string
 		if req.NextSpec.HarnessDesc.HandoffPassive {
@@ -200,6 +228,15 @@ func (l *Launcher) resolveDefaultHarnessSwitch(cwd string) string {
 	cfg, err := config.Load(l.configDir(), cwd)
 	if err != nil {
 		return config.HarnessSwitchTransfer
+	}
+	l2 := *l
+	l2.Interactive = false
+	l2.promptProjectTrust = false
+	l2.Prompter = nil
+	if l2.IgnoreProjectConfig {
+		cfg.DropProjectConfig()
+	} else if _, gerr := l2.applyTrustGate(cfg); gerr != nil {
+		cfg.DropProjectConfig()
 	}
 	var projPrefs *config.Preferences
 	if cfg.ProjectOverride != nil {

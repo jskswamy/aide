@@ -77,6 +77,7 @@ type GenerationSpec struct {
 	DiagPre          diag.PreInput
 	SecretValues     []string // memory-only decrypted secret values for handoff scrubbing; never persisted
 	RuntimeDirDenied bool     // true when sandbox deny rules block $AIDE_RUNTIME_DIR
+	HandoffFile      string   // ephemeral handoff-*.md owned by this generation (if any); never persisted
 }
 
 // SwitchRequest carries post-exit context for a mid-session harness switch.
@@ -843,10 +844,13 @@ func (h *Host) requestRestart(
 			}
 		}
 	} else {
-		cleanStaleHandoffFiles(h.cfg.RuntimeDir)
+		cleanStaleHandoffFiles(h.cfg.RuntimeDir, nextSpec.HandoffFile)
 		if trackedID := h.latestTrackedSessionID(ctx, prevSpec, prevGen); trackedID != "" && trackedID != nextSpec.State.HarnessSessionID {
 			candidate = nextSpec.State.Clone()
 			candidate.HarnessSessionID = trackedID
+			if nextSpec.HandoffFile != "" {
+				_ = os.Remove(nextSpec.HandoffFile)
+			}
 			_ = nextSpec.ApplyRes.Close()
 			rebuilt, rerr := h.cfg.PrepareGeneration(ctx, candidate, csForPrep, prevGenNum+1)
 			if rerr != nil {
@@ -862,6 +866,9 @@ func (h *Host) requestRestart(
 		if discovered, derr := h.discoverSessionIDForGen(ctx, nextSpec, prevGen.started); derr == nil && discovered != "" {
 			candidate = nextSpec.State.Clone()
 			candidate.HarnessSessionID = discovered
+			if nextSpec.HandoffFile != "" {
+				_ = os.Remove(nextSpec.HandoffFile)
+			}
 			_ = nextSpec.ApplyRes.Close()
 			if rebuilt, rerr := h.cfg.PrepareGeneration(ctx, candidate, csForPrep, prevGenNum+1); rerr == nil {
 				nextSpec = rebuilt
@@ -1705,11 +1712,15 @@ func (h *Host) lifeContext() context.Context {
 }
 
 // cleanStaleHandoffFiles removes any prior handoff-*.md files from runtimeDir
-// via non-following os.Remove so non-switching restarts do not leave stale
-// transcripts behind.
-func cleanStaleHandoffFiles(runtimeDir string) {
+// via non-following os.Remove, preserving keepPath (when non-empty) so a
+// freshly written passive attachment for the next generation remains intact.
+func cleanStaleHandoffFiles(runtimeDir, keepPath string) {
 	if runtimeDir == "" {
 		return
+	}
+	keepBase := ""
+	if keepPath != "" {
+		keepBase = filepath.Base(keepPath)
 	}
 	entries, err := os.ReadDir(runtimeDir)
 	if err != nil {
@@ -1717,6 +1728,9 @@ func cleanStaleHandoffFiles(runtimeDir string) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
+		if name == keepBase {
+			continue
+		}
 		if strings.HasPrefix(name, "handoff-") && strings.HasSuffix(name, ".md") {
 			_ = os.Remove(filepath.Join(runtimeDir, name))
 		}
@@ -1753,6 +1767,7 @@ func (h *Host) ValidateRestart(ctx context.Context, cs *session.ChangeSet) error
 	if !switchingHarness && cs != nil && cs.Harness != "" {
 		copyCS := *cs
 		copyCS.Harness = ""
+		copyCS.TransferMode = ""
 		csForPrep = &copyCS
 	}
 	if !switchingHarness {
@@ -1780,6 +1795,9 @@ func (h *Host) ValidateRestart(ctx context.Context, cs *session.ChangeSet) error
 		return err
 	}
 	if spec != nil {
+		if spec.HandoffFile != "" {
+			_ = os.Remove(spec.HandoffFile)
+		}
 		_ = spec.ApplyRes.Close()
 	}
 	return nil

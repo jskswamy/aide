@@ -275,3 +275,35 @@ func TestOpenSafeRegular_RejectsSymlinkEscapeAndFIFO(t *testing.T) {
 		t.Fatal("openSafeRegular blocked on FIFO")
 	}
 }
+
+type countingReader struct {
+	r     *strings.Reader
+	reads int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	c.reads++
+	return c.r.Read(p)
+}
+
+func TestJSONLHeaderHasSessionID_StopsAfterFourRecordsAndHonorsCtx(t *testing.T) {
+	// 500 lines of 2 KiB each (~1 MiB); header check must stop after 4 records
+	// instead of reading the whole file.
+	var sb strings.Builder
+	for i := 0; i < 500; i++ {
+		sb.WriteString(`{"id":"other-session","pad":"` + strings.Repeat("x", 2000) + `"}` + "\n")
+	}
+	cr := &countingReader{r: strings.NewReader(sb.String())}
+	if jsonlHeaderHasSessionID(context.Background(), cr, "target-sid") {
+		t.Fatal("unexpected match")
+	}
+	if cr.reads > 2 {
+		t.Fatalf("jsonlHeaderHasSessionID read %d buffers (expected <= 2, stopping after 4 records)", cr.reads)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := findJSONLBySessionID(ctx, t.TempDir(), "target-sid"); err == nil {
+		t.Fatal("findJSONLBySessionID did not return context error")
+	}
+}

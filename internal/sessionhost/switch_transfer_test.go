@@ -88,10 +88,19 @@ func TestHost_SwitchPrepareSwitchSuccessFallbackAndCleanup(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("host did not become ready")
 	}
-	// Give Gen 1 a moment to emit VISIBLE_LINE_BEFORE_EXIT into shadowVT.
-	time.Sleep(150 * time.Millisecond)
+	// Wait deterministically for Gen 1 to emit VISIBLE_LINE_BEFORE_EXIT into shadowVT.
+	waitUntil(t, 3*time.Second, "shadowVT did not capture VISIBLE_LINE_BEFORE_EXIT", func() bool {
+		plain, _ := h.vt.SnapshotPlain()
+		return strings.Contains(plain, "VISIBLE_LINE_BEFORE_EXIT")
+	})
 
-	// 1. Same-harness apply with TransferMode set must NOT fail validation.
+	// 1. Same-harness apply with TransferMode set must NOT fail validation or ValidateRestart.
+	if err := h.ValidateRestart(context.Background(), &session.ChangeSet{
+		Harness:      "claude",
+		TransferMode: "fresh",
+	}); err != nil {
+		t.Fatalf("ValidateRestart for same-harness --transfer failed: %v", err)
+	}
 	if err := h.RequestRestart(context.Background(), &session.ChangeSet{
 		Harness:      "claude",
 		TransferMode: "fresh",
@@ -284,14 +293,8 @@ func TestHost_AgyProcessTrackingOverridesStaleIDOnRestartAndSwitch(t *testing.T)
 	}()
 	<-ready
 
-	// Wait briefly for Gen 1 shell to write its PID-matched cli-*.log.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, serr := os.Stat(filepath.Join(logDir, "cli-20261202_065500.log")); serr == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	// Wait deterministically for Gen 1 shell to write its PID-matched cli-*.log.
+	waitForLogContains(t, filepath.Join(logDir, "cli-20261202_065500.log"), resumedID, 3*time.Second)
 
 	// 1. Same-harness restart must pick resumedID from PID log, overriding staleID.
 	if err := host.RequestRestart(context.Background(), &session.ChangeSet{
@@ -307,14 +310,8 @@ func TestHost_AgyProcessTrackingOverridesStaleIDOnRestartAndSwitch(t *testing.T)
 		t.Fatalf("same-harness restart HarnessSessionID = %q, want %q (stale %q was not overridden)", restartID, resumedID, staleID)
 	}
 
-	// Wait for Gen 2 shell to write its PID-matched log with thirdID.
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, serr := os.Stat(filepath.Join(logDir, "cli-20261202_065505.log")); serr == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	// Wait deterministically for Gen 2 shell to write its PID-matched log with thirdID.
+	waitForLogContains(t, filepath.Join(logDir, "cli-20261202_065505.log"), thirdID, 3*time.Second)
 
 	// 2. Harness switch agy -> claude must pass thirdID (not resumedID) as SourceSessionID.
 	if err := host.RequestRestart(context.Background(), &session.ChangeSet{
@@ -345,4 +342,33 @@ func TestHost_AgyProcessTrackingOverridesStaleIDOnRestartAndSwitch(t *testing.T)
 	case <-time.After(3 * time.Second):
 		t.Fatal("host did not exit")
 	}
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, msg string, cond func() bool) {
+	t.Helper()
+	if cond() {
+		return
+	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if cond() {
+				return
+			}
+		case <-timer.C:
+			t.Fatal(msg)
+		}
+	}
+}
+
+func waitForLogContains(t *testing.T, path, substr string, timeout time.Duration) {
+	t.Helper()
+	waitUntil(t, timeout, "timed out waiting for "+path+" to contain "+substr, func() bool {
+		raw, err := os.ReadFile(path)
+		return err == nil && strings.Contains(string(raw), substr)
+	})
 }

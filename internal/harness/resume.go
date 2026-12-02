@@ -1132,19 +1132,11 @@ func trackAgyProcessSessionID(ctx context.Context, env map[string]string, pid in
 }
 
 func scanAgyLogForPID(ctx context.Context, root *os.Root, name, pidToken string) (convID string, pidMatched bool) {
-	info, err := root.Stat(name)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", false
-	}
-	f, err := root.Open(name)
+	f, err := openRootRegularNonBlocking(root, name)
 	if err != nil {
 		return "", false
 	}
 	defer func() { _ = f.Close() }()
-
-	if fi, serr := f.Stat(); serr != nil || !fi.Mode().IsRegular() {
-		return "", false
-	}
 
 	reader := bufio.NewReaderSize(io.LimitReader(f, agyMaxLogReadBytes), 32*1024)
 	var lastID string
@@ -1227,11 +1219,7 @@ func discoverAgySessionIDFromHistory(ctx context.Context, home string, since tim
 	}
 	defer func() { _ = root.Close() }()
 
-	info, err := root.Stat("history.jsonl")
-	if err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
-	f, err := root.Open("history.jsonl")
+	f, err := openRootRegularNonBlocking(root, "history.jsonl")
 	if err != nil {
 		return ""
 	}

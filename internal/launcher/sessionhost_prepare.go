@@ -23,6 +23,7 @@ import (
 	"github.com/jskswamy/aide/internal/diag"
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/gateway"
+	"github.com/jskswamy/aide/internal/handoff"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/sandbox"
@@ -109,29 +110,22 @@ func (l *Launcher) makePrepareGeneration(
 	cleanEnv bool,
 	origProfile, origAgentOverride, origHarness string,
 	keptCLIArgs, ephemeralSecretArgs []string,
+	mem *handoffMemory,
 ) sessionhost.PrepareGenerationFunc {
 	secretArgs := slices.Clone(ephemeralSecretArgs)
 	return func(ctx context.Context, candidate session.State, cs *session.ChangeSet, _ int) (*sessionhost.GenerationSpec, error) {
 		if ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return l.prepareGeneration(cwd, homeDir, projectRoot, rtDirPath, sbDirPath, cleanEnv, origProfile, origAgentOverride, origHarness, keptCLIArgs, secretArgs, candidate, cs)
+		var opts prepareGenerationOpts
+		if (cs == nil || cs.Harness == "") && mem != nil {
+			if prior, src := mem.get(); prior != "" {
+				opts.PriorBlock = prior
+				opts.SourceHarness = src
+			}
+		}
+		return l.prepareGenerationWithOpts(cwd, homeDir, projectRoot, rtDirPath, sbDirPath, cleanEnv, origProfile, origAgentOverride, origHarness, keptCLIArgs, secretArgs, candidate, cs, opts)
 	}
-}
-
-func (l *Launcher) prepareGeneration(
-	cwd, homeDir, projectRoot, rtDirPath, sbDirPath string,
-	cleanEnv bool,
-	origProfile, origAgentOverride, origHarness string,
-	keptCLIArgs, ephemeralSecretArgs []string,
-	candidate session.State,
-	cs *session.ChangeSet,
-) (*sessionhost.GenerationSpec, error) {
-	return l.prepareGenerationWithOpts(
-		cwd, homeDir, projectRoot, rtDirPath, sbDirPath,
-		cleanEnv, origProfile, origAgentOverride, origHarness,
-		keptCLIArgs, ephemeralSecretArgs, candidate, cs, prepareGenerationOpts{},
-	)
 }
 
 func (l *Launcher) prepareGenerationWithOpts(
@@ -185,12 +179,13 @@ func (l *Launcher) prepareGenerationWithOpts(
 	agentForGen := cmp.Or(candidate.Agent, origAgentOverride, candidate.Harness)
 	if cs != nil && cs.Harness != "" {
 		agentForGen = cs.Harness
-		if cs.Gateway == "" {
-			// Clear inherited CLI --gateway flags so switching away from a
-			// single-harness gateway falls back to the target harness's default.
-			l2.Credentials = nil
-			l2.CredentialsSet = false
-		}
+	}
+	leftOrigHarness := origHarness != "" && candidate.Harness != "" && candidate.Harness != origHarness
+	if ((cs != nil && cs.Harness != "") || leftOrigHarness) && (cs == nil || cs.Gateway == "") {
+		// Clear inherited CLI --gateway flags after leaving the original harness
+		// so a single-harness launch gateway never breaks later restarts.
+		l2.Credentials = nil
+		l2.CredentialsSet = false
 	}
 
 	res, err := l2.ResolveSelection(cfg, cwd, homeDir, SelectionInputs{
@@ -308,8 +303,20 @@ func (l *Launcher) prepareGenerationWithOpts(
 			return nil, err
 		}
 	}
-	if opts.HandoffPath != "" && hasHarnessDesc && harnessDesc.HandoffArgs != nil {
-		extraArgs = append(extraArgs, harnessDesc.HandoffArgs(opts.HandoffPath, opts.SourceHarness)...)
+	handoffFile := opts.HandoffPath
+	if handoffFile == "" && opts.PriorBlock != "" && (cs == nil || cs.Harness == "") &&
+		hasHarnessDesc && harnessDesc.HandoffPassive && harnessDesc.HandoffArgs != nil {
+		if hres, werr := handoff.Build(context.Background(), handoff.Request{
+			SourceHarness: opts.SourceHarness,
+			TargetHarness: harnessName,
+			RuntimeDir:    rtDirPath,
+			PriorBlock:    opts.PriorBlock,
+		}); werr == nil && !hres.Empty {
+			handoffFile = hres.HandoffFile
+		}
+	}
+	if handoffFile != "" && hasHarnessDesc && harnessDesc.HandoffArgs != nil {
+		extraArgs = append(extraArgs, harnessDesc.HandoffArgs(handoffFile, opts.SourceHarness)...)
 	}
 
 	var secretsMap map[string]string
@@ -504,9 +511,20 @@ func (l *Launcher) prepareGenerationWithOpts(
 				policy.ExtraWritable = session.FilterNeverAllowPaths(policy.ExtraWritable, resolvedNever, homeDir)
 			}
 			runtimeDirDenied = isPathDenied(rtDirPath, policy.ExtraDenied)
-			if opts.HandoffPath != "" && (runtimeDirDenied || isPathDenied(opts.HandoffPath, policy.ExtraDenied)) {
-				_ = os.Remove(opts.HandoffPath)
-				return nil, fmt.Errorf("sandbox denies access to handoff file %s", opts.HandoffPath)
+			if handoffFile != "" && (runtimeDirDenied || isPathDenied(handoffFile, policy.ExtraDenied)) {
+				_ = os.Remove(handoffFile)
+				if opts.HandoffPath != "" {
+					return nil, fmt.Errorf("sandbox denies access to handoff file %s", handoffFile)
+				}
+				// Passive re-attachment on a same-harness restart is best-effort:
+				// strip the re-attached args and continue so permission edits succeed.
+				if hasHarnessDesc && harnessDesc.HandoffArgs != nil {
+					dropLen := len(harnessDesc.HandoffArgs(handoffFile, opts.SourceHarness))
+					if dropLen > 0 && len(extraArgs) >= dropLen {
+						extraArgs = extraArgs[:len(extraArgs)-dropLen]
+					}
+				}
+				handoffFile = ""
 			}
 			policy.Env = env
 			policy.EnvAllow = capOverrides.EnvAllow
@@ -605,6 +623,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 		DiagPre:          l2.buildDiagPreInput(binary, args, env, dc),
 		SecretValues:     collectSecretValues(credEnv, sessionSecretEnv, secretsMap),
 		RuntimeDirDenied: runtimeDirDenied,
+		HandoffFile:      handoffFile,
 	}, nil
 }
 

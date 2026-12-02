@@ -943,6 +943,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 			modalRunner = l.newModalRunner(cwd, homeDir, projectRoot)
 		}
 
+		handoffMem := &handoffMemory{}
 		shCfg := sessionhost.Config{
 			OuterToken:    outerToken,
 			OuterStdin:    os.Stdin,
@@ -960,10 +961,12 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 			PrepareGeneration: l.makePrepareGeneration(
 				cwd, homeDir, projectRoot, rtDir.Path(), sbDir.Path(),
 				cleanEnv, origProfile, origAgentOverride, harnessName, keptCLIArgs, ephemeralSecretArgs,
+				handoffMem,
 			),
 			PrepareSwitch: l.makePrepareSwitch(
 				cwd, homeDir, projectRoot, rtDir.Path(), sbDir.Path(),
 				cleanEnv, origProfile, origAgentOverride, harnessName, keptCLIArgs, ephemeralSecretArgs,
+				handoffMem,
 			),
 			BuildInspect:      l.makeBuildInspect(cwd, homeDir, projectRoot, rtDir.Path()),
 			ValidateChangeSet: l.makeValidateChangeSet(cwd, homeDir, projectRoot, rtDir.Path()),

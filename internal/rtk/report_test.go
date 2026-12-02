@@ -172,7 +172,7 @@ func TestWriteTable_ErrorReasonBelowTable(t *testing.T) {
 	var buf strings.Builder
 	rows := []Row{
 		{Label: "work", Summary: Summary{Commands: 2, Input: 100, Saved: 25}},
-		{Label: "firmus", Err: strings.Repeat("x", 200)},
+		{Label: "personal", Err: strings.Repeat("x", 200)},
 	}
 	WriteTable(&buf, rows, Summary{Commands: 2, Input: 100, Saved: 25})
 	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
@@ -181,13 +181,13 @@ func TestWriteTable_ErrorReasonBelowTable(t *testing.T) {
 			t.Errorf("table line too wide (%d): %q", len(l), l)
 		}
 	}
-	if !strings.Contains(lines[2], "firmus") || !strings.Contains(lines[2], "unreadable") {
+	if !strings.Contains(lines[2], "personal") || !strings.Contains(lines[2], "unreadable") {
 		t.Errorf("error row = %q", lines[2])
 	}
 	if !strings.Contains(lines[3], "Total") || !strings.Contains(lines[3], "25.0%") {
 		t.Errorf("total row = %q", lines[3])
 	}
-	if want := "firmus: " + strings.Repeat("x", 200); lines[len(lines)-1] != want {
+	if want := "personal: " + strings.Repeat("x", 200); lines[len(lines)-1] != want {
 		t.Errorf("last line = %q, want the reason", lines[len(lines)-1])
 	}
 }
@@ -195,14 +195,14 @@ func TestWriteTable_ErrorReasonBelowTable(t *testing.T) {
 func TestSources_SymlinkedHistoryIsAnError(t *testing.T) {
 	home := t.TempDir()
 	data := DataDir(home, "linux")
-	firmus := filepath.Join(data, "profiles", "firmus", "history.db")
-	mkdb(t, firmus)
+	personal := filepath.Join(data, "profiles", "personal", "history.db")
+	mkdb(t, personal)
 	work := filepath.Join(data, "profiles", "work")
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// An agent can plant this inside its own writable profile dir.
-	if err := os.Symlink(firmus, filepath.Join(work, "history.db")); err != nil {
+	if err := os.Symlink(personal, filepath.Join(work, "history.db")); err != nil {
 		t.Fatal(err)
 	}
 	srcs, err := Sources(home, "linux")
@@ -210,7 +210,7 @@ func TestSources_SymlinkedHistoryIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(srcs) != 2 || srcs[1].Label != "work" || srcs[1].Err != "history.db is not a regular file" {
-		t.Errorf("sources = %+v, want work as an error row so firmus is not counted twice", srcs)
+		t.Errorf("sources = %+v, want work as an error row so personal is not counted twice", srcs)
 	}
 }
 

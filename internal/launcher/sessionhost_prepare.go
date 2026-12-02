@@ -304,6 +304,12 @@ func (l *Launcher) prepareGenerationWithOpts(
 		}
 	}
 	handoffFile := opts.HandoffPath
+	var ownedHandoffFile string
+	defer func() {
+		if ownedHandoffFile != "" {
+			_ = os.Remove(ownedHandoffFile)
+		}
+	}()
 	if handoffFile == "" && opts.PriorBlock != "" && (cs == nil || cs.Harness == "") &&
 		hasHarnessDesc && harnessDesc.HandoffPassive && harnessDesc.HandoffArgs != nil {
 		if hres, werr := handoff.Build(context.Background(), handoff.Request{
@@ -313,6 +319,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 			PriorBlock:    opts.PriorBlock,
 		}); werr == nil && !hres.Empty {
 			handoffFile = hres.HandoffFile
+			ownedHandoffFile = hres.HandoffFile
 		}
 	}
 	if handoffFile != "" && hasHarnessDesc && harnessDesc.HandoffArgs != nil {
@@ -525,6 +532,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 					}
 				}
 				handoffFile = ""
+				ownedHandoffFile = ""
 			}
 			policy.Env = env
 			policy.EnvAllow = capOverrides.EnvAllow
@@ -608,6 +616,8 @@ func (l *Launcher) prepareGenerationWithOpts(
 
 	args := append([]string{binary}, extraArgs...)
 	dc := l2.buildDiagContext(cfg, rc, credPlan, diagSandbox)
+	// Transfer ownership of any newly created passive handoff file to the returned spec.
+	ownedHandoffFile = ""
 	return &sessionhost.GenerationSpec{
 		Binary:           binary,
 		Args:             args,

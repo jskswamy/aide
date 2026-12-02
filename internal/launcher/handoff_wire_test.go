@@ -312,3 +312,53 @@ func TestPrepareGeneration_PostSwitchRestartDropsOldLaunchGateway(t *testing.T) 
 	}
 	_ = spec.ApplyRes.Close()
 }
+
+func TestPrepareGeneration_FailedPassiveRestartCleansOwnedHandoffFile(t *testing.T) {
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\nagents:\n  claude:\n    binary: claude\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\nsandbox: false\n"), 0o600)
+
+	binDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(binDir, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o700)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+
+	proj := t.TempDir()
+	rtDir := t.TempDir()
+	sbDir := t.TempDir()
+	mem := &handoffMemory{}
+	mem.set("Retained prior context", "codex")
+
+	l := &Launcher{ConfigDir: cfgDir, Interactive: false}
+	prepareGen := l.makePrepareGeneration(proj, home, proj, rtDir, sbDir, false, "default", "", "claude", nil, nil, mem)
+
+	// Referencing a missing SOPS store fails AFTER passive handoff creation;
+	// the newly created handoff-*.md must be cleaned up immediately on error.
+	badCand := session.State{
+		AideSessionID:    "550e8400-e29b-41d4-a716-446655440088",
+		CWD:              proj,
+		ProjectRoot:      proj,
+		Profile:          "default",
+		Agent:            "claude",
+		Harness:          "claude",
+		HarnessSessionID: "claude-sid-1",
+		SessionSecretRefs: map[string]session.SecretRef{
+			"BROKEN_TOK": {Store: "nonexistent-store", Key: "tok"},
+		},
+	}
+	if _, err := prepareGen(context.Background(), badCand, nil, 3); err == nil {
+		t.Fatal("expected prepareGen to fail for missing secret store")
+	}
+	entries, err := os.ReadDir(rtDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("failed passive restart leaked handoff files in rtDir: %v", entries)
+	}
+}

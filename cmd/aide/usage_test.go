@@ -3,14 +3,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jskswamy/aide/internal/tui/usageview"
 	"github.com/jskswamy/aide/internal/usage"
 )
 
@@ -641,5 +644,251 @@ func TestUsageCmd_ProfileCompletion(t *testing.T) {
 		if strings.Contains(out.String(), "forge") {
 			t.Errorf("completion after report/separator %v unexpectedly suggested profile: %q", args, out.String())
 		}
+	}
+}
+
+func TestUsageCmd_InteractiveTTYDispatchesStandaloneTUI(t *testing.T) {
+	setupUsageFixture(t)
+	_, capture := fakeCcusage(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	oldTTY := usageIsInteractiveTTY
+	oldRun := runUsageTUI
+	t.Cleanup(func() {
+		usageIsInteractiveTTY = oldTTY
+		runUsageTUI = oldRun
+	})
+	usageIsInteractiveTTY = func(io.Reader, io.Writer) bool { return true }
+
+	var gotCfg usageview.RunConfig
+	var tuiCalls int
+	runUsageTUI = func(_ context.Context, cfg usageview.RunConfig) error {
+		tuiCalls++
+		gotCfg = cfg
+		return nil
+	}
+
+	cases := []struct {
+		name      string
+		args      []string
+		wantTUI   bool
+		wantScope usage.Scope
+		wantForce bool
+	}{
+		{
+			name:      "bare usage launches TUI for CWD profile",
+			args:      nil,
+			wantTUI:   true,
+			wantScope: usage.Scope{Kind: usage.ScopeProfile, Profile: "forge"},
+		},
+		{
+			name:      "--all launches TUI in All scope",
+			args:      []string{"--all"},
+			wantTUI:   true,
+			wantScope: usage.Scope{Kind: usage.ScopeAll},
+		},
+		{
+			name:      "--profile default --refresh forces initial refresh",
+			args:      []string{"--profile", "default", "--refresh"},
+			wantTUI:   true,
+			wantScope: usage.Scope{Kind: usage.ScopeProfile, Profile: "default"},
+			wantForce: true,
+		},
+		{
+			name:    "--raw bypasses TUI even on TTY",
+			args:    []string{"--raw"},
+			wantTUI: false,
+		},
+		{
+			name:    "explicit ccusage args bypass TUI on TTY",
+			args:    []string{"daily", "--json"},
+			wantTUI: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tuiCalls = 0
+			gotCfg = usageview.RunConfig{}
+			_ = os.Remove(capture)
+
+			root := buildTestRoot()
+			root.SetArgs(append([]string{"usage"}, tc.args...))
+			var out, stderr bytes.Buffer
+			root.SetOut(&out)
+			root.SetErr(&stderr)
+			if err := root.Execute(); err != nil {
+				t.Fatalf("Execute: %v (stderr=%q)", err, stderr.String())
+			}
+			if tc.wantTUI {
+				if tuiCalls != 1 {
+					t.Fatalf("tuiCalls = %d, want 1", tuiCalls)
+				}
+				if gotCfg.InitialScope != tc.wantScope || gotCfg.ForceInitialRefresh != tc.wantForce {
+					t.Errorf("got scope=%+v force=%v, want scope=%+v force=%v",
+						gotCfg.InitialScope, gotCfg.ForceInitialRefresh, tc.wantScope, tc.wantForce)
+				}
+				if _, err := os.Stat(capture); !os.IsNotExist(err) {
+					t.Errorf("expected TUI dispatch without spawning ccusage passthrough")
+				}
+			} else {
+				if tuiCalls != 0 {
+					t.Fatalf("tuiCalls = %d, want 0 (passthrough)", tuiCalls)
+				}
+				if _, err := os.Stat(capture); err != nil {
+					t.Errorf("expected ccusage passthrough capture file: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestUsageCmd_InvalidModeAndFlagCombinations(t *testing.T) {
+	setupUsageFixture(t)
+	_, capture := fakeCcusage(t)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"raw + refresh", []string{"--raw", "--refresh"}, "--raw"},
+		{"raw + args", []string{"--raw", "daily"}, "--raw"},
+		{"refresh + args", []string{"--refresh", "daily"}, "--refresh"},
+		{"refresh-cache + raw", []string{"--refresh-cache", "--raw"}, "--refresh-cache"},
+		{"refresh-cache + refresh", []string{"--refresh-cache", "--refresh"}, "--refresh-cache"},
+		{"refresh-cache + args", []string{"--refresh-cache", "daily"}, "--refresh-cache"},
+		{"refresh-cache + all + all-profiles", []string{"--refresh-cache", "--all", "--all-profiles"}, "mutually exclusive"},
+		{"refresh-cache missing config-dir", []string{"--refresh-cache", "--config-dir"}, "--config-dir"},
+		{"refresh-cache missing state-dir", []string{"--refresh-cache", "--state-dir"}, "--state-dir"},
+		{"setup + raw", []string{"--setup", "--raw"}, "--setup"},
+		{"setup + refresh", []string{"--setup", "--refresh"}, "--setup"},
+		{"setup + refresh-cache", []string{"--setup", "--refresh-cache"}, "--setup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(capture)
+			root := buildTestRoot()
+			root.SilenceUsage = true
+			root.SetArgs(append([]string{"usage"}, tc.args...))
+			var out, stderr bytes.Buffer
+			root.SetOut(&out)
+			root.SetErr(&stderr)
+			if err := root.Execute(); err == nil || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("Execute = %v, stderr=%q; want error containing %q", err, stderr.String(), tc.want)
+			}
+		})
+	}
+
+	// Hidden worker flags MUST NOT be consumed without --refresh-cache (so they pass through to ccusage).
+	root := buildTestRoot()
+	root.SetArgs([]string{"usage", "--config-dir", "/custom"})
+	var out, stderr bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&stderr)
+	if err := root.Execute(); err != nil {
+		t.Fatalf("passthrough --config-dir failed: %v (stderr=%q)", err, stderr.String())
+	}
+	data, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "argv=--config-dir /custom\n") {
+		t.Errorf("expected --config-dir without --refresh-cache to pass through, got:\n%s", data)
+	}
+}
+
+func TestUsageCmd_NonTTYRefreshAndHiddenRefreshCacheWorker(t *testing.T) {
+	repo, home := setupUsageFixture(t)
+	stateBase := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateBase)
+
+	// Create a fake ccusage returning valid sections JSON.
+	binDir := t.TempDir()
+	ccScript := `#!/bin/sh
+if [ "$1" = "daily" ]; then
+  printf '{"daily":[{"period":"2026-12-01","modelsUsed":["claude-sonnet-4"],"inputTokens":3000,"outputTokens":1000,"totalTokens":4000,"totalCost":12.34}],"totals":{"inputTokens":3000,"outputTokens":1000,"totalTokens":4000,"totalCost":12.34}}\n'
+  exit 0
+fi
+if [ "$1" = "blocks" ]; then
+  printf '{"blocks":[]}\n'
+  exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(binDir, "ccusage"), []byte(ccScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+"/usr/bin:/bin")
+
+	// Create one profile data dir so non-empty profile short-circuit doesn't skip ccusage.
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Non-TTY `aide usage --refresh --all` runs synchronous RefreshScope and prints summary.
+	root := buildTestRoot()
+	root.SetArgs([]string{"usage", "--refresh", "--all"})
+	var out, stderr bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&stderr)
+	if err := root.Execute(); err != nil {
+		t.Fatalf("non-TTY --refresh --all: %v (stderr=%q)", err, stderr.String())
+	}
+	if !strings.Contains(out.String(), "usage: refreshed all ($12.34, 4,000 tokens)") {
+		t.Errorf("stdout = %q, want refreshed summary", out.String())
+	}
+	stateDir := filepath.Join(stateBase, "aide")
+	if _, err := os.Stat(usage.SnapshotPath(usage.CacheDir(stateDir), usage.Scope{Kind: usage.ScopeAll})); err != nil {
+		t.Errorf("expected all.json snapshot on disk: %v", err)
+	}
+
+	// 2. Hidden `--refresh-cache` bypasses cmdEnv (survives malformed CWD .aide.yaml) and refreshes --all-profiles.
+	if err := os.WriteFile(filepath.Join(repo, ".aide.yaml"), []byte("broken: [yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	customState := t.TempDir()
+	cfgDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "aide")
+	root2 := buildTestRoot()
+	root2.SetArgs([]string{
+		"usage", "--refresh-cache",
+		"--config-dir", cfgDir,
+		"--state-dir", customState,
+		"--all-profiles", "--force-refresh",
+	})
+	var out2, stderr2 bytes.Buffer
+	root2.SetOut(&out2)
+	root2.SetErr(&stderr2)
+	if err := root2.Execute(); err != nil {
+		t.Fatalf("--refresh-cache --all-profiles failed despite malformed CWD .aide.yaml: %v (stderr=%q)", err, stderr2.String())
+	}
+	for _, prof := range []string{"default", "forge"} {
+		snapPath := usage.SnapshotPath(usage.CacheDir(customState), usage.Scope{Kind: usage.ScopeProfile, Profile: prof})
+		if _, err := os.Stat(snapPath); err != nil {
+			t.Errorf("expected snapshot for profile %q at %s: %v", prof, snapPath, err)
+		}
+	}
+
+	// 3. Missing ccusage: --refresh-cache exits 0 without writing; non-TTY --refresh exits 1 with hint.
+	t.Setenv("PATH", t.TempDir())
+	emptyState := t.TempDir()
+	root3 := buildTestRoot()
+	root3.SetArgs([]string{"usage", "--refresh-cache", "--config-dir", cfgDir, "--state-dir", emptyState, "--all"})
+	if err := root3.Execute(); err != nil {
+		t.Fatalf("--refresh-cache without ccusage should exit 0, got %v", err)
+	}
+	if _, err := os.Stat(usage.CacheDir(emptyState)); !os.IsNotExist(err) {
+		t.Errorf("--refresh-cache without ccusage unexpectedly created cache dir: %v", err)
+	}
+
+	_ = os.Remove(filepath.Join(repo, ".aide.yaml"))
+	root4 := buildTestRoot()
+	root4.SetArgs([]string{"usage", "--refresh", "--all"})
+	var out4, stderr4 bytes.Buffer
+	root4.SetOut(&out4)
+	root4.SetErr(&stderr4)
+	err := root4.Execute()
+	var nf *usage.NotFoundError
+	if !errors.As(err, &nf) || !strings.Contains(stderr4.String(), "ccusage not found") {
+		t.Errorf("non-TTY --refresh without ccusage = %v (stderr=%q), want NotFoundError", err, stderr4.String())
 	}
 }

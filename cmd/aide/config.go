@@ -16,6 +16,7 @@ import (
 	"github.com/jskswamy/aide/internal/display"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/output"
+	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 )
 
@@ -128,6 +129,7 @@ func runStandaloneDashboard(cmd *cobra.Command, initialArea dashboard.Area, forc
 
 	return runDashboard(ctx, dashboard.Config{
 		ConfigDir:    config.Dir(),
+		StateDir:     sessionctl.DefaultStateDir(homeDir),
 		CWD:          cwd,
 		HomeDir:      homeDir,
 		Version:      version,

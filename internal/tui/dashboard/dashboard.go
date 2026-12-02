@@ -10,12 +10,14 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/usageview"
 	zone "github.com/lrstanley/bubblezone"
 )
 
 type dashboardState struct {
 	configDir    string
 	configPath   string
+	stateDir     string
 	cwd          string
 	homeDir      string
 	version      string
@@ -32,6 +34,7 @@ func newDashboardState(cfg Config) *dashboardState {
 	s := &dashboardState{
 		configDir:   cfg.ConfigDir,
 		configPath:  filepath.Join(cfg.ConfigDir, "config.yaml"),
+		stateDir:    cfg.StateDir,
 		cwd:         cfg.CWD,
 		homeDir:     cfg.HomeDir,
 		version:     cfg.Version,
@@ -121,6 +124,7 @@ func NewModel(cfg Config) Model {
 		provision:    NewProvisionModel(state, cfg.Deps, theme),
 		usage:        NewUsageModel(state, cfg.Deps, theme),
 	}
+	_ = m.usage.SetActive(initial == AreaUsage)
 	m.propagateSize()
 	return m
 }
@@ -172,6 +176,12 @@ func (m Model) Init() tea.Cmd {
 
 // Update routes messages, top-level navigation, and area actions.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if usageview.IsUsageMsg(msg) {
+		var cmd tea.Cmd
+		m.usage, cmd = m.usage.Update(msg)
+		return m, cmd
+	}
+
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		if msg.Width > 0 {
@@ -194,19 +204,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if applied, ok := msg.(onboardAppliedMsg); ok && applied.err == nil {
 			m.state.reload()
 			m.provision.loaded = false
-			m.usage.loaded = false
 			m.syncAllAreas()
+			if invCmd := m.usage.Invalidate(); invCmd != nil {
+				return m, tea.Batch(cmd, invCmd)
+			}
 		}
 		return m, cmd
 
 	case provisionLoadedMsg, provisionAppliedMsg, doctorLoadedMsg, doctorFixDoneMsg:
 		var cmd tea.Cmd
 		m.provision, cmd = m.provision.Update(msg)
-		return m, cmd
-
-	case usageLoadedMsg, usageSetupDoneMsg:
-		var cmd tea.Cmd
-		m.usage, cmd = m.usage.Update(msg)
 		return m, cmd
 
 	case tea.MouseMsg:
@@ -329,6 +336,9 @@ func (m *Model) applyHomeNav(nav HomeNavTarget) tea.Cmd {
 
 func (m *Model) onAreaActivated() tea.Cmd {
 	m.state.errMsg = ""
+	if m.ActiveArea() != AreaUsage {
+		_ = m.usage.SetActive(false)
+	}
 	switch m.ActiveArea() {
 	case AreaHome:
 		m.home.SyncFromState()
@@ -346,6 +356,9 @@ func (m *Model) onAreaActivated() tea.Cmd {
 		return m.provision.EnsureLoaded()
 	case AreaUsage:
 		m.usage.SyncFromState()
+		if cmd := m.usage.SetActive(true); cmd != nil {
+			return cmd
+		}
 		return m.usage.EnsureLoaded()
 	case AreaAuto:
 	}

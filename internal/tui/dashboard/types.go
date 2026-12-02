@@ -13,6 +13,8 @@ import (
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/usageview"
+	"github.com/jskswamy/aide/internal/usage"
 )
 
 // Area identifies one of the 5 dashboard sections.
@@ -36,72 +38,6 @@ const (
 	AreaUsage Area = "usage"
 )
 
-// UsageScope selects whether Usage & Spend inspects one profile or --all.
-type UsageScope int
-
-const (
-	// UsageScopeProfile scopes ccusage to a single aide profile.
-	UsageScopeProfile UsageScope = iota
-	// UsageScopeAll merges all profile directories (--all).
-	UsageScopeAll
-)
-
-// UsageViewMode selects which breakdown view Area 5 renders.
-type UsageViewMode int
-
-const (
-	// UsageViewDaily shows daily cost and token rows.
-	UsageViewDaily UsageViewMode = iota
-	// UsageViewSessions shows per-session cost rows (when available).
-	UsageViewSessions
-	// UsageViewModels shows aggregated per-model usage breakdown.
-	UsageViewModels
-)
-
-// UsageDay holds one daily ccusage entry.
-type UsageDay struct {
-	Date         string
-	Models       []string
-	InputTokens  int64
-	OutputTokens int64
-	CacheTokens  int64
-	TotalTokens  int64
-	TotalCostUSD float64
-}
-
-// UsageSession holds one ccusage session entry when available.
-type UsageSession struct {
-	SessionID    string
-	LastActivity string
-	Models       []string
-	TotalTokens  int64
-	TotalCostUSD float64
-}
-
-// UsageModelEntry holds aggregated usage metrics for a model.
-type UsageModelEntry struct {
-	Model        string
-	Days         int
-	TotalTokens  int64
-	TotalCostUSD float64
-}
-
-// UsageReport holds the parsed ccusage summary or an unavailable notice.
-type UsageReport struct {
-	Scope        UsageScope
-	ProfileName  string
-	TotalCostUSD float64
-	InputTokens  int64
-	OutputTokens int64
-	CacheTokens  int64
-	TotalTokens  int64
-	Days         []UsageDay
-	Sessions     []UsageSession
-	Models       []UsageModelEntry
-	Warnings     []string
-	Unavailable  string
-}
-
 // ProvisionSnapshot holds a computed provisioning sync plan and metadata.
 type ProvisionSnapshot struct {
 	ProfileName  string
@@ -124,6 +60,7 @@ type ProvisionSnapshot struct {
 // Config configures a standalone or embedded dashboard session.
 type Config struct {
 	ConfigDir    string
+	StateDir     string
 	CWD          string
 	HomeDir      string
 	Version      string
@@ -157,8 +94,9 @@ type Deps struct {
 	RunDoctorFix      func(ctx context.Context, argv []string) (string, int, error)
 
 	// Area 5: Usage & Spend
-	LoadUsage  func(ctx context.Context, scope UsageScope, profile string) (UsageReport, error)
-	SetupUsage func(cfg *config.Config, home string, in io.Reader, out io.Writer, force, interactive bool) error
+	LoadUsage         usage.LoadUsageFunc
+	LoadUsageProfiles usageview.LoadProfilesFunc
+	SetupUsage        func(cfg *config.Config, home string, in io.Reader, out io.Writer, force, interactive bool) error
 }
 
 type configReloadedMsg struct{}
@@ -196,13 +134,4 @@ type doctorFixDoneMsg struct {
 	queue       []doctor.Finding
 	idx         int
 	err         error
-}
-
-type usageLoadedMsg struct {
-	report UsageReport
-	err    error
-}
-
-type usageSetupDoneMsg struct {
-	err error
 }

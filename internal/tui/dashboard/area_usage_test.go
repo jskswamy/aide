@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,79 +12,143 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
+	"github.com/jskswamy/aide/internal/usage"
 )
 
-func TestUsageModelScopesViewsAndFallback(t *testing.T) {
+func sampleUsageResult(scope usage.Scope) usage.CacheResult {
+	now := time.Now().UTC()
+	return usage.CacheResult{
+		State: usage.CacheFresh,
+		Snapshot: &usage.CachedSnapshot{
+			SchemaVersion: usage.CacheSchemaVersion,
+			Scope:         scope,
+			UpdatedAt:     now,
+			LastAttemptAt: now,
+			Report: usage.Report{
+				Scope:           scope,
+				ByAgentIncluded: true,
+				TotalCostUSD:    12.34,
+				InputTokens:     3000,
+				OutputTokens:    1000,
+				TotalTokens:     4000,
+				Days: []usage.PeriodEntry{{
+					Period:       "2026-11-28",
+					Models:       []string{"claude-sonnet-4"},
+					InputTokens:  3000,
+					OutputTokens: 1000,
+					TotalTokens:  4000,
+					TotalCostUSD: 12.34,
+				}},
+				Agents: []usage.AgentEntry{{
+					Agent:        "claude",
+					Days:         1,
+					Models:       []string{"claude-sonnet-4"},
+					TotalTokens:  4000,
+					TotalCostUSD: 12.34,
+				}},
+				Sessions: []usage.Session{{
+					SessionID:    "sess-1",
+					Agent:        "claude",
+					LastActivity: "2026-11-28",
+					Models:       []string{"claude-sonnet-4"},
+					TotalTokens:  4000,
+					TotalCostUSD: 12.34,
+				}},
+				Models: []usage.ModelEntry{{
+					Model:        "claude-sonnet-4",
+					Days:         1,
+					InputTokens:  3000,
+					OutputTokens: 1000,
+					TotalTokens:  4000,
+					TotalCostUSD: 12.34,
+				}},
+			},
+		},
+	}
+}
+
+func TestUsageModelScopesViewsFilterAndSetup(t *testing.T) {
 	t.Parallel()
 
 	cfgDir := t.TempDir()
+	stateDir := t.TempDir()
 	writeTestConfig(t, cfgDir)
 
-	var scopes []dashboard.UsageScope
+	var scopes []usage.Scope
 	deps := testStubDeps()
-	deps.LoadUsage = func(_ context.Context, scope dashboard.UsageScope, profile string) (dashboard.UsageReport, error) {
+	deps.LoadUsage = func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
 		scopes = append(scopes, scope)
-		return dashboard.UsageReport{
-			Scope:        scope,
-			ProfileName:  profile,
-			TotalCostUSD: 12.34,
-			InputTokens:  3000,
-			OutputTokens: 1000,
-			TotalTokens:  4000,
-			Days: []dashboard.UsageDay{{
-				Date:         "2026-11-28",
-				Models:       []string{"claude-sonnet-4"},
-				TotalTokens:  4000,
-				TotalCostUSD: 12.34,
-			}},
-			Sessions: []dashboard.UsageSession{{
-				SessionID:    "sess-1",
-				LastActivity: "2026-11-28",
-				TotalTokens:  4000,
-				TotalCostUSD: 12.34,
-			}},
-			Models: []dashboard.UsageModelEntry{{
-				Model:        "claude-sonnet-4",
-				Days:         1,
-				TotalTokens:  4000,
-				TotalCostUSD: 12.34,
-			}},
-		}, nil
+		return sampleUsageResult(scope)
 	}
 
 	var cur tea.Model = dashboard.NewModel(dashboard.Config{
 		ConfigDir:   cfgDir,
+		StateDir:    stateDir,
 		CWD:         cfgDir,
 		HomeDir:     cfgDir,
 		Cols:        110,
-		Rows:        32,
+		Rows:        34,
 		InitialArea: dashboard.AreaUsage,
 		Deps:        deps,
 	})
 	cur = runModelCmd(t, cur, cur.Init())
-	if !strings.Contains(cur.View(), "12.34") || !strings.Contains(cur.View(), "2026-11-28") {
-		t.Fatalf("expected daily usage view, got:\n%s", cur.View())
+	if view := stripDashboardANSI(cur.View()); !strings.Contains(view, "$12.34") || !strings.Contains(view, "Overview") {
+		t.Fatalf("expected overview usage view, got:\n%s", view)
 	}
 
-	// Cycle view mode ('m') -> Sessions -> Models -> Daily.
+	// Cycle view mode with 'l': Overview -> Trends -> Breakdown -> Sessions.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	if view := stripDashboardANSI(cur.View()); !strings.Contains(view, "Trends: Daily") || !strings.Contains(view, "2026-11-28") {
+		t.Fatalf("expected trends view, got:\n%s", view)
+	}
+	// 'm' in Trends switches granularity to Monthly without hijacking top-level views.
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
-	if !strings.Contains(cur.View(), "sess-1") {
-		t.Fatalf("expected session view, got:\n%s", cur.View())
+	if view := stripDashboardANSI(cur.View()); !strings.Contains(view, "Trends: Monthly") {
+		t.Fatalf("expected monthly trends view after 'm', got:\n%s", view)
+	}
+
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	if view := stripDashboardANSI(cur.View()); !strings.Contains(view, "Breakdown: By Agent") {
+		t.Fatalf("expected breakdown view, got:\n%s", view)
 	}
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
-	if !strings.Contains(cur.View(), "claude-sonnet-4") {
-		t.Fatalf("expected model view, got:\n%s", cur.View())
+	if view := stripDashboardANSI(cur.View()); !strings.Contains(view, "Breakdown: By Model") || !strings.Contains(view, "claude-sonnet-4") {
+		t.Fatalf("expected breakdown by model view, got:\n%s", view)
+	}
+
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	if view := stripDashboardANSI(cur.View()); !strings.Contains(view, "sess-1") {
+		t.Fatalf("expected sessions view, got:\n%s", view)
+	}
+
+	// Filter input ('/') captures 'q' and digits '1'-'5' so dashboard doesn't quit or switch area.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	cur, quitCmd := cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	if quitCmd != nil {
+		// Ensure it's not tea.Quit.
+		if _, isQuit := quitCmd().(tea.QuitMsg); isQuit {
+			t.Fatal("'q' inside usage session filter unexpectedly quit dashboard")
+		}
+	}
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	if mustDashboardModel(t, cur).ActiveArea() != dashboard.AreaUsage {
+		t.Fatal("'1' inside usage session filter unexpectedly switched dashboard area")
+	}
+	// Esc clears filter while staying in AreaUsage.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if mustDashboardModel(t, cur).ActiveArea() != dashboard.AreaUsage {
+		t.Fatal("Esc clearing usage filter unexpectedly left AreaUsage")
 	}
 
 	// Cycle scope ('p') -> switches to Profile scope and reloads.
 	var cmd tea.Cmd
 	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
 	cur = runModelCmd(t, cur, cmd)
-	if len(scopes) < 2 || scopes[1] != dashboard.UsageScopeProfile {
-		t.Fatalf("expected scope cycle to UsageScopeProfile, got %v", scopes)
+	if len(scopes) < 2 || scopes[1].Kind != usage.ScopeProfile {
+		t.Fatalf("expected scope cycle to ScopeProfile, got %+v", scopes)
 	}
 
-	// Scroll ('j'/'k') and Setup Pi confirmation ('s' -> 'n', 's' -> 'y').
+	// Scroll ('j'/'k') and Setup Pi confirmation ('s' -> Esc, 's' -> 'y').
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
@@ -93,9 +156,10 @@ func TestUsageModelScopesViewsAndFallback(t *testing.T) {
 		t.Fatalf("expected setup Pi confirmation prompt:\n%s", cur.View())
 	}
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	_ = cur.View()
+	if mustDashboardModel(t, cur).ActiveArea() != dashboard.AreaUsage {
+		t.Fatal("Esc closing Pi setup prompt unexpectedly left AreaUsage")
+	}
 
-	// Test SetupUsage callback execution ('s' -> 'y').
 	var setupCalled bool
 	deps2 := deps
 	deps2.SetupUsage = func(_ *config.Config, _ string, _ io.Reader, _ io.Writer, force, _ bool) error {
@@ -104,10 +168,11 @@ func TestUsageModelScopesViewsAndFallback(t *testing.T) {
 	}
 	var cur2 tea.Model = dashboard.NewModel(dashboard.Config{
 		ConfigDir:   cfgDir,
+		StateDir:    stateDir,
 		CWD:         cfgDir,
 		HomeDir:     cfgDir,
 		Cols:        110,
-		Rows:        32,
+		Rows:        34,
 		InitialArea: dashboard.AreaUsage,
 		Deps:        deps2,
 	})
@@ -120,102 +185,11 @@ func TestUsageModelScopesViewsAndFallback(t *testing.T) {
 	}
 }
 
-func TestParseCCUsageSessionJSON(t *testing.T) {
-	t.Parallel()
-	raw := []byte(`{"sessions":[{"sessionId":"abc","lastActivity":"2026-11-28","modelsUsed":["claude-opus-4"],"totalTokens":123,"totalCost":0.45}]}`)
-	got, err := dashboard.ParseCCUsageSessionJSON(raw)
-	if err != nil {
-		t.Fatalf("ParseCCUsageSessionJSON: %v", err)
-	}
-	if len(got) != 1 || got[0].SessionID != "abc" || got[0].TotalCostUSD != 0.45 {
-		t.Fatalf("unexpected sessions: %+v", got)
-	}
-}
-
-func TestDefaultUsageLoaderWithStubAndMissingBinary(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	cfgDir := filepath.Join(home, ".config", "aide")
-	writeTestConfig(t, cfgDir)
-
-	// 1. Missing ccusage binary returns InstallHint cleanly.
-	emptyBin := t.TempDir()
-	t.Setenv("PATH", emptyBin)
-	loader := dashboard.DefaultUsageLoader(cfgDir, home, home)
-	repMissing, err := loader(context.Background(), dashboard.UsageScopeAll, "")
-	if err != nil {
-		t.Fatalf("unexpected error when ccusage missing: %v", err)
-	}
-	if !strings.Contains(repMissing.Unavailable, "ccusage") {
-		t.Fatalf("expected InstallHint in Unavailable, got %q", repMissing.Unavailable)
-	}
-
-	// 2. Fake ccusage handling daily --json and failing session --json degrades gracefully.
-	binDir := t.TempDir()
-	script := filepath.Join(binDir, "ccusage")
-	sh := `#!/bin/sh
-if [ "$1" = "daily" ]; then
-  printf '{"daily":[{"date":"2026-11-28","models":["claude-opus-4"],"inputTokens":2000,"outputTokens":500,"totalTokens":2500,"totalCost":9.87}],"totals":{"inputTokens":2000,"outputTokens":500,"totalTokens":2500,"totalCost":9.87}}\n'
-  exit 0
-fi
-exit 1
-`
-	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil { // #nosec G306 -- executable test stub script
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir)
-	rep, err := loader(context.Background(), dashboard.UsageScopeAll, "")
-	if err != nil {
-		t.Fatalf("DefaultUsageLoader failed: %v", err)
-	}
-	if rep.TotalCostUSD != 9.87 || rep.TotalTokens != 2500 || len(rep.Models) != 1 {
-		t.Fatalf("unexpected parsed report: %+v", rep)
-	}
-
-	// 3. Fake ccusage v20+ using "period" & "modelsUsed", failing once with "database is locked" unless ANTIGRAVITY_DATA_DIR=/nonexistent.
-	shV20 := `#!/bin/sh
-if [ "$1" = "daily" ]; then
-  if [ "$ANTIGRAVITY_DATA_DIR" != "/nonexistent" ]; then
-    echo "Error: SQLITE_BUSY: database is locked" >&2
-    exit 1
-  fi
-  printf '{"daily":[{"period":"2026-11-06","modelsUsed":["claude-opus-5-5"],"inputTokens":1000,"outputTokens":500,"totalTokens":1500,"totalCost":21.66}],"totals":{"inputTokens":1000,"outputTokens":500,"totalTokens":1500,"totalCost":21.66}}\n'
-  exit 0
-fi
-exit 1
-`
-	if err := os.WriteFile(script, []byte(shV20), 0o755); err != nil { // #nosec G306 -- executable test stub script
-		t.Fatal(err)
-	}
-	repV20, err := loader(context.Background(), dashboard.UsageScopeAll, "")
-	if err != nil {
-		t.Fatalf("DefaultUsageLoader v20 retry failed: %v", err)
-	}
-	if repV20.Unavailable != "" {
-		t.Fatalf("expected locked-DB retry to succeed, got Unavailable=%q", repV20.Unavailable)
-	}
-	if len(repV20.Days) != 1 || repV20.Days[0].Date != "2026-11-06" || !slices.Equal(repV20.Days[0].Models, []string{"claude-opus-5-5"}) {
-		t.Fatalf("unexpected v20 parsed day: %+v", repV20.Days)
-	}
-	if len(repV20.Models) != 1 || repV20.Models[0].Model != "claude-opus-5-5" {
-		t.Fatalf("unexpected v20 parsed models: %+v", repV20.Models)
-	}
-}
-
-func TestParseCCUsageDailyJSONv20AndClickablePills(t *testing.T) {
+func TestUsageModelUnconditionalRoutingAndClickablePills(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 
-	raw := []byte(`{"daily":[{"period":"2026-11-06","modelBreakdowns":[{"modelName":"claude-opus-5-5","cost":21.66,"totalTokens":30524981}],"totalTokens":30524981,"totalCost":21.66}],"totals":{"totalTokens":30524981,"totalCost":21.66}}`)
-	rep, err := dashboard.ParseCCUsageDailyJSON(raw, dashboard.UsageScopeAll, "")
-	if err != nil {
-		t.Fatalf("ParseCCUsageDailyJSON: %v", err)
-	}
-	if len(rep.Days) != 1 || rep.Days[0].Date != "2026-11-06" || !slices.Equal(rep.Days[0].Models, []string{"claude-opus-5-5"}) {
-		t.Fatalf("expected period & modelBreakdowns fallback, got: %+v", rep.Days)
-	}
-
 	home := t.TempDir()
+	stateDir := t.TempDir()
 	cfgDir := filepath.Join(home, ".config", "aide")
 	writeTestConfig(t, cfgDir)
 	cfg, err := config.Load(cfgDir, home)
@@ -227,41 +201,50 @@ func TestParseCCUsageDailyJSONv20AndClickablePills(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var scopes []dashboard.UsageScope
-	var profs []string
+	var scopes []usage.Scope
 	deps := testStubDeps()
-	deps.LoadUsage = func(_ context.Context, scope dashboard.UsageScope, profile string) (dashboard.UsageReport, error) {
+	deps.LoadUsage = func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
 		scopes = append(scopes, scope)
-		profs = append(profs, profile)
-		return rep, nil
+		return sampleUsageResult(scope)
 	}
 
 	var cur tea.Model = dashboard.NewModel(dashboard.Config{
 		ConfigDir:   cfgDir,
+		StateDir:    stateDir,
 		CWD:         home,
 		HomeDir:     home,
 		Cols:        110,
-		Rows:        32,
+		Rows:        34,
 		InitialArea: dashboard.AreaUsage,
 		Deps:        deps,
 	})
-	cur = runModelCmd(t, cur, cur.Init())
+	initCmd := cur.Init()
+	// Switch away to AreaProfiles BEFORE delivering the async usage load message,
+	// verifying dashboard routes usageview.IsUsageMsg unconditionally.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	if mustDashboardModel(t, cur).ActiveArea() != dashboard.AreaProfiles {
+		t.Fatalf("expected AreaProfiles, got %q", mustDashboardModel(t, cur).ActiveArea())
+	}
+	cur = runModelCmd(t, cur, initCmd)
+
+	// Switch back to AreaUsage and confirm the previously delivered snapshot is visible.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'5'}})
 	view := cur.View()
-	for _, want := range []string{"DATE", "COST", "TOKENS", "MODELS", "2026-11-06", "21.66", "30,524,981", "claude-opus-5-5", "All Profiles", "work"} {
+	for _, want := range []string{"Overview", "Trends", "Breakdown", "Sessions", "$12.34", "All Profiles", "work"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("Usage view missing %q:\n%s", want, view)
 		}
 	}
 
 	time.Sleep(25 * time.Millisecond)
-	// Click "Models" pill.
-	mx, my, ok := findViewCoords(view, "Models")
+	// Click "Breakdown" pill.
+	bx, by, ok := findViewCoords(view, "Breakdown")
 	if !ok {
-		t.Fatalf("missing Models pill in:\n%s", view)
+		t.Fatalf("missing Breakdown pill in:\n%s", view)
 	}
-	cur, _ = cur.Update(tea.MouseMsg{X: mx, Y: my, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
-	if !strings.Contains(cur.View(), "(1 day)") {
-		t.Fatalf("expected clicking Models pill to switch to Models view, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.MouseMsg{X: bx, Y: by, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if !strings.Contains(cur.View(), "Breakdown: By Agent") {
+		t.Fatalf("expected clicking Breakdown pill to switch view, got:\n%s", cur.View())
 	}
 
 	// Click "work" scope pill.
@@ -272,10 +255,62 @@ func TestParseCCUsageDailyJSONv20AndClickablePills(t *testing.T) {
 	var cmd tea.Cmd
 	cur, cmd = cur.Update(tea.MouseMsg{X: wx, Y: wy, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	cur = runModelCmd(t, cur, cmd)
-	if !strings.Contains(cur.View(), "claude-opus-5-5") {
+	if !strings.Contains(cur.View(), "claude") {
 		t.Fatalf("expected Usage view to remain populated after clicking work pill, got:\n%s", cur.View())
 	}
-	if len(scopes) < 2 || scopes[len(scopes)-1] != dashboard.UsageScopeProfile || profs[len(profs)-1] != "work" {
-		t.Fatalf("expected clicking work pill to load work profile, got scopes=%v profs=%v", scopes, profs)
+	if len(scopes) < 2 || scopes[len(scopes)-1].Kind != usage.ScopeProfile || scopes[len(scopes)-1].Profile != "work" {
+		t.Fatalf("expected clicking work pill to load work profile, got scopes=%+v", scopes)
+	}
+}
+
+func TestDefaultUsageLoaderCachedAndMissingBinary(t *testing.T) {
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	cfgDir := filepath.Join(home, ".config", "aide")
+	writeTestConfig(t, cfgDir)
+
+	// 1. Missing ccusage binary with empty cache returns CacheUnavailable cleanly.
+	t.Setenv("PATH", t.TempDir())
+	loader := dashboard.DefaultUsageLoader(stateDir, cfgDir, home)
+	resMissing := loader(context.Background(), usage.Scope{Kind: usage.ScopeAll}, false)
+	if resMissing.State != usage.CacheUnavailable || resMissing.Snapshot == nil || !strings.Contains(resMissing.Snapshot.Report.Unavailable, "ccusage") {
+		t.Fatalf("expected CacheUnavailable with InstallHint, got %+v", resMissing)
+	}
+
+	// 2. Pre-populated valid snapshot returns CacheFresh immediately without ccusage.
+	cfg, err := config.LoadQuiet(cfgDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := usage.Scope{Kind: usage.ScopeAll}
+	fp, err := usage.ConfigFingerprint(usage.DefaultBackend(), cfg, scope, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := usage.CacheDir(stateDir)
+	if err := os.MkdirAll(filepath.Join(cacheDir, "snapshots"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := usage.WriteSnapshot(cacheDir, usage.CachedSnapshot{
+		SchemaVersion:     usage.CacheSchemaVersion,
+		Scope:             scope,
+		ConfigFingerprint: fp,
+		UpdatedAt:         now,
+		LastAttemptAt:     now,
+		Report: usage.Report{
+			Scope:        scope,
+			TotalCostUSD: 42.50,
+			TotalTokens:  9000,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resHit := loader(context.Background(), scope, false)
+	if resHit.State != usage.CacheFresh || resHit.Snapshot == nil || resHit.Snapshot.Report.TotalCostUSD != 42.50 {
+		t.Fatalf("expected CacheFresh hit with $42.50, got %+v", resHit)
 	}
 }

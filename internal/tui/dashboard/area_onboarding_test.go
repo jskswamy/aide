@@ -14,6 +14,7 @@ import (
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
+	"github.com/jskswamy/aide/internal/tui/usageview"
 )
 
 func sendRunes(t *testing.T, m tea.Model, s string) tea.Model {
@@ -40,7 +41,7 @@ func runModelCmd(t *testing.T, m tea.Model, cmd tea.Cmd) tea.Model {
 		return m
 	}
 	next, nextCmd := m.Update(msg)
-	if nextCmd != nil {
+	if nextCmd != nil && !usageview.IsUsageMsg(msg) {
 		return runModelCmd(t, next, nextCmd)
 	}
 	return next

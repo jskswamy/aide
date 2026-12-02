@@ -20,6 +20,7 @@ import (
 	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
+	"github.com/jskswamy/aide/internal/usage"
 )
 
 var sgrColorRE = regexp.MustCompile(`\x1b\[[0-9;]*(?:3[0-7]|4[0-7]|9[0-7]|10[0-7]|(?:38|48);[0-9;]+)m`)
@@ -77,8 +78,16 @@ func testStubDeps() dashboard.Deps {
 		LoadDoctor: func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
 			return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, nil), nil
 		},
-		LoadUsage: func(_ context.Context, scope dashboard.UsageScope, profile string) (dashboard.UsageReport, error) {
-			return dashboard.UsageReport{Scope: scope, ProfileName: profile, TotalCostUSD: 1.23, TotalTokens: 100}, nil
+		LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+			return usage.CacheResult{
+				State: usage.CacheFresh,
+				Snapshot: &usage.CachedSnapshot{
+					SchemaVersion: usage.CacheSchemaVersion,
+					Scope:         scope,
+					UpdatedAt:     time.Now().UTC(),
+					Report:        usage.Report{Scope: scope, TotalCostUSD: 1.23, TotalTokens: 100},
+				},
+			}
 		},
 	}
 }
@@ -147,9 +156,17 @@ func TestDashboardNavigationAndRapidDigitBurst(t *testing.T) {
 
 	var usageCalled int
 	deps := testStubDeps()
-	deps.LoadUsage = func(_ context.Context, scope dashboard.UsageScope, profile string) (dashboard.UsageReport, error) {
+	deps.LoadUsage = func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
 		usageCalled++
-		return dashboard.UsageReport{Scope: scope, ProfileName: profile, TotalCostUSD: 9.87, TotalTokens: 2500}, nil
+		return usage.CacheResult{
+			State: usage.CacheFresh,
+			Snapshot: &usage.CachedSnapshot{
+				SchemaVersion: usage.CacheSchemaVersion,
+				Scope:         scope,
+				UpdatedAt:     time.Now().UTC(),
+				Report:        usage.Report{Scope: scope, TotalCostUSD: 9.87, TotalTokens: 2500},
+			},
+		}
 	}
 
 	m := dashboard.NewModel(dashboard.Config{
@@ -179,7 +196,7 @@ func TestDashboardNavigationAndRapidDigitBurst(t *testing.T) {
 	cur, _ = dm.Update(msg)
 	dm = mustDashboardModel(t, cur)
 	view := dm.View()
-	if !strings.Contains(view, "9.87") || !strings.Contains(view, "2,500") {
+	if !strings.Contains(view, "$9.87") || !strings.Contains(view, "2.5K") {
 		t.Fatalf("AreaUsage view missing loaded spend/tokens:\n%s", view)
 	}
 	if usageCalled == 0 {
@@ -354,9 +371,17 @@ func TestDashboardReloadsStateAfterOnboardingApply(t *testing.T) {
 		docCalls++
 		return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, nil), nil
 	}
-	deps.LoadUsage = func(_ context.Context, scope dashboard.UsageScope, profile string) (dashboard.UsageReport, error) {
+	deps.LoadUsage = func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
 		usageCalls++
-		return dashboard.UsageReport{Scope: scope, ProfileName: profile, TotalCostUSD: 1.23, TotalTokens: 100}, nil
+		return usage.CacheResult{
+			State: usage.CacheFresh,
+			Snapshot: &usage.CachedSnapshot{
+				SchemaVersion: usage.CacheSchemaVersion,
+				Scope:         scope,
+				UpdatedAt:     time.Now().UTC(),
+				Report:        usage.Report{Scope: scope, TotalCostUSD: 1.23, TotalTokens: 100},
+			},
+		}
 	}
 
 	var cur tea.Model = dashboard.NewModel(dashboard.Config{
@@ -746,19 +771,19 @@ func TestDashboardSectionNavigationKeysAndMousePills(t *testing.T) {
 		t.Fatalf("expected 'h' in never_allow to return to Custom Caps, got:\n%s", cur.View())
 	}
 
-	// 5:Usage: Left/Right/h/l/[/] cycle Daily -> Sessions -> Models.
+	// 5:Usage: Left/Right/h/l/[/] cycle Overview -> Trends -> Breakdown -> Sessions.
 	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'5'}})
 	cur = runModelCmd(t, cur, cmd)
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRight})
-	if !strings.Contains(cur.View(), "no session breakdown") {
-		t.Fatalf("expected Right in Usage to switch to Sessions view, got:\n%s", cur.View())
+	if !strings.Contains(cur.View(), "Trends: Daily") {
+		t.Fatalf("expected Right in Usage to switch to Trends view, got:\n%s", cur.View())
 	}
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
-	if !strings.Contains(cur.View(), "no per-model breakdown") {
-		t.Fatalf("expected 'l' in Usage to switch to Models view, got:\n%s", cur.View())
+	if !strings.Contains(cur.View(), "Breakdown: By Agent") {
+		t.Fatalf("expected 'l' in Usage to switch to Breakdown view, got:\n%s", cur.View())
 	}
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyLeft})
-	if !strings.Contains(cur.View(), "no session breakdown") {
-		t.Fatalf("expected Left in Usage to switch back to Sessions view, got:\n%s", cur.View())
+	if !strings.Contains(cur.View(), "Trends: Daily") {
+		t.Fatalf("expected Left in Usage to switch back to Trends view, got:\n%s", cur.View())
 	}
 }

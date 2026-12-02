@@ -30,6 +30,7 @@ func (r *launcherModalRunner) runDefaultDashboard(ctx context.Context, req sessi
 
 	return dashboard.Run(ctx, dashboard.Config{
 		ConfigDir:    r.launcher.configDir(),
+		StateDir:     req.StateDir,
 		CWD:          r.cwd,
 		HomeDir:      home,
 		Version:      r.launcher.Version,

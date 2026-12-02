@@ -8,6 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
 	"golang.org/x/term"
 )
@@ -98,6 +99,9 @@ func normalizeConfig(cfg Config) Config {
 		if home, err := os.UserHomeDir(); err == nil {
 			cfg.HomeDir = home
 		}
+	}
+	if cfg.StateDir == "" && cfg.HomeDir != "" {
+		cfg.StateDir = sessionctl.DefaultStateDir(cfg.HomeDir)
 	}
 	if cfg.Input == nil {
 		cfg.Input = os.Stdin

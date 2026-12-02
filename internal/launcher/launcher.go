@@ -40,6 +40,7 @@ import (
 	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/ui"
+	"github.com/jskswamy/aide/internal/usage"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 )
 
@@ -944,6 +945,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		}
 
 		handoffMem := &handoffMemory{}
+		stateDir := sessionctl.DefaultStateDir(homeDir)
 		shCfg := sessionhost.Config{
 			OuterToken:    outerToken,
 			OuterStdin:    os.Stdin,
@@ -953,7 +955,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 			SessionStore:  store,
 			RuntimeDir:    rtDir.Path(),
 			HomeDir:       homeDir,
-			StateDir:      sessionctl.DefaultStateDir(homeDir),
+			StateDir:      stateDir,
 			Panes:         panes,
 			Diagnose:      l.Diagnose,
 			DiagnoseTrace: l.DiagnoseTrace,
@@ -971,6 +973,18 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 			BuildInspect:      l.makeBuildInspect(cwd, homeDir, projectRoot, rtDir.Path()),
 			ValidateChangeSet: l.makeValidateChangeSet(cwd, homeDir, projectRoot, rtDir.Path()),
 			PersistScope:      l.makePersistScope(cwd),
+		}
+		if stateDir != "" {
+			cfgDir := l.configDir()
+			activeProf := rc.Name
+			shCfg.BackgroundTask = func(bgCtx context.Context) {
+				usage.RunBackgroundRefreshLoop(bgCtx, usage.BackgroundLoopOptions{
+					StateDir:      stateDir,
+					ConfigDir:     cfgDir,
+					HomeDir:       homeDir,
+					ActiveProfile: activeProf,
+				})
+			}
 		}
 		if mr, ok := modalRunner.(*launcherModalRunner); ok {
 			shCfg.ModalRunnerWithAction = mr.RunWithAction

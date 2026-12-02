@@ -2791,3 +2791,68 @@ func TestHost_ReapUnpublishedGenDoesNotHang(t *testing.T) {
 		t.Fatal("reapUnpublishedGen hung waiting on unpublished generation")
 	}
 }
+
+func TestHost_BackgroundTask_RestoresTermBeforeWaitAndCancelsCleanly(t *testing.T) {
+	t.Parallel()
+
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open: %v", err)
+	}
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		_, _ = io.Copy(io.Discard, ptmx)
+	}()
+
+	var restoreOrder atomic.Int64
+	var bgDoneOrder atomic.Int64
+	var seq atomic.Int64
+	bgStarted := make(chan struct{})
+
+	st := testSessionState(t)
+	h, err := NewHost(Config{
+		OuterStdin:  tty,
+		OuterStdout: tty,
+		Stderr:      io.Discard,
+		HomeDir:     t.TempDir(),
+		IsTerminal:  func(int) bool { return true },
+		MakeRaw:     func(int) (*term.State, error) { return &term.State{}, nil },
+		RestoreTerm: func(int, *term.State) error {
+			restoreOrder.CompareAndSwap(0, seq.Add(1))
+			return nil
+		},
+		Initial: &GenerationSpec{
+			Binary: "/bin/sh",
+			Args:   []string{"/bin/sh", "-c", "sleep 0.1; exit 0"},
+			State:  st,
+		},
+		BackgroundTask: func(bgCtx context.Context) {
+			close(bgStarted)
+			<-bgCtx.Done()
+			// Hold briefly after cancel to verify restoreTerm runs before bgWG.Wait() completes.
+			time.Sleep(80 * time.Millisecond)
+			bgDoneOrder.Store(seq.Add(1))
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewHost: %v", err)
+	}
+
+	if err := h.Run(context.Background()); err != nil {
+		t.Fatalf("Host.Run: %v", err)
+	}
+	closeTestPTY(ptmx, tty, drainDone)
+
+	select {
+	case <-bgStarted:
+	default:
+		t.Fatal("BackgroundTask was never started")
+	}
+	if restoreOrder.Load() == 0 || bgDoneOrder.Load() == 0 {
+		t.Fatalf("expected both restoreTerm (%d) and bgDone (%d) to run", restoreOrder.Load(), bgDoneOrder.Load())
+	}
+	if restoreOrder.Load() >= bgDoneOrder.Load() {
+		t.Errorf("restoreTerm (%d) must run before BackgroundTask wait finishes (%d)", restoreOrder.Load(), bgDoneOrder.Load())
+	}
+}

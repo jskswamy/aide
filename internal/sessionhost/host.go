@@ -129,6 +129,7 @@ type Config struct {
 	PrefixTimeout         time.Duration
 	OnReady               func(h *Host)
 	OnExit                func(exitCode int, gens []diag.GenerationReport)
+	BackgroundTask        func(ctx context.Context)
 
 	// Testable terminal / PTY hooks.
 	IsTerminal  func(fd int) bool
@@ -380,6 +381,15 @@ func (h *Host) Run(ctx context.Context) error {
 	h.vt = vt
 	defer vt.Close()
 
+	// Register background teardown before restoreTerm so LIFO defer ordering
+	// always restores terminal mode before waiting on non-PTY background tasks.
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	var bgWG sync.WaitGroup
+	defer func() {
+		bgCancel()
+		bgWG.Wait()
+	}()
+
 	h.initTermios()
 	defer h.restoreTerm()
 
@@ -417,6 +427,15 @@ func (h *Host) Run(ctx context.Context) error {
 		return err
 	}
 
+	if h.cfg.BackgroundTask != nil {
+		bgTask := h.cfg.BackgroundTask
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			bgTask(bgCtx)
+		}()
+	}
+
 	if (h.cfg.RuntimeDir != "" || (h.cfg.Initial != nil && h.cfg.Initial.HasHarnessDesc)) &&
 		(h.cfg.StateDir != "" || h.cfg.SessionStore != nil) {
 		loopWG.Add(1)
@@ -442,9 +461,11 @@ func (h *Host) Run(ctx context.Context) error {
 	finalGen, err := h.waitLoop(runCtx, gen)
 	stopSignals()
 	runCancel()
+	bgCancel()
 	loopWG.Wait()
 	h.closeActiveModal()
 	h.restoreTerm()
+	bgWG.Wait()
 
 	if err != nil {
 		h.closeControlServer()

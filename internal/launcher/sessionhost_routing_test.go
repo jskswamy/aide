@@ -846,3 +846,37 @@ default_profile: work
 		t.Errorf("expected sbDir to be recreated: %v", err)
 	}
 }
+
+func TestLauncher_WiresSessionHostUsageBackgroundTask(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	configDir := t.TempDir()
+	cwd := t.TempDir()
+	writeMinimalConfig(t, configDir, `
+profiles:
+  work:
+    agent: claude
+    sandbox: false
+default_profile: work
+`)
+
+	var capturedCfg sessionhost.Config
+	l := &Launcher{
+		ConfigDir:    configDir,
+		LookPath:     func(name string) (string, error) { return "/usr/local/bin/" + name, nil },
+		Interactive:  true,
+		SessionStore: session.NewStore(filepath.Join(home, "state", "aide", "sessions")),
+		TrustStore:   trust.NewStore(filepath.Join(t.TempDir(), "trust")),
+		SessionHostRunner: func(cfg sessionhost.Config) error {
+			capturedCfg = cfg
+			return nil
+		},
+	}
+	if err := l.Launch(cwd, "", nil, false, false, nil, nil); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if capturedCfg.BackgroundTask == nil {
+		t.Fatal("expected Launcher.Launch to wire sessionhost.Config.BackgroundTask")
+	}
+}

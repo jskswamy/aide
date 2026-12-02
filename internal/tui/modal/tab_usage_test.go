@@ -637,7 +637,7 @@ func TestUsageModelOverhaul_CompactSummaryAndDivider(t *testing.T) {
 
 	out70 := m.View(70, 24)
 	assertBalancedANSI(t, "UsageModel 70x24", out70)
-	if !strings.Contains(out70, "$1234.56") || !strings.Contains(out70, "111.1M tok") {
+	if !strings.Contains(out70, "$1,234.56") || !strings.Contains(out70, "111.1M tok") {
 		t.Fatalf("expected compact KPI summary unclipped at 70 cols:\n%s", out70)
 	}
 	if !strings.Contains(out70, strings.Repeat("─", 40)) {

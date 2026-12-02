@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -190,7 +191,9 @@ type Model struct {
 	profilesLoaded      bool
 	profilesRefreshing  bool
 
-	viewport viewport.Model
+	viewport       viewport.Model
+	scrollOffset   int
+	lastRenderSize *atomic.Uint64
 }
 
 // New constructs a usageview Model. ModeStandalone starts active=true;
@@ -248,8 +251,9 @@ func New(cfg Config) Model {
 		scope:       scope,
 		profileList: append([]string(nil), cfg.ProfileList...),
 		profileIdx:  profIdx,
-		filterInput: fi,
-		viewport:    vp,
+		filterInput:    fi,
+		viewport:       vp,
+		lastRenderSize: &atomic.Uint64{},
 	}
 }
 
@@ -602,9 +606,9 @@ func (m Model) handleMouse(mm tea.MouseMsg) (Model, tea.Cmd) {
 	}
 	switch mm.Button {
 	case tea.MouseButtonWheelUp:
-		m.viewport.ScrollUp(1)
+		m.scrollBy(-3)
 	case tea.MouseButtonWheelDown:
-		m.viewport.ScrollDown(1)
+		m.scrollBy(3)
 	case tea.MouseButtonLeft:
 		if mm.Action != tea.MouseActionPress || zone.DefaultManager == nil || m.zonePrefix == "" {
 			return m, nil
@@ -702,10 +706,12 @@ func (m Model) handleKey(km tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyDown:
 		return m.moveCursor(1), nil
 	case tea.KeyPgUp:
-		m.viewport.PageUp()
+		_, vpH := m.renderBodySize()
+		m.scrollBy(-max(vpH-1, 1))
 		return m, nil
 	case tea.KeyPgDown:
-		m.viewport.PageDown()
+		_, vpH := m.renderBodySize()
+		m.scrollBy(max(vpH-1, 1))
 		return m, nil
 	case tea.KeyEnter:
 		if m.view == ViewSessions {
@@ -763,23 +769,23 @@ func (m Model) handleKey(km tea.KeyMsg) (Model, tea.Cmd) {
 		case "d":
 			if m.view == ViewTrends {
 				m.granularity = GranularityDaily
-				m.viewport.GotoTop()
+				m.scrollOffset = 0
 			}
 			return m, nil
 		case "w":
 			if m.view == ViewTrends {
 				m.granularity = GranularityWeekly
-				m.viewport.GotoTop()
+				m.scrollOffset = 0
 			}
 			return m, nil
 		case "m":
 			switch m.view {
 			case ViewTrends:
 				m.granularity = GranularityMonthly
-				m.viewport.GotoTop()
+				m.scrollOffset = 0
 			case ViewBreakdown:
 				m.breakdown = BreakdownModel
-				m.viewport.GotoTop()
+				m.scrollOffset = 0
 			default:
 				// No-op on Overview/Sessions.
 			}
@@ -792,7 +798,7 @@ func (m Model) handleKey(km tea.KeyMsg) (Model, tea.Cmd) {
 		case "a":
 			if m.view == ViewBreakdown {
 				m.breakdown = BreakdownAgent
-				m.viewport.GotoTop()
+				m.scrollOffset = 0
 			}
 			return m, nil
 		case "c":
@@ -802,7 +808,7 @@ func (m Model) handleKey(km tea.KeyMsg) (Model, tea.Cmd) {
 					return m, nil
 				}
 				m.breakdown = BreakdownProfile
-				m.viewport.GotoTop()
+				m.scrollOffset = 0
 				return m, m.loadProfilesCmd(false)
 			}
 			return m, nil
@@ -810,7 +816,7 @@ func (m Model) handleKey(km tea.KeyMsg) (Model, tea.Cmd) {
 			if m.view == ViewSessions {
 				m.sessionSort = (m.sessionSort + 1) % 3
 				m.sessionCursor = 0
-				m.viewport.GotoTop()
+				m.scrollOffset = 0
 			}
 			return m, nil
 		case "/":
@@ -827,27 +833,103 @@ func (m Model) handleKey(km tea.KeyMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
+func packRenderSize(w, h int) uint64 {
+	if w < 20 {
+		w = 20
+	} else if w > math.MaxInt32 {
+		w = math.MaxInt32
+	}
+	if h < 2 {
+		h = 2
+	} else if h > math.MaxInt32 {
+		h = math.MaxInt32
+	}
+	return (uint64(w) << 32) | uint64(h)
+}
+
+func (m Model) renderBodySize() (int, int) {
+	if m.lastRenderSize != nil {
+		if packed := m.lastRenderSize.Load(); packed != 0 {
+			w := int((packed >> 32) & 0x7fffffff)
+			h := int(packed & 0x7fffffff)
+			return max(w, 20), max(h, 2)
+		}
+	}
+	return max(m.width, 20), max(m.height-6, 2)
+}
+
+func (m *Model) scrollBy(delta int) {
+	w, h := m.renderBodySize()
+	total := len(m.buildBodyLines(w))
+	maxOffset := max(total-h, 0)
+	cur := min(max(m.scrollOffset, 0), maxOffset)
+	m.scrollOffset = min(max(cur+delta, 0), maxOffset)
+}
+
 func (m Model) moveCursor(delta int) Model {
 	if m.view == ViewSessions {
 		sess := m.filteredSortedSessions()
 		if len(sess) == 0 {
 			m.sessionCursor = 0
+			m.scrollOffset = 0
 			return m
 		}
 		m.sessionCursor = min(max(m.sessionCursor+delta, 0), len(sess)-1)
-		if delta > 0 {
-			m.viewport.ScrollDown(1)
-		} else if delta < 0 {
-			m.viewport.ScrollUp(1)
-		}
+		m.ensureSessionCursorVisible()
 		return m
 	}
-	if delta > 0 {
-		m.viewport.ScrollDown(delta)
-	} else if delta < 0 {
-		m.viewport.ScrollUp(-delta)
-	}
+	m.scrollBy(delta)
 	return m
+}
+
+func (m *Model) ensureSessionCursorVisible() {
+	w, vpH := m.renderBodySize()
+	sess := m.filteredSortedSessions()
+	if len(sess) == 0 {
+		m.scrollOffset = 0
+		return
+	}
+	// Compute exact body line index of the selected session row and its drawer.
+	lineIdx := 0
+	if m.result.Snapshot != nil {
+		lineIdx += len(m.result.Snapshot.Report.Warnings)
+	}
+	lineIdx++ // Sessions title line
+	if m.filtering || m.filterQuery != "" {
+		lineIdx++ // filter input / banner
+	}
+	lineIdx++ // column header line
+
+	rowStart, rowEnd := lineIdx, lineIdx
+	for i, s := range sess {
+		extra := 0
+		if s.SessionID == m.expandedSessionID {
+			if s.Project != "" {
+				extra++
+			}
+			if len(s.ModelBreakdowns) == 0 {
+				extra++
+			} else {
+				extra += len(s.ModelBreakdowns)
+			}
+		}
+		if i == m.sessionCursor {
+			rowStart = lineIdx
+			rowEnd = lineIdx + extra
+			break
+		}
+		lineIdx += 1 + extra
+	}
+
+	total := len(m.buildBodyLines(w))
+	maxOffset := max(total-vpH, 0)
+	off := min(max(m.scrollOffset, 0), maxOffset)
+	if rowStart < off {
+		off = rowStart
+	} else if rowEnd >= off+vpH {
+		off = min(rowEnd-vpH+1, rowStart)
+	}
+	m.scrollOffset = min(max(off, 0), maxOffset)
 }
 
 func (m *Model) toggleExpandedSession() {
@@ -861,11 +943,12 @@ func (m *Model) toggleExpandedSession() {
 	} else {
 		m.expandedSessionID = id
 	}
+	m.ensureSessionCursorVisible()
 }
 
 func (m Model) setView(v ViewKind) (Model, tea.Cmd) {
 	m.view = v
-	m.viewport.GotoTop()
+	m.scrollOffset = 0
 	if v == ViewBreakdown && m.breakdown == BreakdownProfile {
 		if m.scope.Kind != usage.ScopeAll {
 			m.breakdown = BreakdownAgent
@@ -909,6 +992,8 @@ func (m *Model) cycleScope() {
 func (m *Model) reloadScope(forceRefresh bool) tea.Cmd {
 	m.gen++
 	m.unlockedStreak = 0
+	m.scrollOffset = 0
+	m.sessionCursor = 0
 	if forceRefresh {
 		m.forceInFlight = true
 		m.refreshRequestedAt = m.cfg.Now().UTC()

@@ -127,12 +127,37 @@ func CompactTokens(n int64) string {
 	}
 }
 
-// FormatUSD formats a USD amount cleanly.
+// FormatUSD formats a USD amount with thousands separators (e.g. $2,013.71).
 func FormatUSD(v float64) string {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return "$0.00"
 	}
-	return fmt.Sprintf("$%.2f", v)
+	neg := ""
+	if v < 0 {
+		neg = "-"
+		v = -v
+	}
+	raw := fmt.Sprintf("%.2f", v)
+	whole, frac, _ := strings.Cut(raw, ".")
+	if len(whole) <= 3 {
+		return neg + "$" + whole + "." + frac
+	}
+	var b strings.Builder
+	b.WriteString(neg)
+	b.WriteByte('$')
+	rem := len(whole) % 3
+	if rem > 0 {
+		b.WriteString(whole[:rem])
+	}
+	for i := rem; i < len(whole); i += 3 {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(whole[i : i+3])
+	}
+	b.WriteByte('.')
+	b.WriteString(frac)
+	return b.String()
 }
 
 // ZeroFilledDailySeries returns count consecutive local calendar days ending on
@@ -217,8 +242,8 @@ func RenderStackedTokenBar(theme tui.Theme, input, output, cache int64, width in
 		return strings.Repeat("I", inW) + strings.Repeat("O", outW) + strings.Repeat("C", cacheW)
 	}
 	return theme.StatusInfo.Render(strings.Repeat("█", inW)) +
-		theme.StatusOK.Render(strings.Repeat("█", outW)) +
-		theme.StatusWarn.Render(strings.Repeat("█", cacheW))
+		theme.StatusOK.Render(strings.Repeat("▓", outW)) +
+		theme.StatusWarn.Render(strings.Repeat("░", cacheW))
 }
 
 var (
@@ -291,6 +316,8 @@ func RenderActiveBlockBar(theme tui.Theme, blk *usage.BillingBlock, now time.Tim
 	barW := 16
 	if maxW < 64 {
 		barW = 10
+	} else if maxW < 84 {
+		barW = 12
 	}
 	bar := RenderHBar(theme, frac, barW, theme.StatusOK)
 
@@ -303,7 +330,7 @@ func RenderActiveBlockBar(theme tui.Theme, blk *usage.BillingBlock, now time.Tim
 		meta += fmt.Sprintf(" · %s/hr %s ~%s", FormatUSD(blk.BurnRateCostPerHour), arrow, FormatUSD(blk.ProjectedTotalCostUSD))
 	}
 	prefix := "Active 5h Block: "
-	if maxW < 60 {
+	if maxW < 84 {
 		prefix = "5h Block: "
 	}
 	if theme.NoColor {
@@ -333,12 +360,21 @@ func RenderVBarChart(theme tui.Theme, labels []string, values []float64, width, 
 	yLabelW := 8
 	plotW := max(width-yLabelW-2, 4)
 
-	// Fit rightmost plotW bars (1 or 2 chars per bar when spacious).
-	barStep := 1
-	if len(values)*2 <= plotW {
-		barStep = 2
+	// Pick bar width and gap dynamically so Weekly/Monthly charts with few bars
+	// fill space gracefully instead of rendering 1-char slivers.
+	barW, barGap := 1, 0
+	switch {
+	case len(values) <= 4 && len(values)*6 <= plotW:
+		barW, barGap = 4, 2
+	case len(values) <= 8 && len(values)*5 <= plotW:
+		barW, barGap = 3, 2
+	case len(values) <= 14 && len(values)*3 <= plotW:
+		barW, barGap = 2, 1
+	case len(values)*2 <= plotW:
+		barW, barGap = 1, 1
 	}
-	maxBars := plotW / barStep
+	barStep := barW + barGap
+	maxBars := max(plotW/barStep, 1)
 	startIdx := 0
 	if len(values) > maxBars {
 		startIdx = len(values) - maxBars
@@ -354,6 +390,12 @@ func RenderVBarChart(theme tui.Theme, labels []string, values []float64, width, 
 	}
 	formatAxis := func(v float64) string {
 		if isCost {
+			if v >= 10000 {
+				return fmt.Sprintf("$%.1fK", v/1000)
+			}
+			if v >= 1000 {
+				return fmt.Sprintf("$%s", usage.FormatCount(int64(math.Round(v))))
+			}
 			return fmt.Sprintf("$%.0f", v)
 		}
 		return CompactTokens(int64(v))
@@ -382,7 +424,7 @@ func RenderVBarChart(theme tui.Theme, labels []string, values []float64, width, 
 			yLbl = formatAxis(0)
 		}
 		var plot strings.Builder
-		for _, v := range visVals {
+		for i, v := range visVals {
 			cell := " "
 			if maxVal > 0 && v > 0 {
 				scaled := (v / maxVal) * float64(height)
@@ -391,13 +433,15 @@ func RenderVBarChart(theme tui.Theme, labels []string, values []float64, width, 
 				switch {
 				case scaled >= full:
 					cell = barChar
-				case scaled >= half:
+				case scaled >= half || r == 0:
+					// Guarantee any non-zero value renders at least a half-block
+					// on the bottom row so small months/weeks are never invisible.
 					cell = halfChar
 				}
 			}
-			plot.WriteString(cell)
-			if barStep == 2 {
-				plot.WriteByte(' ')
+			plot.WriteString(strings.Repeat(cell, barW))
+			if barGap > 0 && i < len(visVals)-1 {
+				plot.WriteString(strings.Repeat(" ", barGap))
 			}
 		}
 		yStr := fmt.Sprintf("%*s %s", yLabelW, tui.Truncate(yLbl, yLabelW), axisV)
@@ -408,14 +452,27 @@ func RenderVBarChart(theme tui.Theme, labels []string, values []float64, width, 
 		}
 	}
 
-	axisW := len(visVals) * barStep
+	barsW := len(visVals)*barW + max(len(visVals)-1, 0)*barGap
+	first, last := "", ""
+	if len(visLabels) > 0 {
+		first = shortPeriodLabel(visLabels[0])
+		last = shortPeriodLabel(visLabels[len(visLabels)-1])
+	}
+	axisW := barsW
+	if len(visLabels) > 1 {
+		minLabelAxis := len(first) + len(last) + 2
+		if minLabelAxis > axisW && minLabelAxis <= plotW {
+			axisW = minLabelAxis
+		}
+	}
 	xAxis := strings.Repeat(" ", yLabelW+1) + strings.Repeat(axisH, axisW+1)
 	rows = append(rows, theme.Muted.Render(tui.Truncate(xAxis, width)))
 
-	if len(visLabels) > 0 {
-		first := shortPeriodLabel(visLabels[0])
-		last := shortPeriodLabel(visLabels[len(visLabels)-1])
-		gap := max(axisW-len(first)-len(last), 1)
+	if len(visLabels) == 1 {
+		tickLine := strings.Repeat(" ", yLabelW+2) + first
+		rows = append(rows, theme.Muted.Render(tui.Truncate(tickLine, width)))
+	} else if len(visLabels) > 1 {
+		gap := max(axisW-len(first)-len(last), 2)
 		tickLine := strings.Repeat(" ", yLabelW+2) + first + strings.Repeat(" ", gap) + last
 		rows = append(rows, theme.Muted.Render(tui.Truncate(tickLine, width)))
 	}
@@ -521,10 +578,33 @@ func RenderCalendarHeatmap(theme tui.Theme, days []usage.PeriodEntry, now time.T
 		}
 	}
 
-	out := make([]string, 0, 9)
+	out := make([]string, 0, 10)
 	title := fmt.Sprintf("Activity Heatmap (%dw)", maxWeeks)
 	legend := "less " + strings.Join([]string{renderCell(0), renderCell(1), renderCell(2), renderCell(3), renderCell(4)}, "") + " more"
 	out = append(out, tui.Truncate(theme.Title.Render(title)+"  "+theme.Muted.Render(legend), width))
+
+	// Month header aligned to week columns (2 chars per week column).
+	monthBuf := make([]byte, maxWeeks*2)
+	for i := range monthBuf {
+		monthBuf[i] = ' '
+	}
+	var prevMonth time.Month
+	lastLabelEnd := -1
+	for w := range maxWeeks {
+		mon := startMon.AddDate(0, 0, w*7)
+		m := mon.Month()
+		if m != prevMonth && w*2 >= lastLabelEnd {
+			abbr := mon.Format("Jan")
+			pos := w * 2
+			if pos+len(abbr) <= len(monthBuf) {
+				copy(monthBuf[pos:], abbr)
+				lastLabelEnd = pos + len(abbr) + 1
+			}
+			prevMonth = m
+		}
+	}
+	monthLine := "     " + strings.TrimRight(string(monthBuf), " ")
+	out = append(out, theme.Muted.Render(tui.Truncate(monthLine, width)))
 
 	for dow := range 7 {
 		var row strings.Builder

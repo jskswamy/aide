@@ -141,6 +141,9 @@ func NewModel(req Request) Model {
 
 	rtDeps := req.Deps.Runtime
 	usageDeps := req.Deps.Usage
+	if usageDeps.StateDir == "" {
+		usageDeps.StateDir = req.Deps.StateDir
+	}
 	sessDeps := req.Deps.Sessions
 	if sessDeps.Draft == nil {
 		sessDeps.Draft = draft
@@ -182,6 +185,7 @@ func NewModel(req Request) Model {
 	if req.InitialTab != "" {
 		m.tabBar.SelectByID(req.InitialTab)
 	}
+	_ = m.usage.SetActive(m.tabBar.ActiveIndex() == 2)
 	if req.InitialSection != "" {
 		if m.tabBar.ActiveIndex() == 1 {
 			m.rt.SelectSection(req.InitialSection)
@@ -197,14 +201,19 @@ func buildModalTheme(out io.Writer) tui.Theme {
 	return tui.NewOutputTheme(out)
 }
 
-// Init kicks off asynchronous data loading across Tabs 1–4.
+// Init kicks off asynchronous data loading across active tabs. Tab 3 (Usage)
+// loads lazily only when opened directly (e.g. InitialTab: "usage" / Ctrl+B d)
+// so opening Tab 1 via Ctrl+] never triggers background usage spawns.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(
+	cmds := []tea.Cmd{
 		m.perm.Init(),
 		m.rt.Init(),
-		m.usage.Init(),
 		m.sessions.Init(),
-	)
+	}
+	if m.ActiveTabIndex() == 2 {
+		cmds = append(cmds, m.usage.Init())
+	}
+	return tea.Batch(cmds...)
 }
 
 // Draft returns the shared DraftState managed by the modal.
@@ -346,7 +355,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rt, cmd = m.rt.Update(msg)
 		return m, cmd
 
-	case usageLoadedMsg, diagnoseDoneMsg:
+	case usageLoadedMsg, usageTickMsg, diagnoseDoneMsg:
 		var cmd tea.Cmd
 		m.usage, cmd = m.usage.Update(msg)
 		return m, cmd
@@ -378,8 +387,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			if idx, clicked := m.tabBar.HandleMouse(msg); clicked {
-				m.selectTab(idx)
-				return m, nil
+				return m, m.selectTab(idx)
 			}
 		}
 		return m.forwardToActiveTab(msg)
@@ -438,23 +446,19 @@ func (m Model) handleKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.quickStageEPERMTab() {
 			return m, nil
 		}
-		m.nextTab()
-		return m, nil
+		return m, m.nextTab()
 
 	case tea.KeyShiftTab:
-		m.prevTab()
-		return m, nil
+		return m, m.prevTab()
 
 	case tea.KeyLeft, tea.KeyRight:
 		if idx := m.tabBar.ActiveIndex(); idx == 0 || idx == 1 {
 			return m.forwardToActiveTab(km)
 		}
 		if km.Type == tea.KeyLeft {
-			m.prevTab()
-		} else {
-			m.nextTab()
+			return m, m.prevTab()
 		}
-		return m, nil
+		return m, m.nextTab()
 
 	case tea.KeyCtrlS:
 		if !m.draft.HasPendingChanges() {
@@ -502,27 +506,21 @@ func (m Model) handleKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "h", "l":
 			if idx := m.tabBar.ActiveIndex(); idx == 2 || idx == 3 {
 				if string(km.Runes) == "h" {
-					m.prevTab()
-				} else {
-					m.nextTab()
+					return m, m.prevTab()
 				}
-				return m, nil
+				return m, m.nextTab()
 			}
 		case "q":
 			m.result = Result{Outcome: OutcomeClose}
 			return m, tea.Quit
 		case "1":
-			m.selectTab(0)
-			return m, nil
+			return m, m.selectTab(0)
 		case "2":
-			m.selectTab(1)
-			return m, nil
+			return m, m.selectTab(1)
 		case "3":
-			m.selectTab(2)
-			return m, nil
+			return m, m.selectTab(2)
 		case "4":
-			m.selectTab(3)
-			return m, nil
+			return m, m.selectTab(3)
 		}
 	default:
 	}
@@ -711,27 +709,28 @@ func (m *Model) startCreateCapFromEPERM() tea.Cmd {
 	if m.eperm.Primary == nil {
 		return nil
 	}
-	m.selectTab(0)
+	tabCmd := m.selectTab(0)
 	m.perm.SelectSection("caps")
-	return m.perm.StartCreateCapFromEPERM(*m.eperm.Primary)
+	capCmd := m.perm.StartCreateCapFromEPERM(*m.eperm.Primary)
+	return tea.Batch(tabCmd, capCmd)
 }
 
-func (m *Model) selectTab(idx int) {
+func (m *Model) selectTab(idx int) tea.Cmd {
 	m.tabBar.Select(idx)
 	m.infoMsg = ""
-	m.refreshActiveTab()
+	return m.refreshActiveTab()
 }
 
-func (m *Model) nextTab() {
+func (m *Model) nextTab() tea.Cmd {
 	m.tabBar.Next()
 	m.infoMsg = ""
-	m.refreshActiveTab()
+	return m.refreshActiveTab()
 }
 
-func (m *Model) prevTab() {
+func (m *Model) prevTab() tea.Cmd {
 	m.tabBar.Prev()
 	m.infoMsg = ""
-	m.refreshActiveTab()
+	return m.refreshActiveTab()
 }
 
 func (m Model) activeTabCanConsumeEnter() bool {
@@ -756,7 +755,8 @@ func (m *Model) clearActiveTabFilter() bool {
 	}
 }
 
-func (m *Model) refreshActiveTab() {
+func (m *Model) refreshActiveTab() tea.Cmd {
+	usageCmd := m.usage.SetActive(m.tabBar.ActiveIndex() == 2)
 	switch m.tabBar.ActiveIndex() {
 	case 0:
 		m.perm.Refresh()
@@ -764,6 +764,7 @@ func (m *Model) refreshActiveTab() {
 		m.rt.Refresh()
 	default:
 	}
+	return usageCmd
 }
 
 func (m Model) forwardToActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {

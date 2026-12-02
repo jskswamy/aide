@@ -5,11 +5,13 @@ package modal
 
 import (
 	"context"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/usage"
 )
 
 // PathKind classifies a filesystem path rule in a DraftState.
@@ -66,43 +68,6 @@ type DraftState struct {
 	RuntimeDir      string
 }
 
-// UsageScope selects whether usage reporting is scoped to the active profile
-// or aggregated across all profiles.
-type UsageScope string
-
-const (
-	// UsageScopeProfile reports usage for the active profile only.
-	UsageScopeProfile UsageScope = "profile"
-	// UsageScopeAll reports usage across all configured profiles.
-	UsageScopeAll UsageScope = "all"
-)
-
-// UsageDay summarizes one day of ccusage output.
-type UsageDay struct {
-	Date         string
-	Models       []string
-	InputTokens  int64
-	OutputTokens int64
-	CacheTokens  int64
-	TotalTokens  int64
-	TotalCostUSD float64
-}
-
-// UsageReport holds parsed ccusage daily summary data or a graceful fallback
-// reason when ccusage is unavailable or fails.
-type UsageReport struct {
-	Scope        UsageScope
-	ProfileName  string
-	TotalCostUSD float64
-	InputTokens  int64
-	OutputTokens int64
-	CacheTokens  int64
-	TotalTokens  int64
-	Days         []UsageDay
-	Warnings     []string
-	Unavailable  string
-}
-
 // DiagnoseResult captures the output path or error from a zero-restart
 // diagnostic report write.
 type DiagnoseResult struct {
@@ -140,8 +105,12 @@ type RuntimeDeps struct {
 
 // UsageDeps provides injectable usage and diagnostic actions for Tab 3.
 type UsageDeps struct {
-	LoadUsage   func(ctx context.Context, scope UsageScope, profile string) (UsageReport, error)
-	RunDiagnose func(ctx context.Context) (DiagnoseResult, error)
+	StateDir     string
+	LoadUsage    usage.LoadUsageFunc
+	RunDiagnose  func(ctx context.Context) (DiagnoseResult, error)
+	Now          func() time.Time
+	IsInFlight   func(cacheDir string) bool
+	StatSnapshot func(cacheDir string, scope usage.Scope) (time.Time, int64, bool)
 }
 
 // SessionsDeps provides injectable discovery and peer inspection for Tab 4.

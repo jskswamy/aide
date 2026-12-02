@@ -89,7 +89,8 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 			ListSecretKeys:   r.listSecretKeys,
 		},
 		Usage: modal.UsageDeps{
-			LoadUsage:   modal.DefaultUsageLoader(r.launcher.configDir(), r.cwd, home),
+			StateDir:    req.StateDir,
+			LoadUsage:   modal.DefaultUsageLoader(req.StateDir, r.launcher.configDir(), home),
 			RunDiagnose: modal.DefaultDiagnoseWriter(diagCacheDirFor(home), req.BuildDiagnose),
 		},
 		Sessions: modal.SessionsDeps{

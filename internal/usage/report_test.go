@@ -81,9 +81,9 @@ func TestParseCCUsageDailyAndSessionJSONAndFormatCount(t *testing.T) {
 			"unpricedModels": ["local-llama"]
 		}
 	}`)
-	rep, err := ParseCCUsageDailyJSON(dailyRaw, false, "work")
+	rep, err := ParseCCUsageUnifiedJSON(dailyRaw, Scope{Kind: ScopeProfile, Profile: "work"})
 	if err != nil {
-		t.Fatalf("ParseCCUsageDailyJSON: %v", err)
+		t.Fatalf("ParseCCUsageUnifiedJSON: %v", err)
 	}
 	if rep.Scope.Profile != "work" || rep.TotalTokens != 3000 || rep.CacheTokens != 500 || rep.CacheCreate != 200 || rep.CacheRead != 300 {
 		t.Fatalf("unexpected totals: %+v", rep)
@@ -103,7 +103,7 @@ func TestParseCCUsageDailyAndSessionJSONAndFormatCount(t *testing.T) {
 	if len(rep.UnpricedModels) != 1 || rep.UnpricedModels[0] != "local-llama" {
 		t.Fatalf("unexpected unpriced models: %+v", rep.UnpricedModels)
 	}
-	if _, err := ParseCCUsageDailyJSON([]byte("{bad"), false, "work"); err == nil {
+	if _, err := ParseCCUsageUnifiedJSON([]byte("{bad"), Scope{Kind: ScopeProfile, Profile: "work"}); err == nil {
 		t.Fatal("expected parse error for invalid daily JSON")
 	}
 
@@ -385,62 +385,8 @@ func TestFetchLiveReport_ProcessGroupCancelDoesNotHangOnGrandchild(t *testing.T)
 	}
 }
 
-func TestLoadReport_MissingBinaryAndStubbedScenarios(t *testing.T) {
-	home := t.TempDir()
-	cfgDir := filepath.Join(home, ".config", "aide")
-	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o750); err != nil {
-		t.Fatalf("mkdir cfgDir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\n"), 0o600); err != nil {
-		t.Fatalf("write config.yaml: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
-		t.Fatalf("write default.yaml: %v", err)
-	}
-
-	// 1. Missing ccusage binary -> graceful InstallHint.
-	t.Setenv("PATH", t.TempDir())
-	rep, err := LoadReport(context.Background(), cfgDir, home, home, false, "default", false)
-	if err != nil {
-		t.Fatalf("LoadReport missing binary err: %v", err)
-	}
-	if !strings.Contains(rep.Unavailable, "ccusage") {
-		t.Fatalf("expected install hint, got %+v", rep)
-	}
-
-	// 2. Stub ccusage binary supporting daily + session + SQLite lock retry on --all.
-	binDir := t.TempDir()
-	stubPath := filepath.Join(binDir, "ccusage")
-	script := `#!/bin/sh
-if [ "$1" = "session" ]; then
-  printf '{"sessions":[{"sessionId":"sess-1","lastActivity":"2026-11-30","modelsUsed":["claude"],"totalTokens":500,"totalCost":0.5}]}'
-  exit 0
-fi
-if [ "${AIDE_TEST_LOCK:-}" = "1" ] && [ "${ANTIGRAVITY_DATA_DIR:-}" != "/nonexistent" ]; then
-  echo "SQLite error: database is locked" >&2
-  exit 1
-fi
-printf '{"daily":[{"date":"2026-11-30","models":["claude"],"totalTokens":500,"totalCost":0.5}],"totals":{"totalTokens":500,"totalCost":0.5}}'
-`
-	if err := os.WriteFile(stubPath, []byte(script), 0o755); err != nil { // #nosec G306 -- executable test stub
-		t.Fatalf("write stub ccusage: %v", err)
-	}
-	t.Setenv("PATH", binDir+":/bin:/usr/bin")
-
-	// Profile scope without sessions.
-	repProf, err := LoadReport(context.Background(), cfgDir, home, home, false, "", false)
-	if err != nil || repProf.Unavailable != "" || repProf.TotalTokens != 500 || repProf.Scope.Profile != "default" {
-		t.Fatalf("LoadReport profile scope = (%+v, %v)", repProf, err)
-	}
-
-	// All-profiles scope with SQLite lock retry + session enrichment.
-	t.Setenv("AIDE_TEST_LOCK", "1")
-	repAll, err := LoadReport(context.Background(), cfgDir, home, home, true, "", true)
-	if err != nil || repAll.Unavailable != "" || repAll.TotalTokens != 500 || len(repAll.Sessions) != 1 || len(repAll.Warnings) == 0 {
-		t.Fatalf("LoadReport all scope lock retry = (%+v, %v)", repAll, err)
-	}
-
-	// Helper checks.
+func TestEnvHelpers(t *testing.T) {
+	t.Parallel()
 	if hasEnvVar([]string{"FOO=1"}, "BAR") || !hasEnvVar([]string{"FOO=1"}, "FOO") {
 		t.Fatal("hasEnvVar returned wrong result")
 	}

@@ -1115,6 +1115,9 @@ gateway_choice:
 func TestTier4_Scenario13_ModalTab3ZeroRestartUsagePolicyAndDiagnose(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
+	if err := os.MkdirAll(filepath.Join(env.Home, ".claude-work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	ccLog := filepath.Join(env.Root, "ccusage.log")
 	installCCUsageStub(t, env, ccusageStubSpec{LogFile: ccLog, DailyCost: 7.42, InputTokens: 3000, OutputTokens: 500})
 	secretVal := syntheticSecret("s13-tab3")

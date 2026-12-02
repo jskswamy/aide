@@ -14,63 +14,64 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/diag"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/usageview"
 	"github.com/jskswamy/aide/internal/usage"
 )
 
+const (
+	modalUsageLoadTimeout    = 35 * time.Second
+	modalUsageFastPoll       = time.Second
+	modalUsageIdlePoll       = 30 * time.Second
+	modalUsagePollSafetyCap  = 45 * time.Second
+	modalUsageUnlockDebounce = 2
+)
+
 type usageLoadedMsg struct {
-	report UsageReport
-	err    error
+	gen      uint64
+	scopeKey string
+	forced   bool
+	res      usage.CacheResult
+}
+
+type usageTickMsg struct {
+	gen  uint64
+	fast bool
 }
 
 type diagnoseDoneMsg struct {
 	res DiagnoseResult
 }
 
-// DefaultUsageLoader returns a Tab 3 usage loader invoking ccusage daily --json
-// with aide profile environment scoping, ScrubEnv, IsolatePiStores, and a 5s timeout.
-func DefaultUsageLoader(configDir, cwd, homeDir string) func(ctx context.Context, scope UsageScope, profile string) (UsageReport, error) {
-	return func(ctx context.Context, scope UsageScope, profile string) (UsageReport, error) {
-		rep, err := usage.LoadReport(ctx, configDir, cwd, homeDir, scope == UsageScopeAll, profile, false)
-		return fromUsageReport(rep, scope), err
-	}
-}
-
-// ParseCCUsageJSON parses ccusage daily --json output into a UsageReport.
-func ParseCCUsageJSON(raw []byte, scope UsageScope, profile string) (UsageReport, error) {
-	rep, err := usage.ParseCCUsageDailyJSON(raw, scope == UsageScopeAll, profile)
-	if err != nil {
-		return UsageReport{}, err
-	}
-	return fromUsageReport(rep, scope), nil
-}
-
-func fromUsageReport(r usage.Report, scope UsageScope) UsageReport {
-	out := UsageReport{
-		Scope:        scope,
-		ProfileName:  r.Scope.Profile,
-		TotalCostUSD: r.TotalCostUSD,
-		InputTokens:  r.InputTokens,
-		OutputTokens: r.OutputTokens,
-		CacheTokens:  r.CacheTokens,
-		TotalTokens:  r.TotalTokens,
-		Warnings:     r.Warnings,
-		Unavailable:  r.Unavailable,
-	}
-	for _, d := range r.Days {
-		out.Days = append(out.Days, UsageDay{
-			Date:         d.Period,
-			Models:       d.Models,
-			InputTokens:  d.InputTokens,
-			OutputTokens: d.OutputTokens,
-			CacheTokens:  d.CacheTokens,
-			TotalTokens:  d.TotalTokens,
-			TotalCostUSD: d.TotalCostUSD,
+// DefaultUsageLoader returns a Tab 3 cache-backed usage loader wired to
+// usage.LoadCachedOrRefresh.
+func DefaultUsageLoader(stateDir, configDir, homeDir string) usage.LoadUsageFunc {
+	return func(ctx context.Context, scope usage.Scope, forceRefresh bool) usage.CacheResult {
+		var cfg *config.Config
+		if configDir != "" {
+			cfg, _ = config.LoadQuiet(configDir, "")
+		}
+		interval := config.DefaultUsageRefreshInterval
+		if cfg != nil {
+			var enabled bool
+			interval, enabled = cfg.UsageRefreshInterval()
+			if !enabled {
+				interval = 0
+			}
+		}
+		return usage.LoadCachedOrRefresh(ctx, usage.LoadOptions{
+			StateDir:        stateDir,
+			ConfigDir:       configDir,
+			HomeDir:         homeDir,
+			Config:          cfg,
+			Scope:           scope,
+			ForceRefresh:    forceRefresh,
+			RefreshInterval: interval,
 		})
 	}
-	return out
 }
 
 // DefaultDiagnoseWriter returns a Tab 3 zero-restart diagnose writer that
@@ -103,22 +104,30 @@ func DefaultDiagnoseWriter(cacheDir string, buildReport func(context.Context) (s
 
 // UsageModel is the BubbleTea sub-model for Tab 3 (Usage & Diagnostics).
 type UsageModel struct {
-	draft          *DraftState
-	deps           UsageDeps
-	theme          tui.Theme
-	scope          UsageScope
-	loading        bool
-	report         UsageReport
-	loadErr        string
-	diagRunning    bool
-	lastDiag       *DiagnoseResult
-	viewport       viewport.Model
-	scrollOffset   int
-	sized          bool
-	lastRenderSize *atomic.Uint64
+	draft              *DraftState
+	deps               UsageDeps
+	theme              tui.Theme
+	scope              usage.Scope
+	active             bool
+	loaded             bool
+	refreshing         bool
+	forceInFlight      bool
+	gen                uint64
+	refreshRequestedAt time.Time
+	unlockedStreak     int
+	lastModTime        time.Time
+	lastSize           int64
+	result             usage.CacheResult
+	diagRunning        bool
+	lastDiag           *DiagnoseResult
+	viewport           viewport.Model
+	scrollOffset       int
+	sized              bool
+	lastRenderSize     *atomic.Uint64
 }
 
 // NewUsageModel creates Tab 3's sub-model backed by draft and deps.
+// It starts inactive and unloaded so opening Tab 1 never triggers usage spawns.
 func NewUsageModel(draft *DraftState, deps UsageDeps, theme tui.Theme) UsageModel {
 	vp := viewport.New(60, 12)
 	theme.ApplyViewportStyles(&vp)
@@ -126,18 +135,40 @@ func NewUsageModel(draft *DraftState, deps UsageDeps, theme tui.Theme) UsageMode
 		draft:          draft,
 		deps:           deps,
 		theme:          theme,
-		scope:          UsageScopeProfile,
-		loading:        deps.LoadUsage != nil,
+		scope:          usage.Scope{Kind: usage.ScopeProfile},
 		viewport:       vp,
 		lastRenderSize: &atomic.Uint64{},
 	}
+	m.scope = m.currentScope()
 	m.scrollBy(0)
 	return m
 }
 
-// Init asynchronously loads usage data for the active profile.
+// Init asynchronously loads usage data for the active scope without mutating
+// the value receiver.
 func (m UsageModel) Init() tea.Cmd {
-	return m.loadUsageCmd()
+	return m.makeLoadCmd(m.gen, m.currentScope(), false)
+}
+
+// SetActive toggles whether Tab 3 is currently visible. Inactive Tab 3 pauses
+// background polling ticks; activating Tab 3 triggers lazy initial loading or
+// checks whether the cached snapshot changed on disk.
+func (m *UsageModel) SetActive(active bool) tea.Cmd {
+	was := m.active
+	m.active = active
+	if !active || was {
+		return nil
+	}
+	if m.deps.LoadUsage == nil {
+		return nil
+	}
+	if !m.loaded {
+		return m.reloadScope(false)
+	}
+	if m.snapshotChangedOnDisk() || m.refreshing {
+		return m.reloadScope(false)
+	}
+	return m.scheduleTick(false)
 }
 
 // SetTheme updates styles on the model and viewport.
@@ -157,7 +188,7 @@ func (m UsageModel) UpdateTab(msg tea.Msg) (TabModel, tea.Cmd) {
 	return next, cmd
 }
 
-// Update handles async load/diagnose completions and keyboard actions.
+// Update handles async load/tick/diagnose completions and keyboard actions.
 func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -168,23 +199,49 @@ func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 		m.viewport.Height = max(maxH-2, 1)
 		m.scrollBy(0)
 		return m, nil
+
 	case usageLoadedMsg:
-		m.loading = false
-		if msg.err != nil {
-			m.loadErr = msg.err.Error()
+		if msg.gen != m.gen || msg.scopeKey != m.currentScope().Key() {
+			return m, nil
+		}
+		m.loaded = true
+		m.result = msg.res
+		m.lastModTime = msg.res.SnapshotModTime
+		m.lastSize = msg.res.SnapshotSize
+		if msg.res.Refreshing {
+			if !m.refreshing {
+				m.refreshRequestedAt = m.now().UTC()
+			}
+			m.refreshing = true
+			if msg.forced {
+				m.forceInFlight = true
+			}
+			m.unlockedStreak = 0
 		} else {
-			m.loadErr = ""
-			m.report = msg.report
+			m.refreshing = false
+			m.forceInFlight = false
+			m.unlockedStreak = 0
 		}
 		m.scrollOffset = 0
 		m.scrollBy(0)
-		return m, nil
+		if !m.active {
+			return m, nil
+		}
+		return m, m.scheduleTick(m.refreshing)
+
+	case usageTickMsg:
+		if !m.active || msg.gen != m.gen {
+			return m, nil
+		}
+		return m.handlePollTick()
+
 	case diagnoseDoneMsg:
 		m.diagRunning = false
 		cp := msg.res
 		m.lastDiag = &cp
 		m.scrollBy(0)
 		return m, nil
+
 	case tea.KeyMsg:
 		switch msg.Type {
 		case tea.KeyUp:
@@ -208,12 +265,14 @@ func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 				m.scrollBy(-1)
 				return m, nil
 			case "p":
-				if m.scope == UsageScopeProfile {
-					m.scope = UsageScopeAll
+				if m.scope.Kind == usage.ScopeAll {
+					m.scope = usage.Scope{Kind: usage.ScopeProfile, Profile: m.profileName()}
 				} else {
-					m.scope = UsageScopeProfile
+					m.scope = usage.Scope{Kind: usage.ScopeAll}
 				}
-				return m, m.loadUsageCmd()
+				return m, m.reloadScope(false)
+			case "r":
+				return m, m.reloadScope(true)
 			case "d":
 				if m.diagRunning || m.deps.RunDiagnose == nil {
 					return m, nil
@@ -232,6 +291,7 @@ func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 			}
 		default:
 		}
+
 	case tea.MouseMsg:
 		switch msg.Button {
 		case tea.MouseButtonWheelUp:
@@ -243,6 +303,134 @@ func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 		return m, nil
 	}
 	return m, nil
+}
+
+func (m UsageModel) handlePollTick() (UsageModel, tea.Cmd) {
+	if !m.refreshing {
+		if m.snapshotChangedOnDisk() {
+			return m, m.reloadScope(false)
+		}
+		return m, m.scheduleTick(false)
+	}
+
+	if m.snapshotChangedOnDisk() {
+		return m, m.reloadScope(false)
+	}
+
+	if snap := m.result.Snapshot; snap != nil && !m.refreshRequestedAt.IsZero() {
+		if (!snap.UpdatedAt.IsZero() && snap.UpdatedAt.After(m.refreshRequestedAt)) ||
+			(!snap.LastAttemptAt.IsZero() && snap.LastAttemptAt.After(m.refreshRequestedAt)) {
+			m.refreshing = false
+			m.forceInFlight = false
+			m.unlockedStreak = 0
+			return m, m.scheduleTick(false)
+		}
+	}
+
+	if !m.refreshRequestedAt.IsZero() && m.now().UTC().Sub(m.refreshRequestedAt) >= modalUsagePollSafetyCap {
+		m.refreshing = false
+		m.forceInFlight = false
+		m.unlockedStreak = 0
+		return m, m.reloadScope(false)
+	}
+
+	if m.isInFlight() {
+		m.unlockedStreak = 0
+		return m, m.scheduleTick(true)
+	}
+	m.unlockedStreak++
+	if m.unlockedStreak >= modalUsageUnlockDebounce {
+		m.refreshing = false
+		m.forceInFlight = false
+		m.unlockedStreak = 0
+		return m, m.reloadScope(false)
+	}
+	return m, m.scheduleTick(true)
+}
+
+func (m UsageModel) now() time.Time {
+	if m.deps.Now != nil {
+		return m.deps.Now()
+	}
+	return time.Now()
+}
+
+func (m UsageModel) isInFlight() bool {
+	if m.deps.StateDir == "" {
+		return false
+	}
+	cacheDir := usage.CacheDir(m.deps.StateDir)
+	if m.deps.IsInFlight != nil {
+		return m.deps.IsInFlight(cacheDir)
+	}
+	return usage.IsRefreshInFlight(cacheDir)
+}
+
+func (m UsageModel) snapshotChangedOnDisk() bool {
+	if m.deps.StateDir == "" {
+		return false
+	}
+	cacheDir := usage.CacheDir(m.deps.StateDir)
+	statFn := m.deps.StatSnapshot
+	if statFn == nil {
+		statFn = usage.StatSnapshot
+	}
+	mt, sz, ok := statFn(cacheDir, m.currentScope())
+	if !ok {
+		return false
+	}
+	return !mt.Equal(m.lastModTime) || sz != m.lastSize
+}
+
+func (m *UsageModel) reloadScope(forceRefresh bool) tea.Cmd {
+	if m.deps.LoadUsage == nil {
+		return nil
+	}
+	m.gen++
+	m.unlockedStreak = 0
+	if forceRefresh {
+		m.refreshing = true
+		m.forceInFlight = true
+		m.refreshRequestedAt = m.now().UTC()
+	}
+	return m.makeLoadCmd(m.gen, m.currentScope(), forceRefresh)
+}
+
+func (m UsageModel) makeLoadCmd(gen uint64, scope usage.Scope, forceRefresh bool) tea.Cmd {
+	if m.deps.LoadUsage == nil {
+		return nil
+	}
+	fn := m.deps.LoadUsage
+	scopeKey := scope.Key()
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), modalUsageLoadTimeout)
+		defer cancel()
+		res := fn(ctx, scope, forceRefresh)
+		return usageLoadedMsg{
+			gen:      gen,
+			scopeKey: scopeKey,
+			forced:   forceRefresh,
+			res:      res,
+		}
+	}
+}
+
+func (m UsageModel) scheduleTick(fast bool) tea.Cmd {
+	d := modalUsageIdlePoll
+	if fast {
+		d = modalUsageFastPoll
+	}
+	gen := m.gen
+	return tea.Tick(d, func(time.Time) tea.Msg {
+		return usageTickMsg{gen: gen, fast: fast}
+	})
+}
+
+func (m UsageModel) currentScope() usage.Scope {
+	if m.scope.Kind == usage.ScopeAll {
+		return usage.Scope{Kind: usage.ScopeAll}
+	}
+	return usage.Scope{Kind: usage.ScopeProfile, Profile: nonEmptyStr(m.profileName(), config.DefaultProfileName)}
 }
 
 func packRenderSize(w, h int) uint64 {
@@ -305,32 +493,13 @@ func (m *UsageModel) scrollBy(delta int) {
 	m.viewport.SetYOffset(m.scrollOffset)
 }
 
-func (m *UsageModel) loadUsageCmd() tea.Cmd {
-	if m.deps.LoadUsage == nil {
-		return nil
-	}
-	m.loading = true
-	fn := m.deps.LoadUsage
-	scope := m.scope
-	profile := ""
-	if m.draft != nil {
-		profile = m.draft.Baseline.Profile
-	}
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		rep, err := fn(ctx, scope, profile)
-		return usageLoadedMsg{report: rep, err: err}
-	}
-}
-
 // View renders Tab 3 safely within width x height.
 func (m UsageModel) View(width, height int) string {
 	maxW := max(width, 20)
 	maxH := max(height, 4)
 
 	header := m.theme.SectionHeader.Render(tui.Truncate("Usage & Diagnostics", maxW))
-	footer := tui.RenderKeyHints(m.theme, "p:toggle profile/--all  d:diagnose (no restart)  j/k:scroll", maxW)
+	footer := tui.RenderKeyHints(m.theme, "p:scope  r:refresh  d:diagnose (no restart)  j/k:scroll", maxW)
 
 	rendered := splitRenderedLines(m.buildBodyLines(maxW))
 	bodyH := max(maxH-2, 1)
@@ -358,51 +527,81 @@ func (m UsageModel) View(width, height int) string {
 
 func (m UsageModel) buildBodyLines(maxW int) []string {
 	var lines []string
+	now := m.now()
 
-	// 1. Usage summary
-	scopeLabel := "Profile: " + nonEmptyStr(m.profileName(), "default")
-	if m.scope == UsageScopeAll {
+	// 1. Compact cached Usage section
+	scope := m.currentScope()
+	scopeLabel := "Profile: " + nonEmptyStr(scope.Profile, config.DefaultProfileName)
+	if scope.Kind == usage.ScopeAll {
 		scopeLabel = "All profiles (--all)"
 	}
-	lines = append(lines, m.theme.Title.Render(tui.Truncate("ccusage ("+scopeLabel+")", maxW)))
+	badge := m.freshnessBadge(now)
+	titleText := "ccusage (" + scopeLabel + ")"
+	if badge != "" {
+		gap := max(maxW-lipgloss.Width(titleText)-lipgloss.Width(badge), 2)
+		if lipgloss.Width(titleText)+gap+lipgloss.Width(badge) <= maxW {
+			lines = append(lines, m.theme.Title.Render(titleText)+strings.Repeat(" ", gap)+m.theme.Muted.Render(badge))
+		} else {
+			lines = append(lines, m.theme.Title.Render(tui.Truncate(titleText+" · "+badge, maxW)))
+		}
+	} else {
+		lines = append(lines, m.theme.Title.Render(tui.Truncate(titleText, maxW)))
+	}
+
+	snap := m.result.Snapshot
 	switch {
-	case m.loading:
-		lines = append(lines, m.theme.Muted.Render(tui.Truncate("  loading ccusage...", maxW)))
-	case m.loadErr != "":
-		errText := m.loadErr
-		if strings.Contains(errText, "signal: killed") || strings.Contains(errText, "deadline exceeded") {
-			errText = "ccusage timed out reading token usage logs (press r or reopen to retry)"
+	case m.deps.LoadUsage == nil:
+		lines = append(lines, m.theme.Muted.Render(tui.Truncate("  usage loader unavailable", maxW)))
+	case !m.loaded:
+		lines = append(lines, m.theme.Muted.Render(tui.Truncate("  loading cached usage...", maxW)))
+	case m.result.State == usage.CacheUnavailable && snap != nil && snap.Report.Unavailable != "":
+		lines = append(lines, tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: snap.Report.Unavailable}.Render(m.theme, maxW))
+	case m.result.State == usage.CacheMiss:
+		switch {
+		case m.refreshing:
+			lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate("  Refreshing usage data in the background...", maxW)))
+		case snap != nil && snap.LastError != "":
+			lines = append(lines, tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: "Usage refresh failed: " + snap.LastError + " (press r to retry)"}.Render(m.theme, maxW))
+		default:
+			lines = append(lines, m.theme.Muted.Render(tui.Truncate("  No cached usage data yet (press r to load)", maxW)))
 		}
-		lines = append(lines, tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: errText}.Render(m.theme, maxW))
-	case m.report.Unavailable != "":
-		unavail := m.report.Unavailable
-		if strings.Contains(unavail, "signal: killed") || strings.Contains(unavail, "deadline exceeded") {
-			unavail = "ccusage timed out reading token usage logs (press r or reopen to retry)"
-		}
-		lines = append(lines, tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: unavail}.Render(m.theme, maxW))
 	default:
-		summary := fmt.Sprintf("  Total: $%.2f  (%s tokens: %s in / %s out)",
-			m.report.TotalCostUSD,
-			formatCount(m.report.TotalTokens),
-			formatCount(m.report.InputTokens),
-			formatCount(m.report.OutputTokens),
+		var rep usage.Report
+		if snap != nil {
+			rep = snap.Report
+		}
+		kpis := usageview.ComputeKPIs(rep, now)
+		cacheHit := usageview.FormatCacheHit(rep.InputTokens, rep.CacheCreate, rep.CacheRead, m.theme.NoColor)
+		kpiLine := fmt.Sprintf("  Today %s · 7d %s · Total %s (%s tok · %s)",
+			usageview.FormatUSD(kpis[0].CostUSD),
+			usageview.FormatUSD(kpis[1].CostUSD),
+			usageview.FormatUSD(rep.TotalCostUSD),
+			usageview.CompactTokens(rep.TotalTokens),
+			cacheHit,
 		)
-		if lipgloss.Width(summary) > maxW {
-			summary = fmt.Sprintf("  Total: $%.2f  (%s tok: %s in / %s out)",
-				m.report.TotalCostUSD,
-				formatCount(m.report.TotalTokens),
-				formatCount(m.report.InputTokens),
-				formatCount(m.report.OutputTokens),
-			)
+		lines = append(lines, m.theme.StatusOK.Render(tui.Truncate(kpiLine, maxW)))
+
+		if blkBar := usageview.RenderActiveBlockBar(m.theme, rep.ActiveBlock, now, maxW); blkBar != "" {
+			lines = append(lines, blkBar)
 		}
-		lines = append(lines, m.theme.StatusOK.Render(tui.Truncate(summary, maxW)))
+
+		_, vals := usageview.ZeroFilledDailySeries(rep.Days, now, 14, true)
+		spark := usageview.RenderSparkline(m.theme, vals)
+		if spark != "" {
+			lines = append(lines, tui.Truncate(m.theme.Muted.Render("  14d: ")+spark, maxW))
+		}
+
+		for _, w := range rep.Warnings {
+			lines = append(lines, m.theme.StatusWarn.Render(tui.Truncate("  Warning: "+w, maxW)))
+		}
+
 		start := 0
-		if len(m.report.Days) > 4 {
-			start = len(m.report.Days) - 4
+		if len(rep.Days) > 4 {
+			start = len(rep.Days) - 4
 		}
-		for _, day := range m.report.Days[start:] {
+		for _, day := range rep.Days[start:] {
 			models := strings.Join(day.Models, ",")
-			row := fmt.Sprintf("  %s  $%.2f  %s tok  %s", day.Date, day.TotalCostUSD, formatCount(day.TotalTokens), models)
+			row := fmt.Sprintf("  %s  %s  %s tok  %s", day.Period, usageview.FormatUSD(day.TotalCostUSD), formatCount(day.TotalTokens), models)
 			lines = append(lines, m.theme.Muted.Render(tui.Truncate(row, maxW)))
 		}
 	}
@@ -499,6 +698,39 @@ func (m UsageModel) buildBodyLines(maxW int) []string {
 	}
 
 	return lines
+}
+
+func (m UsageModel) freshnessBadge(now time.Time) string {
+	if !m.loaded {
+		return ""
+	}
+	snap := m.result.Snapshot
+	switch m.result.State {
+	case usage.CacheUnavailable:
+		return "! unavailable"
+	case usage.CacheMiss:
+		if m.refreshing {
+			return "refreshing..."
+		}
+		if snap != nil && snap.LastError != "" {
+			return "! refresh failed"
+		}
+		return "not cached"
+	case usage.CacheFresh, usage.CacheStale:
+		if snap == nil || snap.UpdatedAt.IsZero() {
+			return ""
+		}
+		ts := snap.UpdatedAt.In(now.Location()).Format("15:04")
+		if m.refreshing && (m.result.State == usage.CacheStale || m.forceInFlight) {
+			return "Updated @ " + ts + " · refreshing..."
+		}
+		if snap.LastError != "" {
+			return "Updated @ " + ts + " · ! failed"
+		}
+		return "Updated @ " + ts
+	default:
+		return ""
+	}
 }
 
 func wrapIndentedLine(indent, text string, maxW int) []string {

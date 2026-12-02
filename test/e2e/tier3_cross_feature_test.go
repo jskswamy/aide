@@ -2142,6 +2142,9 @@ func TestTier3_Pair_32_F29_F9_Tab2UntrustedAideYAMLAndCorruptConfigAbort(t *test
 func TestTier3_Pair_33_F30_F6_Tab3CCUsageAndRedactedDiagnoseZeroRestart(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
+	if err := os.MkdirAll(filepath.Join(env.Home, ".claude-work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	secretVal := syntheticSecret("pair33-diag")
 	outerTok := syntheticToken(32)
 	env.ExtraEnv["OSC7577_TOKEN"] = outerTok

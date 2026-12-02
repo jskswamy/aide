@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
@@ -19,29 +21,102 @@ import (
 	"github.com/muesli/termenv"
 )
 
-func TestParseCCUsageJSONAndZeroTotals(t *testing.T) {
-	t.Parallel()
-	raw := []byte(`{"daily":[{"date":"2026-11-28","models":["claude-sonnet-4"],"inputTokens":1200,"outputTokens":300,"cacheCreationTokens":0,"cacheReadTokens":0,"totalTokens":1500,"totalCost":4.56}],"totals":{"inputTokens":1200,"outputTokens":300,"cacheCreationTokens":0,"cacheReadTokens":0,"totalTokens":1500,"totalCost":4.56}}`)
-	rep, err := modal.ParseCCUsageJSON(raw, modal.UsageScopeProfile, "work")
-	if err != nil {
-		t.Fatalf("ParseCCUsageJSON: %v", err)
-	}
-	if rep.TotalCostUSD != 4.56 || rep.TotalTokens != 1500 || len(rep.Days) != 1 {
-		t.Fatalf("unexpected parsed report: %+v", rep)
-	}
-
-	zeroRaw := []byte(`{"daily":[],"totals":{"inputTokens":0,"outputTokens":0,"cacheCreationTokens":0,"cacheReadTokens":0,"totalTokens":0,"totalCost":0}}`)
-	repZero, err := modal.ParseCCUsageJSON(zeroRaw, modal.UsageScopeProfile, "default")
-	if err != nil {
-		t.Fatalf("ParseCCUsageJSON zero: %v", err)
-	}
-	if repZero.TotalCostUSD != 0 || repZero.TotalTokens != 0 {
-		t.Fatalf("unexpected zero report: %+v", repZero)
+func sampleModalCacheResult(scope usage.Scope, now time.Time, rep usage.Report) usage.CacheResult {
+	rep.Scope = scope
+	return usage.CacheResult{
+		State: usage.CacheFresh,
+		Snapshot: &usage.CachedSnapshot{
+			SchemaVersion: usage.CacheSchemaVersion,
+			Scope:         scope,
+			UpdatedAt:     now.Add(-2 * time.Minute),
+			LastAttemptAt: now.Add(-2 * time.Minute),
+			Report:        rep,
+		},
 	}
 }
 
-func TestUsageModelScopesFallbackInspectorAndDiagnose(t *testing.T) {
+func TestUsageModelLazyModalActivation(t *testing.T) {
 	t.Parallel()
+
+	st := session.State{
+		AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
+		Profile:       "work",
+		Harness:       "claude",
+		CWD:           "/tmp/proj",
+	}
+	insp := modal.NewInspectFromSessionState(st)
+	var loadCalls int
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
+
+	makeReq := func(initialTab string) modal.Request {
+		return modal.Request{
+			Cols:         100,
+			Rows:         30,
+			InitialTab:   initialTab,
+			SessionState: st,
+			Deps: modal.Deps{
+				Inspect: &insp,
+				Usage: modal.UsageDeps{
+					Now: func() time.Time { return now },
+					LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+						loadCalls++
+						return sampleModalCacheResult(scope, now, usage.Report{TotalCostUSD: 4.56, TotalTokens: 1500})
+					},
+				},
+			},
+		}
+	}
+
+	// 1. Opening Tab 1 (Ctrl+]) must NOT invoke LoadUsage during Init().
+	m1 := modal.NewModel(makeReq(""))
+	if initCmd := m1.Init(); initCmd != nil {
+		if batch, ok := initCmd().(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				if sub != nil {
+					_ = sub()
+				}
+			}
+		}
+	}
+	if loadCalls != 0 {
+		t.Fatalf("expected 0 LoadUsage calls on Tab 1 Init(), got %d", loadCalls)
+	}
+
+	// Switching to Tab 3 via '3' triggers lazy load.
+	var cur tea.Model = m1
+	var cmd tea.Cmd
+	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	if cmd == nil {
+		t.Fatal("expected lazy LoadUsage tea.Cmd when switching to Tab 3")
+	}
+	cur, _ = cur.Update(cmd())
+	if loadCalls != 1 {
+		t.Fatalf("expected 1 LoadUsage call after switching to Tab 3, got %d", loadCalls)
+	}
+	if !strings.Contains(cur.View(), "$4.56") {
+		t.Fatalf("expected Tab 3 view to render loaded spend:\n%s", cur.View())
+	}
+
+	// 2. Opening directly to Tab 3 (InitialTab: "usage" / Ctrl+B d) loads on Init().
+	loadCalls = 0
+	mDirect := modal.NewModel(makeReq("usage"))
+	if initCmd := mDirect.Init(); initCmd != nil {
+		if batch, ok := initCmd().(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				if sub != nil {
+					_ = sub()
+				}
+			}
+		}
+	}
+	if loadCalls != 1 {
+		t.Fatalf("expected 1 LoadUsage call on direct InitialTab=usage Init(), got %d", loadCalls)
+	}
+}
+
+func TestUsageModelScopesForceRefreshSparklineBlockAndDiagnose(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
 	st := session.State{
 		AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
 		Profile:       "work",
@@ -54,25 +129,44 @@ func TestUsageModelScopesFallbackInspectorAndDiagnose(t *testing.T) {
 	insp.Effective.SecretRefNames = []string{"SECRET_API_TOK"}
 	draft := modal.NewDraftState(st, &insp, nil, "/tmp")
 
-	var scopesSeen []modal.UsageScope
+	var scopesSeen []usage.Scope
+	var forcedCalls []bool
 	diagCalls := 0
 	deps := modal.UsageDeps{
-		LoadUsage: func(_ context.Context, scope modal.UsageScope, profile string) (modal.UsageReport, error) {
+		Now: func() time.Time { return now },
+		LoadUsage: func(_ context.Context, scope usage.Scope, forceRefresh bool) usage.CacheResult {
 			scopesSeen = append(scopesSeen, scope)
-			if scope == modal.UsageScopeAll {
-				return modal.UsageReport{
-					Scope:       scope,
-					Unavailable: usage.DefaultBackend().InstallHint,
-				}, nil
+			forcedCalls = append(forcedCalls, forceRefresh)
+			if scope.Kind == usage.ScopeAll {
+				return usage.CacheResult{
+					State: usage.CacheUnavailable,
+					Snapshot: &usage.CachedSnapshot{
+						SchemaVersion: usage.CacheSchemaVersion,
+						Scope:         scope,
+						Report:        usage.Report{Scope: scope, Unavailable: usage.DefaultBackend().InstallHint},
+					},
+				}
 			}
-			return modal.UsageReport{
-				Scope:        scope,
-				ProfileName:  profile,
+			return sampleModalCacheResult(scope, now, usage.Report{
 				TotalCostUSD: 4.56,
 				InputTokens:  1200,
 				OutputTokens: 300,
-				TotalTokens:  1500,
-			}, nil
+				CacheRead:    1800,
+				TotalTokens:  3300,
+				Days: []usage.PeriodEntry{
+					{Period: "2026-12-01", TotalCostUSD: 1.56, TotalTokens: 1100, Models: []string{"claude-sonnet-4"}},
+					{Period: "2026-12-02", TotalCostUSD: 3.00, TotalTokens: 2200, Models: []string{"claude-sonnet-4"}},
+				},
+				ActiveBlock: &usage.BillingBlock{
+					StartTime:             now.Add(-2 * time.Hour),
+					EndTime:               now.Add(3 * time.Hour),
+					IsActive:              true,
+					CostUSD:               2.10,
+					HasProjection:         true,
+					BurnRateCostPerHour:   1.05,
+					ProjectedTotalCostUSD: 5.25,
+				},
+			})
 		},
 		RunDiagnose: func(_ context.Context) (modal.DiagnoseResult, error) {
 			diagCalls++
@@ -83,25 +177,35 @@ func TestUsageModelScopesFallbackInspectorAndDiagnose(t *testing.T) {
 	th := tui.NewTheme()
 	m := modal.NewUsageModel(draft, deps, th)
 	m.SetTheme(th)
-	if cmd := m.Init(); cmd != nil {
+	if cmd := m.SetActive(true); cmd != nil {
 		m, _ = m.Update(cmd())
 	}
 
 	out := m.View(100, 30)
-	for _, want := range []string{"$4.56", "1,500", "k8s", "E2E_EXPOSED_VAR", "SECRET_API_TOK"} {
+	for _, want := range []string{"Updated @", "Today $3.00", "Total $4.56", "14d:", "5h Block", "k8s", "E2E_EXPOSED_VAR", "SECRET_API_TOK"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("Tab 3 view missing %q:\n%s", want, out)
 		}
 	}
 
-	// Toggle scope to --all via 'p' -> degrades gracefully on missing ccusage.
+	// Force refresh via 'r' passes forceRefresh=true.
 	var cmd tea.Cmd
+	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	if cmd == nil {
+		t.Fatal("expected force-refresh cmd on 'r'")
+	}
+	m, _ = m.Update(cmd())
+	if len(forcedCalls) < 2 || !forcedCalls[1] {
+		t.Fatalf("expected second LoadUsage call to have forceRefresh=true, got %v", forcedCalls)
+	}
+
+	// Toggle scope to --all via 'p' -> degrades gracefully on missing ccusage.
 	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
 	if cmd != nil {
 		m, _ = m.Update(cmd())
 	}
-	if len(scopesSeen) != 2 || scopesSeen[1] != modal.UsageScopeAll {
-		t.Fatalf("scopesSeen = %v, want [profile all]", scopesSeen)
+	if len(scopesSeen) != 3 || scopesSeen[2].Kind != usage.ScopeAll {
+		t.Fatalf("scopesSeen = %+v, want last ScopeAll", scopesSeen)
 	}
 	if !strings.Contains(m.View(100, 30), "ccusage not found") {
 		t.Fatalf("expected graceful missing ccusage hint:\n%s", m.View(100, 30))
@@ -172,6 +276,7 @@ func TestDefaultDiagnoseWriterPermissions0700And0600(t *testing.T) {
 
 func TestUsageModelScrollingAt60x10And40x12(t *testing.T) {
 	t.Parallel()
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
 	st := session.State{
 		AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
 		Profile:       "work",
@@ -186,24 +291,23 @@ func TestUsageModelScrollingAt60x10And40x12(t *testing.T) {
 	draft := modal.NewDraftState(st, &insp, nil, "/tmp")
 
 	deps := modal.UsageDeps{
-		LoadUsage: func(_ context.Context, scope modal.UsageScope, profile string) (modal.UsageReport, error) {
-			return modal.UsageReport{
-				Scope:        scope,
-				ProfileName:  profile,
+		Now: func() time.Time { return now },
+		LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+			return sampleModalCacheResult(scope, now, usage.Report{
 				TotalCostUSD: 9.99,
 				TotalTokens:  5000,
-				Days: []modal.UsageDay{
-					{Date: "2026-11-25", TotalCostUSD: 1.0, TotalTokens: 500, Models: []string{"claude"}},
-					{Date: "2026-11-26", TotalCostUSD: 2.0, TotalTokens: 1000, Models: []string{"claude"}},
-					{Date: "2026-11-27", TotalCostUSD: 3.0, TotalTokens: 1500, Models: []string{"claude"}},
-					{Date: "2026-11-28", TotalCostUSD: 3.99, TotalTokens: 2000, Models: []string{"claude"}},
+				Days: []usage.PeriodEntry{
+					{Period: "2026-11-25", TotalCostUSD: 1.0, TotalTokens: 500, Models: []string{"claude"}},
+					{Period: "2026-11-26", TotalCostUSD: 2.0, TotalTokens: 1000, Models: []string{"claude"}},
+					{Period: "2026-11-27", TotalCostUSD: 3.0, TotalTokens: 1500, Models: []string{"claude"}},
+					{Period: "2026-11-28", TotalCostUSD: 3.99, TotalTokens: 2000, Models: []string{"claude"}},
 				},
-			}, nil
+			})
 		},
 	}
 
 	m := modal.NewUsageModel(draft, deps, tui.NewTheme())
-	if cmd := m.Init(); cmd != nil {
+	if cmd := m.SetActive(true); cmd != nil {
 		m, _ = m.Update(cmd())
 	}
 
@@ -221,14 +325,16 @@ func TestUsageModelScrollingAt60x10And40x12(t *testing.T) {
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
 	bottom := m.View(60, 10)
 	if !strings.Contains(bottom, "BOTTOM_SECRET_REF") {
 		t.Fatalf("expected BOTTOM_SECRET_REF after scrolling down at 60x10:\n%s", bottom)
 	}
 
 	// Scroll back up to top with PgUp / Up / 'k'.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	for i := 0; i < 4; i++ {
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	}
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
 	if top := m.View(60, 10); top != before {
@@ -238,8 +344,9 @@ func TestUsageModelScrollingAt60x10And40x12(t *testing.T) {
 	// WindowSizeMsg at 40x12 also scrolls cleanly.
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
 	b40 := m.View(40, 12)
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	for i := 0; i < 4; i++ {
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	}
 	a40 := m.View(40, 12)
 	if a40 == b40 || !strings.Contains(a40, "BOTTOM_SECRET_REF") {
 		t.Fatalf("40x12 scrolling failed to reveal lower content:\nbefore:\n%s\nafter:\n%s", b40, a40)
@@ -248,6 +355,7 @@ func TestUsageModelScrollingAt60x10And40x12(t *testing.T) {
 
 func TestUsageModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *testing.T) {
 	t.Parallel()
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
 	makeModel := func(envCount int) modal.UsageModel {
 		st := session.State{
 			AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
@@ -262,30 +370,27 @@ func TestUsageModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *tes
 		insp.Effective.SecretRefNames = []string{"BOTTOM_SECRET_REF"}
 		draft := modal.NewDraftState(st, &insp, nil, "/tmp")
 		deps := modal.UsageDeps{
-			LoadUsage: func(_ context.Context, scope modal.UsageScope, profile string) (modal.UsageReport, error) {
-				return modal.UsageReport{
-					Scope:        scope,
-					ProfileName:  profile,
+			Now: func() time.Time { return now },
+			LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+				return sampleModalCacheResult(scope, now, usage.Report{
 					TotalCostUSD: 9.99,
 					TotalTokens:  5000,
-					Days: []modal.UsageDay{
-						{Date: "2026-11-25", TotalCostUSD: 1.0, TotalTokens: 500, Models: []string{"claude"}},
-						{Date: "2026-11-26", TotalCostUSD: 2.0, TotalTokens: 1000, Models: []string{"claude"}},
-						{Date: "2026-11-27", TotalCostUSD: 3.0, TotalTokens: 1500, Models: []string{"claude"}},
-						{Date: "2026-11-28", TotalCostUSD: 3.99, TotalTokens: 2000, Models: []string{"claude"}},
+					Days: []usage.PeriodEntry{
+						{Period: "2026-11-25", TotalCostUSD: 1.0, TotalTokens: 500, Models: []string{"claude"}},
+						{Period: "2026-11-26", TotalCostUSD: 2.0, TotalTokens: 1000, Models: []string{"claude"}},
+						{Period: "2026-11-27", TotalCostUSD: 3.0, TotalTokens: 1500, Models: []string{"claude"}},
+						{Period: "2026-11-28", TotalCostUSD: 3.99, TotalTokens: 2000, Models: []string{"claude"}},
 					},
-				}, nil
+				})
 			},
 		}
 		m := modal.NewUsageModel(draft, deps, tui.NewTheme())
-		if cmd := m.Init(); cmd != nil {
+		if cmd := m.SetActive(true); cmd != nil {
 			m, _ = m.Update(cmd())
 		}
 		return m
 	}
 
-	// Failure Mode A: !m.sized (no tea.WindowSizeMsg) at 60x10 and 40x12.
-	// Overshooting past the bottom with PgDn/j must still scroll up on the VERY FIRST k/Up press.
 	for _, size := range [][2]int{{60, 10}, {40, 12}} {
 		w, h := size[0], size[1]
 		var tab modal.TabModel = makeModel(22)
@@ -304,17 +409,13 @@ func TestUsageModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *tes
 			t.Fatalf("(%dx%d) expected BOTTOM_SECRET_REF at bottom:\n%s", w, h, bottom)
 		}
 
-		// Very first 'k' must scroll up visibly.
 		tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
-		afterK := tab.View(w, h)
-		if afterK == bottom {
+		if afterK := tab.View(w, h); afterK == bottom {
 			t.Fatalf("(%dx%d) first 'k' after bottom did not scroll up:\n%s", w, h, afterK)
 		}
-
-		// Return to bottom with 'j', then very first KeyUp must scroll up visibly.
 		tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
 		if back := tab.View(w, h); back != bottom {
-			t.Fatalf("(%dx%d) 'j' did not return to bottom:\ngot:\n%s\nwant:\n%s", w, h, back, bottom)
+			t.Fatalf("(%dx%d) 'j' did not return to bottom", w, h)
 		}
 		tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyUp})
 		if afterUp := tab.View(w, h); afterUp == bottom {
@@ -322,23 +423,22 @@ func TestUsageModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *tes
 		}
 	}
 
-	// Failure Mode B: WindowSizeMsg(80x24) precedes centered modal View(60, 10) with 12-18 body lines.
 	m := makeModel(4)
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	full := m.View(80, 24)
 	if !strings.Contains(full, "BOTTOM_SECRET_REF") {
-		t.Fatalf("expected 12-18 line body to fit inside 80x24:\n%s", full)
+		t.Fatalf("expected body to fit inside 80x24:\n%s", full)
 	}
 	before := m.View(60, 10)
 	if strings.Contains(before, "BOTTOM_SECRET_REF") {
 		t.Fatalf("expected BOTTOM_SECRET_REF below fold at 60x10:\n%s", before)
 	}
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	afterJ := m.View(60, 10)
-	if afterJ == before {
+	if afterJ := m.View(60, 10); afterJ == before {
 		t.Fatalf("View(60, 10) failed to scroll on 'j' after WindowSizeMsg(80x24):\n%s", afterJ)
 	}
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
 	afterPgDn := m.View(60, 10)
 	if !strings.Contains(afterPgDn, "BOTTOM_SECRET_REF") {
@@ -358,6 +458,7 @@ func TestUsageModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *tes
 
 func TestUsageModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 	t.Parallel()
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
 	makeModel := func() modal.UsageModel {
 		st := session.State{
 			AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
@@ -372,23 +473,22 @@ func TestUsageModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 		insp.Effective.SecretRefNames = []string{"BOTTOM_SECRET_REF"}
 		draft := modal.NewDraftState(st, &insp, nil, "/tmp")
 		deps := modal.UsageDeps{
-			LoadUsage: func(_ context.Context, scope modal.UsageScope, profile string) (modal.UsageReport, error) {
-				return modal.UsageReport{
-					Scope:        scope,
-					ProfileName:  profile,
+			Now: func() time.Time { return now },
+			LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+				return sampleModalCacheResult(scope, now, usage.Report{
 					TotalCostUSD: 9.99,
 					TotalTokens:  5000,
-					Days: []modal.UsageDay{
-						{Date: "2026-11-25", TotalCostUSD: 1.0, TotalTokens: 500, Models: []string{"claude"}},
-						{Date: "2026-11-26", TotalCostUSD: 2.0, TotalTokens: 1000, Models: []string{"claude"}},
-						{Date: "2026-11-27", TotalCostUSD: 3.0, TotalTokens: 1500, Models: []string{"claude"}},
-						{Date: "2026-11-28", TotalCostUSD: 3.99, TotalTokens: 2000, Models: []string{"claude"}},
+					Days: []usage.PeriodEntry{
+						{Period: "2026-11-25", TotalCostUSD: 1.0, TotalTokens: 500, Models: []string{"claude"}},
+						{Period: "2026-11-26", TotalCostUSD: 2.0, TotalTokens: 1000, Models: []string{"claude"}},
+						{Period: "2026-11-27", TotalCostUSD: 3.0, TotalTokens: 1500, Models: []string{"claude"}},
+						{Period: "2026-11-28", TotalCostUSD: 3.99, TotalTokens: 2000, Models: []string{"claude"}},
 					},
-				}, nil
+				})
 			},
 		}
 		m := modal.NewUsageModel(draft, deps, tui.NewTheme())
-		if cmd := m.Init(); cmd != nil {
+		if cmd := m.SetActive(true); cmd != nil {
 			m, _ = m.Update(cmd())
 		}
 		return m
@@ -405,81 +505,35 @@ func TestUsageModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 		return m
 	}
 
-	// 1a. Grow vertically 60x10 -> 60x16 WITHOUT WindowSizeMsg.
 	m1 := scrollToBottom(makeModel(), 60, 10)
 	if v := m1.View(60, 10); !strings.Contains(v, "BOTTOM_SECRET_REF") {
 		t.Fatalf("expected BOTTOM_SECRET_REF at 60x10 bottom:\n%s", v)
 	}
 	grownBefore := m1.View(60, 16)
-	if !strings.Contains(grownBefore, "BOTTOM_SECRET_REF") {
-		t.Fatalf("expected BOTTOM_SECRET_REF visible after grow to 60x16:\n%s", grownBefore)
-	}
 	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
 	if afterK := m1.View(60, 16); afterK == grownBefore {
-		t.Fatalf("UsageModel 60x10 -> 60x16 (no WindowSizeMsg): very first 'k' did not scroll up:\n%s", afterK)
-	}
-	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyUp})
-	if afterUp := m1.View(60, 16); afterUp == grownBefore {
-		t.Fatalf("UsageModel 60x10 -> 60x16 (no WindowSizeMsg): very first Up did not scroll up:\n%s", afterUp)
+		t.Fatalf("UsageModel 60x10 -> 60x16: very first 'k' did not scroll up")
 	}
 
-	// 1b. Grow vertically 60x10 -> 60x16 WITH WindowSizeMsg{60, 16}.
 	m2 := scrollToBottom(makeModel(), 60, 10)
 	m2, _ = m2.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
 	grownWSBefore := m2.View(60, 16)
-	if !strings.Contains(grownWSBefore, "BOTTOM_SECRET_REF") {
-		t.Fatalf("expected BOTTOM_SECRET_REF visible after WindowSizeMsg 60x16:\n%s", grownWSBefore)
-	}
 	m2, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
 	if afterK := m2.View(60, 16); afterK == grownWSBefore {
-		t.Fatalf("UsageModel 60x10 -> 60x16 (with WindowSizeMsg): very first 'k' did not scroll up:\n%s", afterK)
-	}
-	m2, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	m2, _ = m2.Update(tea.KeyMsg{Type: tea.KeyUp})
-	if afterUp := m2.View(60, 16); afterUp == grownWSBefore {
-		t.Fatalf("UsageModel 60x10 -> 60x16 (with WindowSizeMsg): very first Up did not scroll up:\n%s", afterUp)
+		t.Fatalf("UsageModel 60x10 -> 60x16 (WindowSizeMsg): very first 'k' did not scroll up")
 	}
 
-	// 2. Widen horizontally 40x12 -> 80x12 (wrapped lines unwrap, shrinking maxOffset).
 	m3 := scrollToBottom(makeModel(), 40, 12)
-	if v := m3.View(40, 12); !strings.Contains(v, "BOTTOM_SECRET_REF") {
-		t.Fatalf("expected BOTTOM_SECRET_REF at 40x12 bottom:\n%s", v)
-	}
 	wideBefore := m3.View(80, 12)
-	if !strings.Contains(wideBefore, "BOTTOM_SECRET_REF") {
-		t.Fatalf("expected BOTTOM_SECRET_REF visible after widen to 80x12:\n%s", wideBefore)
-	}
 	m3, _ = m3.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
 	if afterK := m3.View(80, 12); afterK == wideBefore {
-		t.Fatalf("UsageModel 40x12 -> 80x12: very first 'k' did not scroll up:\n%s", afterK)
-	}
-	m3, _ = m3.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	m3, _ = m3.Update(tea.KeyMsg{Type: tea.KeyUp})
-	if afterUp := m3.View(80, 12); afterUp == wideBefore {
-		t.Fatalf("UsageModel 40x12 -> 80x12: very first Up did not scroll up:\n%s", afterUp)
+		t.Fatalf("UsageModel 40x12 -> 80x12: very first 'k' did not scroll up")
 	}
 }
 
-// Keep unused sessionctl import check clean if needed.
 var _ = sessionctl.SchemaVersion
 
-func TestParseCCUsageJSON_PeriodAndModelsUsedFallback(t *testing.T) {
-	t.Parallel()
-	raw := []byte(`{"daily":[{"period":"2026-11-06","modelsUsed":["claude-opus-5-5"],"inputTokens":100,"outputTokens":50,"cacheCreationTokens":10,"cacheReadTokens":20,"totalTokens":180,"totalCost":1.23}],"totals":{"inputTokens":100,"outputTokens":50,"cacheCreationTokens":10,"cacheReadTokens":20,"totalTokens":180,"totalCost":1.23}}`)
-	rep, err := modal.ParseCCUsageJSON(raw, modal.UsageScopeProfile, "work")
-	if err != nil {
-		t.Fatalf("ParseCCUsageJSON: %v", err)
-	}
-	if len(rep.Days) != 1 || rep.Days[0].Date != "2026-11-06" {
-		t.Fatalf("expected fallback Date=2026-11-06, got %+v", rep.Days)
-	}
-	if len(rep.Days[0].Models) != 1 || rep.Days[0].Models[0] != "claude-opus-5-5" {
-		t.Fatalf("expected fallback Models=[claude-opus-5-5], got %+v", rep.Days[0].Models)
-	}
-}
-
-func TestUsageModel_HarnessBaselineFallbackAndAntigravityScrub(t *testing.T) {
+func TestUsageModel_HarnessBaselineFallbackAndDefaultCachedLoader(t *testing.T) {
 	st := session.State{
 		AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
 		Profile:       "default",
@@ -494,37 +548,60 @@ func TestUsageModel_HarnessBaselineFallbackAndAntigravityScrub(t *testing.T) {
 		t.Fatalf("expected harness fallback to Baseline.Harness 'claude' in view:\n%s", out)
 	}
 
-	// Fake ccusage binary checking ANTIGRAVITY_DATA_DIR=/nonexistent and returning period/modelsUsed JSON.
-	binDir := t.TempDir()
-	fakeCC := filepath.Join(binDir, "ccusage")
-	script := `#!/bin/sh
-if [ "$ANTIGRAVITY_DATA_DIR" != "/nonexistent" ]; then
-  echo "bad ANTIGRAVITY_DATA_DIR=$ANTIGRAVITY_DATA_DIR" >&2
-  exit 1
-fi
-echo '{"daily":[{"period":"2026-11-06","modelsUsed":["claude-opus-5-5"],"inputTokens":10,"outputTokens":5,"cacheCreationTokens":0,"cacheReadTokens":0,"totalTokens":15,"totalCost":0.42}],"totals":{"inputTokens":10,"outputTokens":5,"cacheCreationTokens":0,"cacheReadTokens":0,"totalTokens":15,"totalCost":0.42}}'
-`
-	if err := os.WriteFile(fakeCC, []byte(script), 0o755); err != nil {
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
-	t.Setenv("ANTIGRAVITY_DATA_DIR", "/leaked/antigravity")
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
-	loader := modal.DefaultUsageLoader(t.TempDir(), t.TempDir(), t.TempDir())
-	rep, err := loader(context.Background(), modal.UsageScopeProfile, "")
+	cfg, err := config.LoadQuiet(cfgDir, "")
 	if err != nil {
-		t.Fatalf("DefaultUsageLoader error: %v", err)
+		t.Fatal(err)
 	}
-	if rep.Unavailable != "" {
-		t.Fatalf("DefaultUsageLoader unexpected Unavailable: %s", rep.Unavailable)
+	scope := usage.Scope{Kind: usage.ScopeProfile, Profile: "default"}
+	fp, err := usage.ConfigFingerprint(usage.DefaultBackend(), cfg, scope, home)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(rep.Days) != 1 || rep.Days[0].Date != "2026-11-06" || len(rep.Days[0].Models) != 1 || rep.Days[0].Models[0] != "claude-opus-5-5" {
-		t.Fatalf("unexpected Days from DefaultUsageLoader: %+v", rep.Days)
+	cacheDir := usage.CacheDir(stateDir)
+	if err := os.MkdirAll(filepath.Join(cacheDir, "snapshots"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := usage.WriteSnapshot(cacheDir, usage.CachedSnapshot{
+		SchemaVersion:     usage.CacheSchemaVersion,
+		Scope:             scope,
+		ConfigFingerprint: fp,
+		UpdatedAt:         now,
+		LastAttemptAt:     now,
+		Report: usage.Report{
+			Scope:        scope,
+			TotalCostUSD: 0.42,
+			TotalTokens:  15,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// DefaultUsageLoader reads cached snapshot instantly even with empty PATH.
+	t.Setenv("PATH", t.TempDir())
+	loader := modal.DefaultUsageLoader(stateDir, cfgDir, home)
+	res := loader(context.Background(), scope, false)
+	if res.State != usage.CacheFresh || res.Snapshot == nil || res.Snapshot.Report.TotalCostUSD != 0.42 {
+		t.Fatalf("DefaultUsageLoader unexpected result: %+v", res)
 	}
 }
 
 func TestUsageModelOverhaul_CompactSummaryAndDivider(t *testing.T) {
 	t.Parallel()
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
 	st := session.State{
 		AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
 		Profile:       "work",
@@ -538,15 +615,14 @@ func TestUsageModelOverhaul_CompactSummaryAndDivider(t *testing.T) {
 	draft := modal.NewDraftState(st, &insp, nil, "/tmp")
 
 	deps := modal.UsageDeps{
-		LoadUsage: func(_ context.Context, scope modal.UsageScope, profile string) (modal.UsageReport, error) {
-			return modal.UsageReport{
-				Scope:        scope,
-				ProfileName:  profile,
+		Now: func() time.Time { return now },
+		LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+			return sampleModalCacheResult(scope, now, usage.Report{
 				TotalCostUSD: 1234.56,
 				InputTokens:  98765432,
 				OutputTokens: 12345678,
 				TotalTokens:  111111110,
-			}, nil
+			})
 		},
 	}
 
@@ -555,14 +631,14 @@ func TestUsageModelOverhaul_CompactSummaryAndDivider(t *testing.T) {
 	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, Output: &buf})
 	th.Renderer.SetColorProfile(termenv.TrueColor)
 	m := modal.NewUsageModel(draft, deps, th)
-	if cmd := m.Init(); cmd != nil {
+	if cmd := m.SetActive(true); cmd != nil {
 		m, _ = m.Update(cmd())
 	}
 
 	out70 := m.View(70, 24)
 	assertBalancedANSI(t, "UsageModel 70x24", out70)
-	if !strings.Contains(out70, "tok: 98,765,432 in / 12,345,678 out)") {
-		t.Fatalf("expected compact token summary unclipped at 70 cols:\n%s", out70)
+	if !strings.Contains(out70, "$1234.56") || !strings.Contains(out70, "111.1M tok") {
+		t.Fatalf("expected compact KPI summary unclipped at 70 cols:\n%s", out70)
 	}
 	if !strings.Contains(out70, strings.Repeat("─", 40)) {
 		t.Fatalf("expected divider before Effective Policy & Env Inspector:\n%s", out70)

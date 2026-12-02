@@ -165,6 +165,7 @@ The `icon` field (optional) sets a Unicode symbol displayed alongside the agent 
 - `default_profile:` (string) - Fallback profile name when no profile match rules apply (defaults to `"default"`).
 - `agents:` (map) - Agent binary definitions.
 - `preferences:` (map) - Startup banner display, mid-session prefix/hotkey bindings, and launch preferences (see [Preferences](#preferences)).
+- `usage:` (map) - Background usage cache refresh cadence for `aide usage`, `aide config`, and the mid-session modal (see [Usage Cache](#usage-cache-usage)).
 - `mux:` (map) - Terminal multiplexer integration settings keyed by multiplexer name (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`) (see [Multiplexer Integrations](#multiplexer-integrations-mux)).
 - `statusline:` (map) - Configures the `aide statusline claude` renderer. Controls module order, per-module icons, state strings, and disabled state. Field-by-field merge with the project override; `order` is replaced wholesale when set in the project.
 
@@ -866,6 +867,22 @@ The top-level `preferences:` block controls the startup display and mid-session 
 - `harness_switch:` (`transfer` | `fresh`, default `"transfer"`). Default conversation behavior when switching harnesses mid-session via the modal (`Ctrl+B h` opens Tab 2 → Harness directly; toggle with `t`) or `aide session stage|apply --harness <target>`. `"transfer"` extracts turns from the source harness's last native compaction boundary (or pre-kill terminal viewport fallback), omits raw tool-output blobs, scrubs credentials and in-memory runtime secrets, writes an ephemeral `$AIDE_RUNTIME_DIR/handoff-<rand>.md` (`0600`), and delivers it via verified target CLI flags (passive silent attachment on `claude`/`pi`/`omp`/`aider`, interactive passive catch-up prompt on `opencode`/`agy`/`gemini`/`codex`/`copilot`, or path notice on `goose`/`amp`/`cursor-agent`). `"fresh"` starts the target harness blank. Overridable per switch via `t` in the modal or `--transfer <transfer|fresh>` on the CLI.
 
 Override any of these per-project in `.aide.yaml` under a `preferences:` key (including `preferences.prefix`, `preferences.bindings`, `preferences.tui_key`, `preferences.reload_key`, and `preferences.harness_switch`).
+
+---
+
+## Usage Cache (`usage:`)
+
+The top-level `usage:` block in `config.yaml` configures background refresh behavior for the cached usage snapshots stored at `~/.local/state/aide/usage/` (`$XDG_STATE_HOME/aide/usage/`):
+
+```yaml
+# ~/.config/aide/config.yaml
+usage:
+  refresh_interval: 5m   # default: 5m; minimum: 30s; 0 / 0s / off disables automatic refresh
+```
+
+- `refresh_interval:` (string, default `"5m"`). Go duration controlling how frequently running `sessionhost` instances refresh cached `ccusage` snapshots and when UI views consider a cached snapshot stale.
+  - Minimum enabled interval: `30s` (smaller non-zero durations fail config validation).
+  - Set to `"0"`, `"0s"`, or `"off"` (case-insensitive) to disable automatic background refresh and cold/stale background spawns. Manual refresh (`r` in the TUI or `aide usage --refresh`) still works on demand.
 
 ---
 

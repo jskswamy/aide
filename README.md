@@ -196,9 +196,11 @@ Interactive TTY launches run `aide` as a pass-through PTY and shadow `libghostty
 - **Human-confirmed hot restart**: a running child's sandbox stays immutable (`DD-31`); applying staged changes validates policy and secrets first, asks for explicit human confirmation, closes prior generation `memfd`s, and restarts into a fresh sandboxed child via `aide --resume [<id>]` across all 12 launchable harnesses.
 - **Terminal integration signals**: emits signed `OSC 7577` session metadata (with child `OSC7577_TOKEN` scrubbing and `clear=1` gated on normal user exit) and `OSC 7501` status updates (`state=blocked` / `state=clear`).
 
-### Standalone dashboard (`aide config`, `aide init --ui`)
+### Standalone dashboard (`aide config`, `aide init --ui`) and rich `aide usage`
 
 Run `aide config` (or `aide init --ui`, or `aide setup` on an interactive TTY, or press `Ctrl+O` inside the mid-session modal) for a full-screen 5-area BubbleTea configuration dashboard covering onboarding, profiles and match rules, capabilities and sandbox, provisioning sync and `aide doctor`, and cross-profile `ccusage` spend reporting.
+
+Run bare `aide usage` on an interactive TTY to open the cached 4-view Usage TUI (Overview KPIs + live 5h block burn bar + sparkline, Trends charts + 16-week calendar heatmap, Agent/Model/Profile Breakdown, and searchable Sessions), kept warm in the background by running `aide` sessions (or refreshed asynchronously on demand). Pass `--raw`, pipe output, or pass explicit `ccusage` arguments for classic passthrough.
 
 ### Multiplexer control and integrations (`aide session`, `aide restart`, `aide mux`)
 

@@ -125,26 +125,60 @@ and `--auth`, and report where each choice came from
 ## aide usage
 
 ```
+aide usage [--all | --profile NAME] [--refresh]
+aide usage [--all | --profile NAME] --raw
 aide usage [--all | --profile NAME] [--] [ccusage-args...]
 aide usage --setup [--force]
 aide usage --help
 ```
 
-Runs the external `ccusage` binary against aide profile data. With no report
-arguments, runs `ccusage daily`. Install ccusage first for reports:
-`brew install ccusage` or `nixpkgs: pkgs.ccusage`. Help and setup work without
-the binary; a missing binary on the report path prints an install hint.
+Inspect AI spend and token usage backed by the external `ccusage` binary and a
+daemonless per-scope disk cache (`~/.local/state/aide/usage/`, `0700`/`0600`).
+Install `ccusage` first for live reports: `brew install ccusage` or
+`nixpkgs: pkgs.ccusage`. Help, setup, and reading previously cached snapshots
+work even when `ccusage` is unavailable; a missing binary on a live/refresh path
+prints an install hint.
+
+On an interactive terminal (both stdin and stdout connected to a TTY), bare
+`aide usage` (with optional `--all`, `--profile NAME`, and/or `--refresh`) opens
+a full-screen 4-view BubbleTea TUI served immediately from cache with an
+`Updated @ HH:MM` freshness badge:
+
+- **`1` Overview**: 4 responsive KPI cards (`Today`, `Last 7d`, `Last 30d`, `All Time`) with cache-hit ratio, live Active 5h Billing Block burn bar (when active), 14–30 day spend sparkline, and Top Agents / Top Models bars.
+- **`2` Trends**: Daily (`d`), Weekly (`w`), and Monthly (`m`) vertical bar charts, Cost/Tokens toggle (`$`), a 16-week calendar activity heatmap (Daily), and a scrollable ledger.
+- **`3` Breakdown**: By Agent (`a`), By Model (`m` with Input/Output/Cache stacked token bars), and By Profile (`c` in `All Profiles` scope).
+- **`4` Sessions**: Sort (`o`: Cost / Tokens / Recent), live filter (`/`), and expandable per-session model breakdown drawer (`Enter`).
+- **Global keys**: `h`/`l`/`[`/`]`/`←`/`→` switch views, `p` cycles scope (`All Profiles` + configured profiles), `r` force-refreshes, `s` configures Pi named stores, `?` opens help, `q`/`Esc` quits.
+
+Running `aide` sessions (`sessionhost`) periodically refresh cached snapshots in
+the background (default every `5m`, configurable via `usage.refresh_interval`).
+If the cache is cold or stale when you open the TUI (or `aide config` Usage tab
+or the `Ctrl+]` modal Usage tab), aide serves any cached data immediately and
+spawns a detached one-shot refresher under a single `refresh.lock`, auto-reloading
+the view as soon as the fresh snapshot lands.
+
+When stdout or stdin is **not** a TTY (piped/scripted), `--raw` is given, or
+explicit `ccusage` arguments are passed, `aide usage` falls back directly to
+classic `ccusage` passthrough (defaulting to `ccusage daily`), preserving scripts
+such as `aide usage | cat` or `aide usage daily --json`. On a non-TTY,
+`aide usage --refresh [--all | --profile NAME]` performs a synchronous cache
+refresh under `refresh.lock` and prints a one-line summary.
 
 | Flag | Description |
 |------|-------------|
 | `--all` | Merge existing profile data directories; mutually exclusive with `--profile` |
 | `--profile NAME` | Report a named profile regardless of the current directory (shell completion lists configured names) |
+| `--raw` | Bypass the interactive TUI and pass through directly to `ccusage daily` |
+| `--refresh` | Force-refresh cached usage data for the selected scope (triggers refresh on TUI startup, or runs synchronously on non-TTY) |
 | `--setup` | Write or refresh named pi stores in `~/.claude/ccusage.json`, then exit |
 | `--force` | With `--setup`, write without a TTY confirmation prompt |
 | `--help`, `-h` | Show aide usage help; `-- --help` shows ccusage help instead |
 
 ```bash
-aide usage                           # CWD-matched profile's daily report
+aide usage                           # interactive TUI for CWD-matched profile (or ccusage daily when piped)
+aide usage --all                     # interactive TUI across all configured profiles
+aide usage --profile work --refresh  # open TUI (or refresh synchronously if piped) with fresh work data
+aide usage --raw                     # direct ccusage daily passthrough even on a TTY
 aide usage blocks --active           # ccusage report flags pass through
 aide usage --profile work daily      # work profile, from any directory
 aide usage --all daily --json        # merged data, JSON report on stdout

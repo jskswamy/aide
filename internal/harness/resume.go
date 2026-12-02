@@ -7,10 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,6 +55,7 @@ type ResumeSpec struct {
 	continueArgs   func() []string
 	discover       func(ctx context.Context, env map[string]string, since time.Time) (string, error)
 	snapshot       func(ctx context.Context, env map[string]string) []string
+	trackProcess   func(ctx context.Context, env map[string]string, pid int, since time.Time) string
 }
 
 // LaunchSeedArgs returns CLI arguments to seed a fresh session with sessionID,
@@ -108,6 +113,22 @@ func (r ResumeSpec) SnapshotSessionIDs(ctx context.Context, env map[string]strin
 // --last or --resume latest) that could attach to another concurrent session.
 func (r ResumeSpec) HasDirDiscovery() bool {
 	return r.snapshot != nil
+}
+
+// HasProcessTracking reports whether this harness supports live PID-bound
+// session ID tracking (safe to update an already-populated HarnessSessionID
+// when the user switches conversations via /resume inside the running process).
+func (r ResumeSpec) HasProcessTracking() bool {
+	return r.trackProcess != nil
+}
+
+// TrackProcessSessionID returns the active harness-native session ID owned by
+// the specific child process pid started at since, or "" if unavailable.
+func (r ResumeSpec) TrackProcessSessionID(ctx context.Context, env map[string]string, pid int, since time.Time) string {
+	if (ctx != nil && ctx.Err() != nil) || r.trackProcess == nil || pid <= 0 {
+		return ""
+	}
+	return r.trackProcess(ctx, env, pid, since)
 }
 
 var preserveValueFlags = map[string]bool{
@@ -631,6 +652,15 @@ func AgyBrainDir(env map[string]string) string {
 	return filepath.Join(home, ".gemini", "antigravity-cli", "brain")
 }
 
+// AgyLogDir returns Antigravity's CLI log directory from env ($HOME/.gemini/antigravity-cli/log).
+func AgyLogDir(env map[string]string) string {
+	home := resolveHome(env)
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli", "log")
+}
+
 var uuidFindRE = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 
 type discoveryScope struct {
@@ -1019,14 +1049,253 @@ func snapshotAgySessionIDs(ctx context.Context, env map[string]string) []string 
 	return ids
 }
 
+const (
+	agyPIDLogMarker       = "Starting language server process with pid "
+	agyStreamingLogMarker = "Streaming conversation "
+	agyMaxLogReadBytes    = 64 << 20 // 64 MiB safety cap when scanning a CLI log
+	agyMaxHistReadBytes   = 32 << 20 // 32 MiB safety cap when scanning history.jsonl
+)
+
+// trackAgyProcessSessionID finds the native ~/.gemini/antigravity-cli/log/cli-*.log
+// file owned by child process pid (verified via the PID header on its initial lines)
+// and returns the latest top-level conversation UUID from "Streaming conversation <uuid>".
+// Subagent streams ("Starting conversation update stream for <uuid>") are ignored.
+func trackAgyProcessSessionID(ctx context.Context, env map[string]string, pid int, since time.Time) string {
+	if (ctx != nil && ctx.Err() != nil) || pid <= 0 {
+		return ""
+	}
+	logDir := AgyLogDir(env)
+	if logDir == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(logDir)
+	if err != nil {
+		return ""
+	}
+	cutoff := since.Add(-5 * time.Second)
+	type logCand struct {
+		name    string
+		modTime time.Time
+	}
+	var cands []logCand
+	for _, entry := range entries {
+		if ctx != nil && ctx.Err() != nil {
+			return ""
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, "cli-") || !strings.HasSuffix(name, ".log") {
+			continue
+		}
+		// Skip non-regular files (directories, symlinks, FIFOs) without following links.
+		if entry.Type() != 0 && !entry.Type().IsRegular() {
+			continue
+		}
+		info, ierr := entry.Info()
+		if ierr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if !since.IsZero() && info.ModTime().Before(cutoff) {
+			continue
+		}
+		cands = append(cands, logCand{name: name, modTime: info.ModTime()})
+	}
+	if len(cands) == 0 {
+		return ""
+	}
+	slices.SortFunc(cands, func(a, b logCand) int {
+		if b.modTime.After(a.modTime) {
+			return 1
+		}
+		if a.modTime.After(b.modTime) {
+			return -1
+		}
+		return strings.Compare(b.name, a.name)
+	})
+
+	root, err := os.OpenRoot(logDir)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = root.Close() }()
+
+	pidToken := strconv.Itoa(pid)
+	for _, c := range cands {
+		if ctx != nil && ctx.Err() != nil {
+			return ""
+		}
+		id, matched := scanAgyLogForPID(ctx, root, c.name, pidToken)
+		if matched {
+			return id
+		}
+	}
+	return ""
+}
+
+func scanAgyLogForPID(ctx context.Context, root *os.Root, name, pidToken string) (convID string, pidMatched bool) {
+	info, err := root.Stat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+
+	if fi, serr := f.Stat(); serr != nil || !fi.Mode().IsRegular() {
+		return "", false
+	}
+
+	reader := bufio.NewReaderSize(io.LimitReader(f, agyMaxLogReadBytes), 32*1024)
+	var lastID string
+	for lineNum := 0; ; lineNum++ {
+		if ctx != nil && ctx.Err() != nil {
+			return "", false
+		}
+		line, rerr := reader.ReadString('\n')
+		if len(line) > 0 {
+			if !pidMatched {
+				if agyLogMatchesPID(line, pidToken) {
+					pidMatched = true
+				} else if lineNum >= 16 {
+					// PID header is always on line 1 (allow small margin); not our process.
+					return "", false
+				}
+			}
+			if pidMatched {
+				if id := extractAgyStreamingUUID(line); id != "" {
+					lastID = id
+				}
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			break
+		}
+	}
+	if !pidMatched {
+		return "", false
+	}
+	return lastID, true
+}
+
+func agyLogMatchesPID(line, pidToken string) bool {
+	idx := strings.Index(line, agyPIDLogMarker)
+	if idx < 0 {
+		return false
+	}
+	rest := line[idx+len(agyPIDLogMarker):]
+	if !strings.HasPrefix(rest, pidToken) {
+		return false
+	}
+	if len(rest) == len(pidToken) {
+		return true
+	}
+	next := rest[len(pidToken)]
+	return next < '0' || next > '9'
+}
+
+func extractAgyStreamingUUID(line string) string {
+	idx := strings.Index(line, agyStreamingLogMarker)
+	if idx < 0 {
+		return ""
+	}
+	rest := strings.TrimSpace(line[idx+len(agyStreamingLogMarker):])
+	if len(rest) < 36 {
+		return ""
+	}
+	cand := rest[:36]
+	if uuidFindRE.FindString(cand) != cand {
+		return ""
+	}
+	if len(rest) > 36 {
+		next := rest[36]
+		if (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9') || next == '-' {
+			return ""
+		}
+	}
+	return cand
+}
+
+func discoverAgySessionIDFromHistory(ctx context.Context, home string, since time.Time, scope discoveryScope) string {
+	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	root, err := os.OpenRoot(cliDir)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = root.Close() }()
+
+	info, err := root.Stat("history.jsonl")
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	f, err := root.Open("history.jsonl")
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+
+	var cutoffMS int64
+	if !since.IsZero() {
+		cutoffMS = since.Add(-2 * time.Second).UnixMilli()
+	}
+
+	reader := bufio.NewReaderSize(io.LimitReader(f, agyMaxHistReadBytes), 32*1024)
+	matchedIDs := make(map[string]bool)
+	var matchedID string
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return ""
+		}
+		line, rerr := reader.ReadString('\n')
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			var entry struct {
+				Timestamp      int64  `json:"timestamp"`
+				Workspace      string `json:"workspace"`
+				ConversationID string `json:"conversationId"`
+			}
+			if json.Unmarshal([]byte(trimmed), &entry) == nil {
+				id := strings.TrimSpace(entry.ConversationID)
+				if id != "" && uuidFindRE.FindString(id) == id && !scope.isExcluded(id) {
+					if cutoffMS == 0 || entry.Timestamp >= cutoffMS {
+						if scope.dirMatch(entry.Workspace) > 0 {
+							matchedIDs[id] = true
+							matchedID = id
+						}
+					}
+				}
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	if len(matchedIDs) != 1 {
+		return ""
+	}
+	return matchedID
+}
+
 func discoverAgySessionID(ctx context.Context, env map[string]string, since time.Time) (string, error) {
 	home := resolveHome(env)
 	if home == "" {
 		return "", nil
 	}
+	if rawPID := strings.TrimSpace(lookupEnv(env, "AIDE_CHILD_PID")); rawPID != "" {
+		if pid, perr := strconv.Atoi(rawPID); perr == nil && pid > 0 {
+			if id := trackAgyProcessSessionID(ctx, env, pid, since); id != "" {
+				return id, nil
+			}
+		}
+	}
 	scope := newDiscoveryScope(env)
 	if !scope.hasTargetDir() {
 		return "", nil
+	}
+	if id := discoverAgySessionIDFromHistory(ctx, home, since, scope); id != "" {
+		return id, nil
 	}
 	brainDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
 	entries, err := os.ReadDir(brainDir)
@@ -1051,14 +1320,19 @@ func discoverAgySessionID(ctx context.Context, env map[string]string, since time
 		if uuidFindRE.FindString(name) != name || scope.isExcluded(name) {
 			continue
 		}
-		info, err := entry.Info()
-		if err != nil {
+		convDir := filepath.Join(brainDir, name)
+		modTime := time.Time{}
+		if tInfo, terr := os.Stat(filepath.Join(convDir, ".system_generated", "logs", "transcript.jsonl")); terr == nil {
+			modTime = tInfo.ModTime()
+		} else if info, ierr := entry.Info(); ierr == nil {
+			modTime = info.ModTime()
+		} else {
 			continue
 		}
-		if !since.IsZero() && info.ModTime().Before(cutoff) {
+		if !since.IsZero() && modTime.Before(cutoff) {
 			continue
 		}
-		cwd, createdAt := extractAgySessionMeta(filepath.Join(brainDir, name))
+		cwd, createdAt := extractAgySessionMeta(convDir)
 		if !since.IsZero() && !createdAt.IsZero() && createdAt.Before(createCutoff) {
 			continue
 		}

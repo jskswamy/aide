@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -744,8 +745,95 @@ func TestSessionDirHelpers(t *testing.T) {
 	if got := AgyBrainDir(env); got != "/home/u/.gemini/antigravity-cli/brain" {
 		t.Errorf("AgyBrainDir = %q", got)
 	}
+	if got := AgyLogDir(env); got != "/home/u/.gemini/antigravity-cli/log" {
+		t.Errorf("AgyLogDir = %q", got)
+	}
 	if isValidSessionToken(".") || isValidSessionToken("..") || isValidSessionToken("../x") {
 		t.Errorf("isValidSessionToken should reject dot segments")
+	}
+}
+
+func TestAgyProcessSessionTrackingAndHistoryFallback(t *testing.T) {
+	t.Parallel()
+	agy, ok := Lookup("agy")
+	if !ok {
+		t.Fatal("agy descriptor missing")
+	}
+	if !agy.Resume.HasProcessTracking() {
+		t.Fatal("agy should support PID-bound process session tracking")
+	}
+
+	home := t.TempDir()
+	logDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		convOld      = "97a14e90-40d2-498d-84a2-53c04c759f7e"
+		convSubagent = "2b70ea05-491f-477b-a05e-c3af528ed196"
+		convResumed  = "f67e61ce-44ef-4afc-b55e-5f999bc16a27"
+		convOtherTab = "d1c12a68-eb8c-4af1-8e82-165b5b4fabd2"
+	)
+
+	// Sibling pane log with prefix-colliding PID 46010 vs 4601.
+	otherLog := "I1201 22:36:25.942888 83 server.go:2812] Starting language server process with pid 46010\n" +
+		"I1201 22:36:26.420926 106 conversation_manager.go:1282] Streaming conversation " + convOtherTab + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "cli-20261201_223625.log"), []byte(otherLog), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Target pane log (pid 4601): initial conv -> subagent stream (ignored) -> /resume to convResumed.
+	myLog := "I1201 22:37:28.997968 66 server.go:2812] Starting language server process with pid 4601\n" +
+		"I1201 22:37:29.378266 107 conversation_manager.go:1282] Streaming conversation " + convOld + "\n" +
+		"I1201 22:37:30.000000 107 server.go:1287] Starting conversation update stream for " + convSubagent + "\n" +
+		"I1201 22:37:34.262292 2738 conversation_manager.go:1282] Streaming conversation " + convResumed + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "cli-20261201_223728.log"), []byte(myLog), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlink escape in log dir must be ignored.
+	outside := filepath.Join(t.TempDir(), "evil.log")
+	_ = os.WriteFile(outside, []byte("Starting language server process with pid 9999\nStreaming conversation "+convOtherTab+"\n"), 0o600)
+	_ = os.Symlink(outside, filepath.Join(logDir, "cli-20261201_223900.log"))
+
+	env := map[string]string{"HOME": home}
+	since := time.Now().Add(-10 * time.Second)
+	if got := agy.Resume.TrackProcessSessionID(context.Background(), env, 4601, since); got != convResumed {
+		t.Fatalf("TrackProcessSessionID(4601) = %q, want %q", got, convResumed)
+	}
+	if got := agy.Resume.TrackProcessSessionID(context.Background(), env, 46010, since); got != convOtherTab {
+		t.Fatalf("TrackProcessSessionID(46010) = %q, want %q", got, convOtherTab)
+	}
+	if got := agy.Resume.TrackProcessSessionID(context.Background(), env, 9999, since); got != "" {
+		t.Fatalf("symlinked log should be ignored, got %q", got)
+	}
+
+	// History.jsonl fallback when PID log isn't matched.
+	workDir := filepath.Join(home, "repo")
+	nowMS := time.Now().UnixMilli()
+	hist := `{"display":"hi","timestamp":` + strconv.FormatInt(nowMS, 10) + `,"workspace":` + strconv.Quote(workDir) + `,"conversationId":""}` + "\n" +
+		`{"display":"next","timestamp":` + strconv.FormatInt(nowMS+100, 10) + `,"workspace":` + strconv.Quote(workDir) + `,"conversationId":"` + convResumed + `"}` + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".gemini", "antigravity-cli", "history.jsonl"), []byte(hist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	discEnv := map[string]string{"HOME": home, "AIDE_SESSION_CWD": workDir}
+	if got, err := agy.Resume.DiscoverSessionID(context.Background(), discEnv, since); err != nil || got != convResumed {
+		t.Fatalf("DiscoverSessionID(history fallback) = (%q, %v), want (%q, nil)", got, err, convResumed)
+	}
+
+	// Ambiguous history (2 distinct IDs in same workspace) returns "".
+	hist2 := hist + `{"display":"other","timestamp":` + strconv.FormatInt(nowMS+200, 10) + `,"workspace":` + strconv.Quote(workDir) + `,"conversationId":"` + convOtherTab + `"}` + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".gemini", "antigravity-cli", "history.jsonl"), []byte(hist2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := agy.Resume.DiscoverSessionID(context.Background(), discEnv, since); err != nil || got != "" {
+		t.Fatalf("DiscoverSessionID(ambiguous history) = (%q, %v), want (\"\", nil)", got, err)
+	}
+
+	// Preserve user-supplied --log-file across StripConflictingArgs.
+	if got := agy.Resume.StripConflictingArgs([]string{"--log-file", "/tmp/custom.log", "--conversation", convOld}); !slices.Equal(got, []string{"--log-file", "/tmp/custom.log"}) {
+		t.Errorf("agy StripConflictingArgs = %v, want [--log-file /tmp/custom.log]", got)
 	}
 }
 

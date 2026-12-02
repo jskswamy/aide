@@ -337,11 +337,13 @@ var descriptors = []Descriptor{
 		Icon:          "🛸",
 		Resume: ResumeSpec{
 			CaptureMode:             CaptureDirScan,
+			extraValueFlags:         map[string]bool{"--log-file": true},
 			extraConflictValueFlags: map[string]bool{"-i": true},
 			resumeIDArgs:            func(id string) []string { return []string{"--conversation", id} },
 			continueArgs:            func() []string { return []string{"--continue"} },
 			discover:                discoverAgySessionID,
 			snapshot:                snapshotAgySessionIDs,
+			trackProcess:            trackAgyProcessSessionID,
 		},
 		HandoffArgs: func(handoffPath, srcHarness string) []string {
 			return []string{"-i", passiveHandoffPrompt(handoffPath, srcHarness)}

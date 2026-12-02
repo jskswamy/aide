@@ -673,7 +673,7 @@ func (h *Host) requestRestart(
 		copyCS.TransferMode = ""
 		csForPrep = &copyCS
 	}
-	if trackedID := readTrackedSessionID(h.cfg.RuntimeDir); trackedID != "" {
+	if trackedID := h.latestTrackedSessionID(ctx, prevSpec, prevGen); trackedID != "" {
 		prevState.HarnessSessionID = trackedID
 	}
 	if prevState.HarnessSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc {
@@ -796,8 +796,8 @@ func (h *Host) requestRestart(
 		h.stateMu.Lock()
 		liveSessionID := h.sessionState.HarnessSessionID
 		h.stateMu.Unlock()
-		trackedID := readTrackedSessionID(h.cfg.RuntimeDir)
-		srcSessionID := cmp.Or(liveSessionID, prevState.HarnessSessionID, trackedID)
+		trackedID := h.latestTrackedSessionID(transferCtx, prevSpec, prevGen)
+		srcSessionID := cmp.Or(trackedID, liveSessionID, prevState.HarnessSessionID)
 		if srcSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc {
 			if discovered, derr := h.discoverSessionIDForGen(transferCtx, prevSpec, prevGen.started); derr == nil && discovered != "" {
 				srcSessionID = discovered
@@ -844,7 +844,7 @@ func (h *Host) requestRestart(
 		}
 	} else {
 		cleanStaleHandoffFiles(h.cfg.RuntimeDir)
-		if trackedID := readTrackedSessionID(h.cfg.RuntimeDir); trackedID != "" && trackedID != nextSpec.State.HarnessSessionID {
+		if trackedID := h.latestTrackedSessionID(ctx, prevSpec, prevGen); trackedID != "" && trackedID != nextSpec.State.HarnessSessionID {
 			candidate = nextSpec.State.Clone()
 			candidate.HarnessSessionID = trackedID
 			_ = nextSpec.ApplyRes.Close()
@@ -1212,18 +1212,68 @@ func (h *Host) syncTrackedSessionIDOnExit(finalGen *genHandle) {
 	h.syncDiscoveredSessionID(discoverCtx, finalGen, true)
 }
 
+func (h *Host) trackProcessSessionID(ctx context.Context, spec *GenerationSpec, gen *genHandle) string {
+	if spec == nil || !spec.HasHarnessDesc || gen == nil || gen.pid <= 0 || !spec.HarnessDesc.Resume.HasProcessTracking() {
+		return ""
+	}
+	id := spec.HarnessDesc.Resume.TrackProcessSessionID(ctx, envSliceToMap(spec.Env), gen.pid, gen.started)
+	if !isValidTrackedSessionID(id) {
+		return ""
+	}
+	return id
+}
+
+func (h *Host) latestTrackedSessionID(ctx context.Context, spec *GenerationSpec, gen *genHandle) string {
+	if id := readTrackedSessionID(h.cfg.RuntimeDir); id != "" {
+		return id
+	}
+	return h.trackProcessSessionID(ctx, spec, gen)
+}
+
 func (h *Host) syncDiscoveredSessionID(ctx context.Context, gen *genHandle, emitOuter bool) {
 	if h.restarting.Load() {
 		return
 	}
 	h.stateMu.Lock()
-	alreadyHasID := h.sessionState.HarnessSessionID != ""
+	curID := h.sessionState.HarnessSessionID
 	spec := h.activeSpec
 	if gen == nil {
 		gen = h.curGen
 	}
 	h.stateMu.Unlock()
-	if alreadyHasID || spec == nil || !spec.HasHarnessDesc || gen == nil {
+	if spec == nil || !spec.HasHarnessDesc || gen == nil {
+		return
+	}
+
+	// PID-bound process tracking (e.g. agy's PID-matched CLI log) safely updates
+	// HarnessSessionID even when non-empty so in-session /resume switches stay synced.
+	if spec.HarnessDesc.Resume.HasProcessTracking() {
+		if tracked := h.trackProcessSessionID(ctx, spec, gen); tracked != "" {
+			if tracked == curID {
+				return
+			}
+			h.stateMu.Lock()
+			if h.restarting.Load() || h.curGen != gen || h.activeSpec != spec || h.sessionState.HarnessSessionID == tracked {
+				h.stateMu.Unlock()
+				return
+			}
+			h.sessionState.HarnessSessionID = tracked
+			h.sessionState.UpdatedAt = h.now().UTC()
+			st := h.sessionState.Clone()
+			h.stateMu.Unlock()
+
+			if h.cfg.SessionStore != nil && st.AideSessionID != "" {
+				_ = h.cfg.SessionStore.Save(st)
+			}
+			h.syncControlMeta()
+			if emitOuter && !h.outerDisconnected.Load() {
+				h.emitOuter7577(false)
+			}
+			return
+		}
+	}
+
+	if curID != "" {
 		return
 	}
 	if spec.HarnessDesc.Resume.CaptureMode != harness.CaptureDirScan &&
@@ -1706,7 +1756,7 @@ func (h *Host) ValidateRestart(ctx context.Context, cs *session.ChangeSet) error
 		csForPrep = &copyCS
 	}
 	if !switchingHarness {
-		if trackedID := readTrackedSessionID(h.cfg.RuntimeDir); trackedID != "" {
+		if trackedID := h.latestTrackedSessionID(ctx, prevSpec, prevGen); trackedID != "" {
 			prevState.HarnessSessionID = trackedID
 		}
 		if prevState.HarnessSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc {
@@ -1756,6 +1806,7 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 		return false
 	}
 
+	h.syncDiscoveredSessionID(ctx, nil, false)
 	insp, ierr := h.InspectControl(ctx)
 
 	modalCtx, cancel := context.WithCancel(ctx)

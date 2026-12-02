@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/session"
 )
 
@@ -154,6 +155,189 @@ func TestHost_SwitchPrepareSwitchSuccessFallbackAndCleanup(t *testing.T) {
 	cancelRun()
 	if cur != nil {
 		h.terminateGen(cur, 9)
+	}
+	select {
+	case runErr := <-doneCh:
+		_ = runErr
+	case <-time.After(3 * time.Second):
+		t.Fatal("host did not exit")
+	}
+}
+
+func TestHost_AgyProcessTrackingOverridesStaleIDOnRestartAndSwitch(t *testing.T) {
+	home := t.TempDir()
+	rtDir := t.TempDir()
+	logDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	agyDesc, ok := harness.Lookup("agy")
+	if !ok {
+		t.Fatal("agy descriptor missing")
+	}
+
+	const (
+		staleID   = "97a14e90-40d2-498d-84a2-53c04c759f7e"
+		resumedID = "f67e61ce-44ef-4afc-b55e-5f999bc16a27"
+		thirdID   = "d1c12a68-eb8c-4af1-8e82-165b5b4fabd2"
+	)
+
+	makeAgySpec := func(convToLog string, st session.State) *GenerationSpec {
+		logFile := filepath.Join(logDir, "cli-20261202_065500.log")
+		if convToLog == thirdID {
+			logFile = filepath.Join(logDir, "cli-20261202_065505.log")
+		}
+		script := "printf 'I1202 06:55:00.000000 1 server.go:2812] Starting language server process with pid %s\\nI1202 06:55:00.001000 1 conversation_manager.go:1282] Streaming conversation %s\\n' \"$$\" '" + convToLog + "' > '" + logFile + "'; sleep 30"
+		env := append(os.Environ(), "HOME="+home)
+		return &GenerationSpec{
+			Binary:         "/bin/sh",
+			Args:           []string{"/bin/sh", "-c", script},
+			Env:            env,
+			State:          st,
+			HarnessDesc:    agyDesc,
+			HasHarnessDesc: true,
+		}
+	}
+
+	var mu sync.Mutex
+	var gotRestartID string
+	var gotSwitchReq SwitchRequest
+
+	initState := session.State{
+		Version:          session.CurrentVersion,
+		AideSessionID:    "550e8400-e29b-41d4-a716-446655440021",
+		CWD:              home,
+		Profile:          "default",
+		Harness:          "agy",
+		HarnessSessionID: staleID,
+		NetworkMode:      "outbound",
+	}
+
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = inW.Close()
+	defer func() { _ = inR.Close() }()
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = outR.Close()
+		_ = outW.Close()
+	}()
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			if _, rerr := outR.Read(buf); rerr != nil {
+				return
+			}
+		}
+	}()
+
+	host, err := NewHost(Config{
+		OuterStdin:   inR,
+		OuterStdout:  outW,
+		Stderr:       &strings.Builder{},
+		IsTerminal:   func(int) bool { return false },
+		RuntimeDir:   rtDir,
+		HomeDir:      home,
+		GraceTimeout: 500 * time.Millisecond,
+		Initial:      makeAgySpec(resumedID, initState),
+		PrepareGeneration: func(_ context.Context, cand session.State, cs *session.ChangeSet, _ int) (*GenerationSpec, error) {
+			mu.Lock()
+			if cs == nil || cs.Harness == "" || cs.Harness == "agy" {
+				gotRestartID = cand.HarnessSessionID
+			}
+			mu.Unlock()
+			if cs != nil && cs.Harness == "claude" {
+				cand.Harness = "claude"
+				return &GenerationSpec{
+					Binary: "/bin/sh",
+					Args:   []string{"/bin/sh", "-c", "sleep 30"},
+					Env:    append(os.Environ(), "HOME="+home),
+					State:  cand,
+				}, nil
+			}
+			return makeAgySpec(thirdID, cand), nil
+		},
+		PrepareSwitch: func(_ context.Context, req SwitchRequest) (*GenerationSpec, string, error) {
+			mu.Lock()
+			gotSwitchReq = req
+			mu.Unlock()
+			return req.NextSpec, "", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewHost: %v", err)
+	}
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	ready := make(chan struct{})
+	host.cfg.OnReady = func(_ *Host) { close(ready) }
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- host.Run(runCtx)
+	}()
+	<-ready
+
+	// Wait briefly for Gen 1 shell to write its PID-matched cli-*.log.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, serr := os.Stat(filepath.Join(logDir, "cli-20261202_065500.log")); serr == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// 1. Same-harness restart must pick resumedID from PID log, overriding staleID.
+	if err := host.RequestRestart(context.Background(), &session.ChangeSet{
+		WithCaps: []string{"github"},
+		Quiet:    true,
+	}); err != nil {
+		t.Fatalf("same-harness restart failed: %v", err)
+	}
+	mu.Lock()
+	restartID := gotRestartID
+	mu.Unlock()
+	if restartID != resumedID {
+		t.Fatalf("same-harness restart HarnessSessionID = %q, want %q (stale %q was not overridden)", restartID, resumedID, staleID)
+	}
+
+	// Wait for Gen 2 shell to write its PID-matched log with thirdID.
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, serr := os.Stat(filepath.Join(logDir, "cli-20261202_065505.log")); serr == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// 2. Harness switch agy -> claude must pass thirdID (not resumedID) as SourceSessionID.
+	if err := host.RequestRestart(context.Background(), &session.ChangeSet{
+		Harness:      "claude",
+		TransferMode: "transfer",
+		Quiet:        true,
+	}); err != nil {
+		t.Fatalf("switch agy -> claude failed: %v", err)
+	}
+	mu.Lock()
+	swReq := gotSwitchReq
+	mu.Unlock()
+	if swReq.SourceSessionID != thirdID {
+		t.Fatalf("PrepareSwitch SourceSessionID = %q, want %q", swReq.SourceSessionID, thirdID)
+	}
+
+	host.stateMu.Lock()
+	cur := host.curGen
+	host.hostExiting = true
+	host.stateMu.Unlock()
+	cancelRun()
+	if cur != nil {
+		host.terminateGen(cur, 9)
 	}
 	select {
 	case runErr := <-doneCh:

@@ -415,12 +415,16 @@ func runHookSessionTrack(in io.Reader) error {
 		return nil
 	}
 	var payload struct {
-		SessionID string `json:"session_id"`
+		SessionID      string `json:"session_id"`
+		ConversationID string `json:"conversationId"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
 		return nil
 	}
 	sessionID := strings.TrimSpace(payload.SessionID)
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(payload.ConversationID)
+	}
 	if !isValidHookSessionID(sessionID) {
 		return nil
 	}

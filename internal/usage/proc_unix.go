@@ -26,3 +26,12 @@ func configureProcessGroup(cmd *exec.Cmd) {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 }
+
+// configureDetached starts cmd in a new session so a one-shot background
+// refresher outlives a quickly exited interactive TUI parent.
+func configureDetached(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+}

@@ -15,3 +15,5 @@ func configureProcessGroup(cmd *exec.Cmd) {
 	}
 	cmd.WaitDelay = cmdWaitDelay
 }
+
+func configureDetached(_ *exec.Cmd) {}

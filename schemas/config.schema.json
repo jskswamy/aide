@@ -32,6 +32,9 @@
     },
     "statusline": {
       "$ref": "#/$defs/StatuslineConfig"
+    },
+    "usage": {
+      "$ref": "#/$defs/UsageConfig"
     }
   },
   "$defs": {
@@ -272,6 +275,20 @@
         "value": {
           "type": "string",
           "description": "Rendered string when a flag-style module is active."
+        }
+      }
+    },
+    "UsageConfig": {
+      "type": "object",
+      "description": "Usage reporting and background cache refresh settings.",
+      "additionalProperties": false,
+      "properties": {
+        "refresh_interval": {
+          "description": "Background cache refresh interval (Go duration >= 30s, default 5m, or 0/\"off\" to disable).",
+          "anyOf": [
+            { "type": "string" },
+            { "const": 0 }
+          ]
         }
       }
     }

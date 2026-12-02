@@ -755,3 +755,34 @@ func TestValidateForWrite_ConfigDirNameValidation(t *testing.T) {
 		t.Fatalf("expected omitted config_dir_name when reverted to default, got:\n%s", raw)
 	}
 }
+
+func TestWriteConfigTo_PreservesUsageConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	cfg := &Config{
+		ProfileSchema: true,
+		Usage:         &UsageConfig{RefreshInterval: "10m"},
+	}
+	if err := WriteConfigTo(cfg, path); err != nil {
+		t.Fatalf("WriteConfigTo: %v", err)
+	}
+	reloaded, err := Load(dir, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if reloaded.Usage == nil || reloaded.Usage.RefreshInterval != "10m" {
+		t.Fatalf("reloaded.Usage = %#v, want RefreshInterval=10m", reloaded.Usage)
+	}
+}
+
+func TestWriteConfigTo_RejectsInvalidUsageConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	cfg := &Config{
+		ProfileSchema: true,
+		Usage:         &UsageConfig{RefreshInterval: "29s"},
+	}
+	if err := WriteConfigTo(cfg, path); err == nil {
+		t.Fatal("expected WriteConfigTo to reject usage.refresh_interval < 30s")
+	}
+}

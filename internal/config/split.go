@@ -84,6 +84,7 @@ type CoreConfig struct {
 	Preferences    *Preferences                    `yaml:"preferences,omitempty"`
 	Mux            map[string]MuxIntegrationConfig `yaml:"mux,omitempty"`
 	Statusline     *StatuslineConfig               `yaml:"statusline,omitempty"`
+	Usage          *UsageConfig                    `yaml:"usage,omitempty"`
 }
 
 func (c *Config) hasInlineSandbox() bool {
@@ -129,6 +130,7 @@ func (c *Config) extractCoreConfig() CoreConfig {
 		Preferences:    c.Preferences,
 		Mux:            c.Mux,
 		Statusline:     c.Statusline,
+		Usage:          c.Usage,
 	}
 }
 

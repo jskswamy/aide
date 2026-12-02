@@ -41,6 +41,7 @@ func TestJSONSchemaStructParity(t *testing.T) {
 		{name: "config/MuxKeyBindings", kind: schemas.KindConfig, defName: "MuxKeyBindings", goType: reflect.TypeFor[KeyBindings]()},
 		{name: "config/StatuslineConfig", kind: schemas.KindConfig, defName: "StatuslineConfig", goType: reflect.TypeFor[StatuslineConfig]()},
 		{name: "config/ModuleConfig", kind: schemas.KindConfig, defName: "ModuleConfig", goType: reflect.TypeFor[ModuleConfig]()},
+		{name: "config/UsageConfig", kind: schemas.KindConfig, defName: "UsageConfig", goType: reflect.TypeFor[UsageConfig]()},
 
 		// profile.schema.json (profiles/<name>.yaml uses EncodeProfileYAML key renames)
 		{
@@ -234,6 +235,7 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 			Preferences:    &Preferences{ShowInfo: &showInfo, InfoStyle: "compact", InfoDetail: "normal", Yolo: &yolo, Prefix: "ctrl+b", Bindings: &KeyBindings{Menu: "m", Reload: "r"}, TUIKey: "ctrl+]"},
 			Mux:            map[string]MuxIntegrationConfig{"rex": {Enabled: &enabled, Resume: &enabled, Actions: &enabled, Prefix: "ctrl+a>a", Keys: KeyBindings{Capabilities: "c"}}},
 			Statusline:     &StatuslineConfig{Order: []string{"sandbox", "network"}, Sandbox: &ModuleConfig{On: "on"}},
+			Usage:          &UsageConfig{RefreshInterval: "10m"},
 			Capabilities:   map[string]CapabilityDef{"custom": {Extends: "go", Ports: []int{22}}},
 			Sandboxes:      map[string]SandboxPolicy{"strict": {Network: &NetworkPolicy{Mode: "none"}, WritableExtra: []string{"/tmp"}}},
 			CustomGuards:   map[string]CustomGuard{"corp": {Paths: []string{"~/.corp"}}},
@@ -352,6 +354,16 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 			kind: schemas.KindConfig,
 			yaml: "mux:\n  rex:\n    enabled: true\n    resume: true\n    actions: true\n    prefix: ctrl+a>a\n    keys:\n      capabilities: c\n      reload: alt+cmd+r\n",
 		},
+		{
+			name: "config usage refresh_interval unquoted zero valid",
+			kind: schemas.KindConfig,
+			yaml: "usage:\n  refresh_interval: 0\n",
+		},
+		{
+			name: "config usage refresh_interval off valid",
+			kind: schemas.KindConfig,
+			yaml: "usage:\n  refresh_interval: off\n",
+		},
 	}
 	for _, tc := range positiveCases {
 		t.Run("valid/"+tc.name, func(t *testing.T) {
@@ -371,6 +383,11 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 			name: "config show_info wrong type string instead of bool",
 			kind: schemas.KindConfig,
 			yaml: "preferences:\n  show_info: \"yes\"\n",
+		},
+		{
+			name: "config usage refresh_interval bool disallowed",
+			kind: schemas.KindConfig,
+			yaml: "usage:\n  refresh_interval: true\n",
 		},
 		{
 			name: "config unknown root property",

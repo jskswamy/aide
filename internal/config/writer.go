@@ -191,6 +191,7 @@ func validateConfigStruct(cfg *Config, home, what string) error {
 		cfg.ValidateHooks,
 		cfg.ValidatePreferences,
 		cfg.ValidateMux,
+		cfg.ValidateUsage,
 	}
 	if home != "" {
 		checks = append(checks,

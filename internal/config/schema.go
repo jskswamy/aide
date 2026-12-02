@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -27,6 +28,7 @@ type Config struct {
 	Preferences    *Preferences                    `yaml:"preferences,omitempty"`
 	Mux            map[string]MuxIntegrationConfig `yaml:"mux,omitempty"`
 	Statusline     *StatuslineConfig               `yaml:"statusline,omitempty"`
+	Usage          *UsageConfig                    `yaml:"usage,omitempty"`
 
 	// --- Project override (populated by loader, not from YAML) ---
 	// Holds .aide.yaml data to be merged on top of the matched context at
@@ -1164,6 +1166,63 @@ func (c *Config) ValidatePreferences() error {
 		}
 	}
 	return nil
+}
+
+// DefaultUsageRefreshInterval is the default cadence for background usage cache refreshes.
+const (
+	DefaultUsageRefreshInterval = 5 * time.Minute
+	minUsageRefreshInterval     = 30 * time.Second
+)
+
+// UsageConfig holds usage reporting and background cache refresh settings.
+type UsageConfig struct {
+	RefreshInterval string `yaml:"refresh_interval,omitempty"`
+}
+
+func parseUsageRefreshInterval(raw string) (time.Duration, bool, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return DefaultUsageRefreshInterval, true, nil
+	}
+	if strings.EqualFold(s, "off") || s == "0" {
+		return 0, false, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, false, fmt.Errorf("invalid usage.refresh_interval %q: expected Go duration >= 30s, \"0\", or \"off\": %w", raw, err)
+	}
+	if d < 0 {
+		return 0, false, fmt.Errorf("invalid usage.refresh_interval %q: must not be negative", raw)
+	}
+	if d == 0 {
+		return 0, false, nil
+	}
+	if d < minUsageRefreshInterval {
+		return 0, false, fmt.Errorf("invalid usage.refresh_interval %q: must be at least %s (or \"0\"/\"off\" to disable)", raw, minUsageRefreshInterval)
+	}
+	return d, true, nil
+}
+
+// ValidateUsage validates global usage configuration.
+func (c *Config) ValidateUsage() error {
+	if c == nil || c.Usage == nil {
+		return nil
+	}
+	_, _, err := parseUsageRefreshInterval(c.Usage.RefreshInterval)
+	return err
+}
+
+// UsageRefreshInterval returns the configured background usage refresh cadence
+// and whether background refreshing is enabled. Never returns (0, true).
+func (c *Config) UsageRefreshInterval() (time.Duration, bool) {
+	if c == nil || c.Usage == nil {
+		return DefaultUsageRefreshInterval, true
+	}
+	d, enabled, err := parseUsageRefreshInterval(c.Usage.RefreshInterval)
+	if err != nil {
+		return DefaultUsageRefreshInterval, true
+	}
+	return d, enabled
 }
 
 func mergeKeyBindings(base, top *KeyBindings) *KeyBindings {

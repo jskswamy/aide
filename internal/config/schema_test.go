@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/schemas"
@@ -1653,5 +1654,71 @@ func TestResolvePreferences_ReloadKey(t *testing.T) {
 	}
 	if got := config.ResolvePreferences(nil, &config.Preferences{TUIKey: "CTRL+\\"}); got.ReloadKey != "" {
 		t.Errorf("ReloadKey when project tui_key=CTRL+\\ and reload_key unset = %q, want empty", got.ReloadKey)
+	}
+}
+
+func TestUsageConfig_UnmarshalAndValidate(t *testing.T) {
+	t.Parallel()
+
+	// Unset usage block defaults to 5m enabled.
+	var emptyCfg config.Config
+	if d, ok := emptyCfg.UsageRefreshInterval(); d != config.DefaultUsageRefreshInterval || !ok {
+		t.Fatalf("empty UsageRefreshInterval() = (%v, %v), want (%v, true)", d, ok, config.DefaultUsageRefreshInterval)
+	}
+	if err := emptyCfg.ValidateUsage(); err != nil {
+		t.Fatalf("empty ValidateUsage() unexpected error: %v", err)
+	}
+
+	validCases := []struct {
+		name        string
+		yaml        string
+		wantDur     time.Duration
+		wantEnabled bool
+	}{
+		{"empty string default", "usage:\n  refresh_interval: \"\"\n", 5 * time.Minute, true},
+		{"unquoted zero", "usage:\n  refresh_interval: 0\n", 0, false},
+		{"quoted zero", "usage:\n  refresh_interval: \"0\"\n", 0, false},
+		{"zero seconds", "usage:\n  refresh_interval: \"0s\"\n", 0, false},
+		{"zero minutes", "usage:\n  refresh_interval: \"0m\"\n", 0, false},
+		{"off lowercase", "usage:\n  refresh_interval: off\n", 0, false},
+		{"off mixed case and spaces", "usage:\n  refresh_interval: \"  OFF  \"\n", 0, false},
+		{"minimum 30s", "usage:\n  refresh_interval: 30s\n", 30 * time.Second, true},
+		{"ten minutes", "usage:\n  refresh_interval: 10m\n", 10 * time.Minute, true},
+		{"one hour", "usage:\n  refresh_interval: 1h\n", time.Hour, true},
+	}
+	for _, tc := range validCases {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			var cfg config.Config
+			if err := yaml.Unmarshal([]byte(tc.yaml), &cfg); err != nil {
+				t.Fatalf("yaml.Unmarshal: %v", err)
+			}
+			if err := cfg.ValidateUsage(); err != nil {
+				t.Fatalf("ValidateUsage() unexpected error: %v", err)
+			}
+			gotDur, gotEnabled := cfg.UsageRefreshInterval()
+			if gotDur != tc.wantDur || gotEnabled != tc.wantEnabled {
+				t.Errorf("UsageRefreshInterval() = (%v, %v), want (%v, %v)", gotDur, gotEnabled, tc.wantDur, tc.wantEnabled)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{"below minimum 29s", "29s"},
+		{"sub-second 500ms", "500ms"},
+		{"negative duration", "-5m"},
+		{"invalid string", "notaduration"},
+	}
+	for _, tc := range invalidCases {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := &config.Config{Usage: &config.UsageConfig{RefreshInterval: tc.raw}}
+			if err := cfg.ValidateUsage(); err == nil {
+				t.Errorf("ValidateUsage(%q) = nil, want error", tc.raw)
+			}
+		})
 	}
 }

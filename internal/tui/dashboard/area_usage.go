@@ -572,7 +572,7 @@ func ParseCCUsageSessionJSON(raw []byte) ([]UsageSession, error) {
 func fromUsageReport(r usage.Report, scope UsageScope) UsageReport {
 	out := UsageReport{
 		Scope:        scope,
-		ProfileName:  r.ProfileName,
+		ProfileName:  r.Scope.Profile,
 		TotalCostUSD: r.TotalCostUSD,
 		InputTokens:  r.InputTokens,
 		OutputTokens: r.OutputTokens,
@@ -583,7 +583,7 @@ func fromUsageReport(r usage.Report, scope UsageScope) UsageReport {
 	}
 	for _, d := range r.Days {
 		out.Days = append(out.Days, UsageDay{
-			Date:         d.Date,
+			Date:         d.Period,
 			Models:       d.Models,
 			InputTokens:  d.InputTokens,
 			OutputTokens: d.OutputTokens,

@@ -6,7 +6,7 @@ Amends: `2026-11-09-aide-usage-command-design.md` (Non-Goals, Anti-Goals)
 ## Problem
 
 `aide usage --profile work` shows Antigravity (`agy`) usage. So do the
-`firmus` and default profile reports, and the numbers are identical. The
+`personal` and default profile reports, and the numbers are identical. The
 same 10 days of `antigravity` rows appear in every profile.
 
 Observed on 2026-11-16 with ccusage 20.0.37 (`daily --json --by-agent`):
@@ -15,7 +15,7 @@ Observed on 2026-11-16 with ccusage 20.0.37 (`daily --json --by-agent`):
 | --- | --- | --- |
 | default profile | 10 | claude, opencode, pi, codex |
 | `--profile work` | 10 | claude, pi |
-| `--profile firmus` | 10 | claude, opencode, pi |
+| `--profile personal` | 10 | claude, opencode, pi |
 | `--all` | 10 | all |
 
 This breaks the usage spec's anti-goal: *"Failure is acceptable;
@@ -109,7 +109,7 @@ With ccusage 20.0.37 on this machine:
   `ANTIGRAVITY_DATA_DIR` set to a missing path. It returned 0 rows again
   with `/dev/null/aide-unscoped`, and the exit code was 0.
 * The unified `ccusage daily --by-agent` report with that variable set
-  listed claude, codex, omp, opencode, pi, pi-firmus and pi-work, with
+  listed claude, codex, omp, opencode, pi, pi-personal and pi-work, with
   no antigravity. So a missing dir does not fall back to the global dir.
 
 ## Testing

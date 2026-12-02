@@ -49,7 +49,8 @@ func discoverPathHarnesses() []string {
 // the git root (or filesystem root).
 //
 // configDir: typically Dir() ($XDG_CONFIG_HOME/aide/)
-// projectDir: typically the current working directory or a subdirectory
+// projectDir: typically the current working directory or a subdirectory;
+// empty string skips project config discovery.
 //
 // If the global config file does not exist, an empty Config is returned
 // with no error. If it exists but contains invalid YAML, an error is returned.
@@ -57,6 +58,17 @@ func discoverPathHarnesses() []string {
 // The returned Config has its ProjectOverride populated if a .aide.yaml
 // was found during the directory walk.
 func Load(configDir, projectDir string) (*Config, error) {
+	return load(configDir, projectDir, false)
+}
+
+// LoadQuiet behaves like Load without emitting stderr warnings or mutating
+// process-global custom guard registrations, making it safe for background
+// goroutines inside raw-mode PTY supervisors and non-interactive cache workers.
+func LoadQuiet(configDir, projectDir string) (*Config, error) {
+	return load(configDir, projectDir, true)
+}
+
+func load(configDir, projectDir string, quiet bool) (*Config, error) {
 	globalPath := filepath.Join(configDir, "config.yaml")
 	var (
 		cfg           *Config
@@ -103,8 +115,10 @@ func Load(configDir, projectDir string) (*Config, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	cfg.translateLegacyGateways()
-	cfg.warnStaleGatewayChoices()
-	cfg.warnKeylessGateways()
+	if !quiet {
+		cfg.warnStaleGatewayChoices()
+		cfg.warnKeylessGateways()
+	}
 	if err := cfg.ValidatePlugins(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -117,8 +131,13 @@ func Load(configDir, projectDir string) (*Config, error) {
 	if err := cfg.ValidateMux(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	if err := registerCustomGuards(cfg); err != nil {
+	if err := cfg.ValidateUsage(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
+	}
+	if !quiet {
+		if err := registerCustomGuards(cfg); err != nil {
+			return nil, fmt.Errorf("config: %w", err)
+		}
 	}
 
 	return cfg, nil
@@ -154,6 +173,9 @@ func parseProjectOverride(path string, data []byte) (*ProjectOverride, error) {
 // layer is checked structurally (it may name a profile, never define
 // one) before any trust decision.
 func (c *Config) loadProjectConfig(projectDir string) error {
+	if projectDir == "" {
+		return nil
+	}
 	d := DiscoverProject(projectDir)
 	c.ProjectConfigErr = d.Err
 	if d.Warning != "" {

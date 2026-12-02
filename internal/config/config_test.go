@@ -1,10 +1,13 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
 
 func TestLoad_FullConfig(t *testing.T) {
@@ -458,5 +461,91 @@ mux:
 		if _, err := Load(configDir, projectDir); err == nil {
 			t.Errorf("expected Load error for:\n%s", badYAML)
 		}
+	}
+}
+
+func TestLoad_ValidatesUsageConfig(t *testing.T) {
+	configDir := t.TempDir()
+	for _, validYAML := range []string{
+		"usage:\n  refresh_interval: 5m\n",
+		"usage:\n  refresh_interval: off\n",
+		"usage:\n  refresh_interval: 0\n",
+	} {
+		if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(validYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(configDir, ""); err != nil {
+			t.Errorf("Load(%q) unexpected error: %v", validYAML, err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte("usage:\n  refresh_interval: 15s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(configDir, ""); err == nil {
+		t.Fatal("expected Load to reject usage.refresh_interval: 15s")
+	}
+}
+
+func TestLoadQuiet_SkipsStderrGuardsAndEmptyProjectDir(t *testing.T) {
+	t.Cleanup(func() { _ = guards.SetCustomGuards(nil) })
+	if err := guards.SetCustomGuards(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	configDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte("usage:\n  refresh_interval: 10m\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Remote keyless gateway triggers warnKeylessGateways under Load.
+	profileYAML := `agent: claude
+config_dir_name: work
+gateways:
+  remote-keyless:
+    base_url: https://example.com
+    harnesses: [claude]
+`
+	if err := os.WriteFile(filepath.Join(configDir, "profiles", "work.yaml"), []byte(profileYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sandboxYAML := `custom_guards:
+  quiet-audit-logs:
+    type: default
+    paths: ["~/.config/quiet-audit"]
+`
+	if err := os.WriteFile(filepath.Join(configDir, "sandbox.yaml"), []byte(sandboxYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Put a malformed .aide.yaml in CWD; LoadQuiet(configDir, "") must ignore it.
+	badCWD := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badCWD, ProjectConfigFileName), []byte(":::not valid yaml[[["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(badCWD)
+
+	var warnBuf bytes.Buffer
+	prevWarn := loadWarnings
+	loadWarnings = &warnBuf
+	t.Cleanup(func() { loadWarnings = prevWarn })
+
+	cfg, err := LoadQuiet(configDir, "")
+	if err != nil {
+		t.Fatalf("LoadQuiet(configDir, \"\") unexpected error: %v", err)
+	}
+	if cfg.Usage == nil || cfg.Usage.RefreshInterval != "10m" {
+		t.Fatalf("cfg.Usage = %#v, want RefreshInterval=10m", cfg.Usage)
+	}
+	if cfg.ProjectOverride != nil {
+		t.Fatalf("cfg.ProjectOverride = %#v, want nil when projectDir is empty", cfg.ProjectOverride)
+	}
+	if warnBuf.Len() != 0 {
+		t.Errorf("LoadQuiet wrote warnings to stderr: %q", warnBuf.String())
+	}
+	if _, ok := guards.GuardByName("quiet-audit-logs"); ok {
+		t.Errorf("LoadQuiet mutated global guard registry with quiet-audit-logs")
 	}
 }

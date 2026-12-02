@@ -8,7 +8,7 @@ database. The user installs rtk's agent hook (`rtk hook claude` in the
 agent's settings, set up outside aide, for example by Skillshare); aide
 launches the agent, and the hook runs inside aide's sandbox.
 
-Under aide every profile (default, work, firmus, ...) writes to the
+Under aide every profile (default, work, personal, ...) writes to the
 same database, so `rtk gain` shows one mixed number. Required: the
 savings of each profile, and the combined savings across all of them.
 

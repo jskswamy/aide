@@ -273,6 +273,11 @@ func GenerateDefaultAgeKey(targetPath string) (AgeRecipient, error) {
 	if targetPath == "" {
 		targetPath = defaultKeyPath()
 	}
+	if info, lerr := os.Lstat(targetPath); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		if _, serr := os.Stat(targetPath); errors.Is(serr, os.ErrNotExist) {
+			return AgeRecipient{}, fmt.Errorf("age key path %s is a dangling symlink; create its target or remove the link first", targetPath)
+		}
+	}
 	id, err := age.GenerateX25519Identity()
 	if err != nil {
 		return AgeRecipient{}, fmt.Errorf("generating age identity: %w", err)

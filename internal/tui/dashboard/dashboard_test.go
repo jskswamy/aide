@@ -17,7 +17,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
-	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/usage"
@@ -363,9 +362,6 @@ func TestDashboardReloadsStateAfterOnboardingApply(t *testing.T) {
 	}
 	deps.DiscoverRecipients = func() ([]secrets.AgeRecipient, error) {
 		return []secrets.AgeRecipient{{PublicKey: id.Recipient().String(), Source: keyPath}}, nil
-	}
-	deps.SyncGateway = func(_ context.Context, _ gateway.SyncOptions) (*gateway.SyncResult, error) {
-		return &gateway.SyncResult{}, nil
 	}
 	deps.LoadDoctor = func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
 		docCalls++

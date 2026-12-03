@@ -253,14 +253,35 @@ func checkAllowedKeys(doc *yaml.Node, allowed []string, path string) error {
 // HasConfigFiles reports whether configDir contains any aide config YAML file
 // (config.yaml, sandbox.yaml, provisioning.yaml, or profiles/*.yaml).
 // Top-level files are probed via os.Lstat so broken symlinks are still
-// detected rather than treated as an uninitialized directory.
+// detected, and an unreadable profiles/ directory fails closed (returns true)
+// so callers never treat it as an uninitialized directory.
 func HasConfigFiles(configDir string) bool {
+	rels, err := enumerateConfigFiles(configDir)
+	return err != nil || len(rels) > 0
+}
+
+// enumerateConfigFiles lists relative paths of active config YAML files under
+// configDir (config.yaml, sandbox.yaml, provisioning.yaml, and profiles/*.yaml).
+// Non-NotExist errors (e.g., unreadable profiles/ directory) are returned
+// explicitly so BackupConfigDir and HasConfigFiles never silently skip profiles.
+func enumerateConfigFiles(configDir string) ([]string, error) {
+	var rels []string
 	for _, name := range []string{"config.yaml", "sandbox.yaml", "provisioning.yaml"} {
-		if _, err := os.Lstat(filepath.Join(configDir, name)); err == nil {
-			return true
+		_, err := os.Lstat(filepath.Join(configDir, name))
+		if err == nil {
+			rels = append(rels, name)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("stat %s: %w", filepath.Join(configDir, name), err)
 		}
 	}
-	return len(SplitRelativePaths(configDir)) > 0
+	pFiles, err := listProfileFilesChecked(configDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, pFile := range pFiles {
+		rels = append(rels, "profiles/"+filepath.Base(pFile))
+	}
+	return rels, nil
 }
 
 // SplitRelativePaths returns the relative paths (using forward slashes) of
@@ -283,10 +304,18 @@ func SplitRelativePaths(configDir string) []string {
 // listProfileFiles returns sorted absolute paths of active *.yaml profile files
 // inside configDir/profiles, skipping hidden files (.*) and backups (*.bak*).
 func listProfileFiles(configDir string) []string {
+	out, _ := listProfileFilesChecked(configDir)
+	return out
+}
+
+func listProfileFilesChecked(configDir string) ([]string, error) {
 	profDir := filepath.Join(configDir, "profiles")
 	entries, err := os.ReadDir(profDir)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading profiles directory %s: %w", profDir, err)
 	}
 	var out []string
 	for _, e := range entries {
@@ -300,5 +329,5 @@ func listProfileFiles(configDir string) []string {
 		out = append(out, filepath.Join(profDir, name))
 	}
 	slices.Sort(out)
-	return out
+	return out, nil
 }

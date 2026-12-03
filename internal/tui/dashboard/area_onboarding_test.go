@@ -1,16 +1,17 @@
 package dashboard_test
 
 import (
-	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"filippo.io/age"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/usageview"
@@ -66,7 +67,6 @@ func TestOnboardingWizardFullFlowWithEncryptedGatewayAndProjectTrust(t *testing.
 		t.Fatal(err)
 	}
 
-	var syncCalled bool
 	deps := testStubDeps()
 	deps.DiscoverAgeKey = func() (*secrets.AgeIdentity, error) {
 		return &secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: keyPath}, nil
@@ -76,13 +76,6 @@ func TestOnboardingWizardFullFlowWithEncryptedGatewayAndProjectTrust(t *testing.
 	}
 	deps.GenerateAgeKey = func(_ string) (secrets.AgeRecipient, error) {
 		return secrets.AgeRecipient{PublicKey: id.Recipient().String(), Source: keyPath}, nil
-	}
-	deps.SyncGateway = func(_ context.Context, opts gateway.SyncOptions) (*gateway.SyncResult, error) {
-		syncCalled = true
-		if opts.Token != "sk-ant-test-secret" {
-			t.Errorf("SyncGateway token = %q, want sk-ant-test-secret", opts.Token)
-		}
-		return &gateway.SyncResult{}, nil
 	}
 
 	var cur tea.Model = dashboard.NewModel(dashboard.Config{
@@ -122,7 +115,7 @@ func TestOnboardingWizardFullFlowWithEncryptedGatewayAndProjectTrust(t *testing.
 		t.Fatalf("expected Step 4 Review & Write, got:\n%s", cur.View())
 	}
 
-	// Apply ('a') — must NOT create/trust .aide.yaml and must NOT invoke SyncGateway.
+	// Apply ('a') — must NOT create/trust .aide.yaml.
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
 	var applyCmd tea.Cmd
 	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
@@ -130,9 +123,6 @@ func TestOnboardingWizardFullFlowWithEncryptedGatewayAndProjectTrust(t *testing.
 
 	if !strings.Contains(cur.View(), "Onboarding complete!") {
 		t.Fatalf("expected completion view, got:\n%s", cur.View())
-	}
-	if syncCalled {
-		t.Error("expected SyncGateway NOT called during onboarding apply (no undisclosed network call)")
 	}
 
 	// Verify config.yaml has NO plaintext secret and loads cleanly.
@@ -418,9 +408,6 @@ func TestOnboardingHumanFirstRecipientLabelAndFullID(t *testing.T) {
 			{PublicKey: pub2, Source: "keys.txt", Label: ""},
 		}, nil
 	}
-	deps.SyncGateway = func(_ context.Context, _ gateway.SyncOptions) (*gateway.SyncResult, error) {
-		return &gateway.SyncResult{}, nil
-	}
 
 	var cur tea.Model = dashboard.NewModel(dashboard.Config{
 		ConfigDir:   configDir,
@@ -471,5 +458,55 @@ func TestOnboardingHumanFirstRecipientLabelAndFullID(t *testing.T) {
 	}
 	if dec["anthropic_token"] != "sk-ant-label-test" {
 		t.Fatalf("decrypted token = %q, want sk-ant-label-test", dec["anthropic_token"])
+	}
+}
+
+func TestOnboardingApplyMakesZeroOutboundHTTPRequests(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, ".config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	configDir := filepath.Join(xdgConfig, "aide")
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:   configDir,
+		CWD:         home,
+		HomeDir:     home,
+		Cols:        100,
+		Rows:        28,
+		InitialArea: dashboard.AreaOnboarding,
+		Deps:        testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	// Step 1 -> Step 2 -> Step 3 -> select custom gateway pointing at local httptest server.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	cur = sendRunes(t, cur, "custom")
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur = sendRunes(t, cur, "local-gw")
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyTab})
+	cur = sendRunes(t, cur, srv.URL)
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	// Keyless loopback: submit empty secret to advance to Review & Write.
+	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	var applyCmd tea.Cmd
+	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur = runModelCmd(t, cur, applyCmd)
+	if !strings.Contains(cur.View(), "Onboarding complete!") {
+		t.Fatalf("expected completion view, got:\n%s", cur.View())
+	}
+	if got := hits.Load(); got != 0 {
+		t.Fatalf("expected 0 outbound HTTP requests during onboarding Apply, got %d", got)
 	}
 }

@@ -226,4 +226,33 @@ func TestBackupConfigDir(t *testing.T) {
 			t.Fatal("expected no backups dir created when configDir is read-only")
 		}
 	})
+
+	t.Run("unreadable profiles dir fails closed in HasConfigFiles and BackupConfigDir", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("chmod 0o300 test not applicable")
+		}
+		configDir := t.TempDir()
+		stateDir := t.TempDir()
+		profDir := filepath.Join(configDir, "profiles")
+		if err := os.MkdirAll(profDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(profDir, "default.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(profDir, 0o300); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(profDir, 0o700) })
+
+		if !HasConfigFiles(configDir) {
+			t.Fatal("HasConfigFiles must fail closed (true) when profiles/ is unreadable")
+		}
+		if _, _, err := BackupConfigDir(configDir, stateDir, fixedNow); err == nil {
+			t.Fatal("BackupConfigDir must fail when profiles/ cannot be listed")
+		}
+		if _, statErr := os.Stat(filepath.Join(stateDir, "backups")); !os.IsNotExist(statErr) {
+			t.Fatal("expected no backups dir created when profiles/ listing fails")
+		}
+	})
 }

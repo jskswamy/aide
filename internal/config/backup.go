@@ -29,7 +29,10 @@ func BackupConfigDir(configDir, stateDir string, now time.Time) (backupDir strin
 		return "", nil, fmt.Errorf("stat config dir %s: %w", configDir, err)
 	}
 
-	rels := enumerateBackupFiles(configDir)
+	rels, err := enumerateConfigFiles(configDir)
+	if err != nil {
+		return "", nil, err
+	}
 	if len(rels) == 0 {
 		return "", nil, nil
 	}
@@ -78,19 +81,6 @@ func BackupConfigDir(configDir, stateDir string, now time.Time) (backupDir strin
 	}
 
 	return createdDir, backedUp, nil
-}
-
-func enumerateBackupFiles(configDir string) []string {
-	var rels []string
-	for _, name := range []string{"config.yaml", "sandbox.yaml", "provisioning.yaml"} {
-		if _, err := os.Lstat(filepath.Join(configDir, name)); err == nil {
-			rels = append(rels, name)
-		}
-	}
-	for _, pFile := range listProfileFiles(configDir) {
-		rels = append(rels, "profiles/"+filepath.Base(pFile))
-	}
-	return rels
 }
 
 func allocateBackupDir(backupsRoot, ts string) (string, error) {

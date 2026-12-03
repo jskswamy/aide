@@ -799,3 +799,31 @@ func TestResolveRecipient(t *testing.T) {
 		}
 	})
 }
+
+func TestGenerateDefaultAgeKey_RejectsDanglingSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require elevated privileges on windows")
+	}
+	dir := t.TempDir()
+	missingTarget := filepath.Join(dir, "missing-keys.txt")
+	link := filepath.Join(dir, "keys.txt")
+	if err := os.Symlink(missingTarget, link); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := GenerateDefaultAgeKey(link)
+	if err == nil {
+		t.Fatal("expected GenerateDefaultAgeKey to reject dangling symlink")
+	}
+	if !strings.Contains(err.Error(), "dangling symlink") {
+		t.Errorf("expected error mentioning dangling symlink, got: %v", err)
+	}
+	// Verify the symlink itself was not replaced by a regular file.
+	info, lerr := os.Lstat(link)
+	if lerr != nil {
+		t.Fatalf("lstat link: %v", lerr)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("dangling symlink was replaced with a regular file")
+	}
+}

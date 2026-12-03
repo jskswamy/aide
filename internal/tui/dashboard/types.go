@@ -9,7 +9,6 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
-	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui"
@@ -85,7 +84,6 @@ type Deps struct {
 	DiscoverRecipients func() ([]secrets.AgeRecipient, error)
 	GenerateAgeKey     func(targetPath string) (secrets.AgeRecipient, error)
 	ScanAgents         func() []string
-	SyncGateway        func(ctx context.Context, opts gateway.SyncOptions) (*gateway.SyncResult, error)
 
 	// Area 4: Provisioning & Doctor
 	LoadProvisionPlan func(ctx context.Context, cwd, configDir, homeDir, profile string, forceSecrets bool) (ProvisionSnapshot, error)

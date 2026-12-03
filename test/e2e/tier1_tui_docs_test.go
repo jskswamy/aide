@@ -1403,12 +1403,23 @@ func TestTier1_F33_ExistingNonUIAideInitAndForcePreserved(t *testing.T) {
 		t.Fatalf("missing profiles/default.yaml after aide init: %v", err)
 	}
 
-	_, stderr2, code2 := env.runAideStdin(t, env.Root, "\nn\n", "init", "--force")
+	stdout2, stderr2, code2 := env.runAideStdin(t, env.Root, "\nn\n", "init", "--force")
 	if code2 != 0 {
 		t.Fatalf("non-UI aide init --force failed (%d): %s", code2, stderr2)
 	}
-	if _, err := os.Stat(cfgPath + ".bak"); err != nil {
-		t.Errorf("missing config.yaml.bak after aide init --force: %v", err)
+	if _, err := os.Stat(cfgPath + ".bak"); !os.IsNotExist(err) {
+		t.Errorf("must not write config.yaml.bak inside configDir")
+	}
+	backupsDir := filepath.Join(env.stateDir(), "backups")
+	entries, err := os.ReadDir(backupsDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 backup directory in %s after aide init --force, got err=%v len=%d\nstdout:\n%s", backupsDir, err, len(entries), stdout2)
+	}
+	bdir := filepath.Join(backupsDir, entries[0].Name())
+	for _, rel := range []string{"config.yaml", filepath.Join("profiles", "default.yaml")} {
+		if _, err := os.Stat(filepath.Join(bdir, rel)); err != nil {
+			t.Errorf("missing %s in full backup %s: %v", rel, bdir, err)
+		}
 	}
 }
 

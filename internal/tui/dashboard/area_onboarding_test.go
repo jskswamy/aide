@@ -12,7 +12,6 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/secrets"
-	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/usageview"
 )
@@ -123,7 +122,7 @@ func TestOnboardingWizardFullFlowWithEncryptedGatewayAndProjectTrust(t *testing.
 		t.Fatalf("expected Step 4 Review & Write, got:\n%s", cur.View())
 	}
 
-	// Toggle .aide.yaml initialization ('p') and apply ('a').
+	// Apply ('a') — must NOT create/trust .aide.yaml and must NOT invoke SyncGateway.
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
 	var applyCmd tea.Cmd
 	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
@@ -132,8 +131,8 @@ func TestOnboardingWizardFullFlowWithEncryptedGatewayAndProjectTrust(t *testing.
 	if !strings.Contains(cur.View(), "Onboarding complete!") {
 		t.Fatalf("expected completion view, got:\n%s", cur.View())
 	}
-	if !syncCalled {
-		t.Error("expected SyncGateway called during onboarding apply")
+	if syncCalled {
+		t.Error("expected SyncGateway NOT called during onboarding apply (no undisclosed network call)")
 	}
 
 	// Verify config.yaml has NO plaintext secret and loads cleanly.
@@ -156,14 +155,10 @@ func TestOnboardingWizardFullFlowWithEncryptedGatewayAndProjectTrust(t *testing.
 		t.Fatalf("decrypted anthropic_token = %q, want sk-ant-test-secret", dec["anthropic_token"])
 	}
 
-	// Verify .aide.yaml created and trusted.
+	// Verify .aide.yaml was NOT created or auto-trusted during global onboarding.
 	poPath := filepath.Join(projectDir, ".aide.yaml")
-	poBytes, err := os.ReadFile(poPath)
-	if err != nil {
-		t.Fatalf("read .aide.yaml: %v", err)
-	}
-	if trust.DefaultStore().Check(poPath, poBytes) != trust.Trusted {
-		t.Fatalf("expected created .aide.yaml to be trusted")
+	if _, err := os.Stat(poPath); !os.IsNotExist(err) {
+		t.Fatalf("expected .aide.yaml NOT to be created during onboarding, stat err=%v", err)
 	}
 
 	loaded, err := config.Load(configDir, projectDir)
@@ -177,13 +172,23 @@ func TestOnboardingWizardFullFlowWithEncryptedGatewayAndProjectTrust(t *testing.
 
 func TestOnboardingExistingConfigOverwriteGuardAndForce(t *testing.T) {
 	home := t.TempDir()
+	stateDir := filepath.Join(home, ".local", "state", "aide")
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	configDir := filepath.Join(home, ".config", "aide")
 	writeTestConfig(t, configDir)
+	// Also seed a non-default profile and sandbox.yaml to verify full-directory backup.
+	if err := os.WriteFile(filepath.Join(configDir, "sandbox.yaml"), []byte("never_allow: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "profiles", "extra.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	var cur tea.Model = dashboard.NewModel(dashboard.Config{
 		ConfigDir:   configDir,
+		StateDir:    stateDir,
 		CWD:         home,
 		HomeDir:     home,
 		Cols:        100,
@@ -191,6 +196,11 @@ func TestOnboardingExistingConfigOverwriteGuardAndForce(t *testing.T) {
 		InitialArea: dashboard.AreaOnboarding,
 		Deps:        testStubDeps(),
 	})
+
+	// Non-destructive banner should be shown immediately on re-entry.
+	if !strings.Contains(cur.View(), "destructive reset disabled") {
+		t.Fatalf("expected non-destructive warning banner on re-entry, got:\n%s", cur.View())
+	}
 
 	// Advance Step 1 -> Step 2 -> Step 3 -> Skip to Step 4.
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -202,19 +212,29 @@ func TestOnboardingExistingConfigOverwriteGuardAndForce(t *testing.T) {
 	if cmd != nil {
 		cur = runModelCmd(t, cur, cmd)
 	}
-	if !strings.Contains(cur.View(), "already exists") {
+	if !strings.Contains(cur.View(), "destructive reset disabled") {
 		t.Fatalf("expected overwrite guard error, got:\n%s", cur.View())
 	}
 
-	// Toggle force ('f') and apply ('a') creates .bak and succeeds.
+	// Toggle force ('f') and apply ('a') creates full-directory backup in stateDir/backups and succeeds.
 	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
 	cur, applyCmd := cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 	cur = runModelCmd(t, cur, applyCmd)
 	if !strings.Contains(cur.View(), "Onboarding complete!") {
 		t.Fatalf("expected completion with force overwrite, got:\n%s", cur.View())
 	}
-	if _, err := os.Stat(filepath.Join(configDir, "config.yaml.bak")); err != nil {
-		t.Fatalf("expected config.yaml.bak created: %v", err)
+	if _, err := os.Stat(filepath.Join(configDir, "config.yaml.bak")); !os.IsNotExist(err) {
+		t.Fatalf("must not write config.yaml.bak inside configDir")
+	}
+	backups, err := os.ReadDir(filepath.Join(stateDir, "backups"))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected 1 backup directory in %s/backups, got err=%v len=%d", stateDir, err, len(backups))
+	}
+	bdir := filepath.Join(stateDir, "backups", backups[0].Name())
+	for _, rel := range []string{"config.yaml", "sandbox.yaml", "profiles/extra.yaml"} {
+		if _, err := os.Stat(filepath.Join(bdir, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("expected %s in full backup %s: %v", rel, bdir, err)
+		}
 	}
 }
 

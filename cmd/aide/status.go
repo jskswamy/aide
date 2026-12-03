@@ -12,19 +12,20 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/consent"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/display"
-	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
+	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/ui"
 	"github.com/spf13/cobra"
@@ -44,22 +45,23 @@ func initCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			configPath := config.FilePath()
+			configDir := config.Dir()
+			homeDir, _ := os.UserHomeDir()
+			stateDir := statedir.Dir(homeDir)
 
-			// Check existing config
-			if _, err := os.Stat(configPath); err == nil {
-				if !force {
-					return fmt.Errorf("config already exists: %s\nUse --force to overwrite (creates .bak backup)", configPath)
+			// Check existing config across all split files (not just config.yaml).
+			hasExisting := config.HasConfigFiles(configDir)
+			if hasExisting && !force {
+				cwd, _ := os.Getwd()
+				if loaded, loadErr := config.Load(configDir, cwd); loadErr == nil {
+					if loaded.LegacyMonolithic {
+						return fmt.Errorf("existing config uses legacy single-file layout in %s\nRun 'aide config migrate --write' to migrate, or use --force to back up and overwrite", configDir)
+					}
+					if loaded.NeedsGatewayMigration {
+						return fmt.Errorf("existing config needs gateway migration in %s\nRun 'aide config migrate --write' to migrate, or use --force to back up and overwrite", configDir)
+					}
 				}
-				// Backup existing config
-				bakPath := configPath + ".bak"
-				data, err := os.ReadFile(configPath)
-				if err != nil {
-					return fmt.Errorf("reading existing config for backup: %w", err)
-				}
-				if err := fsutil.AtomicWrite(bakPath, data); err != nil {
-					return fmt.Errorf("writing backup: %w", err)
-				}
-				fmt.Fprintf(out, "Backed up existing config to %s\n\n", bakPath)
+				return fmt.Errorf("config already exists in %s\nUse --force to overwrite (creates full backup in %s)", configDir, filepath.Join(stateDir, "backups"))
 			}
 
 			fmt.Fprintln(out, "Welcome to aide! Let's set up your configuration.")
@@ -149,9 +151,20 @@ func initCmd() *cobra.Command {
 			}
 
 			// Ensure config directory exists
-			configDir := config.Dir()
 			if err := os.MkdirAll(configDir, 0o750); err != nil {
 				return fmt.Errorf("creating config directory: %w", err)
+			}
+
+			// Defer full-directory backup until after all prompts succeed.
+			if force && hasExisting {
+				backupDir, backedUp, err := config.BackupConfigDir(configDir, stateDir, time.Now())
+				if err != nil {
+					return fmt.Errorf("backing up existing config: %w", err)
+				}
+				if len(backedUp) > 0 {
+					fmt.Fprintf(out, "\nBacked up %d config file(s) to %s\n", len(backedUp), backupDir)
+					fmt.Fprintf(out, "To restore: cp -R %q %q\n", backupDir+"/.", configDir+"/")
+				}
 			}
 
 			defaultCtx := config.Context{Agent: agentName}
@@ -194,7 +207,7 @@ func initCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&force, "force", false, "Overwrite existing config (creates .bak backup)")
+	cmd.Flags().BoolVar(&force, "force", false, "Overwrite existing config (creates full backup in state directory)")
 	cmd.Flags().BoolVar(&useUI, "ui", false, "Launch the interactive onboarding wizard TUI")
 
 	return cmd

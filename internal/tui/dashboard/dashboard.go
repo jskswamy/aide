@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -46,8 +45,7 @@ func newDashboardState(cfg Config) *dashboardState {
 }
 
 func (s *dashboardState) reload() {
-	_, statErr := os.Stat(s.configPath)
-	s.configExists = statErr == nil
+	s.configExists = config.HasConfigFiles(s.configDir)
 
 	loaded, err := config.Load(s.configDir, s.cwd)
 	if err != nil {

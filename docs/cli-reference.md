@@ -467,14 +467,17 @@ aide init [--force] [--ui]
 ```
 
 Creates an initial config file. Detects agents on PATH and prompts for the
-primary agent. Optionally sets up a secrets file. With `--force`, backs up the
-existing config to `<path>.bak` before overwriting. With `--ui`, opens the
+primary agent. Optionally sets up a secrets file. With `--force`, backs up all
+existing split config YAML files (`config.yaml`, `sandbox.yaml`,
+`provisioning.yaml`, `profiles/*.yaml`) to
+`$XDG_STATE_HOME/aide/backups/<UTC-timestamp>/` (leaving `secrets/` untouched)
+after prompts complete and before overwriting. With `--ui`, opens the
 interactive onboarding wizard in the Standalone Configuration Dashboard
 (requires a TTY on stdin and stdout).
 
 | Flag | Description |
 |------|-------------|
-| `--force` | Overwrite existing config, creating a .bak backup |
+| `--force` | Overwrite existing config (creates full backup in state directory) |
 | `--ui` | Launch the interactive onboarding wizard TUI |
 
 ```

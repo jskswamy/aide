@@ -1,7 +1,6 @@
 package dashboard
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,13 +13,10 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/secrets"
-	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
 )
 
@@ -72,7 +68,6 @@ type OnboardingModel struct {
 	gwSecretValue string
 	gwConfigured  bool
 
-	initProject    bool
 	forceOverwrite bool
 	applying       bool
 	applyResult    string
@@ -101,9 +96,6 @@ func NewOnboardingModel(state *dashboardState, deps Deps, theme tui.Theme) Onboa
 	}
 	if deps.ScanAgents == nil {
 		deps.ScanAgents = defaultScanAgents
-	}
-	if deps.SyncGateway == nil {
-		deps.SyncGateway = gateway.Sync
 	}
 
 	si := textinput.New()
@@ -685,10 +677,6 @@ func (m OnboardingModel) updateStepReview(km tea.KeyMsg) (OnboardingModel, tea.C
 		case "b":
 			m.step = onboardStepGateway
 			return m, nil
-		case "p":
-			m.initProject = !m.initProject
-			m.refreshDiff()
-			return m, nil
 		case "f":
 			m.forceOverwrite = !m.forceOverwrite
 			m.errMsg = ""
@@ -874,10 +862,10 @@ func (m *OnboardingModel) refreshDiff() {
 	cfgPath := homepath.Tilde(m.state.configPath, m.state.homeDir)
 	if m.state.configExists {
 		kind := tui.DiffWarning
-		detail := "exists — press f to enable .bak overwrite"
+		detail := "exists — press f to allow full-directory backup & reset"
 		if m.forceOverwrite {
 			kind = tui.DiffModified
-			detail = "overwrite with .bak backup"
+			detail = "full-directory backup & reset"
 		}
 		lines = append(lines, tui.DiffLine{Kind: kind, Section: "config", Label: cfgPath, Detail: detail})
 	} else {
@@ -903,13 +891,6 @@ func (m *OnboardingModel) refreshDiff() {
 		}
 		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "gateway", Label: m.gwName, Detail: detail})
 	}
-	if m.initProject {
-		target, err := config.ProjectConfigWriteTarget(m.state.cwd, false)
-		if err != nil {
-			target = filepath.Join(m.state.cwd, config.ProjectConfigFileName)
-		}
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "project", Label: homepath.Tilde(target, m.state.homeDir), Detail: "profile: default + trust"})
-	}
 	m.diffView.SetLines(lines)
 }
 
@@ -924,8 +905,8 @@ func (m OnboardingModel) applyOnboarding() (OnboardingModel, tea.Cmd) {
 			return m, nil
 		}
 	}
-	if _, err := os.Stat(m.state.configPath); err == nil && !m.forceOverwrite {
-		m.errMsg = "config.yaml already exists; press f to allow .bak backup overwrite"
+	if config.HasConfigFiles(m.state.configDir) && !m.forceOverwrite {
+		m.errMsg = "Existing config detected — destructive reset disabled. Press f to allow full-directory backup & reset, or switch to 2:Profiles."
 		return m, nil
 	}
 
@@ -934,24 +915,24 @@ func (m OnboardingModel) applyOnboarding() (OnboardingModel, tea.Cmd) {
 	newCfg := m.proposedConfig()
 	configPath := m.state.configPath
 	configDir := m.state.configDir
-	cwd := m.state.cwd
-	homeDir := m.state.homeDir
+	stateDir := m.state.stateDir
 	forceOverwrite := m.forceOverwrite
-	initProject := m.initProject
 	gwConfigured := m.gwConfigured
 	gwName := m.gwName
 	gwStore := m.gwStore
 	gwKey := m.gwKey
 	secretVal := m.gwSecretValue
 	recip := m.selectedRecip
-	syncFn := m.deps.SyncGateway
 
 	return m, func() tea.Msg {
+		var notes []string
 		if forceOverwrite {
-			if existing, err := os.ReadFile(configPath); err == nil { // #nosec G304 -- user config backup
-				if berr := fsutil.AtomicWrite(configPath+".bak", existing); berr != nil {
-					return onboardAppliedMsg{err: fmt.Errorf("backing up config.yaml: %w", berr)}
-				}
+			backupDir, backedUp, berr := config.BackupConfigDir(configDir, stateDir, time.Now())
+			if berr != nil {
+				return onboardAppliedMsg{err: fmt.Errorf("backing up existing config: %w", berr)}
+			}
+			if len(backedUp) > 0 {
+				notes = append(notes, fmt.Sprintf("Backed up %d file(s) to %s", len(backedUp), backupDir))
 			}
 		}
 
@@ -975,52 +956,9 @@ func (m OnboardingModel) applyOnboarding() (OnboardingModel, tea.Cmd) {
 			return onboardAppliedMsg{err: fmt.Errorf("writing config: %w", err)}
 		}
 
-		var notes []string
 		notes = append(notes, "Wrote "+configPath)
-
-		if initProject {
-			poPath, err := config.ProjectConfigWriteTarget(cwd, false)
-			if err != nil {
-				return onboardAppliedMsg{err: fmt.Errorf("resolving .aide.yaml target: %w", err)}
-			}
-			po, _ := config.LoadProjectOverrideFile(poPath)
-			if po == nil {
-				po = &config.ProjectOverride{}
-			}
-			if po.Profile == "" {
-				po.Profile = "default"
-			}
-			if err := config.WriteProjectOverride(poPath, po); err != nil {
-				return onboardAppliedMsg{err: fmt.Errorf("writing %s: %w", poPath, err)}
-			}
-			if data, rerr := os.ReadFile(poPath); rerr == nil { // #nosec G304 -- just written .aide.yaml
-				if terr := trust.DefaultStore().Trust(poPath, data); terr != nil {
-					notes = append(notes, "trust warning: "+terr.Error())
-				} else {
-					notes = append(notes, "Created & trusted "+poPath)
-				}
-			}
-		}
-
-		if gwConfigured && gwName != "" && syncFn != nil {
-			defCtx := newCfg.Contexts["default"]
-			if gw, ok := defCtx.Gateways[gwName]; ok && gw.SwitchSpec() == nil {
-				syncCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				_, serr := syncFn(syncCtx, gateway.SyncOptions{
-					ProfileName: "default",
-					Profile:     defCtx,
-					GatewayName: gwName,
-					Gateway:     gw,
-					Token:       secretVal,
-					HomeDir:     homeDir,
-				})
-				cancel()
-				if serr != nil {
-					notes = append(notes, "gateway sync skipped/offline: "+serr.Error())
-				} else {
-					notes = append(notes, "Synced gateway "+gwName)
-				}
-			}
+		if gwConfigured && gwName != "" {
+			notes = append(notes, "Run 'aide gateway sync' to fetch models, or launch 'aide' to sync automatically")
 		}
 
 		return onboardAppliedMsg{summary: strings.Join(notes, "; ")}
@@ -1036,10 +974,17 @@ func (m OnboardingModel) View(width, _ int) string {
 	title := fmt.Sprintf("Onboarding Wizard — Step %s", stepNames[min(int(m.step), len(stepNames)-1)])
 	lines = append(lines, formatSectionHeader(m.theme, title, maxW))
 
-	if m.errMsg != "" {
+	switch {
+	case m.errMsg != "":
 		lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW))
-	} else if m.infoMsg != "" {
+	case m.infoMsg != "":
 		lines = append(lines, tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW))
+	case m.state.configExists && !m.forceOverwrite && m.step != onboardStepDone:
+		lines = append(lines, tui.Banner{
+			Level:   tui.BannerWarn,
+			Prefix:  "!",
+			Message: "Existing config detected — destructive reset disabled. Press f on Review to allow full-directory backup & reset, or switch to 2:Profiles.",
+		}.Render(m.theme, maxW))
 	}
 
 	if m.inputKind == onboardInputSecret {
@@ -1126,30 +1071,20 @@ func (m OnboardingModel) View(width, _ int) string {
 		lines = append(lines, tui.RenderKeyHints(m.theme, "Enter:configure  s:skip  b:back  /:filter", maxW))
 
 	case onboardStepReview:
-		projFlag := m.theme.Muted.Render("[ ]")
-		if m.initProject {
-			projFlag = m.theme.StatusOK.Render("[x]")
-		}
 		forceFlag := m.theme.Muted.Render("[ ]")
 		if m.forceOverwrite {
 			forceFlag = m.theme.StatusOK.Render("[x]")
 		}
 		if m.theme.NoColor {
-			pRaw, fRaw := "[ ]", "[ ]"
-			if m.initProject {
-				pRaw = "[x]"
-			}
+			fRaw := "[ ]"
 			if m.forceOverwrite {
 				fRaw = "[x]"
 			}
-			lines = append(lines, m.theme.Text.Render(tui.Truncate(fmt.Sprintf("%s init .aide.yaml (p)   %s overwrite existing (f)", pRaw, fRaw), maxW)))
+			lines = append(lines, m.theme.Text.Render(tui.Truncate(fmt.Sprintf("%s overwrite existing with full backup (f)", fRaw), maxW)))
 		} else {
-			optLine := fmt.Sprintf("%s %s %s   %s %s %s",
-				projFlag,
-				m.theme.Text.Render("init .aide.yaml"),
-				m.theme.KeyBadge.Render("(p)"),
+			optLine := fmt.Sprintf("%s %s %s",
 				forceFlag,
-				m.theme.Text.Render("overwrite existing"),
+				m.theme.Text.Render("overwrite existing with full backup"),
 				m.theme.KeyBadge.Render("(f)"),
 			)
 			lines = append(lines, tui.Truncate(optLine, maxW))
@@ -1159,7 +1094,7 @@ func (m OnboardingModel) View(width, _ int) string {
 		if m.applying {
 			lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate("Writing configuration and encrypting secrets...", maxW)))
 		} else {
-			lines = append(lines, tui.RenderKeyHints(m.theme, "Enter/a:apply  p:toggle .aide.yaml  f:force  b:back", maxW))
+			lines = append(lines, tui.RenderKeyHints(m.theme, "Enter/a:apply  f:force  b:back", maxW))
 		}
 
 	case onboardStepDone:

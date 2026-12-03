@@ -9,17 +9,17 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
-	zone "github.com/lrstanley/bubblezone"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 var capZoneSeq uint64
@@ -97,9 +97,9 @@ type CapabilitiesModel struct {
 // NewCapabilitiesModel constructs Area 3's BubbleTea sub-model.
 func NewCapabilitiesModel(state *dashboardState, theme tui.Theme) CapabilitiesModel {
 	tui.EnsureZoneManager()
-	vp := viewport.New(40, 10)
+	vp := viewport.New(viewport.WithWidth(40), viewport.WithHeight(10))
 	theme.ApplyViewportStyles(&vp)
-	cvp := viewport.New(40, 10)
+	cvp := viewport.New(viewport.WithWidth(40), viewport.WithHeight(10))
 	theme.ApplyViewportStyles(&cvp)
 	m := CapabilitiesModel{
 		state:                state,
@@ -428,7 +428,7 @@ func (m *CapabilitiesModel) refreshDetail() {
 		return
 	}
 	c := m.registry[it.ID]
-	wrapW := max(m.detailViewport.Width, 24)
+	wrapW := max(m.detailViewport.Width(), 24)
 	var lines []string
 	if m.theme.NoColor {
 		lines = append(lines, tui.WrapText(it.ID+" ("+nonEmpty(it.Badge, "builtin")+")", wrapW)...)
@@ -480,7 +480,7 @@ func (m *CapabilitiesModel) refreshCustomDetail() {
 		m.customDetailViewport.SetContent("(custom capability not found)")
 		return
 	}
-	wrapW := max(m.customDetailViewport.Width, 24)
+	wrapW := max(m.customDetailViewport.Width(), 24)
 	var lines []string
 	lines = m.appendFieldLines(lines, "Name:        ", it.ID, wrapW)
 	lines = m.appendFieldLines(lines, "Description: ", nonEmpty(def.Description, "(none)"), wrapW)
@@ -502,23 +502,23 @@ func (m *CapabilitiesModel) SetSize(w, h int) {
 	if m.width >= 68 {
 		_, _, leftInnerW, rightInnerW := splitBrowseWidths(m.width)
 		m.capList.SetSize(leftInnerW, browseH)
-		m.detailViewport.Width = rightInnerW
-		m.detailViewport.Height = browseH
+		m.detailViewport.SetWidth(rightInnerW)
+		m.detailViewport.SetHeight(browseH)
 		m.customList.SetSize(leftInnerW, listH)
-		m.customDetailViewport.Width = rightInnerW
-		m.customDetailViewport.Height = listH
+		m.customDetailViewport.SetWidth(rightInnerW)
+		m.customDetailViewport.SetHeight(listH)
 	} else {
 		capH := max(browseH/2, 3)
 		detailH := max(browseH-capH, 3)
 		m.capList.SetSize(max(m.width-2, 16), capH)
-		m.detailViewport.Width = max(m.width-2, 16)
-		m.detailViewport.Height = detailH
+		m.detailViewport.SetWidth(max(m.width-2, 16))
+		m.detailViewport.SetHeight(detailH)
 
 		custH := max(listH/2, 3)
 		custDetailH := max(listH-custH, 3)
 		m.customList.SetSize(max(m.width-2, 16), custH)
-		m.customDetailViewport.Width = max(m.width-2, 16)
-		m.customDetailViewport.Height = custDetailH
+		m.customDetailViewport.SetWidth(max(m.width-2, 16))
+		m.customDetailViewport.SetHeight(custDetailH)
 	}
 	m.refreshDetail()
 	m.refreshCustomDetail()
@@ -603,58 +603,71 @@ func (m CapabilitiesModel) Update(msg tea.Msg) (CapabilitiesModel, tea.Cmd) {
 	if mm, isMouse := msg.(tea.MouseMsg); isMouse {
 		return m.updateMouse(mm)
 	}
-	km, ok := msg.(tea.KeyMsg)
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
+		switch m.section {
+		case capSecBrowse:
+			if m.capList.IsFiltering() {
+				var cmd tea.Cmd
+				m.capList, _, cmd = m.capList.Update(msg)
+				m.refreshDetail()
+				return m, cmd
+			}
+		case capSecCustom:
+			if m.customList.IsFiltering() {
+				var cmd tea.Cmd
+				m.customList, _, cmd = m.customList.Update(msg)
+				m.refreshCustomDetail()
+				return m, cmd
+			}
+		case capSecNeverAllow:
+			if m.neverList.IsFiltering() {
+				var cmd tea.Cmd
+				m.neverList, _, cmd = m.neverList.Update(msg)
+				return m, cmd
+			}
+		case capSecGuardsNet:
+			if m.guardList.IsFiltering() {
+				var cmd tea.Cmd
+				m.guardList, _, cmd = m.guardList.Update(msg)
+				return m, cmd
+			}
+		case capSecCount:
+		}
 		return m, nil
 	}
 
+	ks := km.String()
 	if !m.IsCapturingInput() {
 		allowArrowSec := m.section == capSecCustom || m.section == capSecNeverAllow
-		switch km.Type {
-		case tea.KeyCtrlS:
+		switch ks {
+		case "ctrl+s", "w":
 			m.save()
 			return m, nil
-		case tea.KeyLeft:
+		case "left", "h":
 			if allowArrowSec {
 				m.section = (m.section - 1 + capSecCount) % capSecCount
 				return m, nil
 			}
-		case tea.KeyRight:
+		case "right", "l":
 			if allowArrowSec {
 				m.section = (m.section + 1) % capSecCount
 				return m, nil
 			}
-		case tea.KeyRunes:
-			switch string(km.Runes) {
-			case "[":
-				m.section = (m.section - 1 + capSecCount) % capSecCount
-				return m, nil
-			case "]":
-				m.section = (m.section + 1) % capSecCount
-				return m, nil
-			case "h":
-				if allowArrowSec {
-					m.section = (m.section - 1 + capSecCount) % capSecCount
-					return m, nil
-				}
-			case "l":
-				if allowArrowSec {
-					m.section = (m.section + 1) % capSecCount
-					return m, nil
-				}
-			case "w":
-				m.save()
-				return m, nil
-			}
-		default:
+		case "[":
+			m.section = (m.section - 1 + capSecCount) % capSecCount
+			return m, nil
+		case "]":
+			m.section = (m.section + 1) % capSecCount
+			return m, nil
 		}
 	}
 
 	switch m.section {
 	case capSecBrowse:
 		if !m.capList.IsFiltering() {
-			if km.Type == tea.KeyLeft || km.Type == tea.KeyRight ||
-				(km.Type == tea.KeyRunes && (string(km.Runes) == "h" || string(km.Runes) == "l")) {
+			switch ks {
+			case "left", "right", "h", "l":
 				var changed bool
 				m.profileSel, changed = m.profileSel.Update(km)
 				if changed {
@@ -662,14 +675,12 @@ func (m CapabilitiesModel) Update(msg tea.Msg) (CapabilitiesModel, tea.Cmd) {
 					m.refreshDetail()
 				}
 				return m, nil
-			}
-			if km.Type == tea.KeyRunes && string(km.Runes) == "p" {
+			case "p":
 				m.profileSel.Next()
 				m.syncBrowseList()
 				m.refreshDetail()
 				return m, nil
-			}
-			if km.Type == tea.KeySpace || km.Type == tea.KeyEnter {
+			case "space", " ", "enter":
 				m.toggleHighlightedCapOnProfile()
 				return m, nil
 			}
@@ -681,22 +692,17 @@ func (m CapabilitiesModel) Update(msg tea.Msg) (CapabilitiesModel, tea.Cmd) {
 
 	case capSecCustom:
 		if !m.customList.IsFiltering() {
-			if km.Type == tea.KeyEnter {
+			switch ks {
+			case "enter", "e":
 				return m.openCustomForm(false)
-			}
-			if km.Type == tea.KeyRunes {
-				switch string(km.Runes) {
-				case "n":
-					return m.openCustomForm(true)
-				case "e":
-					return m.openCustomForm(false)
-				case "f":
-					m.editFieldIdx = (m.editFieldIdx + 1) % len(customCapFieldNames)
-					return m, nil
-				case "x":
-					m.deleteSelectedCustom()
-					return m, nil
-				}
+			case "n":
+				return m.openCustomForm(true)
+			case "f":
+				m.editFieldIdx = (m.editFieldIdx + 1) % len(customCapFieldNames)
+				return m, nil
+			case "x":
+				m.deleteSelectedCustom()
+				return m, nil
 			}
 		}
 		var cmd tea.Cmd
@@ -705,8 +711,8 @@ func (m CapabilitiesModel) Update(msg tea.Msg) (CapabilitiesModel, tea.Cmd) {
 		return m, cmd
 
 	case capSecNeverAllow:
-		if !m.neverList.IsFiltering() && km.Type == tea.KeyRunes {
-			switch string(km.Runes) {
+		if !m.neverList.IsFiltering() {
+			switch ks {
 			case "a", "+":
 				m.inputKind = capInputAddNeverAllow
 				m.kvInput.Validate = func(_, v string) error {
@@ -736,47 +742,41 @@ func (m CapabilitiesModel) Update(msg tea.Msg) (CapabilitiesModel, tea.Cmd) {
 
 	case capSecGuardsNet:
 		if !m.guardList.IsFiltering() {
-			if km.Type == tea.KeyLeft || km.Type == tea.KeyRight ||
-				(km.Type == tea.KeyRunes && (string(km.Runes) == "h" || string(km.Runes) == "l")) {
+			switch ks {
+			case "left", "right", "h", "l":
 				var changed bool
 				m.targetSel, changed = m.targetSel.Update(km)
 				if changed {
 					m.refreshGuardList()
 				}
 				return m, nil
-			}
-			if km.Type == tea.KeyRunes {
-				switch string(km.Runes) {
-				case "1":
-					m.setNetworkMode("outbound")
-					return m, nil
-				case "2":
-					m.setNetworkMode("unrestricted")
-					return m, nil
-				case "3":
-					m.setNetworkMode("none")
-					return m, nil
-				case "m":
-					m.cycleNetworkMode()
-					return m, nil
-				case "p":
-					m.inputKind = capInputAddPort
-					m.kvInput.Validate = func(_, v string) error {
-						p, err := strconv.Atoi(strings.TrimSpace(v))
-						if err != nil || p < 1 || p > 65535 {
-							return fmt.Errorf("port must be an integer 1..65535")
-						}
-						return nil
-					}
-					return m, m.kvInput.FocusSingle("Toggle port (1-65535): ", "443")
-				}
-			}
-		}
-		// Check if user pressed Space/Enter on a locked guard before FilterList ignores it
-		if !m.guardList.IsFiltering() && (km.Type == tea.KeySpace || km.Type == tea.KeyEnter) {
-			if it, ok := m.guardList.SelectedItem(); ok && it.Locked {
-				m.errMsg = fmt.Sprintf("guard %q has type 'always' and cannot be unguarded", it.ID)
+			case "1":
+				m.setNetworkMode("outbound")
 				return m, nil
+			case "2":
+				m.setNetworkMode("unrestricted")
+				return m, nil
+			case "3":
+				m.setNetworkMode("none")
+				return m, nil
+			case "m":
+				m.cycleNetworkMode()
+				return m, nil
+			case "p":
+				m.inputKind = capInputAddPort
+				m.kvInput.Validate = func(_, v string) error {
+					p, err := strconv.Atoi(strings.TrimSpace(v))
+					if err != nil || p < 1 || p > 65535 {
+						return fmt.Errorf("port must be an integer 1..65535")
+					}
+					return nil
+				}
+				return m, m.kvInput.FocusSingle("Toggle port (1-65535): ", "443")
+			case "space", " ", "enter":
+				if it, ok := m.guardList.SelectedItem(); ok && it.Locked {
+					m.errMsg = fmt.Sprintf("guard %q has type 'always' and cannot be unguarded", it.ID)
+					return m, nil
+				}
 			}
 		}
 		var cmd tea.Cmd
@@ -799,21 +799,24 @@ func (m CapabilitiesModel) updateMouse(mm tea.MouseMsg) (CapabilitiesModel, tea.
 			return m, nil
 		}
 	}
+	mc, isLeftClick := mm.(tea.MouseClickMsg)
+	isLeftClick = isLeftClick && mc.Button == tea.MouseLeft
+	mw, isWheel := mm.(tea.MouseWheelMsg)
+
 	switch m.section {
 	case capSecBrowse:
-		if mm.Button == tea.MouseButtonLeft && mm.Action == tea.MouseActionPress &&
-			zone.DefaultManager != nil && m.zonePrefix != "" && zone.Get(m.zonePrefix+"prof-sel").InBounds(mm) {
+		if isLeftClick && zone.DefaultManager != nil && m.zonePrefix != "" && zone.Get(m.zonePrefix+"prof-sel").InBounds(mm) {
 			m.profileSel.Next()
 			m.syncBrowseList()
 			m.refreshDetail()
 			return m, nil
 		}
-		if zone.DefaultManager != nil && m.zonePrefix != "" && zone.Get(m.zonePrefix+"detail").InBounds(mm) {
-			switch mm.Button {
-			case tea.MouseButtonWheelUp:
+		if isWheel && zone.DefaultManager != nil && m.zonePrefix != "" && zone.Get(m.zonePrefix+"detail").InBounds(mm) {
+			switch mw.Button {
+			case tea.MouseWheelUp:
 				m.detailViewport.ScrollUp(1)
 				return m, nil
-			case tea.MouseButtonWheelDown:
+			case tea.MouseWheelDown:
 				m.detailViewport.ScrollDown(1)
 				return m, nil
 			default:
@@ -828,12 +831,12 @@ func (m CapabilitiesModel) updateMouse(mm tea.MouseMsg) (CapabilitiesModel, tea.
 		}
 		return m, cmd
 	case capSecCustom:
-		if zone.DefaultManager != nil && m.zonePrefix != "" && zone.Get(m.zonePrefix+"custom-detail").InBounds(mm) {
-			switch mm.Button {
-			case tea.MouseButtonWheelUp:
+		if isWheel && zone.DefaultManager != nil && m.zonePrefix != "" && zone.Get(m.zonePrefix+"custom-detail").InBounds(mm) {
+			switch mw.Button {
+			case tea.MouseWheelUp:
 				m.customDetailViewport.ScrollUp(1)
 				return m, nil
-			case tea.MouseButtonWheelDown:
+			case tea.MouseWheelDown:
 				m.customDetailViewport.ScrollDown(1)
 				return m, nil
 			default:
@@ -852,8 +855,7 @@ func (m CapabilitiesModel) updateMouse(mm tea.MouseMsg) (CapabilitiesModel, tea.
 		m.neverList, _, cmd = m.neverList.Update(mm)
 		return m, cmd
 	case capSecGuardsNet:
-		if mm.Button == tea.MouseButtonLeft && mm.Action == tea.MouseActionPress &&
-			zone.DefaultManager != nil && m.zonePrefix != "" {
+		if isLeftClick && zone.DefaultManager != nil && m.zonePrefix != "" {
 			for _, mode := range []string{"outbound", "unrestricted", "none"} {
 				if zone.Get(m.zonePrefix + "net-" + mode).InBounds(mm) {
 					m.setNetworkMode(mode)
@@ -1551,7 +1553,7 @@ func (m CapabilitiesModel) openCustomForm(isNew bool) (CapabilitiesModel, tea.Cm
 }
 
 func (m CapabilitiesModel) updateCustomForm(msg tea.Msg) (CapabilitiesModel, tea.Cmd) {
-	if km, ok := msg.(tea.KeyMsg); ok && km.Type == tea.KeyEsc {
+	if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "esc" {
 		m.clearCustomForm()
 		return m, nil
 	}

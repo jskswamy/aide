@@ -1,18 +1,15 @@
 // Package tui provides shared BubbleTea, Bubbles, and Lipgloss primitives,
-// adaptive theming, and reusable UI widgets for aide's mid-session modal and
-// standalone dashboard.
+// adaptive theming, and reusable UI widgets for aide's mid-session modal,
+// usage view, and standalone dashboard.
 package tui
 
 import (
-	"io"
 	"os"
-	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/jskswamy/aide/internal/tui/darkbg"
-	"github.com/muesli/termenv"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 )
 
 // ThemeOptions configures how NewTheme constructs a Theme.
@@ -20,23 +17,13 @@ type ThemeOptions struct {
 	// NoColor forces ASCII monochrome rendering when true. If nil, NewTheme
 	// honors the NO_COLOR environment variable (any non-empty value).
 	NoColor *bool
-	// DarkBackground overrides automatic light/dark background detection when
-	// non-nil. Automatic detection uses COLORFGBG and never sends OSC 11 queries.
-	DarkBackground *bool
-	// ColorProfile overrides the Lipgloss/termenv color profile when NoColor is
-	// false. Useful when Output is a custom io.Writer (such as sessionhost's
-	// modalOutputWriter) instead of an *os.File TTY.
-	ColorProfile *termenv.Profile
-	// Output is the writer passed to lipgloss.NewRenderer. Defaults to io.Discard.
-	Output io.Writer
 }
 
-// Theme holds a dedicated Lipgloss renderer and semantic styles shared across
-// modal and dashboard views.
+// Theme holds semantic Lipgloss v2 styles shared across modal, usage, and
+// dashboard views.
 type Theme struct {
-	NoColor  bool
-	IsDark   bool
-	Renderer *lipgloss.Renderer
+	NoColor     bool
+	initialized bool
 
 	// Structural & Modal Chrome
 	ModalBox      lipgloss.Style
@@ -73,79 +60,32 @@ type Theme struct {
 	DiffUnchanged lipgloss.Style
 }
 
+// IsZero reports whether the Theme is uninitialized (zero value).
+func (t Theme) IsZero() bool {
+	return !t.initialized
+}
+
 // DefaultTheme returns a Theme constructed with environment-detected options.
 func DefaultTheme() Theme {
 	return NewTheme()
 }
 
-// NewOutputTheme constructs a Theme bound to out, promoting ASCII color
-// profiles to ANSI when NO_COLOR is unset and TERM != "dumb".
-func NewOutputTheme(out io.Writer) Theme {
-	opts := ThemeOptions{Output: out}
-	if os.Getenv("NO_COLOR") == "" {
-		prof := EnvColorProfile()
-		if prof == termenv.Ascii && os.Getenv("TERM") != "dumb" {
-			prof = termenv.ANSI
-		}
-		dark := DetectDarkBackground()
-		opts.ColorProfile = &prof
-		opts.DarkBackground = &dark
-	}
-	return NewTheme(opts)
-}
-
 // EnvColorProfile determines the terminal color profile from environment
-// variables (NO_COLOR, CLICOLOR_FORCE, COLORTERM, TERM) without probing stdin
+// variables (NO_COLOR, COLORTERM, TERM, CLICOLOR_FORCE) without probing stdin
 // or requiring Output to be an *os.File TTY.
-func EnvColorProfile() termenv.Profile {
+func EnvColorProfile() colorprofile.Profile {
 	if os.Getenv("NO_COLOR") != "" {
-		return termenv.Ascii
+		return colorprofile.Ascii
 	}
-	if os.Getenv("GOOGLE_CLOUD_SHELL") == "true" {
-		return termenv.TrueColor
+	prof := colorprofile.Env(os.Environ())
+	if prof < colorprofile.ANSI && os.Getenv("TERM") != "dumb" {
+		prof = colorprofile.ANSI
 	}
-	term := os.Getenv("TERM")
-	colorTerm := strings.ToLower(os.Getenv("COLORTERM"))
-	switch colorTerm {
-	case "24bit", "truecolor":
-		if strings.HasPrefix(term, "screen") && os.Getenv("TERM_PROGRAM") != "tmux" {
-			return termenv.ANSI256
-		}
-		return termenv.TrueColor
-	case "yes", "true":
-		return termenv.ANSI256
-	}
-	switch term {
-	case "alacritty", "contour", "rio", "wezterm", "xterm-ghostty", "xterm-kitty":
-		return termenv.TrueColor
-	case "linux", "xterm":
-		return termenv.ANSI
-	case "dumb":
-		return termenv.Ascii
-	}
-	if strings.Contains(term, "256color") {
-		return termenv.ANSI256
-	}
-	if strings.Contains(term, "color") || strings.Contains(term, "ansi") {
-		return termenv.ANSI
-	}
-	if forced := os.Getenv("CLICOLOR_FORCE"); forced != "" && forced != "0" {
-		return termenv.ANSI
-	}
-	if term != "" {
-		return termenv.ANSI
-	}
-	return termenv.Ascii
+	return prof
 }
 
-// DetectDarkBackground inspects COLORFGBG safely without sending OSC 11 queries
-// to the terminal (preventing stdin read races with PTY supervisors).
-func DetectDarkBackground() bool {
-	return darkbg.DetectFromEnv()
-}
-
-// NewTheme builds a Theme using opts, respecting NO_COLOR and adaptive
-// light/dark palettes without mutating Lipgloss's global default renderer.
+// NewTheme builds a Theme using opts, respecting NO_COLOR and standard ANSI
+// colors that adapt automatically to the terminal's palette.
 func NewTheme(opts ...ThemeOptions) Theme {
 	var opt ThemeOptions
 	if len(opts) > 0 {
@@ -157,65 +97,41 @@ func NewTheme(opts ...ThemeOptions) Theme {
 		noColor = *opt.NoColor
 	}
 
-	out := opt.Output
-	if out == nil {
-		out = io.Discard
-	}
-
-	var r *lipgloss.Renderer
-	switch {
-	case noColor:
-		r = lipgloss.NewRenderer(out, termenv.WithProfile(termenv.Ascii))
-		r.SetColorProfile(termenv.Ascii)
-	case opt.ColorProfile != nil:
-		r = lipgloss.NewRenderer(out, termenv.WithProfile(*opt.ColorProfile))
-		r.SetColorProfile(*opt.ColorProfile)
-	default:
-		r = lipgloss.NewRenderer(out)
-	}
-
-	isDark := DetectDarkBackground()
-	if opt.DarkBackground != nil {
-		isDark = *opt.DarkBackground
-	}
-	r.SetHasDarkBackground(isDark)
-
 	t := Theme{
-		NoColor:  noColor,
-		IsDark:   isDark,
-		Renderer: r,
+		NoColor:     noColor,
+		initialized: true,
 	}
 
 	if noColor {
-		t.ModalBox = r.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
-		t.Backdrop = r.NewStyle().Faint(true)
-		t.Panel = r.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
-		t.PanelFocused = r.NewStyle().Border(lipgloss.ThickBorder()).Padding(0, 1)
-		t.Header = r.NewStyle().Bold(true)
-		t.SectionHeader = r.NewStyle().Bold(true).Underline(true)
-		t.Footer = r.NewStyle().Faint(true)
+		t.ModalBox = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
+		t.Backdrop = lipgloss.NewStyle().Faint(true)
+		t.Panel = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
+		t.PanelFocused = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Padding(0, 1)
+		t.Header = lipgloss.NewStyle().Bold(true)
+		t.SectionHeader = lipgloss.NewStyle().Bold(true).Underline(true)
+		t.Footer = lipgloss.NewStyle().Faint(true)
 
-		t.TabActive = r.NewStyle().Bold(true).Reverse(true).Padding(0, 1)
-		t.TabInactive = r.NewStyle().Faint(true).Padding(0, 1)
-		t.TabBadge = r.NewStyle().Bold(true)
+		t.TabActive = lipgloss.NewStyle().Bold(true).Reverse(true).Padding(0, 1)
+		t.TabInactive = lipgloss.NewStyle().Faint(true).Padding(0, 1)
+		t.TabBadge = lipgloss.NewStyle().Bold(true)
 
-		t.Title = r.NewStyle().Bold(true)
-		t.Text = r.NewStyle()
-		t.Muted = r.NewStyle().Faint(true)
-		t.Cursor = r.NewStyle().Bold(true).Reverse(true)
-		t.KeyBadge = r.NewStyle().Bold(true)
-		t.KeyDesc = r.NewStyle().Faint(true)
-		t.PillWarn = r.NewStyle().Bold(true).Reverse(true)
-		t.PillAccent = r.NewStyle().Bold(true)
-		t.StatusOK = r.NewStyle().Bold(true)
-		t.StatusWarn = r.NewStyle().Bold(true)
-		t.StatusErr = r.NewStyle().Bold(true).Reverse(true)
-		t.StatusInfo = r.NewStyle().Bold(true)
+		t.Title = lipgloss.NewStyle().Bold(true)
+		t.Text = lipgloss.NewStyle()
+		t.Muted = lipgloss.NewStyle().Faint(true)
+		t.Cursor = lipgloss.NewStyle().Bold(true).Reverse(true)
+		t.KeyBadge = lipgloss.NewStyle().Bold(true)
+		t.KeyDesc = lipgloss.NewStyle().Faint(true)
+		t.PillWarn = lipgloss.NewStyle().Bold(true).Reverse(true)
+		t.PillAccent = lipgloss.NewStyle().Bold(true)
+		t.StatusOK = lipgloss.NewStyle().Bold(true)
+		t.StatusWarn = lipgloss.NewStyle().Bold(true)
+		t.StatusErr = lipgloss.NewStyle().Bold(true).Reverse(true)
+		t.StatusInfo = lipgloss.NewStyle().Bold(true)
 
-		t.DiffAdded = r.NewStyle().Bold(true)
-		t.DiffRemoved = r.NewStyle().Faint(true)
-		t.DiffChanged = r.NewStyle().Bold(true)
-		t.DiffUnchanged = r.NewStyle().Faint(true)
+		t.DiffAdded = lipgloss.NewStyle().Bold(true)
+		t.DiffRemoved = lipgloss.NewStyle().Faint(true)
+		t.DiffChanged = lipgloss.NewStyle().Bold(true)
+		t.DiffUnchanged = lipgloss.NewStyle().Faint(true)
 		return t
 	}
 
@@ -226,44 +142,44 @@ func NewTheme(opts ...ThemeOptions) Theme {
 	ansiCyan := lipgloss.ANSIColor(6)
 	ansiGray := lipgloss.ANSIColor(8)
 
-	t.ModalBox = r.NewStyle().
+	t.ModalBox = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(ansiBlue).
 		Padding(0, 1)
-	t.Backdrop = r.NewStyle().Faint(true).Foreground(ansiGray)
-	t.Panel = r.NewStyle().
+	t.Backdrop = lipgloss.NewStyle().Faint(true).Foreground(ansiGray)
+	t.Panel = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(ansiGray).
 		Padding(0, 1)
-	t.PanelFocused = r.NewStyle().
+	t.PanelFocused = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(ansiBlue).
 		Padding(0, 1)
-	t.Header = r.NewStyle().Bold(true).Foreground(ansiBlue)
-	t.SectionHeader = r.NewStyle().Bold(true).Foreground(ansiBlue)
-	t.Footer = r.NewStyle().Faint(true).Foreground(ansiGray)
+	t.Header = lipgloss.NewStyle().Bold(true).Foreground(ansiBlue)
+	t.SectionHeader = lipgloss.NewStyle().Bold(true).Foreground(ansiBlue)
+	t.Footer = lipgloss.NewStyle().Faint(true).Foreground(ansiGray)
 
-	t.TabActive = r.NewStyle().Bold(true).Foreground(ansiBlue).Reverse(true).Padding(0, 1)
-	t.TabInactive = r.NewStyle().Faint(true).Padding(0, 1)
-	t.TabBadge = r.NewStyle().Bold(true).Foreground(ansiYellow)
+	t.TabActive = lipgloss.NewStyle().Bold(true).Foreground(ansiBlue).Reverse(true).Padding(0, 1)
+	t.TabInactive = lipgloss.NewStyle().Faint(true).Padding(0, 1)
+	t.TabBadge = lipgloss.NewStyle().Bold(true).Foreground(ansiYellow)
 
-	t.Title = r.NewStyle().Bold(true)
-	t.Text = r.NewStyle()
-	t.Muted = r.NewStyle().Faint(true)
-	t.Cursor = r.NewStyle().Bold(true).Foreground(ansiCyan)
-	t.KeyBadge = r.NewStyle().Bold(true).Foreground(ansiCyan)
-	t.KeyDesc = r.NewStyle().Faint(true)
-	t.PillWarn = r.NewStyle().Bold(true).Foreground(ansiYellow).Reverse(true)
-	t.PillAccent = r.NewStyle().Bold(true).Foreground(ansiCyan).Reverse(true)
-	t.StatusOK = r.NewStyle().Bold(true).Foreground(ansiGreen)
-	t.StatusWarn = r.NewStyle().Bold(true).Foreground(ansiYellow)
-	t.StatusErr = r.NewStyle().Bold(true).Foreground(ansiRed)
-	t.StatusInfo = r.NewStyle().Bold(true).Foreground(ansiCyan)
+	t.Title = lipgloss.NewStyle().Bold(true)
+	t.Text = lipgloss.NewStyle()
+	t.Muted = lipgloss.NewStyle().Faint(true)
+	t.Cursor = lipgloss.NewStyle().Bold(true).Foreground(ansiCyan)
+	t.KeyBadge = lipgloss.NewStyle().Bold(true).Foreground(ansiCyan)
+	t.KeyDesc = lipgloss.NewStyle().Faint(true)
+	t.PillWarn = lipgloss.NewStyle().Bold(true).Foreground(ansiYellow).Reverse(true)
+	t.PillAccent = lipgloss.NewStyle().Bold(true).Foreground(ansiCyan).Reverse(true)
+	t.StatusOK = lipgloss.NewStyle().Bold(true).Foreground(ansiGreen)
+	t.StatusWarn = lipgloss.NewStyle().Bold(true).Foreground(ansiYellow)
+	t.StatusErr = lipgloss.NewStyle().Bold(true).Foreground(ansiRed)
+	t.StatusInfo = lipgloss.NewStyle().Bold(true).Foreground(ansiCyan)
 
-	t.DiffAdded = r.NewStyle().Foreground(ansiGreen)
-	t.DiffRemoved = r.NewStyle().Foreground(ansiRed)
-	t.DiffChanged = r.NewStyle().Foreground(ansiYellow)
-	t.DiffUnchanged = r.NewStyle().Faint(true)
+	t.DiffAdded = lipgloss.NewStyle().Foreground(ansiGreen)
+	t.DiffRemoved = lipgloss.NewStyle().Foreground(ansiRed)
+	t.DiffChanged = lipgloss.NewStyle().Foreground(ansiYellow)
+	t.DiffUnchanged = lipgloss.NewStyle().Faint(true)
 
 	return t
 }
@@ -294,8 +210,8 @@ func (t Theme) ApplyListStyles(s *ListStyles) {
 	s.Empty = t.Muted
 }
 
-// ApplyViewportStyles updates a bubbles/viewport.Model to inherit the theme's
-// NO_COLOR profile and adaptive palette.
+// ApplyViewportStyles updates a bubbles/v2/viewport.Model to inherit the
+// theme's NO_COLOR profile and adaptive palette.
 func (t Theme) ApplyViewportStyles(m *viewport.Model) {
 	if m == nil {
 		return
@@ -303,21 +219,26 @@ func (t Theme) ApplyViewportStyles(m *viewport.Model) {
 	m.Style = t.Text
 }
 
-// ApplyTextInputStyles updates a bubbles/textinput.Model to inherit the
-// theme's renderer, NO_COLOR profile, and adaptive palette.
+// ApplyTextInputStyles updates a bubbles/v2/textinput.Model to inherit the
+// theme's NO_COLOR profile and adaptive palette with a visible virtual cursor.
 func (t Theme) ApplyTextInputStyles(m *textinput.Model) {
 	if m == nil {
 		return
 	}
-	m.PromptStyle = t.KeyBadge
-	m.TextStyle = t.Text
-	m.PlaceholderStyle = t.Muted
-	m.CompletionStyle = t.Muted
-	if t.Renderer != nil {
-		m.Cursor.Style = t.Renderer.NewStyle()
-		m.Cursor.TextStyle = t.Text
-		if !t.NoColor {
-			m.Cursor.Style = t.Cursor
-		}
+	m.SetVirtualCursor(true)
+	state := textinput.StyleState{
+		Text:        t.Text,
+		Placeholder: t.Muted,
+		Suggestion:  t.Muted,
+		Prompt:      t.KeyBadge,
 	}
+	styles := m.Styles()
+	styles.Focused = state
+	styles.Blurred = state
+	if t.NoColor {
+		styles.Cursor.Color = lipgloss.NoColor{}
+	} else {
+		styles.Cursor.Color = lipgloss.ANSIColor(6)
+	}
+	m.SetStyles(styles)
 }

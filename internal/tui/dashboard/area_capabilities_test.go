@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 )
@@ -58,99 +58,99 @@ func TestCapabilitiesCustomNeverAllowAndGuardProtection(t *testing.T) {
 	})
 
 	// Browse filter '/' for "k8s"
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	cur = sendRunes(t, cur, "k8s")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if !strings.Contains(cur.View(), "k8s") {
-		t.Fatalf("expected k8s in filtered browse view:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(cur.View().Content, "k8s") {
+		t.Fatalf("expected k8s in filtered browse view:\n%s", cur.View().Content)
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc}) // clear filter
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEsc}) // clear filter
 
 	// Switch to Custom Caps section (']').
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
 
 	// Reject overwriting built-in "k8s".
 	var cmd tea.Cmd
-	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
 	cur = stepHuhCmd(t, cur, cmd)
 	cur = sendRunes(t, cur, "k8s")
-	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur = stepHuhCmd(t, cur, cmd)
-	if !strings.Contains(cur.View(), "built-in") {
-		t.Fatalf("expected built-in overwrite error, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "built-in") {
+		t.Fatalf("expected built-in overwrite error, got:\n%s", cur.View().Content)
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 
 	// Create valid custom capability "k8s-dev" extending "k8s" and verify extends/combines mutual exclusion.
-	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
 	cur = stepHuhCmd(t, cur, cmd)
 	cur = sendRunes(t, cur, "k8s-dev")
-	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Name -> Description
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // Name -> Description
 	cur = stepHuhCmd(t, cur, cmd)
-	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Description -> Extends
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // Description -> Extends
 	cur = stepHuhCmd(t, cur, cmd)
 	cur = sendRunes(t, cur, "k8s")
-	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Extends -> Combines
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // Extends -> Combines
 	cur = stepHuhCmd(t, cur, cmd)
 	cur = sendRunes(t, cur, "docker")
-	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Combines validation -> error!
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // Combines validation -> error!
 	cur = stepHuhCmd(t, cur, cmd)
-	if !strings.Contains(cur.View(), "mutually exclusive") {
-		t.Fatalf("expected extends/combines mutual exclusion error, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "mutually exclusive") {
+		t.Fatalf("expected extends/combines mutual exclusion error, got:\n%s", cur.View().Content)
 	}
 	// Clear combines and finish form.
 	for range len("docker") {
-		cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+		cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	}
 	for range 5 { // Combines -> Readable -> Writable -> Deny -> EnvAllow -> submit
-		cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		cur, cmd = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		cur = stepHuhCmd(t, cur, cmd)
 	}
-	if !strings.Contains(cur.View(), "k8s-dev") {
-		t.Fatalf("expected k8s-dev in custom caps split pane, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "k8s-dev") {
+		t.Fatalf("expected k8s-dev in custom caps split pane, got:\n%s", cur.View().Content)
 	}
 
 	// Switch to never_allow section (']'), add never_allow path and env var.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = sendRunes(t, cur, "~/.ssh")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
 	cur = sendRunes(t, cur, "AWS_SECRET_ACCESS_KEY")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	// Switch to Guards & Network section (']').
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
 	// Configurable guards come first; find "ssh" (opt-in) and toggle it, and move to an 'always' guard to verify refusal.
 	for range 20 {
-		cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyDown})
+		cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	}
 	// At the bottom is an 'always' guard -> Space must refuse!
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeySpace})
-	if !strings.Contains(cur.View(), "always") {
-		t.Fatalf("expected always guard refusal, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if !strings.Contains(cur.View().Content, "always") {
+		t.Fatalf("expected always guard refusal, got:\n%s", cur.View().Content)
 	}
 
 	// Filter for "ssh" (opt-in guard) and toggle it.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	cur = sendRunes(t, cur, "ssh")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeySpace})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 
 	// Cycle network mode ('m' twice: outbound -> none -> unrestricted) and add port 443 ('p').
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
 	cur = sendRunes(t, cur, "443")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	// Save ('w').
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
-	if !strings.Contains(cur.View(), "Saved capabilities") {
-		t.Fatalf("expected save confirmation, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+	if !strings.Contains(cur.View().Content, "Saved capabilities") {
+		t.Fatalf("expected save confirmation, got:\n%s", cur.View().Content)
 	}
-	_ = cur.View()
+	_ = cur.View().Content
 
 	loaded, err := config.Load(configDir, home)
 	if err != nil {
@@ -177,33 +177,33 @@ func TestCapabilitiesCustomNeverAllowAndGuardProtection(t *testing.T) {
 	}
 
 	// Test deleting never_allow entry ('[', 'x'), editing custom cap with guided form ('[', 'e' -> Esc, then edit readable), and deleting ('x').
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'['}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'['}})
-	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '[', Text: "["})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '[', Text: "["})
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
 	cur = stepHuhCmd(t, cur, cmd)
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	// Re-open with Enter (pre-populated with k8s-dev), advance to Readable paths, set ~/.kube, and submit.
-	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur = stepHuhCmd(t, cur, cmd)
 	for range 3 { // Description -> Extends -> Combines -> Readable
-		cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		cur, cmd = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		cur = stepHuhCmd(t, cur, cmd)
 	}
 	cur = sendRunes(t, cur, "~/.kube")
 	for range 4 { // Readable -> Writable -> Deny -> EnvAllow -> submit
-		cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		cur, cmd = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		cur = stepHuhCmd(t, cur, cmd)
 	}
-	if !strings.Contains(cur.View(), "~/.kube") {
-		t.Fatalf("expected ~/.kube in custom cap right detail pane, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "~/.kube") {
+		t.Fatalf("expected ~/.kube in custom cap right detail pane, got:\n%s", cur.View().Content)
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
-	if !strings.Contains(cur.View(), "Saved capabilities") {
-		t.Fatalf("expected save confirmation, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+	if !strings.Contains(cur.View().Content, "Saved capabilities") {
+		t.Fatalf("expected save confirmation, got:\n%s", cur.View().Content)
 	}
-	_ = cur.View()
+	_ = cur.View().Content
 
 	loaded2, err := config.Load(configDir, home)
 	if err != nil {
@@ -237,17 +237,17 @@ func TestCapabilitiesBrowseSpaceToggleAndFocusPath(t *testing.T) {
 	})
 
 	// Filter for "Go toolchain", confirm, and press Space to toggle "go" on default profile.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	cur = sendRunes(t, cur, "Go toolchain")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeySpace})
-	view := cur.View()
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	view := cur.View().Content
 	if !strings.Contains(view, "Toggled go on profile default") {
 		t.Fatalf("expected toggle banner for go on default profile, got:\n%s", view)
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
-	if !strings.Contains(cur.View(), "Saved capabilities") {
-		t.Fatalf("expected save confirmation, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+	if !strings.Contains(cur.View().Content, "Saved capabilities") {
+		t.Fatalf("expected save confirmation, got:\n%s", cur.View().Content)
 	}
 	loaded, err := config.Load(configDir, home)
 	if err != nil {
@@ -258,34 +258,34 @@ func TestCapabilitiesBrowseSpaceToggleAndFocusPath(t *testing.T) {
 	}
 
 	// Switch to Custom Caps (']'), create custom cap via guided form with readable path '~/secret-vault/'.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc}) // clear browse filter
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEsc}) // clear browse filter
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
 	var cmd tea.Cmd
-	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
 	cur = stepHuhCmd(t, cur, cmd)
 	cur = sendRunes(t, cur, "my-vault")
 	for range 4 { // Name -> Description -> Extends -> Combines -> Readable
-		cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		cur, cmd = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		cur = stepHuhCmd(t, cur, cmd)
 	}
 	cur = sendRunes(t, cur, "~/secret-vault/")
 	for range 4 { // Readable -> Writable -> Deny -> EnvAllow -> submit
-		cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		cur, cmd = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		cur = stepHuhCmd(t, cur, cmd)
 	}
 
 	// Switch to never_allow (']'), press '+' -> FocusPath Tab completes '~/secret-vault/'.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'+'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '+', Text: "+"})
 	cur = sendRunes(t, cur, "~/sec")
-	if !strings.Contains(cur.View(), "~/secret-vault/") {
-		t.Fatalf("expected FocusPath suggestion '~/secret-vault/' for never_allow, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "~/secret-vault/") {
+		t.Fatalf("expected FocusPath suggestion '~/secret-vault/' for never_allow, got:\n%s", cur.View().Content)
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyTab})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'w'}})
-	if !strings.Contains(cur.View(), "Saved capabilities") {
-		t.Fatalf("expected save confirmation, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+	if !strings.Contains(cur.View().Content, "Saved capabilities") {
+		t.Fatalf("expected save confirmation, got:\n%s", cur.View().Content)
 	}
 
 	loaded2, err := config.Load(configDir, home)
@@ -333,7 +333,7 @@ func TestCapabilitiesBrowseLayoutNoLeftWrapAndRightDetailWrap(t *testing.T) {
 		Deps:        testStubDeps(),
 	})
 
-	view := cur.View()
+	view := cur.View().Content
 	// Left master list must hide inline " — " descriptions so rows never wrap.
 	if strings.Contains(view, " — ") {
 		t.Fatalf("expected left capList to hide inline descriptions, got:\n%s", view)
@@ -348,7 +348,7 @@ func TestCapabilitiesBrowseLayoutNoLeftWrapAndRightDetailWrap(t *testing.T) {
 
 	// Narrow viewport (< 68) stacks list and detail so detail remains visible.
 	cur, _ = cur.Update(tea.WindowSizeMsg{Width: 60, Height: 28})
-	narrowView := cur.View()
+	narrowView := cur.View().Content
 	if !strings.Contains(narrowView, "aa-long-cap (custom)") || !strings.Contains(narrowView, "Description:") || !strings.Contains(narrowView, "containers") {
 		t.Fatalf("expected stacked detail view on narrow width, got:\n%s", narrowView)
 	}
@@ -390,24 +390,24 @@ func TestCapabilitiesBrowseCheckboxesProfileSwitchAndGuardsCard(t *testing.T) {
 	})
 
 	// 3.1 Browse: checkboxes and Profile header line; Enter toggles on default; 'p' switches to work.
-	v1 := cur.View()
+	v1 := cur.View().Content
 	if !strings.Contains(v1, "Profile: < default >") || !strings.Contains(v1, "[ ] aa-custom") {
 		t.Fatalf("expected Profile selector and [ ] checkboxes in Browse:\n%s", v1)
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	v2 := cur.View()
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	v2 := cur.View().Content
 	if !strings.Contains(v2, "[x] aa-custom") {
 		t.Fatalf("expected Enter to toggle aa-custom checkbox to [x]:\n%s", v2)
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
-	v3 := cur.View()
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	v3 := cur.View().Content
 	if !strings.Contains(v3, "Profile: < work >") || !strings.Contains(v3, "[ ] aa-custom") {
 		t.Fatalf("expected 'p' to switch to profile work with [ ] aa-custom:\n%s", v3)
 	}
 
 	// 3.2 Custom Caps: split pane hides inline descriptions and displays full details on the right.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
-	vc := cur.View()
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
+	vc := cur.View().Content
 	if strings.Contains(vc, " — ") {
 		t.Fatalf("expected customList to hide inline descriptions:\n%s", vc)
 	}
@@ -421,9 +421,9 @@ func TestCapabilitiesBrowseCheckboxesProfileSwitchAndGuardsCard(t *testing.T) {
 	}
 
 	// 3.4 Guards & Network: configurable guards first, [always, locked] below, 2-line guard card, 1/2/3 + clickable network mode.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
-	vg := cur.View()
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
+	vg := cur.View().Content
 	if !strings.Contains(vg, "(•) 1:Outbound (filtered)") || !strings.Contains(vg, "2:Unrestricted") || !strings.Contains(vg, "3:Offline (none)") {
 		t.Fatalf("expected 3-option network mode selector:\n%s", vg)
 	}
@@ -437,23 +437,23 @@ func TestCapabilitiesBrowseCheckboxesProfileSwitchAndGuardsCard(t *testing.T) {
 		t.Fatalf("expected [default] guard before [always, locked], got idxDefault=%d idxLocked=%d:\n%s", idxDefault, idxLocked, vg)
 	}
 	// Press '2' -> Unrestricted; press '3' -> Offline (none).
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
-	if !strings.Contains(cur.View(), "(•) 2:Unrestricted") {
-		t.Fatalf("expected key '2' to select Unrestricted:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	if !strings.Contains(cur.View().Content, "(•) 2:Unrestricted") {
+		t.Fatalf("expected key '2' to select Unrestricted:\n%s", cur.View().Content)
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
-	if !strings.Contains(cur.View(), "(•) 3:Offline (none)") {
-		t.Fatalf("expected key '3' to select Offline (none):\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+	if !strings.Contains(cur.View().Content, "(•) 3:Offline (none)") {
+		t.Fatalf("expected key '3' to select Offline (none):\n%s", cur.View().Content)
 	}
 	// Click "1:Outbound (filtered)" via bubblezone.
 	time.Sleep(25 * time.Millisecond)
-	vg2 := cur.View()
+	vg2 := cur.View().Content
 	ox, oy, ok := findViewCoords(vg2, "1:Outbound (filtered)")
 	if !ok {
 		t.Fatalf("missing 1:Outbound (filtered) in:\n%s", vg2)
 	}
-	cur, _ = cur.Update(tea.MouseMsg{X: ox, Y: oy, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
-	if !strings.Contains(cur.View(), "(•) 1:Outbound (filtered)") {
-		t.Fatalf("expected clicking 1:Outbound (filtered) to select outbound:\n%s", cur.View())
+	cur, _ = cur.Update(tea.MouseClickMsg{X: ox, Y: oy, Button: tea.MouseLeft})
+	if !strings.Contains(cur.View().Content, "(•) 1:Outbound (filtered)") {
+		t.Fatalf("expected clicking 1:Outbound (filtered) to select outbound:\n%s", cur.View().Content)
 	}
 }

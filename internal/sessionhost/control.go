@@ -1,7 +1,5 @@
 package sessionhost
 
-import _ "github.com/jskswamy/aide/internal/tui/darkbg" // pre-init Lipgloss dark background constructor
-
 import (
 	"context"
 	"errors"

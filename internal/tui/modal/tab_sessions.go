@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/mux"
 	"github.com/jskswamy/aide/internal/sessionctl"
@@ -44,7 +44,7 @@ func NewSessionsModel(deps SessionsDeps, theme tui.Theme) SessionsModel {
 			return sessionctl.NewClient(sockPath).Inspect(ctx)
 		}
 	}
-	vp := viewport.New(60, 12)
+	vp := viewport.New(viewport.WithWidth(60), viewport.WithHeight(12))
 	theme.ApplyViewportStyles(&vp)
 	m := SessionsModel{
 		deps:           deps,
@@ -93,8 +93,8 @@ func (m SessionsModel) Update(msg tea.Msg) (SessionsModel, tea.Cmd) {
 		m.sized = true
 		maxW := max(msg.Width, 20)
 		maxH := max(msg.Height, 4)
-		m.viewport.Width = maxW
-		m.viewport.Height = max(maxH-2, 1)
+		m.viewport.SetWidth(maxW)
+		m.viewport.SetHeight(max(maxH-2, 1))
 		m.scrollBy(0)
 		return m, nil
 	case sessionsLoadedMsg:
@@ -107,38 +107,28 @@ func (m SessionsModel) Update(msg tea.Msg) (SessionsModel, tea.Cmd) {
 		}
 		m.scrollBy(0)
 		return m, nil
-	case tea.KeyMsg:
-		switch msg.Type {
-		case tea.KeyUp:
+	case tea.KeyPressMsg:
+		switch msg.String() {
+		case "up", "k":
 			m.scrollBy(-1)
 			return m, nil
-		case tea.KeyPgUp:
+		case "pgup":
 			m.scrollBy(-m.pageStep())
 			return m, nil
-		case tea.KeyDown:
+		case "down", "j":
 			m.scrollBy(1)
 			return m, nil
-		case tea.KeyPgDown:
+		case "pgdown":
 			m.scrollBy(m.pageStep())
 			return m, nil
-		case tea.KeyRunes:
-			switch string(msg.Runes) {
-			case "j":
-				m.scrollBy(1)
-				return m, nil
-			case "k":
-				m.scrollBy(-1)
-				return m, nil
-			case "r":
-				return m, m.loadSessionsCmd()
-			}
-		default:
+		case "r":
+			return m, m.loadSessionsCmd()
 		}
-	case tea.MouseMsg:
+	case tea.MouseWheelMsg:
 		switch msg.Button {
-		case tea.MouseButtonWheelUp:
+		case tea.MouseWheelUp:
 			m.scrollBy(-1)
-		case tea.MouseButtonWheelDown:
+		case tea.MouseWheelDown:
 			m.scrollBy(1)
 		default:
 		}
@@ -148,7 +138,7 @@ func (m SessionsModel) Update(msg tea.Msg) (SessionsModel, tea.Cmd) {
 }
 
 func (m SessionsModel) renderDimensions() (int, int) {
-	return resolveRenderDimensions(m.lastRenderSize, m.sized, m.viewport.Width, m.viewport.Height)
+	return resolveRenderDimensions(m.lastRenderSize, m.sized, m.viewport.Width(), m.viewport.Height())
 }
 
 func (m SessionsModel) pageStep() int {
@@ -165,8 +155,8 @@ func (m *SessionsModel) scrollBy(delta int) {
 	maxOffset := max(len(rendered)-h, 0)
 	cur := min(max(m.scrollOffset, 0), maxOffset)
 	m.scrollOffset = min(max(cur+delta, 0), maxOffset)
-	m.viewport.Width = w
-	m.viewport.Height = h
+	m.viewport.SetWidth(w)
+	m.viewport.SetHeight(h)
 	m.viewport.SetContent(strings.Join(rendered, "\n"))
 	m.viewport.SetYOffset(m.scrollOffset)
 }
@@ -238,8 +228,8 @@ func (m SessionsModel) View(width, height int) string {
 	maxOffset := len(rendered) - bodyH
 	offset := min(max(m.scrollOffset, 0), maxOffset)
 	vp := m.viewport
-	vp.Width = maxW
-	vp.Height = bodyH
+	vp.SetWidth(maxW)
+	vp.SetHeight(bodyH)
 	vp.SetContent(strings.Join(rendered, "\n"))
 	vp.SetYOffset(offset)
 	return header + "\n" + vp.View() + "\n" + footer

@@ -7,13 +7,13 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/tui"
-	zone "github.com/lrstanley/bubblezone"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 var homeZoneSeq uint64
@@ -198,7 +198,7 @@ func (m *HomeModel) SyncFromState() {
 func (m *HomeModel) SetSize(w, h int) {
 	m.width = max(w, 16)
 	m.height = max(h, 4)
-	m.filterInput.Width = max(m.width-6, 10)
+	m.filterInput.SetWidth(max(m.width-6, 10))
 	m.ensureVisible()
 }
 
@@ -222,50 +222,59 @@ func (m *HomeModel) HandleEsc() bool {
 
 // Update processes keyboard and mouse navigation on the Home menu.
 func (m HomeModel) Update(msg tea.Msg) (HomeModel, *HomeNavTarget, tea.Cmd) {
-	if mm, isMouse := msg.(tea.MouseMsg); isMouse {
+	switch mm := msg.(type) {
+	case tea.MouseWheelMsg:
 		if m.filtering {
 			return m, nil, nil
 		}
 		switch mm.Button {
-		case tea.MouseButtonWheelUp:
+		case tea.MouseWheelUp:
 			m.moveCursor(-1)
-			return m, nil, nil
-		case tea.MouseButtonWheelDown:
+		case tea.MouseWheelDown:
 			m.moveCursor(1)
+		default:
+		}
+		return m, nil, nil
+	case tea.MouseClickMsg:
+		if m.filtering {
 			return m, nil, nil
-		case tea.MouseButtonLeft:
-			if mm.Action == tea.MouseActionPress && zone.DefaultManager != nil && m.zonePrefix != "" {
-				end := min(m.offset+m.visibleCards(), len(m.filtered))
-				for i := m.offset; i < end; i++ {
-					if zone.Get(m.zonePrefix + strconv.Itoa(i)).InBounds(mm) {
-						m.cursor = i
-						m.ensureVisible()
-						t := m.cards[m.filtered[i]].target
-						return m, &t, nil
-					}
+		}
+		if mm.Button == tea.MouseLeft && zone.DefaultManager != nil && m.zonePrefix != "" {
+			end := min(m.offset+m.visibleCards(), len(m.filtered))
+			for i := m.offset; i < end; i++ {
+				if zone.Get(m.zonePrefix + strconv.Itoa(i)).InBounds(mm) {
+					m.cursor = i
+					m.ensureVisible()
+					t := m.cards[m.filtered[i]].target
+					return m, &t, nil
 				}
 			}
-		default:
 		}
 		return m, nil, nil
 	}
 
-	km, ok := msg.(tea.KeyMsg)
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		if m.filtering {
+			prev := m.filterInput.Value()
 			var cmd tea.Cmd
 			m.filterInput, cmd = m.filterInput.Update(msg)
+			if m.filterInput.Value() != prev {
+				m.rebuildFiltered()
+				m.cursor = 0
+				m.offset = 0
+			}
 			return m, nil, cmd
 		}
 		return m, nil, nil
 	}
 
 	if m.filtering {
-		switch km.Type {
-		case tea.KeyEsc:
+		switch km.String() {
+		case "esc":
 			m.HandleEsc()
 			return m, nil, nil
-		case tea.KeyEnter:
+		case "enter":
 			m.filtering = false
 			m.filterInput.Blur()
 			return m, nil, nil
@@ -282,53 +291,38 @@ func (m HomeModel) Update(msg tea.Msg) (HomeModel, *HomeNavTarget, tea.Cmd) {
 		}
 	}
 
-	switch km.Type {
-	case tea.KeyUp:
+	switch s := km.String(); s {
+	case "up", "k":
 		m.moveCursor(-1)
-	case tea.KeyDown:
+	case "down", "j":
 		m.moveCursor(1)
-	case tea.KeyPgUp:
+	case "pgup":
 		m.moveCursor(-max(m.visibleCards()-1, 1))
-	case tea.KeyPgDown:
+	case "pgdown":
 		m.moveCursor(max(m.visibleCards()-1, 1))
-	case tea.KeyEnter, tea.KeySpace:
+	case "enter", "space", " ":
 		if m.cursor >= 0 && m.cursor < len(m.filtered) {
 			t := m.cards[m.filtered[m.cursor]].target
 			m.filterInput.SetValue("")
 			m.rebuildFiltered()
 			return m, &t, nil
 		}
-	case tea.KeyRunes:
-		switch s := string(km.Runes); s {
-		case "j":
-			m.moveCursor(1)
-		case "k":
-			m.moveCursor(-1)
-		case "g":
-			m.cursor = 0
-			m.clampCursor()
-		case "G":
-			m.cursor = max(len(m.filtered)-1, 0)
-			m.clampCursor()
-		case "/":
-			m.filtering = true
-			return m, nil, m.filterInput.Focus()
-		case " ":
-			if m.cursor >= 0 && m.cursor < len(m.filtered) {
-				t := m.cards[m.filtered[m.cursor]].target
-				m.filterInput.SetValue("")
-				m.rebuildFiltered()
-				return m, &t, nil
-			}
-		default:
-			if idx := slices.IndexFunc(m.cards, func(c homeCard) bool { return c.key == s }); idx >= 0 {
-				t := m.cards[idx].target
-				m.filterInput.SetValue("")
-				m.rebuildFiltered()
-				return m, &t, nil
-			}
-		}
+	case "g":
+		m.cursor = 0
+		m.clampCursor()
+	case "G":
+		m.cursor = max(len(m.filtered)-1, 0)
+		m.clampCursor()
+	case "/":
+		m.filtering = true
+		return m, nil, m.filterInput.Focus()
 	default:
+		if idx := slices.IndexFunc(m.cards, func(c homeCard) bool { return c.key == s }); idx >= 0 {
+			t := m.cards[idx].target
+			m.filterInput.SetValue("")
+			m.rebuildFiltered()
+			return m, &t, nil
+		}
 	}
 	return m, nil, nil
 }

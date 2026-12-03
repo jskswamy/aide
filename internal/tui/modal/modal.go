@@ -12,15 +12,15 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/usageview"
-	zone "github.com/lrstanley/bubblezone"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 // Outcome describes why the mid-session modal exited.
@@ -110,7 +110,7 @@ func NewModel(req Request) Model {
 		h = 24
 	}
 
-	theme := buildModalTheme(req.Output)
+	theme := buildModalTheme()
 	draft := NewDraftState(req.SessionState, req.Deps.Inspect, req.Staged, req.Deps.HomeDir)
 	if req.Deps.RuntimeDir != "" {
 		draft.RuntimeDir = req.Deps.RuntimeDir
@@ -201,8 +201,8 @@ func NewModel(req Request) Model {
 	return m
 }
 
-func buildModalTheme(out io.Writer) tui.Theme {
-	return tui.NewOutputTheme(out)
+func buildModalTheme() tui.Theme {
+	return tui.DefaultTheme()
 }
 
 // Init kicks off asynchronous data loading across active tabs. Tab 3 (Usage)
@@ -376,21 +376,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseMsg:
 		if !m.confirming && !m.activeTabIsCapturing() {
-			if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress && zone.DefaultManager != nil {
-				if m.draft != nil && m.draft.HasPendingChanges() && zone.Get(m.ApplyZoneID()).InBounds(msg) {
+			if mc, ok := msg.(tea.MouseClickMsg); ok && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
+				if m.draft != nil && m.draft.HasPendingChanges() && zone.Get(m.ApplyZoneID()).InBounds(mc) {
 					m.enterConfirmation()
 					return m, nil
 				}
 				if m.hasActionableEPERM() {
-					if zone.Get(m.EPERMTabZoneID()).InBounds(msg) {
+					if zone.Get(m.EPERMTabZoneID()).InBounds(mc) {
 						m.quickStageEPERMTab()
 						return m, nil
 					}
-					if m.eperm.Primary.Kind == EPERMKindCapability && zone.Get(m.EPERMPathZoneID()).InBounds(msg) {
+					if m.eperm.Primary.Kind == EPERMKindCapability && zone.Get(m.EPERMPathZoneID()).InBounds(mc) {
 						m.quickStageEPERMPath()
 						return m, nil
 					}
-					if zone.Get(m.EPERMCapZoneID()).InBounds(msg) {
+					if zone.Get(m.EPERMCapZoneID()).InBounds(mc) {
 						return m, m.startCreateCapFromEPERM()
 					}
 				}
@@ -401,7 +401,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.forwardToActiveTab(msg)
 
-	case tea.KeyMsg:
+	case tea.PasteMsg:
+		if m.confirming || !m.activeTabIsCapturing() {
+			return m, nil
+		}
+		return m.forwardToActiveTab(msg)
+
+	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	}
 
@@ -409,9 +415,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m.forwardToActiveTab(msg)
 }
 
-func (m Model) handleKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// Never treat Esc (0x1b) as a forwarded hotkey when tui_key is "ctrl+[".
-	if m.req.Hotkey != 0 && m.req.Hotkey != 0x1b && len(km.Runes) == 0 && isControlKey(km.Type, m.req.Hotkey) {
+	if m.req.Hotkey != 0 && m.req.Hotkey != 0x1b && matchesControlByte(km, m.req.Hotkey) {
 		m.result = Result{
 			Outcome:      OutcomeForwardHotkey,
 			ForwardBytes: []byte{m.req.Hotkey},
@@ -427,23 +433,19 @@ func (m Model) handleKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.forwardToActiveTab(km)
 	}
 
-	if km.Paste {
-		return m, nil
-	}
-
-	switch km.Type {
-	case tea.KeyEsc:
+	switch km.String() {
+	case "esc":
 		if m.clearActiveTabFilter() {
 			return m, nil
 		}
 		m.result = Result{Outcome: OutcomeClose}
 		return m, tea.Quit
 
-	case tea.KeyCtrlC:
+	case "ctrl+c":
 		m.result = Result{Outcome: OutcomeClose}
 		return m, tea.Quit
 
-	case tea.KeyCtrlO:
+	case "ctrl+o":
 		if m.req.Deps.OpenDashboard != nil {
 			m.result = Result{Outcome: OutcomeOpenDashboard}
 			return m, tea.Quit
@@ -451,25 +453,25 @@ func (m Model) handleKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.infoMsg = "Standalone dashboard unavailable in modal (run: aide config)"
 		return m, nil
 
-	case tea.KeyTab:
+	case "tab":
 		if m.quickStageEPERMTab() {
 			return m, nil
 		}
 		return m, m.nextTab()
 
-	case tea.KeyShiftTab:
+	case "shift+tab":
 		return m, m.prevTab()
 
-	case tea.KeyLeft, tea.KeyRight:
+	case "left", "right":
 		if idx := m.tabBar.ActiveIndex(); idx == 0 || idx == 1 || (idx == 2 && m.usage.SubMode() == UsageSubUsage) {
 			return m.forwardToActiveTab(km)
 		}
-		if km.Type == tea.KeyLeft {
+		if km.String() == "left" {
 			return m, m.prevTab()
 		}
 		return m, m.nextTab()
 
-	case tea.KeyCtrlS:
+	case "ctrl+s":
 		if !m.draft.HasPendingChanges() {
 			m.infoMsg = "No staged changes to apply"
 			return m, nil
@@ -477,7 +479,7 @@ func (m Model) handleKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.enterConfirmation()
 		return m, nil
 
-	case tea.KeyEnter:
+	case "enter":
 		if m.activeTabCanConsumeEnter() {
 			m.infoMsg = ""
 			return m.forwardToActiveTab(km)
@@ -497,100 +499,89 @@ func (m Model) handleKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.enterConfirmation()
 		return m, nil
 
-	case tea.KeyRunes:
-		switch string(km.Runes) {
-		case "P":
-			if m.eperm.Primary != nil && m.eperm.Primary.BlockedBy == "" && m.eperm.Primary.Kind == EPERMKindCapability {
-				if m.quickStageEPERMPath() {
-					return m, nil
-				}
-			}
-		case "C":
-			if m.hasActionableEPERM() {
-				return m, m.startCreateCapFromEPERM()
-			}
-		case "A":
-			if !m.draft.HasPendingChanges() {
-				m.infoMsg = "No staged changes to apply"
+	case "P":
+		if m.eperm.Primary != nil && m.eperm.Primary.BlockedBy == "" && m.eperm.Primary.Kind == EPERMKindCapability {
+			if m.quickStageEPERMPath() {
 				return m, nil
 			}
-			m.enterConfirmation()
-			return m, nil
-		case "h", "l":
-			if idx := m.tabBar.ActiveIndex(); idx == 3 || (idx == 2 && m.usage.SubMode() != UsageSubUsage) {
-				if string(km.Runes) == "h" {
-					return m, m.prevTab()
-				}
-				return m, m.nextTab()
-			}
-		case "q":
-			m.result = Result{Outcome: OutcomeClose}
-			return m, tea.Quit
-		case "1":
-			return m, m.selectTab(0)
-		case "2":
-			return m, m.selectTab(1)
-		case "3":
-			return m, m.selectTab(2)
-		case "4":
-			return m, m.selectTab(3)
 		}
-	default:
+	case "C":
+		if m.hasActionableEPERM() {
+			return m, m.startCreateCapFromEPERM()
+		}
+	case "A":
+		if !m.draft.HasPendingChanges() {
+			m.infoMsg = "No staged changes to apply"
+			return m, nil
+		}
+		m.enterConfirmation()
+		return m, nil
+	case "h", "l":
+		if idx := m.tabBar.ActiveIndex(); idx == 3 || (idx == 2 && m.usage.SubMode() != UsageSubUsage) {
+			if km.String() == "h" {
+				return m, m.prevTab()
+			}
+			return m, m.nextTab()
+		}
+	case "q":
+		m.result = Result{Outcome: OutcomeClose}
+		return m, tea.Quit
+	case "1":
+		return m, m.selectTab(0)
+	case "2":
+		return m, m.selectTab(1)
+	case "3":
+		return m, m.selectTab(2)
+	case "4":
+		return m, m.selectTab(3)
 	}
 
 	m.infoMsg = ""
 	return m.forwardToActiveTab(km)
 }
 
-func (m Model) handleConfirmKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleConfirmKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.applying {
 		return m, nil
 	}
-	if km.Paste {
-		return m, nil
-	}
-	switch km.Type {
-	case tea.KeyCtrlC:
+	switch km.String() {
+	case "ctrl+c":
 		m.result = Result{Outcome: OutcomeClose}
 		return m, tea.Quit
-	case tea.KeyCtrlO:
+	case "ctrl+o":
 		if m.req.Deps.OpenDashboard != nil {
 			m.result = Result{Outcome: OutcomeOpenDashboard}
 			return m, tea.Quit
 		}
 		m.confirmErr = "Standalone dashboard unavailable in modal (run: aide config)"
 		return m, nil
-	case tea.KeyEsc:
+	case "esc":
 		m.confirming = false
 		m.confirmErr = ""
 		return m, nil
-	case tea.KeyEnter:
+	case "enter":
 		return m.startApplyValidation()
-	case tea.KeyUp, tea.KeyDown, tea.KeyPgUp, tea.KeyPgDown:
+	case "up", "down", "pgup", "pgdown":
 		var cmd tea.Cmd
 		m.diffView, cmd = m.diffView.Update(km)
 		return m, cmd
-	case tea.KeyRunes:
-		switch string(km.Runes) {
-		case "n", "N":
-			m.confirming = false
-			m.confirmErr = ""
-			return m, nil
-		case "y", "Y":
-			return m.startApplyValidation()
-		case "s":
-			m.cycleConfirmScope()
-			return m, nil
-		case "j":
-			var cmd tea.Cmd
-			m.diffView, cmd = m.diffView.Update(tea.KeyMsg{Type: tea.KeyDown})
-			return m, cmd
-		case "k":
-			var cmd tea.Cmd
-			m.diffView, cmd = m.diffView.Update(tea.KeyMsg{Type: tea.KeyUp})
-			return m, cmd
-		}
-	default:
+	case "n", "N":
+		m.confirming = false
+		m.confirmErr = ""
+		return m, nil
+	case "y", "Y":
+		return m.startApplyValidation()
+	case "s":
+		m.cycleConfirmScope()
+		return m, nil
+	case "j":
+		var cmd tea.Cmd
+		m.diffView, cmd = m.diffView.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		return m, cmd
+	case "k":
+		var cmd tea.Cmd
+		m.diffView, cmd = m.diffView.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+		return m, cmd
 	}
 	return m, nil
 }
@@ -843,7 +834,7 @@ func (m *Model) syncSubSizes() {
 }
 
 // View renders the centered modal card composited over the dimmed VT backdrop.
-func (m Model) View() string {
+func (m Model) View() tea.View {
 	w := max(m.width, 1)
 	h := max(m.height, 1)
 	outerW, outerH, innerW, innerH := m.boxGeometry()
@@ -881,8 +872,7 @@ func (m Model) View() string {
 		}
 		card = tui.RenderTitledBox(m.theme, modalTitle, content, outerW, innerH, true)
 	default:
-		borderW := m.theme.ModalBox.GetHorizontalBorderSize()
-		boxStyle := m.theme.ModalBox.Width(max(outerW-borderW, 1)).Height(innerH)
+		boxStyle := m.theme.ModalBox.Width(max(outerW, 1)).Height(max(outerH, 1))
 		card = boxStyle.Render(content)
 	}
 
@@ -898,9 +888,13 @@ func (m Model) View() string {
 
 	out := compositeBackdrop(m.req.PlainBackdrop, card, w, h, m.theme)
 	if zone.DefaultManager != nil {
-		return zone.Scan(out)
+		out = zone.Scan(out)
 	}
-	return out
+	v := tea.NewView(out)
+	v.AltScreen = false
+	v.DisableBracketedPasteMode = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
 }
 
 func (m Model) buildTabLines(innerW, innerH int) []string {
@@ -1120,7 +1114,7 @@ func padBoxLines(lines []string, targetRows int) []string {
 
 func compositeBackdrop(plainBackdrop, card string, width, height int, theme tui.Theme) string {
 	if strings.TrimSpace(plainBackdrop) == "" {
-		return theme.Renderer.Place(width, height, lipgloss.Center, lipgloss.Center, card)
+		return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, card)
 	}
 
 	cardLines := strings.Split(card, "\n")
@@ -1235,6 +1229,27 @@ func slicePlainCols(s string, startCol, endCol int) string {
 	return b.String()
 }
 
-func isControlKey(kt tea.KeyType, b byte) bool {
-	return kt >= 0x01 && kt <= 0x1f && byte(kt) == b // #nosec G115 -- KeyType bounded to 0x01..0x1f
+func matchesControlByte(km tea.KeyPressMsg, b byte) bool {
+	if b < 0x01 || b > 0x1f || b == 0x1b {
+		return false
+	}
+	mod := km.Mod &^ (tea.ModCapsLock | tea.ModNumLock)
+	switch b {
+	case 0x08:
+		return mod == tea.ModCtrl && km.Code == 'h'
+	case 0x09:
+		return (mod == tea.ModCtrl && km.Code == 'i') || (mod == 0 && km.Code == tea.KeyTab)
+	case 0x0d:
+		return (mod == tea.ModCtrl && km.Code == 'm') || (mod == 0 && km.Code == tea.KeyEnter)
+	case 0x1c:
+		return mod == tea.ModCtrl && km.Code == '\\'
+	case 0x1d:
+		return mod == tea.ModCtrl && km.Code == ']'
+	case 0x1e:
+		return (mod == tea.ModCtrl || mod == tea.ModCtrl|tea.ModShift) && (km.Code == '^' || km.Code == '6')
+	case 0x1f:
+		return (mod == tea.ModCtrl || mod == tea.ModCtrl|tea.ModShift) && (km.Code == '_' || km.Code == '-')
+	default:
+		return mod == tea.ModCtrl && km.Code == rune('a'+(b-1))
+	}
 }

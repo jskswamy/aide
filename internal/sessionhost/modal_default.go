@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
@@ -66,6 +68,17 @@ type ModalRunner interface {
 
 type defaultModalRunner struct{}
 
+func modalColorProfile() colorprofile.Profile {
+	if os.Getenv("NO_COLOR") != "" {
+		return colorprofile.ASCII
+	}
+	prof := colorprofile.Env(os.Environ())
+	if prof < colorprofile.ANSI && os.Getenv("TERM") != "dumb" {
+		prof = colorprofile.ANSI
+	}
+	return prof
+}
+
 // Run displays a centered modal with session permissions/status over a dimmed
 // plain-text backdrop of the underlying VT screen.
 func (d *defaultModalRunner) Run(ctx context.Context, req ModalRequest) (ModalResult, error) {
@@ -74,8 +87,11 @@ func (d *defaultModalRunner) Run(ctx context.Context, req ModalRequest) (ModalRe
 		tea.WithContext(ctx),
 		tea.WithInput(req.Input),
 		tea.WithOutput(req.Output),
+		tea.WithColorProfile(modalColorProfile()),
 		tea.WithoutSignalHandler(),
-		tea.WithoutBracketedPaste(),
+	}
+	if req.Cols > 0 && req.Rows > 0 {
+		opts = append(opts, tea.WithWindowSize(req.Cols, req.Rows))
 	}
 	prog := tea.NewProgram(m, opts...)
 
@@ -144,20 +160,20 @@ func (m defaultModalModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case tea.KeyMsg:
-		if msg.Paste {
-			// Ignore bracketed paste bursts in the default modal so pasted text
-			// never triggers Esc, restart, or quit shortcuts.
-			return m, nil
-		}
-		if m.req.Hotkey != 0 && m.req.Hotkey != 0x1b && len(msg.Runes) == 0 && isControlKey(msg.Type, m.req.Hotkey) {
+	case tea.PasteMsg:
+		// Ignore bracketed paste bursts in the default modal so pasted text
+		// never triggers Esc, restart, or quit shortcuts.
+		return m, nil
+
+	case tea.KeyPressMsg:
+		if m.req.Hotkey != 0 && m.req.Hotkey != 0x1b && matchesControlByte(msg, m.req.Hotkey) {
 			m.result = ModalResult{
 				Outcome:      ModalOutcomeForwardHotkey,
 				ForwardBytes: []byte{m.req.Hotkey},
 			}
 			return m, tea.Quit
 		}
-		switch msg.Type {
+		switch msg.Code {
 		case tea.KeyEsc:
 			if m.confirming {
 				m.confirming = false
@@ -175,9 +191,11 @@ func (m defaultModalModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				ChangeSet: m.req.Staged,
 			}
 			return m, tea.Quit
-		case tea.KeyRunes:
-			s := string(msg.Runes)
-			switch s {
+		default:
+			if msg.Mod&^(tea.ModShift|tea.ModCapsLock|tea.ModNumLock) != 0 {
+				return m, nil
+			}
+			switch msg.Text {
 			case "q":
 				m.result = ModalResult{Outcome: ModalOutcomeClose}
 				return m, tea.Quit
@@ -198,25 +216,45 @@ func (m defaultModalModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 			}
-		default:
 		}
 	}
 	return m, nil
 }
 
-func isControlKey(kt tea.KeyType, b byte) bool {
-	return kt >= 0x01 && kt <= 0x1f && byte(kt) == b // #nosec G115 -- KeyType bounded to 0x01..0x1f
+func matchesControlByte(km tea.KeyPressMsg, b byte) bool {
+	if b < 0x01 || b > 0x1f || b == 0x1b {
+		return false
+	}
+	mod := km.Mod &^ (tea.ModCapsLock | tea.ModNumLock)
+	switch {
+	case b <= 0x1a:
+		return mod == tea.ModCtrl && km.Code == rune(b+0x60)
+	case b == 0x1c, b == 0x1d:
+		return mod == tea.ModCtrl && km.Code == rune(b+0x40)
+	case b == 0x1e:
+		if mod != tea.ModCtrl && mod != (tea.ModCtrl|tea.ModShift) {
+			return false
+		}
+		return km.Code == '^' || km.Code == '6'
+	case b == 0x1f:
+		if mod != tea.ModCtrl && mod != (tea.ModCtrl|tea.ModShift) {
+			return false
+		}
+		return km.Code == '_' || km.Code == '-'
+	default:
+		return false
+	}
 }
 
-func (m defaultModalModel) View() string {
+func (m defaultModalModel) View() tea.View {
 	boxWidth := min(max(m.width-8, 44), 72)
 
 	titleStyle := lipgloss.NewStyle().Bold(true)
 	dimStyle := lipgloss.NewStyle().Faint(true)
 	boxStyle := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		Padding(1, 2).
-		Width(boxWidth)
+		Padding(1, 2)
+	boxStyle = boxStyle.Width(boxWidth + boxStyle.GetHorizontalBorderSize())
 
 	st := m.req.SessionState
 	caps := "none"
@@ -255,23 +293,28 @@ func (m defaultModalModel) View() string {
 	card := boxStyle.Render(body.String())
 	placed := lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, card)
 
-	if strings.TrimSpace(m.req.PlainBackdrop) == "" {
-		return placed
+	content := placed
+	if strings.TrimSpace(m.req.PlainBackdrop) != "" {
+		bgLines := strings.Split(m.req.PlainBackdrop, "\n")
+		fgLines := strings.Split(placed, "\n")
+		out := make([]string, len(fgLines))
+		for i, fg := range fgLines {
+			if strings.TrimSpace(fg) != "" {
+				out[i] = fg
+				continue
+			}
+			if i < len(bgLines) && bgLines[i] != "" {
+				out[i] = dimStyle.MaxWidth(m.width).Render(bgLines[i])
+			}
+		}
+		content = strings.Join(out, "\n")
 	}
 
-	bgLines := strings.Split(m.req.PlainBackdrop, "\n")
-	fgLines := strings.Split(placed, "\n")
-	out := make([]string, len(fgLines))
-	for i, fg := range fgLines {
-		if strings.TrimSpace(fg) != "" {
-			out[i] = fg
-			continue
-		}
-		if i < len(bgLines) && bgLines[i] != "" {
-			out[i] = dimStyle.MaxWidth(m.width).Render(bgLines[i])
-		}
-	}
-	return strings.Join(out, "\n")
+	v := tea.NewView(content)
+	v.AltScreen = false
+	v.DisableBracketedPasteMode = true
+	v.MouseMode = tea.MouseModeNone
+	return v
 }
 
 func nonEmpty(val, fallback string) string {

@@ -9,11 +9,11 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	zone "github.com/lrstanley/bubblezone"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 var (
@@ -123,11 +123,12 @@ func (tb TabBar) ActiveItem() (TabItem, bool) {
 
 // HandleMouse activates any tab clicked with the left mouse button.
 func (tb *TabBar) HandleMouse(msg tea.MouseMsg) (int, bool) {
-	if msg.Button != tea.MouseButtonLeft || msg.Action != tea.MouseActionPress || zone.DefaultManager == nil || tb.zonePrefix == "" {
+	mc, ok := msg.(tea.MouseClickMsg)
+	if !ok || mc.Button != tea.MouseLeft || zone.DefaultManager == nil || tb.zonePrefix == "" {
 		return -1, false
 	}
 	for i := range tb.items {
-		if zone.Get(tb.zonePrefix + strconv.Itoa(i)).InBounds(msg) {
+		if zone.Get(tb.zonePrefix + strconv.Itoa(i)).InBounds(mc) {
 			tb.active = i
 			return i, true
 		}
@@ -303,7 +304,7 @@ func (fl *FilterList) SetTheme(theme Theme) {
 func (fl *FilterList) SetSize(width, height int) {
 	fl.width = max(width, 20)
 	fl.height = max(height, 1)
-	fl.filterInput.Width = max(fl.width-6, 10)
+	fl.filterInput.SetWidth(max(fl.width-6, 10))
 	fl.ensureVisible()
 }
 
@@ -393,66 +394,79 @@ func (fl *FilterList) ClearFilter() {
 // Update processes keyboard and mouse input for navigation, filtering, and toggling.
 // It returns the updated FilterList, the item toggled (if any), and any tea.Cmd.
 func (fl FilterList) Update(msg tea.Msg) (FilterList, *ListItem, tea.Cmd) {
-	if mm, isMouse := msg.(tea.MouseMsg); isMouse {
+	switch mm := msg.(type) {
+	case tea.MouseWheelMsg:
 		if fl.filtering {
 			fl.filtering = false
 			fl.filterInput.Blur()
 		}
 		switch mm.Button {
-		case tea.MouseButtonWheelUp:
+		case tea.MouseWheelUp:
 			fl.moveCursor(-1)
 			return fl, nil, nil
-		case tea.MouseButtonWheelDown:
+		case tea.MouseWheelDown:
 			fl.moveCursor(1)
 			return fl, nil, nil
-		case tea.MouseButtonLeft:
-			if mm.Action == tea.MouseActionPress && zone.DefaultManager != nil && fl.zonePrefix != "" {
-				end := min(fl.offset+fl.visibleRows(), len(fl.filtered))
-				for i := fl.offset; i < end; i++ {
-					if zone.Get(fl.zonePrefix + strconv.Itoa(i)).InBounds(mm) {
-						if !fl.isSelectable(i) {
-							return fl, nil, nil
-						}
-						wasSelected := fl.cursor == i
-						fl.SetCursor(i)
-						if wasSelected || fl.items[fl.filtered[i]].Checkable {
-							toggled := fl.toggleCurrent()
-							return fl, toggled, nil
-						}
+		default:
+		}
+		return fl, nil, nil
+	case tea.MouseClickMsg:
+		if fl.filtering {
+			fl.filtering = false
+			fl.filterInput.Blur()
+		}
+		if mm.Button == tea.MouseLeft && zone.DefaultManager != nil && fl.zonePrefix != "" {
+			end := min(fl.offset+fl.visibleRows(), len(fl.filtered))
+			for i := fl.offset; i < end; i++ {
+				if zone.Get(fl.zonePrefix + strconv.Itoa(i)).InBounds(mm) {
+					if !fl.isSelectable(i) {
 						return fl, nil, nil
 					}
+					wasSelected := fl.cursor == i
+					fl.SetCursor(i)
+					if wasSelected || fl.items[fl.filtered[i]].Checkable {
+						toggled := fl.toggleCurrent()
+						return fl, toggled, nil
+					}
+					return fl, nil, nil
 				}
 			}
-		default:
 		}
 		return fl, nil, nil
 	}
 
-	km, ok := msg.(tea.KeyMsg)
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		if fl.filtering {
+			prev := fl.filterInput.Value()
 			var cmd tea.Cmd
 			fl.filterInput, cmd = fl.filterInput.Update(msg)
+			if fl.filterInput.Value() != prev {
+				fl.rebuildFiltered()
+				fl.cursor = 0
+				fl.offset = 0
+				fl.clampCursor()
+			}
 			return fl, nil, cmd
 		}
 		return fl, nil, nil
 	}
 
 	if fl.filtering {
-		switch km.Type {
-		case tea.KeyEsc, tea.KeyCtrlC:
+		switch km.String() {
+		case "esc", "ctrl+c":
 			fl.ClearFilter()
 			return fl, nil, nil
-		case tea.KeyEnter:
+		case "enter":
 			fl.filtering = false
 			fl.filterInput.Blur()
 			return fl, nil, nil
-		case tea.KeyUp:
+		case "up":
 			fl.filtering = false
 			fl.filterInput.Blur()
 			fl.moveCursor(-1)
 			return fl, nil, nil
-		case tea.KeyDown:
+		case "down":
 			fl.filtering = false
 			fl.filterInput.Blur()
 			fl.moveCursor(1)
@@ -471,47 +485,35 @@ func (fl FilterList) Update(msg tea.Msg) (FilterList, *ListItem, tea.Cmd) {
 		}
 	}
 
-	switch km.Type {
-	case tea.KeyUp:
+	switch km.String() {
+	case "up", "k":
 		fl.moveCursor(-1)
-	case tea.KeyDown:
+	case "down", "j":
 		fl.moveCursor(1)
-	case tea.KeyPgUp:
+	case "pgup":
 		fl.moveCursor(-max(fl.visibleRows()-1, 1))
-	case tea.KeyPgDown:
+	case "pgdown":
 		fl.moveCursor(max(fl.visibleRows()-1, 1))
-	case tea.KeyCtrlU:
+	case "ctrl+u":
 		fl.moveCursor(-max(fl.visibleRows()/2, 1))
-	case tea.KeyCtrlD:
+	case "ctrl+d":
 		fl.moveCursor(max(fl.visibleRows()/2, 1))
-	case tea.KeySpace, tea.KeyEnter:
+	case "space", " ", "enter":
 		if toggled := fl.toggleCurrent(); toggled != nil {
 			return fl, toggled, nil
 		}
-	case tea.KeyRunes:
-		switch string(km.Runes) {
-		case "j":
-			fl.moveCursor(1)
-		case "k":
-			fl.moveCursor(-1)
-		case "g":
-			fl.SetCursor(0)
-		case "G":
-			if last := fl.lastSelectable(); last >= 0 {
-				fl.SetCursor(last)
-			} else {
-				fl.SetCursor(max(len(fl.filtered)-1, 0))
-			}
-		case "/":
-			fl.filtering = true
-			cmd := fl.filterInput.Focus()
-			return fl, nil, cmd
-		case " ":
-			if toggled := fl.toggleCurrent(); toggled != nil {
-				return fl, toggled, nil
-			}
+	case "g":
+		fl.SetCursor(0)
+	case "G":
+		if last := fl.lastSelectable(); last >= 0 {
+			fl.SetCursor(last)
+		} else {
+			fl.SetCursor(max(len(fl.filtered)-1, 0))
 		}
-	default:
+	case "/":
+		fl.filtering = true
+		cmd := fl.filterInput.Focus()
+		return fl, nil, cmd
 	}
 	return fl, nil, nil
 }
@@ -694,7 +696,7 @@ func (fl FilterList) View() string {
 		hintW := lipgloss.Width(hint) + 1
 		fi := fl.filterInput
 		if maxW > hintW+12 {
-			fi.Width = maxW - hintW - lipgloss.Width(fi.Prompt) - 2
+			fi.SetWidth(maxW - hintW - lipgloss.Width(fi.Prompt) - 2)
 		}
 		lines = append(lines, Truncate(fi.View()+" "+hint, maxW))
 	} else if q := fl.filterInput.Value(); q != "" {
@@ -1029,24 +1031,16 @@ func (s *Selector) Prev() {
 
 // Update handles left/right/h/l/space/enter key events to cycle options.
 func (s Selector) Update(msg tea.Msg) (Selector, bool) {
-	km, ok := msg.(tea.KeyMsg)
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return s, false
 	}
 	prev := s.index
-	switch km.Type {
-	case tea.KeyLeft:
+	switch km.String() {
+	case "left", "h":
 		s.Prev()
-	case tea.KeyRight, tea.KeySpace, tea.KeyEnter:
+	case "right", "l", "space", " ", "enter":
 		s.Next()
-	case tea.KeyRunes:
-		switch string(km.Runes) {
-		case "h":
-			s.Prev()
-		case "l", " ":
-			s.Next()
-		}
-	default:
 	}
 	return s, s.index != prev
 }
@@ -1148,8 +1142,8 @@ func (kv *KeyValueInput) SetTheme(theme Theme) {
 func (kv *KeyValueInput) SetWidth(w int) {
 	kv.width = w
 	maxW := max(w-12, 12)
-	kv.keyIn.Width = maxW
-	kv.valIn.Width = maxW
+	kv.keyIn.SetWidth(maxW)
+	kv.valIn.SetWidth(maxW)
 	kv.dir.SetWidth(w)
 }
 
@@ -1306,7 +1300,7 @@ func (kv KeyValueInput) Update(msg tea.Msg) (KeyValueInput, KeyValueSubmit, tea.
 		}
 		return kv, sub, cmd
 	}
-	km, ok := msg.(tea.KeyMsg)
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		var cmd tea.Cmd
 		if kv.dual && kv.focusKey {
@@ -1317,11 +1311,11 @@ func (kv KeyValueInput) Update(msg tea.Msg) (KeyValueInput, KeyValueSubmit, tea.
 		return kv, KeyValueSubmit{}, cmd
 	}
 
-	switch km.Type {
-	case tea.KeyEsc, tea.KeyCtrlC:
+	switch km.String() {
+	case "esc", "ctrl+c":
 		kv.Blur()
 		return kv, KeyValueSubmit{Cancelled: true}, nil
-	case tea.KeyTab, tea.KeyShiftTab:
+	case "tab", "shift+tab":
 		if kv.dual {
 			kv.focusKey = !kv.focusKey
 			if kv.focusKey {
@@ -1331,7 +1325,7 @@ func (kv KeyValueInput) Update(msg tea.Msg) (KeyValueInput, KeyValueSubmit, tea.
 			kv.keyIn.Blur()
 			return kv, KeyValueSubmit{}, kv.valIn.Focus()
 		}
-	case tea.KeyEnter:
+	case "enter":
 		if kv.dual && kv.focusKey {
 			kv.focusKey = false
 			kv.keyIn.Blur()
@@ -1428,7 +1422,7 @@ type DiffView struct {
 
 // NewDiffView creates a DiffView initialized with lines.
 func NewDiffView(theme Theme, lines []DiffLine) DiffView {
-	vp := viewport.New(60, 10)
+	vp := viewport.New(viewport.WithWidth(60), viewport.WithHeight(10))
 	theme.ApplyViewportStyles(&vp)
 	dv := DiffView{
 		theme:    theme,
@@ -1459,8 +1453,8 @@ func (dv *DiffView) SetLines(lines []DiffLine) {
 func (dv *DiffView) SetSize(width, height int) {
 	dv.width = max(width, 20)
 	dv.height = max(height, 1)
-	dv.viewport.Width = dv.width
-	dv.viewport.Height = dv.height
+	dv.viewport.SetWidth(dv.width)
+	dv.viewport.SetHeight(dv.height)
 	dv.syncContent()
 }
 
@@ -1780,13 +1774,13 @@ func RenderTitledBox(theme Theme, title, body string, outerW, innerH int, focuse
 	var bStyle lipgloss.Style
 	if !theme.NoColor {
 		if focused {
-			bStyle = theme.Renderer.NewStyle().Foreground(lipgloss.ANSIColor(4))
+			bStyle = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(4))
 		} else {
 			bStyle = theme.Muted
 		}
 	} else {
 		if focused {
-			bStyle = theme.Renderer.NewStyle()
+			bStyle = lipgloss.NewStyle()
 		} else {
 			bStyle = theme.Muted
 		}
@@ -1960,11 +1954,12 @@ func RenderSectionPills(theme Theme, spec SectionPillsSpec, maxW int) string {
 
 // ClickedSectionPill reports the index of the section pill clicked by msg.
 func ClickedSectionPill(zonePrefix string, count int, msg tea.MouseMsg) (int, bool) {
-	if msg.Button != tea.MouseButtonLeft || msg.Action != tea.MouseActionPress || zone.DefaultManager == nil || zonePrefix == "" {
+	mc, ok := msg.(tea.MouseClickMsg)
+	if !ok || mc.Button != tea.MouseLeft || zone.DefaultManager == nil || zonePrefix == "" {
 		return -1, false
 	}
 	for i := range count {
-		if zone.Get(zonePrefix + "sec-" + strconv.Itoa(i)).InBounds(msg) {
+		if zone.Get(zonePrefix + "sec-" + strconv.Itoa(i)).InBounds(mc) {
 			return i, true
 		}
 	}

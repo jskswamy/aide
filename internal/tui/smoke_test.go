@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 func TestCharmTUISmoke(t *testing.T) {
@@ -14,7 +14,7 @@ func TestCharmTUISmoke(t *testing.T) {
 
 	ti := textinput.New()
 	ti.Focus()
-	ti, _ = ti.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	ti, _ = ti.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	if ti.Value() != "a" {
 		t.Errorf("textinput value = %q, want %q", ti.Value(), "a")
 	}

@@ -11,13 +11,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/usage"
-	zone "github.com/lrstanley/bubblezone"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 var usageViewZoneSeq uint64
@@ -206,7 +207,7 @@ type Model struct {
 // ModeEmbedded starts active=false until the parent calls SetActive(true).
 func New(cfg Config) Model {
 	tui.EnsureZoneManager()
-	if cfg.Theme.Renderer == nil {
+	if cfg.Theme.IsZero() {
 		cfg.Theme = tui.DefaultTheme()
 	}
 	if cfg.Now == nil {
@@ -228,13 +229,14 @@ func New(cfg Config) Model {
 		cfg.LoadProfiles = defaultLoadProfiles(cfg, pendingSince)
 	}
 
-	vp := viewport.New(76, 16)
+	vp := viewport.New(viewport.WithWidth(76), viewport.WithHeight(16))
 	cfg.Theme.ApplyViewportStyles(&vp)
 
 	fi := textinput.New()
 	fi.Placeholder = "filter by session, agent, project, or model..."
 	fi.Prompt = "/ "
 	fi.CharLimit = 96
+	cfg.Theme.ApplyTextInputStyles(&fi)
 
 	scope := cfg.InitialScope
 	if scope.Kind == "" {
@@ -375,8 +377,13 @@ func Run(ctx context.Context, cfg RunConfig) error {
 	if out == nil {
 		out = os.Stdout
 	}
-	if cfg.Theme.Renderer == nil {
-		cfg.Theme = tui.NewOutputTheme(out)
+	tui.EnsureZoneManager()
+	if cfg.Theme.IsZero() {
+		cfg.Theme = tui.DefaultTheme()
+	}
+	prof := tui.EnvColorProfile()
+	if cfg.Theme.NoColor {
+		prof = colorprofile.Ascii
 	}
 	cfg.Mode = ModeStandalone
 	m := New(cfg.Config)
@@ -385,8 +392,7 @@ func Run(ctx context.Context, cfg RunConfig) error {
 		tea.WithContext(ctx),
 		tea.WithInput(in),
 		tea.WithOutput(out),
-		tea.WithAltScreen(),
-		tea.WithMouseCellMotion(),
+		tea.WithColorProfile(prof),
 	)
 	_, err := prog.Run()
 	return err
@@ -402,8 +408,11 @@ func (w standaloneWrapper) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	w.model = next
 	return w, cmd
 }
-func (w standaloneWrapper) View() string {
-	return zone.Scan(w.model.View(w.model.width, w.model.height))
+func (w standaloneWrapper) View() tea.View {
+	v := tea.NewView(zone.Scan(w.model.View(w.model.width, w.model.height)))
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
 }
 
 // Init schedules the initial snapshot load without mutating the value receiver.
@@ -452,8 +461,8 @@ func (m *Model) SetActive(active bool) tea.Cmd {
 func (m *Model) SetSize(w, h int) {
 	m.width = max(w, 20)
 	m.height = max(h, 6)
-	m.viewport.Width = m.width
-	m.viewport.Height = max(m.height-6, 2)
+	m.viewport.SetWidth(m.width)
+	m.viewport.SetHeight(max(m.height-6, 2))
 }
 
 // SyncProfiles updates the configured profile list and refresh interval,
@@ -585,7 +594,20 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return m.handleMouse(msg)
 
-	case tea.KeyMsg:
+	case tea.PasteMsg:
+		if m.filtering {
+			prev := m.filterInput.Value()
+			var cmd tea.Cmd
+			m.filterInput, cmd = m.filterInput.Update(msg)
+			if m.filterInput.Value() != prev {
+				m.filterQuery = strings.TrimSpace(m.filterInput.Value())
+				m.sessionCursor = 0
+			}
+			return m, cmd
+		}
+		return m, nil
+
+	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	}
 	return m, nil
@@ -726,17 +748,21 @@ func (m Model) snapshotAdvancedPastRequest(snap *usage.CachedSnapshot) bool {
 		(!snap.LastAttemptAt.IsZero() && !snap.LastAttemptAt.Before(m.refreshRequestedAt))
 }
 
-func (m Model) handleMouse(mm tea.MouseMsg) (Model, tea.Cmd) {
+func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 	if m.confirmSetup || m.showHelp || m.filtering {
 		return m, nil
 	}
-	switch mm.Button {
-	case tea.MouseButtonWheelUp:
-		m.scrollBy(-3)
-	case tea.MouseButtonWheelDown:
-		m.scrollBy(3)
-	case tea.MouseButtonLeft:
-		if mm.Action != tea.MouseActionPress || zone.DefaultManager == nil || m.zonePrefix == "" {
+	switch mm := msg.(type) {
+	case tea.MouseWheelMsg:
+		switch mm.Button {
+		case tea.MouseWheelUp:
+			m.scrollBy(-3)
+		case tea.MouseWheelDown:
+			m.scrollBy(3)
+		default:
+		}
+	case tea.MouseClickMsg:
+		if mm.Button != tea.MouseLeft || zone.DefaultManager == nil || m.zonePrefix == "" {
 			return m, nil
 		}
 		if idx, ok := tui.ClickedSectionPill(m.zonePrefix, 4, mm); ok {
@@ -755,47 +781,44 @@ func (m Model) handleMouse(mm tea.MouseMsg) (Model, tea.Cmd) {
 				return m.setScope(usage.Scope{Kind: usage.ScopeProfile, Profile: p})
 			}
 		}
-	default:
 	}
 	return m, nil
 }
 
-func (m Model) handleKey(km tea.KeyMsg) (Model, tea.Cmd) {
+func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 	if m.confirmSetup {
-		if km.Type == tea.KeyEsc {
+		switch strings.ToLower(km.String()) {
+		case "esc":
 			m.confirmSetup = false
 			return m, nil
-		}
-		if km.Type == tea.KeyRunes {
-			switch strings.ToLower(string(km.Runes)) {
-			case "y":
-				m.confirmSetup = false
-				fn := m.cfg.OnSetupPi
-				if fn == nil {
-					return m, nil
-				}
-				return m, func() tea.Msg { return setupPiDoneMsg{err: fn()} }
-			case "n":
-				m.confirmSetup = false
+		case "y":
+			m.confirmSetup = false
+			fn := m.cfg.OnSetupPi
+			if fn == nil {
 				return m, nil
 			}
+			return m, func() tea.Msg { return setupPiDoneMsg{err: fn()} }
+		case "n":
+			m.confirmSetup = false
+			return m, nil
 		}
 		return m, nil
 	}
 
 	if m.showHelp {
-		if km.Type == tea.KeyEsc || (km.Type == tea.KeyRunes && (string(km.Runes) == "?" || string(km.Runes) == "q")) {
+		switch km.String() {
+		case "esc", "?", "q":
 			m.showHelp = false
 		}
 		return m, nil
 	}
 
 	if m.filtering {
-		switch km.Type {
-		case tea.KeyEsc:
+		switch km.String() {
+		case "esc":
 			m.HandleEsc()
 			return m, nil
-		case tea.KeyEnter:
+		case "enter":
 			m.filtering = false
 			m.filterInput.Blur()
 			m.filterQuery = strings.TrimSpace(m.filterInput.Value())
@@ -811,150 +834,139 @@ func (m Model) handleKey(km tea.KeyMsg) (Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	switch km.Type {
-	case tea.KeyCtrlC:
+	switch km.String() {
+	case "ctrl+c":
 		if m.cfg.Mode == ModeStandalone {
 			return m, tea.Quit
 		}
-	case tea.KeyEsc:
+	case "esc":
 		if m.HandleEsc() {
 			return m, nil
 		}
 		if m.cfg.Mode == ModeStandalone {
 			return m, tea.Quit
 		}
-	case tea.KeyLeft:
+	case "left", "h", "[":
 		return m.setView((m.view + 3) % 4)
-	case tea.KeyRight:
+	case "right", "l", "]":
 		return m.setView((m.view + 1) % 4)
-	case tea.KeyUp:
+	case "up", "k":
 		return m.moveCursor(-1), nil
-	case tea.KeyDown:
+	case "down", "j":
 		return m.moveCursor(1), nil
-	case tea.KeyPgUp:
+	case "pgup":
 		_, vpH := m.renderBodySize()
 		m.scrollBy(-max(vpH-1, 1))
 		return m, nil
-	case tea.KeyPgDown:
+	case "pgdown":
 		_, vpH := m.renderBodySize()
 		m.scrollBy(max(vpH-1, 1))
 		return m, nil
-	case tea.KeyEnter:
+	case "enter":
 		if m.view == ViewSessions {
 			m.toggleExpandedSession()
 		}
 		return m, nil
-	case tea.KeyRunes:
-		switch string(km.Runes) {
-		case "q":
-			if m.cfg.Mode == ModeStandalone {
-				return m, tea.Quit
-			}
-		case "1":
-			if m.cfg.Mode == ModeStandalone {
-				return m.setView(ViewOverview)
-			}
-		case "2":
-			if m.cfg.Mode == ModeStandalone {
-				return m.setView(ViewTrends)
-			}
-		case "3":
-			if m.cfg.Mode == ModeStandalone {
-				return m.setView(ViewBreakdown)
-			}
-		case "4":
-			if m.cfg.Mode == ModeStandalone {
-				return m.setView(ViewSessions)
-			}
-		case "h", "[":
-			return m.setView((m.view + 3) % 4)
-		case "l", "]":
-			return m.setView((m.view + 1) % 4)
-		case "p":
-			m.cycleScope()
-			return m, m.reloadScope(false)
-		case "r":
-			m.infoMsg = ""
-			m.setupErr = ""
-			if m.view == ViewBreakdown && m.breakdown == BreakdownProfile && m.scope.Kind == usage.ScopeAll {
-				return m, tea.Batch(m.reloadScope(true), m.loadProfilesCmd(true))
-			}
-			return m, m.reloadScope(true)
-		case "s":
-			if m.cfg.OnSetupPi != nil {
-				m.confirmSetup = true
-			}
-			return m, nil
-		case "?":
-			m.showHelp = true
-			return m, nil
-		case "j":
-			return m.moveCursor(1), nil
-		case "k":
-			return m.moveCursor(-1), nil
-		case "d":
-			if m.view == ViewTrends {
-				m.granularity = GranularityDaily
-				m.scrollOffset = 0
-			}
-			return m, nil
-		case "w":
-			if m.view == ViewTrends {
-				m.granularity = GranularityWeekly
-				m.scrollOffset = 0
-			}
-			return m, nil
-		case "m":
-			switch m.view {
-			case ViewTrends:
-				m.granularity = GranularityMonthly
-				m.scrollOffset = 0
-			case ViewBreakdown:
-				m.breakdown = BreakdownModel
-				m.scrollOffset = 0
-			default:
-				// No-op on Overview/Sessions.
-			}
-			return m, nil
-		case "$", "t":
-			if m.view == ViewTrends {
-				m.metricTokens = !m.metricTokens
-			}
-			return m, nil
-		case "a":
-			if m.view == ViewBreakdown {
-				m.breakdown = BreakdownAgent
-				m.scrollOffset = 0
-			}
-			return m, nil
-		case "c":
-			if m.view == ViewBreakdown {
-				if m.scope.Kind != usage.ScopeAll {
-					m.infoMsg = "By Profile comparison is available in All Profiles scope (press p)"
-					return m, nil
-				}
-				m.breakdown = BreakdownProfile
-				m.scrollOffset = 0
-				return m, m.loadProfilesCmd(false)
-			}
-			return m, nil
-		case "o":
-			if m.view == ViewSessions {
-				m.sessionSort = (m.sessionSort + 1) % 3
-				m.sessionCursor = 0
-				m.scrollOffset = 0
-			}
-			return m, nil
-		case "/":
-			if m.view == ViewSessions {
-				m.filtering = true
-				m.filterInput.Focus()
-				return m, textinput.Blink
-			}
-			return m, nil
+	case "q":
+		if m.cfg.Mode == ModeStandalone {
+			return m, tea.Quit
 		}
+	case "1":
+		if m.cfg.Mode == ModeStandalone {
+			return m.setView(ViewOverview)
+		}
+	case "2":
+		if m.cfg.Mode == ModeStandalone {
+			return m.setView(ViewTrends)
+		}
+	case "3":
+		if m.cfg.Mode == ModeStandalone {
+			return m.setView(ViewBreakdown)
+		}
+	case "4":
+		if m.cfg.Mode == ModeStandalone {
+			return m.setView(ViewSessions)
+		}
+	case "p":
+		m.cycleScope()
+		return m, m.reloadScope(false)
+	case "r":
+		m.infoMsg = ""
+		m.setupErr = ""
+		if m.view == ViewBreakdown && m.breakdown == BreakdownProfile && m.scope.Kind == usage.ScopeAll {
+			return m, tea.Batch(m.reloadScope(true), m.loadProfilesCmd(true))
+		}
+		return m, m.reloadScope(true)
+	case "s":
+		if m.cfg.OnSetupPi != nil {
+			m.confirmSetup = true
+		}
+		return m, nil
+	case "?":
+		m.showHelp = true
+		return m, nil
+	case "d":
+		if m.view == ViewTrends {
+			m.granularity = GranularityDaily
+			m.scrollOffset = 0
+		}
+		return m, nil
+	case "w":
+		if m.view == ViewTrends {
+			m.granularity = GranularityWeekly
+			m.scrollOffset = 0
+		}
+		return m, nil
+	case "m":
+		switch m.view {
+		case ViewTrends:
+			m.granularity = GranularityMonthly
+			m.scrollOffset = 0
+		case ViewBreakdown:
+			m.breakdown = BreakdownModel
+			m.scrollOffset = 0
+		default:
+			// No-op on Overview/Sessions.
+		}
+		return m, nil
+	case "$", "t":
+		if m.view == ViewTrends {
+			m.metricTokens = !m.metricTokens
+		}
+		return m, nil
+	case "a":
+		if m.view == ViewBreakdown {
+			m.breakdown = BreakdownAgent
+			m.scrollOffset = 0
+		}
+		return m, nil
+	case "c":
+		if m.view == ViewBreakdown {
+			if m.scope.Kind != usage.ScopeAll {
+				m.infoMsg = "By Profile comparison is available in All Profiles scope (press p)"
+				return m, nil
+			}
+			m.breakdown = BreakdownProfile
+			m.scrollOffset = 0
+			return m, m.loadProfilesCmd(false)
+		}
+		return m, nil
+	case "o":
+		if m.view == ViewSessions {
+			m.sessionSort = (m.sessionSort + 1) % 3
+			m.sessionCursor = 0
+			m.scrollOffset = 0
+		}
+		return m, nil
+	case "/":
+		if m.view == ViewSessions {
+			m.filtering = true
+			m.filterInput.Focus()
+			return m, textinput.Blink
+		}
+		return m, nil
 	default:
-		// Ignore unhandled key types.
+		// Ignore unhandled keys.
 	}
 	return m, nil
 }

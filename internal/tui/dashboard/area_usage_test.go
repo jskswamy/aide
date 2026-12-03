@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/usage"
@@ -92,70 +92,70 @@ func TestUsageModelScopesViewsFilterAndSetup(t *testing.T) {
 		Deps:        deps,
 	})
 	cur = runModelCmd(t, cur, cur.Init())
-	if view := stripDashboardANSI(cur.View()); !strings.Contains(view, "$12.34") || !strings.Contains(view, "Overview") {
+	if view := stripDashboardANSI(cur.View().Content); !strings.Contains(view, "$12.34") || !strings.Contains(view, "Overview") {
 		t.Fatalf("expected overview usage view, got:\n%s", view)
 	}
 
 	// Cycle view mode with 'l': Overview -> Trends -> Breakdown -> Sessions.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
-	if view := stripDashboardANSI(cur.View()); !strings.Contains(view, "Trends: Daily") || !strings.Contains(view, "2026-11-28") {
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
+	if view := stripDashboardANSI(cur.View().Content); !strings.Contains(view, "Trends: Daily") || !strings.Contains(view, "2026-11-28") {
 		t.Fatalf("expected trends view, got:\n%s", view)
 	}
 	// 'm' in Trends switches granularity to Monthly without hijacking top-level views.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
-	if view := stripDashboardANSI(cur.View()); !strings.Contains(view, "Trends: Monthly") {
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	if view := stripDashboardANSI(cur.View().Content); !strings.Contains(view, "Trends: Monthly") {
 		t.Fatalf("expected monthly trends view after 'm', got:\n%s", view)
 	}
 
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
-	if view := stripDashboardANSI(cur.View()); !strings.Contains(view, "Breakdown: By Agent") {
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
+	if view := stripDashboardANSI(cur.View().Content); !strings.Contains(view, "Breakdown: By Agent") {
 		t.Fatalf("expected breakdown view, got:\n%s", view)
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
-	if view := stripDashboardANSI(cur.View()); !strings.Contains(view, "Breakdown: By Model") || !strings.Contains(view, "claude-sonnet-4") {
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	if view := stripDashboardANSI(cur.View().Content); !strings.Contains(view, "Breakdown: By Model") || !strings.Contains(view, "claude-sonnet-4") {
 		t.Fatalf("expected breakdown by model view, got:\n%s", view)
 	}
 
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
-	if view := stripDashboardANSI(cur.View()); !strings.Contains(view, "sess-1") {
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
+	if view := stripDashboardANSI(cur.View().Content); !strings.Contains(view, "sess-1") {
 		t.Fatalf("expected sessions view, got:\n%s", view)
 	}
 
 	// Filter input ('/') captures 'q' and digits '1'-'5' so dashboard doesn't quit or switch area.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
-	cur, quitCmd := cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	cur, quitCmd := cur.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	if quitCmd != nil {
 		// Ensure it's not tea.Quit.
 		if _, isQuit := quitCmd().(tea.QuitMsg); isQuit {
 			t.Fatal("'q' inside usage session filter unexpectedly quit dashboard")
 		}
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
 	if mustDashboardModel(t, cur).ActiveArea() != dashboard.AreaUsage {
 		t.Fatal("'1' inside usage session filter unexpectedly switched dashboard area")
 	}
 	// Esc clears filter while staying in AreaUsage.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if mustDashboardModel(t, cur).ActiveArea() != dashboard.AreaUsage {
 		t.Fatal("Esc clearing usage filter unexpectedly left AreaUsage")
 	}
 
 	// Cycle scope ('p') -> switches to Profile scope and reloads.
 	var cmd tea.Cmd
-	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
 	cur = runModelCmd(t, cur, cmd)
 	if len(scopes) < 2 || scopes[1].Kind != usage.ScopeProfile {
 		t.Fatalf("expected scope cycle to ScopeProfile, got %+v", scopes)
 	}
 
 	// Scroll ('j'/'k') and Setup Pi confirmation ('s' -> Esc, 's' -> 'y').
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
-	if !strings.Contains(cur.View(), "Pi named stores") {
-		t.Fatalf("expected setup Pi confirmation prompt:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	if !strings.Contains(cur.View().Content, "Pi named stores") {
+		t.Fatalf("expected setup Pi confirmation prompt:\n%s", cur.View().Content)
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if mustDashboardModel(t, cur).ActiveArea() != dashboard.AreaUsage {
 		t.Fatal("Esc closing Pi setup prompt unexpectedly left AreaUsage")
 	}
@@ -176,10 +176,10 @@ func TestUsageModelScopesViewsFilterAndSetup(t *testing.T) {
 		InitialArea: dashboard.AreaUsage,
 		Deps:        deps2,
 	})
-	cur2, _ = cur2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
-	cur2, cmd = cur2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	cur2, _ = cur2.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	cur2, cmd = cur2.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	cur2 = runModelCmd(t, cur2, cmd)
-	_ = cur2.View()
+	_ = cur2.View().Content
 	if !setupCalled {
 		t.Fatal("expected SetupUsage called on y confirmation")
 	}
@@ -221,15 +221,15 @@ func TestUsageModelUnconditionalRoutingAndClickablePills(t *testing.T) {
 	initCmd := cur.Init()
 	// Switch away to AreaProfiles BEFORE delivering the async usage load message,
 	// verifying dashboard routes usageview.IsUsageMsg unconditionally.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
 	if mustDashboardModel(t, cur).ActiveArea() != dashboard.AreaProfiles {
 		t.Fatalf("expected AreaProfiles, got %q", mustDashboardModel(t, cur).ActiveArea())
 	}
 	cur = runModelCmd(t, cur, initCmd)
 
 	// Switch back to AreaUsage and confirm the previously delivered snapshot is visible.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'5'}})
-	view := cur.View()
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
+	view := cur.View().Content
 	for _, want := range []string{"Overview", "Trends", "Breakdown", "Sessions", "$12.34", "All Profiles", "work"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("Usage view missing %q:\n%s", want, view)
@@ -242,9 +242,9 @@ func TestUsageModelUnconditionalRoutingAndClickablePills(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing Breakdown pill in:\n%s", view)
 	}
-	cur, _ = cur.Update(tea.MouseMsg{X: bx, Y: by, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
-	if !strings.Contains(cur.View(), "Breakdown: By Agent") {
-		t.Fatalf("expected clicking Breakdown pill to switch view, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.MouseClickMsg{X: bx, Y: by, Button: tea.MouseLeft})
+	if !strings.Contains(cur.View().Content, "Breakdown: By Agent") {
+		t.Fatalf("expected clicking Breakdown pill to switch view, got:\n%s", cur.View().Content)
 	}
 
 	// Click "work" scope pill.
@@ -253,10 +253,10 @@ func TestUsageModelUnconditionalRoutingAndClickablePills(t *testing.T) {
 		t.Fatalf("missing work scope pill in:\n%s", view)
 	}
 	var cmd tea.Cmd
-	cur, cmd = cur.Update(tea.MouseMsg{X: wx, Y: wy, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	cur, cmd = cur.Update(tea.MouseClickMsg{X: wx, Y: wy, Button: tea.MouseLeft})
 	cur = runModelCmd(t, cur, cmd)
-	if !strings.Contains(cur.View(), "claude") {
-		t.Fatalf("expected Usage view to remain populated after clicking work pill, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "claude") {
+		t.Fatalf("expected Usage view to remain populated after clicking work pill, got:\n%s", cur.View().Content)
 	}
 	if len(scopes) < 2 || scopes[len(scopes)-1].Kind != usage.ScopeProfile || scopes[len(scopes)-1].Profile != "work" {
 		t.Fatalf("expected clicking work pill to load work profile, got scopes=%+v", scopes)

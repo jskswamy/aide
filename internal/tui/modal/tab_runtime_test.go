@@ -1,24 +1,22 @@
 package modal_test
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/modal"
-	"github.com/muesli/termenv"
 )
 
-func sendRuntimeKeys(m modal.RuntimeModel, keys ...tea.KeyMsg) modal.RuntimeModel {
+func sendRuntimeKeys(m modal.RuntimeModel, keys ...tea.KeyPressMsg) modal.RuntimeModel {
 	for _, k := range keys {
 		m, _ = m.Update(k)
 	}
@@ -89,14 +87,14 @@ func TestRuntimeModelGatewaysHarnessTrustEnvAndSecretRefs(t *testing.T) {
 	}
 
 	// Toggle auto-approve via 'y'.
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 'y', Text: "y"})
 	if draft.ChangeSet.AutoApprove == nil || !*draft.ChangeSet.AutoApprove {
 		t.Fatalf("expected AutoApprove=true, got %v", draft.ChangeSet.AutoApprove)
 	}
 
 	// Switch to Gateways section via 'g' and select gw-beta (index 3: default, none, gw-alpha, gw-beta).
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeyEnter})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if draft.ChangeSet.Gateway != "gw-beta" {
 		t.Fatalf("expected Gateway=gw-beta, got %q", draft.ChangeSet.Gateway)
 	}
@@ -106,56 +104,56 @@ func TestRuntimeModelGatewaysHarnessTrustEnvAndSecretRefs(t *testing.T) {
 	}
 
 	// Switch to Trust section via ']' -> ']' (Harnesses -> Trust) and stage trust approval.
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}}, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"}, tea.KeyPressMsg{Code: ']', Text: "]"})
 	if !strings.Contains(m.View(100, 30), "wants: aws capability") {
 		t.Fatalf("trust view missing summary: %s", m.View(100, 30))
 	}
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 't', Text: "t"})
 	if len(draft.TrustApprovals) != 1 {
 		t.Fatalf("expected 1 staged TrustApproval, got %d", len(draft.TrustApprovals))
 	}
 
 	// Reject provider secret in env input via 'a'.
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	if !m.IsCapturingInput() {
 		t.Fatal("expected IsCapturingInput=true during env input")
 	}
 	for _, r := range "ANTHROPIC_API_KEY" {
-		m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyTab})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: tea.KeyTab})
 	for _, r := range "sk-bad" {
-		m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyEnter})
-	if !strings.Contains(strings.ReplaceAll(m.View(100, 30), "\n", " "), "provider secret") {
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(strings.ReplaceAll(stripANSISeqs(m.View(100, 30)), "\n", " "), "provider secret") {
 		t.Fatalf("expected provider secret rejection error, got:\n%s", m.View(100, 30))
 	}
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyEsc})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: tea.KeyEsc})
 
 	// Add valid SOPS secret ref via 's'.
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 's', Text: "s"})
 	for _, r := range "STAGING_TOK" {
-		m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyTab})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: tea.KeyTab})
 	for _, r := range "work:api_key" {
-		m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	ref, ok := draft.ChangeSet.SessionSecretRefs["STAGING_TOK"]
 	if !ok || ref.Store != "work" || ref.Key != "api_key" {
 		t.Fatalf("expected STAGING_TOK -> work:api_key, got %+v", draft.ChangeSet.SessionSecretRefs)
 	}
 
 	// Return to Overview (']', ']') and switch to Harness section via 'H', then select codex.
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}}, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'H'}})
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"}, tea.KeyPressMsg{Code: ']', Text: "]"})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 'H', Text: "H"})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: '/', Text: "/"})
 	for _, r := range "codex" {
-		m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyEnter}, tea.KeyMsg{Type: tea.KeySpace})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: tea.KeyEnter}, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	if draft.ChangeSet.Harness != "codex" {
 		t.Fatalf("expected Harness=codex, got %q", draft.ChangeSet.Harness)
 	}
@@ -163,7 +161,7 @@ func TestRuntimeModelGatewaysHarnessTrustEnvAndSecretRefs(t *testing.T) {
 		t.Fatalf("expected transfer status in harness view: %s", m.View(80, 24))
 	}
 	// Toggling 't' switches to fresh conversation.
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 't', Text: "t"})
 	if !strings.Contains(strings.ToLower(m.View(80, 24)), "fresh conversation") {
 		t.Fatalf("expected fresh conversation warning after toggling 't': %s", m.View(80, 24))
 	}
@@ -227,14 +225,14 @@ func TestRuntimeModelInspectNilAndOverviewAccountingAndGatewayReset(t *testing.T
 	}
 	d2 := modal.NewDraftState(st, &insp, nil, t.TempDir())
 	m2 := modal.NewRuntimeModel(d2, modal.RuntimeDeps{}, th)
-	m2 = sendRuntimeKeys(m2, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
+	m2 = sendRuntimeKeys(m2, tea.KeyPressMsg{Code: 'g', Text: "g"})
 	// Select gw-beta (index 3: default, none, gw-alpha, gw-beta).
-	m2 = sendRuntimeKeys(m2, tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeyEnter})
+	m2 = sendRuntimeKeys(m2, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !strings.Contains(m2.View(80, 24), "Gateway switched") {
 		t.Fatalf("expected Gateway switched message, got:\n%s", m2.View(80, 24))
 	}
 	// Re-select baseline gw-alpha (index 2).
-	m2 = sendRuntimeKeys(m2, tea.KeyMsg{Type: tea.KeyUp}, tea.KeyMsg{Type: tea.KeyEnter})
+	m2 = sendRuntimeKeys(m2, tea.KeyPressMsg{Code: tea.KeyUp}, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if d2.ChangeSet.Gateway != "" {
 		t.Fatalf("expected ChangeSet.Gateway cleared, got %q", d2.ChangeSet.Gateway)
 	}
@@ -246,10 +244,8 @@ func TestRuntimeModelInspectNilAndOverviewAccountingAndGatewayReset(t *testing.T
 
 func TestRuntimeModelColorModeSectionTabs(t *testing.T) {
 	t.Parallel()
-	var buf bytes.Buffer
 	noColor := false
-	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, Output: &buf})
-	th.Renderer.SetColorProfile(termenv.TrueColor)
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
 
 	st := session.State{Harness: "claude", Profile: "work"}
 	insp := modal.NewInspectFromSessionState(st)
@@ -299,7 +295,7 @@ func TestRuntimeModel_UpdateTab_UpdateEnv_And_RemoveSelectedEnv(t *testing.T) {
 	var tm modal.TabModel = m
 	tm, _ = tm.UpdateTab(tea.WindowSizeMsg{Width: 90, Height: 26})
 	// Navigate '[' from Overview wraps to Env/SOPS section.
-	tm, _ = tm.UpdateTab(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'['}})
+	tm, _ = tm.UpdateTab(tea.KeyPressMsg{Code: '[', Text: "["})
 	var ok bool
 	m, ok = tm.(modal.RuntimeModel)
 	if !ok {
@@ -307,11 +303,11 @@ func TestRuntimeModel_UpdateTab_UpdateEnv_And_RemoveSelectedEnv(t *testing.T) {
 	}
 
 	// Press 'x' on first item (FOO) and 'd' on second item (MY_SECRET).
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 'x', Text: "x"})
 	if len(draft.ChangeSet.UnsetSessionEnv) != 1 || draft.ChangeSet.UnsetSessionEnv[0] != "FOO" {
 		t.Fatalf("expected FOO in UnsetSessionEnv, got %v", draft.ChangeSet.UnsetSessionEnv)
 	}
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyBackspace})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: tea.KeyBackspace})
 	if len(draft.ChangeSet.UnsetSecretRefs) != 1 || draft.ChangeSet.UnsetSecretRefs[0] != "MY_SECRET" {
 		t.Fatalf("expected MY_SECRET in UnsetSecretRefs, got %v", draft.ChangeSet.UnsetSecretRefs)
 	}
@@ -386,20 +382,20 @@ func TestRuntimeModel_TrustOnTheFlyHash_DefaultGateway_And_SOPSDiscovery(t *test
 	}
 
 	// Gateways with empty Baseline.Gateway shows default [x].
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
-	gwView := m.View(100, 24)
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 'g', Text: "g"})
+	gwView := stripANSISeqs(m.View(100, 24))
 	if !strings.Contains(gwView, "[x] default [profile]") {
 		t.Fatalf("expected default gateway checked when Baseline.Gateway is empty:\n%s", gwView)
 	}
 	// Quick-jump keys y/g/H/t must NOT hijack when in Gateways ('g' goes to top of FilterList, not switching section).
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 't', Text: "t"})
 	if !strings.Contains(m.View(100, 24), "select gateway") {
 		t.Fatalf("'t' in Gateways should not jump to Trust:\n%s", m.View(100, 24))
 	}
 
 	// Jump to Trust via ']' -> ']' and verify full card (more than 4 file lines!) + on-the-fly SHA256 approval.
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}}, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
-	trustView := m.View(100, 26)
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"}, tea.KeyPressMsg{Code: ']', Text: "]"})
+	trustView := stripANSISeqs(m.View(100, 26))
 	for _, want := range []string{
 		"~/proj/.aide.yaml [UNTRUSTED]",
 		"Why untrusted:",
@@ -411,7 +407,7 @@ func TestRuntimeModel_TrustOnTheFlyHash_DefaultGateway_And_SOPSDiscovery(t *test
 			t.Fatalf("Trust card missing %q:\n%s", want, trustView)
 		}
 	}
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	ap, ok := draft.TrustApprovals[aideYAML]
 	if !ok || ap.SHA256 == "" || len(ap.Contents) == 0 {
 		t.Fatalf("expected on-the-fly TrustApproval with SHA256 & Contents, got %+v (ok=%v)", ap, ok)
@@ -424,17 +420,17 @@ func TestRuntimeModel_TrustOnTheFlyHash_DefaultGateway_And_SOPSDiscovery(t *test
 	}
 
 	// Move to Env/SOPS via ']' and verify discovered SOPS items appear & toggle with Enter.
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
-	envView := m.View(100, 24)
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"})
+	envView := stripANSISeqs(m.View(100, 24))
 	if !strings.Contains(envView, "default:anthropic_token -> ANTHROPIC_TOKEN") {
 		t.Fatalf("expected discovered SOPS entry in Env/SOPS:\n%s", envView)
 	}
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	ref, ok := draft.ChangeSet.SessionSecretRefs["ANTHROPIC_TOKEN"]
 	if !ok || ref.Store != "default" || ref.Key != "anthropic_token" {
 		t.Fatalf("expected ANTHROPIC_TOKEN -> default:anthropic_token staged, got %+v", draft.ChangeSet.SessionSecretRefs)
 	}
-	if afterEnv := m.View(100, 24); !strings.Contains(afterEnv, "[x] default:anthropic_token -> ANTHROPIC_TOKEN") {
+	if afterEnv := stripANSISeqs(m.View(100, 24)); !strings.Contains(afterEnv, "[x] default:anthropic_token -> ANTHROPIC_TOKEN") {
 		t.Fatalf("expected checked SOPS entry after Enter:\n%s", afterEnv)
 	}
 }
@@ -462,10 +458,8 @@ func TestRuntimeModelOverhaul_UnclippedOverviewAndDetailCardAndTrustDivider(t *t
 	}
 	draft := modal.NewDraftState(st, &insp, nil, "/tmp")
 
-	var buf bytes.Buffer
 	noColor := false
-	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, Output: &buf})
-	th.Renderer.SetColorProfile(termenv.TrueColor)
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
 	m := modal.NewRuntimeModel(draft, deps, th)
 	if cmd := m.Init(); cmd != nil {
 		msg := cmd()
@@ -490,10 +484,10 @@ func TestRuntimeModelOverhaul_UnclippedOverviewAndDetailCardAndTrustDivider(t *t
 
 	// Move overview cursor to row 4 (Env/SOPS) -> detail card shows full store list.
 	m = sendRuntimeKeys(m,
-		tea.KeyMsg{Type: tea.KeyDown},
-		tea.KeyMsg{Type: tea.KeyDown},
-		tea.KeyMsg{Type: tea.KeyDown},
-		tea.KeyMsg{Type: tea.KeyDown},
+		tea.KeyPressMsg{Code: tea.KeyDown},
+		tea.KeyPressMsg{Code: tea.KeyDown},
+		tea.KeyPressMsg{Code: tea.KeyDown},
+		tea.KeyPressMsg{Code: tea.KeyDown},
 	)
 	ovRow4 := m.View(70, 20)
 	if !strings.Contains(ovRow4, "default, personal, staging, work") {
@@ -501,9 +495,45 @@ func TestRuntimeModelOverhaul_UnclippedOverviewAndDetailCardAndTrustDivider(t *t
 	}
 
 	// Trust section shows divider between trust list and card.
-	m = sendRuntimeKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 't', Text: "t"})
 	trustView := m.View(70, 20)
 	if !strings.Contains(trustView, strings.Repeat("─", 40)) {
 		t.Fatalf("expected horizontal divider in Trust section:\n%s", trustView)
+	}
+}
+
+func TestRuntimeModel_PasteRoutesToActiveFilterBar(t *testing.T) {
+	t.Parallel()
+	st := session.State{Harness: "claude", Gateway: "gw-alpha", CWD: "/tmp/proj"}
+	insp := modal.NewInspectFromSessionState(st)
+	insp.Available.Gateways = []sessionctl.GatewaySummary{
+		{Name: "gw-alpha"},
+		{Name: "gw-beta"},
+	}
+	draft := modal.NewDraftState(st, &insp, nil, t.TempDir())
+	noColor := true
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+	m := modal.NewRuntimeModel(draft, modal.RuntimeDeps{}, th)
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	// Switch to Gateways section.
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 'g', Text: "g"})
+
+	// When not filtering, PasteMsg is ignored cleanly.
+	m, _ = m.Update(tea.PasteMsg{Content: "beta"})
+	if m.IsCapturingInput() {
+		t.Fatal("PasteMsg must not activate input capture when not filtering")
+	}
+
+	// Activate filter bar with '/', paste "beta", and verify list narrows to gw-beta.
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: '/', Text: "/"})
+	if !m.IsCapturingInput() {
+		t.Fatal("expected IsCapturingInput=true while filtering Gateways")
+	}
+	m, _ = m.Update(tea.PasteMsg{Content: "beta"})
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	gwView := stripANSISeqs(m.View(80, 24))
+	if !strings.Contains(gwView, "filter: beta") || !strings.Contains(gwView, "gw-beta") || strings.Contains(gwView, "gw-alpha") {
+		t.Fatalf("expected pasted filter 'beta' to narrow Gateways list:\n%s", gwView)
 	}
 }

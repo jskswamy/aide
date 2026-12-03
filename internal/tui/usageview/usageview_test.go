@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/usage"
@@ -198,27 +198,27 @@ func TestModel_ModesViewsScopeRaceFilterAndAutoReload(t *testing.T) {
 		t.Fatal("expected Init() message to satisfy IsUsageMsg")
 	}
 	emb, _ = emb.Update(msg)
-	emb, cmd := emb.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	emb, cmd := emb.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
 	if emb.view != ViewOverview || cmd != nil {
 		t.Fatalf("ModeEmbedded must ignore digit '2', got view=%v", emb.view)
 	}
-	emb, _ = emb.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	emb, _ = emb.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
 	if emb.view != ViewOverview {
 		t.Fatalf("ModeEmbedded must not cycle top-level view on 'm', got view=%v", emb.view)
 	}
 	// Navigate to Trends with 'l', then 'm' switches to Monthly cleanly.
-	emb, _ = emb.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	emb, _ = emb.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	if emb.view != ViewTrends {
 		t.Fatalf("expected ViewTrends after 'l', got %v", emb.view)
 	}
-	emb, _ = emb.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	emb, _ = emb.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
 	if emb.granularity != GranularityMonthly {
 		t.Fatalf("expected GranularityMonthly on 'm' in Trends, got %v", emb.granularity)
 	}
 	// Navigate to Breakdown with 'l', press 'c' for By Profile, then 'm' for By Model.
-	emb, _ = emb.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	emb, _ = emb.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	var profCmd tea.Cmd
-	emb, profCmd = emb.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	emb, profCmd = emb.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
 	if emb.breakdown != BreakdownProfile || profCmd == nil {
 		t.Fatalf("expected BreakdownProfile + loadProfilesCmd")
 	}
@@ -227,7 +227,7 @@ func TestModel_ModesViewsScopeRaceFilterAndAutoReload(t *testing.T) {
 		t.Errorf("expected By Profile rows in View:\n%s", viewStr)
 	}
 	// Switching scope out of All Profiles auto-switches Breakdown away from By Profile.
-	emb, _ = emb.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	emb, _ = emb.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
 	if emb.scope.Kind != usage.ScopeProfile || emb.breakdown != BreakdownAgent {
 		t.Fatalf("expected scope=profile & breakdown=Agent after 'p', got scope=%+v breakdown=%v", emb.scope, emb.breakdown)
 	}
@@ -246,37 +246,37 @@ func TestModel_ModesViewsScopeRaceFilterAndAutoReload(t *testing.T) {
 	// 3. Standalone mode: 1-4 work, Sessions sort/filter/expand, Esc clears filter before quitting.
 	sa := makeModel(ModeStandalone)
 	sa, _ = sa.Update(sa.Init()())
-	sa, _ = sa.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	sa, _ = sa.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 	if sa.view != ViewSessions {
 		t.Fatalf("expected ViewSessions on '4' in standalone, got %v", sa.view)
 	}
 	// Expand detail with Enter.
-	sa, _ = sa.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	sa, _ = sa.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if out := sa.View(120, 36); !strings.Contains(out, "/src/aide") {
 		t.Errorf("expected expanded session project in view:\n%s", out)
 	}
 	// Sort by Tokens ('o'), then Recent ('o').
-	sa, _ = sa.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
+	sa, _ = sa.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
 	if sa.filteredSortedSessions()[0].SessionID != "sess-newest" {
 		t.Errorf("expected sess-newest first when sorted by tokens")
 	}
 	// Filter '/' captures input, Enter confirms, first Esc clears filter (no quit), second Esc quits.
-	sa, _ = sa.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	sa, _ = sa.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	if !sa.IsCapturingInput() {
 		t.Fatal("expected IsCapturingInput=true during filter")
 	}
 	for _, r := range "codex" {
-		sa, _ = sa.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		sa, _ = sa.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	sa, _ = sa.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	sa, _ = sa.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if sa.IsCapturingInput() || len(sa.filteredSortedSessions()) != 1 {
 		t.Fatalf("expected confirmed filter leaving 1 session, got capturing=%v count=%d", sa.IsCapturingInput(), len(sa.filteredSortedSessions()))
 	}
-	sa, escCmd1 := sa.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	sa, escCmd1 := sa.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if escCmd1 != nil || sa.filterQuery != "" {
 		t.Fatalf("first Esc should clear confirmed filter without quitting: query=%q cmd=%v", sa.filterQuery, escCmd1)
 	}
-	_, escCmd2 := sa.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	_, escCmd2 := sa.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if escCmd2 == nil {
 		t.Fatal("second Esc in standalone should return tea.Quit")
 	}
@@ -287,7 +287,7 @@ func TestModel_ModesViewsScopeRaceFilterAndAutoReload(t *testing.T) {
 	}
 
 	// 5. 2-consecutive-unlocked-ticks debounce: 1st unlocked tick keeps refreshing=true, 2nd stops fast poll.
-	sa, rCmd := sa.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	sa, rCmd := sa.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	sa, _ = sa.Update(rCmd())
 	if !sa.refreshing {
 		t.Fatal("expected refreshing=true after 'r'")
@@ -371,13 +371,13 @@ func TestUXPolish_ScrollingFormatUSDNonZeroBarsAndCompactKPIs(t *testing.T) {
 	}
 
 	// Switch to Sessions and press 'j' 22 times; sess-22 MUST be visible with '>' cursor!
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 	before := m.View(80, 20)
 	if !strings.Contains(before, "sess-00") || !strings.Contains(before, "antigravity") {
 		t.Fatalf("expected initial sessions view with full agent name:\n%s", before)
 	}
 	for range 22 {
-		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+		m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 	}
 	after := m.View(80, 20)
 	if !strings.Contains(after, "> antigravity · sess-22") {
@@ -460,31 +460,31 @@ func TestAllViewsFreshnessStatesAndEmbeddedLifecycle(t *testing.T) {
 	}
 
 	// Trends: Daily -> Weekly -> Monthly -> toggle Cost/Tokens + PgDn/PgUp + wheel.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	_ = m.View(100, 28)
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("w")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
 	if v := m.View(100, 28); !strings.Contains(v, "Trends: Weekly") {
 		t.Fatalf("expected Weekly trends:\n%s", v)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("$")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '$', Text: "$"})
 	if v := m.View(100, 28); !strings.Contains(v, "Trends: Monthly") || !strings.Contains(v, "Tokens") {
 		t.Fatalf("expected Monthly Tokens trends:\n%s", v)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
-	m, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
-	m, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	m, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	m, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
 
 	// Breakdown: By Agent -> By Model -> By Profile.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	_ = m.View(100, 28)
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
 	if v := m.View(100, 28); !strings.Contains(v, "Breakdown: By Model") {
 		t.Fatalf("expected Breakdown By Model:\n%s", v)
 	}
 	var profCmd tea.Cmd
-	m, profCmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	m, profCmd = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
 	if profCmd != nil {
 		m, _ = m.Update(profCmd())
 	}
@@ -493,26 +493,26 @@ func TestAllViewsFreshnessStatesAndEmbeddedLifecycle(t *testing.T) {
 	}
 
 	// Sessions: sort cycling ('o' twice -> Tokens -> Recent) and Enter detail expand/collapse.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
 	_ = m.View(100, 28)
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if v := m.View(100, 28); !strings.Contains(v, "Recent") || !strings.Contains(v, "Folder:") || !strings.Contains(v, "Session ID:") {
 		t.Fatalf("expected Recent sort and expanded Folder/Session ID detail:\n%s", v)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	// Help overlay ('?' -> Esc) and Setup Pi ('s' -> 'y').
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	if !strings.Contains(m.View(100, 28), "Usage Dashboard Shortcuts") {
 		t.Fatal("expected help overlay")
 	}
 	_ = m.HandleEsc()
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
 	_ = m.View(100, 28)
 	var setupCmd tea.Cmd
-	m, setupCmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	m, setupCmd = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	if setupCmd != nil {
 		m, _ = m.Update(setupCmd())
 	}
@@ -621,37 +621,37 @@ func TestTrendsHelpMouseDefaultsAndLifecycleHelpers(t *testing.T) {
 	}
 
 	// Scroll Overview via j/k/PgDn/PgUp and mouse wheel.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
-	m, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
-	m, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	m, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	m, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
 
 	// Trends: Daily -> Weekly -> Monthly + Tokens toggle ('$').
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
 	if tr := m.View(100, 28); !strings.Contains(tr, "Trends: Daily") || !strings.Contains(tr, "Activity Heatmap") {
 		t.Fatalf("unexpected Daily Trends:\n%s", tr)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("w")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
 	if trW := m.View(100, 28); !strings.Contains(trW, "Trends: Weekly") {
 		t.Fatalf("unexpected Weekly Trends:\n%s", trW)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("$")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '$', Text: "$"})
 	if trM := m.View(100, 28); !strings.Contains(trM, "Trends: Monthly") || !strings.Contains(trM, "Tokens") {
 		t.Fatalf("unexpected Monthly Tokens Trends:\n%s", trM)
 	}
 
 	// Breakdown: Agent -> Model -> Profile ('c').
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
 	_ = m.View(100, 28)
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
 	if bm := m.View(100, 28); !strings.Contains(bm, "Breakdown: By Model") {
 		t.Fatalf("unexpected Breakdown Model:\n%s", bm)
 	}
 	var profCmd tea.Cmd
-	m, profCmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	m, profCmd = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
 	if profCmd != nil {
 		pMsg := profCmd()
 		if !IsUsageMsg(pMsg) {
@@ -664,25 +664,25 @@ func TestTrendsHelpMouseDefaultsAndLifecycleHelpers(t *testing.T) {
 	}
 
 	// Sessions: sort cycling ('o') + Enter expand/collapse.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if sv := m.View(100, 28); !strings.Contains(sv, "/repo/aide") || !strings.Contains(sv, "in:100.0K") {
 		t.Fatalf("expected expanded session drawer:\n%s", sv)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	// Help overlay ('?' -> Esc) and Pi setup confirmation ('s' -> 'y').
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	if hv := m.View(80, 24); !strings.Contains(hv, "Usage Dashboard Shortcuts") {
 		t.Fatalf("expected help overlay:\n%s", hv)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
 	_ = m.View(80, 24)
 	var sCmd tea.Cmd
-	m, sCmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	m, sCmd = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	if sCmd != nil {
 		sMsg := sCmd()
 		if !IsUsageMsg(sMsg) {
@@ -902,9 +902,9 @@ func TestDefaultLoadProfilesDeduplicatesSpawnsCooldownAndSyncProfilesOff(t *test
 	}
 
 	// 1. Navigate to Breakdown -> By Profile: spawns exactly ONE --all-profiles worker.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
 	var profCmd tea.Cmd
-	m, profCmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	m, profCmd = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
 	if profCmd == nil {
 		t.Fatal("expected loadProfilesCmd on pressing 'c'")
 	}
@@ -1076,10 +1076,10 @@ func TestAutoRefreshPreservesScrollAndSessionCursorWhileScopeChangeResets(t *tes
 	m, _ = m.Update(m.Init()())
 
 	// 1. Trends view: scroll down so older rows are in view, then trigger automatic idle refresh.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
 	_ = m.View(80, 18)
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	trendsOffsetBefore := m.scrollOffset
 	if trendsOffsetBefore == 0 {
 		t.Fatal("expected non-zero scrollOffset on Trends after PgDown")
@@ -1101,12 +1101,12 @@ func TestAutoRefreshPreservesScrollAndSessionCursorWhileScopeChangeResets(t *tes
 	}
 
 	// 2. Sessions view: move down to sess-20 and expand detail, then prepend a newer top session on refresh.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 	_ = m.View(80, 18)
 	for range 20 {
-		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+		m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.sessionCursor != 20 || !m.hasExpandedSession || m.expandedSession.id != "sess-20" || m.scrollOffset == 0 {
 		t.Fatalf("unexpected pre-refresh state: cursor=%d expanded=%+v scroll=%d", m.sessionCursor, m.expandedSession, m.scrollOffset)
 	}
@@ -1131,7 +1131,7 @@ func TestAutoRefreshPreservesScrollAndSessionCursorWhileScopeChangeResets(t *tes
 	}
 
 	// 3. Explicit scope change ('p') resets scrollOffset, sessionCursor, and expandedSession.
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
 	if m.scrollOffset != 0 || m.sessionCursor != 0 || m.hasExpandedSession {
 		t.Fatalf("expected scope change to reset position, got scroll=%d cursor=%d expanded=%+v", m.scrollOffset, m.sessionCursor, m.expandedSession)
 	}
@@ -1324,7 +1324,7 @@ func TestGroupedSessions_FoldersTitlesFallbackSortAndFilter(t *testing.T) {
 		},
 	})
 	m, _ = m.Update(m.Init()())
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 
 	// 1. Default Cost sort: ~/src/aide ($30, 2 sessions) first, then ~/nixos-config ($5), then (other / no folder) ($3).
 	view := m.View(110, 28)
@@ -1343,26 +1343,26 @@ func TestGroupedSessions_FoldersTitlesFallbackSortAndFilter(t *testing.T) {
 	}
 
 	// 2. Cycle to Recent sort ('o' twice): ~/nixos-config (17:30Z) should move ahead of ~/src/aide (12:00Z).
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
 	recentView := m.View(110, 28)
 	if strings.Index(recentView, "~/nixos-config") > strings.Index(recentView, "~/src/aide") {
 		t.Errorf("expected ~/nixos-config before ~/src/aide under Recent sort:\n%s", recentView)
 	}
 
 	// 3. Filter by folder name ('nixos') leaves only the matching folder and session.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	m, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	for _, r := range "nixos" {
-		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	filtered := m.View(110, 28)
 	if !strings.Contains(filtered, "Update flake inputs") || strings.Contains(filtered, "Responsive usage charts") {
 		t.Errorf("expected folder filter 'nixos' to match only nixos-config:\n%s", filtered)
 	}
 
 	// 4. Enter expands Folder + raw Session ID drawer.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	expanded := m.View(110, 28)
 	if !strings.Contains(expanded, "Folder: /Users/dev/nixos-config") || !strings.Contains(expanded, "Session ID: 33333333-aaaa-bbbb-cccc-333333333333") {
 		t.Errorf("expected expanded Folder and raw Session ID:\n%s", expanded)
@@ -1403,11 +1403,88 @@ func TestGroupedSessions_FoldersTitlesFallbackSortAndFilter(t *testing.T) {
 		},
 	})
 	wm, _ = wm.Update(wm.Init()())
-	wm, _ = wm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	wm, _ = wm.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 	wideView := wm.View(110, 20)
 	for _, want := range []string{"$42.50", "8.4M", "2026-12-03"} {
 		if !strings.Contains(wideView, want) {
 			t.Errorf("wide CJK title hid column %q at 110 cols:\n%s", want, wideView)
 		}
 	}
+}
+
+func TestSessionsFilterPasteAndStandaloneView(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 2, 14, 0, 0, 0, time.Local)
+	rep := sampleReport(now)
+	noColor := true
+	theme := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	m := New(Config{
+		Mode:            ModeStandalone,
+		Theme:           theme,
+		InitialScope:    usage.Scope{Kind: usage.ScopeAll},
+		ProfileList:     []string{"default", "work"},
+		RefreshInterval: 5 * time.Minute,
+		Now:             func() time.Time { return now },
+		LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+			r := rep
+			r.Scope = scope
+			return usage.CacheResult{
+				State: usage.CacheFresh,
+				Snapshot: &usage.CachedSnapshot{
+					SchemaVersion: usage.CacheSchemaVersion,
+					Scope:         scope,
+					UpdatedAt:     now.Add(-time.Minute),
+					Report:        r,
+				},
+			}
+		},
+	})
+	m.SetSize(100, 28)
+	m, _ = m.Update(m.Init()())
+
+	// Standalone wrapper returns a BubbleTea v2 tea.View with alt-screen & cell-motion mouse.
+	w := standaloneWrapper{model: m}
+	v := w.View()
+	if !v.AltScreen {
+		t.Fatal("expected standaloneWrapper.View() to enable AltScreen")
+	}
+	if v.MouseMode != tea.MouseModeCellMotion {
+		t.Fatalf("expected MouseModeCellMotion, got %v", v.MouseMode)
+	}
+	if !strings.Contains(v.Content, "All Profiles") || !strings.Contains(v.Content, "$120.50") {
+		t.Fatalf("expected rendered usage view content, got:\n%s", v.Content)
+	}
+
+	// Switch to Sessions, move cursor to row 1, then paste into filter mode.
+	m, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	if m.sessionCursor != 1 {
+		t.Fatalf("expected sessionCursor=1 before filter paste, got %d", m.sessionCursor)
+	}
+
+	// Paste while NOT filtering is ignored.
+	m, _ = m.Update(tea.PasteMsg{Content: "codex"})
+	if m.filterQuery != "" {
+		t.Fatalf("expected PasteMsg outside filter mode to be ignored, got %q", m.filterQuery)
+	}
+
+	// Enter filter mode and paste "codex": updates filterQuery, resets sessionCursor, filters sessions.
+	m, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m, _ = m.Update(tea.PasteMsg{Content: "codex"})
+	if m.filterQuery != "codex" {
+		t.Fatalf("expected filterQuery=%q after PasteMsg, got %q", "codex", m.filterQuery)
+	}
+	if m.sessionCursor != 0 {
+		t.Fatalf("expected sessionCursor reset to 0 after PasteMsg, got %d", m.sessionCursor)
+	}
+	filtered := m.filteredSortedSessions()
+	if len(filtered) != 1 || filtered[0].Agent != "codex" {
+		t.Fatalf("expected 1 filtered codex session after PasteMsg, got %+v", filtered)
+	}
+
+	// Mouse click outside any zone is handled cleanly without panic.
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 0, Y: 0})
 }

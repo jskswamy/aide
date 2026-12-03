@@ -1,8 +1,9 @@
 package tui
 
 import (
-	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/huh"
+	"charm.land/bubbles/v2/key"
+	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 )
 
 // NewAideHuhKeyMap returns a huh KeyMap with aide's shared navigation defaults:
@@ -18,7 +19,7 @@ func NewAideHuhKeyMap() *huh.KeyMap {
 
 	km.MultiSelect.Up = key.NewBinding(key.WithKeys("up", "k", "ctrl+p"), key.WithHelp("↑/k", "up"))
 	km.MultiSelect.Down = key.NewBinding(key.WithKeys("down", "j", "ctrl+n"), key.WithHelp("↓/j", "down"))
-	km.MultiSelect.Toggle = key.NewBinding(key.WithKeys(" ", "x"), key.WithHelp("space", "toggle"))
+	km.MultiSelect.Toggle = key.NewBinding(key.WithKeys("space", "x"), key.WithHelp("space", "toggle"))
 	km.MultiSelect.Filter = key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter"))
 	km.MultiSelect.Submit = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit"))
 
@@ -26,9 +27,52 @@ func NewAideHuhKeyMap() *huh.KeyMap {
 }
 
 // NewAideHuhTheme returns a huh Theme aligned with theme, honoring NoColor.
-func NewAideHuhTheme(theme Theme) *huh.Theme {
+func NewAideHuhTheme(theme Theme) huh.Theme {
 	if theme.NoColor {
-		return huh.ThemeBase()
+		return huh.ThemeFunc(func(isDark bool) *huh.Styles {
+			s := huh.ThemeBase(isDark)
+			clearColor := func(st lipgloss.Style) lipgloss.Style {
+				return st.UnsetForeground().UnsetBackground().UnsetBorderForeground().UnsetBorderBackground()
+			}
+			stripField := func(f *huh.FieldStyles) {
+				f.Base = clearColor(f.Base)
+				f.Title = clearColor(f.Title)
+				f.Description = clearColor(f.Description)
+				f.ErrorIndicator = clearColor(f.ErrorIndicator)
+				f.ErrorMessage = clearColor(f.ErrorMessage)
+				f.SelectSelector = clearColor(f.SelectSelector)
+				f.Option = clearColor(f.Option)
+				f.NextIndicator = clearColor(f.NextIndicator)
+				f.PrevIndicator = clearColor(f.PrevIndicator)
+				f.Directory = clearColor(f.Directory)
+				f.File = clearColor(f.File)
+				f.MultiSelectSelector = clearColor(f.MultiSelectSelector)
+				f.SelectedOption = clearColor(f.SelectedOption)
+				f.SelectedPrefix = clearColor(f.SelectedPrefix)
+				f.UnselectedOption = clearColor(f.UnselectedOption)
+				f.UnselectedPrefix = clearColor(f.UnselectedPrefix)
+				f.TextInput.Cursor = clearColor(f.TextInput.Cursor)
+				f.TextInput.CursorText = clearColor(f.TextInput.CursorText)
+				f.TextInput.Placeholder = clearColor(f.TextInput.Placeholder)
+				f.TextInput.Prompt = clearColor(f.TextInput.Prompt)
+				f.TextInput.Text = clearColor(f.TextInput.Text)
+				f.FocusedButton = clearColor(f.FocusedButton)
+				f.BlurredButton = clearColor(f.BlurredButton)
+				f.Card = clearColor(f.Card)
+				f.NoteTitle = clearColor(f.NoteTitle)
+				f.Next = clearColor(f.Next)
+			}
+			stripField(&s.Focused)
+			stripField(&s.Blurred)
+			s.Help.Ellipsis = clearColor(s.Help.Ellipsis)
+			s.Help.ShortKey = clearColor(s.Help.ShortKey)
+			s.Help.ShortDesc = clearColor(s.Help.ShortDesc)
+			s.Help.ShortSeparator = clearColor(s.Help.ShortSeparator)
+			s.Help.FullKey = clearColor(s.Help.FullKey)
+			s.Help.FullDesc = clearColor(s.Help.FullDesc)
+			s.Help.FullSeparator = clearColor(s.Help.FullSeparator)
+			return s
+		})
 	}
-	return huh.ThemeBase16()
+	return huh.ThemeFunc(huh.ThemeBase16)
 }

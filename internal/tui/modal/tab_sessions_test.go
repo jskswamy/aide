@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
@@ -115,7 +115,7 @@ func TestSessionsModelSelfAndAllSixMuxPanes(t *testing.T) {
 
 	// Manual refresh via 'r'.
 	var cmd tea.Cmd
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	if cmd != nil {
 		m, _ = m.Update(cmd())
 	}
@@ -127,8 +127,8 @@ func TestSessionsModelSelfAndAllSixMuxPanes(t *testing.T) {
 	if small := m.View(40, 12); small == "" {
 		t.Fatal("empty 40x12 view")
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	if m.IsCapturingInput() || len(m.Entries()) != 3 {
 		t.Fatalf("unexpected capturing=%v entries=%d", m.IsCapturingInput(), len(m.Entries()))
 	}
@@ -183,25 +183,25 @@ func TestSessionsModelScrollingAt60x10And40x12(t *testing.T) {
 		t.Fatalf("expected PID 1001 visible and PID 1010 below fold at 60x10:\n%s", before)
 	}
 
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 	afterJ := m.View(60, 10)
 	if afterJ == before {
 		t.Fatalf("View(60, 10) unchanged after 'j':\n%s", afterJ)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	bottom := m.View(60, 10)
 	if !strings.Contains(bottom, "PID 1010") {
 		t.Fatalf("expected PID 1010 revealed after scrolling down:\n%s", bottom)
 	}
 
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	if top := m.View(60, 10); top != before {
 		t.Fatalf("expected scrolling back up to restore initial view:\ngot:\n%s\nwant:\n%s", top, before)
 	}
@@ -209,8 +209,8 @@ func TestSessionsModelScrollingAt60x10And40x12(t *testing.T) {
 	// WindowSizeMsg at 40x12 also scrolls cleanly.
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
 	b40 := m.View(40, 12)
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	a40 := m.View(40, 12)
 	if a40 == b40 || !strings.Contains(a40, "PID 1010") {
 		t.Fatalf("40x12 scrolling failed:\nbefore:\n%s\nafter:\n%s", b40, a40)
@@ -248,10 +248,10 @@ func TestSessionsModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *
 			t.Fatalf("(%dx%d) expected PID 1001 visible and PID 1010 below fold:\n%s", w, h, before)
 		}
 		for i := 0; i < 6; i++ {
-			tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyPgDown})
+			tab, _ = tab.UpdateTab(tea.KeyPressMsg{Code: tea.KeyPgDown})
 		}
 		for i := 0; i < 6; i++ {
-			tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+			tab, _ = tab.UpdateTab(tea.KeyPressMsg{Code: 'j', Text: "j"})
 		}
 		bottom := tab.View(w, h)
 		if !strings.Contains(bottom, "PID 1010") {
@@ -259,18 +259,18 @@ func TestSessionsModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *
 		}
 
 		// Very first 'k' must scroll up visibly.
-		tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+		tab, _ = tab.UpdateTab(tea.KeyPressMsg{Code: 'k', Text: "k"})
 		afterK := tab.View(w, h)
 		if afterK == bottom {
 			t.Fatalf("(%dx%d) first 'k' after bottom did not scroll up:\n%s", w, h, afterK)
 		}
 
 		// Return to bottom with 'j', then very first KeyUp must scroll up visibly.
-		tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+		tab, _ = tab.UpdateTab(tea.KeyPressMsg{Code: 'j', Text: "j"})
 		if back := tab.View(w, h); back != bottom {
 			t.Fatalf("(%dx%d) 'j' did not return to bottom:\ngot:\n%s\nwant:\n%s", w, h, back, bottom)
 		}
-		tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyUp})
+		tab, _ = tab.UpdateTab(tea.KeyPressMsg{Code: tea.KeyUp})
 		if afterUp := tab.View(w, h); afterUp == bottom {
 			t.Fatalf("(%dx%d) first Up after bottom did not scroll up:\n%s", w, h, afterUp)
 		}
@@ -287,19 +287,19 @@ func TestSessionsModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *
 	if strings.Contains(before, "PID 1007") {
 		t.Fatalf("expected PID 1007 below fold at 60x10:\n%s", before)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 	afterJ := m.View(60, 10)
 	if afterJ == before {
 		t.Fatalf("View(60, 10) failed to scroll on 'j' after WindowSizeMsg(80x24):\n%s", afterJ)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	afterPgDn := m.View(60, 10)
 	if !strings.Contains(afterPgDn, "PID 1007") {
 		t.Fatalf("View(60, 10) failed to reveal PID 1007 after Down+2xPgDown:\n%s", afterPgDn)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	if afterK := m.View(60, 10); afterK == afterPgDn {
 		t.Fatalf("View(60, 10) failed to scroll up on first 'k' after WindowSizeMsg(80x24):\n%s", afterK)
 	}
@@ -307,7 +307,7 @@ func TestSessionsModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *
 	// Zero-value struct safety (nil lastRenderSize).
 	var zero modal.SessionsModel
 	_ = zero.View(60, 10)
-	zero, _ = zero.Update(tea.KeyMsg{Type: tea.KeyDown})
+	zero, _ = zero.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	_ = zero.View(60, 10)
 }
 
@@ -342,10 +342,10 @@ func TestSessionsModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 	scrollToBottom := func(m modal.SessionsModel, w, h int) modal.SessionsModel {
 		_ = m.View(w, h)
 		for i := 0; i < 10; i++ {
-			m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+			m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 		}
 		for i := 0; i < 10; i++ {
-			m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+			m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 		}
 		return m
 	}
@@ -359,12 +359,12 @@ func TestSessionsModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 	if !strings.Contains(grownBefore, "PID 1010") {
 		t.Fatalf("expected PID 1010 visible after grow to 60x16:\n%s", grownBefore)
 	}
-	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m1, _ = m1.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	if afterK := m1.View(60, 16); afterK == grownBefore {
 		t.Fatalf("SessionsModel 60x10 -> 60x16 (no WindowSizeMsg): very first 'k' did not scroll up:\n%s", afterK)
 	}
-	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m1, _ = m1.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m1, _ = m1.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if afterUp := m1.View(60, 16); afterUp == grownBefore {
 		t.Fatalf("SessionsModel 60x10 -> 60x16 (no WindowSizeMsg): very first Up did not scroll up:\n%s", afterUp)
 	}
@@ -376,12 +376,12 @@ func TestSessionsModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 	if !strings.Contains(grownWSBefore, "PID 1010") {
 		t.Fatalf("expected PID 1010 visible after WindowSizeMsg 60x16:\n%s", grownWSBefore)
 	}
-	m2, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m2, _ = m2.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	if afterK := m2.View(60, 16); afterK == grownWSBefore {
 		t.Fatalf("SessionsModel 60x10 -> 60x16 (with WindowSizeMsg): very first 'k' did not scroll up:\n%s", afterK)
 	}
-	m2, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	m2, _ = m2.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m2, _ = m2.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m2, _ = m2.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if afterUp := m2.View(60, 16); afterUp == grownWSBefore {
 		t.Fatalf("SessionsModel 60x10 -> 60x16 (with WindowSizeMsg): very first Up did not scroll up:\n%s", afterUp)
 	}
@@ -395,12 +395,12 @@ func TestSessionsModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 	if !strings.Contains(wideBefore, "PID 1010") {
 		t.Fatalf("expected PID 1010 visible after widen to 80x12:\n%s", wideBefore)
 	}
-	m3, _ = m3.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m3, _ = m3.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	if afterK := m3.View(80, 12); afterK == wideBefore {
 		t.Fatalf("SessionsModel 40x12 -> 80x12: very first 'k' did not scroll up:\n%s", afterK)
 	}
-	m3, _ = m3.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	m3, _ = m3.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m3, _ = m3.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m3, _ = m3.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if afterUp := m3.View(80, 12); afterUp == wideBefore {
 		t.Fatalf("SessionsModel 40x12 -> 80x12: very first Up did not scroll up:\n%s", afterUp)
 	}

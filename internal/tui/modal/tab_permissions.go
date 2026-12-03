@@ -11,15 +11,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
-	zone "github.com/lrstanley/bubblezone"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 var (
@@ -385,50 +385,30 @@ func (m PermissionsModel) Update(msg tea.Msg) (PermissionsModel, tea.Cmd) {
 		return m.updateMouse(mm)
 	}
 
-	km, ok := msg.(tea.KeyMsg)
+	if pm, isPaste := msg.(tea.PasteMsg); isPaste {
+		return m.updateActiveFilterPaste(pm)
+	}
+
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
 
 	if !m.IsCapturingInput() {
-		switch km.Type {
-		case tea.KeyLeft:
+		switch km.String() {
+		case "left", "[", "h":
 			m.section = (m.section - 1 + permSecCount) % permSecCount
 			m.errMsg = ""
 			m.infoMsg = ""
 			return m, nil
-		case tea.KeyRight:
+		case "right", "]", "l":
 			m.section = (m.section + 1) % permSecCount
 			m.errMsg = ""
 			m.infoMsg = ""
 			return m, nil
-		case tea.KeyRunes:
-			switch string(km.Runes) {
-			case "[":
-				m.section = (m.section - 1 + permSecCount) % permSecCount
-				m.errMsg = ""
-				m.infoMsg = ""
-				return m, nil
-			case "]":
-				m.section = (m.section + 1) % permSecCount
-				m.errMsg = ""
-				m.infoMsg = ""
-				return m, nil
-			case "h":
-				m.section = (m.section - 1 + permSecCount) % permSecCount
-				m.errMsg = ""
-				m.infoMsg = ""
-				return m, nil
-			case "l":
-				m.section = (m.section + 1) % permSecCount
-				m.errMsg = ""
-				m.infoMsg = ""
-				return m, nil
-			case "s":
-				m.cycleScope()
-				return m, nil
-			}
-		default:
+		case "s":
+			m.cycleScope()
+			return m, nil
 		}
 	}
 
@@ -446,15 +426,44 @@ func (m PermissionsModel) Update(msg tea.Msg) (PermissionsModel, tea.Cmd) {
 	}
 }
 
+func (m PermissionsModel) updateActiveFilterPaste(pm tea.PasteMsg) (PermissionsModel, tea.Cmd) {
+	var cmd tea.Cmd
+	switch m.section {
+	case permSecCaps:
+		if m.capList.IsFiltering() {
+			m.capList, _, cmd = m.capList.Update(pm)
+		}
+	case permSecPaths:
+		if m.pathList.IsFiltering() {
+			prevFilter := m.pathList.FilterValue()
+			m.pathList, _, cmd = m.pathList.Update(pm)
+			if m.pathList.FilterValue() != prevFilter {
+				m.syncPathTree()
+				m.pathList.SetCursor(0)
+			}
+		}
+	case permSecGuards:
+		if m.guardList.IsFiltering() {
+			m.guardList, _, cmd = m.guardList.Update(pm)
+		}
+	case permSecNetwork:
+		if m.portList.IsFiltering() {
+			m.portList, _, cmd = m.portList.Update(pm)
+		}
+	default:
+	}
+	return m, cmd
+}
+
 func (m PermissionsModel) updateMouse(mm tea.MouseMsg) (PermissionsModel, tea.Cmd) {
-	if !m.IsCapturingInput() && mm.Button == tea.MouseButtonLeft && mm.Action == tea.MouseActionPress &&
+	if mc, ok := mm.(tea.MouseClickMsg); ok && !m.IsCapturingInput() && mc.Button == tea.MouseLeft &&
 		zone.DefaultManager != nil && m.zonePrefix != "" {
-		if zone.Get(m.zonePrefix + "scope-sel").InBounds(mm) {
+		if zone.Get(m.zonePrefix + "scope-sel").InBounds(mc) {
 			m.cycleScope()
 			return m, nil
 		}
 		for i := range int(permSecCount) {
-			if zone.Get(m.zonePrefix + "sec-" + strconv.Itoa(i)).InBounds(mm) {
+			if zone.Get(m.zonePrefix + "sec-" + strconv.Itoa(i)).InBounds(mc) {
 				m.section = permSection(i)
 				m.errMsg = ""
 				return m, nil
@@ -534,8 +543,8 @@ func (m *PermissionsModel) cycleScope() {
 	m.Refresh()
 }
 
-func (m PermissionsModel) updateCaps(km tea.KeyMsg) (PermissionsModel, tea.Cmd) {
-	if !m.capList.IsFiltering() && km.Type == tea.KeyRunes && string(km.Runes) == "v" {
+func (m PermissionsModel) updateCaps(km tea.KeyPressMsg) (PermissionsModel, tea.Cmd) {
+	if !m.capList.IsFiltering() && km.String() == "v" {
 		if m.draft == nil {
 			return m, nil
 		}
@@ -596,31 +605,24 @@ func (m PermissionsModel) updateCaps(km tea.KeyMsg) (PermissionsModel, tea.Cmd) 
 	return m, cmd
 }
 
-func (m PermissionsModel) updatePaths(km tea.KeyMsg) (PermissionsModel, tea.Cmd) {
+func (m PermissionsModel) updatePaths(km tea.KeyPressMsg) (PermissionsModel, tea.Cmd) {
 	if !m.pathList.IsFiltering() {
-		switch km.Type {
-		case tea.KeyBackspace, tea.KeyDelete:
+		switch km.String() {
+		case "backspace", "delete":
 			m.removeSelectedPath()
 			return m, nil
-		case tea.KeySpace:
+		case "space", " ":
 			m.toggleSelectedPathMode()
 			return m, nil
-		case tea.KeyRunes:
-			switch string(km.Runes) {
-			case " ":
-				m.toggleSelectedPathMode()
-				return m, nil
-			case "a":
-				return m.startPathInput(permInputReadPath, "Read path: ", "~/dir")
-			case "w":
-				return m.startPathInput(permInputWritePath, "Write path: ", "~/dir")
-			case "x":
-				return m.startPathInput(permInputDenyPath, "Deny path: ", "~/secret")
-			case "d":
-				m.removeSelectedPath()
-				return m, nil
-			}
-		default:
+		case "a":
+			return m.startPathInput(permInputReadPath, "Read path: ", "~/dir")
+		case "w":
+			return m.startPathInput(permInputWritePath, "Write path: ", "~/dir")
+		case "x":
+			return m.startPathInput(permInputDenyPath, "Deny path: ", "~/secret")
+		case "d":
+			m.removeSelectedPath()
+			return m, nil
 		}
 	}
 	prevFilter := m.pathList.FilterValue()
@@ -764,7 +766,7 @@ func (m *PermissionsModel) removeSelectedPath() {
 	}
 }
 
-func (m PermissionsModel) updateGuards(km tea.KeyMsg) (PermissionsModel, tea.Cmd) {
+func (m PermissionsModel) updateGuards(km tea.KeyPressMsg) (PermissionsModel, tea.Cmd) {
 	var toggled *tui.ListItem
 	var cmd tea.Cmd
 	m.guardList, toggled, cmd = m.guardList.Update(km)
@@ -779,45 +781,41 @@ func (m PermissionsModel) updateGuards(km tea.KeyMsg) (PermissionsModel, tea.Cmd
 	return m, cmd
 }
 
-func (m PermissionsModel) updateNetwork(km tea.KeyMsg) (PermissionsModel, tea.Cmd) {
+func (m PermissionsModel) updateNetwork(km tea.KeyPressMsg) (PermissionsModel, tea.Cmd) {
 	if !m.portList.IsFiltering() {
-		switch km.Type {
-		case tea.KeyBackspace, tea.KeyDelete:
+		switch km.String() {
+		case "backspace", "delete":
 			m.removeSelectedPort()
 			return m, nil
-		case tea.KeyRunes:
-			switch string(km.Runes) {
-			case "1", "2", "3", "m":
-				var picked bool
-				var cmd tea.Cmd
-				m.netPicker, picked, cmd = m.netPicker.Update(km)
-				if picked {
-					m.netFocusPorts = false
-					m.netPicker.SetFocused(true)
-					m.applySelectedNetworkMode()
-				}
-				return m, cmd
-			case "p":
-				m.inputKind = permInputPort
-				m.errMsg = ""
-				m.input.Validate = func(_, val string) error {
-					p, err := strconv.Atoi(strings.TrimSpace(val))
-					if err != nil || p < 1 || p > 65535 {
-						return fmt.Errorf("port must be an integer in [1, 65535]")
-					}
-					return nil
-				}
-				cmd := m.input.FocusSingle("Allow port: ", "5432")
-				return m, cmd
-			case "d":
-				m.removeSelectedPort()
-				return m, nil
+		case "1", "2", "3", "m":
+			var picked bool
+			var cmd tea.Cmd
+			m.netPicker, picked, cmd = m.netPicker.Update(km)
+			if picked {
+				m.netFocusPorts = false
+				m.netPicker.SetFocused(true)
+				m.applySelectedNetworkMode()
 			}
-		default:
+			return m, cmd
+		case "p":
+			m.inputKind = permInputPort
+			m.errMsg = ""
+			m.input.Validate = func(_, val string) error {
+				p, err := strconv.Atoi(strings.TrimSpace(val))
+				if err != nil || p < 1 || p > 65535 {
+					return fmt.Errorf("port must be an integer in [1, 65535]")
+				}
+				return nil
+			}
+			cmd := m.input.FocusSingle("Allow port: ", "5432")
+			return m, cmd
+		case "d":
+			m.removeSelectedPort()
+			return m, nil
 		}
 
 		if !m.netFocusPorts {
-			isDown := km.Type == tea.KeyDown || (km.Type == tea.KeyRunes && string(km.Runes) == "j")
+			isDown := km.String() == "down" || km.String() == "j"
 			if isDown && m.netPicker.Cursor() == 2 && m.draft != nil &&
 				m.draft.EffectiveNetworkMode() == "outbound" && len(m.portList.FilteredItems()) > 0 {
 				m.netFocusPorts = true
@@ -834,7 +832,7 @@ func (m PermissionsModel) updateNetwork(km tea.KeyMsg) (PermissionsModel, tea.Cm
 			return m, cmd
 		}
 
-		isUp := km.Type == tea.KeyUp || (km.Type == tea.KeyRunes && string(km.Runes) == "k")
+		isUp := km.String() == "up" || km.String() == "k"
 		if isUp && m.portList.Cursor() == 0 {
 			m.netFocusPorts = false
 			m.netPicker.SetFocused(true)

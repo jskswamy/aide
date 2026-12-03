@@ -19,8 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/creack/pty"
 	"go.mitchellh.com/libghostty"
 	"golang.org/x/term"
@@ -477,42 +477,46 @@ func TestHost_DefaultModalModel_RendersPermissionsAndHandlesKeys(t *testing.T) {
 	}
 
 	m := newDefaultModalModel(req)
-	view := m.View()
+	v := m.View()
+	if v.AltScreen || !v.DisableBracketedPasteMode || v.MouseMode != tea.MouseModeNone {
+		t.Errorf("unexpected View options: AltScreen=%v DisableBracketedPasteMode=%v MouseMode=%v", v.AltScreen, v.DisableBracketedPasteMode, v.MouseMode)
+	}
+	view := v.Content
 	if !strings.Contains(view, "Permissions") || !strings.Contains(view, "k8s") || !strings.Contains(view, "BACKDROP_LINE_1") {
 		t.Errorf("modal View missing expected content:\n%s", view)
 	}
 
 	// Paste msg must be ignored (neither Esc nor restart).
-	m2, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r"), Paste: true})
+	m2, cmd := m.Update(tea.PasteMsg{Content: "r"})
 	dm2, ok := m2.(defaultModalModel)
 	if !ok || cmd != nil || dm2.confirming {
 		t.Errorf("pasted 'r' should not enter confirming state")
 	}
 
 	// Enter -> confirming, second Enter -> ModalOutcomeRestart.
-	m3, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m3, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	dm3, ok := m3.(defaultModalModel)
 	if !ok || !dm3.confirming {
 		t.Fatal("expected Enter to open confirmation prompt")
 	}
-	if !strings.Contains(dm3.View(), "Restart harness") {
+	if !strings.Contains(dm3.View().Content, "Restart harness") {
 		t.Errorf("confirming view missing prompt")
 	}
-	m4, cmd4 := dm3.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m4, cmd4 := dm3.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	dm4, ok := m4.(defaultModalModel)
 	if !ok || cmd4 == nil || dm4.result.Outcome != ModalOutcomeRestart {
 		t.Errorf("second Enter should trigger ModalOutcomeRestart")
 	}
 
 	// Esc exits with ModalOutcomeClose.
-	m5, cmd5 := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m5, cmd5 := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	dm5, ok := m5.(defaultModalModel)
 	if !ok || cmd5 == nil || dm5.result.Outcome != ModalOutcomeClose {
 		t.Errorf("Esc should trigger ModalOutcomeClose")
 	}
 
 	// Ctrl+] forwards hotkey byte.
-	m6, cmd6 := m.Update(tea.KeyMsg{Type: tea.KeyCtrlCloseBracket})
+	m6, cmd6 := m.Update(tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl})
 	dm6, ok := m6.(defaultModalModel)
 	if !ok || cmd6 == nil || dm6.result.Outcome != ModalOutcomeForwardHotkey {
 		t.Errorf("Ctrl+] should trigger ModalOutcomeForwardHotkey")
@@ -1533,7 +1537,7 @@ func TestHost_DefaultModalModel_UTF8BackdropTruncation(t *testing.T) {
 		SessionState:  testSessionState(t),
 	}
 	m := newDefaultModalModel(req)
-	view := m.View()
+	view := m.View().Content
 	if !utf8.ValidString(view) {
 		t.Fatalf("modal View produced invalid UTF-8: %q", view)
 	}
@@ -1655,8 +1659,8 @@ func TestHost_RapidRestarts_GOMAXPROCS1_NoPrematureExit(t *testing.T) {
 func TestHost_DefaultModalModel_CtrlBracketEscCancelsConfirmAndCloses(t *testing.T) {
 	t.Parallel()
 
-	if isControlKey(tea.KeyUp, 0xff) {
-		t.Errorf("isControlKey must reject negative tea.KeyType values")
+	if matchesControlByte(tea.KeyPressMsg{Code: tea.KeyUp}, 0xff) {
+		t.Errorf("matchesControlByte must reject non-control keys and out-of-range bytes")
 	}
 
 	req := ModalRequest{
@@ -1668,23 +1672,67 @@ func TestHost_DefaultModalModel_CtrlBracketEscCancelsConfirmAndCloses(t *testing
 	m := newDefaultModalModel(req)
 
 	// Esc when not confirming closes modal without forwarding 0x1b.
-	mClose, cmdClose := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	mClose, cmdClose := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	dmClose, ok := mClose.(defaultModalModel)
 	if !ok || cmdClose == nil || dmClose.result.Outcome != ModalOutcomeClose || len(dmClose.result.ForwardBytes) != 0 {
 		t.Fatalf("Esc with Hotkey=0x1b got (%+v, cmd=%v), want ModalOutcomeClose with 0 ForwardBytes", dmClose.result, cmdClose != nil)
 	}
 
 	// Enter -> confirming -> Esc cancels confirmation and keeps modal open.
-	mConf, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mConf, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	dmConf, ok := mConf.(defaultModalModel)
 	if !ok || !dmConf.confirming {
 		t.Fatal("expected Enter to enter confirming state")
 	}
-	mCancel, cmdCancel := dmConf.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	mCancel, cmdCancel := dmConf.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	dmCancel, ok := mCancel.(defaultModalModel)
 	if !ok || cmdCancel != nil || dmCancel.confirming {
 		t.Fatalf("Esc during confirming with Hotkey=0x1b should cancel confirmation and stay open; got ok=%v confirming=%v cmd=%v outcome=%v",
 			ok, dmCancel.confirming, cmdCancel != nil, dmCancel.result.Outcome)
+	}
+}
+
+func TestMatchesControlByte(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		km   tea.KeyPressMsg
+		b    byte
+		want bool
+	}{
+		{name: "ctrl+a", km: tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl}, b: 0x01, want: true},
+		{name: "ctrl+a with capslock and numlock", km: tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl | tea.ModCapsLock | tea.ModNumLock}, b: 0x01, want: true},
+		{name: "ctrl+z", km: tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl}, b: 0x1a, want: true},
+		{name: "ctrl+shift+a rejected", km: tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl | tea.ModShift}, b: 0x01, want: false},
+		{name: "esc 0x1b excluded", km: tea.KeyPressMsg{Code: '[', Mod: tea.ModCtrl}, b: 0x1b, want: false},
+		{name: "ctrl+backslash", km: tea.KeyPressMsg{Code: '\\', Mod: tea.ModCtrl}, b: 0x1c, want: true},
+		{name: "ctrl+]", km: tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl}, b: 0x1d, want: true},
+		{name: "ctrl+] with capslock", km: tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl | tea.ModCapsLock}, b: 0x1d, want: true},
+		{name: "ctrl+] with numlock", km: tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl | tea.ModNumLock}, b: 0x1d, want: true},
+		{name: "ctrl+alt+] rejected", km: tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl | tea.ModAlt}, b: 0x1d, want: false},
+		{name: "ctrl+^", km: tea.KeyPressMsg{Code: '^', Mod: tea.ModCtrl}, b: 0x1e, want: true},
+		{name: "ctrl+shift+^", km: tea.KeyPressMsg{Code: '^', Mod: tea.ModCtrl | tea.ModShift}, b: 0x1e, want: true},
+		{name: "ctrl+6", km: tea.KeyPressMsg{Code: '6', Mod: tea.ModCtrl}, b: 0x1e, want: true},
+		{name: "ctrl+shift+6 with lock bits", km: tea.KeyPressMsg{Code: '6', Mod: tea.ModCtrl | tea.ModShift | tea.ModCapsLock | tea.ModNumLock}, b: 0x1e, want: true},
+		{name: "ctrl+alt+^ rejected", km: tea.KeyPressMsg{Code: '^', Mod: tea.ModCtrl | tea.ModAlt}, b: 0x1e, want: false},
+		{name: "ctrl+_", km: tea.KeyPressMsg{Code: '_', Mod: tea.ModCtrl}, b: 0x1f, want: true},
+		{name: "ctrl+shift+_", km: tea.KeyPressMsg{Code: '_', Mod: tea.ModCtrl | tea.ModShift}, b: 0x1f, want: true},
+		{name: "ctrl+-", km: tea.KeyPressMsg{Code: '-', Mod: tea.ModCtrl}, b: 0x1f, want: true},
+		{name: "ctrl+shift+- with lock bits", km: tea.KeyPressMsg{Code: '-', Mod: tea.ModCtrl | tea.ModShift | tea.ModCapsLock | tea.ModNumLock}, b: 0x1f, want: true},
+		{name: "ctrl+alt+- rejected", km: tea.KeyPressMsg{Code: '-', Mod: tea.ModCtrl | tea.ModAlt}, b: 0x1f, want: false},
+		{name: "zero byte rejected", km: tea.KeyPressMsg{Code: ' ', Mod: tea.ModCtrl}, b: 0x00, want: false},
+		{name: "printable byte rejected", km: tea.KeyPressMsg{Code: ' ', Mod: tea.ModCtrl}, b: 0x20, want: false},
+		{name: "plain key without ctrl rejected", km: tea.KeyPressMsg{Code: ']'}, b: 0x1d, want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := matchesControlByte(tc.km, tc.b); got != tc.want {
+				t.Errorf("matchesControlByte(%+v, 0x%02x) = %v, want %v", tc.km, tc.b, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1765,8 +1813,9 @@ done
 	waitCount("Restart harness", 1)
 
 	altExitsBeforeCancel := strings.Count(outBuf.String(), "\x1b[?1049l")
+	escResumeBeforeCancel := strings.Count(outBuf.String(), "Esc: resume")
 	_, _ = ptmx.Write([]byte{0x1b})
-	waitCount("Esc: resume", 2)
+	waitCount("Esc: resume", escResumeBeforeCancel+1)
 	if got := strings.Count(outBuf.String(), "\x1b[?1049l"); got != altExitsBeforeCancel {
 		t.Fatalf("Esc in confirming state closed modal (altExits=%d -> %d)", altExitsBeforeCancel, got)
 	}

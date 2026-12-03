@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/provision"
 	_ "github.com/jskswamy/aide/internal/provision/agents/claude"
@@ -111,33 +111,33 @@ func TestProvisionSyncPlanApplyAndDoctorFixFlow(t *testing.T) {
 	})
 	cur = runModelCmd(t, cur, cur.Init())
 
-	if !strings.Contains(cur.View(), "beads") {
-		t.Fatalf("expected beads plugin op in sync diff:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "beads") {
+		t.Fatalf("expected beads plugin op in sync diff:\n%s", cur.View().Content)
 	}
 
 	// Prompt apply ('a') then confirm ('y').
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
-	if !strings.Contains(cur.View(), "Apply sync plan") {
-		t.Fatalf("expected sync apply confirmation prompt, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	if !strings.Contains(cur.View().Content, "Apply sync plan") {
+		t.Fatalf("expected sync apply confirmation prompt, got:\n%s", cur.View().Content)
 	}
 	var applyCmd tea.Cmd
-	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	cur, applyCmd = cur.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	cur = runModelCmd(t, cur, applyCmd)
 	if !applied || len(fakeProv.InstallCalls) != 1 {
 		t.Fatalf("expected provision.Apply to install beads, applied=%v calls=%d", applied, len(fakeProv.InstallCalls))
 	}
 
 	// Switch focus to Doctor ('d'), prompt fix ('x'), check WidensAccess warning, confirm ('y').
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
-	view := cur.View()
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	view := cur.View().Content
 	if !strings.Contains(view, "aide cap enable go") || !strings.Contains(view, "widens") {
 		t.Fatalf("expected doctor fix confirmation with WidensAccess warning, got:\n%s", view)
 	}
 	var fixCmd tea.Cmd
-	cur, fixCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	cur, fixCmd = cur.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	cur = runModelCmd(t, cur, fixCmd)
-	_ = cur.View()
+	_ = cur.View().Content
 	if len(fixCalledWith) != 4 || fixCalledWith[3] != "go" {
 		t.Fatalf("RunDoctorFix called with %v, want [aide cap enable go]", fixCalledWith)
 	}
@@ -175,10 +175,10 @@ func TestProvisionDoctorInsideSandboxRefusesFixes(t *testing.T) {
 		Deps:        deps,
 	})
 	cur = runModelCmd(t, cur, cur.Init())
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
-	if !strings.Contains(cur.View(), "inside an aide sandbox") && !strings.Contains(cur.View(), "inside aide sandbox") {
-		t.Fatalf("expected inside-sandbox fix refusal, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if !strings.Contains(cur.View().Content, "inside an aide sandbox") && !strings.Contains(cur.View().Content, "inside aide sandbox") {
+		t.Fatalf("expected inside-sandbox fix refusal, got:\n%s", cur.View().Content)
 	}
 }
 
@@ -209,17 +209,17 @@ func TestProvisionDefaultLoadersWithRealConfigAndProjectMarker(t *testing.T) {
 		InitialArea: dashboard.AreaProvision,
 	})
 	cur = runModelCmd(t, cur, cur.Init())
-	view := cur.View()
+	view := cur.View().Content
 	if !strings.Contains(view, "Provisioning Sync") || !strings.Contains(view, "Doctor (") {
 		t.Fatalf("expected default loaders to render Sync and Doctor panes:\n%s", view)
 	}
 	// Toggle force secrets ('f') and switch to Doctor ('d') + prompt fix-all ('X') + decline ('n').
-	cur, cmd := cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	cur, cmd := cur.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
 	cur = runModelCmd(t, cur, cmd)
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'X'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
-	_ = cur.View()
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'X', Text: "X"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	_ = cur.View().Content
 }
 
 func TestProvisionDoctorFixAllQueuesAllConfirmedFixes(t *testing.T) {
@@ -275,47 +275,47 @@ func TestProvisionDoctorFixAllQueuesAllConfirmedFixes(t *testing.T) {
 		Deps:        deps,
 	})
 	cur = runModelCmd(t, cur, cur.Init())
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'X'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'X', Text: "X"})
 
 	// Prompt 1 must be for "go".
-	if v := cur.View(); !strings.Contains(v, "aide cap enable go") {
+	if v := cur.View().Content; !strings.Contains(v, "aide cap enable go") {
 		t.Fatalf("expected first fix-all prompt for go, got:\n%s", v)
 	}
 	var cmd1 tea.Cmd
-	cur, cmd1 = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	cur, cmd1 = cur.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	cur = runModelCmd(t, cur, cmd1)
 
 	// Immediately after first 'y' completes, Prompt 2 must be shown for "rust".
-	if v := cur.View(); !strings.Contains(v, "aide cap enable rust") {
+	if v := cur.View().Content; !strings.Contains(v, "aide cap enable rust") {
 		t.Fatalf("expected second fix-all prompt for rust after first y, got:\n%s", v)
 	}
 	var cmd2 tea.Cmd
-	cur, cmd2 = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	cur, cmd2 = cur.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	cur = runModelCmd(t, cur, cmd2)
 
 	if !slices.Equal(appliedCaps, []string{"go", "rust"}) {
 		t.Fatalf("appliedCaps = %v, want [go rust]", appliedCaps)
 	}
-	finalView := cur.View()
+	finalView := cur.View().Content
 	if !strings.Contains(finalView, "Last fix cap.suggest (go): ran") || !strings.Contains(finalView, "Last fix cap.suggest (rust): ran") {
 		t.Fatalf("expected both fix results accumulated in view, got:\n%s", finalView)
 	}
 
 	// Also verify X -> y -> Esc cancels the second prompt cleanly after running the first.
 	appliedCaps = nil
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	// Reload via Init/LoadDoctor msg:
 	cur = runModelCmd(t, cur, cur.Init())
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'X'}})
-	cur, cmd1 = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'X', Text: "X"})
+	cur, cmd1 = cur.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	cur = runModelCmd(t, cur, cmd1)
-	if !strings.Contains(cur.View(), "aide cap enable rust") {
-		t.Fatalf("expected second prompt before Esc, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "aide cap enable rust") {
+		t.Fatalf("expected second prompt before Esc, got:\n%s", cur.View().Content)
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if strings.Contains(cur.View(), "Apply fix?") || !slices.Equal(appliedCaps, []string{"go"}) {
-		t.Fatalf("expected Esc on second prompt to exit confirm with only go applied (%v):\n%s", appliedCaps, cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if strings.Contains(cur.View().Content, "Apply fix?") || !slices.Equal(appliedCaps, []string{"go"}) {
+		t.Fatalf("expected Esc on second prompt to exit confirm with only go applied (%v):\n%s", appliedCaps, cur.View().Content)
 	}
 }
 
@@ -376,16 +376,16 @@ func TestProvisionApplySyncDefaultBackendInTempDir(t *testing.T) {
 	cur = runModelCmd(t, cur, cur.Init())
 
 	// Cancel sync confirm with 'n'.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
-	if !strings.Contains(cur.View(), "Sync apply cancelled") || len(fakeProv.InstallCalls) != 0 {
-		t.Fatalf("expected cancelled sync apply, calls=%d, view:\n%s", len(fakeProv.InstallCalls), cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	if !strings.Contains(cur.View().Content, "Sync apply cancelled") || len(fakeProv.InstallCalls) != 0 {
+		t.Fatalf("expected cancelled sync apply, calls=%d, view:\n%s", len(fakeProv.InstallCalls), cur.View().Content)
 	}
 
 	// Confirm sync apply with 'y' -> invokes real defaultApplyProvision and writes state.json.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	var applyCmd tea.Cmd
-	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	cur, applyCmd = cur.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	installedDone = true
 	cur = runModelCmd(t, cur, applyCmd)
 
@@ -395,8 +395,8 @@ func TestProvisionApplySyncDefaultBackendInTempDir(t *testing.T) {
 	if _, err := os.Stat(statePath); err != nil {
 		t.Fatalf("expected provision state written to %s: %v", statePath, err)
 	}
-	if !strings.Contains(cur.View(), "Sync applied: 1 performed") {
-		t.Fatalf("expected Sync applied banner, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "Sync applied: 1 performed") {
+		t.Fatalf("expected Sync applied banner, got:\n%s", cur.View().Content)
 	}
 }
 
@@ -440,7 +440,7 @@ func TestProvisionFullWidthSelectedFindingAndSessionPrefix(t *testing.T) {
 	})
 	cur = runModelCmd(t, cur, cur.Init())
 
-	view := stripDashboardANSI(cur.View())
+	view := stripDashboardANSI(cur.View().Content)
 	if !strings.Contains(view, longMsg) {
 		t.Fatalf("expected full untruncated finding message %q in view, got:\n%s", longMsg, view)
 	}
@@ -456,7 +456,7 @@ func TestProvisionFullWidthSelectedFindingAndSessionPrefix(t *testing.T) {
 
 	// 80-column terminal renders both Sync and Doctor panes side by side without clipping footer.
 	cur, _ = cur.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	view80 := stripDashboardANSI(cur.View())
+	view80 := stripDashboardANSI(cur.View().Content)
 	if !strings.Contains(view80, "Provisioning Sync") || !strings.Contains(view80, "Doctor (") {
 		t.Fatalf("expected 80-col view to show Sync and Doctor side-by-side:\n%s", view80)
 	}
@@ -494,7 +494,7 @@ func TestProvisionDoesNotDuplicateSubjectInFindingLine(t *testing.T) {
 		Deps:        deps,
 	})
 	cur = runModelCmd(t, cur, cur.Init())
-	view := cur.View()
+	view := cur.View().Content
 	if strings.Contains(view, "[beads]") {
 		t.Fatalf("did not expect duplicate [beads] suffix when subject is already in message:\n%s", view)
 	}

@@ -1,8 +1,5 @@
 package main
 
-// Pre-initialize Lipgloss dark background polarity before bubbletea's init().
-import _ "github.com/jskswamy/aide/internal/tui/darkbg"
-
 import (
 	"errors"
 	"fmt"

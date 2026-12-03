@@ -1029,7 +1029,7 @@ flake.nix                 # Offline-reproducible libghostty-vt derivation & devS
 
 - `filippo.io/age` for age encryption/decryption primitives
 - `github.com/adrg/xdg` for XDG base directory resolution
-- `github.com/charmbracelet/bubbletea`, `github.com/charmbracelet/bubbles`, `github.com/charmbracelet/lipgloss` for the modal and standalone TUI
+- `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2`, `charm.land/huh/v2`, `github.com/charmbracelet/colorprofile`, `github.com/lrstanley/bubblezone/v2` for the modal and standalone TUI
 - `github.com/creack/pty` for pass-through PTY supervision in `sessionhost`
 - `github.com/fatih/color` for colored terminal output
 - `github.com/getsops/sops/v3` for in-process secret decryption

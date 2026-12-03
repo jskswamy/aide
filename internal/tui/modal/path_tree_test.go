@@ -1,19 +1,17 @@
 package modal_test
 
 import (
-	"bytes"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/modal"
-	"github.com/muesli/termenv"
 )
 
 func stripANSISeqs(s string) string {
@@ -91,11 +89,11 @@ func TestPermissionsModel_CapToggleDoesNotReorderList(t *testing.T) {
 	}
 
 	// 1. Toggle suggested cap "github" ON -> must stay at index 0 (not jump into active group).
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeySpace})
+	m = sendKeys(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	if !draft.IsCapabilityEffective("github") {
 		t.Fatal("expected github enabled after Space")
 	}
-	outAfterSuggest := m.View(88, 24)
+	outAfterSuggest := stripANSISeqs(m.View(88, 24))
 	if got := extractCapRowOrder(outAfterSuggest); strings.Join(got, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("order changed after toggling suggested cap: got %v, want %v", got, wantOrder)
 	}
@@ -104,7 +102,7 @@ func TestPermissionsModel_CapToggleDoesNotReorderList(t *testing.T) {
 	}
 
 	// 2. Move down to baseline-active "beads" and toggle OFF -> must stay at index 1.
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeySpace})
+	m = sendKeys(m, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	if draft.IsCapabilityEffective("beads") {
 		t.Fatal("expected beads disabled after Space")
 	}
@@ -113,7 +111,7 @@ func TestPermissionsModel_CapToggleDoesNotReorderList(t *testing.T) {
 	}
 
 	// 3. Move down to inactive "docker" (index 4) and toggle ON -> must stay at index 4.
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeySpace})
+	m = sendKeys(m, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	if !draft.IsCapabilityEffective("docker") {
 		t.Fatal("expected docker enabled after Space")
 	}
@@ -150,15 +148,13 @@ func TestPermissionsModel_PathTreeHierarchyAlignmentFilterAndDeepCap(t *testing.
 		filepath.Join(home, ".ssh"),
 	}
 
-	var buf bytes.Buffer
 	noColor := false
-	prof := termenv.TrueColor
-	thColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, Output: &buf, ColorProfile: &prof})
+	thColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
 
 	draft := modal.NewDraftState(st, &insp, nil, home)
 	m := modal.NewPermissionsModel(draft, capability.Builtins(), thColor)
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}}) // Paths section
+	m = sendKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"}) // Paths section
 
 	view := m.View(80, 30)
 	assertBalancedANSI(t, "PathTree color 80x30", view)
@@ -200,11 +196,11 @@ func TestPermissionsModel_PathTreeHierarchyAlignmentFilterAndDeepCap(t *testing.
 	}
 
 	// Navigating to a nested leaf must display its FULL tilde path in the bottom detail bar.
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	m = sendKeys(m, tea.KeyPressMsg{Code: '/', Text: "/"})
 	for _, r := range "server.sock" {
-		m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = sendKeys(m, tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = sendKeys(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	filteredPlain := stripANSISeqs(m.View(80, 24))
 	if !strings.Contains(filteredPlain, "~/Library/Application Support/rex/server.sock") {
 		t.Fatalf("expected full tilde path in filtered tree/detail:\n%s", filteredPlain)
@@ -258,7 +254,7 @@ func TestPermissionsModel_PathTreeDeepBranchingCapsIndentAndPreservesTail(t *tes
 	draft := modal.NewDraftState(st, &insp, nil, home)
 	m := modal.NewPermissionsModel(draft, capability.Builtins(), tui.NewTheme())
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 68, Height: 26})
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	m = sendKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"})
 
 	view := m.View(68, 26)
 	for _, want := range []string{"deep-leaf-one.yaml", "deep-leaf-two.yaml"} {
@@ -302,22 +298,22 @@ func TestPermissionsModel_PathTreeAddAndToggleKeepsCursorOnPath(t *testing.T) {
 	}
 	draft := modal.NewDraftState(st, &insp, nil, home)
 	m := modal.NewPermissionsModel(draft, capability.Builtins(), tui.NewTheme())
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	m = sendKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"})
 
 	// Add a new RO path "~/middle" -> cursor should land directly on "middle" in the tree.
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	m = sendKeys(m, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	for _, r := range "~/middle" {
-		m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = sendKeys(m, tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyEnter})
-	v1 := m.View(80, 22)
+	m = sendKeys(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	v1 := stripANSISeqs(m.View(80, 22))
 	if !strings.Contains(v1, "> ├─ middle") || !strings.Contains(v1, "[RO staged]") {
 		t.Fatalf("expected cursor on newly staged ~/middle [RO staged]:\n%s", v1)
 	}
 
 	// Press Space to upgrade ~/middle from RO -> RW staged: cursor must stay on middle.
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeySpace})
-	v2 := m.View(80, 22)
+	m = sendKeys(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	v2 := stripANSISeqs(m.View(80, 22))
 	if !strings.Contains(v2, "> ├─ middle") || !strings.Contains(v2, "[RW staged]") {
 		t.Fatalf("expected cursor to stay on upgraded ~/middle [RW staged]:\n%s", v2)
 	}
@@ -343,7 +339,7 @@ func TestPermissionsModel_PathTreeDeduplicatesTrailingSlashAndROPlusRW(t *testin
 
 	draft := modal.NewDraftState(st, &insp, nil, home)
 	m := modal.NewPermissionsModel(draft, capability.Builtins(), tui.NewTheme())
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	m = sendKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"})
 
 	view := m.View(80, 20)
 	if cnt := strings.Count(view, "bivouac"); cnt != 2 { // once in tree row, once in detail bar
@@ -379,13 +375,13 @@ func TestPermissionsModel_PathTreeFilterDoesNotResurrectSupersededRO(t *testing.
 
 	draft := modal.NewDraftState(st, &insp, nil, home)
 	m := modal.NewPermissionsModel(draft, capability.Builtins(), tui.NewTheme())
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	m = sendKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"})
 
 	// Filter by "RO": /tmp/shared is effectively RW and must NOT appear as RO.
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}},
-		tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}},
-		tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'O'}},
-		tea.KeyMsg{Type: tea.KeyEnter},
+	m = sendKeys(m, tea.KeyPressMsg{Code: '/', Text: "/"},
+		tea.KeyPressMsg{Code: 'R', Text: "R"},
+		tea.KeyPressMsg{Code: 'O', Text: "O"},
+		tea.KeyPressMsg{Code: tea.KeyEnter},
 	)
 	view := m.View(80, 20)
 	if strings.Contains(view, "shared") {
@@ -415,7 +411,7 @@ func TestPermissionsModel_PathTreeNarrowWidthPreservesEndingsAndBadgeGap(t *test
 
 	draft := modal.NewDraftState(st, &insp, nil, home)
 	m := modal.NewPermissionsModel(draft, capability.Builtins(), tui.NewTheme())
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	m = sendKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"})
 
 	// At 32 cols with [LOCKED never_allow], both 2nd-level files must preserve distinct endings.
 	narrow := stripANSISeqs(m.View(32, 16))
@@ -434,7 +430,7 @@ func TestPermissionsModel_PathTreeNarrowWidthPreservesEndingsAndBadgeGap(t *test
 	)
 	draft2 := modal.NewDraftState(st, &insp, nil, home)
 	m2 := modal.NewPermissionsModel(draft2, capability.Builtins(), tui.NewTheme())
-	m2 = sendKeys(m2, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	m2 = sendKeys(m2, tea.KeyPressMsg{Code: ']', Text: "]"})
 	wide := stripANSISeqs(m2.View(60, 20))
 	for _, line := range strings.Split(wide, "\n") {
 		if idx := strings.Index(line, "[RO]"); idx > 0 {
@@ -471,7 +467,7 @@ func TestPermissionsModel_PathTreeWeakerStagedDoesNotHideStrongerBaseline(t *tes
 	}
 
 	m := modal.NewPermissionsModel(draft, capability.Builtins(), tui.NewTheme())
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	m = sendKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"})
 	view := stripANSISeqs(m.View(88, 20))
 
 	if !strings.Contains(view, "[RW (+RO staged)]") {
@@ -488,7 +484,7 @@ func TestPermissionsModel_PathTreeWeakerStagedDoesNotHideStrongerBaseline(t *tes
 	}
 
 	// Pressing 'd' on secret [DENY (+RW staged)] must unstage ExtraWritable cleanly without error.
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m = sendKeys(m, tea.KeyPressMsg{Code: 'd', Text: "d"})
 	if len(draft.ChangeSet.ExtraWritable) != 0 {
 		t.Fatalf("expected ExtraWritable unstaged on first 'd', got %v", draft.ChangeSet.ExtraWritable)
 	}
@@ -498,7 +494,7 @@ func TestPermissionsModel_PathTreeWeakerStagedDoesNotHideStrongerBaseline(t *tes
 	}
 
 	// Move down to work [RW (+RO staged)]: first 'd' removes ExtraReadable without adding a deny.
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyDown}, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m = sendKeys(m, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: 'd', Text: "d"})
 	if len(draft.ChangeSet.ExtraReadable) != 0 {
 		t.Fatalf("expected ExtraReadable unstaged on first 'd', got %v", draft.ChangeSet.ExtraReadable)
 	}
@@ -511,7 +507,7 @@ func TestPermissionsModel_PathTreeWeakerStagedDoesNotHideStrongerBaseline(t *tes
 	}
 
 	// Second 'd' on clean baseline work [RW] demotes it to ExtraDenied as usual.
-	m = sendKeys(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m = sendKeys(m, tea.KeyPressMsg{Code: 'd', Text: "d"})
 	if len(draft.ChangeSet.ExtraDenied) != 1 {
 		t.Fatalf("second 'd' on baseline work should demote to ExtraDenied, got %v", draft.ChangeSet.ExtraDenied)
 	}

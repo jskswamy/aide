@@ -6,9 +6,9 @@ import (
 	"strings"
 	"sync/atomic"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	zone "github.com/lrstanley/bubblezone"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 // NetworkModeOption describes a single selectable network mode in NetworkModePicker.
@@ -171,11 +171,10 @@ func (p *NetworkModePicker) Prev() {
 // Update processes keyboard navigation/selection and bubblezone left-clicks.
 // It returns the updated picker, true if a mode was selected/activated, and any tea.Cmd.
 func (p NetworkModePicker) Update(msg tea.Msg) (NetworkModePicker, bool, tea.Cmd) {
-	if mm, ok := msg.(tea.MouseMsg); ok {
-		if mm.Button == tea.MouseButtonLeft && mm.Action == tea.MouseActionPress &&
-			zone.DefaultManager != nil && p.zonePrefix != "" {
+	if mc, ok := msg.(tea.MouseClickMsg); ok {
+		if mc.Button == tea.MouseLeft && zone.DefaultManager != nil && p.zonePrefix != "" {
 			for i, opt := range p.options {
-				if zone.Get(p.zonePrefix + "netmode-" + opt.Value).InBounds(mm) {
+				if zone.Get(p.zonePrefix + "netmode-" + opt.Value).InBounds(mc) {
 					p.focused = true
 					p.cursor = i
 					p.selected = i
@@ -185,70 +184,56 @@ func (p NetworkModePicker) Update(msg tea.Msg) (NetworkModePicker, bool, tea.Cmd
 		}
 		return p, false, nil
 	}
+	if _, ok := msg.(tea.MouseMsg); ok {
+		return p, false, nil
+	}
 
 	if !p.focused {
 		return p, false, nil
 	}
 
-	km, ok := msg.(tea.KeyMsg)
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return p, false, nil
 	}
 
-	switch km.Type {
-	case tea.KeyUp:
+	switch km.String() {
+	case "up", "k":
 		if p.cursor > 0 {
 			p.cursor--
 		}
-	case tea.KeyDown:
+	case "down", "j":
 		if p.cursor < len(p.options)-1 {
 			p.cursor++
 		}
-	case tea.KeySpace, tea.KeyEnter:
+	case "space", " ", "enter":
 		if p.cursor >= 0 && p.cursor < len(p.options) {
 			p.selected = p.cursor
 			return p, true, nil
 		}
-	case tea.KeyRunes:
-		switch string(km.Runes) {
-		case "k":
-			if p.cursor > 0 {
-				p.cursor--
-			}
-		case "j":
-			if p.cursor < len(p.options)-1 {
-				p.cursor++
-			}
-		case " ":
-			if p.cursor >= 0 && p.cursor < len(p.options) {
-				p.selected = p.cursor
-				return p, true, nil
-			}
-		case "m":
-			if p.cursor >= 0 && p.cursor < len(p.options) && p.cursor != p.selected {
-				p.selected = p.cursor
-			} else {
-				p.Next()
-			}
-			return p, true, nil
-		case "1":
-			p.selected = 0
-			p.cursor = 0
-			return p, true, nil
-		case "2":
-			if len(p.options) > 1 {
-				p.selected = 1
-				p.cursor = 1
-				return p, true, nil
-			}
-		case "3":
-			if len(p.options) > 2 {
-				p.selected = 2
-				p.cursor = 2
-				return p, true, nil
-			}
+	case "m":
+		if p.cursor >= 0 && p.cursor < len(p.options) && p.cursor != p.selected {
+			p.selected = p.cursor
+		} else {
+			p.Next()
 		}
-	default:
+		return p, true, nil
+	case "1":
+		p.selected = 0
+		p.cursor = 0
+		return p, true, nil
+	case "2":
+		if len(p.options) > 1 {
+			p.selected = 1
+			p.cursor = 1
+			return p, true, nil
+		}
+	case "3":
+		if len(p.options) > 2 {
+			p.selected = 2
+			p.cursor = 2
+			return p, true, nil
+		}
 	}
 
 	return p, false, nil

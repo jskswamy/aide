@@ -2,11 +2,11 @@ package dashboard
 
 import (
 	"context"
-	"io"
 	"math"
 	"os"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/tui"
@@ -41,19 +41,22 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer cleanupPipe()
 
+	prof := tui.EnvColorProfile()
+	if m.theme.NoColor {
+		prof = colorprofile.Ascii
+	}
+
 	opts := []tea.ProgramOption{
 		tea.WithContext(progCtx),
 		tea.WithInput(progInput),
 		tea.WithOutput(cfg.Output),
+		tea.WithColorProfile(prof),
 	}
-	if cfg.UseAltScreen && !cfg.Embedded {
-		opts = append(opts, tea.WithAltScreen())
-	}
-	if cfg.UseAltScreen || cfg.Embedded {
-		opts = append(opts, tea.WithMouseCellMotion())
+	if cfg.Cols > 0 && cfg.Rows > 0 {
+		opts = append(opts, tea.WithWindowSize(cfg.Cols, cfg.Rows))
 	}
 	if cfg.Embedded {
-		opts = append(opts, tea.WithoutSignalHandler(), tea.WithoutBracketedPaste())
+		opts = append(opts, tea.WithoutSignalHandler())
 	}
 
 	prog := tea.NewProgram(m, opts...)
@@ -129,6 +132,6 @@ func normalizeConfig(cfg Config) Config {
 	return cfg
 }
 
-func buildDashboardTheme(out io.Writer) tui.Theme {
-	return tui.NewOutputTheme(out)
+func buildDashboardTheme() tui.Theme {
+	return tui.DefaultTheme()
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,12 @@ import (
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui/modal"
 )
+
+var launcherANSIRE = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
+func stripLauncherANSI(s string) string {
+	return launcherANSIRE.ReplaceAllString(s, "")
+}
 
 func TestLauncher_LaunchWiresDefaultModalRunner(t *testing.T) {
 	home := t.TempDir()
@@ -352,12 +359,12 @@ default_profile: work
 
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
-		if strings.Contains(out.String(), "Profiles & Match Rules") {
+		if strings.Contains(stripLauncherANSI(out.String()), "Profiles & Match Rules") {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !strings.Contains(out.String(), "Profiles & Match Rules") {
+	if !strings.Contains(stripLauncherANSI(out.String()), "Profiles & Match Rules") {
 		t.Fatalf("default dashboard did not render on Ctrl+O:\n%s", out.String())
 	}
 

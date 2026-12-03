@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/harness"
@@ -180,7 +180,7 @@ func (m *OnboardingModel) SetSize(w, h int) {
 	m.gwList.SetSize(m.width, listH)
 	m.diffView.SetSize(m.width, listH)
 	m.kvInput.SetWidth(m.width)
-	m.secretInput.Width = max(m.width-12, 12)
+	m.secretInput.SetWidth(max(m.width-12, 12))
 }
 
 // IsCapturingInput reports whether a filter or text input is capturing keys.
@@ -288,8 +288,29 @@ func (m OnboardingModel) Update(msg tea.Msg) (OnboardingModel, tea.Cmd) {
 		return m.updateMouse(mm)
 	}
 
-	km, ok := msg.(tea.KeyMsg)
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
+		switch m.step {
+		case onboardStepAge:
+			if m.ageList.IsFiltering() {
+				var cmd tea.Cmd
+				m.ageList, _, cmd = m.ageList.Update(msg)
+				return m, cmd
+			}
+		case onboardStepHarness:
+			if m.harnessList.IsFiltering() {
+				var cmd tea.Cmd
+				m.harnessList, _, cmd = m.harnessList.Update(msg)
+				return m, cmd
+			}
+		case onboardStepGateway:
+			if m.gwList.IsFiltering() {
+				var cmd tea.Cmd
+				m.gwList, _, cmd = m.gwList.Update(msg)
+				return m, cmd
+			}
+		case onboardStepReview, onboardStepDone:
+		}
 		return m, nil
 	}
 
@@ -303,7 +324,7 @@ func (m OnboardingModel) Update(msg tea.Msg) (OnboardingModel, tea.Cmd) {
 	case onboardStepReview:
 		return m.updateStepReview(km)
 	case onboardStepDone:
-		if km.Type == tea.KeyRunes && string(km.Runes) == "r" {
+		if km.String() == "r" {
 			m.step = onboardStepAge
 			m.applyResult = ""
 			m.errMsg = ""
@@ -352,17 +373,17 @@ func (m OnboardingModel) updateMouse(mm tea.MouseMsg) (OnboardingModel, tea.Cmd)
 }
 
 func (m OnboardingModel) updateSecretInput(msg tea.Msg) (OnboardingModel, tea.Cmd) {
-	km, ok := msg.(tea.KeyMsg)
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		var cmd tea.Cmd
 		m.secretInput, cmd = m.secretInput.Update(msg)
 		return m, cmd
 	}
-	switch km.Type {
-	case tea.KeyEsc:
+	switch km.String() {
+	case "esc":
 		m.cancelInput()
 		return m, nil
-	case tea.KeyEnter:
+	case "enter":
 		val := strings.TrimSpace(m.secretInput.Value())
 		if val == "" && m.gwPreset != "" {
 			m.errMsg = "API key cannot be empty (press Esc to cancel)"
@@ -463,53 +484,49 @@ func (m OnboardingModel) updateKVInput(msg tea.Msg) (OnboardingModel, tea.Cmd) {
 	return m, cmd
 }
 
-func (m OnboardingModel) updateStepAge(km tea.KeyMsg) (OnboardingModel, tea.Cmd) {
+func (m OnboardingModel) updateStepAge(km tea.KeyPressMsg) (OnboardingModel, tea.Cmd) {
 	if !m.ageList.IsFiltering() {
-		switch km.Type {
-		case tea.KeyEnter:
+		switch km.String() {
+		case "enter":
 			if item, ok := m.ageList.SelectedItem(); ok && item.ID != "" {
 				m.selectedRecip = item.ID
 			}
 			m.errMsg = ""
 			m.step = onboardStepHarness
 			return m, nil
-		case tea.KeyRunes:
-			switch string(km.Runes) {
-			case "g":
-				rec, err := m.deps.GenerateAgeKey("")
-				if err != nil {
-					m.errMsg = err.Error()
-					return m, nil
-				}
-				m.recipients = append([]secrets.AgeRecipient{rec}, m.recipients...)
-				m.selectedRecip = rec.PublicKey
-				m.populateRecipients()
-				m.errMsg = ""
-				m.infoMsg = "Generated age key: " + rec.PublicKey
+		case "g":
+			rec, err := m.deps.GenerateAgeKey("")
+			if err != nil {
+				m.errMsg = err.Error()
 				return m, nil
-			case "e", "K":
+			}
+			m.recipients = append([]secrets.AgeRecipient{rec}, m.recipients...)
+			m.selectedRecip = rec.PublicKey
+			m.populateRecipients()
+			m.errMsg = ""
+			m.infoMsg = "Generated age key: " + rec.PublicKey
+			return m, nil
+		case "e", "K":
+			m.inputKind = onboardInputRecipient
+			m.kvInput.Validate = func(_, v string) error {
+				return secrets.ValidateRecipient(v)
+			}
+			return m, m.kvInput.FocusSingle("Recipient: ", "age1...")
+		case "k":
+			if len(m.recipients) <= 1 {
 				m.inputKind = onboardInputRecipient
 				m.kvInput.Validate = func(_, v string) error {
 					return secrets.ValidateRecipient(v)
 				}
 				return m, m.kvInput.FocusSingle("Recipient: ", "age1...")
-			case "k":
-				if len(m.recipients) <= 1 {
-					m.inputKind = onboardInputRecipient
-					m.kvInput.Validate = func(_, v string) error {
-						return secrets.ValidateRecipient(v)
-					}
-					return m, m.kvInput.FocusSingle("Recipient: ", "age1...")
-				}
-			case "n", "s":
-				if item, ok := m.ageList.SelectedItem(); ok && item.ID != "" && m.selectedRecip == "" {
-					m.selectedRecip = item.ID
-				}
-				m.errMsg = ""
-				m.step = onboardStepHarness
-				return m, nil
 			}
-		default:
+		case "n", "s":
+			if item, ok := m.ageList.SelectedItem(); ok && item.ID != "" && m.selectedRecip == "" {
+				m.selectedRecip = item.ID
+			}
+			m.errMsg = ""
+			m.step = onboardStepHarness
+			return m, nil
 		}
 	}
 	var cmd tea.Cmd
@@ -522,30 +539,26 @@ func (m OnboardingModel) updateStepAge(km tea.KeyMsg) (OnboardingModel, tea.Cmd)
 	return m, cmd
 }
 
-func (m OnboardingModel) updateStepHarness(km tea.KeyMsg) (OnboardingModel, tea.Cmd) {
+func (m OnboardingModel) updateStepHarness(km tea.KeyPressMsg) (OnboardingModel, tea.Cmd) {
 	if !m.harnessList.IsFiltering() {
-		switch km.Type {
-		case tea.KeyEnter:
+		switch km.String() {
+		case "enter":
 			if item, ok := m.harnessList.SelectedItem(); ok && item.ID != "" {
 				m.selectedHarness = item.ID
 			}
 			m.errMsg = ""
 			m.step = onboardStepGateway
 			return m, nil
-		case tea.KeyRunes:
-			switch string(km.Runes) {
-			case "b":
-				m.step = onboardStepAge
-				return m, nil
-			case "n":
-				if item, ok := m.harnessList.SelectedItem(); ok && item.ID != "" {
-					m.selectedHarness = item.ID
-				}
-				m.errMsg = ""
-				m.step = onboardStepGateway
-				return m, nil
+		case "b":
+			m.step = onboardStepAge
+			return m, nil
+		case "n":
+			if item, ok := m.harnessList.SelectedItem(); ok && item.ID != "" {
+				m.selectedHarness = item.ID
 			}
-		default:
+			m.errMsg = ""
+			m.step = onboardStepGateway
+			return m, nil
 		}
 	}
 	var cmd tea.Cmd
@@ -558,25 +571,21 @@ func (m OnboardingModel) updateStepHarness(km tea.KeyMsg) (OnboardingModel, tea.
 	return m, cmd
 }
 
-func (m OnboardingModel) updateStepGateway(km tea.KeyMsg) (OnboardingModel, tea.Cmd) {
+func (m OnboardingModel) updateStepGateway(km tea.KeyPressMsg) (OnboardingModel, tea.Cmd) {
 	if !m.gwList.IsFiltering() {
-		switch km.Type {
-		case tea.KeyEnter:
+		switch km.String() {
+		case "enter":
 			return m.activateSelectedGateway()
-		case tea.KeyRunes:
-			switch string(km.Runes) {
-			case "b":
-				m.step = onboardStepHarness
-				return m, nil
-			case "s", "n":
-				m.gwConfigured = false
-				m.gwSecretValue = ""
-				m.errMsg = ""
-				m.step = onboardStepReview
-				m.refreshDiff()
-				return m, nil
-			}
-		default:
+		case "b":
+			m.step = onboardStepHarness
+			return m, nil
+		case "s", "n":
+			m.gwConfigured = false
+			m.gwSecretValue = ""
+			m.errMsg = ""
+			m.step = onboardStepReview
+			m.refreshDiff()
+			return m, nil
 		}
 	}
 	var cmd tea.Cmd
@@ -668,24 +677,18 @@ func (m OnboardingModel) activateSelectedGateway() (OnboardingModel, tea.Cmd) {
 	return m, nil
 }
 
-func (m OnboardingModel) updateStepReview(km tea.KeyMsg) (OnboardingModel, tea.Cmd) {
-	switch km.Type {
-	case tea.KeyEnter:
+func (m OnboardingModel) updateStepReview(km tea.KeyPressMsg) (OnboardingModel, tea.Cmd) {
+	switch km.String() {
+	case "enter", "a":
 		return m.applyOnboarding()
-	case tea.KeyRunes:
-		switch string(km.Runes) {
-		case "b":
-			m.step = onboardStepGateway
-			return m, nil
-		case "f":
-			m.forceOverwrite = !m.forceOverwrite
-			m.errMsg = ""
-			m.refreshDiff()
-			return m, nil
-		case "a":
-			return m.applyOnboarding()
-		}
-	default:
+	case "b":
+		m.step = onboardStepGateway
+		return m, nil
+	case "f":
+		m.forceOverwrite = !m.forceOverwrite
+		m.errMsg = ""
+		m.refreshDiff()
+		return m, nil
 	}
 	var cmd tea.Cmd
 	m.diffView, cmd = m.diffView.Update(km)

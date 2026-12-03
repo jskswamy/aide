@@ -11,8 +11,7 @@ import (
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/modal"
-	zone "github.com/lrstanley/bubblezone"
-	"github.com/muesli/termenv"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 func TestScanEPERMCapabilityMappingsAndScrollbackLimit(t *testing.T) {
@@ -223,7 +222,7 @@ func TestScanEPERM_ControlPlaneBlocked(t *testing.T) {
 		t.Fatalf("expected BlockedBy='aide-control (immutable guard)', got %+v", res.Suggestions)
 	}
 	banner := res.RenderBanner(th, 120, false)
-	joinedBanner := strings.ReplaceAll(banner, "\n", "")
+	joinedBanner := strings.ReplaceAll(stripANSISeqs(banner), "\n", "")
 	if !strings.Contains(joinedBanner, "! Blocked by aide-control (immutable guard):") || !strings.Contains(joinedBanner, cfgFile) {
 		t.Fatalf("unexpected banner %q", banner)
 	}
@@ -351,8 +350,7 @@ func TestEPERM_GrantPathOnCapMatch_SuggestCapabilityName_And_RenderBannerWithZon
 
 	// Bordered callout box at >=54 cols vs borderless compact at <54 cols, and green staged banner.
 	noColor := false
-	prof := termenv.ANSI
-	thColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, ColorProfile: &prof})
+	thColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
 	boxed := resCap.RenderBannerWithZones(thColor, 80, false, home, "zb-")
 	if !strings.Contains(boxed, "╭") || !strings.Contains(boxed, "Sandbox Permission Denied (read)") {
 		t.Fatalf("expected bordered callout box at width 80:\n%s", boxed)
@@ -362,7 +360,7 @@ func TestEPERM_GrantPathOnCapMatch_SuggestCapabilityName_And_RenderBannerWithZon
 		t.Fatalf("expected borderless compact banner at width 36:\n%s", compact)
 	}
 	stagedGreen := resCap.RenderBannerWithZones(thColor, 80, true, home, "zs-")
-	if !strings.Contains(stagedGreen, "\x1b[1;32m") || !strings.Contains(stagedGreen, "staged") {
+	if (!strings.Contains(stagedGreen, "\x1b[1;38;5;2m") && !strings.Contains(stagedGreen, "\x1b[1;32m")) || !strings.Contains(stagedGreen, "staged") {
 		t.Fatalf("expected green StatusOK staged banner, got %q", stagedGreen)
 	}
 }

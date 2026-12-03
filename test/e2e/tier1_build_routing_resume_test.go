@@ -142,9 +142,12 @@ func TestTier1_F2_GoModDeclaresRequiredCGoAndTUIDeps(t *testing.T) {
 	for _, dep := range []string{
 		"go.mitchellh.com/libghostty",
 		"github.com/creack/pty",
-		"github.com/charmbracelet/bubbletea",
-		"github.com/charmbracelet/bubbles",
-		"github.com/charmbracelet/lipgloss",
+		"charm.land/bubbletea/v2",
+		"charm.land/bubbles/v2",
+		"charm.land/lipgloss/v2",
+		"charm.land/huh/v2",
+		"github.com/charmbracelet/colorprofile",
+		"github.com/lrstanley/bubblezone/v2",
 	} {
 		if !strings.Contains(gm, dep) {
 			t.Errorf("go.mod missing required dependency %q", dep)

@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
@@ -21,7 +21,7 @@ func sendRunes(t *testing.T, m tea.Model, s string) tea.Model {
 	t.Helper()
 	var cur = m
 	for _, r := range s {
-		cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		cur, _ = cur.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
 	return cur
 }
@@ -90,39 +90,39 @@ func TestOnboardingWizardFullFlowWithEncryptedGatewayAndProjectTrust(t *testing.
 	cur = runModelCmd(t, cur, cur.Init())
 
 	// Step 1 -> Step 2 (Accept discovered age recipient).
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if !strings.Contains(cur.View(), "2. Default Harness") {
-		t.Fatalf("expected Step 2 Harness picker, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(cur.View().Content, "2. Default Harness") {
+		t.Fatalf("expected Step 2 Harness picker, got:\n%s", cur.View().Content)
 	}
 
 	// Step 2 -> Step 3 (Select default harness claude).
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if !strings.Contains(cur.View(), "3. Gateway") {
-		t.Fatalf("expected Step 3 Gateway picker, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(cur.View().Content, "3. Gateway") {
+		t.Fatalf("expected Step 3 Gateway picker, got:\n%s", cur.View().Content)
 	}
 
 	// Move down 1 from (skip) to "anthropic" and press Enter.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyDown})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if !strings.Contains(cur.View(), "API Key") {
-		t.Fatalf("expected secret input for anthropic, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(cur.View().Content, "API Key") {
+		t.Fatalf("expected secret input for anthropic, got:\n%s", cur.View().Content)
 	}
 
 	// Enter secret value and submit.
 	cur = sendRunes(t, cur, "sk-ant-test-secret")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if !strings.Contains(cur.View(), "4. Review & Write") {
-		t.Fatalf("expected Step 4 Review & Write, got:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(cur.View().Content, "4. Review & Write") {
+		t.Fatalf("expected Step 4 Review & Write, got:\n%s", cur.View().Content)
 	}
 
 	// Apply ('a') — must NOT create/trust .aide.yaml.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
 	var applyCmd tea.Cmd
-	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur, applyCmd = cur.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = runModelCmd(t, cur, applyCmd)
 
-	if !strings.Contains(cur.View(), "Onboarding complete!") {
-		t.Fatalf("expected completion view, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "Onboarding complete!") {
+		t.Fatalf("expected completion view, got:\n%s", cur.View().Content)
 	}
 
 	// Verify config.yaml has NO plaintext secret and loads cleanly.
@@ -193,25 +193,25 @@ func TestOnboardingExistingConfigOverwriteGuardAndForce(t *testing.T) {
 	}
 
 	// Advance Step 1 -> Step 2 -> Step 3 -> Skip to Step 4.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
 
 	// Attempting apply without force must refuse.
-	cur, cmd := cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur, cmd := cur.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	if cmd != nil {
 		cur = runModelCmd(t, cur, cmd)
 	}
-	if !strings.Contains(cur.View(), "destructive reset disabled") {
-		t.Fatalf("expected overwrite guard error, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "destructive reset disabled") {
+		t.Fatalf("expected overwrite guard error, got:\n%s", cur.View().Content)
 	}
 
 	// Toggle force ('f') and apply ('a') creates full-directory backup in stateDir/backups and succeeds.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
-	cur, applyCmd := cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	cur, applyCmd := cur.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = runModelCmd(t, cur, applyCmd)
-	if !strings.Contains(cur.View(), "Onboarding complete!") {
-		t.Fatalf("expected completion with force overwrite, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "Onboarding complete!") {
+		t.Fatalf("expected completion with force overwrite, got:\n%s", cur.View().Content)
 	}
 	if _, err := os.Stat(filepath.Join(configDir, "config.yaml.bak")); !os.IsNotExist(err) {
 		t.Fatalf("must not write config.yaml.bak inside configDir")
@@ -254,33 +254,33 @@ func TestOnboardingKeyGenerationManualRecipientAndProviderSwitch(t *testing.T) {
 	})
 
 	// Step 1: generate age key ('g') and also enter manual key ('k').
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
-	if !strings.Contains(cur.View(), id.Recipient().String()) {
-		t.Fatalf("expected generated key shown:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	if !strings.Contains(cur.View().Content, id.Recipient().String()) {
+		t.Fatalf("expected generated key shown:\n%s", cur.View().Content)
 	}
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	cur = sendRunes(t, cur, id.Recipient().String())
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	// Next to Step 2 ('n'), select harness ('Enter'), go to Step 3.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	// Filter for "bedrock" and enter region "us-east-1".
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	cur = sendRunes(t, cur, "bedrock")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur = sendRunes(t, cur, "us-east-1")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if !strings.Contains(cur.View(), "4. Review & Write") || !strings.Contains(cur.View(), "bedrock") {
-		t.Fatalf("expected Step 4 with bedrock gateway:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "4. Review & Write") || !strings.Contains(cur.View().Content, "bedrock") {
+		t.Fatalf("expected Step 4 with bedrock gateway:\n%s", cur.View().Content)
 	}
 	// Back with Esc -> Step 3 -> custom gateway flow -> Esc back.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if !strings.Contains(cur.View(), "3. Gateway") {
-		t.Fatalf("expected Esc to return to Step 3:\n%s", cur.View())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !strings.Contains(cur.View().Content, "3. Gateway") {
+		t.Fatalf("expected Esc to return to Step 3:\n%s", cur.View().Content)
 	}
 }
 
@@ -302,19 +302,19 @@ func TestOnboardingCustomKeylessLoopbackAndNonLoopbackRejection(t *testing.T) {
 		InitialArea: dashboard.AreaOnboarding,
 		Deps:        testStubDeps(),
 	})
-	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Step 1 -> 2
-	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Step 2 -> 3
-	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	badCur, _ = badCur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // Step 1 -> 2
+	badCur, _ = badCur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // Step 2 -> 3
+	badCur, _ = badCur.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	badCur = sendRunes(t, badCur, "custom")
-	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // select custom gateway...
+	badCur, _ = badCur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	badCur, _ = badCur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // select custom gateway...
 	badCur = sendRunes(t, badCur, "corp")
-	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // focus URL
+	badCur, _ = badCur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // focus URL
 	badCur = sendRunes(t, badCur, "https://gateway.example.com")
-	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // -> secret prompt
-	badCur, _ = badCur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // submit empty secret
+	badCur, _ = badCur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // -> secret prompt
+	badCur, _ = badCur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // submit empty secret
 
-	badView := badCur.View()
+	badView := badCur.View().Content
 	if strings.Contains(badView, "4. Review & Write") {
 		t.Fatalf("non-loopback keyless custom gateway unexpectedly reached Step 4:\n%s", badView)
 	}
@@ -335,28 +335,28 @@ func TestOnboardingCustomKeylessLoopbackAndNonLoopbackRejection(t *testing.T) {
 		InitialArea: dashboard.AreaOnboarding,
 		Deps:        testStubDeps(),
 	})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Step 1 -> 2
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // Step 2 -> 3
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // Step 1 -> 2
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // Step 2 -> 3
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	cur = sendRunes(t, cur, "custom")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // select custom gateway...
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // select custom gateway...
 	cur = sendRunes(t, cur, "local")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // focus URL
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // focus URL
 	cur = sendRunes(t, cur, "http://127.0.0.1:8080")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // -> secret prompt
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter}) // submit empty bearer token
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // -> secret prompt
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // submit empty bearer token
 
-	view := cur.View()
+	view := cur.View().Content
 	if !strings.Contains(view, "4. Review & Write") || !strings.Contains(view, "local") {
 		t.Fatalf("custom loopback keyless gateway did not reach Step 4:\n%s", view)
 	}
 
 	var applyCmd tea.Cmd
-	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur, applyCmd = cur.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = runModelCmd(t, cur, applyCmd)
-	if !strings.Contains(cur.View(), "Onboarding complete!") {
-		t.Fatalf("expected completion view for custom loopback gateway, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "Onboarding complete!") {
+		t.Fatalf("expected completion view for custom loopback gateway, got:\n%s", cur.View().Content)
 	}
 
 	loaded, err := config.Load(configDir, home)
@@ -420,7 +420,7 @@ func TestOnboardingHumanFirstRecipientLabelAndFullID(t *testing.T) {
 	})
 	cur = runModelCmd(t, cur, cur.Init())
 
-	view := cur.View()
+	view := cur.View().Content
 	if !strings.Contains(view, "YubiKey 5C Work") {
 		t.Fatalf("expected human label 'YubiKey 5C Work' in Title, got:\n%s", view)
 	}
@@ -437,17 +437,17 @@ func TestOnboardingHumanFirstRecipientLabelAndFullID(t *testing.T) {
 	}
 
 	// Select first item (YubiKey 5C Work) and complete onboarding with static-key gateway to prove ID holds full pub1.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyDown}) // anthropic
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyDown}) // anthropic
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur = sendRunes(t, cur, "sk-ant-label-test")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	var applyCmd tea.Cmd
-	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur, applyCmd = cur.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = runModelCmd(t, cur, applyCmd)
-	if !strings.Contains(cur.View(), "Onboarding complete!") {
-		t.Fatalf("expected onboarding completion using full recipient ID, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "Onboarding complete!") {
+		t.Fatalf("expected onboarding completion using full recipient ID, got:\n%s", cur.View().Content)
 	}
 	dec, err := secrets.DecryptSecretsFile(
 		filepath.Join(configDir, "secrets", "default.enc.yaml"),
@@ -487,24 +487,24 @@ func TestOnboardingApplyMakesZeroOutboundHTTPRequests(t *testing.T) {
 	cur = runModelCmd(t, cur, cur.Init())
 
 	// Step 1 -> Step 2 -> Step 3 -> select custom gateway pointing at local httptest server.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	cur = sendRunes(t, cur, "custom")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur = sendRunes(t, cur, "local-gw")
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyTab})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	cur = sendRunes(t, cur, srv.URL)
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	// Keyless loopback: submit empty secret to advance to Review & Write.
-	cur, _ = cur.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	var applyCmd tea.Cmd
-	cur, applyCmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	cur, applyCmd = cur.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = runModelCmd(t, cur, applyCmd)
-	if !strings.Contains(cur.View(), "Onboarding complete!") {
-		t.Fatalf("expected completion view, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "Onboarding complete!") {
+		t.Fatalf("expected completion view, got:\n%s", cur.View().Content)
 	}
 	if got := hits.Load(); got != 0 {
 		t.Fatalf("expected 0 outbound HTTP requests during onboarding Apply, got %d", got)

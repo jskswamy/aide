@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/homepath"
@@ -20,7 +20,7 @@ import (
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
-	zone "github.com/lrstanley/bubblezone"
+	zone "github.com/lrstanley/bubblezone/v2"
 	"gopkg.in/yaml.v3"
 )
 
@@ -415,37 +415,29 @@ func (m RuntimeModel) Update(msg tea.Msg) (RuntimeModel, tea.Cmd) {
 		return m.updateMouse(mm)
 	}
 
-	km, ok := msg.(tea.KeyMsg)
+	if pm, isPaste := msg.(tea.PasteMsg); isPaste {
+		return m.updateActiveFilterPaste(pm)
+	}
+
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return m, nil
 	}
 
 	if !m.IsCapturingInput() {
-		switch km.Type {
-		case tea.KeyLeft:
+		switch km.String() {
+		case "left", "[", "h":
 			m.section = (m.section - 1 + rtSecCount) % rtSecCount
 			m.errMsg = ""
 			return m, nil
-		case tea.KeyRight:
+		case "right", "]", "l":
 			m.section = (m.section + 1) % rtSecCount
 			m.errMsg = ""
 			return m, nil
-		case tea.KeyRunes:
-			switch string(km.Runes) {
-			case "[", "h":
-				m.section = (m.section - 1 + rtSecCount) % rtSecCount
-				m.errMsg = ""
-				return m, nil
-			case "]", "l":
-				m.section = (m.section + 1) % rtSecCount
-				m.errMsg = ""
-				return m, nil
-			case "a":
-				return m.startEnvInput()
-			case "s":
-				return m.startSecretRefInput()
-			}
-		default:
+		case "a":
+			return m.startEnvInput()
+		case "s":
+			return m.startSecretRefInput()
 		}
 	}
 
@@ -465,63 +457,70 @@ func (m RuntimeModel) Update(msg tea.Msg) (RuntimeModel, tea.Cmd) {
 	}
 }
 
-func (m RuntimeModel) updateOverview(km tea.KeyMsg) (RuntimeModel, tea.Cmd) {
+func (m RuntimeModel) updateActiveFilterPaste(pm tea.PasteMsg) (RuntimeModel, tea.Cmd) {
+	var cmd tea.Cmd
+	switch m.section {
+	case rtSecGateways:
+		if m.gwList.IsFiltering() {
+			m.gwList, _, cmd = m.gwList.Update(pm)
+		}
+	case rtSecHarnesses:
+		if m.harnessList.IsFiltering() {
+			m.harnessList, _, cmd = m.harnessList.Update(pm)
+		}
+	case rtSecTrust:
+		if m.trustList.IsFiltering() {
+			m.trustList, _, cmd = m.trustList.Update(pm)
+		}
+	case rtSecEnv:
+		if m.envList.IsFiltering() {
+			m.envList, _, cmd = m.envList.Update(pm)
+		}
+	default:
+	}
+	return m, cmd
+}
+
+func (m RuntimeModel) updateOverview(km tea.KeyPressMsg) (RuntimeModel, tea.Cmd) {
 	const overviewRows = 5
-	switch km.Type {
-	case tea.KeyUp:
+	switch km.String() {
+	case "up", "k":
 		if m.overviewCursor > 0 {
 			m.overviewCursor--
 		}
 		return m, nil
-	case tea.KeyDown:
+	case "down", "j":
 		if m.overviewCursor < overviewRows-1 {
 			m.overviewCursor++
 		}
 		return m, nil
-	case tea.KeySpace, tea.KeyEnter:
+	case "space", " ", "enter":
 		m.activateOverviewRow(m.overviewCursor)
 		return m, nil
-	case tea.KeyRunes:
-		switch string(km.Runes) {
-		case "k":
-			if m.overviewCursor > 0 {
-				m.overviewCursor--
-			}
-			return m, nil
-		case "j":
-			if m.overviewCursor < overviewRows-1 {
-				m.overviewCursor++
-			}
-			return m, nil
-		case " ":
-			m.activateOverviewRow(m.overviewCursor)
-			return m, nil
-		case "y":
-			m.overviewCursor = 0
-			m.cycleAutoApprove()
-			return m, nil
-		case "g":
-			m.overviewCursor = 1
-			m.section = rtSecGateways
-			m.errMsg = ""
-			return m, nil
-		case "H":
-			m.overviewCursor = 2
-			m.section = rtSecHarnesses
-			m.errMsg = ""
-			return m, nil
-		case "t":
-			m.overviewCursor = 3
-			m.section = rtSecTrust
-			m.errMsg = ""
-			return m, nil
-		case "e":
-			m.overviewCursor = 4
-			m.section = rtSecEnv
-			m.errMsg = ""
-			return m, nil
-		}
-	default:
+	case "y":
+		m.overviewCursor = 0
+		m.cycleAutoApprove()
+		return m, nil
+	case "g":
+		m.overviewCursor = 1
+		m.section = rtSecGateways
+		m.errMsg = ""
+		return m, nil
+	case "H":
+		m.overviewCursor = 2
+		m.section = rtSecHarnesses
+		m.errMsg = ""
+		return m, nil
+	case "t":
+		m.overviewCursor = 3
+		m.section = rtSecTrust
+		m.errMsg = ""
+		return m, nil
+	case "e":
+		m.overviewCursor = 4
+		m.section = rtSecEnv
+		m.errMsg = ""
+		return m, nil
 	}
 	return m, nil
 }
@@ -546,10 +545,11 @@ func (m *RuntimeModel) activateOverviewRow(idx int) {
 }
 
 func (m RuntimeModel) updateMouse(mm tea.MouseMsg) (RuntimeModel, tea.Cmd) {
-	if !m.IsCapturingInput() && mm.Button == tea.MouseButtonLeft && mm.Action == tea.MouseActionPress &&
+	mc, isClick := mm.(tea.MouseClickMsg)
+	if isClick && !m.IsCapturingInput() && mc.Button == tea.MouseLeft &&
 		zone.DefaultManager != nil && m.zonePrefix != "" {
 		for i := range int(rtSecCount) {
-			if zone.Get(m.zonePrefix + "sec-" + strconv.Itoa(i)).InBounds(mm) {
+			if zone.Get(m.zonePrefix + "sec-" + strconv.Itoa(i)).InBounds(mc) {
 				m.section = runtimeSection(i)
 				m.errMsg = ""
 				return m, nil
@@ -576,9 +576,9 @@ func (m RuntimeModel) updateMouse(mm tea.MouseMsg) (RuntimeModel, tea.Cmd) {
 		}
 		return m, cmd
 	case rtSecHarnesses:
-		if mm.Button == tea.MouseButtonLeft && mm.Action == tea.MouseActionPress &&
+		if isClick && mc.Button == tea.MouseLeft &&
 			zone.DefaultManager != nil && m.zonePrefix != "" &&
-			zone.Get(m.zonePrefix+"transfer-toggle").InBounds(mm) {
+			zone.Get(m.zonePrefix+"transfer-toggle").InBounds(mc) {
 			if m.isHarnessSwitchStaged() {
 				m.draft.ToggleTransferMode()
 				m.infoMsg = m.harnessSwitchInfoMsg()
@@ -600,9 +600,9 @@ func (m RuntimeModel) updateMouse(mm tea.MouseMsg) (RuntimeModel, tea.Cmd) {
 		}
 		return m, cmd
 	case rtSecTrust:
-		if mm.Button == tea.MouseButtonLeft && mm.Action == tea.MouseActionPress &&
+		if isClick && mc.Button == tea.MouseLeft &&
 			zone.DefaultManager != nil && m.zonePrefix != "" &&
-			zone.Get(m.zonePrefix+"trust-approve").InBounds(mm) {
+			zone.Get(m.zonePrefix+"trust-approve").InBounds(mc) {
 			if sel, ok := m.trustList.SelectedItem(); ok {
 				m.toggleTrustByPath(sel.ID)
 			}
@@ -626,10 +626,10 @@ func (m RuntimeModel) updateMouse(mm tea.MouseMsg) (RuntimeModel, tea.Cmd) {
 		}
 		return m, cmd
 	case rtSecOverview:
-		if mm.Button == tea.MouseButtonLeft && mm.Action == tea.MouseActionPress &&
+		if isClick && mc.Button == tea.MouseLeft &&
 			zone.DefaultManager != nil && m.zonePrefix != "" {
 			for i := range 5 {
-				if zone.Get(m.zonePrefix + "ov-" + strconv.Itoa(i)).InBounds(mm) {
+				if zone.Get(m.zonePrefix + "ov-" + strconv.Itoa(i)).InBounds(mc) {
 					m.overviewCursor = i
 					m.activateOverviewRow(i)
 					return m, nil
@@ -665,7 +665,7 @@ func (m *RuntimeModel) cycleAutoApprove() {
 	m.Refresh()
 }
 
-func (m RuntimeModel) updateGateways(km tea.KeyMsg) (RuntimeModel, tea.Cmd) {
+func (m RuntimeModel) updateGateways(km tea.KeyPressMsg) (RuntimeModel, tea.Cmd) {
 	var toggled *tui.ListItem
 	var cmd tea.Cmd
 	m.gwList, toggled, cmd = m.gwList.Update(km)
@@ -698,8 +698,8 @@ func (m RuntimeModel) gatewayCompatibilityNote(gwName string) string {
 	return ""
 }
 
-func (m RuntimeModel) updateHarnesses(km tea.KeyMsg) (RuntimeModel, tea.Cmd) {
-	if !m.harnessList.IsFiltering() && km.Type == tea.KeyRunes && string(km.Runes) == "t" && m.isHarnessSwitchStaged() {
+func (m RuntimeModel) updateHarnesses(km tea.KeyPressMsg) (RuntimeModel, tea.Cmd) {
+	if !m.harnessList.IsFiltering() && km.String() == "t" && m.isHarnessSwitchStaged() {
 		m.draft.ToggleTransferMode()
 		m.infoMsg = m.harnessSwitchInfoMsg()
 		m.Refresh()
@@ -738,8 +738,8 @@ func (m RuntimeModel) harnessSwitchInfoMsg() string {
 	return strings.ToUpper(detail[:1]) + detail[1:]
 }
 
-func (m RuntimeModel) updateTrust(km tea.KeyMsg) (RuntimeModel, tea.Cmd) {
-	if !m.trustList.IsFiltering() && km.Type == tea.KeyRunes && string(km.Runes) == "t" {
+func (m RuntimeModel) updateTrust(km tea.KeyPressMsg) (RuntimeModel, tea.Cmd) {
+	if !m.trustList.IsFiltering() && km.String() == "t" {
 		if sel, ok := m.trustList.SelectedItem(); ok {
 			m.toggleTrustByPath(sel.ID)
 			return m, nil
@@ -783,18 +783,12 @@ func (m *RuntimeModel) toggleTrustByPath(path string) {
 	}
 }
 
-func (m RuntimeModel) updateEnv(km tea.KeyMsg) (RuntimeModel, tea.Cmd) {
+func (m RuntimeModel) updateEnv(km tea.KeyPressMsg) (RuntimeModel, tea.Cmd) {
 	if !m.envList.IsFiltering() {
-		switch km.Type {
-		case tea.KeyBackspace, tea.KeyDelete:
+		switch km.String() {
+		case "backspace", "delete", "x", "d":
 			m.removeSelectedEnv()
 			return m, nil
-		case tea.KeyRunes:
-			if string(km.Runes) == "x" || string(km.Runes) == "d" {
-				m.removeSelectedEnv()
-				return m, nil
-			}
-		default:
 		}
 	}
 	var toggled *tui.ListItem

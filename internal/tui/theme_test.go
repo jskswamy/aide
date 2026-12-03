@@ -1,13 +1,13 @@
 package tui_test
 
 import (
-	"bytes"
 	"regexp"
 	"testing"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	"github.com/muesli/termenv"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	"charm.land/huh/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/jskswamy/aide/internal/tui"
 )
@@ -24,8 +24,7 @@ func assertNoSGRColors(t *testing.T, label, s string) {
 func TestNoColorStripsAllSGRColors(t *testing.T) {
 	for _, val := range []string{"1", "0", "true", "anything"} {
 		t.Setenv("NO_COLOR", val)
-		var buf bytes.Buffer
-		th := tui.NewTheme(tui.ThemeOptions{Output: &buf})
+		th := tui.NewTheme()
 		if !th.NoColor {
 			t.Fatalf("NO_COLOR=%q did not set Theme.NoColor", val)
 		}
@@ -76,10 +75,23 @@ func TestNoColorStripsAllSGRColors(t *testing.T) {
 		assertNoSGRColors(t, "NO_COLOR="+val+" list.Title", ls.Title.Render("Caps"))
 		assertNoSGRColors(t, "NO_COLOR="+val+" list.FilterInput", ls.FilterInput.Render("/"))
 
-		vp := viewport.New(40, 5)
+		vp := viewport.New(viewport.WithWidth(40), viewport.WithHeight(5))
 		th.ApplyViewportStyles(&vp)
 		vp.SetContent("hello")
 		assertNoSGRColors(t, "NO_COLOR="+val+" viewport", vp.View())
+
+		var selected string
+		form := huh.NewForm(
+			huh.NewGroup(
+				huh.NewInput().Title("Name").Placeholder("alice"),
+				huh.NewSelect[string]().
+					Title("Mode").
+					Options(huh.NewOption("Outbound", "outbound"), huh.NewOption("Offline", "none")).
+					Value(&selected),
+			),
+		).WithTheme(tui.NewAideHuhTheme(th)).WithWidth(60)
+		_ = form.Init()
+		assertNoSGRColors(t, "NO_COLOR="+val+" huh.Form", form.View())
 
 		th.ApplyListStyles(nil)
 		th.ApplyTextInputStyles(nil)
@@ -87,102 +99,87 @@ func TestNoColorStripsAllSGRColors(t *testing.T) {
 	}
 }
 
-func TestDefaultThemeAndAdaptiveDarkLight(t *testing.T) {
+func TestDefaultThemeAndIsZero(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
-	dark := true
-	light := false
 	noColorFalse := false
 
-	thDark := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse, DarkBackground: &dark})
-	if thDark.NoColor || !thDark.IsDark {
-		t.Fatalf("unexpected dark theme flags: %+v", thDark)
-	}
-	if out := thDark.Header.Render("aide"); out == "" {
-		t.Fatal("empty dark header render")
+	var zero tui.Theme
+	if !zero.IsZero() {
+		t.Fatal("zero-value Theme.IsZero() = false, want true")
 	}
 
-	thLight := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse, DarkBackground: &light})
-	if thLight.NoColor || thLight.IsDark {
-		t.Fatalf("unexpected light theme flags: %+v", thLight)
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse})
+	if th.NoColor || th.IsZero() {
+		t.Fatalf("unexpected theme flags: NoColor=%v IsZero=%v", th.NoColor, th.IsZero())
 	}
-	if out := thLight.ModalBox.Render("aide"); out == "" {
-		t.Fatal("empty light modal box render")
+	if out := th.Header.Render("aide"); out == "" {
+		t.Fatal("empty header render")
+	}
+	if out := th.ModalBox.Render("aide"); out == "" {
+		t.Fatal("empty modal box render")
 	}
 
 	var ls tui.ListStyles
-	thDark.ApplyListStyles(&ls)
-	vp := viewport.New(40, 5)
-	thDark.ApplyViewportStyles(&vp)
+	th.ApplyListStyles(&ls)
+	vp := viewport.New(viewport.WithWidth(40), viewport.WithHeight(5))
+	th.ApplyViewportStyles(&vp)
 	ti := textinput.New()
-	thDark.ApplyTextInputStyles(&ti)
+	th.ApplyTextInputStyles(&ti)
 	ti.Focus()
 	if ti.View() == "" {
 		t.Fatal("empty textinput view")
 	}
 
 	def := tui.DefaultTheme()
-	if def.Renderer == nil {
-		t.Fatal("DefaultTheme() returned nil Renderer")
-	}
-
-	var outBuf bytes.Buffer
-	outTheme := tui.NewOutputTheme(&outBuf)
-	if outTheme.Renderer == nil {
-		t.Fatal("NewOutputTheme() returned nil Renderer")
+	if def.IsZero() {
+		t.Fatal("DefaultTheme().IsZero() = true, want false")
 	}
 }
 
-func TestEnvColorProfileAndNonFileWriterColors(t *testing.T) {
+func TestEnvColorProfile(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("COLORTERM", "truecolor")
 	t.Setenv("TERM", "xterm-256color")
-	prof := tui.EnvColorProfile()
-	if prof != termenv.TrueColor {
+	if prof := tui.EnvColorProfile(); prof != colorprofile.TrueColor {
 		t.Fatalf("EnvColorProfile() = %v, want TrueColor", prof)
 	}
 
-	var buf bytes.Buffer
-	th := tui.NewTheme(tui.ThemeOptions{
-		Output:       &buf,
-		ColorProfile: &prof,
-	})
+	noColorFalse := false
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse})
 	if th.NoColor {
 		t.Fatal("expected NoColor=false")
 	}
 	if !sgrColorRE.MatchString(th.Header.Render("Permissions")) {
-		t.Fatalf("expected ANSI SGR color sequences with ColorProfile=%v on non-file writer, got %q", prof, th.Header.Render("Permissions"))
+		t.Fatalf("expected ANSI SGR color sequences in color theme, got %q", th.Header.Render("Permissions"))
 	}
 	if !sgrColorRE.MatchString(th.Backdrop.Render("vt-line")) {
 		t.Fatalf("expected ANSI SGR color sequences on Backdrop, got %q", th.Backdrop.Render("vt-line"))
 	}
 
-	// NO_COLOR=1 must still override ColorProfile to Ascii.
+	// NO_COLOR=1 forces Ascii profile and strips all SGR colors.
 	t.Setenv("NO_COLOR", "1")
-	if got := tui.EnvColorProfile(); got != termenv.Ascii {
+	if got := tui.EnvColorProfile(); got != colorprofile.Ascii {
 		t.Fatalf("EnvColorProfile() under NO_COLOR=1 = %v, want Ascii", got)
 	}
-	thNoColor := tui.NewTheme(tui.ThemeOptions{
-		Output:       &buf,
-		ColorProfile: &prof,
-	})
+	thNoColor := tui.NewTheme()
 	if !thNoColor.NoColor {
 		t.Fatal("expected NoColor=true under NO_COLOR=1")
 	}
 	assertNoSGRColors(t, "NO_COLOR=1 override", thNoColor.Header.Render("Permissions"))
 	assertNoSGRColors(t, "NO_COLOR=1 backdrop", thNoColor.Backdrop.Render("vt-line"))
-}
 
-func TestDetectDarkBackgroundFromCOLORFGBG(t *testing.T) {
-	t.Setenv("COLORFGBG", "")
-	if !tui.DetectDarkBackground() {
-		t.Fatal("empty COLORFGBG should default to dark=true")
+	// TERM=dumb with NO_COLOR unset stays non-color (NoTTY / <= Ascii) and is not promoted to ANSI.
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("COLORTERM", "")
+	t.Setenv("CLICOLOR_FORCE", "")
+	t.Setenv("TERM", "dumb")
+	if got := tui.EnvColorProfile(); got > colorprofile.Ascii {
+		t.Fatalf("EnvColorProfile() under TERM=dumb = %v, want <= Ascii (NoTTY or Ascii)", got)
 	}
-	t.Setenv("COLORFGBG", "15;0")
-	if !tui.DetectDarkBackground() {
-		t.Fatal("COLORFGBG=15;0 should be dark")
-	}
-	t.Setenv("COLORFGBG", "0;15")
-	if tui.DetectDarkBackground() {
-		t.Fatal("COLORFGBG=0;15 should be light")
+
+	// Unset TERM with NO_COLOR="" promotes to colorprofile.ANSI.
+	t.Setenv("TERM", "")
+	if got := tui.EnvColorProfile(); got != colorprofile.ANSI {
+		t.Fatalf("EnvColorProfile() with unset TERM = %v, want ANSI", got)
 	}
 }

@@ -5,12 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/usageview"
-	zone "github.com/lrstanley/bubblezone"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 type dashboardState struct {
@@ -92,7 +92,7 @@ type Model struct {
 func NewModel(cfg Config) Model {
 	tui.EnsureZoneManager()
 	cfg = normalizeConfig(cfg)
-	theme := buildDashboardTheme(cfg.Output)
+	theme := buildDashboardTheme()
 	state := newDashboardState(cfg)
 
 	tabs := []tui.TabItem{
@@ -222,27 +222,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.updateActiveArea(msg)
 
-	case tea.KeyMsg:
-		if msg.Type == tea.KeyCtrlC {
-			return m, tea.Quit
+	case tea.PasteMsg:
+		if m.isCapturingInput() {
+			return m.updateActiveArea(msg)
 		}
-		if msg.Type == tea.KeyRunes && len(msg.Runes) > 1 && !msg.Paste {
-			var cmds []tea.Cmd
-			var cur tea.Model = m
-			for _, r := range msg.Runes {
-				var cmd tea.Cmd
-				cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
-				if cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-			}
-			return cur, tea.Batch(cmds...)
+		return m, nil
+
+	case tea.KeyPressMsg:
+		if msg.String() == "ctrl+c" {
+			return m, tea.Quit
 		}
 		if m.isCapturingInput() {
 			return m.updateActiveArea(msg)
 		}
 
-		if msg.Type == tea.KeyEsc {
+		if msg.String() == "esc" {
 			if m.handleActiveEsc() {
 				return m, nil
 			}
@@ -252,18 +246,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 
-		switch msg.Type {
-		case tea.KeyTab:
+		switch s := msg.String(); s {
+		case "tab":
 			m.tabBar.Next()
 			return m, m.onAreaActivated()
-		case tea.KeyShiftTab:
+		case "shift+tab":
 			m.tabBar.Prev()
 			return m, m.onAreaActivated()
-		case tea.KeyBackspace:
+		case "backspace":
 			if m.ActiveArea() != AreaHome {
 				return m, m.selectArea(AreaHome)
 			}
-		case tea.KeyCtrlR:
+		case "ctrl+r":
 			m.state.reload()
 			m.state.statusMsg = "Reloaded configuration"
 			m.state.errMsg = ""
@@ -275,15 +269,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.capabilities.errMsg = ""
 			m.syncAllAreas()
 			return m, m.onAreaActivated()
-		case tea.KeyRunes:
-			switch string(msg.Runes) {
-			case "q":
-				return m, tea.Quit
-			case "0":
-				return m, m.selectArea(AreaHome)
-			}
+		case "q":
+			return m, tea.Quit
+		case "0":
+			return m, m.selectArea(AreaHome)
+		case "1", "2", "3", "4", "5":
 			if m.ActiveArea() != AreaHome {
-				s := string(msg.Runes)
 				if m.ActiveArea() == AreaCapabilities && m.capabilities.HandlesDigit(s) {
 					return m.updateActiveArea(msg)
 				}
@@ -300,7 +291,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, m.selectArea(AreaUsage)
 				}
 			}
-		default:
 		}
 		return m.updateActiveArea(msg)
 	}
@@ -461,7 +451,7 @@ func (m Model) updateActiveArea(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // View renders the full-screen 5-area dashboard safely within m.width x m.height.
-func (m Model) View() string {
+func (m Model) View() tea.View {
 	maxW := max(m.width, 16)
 	maxH := max(m.height, 8)
 
@@ -516,8 +506,8 @@ func (m Model) View() string {
 	bodyW := maxW
 	contentW := maxW
 	if maxW >= 24 {
-		bodyW = max(maxW-4, 16)
-		contentW = max(bodyW-2, 16)
+		contentW = max(maxW-6, 16)
+		bodyW = min(contentW+4, maxW)
 	}
 
 	var body string
@@ -561,9 +551,19 @@ func (m Model) View() string {
 	}
 	out := strings.Join(lines, "\n")
 	if zone.DefaultManager != nil {
-		return zone.Scan(out)
+		out = zone.Scan(out)
 	}
-	return out
+	v := tea.NewView(out)
+	if m.cfg.UseAltScreen && !m.cfg.Embedded {
+		v.AltScreen = true
+	}
+	if m.cfg.UseAltScreen || m.cfg.Embedded {
+		v.MouseMode = tea.MouseModeCellMotion
+	}
+	if m.cfg.Embedded {
+		v.DisableBracketedPasteMode = true
+	}
+	return v
 }
 
 func clampLines(s string, width, height int) string {

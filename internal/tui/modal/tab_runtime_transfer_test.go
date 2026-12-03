@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
@@ -46,7 +46,7 @@ func TestRuntimeTab_TransferToggleAndRevertCleanup(t *testing.T) {
 	}
 
 	// Press 't' to toggle to "transfer".
-	rt, _ = rt.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	rt, _ = rt.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
 	if draft.ChangeSet.TransferMode != "transfer" {
 		t.Fatalf("after 't' toggle, TransferMode = %q, want transfer", draft.ChangeSet.TransferMode)
 	}

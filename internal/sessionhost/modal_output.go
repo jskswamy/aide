@@ -31,6 +31,7 @@ type modalOutputWriter struct {
 	writeFn func([]byte) (int, error)
 	state   modalOutState
 	escBuf  []byte
+	prevCR  bool
 }
 
 func newModalOutputWriter(host *Host) *modalOutputWriter {
@@ -91,10 +92,16 @@ func (w *modalOutputWriter) feedByteLocked(out []byte, b byte) []byte {
 	switch w.state {
 	case modalOutGround:
 		if b == 0x1b {
+			w.prevCR = false
 			w.escBuf = append(w.escBuf[:0], 0x1b)
 			w.state = modalOutESC
 			return out
 		}
+		if b == '\n' && !w.prevCR {
+			w.prevCR = false
+			return append(out, '\r', '\n')
+		}
+		w.prevCR = (b == '\r')
 		return append(out, b)
 
 	case modalOutESC:

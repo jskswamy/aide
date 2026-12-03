@@ -2,9 +2,11 @@ package modal
 
 import (
 	"context"
+	"io"
 	"os"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/jskswamy/aide/internal/tui"
 )
 
@@ -37,13 +39,19 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			}
 		}
 
+		prof := tui.EnvColorProfile()
+		if m.theme.NoColor {
+			prof = colorprofile.Ascii
+		}
 		opts := []tea.ProgramOption{
 			tea.WithContext(subCtx),
 			tea.WithInput(progInput),
 			tea.WithOutput(req.Output),
+			tea.WithColorProfile(prof),
 			tea.WithoutSignalHandler(),
-			tea.WithoutBracketedPaste(),
-			tea.WithMouseCellMotion(),
+		}
+		if m.width > 0 && m.height > 0 {
+			opts = append(opts, tea.WithWindowSize(m.width, m.height))
 		}
 		prog := tea.NewProgram(m, opts...)
 
@@ -91,7 +99,13 @@ func Run(ctx context.Context, req Request) (Result, error) {
 						cleanDashInput = dClean
 					}
 				}
+				if req.Output != nil {
+					_, _ = io.WriteString(req.Output, "\x1b[0m\x1b[r\x1b[H\x1b[2J")
+				}
 				derr := req.Deps.OpenDashboard(dashCtx)
+				if req.Output != nil {
+					_, _ = io.WriteString(req.Output, "\x1b[0m\x1b[r\x1b[H\x1b[2J")
+				}
 				dashCancel()
 				cleanDashInput()
 				if derr != nil {

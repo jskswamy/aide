@@ -1,7 +1,6 @@
 package modal_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,13 +10,12 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/modal"
 	"github.com/jskswamy/aide/internal/usage"
-	"github.com/muesli/termenv"
 )
 
 func sampleModalCacheResult(scope usage.Scope, now time.Time, rep usage.Report) usage.CacheResult {
@@ -84,7 +82,7 @@ func TestUsageModelLazyModalActivation(t *testing.T) {
 	// Switching to Tab 3 via '3' triggers lazy load.
 	var cur tea.Model = m1
 	var cmd tea.Cmd
-	cur, cmd = cur.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
 	if cmd == nil {
 		t.Fatal("expected lazy LoadUsage tea.Cmd when switching to Tab 3")
 	}
@@ -92,8 +90,8 @@ func TestUsageModelLazyModalActivation(t *testing.T) {
 	if loadCalls != 1 {
 		t.Fatalf("expected 1 LoadUsage call after switching to Tab 3, got %d", loadCalls)
 	}
-	if !strings.Contains(cur.View(), "$4.56") {
-		t.Fatalf("expected Tab 3 view to render loaded spend:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "$4.56") {
+		t.Fatalf("expected Tab 3 view to render loaded spend:\n%s", cur.View().Content)
 	}
 
 	// 2. Opening directly to Tab 3 (InitialTab: "usage" / Ctrl+B d) loads on Init().
@@ -189,7 +187,7 @@ func TestUsageModelScopesForceRefreshSparklineBlockAndDiagnose(t *testing.T) {
 
 	// Force refresh via 'r' passes forceRefresh=true.
 	var cmd tea.Cmd
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	if cmd == nil {
 		t.Fatal("expected force-refresh cmd on 'r'")
 	}
@@ -199,7 +197,7 @@ func TestUsageModelScopesForceRefreshSparklineBlockAndDiagnose(t *testing.T) {
 	}
 
 	// Toggle scope to --all via 'p' -> degrades gracefully on missing ccusage.
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
 	if cmd != nil {
 		m, _ = m.Update(cmd())
 	}
@@ -211,7 +209,7 @@ func TestUsageModelScopesForceRefreshSparklineBlockAndDiagnose(t *testing.T) {
 	}
 
 	// Switch to Diagnostics sub-mode via 'D' -> shows Effective Policy & Env Inspector.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'D', Text: "D"})
 	if m.SubMode() != modal.UsageSubDiagnostics {
 		t.Fatalf("expected UsageSubDiagnostics after 'D', got %v", m.SubMode())
 	}
@@ -223,7 +221,7 @@ func TestUsageModelScopesForceRefreshSparklineBlockAndDiagnose(t *testing.T) {
 	}
 
 	// Trigger zero-restart diagnose via 'd' in Diagnostics sub-mode (returns no tea.Quit).
-	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m, cmd = m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
 	if cmd == nil {
 		t.Fatal("expected async diagnose cmd")
 	}
@@ -243,8 +241,8 @@ func TestUsageModelScopesForceRefreshSparklineBlockAndDiagnose(t *testing.T) {
 	if small := m.View(40, 12); small == "" {
 		t.Fatal("empty 40x12 view")
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	if m.IsCapturingInput() {
 		t.Fatal("Diagnostics sub-mode should not capture text input")
 	}
@@ -321,7 +319,7 @@ func TestUsageModelScrollingAt60x10And40x12(t *testing.T) {
 	if cmd := m.SetActive(true); cmd != nil {
 		m, _ = m.Update(cmd())
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'D', Text: "D"})
 
 	before := m.View(60, 10)
 	if strings.Contains(before, "BOTTOM_SECRET_REF") {
@@ -329,15 +327,15 @@ func TestUsageModelScrollingAt60x10And40x12(t *testing.T) {
 	}
 
 	// Scroll down via 'j', Down, and PgDown without needing WindowSizeMsg.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 	afterJ := m.View(60, 10)
 	if afterJ == before {
 		t.Fatalf("View(60, 10) did not change after 'j':\n%s", afterJ)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	bottom := m.View(60, 10)
 	if !strings.Contains(bottom, "BOTTOM_SECRET_REF") {
 		t.Fatalf("expected BOTTOM_SECRET_REF after scrolling down at 60x10:\n%s", bottom)
@@ -345,10 +343,10 @@ func TestUsageModelScrollingAt60x10And40x12(t *testing.T) {
 
 	// Scroll back up to top with PgUp / Up / 'k'.
 	for i := 0; i < 4; i++ {
-		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	if top := m.View(60, 10); top != before {
 		t.Fatalf("expected scrolling back up to restore initial view:\ngot:\n%s\nwant:\n%s", top, before)
 	}
@@ -357,7 +355,7 @@ func TestUsageModelScrollingAt60x10And40x12(t *testing.T) {
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
 	b40 := m.View(40, 12)
 	for i := 0; i < 4; i++ {
-		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	}
 	a40 := m.View(40, 12)
 	if a40 == b40 || !strings.Contains(a40, "BOTTOM_SECRET_REF") {
@@ -400,7 +398,7 @@ func TestUsageModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *tes
 		if cmd := m.SetActive(true); cmd != nil {
 			m, _ = m.Update(cmd())
 		}
-		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
+		m, _ = m.Update(tea.KeyPressMsg{Code: 'D', Text: "D"})
 		return m
 	}
 
@@ -412,25 +410,25 @@ func TestUsageModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *tes
 			t.Fatalf("(%dx%d) expected BOTTOM_SECRET_REF below fold:\n%s", w, h, before)
 		}
 		for i := 0; i < 6; i++ {
-			tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyPgDown})
+			tab, _ = tab.UpdateTab(tea.KeyPressMsg{Code: tea.KeyPgDown})
 		}
 		for i := 0; i < 6; i++ {
-			tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+			tab, _ = tab.UpdateTab(tea.KeyPressMsg{Code: 'j', Text: "j"})
 		}
 		bottom := tab.View(w, h)
 		if !strings.Contains(bottom, "BOTTOM_SECRET_REF") {
 			t.Fatalf("(%dx%d) expected BOTTOM_SECRET_REF at bottom:\n%s", w, h, bottom)
 		}
 
-		tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+		tab, _ = tab.UpdateTab(tea.KeyPressMsg{Code: 'k', Text: "k"})
 		if afterK := tab.View(w, h); afterK == bottom {
 			t.Fatalf("(%dx%d) first 'k' after bottom did not scroll up:\n%s", w, h, afterK)
 		}
-		tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+		tab, _ = tab.UpdateTab(tea.KeyPressMsg{Code: 'j', Text: "j"})
 		if back := tab.View(w, h); back != bottom {
 			t.Fatalf("(%dx%d) 'j' did not return to bottom", w, h)
 		}
-		tab, _ = tab.UpdateTab(tea.KeyMsg{Type: tea.KeyUp})
+		tab, _ = tab.UpdateTab(tea.KeyPressMsg{Code: tea.KeyUp})
 		if afterUp := tab.View(w, h); afterUp == bottom {
 			t.Fatalf("(%dx%d) first Up after bottom did not scroll up:\n%s", w, h, afterUp)
 		}
@@ -446,18 +444,18 @@ func TestUsageModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *tes
 	if strings.Contains(before, "BOTTOM_SECRET_REF") {
 		t.Fatalf("expected BOTTOM_SECRET_REF below fold at 60x10:\n%s", before)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 	if afterJ := m.View(60, 10); afterJ == before {
 		t.Fatalf("View(60, 10) failed to scroll on 'j' after WindowSizeMsg(80x24):\n%s", afterJ)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	afterPgDn := m.View(60, 10)
 	if !strings.Contains(afterPgDn, "BOTTOM_SECRET_REF") {
 		t.Fatalf("View(60, 10) failed to reveal BOTTOM_SECRET_REF after Down+PgDown:\n%s", afterPgDn)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	if afterK := m.View(60, 10); afterK == afterPgDn {
 		t.Fatalf("View(60, 10) failed to scroll up on first 'k' after WindowSizeMsg(80x24):\n%s", afterK)
 	}
@@ -465,7 +463,7 @@ func TestUsageModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *tes
 	// Zero-value struct safety (nil lastRenderSize).
 	var zero modal.UsageModel
 	_ = zero.View(60, 10)
-	zero, _ = zero.Update(tea.KeyMsg{Type: tea.KeyDown})
+	zero, _ = zero.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	_ = zero.View(60, 10)
 }
 
@@ -504,17 +502,17 @@ func TestUsageModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 		if cmd := m.SetActive(true); cmd != nil {
 			m, _ = m.Update(cmd())
 		}
-		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
+		m, _ = m.Update(tea.KeyPressMsg{Code: 'D', Text: "D"})
 		return m
 	}
 
 	scrollToBottom := func(m modal.UsageModel, w, h int) modal.UsageModel {
 		_ = m.View(w, h)
 		for i := 0; i < 10; i++ {
-			m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+			m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 		}
 		for i := 0; i < 10; i++ {
-			m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+			m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 		}
 		return m
 	}
@@ -524,7 +522,7 @@ func TestUsageModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 		t.Fatalf("expected BOTTOM_SECRET_REF at 60x10 bottom:\n%s", v)
 	}
 	grownBefore := m1.View(60, 16)
-	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m1, _ = m1.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	if afterK := m1.View(60, 16); afterK == grownBefore {
 		t.Fatalf("UsageModel 60x10 -> 60x16: very first 'k' did not scroll up")
 	}
@@ -532,14 +530,14 @@ func TestUsageModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 	m2 := scrollToBottom(makeModel(), 60, 10)
 	m2, _ = m2.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
 	grownWSBefore := m2.View(60, 16)
-	m2, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m2, _ = m2.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	if afterK := m2.View(60, 16); afterK == grownWSBefore {
 		t.Fatalf("UsageModel 60x10 -> 60x16 (WindowSizeMsg): very first 'k' did not scroll up")
 	}
 
 	m3 := scrollToBottom(makeModel(), 40, 12)
 	wideBefore := m3.View(80, 12)
-	m3, _ = m3.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m3, _ = m3.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	if afterK := m3.View(80, 12); afterK == wideBefore {
 		t.Fatalf("UsageModel 40x12 -> 80x12: very first 'k' did not scroll up")
 	}
@@ -556,7 +554,7 @@ func TestUsageModel_HarnessBaselineFallbackAndDefaultCachedLoader(t *testing.T) 
 	insp.Effective.Harness = ""
 	draft := modal.NewDraftState(st, &insp, nil, t.TempDir())
 	m := modal.NewUsageModel(draft, modal.UsageDeps{}, tui.NewTheme())
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'D', Text: "D"})
 	if out := m.View(100, 24); !strings.Contains(out, "harness=claude") {
 		t.Fatalf("expected harness fallback to Baseline.Harness 'claude' in view:\n%s", out)
 	}
@@ -639,10 +637,8 @@ func TestUsageModelOverhaul_CompactSummaryAndDivider(t *testing.T) {
 		},
 	}
 
-	var buf bytes.Buffer
 	noColor := false
-	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, Output: &buf})
-	th.Renderer.SetColorProfile(termenv.TrueColor)
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
 	m := modal.NewUsageModel(draft, deps, th)
 	if cmd := m.SetActive(true); cmd != nil {
 		m, _ = m.Update(cmd())
@@ -658,8 +654,8 @@ func TestUsageModelOverhaul_CompactSummaryAndDivider(t *testing.T) {
 	}
 
 	// Verify Sessions '/' filter captures keys and HandleEsc clears it before closing modal.
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}}) // Overview -> Sessions
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'h', Text: "h"}) // Overview -> Sessions
+	m, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	if !m.IsCapturingInput() {
 		t.Fatal("expected IsCapturingInput()=true while typing in Sessions filter")
 	}
@@ -741,17 +737,17 @@ func TestModalTab3_ForwardsUsageNavEnterAndConditionalD(t *testing.T) {
 	}
 
 	// 1. Pressing 'l' on Tab 3 switches Usage sub-view Overview -> Trends (stays on Tab 3).
-	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	mdl, _ = mdl.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	m := mustModal(mdl)
 	if m.ActiveTabIndex() != 2 {
 		t.Fatalf("expected 'l' to stay on Tab 3, switched to tab %d", m.ActiveTabIndex())
 	}
-	if !strings.Contains(m.View(), "Trends: Daily") {
-		t.Fatalf("expected Trends view after 'l' on Tab 3:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "Trends: Daily") {
+		t.Fatalf("expected Trends view after 'l' on Tab 3:\n%s", m.View().Content)
 	}
 
 	// 2. Pressing 'd' on Trends selects Daily and does NOT trigger RunDiagnose.
-	mdl, cmd := mdl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	mdl, cmd := mdl.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
 	if cmd != nil {
 		mdl, _ = mdl.Update(cmd())
 	}
@@ -760,19 +756,19 @@ func TestModalTab3_ForwardsUsageNavEnterAndConditionalD(t *testing.T) {
 	}
 
 	// 3. Pressing Right twice (Trends -> Breakdown -> Sessions) and Enter expands the session drawer.
-	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyRight})
-	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyRight})
-	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	view := mustModal(mdl).View()
+	mdl, _ = mdl.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	mdl, _ = mdl.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	mdl, _ = mdl.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	view := mustModal(mdl).View().Content
 	if !strings.Contains(view, "Folder: /Users/dev/aide") || !strings.Contains(view, "Session ID: sess-modal-1") {
 		t.Fatalf("expected Enter on Tab 3 Sessions to expand drawer:\n%s", view)
 	}
 
 	// 4. Pressing 'h' (Sessions -> Breakdown -> Trends -> Overview) then 'd' triggers RunDiagnose.
-	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
-	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
-	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
-	mdl, cmd = mdl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	mdl, _ = mdl.Update(tea.KeyPressMsg{Code: 'h', Text: "h"})
+	mdl, _ = mdl.Update(tea.KeyPressMsg{Code: 'h', Text: "h"})
+	mdl, _ = mdl.Update(tea.KeyPressMsg{Code: 'h', Text: "h"})
+	mdl, cmd = mdl.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
 	if cmd == nil {
 		t.Fatal("expected 'd' on Tab 3 Overview to return diagnose cmd")
 	}
@@ -780,7 +776,7 @@ func TestModalTab3_ForwardsUsageNavEnterAndConditionalD(t *testing.T) {
 	if diagCalls != 1 {
 		t.Fatalf("expected 1 RunDiagnose call from Tab 3 Overview 'd', got %d", diagCalls)
 	}
-	diagView := mustModal(mdl).View()
+	diagView := mustModal(mdl).View().Content
 	if !strings.Contains(diagView, "/tmp/diag.md") {
 		t.Fatalf("expected diagnose path in Diagnostics sub-mode:\n%s", diagView)
 	}

@@ -25,6 +25,11 @@ func TestModalOutputWriter_FiltersForbiddenSequencesAndPreservesAllowed(t *testi
 			want: "\x1b[32mhello\x1b[0m\r\n",
 		},
 		{
+			name: "bare LF translated to CRLF for raw outer TTY without doubling CRLF",
+			in:   "line1\nline2\r\nline3\n",
+			want: "line1\r\nline2\r\nline3\r\n",
+		},
+		{
 			name: "standalone forbidden DEC modes stripped",
 			in:   "A\x1b[?47h\x1b[?1047l\x1b[?1049h\x1b[?1049l\x1b[?2004h\x1b[?2004lB",
 			want: "AB",

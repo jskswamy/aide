@@ -1351,7 +1351,9 @@ func TestTier2_F29_HarnessSwitchFlagsFreshConversationInGate(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1B})
 	time.Sleep(100 * time.Millisecond)
+	closeOff := sess.SnapshotLen()
 	_ = sess.WriteBytes([]byte{0x1B})
+	_, _ = sess.WaitForOutputAfter("\x1b[?1049l", closeOff, 5*time.Second)
 
 	// Explicit --transfer fresh flags fresh conversation in the confirmation gate.
 	_, stderr, code = env.runAide(t, env.Root,
@@ -1379,7 +1381,9 @@ func TestTier2_F29_HarnessSwitchFlagsFreshConversationInGate(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1B})
 	time.Sleep(100 * time.Millisecond)
+	closeOff = sess.SnapshotLen()
 	_ = sess.WriteBytes([]byte{0x1B})
+	_, _ = sess.WaitForOutputAfter("\x1b[?1049l", closeOff, 5*time.Second)
 	_ = sess.WriteBytes([]byte("QUIT\n"))
 	_, _ = sess.WaitExit(10 * time.Second)
 }

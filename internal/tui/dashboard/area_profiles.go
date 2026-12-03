@@ -9,9 +9,9 @@ import (
 	"strings"
 	"sync/atomic"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
@@ -20,7 +20,7 @@ import (
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
-	zone "github.com/lrstanley/bubblezone"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 type profileSection int
@@ -368,80 +368,89 @@ func (m ProfilesModel) Update(msg tea.Msg) (ProfilesModel, tea.Cmd) {
 	if mm, isMouse := msg.(tea.MouseMsg); isMouse {
 		return m.updateMouse(mm)
 	}
-	km, ok := msg.(tea.KeyMsg)
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
+		switch {
+		case m.profileList.IsFiltering():
+			var cmd tea.Cmd
+			m.profileList, _, cmd = m.profileList.Update(msg)
+			if it, ok := m.profileList.SelectedItem(); ok && it.ID != m.selectedName {
+				m.selectedName = it.ID
+				m.syncRightLists()
+			}
+			return m, cmd
+		case m.ruleList.IsFiltering():
+			var cmd tea.Cmd
+			m.ruleList, _, cmd = m.ruleList.Update(msg)
+			return m, cmd
+		case m.writableList.IsFiltering():
+			var cmd tea.Cmd
+			m.writableList, _, cmd = m.writableList.Update(msg)
+			return m, cmd
+		case m.gatewayList.IsFiltering():
+			var cmd tea.Cmd
+			m.gatewayList, _, cmd = m.gatewayList.Update(msg)
+			return m, cmd
+		}
 		return m, nil
 	}
 
 	if !m.IsCapturingInput() {
-		switch km.Type {
-		case tea.KeyCtrlS:
+		switch km.String() {
+		case "ctrl+s", "w":
 			m.save()
 			return m, nil
-		case tea.KeyLeft:
+		case "left", "[", "h":
 			m.setSection((m.section - 1 + profSecCount) % profSecCount)
 			return m, nil
-		case tea.KeyRight:
+		case "right", "]", "l":
 			m.setSection((m.section + 1) % profSecCount)
 			return m, nil
-		case tea.KeyRunes:
-			switch string(km.Runes) {
-			case "[", "h":
-				m.setSection((m.section - 1 + profSecCount) % profSecCount)
-				return m, nil
-			case "]", "l":
-				m.setSection((m.section + 1) % profSecCount)
-				return m, nil
-			case "f":
-				m.focusRight = !m.focusRight
-				return m, nil
-			case "w":
-				m.save()
-				return m, nil
-			case "n":
-				m.inputKind = profInputCreate
-				m.kvInput.Validate = func(k, _ string) error {
-					if !config.IsGatewayName(k) {
-						return fmt.Errorf("profile name must start with letter/digit and use [a-zA-Z0-9_-]")
-					}
-					if m.state.cfg != nil {
-						if _, exists := m.state.cfg.Contexts[k]; exists {
-							return fmt.Errorf("profile %q already exists", k)
-						}
-					}
-					return nil
+		case "f":
+			m.focusRight = !m.focusRight
+			return m, nil
+		case "n":
+			m.inputKind = profInputCreate
+			m.kvInput.Validate = func(k, _ string) error {
+				if !config.IsGatewayName(k) {
+					return fmt.Errorf("profile name must start with letter/digit and use [a-zA-Z0-9_-]")
 				}
-				return m, m.kvInput.FocusPair("Profile: ", "work", "Agent: ", "claude")
-			case "C":
+				if m.state.cfg != nil {
+					if _, exists := m.state.cfg.Contexts[k]; exists {
+						return fmt.Errorf("profile %q already exists", k)
+					}
+				}
+				return nil
+			}
+			return m, m.kvInput.FocusPair("Profile: ", "work", "Agent: ", "claude")
+		case "C":
+			return m.startCloneInput()
+		case "c":
+			if m.focusRight {
 				return m.startCloneInput()
-			case "c":
-				if m.focusRight {
-					return m.startCloneInput()
+			}
+			return m.openCapsForm()
+		case "e":
+			if m.focusRight {
+				switch m.section {
+				case profSecSandbox:
+					return m.openSandboxForm()
+				case profSecGateways:
+					return m.openGatewayForm(false)
+				case profSecIdentity, profSecMatch, profSecCount:
 				}
-				return m.openCapsForm()
-			case "e":
-				if m.focusRight {
-					switch m.section {
-					case profSecSandbox:
-						return m.openSandboxForm()
-					case profSecGateways:
-						return m.openGatewayForm(false)
-					case profSecIdentity, profSecMatch, profSecCount:
-					}
-				}
-				return m.openEditForm()
-			case "d":
-				if m.focusRight && m.section == profSecSandbox {
-					m.removeSelectedWritable()
-					return m, nil
-				}
-				m.deleteSelectedProfile()
-				return m, nil
-			case "s":
-				m.setDefaultProfile()
+			}
+			return m.openEditForm()
+		case "d":
+			if m.focusRight && m.section == profSecSandbox {
+				m.removeSelectedWritable()
 				return m, nil
 			}
-		default:
+			m.deleteSelectedProfile()
+			return m, nil
+		case "s":
+			m.setDefaultProfile()
+			return m, nil
 		}
 	}
 
@@ -450,39 +459,36 @@ func (m ProfilesModel) Update(msg tea.Msg) (ProfilesModel, tea.Cmd) {
 	}
 
 	if !m.profileList.IsFiltering() {
-		if km.Type == tea.KeyEnter {
+		switch ks := km.String(); ks {
+		case "enter":
 			return m.openEditForm()
-		}
-		if km.Type == tea.KeyRunes {
-			switch string(km.Runes) {
-			case "a", "g", "x", "t", "m", "N", "b", "+", "u":
-				if m.section != profSecIdentity {
-					return m.updateRightPane(km)
-				}
+		case "a", "g", "x", "t", "m", "N", "b", "+", "u":
+			if m.section != profSecIdentity {
+				return m.updateRightPane(km)
 			}
-			switch string(km.Runes) {
+			switch ks {
 			case "a":
 				return m.startAgentInput()
-			case "y":
-				m.cycleYolo()
-				return m, nil
 			case "g":
 				return m.startGatewayInput()
-			case "K":
-				m.inputKind = profInputSecret
-				m.kvInput.Validate = nil
-				return m, m.kvInput.FocusSingle("Secret store: ", "default (empty clears)")
-			case "i":
-				if config.IsDefaultProfile(m.selectedName) {
-					m.errMsg = "built-in default profile cannot set config_dir_name"
-					return m, nil
-				}
-				m.inputKind = profInputProfileDirName
-				m.kvInput.Validate = func(_, v string) error {
-					return config.ValidateConfigDirName(v)
-				}
-				return m, m.kvInput.FocusSingle("config_dir_name: ", m.selectedName)
 			}
+		case "y":
+			m.cycleYolo()
+			return m, nil
+		case "K":
+			m.inputKind = profInputSecret
+			m.kvInput.Validate = nil
+			return m, m.kvInput.FocusSingle("Secret store: ", "default (empty clears)")
+		case "i":
+			if config.IsDefaultProfile(m.selectedName) {
+				m.errMsg = "built-in default profile cannot set config_dir_name"
+				return m, nil
+			}
+			m.inputKind = profInputProfileDirName
+			m.kvInput.Validate = func(_, v string) error {
+				return config.ValidateConfigDirName(v)
+			}
+			return m, m.kvInput.FocusSingle("config_dir_name: ", m.selectedName)
 		}
 	}
 
@@ -601,35 +607,33 @@ func (m ProfilesModel) startGatewayInput() (ProfilesModel, tea.Cmd) {
 	return m, m.kvInput.FocusPair("Gateway/preset: ", "anthropic", "Store:Key or URL: ", "default:anthropic_token")
 }
 
-func (m ProfilesModel) updateRightPane(km tea.KeyMsg) (ProfilesModel, tea.Cmd) {
+func (m ProfilesModel) updateRightPane(km tea.KeyPressMsg) (ProfilesModel, tea.Cmd) {
 	switch m.section {
 	case profSecIdentity:
-		if km.Type == tea.KeyRunes {
-			switch string(km.Runes) {
-			case "a":
-				return m.startAgentInput()
-			case "k":
-				m.inputKind = profInputSecret
-				m.kvInput.Validate = nil
-				return m, m.kvInput.FocusSingle("Secret store: ", "default (empty clears)")
-			case "i":
-				if config.IsDefaultProfile(m.selectedName) {
-					m.errMsg = "built-in default profile cannot set config_dir_name"
-					return m, nil
-				}
-				m.inputKind = profInputProfileDirName
-				m.kvInput.Validate = func(_, v string) error {
-					return config.ValidateConfigDirName(v)
-				}
-				return m, m.kvInput.FocusSingle("config_dir_name: ", m.selectedName)
-			case "y":
-				m.cycleYolo()
+		switch km.String() {
+		case "a":
+			return m.startAgentInput()
+		case "k":
+			m.inputKind = profInputSecret
+			m.kvInput.Validate = nil
+			return m, m.kvInput.FocusSingle("Secret store: ", "default (empty clears)")
+		case "i":
+			if config.IsDefaultProfile(m.selectedName) {
+				m.errMsg = "built-in default profile cannot set config_dir_name"
 				return m, nil
 			}
+			m.inputKind = profInputProfileDirName
+			m.kvInput.Validate = func(_, v string) error {
+				return config.ValidateConfigDirName(v)
+			}
+			return m, m.kvInput.FocusSingle("config_dir_name: ", m.selectedName)
+		case "y":
+			m.cycleYolo()
+			return m, nil
 		}
 	case profSecMatch:
-		if !m.ruleList.IsFiltering() && km.Type == tea.KeyRunes {
-			switch string(km.Runes) {
+		if !m.ruleList.IsFiltering() {
+			switch km.String() {
 			case "a", "+":
 				m.inputKind = profInputPathRule
 				m.kvInput.Validate = func(_, v string) error {
@@ -661,36 +665,33 @@ func (m ProfilesModel) updateRightPane(km tea.KeyMsg) (ProfilesModel, tea.Cmd) {
 
 	case profSecSandbox:
 		if !m.writableList.IsFiltering() {
-			if km.Type == tea.KeyEnter {
+			switch km.String() {
+			case "enter":
 				return m.openSandboxForm()
-			}
-			if km.Type == tea.KeyRunes {
-				switch string(km.Runes) {
-				case "m":
-					return m.cycleSandboxMode()
-				case "N":
-					m.cycleProfileNetwork()
-					return m, nil
-				case "b":
-					m.cycleAllowSubprocess()
-					return m, nil
-				case "a", "+":
-					m.inputKind = profInputSandboxWritable
-					m.kvInput.Validate = func(_, v string) error {
-						if strings.TrimSpace(v) == "" {
-							return fmt.Errorf("writable folder path cannot be empty")
-						}
-						return session.CheckControlPlanePath(v, true, session.PathVars{
-							Home:        m.state.homeDir,
-							ConfigDir:   m.state.configDir,
-							ProjectRoot: m.state.cwd,
-						})
+			case "m":
+				return m.cycleSandboxMode()
+			case "N":
+				m.cycleProfileNetwork()
+				return m, nil
+			case "b":
+				m.cycleAllowSubprocess()
+				return m, nil
+			case "a", "+":
+				m.inputKind = profInputSandboxWritable
+				m.kvInput.Validate = func(_, v string) error {
+					if strings.TrimSpace(v) == "" {
+						return fmt.Errorf("writable folder path cannot be empty")
 					}
-					return m, m.kvInput.FocusPath("Writable folder: ", "~/dir", m.state.homeDir, m.state.cwd)
-				case "x":
-					m.removeSelectedWritable()
-					return m, nil
+					return session.CheckControlPlanePath(v, true, session.PathVars{
+						Home:        m.state.homeDir,
+						ConfigDir:   m.state.configDir,
+						ProjectRoot: m.state.cwd,
+					})
 				}
+				return m, m.kvInput.FocusPath("Writable folder: ", "~/dir", m.state.homeDir, m.state.cwd)
+			case "x":
+				m.removeSelectedWritable()
+				return m, nil
 			}
 		}
 		var cmd tea.Cmd
@@ -699,20 +700,17 @@ func (m ProfilesModel) updateRightPane(km tea.KeyMsg) (ProfilesModel, tea.Cmd) {
 
 	case profSecGateways:
 		if !m.gatewayList.IsFiltering() {
-			if km.Type == tea.KeyEnter {
+			switch km.String() {
+			case "enter":
 				return m.openGatewayForm(false)
-			}
-			if km.Type == tea.KeyRunes {
-				switch string(km.Runes) {
-				case "+", "a":
-					return m.openGatewayForm(true)
-				case "u":
-					m.selectGatewayForHarness()
-					return m, nil
-				case "x":
-					m.removeSelectedGateway()
-					return m, nil
-				}
+			case "+", "a":
+				return m.openGatewayForm(true)
+			case "u":
+				m.selectGatewayForHarness()
+				return m, nil
+			case "x":
+				m.removeSelectedGateway()
+				return m, nil
 			}
 		}
 		var cmd tea.Cmd
@@ -1750,7 +1748,7 @@ func (m ProfilesModel) openGatewayForm(isNew bool) (ProfilesModel, tea.Cmd) {
 }
 
 func (m ProfilesModel) updateHuhForm(msg tea.Msg) (ProfilesModel, tea.Cmd) {
-	if km, ok := msg.(tea.KeyMsg); ok && km.Type == tea.KeyEsc {
+	if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "esc" {
 		m.clearHuhForm()
 		return m, nil
 	}

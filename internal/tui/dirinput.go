@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 )
 
 const defaultMaxDirSuggestions = 6
@@ -161,7 +161,7 @@ func (d *DirInput) SetTheme(theme Theme) {
 
 // SetWidth configures input display width.
 func (d *DirInput) SetWidth(w int) {
-	d.input.Width = max(w-12, 12)
+	d.input.SetWidth(max(w-12, 12))
 }
 
 // Focus activates the directory input and computes initial suggestions.
@@ -229,19 +229,24 @@ func (d DirInput) Update(msg tea.Msg) (DirInput, KeyValueSubmit, tea.Cmd) {
 	if !d.active {
 		return d, KeyValueSubmit{}, nil
 	}
-	km, ok := msg.(tea.KeyMsg)
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
+		prev := d.input.Value()
 		var cmd tea.Cmd
 		d.input, cmd = d.input.Update(msg)
+		if d.input.Value() != prev {
+			d.errMsg = ""
+			d.refreshSuggestions()
+		}
 		return d, KeyValueSubmit{}, cmd
 	}
 
-	switch km.Type {
-	case tea.KeyEsc, tea.KeyCtrlC:
+	switch km.String() {
+	case "esc", "ctrl+c":
 		d.Blur()
 		return d, KeyValueSubmit{Cancelled: true}, nil
 
-	case tea.KeyTab:
+	case "tab":
 		if len(d.suggestions) > 0 {
 			idx := min(max(d.selIdx, 0), len(d.suggestions)-1)
 			d.SetValue(d.suggestions[idx])
@@ -249,19 +254,19 @@ func (d DirInput) Update(msg tea.Msg) (DirInput, KeyValueSubmit, tea.Cmd) {
 		}
 		return d, KeyValueSubmit{}, nil
 
-	case tea.KeyDown, tea.KeyCtrlN:
+	case "down", "ctrl+n":
 		if len(d.suggestions) > 0 {
 			d.selIdx = (d.selIdx + 1) % len(d.suggestions)
 		}
 		return d, KeyValueSubmit{}, nil
 
-	case tea.KeyUp, tea.KeyCtrlP:
+	case "up", "ctrl+p":
 		if len(d.suggestions) > 0 {
 			d.selIdx = (d.selIdx - 1 + len(d.suggestions)) % len(d.suggestions)
 		}
 		return d, KeyValueSubmit{}, nil
 
-	case tea.KeyEnter:
+	case "enter":
 		v := strings.TrimSpace(d.input.Value())
 		if d.Validate != nil {
 			if err := d.Validate(v); err != nil {

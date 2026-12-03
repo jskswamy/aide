@@ -1,18 +1,16 @@
 package tui_test
 
 import (
-	"bytes"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/tui"
-	zone "github.com/lrstanley/bubblezone"
-	"github.com/muesli/termenv"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 func TestNetworkModePicker_ModesNavigationSelectionAndMouse(t *testing.T) {
@@ -33,7 +31,7 @@ func TestNetworkModePicker_ModesNavigationSelectionAndMouse(t *testing.T) {
 		}
 	}
 
-	view := p.View(84)
+	view := stripANSI(p.View(84))
 	for _, want := range []string{
 		"> (•) Outbound (filtered)",
 		"  ( ) Unrestricted",
@@ -47,34 +45,34 @@ func TestNetworkModePicker_ModesNavigationSelectionAndMouse(t *testing.T) {
 
 	// Move down with 'j' and select with Enter -> unrestricted.
 	var picked bool
-	p, picked, _ = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	p, picked, _ = p.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 	if picked || p.Cursor() != 1 || p.Value() != "outbound" {
 		t.Fatalf("after j: picked=%v cursor=%d val=%q", picked, p.Cursor(), p.Value())
 	}
-	p, picked, _ = p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	p, picked, _ = p.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !picked || p.Value() != "unrestricted" {
 		t.Fatalf("after Enter: picked=%v val=%q", picked, p.Value())
 	}
 
 	// Move down with KeyDown and select with Space -> none.
-	p, _, _ = p.Update(tea.KeyMsg{Type: tea.KeyDown})
-	p, picked, _ = p.Update(tea.KeyMsg{Type: tea.KeySpace})
+	p, _, _ = p.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	p, picked, _ = p.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	if !picked || p.Value() != "none" {
 		t.Fatalf("after Down+Space: picked=%v val=%q", picked, p.Value())
 	}
 
 	// Quick numeric keys 1, 2, 3 select directly.
-	p, picked, _ = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	p, picked, _ = p.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
 	if !picked || p.Value() != "outbound" || p.Cursor() != 0 {
 		t.Fatalf("after '1': picked=%v val=%q cursor=%d", picked, p.Value(), p.Cursor())
 	}
-	p, picked, _ = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	p, picked, _ = p.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
 	if !picked || p.Value() != "none" || p.Cursor() != 2 {
 		t.Fatalf("after '3': picked=%v val=%q cursor=%d", picked, p.Value(), p.Cursor())
 	}
 
 	// 'm' cycles to outbound when at none.
-	p, picked, _ = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
+	p, picked, _ = p.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
 	if !picked || p.Value() != "outbound" {
 		t.Fatalf("after 'm': picked=%v val=%q", picked, p.Value())
 	}
@@ -93,11 +91,10 @@ func TestNetworkModePicker_ModesNavigationSelectionAndMouse(t *testing.T) {
 	if z == nil || z.IsZero() {
 		t.Fatal("expected non-zero bubblezone for netmode-none")
 	}
-	p, picked, _ = p.Update(tea.MouseMsg{
+	p, picked, _ = p.Update(tea.MouseClickMsg{
 		X:      z.StartX + 1,
 		Y:      z.StartY,
-		Button: tea.MouseButtonLeft,
-		Action: tea.MouseActionPress,
+		Button: tea.MouseLeft,
 	})
 	if !picked || p.Value() != "none" || p.Cursor() != 2 {
 		t.Fatalf("after mouse click on netmode-none: picked=%v val=%q cursor=%d", picked, p.Value(), p.Cursor())
@@ -105,19 +102,17 @@ func TestNetworkModePicker_ModesNavigationSelectionAndMouse(t *testing.T) {
 
 	// Unfocused ignores keys and hides cursor, but mouse click re-focuses and selects.
 	p.SetFocused(false)
-	if strings.Contains(p.View(84), "> ") {
+	if strings.Contains(stripANSI(p.View(84)), "> ") {
 		t.Fatalf("unfocused picker should hide cursor:\n%s", p.View(84))
 	}
-	p, picked, _ = p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	p, picked, _ = p.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
 	if picked || p.Value() != "none" {
 		t.Fatalf("unfocused picker should ignore keys: picked=%v val=%q", picked, p.Value())
 	}
 
 	// Color mode ANSI balance and narrow width safety.
-	var buf bytes.Buffer
 	noColor := false
-	colorTh := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, Output: &buf})
-	colorTh.Renderer.SetColorProfile(termenv.TrueColor)
+	colorTh := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
 	p.SetTheme(colorTh)
 	p.SetFocused(true)
 	narrow := p.View(36)

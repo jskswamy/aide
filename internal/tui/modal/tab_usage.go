@@ -13,9 +13,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/diag"
 	"github.com/jskswamy/aide/internal/homepath"
@@ -156,7 +156,7 @@ func NewUsageModel(draft *DraftState, deps UsageDeps, theme tui.Theme) UsageMode
 		StatSnapshot:    deps.StatSnapshot,
 	})
 
-	vp := viewport.New(60, 12)
+	vp := viewport.New(viewport.WithWidth(60), viewport.WithHeight(12))
 	theme.ApplyViewportStyles(&vp)
 	m := UsageModel{
 		draft:          draft,
@@ -274,8 +274,8 @@ func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 		m.sized = true
 		maxW := max(msg.Width, 20)
 		maxH := max(msg.Height, 4)
-		m.viewport.Width = maxW
-		m.viewport.Height = max(maxH-3, 1)
+		m.viewport.SetWidth(maxW)
+		m.viewport.SetHeight(max(maxH-3, 1))
 		m.scrollBy(0)
 		var cmd tea.Cmd
 		inner := tea.WindowSizeMsg{Width: maxW, Height: max(maxH-1, 6)}
@@ -289,7 +289,7 @@ func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 		m.scrollBy(0)
 		return m, nil
 
-	case tea.MouseMsg:
+	case tea.MouseClickMsg:
 		if idx, ok := tui.ClickedSectionPill(m.zonePrefix, 2, msg); ok {
 			m.subMode = UsageSubMode(idx)
 			m.scrollOffset = 0
@@ -300,18 +300,26 @@ func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 			m.usageView, cmd = m.usageView.Update(msg)
 			return m, cmd
 		}
+		return m, nil
+
+	case tea.MouseWheelMsg:
+		if m.subMode == UsageSubUsage {
+			var cmd tea.Cmd
+			m.usageView, cmd = m.usageView.Update(msg)
+			return m, cmd
+		}
 		switch msg.Button {
-		case tea.MouseButtonWheelUp:
+		case tea.MouseWheelUp:
 			m.scrollBy(-1)
-		case tea.MouseButtonWheelDown:
+		case tea.MouseWheelDown:
 			m.scrollBy(1)
 		default:
 		}
 		return m, nil
 
-	case tea.KeyMsg:
-		if msg.Type == tea.KeyRunes && !m.IsCapturingInput() {
-			switch string(msg.Runes) {
+	case tea.KeyPressMsg:
+		if !m.IsCapturingInput() {
+			switch msg.String() {
 			case "D":
 				if m.subMode == UsageSubUsage {
 					m.subMode = UsageSubDiagnostics
@@ -345,30 +353,20 @@ func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 	return m, nil
 }
 
-func (m UsageModel) handleDiagnosticsKey(msg tea.KeyMsg) (UsageModel, tea.Cmd) {
-	switch msg.Type {
-	case tea.KeyUp:
+func (m UsageModel) handleDiagnosticsKey(msg tea.KeyPressMsg) (UsageModel, tea.Cmd) {
+	switch msg.String() {
+	case "up", "k":
 		m.scrollBy(-1)
 		return m, nil
-	case tea.KeyPgUp:
+	case "pgup":
 		m.scrollBy(-m.pageStep())
 		return m, nil
-	case tea.KeyDown:
+	case "down", "j":
 		m.scrollBy(1)
 		return m, nil
-	case tea.KeyPgDown:
+	case "pgdown":
 		m.scrollBy(m.pageStep())
 		return m, nil
-	case tea.KeyRunes:
-		switch string(msg.Runes) {
-		case "j":
-			m.scrollBy(1)
-			return m, nil
-		case "k":
-			m.scrollBy(-1)
-			return m, nil
-		}
-	default:
 	}
 	return m, nil
 }
@@ -427,7 +425,7 @@ func resolveRenderDimensions(lastRenderSize *atomic.Uint64, sized bool, vpW, vpH
 }
 
 func (m UsageModel) renderDimensions() (int, int) {
-	return resolveRenderDimensions(m.lastRenderSize, m.sized, m.viewport.Width, m.viewport.Height)
+	return resolveRenderDimensions(m.lastRenderSize, m.sized, m.viewport.Width(), m.viewport.Height())
 }
 
 func (m UsageModel) pageStep() int {
@@ -444,8 +442,8 @@ func (m *UsageModel) scrollBy(delta int) {
 	maxOffset := max(len(rendered)-h, 0)
 	cur := min(max(m.scrollOffset, 0), maxOffset)
 	m.scrollOffset = min(max(cur+delta, 0), maxOffset)
-	m.viewport.Width = w
-	m.viewport.Height = h
+	m.viewport.SetWidth(w)
+	m.viewport.SetHeight(h)
 	m.viewport.SetContent(strings.Join(rendered, "\n"))
 	m.viewport.SetYOffset(m.scrollOffset)
 }
@@ -492,8 +490,8 @@ func (m UsageModel) View(width, height int) string {
 	maxOffset := len(rendered) - bodyH
 	offset := min(max(m.scrollOffset, 0), maxOffset)
 	vp := m.viewport
-	vp.Width = maxW
-	vp.Height = bodyH
+	vp.SetWidth(maxW)
+	vp.SetHeight(bodyH)
 	vp.SetContent(strings.Join(rendered, "\n"))
 	vp.SetYOffset(offset)
 	return subBar + "\n" + vp.View() + "\n" + footer

@@ -1,15 +1,13 @@
 package tui_test
 
 import (
-	"bytes"
 	"errors"
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/tui"
-	"github.com/muesli/termenv"
 )
 
 func TestTabBarNavigationAndNarrowWidth(t *testing.T) {
@@ -75,33 +73,43 @@ func TestFilterListFilteringNavigationAndToggle(t *testing.T) {
 	})
 	fl.SetSize(40, 2)
 
+	// Toggle unlocked item with Space (on -> off).
+	fl, toggled, _ := fl.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if toggled == nil || toggled.ID != "ssh" || !toggled.Selected {
+		t.Fatalf("expected ssh toggled on via Space, got %+v", toggled)
+	}
+	fl, toggled, _ = fl.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if toggled == nil || toggled.ID != "ssh" || toggled.Selected {
+		t.Fatalf("expected ssh toggled off via Space, got %+v", toggled)
+	}
+
 	// Move down to locked item and try toggling (must stay selected).
-	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	fl, toggled, _ := fl.Update(tea.KeyMsg{Type: tea.KeySpace})
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	fl, toggled, _ = fl.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	if toggled == nil || !toggled.Selected {
 		t.Fatalf("expected locked item to remain selected, got %+v", toggled)
 	}
 
-	// Move down to k8s and toggle it.
-	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyDown})
-	fl, toggled, _ = fl.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	// Move down to k8s and toggle it with Enter.
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	fl, toggled, _ = fl.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if toggled == nil || toggled.ID != "k8s" || !toggled.Selected {
 		t.Fatalf("expected k8s toggled on, got %+v", toggled)
 	}
 
 	// Filter with '/' for 'ssh'.
-	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	if !fl.IsFiltering() {
 		t.Fatal("expected IsFiltering() == true after '/'")
 	}
 	for _, r := range "ssh" {
-		fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		fl, _, _ = fl.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
 	if fl.FilterValue() != "ssh" || len(fl.FilteredItems()) != 1 {
 		t.Fatalf("filtered=%v filter=%q", fl.FilteredItems(), fl.FilterValue())
 	}
-	// Confirm filter with Enter, then Esc clears on next '/' + Esc.
-	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	// Confirm filter with Enter, then ClearFilter restores all items.
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if fl.IsFiltering() {
 		t.Fatal("expected filtering=false after Enter")
 	}
@@ -112,6 +120,15 @@ func TestFilterListFilteringNavigationAndToggle(t *testing.T) {
 	if len(fl.FilteredItems()) != 3 {
 		t.Fatalf("expected 3 items after ClearFilter, got %d", len(fl.FilteredItems()))
 	}
+
+	// Paste while filtering re-filters and clamps cursor.
+	fl.SetCursor(2)
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	fl, _, _ = fl.Update(tea.PasteMsg{Content: "k8s"})
+	if fl.FilterValue() != "k8s" || len(fl.FilteredItems()) != 1 || fl.Cursor() != 0 {
+		t.Fatalf("after paste filter=%q len=%d cursor=%d, want k8s/1/0", fl.FilterValue(), len(fl.FilteredItems()), fl.Cursor())
+	}
+	fl.ClearFilter()
 
 	fl.SetSize(30, 1)
 	fl.SetCursor(2)
@@ -135,7 +152,7 @@ func TestFilterListAndKeyValueExitOnCtrlCArrowsAndMouse(t *testing.T) {
 	fl.SetSize(80, 5)
 
 	// Enter filtering mode: hint visible in View().
-	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	if !fl.IsFiltering() {
 		t.Fatal("expected filtering=true")
 	}
@@ -144,29 +161,29 @@ func TestFilterListAndKeyValueExitOnCtrlCArrowsAndMouse(t *testing.T) {
 	}
 
 	// Down arrow exits filtering and moves cursor.
-	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyDown})
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if fl.IsFiltering() || fl.Cursor() != 1 {
 		t.Fatalf("after Down: filtering=%v cursor=%d, want false/1", fl.IsFiltering(), fl.Cursor())
 	}
 
 	// Up arrow while filtering exits filtering and moves cursor up.
-	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
-	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyUp})
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if fl.IsFiltering() || fl.Cursor() != 0 {
 		t.Fatalf("after Up: filtering=%v cursor=%d, want false/0", fl.IsFiltering(), fl.Cursor())
 	}
 
 	// Ctrl+C while filtering clears filter and exits filtering.
-	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
-	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
-	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if fl.IsFiltering() || fl.FilterValue() != "" || len(fl.FilteredItems()) != 3 {
 		t.Fatalf("after Ctrl+C: filtering=%v val=%q len=%d", fl.IsFiltering(), fl.FilterValue(), len(fl.FilteredItems()))
 	}
 
 	// Mouse wheel while filtering exits filtering and moves cursor.
-	fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
-	fl, _, _ = fl.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	fl, _, _ = fl.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
 	if fl.IsFiltering() || fl.Cursor() != 1 {
 		t.Fatalf("after wheel while filtering: filtering=%v cursor=%d, want false/1", fl.IsFiltering(), fl.Cursor())
 	}
@@ -174,7 +191,7 @@ func TestFilterListAndKeyValueExitOnCtrlCArrowsAndMouse(t *testing.T) {
 	// KeyValueInput cancels on Ctrl+C.
 	kv := tui.NewKeyValueInput(th)
 	kv.FocusSingle("Val: ", "x")
-	kv, sub, _ := kv.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	kv, sub, _ := kv.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if !sub.Cancelled || kv.Focused() {
 		t.Fatalf("KeyValueInput Ctrl+C: sub=%+v focused=%v, want Cancelled=true focused=false", sub, kv.Focused())
 	}
@@ -191,11 +208,11 @@ func TestSelectorCycling(t *testing.T) {
 	if sel.Selected().Value != "session" {
 		t.Fatalf("initial = %q", sel.Selected().Value)
 	}
-	sel, changed := sel.Update(tea.KeyMsg{Type: tea.KeyRight})
+	sel, changed := sel.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	if !changed || sel.Selected().Value != "project" {
 		t.Fatalf("after Right = %q (changed=%v)", sel.Selected().Value, changed)
 	}
-	sel, changed = sel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	sel, changed = sel.Update(tea.KeyPressMsg{Code: 'h', Text: "h"})
 	if !changed || sel.Selected().Value != "session" {
 		t.Fatalf("after h = %q (changed=%v)", sel.Selected().Value, changed)
 	}
@@ -230,9 +247,9 @@ func TestKeyValueInputSingleAndPairValidation(t *testing.T) {
 		t.Fatal("expected IsCapturing() == true")
 	}
 	for _, r := range "bad" {
-		kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		kv, _, _ = kv.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	kv, sub, _ := kv.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	kv, sub, _ := kv.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if sub.Submitted || kv.Error() != "invalid value" || !kv.Focused() {
 		t.Fatalf("expected validation error keeping focus, sub=%+v err=%q", sub, kv.Error())
 	}
@@ -240,7 +257,7 @@ func TestKeyValueInputSingleAndPairValidation(t *testing.T) {
 		t.Fatalf("expected inline error in View: %q", out)
 	}
 
-	kv, sub, _ = kv.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	kv, sub, _ = kv.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if !sub.Cancelled || kv.Focused() {
 		t.Fatalf("expected cancel on Esc, sub=%+v focused=%v", sub, kv.Focused())
 	}
@@ -248,13 +265,13 @@ func TestKeyValueInputSingleAndPairValidation(t *testing.T) {
 	kv.Validate = nil
 	kv.FocusPair("Key: ", "FOO", "Val: ", "bar")
 	for _, r := range "MY_VAR" {
-		kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		kv, _, _ = kv.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyTab})
+	kv, _, _ = kv.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	for _, r := range "123" {
-		kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		kv, _, _ = kv.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	kv, sub, _ = kv.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	kv, sub, _ = kv.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !sub.Submitted || sub.Key != "MY_VAR" || sub.Value != "123" {
 		t.Fatalf("expected pair submit MY_VAR=123, got %+v", sub)
 	}
@@ -333,14 +350,12 @@ func assertBalancedANSI(t *testing.T, label, s string) {
 
 func TestTruncateAndKeyValueInputColorModeANSI(t *testing.T) {
 	t.Parallel()
-	var buf bytes.Buffer
 	noColor := false
-	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, Output: &buf})
-	th.Renderer.SetColorProfile(termenv.TrueColor)
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
 
 	styled := th.Header.Render("This is a very long colored header string that exceeds width")
 	if !strings.Contains(styled, "\x1b[") {
-		t.Fatalf("expected ANSI sequences in TrueColor render, got %q", styled)
+		t.Fatalf("expected ANSI sequences in color render, got %q", styled)
 	}
 	for _, w := range []int{3, 10, 20, 40} {
 		tr := tui.Truncate(styled, w)
@@ -354,11 +369,11 @@ func TestTruncateAndKeyValueInputColorModeANSI(t *testing.T) {
 	kv.SetWidth(30)
 	kv.FocusPair("Env var: ", "FOO", "Value: ", "bar")
 	for _, r := range "VERY_LONG_ENVIRONMENT_VARIABLE_NAME_FOR_COLOR_TEST" {
-		kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		kv, _, _ = kv.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyTab})
+	kv, _, _ = kv.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	for _, r := range "very_long_value_string_that_must_truncate_cleanly" {
-		kv, _, _ = kv.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		kv, _, _ = kv.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
 	for _, w := range []int{20, 30, 40} {
 		out := kv.View(w)
@@ -368,10 +383,8 @@ func TestTruncateAndKeyValueInputColorModeANSI(t *testing.T) {
 
 func TestTabBar80ColPreservesLabels(t *testing.T) {
 	t.Parallel()
-	var buf bytes.Buffer
 	noColor := false
-	prof := termenv.ANSI
-	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, Output: &buf, ColorProfile: &prof})
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
 	tabs := []tui.TabItem{
 		{ID: "home", Label: "Home", Shortcut: "0"},
 		{ID: "onboarding", Label: "Onboarding", Shortcut: "1"},
@@ -420,13 +433,11 @@ func TestTabBar80ColPreservesLabels(t *testing.T) {
 
 func TestDesignSystemHelpersAndMultiSegmentWidgets(t *testing.T) {
 	t.Parallel()
-	var buf bytes.Buffer
 	noColor := false
-	prof := termenv.ANSI
-	thColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor, Output: &buf, ColorProfile: &prof})
+	thColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
 
 	noColorTrue := true
-	thNoColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorTrue, Output: &buf})
+	thNoColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorTrue})
 
 	// RenderDivider
 	div := tui.RenderDivider(thColor, 20)
@@ -513,10 +524,8 @@ func TestFilterListNonSelectableHeadersAndBadgeAlignment(t *testing.T) {
 		{ID: "c", Prefix: "   └─ ", Title: "id_ed25519", Badge: "LOCKED never_allow", Locked: true},
 	}
 
-	var buf bytes.Buffer
 	noColorFalse := false
-	prof := termenv.TrueColor
-	thColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse, Output: &buf, ColorProfile: &prof})
+	thColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse})
 	noColorTrue := true
 	thNoColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorTrue})
 
@@ -538,17 +547,17 @@ func TestFilterListNonSelectableHeadersAndBadgeAlignment(t *testing.T) {
 		}
 
 		// Moving down skips header "hdr-ssh" (4) to land on "c" (5).
-		fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyDown})
+		fl, _, _ = fl.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 		if sel, _ := fl.SelectedItem(); sel.ID != "b" {
 			t.Fatalf("%s: after 1st Down = %q, want b", tc.name, sel.ID)
 		}
-		fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyDown})
+		fl, _, _ = fl.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 		if sel, _ := fl.SelectedItem(); sel.ID != "c" || fl.Cursor() != 5 {
 			t.Fatalf("%s: after 2nd Down = %q (cursor=%d), want c (5)", tc.name, sel.ID, fl.Cursor())
 		}
 
 		// Moving up skips header "hdr-ssh" back to "b".
-		fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyUp})
+		fl, _, _ = fl.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 		if sel, _ := fl.SelectedItem(); sel.ID != "b" {
 			t.Fatalf("%s: after Up = %q, want b", tc.name, sel.ID)
 		}
@@ -562,7 +571,7 @@ func TestFilterListNonSelectableHeadersAndBadgeAlignment(t *testing.T) {
 		}
 
 		// g jumps back to first selectable ("a") and keeps root header "~" visible at top.
-		fl, _, _ = fl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
+		fl, _, _ = fl.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
 		if sel, _ := fl.SelectedItem(); sel.ID != "a" {
 			t.Fatalf("%s: after g = %q, want a", tc.name, sel.ID)
 		}

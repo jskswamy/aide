@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/usage"
-	zone "github.com/lrstanley/bubblezone"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 // View renders the usage dashboard safely within width x height.
@@ -61,8 +61,8 @@ func (m Model) View(width, height int) string {
 	offset := min(max(m.scrollOffset, 0), maxOffset)
 
 	vp := m.viewport
-	vp.Width = maxW
-	vp.Height = vpH
+	vp.SetWidth(maxW)
+	vp.SetHeight(vpH)
 	vp.SetContent(strings.Join(bodyLines, "\n"))
 	vp.SetYOffset(offset)
 	lines = append(lines, vp.View())

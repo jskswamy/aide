@@ -12,15 +12,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/tui"
-	zone "github.com/lrstanley/bubblezone"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 var provZoneSeq uint64
@@ -271,9 +271,11 @@ func (m ProvisionModel) Update(msg tea.Msg) (ProvisionModel, tea.Cmd) {
 			m.focus = provFocusPane(idx)
 			return m, nil
 		}
+		mc, isLeftClick := mm.(tea.MouseClickMsg)
+		isLeftClick = isLeftClick && mc.Button == tea.MouseLeft
 		if zone.DefaultManager != nil && m.zonePrefix != "" {
 			if zone.Get(m.zonePrefix + "sync").InBounds(mm) {
-				if mm.Button == tea.MouseButtonLeft && mm.Action == tea.MouseActionPress {
+				if isLeftClick {
 					m.focus = provPaneSync
 				}
 				var cmd tea.Cmd
@@ -281,7 +283,7 @@ func (m ProvisionModel) Update(msg tea.Msg) (ProvisionModel, tea.Cmd) {
 				return m, cmd
 			}
 			if zone.Get(m.zonePrefix + "doc").InBounds(mm) {
-				if mm.Button == tea.MouseButtonLeft && mm.Action == tea.MouseActionPress {
+				if isLeftClick {
 					m.focus = provPaneDoctor
 				}
 				var cmd tea.Cmd
@@ -299,8 +301,13 @@ func (m ProvisionModel) Update(msg tea.Msg) (ProvisionModel, tea.Cmd) {
 		return m, cmd
 	}
 
-	km, ok := msg.(tea.KeyMsg)
+	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
+		if m.findingList.IsFiltering() {
+			var cmd tea.Cmd
+			m.findingList, _, cmd = m.findingList.Update(msg)
+			return m, cmd
+		}
 		return m, nil
 	}
 
@@ -309,7 +316,8 @@ func (m ProvisionModel) Update(msg tea.Msg) (ProvisionModel, tea.Cmd) {
 	}
 
 	if !m.findingList.IsFiltering() {
-		if m.focus == provPaneSync && (km.Type == tea.KeyLeft || km.Type == tea.KeyRight) {
+		ks := km.String()
+		if m.focus == provPaneSync && (ks == "left" || ks == "right") {
 			var changed bool
 			m.profileSel, changed = m.profileSel.Update(km)
 			if changed {
@@ -317,49 +325,47 @@ func (m ProvisionModel) Update(msg tea.Msg) (ProvisionModel, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if m.focus == provPaneDoctor && (km.Type == tea.KeyLeft || km.Type == tea.KeyRight) {
+		if m.focus == provPaneDoctor && (ks == "left" || ks == "right") {
 			m.focus = provPaneSync
 			return m, nil
 		}
-		if km.Type == tea.KeyRunes {
-			switch string(km.Runes) {
-			case "[", "]":
-				m.focus = (m.focus + 1) % 2
-				return m, nil
-			case "h", "l":
-				if m.focus == provPaneDoctor {
-					m.focus = provPaneSync
-					return m, nil
-				}
-			case "s":
+		switch ks {
+		case "[", "]":
+			m.focus = (m.focus + 1) % 2
+			return m, nil
+		case "h", "l":
+			if m.focus == provPaneDoctor {
 				m.focus = provPaneSync
 				return m, nil
-			case "d":
-				m.focus = provPaneDoctor
-				return m, nil
-			case "p":
-				return m, m.loadPlanCmd()
-			case "f":
-				m.forceSecrets = !m.forceSecrets
-				return m, m.loadPlanCmd()
-			case "a":
-				if len(m.snap.Plan.Ops) == 0 || !m.snap.Plan.HasMutations() {
-					m.infoMsg = "No mutating sync operations to apply"
-					return m, nil
-				}
-				if m.snap.RequiresTTY {
-					m.errMsg = fmt.Sprintf("agent %q plugin install requires TTY; run 'aide sync' from shell", m.snap.AgentName)
-					return m, nil
-				}
-				m.confirmKind = provConfirmApplySync
-				return m, nil
-			case "r":
-				return m, m.loadDoctorCmd()
-			case "x":
-				return m.promptSingleFix()
-			case "X":
-				return m.promptAllFixes()
 			}
+		case "s":
+			m.focus = provPaneSync
+			return m, nil
+		case "d":
+			m.focus = provPaneDoctor
+			return m, nil
+		case "p":
+			return m, m.loadPlanCmd()
+		case "f":
+			m.forceSecrets = !m.forceSecrets
+			return m, m.loadPlanCmd()
+		case "a":
+			if len(m.snap.Plan.Ops) == 0 || !m.snap.Plan.HasMutations() {
+				m.infoMsg = "No mutating sync operations to apply"
+				return m, nil
+			}
+			if m.snap.RequiresTTY {
+				m.errMsg = fmt.Sprintf("agent %q plugin install requires TTY; run 'aide sync' from shell", m.snap.AgentName)
+				return m, nil
+			}
+			m.confirmKind = provConfirmApplySync
+			return m, nil
+		case "r":
+			return m, m.loadDoctorCmd()
+		case "x":
+			return m.promptSingleFix()
+		case "X":
+			return m.promptAllFixes()
 		}
 	}
 
@@ -417,32 +423,35 @@ func (m ProvisionModel) promptAllFixes() (ProvisionModel, tea.Cmd) {
 	return m, nil
 }
 
-func (m ProvisionModel) updateConfirm(km tea.KeyMsg) (ProvisionModel, tea.Cmd) {
-	switch km.Type {
-	case tea.KeyEsc:
+func (m ProvisionModel) updateConfirm(km tea.KeyPressMsg) (ProvisionModel, tea.Cmd) {
+	switch ks := km.String(); ks {
+	case "esc":
 		m.confirmKind = provConfirmNone
 		m.fixQueue = nil
 		m.confirmIdx = 0
 		return m, nil
-	case tea.KeyUp, tea.KeyDown, tea.KeyPgUp, tea.KeyPgDown:
+	case "up", "down", "pgup", "pgdown":
 		if m.confirmKind == provConfirmApplySync {
 			var cmd tea.Cmd
 			m.diffView, cmd = m.diffView.Update(km)
 			return m, cmd
 		}
-	case tea.KeyRunes:
-		ans := strings.ToLower(string(km.Runes))
+	default:
+		ans := strings.ToLower(ks)
 		if m.confirmKind == provConfirmApplySync && (ans == "j" || ans == "k") {
-			keyType := tea.KeyDown
+			code := tea.KeyDown
 			if ans == "k" {
-				keyType = tea.KeyUp
+				code = tea.KeyUp
 			}
 			var cmd tea.Cmd
-			m.diffView, cmd = m.diffView.Update(tea.KeyMsg{Type: keyType})
+			m.diffView, cmd = m.diffView.Update(tea.KeyPressMsg{Code: code})
 			return m, cmd
 		}
 		switch m.confirmKind {
 		case provConfirmApplySync:
+			if len([]rune(ks)) != 1 {
+				return m, nil
+			}
 			m.confirmKind = provConfirmNone
 			if ans == "y" {
 				m.syncLoading = true
@@ -519,7 +528,6 @@ func (m ProvisionModel) updateConfirm(km tea.KeyMsg) (ProvisionModel, tea.Cmd) {
 			}
 		case provConfirmNone:
 		}
-	default:
 	}
 	return m, nil
 }

@@ -4,12 +4,14 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/usage"
 	zone "github.com/lrstanley/bubblezone"
@@ -701,6 +703,18 @@ func (m Model) renderBreakdown(rep usage.Report, maxW int) []string {
 	return lines
 }
 
+const ungroupedFolderLabel = "(other / no folder)"
+
+type sessionGroup struct {
+	Folder      string
+	DisplayPath string
+	TotalCost   float64
+	TotalTokens int64
+	LastActive  time.Time
+	HasActive   bool
+	Sessions    []usage.Session
+}
+
 func (m Model) renderSessions(maxW int) []string {
 	sortLabel := "Cost"
 	switch m.sessionSort {
@@ -720,58 +734,80 @@ func (m Model) renderSessions(maxW int) []string {
 		lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate("  Filter: "+m.filterQuery+" (Esc:clear)", maxW)))
 	}
 
-	sess := m.filteredSortedSessions()
-	if len(sess) == 0 {
+	groups := m.groupedSessions()
+	if len(groups) == 0 {
 		return append(lines, m.theme.Muted.Render("  (no matching sessions)"))
 	}
-	idW := 22
-	if maxW < 78 {
-		idW = 18
+
+	compactTime := maxW < 84
+	timeW := 16
+	if compactTime {
+		timeW = 11
 	}
-	lines = append(lines, m.theme.Title.Render(tui.Truncate(fmt.Sprintf("  %-*s  %-11s  %9s  %7s  %s", idW, "SESSION", "AGENT", "COST", "TOKENS", "LAST ACTIVITY"), maxW)))
-	for i, s := range sess {
-		cursor := "  "
-		if i == m.sessionCursor {
-			cursor = "> "
+	// Fixed width: 4 (indent/cursor) + 2 + 11 (agent) + 2 + 9 (cost) + 2 + 7 (tokens) + 2 + timeW.
+	nameW := max(maxW-(39+timeW), 14)
+
+	lines = append(lines, m.theme.Title.Render(tui.Truncate(fmt.Sprintf("    %-*s  %-11s  %9s  %7s  %s", nameW, "SESSION", "AGENT", "COST", "TOKENS", "LAST ACTIVITY"), maxW)))
+
+	idx := 0
+	for _, g := range groups {
+		countLabel := fmt.Sprintf("(%d sessions)", len(g.Sessions))
+		if len(g.Sessions) == 1 {
+			countLabel = "(1 session)"
 		}
-		row := fmt.Sprintf("%s%-*s  %-11s  %9s  %7s  %s",
-			cursor,
-			idW,
-			tui.Truncate(s.SessionID, idW),
-			tui.Truncate(s.Agent, 11),
-			FormatUSD(s.TotalCostUSD),
-			CompactTokens(s.TotalTokens),
-			formatActivityTime(s.LastActivity, maxW < 84),
-		)
-		if i == m.sessionCursor {
-			lines = append(lines, m.theme.Cursor.Render(tui.Truncate(row, maxW)))
-		} else {
-			lines = append(lines, m.theme.Text.Render(tui.Truncate(row, maxW)))
-		}
-		if s.SessionID == m.expandedSessionID {
-			if s.Project != "" {
-				lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Project: "+s.Project, maxW)))
+		right := fmt.Sprintf("%9s  %7s  %s", FormatUSD(g.TotalCost), CompactTokens(g.TotalTokens), countLabel)
+		availPath := max(maxW-lipgloss.Width(right)-2, 12)
+		left := tui.Truncate(g.DisplayPath, availPath)
+		gap := max(maxW-lipgloss.Width(left)-lipgloss.Width(right), 1)
+		headerLine := m.theme.Title.Render(left) + strings.Repeat(" ", gap) + m.theme.Muted.Render(right)
+		lines = append(lines, tui.Truncate(headerLine, maxW))
+
+		for _, s := range g.Sessions {
+			prefix := "    "
+			if idx == m.sessionCursor {
+				prefix = "  > "
 			}
-			if len(s.ModelBreakdowns) == 0 {
-				lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Models: "+strings.Join(s.Models, ", "), maxW)))
+			row := fmt.Sprintf("%s%-*s  %-11s  %9s  %7s  %s",
+				prefix,
+				nameW,
+				tui.Truncate(sessionDisplayName(s), nameW),
+				tui.Truncate(s.Agent, 11),
+				FormatUSD(s.TotalCostUSD),
+				CompactTokens(s.TotalTokens),
+				formatActivityTime(s.LastActivity, compactTime),
+			)
+			if idx == m.sessionCursor {
+				lines = append(lines, m.theme.Cursor.Render(tui.Truncate(row, maxW)))
 			} else {
-				for _, mb := range s.ModelBreakdowns {
-					detail := fmt.Sprintf("      - %-20s %8s  in:%s out:%s cache:%s",
-						tui.Truncate(mb.ModelName, 20),
-						FormatUSD(mb.TotalCostUSD),
-						CompactTokens(mb.InputTokens),
-						CompactTokens(mb.OutputTokens),
-						CompactTokens(mb.CacheCreate+mb.CacheRead),
-					)
-					lines = append(lines, m.theme.Muted.Render(tui.Truncate(detail, maxW)))
+				lines = append(lines, m.theme.Text.Render(tui.Truncate(row, maxW)))
+			}
+			if s.SessionID == m.expandedSessionID {
+				if s.Project != "" {
+					lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Folder: "+s.Project, maxW)))
+				}
+				lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Session ID: "+s.SessionID, maxW)))
+				if len(s.ModelBreakdowns) == 0 {
+					lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Models: "+strings.Join(s.Models, ", "), maxW)))
+				} else {
+					for _, mb := range s.ModelBreakdowns {
+						detail := fmt.Sprintf("      - %-20s %8s  in:%s out:%s cache:%s",
+							tui.Truncate(mb.ModelName, 20),
+							FormatUSD(mb.TotalCostUSD),
+							CompactTokens(mb.InputTokens),
+							CompactTokens(mb.OutputTokens),
+							CompactTokens(mb.CacheCreate+mb.CacheRead),
+						)
+						lines = append(lines, m.theme.Muted.Render(tui.Truncate(detail, maxW)))
+					}
 				}
 			}
+			idx++
 		}
 	}
 	return lines
 }
 
-func (m Model) filteredSortedSessions() []usage.Session {
+func (m Model) groupedSessions() []sessionGroup {
 	if m.result.Snapshot == nil {
 		return nil
 	}
@@ -780,26 +816,78 @@ func (m Model) filteredSortedSessions() []usage.Session {
 		return nil
 	}
 	q := strings.ToLower(strings.TrimSpace(m.filterQuery))
-	out := make([]usage.Session, 0, len(all))
+	byFolder := map[string]*sessionGroup{}
 	for _, s := range all {
+		folder := strings.TrimSpace(s.Project)
+		if folder != "" {
+			folder = filepath.Clean(folder)
+		}
+		displayPath := ungroupedFolderLabel
+		if folder != "" {
+			displayPath = homepath.Tilde(folder, m.cfg.HomeDir)
+		}
 		if q != "" {
-			hay := strings.ToLower(s.SessionID + " " + s.Agent + " " + s.Project + " " + strings.Join(s.Models, " "))
+			hay := strings.ToLower(s.SessionID + " " + s.Title + " " + s.Agent + " " + folder + " " + displayPath + " " + strings.Join(s.Models, " "))
 			if !strings.Contains(hay, q) {
 				continue
 			}
 		}
-		out = append(out, s)
+		g := byFolder[folder]
+		if g == nil {
+			g = &sessionGroup{
+				Folder:      folder,
+				DisplayPath: displayPath,
+			}
+			byFolder[folder] = g
+		}
+		g.Sessions = append(g.Sessions, s)
+		g.TotalCost += s.TotalCostUSD
+		g.TotalTokens += s.TotalTokens
+		if ts, ok := parseActivityTime(s.LastActivity); ok && (!g.HasActive || ts.After(g.LastActive)) {
+			g.LastActive = ts
+			g.HasActive = true
+		}
 	}
-	switch m.sessionSort {
+	if len(byFolder) == 0 {
+		return nil
+	}
+
+	groups := make([]sessionGroup, 0, len(byFolder))
+	for _, g := range byFolder {
+		sortSessionsBy(g.Sessions, m.sessionSort)
+		groups = append(groups, *g)
+	}
+	sortSessionGroupsBy(groups, m.sessionSort)
+	return groups
+}
+
+func (m Model) filteredSortedSessions() []usage.Session {
+	groups := m.groupedSessions()
+	if len(groups) == 0 {
+		return nil
+	}
+	total := 0
+	for _, g := range groups {
+		total += len(g.Sessions)
+	}
+	out := make([]usage.Session, 0, total)
+	for _, g := range groups {
+		out = append(out, g.Sessions...)
+	}
+	return out
+}
+
+func sortSessionsBy(sessions []usage.Session, mode SessionSort) {
+	switch mode {
 	case SortByTokens:
-		slices.SortFunc(out, func(a, b usage.Session) int {
+		slices.SortFunc(sessions, func(a, b usage.Session) int {
 			if c := cmp.Compare(b.TotalTokens, a.TotalTokens); c != 0 {
 				return c
 			}
 			return cmp.Compare(a.SessionID, b.SessionID)
 		})
 	case SortByRecent:
-		slices.SortFunc(out, func(a, b usage.Session) int {
+		slices.SortFunc(sessions, func(a, b usage.Session) int {
 			ta, oka := parseActivityTime(a.LastActivity)
 			tb, okb := parseActivityTime(b.LastActivity)
 			if oka && okb && !ta.Equal(tb) {
@@ -817,14 +905,110 @@ func (m Model) filteredSortedSessions() []usage.Session {
 			return cmp.Compare(b.LastActivity, a.LastActivity)
 		})
 	default:
-		slices.SortFunc(out, func(a, b usage.Session) int {
+		slices.SortFunc(sessions, func(a, b usage.Session) int {
 			if c := cmp.Compare(b.TotalCostUSD, a.TotalCostUSD); c != 0 {
 				return c
 			}
 			return cmp.Compare(a.SessionID, b.SessionID)
 		})
 	}
-	return out
+}
+
+func sortSessionGroupsBy(groups []sessionGroup, mode SessionSort) {
+	tiebreak := func(a, b sessionGroup) int {
+		// Keep "(other / no folder)" after named folders on ties.
+		if (a.Folder == "") != (b.Folder == "") {
+			if a.Folder == "" {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(a.DisplayPath, b.DisplayPath)
+	}
+	switch mode {
+	case SortByTokens:
+		slices.SortFunc(groups, func(a, b sessionGroup) int {
+			if c := cmp.Compare(b.TotalTokens, a.TotalTokens); c != 0 {
+				return c
+			}
+			return tiebreak(a, b)
+		})
+	case SortByRecent:
+		slices.SortFunc(groups, func(a, b sessionGroup) int {
+			if a.HasActive && b.HasActive && !a.LastActive.Equal(b.LastActive) {
+				if b.LastActive.After(a.LastActive) {
+					return 1
+				}
+				return -1
+			}
+			if a.HasActive != b.HasActive {
+				if a.HasActive {
+					return -1
+				}
+				return 1
+			}
+			if c := cmp.Compare(b.TotalCost, a.TotalCost); c != 0 {
+				return c
+			}
+			return tiebreak(a, b)
+		})
+	default:
+		slices.SortFunc(groups, func(a, b sessionGroup) int {
+			if c := cmp.Compare(b.TotalCost, a.TotalCost); c != 0 {
+				return c
+			}
+			return tiebreak(a, b)
+		})
+	}
+}
+
+func sessionDisplayName(s usage.Session) string {
+	if title := strings.TrimSpace(s.Title); title != "" {
+		return title
+	}
+	shortID := shortSessionID(s.SessionID)
+	if top := topSessionModel(s); top != "" {
+		if shortID != "" {
+			return top + " · " + shortID
+		}
+		return top
+	}
+	if ag := strings.TrimSpace(s.Agent); ag != "" {
+		if shortID != "" {
+			return ag + " · " + shortID
+		}
+		return ag
+	}
+	return s.SessionID
+}
+
+func shortSessionID(id string) string {
+	id = strings.TrimSpace(id)
+	runes := []rune(id)
+	if len(runes) <= 8 {
+		return id
+	}
+	return string(runes[:8])
+}
+
+func topSessionModel(s usage.Session) string {
+	bestName := ""
+	bestCost := -1.0
+	for _, mb := range s.ModelBreakdowns {
+		if mb.ModelName != "" && mb.TotalCostUSD > bestCost {
+			bestCost = mb.TotalCostUSD
+			bestName = mb.ModelName
+		}
+	}
+	if bestName != "" {
+		return bestName
+	}
+	for _, m := range s.Models {
+		if m != "" {
+			return m
+		}
+	}
+	return ""
 }
 
 func parseActivityTime(raw string) (time.Time, bool) {

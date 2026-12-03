@@ -996,12 +996,13 @@ func (m Model) moveCursor(delta int) Model {
 
 func (m *Model) ensureSessionCursorVisible() {
 	w, vpH := m.renderBodySize()
-	sess := m.filteredSortedSessions()
-	if len(sess) == 0 {
+	groups := m.groupedSessions()
+	if len(groups) == 0 {
 		m.scrollOffset = 0
 		return
 	}
-	// Compute exact body line index of the selected session row and its drawer.
+	// Compute exact body line index of the selected session row and its drawer,
+	// accounting for non-selectable folder headers.
 	lineIdx := 0
 	if m.result.Snapshot != nil {
 		lineIdx += len(m.result.Snapshot.Report.Warnings)
@@ -1013,24 +1014,39 @@ func (m *Model) ensureSessionCursorVisible() {
 	lineIdx++ // column header line
 
 	rowStart, rowEnd := lineIdx, lineIdx
-	for i, s := range sess {
-		extra := 0
-		if s.SessionID == m.expandedSessionID {
-			if s.Project != "" {
-				extra++
+	idx := 0
+	found := false
+	for _, g := range groups {
+		groupHeaderLine := lineIdx
+		lineIdx++ // folder header row
+		for j, s := range g.Sessions {
+			extra := 0
+			if s.SessionID == m.expandedSessionID {
+				if s.Project != "" {
+					extra++ // Folder:
+				}
+				extra++ // Session ID:
+				if len(s.ModelBreakdowns) == 0 {
+					extra++
+				} else {
+					extra += len(s.ModelBreakdowns)
+				}
 			}
-			if len(s.ModelBreakdowns) == 0 {
-				extra++
-			} else {
-				extra += len(s.ModelBreakdowns)
+			if idx == m.sessionCursor {
+				rowStart = lineIdx
+				if j == 0 {
+					rowStart = groupHeaderLine
+				}
+				rowEnd = lineIdx + extra
+				found = true
+				break
 			}
+			lineIdx += 1 + extra
+			idx++
 		}
-		if i == m.sessionCursor {
-			rowStart = lineIdx
-			rowEnd = lineIdx + extra
+		if found {
 			break
 		}
-		lineIdx += 1 + extra
 	}
 
 	total := len(m.buildBodyLines(w))
@@ -1110,8 +1126,8 @@ func (m *Model) applyResult(res usage.CacheResult) {
 		}
 		if found >= 0 {
 			m.sessionCursor = found
-			if m.view == ViewSessions && found != prevCursor {
-				m.scrollOffset = max(m.scrollOffset+(found-prevCursor), 0)
+			if m.view == ViewSessions {
+				m.ensureSessionCursorVisible()
 			}
 		} else {
 			m.sessionCursor = min(max(prevCursor, 0), len(sess)-1)

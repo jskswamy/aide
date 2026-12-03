@@ -380,8 +380,8 @@ func TestUXPolish_ScrollingFormatUSDNonZeroBarsAndCompactKPIs(t *testing.T) {
 		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
 	}
 	after := m.View(80, 20)
-	if !strings.Contains(after, "> sess-22") {
-		t.Fatalf("expected scrolling to keep cursor '> sess-22' visible:\n%s", after)
+	if !strings.Contains(after, "> antigravity · sess-22") {
+		t.Fatalf("expected scrolling to keep cursor '> antigravity · sess-22' visible:\n%s", after)
 	}
 	if strings.Contains(after, "sess-00") {
 		t.Fatalf("expected viewport to have scrolled past sess-00:\n%s", after)
@@ -498,8 +498,8 @@ func TestAllViewsFreshnessStatesAndEmbeddedLifecycle(t *testing.T) {
 	_ = m.View(100, 28)
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if v := m.View(100, 28); !strings.Contains(v, "Recent") || !strings.Contains(v, "Project:") {
-		t.Fatalf("expected Recent sort and expanded Project detail:\n%s", v)
+	if v := m.View(100, 28); !strings.Contains(v, "Recent") || !strings.Contains(v, "Folder:") || !strings.Contains(v, "Session ID:") {
+		t.Fatalf("expected Recent sort and expanded Folder/Session ID detail:\n%s", v)
 	}
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 
@@ -1126,8 +1126,8 @@ func TestAutoRefreshPreservesScrollAndSessionCursorWhileScopeChangeResets(t *tes
 		t.Fatalf("expected sess-20 selection & detail preserved at shifted index 21, got cursor=%d expanded=%q", m.sessionCursor, m.expandedSessionID)
 	}
 	sessView := m.View(80, 18)
-	if !strings.Contains(sessView, "> sess-20") || !strings.Contains(sessView, "/repo/proj-20") {
-		t.Fatalf("expected '> sess-20' and expanded project still visible after auto-refresh:\n%s", sessView)
+	if !strings.Contains(sessView, "> claude-sonnet-4-5 · sess-20") || !strings.Contains(sessView, "Folder: /repo/proj-20") {
+		t.Fatalf("expected '> claude-sonnet-4-5 · sess-20' and expanded folder still visible after auto-refresh:\n%s", sessView)
 	}
 
 	// 3. Explicit scope change ('p') resets scrollOffset, sessionCursor, and expandedSessionID.
@@ -1247,5 +1247,124 @@ func TestResponsiveTrendsAndHeatmap_FullWidthAndDataAware(t *testing.T) {
 				t.Errorf("expected Mon row width %d >= %d (width=%d): %q", monW, tc.minFill, tc.width, hm[2])
 			}
 		})
+	}
+}
+
+func TestGroupedSessions_FoldersTitlesFallbackSortAndFilter(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.Local)
+	noColor := true
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+	home := "/Users/dev"
+
+	rep := usage.Report{
+		Scope: usage.Scope{Kind: usage.ScopeAll},
+		Sessions: []usage.Session{
+			{
+				SessionID:    "11111111-aaaa-bbbb-cccc-111111111111",
+				Agent:        "claude",
+				Project:      "/Users/dev/src/aide",
+				Title:        "Responsive usage charts",
+				LastActivity: "2026-12-03T12:00:00Z",
+				Models:       []string{"claude-opus-5-5"},
+				TotalCostUSD: 18.0,
+				TotalTokens:  5_000_000,
+			},
+			{
+				SessionID:    "22222222-aaaa-bbbb-cccc-222222222222",
+				Agent:        "codex",
+				Project:      "/Users/dev/src/aide",
+				Title:        "Fix sandbox guard",
+				LastActivity: "2026-12-02T10:00:00Z",
+				Models:       []string{"gpt-5-codex"},
+				TotalCostUSD: 12.0,
+				TotalTokens:  9_000_000,
+			},
+			{
+				SessionID:    "33333333-aaaa-bbbb-cccc-333333333333",
+				Agent:        "claude",
+				Project:      "/Users/dev/nixos-config",
+				Title:        "Update flake inputs",
+				LastActivity: "2026-12-03T17:30:00Z",
+				Models:       []string{"claude-sonnet-5-5"},
+				TotalCostUSD: 5.0,
+				TotalTokens:  2_000_000,
+			},
+			{
+				SessionID:    "44444444-aaaa-bbbb-cccc-444444444444",
+				Agent:        "antigravity",
+				Project:      "",
+				Title:        "",
+				LastActivity: "2026-12-01T08:00:00Z",
+				Models:       []string{"gemini-4-pro"},
+				TotalCostUSD: 3.0,
+				TotalTokens:  1_000_000,
+			},
+		},
+	}
+
+	m := New(Config{
+		Mode:            ModeStandalone,
+		Theme:           th,
+		HomeDir:         home,
+		InitialScope:    usage.Scope{Kind: usage.ScopeAll},
+		RefreshInterval: 5 * time.Minute,
+		Now:             func() time.Time { return now },
+		LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+			return usage.CacheResult{
+				State: usage.CacheFresh,
+				Snapshot: &usage.CachedSnapshot{
+					SchemaVersion: usage.CacheSchemaVersion,
+					Scope:         scope,
+					UpdatedAt:     now,
+					Report:        rep,
+				},
+			}
+		},
+	})
+	m, _ = m.Update(m.Init()())
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+
+	// 1. Default Cost sort: ~/src/aide ($30, 2 sessions) first, then ~/nixos-config ($5), then (other / no folder) ($3).
+	view := m.View(110, 28)
+	for _, want := range []string{
+		"~/src/aide", "(2 sessions)", "$30.00",
+		"Responsive usage charts", "Fix sandbox guard",
+		"~/nixos-config", "(1 session)", "Update flake inputs",
+		ungroupedFolderLabel, "gemini-4-pro · 44444444",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("expected %q in grouped sessions view:\n%s", want, view)
+		}
+	}
+	if strings.Index(view, "~/src/aide") > strings.Index(view, "~/nixos-config") {
+		t.Errorf("expected ~/src/aide ($30) before ~/nixos-config ($5):\n%s", view)
+	}
+
+	// 2. Cycle to Recent sort ('o' twice): ~/nixos-config (17:30Z) should move ahead of ~/src/aide (12:00Z).
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
+	recentView := m.View(110, 28)
+	if strings.Index(recentView, "~/nixos-config") > strings.Index(recentView, "~/src/aide") {
+		t.Errorf("expected ~/nixos-config before ~/src/aide under Recent sort:\n%s", recentView)
+	}
+
+	// 3. Filter by folder name ('nixos') leaves only the matching folder and session.
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	for _, r := range "nixos" {
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	filtered := m.View(110, 28)
+	if !strings.Contains(filtered, "Update flake inputs") || strings.Contains(filtered, "Responsive usage charts") {
+		t.Errorf("expected folder filter 'nixos' to match only nixos-config:\n%s", filtered)
+	}
+
+	// 4. Enter expands Folder + raw Session ID drawer.
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	expanded := m.View(110, 28)
+	if !strings.Contains(expanded, "Folder: /Users/dev/nixos-config") || !strings.Contains(expanded, "Session ID: 33333333-aaaa-bbbb-cccc-333333333333") {
+		t.Errorf("expected expanded Folder and raw Session ID:\n%s", expanded)
 	}
 }

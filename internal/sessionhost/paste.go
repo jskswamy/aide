@@ -1,7 +1,6 @@
 package sessionhost
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"slices"
@@ -90,9 +89,11 @@ type pasteFilter struct {
 	reloadGen  uint64
 	chordHeld  bool // used when len(reloadKey) == 2 && reloadKey[0] == tuiKey
 	chordGen   uint64
-	heldBytes  []byte // original raw or CSI bytes for held chord prefix
-	csiBuf     []byte // buffered partial CSI sequence starting with 0x1b
-	csiGen     uint64
+	heldBytes     []byte // original raw or CSI bytes for held chord prefix
+	csiBuf        []byte // buffered partial CSI sequence starting with 0x1b
+	csiGen        uint64
+	csiCrossChunk bool // true when buffered 0x1b arrived in a prior FeedAction chunk
+	csiAllowEsc   bool // allowEscHotkey mode when csiBuf started buffering
 }
 
 func newPasteFilter(tuiKey byte) *pasteFilter {
@@ -325,16 +326,61 @@ func (f *pasteFilter) FlushPendingChordGen(gen uint64) bool {
 	return true
 }
 
+func (f *pasteFilter) resetCSIBufLocked() {
+	f.csiBuf = f.csiBuf[:0]
+	f.csiCrossChunk = false
+	f.csiGen++
+}
+
+func (f *pasteFilter) prepareFeedLocked(chunk []byte, allowEscHotkey bool) (emit []byte, empty bool) {
+	if len(chunk) == 0 {
+		if !allowEscHotkey {
+			if flushed := f.flushHeldOnBypassLocked(nil); len(flushed) > 0 {
+				return flushed, true
+			}
+		}
+		return nil, true
+	}
+	emit = make([]byte, 0, len(chunk))
+	if !allowEscHotkey {
+		emit = f.flushHeldOnBypassLocked(emit)
+	}
+	if len(f.csiBuf) > 0 && f.csiAllowEsc != allowEscHotkey {
+		f.resetCSIBufLocked()
+	}
+	return emit, false
+}
+
+// DiscardPendingModalCSI discards any buffered CSI/Esc bytes captured while
+// allowEscHotkey was false (StateModalOpen) so they cannot leak into the child
+// PTY or splice with StatePassThrough input after modal close or restart.
+func (f *pasteFilter) DiscardPendingModalCSI() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.csiBuf) > 0 && !f.csiAllowEsc {
+		f.resetCSIBufLocked()
+	}
+}
+
 // FlushPendingCSIGen flushes a partial CSI/Esc buffer when the disambiguation
 // window expires without completing a CSI sequence.
-func (f *pasteFilter) FlushPendingCSIGen(gen uint64) (emit []byte, action HotkeyAction, tail []byte, ok bool) {
+func (f *pasteFilter) FlushPendingCSIGen(gen uint64, allowEscHotkey bool) (emit []byte, action HotkeyAction, tail []byte, ok bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.csiBuf) == 0 || f.csiGen != gen {
 		return nil, HotkeyNone, nil, false
 	}
+	if f.csiAllowEsc != allowEscHotkey {
+		f.resetCSIBufLocked()
+		return nil, HotkeyNone, nil, false
+	}
 	seq := slices.Clone(f.csiBuf)
 	f.csiBuf = f.csiBuf[:0]
+	f.csiCrossChunk = false
+	if !allowEscHotkey {
+		f.advanceMatchSlice(seq, pasteStartSeq)
+		return seq, HotkeyNone, nil, true
+	}
 	if f.prefixCfg.isActive() {
 		return f.flushPendingPrefixCSILocked(seq)
 	}
@@ -347,6 +393,9 @@ func (f *pasteFilter) FlushPendingCSIGen(gen uint64) (emit []byte, action Hotkey
 		if len(seq) == 1 && seq[0] == f.reloadKey[1] {
 			return nil, HotkeyReload, nil, true
 		}
+		if len(seq) == 1 && seq[0] == f.tuiKey {
+			return nil, HotkeyModal, nil, true
+		}
 		return nil, HotkeyModal, seq, true
 	}
 	if f.reloadHeld && hasTwoByteReload && !sharedChordPrefix {
@@ -356,11 +405,21 @@ func (f *pasteFilter) FlushPendingCSIGen(gen uint64) (emit []byte, action Hotkey
 			f.matchIdx = 0
 			return nil, HotkeyReload, nil, true
 		}
+		if len(seq) == 1 && seq[0] == f.tuiKey {
+			f.advanceMatchSlice(held, pasteStartSeq)
+			return held, HotkeyModal, nil, true
+		}
 		out := make([]byte, 0, len(held)+len(seq))
 		out = append(out, held...)
 		out = append(out, seq...)
 		f.advanceMatchSlice(out, pasteStartSeq)
 		return out, HotkeyNone, nil, true
+	}
+	if len(seq) == 1 && seq[0] == 0x1b {
+		if act := f.escActionLocked(); act != HotkeyNone {
+			f.matchIdx = 0
+			return nil, act, nil, true
+		}
 	}
 	f.advanceMatchSlice(seq, pasteStartSeq)
 	return seq, HotkeyNone, nil, true
@@ -369,19 +428,65 @@ func (f *pasteFilter) FlushPendingCSIGen(gen uint64) (emit []byte, action Hotkey
 // Feed consumes chunk up to at most the first un-pasted tuiKey occurrence.
 //
 // It returns:
-//   - emit: bytes safe to forward verbatim to the current sink (child PTY or modal).
+//   - emit: bytes to forward to the current sink (verbatim in pass-through mode;
+//     see FeedAction for modal-mode cross-chunk Escape framing).
 //   - hotkey: true if an un-pasted tuiKey was detected.
 //   - tail: remaining unconsumed bytes in chunk after the detected tuiKey (if any).
 func (f *pasteFilter) Feed(chunk []byte) (emit []byte, hotkey bool, tail []byte) {
 	return f.FeedMode(chunk, true)
 }
 
-// FeedMode behaves like Feed, except when allowEscHotkey is false and
-// tuiKey == 0x1b: standalone 0x1b bytes are emitted immediately without holding
-// or triggering hotkey, while bracketed-paste tracking remains active.
+// FeedMode behaves like Feed, except when allowEscHotkey is false: when
+// tuiKey == 0x1b, standalone 0x1b bytes pass through immediately without
+// triggering hotkey; when tuiKey != 0x1b, trailing 0x1b still buffers for CSI
+// hotkeys and cross-chunk aborted bare 0x1b upgrades to Kitty \x1b[27u.
 func (f *pasteFilter) FeedMode(chunk []byte, allowEscHotkey bool) (emit []byte, hotkey bool, tail []byte) {
 	emit, action, tail := f.FeedAction(chunk, allowEscHotkey)
 	return emit, action == HotkeyModal, tail
+}
+
+func (f *pasteFilter) emitSliceLocked(emit, seq []byte) []byte {
+	emit = append(emit, seq...)
+	f.advanceMatchSlice(seq, pasteStartSeq)
+	return emit
+}
+
+func (f *pasteFilter) startCSIBufLocked(allowEscHotkey bool, prefix ...byte) {
+	f.csiBuf = append(f.csiBuf[:0], prefix...)
+	f.csiCrossChunk = false
+	f.csiAllowEsc = allowEscHotkey
+	f.csiGen++
+}
+
+// flushModalAbortedCSILocked flushes an aborted CSI buffer while allowEscHotkey
+// is false (StateModalOpen). Cross-chunk bare 0x1b is upgraded to self-delimiting
+// Kitty Escape (\x1b[27u) so PipeInputBridge's unframed os.Pipe cannot coalesce
+// Esc + the next byte into Alt+<key> in BubbleTea v2's parser.
+func (f *pasteFilter) flushModalAbortedCSILocked(emit, flushed []byte, crossChunk bool) []byte {
+	if crossChunk && len(flushed) == 1 && flushed[0] == 0x1b {
+		return f.emitSliceLocked(emit, []byte("\x1b[27u"))
+	}
+	return f.emitSliceLocked(emit, flushed)
+}
+
+func (f *pasteFilter) stepPasteByteLocked(emit []byte, b byte) []byte {
+	emit = append(emit, b)
+	f.advanceMatch(b, pasteEndSeq)
+	if f.matchIdx == len(pasteEndSeq) {
+		f.inPaste = false
+		f.matchIdx = 0
+	}
+	return emit
+}
+
+func (f *pasteFilter) emitPlainByteLocked(emit []byte, b byte) []byte {
+	emit = append(emit, b)
+	f.advanceMatch(b, pasteStartSeq)
+	if f.matchIdx == len(pasteStartSeq) {
+		f.inPaste = true
+		f.matchIdx = 0
+	}
+	return emit
 }
 
 func (f *pasteFilter) flushHeldOnBypassLocked(emit []byte) []byte {
@@ -394,26 +499,25 @@ func (f *pasteFilter) flushHeldOnBypassLocked(emit []byte) []byte {
 	if f.chordHeld {
 		f.chordHeld = false
 		held := f.takeHeldBytesLocked(f.tuiKey)
-		emit = append(emit, held...)
-		f.advanceMatchSlice(held, pasteStartSeq)
+		emit = f.emitSliceLocked(emit, held)
 	}
 	if f.reloadHeld && len(f.reloadKey) == 2 {
 		f.reloadHeld = false
 		held := f.takeHeldBytesLocked(f.reloadKey[0])
-		emit = append(emit, held...)
-		f.advanceMatchSlice(held, pasteStartSeq)
-	}
-	if len(f.csiBuf) > 0 {
-		emit = append(emit, f.csiBuf...)
-		f.advanceMatchSlice(f.csiBuf, pasteStartSeq)
-		f.csiBuf = f.csiBuf[:0]
+		emit = f.emitSliceLocked(emit, held)
 	}
 	return emit
 }
 
-func (f *pasteFilter) flushAbortedCSILocked(emit, rest []byte) ([]byte, HotkeyAction, []byte, bool) {
+func (f *pasteFilter) flushAbortedCSILocked(emit, rest []byte, allowEscHotkey bool) ([]byte, HotkeyAction, []byte, bool) {
+	crossChunk := f.csiCrossChunk
+	f.csiCrossChunk = false
 	flushed := slices.Clone(f.csiBuf)
 	f.csiBuf = f.csiBuf[:0]
+	if !allowEscHotkey {
+		return f.flushModalAbortedCSILocked(emit, flushed, crossChunk), HotkeyNone, nil, false
+	}
+
 	hasTwoByteReload := len(f.reloadKey) == 2
 	sharedChordPrefix := hasTwoByteReload && f.reloadKey[0] == f.tuiKey
 
@@ -440,19 +544,29 @@ func (f *pasteFilter) flushAbortedCSILocked(emit, rest []byte) ([]byte, HotkeyAc
 			f.matchIdx = 0
 			return emit, HotkeyReload, rest, true
 		}
-		emit = append(emit, held...)
-		f.advanceMatchSlice(held, pasteStartSeq)
+		emit = f.emitSliceLocked(emit, held)
+		if len(flushed) == 1 && flushed[0] == f.tuiKey {
+			f.matchIdx = 0
+			return emit, HotkeyModal, rest, true
+		}
 	}
 
-	emit = append(emit, flushed...)
-	f.advanceMatchSlice(flushed, pasteStartSeq)
-	return emit, HotkeyNone, nil, false
+	if len(flushed) == 1 && flushed[0] == 0x1b {
+		if act := f.escActionLocked(); act != HotkeyNone {
+			f.matchIdx = 0
+			return emit, act, rest, true
+		}
+	}
+
+	return f.emitSliceLocked(emit, flushed), HotkeyNone, nil, false
 }
 
 // FeedAction consumes chunk up to at most the first un-pasted tuiKey or
 // reloadKey occurrence. When allowEscHotkey is false (e.g. while modal is open),
-// Esc disambiguation and reloadKey detection are disabled so held bytes flush
-// cleanly while tuiKey still closes the modal and bracketed-paste tracking remains active.
+// chord/reload/prefix holds are flushed and disabled, tuiKey == 0x1b passes
+// through without closing the modal, and for tuiKey != 0x1b a trailing 0x1b
+// still buffers for CSI hotkeys while upgrading cross-chunk aborted bare 0x1b
+// to Kitty \x1b[27u so PipeInputBridge cannot coalesce Esc + next byte into Alt.
 func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte, action HotkeyAction, tail []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -461,19 +575,9 @@ func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte
 		return f.feedPrefixActionLocked(chunk, allowEscHotkey)
 	}
 
-	if len(chunk) == 0 {
-		if !allowEscHotkey {
-			flushed := f.flushHeldOnBypassLocked(nil)
-			if len(flushed) > 0 {
-				return flushed, HotkeyNone, nil
-			}
-		}
-		return nil, HotkeyNone, nil
-	}
-
-	emit = make([]byte, 0, len(chunk))
-	if !allowEscHotkey {
-		emit = f.flushHeldOnBypassLocked(emit)
+	emit, empty := f.prepareFeedLocked(chunk, allowEscHotkey)
+	if empty {
+		return emit, HotkeyNone, nil
 	}
 
 	hasTwoByteReload := len(f.reloadKey) == 2
@@ -482,36 +586,34 @@ func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte
 	for i := 0; i < len(chunk); i++ {
 		b := chunk[i]
 		if f.inPaste {
-			emit = append(emit, b)
-			f.advanceMatch(b, pasteEndSeq)
-			if f.matchIdx == len(pasteEndSeq) {
-				f.inPaste = false
-				f.matchIdx = 0
-			}
+			emit = f.stepPasteByteLocked(emit, b)
 			continue
 		}
 
-		if allowEscHotkey && len(f.csiBuf) > 0 {
+		if len(f.csiBuf) > 0 {
 			switch {
 			case len(f.csiBuf) == 1 && b == '[':
 				f.csiBuf = append(f.csiBuf, '[')
+				f.csiGen++
 				continue
 			case len(f.csiBuf) >= 2 && ((b >= '0' && b <= '9') || b == ';' || b == ':') && len(f.csiBuf) < maxCSIBufLen-1:
 				f.csiBuf = append(f.csiBuf, b)
+				f.csiGen++
 				continue
 			case len(f.csiBuf) >= 2 && b >= 0x40 && b <= 0x7E:
 				f.csiBuf = append(f.csiBuf, b)
 				seq := slices.Clone(f.csiBuf)
 				f.csiBuf = f.csiBuf[:0]
+				f.csiCrossChunk = false
 				var handled bool
-				emit, action, tail, handled = f.handleCompleteCSILocked(emit, seq, chunk[i+1:], hasTwoByteReload, sharedChordPrefix)
+				emit, action, tail, handled = f.handleCompleteCSILocked(emit, seq, chunk[i+1:], hasTwoByteReload, sharedChordPrefix, allowEscHotkey)
 				if handled {
 					return emit, action, tail
 				}
 				continue
 			default:
 				var done bool
-				emit, action, tail, done = f.flushAbortedCSILocked(emit, chunk[i:])
+				emit, action, tail, done = f.flushAbortedCSILocked(emit, chunk[i:], allowEscHotkey)
 				if done {
 					return emit, action, tail
 				}
@@ -525,13 +627,11 @@ func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte
 				if b0 == 0x1b && len(f.heldBytes) <= 1 && b == '[' {
 					f.chordHeld = false
 					f.heldBytes = nil
-					f.csiBuf = append(f.csiBuf[:0], 0x1b, '[')
-					f.csiGen++
+					f.startCSIBufLocked(allowEscHotkey, 0x1b, '[')
 					continue
 				}
 				if b == 0x1b {
-					f.csiBuf = append(f.csiBuf[:0], 0x1b)
-					f.csiGen++
+					f.startCSIBufLocked(allowEscHotkey, 0x1b)
 					continue
 				}
 				f.chordHeld = false
@@ -554,13 +654,11 @@ func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte
 				if b0 == 0x1b && len(f.heldBytes) <= 1 && b == '[' {
 					f.reloadHeld = false
 					f.heldBytes = nil
-					f.csiBuf = append(f.csiBuf[:0], 0x1b, '[')
-					f.csiGen++
+					f.startCSIBufLocked(allowEscHotkey, 0x1b, '[')
 					continue
 				}
 				if b == 0x1b {
-					f.csiBuf = append(f.csiBuf[:0], 0x1b)
-					f.csiGen++
+					f.startCSIBufLocked(allowEscHotkey, 0x1b)
 					continue
 				}
 				held := f.takeHeldBytesLocked(b0)
@@ -569,16 +667,14 @@ func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte
 					f.matchIdx = 0
 					return emit, HotkeyReload, chunk[i+1:]
 				}
-				emit = append(emit, held...)
-				f.advanceMatchSlice(held, pasteStartSeq)
+				emit = f.emitSliceLocked(emit, held)
 			}
 
 			if f.escHeld {
 				f.escHeld = false
 				if b == '[' {
 					// CSI / bracketed paste sequence, not standalone hotkey Esc.
-					f.csiBuf = append(f.csiBuf[:0], 0x1b, '[')
-					f.csiGen++
+					f.startCSIBufLocked(allowEscHotkey, 0x1b, '[')
 					continue
 				}
 				// Standalone 0x1b followed by another byte: trigger hotkey, keep chunk[i:] as tail.
@@ -586,12 +682,11 @@ func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte
 				f.matchIdx = 0
 				return emit, act, chunk[i:]
 			}
+		}
 
-			if b == 0x1b && f.tuiKey != 0x1b && (len(f.reloadKey) == 0 || f.reloadKey[0] != 0x1b) {
-				f.csiBuf = append(f.csiBuf[:0], 0x1b)
-				f.csiGen++
-				continue
-			}
+		if b == 0x1b && f.tuiKey != 0x1b && (!allowEscHotkey || len(f.reloadKey) == 0 || f.reloadKey[0] != 0x1b) {
+			f.startCSIBufLocked(allowEscHotkey, 0x1b)
+			continue
 		}
 
 		if allowEscHotkey && hasTwoByteReload {
@@ -645,35 +740,35 @@ func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte
 			}
 		}
 
-		emit = append(emit, b)
-		f.advanceMatch(b, pasteStartSeq)
-		if f.matchIdx == len(pasteStartSeq) {
-			f.inPaste = true
-			f.matchIdx = 0
-		}
+		emit = f.emitPlainByteLocked(emit, b)
+	}
+	if len(f.csiBuf) > 0 {
+		f.csiCrossChunk = true
 	}
 	return emit, HotkeyNone, nil
 }
 
 func (f *pasteFilter) handleCompleteCSILocked(
 	emit, seq, rest []byte,
-	hasTwoByteReload, sharedChordPrefix bool,
+	hasTwoByteReload, sharedChordPrefix, allowEscHotkey bool,
 ) ([]byte, HotkeyAction, []byte, bool) {
 	if string(seq) == pasteStartSeq {
-		if f.chordHeld && sharedChordPrefix {
-			f.chordHeld = false
-			f.heldBytes = nil
-			f.matchIdx = 0
-			tail := make([]byte, 0, len(seq)+len(rest))
-			tail = append(tail, seq...)
-			tail = append(tail, rest...)
-			return emit, HotkeyModal, tail, true
-		}
-		if f.reloadHeld && hasTwoByteReload && !sharedChordPrefix {
-			f.reloadHeld = false
-			held := f.takeHeldBytesLocked(f.reloadKey[0])
-			emit = append(emit, held...)
-			f.advanceMatchSlice(held, pasteStartSeq)
+		if allowEscHotkey {
+			if f.chordHeld && sharedChordPrefix {
+				f.chordHeld = false
+				f.heldBytes = nil
+				f.matchIdx = 0
+				tail := make([]byte, 0, len(seq)+len(rest))
+				tail = append(tail, seq...)
+				tail = append(tail, rest...)
+				return emit, HotkeyModal, tail, true
+			}
+			if f.reloadHeld && hasTwoByteReload && !sharedChordPrefix {
+				f.reloadHeld = false
+				held := f.takeHeldBytesLocked(f.reloadKey[0])
+				emit = append(emit, held...)
+				f.advanceMatchSlice(held, pasteStartSeq)
+			}
 		}
 		f.inPaste = true
 		f.matchIdx = 0
@@ -683,8 +778,16 @@ func (f *pasteFilter) handleCompleteCSILocked(
 
 	keyByte, isCtrl, isRelease, ok := parseCSIKeySeq(seq)
 
+	if !allowEscHotkey {
+		if ok && isCtrl && !isRelease && keyByte == f.tuiKey && f.tuiKey != 0x1b {
+			f.matchIdx = 0
+			return emit, HotkeyModal, rest, true
+		}
+		return f.emitSliceLocked(emit, seq), HotkeyNone, nil, false
+	}
+
 	if f.chordHeld && sharedChordPrefix {
-		if ok && isRelease {
+		if isRelease {
 			return emit, HotkeyNone, nil, false
 		}
 		f.chordHeld = false
@@ -705,7 +808,7 @@ func (f *pasteFilter) handleCompleteCSILocked(
 	}
 
 	if f.reloadHeld && hasTwoByteReload && !sharedChordPrefix {
-		if ok && isRelease {
+		if isRelease {
 			return emit, HotkeyNone, nil, false
 		}
 		held := f.takeHeldBytesLocked(f.reloadKey[0])
@@ -804,66 +907,54 @@ func (f *pasteFilter) isPrefixKeyLocked(k byte) bool {
 }
 
 func (f *pasteFilter) feedPrefixActionLocked(chunk []byte, allowEscHotkey bool) (emit []byte, action HotkeyAction, tail []byte) {
-	if len(chunk) == 0 {
-		if !allowEscHotkey {
-			flushed := f.flushHeldOnBypassLocked(nil)
-			if len(flushed) > 0 {
-				return flushed, HotkeyNone, nil
-			}
-		}
-		return nil, HotkeyNone, nil
-	}
-
-	emit = make([]byte, 0, len(chunk))
-	if !allowEscHotkey {
-		emit = f.flushHeldOnBypassLocked(emit)
+	emit, empty := f.prepareFeedLocked(chunk, allowEscHotkey)
+	if empty {
+		return emit, HotkeyNone, nil
 	}
 
 	for i := 0; i < len(chunk); i++ {
 		b := chunk[i]
 		if f.inPaste {
-			emit = append(emit, b)
-			f.advanceMatch(b, pasteEndSeq)
-			if f.matchIdx == len(pasteEndSeq) {
-				f.inPaste = false
-				f.matchIdx = 0
-			}
+			emit = f.stepPasteByteLocked(emit, b)
 			continue
 		}
 
-		if allowEscHotkey && len(f.csiBuf) > 0 {
+		if len(f.csiBuf) > 0 {
 			switch {
 			case len(f.csiBuf) == 1 && b == '[':
 				f.csiBuf = append(f.csiBuf, '[')
+				f.csiGen++
 				continue
 			case len(f.csiBuf) >= 2 && ((b >= '0' && b <= '9') || b == ';' || b == ':') && len(f.csiBuf) < maxCSIBufLen-1:
 				f.csiBuf = append(f.csiBuf, b)
+				f.csiGen++
 				continue
 			case len(f.csiBuf) >= 2 && b >= 0x40 && b <= 0x7E:
 				f.csiBuf = append(f.csiBuf, b)
 				seq := slices.Clone(f.csiBuf)
 				f.csiBuf = f.csiBuf[:0]
+				f.csiCrossChunk = false
 				var handled bool
-				emit, action, tail, handled = f.handlePrefixCSILocked(emit, seq, chunk[i+1:])
+				emit, action, tail, handled = f.handlePrefixCSILocked(emit, seq, chunk[i+1:], allowEscHotkey)
 				if handled {
 					return emit, action, tail
 				}
 				continue
 			default:
 				var done bool
-				emit, action, tail, done = f.flushPrefixAbortedCSILocked(emit, chunk[i:])
+				emit, action, tail, done = f.flushPrefixAbortedCSILocked(emit, chunk[i:], allowEscHotkey)
 				if done {
 					return emit, action, tail
 				}
 			}
 		}
 
+		if b == 0x1b && (allowEscHotkey || f.tuiKey != 0x1b) {
+			f.startCSIBufLocked(allowEscHotkey, 0x1b)
+			continue
+		}
+
 		if allowEscHotkey {
-			if b == 0x1b {
-				f.csiBuf = append(f.csiBuf[:0], 0x1b)
-				f.csiGen++
-				continue
-			}
 			if f.prefixHeld {
 				f.prefixHeld = false
 				if f.isPrefixKeyLocked(b) {
@@ -894,17 +985,15 @@ func (f *pasteFilter) feedPrefixActionLocked(chunk []byte, allowEscHotkey bool) 
 			}
 		}
 
-		emit = append(emit, b)
-		f.advanceMatch(b, pasteStartSeq)
-		if f.matchIdx == len(pasteStartSeq) {
-			f.inPaste = true
-			f.matchIdx = 0
-		}
+		emit = f.emitPlainByteLocked(emit, b)
+	}
+	if len(f.csiBuf) > 0 {
+		f.csiCrossChunk = true
 	}
 	return emit, HotkeyNone, nil
 }
 
-func (f *pasteFilter) handlePrefixCSILocked(emit, seq, rest []byte) ([]byte, HotkeyAction, []byte, bool) {
+func (f *pasteFilter) handlePrefixCSILocked(emit, seq, rest []byte, allowEscHotkey bool) ([]byte, HotkeyAction, []byte, bool) {
 	if string(seq) == pasteStartSeq {
 		f.prefixHeld = false
 		f.inPaste = true
@@ -915,8 +1004,18 @@ func (f *pasteFilter) handlePrefixCSILocked(emit, seq, rest []byte) ([]byte, Hot
 
 	keyByte, isCtrl, isRelease, ok := parseCSIKeySeq(seq)
 
+	if !allowEscHotkey {
+		if ok && isCtrl && !isRelease && keyByte != 0x1b && keyByte == f.tuiKey {
+			if act, matched := f.matchDirectChordLocked(keyByte); matched && act == HotkeyModal {
+				f.matchIdx = 0
+				return emit, act, rest, true
+			}
+		}
+		return f.emitSliceLocked(emit, seq), HotkeyNone, nil, false
+	}
+
 	if f.prefixHeld {
-		if ok && isRelease {
+		if isRelease {
 			return emit, HotkeyNone, nil, false
 		}
 		f.prefixHeld = false
@@ -947,14 +1046,18 @@ func (f *pasteFilter) handlePrefixCSILocked(emit, seq, rest []byte) ([]byte, Hot
 		}
 	}
 
-	emit = append(emit, seq...)
-	f.advanceMatchSlice(seq, pasteStartSeq)
-	return emit, HotkeyNone, nil, false
+	return f.emitSliceLocked(emit, seq), HotkeyNone, nil, false
 }
 
-func (f *pasteFilter) flushPrefixAbortedCSILocked(emit, rest []byte) ([]byte, HotkeyAction, []byte, bool) {
+func (f *pasteFilter) flushPrefixAbortedCSILocked(emit, rest []byte, allowEscHotkey bool) ([]byte, HotkeyAction, []byte, bool) {
+	crossChunk := f.csiCrossChunk
+	f.csiCrossChunk = false
 	flushed := slices.Clone(f.csiBuf)
 	f.csiBuf = f.csiBuf[:0]
+
+	if !allowEscHotkey {
+		return f.flushModalAbortedCSILocked(emit, flushed, crossChunk), HotkeyNone, nil, false
+	}
 
 	if len(flushed) == 1 && flushed[0] == 0x1b {
 		if f.prefixHeld {
@@ -980,9 +1083,7 @@ func (f *pasteFilter) flushPrefixAbortedCSILocked(emit, rest []byte) ([]byte, Ho
 		return emit, HotkeyNone, nil, false
 	}
 
-	emit = append(emit, flushed...)
-	f.advanceMatchSlice(flushed, pasteStartSeq)
-	return emit, HotkeyNone, nil, false
+	return f.emitSliceLocked(emit, flushed), HotkeyNone, nil, false
 }
 
 func (f *pasteFilter) flushPendingPrefixCSILocked(seq []byte) (emit []byte, action HotkeyAction, tail []byte, ok bool) {
@@ -1050,30 +1151,22 @@ func parseCSIKeySeq(seq []byte) (keyByte byte, isCtrl bool, isRelease bool, ok b
 }
 
 func parseKittyCSIu(body string) (keyByte byte, isCtrl bool, isRelease bool, ok bool) {
-	cp, activeMods, isRelease, valid := parseKittyCSIuParams(body)
-	if !valid {
-		return 0, false, false, false
-	}
-	return mapCSICodepoint(cp, activeMods, isRelease)
-}
-
-func parseKittyCSIuParams(body string) (cp, activeMods int, isRelease, ok bool) {
 	params := strings.Split(body, ";")
 	if len(params) < 1 || len(params) > 3 {
-		return 0, 0, false, false
+		return 0, false, false, false
 	}
 	cpFields := strings.Split(params[0], ":")
 	if len(cpFields) > 3 {
-		return 0, 0, false, false
+		return 0, false, false, false
 	}
 	cp, cpOK := parseUintParam(cpFields[0])
 	if !cpOK {
-		return 0, 0, false, false
+		return 0, false, false, false
 	}
 	for _, extra := range cpFields[1:] {
 		if extra != "" {
 			if _, extraOK := parseUintParam(extra); !extraOK {
-				return 0, 0, false, false
+				return 0, false, false, false
 			}
 		}
 	}
@@ -1083,19 +1176,19 @@ func parseKittyCSIuParams(body string) (cp, activeMods int, isRelease, ok bool) 
 	if len(params) >= 2 && params[1] != "" {
 		modFields := strings.Split(params[1], ":")
 		if len(modFields) > 2 {
-			return 0, 0, false, false
+			return 0, false, false, false
 		}
 		if modFields[0] != "" {
 			m, mOK := parseUintParam(modFields[0])
 			if !mOK || m < 1 {
-				return 0, 0, false, false
+				return 0, false, false, false
 			}
 			mod = m
 		}
 		if len(modFields) == 2 && modFields[1] != "" {
 			ev, evOK := parseUintParam(modFields[1])
 			if !evOK {
-				return 0, 0, false, false
+				return 0, false, false, false
 			}
 			event = ev
 		}
@@ -1103,38 +1196,37 @@ func parseKittyCSIuParams(body string) (cp, activeMods int, isRelease, ok bool) 
 	if len(params) == 3 && params[2] != "" {
 		for _, tField := range strings.Split(params[2], ":") {
 			if _, tOK := parseUintParam(tField); !tOK {
-				return 0, 0, false, false
+				return 0, false, false, false
 			}
 		}
 	}
 
 	isRelease = event == 3
-	activeMods = (mod - 1) &^ (64 | 128)
-	return cp, activeMods, isRelease, true
+	activeMods := (mod - 1) &^ (64 | 128)
+	keyByte, isCtrl, _, ok = mapCSICodepoint(cp, activeMods, isRelease)
+	// Preserve isRelease even for non-ASCII/modifier keys (e.g. Left Control
+	// \x1b[57442;1:3u) so held prefix/reload chords ignore key-release events.
+	return keyByte, isCtrl, isRelease, ok
 }
 
 func parseModifyOtherKeys(body string) (keyByte byte, isCtrl bool, isRelease bool, ok bool) {
-	cp, activeMods, valid := parseModifyOtherKeysParams(body)
-	if !valid || activeMods != 4 {
-		return 0, false, false, false
-	}
-	return mapCSICodepoint(cp, activeMods, false)
-}
-
-func parseModifyOtherKeysParams(body string) (cp, activeMods int, ok bool) {
 	params := strings.Split(body, ";")
 	if len(params) != 3 || params[0] != "27" {
-		return 0, 0, false
+		return 0, false, false, false
 	}
 	mod, mOK := parseUintParam(params[1])
 	if !mOK || mod < 1 {
-		return 0, 0, false
+		return 0, false, false, false
 	}
 	cp, cpOK := parseUintParam(params[2])
 	if !cpOK {
-		return 0, 0, false
+		return 0, false, false, false
 	}
-	return cp, (mod - 1) &^ (64 | 128), true
+	activeMods := (mod - 1) &^ (64 | 128)
+	if activeMods != 4 && activeMods != 5 {
+		return 0, false, false, false
+	}
+	return mapCSICodepoint(cp, activeMods, false)
 }
 
 func mapCSICodepoint(cp, activeMods int, isRelease bool) (keyByte byte, isCtrl bool, release bool, ok bool) {
@@ -1147,14 +1239,27 @@ func mapCSICodepoint(cp, activeMods int, isRelease bool) (keyByte byte, isCtrl b
 	}
 	switch activeMods {
 	case 4:
-		isHotkeyPlain := (ch >= 'a' && ch <= 'z') || ch == '[' || ch == '\\' || ch == ']' || ch == '^' || ch == '_'
-		if !isHotkeyPlain {
+		switch {
+		case ch >= 'a' && ch <= 'z':
+			return ch - 'a' + 1, true, isRelease, true
+		case ch == '[' || ch == '\\' || ch == ']' || ch == '^' || ch == '_':
+			return ch - '@', true, isRelease, true
+		case ch == '6':
+			return 0x1e, true, isRelease, true
+		case ch == '-':
+			return 0x1f, true, isRelease, true
+		default:
 			return 0, false, false, false
 		}
-		if ch >= 'a' && ch <= 'z' {
-			return ch - 'a' + 1, true, isRelease, true
+	case 5: // Ctrl|Shift
+		switch ch {
+		case '6', '^':
+			return 0x1e, true, isRelease, true
+		case '-', '_':
+			return 0x1f, true, isRelease, true
+		default:
+			return 0, false, false, false
 		}
-		return ch - '@', true, isRelease, true
 	case 0, 1:
 		switch ch {
 		case 0x1b, 0x0d, 0x09, 0x7f, ' ':
@@ -1166,104 +1271,6 @@ func mapCSICodepoint(cp, activeMods int, isRelease bool) (keyByte byte, isCtrl b
 		return ch, false, isRelease, true
 	default:
 		return 0, false, false, false
-	}
-}
-
-// NormalizeModalInput translates residual Kitty CSI u (\x1b[...u) and xterm
-// modifyOtherKeys (\x1b[27;...~) sequences into legacy VT bytes for the
-// modal's VT-mode BubbleTea v2 input stream, dropping Kitty key-release (:3u)
-// events while preserving mouse SGR, cursor keys, and other CSI sequences
-// verbatim.
-func NormalizeModalInput(chunk []byte) []byte {
-	if !bytes.Contains(chunk, []byte("\x1b[")) {
-		return chunk
-	}
-	out := make([]byte, 0, len(chunk))
-	for i := 0; i < len(chunk); {
-		if chunk[i] == 0x1b && i+1 < len(chunk) && chunk[i+1] == '[' {
-			j := i + 2
-			for j < len(chunk) && chunk[j] >= 0x20 && chunk[j] <= 0x3F && (j-i) < maxCSIBufLen-1 {
-				j++
-			}
-			if j < len(chunk) && chunk[j] >= 0x40 && chunk[j] <= 0x7E {
-				seq := chunk[i : j+1]
-				if translated, ok := normalizeCSIKeySeq(seq); ok {
-					out = append(out, translated...)
-				} else {
-					out = append(out, seq...)
-				}
-				i = j + 1
-				continue
-			}
-		}
-		out = append(out, chunk[i])
-		i++
-	}
-	return out
-}
-
-func normalizeCSIKeySeq(seq []byte) ([]byte, bool) {
-	if len(seq) < 4 || seq[0] != 0x1b || seq[1] != '[' {
-		return nil, false
-	}
-	final := seq[len(seq)-1]
-	body := string(seq[2 : len(seq)-1])
-
-	var cp, activeMods int
-	switch final {
-	case 'u':
-		var isRelease, ok bool
-		cp, activeMods, isRelease, ok = parseKittyCSIuParams(body)
-		if !ok {
-			return nil, false
-		}
-		if isRelease {
-			return nil, true
-		}
-	case '~':
-		var ok bool
-		cp, activeMods, ok = parseModifyOtherKeysParams(body)
-		if !ok {
-			return nil, false
-		}
-	default:
-		return nil, false
-	}
-
-	switch activeMods {
-	case 4:
-		b, _, _, ok := mapCSICodepoint(cp, 4, false)
-		if !ok {
-			return nil, false
-		}
-		return []byte{b}, true
-	case 0, 1:
-		switch cp {
-		case 27:
-			return []byte{0x1b}, true
-		case 13:
-			return []byte{'\r'}, true
-		case 9:
-			if activeMods == 1 {
-				return []byte("\x1b[Z"), true
-			}
-			return []byte{'\t'}, true
-		case 127, 8:
-			return []byte{0x7f}, true
-		case 32:
-			return []byte{' '}, true
-		default:
-			if cp >= 0x21 && cp <= 0x7E {
-				b := byte(cp)
-				if activeMods == 1 && b >= 'a' && b <= 'z' {
-					b -= 32
-				}
-				return []byte{b}, true
-			}
-			return nil, false
-		}
-	default:
-		return nil, false
 	}
 }
 
@@ -1302,7 +1309,6 @@ func newModalInputReader(ctx context.Context) *modalInputReader {
 }
 
 func (r *modalInputReader) Push(p []byte) {
-	p = NormalizeModalInput(p)
 	if len(p) == 0 {
 		return
 	}

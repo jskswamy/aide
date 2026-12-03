@@ -42,41 +42,41 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 			writeMinimalConfig(t, configDir, "profiles:\n  work:\n    agent: claude\n    sandbox: false\ndefault_profile: work\n")
 
 			l := &Launcher{ConfigDir: configDir, Version: "test"}
+			ctx, cancel := context.WithCancel(context.Background())
 			inR, inW := io.Pipe()
-			defer func() {
-				_ = inR.Close()
-				_ = inW.Close()
-			}()
-			var out syncBuffer
+			out := newNotifyWriter()
 
 			errCh := make(chan error, 1)
+			done := make(chan struct{})
 			go func() {
-				_, err := l.newModalRunner(projectDir, home, projectDir).Run(context.Background(), sessionhost.ModalRequest{
+				defer close(done)
+				_, err := l.newModalRunner(projectDir, home, projectDir).Run(ctx, sessionhost.ModalRequest{
 					Cols:         sz.cols,
 					Rows:         sz.rows,
 					Hotkey:       0x1D,
 					SessionState: session.State{Profile: "work", Harness: "claude"},
 					Input:        inR,
-					Output:       &out,
+					Output:       out,
 					HomeDir:      home,
 				})
 				errCh <- err
 			}()
-
-			deadline := time.Now().Add(3 * time.Second)
-			rendered := false
-			for time.Now().Before(deadline) {
-				s := out.String()
-				if strings.Contains(s, "╭") && strings.Contains(s, "╰") {
-					rendered = true
-					break
+			defer func() {
+				cancel()
+				_ = inW.Close()
+				_ = inR.Close()
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
 				}
-				time.Sleep(10 * time.Millisecond)
-			}
+			}()
+
+			rawBeforeClose, rendered := out.waitFor(3*time.Second, func(s string) bool {
+				return strings.Contains(s, "╭") && strings.Contains(s, "╰")
+			})
 			if !rendered {
 				t.Fatalf("timed out waiting for complete modal frame (╭..╰); got:\n%q", out.String())
 			}
-			rawBeforeClose := out.String()
 			_, _ = inW.Write([]byte{0x1B})
 
 			select {
@@ -96,33 +96,7 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 				t.Fatalf("expected ANSI color SGR sequences through non-TTY writer, got:\n%q", rawBeforeClose)
 			}
 
-			term, err := libghostty.NewTerminal(libghostty.WithSize(uint16(sz.cols), uint16(sz.rows)))
-			if err != nil {
-				t.Fatalf("libghostty.NewTerminal: %v", err)
-			}
-			defer term.Close()
-
-			// Replay sessionhost openModal alt-screen reset + modalOutputWriter CRLF-normalized output.
-			if _, err := term.Write([]byte("\x1b[?1049h\x1b[0m\x1b[r\x1b[H\x1b[2J\x1b[>0u")); err != nil {
-				t.Fatalf("term.Write entry: %v", err)
-			}
-			if _, err := term.Write(normalizeBareLF(rawBeforeClose)); err != nil {
-				t.Fatalf("term.Write modal output: %v", err)
-			}
-
-			plainFmt, err := libghostty.NewFormatter(
-				term,
-				libghostty.WithFormatterFormat(libghostty.FormatterFormatPlain),
-			)
-			if err != nil {
-				t.Fatalf("NewFormatter: %v", err)
-			}
-			defer plainFmt.Close()
-
-			screen, err := plainFmt.FormatString()
-			if err != nil {
-				t.Fatalf("FormatString: %v", err)
-			}
+			screen := formatVTOracleScreen(t, sz.cols, sz.rows, rawBeforeClose)
 			lines := strings.Split(screen, "\n")
 			topRow := -1
 			bottomRow := -1
@@ -147,16 +121,15 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 			projectDir := t.TempDir()
 			writeMinimalConfig(t, configDir, "profiles:\n  work:\n    agent: claude\n    sandbox: false\ndefault_profile: work\n")
 
+			ctx, cancel := context.WithCancel(context.Background())
 			inR, inW := io.Pipe()
-			defer func() {
-				_ = inR.Close()
-				_ = inW.Close()
-			}()
-			var out syncBuffer
+			out := newNotifyWriter()
 
 			errCh := make(chan error, 1)
+			done := make(chan struct{})
 			go func() {
-				errCh <- dashboard.Run(context.Background(), dashboard.Config{
+				defer close(done)
+				errCh <- dashboard.Run(ctx, dashboard.Config{
 					ConfigDir:    configDir,
 					CWD:          projectDir,
 					HomeDir:      home,
@@ -166,24 +139,26 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 					Cols:         sz.cols,
 					Rows:         sz.rows,
 					Input:        inR,
-					Output:       &out,
+					Output:       out,
 				})
 			}()
-
-			deadline := time.Now().Add(3 * time.Second)
-			rendered := false
-			for time.Now().Before(deadline) {
-				plain := stripLauncherANSI(out.String())
-				if strings.Contains(plain, "aide") && strings.Contains(plain, "0-5/Tab:areas") {
-					rendered = true
-					break
+			defer func() {
+				cancel()
+				_ = inW.Close()
+				_ = inR.Close()
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
 				}
-				time.Sleep(10 * time.Millisecond)
-			}
+			}()
+
+			rawBeforeClose, rendered := out.waitFor(3*time.Second, func(s string) bool {
+				plain := stripLauncherANSI(s)
+				return strings.Contains(plain, "aide") && strings.Contains(plain, "0-5/Tab:areas")
+			})
 			if !rendered {
 				t.Fatalf("timed out waiting for complete dashboard frame (header + footer); got:\n%q", out.String())
 			}
-			rawBeforeClose := out.String()
 			_, _ = inW.Write([]byte("q"))
 
 			select {
@@ -200,32 +175,7 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 				t.Fatalf("embedded dashboard emitted \\x1b[?1049l: %q", rawAll)
 			}
 
-			term, err := libghostty.NewTerminal(libghostty.WithSize(uint16(sz.cols), uint16(sz.rows)))
-			if err != nil {
-				t.Fatalf("libghostty.NewTerminal: %v", err)
-			}
-			defer term.Close()
-
-			if _, err := term.Write([]byte("\x1b[?1049h\x1b[0m\x1b[r\x1b[H\x1b[2J\x1b[>0u")); err != nil {
-				t.Fatalf("term.Write entry: %v", err)
-			}
-			if _, err := term.Write(normalizeBareLF(rawBeforeClose)); err != nil {
-				t.Fatalf("term.Write dashboard output: %v", err)
-			}
-
-			plainFmt, err := libghostty.NewFormatter(
-				term,
-				libghostty.WithFormatterFormat(libghostty.FormatterFormatPlain),
-			)
-			if err != nil {
-				t.Fatalf("NewFormatter: %v", err)
-			}
-			defer plainFmt.Close()
-
-			screen, err := plainFmt.FormatString()
-			if err != nil {
-				t.Fatalf("FormatString: %v", err)
-			}
+			screen := formatVTOracleScreen(t, sz.cols, sz.rows, rawBeforeClose)
 			lines := strings.Split(screen, "\n")
 			if len(lines) == 0 || !strings.Contains(lines[0], "aide") {
 				t.Fatalf("expected dashboard header on VT row 0 (zero vertical scroll), got row 0 = %q\nfull screen:\n%s",
@@ -233,6 +183,78 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 			}
 		})
 	}
+}
+
+type notifyWriter struct {
+	buf syncBuffer
+	ch  chan struct{}
+}
+
+func newNotifyWriter() *notifyWriter {
+	return &notifyWriter{ch: make(chan struct{}, 1)}
+}
+
+func (w *notifyWriter) Write(p []byte) (int, error) {
+	n, err := w.buf.Write(p)
+	select {
+	case w.ch <- struct{}{}:
+	default:
+	}
+	return n, err
+}
+
+func (w *notifyWriter) String() string {
+	return w.buf.String()
+}
+
+func (w *notifyWriter) waitFor(timeout time.Duration, pred func(string) bool) (string, bool) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		s := w.buf.String()
+		if pred(s) {
+			return s, true
+		}
+		select {
+		case <-w.ch:
+		case <-timer.C:
+			s = w.buf.String()
+			return s, pred(s)
+		}
+	}
+}
+
+func formatVTOracleScreen(t *testing.T, cols, rows int, raw string) string {
+	t.Helper()
+
+	term, err := libghostty.NewTerminal(libghostty.WithSize(uint16(cols), uint16(rows)))
+	if err != nil {
+		t.Fatalf("libghostty.NewTerminal: %v", err)
+	}
+	defer term.Close()
+
+	// Replay sessionhost openModal alt-screen reset + modalOutputWriter CRLF-normalized output.
+	if _, err := term.Write([]byte("\x1b[?1049h\x1b[0m\x1b[r\x1b[H\x1b[2J\x1b[>1u")); err != nil {
+		t.Fatalf("term.Write entry: %v", err)
+	}
+	if _, err := term.Write(normalizeBareLF(raw)); err != nil {
+		t.Fatalf("term.Write output: %v", err)
+	}
+
+	plainFmt, err := libghostty.NewFormatter(
+		term,
+		libghostty.WithFormatterFormat(libghostty.FormatterFormatPlain),
+	)
+	if err != nil {
+		t.Fatalf("NewFormatter: %v", err)
+	}
+	defer plainFmt.Close()
+
+	screen, err := plainFmt.FormatString()
+	if err != nil {
+		t.Fatalf("FormatString: %v", err)
+	}
+	return screen
 }
 
 func firstLine(lines []string) string {

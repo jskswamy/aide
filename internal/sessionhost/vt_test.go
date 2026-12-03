@@ -284,3 +284,136 @@ func TestShadowVT_AltScreenRestorePreservesOuterPrimaryOracle(t *testing.T) {
 		})
 	}
 }
+
+// TestShadowVT_KittyKeyboardFourQuadrantsAndStackInvariance exercises all four
+// (entryScreen x exitScreen) transitions (Primary->Primary, Primary->Alt,
+// Alt->Primary, Alt->Alt), repeated modal open/close cycles with \x1b[>1u,
+// Kitty keyboard stack-depth invariance, and DEC mode 2004 preservation.
+func TestShadowVT_KittyKeyboardFourQuadrantsAndStackInvariance(t *testing.T) {
+	t.Parallel()
+
+	quadrants := []struct {
+		name         string
+		entryAlt     bool
+		exitAlt      bool
+		childKitty   string // child Kitty push before modal
+		midModalSeq  string // child output while modal is open
+		wantKittyFlg libghostty.KittyKeyFlags
+	}{
+		{
+			name:         "Primary_to_Primary_with_Kitty_5",
+			entryAlt:     false,
+			exitAlt:      false,
+			childKitty:   "\x1b[>5u",
+			midModalSeq:  "MID_PRIMARY\r\n",
+			wantKittyFlg: 5,
+		},
+		{
+			name:         "Primary_to_Alt_child_switches_while_modal_open",
+			entryAlt:     false,
+			exitAlt:      true,
+			childKitty:   "\x1b[>1u",
+			midModalSeq:  "\x1b[?1049h\x1b[>3uALT_WHILE_OPEN",
+			wantKittyFlg: 3,
+		},
+		{
+			name:         "Alt_to_Primary_child_exits_alt_while_modal_open",
+			entryAlt:     true,
+			exitAlt:      false,
+			childKitty:   "\x1b[>5u",
+			midModalSeq:  "\x1b[<u\x1b[?1049lBACK_TO_PRIMARY\r\n",
+			wantKittyFlg: 0,
+		},
+		{
+			name:         "Alt_to_Alt_with_Kitty_and_2004",
+			entryAlt:     true,
+			exitAlt:      true,
+			childKitty:   "\x1b[>5u",
+			midModalSeq:  "\x1b[2;1HUPDATED_ALT",
+			wantKittyFlg: 5,
+		},
+	}
+
+	for _, tc := range quadrants {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			outer, err := libghostty.NewTerminal(libghostty.WithSize(80, 24))
+			if err != nil {
+				t.Fatalf("outer NewTerminal: %v", err)
+			}
+			defer outer.Close()
+
+			vt, err := newShadowVT(80, 24)
+			if err != nil {
+				t.Fatalf("newShadowVT: %v", err)
+			}
+			defer vt.Close()
+
+			// Child initial state: DEC 2004 enabled + optional alt screen + Kitty flags.
+			initSeq := "INIT_PRIMARY\r\n\x1b[?2004h"
+			if tc.entryAlt {
+				initSeq += "\x1b[?1049h\x1b[2J\x1b[HINIT_ALT"
+			}
+			initSeq += tc.childKitty
+			_, _ = outer.Write([]byte(initSeq))
+			vt.Write([]byte(initSeq))
+
+			var state atomic.Int32
+			state.Store(int32(StatePassThrough))
+
+			// Run 5 repeated modal open/close cycles on the first transition, then check stack depth.
+			cycles := 1
+			if tc.entryAlt == tc.exitAlt {
+				cycles = 5
+			}
+			for cycle := range cycles {
+				// Modal entry (Slice B: single alt-screen push \x1b[>1u).
+				state.Store(int32(StateModalOpen))
+				_, _ = outer.Write([]byte("\x1b[?1049h\x1b[0m\x1b[r\x1b[H\x1b[2J\x1b[>1u"))
+
+				// Verify modal sees Kitty flag 1.
+				if flg, err := outer.KittyKeyboardFlags(); err != nil || flg != 1 {
+					t.Fatalf("cycle %d: outer KittyKeyboardFlags during modal = (%d, %v), want 1", cycle, flg, err)
+				}
+
+				if cycle == 0 && tc.midModalSeq != "" {
+					vt.Write([]byte(tc.midModalSeq))
+				}
+
+				// Modal exit & VT restore (mirrors restoreVTFromModalStates).
+				vtBytes, scr, err := vt.SnapshotVTAndSetState(&state, StatePassThrough)
+				if err != nil {
+					t.Fatalf("cycle %d: SnapshotVTAndSetState: %v", cycle, err)
+				}
+				_, _ = outer.Write(formatVTRestoreBytes(vtBytes, scr))
+
+				wantScr := libghostty.ScreenPrimary
+				if tc.exitAlt {
+					wantScr = libghostty.ScreenAlternate
+				}
+				if gotScr, _ := outer.ActiveScreen(); gotScr != wantScr {
+					t.Fatalf("cycle %d: ActiveScreen = %v, want %v", cycle, gotScr, wantScr)
+				}
+				if flg, err := outer.KittyKeyboardFlags(); err != nil || flg != tc.wantKittyFlg {
+					t.Fatalf("cycle %d: KittyKeyboardFlags after restore = (%d, %v), want %d (vtBytes=%q)", cycle, flg, err, tc.wantKittyFlg, vtBytes)
+				}
+			}
+
+			// Verify DEC mode 2004 (bracketed paste) survived intact.
+			if mode2004, err := outer.Mode(libghostty.ModeBracketedPaste); err != nil || !mode2004 {
+				t.Fatalf("DEC mode 2004 after restore = (%v, %v), want true", mode2004, err)
+			}
+
+			// Verify net-zero Kitty stack growth: a single child pop (\x1b[<u)
+			// must return KittyKeyboardFlags to 0 (if FormatterExtrasAll pushed
+			// \x1b[>Nu on every restore, 5 cycles would leave depth > 1!).
+			if tc.wantKittyFlg != 0 {
+				_, _ = outer.Write([]byte("\x1b[<u"))
+				if flg, err := outer.KittyKeyboardFlags(); err != nil || flg != 0 {
+					t.Fatalf("Kitty stack grew across cycles! After single child pop, KittyKeyboardFlags = (%d, %v), want 0", flg, err)
+				}
+			}
+		})
+	}
+}

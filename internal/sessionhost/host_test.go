@@ -382,13 +382,106 @@ exit 0
 	}
 }
 
+func TestHost_ModalOpen_KittyHotkeyForwardsAndEmitsPush1(t *testing.T) {
+	t.Parallel()
+
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open: %v", err)
+	}
+	_ = pty.Setsize(ptmx, &pty.Winsize{Rows: 24, Cols: 80})
+
+	logFile := filepath.Join(t.TempDir(), "in.log")
+	script := fmt.Sprintf(`printf 'READY_KITTY\n'
+dd bs=1 count=2 2>/dev/null > %q
+exit 0
+`, logFile)
+
+	var outBuf syncBuffer
+	ready := make(chan struct{})
+	altEntered := make(chan struct{})
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		tmp := make([]byte, 4096)
+		var r1, r2 bool
+		for {
+			n, rerr := ptmx.Read(tmp)
+			if n > 0 {
+				_, _ = outBuf.Write(tmp[:n])
+				snap := outBuf.String()
+				if !r1 && strings.Contains(snap, "READY_KITTY") {
+					r1 = true
+					close(ready)
+				}
+				if !r2 && strings.Contains(snap, "\x1b[?1049h") && strings.Contains(snap, "\x1b[>1u") {
+					r2 = true
+					close(altEntered)
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	errCh, cleanup := startTestHost(t, ptmx, tty, drainDone, Config{
+		OuterStdin:  tty,
+		OuterStdout: tty,
+		Stderr:      io.Discard,
+		HomeDir:     t.TempDir(),
+		Initial: &GenerationSpec{
+			Binary: "/bin/sh",
+			Args:   []string{"/bin/sh", "-c", script},
+			Env:    []string{"PATH=" + os.Getenv("PATH"), "TERM=xterm-256color"},
+			State:  testSessionState(t),
+		},
+	})
+	defer cleanup()
+
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for READY_KITTY")
+	}
+	// Open modal via Kitty-encoded Ctrl+].
+	_, _ = ptmx.Write([]byte("\x1b[93;5u"))
+	select {
+	case <-altEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for modal alt-screen + \\x1b[>1u; out=%q", outBuf.String())
+	}
+
+	// Send Kitty Ctrl+] + '\n' while modal is open: must close modal and
+	// forward literal 0x1D + '\n' to the child PTY. (Split-chunk CSI buffering
+	// while StateModalOpen is deterministically covered in paste_test.go.)
+	_, _ = ptmx.Write([]byte("\x1b[93;5u\n"))
+
+	select {
+	case runErr := <-errCh:
+		if runErr != nil {
+			t.Fatalf("Run error = %v", runErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for Host.Run exit; out=%q", outBuf.String())
+	}
+	cleanup()
+	if strings.Contains(outBuf.String(), "\x1b[>0u") {
+		t.Fatalf("openModal emitted deprecated \\x1b[>0u push: %q", outBuf.String())
+	}
+
+	got, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, []byte{0x1D, '\n'}) {
+		t.Errorf("forwarded bytes = %q, want {0x1D, '\\n'}", got)
+	}
+}
+
 func TestHost_ModalOpen_ChildExitsDuringModalCleansUp(t *testing.T) {
 	t.Parallel()
 
-	inR, inW := io.Pipe()
-	defer func() { _ = inR.Close() }()
-	defer func() { _ = inW.Close() }()
-	// Use a pipe-like dummy? Better: real PTY for stdout/stdin.
 	ptmx, tty, err := pty.Open()
 	if err != nil {
 		t.Fatalf("pty.Open: %v", err)

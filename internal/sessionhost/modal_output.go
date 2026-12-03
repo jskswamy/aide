@@ -97,6 +97,8 @@ func (w *modalOutputWriter) Flush() error {
 func (w *modalOutputWriter) resetEscLocked() {
 	w.escBuf = w.escBuf[:0]
 	w.overflowed = false
+	w.utf8Len = 0
+	w.utf8Need = 0
 	w.state = modalOutGround
 }
 

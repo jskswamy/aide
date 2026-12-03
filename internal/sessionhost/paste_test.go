@@ -544,7 +544,7 @@ func TestPasteFilter_PrefixDoublePressEscUnboundAndTimeout(t *testing.T) {
 	if !pending {
 		t.Fatal("expected PendingCSIGen=true for trailing 0x1b")
 	}
-	fEmit, fAct, fTail, ok := pf.FlushPendingCSIGen(csiGen)
+	fEmit, fAct, fTail, ok := pf.FlushPendingCSIGen(csiGen, true)
 	if !ok || fAct != HotkeyNone || len(fEmit) != 0 || len(fTail) != 0 {
 		t.Fatalf("FlushPendingCSIGen after Esc cancel = (%x, %v, %q, %v)", fEmit, fAct, fTail, ok)
 	}
@@ -626,55 +626,293 @@ func TestPasteFilter_DirectChordAndPasteIsolation(t *testing.T) {
 	}
 }
 
-func TestNormalizeModalInput_KittyCSIuAndModifyOtherKeys(t *testing.T) {
+func TestPasteFilter_SliceB_KittyModalOpenAndCrossChunkEsc(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{"esc", "\x1b[27u", "\x1b"},
-		{"esc_mod1", "\x1b[27;1u", "\x1b"},
-		{"enter", "\x1b[13u", "\r"},
-		{"tab", "\x1b[9u", "\t"},
-		{"shift_tab", "\x1b[9;2u", "\x1b[Z"},
-		{"backspace_127", "\x1b[127u", "\x7f"},
-		{"backspace_8", "\x1b[8u", "\x7f"},
-		{"space", "\x1b[32u", " "},
-		{"ctrl_c", "\x1b[99;5u", "\x03"},
-		{"lbracket", "\x1b[91u", "["},
-		{"rbracket", "\x1b[93u", "]"},
-		{"shift_a", "\x1b[97;2u", "A"},
-		{"drop_release", "\x1b[27;1:3u\x1b[99;5:3u", ""},
-		{"mixed_stream", "hi\x1b[99;5:3u\x1b[27u!", "hi\x1b!"},
-		{"modifyOtherKeys_ctrl_c", "\x1b[27;5;99~", "\x03"},
-		{"modifyOtherKeys_shift_tab", "\x1b[27;2;9~", "\x1b[Z"},
-		{"preserve_mouse_sgr", "\x1b[<35;10;20M\x1b[<0;5;5m", "\x1b[<35;10;20M\x1b[<0;5;5m"},
-		{"preserve_arrows", "\x1b[A\x1b[B\x1b[C\x1b[D\x1b[Z", "\x1b[A\x1b[B\x1b[C\x1b[D\x1b[Z"},
-	}
+	t.Run("split-chunk Kitty Ctrl+] forwarded during StateModalOpen (direct and PrefixConfig)", func(t *testing.T) {
+		t.Parallel()
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := string(NormalizeModalInput([]byte(tc.in)))
-			if got != tc.want {
-				t.Fatalf("NormalizeModalInput(%q) = %q, want %q", tc.in, got, tc.want)
-			}
+		// Direct mode: \x1b[93;5u split across chunks while allowEscHotkey=false.
+		pf := newPasteFilterWithReload(0x1d, []byte{0x12}) // Ctrl+], reload Ctrl+R
+		emit, act, tail := pf.FeedAction([]byte("\x1b[93;"), false)
+		if act != HotkeyNone || len(emit) != 0 || len(tail) != 0 {
+			t.Fatalf("chunk 1: got (%q, %v, %q), want buffered", emit, act, tail)
+		}
+		emit, act, tail = pf.FeedAction([]byte("5uNEXT"), false)
+		if act != HotkeyModal || len(emit) != 0 || string(tail) != "NEXT" {
+			t.Fatalf("chunk 2: got (%q, %v, %q), want (\"\", HotkeyModal, \"NEXT\")", emit, act, tail)
+		}
+
+		// PrefixConfig mode: \x1b[93;5u split across chunks while allowEscHotkey=false.
+		pfPfx := newPasteFilter(0x1d)
+		pfPfx.SetPrefixConfig(PrefixConfig{
+			Enabled:   true,
+			PrefixKey: 0x02, // Ctrl+B
+			Bindings: []ActionBindingSpec{
+				{Action: HotkeyModal, Key: 0x1d, IsDirectChord: true},
+				{Action: HotkeyReload, Key: 'r', IsDirectChord: false},
+			},
 		})
-	}
+		emit, act, tail = pfPfx.FeedAction([]byte("\x1b[93"), false)
+		if act != HotkeyNone || len(emit) != 0 || len(tail) != 0 {
+			t.Fatalf("prefix chunk 1: got (%q, %v, %q), want buffered", emit, act, tail)
+		}
+		emit, act, tail = pfPfx.FeedAction([]byte(";5uTAIL"), false)
+		if act != HotkeyModal || len(emit) != 0 || string(tail) != "TAIL" {
+			t.Fatalf("prefix chunk 2: got (%q, %v, %q), want (\"\", HotkeyModal, \"TAIL\")", emit, act, tail)
+		}
+	})
 
-	// modalInputReader.Push drops pure release sequences and normalizes Esc.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	r := newModalInputReader(ctx)
-	defer r.Close()
+	t.Run("Ctrl+Shift Ctrl+^ and Ctrl+_ match 0x1e and 0x1f in Kitty CSI u and modifyOtherKeys", func(t *testing.T) {
+		t.Parallel()
 
-	r.Push([]byte("\x1b[99;5:3u"))
-	r.Push([]byte("\x1b[27u"))
-	buf := make([]byte, 8)
-	n, err := r.Read(buf)
-	if err != nil || n != 1 || buf[0] != 0x1b {
-		t.Fatalf("Read after Push = (%q, %v), want [0x1b]", buf[:n], err)
-	}
+		cases := []struct {
+			name   string
+			tuiKey byte
+			seq    string
+		}{
+			{"kitty_ctrl_shift_6", 0x1e, "\x1b[54;6u"},
+			{"kitty_ctrl_shift_caret", 0x1e, "\x1b[94;6u"},
+			{"mok_ctrl_shift_6", 0x1e, "\x1b[27;6;54~"},
+			{"kitty_ctrl_shift_minus", 0x1f, "\x1b[45;6u"},
+			{"kitty_ctrl_shift_underscore", 0x1f, "\x1b[95;6u"},
+			{"mok_ctrl_shift_minus", 0x1f, "\x1b[27;6;45~"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				pf := newPasteFilter(tc.tuiKey)
+				emit, act, tail := pf.FeedAction([]byte(tc.seq), false)
+				if act != HotkeyModal || len(emit) != 0 || len(tail) != 0 {
+					t.Fatalf("FeedAction(%q, false) = (%q, %v, %q), want HotkeyModal", tc.seq, emit, act, tail)
+				}
+			})
+		}
+	})
+
+	t.Run("modal-open isolation ignores reload/prefix/Esc CSI and forwards non-hotkey Kitty CSI verbatim", func(t *testing.T) {
+		t.Parallel()
+
+		pf := newPasteFilterWithReload(0x1d, []byte{0x12}) // Ctrl+R reload
+		// Kitty Ctrl+R (\x1b[114;5u) and Shift+Enter (\x1b[13;2u) pass verbatim when !allowEscHotkey.
+		emit, act, tail := pf.FeedAction([]byte("\x1b[114;5u\x1b[13;2u"), false)
+		if act != HotkeyNone || string(emit) != "\x1b[114;5u\x1b[13;2u" || len(tail) != 0 {
+			t.Fatalf("direct modal-open isolation got (%q, %v, %q)", emit, act, tail)
+		}
+
+		// PrefixConfig: Ctrl+B (\x1b[98;5u) must not enter prefixHeld while !allowEscHotkey.
+		pfPfx := newPasteFilter(0x1d)
+		pfPfx.SetPrefixConfig(PrefixConfig{
+			Enabled:   true,
+			PrefixKey: 0x02,
+			Bindings: []ActionBindingSpec{
+				{Action: HotkeyModal, Key: 0x1d, IsDirectChord: true},
+				{Action: HotkeyReload, Key: 'r', IsDirectChord: false},
+			},
+		})
+		emit, act, tail = pfPfx.FeedAction([]byte("\x1b[98;5ur"), false)
+		if act != HotkeyNone || string(emit) != "\x1b[98;5ur" || len(tail) != 0 {
+			t.Fatalf("prefix modal-open isolation got (%q, %v, %q)", emit, act, tail)
+		}
+	})
+
+	t.Run("cross-chunk bare 0x1b emits Kitty \\x1b[27u while same-chunk Alt+a stays untouched", func(t *testing.T) {
+		t.Parallel()
+
+		for _, usePrefix := range []bool{false, true} {
+			pf := newPasteFilter(0x1d)
+			if usePrefix {
+				pf.SetPrefixConfig(PrefixConfig{
+					Enabled:   true,
+					PrefixKey: 0x02,
+					Bindings:  []ActionBindingSpec{{Action: HotkeyModal, Key: 0x1d, IsDirectChord: true}},
+				})
+			}
+
+			// Same-chunk Alt+a: preserved verbatim as []byte{0x1b, 'a'}.
+			emit, act, _ := pf.FeedAction([]byte{0x1b, 'a'}, false)
+			if act != HotkeyNone || string(emit) != "\x1ba" {
+				t.Fatalf("usePrefix=%v same-chunk Alt+a = (%q, %v), want \"\\x1ba\"", usePrefix, emit, act)
+			}
+
+			// Cross-chunk bare 0x1b followed by 'a': emits self-delimiting \x1b[27u + 'a'.
+			emit1, act1, _ := pf.FeedAction([]byte{0x1b}, false)
+			if act1 != HotkeyNone || len(emit1) != 0 {
+				t.Fatalf("usePrefix=%v chunk 1 bare 0x1b = (%q, %v), want buffered", usePrefix, emit1, act1)
+			}
+			emit2, act2, _ := pf.FeedAction([]byte{'a'}, false)
+			if act2 != HotkeyNone || string(emit2) != "\x1b[27ua" {
+				t.Fatalf("usePrefix=%v cross-chunk Esc+a = (%q, %v), want \"\\x1b[27ua\"", usePrefix, emit2, act2)
+			}
+
+			// Timed-out bare 0x1b during !allowEscHotkey flushes verbatim without triggering hotkeys.
+			_, _, _ = pf.FeedAction([]byte{0x1b}, false)
+			pending, gen := pf.PendingCSIGen()
+			if !pending {
+				t.Fatalf("usePrefix=%v expected PendingCSIGen=true", usePrefix)
+			}
+			fEmit, fAct, fTail, ok := pf.FlushPendingCSIGen(gen, false)
+			if !ok || fAct != HotkeyNone || string(fEmit) != "\x1b" || len(fTail) != 0 {
+				t.Fatalf("usePrefix=%v FlushPendingCSIGen(false) = (%q, %v, %q, %v)", usePrefix, fEmit, fAct, fTail, ok)
+			}
+		}
+	})
+
+	t.Run("modalInputReader forwards raw Kitty CSI u verbatim without downgrading", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r := newModalInputReader(ctx)
+		defer r.Close()
+
+		r.Push([]byte("\x1b[13;2u\x1b[27u"))
+		buf := make([]byte, 32)
+		n, err := r.Read(buf)
+		if err != nil || string(buf[:n]) != "\x1b[13;2u\x1b[27u" {
+			t.Fatalf("Read after Push = (%q, %v), want raw Kitty CSI u", buf[:n], err)
+		}
+	})
+
+	t.Run("cross-state csiBuf isolation and intermediate csiGen bump", func(t *testing.T) {
+		t.Parallel()
+
+		pf := newPasteFilter(0x1d)
+		// Buffer bare 0x1b in modal mode (allowEscHotkey=false).
+		_, _, _ = pf.FeedAction([]byte{0x1b}, false)
+		pending, gen1 := pf.PendingCSIGen()
+		if !pending {
+			t.Fatal("expected PendingCSIGen=true")
+		}
+		// Intermediate '[' must bump csiGen so earlier timer cannot flush prematurely.
+		_, _, _ = pf.FeedAction([]byte{'['}, false)
+		pending, gen2 := pf.PendingCSIGen()
+		if !pending || gen2 == gen1 {
+			t.Fatalf("expected csiGen bump on '[': gen1=%d gen2=%d", gen1, gen2)
+		}
+		// Flushing with mismatched allowEscHotkey=true must discard modal-era csiBuf.
+		if emit, act, tail, ok := pf.FlushPendingCSIGen(gen2, true); ok || len(emit) != 0 || act != HotkeyNone || len(tail) != 0 {
+			t.Fatalf("cross-state FlushPendingCSIGen = (%q, %v, %q, %v), want discarded", emit, act, tail, ok)
+		}
+		// DiscardPendingModalCSI drops modal-era csiBuf without affecting passthrough csiBuf.
+		_, _, _ = pf.FeedAction([]byte{0x1b}, false)
+		pf.DiscardPendingModalCSI()
+		if p, _ := pf.PendingCSIGen(); p {
+			t.Fatal("expected DiscardPendingModalCSI to clear modal csiBuf")
+		}
+		_, _, _ = pf.FeedAction([]byte{0x1b}, true)
+		pf.DiscardPendingModalCSI()
+		if p, _ := pf.PendingCSIGen(); !p {
+			t.Fatal("expected DiscardPendingModalCSI to keep passthrough csiBuf")
+		}
+	})
+
+	t.Run("tuiKey 0x1b with 2-byte reloadKey shared and non-shared prefix", func(t *testing.T) {
+		t.Parallel()
+
+		// Shared prefix: tuiKey=0x1b, reloadKey=[0x1b, 'r']; double-tap 0x1b + timeout
+		// must consume second 0x1b rather than returning it in tail.
+		pfShared := newPasteFilterWithReload(0x1b, []byte{0x1b, 'r'})
+		_, act, _ := pfShared.FeedAction([]byte{0x1b}, true)
+		if act != HotkeyNone {
+			t.Fatalf("first 0x1b act = %v, want HotkeyNone", act)
+		}
+		_, act, _ = pfShared.FeedAction([]byte{0x1b}, true)
+		if act != HotkeyNone {
+			t.Fatalf("second 0x1b act = %v, want HotkeyNone", act)
+		}
+		pending, gen := pfShared.PendingCSIGen()
+		if !pending {
+			t.Fatal("expected pending CSI on second 0x1b")
+		}
+		emit, act, tail, ok := pfShared.FlushPendingCSIGen(gen, true)
+		if !ok || act != HotkeyModal || len(emit) != 0 || len(tail) != 0 {
+			t.Fatalf("shared-prefix double 0x1b flush = (%q, %v, %q, %v), want HotkeyModal with empty tail", emit, act, tail, ok)
+		}
+
+		// Non-shared prefix: tuiKey=0x1b, reloadKey=[0x01, 'r']; 0x01 then 0x1b then timeout or 'x'.
+		pfNonShared := newPasteFilterWithReload(0x1b, []byte{0x01, 'r'})
+		_, _, _ = pfNonShared.FeedAction([]byte{0x01, 0x1b}, true)
+		pending, gen = pfNonShared.PendingCSIGen()
+		if !pending {
+			t.Fatal("expected pending CSI after 0x01, 0x1b")
+		}
+		emit, act, tail, ok = pfNonShared.FlushPendingCSIGen(gen, true)
+		if !ok || act != HotkeyModal || !bytes.Equal(emit, []byte{0x01}) || len(tail) != 0 {
+			t.Fatalf("non-shared 0x01+0x1b timeout = (%q, %v, %q, %v), want emit=0x01 HotkeyModal", emit, act, tail, ok)
+		}
+
+		pfNonShared2 := newPasteFilterWithReload(0x1b, []byte{0x01, 'r'})
+		emit, act, tail = pfNonShared2.FeedAction([]byte{0x01, 0x1b, 'x'}, true)
+		if act != HotkeyModal || !bytes.Equal(emit, []byte{0x01}) || string(tail) != "x" {
+			t.Fatalf("non-shared 0x01+0x1b+x = (%q, %v, %q), want emit=0x01 HotkeyModal tail=x", emit, act, tail)
+		}
+
+		// Reload timer expires while 0x1b is buffered in csiBuf: subsequent CSI timeout
+		// or non-CSI abort must still trigger HotkeyModal via escActionLocked.
+		pfTimerRace := newPasteFilterWithReload(0x1b, []byte{0x01, 'r'})
+		_, _, _ = pfTimerRace.FeedAction([]byte{0x01, 0x1b}, true)
+		rPend, rGen := pfTimerRace.PendingReloadGen()
+		cPend, cGen := pfTimerRace.PendingCSIGen()
+		if !rPend || !cPend {
+			t.Fatalf("expected both reload and CSI pending, got reload=%v csi=%v", rPend, cPend)
+		}
+		b0, ok := pfTimerRace.FlushPendingReloadBytesGen(rGen)
+		if !ok || !bytes.Equal(b0, []byte{0x01}) {
+			t.Fatalf("FlushPendingReloadBytesGen = (%q, %v), want 0x01", b0, ok)
+		}
+		emit, act, tail, ok = pfTimerRace.FlushPendingCSIGen(cGen, true)
+		if !ok || act != HotkeyModal || len(emit) != 0 || len(tail) != 0 {
+			t.Fatalf("post-reload-timeout CSI flush = (%q, %v, %q, %v), want HotkeyModal", emit, act, tail, ok)
+		}
+
+		pfAbortRace := newPasteFilterWithReload(0x1b, []byte{0x01, 'r'})
+		_, _, _ = pfAbortRace.FeedAction([]byte{0x01, 0x1b}, true)
+		_, rGen = pfAbortRace.PendingReloadGen()
+		_, _ = pfAbortRace.FlushPendingReloadBytesGen(rGen)
+		emit, act, tail = pfAbortRace.FeedAction([]byte{'x'}, true)
+		if act != HotkeyModal || len(emit) != 0 || string(tail) != "x" {
+			t.Fatalf("post-reload-timeout CSI abort = (%q, %v, %q), want HotkeyModal tail=x", emit, act, tail)
+		}
+	})
+
+	t.Run("Kitty modifier release :3u does not cancel held prefix or chord", func(t *testing.T) {
+		t.Parallel()
+
+		pf := newPasteFilter(0x1d)
+		pf.SetPrefixConfig(PrefixConfig{
+			Enabled:   true,
+			PrefixKey: 0x02, // Ctrl+B
+			Bindings: []ActionBindingSpec{
+				{Key: 'c', Action: HotkeyCapabilities},
+			},
+		})
+		// Ctrl+B press, B release, Left Control modifier release (57442;1:3u), then 'c'.
+		emit, act, _ := pf.FeedAction([]byte("\x1b[98;5:1u\x1b[98;5:3u\x1b[57442;1:3uc"), true)
+		if act != HotkeyCapabilities || len(emit) != 0 {
+			t.Fatalf("prefix + modifier release + c = (%q, %v), want HotkeyCapabilities", emit, act)
+		}
+	})
+
+	t.Run("Ctrl+6 and Ctrl+- without Shift match 0x1e and 0x1f", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range []struct {
+			name   string
+			tuiKey byte
+			seq    string
+		}{
+			{"kitty_ctrl_6", 0x1e, "\x1b[54;5u"},
+			{"mok_ctrl_6", 0x1e, "\x1b[27;5;54~"},
+			{"kitty_ctrl_minus", 0x1f, "\x1b[45;5u"},
+			{"mok_ctrl_minus", 0x1f, "\x1b[27;5;45~"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pf := newPasteFilter(tc.tuiKey)
+				emit, act, _ := pf.FeedAction([]byte(tc.seq), true)
+				if act != HotkeyModal || len(emit) != 0 {
+					t.Fatalf("seq %q -> (%q, %v), want HotkeyModal", tc.seq, emit, act)
+				}
+			})
+		}
+	})
 }

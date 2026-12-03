@@ -157,6 +157,12 @@ type Host struct {
 	prefixCfg          PrefixConfig
 	filter             *pasteFilter
 	vt                 *shadowVT
+	stdinDispatchMu    sync.Mutex
+	stdinTimerWG       sync.WaitGroup
+	lastEscTimerGen    atomic.Uint64
+	lastChordTimerGen  atomic.Uint64
+	lastReloadTimerGen atomic.Uint64
+	lastCSITimerGen    atomic.Uint64
 	lastPrefixTimerGen atomic.Uint64
 
 	state atomic.Int32 // HostState
@@ -462,7 +468,11 @@ func (h *Host) Run(ctx context.Context) error {
 	stopSignals()
 	runCancel()
 	bgCancel()
+	h.stateMu.Lock()
+	h.hostExiting = true
+	h.stateMu.Unlock()
 	loopWG.Wait()
+	h.stdinTimerWG.Wait()
 	h.closeActiveModal()
 	h.restoreTerm()
 	bgWG.Wait()
@@ -763,6 +773,9 @@ func (h *Host) requestRestart(
 	h.state.Store(int32(StateRestarting))
 	ms := h.activeModal
 	h.activeModal = nil
+	if h.filter != nil {
+		h.filter.DiscardPendingModalCSI()
+	}
 	h.stdoutMu.Unlock()
 	h.modalMu.Unlock()
 	if ms != nil {
@@ -772,10 +785,7 @@ func (h *Host) requestRestart(
 
 	h.modalMu.Lock()
 	h.stdoutMu.Lock()
-	if h.modalAltScreen {
-		h.modalAltScreen = false
-		_, _ = h.writeStdoutLocked([]byte("\x1b[<u\x1b[?1049l"))
-	}
+	h.exitModalAltScreenLocked()
 	h.stdoutMu.Unlock()
 	h.modalMu.Unlock()
 
@@ -1487,37 +1497,44 @@ func (h *Host) stdinLoop(ctx context.Context) {
 func (h *Host) dispatchStdinChunk(ctx context.Context, filter *pasteFilter, chunk []byte) {
 	remaining := chunk
 	for len(remaining) > 0 {
+		h.stdinDispatchMu.Lock()
 		curState := HostState(h.state.Load())
-		allowEscHotkey := curState == StatePassThrough
-		emit, action, tail := filter.FeedAction(remaining, allowEscHotkey)
 
 		switch curState {
 		case StatePassThrough:
+			emit, action, tail := filter.FeedAction(remaining, true)
 			if len(emit) > 0 {
 				h.writePTY(emit)
 			}
+			h.stdinDispatchMu.Unlock()
 			h.dispatchHotkeyAction(ctx, action)
 			remaining = tail
 
 		case StateModalOpen:
 			h.modalMu.Lock()
 			ms := h.activeModal
-			h.modalMu.Unlock()
-			if ms == nil {
-				if len(emit) > 0 {
-					h.writePTY(emit)
+			latestState := HostState(h.state.Load())
+			if ms == nil || latestState != StateModalOpen {
+				h.modalMu.Unlock()
+				h.stdinDispatchMu.Unlock()
+				if latestState == StatePassThrough && ctx.Err() == nil {
+					continue
 				}
-				remaining = tail
-				continue
+				return
 			}
-			if len(emit) > 0 {
-				ms.input.Push(emit)
-			}
+			emit, action, tail := filter.FeedAction(remaining, false)
 			if action == HotkeyModal {
 				fwd := make([]byte, 0, 1+len(tail))
 				fwd = append(fwd, filter.TUIKey())
 				fwd = append(fwd, tail...)
 				ms.setForwardBytes(fwd)
+			}
+			h.modalMu.Unlock()
+			if len(emit) > 0 {
+				ms.input.Push(emit)
+			}
+			h.stdinDispatchMu.Unlock()
+			if action == HotkeyModal {
 				ms.cancel()
 				<-ms.done
 				// tail was consumed into forwardBytes and written to child PTY.
@@ -1526,145 +1543,164 @@ func (h *Host) dispatchStdinChunk(ctx context.Context, filter *pasteFilter, chun
 			remaining = tail
 
 		case StateRestarting:
+			h.stdinDispatchMu.Unlock()
 			return
 		}
 	}
 
-	if pending, gen := filter.PendingEscGen(); pending {
-		go func() {
-			select {
-			case <-ctx.Done():
+	if pending, gen := filter.PendingEscGen(); pending && gen != h.lastEscTimerGen.Swap(gen) {
+		h.startStdinTimer(ctx, 25*time.Millisecond, func() {
+			h.stdinDispatchMu.Lock()
+			act := filter.FlushPendingEscActionGen(gen)
+			if act == HotkeyNone {
+				h.stdinDispatchMu.Unlock()
 				return
-			case <-time.After(25 * time.Millisecond):
 			}
-			if ctx.Err() == nil {
-				switch act := filter.FlushPendingEscActionGen(gen); act {
-				case HotkeyNone:
-				case HotkeyModal, HotkeyCapabilities, HotkeySandbox, HotkeyGateway, HotkeyHarness, HotkeyDiagnostics, HotkeyConfig:
-					switch HostState(h.state.Load()) {
-					case StatePassThrough:
-						h.openModal(ctx, act)
-					case StateModalOpen:
+			state := HostState(h.state.Load())
+			if act.isModalAction() && state == StateModalOpen {
+				h.modalMu.Lock()
+				ms := h.activeModal
+				h.modalMu.Unlock()
+				if ms != nil {
+					ms.input.Push([]byte{0x1b})
+				}
+				h.stdinDispatchMu.Unlock()
+				return
+			}
+			h.stdinDispatchMu.Unlock()
+			if state == StatePassThrough {
+				h.dispatchHotkeyAction(ctx, act)
+			}
+		})
+	}
+
+	if pending, gen := filter.PendingChordGen(); pending && gen != h.lastChordTimerGen.Swap(gen) {
+		h.startStdinTimer(ctx, 250*time.Millisecond, func() {
+			h.stdinDispatchMu.Lock()
+			if !filter.FlushPendingChordGen(gen) {
+				h.stdinDispatchMu.Unlock()
+				return
+			}
+			state := HostState(h.state.Load())
+			if state == StateModalOpen {
+				h.modalMu.Lock()
+				ms := h.activeModal
+				h.modalMu.Unlock()
+				if ms != nil {
+					ms.input.Push([]byte{filter.TUIKey()})
+				}
+				h.stdinDispatchMu.Unlock()
+				return
+			}
+			h.stdinDispatchMu.Unlock()
+			if state == StatePassThrough {
+				h.openModal(ctx, HotkeyModal)
+			}
+		})
+	}
+
+	if pending, gen := filter.PendingReloadGen(); pending && gen != h.lastReloadTimerGen.Swap(gen) {
+		h.startStdinTimer(ctx, 300*time.Millisecond, func() {
+			h.stdinDispatchMu.Lock()
+			defer h.stdinDispatchMu.Unlock()
+			b0, ok := filter.FlushPendingReloadBytesGen(gen)
+			if !ok {
+				return
+			}
+			switch HostState(h.state.Load()) {
+			case StatePassThrough:
+				h.writePTY(b0)
+			case StateModalOpen:
+				h.modalMu.Lock()
+				ms := h.activeModal
+				h.modalMu.Unlock()
+				if ms != nil {
+					ms.input.Push(b0)
+				}
+			case StateRestarting:
+			}
+		})
+	}
+
+	if pending, gen := filter.PendingCSIGen(); pending && gen != h.lastCSITimerGen.Swap(gen) {
+		h.startStdinTimer(ctx, 25*time.Millisecond, func() {
+			h.stdinDispatchMu.Lock()
+			state := HostState(h.state.Load())
+			emit, act, tail, ok := filter.FlushPendingCSIGen(gen, state == StatePassThrough)
+			if !ok {
+				h.stdinDispatchMu.Unlock()
+				return
+			}
+			var schedulePrefix bool
+			var pgen uint64
+			switch state {
+			case StatePassThrough:
+				if len(emit) > 0 {
+					h.writePTY(emit)
+				}
+				schedulePrefix, pgen = filter.PendingPrefixGen()
+				h.stdinDispatchMu.Unlock()
+				if act.isModalAction() {
+					h.openModal(ctx, act)
+					if len(tail) > 0 {
 						h.modalMu.Lock()
 						ms := h.activeModal
 						h.modalMu.Unlock()
 						if ms != nil {
-							ms.input.Push([]byte{0x1b})
+							ms.input.Push(tail)
 						}
-					case StateRestarting:
-						// Discard pending Esc while restarting.
 					}
-				case HotkeyReload:
-					if HostState(h.state.Load()) == StatePassThrough {
-						go h.triggerSilentReload(ctx)
+				} else if act == HotkeyReload {
+					go h.triggerSilentReload(ctx)
+				}
+				if schedulePrefix && pgen != h.lastPrefixTimerGen.Swap(pgen) {
+					h.schedulePrefixTimeout(ctx, filter, pgen)
+				}
+			case StateModalOpen:
+				h.modalMu.Lock()
+				ms := h.activeModal
+				h.modalMu.Unlock()
+				if ms != nil {
+					if len(emit) > 0 {
+						ms.input.Push(emit)
+					}
+					if len(tail) > 0 {
+						ms.input.Push(tail)
 					}
 				}
+				h.stdinDispatchMu.Unlock()
+			case StateRestarting:
+				h.stdinDispatchMu.Unlock()
 			}
-		}()
-	}
-
-	if pending, gen := filter.PendingChordGen(); pending {
-		go func() {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(250 * time.Millisecond):
-			}
-			if ctx.Err() == nil && filter.FlushPendingChordGen(gen) {
-				switch HostState(h.state.Load()) {
-				case StatePassThrough:
-					h.openModal(ctx, HotkeyModal)
-				case StateModalOpen:
-					h.modalMu.Lock()
-					ms := h.activeModal
-					h.modalMu.Unlock()
-					if ms != nil {
-						ms.input.Push([]byte{filter.TUIKey()})
-					}
-				case StateRestarting:
-				}
-			}
-		}()
-	}
-
-	if pending, gen := filter.PendingReloadGen(); pending {
-		go func() {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(300 * time.Millisecond):
-			}
-			if ctx.Err() == nil {
-				if b0, ok := filter.FlushPendingReloadBytesGen(gen); ok {
-					switch HostState(h.state.Load()) {
-					case StatePassThrough:
-						h.writePTY(b0)
-					case StateModalOpen:
-						h.modalMu.Lock()
-						ms := h.activeModal
-						h.modalMu.Unlock()
-						if ms != nil {
-							ms.input.Push(b0)
-						}
-					case StateRestarting:
-					}
-				}
-			}
-		}()
-	}
-
-	if pending, gen := filter.PendingCSIGen(); pending {
-		go func() {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(25 * time.Millisecond):
-			}
-			if ctx.Err() == nil {
-				if emit, act, tail, ok := filter.FlushPendingCSIGen(gen); ok {
-					switch HostState(h.state.Load()) {
-					case StatePassThrough:
-						if len(emit) > 0 {
-							h.writePTY(emit)
-						}
-						if act.isModalAction() {
-							h.openModal(ctx, act)
-							if len(tail) > 0 {
-								h.modalMu.Lock()
-								ms := h.activeModal
-								h.modalMu.Unlock()
-								if ms != nil {
-									ms.input.Push(tail)
-								}
-							}
-						} else if act == HotkeyReload {
-							go h.triggerSilentReload(ctx)
-						}
-						if pending, pgen := filter.PendingPrefixGen(); pending && pgen != h.lastPrefixTimerGen.Swap(pgen) {
-							h.schedulePrefixTimeout(ctx, filter, pgen)
-						}
-					case StateModalOpen:
-						h.modalMu.Lock()
-						ms := h.activeModal
-						h.modalMu.Unlock()
-						if ms != nil {
-							if len(emit) > 0 {
-								ms.input.Push(emit)
-							}
-							if len(tail) > 0 {
-								ms.input.Push(tail)
-							}
-						}
-					case StateRestarting:
-					}
-				}
-			}
-		}()
+		})
 	}
 
 	if pending, gen := filter.PendingPrefixGen(); pending && gen != h.lastPrefixTimerGen.Swap(gen) {
 		h.schedulePrefixTimeout(ctx, filter, gen)
 	}
+}
+
+func (h *Host) startStdinTimer(ctx context.Context, delay time.Duration, fn func()) {
+	h.stateMu.Lock()
+	if h.hostExiting || ctx.Err() != nil {
+		h.stateMu.Unlock()
+		return
+	}
+	h.stdinTimerWG.Add(1)
+	h.stateMu.Unlock()
+	go func() {
+		defer h.stdinTimerWG.Done()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		if ctx.Err() == nil {
+			fn()
+		}
+	}()
 }
 
 func (h *Host) dispatchHotkeyAction(ctx context.Context, action HotkeyAction) {
@@ -1682,18 +1718,9 @@ func (h *Host) schedulePrefixTimeout(ctx context.Context, filter *pasteFilter, g
 	if timeout <= 0 {
 		timeout = 1500 * time.Millisecond
 	}
-	go func() {
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-		if ctx.Err() == nil {
-			filter.CancelPendingPrefix(gen)
-		}
-	}()
+	h.startStdinTimer(ctx, timeout, func() {
+		filter.CancelPendingPrefix(gen)
+	})
 }
 
 func (h *Host) triggerSilentReload(ctx context.Context) {
@@ -1884,7 +1911,7 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 	h.lastHotkeyAction = action
 	plain, _ := h.vt.SnapshotPlain()
 	cols, rows := h.vt.Dimensions()
-	_, _ = h.writeStdoutLocked([]byte("\x1b[?1049h\x1b[0m\x1b[r\x1b[H\x1b[2J\x1b[>0u"))
+	_, _ = h.writeStdoutLocked([]byte("\x1b[?1049h\x1b[0m\x1b[r\x1b[H\x1b[2J\x1b[>1u"))
 	if h.epermNotified.Swap(false) {
 		_, _ = h.writeStdoutLocked([]byte(osc.Format7501Clear("aide-eperm")))
 	}
@@ -1955,9 +1982,8 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 			if h.activeModal == ms {
 				h.activeModal = nil
 			}
-			if h.modalSeq == ms.id && h.modalAltScreen {
-				h.modalAltScreen = false
-				_, _ = h.writeStdoutLocked([]byte("\x1b[<u\x1b[?1049l"))
+			if h.modalSeq == ms.id {
+				h.exitModalAltScreenLocked()
 			}
 			h.stdoutMu.Unlock()
 			h.modalMu.Unlock()
@@ -2020,6 +2046,38 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 	return true
 }
 
+// exitModalAltScreenLocked pops the modal Kitty keyboard entry and exits the
+// modal alternate screen if active. Caller must hold modalMu and stdoutMu.
+func (h *Host) exitModalAltScreenLocked() {
+	if h.modalAltScreen {
+		h.modalAltScreen = false
+		_, _ = h.writeStdoutLocked([]byte("\x1b[<u\x1b[?1049l"))
+	}
+}
+
+// formatVTRestoreBytes builds the outer terminal sequence to pop the modal
+// Kitty entry, transition out of the modal alt-screen when returning to the
+// child's primary screen, and replay the child's VT snapshot.
+func formatVTRestoreBytes(vtBytes []byte, scr libghostty.TerminalScreen) []byte {
+	var out bytes.Buffer
+	out.Grow(len(vtBytes) + 48)
+	out.WriteString("\x1b[<u")
+	if scr == libghostty.ScreenAlternate {
+		// Outer terminal is already in alternate screen from openModal; never emit
+		// \x1b[?1049l here or it would switch back to and erase the outer primary screen.
+		out.WriteString("\x1b[r\x1b[0m\x1b[2J\x1b[H")
+		if !hasAltScreenEnter(vtBytes) {
+			out.WriteString("\x1b[?1049h")
+		}
+	} else {
+		out.WriteString("\x1b[?1049l\x1b[r\x1b[0m\x1b[2J\x1b[H")
+	}
+	if len(vtBytes) > 0 {
+		out.Write(vtBytes)
+	}
+	return out.Bytes()
+}
+
 func (h *Host) restoreVTFromModal(ms *modalSession) bool {
 	return h.restoreVTFromModalStates(ms, false)
 }
@@ -2051,11 +2109,11 @@ func (h *Host) restoreVTFromModalStates(ms *modalSession, allowRestarting bool) 
 	if h.activeModal == ms {
 		h.activeModal = nil
 	}
+	if h.filter != nil {
+		h.filter.DiscardPendingModalCSI()
+	}
 	if exiting {
-		if h.modalAltScreen {
-			h.modalAltScreen = false
-			_, _ = h.writeStdoutLocked([]byte("\x1b[<u\x1b[?1049l"))
-		}
+		h.exitModalAltScreenLocked()
 		h.stdoutMu.Unlock()
 		h.modalMu.Unlock()
 		h.stateMu.Unlock()
@@ -2063,23 +2121,7 @@ func (h *Host) restoreVTFromModalStates(ms *modalSession, allowRestarting bool) 
 	}
 	h.modalAltScreen = false
 	vtBytes, scr, _ := h.vt.SnapshotVTAndSetState(&h.state, StatePassThrough)
-	var out bytes.Buffer
-	out.Grow(len(vtBytes) + 48)
-	out.WriteString("\x1b[<u")
-	if scr == libghostty.ScreenAlternate {
-		// Outer terminal is already in alternate screen from openModal; never emit
-		// \x1b[?1049l here or it would switch back to and erase the outer primary screen.
-		out.WriteString("\x1b[r\x1b[0m\x1b[2J\x1b[H")
-		if !hasAltScreenEnter(vtBytes) {
-			out.WriteString("\x1b[?1049h")
-		}
-	} else {
-		out.WriteString("\x1b[?1049l\x1b[r\x1b[0m\x1b[2J\x1b[H")
-	}
-	if len(vtBytes) > 0 {
-		out.Write(vtBytes)
-	}
-	_, _ = h.writeStdoutLocked(out.Bytes())
+	_, _ = h.writeStdoutLocked(formatVTRestoreBytes(vtBytes, scr))
 	h.stdoutMu.Unlock()
 	h.modalMu.Unlock()
 	h.stateMu.Unlock()

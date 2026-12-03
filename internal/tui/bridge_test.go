@@ -5,8 +5,11 @@ import (
 	"context"
 	"io"
 	"os"
+	"reflect"
 	"testing"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/jskswamy/aide/internal/tui"
 )
@@ -17,6 +20,7 @@ func TestPipeInputBridgeSequentialHandoffs(t *testing.T) {
 	srcR, srcW := io.Pipe()
 	bridge := tui.NewPipeInputBridge(srcR)
 	defer bridge.Close()
+	defer func() { _ = srcW.Close() }()
 
 	// Phase 1: simulate modal reading "abc".
 	p1, clean1, err := bridge.NextPipe(context.Background())
@@ -130,6 +134,7 @@ func TestPipeInputBridgeEOFAndContextCanceled(t *testing.T) {
 	srcR, srcW := io.Pipe()
 	bridge := tui.NewPipeInputBridge(srcR)
 	defer bridge.Close()
+	defer func() { _ = srcW.Close() }()
 
 	p1, clean1, err := bridge.NextPipe(context.Background())
 	if err != nil {
@@ -205,5 +210,85 @@ func TestPipeInputBridgeEOFAndContextCanceled(t *testing.T) {
 	}
 	if string(buf4) != "ok" {
 		t.Fatalf("p4 = %q, want ok", buf4)
+	}
+}
+
+type bridgeKeyRecorder struct {
+	keys []string
+	want int
+}
+
+func (m bridgeKeyRecorder) Init() tea.Cmd { return nil }
+
+func (m bridgeKeyRecorder) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if kp, ok := msg.(tea.KeyPressMsg); ok {
+		m.keys = append(m.keys, kp.String())
+		if len(m.keys) >= m.want {
+			return m, tea.Quit
+		}
+	}
+	return m, nil
+}
+
+func (m bridgeKeyRecorder) View() tea.View { return tea.NewView("") }
+
+// TestPipeInputBridge_KittyEscVsAltA proves that a cross-chunk aborted bare
+// Escape upgraded by pasteFilter to Kitty \x1b[27u followed immediately by 'a'
+// decodes through PipeInputBridge + BubbleTea v2 as separate "esc" and "a"
+// keys (never coalesced into "alt+a"), while a same-chunk \x1ba stays "alt+a".
+func TestPipeInputBridge_KittyEscVsAltA(t *testing.T) {
+	t.Parallel()
+
+	srcR, srcW := io.Pipe()
+	bridge := tui.NewPipeInputBridge(srcR)
+	defer bridge.Close()
+	defer func() { _ = srcW.Close() }()
+
+	pr, clean, err := bridge.NextPipe(context.Background())
+	if err != nil {
+		t.Fatalf("NextPipe: %v", err)
+	}
+	defer clean()
+
+	prog := tea.NewProgram(
+		bridgeKeyRecorder{want: 3},
+		tea.WithInput(pr),
+		tea.WithOutput(io.Discard),
+		tea.WithoutSignalHandler(),
+		tea.WithWindowSize(80, 24),
+	)
+
+	resCh := make(chan tea.Model, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		finalModel, rerr := prog.Run()
+		if rerr != nil {
+			errCh <- rerr
+			return
+		}
+		resCh <- finalModel
+	}()
+
+	// Write \x1b[27ua (simulating pasteFilter cross-chunk Esc abort + 'a')
+	// followed immediately by \x1ba (same-chunk Alt+a).
+	if _, err := srcW.Write([]byte("\x1b[27ua\x1ba")); err != nil {
+		t.Fatalf("write kitty esc + alt+a: %v", err)
+	}
+	_ = srcW.Close()
+
+	select {
+	case rerr := <-errCh:
+		t.Fatalf("Program.Run: %v", rerr)
+	case finalModel := <-resCh:
+		rec, ok := finalModel.(bridgeKeyRecorder)
+		if !ok {
+			t.Fatalf("unexpected model type %T", finalModel)
+		}
+		want := []string{"esc", "a", "alt+a"}
+		if !reflect.DeepEqual(rec.keys, want) {
+			t.Fatalf("decoded keys = %v, want %v", rec.keys, want)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for BubbleTea v2 program to decode keys")
 	}
 }

@@ -95,6 +95,11 @@ func TestModalOutputWriter_FiltersForbiddenSequencesAndPreservesAllowed(t *testi
 			want: "l|u|\x07|\x1b\\",
 		},
 		{
+			name: "CAN abort resets partial UTF-8 decoder state before ground C1 byte",
+			in:   "\x1b]0;\xc3\x18\x80OK",
+			want: "OK",
+		},
+		{
 			name: "ESC followed by DEL C0 CAN SUB C1 or ESC does not desync VT parser",
 			in:   "\x1b\x7f[?1049l\x1b\x00[?1049l\x1b\x00]11;?\x07\x1b\n[?1049l\x1b\x18A\x1b\x1aB\x1b\x9b?1049l\x1b\x1b[?1049lC",
 			want: "AB?1049lC",
@@ -274,7 +279,7 @@ func TestModalOutputWriter_OverflowFlushAndErrorPropagation(t *testing.T) {
 }
 
 func TestModalTransitions_SingleKittyPushAndPopBalance(t *testing.T) {
-	// Verify openModal emits a single alt-screen Kitty push (\x1b[>0u) after
+	// Verify openModal emits a single alt-screen Kitty push (\x1b[>1u) after
 	// entering alt-screen + reset, and restoreVTFromModal emits a single pop
 	// (\x1b[<u) for both Primary and Alternate child screens (with \x1b[?1049l
 	// emitted only when restoring Primary).
@@ -295,6 +300,14 @@ func TestModalTransitions_SingleKittyPushAndPopBalance(t *testing.T) {
 			go func() {
 				defer close(readDone)
 				_, _ = io.Copy(&outBuf, outR)
+			}()
+			var closeOutWOnce sync.Once
+			closeOutW := func() {
+				closeOutWOnce.Do(func() { _ = outW.Close() })
+			}
+			defer func() {
+				closeOutW()
+				<-readDone
 			}()
 
 			vt, err := newShadowVT(80, 24)
@@ -336,20 +349,20 @@ func TestModalTransitions_SingleKittyPushAndPopBalance(t *testing.T) {
 			}
 			<-runnerDone
 			h.modalWG.Wait()
-			_ = outW.Close()
+			closeOutW()
 			<-readDone
 
 			got := outBuf.String()
-			if !strings.Contains(got, "\x1b[?1049h\x1b[0m\x1b[r\x1b[H\x1b[2J\x1b[>0u") {
+			if !strings.Contains(got, "\x1b[?1049h\x1b[0m\x1b[r\x1b[H\x1b[2J\x1b[>1u") {
 				t.Errorf("missing expected single-push entry sequence in:\n%q", got)
 			}
-			if pushes := strings.Count(got, "\x1b[>0u"); pushes != 1 {
-				t.Errorf("Kitty push count = %d, want 1 in:\n%q", pushes, got)
+			if pushes := strings.Count(got, "\x1b[>1u"); pushes != 1 {
+				t.Errorf("Kitty push count = %d, want 1 (openModal only, modal sub-program push stripped) in:\n%q", pushes, got)
 			}
 			if pops := strings.Count(got, "\x1b[<u"); pops != 1 {
 				t.Errorf("Kitty pop count = %d, want 1 in:\n%q", pops, got)
 			}
-			if strings.Contains(got, "\x1b[>1u") || strings.Contains(got, "\x1b]11;?") {
+			if strings.Contains(got, "\x1b]11;?") {
 				t.Errorf("modalOutputWriter leaked forbidden sequence in:\n%q", got)
 			}
 			altExits := strings.Count(got, "\x1b[?1049l")

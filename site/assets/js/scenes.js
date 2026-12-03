@@ -32,7 +32,7 @@
   function steps(term) { return term.steps || (term.steps = JSON.parse(term.querySelector('script[type="application/json"]').textContent)); }
   function line(screen, cls) { var d = document.createElement('span'); d.className = 'l' + (cls ? ' ' + cls : ''); screen.appendChild(d); return d; }
   // Clearing a terminal keeps its finished height, so the page below does not jump while it retypes.
-  function reset(term, wait) { var s = term.querySelector('.screen'); s.style.minHeight = s.offsetHeight + 'px'; s.textContent = ''; term.classList.remove('done', 'modal-open'); term.classList.toggle('wait', !!wait); }
+  function reset(term, wait) { var s = term.querySelector('.screen'); s.style.minHeight = s.offsetHeight + 'px'; s.textContent = ''; term.classList.remove('done'); term.classList.toggle('wait', !!wait); }
 
   // Types one scene; returns false when tok.id changed (a replay took over).
   async function play(term, tok, id) {
@@ -55,8 +55,6 @@
       } else if (s.key) {
         var k = document.createElement('span'); k.className = 'key'; k.textContent = s.key; line(screen).appendChild(k);
         await sleep(s.pause);
-      } else if (s.modal !== undefined) {
-        term.classList.toggle('modal-open', s.modal); await sleep(s.pause);
       } else {
         line(screen, s.cls).textContent = s.out;
         await sleep(s.pause || 110);
@@ -81,6 +79,7 @@
     steps(term).forEach(function (s) {
       if (s.cmd !== undefined) { var d = line(screen), p = document.createElement('span'), t = document.createElement('span'); p.className = 'p'; p.textContent = '$ '; t.textContent = s.cmd; d.appendChild(p); d.appendChild(t); }
       else if (s.cap) line(screen, 'capl').textContent = s.cap;
+      else if (s.key) { var k = document.createElement('span'); k.className = 'key'; k.textContent = s.key; line(screen).appendChild(k); }
       else if (s.out !== undefined) line(screen, s.cls).textContent = s.out;
     });
   }

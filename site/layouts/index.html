@@ -1,195 +1,95 @@
 {{- /*
-  The homepage. Terminal text lives in data/scenes.yaml.
+  The homepage. Designed for a fast 10-second scan above the fold, with deeper
+  walkthroughs on /features/ and /docs/. Terminal text lives in data/scenes.yaml.
 */ -}}
-{{ define "title" }}{{ site.Title }} · Draw the line once. Let the agent run.{{ end }}
+{{ define "title" }}{{ site.Title }} · OS sandbox and profile launcher for coding agents{{ end }}
 {{ define "main" }}
 {{ partial "topbar.html" . }}
 <div class="wrap">
   <section class="hero">
-    <div class="eyebrow">Run your coding agent without the prompts / macOS and Linux</div>
-    <h1>Draw the line once. <em>Let the agent run.</em></h1>
-    <p class="lede">Permission prompts ask you about every command. Turn them off: <code>aide --auto-approve</code> starts your agent inside an OS sandbox: <strong>your project is in, your SSH keys, cloud credentials and browser data are out</strong>. When a task needs more, you add one named tool, such as <code>docker</code> or <code>aws</code>, with one key, and take it away with the same key. The conversation carries on. The agent cannot move the line itself.</p>
+    <div class="eyebrow">OS sandbox &amp; profile launcher for coding agents / macOS and Linux</div>
+    <h1>Let coding agents run freely. <em>Keep your machine safe.</em></h1>
+    <p class="lede">aide launches your coding agent inside a deny-by-default OS sandbox, isolated per project and account. Your code stays open; SSH keys, cloud credentials, browser data, and other accounts are blocked by the kernel.</p>
     <div class="install"><span class="p">$</span><code id="cmd">{{ site.Params.installCommand }}</code><button id="copy" type="button" hidden>copy</button></div>
-    {{ partial "terminal.html" (dict "id" "hero" "page" . "title" "~/work/api" "auto" true "rows" "20em") }}
-    <div class="agents">works with <b>claude</b> / <b>codex</b> / <b>gemini</b> / <b>copilot</b> / and 8 more</div>
+    <p class="agents" style="margin-top:10px">Zero config to start · Or install via <a href="{{ "docs/install/" | relURL }}" style="color:var(--accent)">Homebrew, Nix, Go, or binaries →</a></p>
+    {{ partial "terminal.html" (dict "id" "hero" "page" . "title" "~/work/api" "auto" true "rows" "18em") }}
+    <div class="agents">works with <b>claude</b> / <b>codex</b> / <b>gemini</b> / <b>copilot</b> / <a href="{{ "docs/getting-started/" | relURL }}" style="color:var(--accent)">and 8 more</a></div>
+    <div class="pillars">
+      <div><strong>OS-enforced sandbox</strong>Kernel blocks <code>~/.ssh</code>, <code>~/.aws</code>, browser data, and other panes—even under <code>--auto-approve</code>.</div>
+      <div><strong>Per-repo account isolation</strong>Work and personal profiles get separate agent homes, keys, and MCP servers automatically.</div>
+      <div><strong>On-demand tool access</strong>Grant <code>docker</code>, <code>aws</code>, or <code>k8s</code> for one run or mid-session without exposing everything else.</div>
+    </div>
   </section>
 
-  <section class="feature story" id="sandbox">
-    <div class="reveal"><div class="eyebrow">The sandbox</div>
-    <h2>Where the line is. <em>And how you move it.</em></h2>
-    <p class="lede">You asked the agent to debug a failing deploy. To "check the config" it read your cloud credentials. The usual fix is approving every command by hand, until you stop reading them. aide does neither. <strong>The operating system holds the line</strong>, so the agent needs no supervision inside it, and nothing it runs can step outside.</p></div>
+  <section class="feature" id="risks">
+    <div class="reveal"><div class="eyebrow">Why sandbox &amp; isolate</div>
+    <h2>Without OS isolation, your coding agent has your full user privileges</h2>
+    <p class="lede">Every shell command, file read, and MCP tool runs as you—and shares one agent home across every repo.</p></div>
+
+    <div class="cards two reveal">
+      <div class="card"><h3>Credential leaks</h3><p>Debugging a deploy can send <code>~/.aws/credentials</code>, <code>~/.kube/config</code>, <code>~/.ssh</code>, or <code>.env</code> straight into model context and logs.</p></div>
+      <div class="card"><h3>Prompt injection &amp; repo tampering</h3><p>Untrusted code, dependencies, or MCP (Model Context Protocol) output can exfiltrate files or modify <code>.git/hooks</code> to run code on your next commit.</p></div>
+      <div class="card"><h3>Approval fatigue</h3><p>Clicking "Allow" 200 times leads to rubber-stamping prompts or running <code>--dangerously-skip-permissions</code> with zero guardrails.</p></div>
+      <div class="card"><h3>Cross-account bleed</h3><p>One shared <code>~/.claude/</code> leaks work MCP servers, history, and API keys into personal projects—and vice versa.</p></div>
+    </div>
 
     <div class="leak reveal">
-      <div class="col good"><h3>Inside the line</h3>
-        <dl class="kv"><dt>your project</dt><dd>read and write</dd><dt>the agent's own config</dt><dd>login, settings, history</dd><dt>system tools, node, nix</dt><dd></dd><dt>git config</dt><dd>read only</dd><dt>the network</dt><dd>outbound</dd></dl>
-        <p>On from the first launch, with no config file. 13 guards are active by default.</p></div>
-      <div class="col bad"><h3>Outside the line</h3>
-        <dl class="kv no"><dt>SSH keys</dt><dd></dd><dt>cloud credentials</dt><dd>~/.aws, gcloud, kube</dd><dt>.env files</dt><dd>and writes to .git/hooks</dd><dt>browser data</dt><dd></dd><dt>your other terminal panes</dt><dd></dd><dt>aide's own settings</dt><dd></dd></dl>
-        <p>Refused by the kernel, for the agent and everything it starts: shell commands, MCP servers, hooks. On Linux, files inside your project are an exception: see <a href="#limits">the limits</a>.</p></div>
+      <div class="col good"><h3>Allowed by default</h3>
+        <dl class="kv"><dt>your project</dt><dd>read and write</dd><dt>active profile home</dt><dd>e.g. ~/.claude-work (login, history, MCP)</dd><dt>system tools, node, nix</dt><dd>read and execute</dd><dt>git config</dt><dd>read only</dd><dt>outbound network</dt><dd>configurable to none</dd></dl>
+        <p>Starts with zero config without touching your existing setup, or auto-matches a profile by git remote or folder. <a href="{{ "docs/profiles/" | relURL }}">Profiles guide →</a></p></div>
+      <div class="col bad"><h3>Blocked by the OS</h3>
+        <dl class="kv no"><dt>other profile homes</dt><dd>~/.claude-personal, unused accounts</dd><dt>SSH keys</dt><dd>~/.ssh</dd><dt>cloud credentials</dt><dd>~/.aws, gcloud, ~/.kube</dd><dt>.env files</dt><dd>and writes to .git/hooks *</dd><dt>browser data</dt><dd>cookies, profiles, tokens</dd><dt>other panes &amp; aide config</dt><dd>agent cannot escape or edit its rules</dd></dl>
+        <p>13 built-in guards are active by default on macOS Seatbelt and Linux Landlock/bubblewrap—covering the agent and every subprocess, MCP server, and hook. *Project-local <code>.env</code> and <code>.git/hooks</code> blocks require macOS or Linux bubblewrap. <a href="{{ "docs/sandbox/#platform-details" | relURL }}">Platform details →</a></p></div>
     </div>
+  </section>
 
-    <h3 class="sub reveal">Without it, you pick one of two bad days.</h3>
-    <div class="duo" style="--rows: 33em">
-      {{ partial "terminal.html" (dict "id" "sbWithout" "page" . "title" "without aide" "cls" "bad" "verdict" "leaked, or exhausted") }}
-      {{ partial "terminal.html" (dict "id" "sbWith" "page" . "title" "with aide" "cls" "good" "verdict" "one named tool at a time") }}
-    </div>
-    <button class="replay" type="button" hidden>replay</button>
+  <section class="feature" id="capabilities">
+    <div class="reveal"><div class="eyebrow">Capabilities</div>
+    <h2>Unlock one tool at a time—not your whole machine</h2>
+    <p class="lede">Declare what a task needs instead of approving every command. Each capability opens only that tool's paths and environment variables.</p></div>
 
-    <h3 class="sub reveal">Move the line in words, not approvals.</h3>
-    <p class="sublede reveal">A capability is a tool with a name: <code>docker</code>, <code>aws</code>, <code>k8s</code>, <code>ssh</code>. Adding one lets the agent reach what that tool needs and nothing else. You decide once per tool, not once per command.</p>
     <div class="moves reveal">
-      <div>A tool, for this run</div><div><code>aide --with docker,aws</code></div>
-      <div>Leave one out, for this run</div><div><code>aide --without docker</code></div>
-      <div>Add or remove one mid-task</div><div><span class="key">Ctrl+B</span> <span class="key">m</span> or <span class="key">Ctrl+]</span>, then choose: this session, this project, or the profile</div>
-      <div>The same, from another pane</div><div><code>aide restart --with docker</code></div>
-      <div>A tool, always, in this project</div><div><code>aide cap enable docker</code> / <code>aide cap disable docker</code></div>
-      <div>One more folder</div><div><code>aide sandbox allow ~/datasets</code> (add <code>--write</code> to write)</div>
-      <div>Close a path</div><div><code>aide sandbox deny ~/notes</code></div>
-      <div>No network at all</div><div><code>aide sandbox network none</code></div>
-      <div>Never, whatever else is on</div><div><code>aide cap never-allow ~/.kube/prod-config</code></div>
-      <div>See where the line is now</div><div><code>aide status</code></div>
+      <div>Grant tools for one run</div><div><code>aide --with docker,aws</code></div>
+      <div>Toggle mid-session (any terminal; no tmux needed)</div><div><span class="key">Ctrl+B</span> <span class="key">m</span> (or <span class="key">Ctrl+]</span> if tmux uses <code>Ctrl+B</code>)</div>
+      <div>Block a path permanently, even if a tool is on</div><div><code>aide cap never-allow ~/.kube/prod-config</code></div>
     </div>
 
-    <h3 class="sub reveal">The agent cannot move it.</h3>
-    <div class="cards reveal">
-      <div class="card"><h3>Its controls are outside</h3><p>aide's settings, its session controls and the project's <code>.aide.yaml</code> are closed to the agent. It cannot edit its own limits.</p></div>
-      <div class="card"><h3>A change needs you</h3><p>Every change is staged, shown to you, and applied only when you confirm it at your keyboard.</p></div>
-      <div class="card"><h3>A cloned repo cannot loosen it</h3><p>A project file you have not trusted is shown to you and not applied.</p><code>aide trust</code></div>
-    </div>
-
-    <h3 class="sub reveal" id="limits">Check it, and know the limits.</h3>
-    <div class="leak reveal">
-      <div class="col good"><h3>Check it yourself</h3>
-        <pre>$ aide sandbox test
-(version 1)
-(deny default)
-…</pre>
-        <p>Prints the exact rules the operating system will enforce. Everything is denied unless a rule allows it.</p></div>
-      <div class="col"><h3>What it does not do</h3>
-        <p>The network is open outbound by default: what the agent can read, it can send. Close it with <code>aide sandbox network none</code>.</p>
-        <p style="margin-top:.8em">Git over SSH needs <code>--with ssh</code>.</p>
-        <p style="margin-top:.8em">Adding a tool restarts the agent. The conversation is resumed.</p>
-        <p style="margin-top:.8em">macOS and Linux 6.7 or newer enforce file and network rules. Older Linux kernels get file rules only. With neither Landlock nor bubblewrap, aide warns and runs the agent with no sandbox.</p>
-        <p style="margin-top:.8em">On Linux with Landlock, a rule cannot close a file inside a folder the agent may write. So <code>.env</code> files, <code>.git/hooks</code> and <code>.aide.yaml</code> inside your project, and a <code>never-allow</code> path inside a writable folder, are closed on macOS and under bubblewrap but not under Landlock. A changed <code>.aide.yaml</code> still loses its trust and is not applied until you approve it. <code>aide sandbox test</code> marks each such rule as not enforced. <a href="{{ "docs/sandbox/#platform-details" | relURL }}">Platform details</a>.</p></div>
-    </div>
+    <dl class="caps reveal">
+      <dt>Cloud</dt>
+      <dd><code>aws</code><code>gcp</code><code>azure</code><code>digitalocean</code><code>oci</code></dd>
+      <dt>Containers &amp; infra</dt>
+      <dd><code>docker</code><code>k8s</code><code>helm</code><code>terraform</code><code>vault</code><code>ssh</code></dd>
+      <dt>Runtimes &amp; packages</dt>
+      <dd><code>go</code><code>rust</code><code>python</code><code>ruby</code><code>java</code><code>npm</code></dd>
+      <dt>Dev &amp; system</dt>
+      <dd><code>github</code><code>gpg</code><code>gpu</code><code>clipboard</code><code>skillshare</code><code>terminal-browser</code></dd>
+      <dt>Multiplexers</dt>
+      <dd><code>tmux</code><code>wezterm</code><code>zellij</code><code>kitty</code><code>rex</code><code>herdr</code></dd>
+    </dl>
+    <a class="cta-link reveal" href="{{ "docs/capabilities/" | relURL }}">Browse all 35 built-in capabilities and custom rules →</a>
   </section>
 
-  <section class="feature" id="how">
-    <div class="reveal"><div class="eyebrow">How it works</div>
-    <h2>What happens when you type <em>aide.</em></h2>
-    <p class="lede">aide does not replace your agent. It starts the one you already use, with the same login and the same model, and decides two things first: <strong>which account it runs as, and where the line is</strong>.</p></div>
-    <div class="steps five reveal">
-      <div><strong>You type aide</strong>In place of <code>claude</code> or <code>codex</code>. Anything after <code>--</code> goes to the agent untouched.</div>
-      <div><strong>Match</strong>aide reads the git remote, then the folder path, and picks the profile that claims this project. No profile yet? It uses your agent's setup as it is.</div>
-      <div><strong>Clean</strong>Provider keys and cloud credentials left exported in your shell are dropped. The agent gets the account this profile names, and no other.</div>
-      <div><strong>Draw the line</strong>Each capability, a named tool such as <code>docker</code> or <code>aws</code>, becomes operating-system rules for what the agent may reach.</div>
-      <div><strong>Launch</strong>The operating system applies the rules, then the agent starts inside them. aide stays in front of it, which is how one key moves the line later.</div>
-    </div>
-    <div class="side reveal" style="margin-top:44px">
-      <div><h3>Ask it what it decided</h3>
-        <p><code>aide which</code> prints the profile it matched and the reason, without launching anything.</p>
-        <p><code>aide doctor</code> reports every problem a launch would hit here, each with the command that fixes it.</p></div>
-      <div class="term done"><header><i></i><i></i><i></i> ~/work/myproject</header><pre class="screen"><span class="l"><span class="p">$ </span><span>aide which</span></span><span class="l">Profile:  work</span><span class="l">Matched:  path glob match: ~/work/*</span><span class="l">Agent:    claude (/usr/local/bin/claude)</span><span class="l">Secret:   work</span><span class="l">Env:</span><span class="l">  AWS_PROFILE  ← from secrets.aws_profile</span></pre></div>
-    </div>
-  </section>
-
-  <section class="feature story" id="profiles">
-    <div class="reveal"><div class="eyebrow">Profiles / if you use more than one account</div>
-    <h2>Two accounts. <em>Each agent in its own room.</em></h2>
-    <p class="lede">A day job and your own projects. Two teams. An employer and an open-source repo. An agent keeps its login, its history, its plugins and its MCP servers in one folder, and carries all of it into every repo you open. <strong>aide gives each account its own folder, and the sandbox closes the others.</strong> It picks the right one from the repo you are in.</p></div>
-
-    <div class="leak reveal">
-      <div class="col bad"><h3>One agent home for everything</h3>
-        <dl class="kv bad"><dt class="head">~/.claude/</dt><dd></dd><dt>login</dt><dd>one account, whichever you used last</dd><dt>sessions/</dt><dd>work history, open in your own repo</dd><dt>plugins/</dt><dd>work plugins load in personal projects</dd><dt>mcp servers</dt><dd>the work database, reachable from anywhere</dd></dl></div>
-      <div class="col good"><h3>One home per profile</h3>
-        <dl class="kv good"><dt>~/.claude-work/</dt><dd>its own login, history, plugins, MCP servers</dd><dt>~/.claude-personal/</dt><dd>the same, kept apart</dd><dt>~/.claude/</dt><dd>your old setup, untouched</dd></dl>
-        <p>At launch the sandbox opens only the active profile's folder. The other profiles, and your default folder, are outside the line.</p></div>
-    </div>
-
-    <div class="duo" style="--rows: 22em">
-      {{ partial "terminal.html" (dict "id" "profWithout" "page" . "title" "without aide" "cls" "bad" "verdict" "one home, everything shared") }}
-      {{ partial "terminal.html" (dict "id" "profWith" "page" . "title" "with aide" "cls" "good" "verdict" "one home per account") }}
-    </div>
-    <button class="replay" type="button" hidden>replay</button>
-
-    <div class="side reveal" style="margin-top:46px">
-      <div><h3>Set one up in a minute</h3>
-        <p>Create the profile from inside the repo. aide offers to match <strong>this repository, the whole organisation, or this folder</strong>. Matching by git remote means a fresh clone or a second worktree lands in the same profile.</p>
-        <p>The keys you left exported in your shell are dropped at launch, so the side project cannot run on the company account because of one forgotten <code>export</code>.</p>
-        <p>No profile at all? aide uses your agent's setup as it is.</p></div>
-      <div class="term done"><header><i></i><i></i><i></i> ~/work/api</header><pre class="screen"><span class="l"><span class="p">$ </span><span>aide profile create work --agent claude --no-here</span></span><span class="l"><span class="p">$ </span><span>aide profile bind work</span></span><span class="l">Select match scope:</span><span class="l">  [1] This repository only (github.com/acme/api) (default)</span><span class="l">  [2] All repositories in github.com/acme/*</span><span class="l">  [3] This folder path only (/home/you/work/api)</span><span class="l">Choose [1]: 2</span><span class="l ok">Bound this folder to profile "work" (matched by remote github.com/acme/*)</span><span class="l"><span class="p">$ </span><span>aide which</span></span><span class="l">Profile:  work</span><span class="l">Matched:  remote match: github.com/acme/*</span></pre></div>
-    </div>
-  </section>
-
-  <section class="feature story" id="gateways">
-    <div class="reveal"><div class="eyebrow">Gateways / if your model does not come from the agent's own login</div>
-    <h2>Company proxy, OpenRouter, Bedrock, a local model. <em>Say it once.</em></h2>
-    <p class="lede">Every agent keeps its endpoint in a different file, in a different format, with the key pasted beside it. With aide you add the gateway once. <strong>aide configures every agent that supports gateways, in that agent's own file and format</strong>, keeps the key encrypted, and keeps the model list up to date in all of them.</p></div>
-    <div class="duo" style="--rows: 22em">
-      {{ partial "terminal.html" (dict "id" "gwWithout" "page" . "title" "without aide" "cls" "bad" "verdict" "three files, one token in each") }}
-      {{ partial "terminal.html" (dict "id" "gwWith" "page" . "title" "with aide" "cls" "good" "verdict" "one add, five agents configured") }}
-    </div>
-    <button class="replay" type="button" hidden>replay</button>
-    <div class="cards reveal">
-      <div class="card"><h3>No silent switch</h3><p>aide never picks a gateway for you, even when there is only one. With no choice saved, a terminal shows a picker with nothing preselected and a script stops. A launch cannot move to another billing account behind your back.</p></div>
-      <div class="card"><h3>The key stays out of sight</h3><p>No flag takes the key, so it never lands in shell history. It is decrypted in memory at launch. A key left exported in your shell does not reach the agent.</p></div>
-      <div class="card"><h3>Every agent, configured</h3><p>claude, codex, pi, omp and opencode each get the gateway written into their own config, with its model list. Add an agent later and one sync brings it in line.</p><code>aide gateway sync</code></div>
-    </div>
-    <p class="sublede reveal" style="margin-top:22px">Built-in presets cover Anthropic, OpenAI and OpenRouter, Bedrock and Vertex for Claude, and local servers such as Ollama that take no key. For one launch on the agent's own login: <code>aide --gateway none</code>. <a href="{{ "docs/gateways/" | relURL }}">The Gateways guide</a> has the rest.</p>
-  </section>
-
-  <section class="feature story" id="portable">
-    <div class="reveal"><div class="eyebrow">Written down</div>
-    <h2>Decide once. <em>The same line on every machine.</em></h2>
-    <p class="lede">Where the line is, which account each repo uses, which keys: with aide these are a few small files, not habits you rebuild from memory. <strong>Commit them, and a new laptop, a container or a teammate starts with the limits you already chose.</strong></p></div>
-    <div class="side even reveal">
-      <div><h3>What the files say</h3>
-        <pre class="file">~/.config/aide/
-├── profiles/          <span class="c">repo → account</span>
-├── sandbox.yaml       <span class="c">the line</span>
-├── secrets/           <span class="c">keys, encrypted</span>
-├── provisioning.yaml  <span class="c">plugins, MCP, hooks</span>
-└── config.yaml        <span class="c">defaults</span></pre>
-        <p>Plain YAML you can read and review. Every command that changes the line, such as <code>aide cap enable</code> or <code>aide sandbox deny</code>, writes one of these files.</p></div>
-      {{ partial "terminal.html" (dict "id" "portWith" "page" . "title" "new laptop" "cls" "good" "verdict" "same line, new machine" "rows" "19em") }}
-    </div>
-    <button class="replay" type="button" hidden>replay</button>
-
-    <div class="side reveal" style="margin-top:46px">
-      <div><h3>A project can ask. You decide.</h3>
-        <p>A repo can carry its own <code>.aide.yaml</code> naming the tools its work needs. Everyone who clones the repo gets the same request.</p>
-        <p><strong>aide shows it to you and applies nothing until you trust it.</strong> If the file changes later, the trust is withdrawn and you are asked again. A pull request cannot quietly widen the line.</p></div>
-      <div class="term done"><header><i></i><i></i><i></i> ~/work/api</header><pre class="screen"><span class="l dim"># .aide.yaml, committed with the project</span><span class="l">capabilities: [docker, k8s]</span><span class="l"> </span><span class="l"><span class="p">$ </span><span>aide trust</span></span><span class="l dim"># trust this file as it is now</span><span class="l"><span class="p">$ </span><span>aide deny</span></span><span class="l dim"># or block it for good</span></pre></div>
-    </div>
+  <section class="feature" id="features">
+    <div class="reveal"><div class="eyebrow">Beyond the sandbox</div>
+    <h2>One launcher for gateways, encrypted config, and diagnostics</h2>
+    <p class="lede">aide wraps your existing agent CLI without replacing it, and keeps your setup consistent across machines and teams.</p></div>
 
     <div class="cards reveal">
-      <div class="card"><h3>Keys, encrypted</h3><p>API keys are stored encrypted with your own age key and decrypted in memory at launch. The encrypted file is safe to commit.</p><code>aide secrets create work</code></div>
-      <div class="card"><h3>A teammate</h3><p>Add their public key. Everyone decrypts with their own private key, and nobody passes a secret around in chat.</p><code>aide secrets rotate work --add-key age1…</code></div>
-      <div class="card"><h3>CI and containers</h3><p>Put the config in the image and pass the key in at run time. The same limits apply to an unattended run.</p><code>aide --agent claude -- -p "run tests"</code></div>
-    </div>
-  </section>
-
-  <section class="feature" id="more">
-    <div class="reveal"><div class="eyebrow">Also in the box</div><h2>For the day you <em>need them.</em></h2></div>
-    <div class="cards reveal">
-      <div class="card"><h3>Statusline</h3><p>Claude Code's status line shows the profile, the sandbox and the tools in use, so you always know where the line is.</p><code>aide statusline claude --install</code></div>
-      <div class="card"><h3>Your terminal</h3><p>tmux, WezTerm, Zellij, kitty, Rex and herdr. One command adds the aide menu, and a sandboxed agent cannot drive your other panes.</p><code>aide mux tmux install</code></div>
-      <div class="card"><h3>35 tools, or your own</h3><p>aws, gcp, docker, k8s, terraform, ssh and more are built in. Make a narrower one from any of them.</p><code>aide cap create k8s-dev --extends k8s --deny ~/.kube/prod-config</code></div>
-      <div class="card"><h3>Doctor</h3><p>Lists every problem a launch would hit in this folder and offers each fix, one at a time.</p><code>aide doctor --fix</code></div>
-      <div class="card"><h3>Diagnostics</h3><p>When an agent dies with a cryptic message, get a redacted report you can share.</p><code>aide --diagnose</code></div>
-      <div class="card"><h3>Spend, per account</h3><p>Token use and cost for the profile you are in, or across all of them.</p><code>aide usage daily</code></div>
+      <div class="card"><h3>Gateways</h3><p>Configure a corporate proxy, OpenRouter, Bedrock, Vertex, or Ollama once. aide encrypts the key and syncs config across supported agents.</p><a class="more" href="{{ "docs/gateways/" | relURL }}">Gateways guide →</a></div>
+      <div class="card"><h3>Portable, encrypted config</h3><p>Commit profiles, sandbox rules, and secrets encrypted with the <code>age</code> tool to git so a new laptop, container, or CI job gets the exact same boundaries.</p><a class="more" href="{{ "docs/secrets/" | relURL }}">Secrets &amp; config →</a></div>
+      <div class="card"><h3>Terminal &amp; diagnostics</h3><p>Live statusline indicators, multiplexer menus, <code>aide doctor --fix</code>, redacted <code>--diagnose</code> reports, and per-profile usage tracking.</p><a class="more" href="{{ "features/" | relURL }}">Explore all features →</a></div>
     </div>
   </section>
 
   <footer>
-    <h2>Try it on <em>one repo.</em></h2>
+    <h2>Get started</h2>
     <div class="install"><span class="p">$</span><code>{{ site.Params.installCommand }}</code></div>
     <div class="steps reveal" style="text-align:left">
-      <div><strong>Install</strong>One line, or <a href="{{ "docs/install/" | relURL }}">another way</a> if you do not pipe scripts into a shell.</div>
-      <div><strong>Run it</strong>Open any repo and type <code>aide --auto-approve</code>. There is no config to write. It starts the agent you already use, with the login it already has. Plain <code>aide</code> applies the same sandbox and keeps the agent's own prompts; <code>auto_approve: true</code> in the config makes prompt-free the default.</div>
-      <div><strong>Change your mind</strong>Type <code>claude</code> as you did before. aide is a launcher, not a replacement.</div>
+      <div><strong>Install</strong>Run the install script, or choose <a href="{{ "docs/install/" | relURL }}">Homebrew, Nix, Go, or release binaries</a>.</div>
+      <div><strong>Run</strong>Open any repo and run <code>aide --auto-approve</code> (or <code>aide --agent codex</code> to pick an agent). Plain <code>aide</code> applies the same sandbox while keeping the agent's own prompts.</div>
+      <div><strong>Opt out anytime</strong>Your existing agent config stays untouched. Run <code>claude</code>, <code>codex</code>, or any agent directly whenever you want.</div>
     </div>
-    <div class="links"><a href="{{ "docs/getting-started/" | relURL }}">Getting started</a><a href="{{ "docs/sandbox/" | relURL }}">How the sandbox works</a><a href="{{ site.Params.repo }}">GitHub</a><a href="{{ site.Params.repo }}/releases">Releases</a><span>MIT licensed</span></div>
+    <div class="links"><a href="{{ "features/" | relURL }}">Features</a><a href="{{ "docs/getting-started/" | relURL }}">Getting started</a><a href="{{ "docs/sandbox/" | relURL }}">Sandbox</a><a href="{{ "docs/capabilities/" | relURL }}">Capabilities</a><a href="{{ site.Params.repo }}">GitHub</a><a href="{{ site.Params.repo }}/releases">Releases</a><span>MIT licensed</span></div>
   </footer>
 </div>
 {{ with resources.Get "js/scenes.js" | minify | fingerprint }}<script defer src="{{ .RelPermalink }}"></script>{{ end }}

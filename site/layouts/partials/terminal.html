@@ -16,8 +16,6 @@
 */ -}}
 {{- $steps := index hugo.Data.scenes .id -}}
 {{- $cls := .cls -}}
-{{- $modal := false -}}
-{{- range $steps }}{{ if isset . "modal" }}{{ $modal = true }}{{ end }}{{ end -}}
 <div class="term done{{ with $cls }} {{ . }}{{ end }}" data-scene="{{ .id }}"{{ if .auto }} data-auto{{ end }}{{ with .rows }} style="--rows: {{ . }}"{{ end }}><header><i></i><i></i><i></i> {{ .title }}{{ with .verdict }} <span class="verdict {{ if eq $cls "bad" }}err{{ else }}ok{{ end }}">{{ . }}</span>{{ end }}</header><pre class="screen">
 {{- range $steps -}}
   {{- if isset . "cmd" -}}<span class="l"><span class="p">$ </span><span>{{ .cmd }}</span></span>
@@ -27,8 +25,4 @@
   {{- end -}}
 {{- end -}}
 </pre>
-{{- if $modal }}
-<div class="modal"><div class="tabs"><span class="on">Permissions</span><span>Runtime</span><span>Usage</span><span>Sessions</span></div>
-  <div class="body"><div><span class="err">denied</span>  ~/.docker/config.json</div><div><span class="key">Tab</span>  stage capability: <span class="ok">docker</span></div><div><span class="key">y</span>  confirm and restart</div></div></div>
-{{- end }}
 <script type="application/json">{{ $steps | jsonify | safeJS }}</script></div>

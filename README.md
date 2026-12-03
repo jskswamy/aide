@@ -12,65 +12,48 @@
 [![Security](https://github.com/jskswamy/aide/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/jskswamy/aide/actions/workflows/security.yml)
 [![Release](https://img.shields.io/github/v/release/jskswamy/aide)](https://github.com/jskswamy/aide/releases/latest)
 
-**One command. The right agent, credentials and sandbox for every project.**
+**OS-native sandbox and profile launcher for coding agents on macOS and Linux.**
 
-- **Profiles** - Stop rewiring your shell every time you change directory.
-- **Gateways** - Company proxy, hosted service, local model. One place to say which.
-- **Sandbox** - Stop babysitting your agent.
+- **Sandbox** - Kernel-enforced filesystem and network boundaries with zero config.
+- **Capabilities** - Grant scoped tool access (`docker`, `aws`, `k8s`, `ssh`, and 30+ more) only when a task needs it.
+- **Profiles** - Isolate work and personal agent accounts, history, plugins, and MCP servers per repository.
+- **Gateways** - Configure corporate proxies, OpenRouter, Bedrock, Vertex, or local models once across agents.
 
-Website and documentation: [getaide.dev](https://getaide.dev/)
-
----
-
-Stop babysitting your agent.
-
-One command. Any agent. Sandboxed, reproducible, macOS and Linux.
+Website and documentation: [getaide.dev](https://getaide.dev/) · [Features](https://getaide.dev/features/) · [Capabilities](docs/capabilities.md) · [Quick Start](#quick-start)
 
 ---
 
-You planned the work. You know what needs to happen. But instead of letting your agent execute, you're stuck evaluating every file read, every shell command, every network call. That's not autonomy - that's babysitting with extra steps.
+## Why sandbox and isolate your coding agent?
 
-OS-native sandboxing fixes the catastrophic case - the agent physically can't touch your SSH keys or a production kubeconfig (your Kubernetes cluster credentials). But that's the floor, not the ceiling. Once a rogue write is off the table, you're still switching CLIs and env vars per agent, losing track of which sandbox mode is even active mid-session, leaking API keys into `.env` files, and reinstalling the same plugin set by hand on every new machine.
+Coding agents run shell commands, read files, and invoke external tools using your user account's full privileges. Running them without OS sandboxing and profile isolation creates four common risks:
 
-aide bundles the sandbox with five other things below, all behind one command. It enforces the sandbox natively on both macOS (Seatbelt, Apple's kernel-level sandboxing) and Linux (Landlock + seccomp, with a bubblewrap fallback on older kernels) - equally supported, not macOS-first with Linux bolted on.
+- **Accidental credential exposure** - Debugging a build or deployment can cause an agent to read `~/.aws/credentials`, `~/.kube/config`, `~/.ssh`, or `.env` and send those secrets to the model context and provider logs.
+- **Prompt injection and repo tampering** - Untrusted code, READMEs, dependencies, or MCP (Model Context Protocol) tool responses can steer an agent to exfiltrate files outside the repository or modify `.git/hooks` to execute code on your next commit.
+- **Approval fatigue** - Reviewing hundreds of per-command permission prompts leads developers to stop reading them or pass `--dangerously-skip-permissions`, exposing the entire home directory.
+- **Cross-account leakage** - Sharing one agent home directory (such as `~/.claude/`) across jobs and personal repos exposes work MCP servers, session history, and API keys inside personal projects, and vice versa.
 
-aide covers six things:
+`aide` enforces a deny-by-default sandbox natively on macOS (Seatbelt) and Linux (Landlock + seccomp, with a bubblewrap fallback on older kernels), paired with profile isolation, encrypted secrets, gateways, provisioning, and diagnostics behind one command. Your existing agent config stays untouched, and you can still run `claude`, `codex`, or any other agent directly whenever you want.
 
-- **Sandbox** - OS-native guardrails, zero config, macOS and Linux
-- **Unified UX** - one command resolves the right agent, credentials, and capabilities per project
-- **Session visibility** - live sandbox and capability state in your statusline, not just at launch
-- **Reproducibility** - secrets encrypted at rest, config portable across machines and CI
-- **Provisioning** - declare your plugin set once, sync it everywhere, per profile
-- **Diagnostics** - `--diagnose` turns a cryptic agent failure into a redacted, shareable report
+### Sandbox - OS-enforced boundaries by default
 
-### Sandbox - stop choosing between scary and exhausting
-
-Without aide, you either skip all permissions and hope for the best:
-
-```bash
-claude --dangerously-skip-permissions  # what could go wrong?
-```
-
-Or you click "allow" on every. single. action. File read? Allow. Shell command? Allow. Network call? Allow. Two hundred times a session.
-
-With aide, the agent runs inside OS-native guardrails - no config, no prompts:
+With `aide`, your agent starts inside OS-enforced boundaries with no config required (using your default agent setup until you configure profiles; example below shows a configured `work` profile):
 
 ```bash
 aide    # agent launches sandboxed automatically
 ```
 
 ```
-🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude))
+🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))
    📁 remote match: github.com/acme/*
 
    🛡 sandbox: primary (Seatbelt), network outbound only, code-only
 ```
 
-On Linux the tier reads `primary (Landlock ABI N)`.
+On Linux the tier reads `primary (Landlock)`.
 
-Code-only mode. Your agent can read your code, run tests, hit the network - but it physically cannot touch your SSH keys, cloud credentials, or browser data. 13 guards active out of the box (across 14 built-in guards: 9 always-on including `aide-control`, 4 default including `multiplexer`, plus 1 opt-in `ssh`) - zero configuration. See [docs/sandbox.md](docs/sandbox.md) for the full list.
+In default code-only mode, your agent can read and edit your project, run tests, and make outbound network requests, while 13 built-in guards enforce the default policy and block access to SSH keys, cloud credentials, browser data, `.env` files, `.git/hooks` writes, other terminal panes, and `aide`'s own config. (On Linux, project-local exclusions such as `.env` and `.git/hooks` inside writable directories require bubblewrap rather than Landlock; see [Platform details](docs/sandbox.md#platform-details) for the full guard list and kernel matrix.)
 
-**Ready to deploy?** Tell aide what you're doing:
+**Need cloud or container tools for a task?** Enable named [capabilities](docs/capabilities.md):
 
 ```bash
 aide --with docker          # build and push images
@@ -79,7 +62,7 @@ aide --with docker,k8s,gcp  # debug cloud infra too
 ```
 
 ```
-🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude))
+🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))
    📁 remote match: github.com/acme/*
 
    📦 env: 🔧 CLOUDSDK_CONFIG                ← gcp
@@ -96,7 +79,7 @@ aide --with docker,k8s,gcp  # debug cloud infra too
      ✓ gcp        ~/.config/gcloud  ← --with
 ```
 
-Each capability unlocks only the access that tool needs. Docker gets registry creds. Kubernetes gets kubeconfig. GCP gets gcloud auth. Everything else stays locked. Some capabilities also have to expose a credential as an environment variable rather than a scoped file path - aide flags those explicitly (see the ⚠ above) so you know what the agent can see.
+Each capability unlocks only the paths and environment variables that tool needs—for example, Docker registry credentials, Kubernetes kubeconfig, or gcloud auth—while everything else stays blocked. Some capabilities also have to expose a credential as an environment variable rather than a scoped file path - aide flags those explicitly (see the ⚠ above) so you know what the agent can see.
 
 **Protect what matters:**
 
@@ -105,10 +88,10 @@ aide cap never-allow ~/.kube/prod-config
 aide cap never-allow --env PRODUCTION_DB_PASSWORD
 ```
 
-Now no capability - not even `k8s` - can ever read your production kubeconfig. `never-allow` paths are appended to the sandbox's own deny list, so this is enforced by the OS sandbox's deny-wins semantics, not just aide's own resolution logic - a capability that tries to grant broader access still can't override it. (On Linux, this holds under the bubblewrap backend; the Landlock backend can't deny a single file nested inside an already-granted directory - see [docs/capabilities.md](docs/capabilities.md#never_allow-the-hard-ceiling) for the platform-specific workaround.) The agent sees your dev and staging clusters but production is a hard wall:
+Now no capability—not even `k8s`—can read your production kubeconfig. Because `never-allow` paths are added to the OS sandbox deny list, broader capabilities cannot override them. (On Linux, this holds under bubblewrap; Landlock cannot block a single file inside an already-writable directory—see [docs/capabilities.md](docs/capabilities.md#never_allow-the-hard-ceiling) for the platform-specific workaround.) The agent can access dev and staging clusters while production remains blocked:
 
 ```
-🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude))
+🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))
    📁 remote match: github.com/acme/*
 
    🛡 sandbox: primary (Seatbelt), network outbound only
@@ -139,11 +122,11 @@ aide cap create k8s-dev --extends k8s --deny ~/.kube/prod-config
 aide --with k8s-dev,docker    # dev clusters only, production blocked
 ```
 
-35 built-in capabilities (34 active plus retired `git-remote`): `aws`, `gcp`, `azure`, `docker`, `k8s`, `helm`, `terraform`, `vault`, `ssh`, `npm`, `go`, `rust`, `python`, `ruby`, `java`, `github`, `gpg`, `gpu`, `terminal-browser`, 6 opt-in multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`), and more. Or define your own.
+35 built-in capabilities: `aws`, `gcp`, `azure`, `docker`, `k8s`, `helm`, `terraform`, `vault`, `ssh`, `npm`, `go`, `rust`, `python`, `ruby`, `java`, `github`, `gpg`, `gpu`, `terminal-browser`, 6 opt-in multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`), and more. Or define your own.
 
-### Unified UX - one command, any agent
+### Unified launcher - one command, any agent
 
-Without aide, every agent is its own world:
+Without aide, each agent requires its own CLI flags, config format, and environment variables:
 
 ```bash
 claude                                          # Anthropic API key
@@ -152,9 +135,7 @@ codex --provider anthropic                      # different CLI entirely
 aider --model claude-3.5-sonnet                 # yet another interface
 ```
 
-Different CLIs. Different config formats. Different env vars. Switch agents, rewire everything.
-
-With aide, you configure once and forget:
+With aide, you configure each profile once:
 
 ```bash
 cd ~/work/project && aide    # Claude with work Bedrock credentials
@@ -164,7 +145,7 @@ cd ~/scratch && aide         # auto-detects agent on PATH, zero config
 
 Same command everywhere. aide resolves the right agent, credentials, and sandbox from your project directory.
 
-### Session visibility - what's active, always visible
+### Session visibility - live status in your terminal
 
 When aide hands off to the agent, the terminal switches to the agent's full-screen TUI. Any info aide printed before the handoff disappears. One command pins it back:
 
@@ -178,14 +159,14 @@ From that point, a compact status bar appears at the bottom of Claude Code on ev
 🔒 | 🌐 | ⚡ k8s,docker
 ```
 
-Each indicator reflects live session state - sandbox mode, network mode, active capabilities, trust status, matched profile - injected via env vars before the handoff, inherited through the exec chain, no file-based IPC needed.
+Each indicator reflects live session state - sandbox mode, network mode, active capabilities, trust status, and matched profile - passed via environment variables at launch.
 
 **What it shows by default:**
 
 | Module | State |
 |--------|-------|
 | `🔒` / `🔓` | Sandbox on / off |
-| `🌐` / `🌍` | Network outbound / unrestricted |
+| `🌐` / `🌍` | Network outbound only / unrestricted (hidden or `🚫` when `none`) |
 | `⚡ k8s,docker` | Active capabilities (hidden when none) |
 | `⚠️` | Untrusted `.aide.yaml` (hidden when trusted) |
 | `📁 work` | Matched profile name (hidden when none) |
@@ -195,38 +176,37 @@ Each indicator reflects live session state - sandbox mode, network mode, active 
 
 **Configurable:** reorder modules, swap icons, or silence individual states in `~/.config/aide/config.yaml` or `.aide.yaml`. See [CLI Reference](docs/cli-reference.md#aide-statusline) and [Configuration](docs/configuration.md).
 
-### Mid-session modal (`Ctrl+B` prefix / `Ctrl+]`) and `--resume`
+### Mid-session permission controls (`Ctrl+B m` / `Ctrl+]`) and `--resume`
 
-Interactive TTY launches run `aide` as a pass-through PTY and shadow `libghostty-vt` terminal supervisor (`sessionhost`) with three states: `PassThrough`, `ModalOpen`, and `Restarting` (pass `--no-session-host` for direct exec):
+On interactive terminals, `aide` runs a lightweight supervisor around the agent (pass `--no-session-host` to disable):
 
-- **Press `Ctrl+B m`** (configurable via `preferences.prefix` / `preferences.bindings`, or `Ctrl+]` via `preferences.tui_key`) to open a centered 4-tab modal over the dimmed terminal screen: Permissions & Sandbox, Runtime & Route, Usage & Diagnostics (with `[d]` redacted diagnostics without restarting), and Active Sessions. Double-pressing the prefix (`Ctrl+B Ctrl+B`) passes a literal `Ctrl+B` to the agent.
-- **Smart `EPERM` quick-stage**: scans recent terminal output for denied paths and offers `Tab` to stage the matching capability or path grant.
-- **Human-confirmed hot restart**: a running child's sandbox stays immutable (`DD-31`); applying staged changes validates policy and secrets first, asks for explicit human confirmation, closes prior generation `memfd`s, and restarts into a fresh sandboxed child via `aide --resume [<id>]` across all 12 launchable harnesses.
-- **Terminal integration signals**: emits signed `OSC 7577` session metadata (with child `OSC7577_TOKEN` scrubbing and `clear=1` gated on normal user exit) and `OSC 7501` status updates (`state=blocked` / `state=clear`).
+- **Press `Ctrl+B m`** (works in any terminal, no tmux required; use `Ctrl+]` if tmux uses `Ctrl+B`) to open a 4-tab menu for permissions and sandbox rules, runtime routing, usage and redacted diagnostics, and active sessions. Press `Ctrl+B` twice to send a literal `Ctrl+B` to the agent.
+- **Quick-stage denied paths**: `aide` detects permission denials in recent output and lets you press `Tab` to stage the matching capability or path grant.
+- **Human-confirmed restart**: Running sandboxes are never weakened in place. Applying staged changes validates the policy, asks for keyboard confirmation, and restarts the agent into a fresh sandbox via `aide --resume` across all 12 supported agents.
 
-### Standalone dashboard (`aide config`, `aide init --ui`) and rich `aide usage`
+### Standalone dashboard (`aide config`, `aide init --ui`) and `aide usage`
 
-Run `aide config` (or `aide init --ui`, or `aide setup` on an interactive TTY, or press `Ctrl+O` inside the mid-session modal) for a full-screen 5-area BubbleTea configuration dashboard covering onboarding, profiles and match rules, capabilities and sandbox, provisioning sync and `aide doctor`, and cross-profile `ccusage` spend reporting.
+Run `aide config` (or `aide init --ui`, or `aide setup` on an interactive terminal, or press `Ctrl+O` inside the mid-session menu) to open an interactive configuration dashboard covering onboarding, profiles and match rules, capabilities and sandbox, provisioning sync, `aide doctor`, and cross-profile spend reporting.
 
-Run bare `aide usage` on an interactive TTY to open the cached 4-view Usage TUI (Overview KPIs + live 5h block burn bar + sparkline, Trends charts + 16-week calendar heatmap, Agent/Model/Profile Breakdown, and searchable Sessions), kept warm in the background by running `aide` sessions (or refreshed asynchronously on demand). Pass `--raw`, pipe output, or pass explicit `ccusage` arguments for classic passthrough.
+Run bare `aide usage` on an interactive terminal to open the 4-view usage dashboard (overview KPIs, trend charts and calendar heatmap, agent/model/profile breakdown, and searchable sessions). Pass `--raw`, pipe output, or pass explicit subcommands like `aide usage daily` for plain-text output.
 
 ### Multiplexer control and integrations (`aide session`, `aide restart`, `aide mux`)
 
-Each interactive `sessionhost` exposes a daemonless per-instance control socket at `~/.local/state/aide/ctl/<pid>/{meta.json,api.sock}` (`0600`) protected by `aide-control`, kernel peer-PID ancestry rejection (`403` for the sandboxed agent and any descendant), and `ui-bridge.key` HMAC confirmation proof (non-TTY or same-TTY apply/restart without `--ui-bridge-stdin` exits `78`). Inspect, stage, apply, discard, or restart from another pane via `aide session` and `aide restart`, and install native keybindings and UI bridges with `aide mux <rex|herdr|tmux|wezterm|zellij|kitty> install`.
+Inspect, stage, apply, or restart a running session from another pane with `aide session` and `aide restart`. Install native keybindings for Rex, herdr, tmux, WezTerm, Zellij, or kitty with `aide mux <tool> install`. Control sockets are isolated from the sandboxed agent and its subprocesses, and applying permission changes always requires human confirmation. See [docs/multiplexers.md](docs/multiplexers.md) and [DESIGN.md](DESIGN.md) for protocol and security details.
 
 ### Reproducibility - secrets that don't leak
 
 Without aide:
 
 ```bash
-# The classic footgun
+# Accidental secret leak
 echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env
 git add -A && git commit -m "update config"  # oops
 ```
 
-API keys in `.env` files. Wrapper scripts with hardcoded tokens. A new machine means an hour of setup.
+Storing plaintext API keys in `.env` files or wrapper scripts risks accidental commits and requires manual setup on every new machine.
 
-With aide, secrets are encrypted at rest and never exist as plaintext on disk:
+With aide, secrets are encrypted at rest with the `age` encryption tool (via SOPS) and never exist as plaintext on disk:
 
 ```bash
 aide secrets create personal --age-key age1abc...   # encrypted with your key
@@ -240,7 +220,13 @@ Config and encrypted secrets live in git. Clone your config on a new machine and
 curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | sh
 ```
 
-Other install methods, verifying the install, the first commands and upgrading are in [docs/install.md](docs/install.md).
+Then run `aide` in any repository (or `aide --agent codex` to select a specific agent):
+
+```bash
+cd your-project && aide
+```
+
+Other install methods (Homebrew, Nix, Go, release binaries), verifying the install, first commands, and upgrading are in [docs/install.md](docs/install.md).
 
 ### Passing args to your agent
 
@@ -270,7 +256,7 @@ This works with any agent - aide resolves profile and sandbox, then execs the ag
 1. Run `aide` in any project directory.
 2. aide matches the git remote URL and directory path against your config.
 3. It resolves the profile: agent, credentials, capabilities, and sandbox policy.
-4. Secrets decrypt in-process via [sops](https://github.com/getsops/sops) (Mozilla's secrets-encryption tool) using [age](https://github.com/FiloSottile/age) keys. Nothing hits disk.
+4. Secrets decrypt in-process via [sops](https://github.com/getsops/sops) (Mozilla's secrets-encryption tool) using [age](https://github.com/FiloSottile/age) keys. Secrets are never written to disk.
 5. Capabilities translate to sandbox rules - each `--with` flag unlocks specific tool access while keeping everything else locked.
 6. aide applies the sandbox via the platform-native enforcer - macOS Seatbelt, or Linux Landlock + seccomp (kernel ≥ 5.13, with full network port enforcement on kernel ≥ 6.7) - and execs the agent inside it. When Landlock is unavailable, bubblewrap provides filesystem-only isolation. **If neither Landlock nor bubblewrap is available, aide logs a warning and launches the agent without OS-level isolation rather than refusing to run** - run `aide sandbox show` to confirm your active tier before trusting it. See [Supported Linux tier](docs/sandbox.md#supported-linux-tier-minimum-system-requirements) for details.
 
@@ -415,7 +401,7 @@ Profiles match git remote URL patterns and directory path globs. The most specif
 
 ## Gateways
 
-Point Claude, Pi, Oh My Pi, OpenCode or Codex at a hosted service, a company proxy or a local model server without hand-editing YAML:
+Point Claude, Pi, Oh My Pi, OpenCode, or Codex at a hosted service, a company proxy, or a local model server without hand-editing YAML:
 
 ```bash
 aide gateway add corp --url https://llm.example.com --profile work
@@ -471,12 +457,7 @@ ahead of what's installed, so the gap doesn't go unnoticed.
 
 The reason you can declare different plugin sets for different
 projects is that each profile can carry a `config_dir_name:`.
-Without it, every claude invocation reads from one shared
-`~/.claude/` directory - your work plugins and your personal plugins
-fight for the same slot, your client A's session history shows up
-when you're working on client B's repo, and your "experimental"
-MCP servers leak into the project where you're supposed to be on
-your best behaviour.
+Without it, every `claude` invocation reads from one shared `~/.claude/` directory—work and personal plugins collide, client A's session history appears in client B's repository, and experimental MCP servers load in production projects.
 
 `config_dir_name: work` tells aide's claude driver to set
 `CLAUDE_CONFIG_DIR=~/.claude-work` everywhere: at launch, during
@@ -504,7 +485,7 @@ git init && git add -A && git commit -m "aide config"
 
 Encrypted secrets are safe to commit. Only holders of the age private key can decrypt.
 
-**Docker / CI:** bake the config into the image, but inject the age key at runtime, not build time - an `ENV` or `ARG` with the key becomes part of the image's layer history. Requires the agent binary (e.g. `claude`) to be installed and on PATH.
+**Docker / CI:** copy the config into the image, but inject the age key at runtime, not build time - an `ENV` or `ARG` with the key becomes part of the image's layer history. Requires the agent binary (e.g. `claude`) to be installed and on PATH.
 
 ```dockerfile
 COPY aide-config/ /root/.config/aide/

@@ -1,11 +1,10 @@
-# The homepage terminal scenes.
+# Terminal scenes for the homepage and /features/ page.
 #
 # Each scene is a list of steps, one step per line:
 #   cmd    a command, typed after a "$" prompt
 #   out    a line of output; cls (dim, err or ok) colours it
 #   cap    a caption line that narrates the scene
 #   key    a keypress chip
-#   modal  true opens the drawn modal over the terminal, false closes it
 # pause is the wait after the step, in milliseconds.
 #
 # layouts/partials/terminal.html renders the finished text into the page and
@@ -14,60 +13,57 @@
 
 hero:
   - { cmd: 'aide --auto-approve' }
-  - { out: '   🛡 sandbox: primary (Seatbelt), network outbound only, code-only', pause: 600 }
-  - { cap: 'No prompts. The agent runs anything inside the line.' }
-  - { out: '  ● Bash(go test ./...)   ok', cls: dim, pause: 450 }
-  - { out: '  ● Bash(cat ~/.aws/credentials)', cls: dim, pause: 350 }
-  - { out: '    Operation not permitted', cls: err, pause: 800 }
-  - { cap: 'The task needs Docker. aide tells you what was refused, and the key.' }
-  - { out: '  ● Bash(docker compose up -d)', cls: dim, pause: 350 }
-  - { out: '    permission denied', cls: err, pause: 500 }
-  - { out: 'Permission denied (read): ~/.docker/config.json — press Ctrl+B m to allow', pause: 800 }
-  - { key: 'Ctrl+B m', pause: 500 }
-  - { out: '  [x] docker   scope: ▸ session', cls: dim, pause: 800 }
-  - { out: '↻ Restarting claude with updated permissions…', cls: ok, pause: 500 }
-  - { out: '  ● Bash(docker compose up -d)   ok', cls: dim, pause: 500 }
-  - { cap: 'The same key takes it away again. The agent cannot press it.' }
+  - { out: '🔧 aide · work (🤖 claude → ~/.claude-work, remote: github.com/acme/*)', pause: 350 }
+  - { out: '   🛡 sandbox: primary (Seatbelt), network outbound only, code-only', pause: 550 }
+  - { cap: 'Zero prompts inside your project; credentials and other accounts are blocked by the OS.' }
+  - { out: '  ● Bash(go test ./...)   ok', cls: dim, pause: 400 }
+  - { out: '  ● Bash(cat ~/.aws/credentials)   ✗ Operation not permitted', cls: err, pause: 750 }
+  - { cap: 'Need Docker mid-task? Grant it with one shortcut—no restart friction.' }
+  - { out: '  ● Bash(docker compose up -d)   ✗ permission denied (~/.docker/config.json)', cls: err, pause: 600 }
+  - { key: 'Ctrl+B m', pause: 450 }
+  - { out: '  [x] docker   scope: ▸ session   → ↻ Resuming claude…', cls: ok, pause: 550 }
+  - { out: '  ● Bash(docker compose up -d)   ok', cls: dim, pause: 450 }
+  - { cap: 'Grant or revoke capabilities with the same shortcut; the agent cannot open this menu.' }
 
 profWithout:
-  - { cap: 'Daytime. A work repo, on the company account.' }
+  - { cap: 'Work repository using the company account.' }
   - { cmd: 'export ANTHROPIC_API_KEY=sk-ant-…work' }
   - { cmd: 'cd ~/work/api && claude' }
-  - { out: '  … a day of work, and an MCP server for the staging database', cls: dim, pause: 900 }
-  - { cap: 'Evening. Your own project. Same agent, same home folder.' }
+  - { out: '  … session uses an MCP server connected to the staging database', cls: dim, pause: 900 }
+  - { cap: 'Personal repository later, sharing the same agent home directory.' }
   - { cmd: 'cd ~/code/my-app && claude' }
   - { out: '  MCP servers:  staging-db   connected', cls: err, pause: 700 }
   - { out: '  Recent sessions:  ~/work/api  (2 hours ago)', cls: err, pause: 700 }
-  - { cap: 'Work came home with you. And work is paying for it.' }
+  - { cap: 'Work MCP servers, history, and API keys carry over into personal repos.' }
 
 profWith:
-  - { cap: 'Daytime. A work repo.' }
+  - { cap: 'Work repository matched to the work profile.' }
   - { cmd: 'cd ~/work/api && aide' }
   - { out: '🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))' }
   - { out: '   📁 remote match: github.com/acme/*', pause: 700 }
-  - { cap: 'Evening. Your own project. Same agent, a different home.' }
+  - { cap: 'Personal repository matched to a separate personal profile.' }
   - { cmd: 'cd ~/code/my-app && aide' }
   - { out: '🔧 aide · personal (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-personal))' }
   - { out: '   📁 remote match: github.com/you/*', pause: 700 }
-  - { cap: 'Its own login, history and MCP servers. Work is outside the line.' }
+  - { cap: 'Separate login, history, and MCP servers; the work directory is blocked.' }
   - { out: '  ● Bash(ls ~/.claude-work)', cls: dim, pause: 350 }
   - { out: '    Operation not permitted', cls: err }
 
 gwWithout:
-  - { cap: 'Security says: every model call goes through the company gateway.' }
+  - { cap: 'Configuring a corporate LLM gateway manually across agents.' }
   - { cmd: 'vim ~/.claude/settings.json' }
   - { out: '  "ANTHROPIC_BASE_URL": "https://llm.example.com"', cls: dim, pause: 350 }
   - { cmd: 'vim ~/.codex/config.toml' }
   - { out: '  base_url = "https://llm.example.com"', cls: dim, pause: 350 }
   - { cmd: 'vim ~/.config/opencode/opencode.json' }
   - { out: '  "baseURL": "https://llm.example.com"', cls: dim, pause: 700 }
-  - { cap: 'Three files, three formats, and the token pasted into each.' }
-  - { cap: 'It rotates next quarter. Do all of it again.' }
+  - { cap: 'Three config files, three schemas, and plaintext tokens in each.' }
+  - { cap: 'Token rotation requires editing every file again.' }
 
 gwWith:
-  - { cap: 'Add it once. The key comes from your password manager, never from your keyboard.' }
+  - { cap: 'Register the gateway once, piping the token from a password manager (e.g. 1Password CLI).' }
   - { cmd: 'op read op://Eng/Gateway/credential | aide gateway add corp --url https://llm.example.com --key-stdin', pause: 600 }
-  - { cap: 'aide wrote it into every agent that supports gateways, each in its own format.' }
+  - { cap: 'aide writes native gateway config for each supported agent.' }
   - { cmd: 'aide gateway list' }
   - { out: '  corp   https://llm.example.com', pause: 200 }
   - { out: '    claude    synced', cls: ok, pause: 160 }
@@ -75,28 +71,28 @@ gwWith:
   - { out: '    opencode  synced', cls: ok, pause: 160 }
   - { out: '    pi        synced', cls: ok, pause: 160 }
   - { out: '    omp       synced', cls: ok, pause: 600 }
-  - { cap: 'It rotates next quarter. One command, all five.' }
+  - { cap: 'Rotate the token across all five agents with one command.' }
   - { cmd: 'aide gateway edit corp --rotate-token' }
 
 sbWithout:
-  - { cap: 'You: "figure out why the deploy fails"' }
+  - { cap: 'Debugging a deployment without an OS sandbox.' }
   - { cmd: 'claude --dangerously-skip-permissions' }
   - { out: '  ● Let me check the AWS configuration.', cls: dim, pause: 500 }
   - { out: '  ● Bash(cat ~/.aws/credentials)', cls: dim, pause: 500 }
   - { out: '    [default] aws_access_key_id = AKIA…', cls: err, pause: 900 }
-  - { cap: 'Nothing malicious. Your keys are now in a model context.' }
-  - { cap: 'Or turn the prompts back on.' }
+  - { cap: 'Cloud credentials are read and sent into the model context.' }
+  - { cap: 'With interactive prompts enabled instead:' }
   - { out: '  Allow Bash(ls)?           Allow', cls: dim, pause: 240 }
   - { out: '  Allow Read(main.go)?      Allow', cls: dim, pause: 240 }
   - { out: '  Allow Bash(go test)?      Allow', cls: dim, pause: 240 }
-  - { out: '⚠ × 200. By lunch you have stopped reading them.', cls: err }
+  - { out: '⚠ 200+ prompts per session cause approval fatigue.', cls: err }
 
 sbWith:
-  - { cap: 'At launch: name the tools this task needs.' }
+  - { cap: 'Declare the tools needed for the task at launch.' }
   - { cmd: 'aide --with docker,aws' }
   - { out: '     ✓ docker     ~/.docker  ← --with', cls: ok }
   - { out: '     ✓ aws        ~/.aws  ← --with', cls: ok, pause: 700 }
-  - { cap: 'Mid-task, the agent reaches for something outside the line.' }
+  - { cap: 'Mid-session, an ungranted tool is blocked by the OS.' }
   - { out: '  ● Bash(kubectl get pods)', cls: dim, pause: 350 }
   - { out: '    permission denied', cls: err, pause: 500 }
   - { out: 'Permission denied (read): ~/.kube/config — press Ctrl+B m to allow', pause: 800 }
@@ -104,21 +100,21 @@ sbWith:
   - { out: '  [x] k8s   scope: ▸ session', cls: dim, pause: 800 }
   - { out: '↻ Restarting claude with updated permissions…', cls: ok, pause: 500 }
   - { out: '  ● Bash(kubectl get pods)   ok', cls: dim, pause: 700 }
-  - { cap: 'Leave one out for a single run.' }
+  - { cap: 'Disable a capability for a single run.' }
   - { cmd: 'aide --without docker', pause: 500 }
-  - { cap: 'And a ceiling that no tool can lift.' }
+  - { cap: 'Block sensitive paths permanently with never-allow.' }
   - { cmd: 'aide cap never-allow ~/.kube/prod-config' }
   - { cmd: 'aide --with k8s' }
   - { out: '     ✗ denied    /Users/you/.kube/prod-config (never-allow)', cls: err }
 
 portWith:
-  - { cap: 'New laptop. Bring the repo.' }
+  - { cap: 'Clone your aide config on a new machine.' }
   - { cmd: 'git clone git@github.com:you/aide-config.git ~/.config/aide', pause: 600 }
-  - { cap: 'Your age key comes from your password manager or YubiKey. Git never carries it.' }
+  - { cap: 'Provide your age private key locally; git stores only encrypted files.' }
   - { cmd: 'cd ~/work/api && aide' }
   - { out: '🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))' }
   - { out: '   📁 remote match: github.com/acme/*' }
   - { out: '   🛡 sandbox: primary (Seatbelt), network outbound only', pause: 500 }
   - { out: '     ✓ docker     ~/.docker', cls: ok }
   - { out: '     ✗ denied    /Users/you/.kube/prod-config (never-allow)', cls: err, pause: 700 }
-  - { cap: 'Same profile, same tools, same ceiling as the old machine.' }
+  - { cap: 'Same profiles, capabilities, and deny rules on every machine.' }

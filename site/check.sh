@@ -133,8 +133,10 @@ base_path_errors() {
 check_base_paths() {
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/aide-site.XXXXXX")
 	for base in /aide/ /; do
-		hugo --source site --minify --quiet --baseURL "https://example.org$base" --destination "$tmp/out" ||
+		if ! hugo --source site --minify --quiet --baseURL "https://example.org$base" --destination "$tmp/out"; then
+			rm -rf "$tmp"
 			fail check_base_paths "build failed for base path $base"
+		fi
 		bad=$(base_path_errors "$tmp/out" "$base")
 		rm -rf "$tmp/out"
 		if [ -n "$bad" ]; then
@@ -181,10 +183,10 @@ $cdn"
 	echo "ok   check_titles"
 }
 
-# The built homepage with every script element removed, cut so that each
+# Built page $1 with every script element removed, cut so that each
 # terminal starts a line at its data-scene attribute.
-home_text() {
-	tr '\n' ' ' <"$OUT/index.html" |
+page_text() {
+	tr '\n' ' ' <"$1" |
 		sed -e 's/<\/script>/\
 /g' |
 		sed -e 's/<script.*//' |
@@ -201,29 +203,35 @@ last_step_text() {
 }
 
 # A reader without JavaScript sees every scene: each terminal on the homepage
-# holds the last line of its scene outside any script element. The hero's
-# "works with" list is the agents aide can launch, which are the entries in
-# internal/harness/harness.go that have a Sandbox module.
+# or features page holds the last line of its scene outside any script element.
+# The hero's "works with" list is the agents aide can launch, which are the
+# entries in internal/harness/harness.go that have a Sandbox module.
 check_final_frames() {
 	[ -f "$OUT/index.html" ] || fail check_final_frames "$OUT/index.html is not built"
-	text=$(home_text)
+	[ -f "$OUT/features/index.html" ] || fail check_final_frames "$OUT/features/index.html is not built"
+	home=$(page_text "$OUT/index.html")
+	all_scenes=$(printf '%s\n%s\n' "$home" "$(page_text "$OUT/features/index.html")")
 	for id in $(grep -oE '^[A-Za-z]+:' "$SCENES_DATA" | tr -d ':'); do
-		frame=$(printf '%s\n' "$text" | grep -E "^data-scene=\"?$id[\" >]" || true)
-		[ -n "$frame" ] || fail check_final_frames "no terminal with data-scene=\"$id\" on the homepage"
+		frame=$(printf '%s\n' "$all_scenes" | grep -E "^data-scene=\"?$id[\" >]" || true)
+		[ -n "$frame" ] || fail check_final_frames "no terminal with data-scene=\"$id\" on the homepage or features page"
 		last=$(last_step_text "$id")
 		[ -n "$last" ] || fail check_final_frames "scene $id has no steps in $SCENES_DATA"
 		printf '%s\n' "$frame" | grep -qF -e "$last" ||
 			fail check_final_frames "scene $id: its last line is not in the page outside a script element:
 $last"
 	done
-	want=$(awk '/^[[:space:]]*Name:/ { n = $2 } /^[[:space:]]*Sandbox:/ { print n }' internal/harness/harness.go | tr -d '",' | sort)
-	got=$(printf '%s\n' "$text" | grep -oE '<div class="?agents"?>.*' | sed 's/<\/div>.*//' | grep -oE '<b>[^<]*' | sed 's/<b>//' | sort)
+	want=$(awk '/^[[:space:]]*Name:/ { n = $2 } /^[[:space:]]*Sandbox:/ { print n }' internal/harness/harness.go | tr -d '",' | sort -u)
+	agents_div=$(printf '%s\n' "$home" | grep -oE '<div class="?agents"?>.*' | sed 's/<\/div>.*//' || true)
+	[ -n "$agents_div" ] || fail check_final_frames "no <div class=\"agents\"> element found on the homepage"
+	got=$(printf '%s\n' "$agents_div" | grep -oE '<b>[^<]*' | sed 's/<b>//' | sort -u || true)
 	# The hero names some agents and counts the rest ("and N more").
-	more=$(printf '%s\n' "$text" | grep -oE '<div class="?agents"?>.*' | sed 's/<\/div>.*//' | grep -oE 'and [0-9]+ more' | grep -oE '[0-9]+' || echo 0)
+	more=$(printf '%s\n' "$agents_div" | grep -oE 'and [0-9]+ more' | grep -oE '[0-9]+' || echo 0)
+	got_count=$(printf '%s\n' "$got" | grep -c . || true)
+	want_count=$(printf '%s\n' "$want" | grep -c . || true)
 	extra=$(printf '%s\n' "$got" | grep -vxF -e "$want" || true)
-	[ -z "$extra" ] || fail check_final_frames "the hero names agents that internal/harness/harness.go does not launch: $(echo $extra)"
-	[ $(( $(printf '%s\n' "$got" | wc -l) + more )) -eq "$(printf '%s\n' "$want" | wc -l)" ] ||
-		fail check_final_frames "the hero agent count differs from internal/harness/harness.go ($(printf '%s\n' "$want" | wc -l | tr -d ' ') launchable agents)"
+	[ -z "$extra" ] || fail check_final_frames "the hero names agents that internal/harness/harness.go does not launch: $(printf '%s' "$extra" | tr '\n' ' ')"
+	[ $(( got_count + more )) -eq "$want_count" ] ||
+		fail check_final_frames "the hero agent count ($got_count named + $more more) differs from internal/harness/harness.go ($want_count launchable agents)"
 	echo "ok   check_final_frames"
 }
 

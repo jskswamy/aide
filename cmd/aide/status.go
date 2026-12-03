@@ -163,11 +163,11 @@ func initCmd() *cobra.Command {
 				}
 				if len(backedUp) > 0 {
 					fmt.Fprintf(out, "\nBacked up %d config file(s) to %s\n", len(backedUp), backupDir)
-					fmt.Fprintf(out, "To restore (preserves secrets/): rm -f %q %q %q && rm -rf %q && cp -R %q %q\n",
+					fmt.Fprintf(out, "To restore (preserves secrets/ and *.bak files): rm -f %q %q %q %q && cp -R %q %q\n",
 						filepath.Join(configDir, "config.yaml"),
 						filepath.Join(configDir, "sandbox.yaml"),
 						filepath.Join(configDir, "provisioning.yaml"),
-						filepath.Join(configDir, "profiles"),
+						filepath.Join(configDir, "profiles", "default.yaml"),
 						backupDir+"/.", configDir+"/")
 				}
 			}

@@ -147,8 +147,8 @@ func TestInitCmd_ForceDefersFullBackupUntilAfterPrompts(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("initCmd --force: %v\n%s", err, out.String())
 	}
-	if !strings.Contains(out.String(), "To restore (preserves secrets/): rm -f") || !strings.Contains(out.String(), "cp -R") {
-		t.Errorf("expected conflict-free restore command in output, got:\n%s", out.String())
+	if !strings.Contains(out.String(), "To restore (preserves secrets/ and *.bak files): rm -f") || !strings.Contains(out.String(), "default.yaml") || strings.Contains(out.String(), "rm -rf") || !strings.Contains(out.String(), "cp -R") {
+		t.Errorf("expected safe conflict-free restore command in output, got:\n%s", out.String())
 	}
 	if _, err := os.Stat(filepath.Join(cfgDir, "config.yaml.bak")); !os.IsNotExist(err) {
 		t.Errorf("must not write config.yaml.bak inside configDir")

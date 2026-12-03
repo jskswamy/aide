@@ -20,9 +20,10 @@ aide mux rex install --wire
 
 The command writes
 `~/.config/rex/aide.lua` and creates the key aide uses to confirm a restart
-requested from Rex. `--wire` also adds the line that loads the module to
-`~/.config/rex/init.lua`. Without `--wire`, the command prints the lines for
-you to add.
+requested from Rex. `--wire` also adds a guarded `pcall` loader block to
+`~/.config/rex/init.lua` (or `$REX_CONFIG`), so Rex still starts cleanly on
+machines where `aide.lua` is absent. Without `--wire`, the command prints the
+block for you to add.
 
 Rex then has these Command Palette actions, each acting on the session in
 the current pane:
@@ -93,9 +94,23 @@ aide mux kitty install
 - **tmux:** writes `~/.config/tmux/aide.conf` and sources it from your
   `tmux.conf`. A configured key opens a popup. Reload tmux's config to pick
   it up.
-- **WezTerm:** writes `~/.config/wezterm/aide.lua`. Add
-  `require("aide").apply_to_config(config)` to your WezTerm config. A
-  configured key opens a new tab.
+- **WezTerm:** writes `~/.config/wezterm/aide.lua`. Add a guarded loader to
+  your WezTerm config before `return config` so WezTerm still starts cleanly
+  when `aide.lua` is absent:
+
+  ```lua
+  do
+    local ok, aide = pcall(require, "aide")
+    if ok and type(aide) == "table" and type(aide.apply_to_config) == "function" then
+      pcall(aide.apply_to_config, config)
+    end
+  end
+  ```
+
+  If your config lives at `~/.wezterm.lua` instead of
+  `~/.config/wezterm/wezterm.lua`, prepend `(os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/wezterm/?.lua;"`
+  to `package.path` inside the `do ... end` block. A configured key opens a new
+  tab.
 - **Zellij:** adds a marked block to `~/.config/zellij/config.kdl`. A
   configured key opens a floating pane.
 - **kitty:** writes `~/.config/kitty/aide.conf` and includes it from

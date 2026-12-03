@@ -882,10 +882,19 @@ func installWezterm(ro resolvedOpts) (ActionResult, error) {
 	if err := writeMuxFile(luaPath, weztermAideLua(ordered)); err != nil {
 		return ActionResult{}, fmt.Errorf("writing %s: %w", luaPath, err)
 	}
-	instructions := fmt.Sprintf("Add to your WezTerm config:\n  require(\"aide\").apply_to_config(config)\nModule written to %s (zero default keybindings; configure mux.wezterm.keys to bind shortcuts)", luaPath)
+	snippet := strings.Join([]string{
+		"  do",
+		`    local ok, aide = pcall(require, "aide")`,
+		`    if ok and type(aide) == "table" and type(aide.apply_to_config) == "function" then`,
+		"      pcall(aide.apply_to_config, config)",
+		"    end",
+		"  end",
+	}, "\n")
+	summary := fmt.Sprintf("Module written to %s (zero default keybindings; configure mux.wezterm.keys to bind shortcuts)", luaPath)
 	if len(ordered) > 0 {
-		instructions = fmt.Sprintf("Add to your WezTerm config:\n  require(\"aide\").apply_to_config(config)\nModule written to %s (%d binding(s) configured)", luaPath, len(ordered))
+		summary = fmt.Sprintf("Module written to %s (%d binding(s) configured)", luaPath, len(ordered))
 	}
+	instructions := fmt.Sprintf("Add to your WezTerm config:\n%s\n%s", snippet, summary)
 	return ActionResult{
 		Mux:          MuxWezterm,
 		Action:       "install",

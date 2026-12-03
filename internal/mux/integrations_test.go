@@ -1137,3 +1137,40 @@ func TestMux_NonRexInstallersZeroDefaultBindingsAndHonorConfiguredKeys(t *testin
 		}
 	})
 }
+
+func TestMux_WeztermSafeInstructions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		cfg  *config.MuxIntegrationConfig
+	}{
+		{name: "default_zero_bindings", cfg: nil},
+		{
+			name: "configured_binding",
+			cfg:  &config.MuxIntegrationConfig{Keys: config.KeyBindings{Menu: "alt+a"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, _ := isolatedOpts(t)
+			opts.MuxConfig = tc.cfg
+			res, err := Install(MuxWezterm, opts)
+			if err != nil {
+				t.Fatalf("Install(wezterm): %v", err)
+			}
+			for _, want := range []string{
+				"do\n",
+				`local ok, aide = pcall(require, "aide")`,
+				`if ok and type(aide) == "table" and type(aide.apply_to_config) == "function" then`,
+				`pcall(aide.apply_to_config, config)`,
+				"end\n",
+			} {
+				if !strings.Contains(res.Instructions, want) {
+					t.Errorf("WezTerm instructions missing %q:\n%s", want, res.Instructions)
+				}
+			}
+			if strings.Contains(res.Instructions, `require("aide").apply_to_config(config)`) {
+				t.Errorf("WezTerm instructions must not contain unguarded require:\n%s", res.Instructions)
+			}
+		})
+	}
+}

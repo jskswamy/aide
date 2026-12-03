@@ -1921,7 +1921,8 @@ multiplexer under top-level `mux.<name>` (`enabled`, `resume`, `actions`, `prefi
     Palette actions `aide_capabilities`, `aide_sandbox`, `aide_gateway`,
     `aide_diagnostics`, and `aide_reload`, along with aliases `aide_permissions`,
     `aide_allow_path`, `aide_runtime`, and `aide_restart`), and with `--wire`
-    adds `require("aide").setup()` into `~/.config/rex/init.lua`.
+    adds a guarded `pcall` loader for `aide.setup()` into `~/.config/rex/init.lua`
+    (or `$REX_CONFIG`).
   - Zero keybindings are bound by default so `aide` never collides with existing
     multiplexer bindings. Configure `mux.<name>.prefix` / `mux.<name>.keys` in
     `config.yaml` to bind keys. Pre-flight conflict checks abort if a configured

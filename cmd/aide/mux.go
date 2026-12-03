@@ -49,7 +49,7 @@ Examples:
 			return runMuxAction(cmd, muxName, action, wireInit, force)
 		},
 	}
-	cmd.Flags().BoolVar(&wireInit, "wire", false, "For rex install, wire require(\"aide\").setup() into init.lua")
+	cmd.Flags().BoolVar(&wireInit, "wire", false, "For rex install, wire a guarded loadfile loader for aide.setup() into init.lua (or $REX_CONFIG)")
 	cmd.Flags().BoolVar(&force, "force", false, "Install even if disabled in config.yaml or key conflicts exist")
 	return cmd
 }

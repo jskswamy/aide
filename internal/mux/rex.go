@@ -58,8 +58,8 @@ func renderRexDefaultKeys(bindings map[string]string) string {
 	return "    local default_keys = {\n" + strings.Join(lines, "\n") + "\n    }\n"
 }
 
-const rexAideLuaHeader = `-- Managed by aide mux rex install. Load from ~/.config/rex/init.lua via:
---   require("aide").setup()
+const rexAideLuaHeader = `-- Managed by aide mux rex install.
+-- Wire into ~/.config/rex/init.lua (or $REX_CONFIG) via: aide mux rex install --wire
 
 local M = {}
 

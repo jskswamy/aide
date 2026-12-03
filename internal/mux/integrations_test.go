@@ -371,27 +371,7 @@ func TestMux_LiveToolsCheckIfInstalled(t *testing.T) {
 			if err := os.WriteFile(initLua, []byte(body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, rexBin, "config", "check", "--autostart=false", "--json", initLua)
-			cmd.Env = []string{
-				"PATH=" + os.Getenv("PATH"),
-				"HOME=" + opts.HomeDir,
-				"XDG_CONFIG_HOME=" + opts.ConfigHome,
-				"XDG_STATE_HOME=" + filepath.Dir(opts.StateDir),
-				"REX_AUTOSTART=0",
-			}
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("rex config check failed: %v\n%s", err, out)
-			}
-			var doc map[string]any
-			if jerr := json.Unmarshal(out, &doc); jerr != nil {
-				t.Fatalf("invalid JSON: %v\n%s", jerr, out)
-			}
-			if diags, ok := doc["diagnostics"].([]any); !ok || len(diags) != 0 {
-				t.Errorf("rex diagnostics = %v, want empty", doc["diagnostics"])
-			}
+			runRexConfigCheck(t, rexBin, opts, initLua, nil)
 		})
 	}
 
@@ -485,16 +465,18 @@ func TestMux_RexInstallWireRespectsREXConfigAndRemoves(t *testing.T) {
 	for _, want := range []string{
 		userContent,
 		`os.getenv("XDG_CONFIG_HOME")`,
-		`package.path = cfg_home .. "/rex/?.lua;" .. package.path`,
-		`pcall(require, "aide")`,
+		`cfg_home:sub(1, 1) ~= "/"`,
+		`loadfile(cfg_home .. "/rex/aide.lua")`,
 		`pcall(aide.setup)`,
 	} {
 		if !strings.Contains(gotCustom, want) {
 			t.Errorf("REX_CONFIG missing %q:\n%s", want, gotCustom)
 		}
 	}
-	if strings.Contains(gotCustom, opts.HomeDir) || strings.Contains(gotCustom, opts.ConfigHome) {
-		t.Errorf("REX_CONFIG must not hardcode user/config paths:\n%s", gotCustom)
+	for _, forbidden := range []string{opts.HomeDir, opts.ConfigHome, "package.path", `require("aide")`} {
+		if strings.Contains(gotCustom, forbidden) {
+			t.Errorf("REX_CONFIG must not contain %q:\n%s", forbidden, gotCustom)
+		}
 	}
 	rawXDG, err := os.ReadFile(xdgInit)
 	if err != nil || string(rawXDG) != xdgUserContent {
@@ -516,10 +498,42 @@ func TestMux_RexInstallWireRespectsREXConfigAndRemoves(t *testing.T) {
 	}
 }
 
+func runRexConfigCheck(t *testing.T, rexBin string, opts Options, initPath string, envOverrides map[string]string) map[string]any {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, rexBin, "config", "check", "--autostart=false", "--json", initPath)
+	env := map[string]string{
+		"PATH":            os.Getenv("PATH"),
+		"HOME":            opts.HomeDir,
+		"XDG_CONFIG_HOME": opts.ConfigHome,
+		"XDG_STATE_HOME":  filepath.Dir(opts.StateDir),
+		"REX_AUTOSTART":   "0",
+	}
+	for k, v := range envOverrides {
+		env[k] = v
+	}
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("rex config check failed: %v\n%s", err, out)
+	}
+	var doc map[string]any
+	if jerr := json.Unmarshal(out, &doc); jerr != nil {
+		t.Fatalf("invalid JSON: %v\n%s", jerr, out)
+	}
+	if diags, ok := doc["diagnostics"].([]any); !ok || len(diags) != 0 {
+		t.Errorf("rex diagnostics = %v, want empty", doc["diagnostics"])
+	}
+	return doc
+}
+
 func TestMux_RexSafeLoader(t *testing.T) {
 	t.Parallel()
 
-	t.Run("default_same_dir_omits_package_path_and_upgrades_legacy_block", func(t *testing.T) {
+	t.Run("default_uses_loadfile_without_package_path_and_upgrades_legacy_block", func(t *testing.T) {
 		opts, envMap := isolatedOpts(t)
 		delete(envMap, "REX_CONFIG")
 		opts.WireInit = true
@@ -551,7 +565,9 @@ func TestMux_RexSafeLoader(t *testing.T) {
 		for _, want := range []string{
 			"-- user-keep",
 			"do\n",
-			`local ok, aide = pcall(require, "aide")`,
+			`loadfile(cfg_home .. "/rex/aide.lua")`,
+			`if type(chunk) == "function" then`,
+			`local ok, aide = pcall(chunk)`,
 			`if ok and type(aide) == "table" and type(aide.setup) == "function" then`,
 			`pcall(aide.setup)`,
 			"\nend\n",
@@ -562,51 +578,26 @@ func TestMux_RexSafeLoader(t *testing.T) {
 		}
 		for _, forbidden := range []string{
 			"package.path",
+			`require("aide")`,
 			opts.HomeDir,
 			opts.ConfigHome,
 			"/Users/example",
 		} {
 			if strings.Contains(got, forbidden) {
-				t.Errorf("default init.lua must not contain %q:\n%s", forbidden, got)
+				t.Errorf("init.lua must not contain %q:\n%s", forbidden, got)
 			}
 		}
 		if strings.Count(got, luaBeginMarker) != 1 || strings.Count(got, luaEndMarker) != 1 {
 			t.Errorf("expected single fenced block after upgrade:\n%s", got)
 		}
-		if strings.Contains(res.Instructions, "package.path") || !strings.Contains(res.Instructions, `pcall(require, "aide")`) {
-			t.Errorf("Instructions out of sync with same-dir loader:\n%s", res.Instructions)
+		if strings.Contains(res.Instructions, "package.path") || !strings.Contains(res.Instructions, `loadfile(cfg_home .. "/rex/aide.lua")`) {
+			t.Errorf("Instructions out of sync with loadfile loader:\n%s", res.Instructions)
 		}
 	})
 
 	rexBin, err := exec.LookPath("rex")
 	if err != nil {
 		return
-	}
-
-	runRexCheck := func(t *testing.T, opts Options, initPath string) map[string]any {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, rexBin, "config", "check", "--autostart=false", "--json", initPath)
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"),
-			"HOME=" + opts.HomeDir,
-			"XDG_CONFIG_HOME=" + opts.ConfigHome,
-			"XDG_STATE_HOME=" + filepath.Dir(opts.StateDir),
-			"REX_AUTOSTART=0",
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("rex config check failed: %v\n%s", err, out)
-		}
-		var doc map[string]any
-		if jerr := json.Unmarshal(out, &doc); jerr != nil {
-			t.Fatalf("invalid JSON: %v\n%s", jerr, out)
-		}
-		if diags, ok := doc["diagnostics"].([]any); !ok || len(diags) != 0 {
-			t.Errorf("rex diagnostics = %v, want empty", doc["diagnostics"])
-		}
-		return doc
 	}
 
 	hasAction := func(doc map[string]any, name string) bool {
@@ -635,7 +626,7 @@ func TestMux_RexSafeLoader(t *testing.T) {
 		aideLua := filepath.Join(rexDir, "aide.lua")
 
 		// 1. aide.lua present: setup runs and registers aide actions.
-		doc := runRexCheck(t, opts, initLua)
+		doc := runRexConfigCheck(t, rexBin, opts, initLua, nil)
 		if !hasAction(doc, "aide_capabilities") {
 			t.Errorf("expected aide_capabilities action when aide.lua is present; actions=%v", doc["actions"])
 		}
@@ -644,7 +635,7 @@ func TestMux_RexSafeLoader(t *testing.T) {
 		if err := os.Remove(aideLua); err != nil {
 			t.Fatal(err)
 		}
-		docAbsent := runRexCheck(t, opts, initLua)
+		docAbsent := runRexConfigCheck(t, rexBin, opts, initLua, nil)
 		if hasAction(docAbsent, "aide_capabilities") {
 			t.Errorf("unexpected aide_capabilities action when aide.lua is absent")
 		}
@@ -653,25 +644,54 @@ func TestMux_RexSafeLoader(t *testing.T) {
 		if err := os.WriteFile(aideLua, []byte("this is not valid lua (((\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		runRexCheck(t, opts, initLua)
+		runRexConfigCheck(t, rexBin, opts, initLua, nil)
 
 		// 4. aide.lua whose setup() throws: init.lua still loads cleanly.
 		if err := os.WriteFile(aideLua, []byte("return { setup = function() error('boom') end }\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		runRexCheck(t, opts, initLua)
+		runRexConfigCheck(t, rexBin, opts, initLua, nil)
 	})
 
-	t.Run("rex_config_check_custom_rex_config_dir", func(t *testing.T) {
+	t.Run("rex_config_check_custom_rex_config_and_env_fallbacks", func(t *testing.T) {
 		opts, envMap := isolatedOpts(t)
 		opts.WireInit = true
 
 		if _, err := Install(MuxRex, opts); err != nil {
 			t.Fatalf("Install(rex --wire): %v", err)
 		}
-		doc := runRexCheck(t, opts, envMap["REX_CONFIG"])
+		customInit := envMap["REX_CONFIG"]
+
+		// 1. Valid absolute XDG_CONFIG_HOME loads aide.lua.
+		doc := runRexConfigCheck(t, rexBin, opts, customInit, nil)
 		if !hasAction(doc, "aide_capabilities") {
 			t.Errorf("expected aide_capabilities action with custom REX_CONFIG; actions=%v", doc["actions"])
+		}
+
+		// 2. Empty XDG_CONFIG_HOME falls back to $HOME/.config/rex/aide.lua.
+		homeOpts := opts
+		homeOpts.ConfigHome = filepath.Join(opts.HomeDir, ".config")
+		if _, err := Install(MuxRex, homeOpts); err != nil {
+			t.Fatalf("Install(rex into HOME/.config): %v", err)
+		}
+		docHome := runRexConfigCheck(t, rexBin, opts, customInit, map[string]string{"XDG_CONFIG_HOME": ""})
+		if !hasAction(docHome, "aide_capabilities") {
+			t.Errorf("expected HOME/.config fallback when XDG_CONFIG_HOME is empty; actions=%v", docHome["actions"])
+		}
+
+		// 3. Relative XDG_CONFIG_HOME is ignored and falls back to $HOME/.config.
+		docRel := runRexConfigCheck(t, rexBin, opts, customInit, map[string]string{"XDG_CONFIG_HOME": "."})
+		if !hasAction(docRel, "aide_capabilities") {
+			t.Errorf("expected relative XDG_CONFIG_HOME to fall back to HOME/.config; actions=%v", docRel["actions"])
+		}
+
+		// 4. Both XDG_CONFIG_HOME and HOME empty: clean no-op with zero diagnostics.
+		docEmpty := runRexConfigCheck(t, rexBin, opts, customInit, map[string]string{
+			"XDG_CONFIG_HOME": "",
+			"HOME":            "",
+		})
+		if hasAction(docEmpty, "aide_capabilities") {
+			t.Errorf("unexpected aide_capabilities when both XDG_CONFIG_HOME and HOME are empty")
 		}
 	})
 }
@@ -702,20 +722,7 @@ func TestMux_RexZeroDefaultBindingsAndLuaOptsOverride(t *testing.T) {
 		if err := os.WriteFile(initLua, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, rexBin, "config", "check", "--autostart=false", "--json", initLua)
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"),
-			"HOME=" + opts.HomeDir,
-			"XDG_CONFIG_HOME=" + opts.ConfigHome,
-			"XDG_STATE_HOME=" + filepath.Dir(opts.StateDir),
-			"REX_AUTOSTART=0",
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("rex config check with opts.keys override failed: %v\n%s", err, out)
-		}
+		runRexConfigCheck(t, rexBin, opts, initLua, nil)
 	}
 }
 
@@ -1158,18 +1165,26 @@ func TestMux_WeztermSafeInstructions(t *testing.T) {
 				t.Fatalf("Install(wezterm): %v", err)
 			}
 			for _, want := range []string{
+				luaBeginMarker,
 				"do\n",
-				`local ok, aide = pcall(require, "aide")`,
+				`os.getenv("WEZTERM_CONFIG_DIR")`,
+				`os.getenv("XDG_CONFIG_HOME")`,
+				`loadfile(dir .. "/aide.lua")`,
+				`if type(chunk) == "function" then`,
+				`local ok, aide = pcall(chunk)`,
 				`if ok and type(aide) == "table" and type(aide.apply_to_config) == "function" then`,
 				`pcall(aide.apply_to_config, config)`,
 				"end\n",
+				luaEndMarker,
 			} {
 				if !strings.Contains(res.Instructions, want) {
 					t.Errorf("WezTerm instructions missing %q:\n%s", want, res.Instructions)
 				}
 			}
-			if strings.Contains(res.Instructions, `require("aide").apply_to_config(config)`) {
-				t.Errorf("WezTerm instructions must not contain unguarded require:\n%s", res.Instructions)
+			for _, forbidden := range []string{`require("aide")`, "package.path"} {
+				if strings.Contains(res.Instructions, forbidden) {
+					t.Errorf("WezTerm instructions must not contain %q:\n%s", forbidden, res.Instructions)
+				}
 			}
 		})
 	}

@@ -20,10 +20,10 @@ aide mux rex install --wire
 
 The command writes
 `~/.config/rex/aide.lua` and creates the key aide uses to confirm a restart
-requested from Rex. `--wire` also adds a guarded `pcall` loader block to
+requested from Rex. `--wire` also adds a guarded `loadfile` loader block to
 `~/.config/rex/init.lua` (or `$REX_CONFIG`), so Rex still starts cleanly on
-machines where `aide.lua` is absent. Without `--wire`, the command prints the
-block for you to add.
+machines where `aide.lua` is absent without mutating `package.path`. Without
+`--wire`, the command prints the block for you to add.
 
 Rex then has these Command Palette actions, each acting on the session in
 the current pane:
@@ -33,13 +33,18 @@ the current pane:
   path.
 - **Aide: Switch Gateway / Network / Auto-Approve...** changes the gateway,
   the network mode or auto-approve.
+- **Aide: Switch Harness...** switches the active agent harness (transfer or
+  fresh conversation).
 - **Aide: Session Diagnostics...** shows the agent, profile, gateway,
   capabilities, network mode and recent denials.
 - **Aide: Reload Config & Restart** reloads the config and restarts the
-  agent.
+  agent immediately.
 
-A change asks for a scope (this session, the project, or global config) and
-a confirmation, then restarts the agent in place.
+Capability, sandbox, and gateway changes ask for a scope (this session, the
+project, or global config) and then restart the agent in place; Switch Harness
+asks for the transfer mode; Reload restarts immediately. To require an extra
+confirmation dialog before restarting, pass `confirm = true` to `aide.setup`
+(for example `aide.setup({ confirm = true })`).
 
 Rex gets these actions with no keys bound; see [Keys](#keys) to bind
 some. The install stops if a binding
@@ -67,11 +72,13 @@ mux:
 ```
 
 `menu` shows the aide session of the current pane, or opens `aide config`
-when the pane has no session. The other actions are `capabilities`,
-`sandbox`, `gateway`, `diagnostics`, `reload` and `config`. With
-`prefix: "none"` each key must carry its own modifier, such as `alt+a`.
-Zellij takes single keys only, so it needs `prefix: "none"`. The fields are
-under [Multiplexer Integrations](configuration.md#multiplexer-integrations-mux).
+when the pane has no session. `menu` and `config` apply to `herdr`, `tmux`,
+`wezterm`, `zellij`, and `kitty` (Rex uses Command Palette actions instead).
+The other actions are `capabilities`, `sandbox`, `gateway`, `harness` (`rex`
+only), `diagnostics`, and `reload`. With `prefix: "none"` each key must carry
+its own modifier, such as `alt+a`. Zellij takes single keys only, so it needs
+`prefix: "none"`. The fields are under
+[Multiplexer Integrations](configuration.md#multiplexer-integrations-mux).
 
 ## herdr
 
@@ -94,27 +101,47 @@ aide mux kitty install
 - **tmux:** writes `~/.config/tmux/aide.conf` and sources it from your
   `tmux.conf`. A configured key opens a popup. Reload tmux's config to pick
   it up.
-- **WezTerm:** writes `~/.config/wezterm/aide.lua`. Add a guarded loader to
-  your WezTerm config before `return config` so WezTerm still starts cleanly
-  when `aide.lua` is absent:
+- **WezTerm:** writes `~/.config/wezterm/aide.lua` (or
+  `$WEZTERM_CONFIG_DIR/aide.lua`). Add the fenced `loadfile` loader below to
+  your WezTerm config (`~/.config/wezterm/wezterm.lua` or `~/.wezterm.lua`)
+  before `return config` so WezTerm starts cleanly when `aide.lua` is absent
+  and `aide mux wezterm remove` can strip the block:
 
   ```lua
+  -- BEGIN aide-mux-integration
   do
-    local ok, aide = pcall(require, "aide")
-    if ok and type(aide) == "table" and type(aide.apply_to_config) == "function" then
-      pcall(aide.apply_to_config, config)
+    local dir = os.getenv("WEZTERM_CONFIG_DIR")
+    if type(dir) ~= "string" or dir:sub(1, 1) ~= "/" then
+      local cfg_home = os.getenv("XDG_CONFIG_HOME")
+      if type(cfg_home) ~= "string" or cfg_home:sub(1, 1) ~= "/" then
+        local home = os.getenv("HOME")
+        if type(home) == "string" and home:sub(1, 1) == "/" then
+          cfg_home = home .. "/.config"
+        else
+          cfg_home = nil
+        end
+      end
+      dir = cfg_home and (cfg_home .. "/wezterm") or nil
+    end
+    if dir then
+      local chunk = loadfile(dir .. "/aide.lua")
+      if type(chunk) == "function" then
+        local ok, aide = pcall(chunk)
+        if ok and type(aide) == "table" and type(aide.apply_to_config) == "function" then
+          pcall(aide.apply_to_config, config)
+        end
+      end
     end
   end
+  -- END aide-mux-integration
   ```
 
-  If your config lives at `~/.wezterm.lua` instead of
-  `~/.config/wezterm/wezterm.lua`, prepend `(os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/wezterm/?.lua;"`
-  to `package.path` inside the `do ... end` block. A configured key opens a new
-  tab.
-- **Zellij:** adds a marked block to `~/.config/zellij/config.kdl`. A
-  configured key opens a floating pane.
-- **kitty:** writes `~/.config/kitty/aide.conf` and includes it from
-  `kitty.conf`. A configured key opens an overlay.
+  A configured key opens a new tab.
+- **Zellij:** adds a marked block to `~/.config/zellij/config.kdl` (or
+  `$ZELLIJ_CONFIG_DIR/config.kdl`). A configured key opens a floating pane.
+- **kitty:** writes `~/.config/kitty/aide.conf` (or
+  `$KITTY_CONFIG_DIRECTORY/aide.conf`) and includes it from `kitty.conf`. A
+  configured key opens an overlay.
 
 ## Check or remove an integration
 

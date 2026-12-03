@@ -1006,3 +1006,136 @@ func TestDefaultLoadProfilesDeduplicatesSpawnsCooldownAndSyncProfilesOff(t *test
 		t.Fatalf("expected 0 spawns after SyncProfiles(..., 0) set refresh_interval=off, got %d", len(spawns))
 	}
 }
+
+func TestAutoRefreshPreservesScrollAndSessionCursorWhileScopeChangeResets(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
+	updatedAt := now
+	prependTopSession := false
+
+	buildReport := func(scope usage.Scope) usage.Report {
+		days := make([]usage.PeriodEntry, 25)
+		sessions := make([]usage.Session, 0, 26)
+		if prependTopSession {
+			sessions = append(sessions, usage.Session{
+				SessionID:    "sess-top",
+				Agent:        "claude",
+				Project:      "/repo/new",
+				LastActivity: "2026-12-02T14:29:00Z",
+				TotalCostUSD: 999.0,
+				TotalTokens:  999_000,
+			})
+		}
+		for i := range 25 {
+			days[i] = usage.PeriodEntry{
+				Period:       fmt.Sprintf("2026-11-%02d", i+1),
+				TotalCostUSD: float64(i + 1),
+				TotalTokens:  int64((i + 1) * 1000),
+				Models:       []string{"claude-sonnet-4-5"},
+			}
+			sessions = append(sessions, usage.Session{
+				SessionID:    fmt.Sprintf("sess-%02d", i),
+				Agent:        "claude",
+				Project:      fmt.Sprintf("/repo/proj-%02d", i),
+				LastActivity: fmt.Sprintf("2026-12-01T10:%02d:00Z", i),
+				TotalCostUSD: float64(100 - i),
+				TotalTokens:  int64((100 - i) * 1000),
+				Models:       []string{"claude-sonnet-4-5"},
+			})
+		}
+		return usage.Report{
+			Scope:        scope,
+			TotalCostUSD: 500.0,
+			TotalTokens:  500_000,
+			Days:         days,
+			Sessions:     sessions,
+		}
+	}
+
+	m := New(Config{
+		Mode:            ModeStandalone,
+		StateDir:        t.TempDir(),
+		InitialScope:    usage.Scope{Kind: usage.ScopeAll},
+		ProfileList:     []string{"default", "work"},
+		RefreshInterval: 5 * time.Minute,
+		Now:             func() time.Time { return now },
+		LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+			return usage.CacheResult{
+				State: usage.CacheFresh,
+				Snapshot: &usage.CachedSnapshot{
+					SchemaVersion: usage.CacheSchemaVersion,
+					Scope:         scope,
+					UpdatedAt:     updatedAt,
+					LastAttemptAt: updatedAt,
+					Report:        buildReport(scope),
+				},
+			}
+		},
+	})
+	m, _ = m.Update(m.Init()())
+
+	// 1. Trends view: scroll down so older rows are in view, then trigger automatic idle refresh.
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	_ = m.View(80, 18)
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	trendsOffsetBefore := m.scrollOffset
+	if trendsOffsetBefore == 0 {
+		t.Fatal("expected non-zero scrollOffset on Trends after PgDown")
+	}
+
+	now = updatedAt.Add(6 * time.Minute)
+	updatedAt = now
+	var cmd tea.Cmd
+	m, cmd = m.Update(pollTickMsg{gen: m.gen, fast: false})
+	if cmd == nil {
+		t.Fatal("expected idle-tick reload cmd")
+	}
+	if m.scrollOffset != trendsOffsetBefore {
+		t.Fatalf("reloadScope reset Trends scrollOffset immediately: got %d, want %d", m.scrollOffset, trendsOffsetBefore)
+	}
+	m, _ = m.Update(cmd())
+	if m.scrollOffset != trendsOffsetBefore {
+		t.Fatalf("loadDoneMsg lost Trends scrollOffset: got %d, want %d", m.scrollOffset, trendsOffsetBefore)
+	}
+
+	// 2. Sessions view: move down to sess-20 and expand detail, then prepend a newer top session on refresh.
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	_ = m.View(80, 18)
+	for range 20 {
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+	}
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.sessionCursor != 20 || m.expandedSessionID != "sess-20" || m.scrollOffset == 0 {
+		t.Fatalf("unexpected pre-refresh state: cursor=%d expanded=%q scroll=%d", m.sessionCursor, m.expandedSessionID, m.scrollOffset)
+	}
+
+	prependTopSession = true
+	now = updatedAt.Add(6 * time.Minute)
+	updatedAt = now
+	m, cmd = m.Update(pollTickMsg{gen: m.gen, fast: false})
+	if cmd == nil {
+		t.Fatal("expected idle-tick reload cmd on Sessions")
+	}
+	if m.sessionCursor != 20 || m.scrollOffset == 0 {
+		t.Fatalf("reloadScope reset Sessions position before load completed: cursor=%d scroll=%d", m.sessionCursor, m.scrollOffset)
+	}
+	m, _ = m.Update(cmd())
+	if m.sessionCursor != 21 || m.expandedSessionID != "sess-20" {
+		t.Fatalf("expected sess-20 selection & detail preserved at shifted index 21, got cursor=%d expanded=%q", m.sessionCursor, m.expandedSessionID)
+	}
+	sessView := m.View(80, 18)
+	if !strings.Contains(sessView, "> sess-20") || !strings.Contains(sessView, "/repo/proj-20") {
+		t.Fatalf("expected '> sess-20' and expanded project still visible after auto-refresh:\n%s", sessView)
+	}
+
+	// 3. Explicit scope change ('p') resets scrollOffset, sessionCursor, and expandedSessionID.
+	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	if m.scrollOffset != 0 || m.sessionCursor != 0 || m.expandedSessionID != "" {
+		t.Fatalf("expected scope change to reset position, got scroll=%d cursor=%d expanded=%q", m.scrollOffset, m.sessionCursor, m.expandedSessionID)
+	}
+	if cmd != nil {
+		m, _ = m.Update(cmd())
+	}
+}

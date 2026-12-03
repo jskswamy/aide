@@ -222,7 +222,6 @@ func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 			m.forceInFlight = false
 			m.unlockedStreak = 0
 		}
-		m.scrollOffset = 0
 		m.scrollBy(0)
 		if !m.active {
 			return m, nil
@@ -270,6 +269,7 @@ func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 				} else {
 					m.scope = usage.Scope{Kind: usage.ScopeAll}
 				}
+				m.scrollOffset = 0
 				return m, m.reloadScope(false)
 			case "r":
 				return m, m.reloadScope(true)

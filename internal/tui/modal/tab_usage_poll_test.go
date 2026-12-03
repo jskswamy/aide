@@ -2,12 +2,14 @@ package modal
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/usage"
@@ -34,6 +36,10 @@ func TestUsageModelIdleTickAndReopenRefreshExpiredSnapshot(t *testing.T) {
 		CWD:           "/tmp/proj",
 	}
 	insp := NewInspectFromSessionState(st)
+	for i := 1; i <= 20; i++ {
+		insp.Effective.EnvNames = append(insp.Effective.EnvNames, fmt.Sprintf("ENV_%02d", i))
+	}
+	insp.Effective.SecretRefNames = []string{"BOTTOM_SECRET_REF"}
 	draft := NewDraftState(st, &insp, nil, "/tmp")
 
 	m := NewUsageModel(draft, UsageDeps{
@@ -123,5 +129,34 @@ func TestUsageModelIdleTickAndReopenRefreshExpiredSnapshot(t *testing.T) {
 	m, _ = m.Update(reopenCmd())
 	if loadCalls != 4 {
 		t.Fatalf("loadCalls = %d, want 4 on reopen after TTL expiry", loadCalls)
+	}
+
+	// Scroll down in modal Tab 3, trigger automatic idle-tick refresh -> scrollOffset preserved;
+	// explicit scope switch ('p') resets scrollOffset to 0.
+	_ = m.View(60, 10)
+	for range 4 {
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	}
+	scrolledOffset := m.scrollOffset
+	if scrolledOffset == 0 {
+		t.Fatal("expected non-zero scrollOffset after PgDown in modal Tab 3")
+	}
+	now = updatedAt.Add(6 * time.Minute)
+	updatedAt = now
+	lastAttemptAt = now
+	m, cmd = m.Update(usageTickMsg{gen: m.gen, fast: false})
+	if cmd == nil {
+		t.Fatal("expected idle-tick reload cmd while scrolled")
+	}
+	m, _ = m.Update(cmd())
+	if m.scrollOffset != scrolledOffset {
+		t.Fatalf("expected automatic modal refresh to preserve scrollOffset=%d, got %d", scrolledOffset, m.scrollOffset)
+	}
+	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	if m.scrollOffset != 0 {
+		t.Fatalf("expected scope switch 'p' to reset modal scrollOffset to 0, got %d", m.scrollOffset)
+	}
+	if cmd != nil {
+		m, _ = m.Update(cmd())
 	}
 }

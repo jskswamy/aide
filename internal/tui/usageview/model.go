@@ -512,9 +512,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			return m, nil
 		}
 		m.loaded = true
-		m.result = msg.res
-		m.lastModTime = msg.res.SnapshotModTime
-		m.lastSize = msg.res.SnapshotSize
+		m.applyResult(msg.res)
 		if msg.res.Refreshing {
 			m.refreshing = true
 			if msg.forced {
@@ -599,9 +597,7 @@ func (m Model) handlePollTick(fast bool) (Model, tea.Cmd) {
 	changed := m.snapshotChangedOnDisk()
 	if changed {
 		res := m.cfg.LoadUsage(context.Background(), m.scope, false)
-		m.result = res
-		m.lastModTime = res.SnapshotModTime
-		m.lastSize = res.SnapshotSize
+		m.applyResult(res)
 		if m.snapshotAdvancedPastRequest(res.Snapshot) {
 			m.refreshing = false
 			m.forceInFlight = false
@@ -629,9 +625,7 @@ func (m Model) handlePollTick(fast bool) (Model, tea.Cmd) {
 	if m.unlockedStreak >= 2 || timedOut {
 		// One final read before dropping back to idle 30s tick.
 		res := m.cfg.LoadUsage(context.Background(), m.scope, false)
-		m.result = res
-		m.lastModTime = res.SnapshotModTime
-		m.lastSize = res.SnapshotSize
+		m.applyResult(res)
 		if onByProfile {
 			m.refreshProfilesReadOnly()
 		}
@@ -1065,8 +1059,10 @@ func (m *Model) toggleExpandedSession() {
 }
 
 func (m Model) setView(v ViewKind) (Model, tea.Cmd) {
+	if m.view != v {
+		m.scrollOffset = 0
+	}
 	m.view = v
-	m.scrollOffset = 0
 	if v == ViewBreakdown && m.breakdown == BreakdownProfile {
 		if m.scope.Kind != usage.ScopeAll {
 			m.breakdown = BreakdownAgent
@@ -1079,7 +1075,60 @@ func (m Model) setView(v ViewKind) (Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) resetPosition() {
+	m.scrollOffset = 0
+	m.sessionCursor = 0
+	m.expandedSessionID = ""
+}
+
+// applyResult updates the cached report while preserving the user's scroll
+// offset and selected session row across automatic and manual refreshes.
+func (m *Model) applyResult(res usage.CacheResult) {
+	prevCursor := m.sessionCursor
+	var prevSessionID string
+	if prevCursor > 0 || m.expandedSessionID != "" {
+		if prevSess := m.filteredSortedSessions(); prevCursor >= 0 && prevCursor < len(prevSess) {
+			prevSessionID = prevSess[prevCursor].SessionID
+		}
+	}
+
+	m.result = res
+	m.lastModTime = res.SnapshotModTime
+	m.lastSize = res.SnapshotSize
+
+	sess := m.filteredSortedSessions()
+	switch {
+	case len(sess) == 0:
+		m.sessionCursor = 0
+	case prevSessionID != "":
+		found := -1
+		for i, s := range sess {
+			if s.SessionID == prevSessionID {
+				found = i
+				break
+			}
+		}
+		if found >= 0 {
+			m.sessionCursor = found
+			if m.view == ViewSessions && found != prevCursor {
+				m.scrollOffset = max(m.scrollOffset+(found-prevCursor), 0)
+			}
+		} else {
+			m.sessionCursor = min(max(prevCursor, 0), len(sess)-1)
+		}
+	default:
+		m.sessionCursor = min(max(prevCursor, 0), len(sess)-1)
+	}
+
+	if m.lastRenderSize != nil && m.lastRenderSize.Load() != 0 {
+		m.scrollBy(0)
+	}
+}
+
 func (m Model) setScope(s usage.Scope) (Model, tea.Cmd) {
+	if m.scope != s {
+		m.resetPosition()
+	}
 	m.scope = s
 	if s.Kind != usage.ScopeAll && m.breakdown == BreakdownProfile {
 		m.breakdown = BreakdownAgent
@@ -1088,8 +1137,12 @@ func (m Model) setScope(s usage.Scope) (Model, tea.Cmd) {
 }
 
 func (m *Model) cycleScope() {
+	prev := m.scope
 	if len(m.profileList) == 0 {
 		m.scope = usage.Scope{Kind: usage.ScopeAll}
+		if m.scope != prev {
+			m.resetPosition()
+		}
 		return
 	}
 	switch {
@@ -1102,6 +1155,9 @@ func (m *Model) cycleScope() {
 	default:
 		m.scope = usage.Scope{Kind: usage.ScopeAll}
 	}
+	if m.scope != prev {
+		m.resetPosition()
+	}
 	if m.scope.Kind != usage.ScopeAll && m.breakdown == BreakdownProfile {
 		m.breakdown = BreakdownAgent
 	}
@@ -1110,8 +1166,6 @@ func (m *Model) cycleScope() {
 func (m *Model) reloadScope(forceRefresh bool) tea.Cmd {
 	m.gen++
 	m.unlockedStreak = 0
-	m.scrollOffset = 0
-	m.sessionCursor = 0
 	if forceRefresh {
 		m.forceInFlight = true
 		m.refreshRequestedAt = m.cfg.Now().UTC()

@@ -250,6 +250,19 @@ func checkAllowedKeys(doc *yaml.Node, allowed []string, path string) error {
 	return nil
 }
 
+// HasConfigFiles reports whether configDir contains any aide config YAML file
+// (config.yaml, sandbox.yaml, provisioning.yaml, or profiles/*.yaml).
+// Top-level files are probed via os.Lstat so broken symlinks are still
+// detected rather than treated as an uninitialized directory.
+func HasConfigFiles(configDir string) bool {
+	for _, name := range []string{"config.yaml", "sandbox.yaml", "provisioning.yaml"} {
+		if _, err := os.Lstat(filepath.Join(configDir, name)); err == nil {
+			return true
+		}
+	}
+	return len(SplitRelativePaths(configDir)) > 0
+}
+
 // SplitRelativePaths returns the relative paths (using forward slashes) of
 // all active modular config files present under configDir: "sandbox.yaml",
 // "provisioning.yaml", and sorted "profiles/*.yaml" (excluding hidden files

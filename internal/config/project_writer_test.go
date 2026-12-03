@@ -247,3 +247,29 @@ func TestWriteProjectOverride_SchemaModelineInjectAndPreserve(t *testing.T) {
 		t.Errorf("expected exactly 1 modeline, got:\n%s", after)
 	}
 }
+
+func TestWriteProjectOverride_RejectsSymlink(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "victim.yaml")
+	if err := os.WriteFile(outside, []byte("untouched: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoDir := t.TempDir()
+	link := filepath.Join(repoDir, ProjectConfigFileName)
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := WriteProjectOverride(link, &ProjectOverride{Capabilities: []string{"go"}}); err == nil {
+		t.Fatal("expected WriteProjectOverride to reject symlinked .aide.yaml")
+	}
+
+	store := trust.NewStore(t.TempDir())
+	if err := WriteProjectOverrideWithTrust(link, &ProjectOverride{Capabilities: []string{"go"}}, store); err == nil {
+		t.Fatal("expected WriteProjectOverrideWithTrust to reject symlinked .aide.yaml")
+	}
+
+	got, _ := os.ReadFile(outside)
+	if string(got) != "untouched: true\n" {
+		t.Fatalf("symlink target was modified: %q", got)
+	}
+}

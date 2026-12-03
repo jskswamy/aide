@@ -313,3 +313,52 @@ func TestBackupToDirCopiesWithBakSuffix(t *testing.T) {
 		t.Fatal("missing source must fail")
 	}
 }
+
+func TestAtomicWriteNoFollowRejectsSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require elevated privileges on windows")
+	}
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, ".aide.yaml")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+
+	err := fsutil.AtomicWriteNoFollow(link, []byte("evil"))
+	if err == nil {
+		t.Fatal("expected AtomicWriteNoFollow to reject symlink")
+	}
+	if !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("error %q should mention symlink", err)
+	}
+	got, _ := os.ReadFile(outside)
+	if string(got) != "untouched" {
+		t.Fatalf("symlink target was modified: %q", got)
+	}
+
+	// Also rejects dangling symlink.
+	dangling := filepath.Join(dir, "dangling.yaml")
+	if err := os.Symlink(filepath.Join(dir, "missing"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsutil.AtomicWriteNoFollow(dangling, []byte("evil")); err == nil {
+		t.Fatal("expected AtomicWriteNoFollow to reject dangling symlink")
+	}
+
+	// Regular file writes succeed at 0o600.
+	regular := filepath.Join(dir, "regular.yaml")
+	if err := fsutil.AtomicWriteNoFollow(regular, []byte("ok")); err != nil {
+		t.Fatalf("AtomicWriteNoFollow regular file: %v", err)
+	}
+	info, err := os.Lstat(regular)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("perm = %o, want 0600", perm)
+	}
+}

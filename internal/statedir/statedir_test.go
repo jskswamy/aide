@@ -67,3 +67,25 @@ func TestPathFallsBackToExistingLegacyFile(t *testing.T) {
 		t.Fatalf("Path = %q, want %q", got, moved)
 	}
 }
+
+func TestDirHonorsXDGStateHomeWithoutLegacyFallback(t *testing.T) {
+	home := t.TempDir()
+	// Even when a legacy ~/.local/state/aide exists, Dir honors XDG_STATE_HOME.
+	legacyDir := filepath.Join(home, ".local", "state", "aide")
+	if err := os.MkdirAll(legacyDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	xdg := filepath.Join(t.TempDir(), "state")
+	t.Setenv("XDG_STATE_HOME", xdg)
+
+	got := Dir(home)
+	want := filepath.Join(xdg, "aide")
+	if got != want {
+		t.Fatalf("Dir = %q, want %q", got, want)
+	}
+
+	t.Setenv("XDG_STATE_HOME", "")
+	if got := Dir(home); got != legacyDir {
+		t.Fatalf("Dir (unset XDG) = %q, want %q", got, legacyDir)
+	}
+}

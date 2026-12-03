@@ -14,6 +14,13 @@ import (
 
 const appName = "aide"
 
+// Dir returns aide's state directory for homeDir ($XDG_STATE_HOME/aide
+// when XDG_STATE_HOME is an absolute path, else ~/.local/state/aide)
+// without legacy-file fallback.
+func Dir(homeDir string) string {
+	return filepath.Join(homepath.XDG(os.Getenv("XDG_STATE_HOME"), homeDir, ".local/state"), appName)
+}
+
 // Path returns the state file name under aide's state directory for
 // homeDir. When XDG_STATE_HOME moves the directory away from
 // ~/.local/state but the file still exists only at the old location,
@@ -21,7 +28,7 @@ const appName = "aide"
 // existing state; the file moves when the user moves it.
 func Path(homeDir, name string) string {
 	legacy := filepath.Join(homeDir, ".local", "state", appName, name)
-	current := filepath.Join(homepath.XDG(os.Getenv("XDG_STATE_HOME"), homeDir, ".local/state"), appName, name)
+	current := filepath.Join(Dir(homeDir), name)
 	if current == legacy || exists(current) || !exists(legacy) {
 		return current
 	}

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"filippo.io/age"
+
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 // AgeRecipient represents a discovered age public key recipient, its source,
@@ -294,11 +296,8 @@ func GenerateDefaultAgeKey(targetPath string) (AgeRecipient, error) {
 	} else {
 		content = []byte(block)
 	}
-	if err := os.WriteFile(targetPath, content, 0o600); err != nil {
+	if err := fsutil.AtomicWrite(targetPath, content); err != nil {
 		return AgeRecipient{}, fmt.Errorf("writing age key file: %w", err)
-	}
-	if err := os.Chmod(targetPath, 0o600); err != nil {
-		return AgeRecipient{}, fmt.Errorf("chmod age key file: %w", err)
 	}
 	return AgeRecipient{
 		PublicKey: id.Recipient().String(),

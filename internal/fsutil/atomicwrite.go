@@ -38,8 +38,21 @@ func AtomicWriteExecutable(path string, data []byte) error {
 	return atomicWrite(path, data, 0o700)
 }
 
+// AtomicWriteNoFollow writes data to path atomically at mode 0o600 without
+// following a symlink at path. If path already exists as a symlink (valid or
+// dangling), it returns an error without reading or modifying the target.
+func AtomicWriteNoFollow(path string, data []byte) error {
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("fsutil: refusing to write through symlink %s", path)
+	}
+	return atomicWriteRaw(path, data, 0o600)
+}
+
 func atomicWrite(path string, data []byte, mode os.FileMode) error {
-	path = ResolveOrSelf(path)
+	return atomicWriteRaw(ResolveOrSelf(path), data, mode)
+}
+
+func atomicWriteRaw(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("fsutil: creating parent directory: %w", err)

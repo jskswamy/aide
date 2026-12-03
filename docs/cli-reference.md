@@ -145,15 +145,17 @@ a full-screen 4-view BubbleTea TUI served immediately from cache with an
 `Updated @ HH:MM` freshness badge:
 
 - **`1` Overview**: 4 responsive KPI cards (`Today`, `Last 7d`, `Last 30d`, `All Time`) with cache-hit ratio, live Active 5h Billing Block burn bar (when active), 14–30 day spend sparkline, and Top Agents / Top Models bars.
-- **`2` Trends**: Daily (`d`), Weekly (`w`), and Monthly (`m`) vertical bar charts, Cost/Tokens toggle (`$`), a 16-week calendar activity heatmap (Daily), and a scrollable ledger.
+- **`2` Trends**: Viewport-filling Daily (`d`), Weekly (`w`), and Monthly (`m`) vertical bar charts (data-aware daily window up to 90 days), Cost/Tokens toggle (`$`), a data-aware viewport-filling calendar activity heatmap (up to 52 weeks in Daily view), and a scrollable ledger.
 - **`3` Breakdown**: By Agent (`a`), By Model (`m` with Input/Output/Cache stacked token bars), and By Profile (`c` in `All Profiles` scope).
-- **`4` Sessions**: Sort (`o`: Cost / Tokens / Recent), live filter (`/`), and expandable per-session model breakdown drawer (`Enter`).
+- **`4` Sessions**: Grouped by project folder with cost/token/count subtotals, displaying human-readable session titles (enriched from local Claude, Pi, and Codex session metadata, with a model + short-ID fallback), sort (`o`: Cost / Tokens / Recent), live filter (`/`), and expandable drawer (`Enter`) showing full folder path, raw session ID, and per-model breakdowns.
 - **Global keys**: `h`/`l`/`[`/`]`/`←`/`→` switch views, `p` cycles scope (`All Profiles` + configured profiles), `r` force-refreshes, `s` configures Pi named stores, `?` opens help, `q`/`Esc` quits.
 
 Running `aide` sessions (`sessionhost`) periodically refresh cached snapshots in
 the background (default every `5m`, configurable via `usage.refresh_interval`).
 If the cache is cold or stale when you open the TUI (or `aide config` Usage tab
-or the `Ctrl+]` modal Usage tab), aide serves any cached data immediately and
+or the `Ctrl+]` modal Usage tab, which embeds the same 4-view dashboard with a
+`D`-toggled `Diagnostics` sub-mode for Effective Policy, Env Inspector, and
+zero-restart `d:diagnose`), aide serves any cached data immediately and
 spawns a detached one-shot refresher under a single `refresh.lock`, auto-reloading
 the view as soon as the fresh snapshot lands.
 

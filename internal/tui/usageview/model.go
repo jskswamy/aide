@@ -417,6 +417,18 @@ func (m *Model) EnsureLoaded() tea.Cmd {
 	return m.reloadScope(false)
 }
 
+// ActiveView returns the currently selected usageview sub-view.
+func (m Model) ActiveView() ViewKind {
+	return m.view
+}
+
+// SetTheme updates the theme applied to usageview and its viewport.
+func (m *Model) SetTheme(theme tui.Theme) {
+	m.theme = theme
+	m.cfg.Theme = theme
+	m.theme.ApplyViewportStyles(&m.viewport)
+}
+
 // SetActive toggles whether this view is currently visible; inactive views
 // pause tick rescheduling and re-check snapshots on activation.
 func (m *Model) SetActive(active bool) tea.Cmd {

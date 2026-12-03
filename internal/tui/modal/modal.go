@@ -19,6 +19,7 @@ import (
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/usageview"
 	zone "github.com/lrstanley/bubblezone"
 )
 
@@ -324,6 +325,11 @@ func (m Model) activeTabIsCapturing() bool {
 
 // Update processes keyboard, resize, and async tab/validation messages.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if usageview.IsUsageMsg(msg) {
+		var cmd tea.Cmd
+		m.usage, cmd = m.usage.Update(msg)
+		return m, cmd
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		if msg.Width > 0 {
@@ -358,7 +364,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rt, cmd = m.rt.Update(msg)
 		return m, cmd
 
-	case usageLoadedMsg, usageTickMsg, diagnoseDoneMsg:
+	case diagnoseDoneMsg:
 		var cmd tea.Cmd
 		m.usage, cmd = m.usage.Update(msg)
 		return m, cmd
@@ -753,6 +759,8 @@ func (m *Model) clearActiveTabFilter() bool {
 		return m.perm.ClearActiveFilter()
 	case 1:
 		return m.rt.ClearActiveFilter()
+	case 2:
+		return m.usage.HandleEsc()
 	default:
 		return false
 	}

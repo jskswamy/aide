@@ -182,9 +182,9 @@ func TestUsageModelScopesForceRefreshSparklineBlockAndDiagnose(t *testing.T) {
 	}
 
 	out := m.View(100, 30)
-	for _, want := range []string{"Updated @", "Today $3.00", "Total $4.56", "14d:", "5h Block", "k8s", "E2E_EXPOSED_VAR", "SECRET_API_TOK"} {
+	for _, want := range []string{"Updated @", "$3.00", "$4.56", "30d Spend", "5h Block", "Overview", "Trends", "Breakdown", "Sessions"} {
 		if !strings.Contains(out, want) {
-			t.Fatalf("Tab 3 view missing %q:\n%s", want, out)
+			t.Fatalf("Tab 3 Usage view missing %q:\n%s", want, out)
 		}
 	}
 
@@ -211,7 +211,19 @@ func TestUsageModelScopesForceRefreshSparklineBlockAndDiagnose(t *testing.T) {
 		t.Fatalf("expected graceful missing ccusage hint:\n%s", m.View(100, 30))
 	}
 
-	// Trigger zero-restart diagnose via 'd' (returns no tea.Quit).
+	// Switch to Diagnostics sub-mode via 'D' -> shows Effective Policy & Env Inspector.
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
+	if m.SubMode() != modal.UsageSubDiagnostics {
+		t.Fatalf("expected UsageSubDiagnostics after 'D', got %v", m.SubMode())
+	}
+	diagOut := m.View(100, 30)
+	for _, want := range []string{"Effective Policy & Env Inspector", "k8s", "E2E_EXPOSED_VAR", "SECRET_API_TOK"} {
+		if !strings.Contains(diagOut, want) {
+			t.Fatalf("Tab 3 Diagnostics view missing %q:\n%s", want, diagOut)
+		}
+	}
+
+	// Trigger zero-restart diagnose via 'd' in Diagnostics sub-mode (returns no tea.Quit).
 	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
 	if cmd == nil {
 		t.Fatal("expected async diagnose cmd")
@@ -235,7 +247,7 @@ func TestUsageModelScopesForceRefreshSparklineBlockAndDiagnose(t *testing.T) {
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
 	if m.IsCapturingInput() {
-		t.Fatal("Tab 3 should never capture text input")
+		t.Fatal("Diagnostics sub-mode should not capture text input")
 	}
 }
 
@@ -310,6 +322,7 @@ func TestUsageModelScrollingAt60x10And40x12(t *testing.T) {
 	if cmd := m.SetActive(true); cmd != nil {
 		m, _ = m.Update(cmd())
 	}
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
 
 	before := m.View(60, 10)
 	if strings.Contains(before, "BOTTOM_SECRET_REF") {
@@ -388,6 +401,7 @@ func TestUsageModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *tes
 		if cmd := m.SetActive(true); cmd != nil {
 			m, _ = m.Update(cmd())
 		}
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
 		return m
 	}
 
@@ -467,7 +481,7 @@ func TestUsageModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 			CWD:           "/tmp/proj",
 		}
 		insp := modal.NewInspectFromSessionState(st)
-		for i := 1; i <= 26; i++ {
+		for i := 1; i <= 60; i++ {
 			insp.Effective.EnvNames = append(insp.Effective.EnvNames, fmt.Sprintf("ENV_%02d", i))
 		}
 		insp.Effective.SecretRefNames = []string{"BOTTOM_SECRET_REF"}
@@ -491,6 +505,7 @@ func TestUsageModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 		if cmd := m.SetActive(true); cmd != nil {
 			m, _ = m.Update(cmd())
 		}
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
 		return m
 	}
 
@@ -544,6 +559,7 @@ func TestUsageModel_HarnessBaselineFallbackAndDefaultCachedLoader(t *testing.T) 
 	insp.Effective.Harness = ""
 	draft := modal.NewDraftState(st, &insp, nil, t.TempDir())
 	m := modal.NewUsageModel(draft, modal.UsageDeps{}, tui.NewTheme())
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
 	if out := m.View(100, 24); !strings.Contains(out, "harness=claude") {
 		t.Fatalf("expected harness fallback to Baseline.Harness 'claude' in view:\n%s", out)
 	}
@@ -637,10 +653,23 @@ func TestUsageModelOverhaul_CompactSummaryAndDivider(t *testing.T) {
 
 	out70 := m.View(70, 24)
 	assertBalancedANSI(t, "UsageModel 70x24", out70)
-	if !strings.Contains(out70, "$1,234.56") || !strings.Contains(out70, "111.1M tok") {
-		t.Fatalf("expected compact KPI summary unclipped at 70 cols:\n%s", out70)
+	if !strings.Contains(out70, "$1,234.56") || !strings.Contains(out70, "111.1M") {
+		t.Fatalf("expected embedded usageview KPI summary unclipped at 70 cols:\n%s", out70)
 	}
 	if !strings.Contains(out70, strings.Repeat("─", 40)) {
-		t.Fatalf("expected divider before Effective Policy & Env Inspector:\n%s", out70)
+		t.Fatalf("expected divider in embedded usageview:\n%s", out70)
+	}
+
+	// Verify Sessions '/' filter captures keys and HandleEsc clears it before closing modal.
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}}) // Overview -> Sessions
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	if !m.IsCapturingInput() {
+		t.Fatal("expected IsCapturingInput()=true while typing in Sessions filter")
+	}
+	if !m.HandleEsc() {
+		t.Fatal("expected HandleEsc()=true to clear active Sessions filter")
+	}
+	if m.IsCapturingInput() {
+		t.Fatal("expected IsCapturingInput()=false after HandleEsc()")
 	}
 }

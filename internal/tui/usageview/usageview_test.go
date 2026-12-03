@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/usage"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 func sampleReport(now time.Time) usage.Report {
@@ -1487,4 +1489,76 @@ func TestSessionsFilterPasteAndStandaloneView(t *testing.T) {
 	// Mouse click outside any zone is handled cleanly without panic.
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m, _ = m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 0, Y: 0})
+}
+
+func assertBalancedZoneMarkers(t *testing.T, label, rawView string) {
+	t.Helper()
+	zoneMarkerRE := regexp.MustCompile(`\x1b\[(\d+)z`)
+	counts := make(map[string]int)
+	for _, m := range zoneMarkerRE.FindAllStringSubmatch(rawView, -1) {
+		counts[m[1]]++
+	}
+	for id, n := range counts {
+		if n%2 != 0 {
+			t.Fatalf("%s has unbalanced zone marker id=%s (count=%d)", label, id, n)
+		}
+	}
+}
+
+func TestRenderScopePillsNarrowNoUnclosedZoneMarkers(t *testing.T) {
+	zoneMarkerRE := regexp.MustCompile(`\x1b\[[0-9]+z`)
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
+	rep := sampleReport(now)
+
+	longProfiles := []string{
+		"default-engineering-workspace",
+		"production-incident-response",
+		"personal-sandbox-environment",
+		"staging-release-verification",
+	}
+
+	for _, scope := range []usage.Scope{
+		{Kind: usage.ScopeAll},
+		{Kind: usage.ScopeProfile, Profile: longProfiles[1]},
+	} {
+		m := New(Config{
+			Mode:            ModeStandalone,
+			InitialScope:    scope,
+			ProfileList:     longProfiles,
+			RefreshInterval: 5 * time.Minute,
+			Now:             func() time.Time { return now },
+			LoadUsage: func(_ context.Context, sc usage.Scope, _ bool) usage.CacheResult {
+				return usage.CacheResult{
+					State: usage.CacheFresh,
+					Snapshot: &usage.CachedSnapshot{
+						SchemaVersion: usage.CacheSchemaVersion,
+						Scope:         sc,
+						UpdatedAt:     now,
+						Report:        rep,
+					},
+				}
+			},
+		})
+		m.SetSize(30, 14)
+		if cmd := m.EnsureLoaded(); cmd != nil {
+			m, _ = m.Update(cmd())
+		}
+
+		rawPills := m.renderScopePills(30)
+		assertBalancedZoneMarkers(t, "renderScopePills(30)", rawPills)
+		scannedPills := zone.Scan(rawPills)
+		if zoneMarkerRE.MatchString(scannedPills) {
+			t.Fatalf("renderScopePills(30) scope=%+v leaked unclosed zone marker: %q", scope, zoneMarkerRE.FindAllString(scannedPills, -1))
+		}
+		if lipgloss.Width(scannedPills) > 30 {
+			t.Fatalf("renderScopePills(30) scope=%+v exceeded width 30: got %d (%q)", scope, lipgloss.Width(scannedPills), scannedPills)
+		}
+
+		rawView := m.View(30, 14)
+		assertBalancedZoneMarkers(t, "View(30, 14)", rawView)
+		scannedView := zone.Scan(rawView)
+		if zoneMarkerRE.MatchString(scannedView) {
+			t.Fatalf("View(30, 14) scope=%+v leaked unclosed zone marker: %q", scope, zoneMarkerRE.FindAllString(scannedView, -1))
+		}
+	}
 }

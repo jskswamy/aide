@@ -381,6 +381,56 @@ func TestTruncateAndKeyValueInputColorModeANSI(t *testing.T) {
 	}
 }
 
+func TestTruncateClosesOpenZoneMarkersInLIFOOrder(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		in   string
+		maxW int
+		want string
+	}{
+		{
+			name: "single open zone",
+			in:   "\x1b[1zhello world\x1b[1z",
+			maxW: 8,
+			want: "\x1b[1zhello...\x1b[1z",
+		},
+		{
+			name: "nested open zones close in LIFO order",
+			in:   "\x1b[1zouter \x1b[2zinner text\x1b[2z tail\x1b[1z",
+			maxW: 11,
+			want: "\x1b[1zouter \x1b[2zin...\x1b[2z\x1b[1z",
+		},
+		{
+			name: "closed zone then open zone closes only open zone",
+			in:   "\x1b[1zok\x1b[1z \x1b[2zvery long text\x1b[2z",
+			maxW: 8,
+			want: "\x1b[1zok\x1b[1z \x1b[2zve...\x1b[2z",
+		},
+		{
+			name: "open SGR and open zone close SGR then zone",
+			in:   "\x1b[32m\x1b[7zhello world\x1b[7z\x1b[0m",
+			maxW: 8,
+			want: "\x1b[32m\x1b[7zhello...\x1b[0m\x1b[7z",
+		},
+		{
+			name: "maxWidth <= 3 without ellipsis still closes open zone",
+			in:   "\x1b[5zabcdef\x1b[5z",
+			maxW: 3,
+			want: "\x1b[5zabc\x1b[5z",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tui.Truncate(tc.in, tc.maxW); got != tc.want {
+				t.Fatalf("Truncate(%q, %d) = %q, want %q", tc.in, tc.maxW, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTabBar80ColPreservesLabels(t *testing.T) {
 	t.Parallel()
 	noColor := false

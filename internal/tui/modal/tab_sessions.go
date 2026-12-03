@@ -240,7 +240,7 @@ func (m SessionsModel) buildBodyLines(maxW int) []string {
 		return []string{m.theme.Muted.Render(tui.Truncate("discovering active sessions...", maxW))}
 	}
 	if m.loadErr != "" {
-		return []string{tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.loadErr}.Render(m.theme, maxW)}
+		return []string{tui.Banner{Level: tui.BannerError, Prefix: "!", Message: tui.SanitizeText(m.loadErr)}.Render(m.theme, maxW)}
 	}
 	if len(m.entries) == 0 {
 		return []string{m.theme.Muted.Render(tui.Truncate("(no active aide sessions)", maxW))}
@@ -272,13 +272,15 @@ func (m SessionsModel) buildBodyLines(maxW int) []string {
 		if entry.HasStaged {
 			stagedBadge = fmt.Sprintf(" [staged: %d]", entry.StagedCount)
 		}
+		harness := tui.SanitizeText(nonEmptyStr(mt.Harness, "unknown"))
+		profile := tui.SanitizeText(nonEmptyStr(mt.Profile, "default"))
 		switch {
 		case entry.HasStaged:
 			head := fmt.Sprintf("PID %d%s  %s  profile=%s%s",
 				mt.PID,
 				selfMark,
-				nonEmptyStr(mt.Harness, "unknown"),
-				nonEmptyStr(mt.Profile, "default"),
+				harness,
+				profile,
 				stagedBadge,
 			)
 			lines = append(lines, m.theme.StatusWarn.Render(tui.Truncate(head, maxW)))
@@ -288,15 +290,15 @@ func (m SessionsModel) buildBodyLines(maxW int) []string {
 			if selfMark != "" {
 				selfPart = m.theme.StatusOK.Render(selfMark)
 			}
-			harnessPart := m.theme.StatusInfo.Render(nonEmptyStr(mt.Harness, "unknown"))
-			profilePart := m.theme.Text.Render("profile=" + nonEmptyStr(mt.Profile, "default"))
+			harnessPart := m.theme.StatusInfo.Render(harness)
+			profilePart := m.theme.Text.Render("profile=" + profile)
 			lines = append(lines, tui.Truncate(pidPart+selfPart+"  "+harnessPart+"  "+profilePart, maxW))
 		default:
 			head := fmt.Sprintf("PID %d%s  %s  profile=%s",
 				mt.PID,
 				selfMark,
-				nonEmptyStr(mt.Harness, "unknown"),
-				nonEmptyStr(mt.Profile, "default"),
+				harness,
+				profile,
 			)
 			lines = append(lines, m.theme.Title.Render(tui.Truncate(head, maxW)))
 		}
@@ -308,12 +310,17 @@ func (m SessionsModel) buildBodyLines(maxW int) []string {
 		if home != "" && cwd != "" {
 			cwd = homepath.Tilde(cwd, home)
 		}
+		cwd = tui.SanitizeText(cwd)
 		if cwd != "" {
 			lines = append(lines, m.theme.Muted.Render(tui.Truncate("  cwd: "+cwd, maxW)))
 		}
 
 		if panes := mux.NonEmptyPanes(mt.Panes); len(panes) > 0 {
-			for _, pLine := range wrapIndentedLine("  ", "panes: "+strings.Join(panes, ", "), maxW) {
+			sanitizedPanes := make([]string, len(panes))
+			for j, p := range panes {
+				sanitizedPanes[j] = tui.SanitizeText(p)
+			}
+			for _, pLine := range wrapIndentedLine("  ", "panes: "+strings.Join(sanitizedPanes, ", "), maxW) {
 				lines = append(lines, m.theme.Text.Render(pLine))
 			}
 		}

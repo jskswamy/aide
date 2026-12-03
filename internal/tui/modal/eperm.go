@@ -510,14 +510,14 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 		if p == "" {
 			return ""
 		}
-		return homepath.Tilde(p, homeDir)
+		return tui.SanitizeText(homepath.Tilde(p, homeDir))
 	}
 	if r.Primary == nil {
 		blocked := r.Suggestions[0]
 		return tui.Banner{
 			Level:   tui.BannerWarn,
 			Prefix:  "!",
-			Message: fmt.Sprintf("Blocked by %s: %s (cannot be granted inside sandbox; edit on host)", blocked.BlockedBy, tilde(blocked.Path)),
+			Message: fmt.Sprintf("Blocked by %s: %s (cannot be granted inside sandbox; edit on host)", tui.SanitizeText(blocked.BlockedBy), tilde(blocked.Path)),
 		}.Render(theme, width)
 	}
 
@@ -528,14 +528,15 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 		grantPath = p.Path
 	}
 	tildeGrantPath := tilde(grantPath)
+	primaryCap := tui.SanitizeText(p.PrimaryCap)
 
 	if alreadyStaged {
 		var action string
 		switch {
 		case len(stagedActionOverride) > 0 && stagedActionOverride[0] != "":
-			action = stagedActionOverride[0]
+			action = tui.SanitizeText(stagedActionOverride[0])
 		case p.Kind == EPERMKindCapability:
-			action = "+cap:" + p.PrimaryCap
+			action = "+cap:" + primaryCap
 		default:
 			mode := "+read:"
 			if p.Write {
@@ -564,7 +565,11 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 	}
 	msgText := fmt.Sprintf("! Permission denied (%s): %s", modeLabel, tildePath)
 	if p.Kind == EPERMKindCapability && len(p.Capabilities) > 1 {
-		msgText += fmt.Sprintf(" (caps: %s)", strings.Join(p.Capabilities, ", "))
+		sanitizedCaps := make([]string, len(p.Capabilities))
+		for i, c := range p.Capabilities {
+			sanitizedCaps[i] = tui.SanitizeText(c)
+		}
+		msgText += fmt.Sprintf(" (caps: %s)", strings.Join(sanitizedCaps, ", "))
 	}
 
 	if maxW >= 54 {
@@ -596,7 +601,7 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 		var badges []string
 		if p.Kind == EPERMKindCapability {
 			badges = []string{
-				markBadge("eperm-tab", fmt.Sprintf("[Tab] Enable '%s' cap", p.PrimaryCap), true),
+				markBadge("eperm-tab", fmt.Sprintf("[Tab] Enable '%s' cap", primaryCap), true),
 				markBadge("eperm-path", fmt.Sprintf("[P] Allow %s %s", modeLabel, tildeGrantPath), false),
 				markBadge("eperm-cap", "[C] New custom cap", false),
 			}
@@ -643,7 +648,7 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 	var badges []string
 	if p.Kind == EPERMKindCapability {
 		badges = []string{
-			markBadge("eperm-tab", fmt.Sprintf("[Tab] Enable '%s' cap", p.PrimaryCap)),
+			markBadge("eperm-tab", fmt.Sprintf("[Tab] Enable '%s' cap", primaryCap)),
 			markBadge("eperm-path", fmt.Sprintf("[P] Allow %s %s", modeLabel, tildeGrantPath)),
 			markBadge("eperm-cap", "[C] New custom cap"),
 		}

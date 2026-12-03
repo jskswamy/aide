@@ -327,15 +327,27 @@ func (m HomeModel) Update(msg tea.Msg) (HomeModel, *HomeNavTarget, tea.Cmd) {
 	return m, nil, nil
 }
 
+func (m HomeModel) summaryLines(maxW int) []string {
+	summary := fmt.Sprintf("Default Agent: %s (%s) • Profiles: %d • Capabilities: %d • Prefix: %s",
+		m.summaryAgent, m.summaryMode, m.summaryProfs, m.summaryCaps, m.summaryPrefix)
+	if lipgloss.Width(summary) > maxW {
+		summary = fmt.Sprintf("Default Agent: %s (%s)  Profiles: %d  Caps: %d  Prefix: %s",
+			m.summaryAgent, m.summaryMode, m.summaryProfs, m.summaryCaps, m.summaryPrefix)
+	}
+	return tui.WrapText(summary, maxW)
+}
+
 func (m HomeModel) visibleCards() int {
-	// Header (1) + summary banner (1-2) + footer (1) + optional filter (1).
-	avail := max(m.height-4, 2)
+	maxW := max(m.width, 16)
+	// Header (1) + wrapped summary banner + optional divider (1) + optional filter (1) + footer (1).
+	overhead := 1 + len(m.summaryLines(maxW)) + 1
 	if m.height >= 22 {
-		avail = max(avail-1, 2)
+		overhead++
 	}
 	if m.filtering || m.filterInput.Value() != "" {
-		avail = max(avail-1, 2)
+		overhead++
 	}
+	avail := max(m.height-overhead, 2)
 	return max(avail/2, 1)
 }
 
@@ -393,6 +405,7 @@ func (m *HomeModel) rebuildFiltered() {
 // View renders the AreaHome summary banner and 2-line rich menu cards.
 func (m HomeModel) View(width, height int) string {
 	maxW := max(width, 16)
+	m.width = maxW
 	if height > 0 {
 		m.height = height
 		m.ensureVisible()
@@ -401,13 +414,7 @@ func (m HomeModel) View(width, height int) string {
 
 	lines = append(lines, formatSectionHeader(m.theme, "Home — Configure aide", maxW))
 
-	summary := fmt.Sprintf("Default Agent: %s (%s) • Profiles: %d • Capabilities: %d • Prefix: %s",
-		m.summaryAgent, m.summaryMode, m.summaryProfs, m.summaryCaps, m.summaryPrefix)
-	if lipgloss.Width(summary) > maxW {
-		summary = fmt.Sprintf("Default Agent: %s (%s)  Profiles: %d  Caps: %d  Prefix: %s",
-			m.summaryAgent, m.summaryMode, m.summaryProfs, m.summaryCaps, m.summaryPrefix)
-	}
-	for _, wl := range tui.WrapText(summary, maxW) {
+	for _, wl := range m.summaryLines(maxW) {
 		lines = append(lines, m.theme.StatusInfo.Render(wl))
 	}
 	if m.height >= 22 {
@@ -425,6 +432,7 @@ func (m HomeModel) View(width, height int) string {
 	} else {
 		vis := m.visibleCards()
 		end := min(m.offset+vis, len(m.filtered))
+		usedLines := countRenderedLines(lines)
 		for i := m.offset; i < end; i++ {
 			c := m.cards[m.filtered[i]]
 			prefix := "  "
@@ -457,10 +465,11 @@ func (m HomeModel) View(width, height int) string {
 			}
 			line2 := m.theme.Muted.Render(tui.Truncate("    "+c.subtitle, maxW))
 			card := line1 + "\n" + line2
-			if zone.DefaultManager != nil && m.zonePrefix != "" {
+			if zone.DefaultManager != nil && m.zonePrefix != "" && (m.height <= 0 || usedLines+2 <= m.height) {
 				card = zone.Mark(m.zonePrefix+strconv.Itoa(i), card)
 			}
 			lines = append(lines, card)
+			usedLines += 2
 		}
 	}
 

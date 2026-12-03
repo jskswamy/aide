@@ -537,3 +537,63 @@ func TestRuntimeModel_PasteRoutesToActiveFilterBar(t *testing.T) {
 		t.Fatalf("expected pasted filter 'beta' to narrow Gateways list:\n%s", gwView)
 	}
 }
+
+func TestRuntimeModel_TrustCardSanitizesUntrustedAideYAML(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	aidePath := filepath.Join(dir, ".aide.yaml")
+	malicious := strings.Join([]string{
+		"profile: default\rfake-overwrite",
+		"extra_writable:",
+		"  - /tmp/\x1b[8mhidden-secret\x1b[0m",
+		"  - \x1b]8;;https://evil.example\x1b\\click\x1b]8;;\x1b\\",
+		"  - \x1b_Gi=1,a=q\x1b\\kitty-apc",
+	}, "\n") + "\n"
+	if err := os.WriteFile(aidePath, []byte(malicious), 0o600); err != nil {
+		t.Fatalf("write .aide.yaml: %v", err)
+	}
+
+	st := session.State{Harness: "claude", CWD: dir}
+	insp := modal.NewInspectFromSessionState(st)
+	draft := modal.NewDraftState(st, &insp, nil, dir)
+
+	noColor := false
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+	m := modal.NewRuntimeModel(draft, modal.RuntimeDeps{
+		ListTrustReviews: func(_ context.Context) ([]modal.TrustFileReview, error) {
+			return []modal.TrustFileReview{
+				{
+					Path:     aidePath,
+					Status:   "untrusted",
+					Summary:  "Requests: \rspoof \x1b[8mconceal \x1b]8;;https://evil\x1b\\link\x1b]8;;\x1b\\ \x1b_Gi=1,a=q\x1b\\",
+					RawBytes: []byte(malicious),
+				},
+			}, nil
+		},
+	}, th)
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 26})
+	if cmd := m.Init(); cmd != nil {
+		msg := cmd()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				if sub != nil {
+					m, _ = m.Update(sub())
+				}
+			}
+		} else {
+			m, _ = m.Update(msg)
+		}
+	}
+
+	// Switch to Trust section and render the trust review card.
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 't', Text: "t"})
+	view := m.View(90, 26)
+	for _, forbidden := range []string{"\r", "\x1b[8m", "\x1b]8;", "\x1b_"} {
+		if strings.Contains(view, forbidden) {
+			t.Fatalf("trust card leaked forbidden sequence %q in output:\n%q", forbidden, view)
+		}
+	}
+	if !strings.Contains(view, "kitty-apc") {
+		t.Fatalf("expected sanitized content to remain visible in trust card:\n%s", view)
+	}
+}

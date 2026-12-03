@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -1055,7 +1054,11 @@ func (m Model) renderFooter(innerW int) string {
 				return cand
 			}
 		}
-		return tui.Truncate(stagedLabel+" "+markApply("[Apply]"), innerW)
+		compact := stagedLabel + " " + m.theme.KeyBadge.Render("[Apply]")
+		if lipgloss.Width(compact) <= innerW {
+			return stagedLabel + " " + markApply("[Apply]")
+		}
+		return tui.Truncate(compact, innerW)
 	}
 
 	var hints string
@@ -1136,7 +1139,7 @@ func compositeBackdrop(plainBackdrop, card string, width, height int, theme tui.
 	for y := range height {
 		bg := ""
 		if y < len(bgLines) {
-			bg = sanitizePlainBackdropLine(bgLines[y])
+			bg = tui.SanitizeText(bgLines[y])
 		}
 		if y < startY || y >= startY+cardH {
 			row := theme.Backdrop.Render(slicePlainCols(bg, 0, width))
@@ -1161,22 +1164,6 @@ func compositeBackdrop(plainBackdrop, card string, width, height int, theme tui.
 		out[y] = tui.Truncate(row, width)
 	}
 	return strings.Join(out, "\n")
-}
-
-func sanitizePlainBackdropLine(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		switch {
-		case r == '\t':
-			b.WriteByte(' ')
-		case unicode.IsControl(r):
-			continue
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
 
 // slicePlainCols extracts plain-text columns [startCol, endCol), space-padding
@@ -1235,8 +1222,6 @@ func matchesControlByte(km tea.KeyPressMsg, b byte) bool {
 	}
 	mod := km.Mod &^ (tea.ModCapsLock | tea.ModNumLock)
 	switch b {
-	case 0x08:
-		return mod == tea.ModCtrl && km.Code == 'h'
 	case 0x09:
 		return (mod == tea.ModCtrl && km.Code == 'i') || (mod == 0 && km.Code == tea.KeyTab)
 	case 0x0d:

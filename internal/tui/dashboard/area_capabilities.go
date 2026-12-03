@@ -1172,11 +1172,15 @@ func (m CapabilitiesModel) View(width, height int) string {
 		lines = append(lines, profLine)
 		if maxW >= 68 {
 			leftBoxW, rightBoxW, leftInnerW, rightInnerW := splitBrowseWidths(maxW)
-			paneH := max(maxH-len(lines)-3, 3)
+			availH := maxH - countRenderedLines(lines)
+			paneH := max(availH-3, 1)
+			if availH-3 < 1 && availH >= 3 {
+				paneH = availH - 2
+			}
 			m.capList.SetSize(leftInnerW, paneH)
 			leftBox := tui.RenderTitledBox(m.theme, "Capabilities", m.capList.View(), leftBoxW, paneH, true)
 			vpView := clampLines(m.detailViewport.View(), rightInnerW, paneH)
-			if zone.DefaultManager != nil && m.zonePrefix != "" {
+			if zone.DefaultManager != nil && m.zonePrefix != "" && paneH+2 <= availH {
 				vpView = zone.Mark(m.zonePrefix+"detail", vpView)
 			}
 			rightBox := tui.RenderTitledBox(m.theme, "Inspector", vpView, rightBoxW, paneH, false)
@@ -1193,11 +1197,15 @@ func (m CapabilitiesModel) View(width, height int) string {
 	case capSecCustom:
 		if maxW >= 68 {
 			leftBoxW, rightBoxW, leftInnerW, rightInnerW := splitBrowseWidths(maxW)
-			paneH := max(maxH-len(lines)-3, 3)
+			availH := maxH - countRenderedLines(lines)
+			paneH := max(availH-3, 1)
+			if availH-3 < 1 && availH >= 3 {
+				paneH = availH - 2
+			}
 			m.customList.SetSize(leftInnerW, paneH)
 			leftBox := tui.RenderTitledBox(m.theme, "Custom Capabilities", m.customList.View(), leftBoxW, paneH, true)
 			vpView := clampLines(m.customDetailViewport.View(), rightInnerW, paneH)
-			if zone.DefaultManager != nil && m.zonePrefix != "" {
+			if zone.DefaultManager != nil && m.zonePrefix != "" && paneH+2 <= availH {
 				vpView = zone.Mark(m.zonePrefix+"custom-detail", vpView)
 			}
 			rightBox := tui.RenderTitledBox(m.theme, "Definition", vpView, rightBoxW, paneH, false)

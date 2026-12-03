@@ -933,3 +933,88 @@ func TestDashboardPasteMsgFilterRouting(t *testing.T) {
 		t.Fatalf("expected AreaOnboarding ageList filter paste to filter to zebra-key:\n%s", onbView)
 	}
 }
+
+func assertBalancedZoneMarkers(t *testing.T, label, rawView string) {
+	t.Helper()
+	zoneMarkerRE := regexp.MustCompile(`\x1b\[(\d+)z`)
+	counts := make(map[string]int)
+	for _, m := range zoneMarkerRE.FindAllStringSubmatch(rawView, -1) {
+		counts[m[1]]++
+	}
+	for id, n := range counts {
+		if n%2 != 0 {
+			t.Fatalf("%s has unbalanced zone marker id=%s (count=%d)", label, id, n)
+		}
+	}
+}
+
+func TestDashboardShortAndNarrowNoUnclosedZoneMarkers(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+
+	cfgDir := t.TempDir()
+	writeTestConfig(t, cfgDir)
+	// Add a second profile so narrow AreaProfiles FilterList rows reach 20+ cols.
+	extraCfg := "default_profile: work\nprofiles:\n  work:\n    agent: claude\n    sandbox: false\n  personal:\n    agent: codex\n    sandbox: false\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(extraCfg), 0o600); err != nil {
+		t.Fatalf("write multi-profile config: %v", err)
+	}
+
+	sizes := [][2]int{
+		{80, 14},
+		{80, 10},
+		{40, 12},
+		{24, 12},
+		{18, 8},
+	}
+
+	mustDash := func(t *testing.T, tm tea.Model) dashboard.Model {
+		t.Helper()
+		dm, ok := tm.(dashboard.Model)
+		if !ok {
+			t.Fatalf("expected dashboard.Model, got %T", tm)
+		}
+		return dm
+	}
+
+	for _, sz := range sizes {
+		cols, rows := sz[0], sz[1]
+		newDash := func() tea.Model {
+			return dashboard.NewModel(dashboard.Config{
+				ConfigDir: cfgDir,
+				CWD:       cfgDir,
+				HomeDir:   cfgDir,
+				Cols:      cols,
+				Rows:      rows,
+				Output:    io.Discard,
+				Deps:      testStubDeps(),
+			})
+		}
+
+		// 1. AreaHome (normal + filtering mode).
+		home := newDash()
+		assertBalancedZoneMarkers(t, "AreaHome", dashboard.RenderActiveAreaPreScanForTest(mustDash(t, home)))
+		home, _ = home.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+		assertBalancedZoneMarkers(t, "AreaHome filtering", dashboard.RenderActiveAreaPreScanForTest(mustDash(t, home)))
+
+		// 2. AreaProfiles (left pane focused + right pane focused).
+		prof := newDash()
+		prof, _ = prof.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+		assertBalancedZoneMarkers(t, "AreaProfiles left", dashboard.RenderActiveAreaPreScanForTest(mustDash(t, prof)))
+		prof, _ = prof.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+		assertBalancedZoneMarkers(t, "AreaProfiles right", dashboard.RenderActiveAreaPreScanForTest(mustDash(t, prof)))
+
+		// 3. AreaCapabilities (Browse + Custom Caps sections).
+		caps := newDash()
+		caps, _ = caps.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+		assertBalancedZoneMarkers(t, "AreaCapabilities browse", dashboard.RenderActiveAreaPreScanForTest(mustDash(t, caps)))
+		caps, _ = caps.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
+		assertBalancedZoneMarkers(t, "AreaCapabilities custom", dashboard.RenderActiveAreaPreScanForTest(mustDash(t, caps)))
+
+		// 4. AreaProvision (Sync + Doctor panes).
+		prov := newDash()
+		prov, _ = prov.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
+		assertBalancedZoneMarkers(t, "AreaProvision sync", dashboard.RenderActiveAreaPreScanForTest(mustDash(t, prov)))
+		prov, _ = prov.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+		assertBalancedZoneMarkers(t, "AreaProvision doctor", dashboard.RenderActiveAreaPreScanForTest(mustDash(t, prov)))
+	}
+}

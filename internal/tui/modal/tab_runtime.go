@@ -13,6 +13,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/homepath"
@@ -160,12 +161,22 @@ func enrichTrustReview(rev *TrustFileReview, homeDir string) {
 			rev.DiffLines = nonEmptyTrustLines(string(rev.RawBytes))
 		}
 	}
+	if len(rev.DiffLines) > 0 {
+		cleaned := make([]string, len(rev.DiffLines))
+		for i, line := range rev.DiffLines {
+			cleaned[i] = tui.SanitizeText(line)
+		}
+		rev.DiffLines = cleaned
+	}
 	if homeDir != "" && rev.Summary != "" {
 		cleanHome := strings.TrimRight(homeDir, "/")
 		if cleanHome != "" {
 			rev.Summary = strings.ReplaceAll(rev.Summary, cleanHome+"/", "~/")
 			rev.Summary = strings.ReplaceAll(rev.Summary, cleanHome, "~")
 		}
+	}
+	if rev.Summary != "" {
+		rev.Summary = tui.SanitizeText(rev.Summary)
 	}
 }
 
@@ -175,16 +186,17 @@ func summarizeTrustBytes(raw []byte) string {
 		return ""
 	}
 	keys := slices.Sorted(maps.Keys(top))
-	return "Requests: " + strings.Join(keys, ", ")
+	return tui.SanitizeText("Requests: " + strings.Join(keys, ", "))
 }
 
 func nonEmptyTrustLines(s string) []string {
 	norm := strings.ReplaceAll(s, "\r\n", "\n")
 	var out []string
 	for _, line := range strings.Split(norm, "\n") {
-		tr := strings.TrimSpace(line)
+		clean := tui.SanitizeText(line)
+		tr := strings.TrimSpace(clean)
 		if tr != "" && !strings.HasPrefix(tr, "#") {
-			out = append(out, line)
+			out = append(out, clean)
 		}
 	}
 	return out
@@ -376,7 +388,7 @@ func (m RuntimeModel) Update(msg tea.Msg) (RuntimeModel, tea.Cmd) {
 		return m, nil
 	case trustLoadedMsg:
 		if msg.err != nil {
-			m.errMsg = msg.err.Error()
+			m.errMsg = tui.SanitizeText(msg.err.Error())
 		} else if len(msg.reviews) > 0 {
 			homeDir := ""
 			if m.draft != nil {
@@ -760,19 +772,19 @@ func (m *RuntimeModel) toggleTrustByPath(path string) {
 	}
 	if m.draft.UnstageTrustApproval(path) {
 		m.errMsg = ""
-		m.infoMsg = "Unstaged trust approval for " + path
+		m.infoMsg = "Unstaged trust approval for " + tui.SanitizeText(path)
 		m.Refresh()
 		return
 	}
 	for i := range m.trustReviews {
 		if m.trustReviews[i].Path == path {
 			if m.trustReviews[i].Status == "trusted" {
-				m.errMsg = fmt.Sprintf("%s is already trusted", path)
+				m.errMsg = fmt.Sprintf("%s is already trusted", tui.SanitizeText(path))
 				return
 			}
 			enrichTrustReview(&m.trustReviews[i], m.draft.HomeDir)
 			if err := m.draft.StageTrustApproval(m.trustReviews[i]); err != nil {
-				m.errMsg = err.Error()
+				m.errMsg = tui.SanitizeText(err.Error())
 				return
 			}
 			m.errMsg = ""
@@ -1001,18 +1013,31 @@ func (m RuntimeModel) View(width, height int) string {
 		var toggleLine string
 		if m.isHarnessSwitchStaged() {
 			if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
-				toggleLine = m.theme.StatusWarn.Render("Conversation: [○ Transfer] [● Fresh]  (t:toggle)")
+				label := "Conversation: [○ Transfer] [● Fresh]  (t:toggle)"
+				if lipgloss.Width(label) > maxW {
+					label = "[○ Transfer] [● Fresh] (t)"
+				}
+				toggleLine = m.theme.StatusWarn.Render(tui.Truncate(label, maxW))
 			} else {
-				toggleLine = m.theme.StatusOK.Render("Conversation: [● Transfer] [○ Fresh]  (t:toggle)")
+				label := "Conversation: [● Transfer] [○ Fresh]  (t:toggle)"
+				if lipgloss.Width(label) > maxW {
+					label = "[● Transfer] [○ Fresh] (t)"
+				}
+				toggleLine = m.theme.StatusOK.Render(tui.Truncate(label, maxW))
 			}
 		} else {
 			defLabel := "Transfer"
 			if m.draft != nil && m.draft.DefaultTransferMode() == config.HarnessSwitchFresh {
 				defLabel = "Fresh"
 			}
-			toggleLine = m.theme.Muted.Render("Default on switch: " + defLabel + " (select another harness to override)")
+			label := "Default on switch: " + defLabel + " (select another harness to override)"
+			if lipgloss.Width(label) > maxW {
+				label = "Switch default: " + defLabel
+			}
+			toggleLine = m.theme.Muted.Render(tui.Truncate(label, maxW))
 		}
-		if m.zonePrefix != "" {
+		toggleLine = tui.Truncate(toggleLine, maxW)
+		if m.zonePrefix != "" && width >= 20 {
 			toggleLine = zone.Mark(m.zonePrefix+"transfer-toggle", toggleLine)
 		}
 		lines = append(lines, toggleLine)
@@ -1377,9 +1402,9 @@ func (m RuntimeModel) overviewUntrustedSummary() (names []string, firstSummary s
 	for _, rev := range m.trustReviews {
 		if rev.Status != "trusted" {
 			if _, staged := m.draft.TrustApprovals[rev.Path]; !staged {
-				names = append(names, homepath.Tilde(rev.Path, m.draft.HomeDir))
+				names = append(names, tui.SanitizeText(homepath.Tilde(rev.Path, m.draft.HomeDir)))
 				if firstSummary == "" && rev.Summary != "" {
-					firstSummary = rev.Summary
+					firstSummary = tui.SanitizeText(rev.Summary)
 				}
 			}
 		}
@@ -1477,7 +1502,7 @@ func (m RuntimeModel) renderSelectedTrustCard(maxW, availH int) []string {
 		}
 
 		if rev.Summary != "" {
-			summaryText := rev.Summary
+			summaryText := tui.SanitizeText(rev.Summary)
 			low := strings.ToLower(summaryText)
 			if !strings.HasPrefix(low, "requests:") && !strings.HasPrefix(low, "wants:") {
 				summaryText = "Requests: " + summaryText
@@ -1512,7 +1537,7 @@ func (m RuntimeModel) renderSelectedTrustCard(maxW, availH int) []string {
 			out = append(out, m.theme.Title.Render(tui.Truncate("File contents:", maxW)))
 			rem := availH - len(out) - reserveAction
 			for i := 0; i < len(contentLines) && i < rem; i++ {
-				line := contentLines[i]
+				line := tui.SanitizeText(contentLines[i])
 				if i == rem-1 && len(contentLines) > rem {
 					line = fmt.Sprintf("... (+%d more lines)", len(contentLines)-i)
 				}
@@ -1777,8 +1802,8 @@ func (m RuntimeModel) buildTrustItems() []tui.ListItem {
 		}
 		items = append(items, tui.ListItem{
 			ID:          rev.Path,
-			Title:       homepath.Tilde(rev.Path, homeDir),
-			Description: rev.Summary,
+			Title:       tui.SanitizeText(homepath.Tilde(rev.Path, homeDir)),
+			Description: tui.SanitizeText(rev.Summary),
 			Badge:       badge,
 			Selected:    approved || rev.Status == "trusted",
 			Checkable:   rev.Status != "trusted",

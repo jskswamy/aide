@@ -1,6 +1,6 @@
 # Runtime Session Control, `libghostty-vt` TUI, and Multiplexer API
 
-*   **Status:** Proposed
+*   **Status:** Proposed *(Note: Charm v1 / `bubblezone` v1 module paths below were subsequently migrated to `charm.land/{bubbletea,bubbles,lipgloss,huh}/v2`, `github.com/charmbracelet/colorprofile`, and `github.com/lrstanley/bubblezone/v2`.)*
 *   **Date:** 2026-11-28
 
 --------------------------------------------------------------------------------

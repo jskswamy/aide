@@ -521,6 +521,35 @@ func TestHost_DefaultModalModel_RendersPermissionsAndHandlesKeys(t *testing.T) {
 	if !ok || cmd6 == nil || dm6.result.Outcome != ModalOutcomeForwardHotkey {
 		t.Errorf("Ctrl+] should trigger ModalOutcomeForwardHotkey")
 	}
+
+	// PlainBackdrop control characters (C0/C1/DEL/ESC) are stripped and tabs become spaces.
+	dirtyReq := req
+	dirtyReq.PlainBackdrop = "BG\t\x1b[31mRED\x07\x7f\u009bC1\r\nLINE2"
+	dirtyView := newDefaultModalModel(dirtyReq).View().Content
+	if strings.Contains(dirtyView, "\x07") || strings.Contains(dirtyView, "\x7f") || strings.Contains(dirtyView, "\u009b") || strings.Contains(dirtyView, "\t") {
+		t.Errorf("PlainBackdrop leaked control characters in View:\n%q", dirtyView)
+	}
+	if !strings.Contains(dirtyView, "BG [31mREDC1") {
+		t.Errorf("PlainBackdrop sanitized text missing in View:\n%q", dirtyView)
+	}
+
+	// Narrow and short viewports clamp every line to <= width and <= height rows.
+	for _, sz := range [][2]int{{40, 12}, {18, 8}, {10, 24}} {
+		smallReq := req
+		smallReq.Cols = sz[0]
+		smallReq.Rows = sz[1]
+		smallReq.PlainBackdrop = strings.Repeat("X", 120) + "\n" + strings.Repeat("Y", 120)
+		content := newDefaultModalModel(smallReq).View().Content
+		lines := strings.Split(content, "\n")
+		if len(lines) > sz[1] {
+			t.Errorf("%dx%d: rendered %d rows, want <= %d", sz[0], sz[1], len(lines), sz[1])
+		}
+		for i, line := range lines {
+			if w := lipgloss.Width(line); w > sz[0] {
+				t.Errorf("%dx%d: row %d width = %d, want <= %d (%q)", sz[0], sz[1], i, w, sz[0], line)
+			}
+		}
+	}
 }
 
 func TestHost_OuterOSC7577_TapUpdateSIGCONTAndSignalGating(t *testing.T) {
@@ -1703,6 +1732,14 @@ func TestMatchesControlByte(t *testing.T) {
 	}{
 		{name: "ctrl+a", km: tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl}, b: 0x01, want: true},
 		{name: "ctrl+a with capslock and numlock", km: tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl | tea.ModCapsLock | tea.ModNumLock}, b: 0x01, want: true},
+		{name: "ctrl+i 0x09", km: tea.KeyPressMsg{Code: 'i', Mod: tea.ModCtrl}, b: 0x09, want: true},
+		{name: "tab 0x09", km: tea.KeyPressMsg{Code: tea.KeyTab}, b: 0x09, want: true},
+		{name: "tab 0x09 with lock bits", km: tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModCapsLock | tea.ModNumLock}, b: 0x09, want: true},
+		{name: "shift+tab 0x09 rejected", km: tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}, b: 0x09, want: false},
+		{name: "ctrl+m 0x0d", km: tea.KeyPressMsg{Code: 'm', Mod: tea.ModCtrl}, b: 0x0d, want: true},
+		{name: "enter 0x0d", km: tea.KeyPressMsg{Code: tea.KeyEnter}, b: 0x0d, want: true},
+		{name: "enter 0x0d with lock bits", km: tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModCapsLock | tea.ModNumLock}, b: 0x0d, want: true},
+		{name: "alt+enter 0x0d rejected", km: tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModAlt}, b: 0x0d, want: false},
 		{name: "ctrl+z", km: tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl}, b: 0x1a, want: true},
 		{name: "ctrl+shift+a rejected", km: tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl | tea.ModShift}, b: 0x01, want: false},
 		{name: "esc 0x1b excluded", km: tea.KeyPressMsg{Code: '[', Mod: tea.ModCtrl}, b: 0x1b, want: false},

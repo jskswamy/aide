@@ -442,3 +442,40 @@ func TestSessionsModelOverhaul_PanesIndentAndEntryDividers(t *testing.T) {
 		t.Fatalf("expected divider between multiple session entries:\n%s", view)
 	}
 }
+
+func TestSessionsModel_SanitizesControlChars(t *testing.T) {
+	t.Parallel()
+	metas := []sessionctl.Meta{
+		{
+			SchemaVersion: 1,
+			PID:           4242,
+			Harness:       "claude\r\x1b[8m",
+			Profile:       "work\x1b]8;;https://evil\x1b\\",
+			CWD:           "/tmp/proj\r\x1b[31mspoof",
+			Panes:         sessionctl.Panes{TmuxPane: "%1\r\x1b_Gi=1,a=q\x1b\\"},
+		},
+		{
+			SchemaVersion: 1,
+			PID:           4243,
+			Harness:       "codex",
+			Profile:       "default",
+			ProjectRoot:   "/tmp/root\r\x1b[8mhidden",
+		},
+	}
+	noColor := true
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+	m := modal.NewSessionsModel(modal.SessionsDeps{
+		SelfPID:  9999,
+		Discover: func(_ string) ([]sessionctl.Meta, error) { return metas, nil },
+	}, th)
+	if cmd := m.Init(); cmd != nil {
+		m, _ = m.Update(cmd())
+	}
+
+	view := m.View(80, 20)
+	for _, forbidden := range []string{"\r", "\x1b[8m", "\x1b[31m", "\x1b]8;", "\x1b_"} {
+		if strings.Contains(view, forbidden) {
+			t.Fatalf("SessionsModel.View leaked control sequence %q:\n%q", forbidden, view)
+		}
+	}
+}

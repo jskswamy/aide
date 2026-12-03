@@ -46,23 +46,73 @@ func TestModalOutputWriter_FiltersForbiddenSequencesAndPreservesAllowed(t *testi
 		},
 		{
 			name: "outbound CSI capability queries stripped",
-			in:   "1\x1b[c\x1b[0c\x1b[>c\x1b[>0c\x1b[>q\x1b[>0q\x1b[?2004$p\x1b[6n\x1b[5n\x1b[?6n2",
+			in:   "1\x1b[c\x1b[0c\x1b[000c\x1b[>c\x1b[>0c\x1b[>000c\x1b[=c\x1b[=0c\x1b[=000c\x1b[>q\x1b[>0q\x1b[>000q\x1b[?2004$p\x1b[6n\x1b[006n\x1b[5n\x1b[005n\x1b[?6n\x1b[?996n2",
 			want: "12",
 		},
 		{
-			name: "OSC 10 11 12 queries stripped for BEL and ST while other OSC preserved",
-			in:   "\x1b]10;?\x07\x1b]11;?\x1b\\\x1b]12;?\x07\x1b]0;my-title\x07\x1b]7501;k=v\x1b\\",
-			want: "\x1b]0;my-title\x07\x1b]7501;k=v\x1b\\",
+			name: "leading zero DEC private modes stripped while preserving others",
+			in:   "\x1b[?047h\x1b[?0001047l\x1b[?0001049h\x1b[?002004;1002l",
+			want: "\x1b[?1002l",
 		},
 		{
-			name: "DCS XTGETTCAP stripped while other DCS preserved",
-			in:   "A\x1bP+q544e\x1b\\\x1bP1$r0m\x1b\\B",
+			name: "XTWINOPS query t sequences stripped while resize preserved",
+			in:   "A\x1b[14t\x1b[014;2t\x1b[15t\x1b[16t\x1b[18t\x1b[19t\x1b[20t\x1b[21t\x1b[8;24;80tB",
+			want: "A\x1b[8;24;80tB",
+		},
+		{
+			name: "OSC queries stripped for BEL and ST including leading zeros and chained segments",
+			in:   "\x1b]10;?\x07\x1b]011; ? \x1b\\\x1b]10;rgb:ffff/ffff/ffff;?\x07\x1b]12;?\x07\x1b]17;?\x07\x1b]4;0;?\x07\x1b]05;1;?\x1b\\\x1b]52;c;?\x07\x1b]52;c;SGVsbG8=\x07\x1b]0;my-title?\x07\x1b]8;;https://example.com/?a=1\x1b\\\x1b]7501;k=?\x1b\\",
+			want: "\x1b]52;c;SGVsbG8=\x07\x1b]0;my-title?\x07\x1b]8;;https://example.com/?a=1\x1b\\\x1b]7501;k=?\x1b\\",
+		},
+		{
+			name: "DCS XTGETTCAP and DECRQSS stripped while other DCS preserved",
+			in:   "A\x1bP+q544e\x1b\\\x1bP$qm\x1b\\\x1bP1$r0m\x1b\\B",
 			want: "A\x1bP1$r0m\x1b\\B",
 		},
 		{
-			name: "non-CSI/OSC/DCS ESC sequences pass through",
-			in:   "\x1b7hello\x1b8",
-			want: "\x1b7hello\x1b8",
+			name: "APC PM SOS strings dropped until ST",
+			in:   "A\x1b_Gi=1;payload\x1b\\B\x1b^private-msg\x1b\\C\x1bXsos-data\x1b\\D",
+			want: "ABCD",
+		},
+		{
+			name: "C1 controls stripped while valid UTF-8 box-drawing and symbols preserved",
+			in:   "╭─│╰•©🚀\x9b31m\x9d0;x\x07\x90foo\xc2\x80\xc2\x9b\xc2\x9fOK",
+			want: "╭─│╰•©🚀31m0;x\x07fooOK",
+		},
+		{
+			name: "non-CSI/OSC/DCS ESC sequences pass through and ground LF normalizes",
+			in:   "\x1b7hello\x1b8\nnext",
+			want: "\x1b7hello\x1b8\r\nnext",
+		},
+		{
+			name: "mid-CSI OSC DCS 0x1b aborts discard partial prefix and recover cleanly for next sequence",
+			in:   "A\x1b[?10\x1b[32mG\x1b[0m\x1b]0;abc\x1b[31mR\x1b[0m\x1bPfoo\x1b[34mB\x1b[0m",
+			want: "A\x1b[32mG\x1b[0m\x1b[31mR\x1b[0m\x1b[34mB\x1b[0m",
+		},
+		{
+			name: "aborted-escape prefix splicing blocked across CSI OSC and DCS",
+			in:   "\x1b[?1049\x1b[>1ul|\x1b[>1\x1b[?1049lu|\x1b]11;?\x1b[?1049h\x07|\x1bP+q544e\x1b[?1049h\x1b\\",
+			want: "l|u|\x07|\x1b\\",
+		},
+		{
+			name: "ESC followed by DEL C0 CAN SUB C1 or ESC does not desync VT parser",
+			in:   "\x1b\x7f[?1049l\x1b\x00[?1049l\x1b\x00]11;?\x07\x1b\n[?1049l\x1b\x18A\x1b\x1aB\x1b\x9b?1049l\x1b\x1b[?1049lC",
+			want: "AB?1049lC",
+		},
+		{
+			name: "embedded NUL DEL CR C1 CAN SUB and high bytes inside CSI OSC DCS cannot bypass filtering",
+			in:   "\x1b[?1049\x7fl\x1b[?1049\rl\x1b[\x00>1u\x1b[?1049\x9bl\x1b[?1049\x18A\x1b[?1049\x1aB\x1b[?1049\xa0C\x1b]11;\x00?\x07\x1b]11;\x7f?\x1b\\\x1b]11;\x18D\x1bP\x00+q544e\x1b\\\x1bP\x7f+q544e\x1b\\\x1bP+q\x1aE",
+			want: "ABCDE",
+		},
+		{
+			name: "RFC 3629 UTF-8 rejects overlong and out-of-range C1 smuggling while preserving valid runes",
+			in:   "\xe0\x80\x9b?1049l|\xf0\x80\x80\x9b?1049l|\xf4\x90\x80\x9b?1049l|\xc2\x1b[?1049l|\xe1\x80\x1b[?1049l|╭─│╰•©🚀\u00a0\u07ff\u0800\ud7ff\ue000\uffff\U00010000\U0010ffff",
+			want: "?1049l|?1049l|?1049l|||╭─│╰•©🚀\u00a0\u07ff\u0800\ud7ff\ue000\uffff\U00010000\U0010ffff",
+		},
+		{
+			name: "ESC RIS DECID and high bytes dropped while UTF-8 OSC titles preserved",
+			in:   "A\x1bc\x1bZ\x1b\xc2\x9b\x1b\xa0[?1049l\x1b]0;aide — 🚀\x07B",
+			want: "A[?1049l\x1b]0;aide — 🚀\x07B",
 		},
 	}
 
@@ -97,23 +147,68 @@ func TestModalOutputWriter_FiltersForbiddenSequencesAndPreservesAllowed(t *testi
 }
 
 func TestModalOutputWriter_OverflowFlushAndErrorPropagation(t *testing.T) {
-	t.Run("256-byte escape cap flushes oversized OSC without dropping bytes", func(t *testing.T) {
-		var out bytes.Buffer
-		w := &modalOutputWriter{writeFn: out.Write}
-		longOSC := "\x1b]52;c;" + strings.Repeat("A", 300) + "\x07"
-		n, err := w.Write([]byte(longOSC))
-		if err != nil || n != len(longOSC) {
-			t.Fatalf("Write = (%d, %v), want (%d, nil)", n, err, len(longOSC))
+	t.Run("256-byte escape cap drops oversized sequences until terminator and preserves following text", func(t *testing.T) {
+		cases := []struct {
+			name string
+			seq  string
+		}{
+			{
+				name: "padded alt-screen CSI",
+				seq:  "\x1b[?" + strings.Repeat("0", 260) + "1049l",
+			},
+			{
+				name: "padded Kitty push CSI",
+				seq:  "\x1b[>" + strings.Repeat("0", 260) + "1u",
+			},
+			{
+				name: "oversized OSC BEL",
+				seq:  "\x1b]11;" + strings.Repeat("A", 260) + ";?\x07",
+			},
+			{
+				name: "oversized OSC ST",
+				seq:  "\x1b]52;c;" + strings.Repeat("A", 300) + "\x1b\\",
+			},
+			{
+				name: "oversized DCS XTGETTCAP",
+				seq:  "\x1bP+q" + strings.Repeat("5", 260) + "\x1b\\",
+			},
+			{
+				name: "oversized APC",
+				seq:  "\x1b_" + strings.Repeat("G", 300) + "\x1b\\",
+			},
 		}
-		if err := w.Flush(); err != nil {
-			t.Fatalf("Flush: %v", err)
-		}
-		if out.String() != longOSC {
-			t.Fatalf("oversized OSC mismatch: len=%d, want %d", out.Len(), len(longOSC))
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				in := "BEFORE" + tc.seq + "AFTER"
+				for _, byteByByte := range []bool{false, true} {
+					var out bytes.Buffer
+					w := &modalOutputWriter{writeFn: out.Write}
+					if byteByByte {
+						for i := 0; i < len(in); i++ {
+							n, err := w.Write([]byte{in[i]})
+							if err != nil || n != 1 {
+								t.Fatalf("byte %d: Write = (%d, %v), want (1, nil)", i, n, err)
+							}
+						}
+					} else {
+						n, err := w.Write([]byte(in))
+						if err != nil || n != len(in) {
+							t.Fatalf("Write = (%d, %v), want (%d, nil)", n, err, len(in))
+						}
+					}
+					if err := w.Flush(); err != nil {
+						t.Fatalf("Flush: %v", err)
+					}
+					if got := out.String(); got != "BEFOREAFTER" {
+						t.Fatalf("byteByByte=%v: got %q, want %q", byteByByte, got, "BEFOREAFTER")
+					}
+				}
+			})
 		}
 	})
 
-	t.Run("Flush emits trailing incomplete escape bytes", func(t *testing.T) {
+	t.Run("Flush discards trailing incomplete escape bytes cleanly", func(t *testing.T) {
 		var out bytes.Buffer
 		w := &modalOutputWriter{writeFn: out.Write}
 		if n, err := w.Write([]byte("hi\x1b[?10")); err != nil || n != 7 {
@@ -125,8 +220,15 @@ func TestModalOutputWriter_OverflowFlushAndErrorPropagation(t *testing.T) {
 		if err := w.Flush(); err != nil {
 			t.Fatalf("Flush: %v", err)
 		}
-		if out.String() != "hi\x1b[?10" {
-			t.Fatalf("after Flush got %q, want %q", out.String(), "hi\x1b[?10")
+		if out.String() != "hi" {
+			t.Fatalf("after Flush got %q, want %q", out.String(), "hi")
+		}
+		// Subsequent writes after Flush work normally in ground state.
+		if _, err := w.Write([]byte("ok")); err != nil {
+			t.Fatalf("Write after Flush: %v", err)
+		}
+		if out.String() != "hiok" {
+			t.Fatalf("after post-Flush Write got %q, want %q", out.String(), "hiok")
 		}
 	})
 

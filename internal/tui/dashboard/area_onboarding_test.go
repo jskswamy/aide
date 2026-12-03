@@ -188,8 +188,8 @@ func TestOnboardingExistingConfigOverwriteGuardAndForce(t *testing.T) {
 	})
 
 	// Non-destructive banner should be shown immediately on re-entry.
-	if !strings.Contains(cur.View(), "destructive reset disabled") {
-		t.Fatalf("expected non-destructive warning banner on re-entry, got:\n%s", cur.View())
+	if !strings.Contains(cur.View().Content, "destructive reset disabled") {
+		t.Fatalf("expected non-destructive warning banner on re-entry, got:\n%s", cur.View().Content)
 	}
 
 	// Advance Step 1 -> Step 2 -> Step 3 -> Skip to Step 4.

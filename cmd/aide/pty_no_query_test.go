@@ -17,7 +17,8 @@ import (
 // TestCLI_RealPTY_ZeroTerminalQueriesAndFastExit proves that removing
 // internal/tui/darkbg leaves fast non-TUI commands (`aide --version`,
 // `aide prompt`) free of OSC 10/11/12, DA1/DA2, and Kitty capability queries
-// on a real PTY and exiting well under 50ms.
+// on a real PTY and exiting well under the 500ms ceiling (guarding against any
+// 5-second OSC 11 stall).
 func TestCLI_RealPTY_ZeroTerminalQueriesAndFastExit(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping real-PTY binary build test in -short mode")

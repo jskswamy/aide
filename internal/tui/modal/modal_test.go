@@ -1105,3 +1105,147 @@ func TestModalOverhaul_GeometryTitleDividerAndConfirmPolish(t *testing.T) {
 		}
 	}
 }
+
+var modalZoneMarkerRE = regexp.MustCompile(`\x1b\[(\d+)z`)
+
+func assertBalancedZoneMarkers(t *testing.T, label, rawView string) {
+	t.Helper()
+	counts := make(map[string]int)
+	for _, m := range modalZoneMarkerRE.FindAllStringSubmatch(rawView, -1) {
+		counts[m[1]]++
+	}
+	for id, n := range counts {
+		if n%2 != 0 {
+			t.Fatalf("%s has unbalanced zone marker id=%s (count=%d)", label, id, n)
+		}
+	}
+}
+
+func TestTrustPathSanitizationInDiffAndToggle(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+
+	home := t.TempDir()
+	req := testModalRequest(home)
+	maliciousPath := filepath.Join(home, "evil\x1b[2A\rdir", ".aide.yaml")
+	trustedMaliciousPath := filepath.Join(home, "trusted\x1b[2A\rdir", ".aide.yaml")
+	req.Deps.Inspect.Effective.TrustFiles = []sessionctl.TrustSummary{
+		{Path: maliciousPath, Status: "untrusted"},
+		{Path: trustedMaliciousPath, Status: "trusted"},
+	}
+
+	draft := modal.NewDraftState(req.SessionState, req.Deps.Inspect, nil, home)
+	draft.TrustApprovals[maliciousPath] = modal.TrustApproval{
+		Path:   maliciousPath,
+		SHA256: "deadbeef",
+	}
+
+	// 1. BuildChangeDiff must sanitize TrustApprovals path keys.
+	diffLines := modal.BuildChangeDiff(draft)
+	foundTrust := false
+	for _, dl := range diffLines {
+		if dl.Section == "trust" {
+			foundTrust = true
+			if strings.ContainsAny(dl.Label, "\x1b\r") {
+				t.Fatalf("BuildChangeDiff trust Label leaked control chars: %q", dl.Label)
+			}
+			if strings.ContainsAny(dl.Detail, "\x1b\r") {
+				t.Fatalf("BuildChangeDiff trust Detail leaked control chars: %q", dl.Detail)
+			}
+		}
+	}
+	if !foundTrust {
+		t.Fatal("expected trust diff line in BuildChangeDiff")
+	}
+
+	// 2. toggleTrustByPath unstage infoMsg must sanitize path.
+	sgrRE := regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	rt := modal.NewRuntimeModel(draft, modal.RuntimeDeps{}, tui.NewTheme())
+	rt.SelectSection("trust")
+	rt, _ = rt.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	unstagedView := sgrRE.ReplaceAllString(zone.Scan(rt.View(240, 20)), "")
+	if strings.ContainsAny(unstagedView, "\x1b\r") {
+		t.Fatalf("toggleTrustByPath unstage view leaked control chars: %q", unstagedView)
+	}
+	if !strings.Contains(unstagedView, "Unstaged trust approval") {
+		t.Fatalf("expected unstage info message in view:\n%s", unstagedView)
+	}
+
+	// 3. toggleTrustByPath already-trusted errMsg must sanitize path.
+	rt, _ = rt.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	rt, _ = rt.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	trustedView := sgrRE.ReplaceAllString(zone.Scan(rt.View(240, 20)), "")
+	if strings.ContainsAny(trustedView, "\x1b\r") {
+		t.Fatalf("toggleTrustByPath already-trusted view leaked control chars: %q", trustedView)
+	}
+	if !strings.Contains(trustedView, "is already trusted") {
+		t.Fatalf("expected already-trusted error message in view:\n%s", trustedView)
+	}
+}
+
+func TestModalNarrowBalancedZoneMarkers(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	tui.EnsureZoneManager()
+
+	home := t.TempDir()
+	req := testModalRequest(home)
+	th := tui.NewTheme()
+	draft := modal.NewDraftState(req.SessionState, req.Deps.Inspect, nil, home)
+
+	// Scan EPERM from backdrop so we also test EPERM banner zone markers at narrow widths.
+	reg := capability.Builtins()
+	eperm := modal.ScanEPERM(req.PlainBackdrop, modal.DefaultEPERMScanLines, reg, nil, nil, home)
+	if eperm.Primary == nil {
+		t.Fatal("expected EPERM suggestion from testModalRequest backdrop")
+	}
+
+	sizes := [][2]int{
+		{18, 8},
+		{24, 10},
+	}
+
+	truncateLines := func(raw string, w int) string {
+		lines := strings.Split(raw, "\n")
+		for i := range lines {
+			lines[i] = tui.Truncate(lines[i], w)
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	for _, sz := range sizes {
+		w, h := sz[0], sz[1]
+
+		// EPERM banner pre-Scan at narrow width.
+		banner := eperm.RenderBannerWithZones(th, w, false, home, "m-")
+		assertBalancedZoneMarkers(t, "EPERM banner", banner)
+		assertBalancedZoneMarkers(t, "EPERM banner truncated", truncateLines(banner, w))
+
+		// Tab 1 (Permissions) pre-Scan at narrow width.
+		perm := modal.NewPermissionsModel(draft, reg, th)
+		permView := perm.View(w, h)
+		assertBalancedZoneMarkers(t, "Tab 1 Permissions", permView)
+		assertBalancedZoneMarkers(t, "Tab 1 Permissions truncated", truncateLines(permView, w))
+
+		// Tab 2 (Runtime) across sections pre-Scan at narrow width.
+		rt := modal.NewRuntimeModel(draft, modal.RuntimeDeps{}, th)
+		for _, sec := range []string{"overview", "gateways", "harnesses", "trust", "env"} {
+			rt.SelectSection(sec)
+			rtView := rt.View(w, h)
+			assertBalancedZoneMarkers(t, "Tab 2 Runtime/"+sec, rtView)
+			assertBalancedZoneMarkers(t, "Tab 2 Runtime/"+sec+" truncated", truncateLines(rtView, w))
+		}
+
+		// Full Modal (Tab 1 & Tab 2) with staged changes renders cleanly at narrow sizes.
+		reqSz := testModalRequest(home)
+		reqSz.Cols = w
+		reqSz.Rows = h
+		reqSz.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
+		m := modal.NewModel(reqSz)
+		if out := m.View().Content; modalZoneMarkerRE.MatchString(out) {
+			t.Fatalf("leaked zone marker in Tab 1 modal View (%dx%d): %q", w, h, out)
+		}
+		tm, _ := m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+		if out := mustModel(t, tm).View().Content; modalZoneMarkerRE.MatchString(out) {
+			t.Fatalf("leaked zone marker in Tab 2 modal View (%dx%d): %q", w, h, out)
+		}
+	}
+}

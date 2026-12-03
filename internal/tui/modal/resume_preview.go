@@ -134,7 +134,7 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 		lines = append(lines, tui.DiffLine{
 			Kind:    tui.DiffWarning,
 			Section: "trust",
-			Label:   p,
+			Label:   tui.SanitizeText(p),
 			Detail:  "approve .aide.yaml on apply",
 		})
 	}

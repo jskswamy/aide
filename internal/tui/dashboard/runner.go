@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 
@@ -33,10 +34,12 @@ func Run(ctx context.Context, cfg Config) error {
 		if _, isFile := cfg.Input.(*os.File); !isFile {
 			bridge = tui.NewPipeInputBridge(cfg.Input)
 			defer bridge.Close()
-			if pr, clean, err := bridge.NextPipe(progCtx); err == nil {
-				progInput = pr
-				cleanupPipe = clean
+			pr, clean, err := bridge.NextPipe(progCtx)
+			if err != nil {
+				return fmt.Errorf("bridge input pipe: %w", err)
 			}
+			progInput = pr
+			cleanupPipe = clean
 		}
 	}
 	defer cleanupPipe()

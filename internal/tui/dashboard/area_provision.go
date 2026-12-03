@@ -605,8 +605,15 @@ func fixRefusalError(r doctor.Report) error {
 }
 
 // View renders Provisioning Sync and Doctor panes.
-func (m ProvisionModel) View(width, _ int) string {
+func (m ProvisionModel) View(width, height int) string {
 	maxW := max(width, 16)
+	maxH := m.height
+	if height > 0 {
+		maxH = height
+	}
+	if maxH <= 0 {
+		maxH = 6
+	}
 	var lines []string
 
 	lines = append(lines, formatSectionHeader(m.theme, "Provisioning & Doctor", maxW))
@@ -623,6 +630,7 @@ func (m ProvisionModel) View(width, _ int) string {
 	lines = append(lines, renderSectionPills(m.theme, m.zonePrefix, []string{"Sync", "Doctor"}, int(m.focus), "(s/d or [/]:focus)", maxW))
 
 	bottomLines := m.renderFullWidthFindingAndKeybindings(maxW)
+	availH := maxH - countRenderedLines(lines)
 	if maxW >= 74 {
 		leftOuterW := max((maxW-1)/2, 24)
 		rightOuterW := max(maxW-leftOuterW-1, 24)
@@ -630,30 +638,35 @@ func (m ProvisionModel) View(width, _ int) string {
 		rightInnerW := max(rightOuterW-4, 16)
 		syncPane := m.renderSyncPane(leftInnerW, false)
 		docPane := m.renderDoctorPane(rightInnerW, false)
-		if zone.DefaultManager != nil && m.zonePrefix != "" {
-			syncPane = zone.Mark(m.zonePrefix+"sync", syncPane)
-			docPane = zone.Mark(m.zonePrefix+"doc", docPane)
+		paneH := max(availH-2-len(bottomLines)-2, 1)
+		if availH >= 3 && paneH+2 > availH {
+			paneH = availH - 2
 		}
-		paneH := max(m.height-6-len(bottomLines), 3)
 		docTitle := fmt.Sprintf("Doctor (%d err / %d warn / %d tip)", m.report.Counts.Errors, m.report.Counts.Warnings, m.report.Counts.Tips)
 		leftBox := tui.RenderTitledBox(m.theme, "Provisioning Sync", clampLines(syncPane, leftInnerW, paneH), leftOuterW, paneH, m.focus == provPaneSync)
 		rightBox := tui.RenderTitledBox(m.theme, docTitle, clampLines(docPane, rightInnerW, paneH), rightOuterW, paneH, m.focus == provPaneDoctor)
+		if zone.DefaultManager != nil && m.zonePrefix != "" && paneH+2 <= availH {
+			leftBox = zone.Mark(m.zonePrefix+"sync", leftBox)
+			rightBox = zone.Mark(m.zonePrefix+"doc", rightBox)
+		}
 		lines = append(lines, lipgloss.JoinHorizontal(
 			lipgloss.Top,
 			leftBox,
 			" ",
 			rightBox,
 		))
-	} else {
-		syncPane := m.renderSyncPane(maxW, true)
-		docPane := m.renderDoctorPane(maxW, true)
-		if zone.DefaultManager != nil && m.zonePrefix != "" {
-			syncPane = zone.Mark(m.zonePrefix+"sync", syncPane)
-			docPane = zone.Mark(m.zonePrefix+"doc", docPane)
-		}
+	} else if availH > 0 {
 		if m.focus == provPaneSync {
+			syncPane := clampBody(m.renderSyncPane(maxW, true), maxW, availH)
+			if zone.DefaultManager != nil && m.zonePrefix != "" {
+				syncPane = zone.Mark(m.zonePrefix+"sync", syncPane)
+			}
 			lines = append(lines, syncPane)
 		} else {
+			docPane := clampBody(m.renderDoctorPane(maxW, true), maxW, availH)
+			if zone.DefaultManager != nil && m.zonePrefix != "" {
+				docPane = zone.Mark(m.zonePrefix+"doc", docPane)
+			}
 			lines = append(lines, docPane)
 		}
 	}

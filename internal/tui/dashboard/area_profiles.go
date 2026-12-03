@@ -1250,15 +1250,20 @@ func (m ProfilesModel) View(width, height int) string {
 	leftBody := m.profileList.View()
 	rightBody := m.renderRightPane(maxW)
 
+	usedLines := countRenderedLines(lines)
 	if maxW >= 74 {
 		leftOuterW := min(max((maxW*2)/5, 28), 34)
 		rightOuterW := max(maxW-leftOuterW-1, 20)
-		paneH := max(maxH-len(lines)-3, 3)
+		availH := maxH - usedLines
+		paneH := max(availH-3, 1)
+		if availH-3 < 1 && availH >= 3 {
+			paneH = availH - 2
+		}
 		leftTitle := fmt.Sprintf("Profiles (%d)", len(m.profileList.Items()))
 		rightTitle := secNames[int(m.section)] + ": " + nonEmpty(m.selectedName, "(none)")
 		leftBox := tui.RenderTitledBox(m.theme, leftTitle, leftBody, leftOuterW, paneH, !m.focusRight)
 		rightBox := tui.RenderTitledBox(m.theme, rightTitle, rightBody, rightOuterW, paneH, m.focusRight)
-		if zone.DefaultManager != nil && m.zonePrefix != "" {
+		if zone.DefaultManager != nil && m.zonePrefix != "" && paneH+2 <= availH {
 			leftBox = zone.Mark(m.zonePrefix+"left", leftBox)
 			rightBox = zone.Mark(m.zonePrefix+"right", rightBox)
 		}
@@ -1266,18 +1271,34 @@ func (m ProfilesModel) View(width, height int) string {
 	} else {
 		if m.focusRight {
 			lines = append(lines, m.theme.Title.Render(tui.Truncate("Profile: "+nonEmpty(m.selectedName, "(none)"), maxW)))
-			if zone.DefaultManager != nil && m.zonePrefix != "" {
-				rightBody = zone.Mark(m.zonePrefix+"right", rightBody)
-			}
-			lines = append(lines, rightBody)
-		} else {
-			if zone.DefaultManager != nil && m.zonePrefix != "" {
-				leftBody = zone.Mark(m.zonePrefix+"left", leftBody)
-			}
-			lines = append(lines, leftBody)
-			if m.section == profSecIdentity && maxH >= 12 {
-				lines = append(lines, tui.RenderDivider(m.theme, maxW))
+			availH := maxH - countRenderedLines(lines)
+			if availH > 0 {
+				paneAvail := availH
+				if paneAvail > 1 {
+					paneAvail--
+				}
+				rightBody = clampBody(rightBody, maxW, paneAvail)
+				if zone.DefaultManager != nil && m.zonePrefix != "" {
+					rightBody = zone.Mark(m.zonePrefix+"right", rightBody)
+				}
 				lines = append(lines, rightBody)
+			}
+		} else {
+			availH := maxH - usedLines
+			if availH > 0 {
+				paneAvail := availH
+				if paneAvail > 1 {
+					paneAvail--
+				}
+				leftBody = clampBody(leftBody, maxW, paneAvail)
+				if zone.DefaultManager != nil && m.zonePrefix != "" {
+					leftBody = zone.Mark(m.zonePrefix+"left", leftBody)
+				}
+				lines = append(lines, leftBody)
+				if m.section == profSecIdentity && maxH >= 12 {
+					lines = append(lines, tui.RenderDivider(m.theme, maxW))
+					lines = append(lines, rightBody)
+				}
 			}
 		}
 	}

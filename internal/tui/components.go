@@ -1583,6 +1583,26 @@ func (b Banner) Render(theme Theme, width int) string {
 	return strings.Join(out, "\n")
 }
 
+// SanitizeText strips C0/C1 control characters (including ESC, CR, LF, DEL,
+// and 8-bit C1 controls) from untrusted single-line display strings, replacing
+// tabs with a single space so untrusted content cannot spoof TUI layout or
+// inject terminal escape sequences.
+func SanitizeText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			// Drop C0/C1 control characters.
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // WrapText wraps s onto lines of at most max(width, 20) runes.
 func WrapText(s string, width int) []string {
 	maxW := max(width, 20)
@@ -1626,7 +1646,8 @@ func WrapText(s string, width int) []string {
 
 // Truncate shortens s to at most maxWidth visual columns, preserving ANSI escape
 // sequences without splitting mid-code, appending "..." when truncated and
-// maxWidth >= 4, and closing any open SGR sequence with "\x1b[0m".
+// maxWidth >= 4, closing any open SGR sequence with "\x1b[0m", and closing any
+// open bubblezone markers in LIFO order.
 func Truncate(s string, maxWidth int) string {
 	if maxWidth <= 0 {
 		return ""
@@ -1647,13 +1668,20 @@ func Truncate(s string, maxWidth int) string {
 	curW := 0
 	inSGR := false
 	truncated := false
+	var openZones []string
 
 	for i := 0; i < len(s); {
 		if s[i] == '\x1b' {
-			seq, nextIdx, isSGR, isReset := scanANSISequence(s, i)
+			seq, nextIdx, isSGR, isReset, isZone := scanANSISequence(s, i)
 			out.WriteString(seq)
 			if isSGR {
 				inSGR = !isReset
+			} else if isZone {
+				if idx := slices.Index(openZones, seq); idx >= 0 {
+					openZones = slices.Delete(openZones, idx, idx+1)
+				} else {
+					openZones = append(openZones, seq)
+				}
 			}
 			i = nextIdx
 			continue
@@ -1676,6 +1704,11 @@ func Truncate(s string, maxWidth int) string {
 	if inSGR {
 		out.WriteString("\x1b[0m")
 	}
+	if truncated {
+		for i := len(openZones) - 1; i >= 0; i-- {
+			out.WriteString(openZones[i])
+		}
+	}
 	return out.String()
 }
 
@@ -1686,9 +1719,21 @@ func runeDisplayWidth(r rune) int {
 	return lipgloss.Width(string(r))
 }
 
-func scanANSISequence(s string, start int) (seq string, next int, isSGR, isReset bool) {
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func scanANSISequence(s string, start int) (seq string, next int, isSGR, isReset, isZone bool) {
 	if start+1 >= len(s) {
-		return s[start:], len(s), false, false
+		return s[start:], len(s), false, false, false
 	}
 	switch s[start+1] {
 	case '[':
@@ -1701,31 +1746,34 @@ func scanANSISequence(s string, start int) (seq string, next int, isSGR, isReset
 			final := s[j]
 			j++
 			seq = s[start:j]
+			params := s[start+2 : j-1]
 			if final == 'm' {
-				params := s[start+2 : j-1]
-				return seq, j, true, params == "" || params == "0"
+				return seq, j, true, params == "" || params == "0", false
 			}
-			return seq, j, false, false
+			if final == 'z' && isASCIIDigits(params) {
+				return seq, j, false, false, true
+			}
+			return seq, j, false, false, false
 		}
-		return s[start:j], j, false, false
+		return s[start:j], j, false, false, false
 	case ']':
 		// OSC sequence: ESC ] ... (BEL or ST)
 		j := start + 2
 		for j < len(s) {
 			if s[j] == '\x07' {
 				j++
-				return s[start:j], j, false, false
+				return s[start:j], j, false, false, false
 			}
 			if s[j] == '\x1b' && j+1 < len(s) && s[j+1] == '\\' {
 				j += 2
-				return s[start:j], j, false, false
+				return s[start:j], j, false, false, false
 			}
 			j++
 		}
-		return s[start:], len(s), false, false
+		return s[start:], len(s), false, false, false
 	default:
 		// 2-byte ESC sequence.
-		return s[start : start+2], start + 2, false, false
+		return s[start : start+2], start + 2, false, false, false
 	}
 }
 

@@ -1169,10 +1169,11 @@ func mapCSICodepoint(cp, activeMods int, isRelease bool) (keyByte byte, isCtrl b
 	}
 }
 
-// NormalizeModalInput translates complete Kitty CSI u (\x1b[...u) and xterm
-// modifyOtherKeys (\x1b[27;...~) sequences into legacy VT bytes for BubbleTea v1,
-// dropping Kitty key-release (:3u) events while preserving mouse SGR, cursor
-// keys, and other CSI sequences verbatim.
+// NormalizeModalInput translates residual Kitty CSI u (\x1b[...u) and xterm
+// modifyOtherKeys (\x1b[27;...~) sequences into legacy VT bytes for the
+// modal's VT-mode BubbleTea v2 input stream, dropping Kitty key-release (:3u)
+// events while preserving mouse SGR, cursor keys, and other CSI sequences
+// verbatim.
 func NormalizeModalInput(chunk []byte) []byte {
 	if !bytes.Contains(chunk, []byte("\x1b[")) {
 		return chunk

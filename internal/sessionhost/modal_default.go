@@ -82,9 +82,12 @@ func modalColorProfile() colorprofile.Profile {
 // Run displays a centered modal with session permissions/status over a dimmed
 // plain-text backdrop of the underlying VT screen.
 func (d *defaultModalRunner) Run(ctx context.Context, req ModalRequest) (ModalResult, error) {
+	subCtx, subCancel := context.WithCancel(ctx)
+	defer subCancel()
+
 	m := newDefaultModalModel(req)
 	opts := []tea.ProgramOption{
-		tea.WithContext(ctx),
+		tea.WithContext(subCtx),
 		tea.WithInput(req.Input),
 		tea.WithOutput(req.Output),
 		tea.WithColorProfile(modalColorProfile()),
@@ -95,11 +98,14 @@ func (d *defaultModalRunner) Run(ctx context.Context, req ModalRequest) (ModalRe
 	}
 	prog := tea.NewProgram(m, opts...)
 
+	var resizeDone chan struct{}
 	if req.ResizeCh != nil {
+		resizeDone = make(chan struct{})
 		go func() {
+			defer close(resizeDone)
 			for {
 				select {
-				case <-ctx.Done():
+				case <-subCtx.Done():
 					return
 				case sz, ok := <-req.ResizeCh:
 					if !ok {
@@ -112,6 +118,10 @@ func (d *defaultModalRunner) Run(ctx context.Context, req ModalRequest) (ModalRe
 	}
 
 	finalModel, err := prog.Run()
+	subCancel()
+	if resizeDone != nil {
+		<-resizeDone
+	}
 	if err != nil && ctx.Err() == nil {
 		return ModalResult{Outcome: ModalOutcomeClose}, err
 	}
@@ -227,6 +237,10 @@ func matchesControlByte(km tea.KeyPressMsg, b byte) bool {
 	}
 	mod := km.Mod &^ (tea.ModCapsLock | tea.ModNumLock)
 	switch {
+	case b == 0x09:
+		return (mod == tea.ModCtrl && km.Code == 'i') || (mod == 0 && km.Code == tea.KeyTab)
+	case b == 0x0d:
+		return (mod == tea.ModCtrl && km.Code == 'm') || (mod == 0 && km.Code == tea.KeyEnter)
 	case b <= 0x1a:
 		return mod == tea.ModCtrl && km.Code == rune(b+0x60)
 	case b == 0x1c, b == 0x1d:
@@ -247,14 +261,17 @@ func matchesControlByte(km tea.KeyPressMsg, b byte) bool {
 }
 
 func (m defaultModalModel) View() tea.View {
-	boxWidth := min(max(m.width-8, 44), 72)
+	outerW := min(max(m.width-4, 16), 74)
+	if m.width < outerW {
+		outerW = max(m.width, 1)
+	}
 
 	titleStyle := lipgloss.NewStyle().Bold(true)
 	dimStyle := lipgloss.NewStyle().Faint(true)
 	boxStyle := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		Padding(1, 2)
-	boxStyle = boxStyle.Width(boxWidth + boxStyle.GetHorizontalBorderSize())
+		Padding(1, 2).
+		Width(outerW)
 
 	st := m.req.SessionState
 	caps := "none"
@@ -293,28 +310,52 @@ func (m defaultModalModel) View() tea.View {
 	card := boxStyle.Render(body.String())
 	placed := lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, card)
 
-	content := placed
+	lines := strings.Split(placed, "\n")
+	if len(lines) > m.height {
+		lines = lines[:m.height]
+	}
 	if strings.TrimSpace(m.req.PlainBackdrop) != "" {
 		bgLines := strings.Split(m.req.PlainBackdrop, "\n")
-		fgLines := strings.Split(placed, "\n")
-		out := make([]string, len(fgLines))
-		for i, fg := range fgLines {
+		for i, fg := range lines {
 			if strings.TrimSpace(fg) != "" {
-				out[i] = fg
 				continue
 			}
-			if i < len(bgLines) && bgLines[i] != "" {
-				out[i] = dimStyle.MaxWidth(m.width).Render(bgLines[i])
+			if i < len(bgLines) {
+				if cleanBG := sanitizeControlChars(bgLines[i]); cleanBG != "" {
+					lines[i] = dimStyle.MaxWidth(m.width).Render(cleanBG)
+				}
 			}
 		}
-		content = strings.Join(out, "\n")
 	}
+	clampStyle := lipgloss.NewStyle().MaxWidth(m.width)
+	for i, line := range lines {
+		if lipgloss.Width(line) > m.width {
+			lines[i] = clampStyle.Render(line)
+		}
+	}
+	content := strings.Join(lines, "\n")
 
 	v := tea.NewView(content)
 	v.AltScreen = false
 	v.DisableBracketedPasteMode = true
 	v.MouseMode = tea.MouseModeNone
 	return v
+}
+
+func sanitizeControlChars(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func nonEmpty(val, fallback string) string {

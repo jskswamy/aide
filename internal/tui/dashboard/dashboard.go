@@ -582,6 +582,35 @@ func clampLines(s string, width, height int) string {
 	return strings.Join(raw, "\n")
 }
 
+func countRenderedLines(lines []string) int {
+	total := 0
+	for _, l := range lines {
+		total += strings.Count(l, "\n") + 1
+	}
+	return total
+}
+
+func clampBodyHeight(s string, maxLines int) string {
+	if maxLines <= 0 {
+		return ""
+	}
+	raw := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	if len(raw) > maxLines {
+		raw = raw[:maxLines]
+	}
+	return strings.Join(raw, "\n")
+}
+
+func clampBody(s string, maxW, maxLines int) string {
+	clamped := strings.Split(clampBodyHeight(s, maxLines), "\n")
+	for i := range clamped {
+		if lipgloss.Width(clamped[i]) > maxW {
+			clamped[i] = tui.Truncate(clamped[i], maxW)
+		}
+	}
+	return strings.Join(clamped, "\n")
+}
+
 func nonEmpty(val, fallback string) string {
 	if strings.TrimSpace(val) == "" {
 		return fallback

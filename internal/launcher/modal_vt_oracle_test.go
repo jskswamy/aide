@@ -64,14 +64,18 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 			}()
 
 			deadline := time.Now().Add(3 * time.Second)
+			rendered := false
 			for time.Now().Before(deadline) {
-				if strings.Contains(out.String(), "╭") {
+				s := out.String()
+				if strings.Contains(s, "╭") && strings.Contains(s, "╰") {
+					rendered = true
 					break
 				}
-				time.Sleep(15 * time.Millisecond)
+				time.Sleep(10 * time.Millisecond)
 			}
-			// Give initial frame a brief moment to settle, then close modal cleanly.
-			time.Sleep(30 * time.Millisecond)
+			if !rendered {
+				t.Fatalf("timed out waiting for complete modal frame (╭..╰); got:\n%q", out.String())
+			}
 			rawBeforeClose := out.String()
 			_, _ = inW.Write([]byte{0x1B})
 
@@ -167,13 +171,18 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 			}()
 
 			deadline := time.Now().Add(3 * time.Second)
+			rendered := false
 			for time.Now().Before(deadline) {
-				if strings.Contains(stripLauncherANSI(out.String()), "aide") {
+				plain := stripLauncherANSI(out.String())
+				if strings.Contains(plain, "aide") && strings.Contains(plain, "0-5/Tab:areas") {
+					rendered = true
 					break
 				}
-				time.Sleep(15 * time.Millisecond)
+				time.Sleep(10 * time.Millisecond)
 			}
-			time.Sleep(30 * time.Millisecond)
+			if !rendered {
+				t.Fatalf("timed out waiting for complete dashboard frame (header + footer); got:\n%q", out.String())
+			}
 			rawBeforeClose := out.String()
 			_, _ = inW.Write([]byte("q"))
 

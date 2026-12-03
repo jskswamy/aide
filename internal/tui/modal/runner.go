@@ -2,6 +2,7 @@ package modal
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 
@@ -33,10 +34,12 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		cleanupInput := func() {}
 		if bridge != nil {
 			pr, clean, berr := bridge.NextPipe(subCtx)
-			if berr == nil {
-				progInput = pr
-				cleanupInput = clean
+			if berr != nil {
+				subCancel()
+				return Result{Outcome: OutcomeClose}, fmt.Errorf("bridge input pipe: %w", berr)
 			}
+			progInput = pr
+			cleanupInput = clean
 		}
 
 		prof := tui.EnvColorProfile()
@@ -93,26 +96,34 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			if req.Deps.OpenDashboard != nil {
 				dashCtx, dashCancel := context.WithCancel(ctx)
 				cleanDashInput := func() {}
+				var berr error
 				if bridge != nil {
-					if dPr, dClean, berr := bridge.NextPipe(dashCtx); berr == nil {
+					if dPr, dClean, err := bridge.NextPipe(dashCtx); err != nil {
+						berr = err
+					} else {
 						dashCtx = tui.WithBridgedInput(dashCtx, dPr)
 						cleanDashInput = dClean
 					}
 				}
-				if req.Output != nil {
-					_, _ = io.WriteString(req.Output, "\x1b[0m\x1b[r\x1b[H\x1b[2J")
-				}
-				derr := req.Deps.OpenDashboard(dashCtx)
-				if req.Output != nil {
-					_, _ = io.WriteString(req.Output, "\x1b[0m\x1b[r\x1b[H\x1b[2J")
-				}
-				dashCancel()
-				cleanDashInput()
-				if derr != nil {
-					m.infoMsg = "Dashboard error: " + derr.Error()
-				} else if req.Deps.ReloadState != nil {
-					reg, insp := req.Deps.ReloadState(ctx)
-					m.ReloadFromDashboard(reg, insp)
+				if berr != nil {
+					dashCancel()
+					m.infoMsg = "Dashboard error: " + berr.Error()
+				} else {
+					if req.Output != nil {
+						_, _ = io.WriteString(req.Output, "\x1b[0m\x1b[r\x1b[H\x1b[2J")
+					}
+					derr := req.Deps.OpenDashboard(dashCtx)
+					if req.Output != nil {
+						_, _ = io.WriteString(req.Output, "\x1b[0m\x1b[r\x1b[H\x1b[2J")
+					}
+					dashCancel()
+					cleanDashInput()
+					if derr != nil {
+						m.infoMsg = "Dashboard error: " + derr.Error()
+					} else if req.Deps.ReloadState != nil {
+						reg, insp := req.Deps.ReloadState(ctx)
+						m.ReloadFromDashboard(reg, insp)
+					}
 				}
 			} else {
 				m.infoMsg = "Standalone dashboard unavailable in modal (run: aide config)"

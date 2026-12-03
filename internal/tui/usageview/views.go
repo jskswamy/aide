@@ -168,7 +168,7 @@ func (m Model) renderViewPills(maxW int) string {
 }
 
 func (m Model) renderScopePills(maxW int) string {
-	markPill := func(id, text string, active bool) string {
+	markPill := func(id, text string, active, mark bool) string {
 		var rendered string
 		switch {
 		case m.theme.NoColor && active:
@@ -180,19 +180,24 @@ func (m Model) renderScopePills(maxW int) string {
 		default:
 			rendered = m.theme.TabInactive.Padding(0, 1).Render(text)
 		}
-		if zone.DefaultManager != nil && m.zonePrefix != "" {
+		if mark && zone.DefaultManager != nil && m.zonePrefix != "" {
 			rendered = zone.Mark(m.zonePrefix+id, rendered)
 		}
 		return rendered
 	}
+	buildPills := func(mark bool) (string, []string) {
+		allPill := markPill("scope-all", "All Profiles", m.scope.Kind == usage.ScopeAll, mark)
+		pills := make([]string, 0, 1+len(m.profileList))
+		pills = append(pills, allPill)
+		for i, p := range m.profileList {
+			active := m.scope.Kind == usage.ScopeProfile && m.scope.Profile == p
+			pills = append(pills, markPill("scope-"+strconv.Itoa(i), p, active, mark))
+		}
+		return allPill, pills
+	}
 
 	prefix := m.theme.Muted.Render("Scope: ")
-	allPill := markPill("scope-all", "All Profiles", m.scope.Kind == usage.ScopeAll)
-	pills := []string{allPill}
-	for i, p := range m.profileList {
-		active := m.scope.Kind == usage.ScopeProfile && m.scope.Profile == p
-		pills = append(pills, markPill("scope-"+strconv.Itoa(i), p, active))
-	}
+	allPill, pills := buildPills(true)
 	hint := " " + m.theme.Muted.Render("(p / click)")
 	line := prefix + strings.Join(pills, " ") + hint
 	if lipgloss.Width(line) <= maxW {
@@ -203,12 +208,13 @@ func (m Model) renderScopePills(maxW int) string {
 		return lineNoHint
 	}
 	if m.scope.Kind == usage.ScopeProfile {
-		compact := prefix + allPill + " " + markPill("scope-cycle", "Profile: "+m.scope.Profile, true)
+		compact := prefix + allPill + " " + markPill("scope-cycle", "Profile: "+m.scope.Profile, true, true)
 		if lipgloss.Width(compact) <= maxW {
 			return compact
 		}
 	}
-	return tui.Truncate(lineNoHint, maxW)
+	_, unmarkedPills := buildPills(false)
+	return tui.Truncate(prefix+strings.Join(unmarkedPills, " "), maxW)
 }
 
 func (m Model) renderFooter(maxW, offset, vpH, totalLines int) string {

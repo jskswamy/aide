@@ -1045,7 +1045,7 @@ func (m PermissionsModel) View(width, height int) string {
 	var lines []string
 	titleRendered := m.theme.SectionHeader.Render(tui.Truncate("Permissions & Sandbox", maxW))
 	scopeLine := m.scopeSel.View(maxW)
-	if zone.DefaultManager != nil && m.zonePrefix != "" {
+	if zone.DefaultManager != nil && m.zonePrefix != "" && width >= 20 {
 		scopeLine = zone.Mark(m.zonePrefix+"scope-sel", scopeLine)
 	}
 	headerRows := 3

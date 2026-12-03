@@ -364,3 +364,48 @@ func TestEPERM_GrantPathOnCapMatch_SuggestCapabilityName_And_RenderBannerWithZon
 		t.Fatalf("expected green StatusOK staged banner, got %q", stagedGreen)
 	}
 }
+
+func TestEPERMRenderBannerWithZones_SanitizesControlChars(t *testing.T) {
+	t.Parallel()
+	noColor := true
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	sugg := modal.EPERMSuggestion{
+		Kind:         modal.EPERMKindCapability,
+		Path:         "/tmp/secret\r\x1b[8mconceal",
+		GrantPath:    "/tmp/grant\r\x1b]8;;https://evil\x1b\\",
+		PrimaryCap:   "ssh\x1b_Gi=1,a=q\x1b\\",
+		Capabilities: []string{"ssh\x1b[31m", "gpg\r"},
+	}
+	res := modal.EPERMScanResult{
+		Suggestions: []modal.EPERMSuggestion{sugg},
+		Primary:     &sugg,
+	}
+
+	for _, rendered := range []string{
+		res.RenderBannerWithZones(th, 80, false, "/home/u", ""),
+		res.RenderBannerWithZones(th, 40, false, "/home/u", ""),
+		res.RenderBannerWithZones(th, 80, true, "/home/u", "", "+read:/tmp/\r\x1b[8m"),
+	} {
+		for _, forbidden := range []string{"\r", "\x1b[8m", "\x1b[31m", "\x1b]8;", "\x1b_"} {
+			if strings.Contains(rendered, forbidden) {
+				t.Fatalf("RenderBannerWithZones leaked control sequence %q:\n%q", forbidden, rendered)
+			}
+		}
+	}
+
+	blocked := modal.EPERMScanResult{
+		Suggestions: []modal.EPERMSuggestion{
+			{
+				Path:      "/etc/shadow\r\x1b[8m",
+				BlockedBy: "never_allow\x1b[31m",
+			},
+		},
+	}
+	blockedOut := blocked.RenderBannerWithZones(th, 80, false, "/home/u", "")
+	for _, forbidden := range []string{"\r", "\x1b[8m", "\x1b[31m"} {
+		if strings.Contains(blockedOut, forbidden) {
+			t.Fatalf("blocked RenderBannerWithZones leaked control sequence %q:\n%q", forbidden, blockedOut)
+		}
+	}
+}

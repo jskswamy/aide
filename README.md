@@ -51,7 +51,7 @@ aide    # agent launches sandboxed automatically
 
 On Linux the tier reads `primary (Landlock)`.
 
-In default code-only mode, your agent can read and edit your project, run tests, and make outbound network requests, while 13 built-in guards enforce the default policy and block access to SSH keys, cloud credentials, browser data, `.env` files, `.git/hooks` writes, other terminal panes, and `aide`'s own config. (On Linux, project-local exclusions such as `.env` and `.git/hooks` inside writable directories require bubblewrap rather than Landlock; see [Platform details](docs/sandbox.md#platform-details) for the full guard list and kernel matrix.)
+In default code-only mode, your agent can read and edit your project, run tests, and make outbound network requests, while 13 default guards (out of 14 built-in) enforce the policy and block access to SSH keys, cloud credentials, browser data, `.env` files, `.git/hooks` writes, other terminal panes, and `aide`'s own config. (On Linux, project-local exclusions such as `.env` and `.git/hooks` inside writable directories require bubblewrap rather than Landlock; see [Platform details](docs/sandbox.md#platform-details) for the full guard list and kernel matrix.)
 
 **Need cloud or container tools for a task?** Enable named [capabilities](docs/capabilities.md):
 

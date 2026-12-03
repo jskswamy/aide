@@ -282,7 +282,8 @@ pre.file { overflow-x: auto; max-width: 100%; }
   .duo .term .screen, .side .term .screen { min-height: 9em; }
 }
 @media (max-width: 560px) {
-  header.top { gap: 4px 12px; padding: 10px 18px; flex-wrap: wrap; }
+  html { scroll-padding-top: 16px; }
+  header.top { position: static; gap: 4px 12px; padding: 10px 18px; flex-wrap: wrap; }
   header.top .logo { margin-right: auto; }
   header.top a { white-space: nowrap; }
   header.top #theme { padding: 3px 8px; font-size: 11px; white-space: nowrap; }

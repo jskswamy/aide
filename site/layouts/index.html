@@ -39,7 +39,7 @@
         <p>Starts with zero config without touching your existing setup, or auto-matches a profile by git remote or folder. <a href="{{ "docs/profiles/" | relURL }}">Profiles guide →</a></p></div>
       <div class="col bad"><h3>Blocked by the OS</h3>
         <dl class="kv no"><dt>other profile homes</dt><dd>~/.claude-personal, unused accounts</dd><dt>SSH keys</dt><dd>~/.ssh</dd><dt>cloud credentials</dt><dd>~/.aws, gcloud, ~/.kube</dd><dt>.env files</dt><dd>and writes to .git/hooks *</dd><dt>browser data</dt><dd>cookies, profiles, tokens</dd><dt>other panes &amp; aide config</dt><dd>agent cannot escape or edit its rules</dd></dl>
-        <p>13 built-in guards are active by default on macOS Seatbelt and Linux Landlock/bubblewrap—covering the agent and every subprocess, MCP server, and hook. *Project-local <code>.env</code> and <code>.git/hooks</code> blocks require macOS or Linux bubblewrap. <a href="{{ "docs/sandbox/#platform-details" | relURL }}">Platform details →</a></p></div>
+        <p>13 default guards (out of 14 built-in) are active on macOS Seatbelt and Linux Landlock/bubblewrap—covering the agent and every subprocess, MCP server, and hook. *Project-local <code>.env</code> and <code>.git/hooks</code> blocks require macOS or Linux bubblewrap. <a href="{{ "docs/sandbox/#platform-details" | relURL }}">Platform details →</a></p></div>
     </div>
   </section>
 

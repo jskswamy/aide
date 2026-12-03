@@ -140,6 +140,20 @@ func TestResolveProfile(t *testing.T) {
 	if _, err := usage.ResolveProfile(cfg, "unknown"); err == nil || !strings.Contains(err.Error(), "unknown") {
 		t.Errorf("ResolveProfile(unknown) error = %v; want named unknown-profile error", err)
 	}
+
+	// Built-in "default" resolves when no agents or profiles are configured,
+	// but NOT when explicit profiles exist without "default".
+	emptyCfg := &config.Config{}
+	if got, err := usage.ResolveProfile(emptyCfg, "default"); err != nil || got.SelectsConfigDir() {
+		t.Fatalf("ResolveProfile(empty, default) = %+v, %v; want zero Context", got, err)
+	}
+	if _, err := usage.ResolveProfile(emptyCfg, "work"); err == nil {
+		t.Fatal("expected error for unknown profile on empty config")
+	}
+	explicitOnly := &config.Config{Contexts: map[string]config.Context{"work": {Profile: "work"}}}
+	if _, err := usage.ResolveProfile(explicitOnly, "default"); err == nil {
+		t.Fatal("expected error for missing 'default' when explicit non-default profiles exist")
+	}
 }
 
 func TestAllEnv_MergesExistingDirsInProfileNameOrder(t *testing.T) {

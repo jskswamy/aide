@@ -144,6 +144,9 @@ func NewModel(req Request) Model {
 	if usageDeps.StateDir == "" {
 		usageDeps.StateDir = req.Deps.StateDir
 	}
+	if usageDeps.ConfigDir == "" {
+		usageDeps.ConfigDir = req.Deps.ConfigDir
+	}
 	sessDeps := req.Deps.Sessions
 	if sessDeps.Draft == nil {
 		sessDeps.Draft = draft

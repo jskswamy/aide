@@ -183,22 +183,25 @@ fi
 		t.Fatal(err)
 	}
 
-	// Hold refresh.lock briefly while RefreshScope waits and then completes cleanly.
+	// Hold refresh.lock until RefreshScope observes contention via onLockBusy,
+	// then release immediately without time.Sleep.
 	fl, acquired, err := tryLock(filepath.Join(cacheDir, lockFileName))
 	if err != nil || !acquired {
 		t.Fatalf("tryLock failed: %v %v", acquired, err)
 	}
+	contended := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		time.Sleep(220 * time.Millisecond)
+		<-contended
 		_ = fl.Unlock()
 	}()
 
 	repWork, err := RefreshScope(context.Background(), RefreshScopeOptions{
 		StateDir: stateDir, ConfigDir: cfgDir, HomeDir: home,
 		Scope: Scope{Kind: ScopeProfile, Profile: "work"}, MaxLockWait: 5 * time.Second,
+		onLockBusy: func() { close(contended) },
 	})
 	wg.Wait()
 	if err != nil || repWork.TotalCostUSD != 4.0 {
@@ -255,43 +258,45 @@ echo '{"daily":[{"period":"2026-12-02","totalTokens":100,"totalCost":0.25}],"tot
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\nusage:\n  refresh_interval: off\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctxOff, cancelOff := context.WithTimeout(context.Background(), 120*time.Millisecond)
-	defer cancelOff()
-	RunBackgroundRefreshLoop(ctxOff, BackgroundLoopOptions{
+	RunBackgroundRefreshLoop(context.Background(), BackgroundLoopOptions{
 		StateDir: stateDir, ConfigDir: cfgDir, HomeDir: home, ActiveProfile: "default", SkipJitter: true,
+		onCycle: func(didWork bool) bool {
+			if didWork {
+				t.Error("expected didWork=false when usage.refresh_interval is off")
+			}
+			return false
+		},
 	})
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("RunBackgroundRefreshLoop invoked ccusage when usage.refresh_interval is off")
 	}
 
-	// 2. Enabled -> warms all.json and default snapshot, exits promptly on cancel.
+	// 2. Enabled -> warms all.json and default snapshot, exits cleanly via context cancel.
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\nusage:\n  refresh_interval: 5m\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ctxOn, cancelOn := context.WithCancel(context.Background())
+	defer cancelOn()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		RunBackgroundRefreshLoop(ctxOn, BackgroundLoopOptions{
 			StateDir: stateDir, ConfigDir: cfgDir, HomeDir: home, ActiveProfile: "default", SkipJitter: true,
+			onCycle: func(_ bool) bool {
+				cancelOn()
+				return true
+			},
 		})
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		_, _, okAll := StatSnapshot(CacheDir(stateDir), Scope{Kind: ScopeAll})
-		_, _, okDef := StatSnapshot(CacheDir(stateDir), Scope{Kind: ScopeProfile, Profile: "default"})
-		if okAll && okDef {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	cancelOn()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("RunBackgroundRefreshLoop did not exit cleanly after cancel")
 	}
 	if _, _, okAll := StatSnapshot(CacheDir(stateDir), Scope{Kind: ScopeAll}); !okAll {
 		t.Fatal("expected all.json to be warmed by RunBackgroundRefreshLoop")
+	}
+	if _, _, okDef := StatSnapshot(CacheDir(stateDir), Scope{Kind: ScopeProfile, Profile: "default"}); !okDef {
+		t.Fatal("expected default profile snapshot to be warmed by RunBackgroundRefreshLoop")
 	}
 }

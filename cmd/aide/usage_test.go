@@ -892,3 +892,103 @@ exit 1
 		t.Errorf("non-TTY --refresh without ccusage = %v (stderr=%q), want NotFoundError", err, stderr4.String())
 	}
 }
+
+func TestUsageCmd_BareUnconfiguredDefaultProfileLoadsAndRefreshes(t *testing.T) {
+	home := t.TempDir()
+	xdgCfg := filepath.Join(home, ".config")
+	cfgDir := filepath.Join(xdgCfg, "aide")
+	stateBase := t.TempDir()
+	stateDir := filepath.Join(stateBase, "aide")
+	cwd := t.TempDir()
+
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
+	t.Setenv("XDG_STATE_HOME", stateBase)
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(cwd); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	// PATH contains ONLY fake ccusage (zero agent binaries installed/configured),
+	// so config.LoadQuiet leaves cfg.Contexts and cfg.Agents empty.
+	binDir := t.TempDir()
+	ccScript := `#!/bin/sh
+if [ "$1" = "daily" ]; then
+  printf '{"daily":[{"period":"2026-12-01","modelsUsed":["claude-sonnet-4"],"inputTokens":1500,"outputTokens":500,"totalTokens":2000,"totalCost":7.50}],"totals":{"inputTokens":1500,"outputTokens":500,"totalTokens":2000,"totalCost":7.50}}\n'
+  exit 0
+fi
+if [ "$1" = "blocks" ]; then
+  printf '{"blocks":[]}\n'
+  exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(binDir, "ccusage"), []byte(ccScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	// 1. Worker `--refresh-cache --profile default` succeeds and writes default snapshot.
+	root := buildTestRoot()
+	root.SetArgs([]string{
+		"usage", "--refresh-cache",
+		"--config-dir", cfgDir,
+		"--state-dir", stateDir,
+		"--profile", "default",
+	})
+	var out, stderr bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&stderr)
+	if err := root.Execute(); err != nil {
+		t.Fatalf("--refresh-cache --profile default on bare install failed: %v (stderr=%q)", err, stderr.String())
+	}
+	defScope := usage.Scope{Kind: usage.ScopeProfile, Profile: "default"}
+	if _, err := os.Stat(usage.SnapshotPath(usage.CacheDir(stateDir), defScope)); err != nil {
+		t.Fatalf("expected default profile snapshot on bare install: %v", err)
+	}
+
+	// 2. Worker `--refresh-cache --all-profiles` also refreshes built-in default on bare install.
+	stateAllProf := t.TempDir()
+	rootAll := buildTestRoot()
+	rootAll.SetArgs([]string{
+		"usage", "--refresh-cache",
+		"--config-dir", cfgDir,
+		"--state-dir", stateAllProf,
+		"--all-profiles",
+	})
+	if err := rootAll.Execute(); err != nil {
+		t.Fatalf("--refresh-cache --all-profiles on bare install failed: %v", err)
+	}
+	if _, err := os.Stat(usage.SnapshotPath(usage.CacheDir(stateAllProf), defScope)); err != nil {
+		t.Fatalf("expected default snapshot from --all-profiles on bare install: %v", err)
+	}
+
+	// 3. Interactive TTY `aide usage` resolves built-in "default" and includes it in ProfileList.
+	oldTTY := usageIsInteractiveTTY
+	oldRun := runUsageTUI
+	t.Cleanup(func() {
+		usageIsInteractiveTTY = oldTTY
+		runUsageTUI = oldRun
+	})
+	usageIsInteractiveTTY = func(io.Reader, io.Writer) bool { return true }
+	var gotCfg usageview.RunConfig
+	runUsageTUI = func(_ context.Context, cfg usageview.RunConfig) error {
+		gotCfg = cfg
+		return nil
+	}
+	rootTUI := buildTestRoot()
+	rootTUI.SetArgs([]string{"usage"})
+	if err := rootTUI.Execute(); err != nil {
+		t.Fatalf("interactive bare `aide usage` failed: %v", err)
+	}
+	if gotCfg.InitialScope != defScope {
+		t.Fatalf("InitialScope = %+v, want %+v", gotCfg.InitialScope, defScope)
+	}
+	if len(gotCfg.ProfileList) != 1 || gotCfg.ProfileList[0] != "default" {
+		t.Fatalf("ProfileList = %v, want [default]", gotCfg.ProfileList)
+	}
+}

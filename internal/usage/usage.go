@@ -148,12 +148,18 @@ func ProfileEnv(b Backend, ctx config.Context, home string) []string {
 }
 
 // ResolveProfile looks up a named profile without CWD matching.
+// Built-in "default" resolves to a zero-value non-isolated Context when no
+// agents or profiles are configured, matching aidectx.Resolve and ResolveByName.
 func ResolveProfile(cfg *config.Config, name string) (config.Context, error) {
-	ctx, ok := cfg.Contexts[name]
-	if !ok {
-		return config.Context{}, fmt.Errorf("unknown profile %q", name)
+	if cfg != nil {
+		if ctx, ok := cfg.Contexts[name]; ok {
+			return ctx, nil
+		}
 	}
-	return ctx, nil
+	if (cfg == nil || (len(cfg.Agents) == 0 && len(cfg.Contexts) == 0)) && name == config.DefaultProfileName {
+		return config.Context{}, nil
+	}
+	return config.Context{}, fmt.Errorf("unknown profile %q", name)
 }
 
 // AllEnv merges existing profile directories into sorted backend assignments.

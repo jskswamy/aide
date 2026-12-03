@@ -105,12 +105,14 @@ type RuntimeDeps struct {
 
 // UsageDeps provides injectable usage and diagnostic actions for Tab 3.
 type UsageDeps struct {
-	StateDir     string
-	LoadUsage    usage.LoadUsageFunc
-	RunDiagnose  func(ctx context.Context) (DiagnoseResult, error)
-	Now          func() time.Time
-	IsInFlight   func(cacheDir string) bool
-	StatSnapshot func(cacheDir string, scope usage.Scope) (time.Time, int64, bool)
+	StateDir        string
+	ConfigDir       string
+	RefreshInterval time.Duration
+	LoadUsage       usage.LoadUsageFunc
+	RunDiagnose     func(ctx context.Context) (DiagnoseResult, error)
+	Now             func() time.Time
+	IsInFlight      func(cacheDir string) bool
+	StatSnapshot    func(cacheDir string, scope usage.Scope) (time.Time, int64, bool)
 }
 
 // SessionsDeps provides injectable discovery and peer inspection for Tab 4.

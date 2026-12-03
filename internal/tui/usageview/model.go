@@ -96,6 +96,7 @@ type Config struct {
 	ForceInitialRefresh bool
 	LoadUsage           usage.LoadUsageFunc
 	LoadProfiles        LoadProfilesFunc
+	Spawner             usage.BackgroundSpawner
 	OnSetupPi           func() error
 	Now                 func() time.Time
 	IsInFlight          func(cacheDir string) bool
@@ -153,9 +154,11 @@ func IsUsageMsg(msg tea.Msg) bool {
 
 // Model is the BubbleTea model for the shared 4-view usage dashboard.
 type Model struct {
-	cfg        Config
-	theme      tui.Theme
-	zonePrefix string
+	cfg                    Config
+	theme                  tui.Theme
+	zonePrefix             string
+	useDefaultLoadUsage    bool
+	useDefaultLoadProfiles bool
 
 	active              bool
 	width               int
@@ -191,9 +194,10 @@ type Model struct {
 	profilesLoaded      bool
 	profilesRefreshing  bool
 
-	viewport       viewport.Model
-	scrollOffset   int
-	lastRenderSize *atomic.Uint64
+	viewport            viewport.Model
+	scrollOffset        int
+	lastRenderSize      *atomic.Uint64
+	profileSpawnPending *atomic.Int64
 }
 
 // New constructs a usageview Model. ModeStandalone starts active=true;
@@ -212,11 +216,14 @@ func New(cfg Config) Model {
 	if cfg.StatSnapshot == nil {
 		cfg.StatSnapshot = usage.StatSnapshot
 	}
-	if cfg.LoadUsage == nil {
+	pendingSince := &atomic.Int64{}
+	useDefaultUsage := cfg.LoadUsage == nil
+	useDefaultProfiles := cfg.LoadProfiles == nil
+	if useDefaultUsage {
 		cfg.LoadUsage = defaultLoadUsage(cfg)
 	}
-	if cfg.LoadProfiles == nil {
-		cfg.LoadProfiles = defaultLoadProfiles(cfg)
+	if useDefaultProfiles {
+		cfg.LoadProfiles = defaultLoadProfiles(cfg, pendingSince)
 	}
 
 	vp := viewport.New(76, 16)
@@ -242,18 +249,21 @@ func New(cfg Config) Model {
 	}
 
 	return Model{
-		cfg:         cfg,
-		theme:       cfg.Theme,
-		zonePrefix:  fmt.Sprintf("uv-%d-", atomic.AddUint64(&usageViewZoneSeq, 1)),
-		active:      cfg.Mode == ModeStandalone,
-		width:       80,
-		height:      24,
-		scope:       scope,
-		profileList: append([]string(nil), cfg.ProfileList...),
-		profileIdx:  profIdx,
-		filterInput:    fi,
-		viewport:       vp,
-		lastRenderSize: &atomic.Uint64{},
+		cfg:                    cfg,
+		theme:                  cfg.Theme,
+		zonePrefix:             fmt.Sprintf("uv-%d-", atomic.AddUint64(&usageViewZoneSeq, 1)),
+		useDefaultLoadUsage:    useDefaultUsage,
+		useDefaultLoadProfiles: useDefaultProfiles,
+		active:                 cfg.Mode == ModeStandalone,
+		width:                  80,
+		height:                 24,
+		scope:                  scope,
+		profileList:            append([]string(nil), cfg.ProfileList...),
+		profileIdx:             profIdx,
+		filterInput:            fi,
+		viewport:               vp,
+		lastRenderSize:         &atomic.Uint64{},
+		profileSpawnPending:    pendingSince,
 	}
 }
 
@@ -266,44 +276,88 @@ func defaultLoadUsage(cfg Config) usage.LoadUsageFunc {
 			Scope:           scope,
 			ForceRefresh:    forceRefresh,
 			RefreshInterval: cfg.RefreshInterval,
+			Spawner:         cfg.Spawner,
 			Now:             cfg.Now,
 		})
 	}
 }
 
-func defaultLoadProfiles(cfg Config) LoadProfilesFunc {
+func readProfilesSummary(cfg Config) []usage.ProfileSummary {
+	var loadedCfg *config.Config
+	if cfg.ConfigDir != "" {
+		loadedCfg, _ = config.LoadQuiet(cfg.ConfigDir, "")
+	}
+	now := time.Now()
+	if cfg.Now != nil {
+		now = cfg.Now()
+	}
+	return usage.LoadProfileSummariesAt(cfg.StateDir, loadedCfg, cfg.HomeDir, now)
+}
+
+func defaultLoadProfiles(cfg Config, pendingSince *atomic.Int64) LoadProfilesFunc {
 	return func(_ context.Context, forceRefresh bool) ([]usage.ProfileSummary, bool) {
-		var loadedCfg *config.Config
-		if cfg.ConfigDir != "" {
-			loadedCfg, _ = config.LoadQuiet(cfg.ConfigDir, "")
+		summaries := readProfilesSummary(cfg)
+		now := time.Now().UTC()
+		if cfg.Now != nil {
+			now = cfg.Now().UTC()
 		}
-		summaries := usage.LoadProfileSummaries(cfg.StateDir, loadedCfg, cfg.HomeDir)
-		needsSpawn := forceRefresh
-		if !needsSpawn && cfg.RefreshInterval > 0 {
+		inFlight := cfg.StateDir != "" && cfg.IsInFlight != nil && cfg.IsInFlight(usage.CacheDir(cfg.StateDir))
+		pending := isProfileSpawnPending(pendingSince, summaries, now)
+		needsAutoSpawn := false
+		if !forceRefresh && cfg.RefreshInterval > 0 {
 			for _, s := range summaries {
-				if s.State == usage.CacheMiss || s.State == usage.CacheStale {
-					needsSpawn = true
+				if (s.State == usage.CacheMiss || s.State == usage.CacheStale) &&
+					(s.LastAttemptAt.IsZero() || now.Sub(s.LastAttemptAt) >= usage.AutoRetryCooldown) {
+					needsAutoSpawn = true
 					break
 				}
 			}
 		}
-		refreshing := false
-		if needsSpawn && cfg.StateDir != "" {
-			if err := usage.DefaultBackgroundSpawner(usage.SpawnOptions{
+		refreshing := inFlight || pending
+		if cfg.StateDir != "" && (forceRefresh || (needsAutoSpawn && !inFlight && !pending)) {
+			spawner := cfg.Spawner
+			if spawner == nil {
+				spawner = usage.DefaultBackgroundSpawner
+			}
+			if err := spawner(usage.SpawnOptions{
 				ConfigDir:    cfg.ConfigDir,
 				StateDir:     cfg.StateDir,
 				HomeDir:      cfg.HomeDir,
 				AllProfiles:  true,
 				ForceRefresh: forceRefresh,
 			}); err == nil {
+				if pendingSince != nil {
+					pendingSince.Store(now.UnixNano())
+				}
 				refreshing = true
 			}
 		}
-		if !refreshing && cfg.StateDir != "" {
-			refreshing = cfg.IsInFlight(usage.CacheDir(cfg.StateDir))
-		}
 		return summaries, refreshing
 	}
+}
+
+func isProfileSpawnPending(pendingSince *atomic.Int64, summaries []usage.ProfileSummary, now time.Time) bool {
+	if pendingSince == nil {
+		return false
+	}
+	ns := pendingSince.Load()
+	if ns <= 0 {
+		return false
+	}
+	spawnedAt := time.Unix(0, ns).UTC()
+	if now.Sub(spawnedAt) >= maxFastPollDuration {
+		pendingSince.CompareAndSwap(ns, 0)
+		return false
+	}
+	for _, s := range summaries {
+		updatedBefore := s.UpdatedAt.IsZero() || s.UpdatedAt.Before(spawnedAt)
+		attemptedBefore := s.LastAttemptAt.IsZero() || s.LastAttemptAt.Before(spawnedAt)
+		if updatedBefore && attemptedBefore {
+			return true
+		}
+	}
+	pendingSince.CompareAndSwap(ns, 0)
+	return false
 }
 
 // Run launches standalone `aide usage` as a full-screen alt-screen BubbleTea program.
@@ -374,7 +428,7 @@ func (m *Model) SetActive(active bool) tea.Cmd {
 	if !m.loaded {
 		return m.reloadScope(false)
 	}
-	if m.snapshotChangedOnDisk() || m.refreshing {
+	if m.snapshotChangedOnDisk() || m.snapshotDueForRefresh() || m.refreshing {
 		return m.reloadScope(false)
 	}
 	return m.scheduleTick(false)
@@ -388,10 +442,17 @@ func (m *Model) SetSize(w, h int) {
 	m.viewport.Height = max(m.height-6, 2)
 }
 
-// SyncProfiles updates the configured profile list and refresh interval.
+// SyncProfiles updates the configured profile list and refresh interval,
+// rebuilding default cache loaders so updated interval/off settings apply immediately.
 func (m *Model) SyncProfiles(profiles []string, refreshInterval time.Duration) {
 	m.profileList = append([]string(nil), profiles...)
 	m.cfg.RefreshInterval = refreshInterval
+	if m.useDefaultLoadUsage {
+		m.cfg.LoadUsage = defaultLoadUsage(m.cfg)
+	}
+	if m.useDefaultLoadProfiles {
+		m.cfg.LoadProfiles = defaultLoadProfiles(m.cfg, m.profileSpawnPending)
+	}
 	if m.profileIdx >= len(m.profileList) {
 		m.profileIdx = 0
 	}
@@ -522,10 +583,13 @@ func (m Model) handlePollTick(fast bool) (Model, tea.Cmd) {
 	onByProfile := m.view == ViewBreakdown && m.breakdown == BreakdownProfile && m.scope.Kind == usage.ScopeAll
 
 	if !fast {
-		if m.snapshotChangedOnDisk() {
+		if m.snapshotChangedOnDisk() || m.snapshotDueForRefresh() {
+			if onByProfile {
+				return m, tea.Batch(m.reloadScope(false), m.loadProfilesCmd(false))
+			}
 			return m, m.reloadScope(false)
 		}
-		if onByProfile {
+		if onByProfile && m.profilesDueForRefresh() {
 			return m, m.loadProfilesCmd(false)
 		}
 		return m, m.scheduleTick(false)
@@ -544,17 +608,14 @@ func (m Model) handlePollTick(fast bool) (Model, tea.Cmd) {
 			m.unlockedStreak = 0
 			m.refreshRequestedAt = time.Time{}
 			if onByProfile {
-				return m, m.loadProfilesCmd(false)
+				m.refreshProfilesReadOnly()
 			}
-			return m, m.scheduleTick(false)
+			return m, m.scheduleTick(m.profilesRefreshing)
 		}
 	}
 
-	if onByProfile && m.cfg.LoadProfiles != nil {
-		summaries, profRef := m.cfg.LoadProfiles(context.Background(), false)
-		m.profileSummaries = summaries
-		m.profilesLoaded = true
-		m.profilesRefreshing = profRef
+	if onByProfile {
+		m.refreshProfilesReadOnly()
 	}
 
 	inFlight := m.cfg.IsInFlight(usage.CacheDir(m.cfg.StateDir))
@@ -571,14 +632,71 @@ func (m Model) handlePollTick(fast bool) (Model, tea.Cmd) {
 		m.result = res
 		m.lastModTime = res.SnapshotModTime
 		m.lastSize = res.SnapshotSize
+		if onByProfile {
+			m.refreshProfilesReadOnly()
+		}
 		m.refreshing = false
 		m.profilesRefreshing = false
+		if m.profileSpawnPending != nil {
+			m.profileSpawnPending.Store(0)
+		}
 		m.forceInFlight = false
 		m.unlockedStreak = 0
 		m.refreshRequestedAt = time.Time{}
 		return m, m.scheduleTick(false)
 	}
 	return m, m.scheduleTick(true)
+}
+
+// refreshProfilesReadOnly refreshes m.profileSummaries from disk without
+// launching additional background workers during fast 1s polling.
+func (m *Model) refreshProfilesReadOnly() {
+	if m.useDefaultLoadProfiles {
+		m.profileSummaries = readProfilesSummary(m.cfg)
+		m.profilesLoaded = true
+		return
+	}
+	if m.cfg.LoadProfiles != nil && !m.profilesRefreshing {
+		summaries, profRef := m.cfg.LoadProfiles(context.Background(), false)
+		m.profileSummaries = summaries
+		m.profilesLoaded = true
+		m.profilesRefreshing = profRef
+	}
+}
+
+func (m Model) snapshotDueForRefresh() bool {
+	if m.cfg.RefreshInterval <= 0 || m.result.State == usage.CacheUnavailable {
+		return false
+	}
+	now := m.cfg.Now().UTC()
+	snap := m.result.Snapshot
+	if snap != nil && !snap.LastAttemptAt.IsZero() && now.Sub(snap.LastAttemptAt) < usage.AutoRetryCooldown {
+		return false
+	}
+	if snap == nil || snap.UpdatedAt.IsZero() {
+		return true
+	}
+	return now.Sub(snap.UpdatedAt) > m.cfg.RefreshInterval
+}
+
+func (m Model) profilesDueForRefresh() bool {
+	if m.cfg.RefreshInterval <= 0 {
+		return false
+	}
+	if !m.profilesLoaded {
+		return true
+	}
+	now := m.cfg.Now().UTC()
+	for _, s := range m.profileSummaries {
+		if !s.LastAttemptAt.IsZero() && now.Sub(s.LastAttemptAt) < usage.AutoRetryCooldown {
+			continue
+		}
+		if s.State == usage.CacheMiss || s.State == usage.CacheStale ||
+			s.UpdatedAt.IsZero() || now.Sub(s.UpdatedAt) > m.cfg.RefreshInterval {
+			return true
+		}
+	}
+	return false
 }
 
 func (m Model) snapshotChangedOnDisk() bool {
@@ -954,7 +1072,7 @@ func (m Model) setView(v ViewKind) (Model, tea.Cmd) {
 			m.breakdown = BreakdownAgent
 			return m, nil
 		}
-		if !m.profilesLoaded {
+		if !m.profilesLoaded || m.profilesDueForRefresh() {
 			return m, m.loadProfilesCmd(false)
 		}
 	}

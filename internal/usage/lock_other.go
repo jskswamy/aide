@@ -27,11 +27,12 @@ func tryLock(_ string) (*fileLock, bool, error) {
 	return &fileLock{held: true}, true, nil
 }
 
-func acquireLockWithWait(ctx context.Context, lockPath string, maxWait time.Duration) (*fileLock, error) {
+func acquireLockWithWait(ctx context.Context, lockPath string, maxWait time.Duration, onBusy func()) (*fileLock, error) {
 	if maxWait <= 0 {
 		maxWait = defaultLockWait
 	}
 	deadline := time.Now().Add(maxWait)
+	notified := false
 	for {
 		fl, ok, err := tryLock(lockPath)
 		if err != nil {
@@ -39,6 +40,10 @@ func acquireLockWithWait(ctx context.Context, lockPath string, maxWait time.Dura
 		}
 		if ok {
 			return fl, nil
+		}
+		if !notified && onBusy != nil {
+			notified = true
+			onBusy()
 		}
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("timed out after %s waiting for usage refresh lock", maxWait)

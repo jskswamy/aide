@@ -90,6 +90,7 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 		},
 		Usage: modal.UsageDeps{
 			StateDir:    req.StateDir,
+			ConfigDir:   r.launcher.configDir(),
 			LoadUsage:   modal.DefaultUsageLoader(req.StateDir, r.launcher.configDir(), home),
 			RunDiagnose: modal.DefaultDiagnoseWriter(diagCacheDirFor(home), req.BuildDiagnose),
 		},

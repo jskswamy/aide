@@ -165,7 +165,7 @@ func (m *UsageModel) SetActive(active bool) tea.Cmd {
 	if !m.loaded {
 		return m.reloadScope(false)
 	}
-	if m.snapshotChangedOnDisk() || m.refreshing {
+	if m.snapshotChangedOnDisk() || m.snapshotDueForRefresh() || m.refreshing {
 		return m.reloadScope(false)
 	}
 	return m.scheduleTick(false)
@@ -307,7 +307,7 @@ func (m UsageModel) Update(msg tea.Msg) (UsageModel, tea.Cmd) {
 
 func (m UsageModel) handlePollTick() (UsageModel, tea.Cmd) {
 	if !m.refreshing {
-		if m.snapshotChangedOnDisk() {
+		if m.snapshotChangedOnDisk() || m.snapshotDueForRefresh() {
 			return m, m.reloadScope(false)
 		}
 		return m, m.scheduleTick(false)
@@ -380,6 +380,38 @@ func (m UsageModel) snapshotChangedOnDisk() bool {
 		return false
 	}
 	return !mt.Equal(m.lastModTime) || sz != m.lastSize
+}
+
+func (m UsageModel) effectiveRefreshInterval() time.Duration {
+	if m.deps.RefreshInterval > 0 {
+		return m.deps.RefreshInterval
+	}
+	if m.deps.ConfigDir != "" {
+		if cfg, err := config.LoadQuiet(m.deps.ConfigDir, ""); err == nil && cfg != nil {
+			interval, enabled := cfg.UsageRefreshInterval()
+			if !enabled {
+				return 0
+			}
+			return interval
+		}
+	}
+	return 0
+}
+
+func (m UsageModel) snapshotDueForRefresh() bool {
+	interval := m.effectiveRefreshInterval()
+	if interval <= 0 || m.result.State == usage.CacheUnavailable {
+		return false
+	}
+	now := m.now().UTC()
+	snap := m.result.Snapshot
+	if snap != nil && !snap.LastAttemptAt.IsZero() && now.Sub(snap.LastAttemptAt) < usage.AutoRetryCooldown {
+		return false
+	}
+	if snap == nil || snap.UpdatedAt.IsZero() {
+		return true
+	}
+	return now.Sub(snap.UpdatedAt) > interval
 }
 
 func (m *UsageModel) reloadScope(forceRefresh bool) tea.Cmd {

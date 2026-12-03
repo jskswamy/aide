@@ -29,10 +29,13 @@ const (
 )
 
 const (
-	autoRetryCooldown     = 30 * time.Second
-	disabledLoopSleep     = 5 * time.Minute
-	maxStartupJitterMS    = 2000
-	baseStartupJitter     = time.Second
+	// AutoRetryCooldown is the minimum wait before automatically retrying a
+	// failed background refresh without an explicit user force-refresh.
+	AutoRetryCooldown  = 30 * time.Second
+	autoRetryCooldown  = AutoRetryCooldown
+	disabledLoopSleep  = 5 * time.Minute
+	maxStartupJitterMS = 2000
+	baseStartupJitter  = time.Second
 )
 
 // CacheResult is returned by LoadCachedOrRefresh and consumed by all UI surfaces.
@@ -62,12 +65,13 @@ type LoadUsageFunc func(ctx context.Context, scope Scope, forceRefresh bool) Cac
 
 // ProfileSummary holds one configured profile's cached spend summary for Breakdown -> By Profile.
 type ProfileSummary struct {
-	Profile      string
-	State        CacheState
-	UpdatedAt    time.Time
-	TotalCostUSD float64
-	TotalTokens  int64
-	LastError    string
+	Profile       string
+	State         CacheState
+	UpdatedAt     time.Time
+	LastAttemptAt time.Time
+	TotalCostUSD  float64
+	TotalTokens   int64
+	LastError     string
 }
 
 // LoadOptions configures LoadCachedOrRefresh.
@@ -242,18 +246,32 @@ func loadInProcessFallback(ctx context.Context, b Backend, cfg *config.Config, c
 // in cfg.Contexts (never globbing snapshots/ directly), sorted by TotalCostUSD
 // descending then profile name ascending.
 func LoadProfileSummaries(stateDir string, cfg *config.Config, homeDir string) []ProfileSummary {
-	if cfg == nil || len(cfg.Contexts) == 0 {
+	return LoadProfileSummariesAt(stateDir, cfg, homeDir, time.Now())
+}
+
+// LoadProfileSummariesAt is LoadProfileSummaries evaluated at a caller-supplied timestamp.
+func LoadProfileSummariesAt(stateDir string, cfg *config.Config, homeDir string, now time.Time) []ProfileSummary {
+	if cfg == nil {
+		return nil
+	}
+	names := slices.Sorted(maps.Keys(cfg.Contexts))
+	if len(names) == 0 && len(cfg.Agents) == 0 {
+		names = []string{config.DefaultProfileName}
+	}
+	if len(names) == 0 {
 		return nil
 	}
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC()
 	b := DefaultBackend()
 	cacheDir := CacheDir(stateDir)
 	interval, enabled := cfg.UsageRefreshInterval()
-	now := time.Now().UTC()
 
-	names := slices.Sorted(maps.Keys(cfg.Contexts))
 	out := make([]ProfileSummary, 0, len(names))
 	for _, name := range names {
 		scope := Scope{Kind: ScopeProfile, Profile: name}
@@ -262,6 +280,7 @@ func LoadProfileSummaries(stateDir string, cfg *config.Config, homeDir string) [
 			if fp, err := ConfigFingerprint(b, cfg, scope, homeDir); err == nil {
 				if snap, _, _ := ReadSnapshot(cacheDir, scope, fp); snap != nil {
 					ps.LastError = snap.LastError
+					ps.LastAttemptAt = snap.LastAttemptAt
 					if !snap.UpdatedAt.IsZero() {
 						ps.UpdatedAt = snap.UpdatedAt
 						ps.TotalCostUSD = snap.Report.TotalCostUSD
@@ -306,6 +325,7 @@ type RefreshScopeOptions struct {
 	MaxLockWait  time.Duration
 	Now          func() time.Time
 	Backend      *Backend
+	onLockBusy   func()
 }
 
 // RefreshScope acquires refresh.lock (waiting up to 45s by default),
@@ -361,7 +381,7 @@ func RefreshScope(ctx context.Context, opts RefreshScopeOptions) (Report, error)
 	}
 
 	reqStart := nowFn().UTC()
-	fl, err := acquireLockWithWait(ctx, filepath.Join(cacheDir, lockFileName), opts.MaxLockWait)
+	fl, err := acquireLockWithWait(ctx, filepath.Join(cacheDir, lockFileName), opts.MaxLockWait, opts.onLockBusy)
 	if err != nil {
 		return Report{Scope: scope}, err
 	}
@@ -428,8 +448,12 @@ func RefreshAllProfiles(ctx context.Context, opts RefreshScopeOptions) error {
 	if cfg == nil {
 		return nil
 	}
+	names := slices.Sorted(maps.Keys(cfg.Contexts))
+	if len(names) == 0 && len(cfg.Agents) == 0 {
+		names = []string{config.DefaultProfileName}
+	}
 	var firstErr error
-	for _, name := range slices.Sorted(maps.Keys(cfg.Contexts)) {
+	for _, name := range names {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -453,6 +477,7 @@ type BackgroundLoopOptions struct {
 	SkipJitter    bool
 	Now           func() time.Time
 	Backend       *Backend
+	onCycle       func(didWork bool) bool
 }
 
 // RunBackgroundRefreshLoop runs inside a foreground sessionhost to keep the
@@ -501,6 +526,9 @@ func RunBackgroundRefreshLoop(ctx context.Context, opts BackgroundLoopOptions) {
 		}
 		interval, enabled := cfg.UsageRefreshInterval()
 		if !enabled || interval <= 0 {
+			if opts.onCycle != nil && !opts.onCycle(false) {
+				return
+			}
 			if !sleepCtx(ctx, disabledLoopSleep) {
 				return
 			}
@@ -581,6 +609,10 @@ func RunBackgroundRefreshLoop(ctx context.Context, opts BackgroundLoopOptions) {
 				PruneOrphans(cacheDir, cfg, opts.ActiveProfile, nowFn())
 				_ = fl.Unlock()
 			}
+		}
+
+		if opts.onCycle != nil && !opts.onCycle(didWork) {
+			return
 		}
 
 		if !sleepCtx(ctx, tickSleep) {

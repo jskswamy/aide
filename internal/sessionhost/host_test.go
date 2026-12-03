@@ -2808,7 +2808,9 @@ func TestHost_BackgroundTask_RestoresTermBeforeWaitAndCancelsCleanly(t *testing.
 	var restoreOrder atomic.Int64
 	var bgDoneOrder atomic.Int64
 	var seq atomic.Int64
+	var restoreOnce sync.Once
 	bgStarted := make(chan struct{})
+	termRestored := make(chan struct{})
 
 	st := testSessionState(t)
 	h, err := NewHost(Config{
@@ -2820,24 +2822,36 @@ func TestHost_BackgroundTask_RestoresTermBeforeWaitAndCancelsCleanly(t *testing.
 		MakeRaw:     func(int) (*term.State, error) { return &term.State{}, nil },
 		RestoreTerm: func(int, *term.State) error {
 			restoreOrder.CompareAndSwap(0, seq.Add(1))
+			restoreOnce.Do(func() { close(termRestored) })
 			return nil
 		},
 		Initial: &GenerationSpec{
 			Binary: "/bin/sh",
-			Args:   []string{"/bin/sh", "-c", "sleep 0.1; exit 0"},
+			Args:   []string{"/bin/sh", "-c", "read _ && exit 0"},
 			State:  st,
 		},
 		BackgroundTask: func(bgCtx context.Context) {
 			close(bgStarted)
 			<-bgCtx.Done()
-			// Hold briefly after cancel to verify restoreTerm runs before bgWG.Wait() completes.
-			time.Sleep(80 * time.Millisecond)
+			// Wait for RestoreTerm via explicit signal (with safety timer so an
+			// inverted defer order fails the order check instead of deadlocking).
+			safety := time.NewTimer(2 * time.Second)
+			defer safety.Stop()
+			select {
+			case <-termRestored:
+			case <-safety.C:
+			}
 			bgDoneOrder.Store(seq.Add(1))
 		},
 	})
 	if err != nil {
 		t.Fatalf("NewHost: %v", err)
 	}
+
+	go func() {
+		<-bgStarted
+		_, _ = ptmx.Write([]byte("exit\n"))
+	}()
 
 	if err := h.Run(context.Background()); err != nil {
 		t.Fatalf("Host.Run: %v", err)

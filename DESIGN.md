@@ -904,9 +904,23 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
   `mux.<name>` (`enabled`, `resume`, `actions`, `prefix`, `keys`) with
   zero keybindings bound by default and `<prefix>><key>` sub-table joining.
 - **`internal/tui`:** Shared BubbleTea, Bubbles, and Lipgloss primitives
-  powering `internal/tui/modal` and `internal/tui/dashboard` (`aide config`,
-  `aide setup`, `aide init --ui`, `Ctrl+O` modal handoff) with `NO_COLOR`
-  and `COLORFGBG` adaptive theming (without terminal OSC stdin queries).
+  powering `internal/tui/modal`, `internal/tui/dashboard` (`aide config`,
+  `aide setup`, `aide init --ui`, `Ctrl+O` modal handoff), and the shared
+  4-view Usage dashboard (`internal/tui/usageview` via interactive TTY
+  `aide usage` and `aide config` Area 5) with `NO_COLOR` and `COLORFGBG`
+  adaptive theming (without terminal OSC stdin queries).
+- **`internal/usage` & daemonless background cache:** Owns canonical
+  `ccusage` report fetching (`report.go`), `0700`/`0600` per-scope
+  snapshots at `$XDG_STATE_HOME/aide/usage/snapshots/{all.json,profile-<sha256[:16]>.json}`
+  keyed by SHA-256 `ConfigFingerprint` (`cache.go`), and single-lock
+  refresh coordination (`refresh.lock` opened with `O_CLOEXEC|O_NOFOLLOW`
+  in `refresh.go`). Active `sessionhost` instances run
+  `RunBackgroundRefreshLoop` via `sessionhost.Config.BackgroundTask`
+  (acquiring/releasing `refresh.lock` per scope, with LIFO `restoreTerm()`
+  executed before `bgWG.Wait()` on exit), while cold/stale/forced UI loads
+  spawn detached one-shot `aide usage --refresh-cache` workers (`Setsid` +
+  parent `Wait` reaping) that wait up to `45s` on `refresh.lock` and
+  double-check freshness before invoking `ccusage`.
 
 ## Architecture
 
@@ -918,6 +932,7 @@ cmd/
     restart.go            # aide restart + --restart confirmation helpers
     mux.go                # aide mux native multiplexer integrations
     config.go             # aide config (interactive 5-area dashboard + show/edit/migrate/schema)
+    usage.go              # aide usage (standalone 4-view TUI, --refresh-cache worker, ccusage passthrough)
 internal/
   capability/
     capability.go         # Capability types, resolution, inheritance
@@ -972,11 +987,15 @@ internal/
   tui/                    # Shared BubbleTea primitives, Theme (NO_COLOR/COLORFGBG)
     modal/                # Mid-session centered modal (Ctrl+])
     dashboard/            # Standalone 5-area config/onboarding dashboard (aide config)
+    usageview/            # Shared 4-view usage dashboard & pure-Go chart renderers
   ui/
     banner.go             # Startup banner rendering
     formatter.go          # Output formatting
   usage/
-    usage.go              # Backend runner shared by aide usage (ccusage) and aide rtk gain
+    usage.go              # Backend env/profile scoping and passthrough runner (ccusage)
+    report.go             # Canonical Report parser & single-pass ccusage --sections + blocks fetcher
+    cache.go              # 0700/0600 snapshot store, SHA-256 ConfigFingerprint, orphan pruning
+    refresh.go            # refresh.lock coordination, LoadCachedOrRefresh, sessionhost loop, worker spawner
 pkg/seatbelt/
     profile.go            # Profile builder (composable modules)
     module.go             # Module/Guard interfaces
@@ -1376,10 +1395,14 @@ Complete context names, agent names, secrets file names.
 **Decision:** Record all 6 multiplexer pane IDs in `meta.json`, resolve targets with precedence `--pid > --rex-block > --pane > --cwd`, and provide `aide mux <name> <install|remove|status>` across Rex, Herdr, tmux, WezTerm, Zellij, and Kitty, configured via top-level `mux.<name>` (`enabled`, `resume`, `actions`, `prefix`, `keys`) with zero keybindings bound by default and `<prefix>><key>` sub-table joining.
 **Why:** Gives users consistent pane targeting and conflict-free one-command keybinding/bridge installation regardless of which terminal multiplexer they run.
 
-### DD-40: Shared BubbleTea TUI (`modal/` + `dashboard/`)
-**Decision:** Share BubbleTea/Bubbles/Lipgloss primitives (`internal/tui`) across the Mid-Session Centered Modal (`internal/tui/modal`) and Standalone 5-Area Config & Onboarding Dashboard (`internal/tui/dashboard` via `aide config`, `aide setup`, `aide init --ui`, and `Ctrl+O`), honoring `NO_COLOR` and `COLORFGBG` without sending terminal OSC 11 stdin queries.
-**Why:** Keeps modal and standalone UI behavior consistent without duplicate widget code or terminal OSC query interference inside `sessionhost`.
+### DD-40: Shared BubbleTea TUI (`modal/` + `dashboard/` + `usageview/`)
+**Decision:** Share BubbleTea/Bubbles/Lipgloss primitives (`internal/tui`) across the Mid-Session Centered Modal (`internal/tui/modal`), Standalone 5-Area Config & Onboarding Dashboard (`internal/tui/dashboard` via `aide config`, `aide setup`, `aide init --ui`, and `Ctrl+O`), and Shared 4-View Usage Dashboard (`internal/tui/usageview` via interactive TTY `aide usage` and `aide config` Area 5, with pure-Go chart helpers reused by `modal` Tab 3), honoring `NO_COLOR` and `COLORFGBG` without sending terminal OSC 11 stdin queries.
+**Why:** Keeps modal, standalone config, and usage dashboards visually and behaviorally consistent without duplicate widget code or terminal OSC query interference inside `sessionhost`.
 
 ### DD-41: Built-In Cross-Harness Conversation Transfer (`internal/handoff`)
 **Decision:** Carry active conversations across mid-session harness switches via a minimal leaf package (`internal/handoff`, importing only `internal/harness` + stdlib) invoked post-exit through `sessionhost.Config.PrepareSwitch`. Extract turns from each source harness's last native compaction boundary (or pre-kill `shadowVT` viewport fallback) via `os.OpenRoot` + `O_NONBLOCK` + `fstat` regular-file checks, omit raw tool-output blobs, scrub regex credential patterns and memory-only `GenerationSpec.SecretValues`, fence prose in `<prior_conversation>`, cap at 160 KiB, write exclusively via `os.CreateTemp($AIDE_RUNTIME_DIR, "handoff-*.md")` (`0600`), keep multi-hop prior context strictly in host memory, and deliver via verified transient `harness.Descriptor.HandoffArgs` (degrading non-fatally to the pre-validated fresh `NextSpec` on any error or `ExtraDenied` block).
 **Why:** Avoids custom compaction heuristics and fragile in-tree native session writers while working across all 12 launchable harnesses with zero external dependencies, uniform `DD-10` secret scrubbing, and tamper-proof symlink/FIFO isolation.
+
+### DD-42: Daemonless Usage Snapshot Cache & Single-Lock Refresh Coordination (`internal/usage`)
+**Decision:** Persist per-scope `ccusage` reports under `$XDG_STATE_HOME/aide/usage/snapshots/{all.json,profile-<sha256[:16]>.json}` (`0700`/`0600`, `fsutil.AtomicWrite`, symlink-rejected via `os.Lstat`, protected from sandboxed agents by `aide-control`) keyed by a SHA-256 `ConfigFingerprint` over resolved backend env and `ccusage.json` contents. Coordinate all writers through a single `O_CLOEXEC|O_NOFOLLOW` `flock` (`refresh.lock`): foreground `sessionhost` instances warm stale scopes via `sessionhost.Config.BackgroundTask` (configured by `usage.refresh_interval`, default `5m`, `0`/`off` disables; LIFO `restoreTerm()` runs before `bgWG.Wait()`), while UI misses/expirations spawn detached one-shot `aide usage --refresh-cache` workers (`Setsid: true`, side-effect-free `config.LoadQuiet(configDir, "")`) that wait up to `45s` on `refresh.lock` and double-check freshness before running `ccusage` in neutral `Dir: cacheDir`.
+**Why:** Delivers `<5ms` Usage TUI startup across `aide usage`, `aide config`, and `Ctrl+]` Tab 3 without introducing a persistent background daemon, leaking lock FDs into child processes, or holding raw terminal mode open on session exit.

@@ -3,12 +3,15 @@ package usageview
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/usage"
 )
@@ -714,5 +717,292 @@ func TestTrendsHelpMouseDefaultsAndLifecycleHelpers(t *testing.T) {
 	_ = defM.View(80, 24)
 	if pCmd := defM.loadProfilesCmd(false); pCmd != nil {
 		defM, _ = defM.Update(pCmd())
+	}
+}
+
+func TestIdleTickAndActivationRefreshExpiredSnapshots(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
+	updatedAt := now.Add(-time.Minute)
+	lastAttemptAt := updatedAt
+	lastErr := ""
+	cost := 10.0
+	loadCalls := 0
+
+	m := New(Config{
+		Mode:            ModeStandalone,
+		StateDir:        t.TempDir(),
+		InitialScope:    usage.Scope{Kind: usage.ScopeAll},
+		RefreshInterval: 5 * time.Minute,
+		Now:             func() time.Time { return now },
+		LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+			loadCalls++
+			return usage.CacheResult{
+				State: usage.CacheFresh,
+				Snapshot: &usage.CachedSnapshot{
+					SchemaVersion: usage.CacheSchemaVersion,
+					Scope:         scope,
+					UpdatedAt:     updatedAt,
+					LastAttemptAt: lastAttemptAt,
+					LastError:     lastErr,
+					Report: usage.Report{
+						Scope:        scope,
+						TotalCostUSD: cost,
+						TotalTokens:  1000,
+					},
+				},
+			}
+		},
+	})
+
+	// 1. Initial load populates $10.00.
+	m, _ = m.Update(m.Init()())
+	if loadCalls != 1 {
+		t.Fatalf("loadCalls = %d, want 1", loadCalls)
+	}
+
+	// 2. Idle tick before RefreshInterval elapses (age 2m <= 5m) does NOT reload.
+	now = now.Add(time.Minute)
+	var cmd tea.Cmd
+	m, cmd = m.Update(pollTickMsg{gen: m.gen, fast: false})
+	if loadCalls != 1 {
+		t.Fatalf("unexpected reload before TTL expiry: loadCalls=%d", loadCalls)
+	}
+	if cmd == nil {
+		t.Fatal("expected idle tick to reschedule next idle tick")
+	}
+
+	// 3. Advance clock past RefreshInterval (age 6m > 5m) without disk mtime change:
+	// idle tick MUST detect expiry and run LoadUsage.
+	now = updatedAt.Add(6 * time.Minute)
+	cost = 25.0
+	updatedAt = now
+	lastAttemptAt = now
+	m, cmd = m.Update(pollTickMsg{gen: m.gen, fast: false})
+	if cmd == nil {
+		t.Fatal("expected reload cmd when snapshot expired on idle tick")
+	}
+	m, _ = m.Update(cmd())
+	if loadCalls != 2 {
+		t.Fatalf("loadCalls = %d, want 2 after TTL expiry", loadCalls)
+	}
+	if v := m.View(80, 24); !strings.Contains(v, "$25.00") {
+		t.Fatalf("expected updated $25.00 after idle-tick refresh:\n%s", v)
+	}
+
+	// 4. Failed refresh cooldown: when expired snapshot was attempted 10s ago (< 30s),
+	// idle tick suppresses retry; after 30s cooldown, idle tick retries.
+	updatedAt = now.Add(-10 * time.Minute)
+	lastAttemptAt = now.Add(-10 * time.Second)
+	lastErr = "rate limited"
+	m.result.Snapshot.UpdatedAt = updatedAt
+	m.result.Snapshot.LastAttemptAt = lastAttemptAt
+	m, _ = m.Update(pollTickMsg{gen: m.gen, fast: false})
+	if loadCalls != 2 {
+		t.Fatalf("expected cooldown to suppress reload, got loadCalls=%d", loadCalls)
+	}
+	now = lastAttemptAt.Add(usage.AutoRetryCooldown + time.Second)
+	updatedAt = now
+	lastAttemptAt = now
+	lastErr = ""
+	m, cmd = m.Update(pollTickMsg{gen: m.gen, fast: false})
+	if cmd == nil {
+		t.Fatal("expected reload cmd once cooldown elapsed")
+	}
+	m, _ = m.Update(cmd())
+	if loadCalls != 3 {
+		t.Fatalf("loadCalls = %d, want 3 after cooldown", loadCalls)
+	}
+
+	// 5. Embedded SetActive(false) -> TTL expires -> SetActive(true) triggers reload.
+	_ = m.SetActive(false)
+	now = updatedAt.Add(6 * time.Minute)
+	actCmd := m.SetActive(true)
+	if actCmd == nil {
+		t.Fatal("expected SetActive(true) to reload expired snapshot")
+	}
+	m, _ = m.Update(actCmd())
+	if loadCalls != 4 {
+		t.Fatalf("loadCalls = %d, want 4 after SetActive(true) expiry", loadCalls)
+	}
+}
+
+func TestDefaultLoadProfilesDeduplicatesSpawnsCooldownAndSyncProfilesOff(t *testing.T) {
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	cfgDir := t.TempDir()
+	binDir := t.TempDir()
+	// Provide a stub ccusage on PATH so LoadCachedOrRefresh sees the backend installed.
+	if err := os.WriteFile(filepath.Join(binDir, "ccusage"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\nusage:\n  refresh_interval: 5m\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	loadedCfg, err := config.LoadQuiet(cfgDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := usage.CacheDir(stateDir)
+	if err := os.MkdirAll(filepath.Join(cacheDir, "snapshots"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
+	// Pre-seed fresh all.json so initial Overview load does not spawn a scope=all worker.
+	fpAll, err := usage.ConfigFingerprint(usage.DefaultBackend(), loadedCfg, usage.Scope{Kind: usage.ScopeAll}, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := usage.WriteSnapshot(cacheDir, usage.CachedSnapshot{
+		SchemaVersion:     usage.CacheSchemaVersion,
+		Scope:             usage.Scope{Kind: usage.ScopeAll},
+		ConfigFingerprint: fpAll,
+		UpdatedAt:         now,
+		LastAttemptAt:     now,
+		Report:            usage.Report{Scope: usage.Scope{Kind: usage.ScopeAll}, TotalCostUSD: 42.0, TotalTokens: 4200},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inFlight := false
+	var spawns []usage.SpawnOptions
+	m := New(Config{
+		Mode:            ModeStandalone,
+		StateDir:        stateDir,
+		ConfigDir:       cfgDir,
+		HomeDir:         home,
+		InitialScope:    usage.Scope{Kind: usage.ScopeAll},
+		ProfileList:     []string{"default", "work"},
+		RefreshInterval: 5 * time.Minute,
+		Now:             func() time.Time { return now },
+		IsInFlight:      func(string) bool { return inFlight },
+		Spawner: func(opts usage.SpawnOptions) error {
+			spawns = append(spawns, opts)
+			return nil
+		},
+	})
+
+	m, _ = m.Update(m.Init()())
+	if len(spawns) != 0 {
+		t.Fatalf("expected 0 spawns for fresh all.json, got %d", len(spawns))
+	}
+
+	// 1. Navigate to Breakdown -> By Profile: spawns exactly ONE --all-profiles worker.
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	var profCmd tea.Cmd
+	m, profCmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	if profCmd == nil {
+		t.Fatal("expected loadProfilesCmd on pressing 'c'")
+	}
+	m, _ = m.Update(profCmd())
+	if len(spawns) != 1 || !spawns[0].AllProfiles {
+		t.Fatalf("spawns = %+v, want 1 AllProfiles spawn", spawns)
+	}
+
+	// 2. Even before the child acquires refresh.lock (inFlight=false), re-running
+	// loadProfilesCmd(false) MUST NOT spawn a duplicate worker because pendingSince tracks it.
+	if dupCmd := m.loadProfilesCmd(false); dupCmd != nil {
+		m, _ = m.Update(dupCmd())
+	}
+	if len(spawns) != 1 {
+		t.Fatalf("expected pending tracking to block duplicate spawn before lock acquisition, got %d spawns", len(spawns))
+	}
+
+	// 3. During 1s fast polling while worker holds refresh.lock, zero extra workers spawn.
+	inFlight = true
+	for range 4 {
+		now = now.Add(time.Second)
+		m, _ = m.Update(pollTickMsg{gen: m.gen, fast: true})
+	}
+	if len(spawns) != 1 {
+		t.Fatalf("expected fast polling to read summaries without spawning, got %d spawns", len(spawns))
+	}
+
+	// 4. Simulate worker finishing: "default" succeeds ($42.00) and "work" records a failure.
+	fpDef, err := usage.ConfigFingerprint(usage.DefaultBackend(), loadedCfg, usage.Scope{Kind: usage.ScopeProfile, Profile: "default"}, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fpWork, err := usage.ConfigFingerprint(usage.DefaultBackend(), loadedCfg, usage.Scope{Kind: usage.ScopeProfile, Profile: "work"}, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := usage.WriteSnapshot(cacheDir, usage.CachedSnapshot{
+		SchemaVersion:     usage.CacheSchemaVersion,
+		Scope:             usage.Scope{Kind: usage.ScopeProfile, Profile: "default"},
+		ConfigFingerprint: fpDef,
+		UpdatedAt:         now,
+		LastAttemptAt:     now,
+		Report:            usage.Report{Scope: usage.Scope{Kind: usage.ScopeProfile, Profile: "default"}, TotalCostUSD: 42.0, TotalTokens: 4200},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	workFailedAt := now
+	if err := usage.WriteFailure(cacheDir, usage.Scope{Kind: usage.ScopeProfile, Profile: "work"}, fpWork, "rate limited", workFailedAt); err != nil {
+		t.Fatal(err)
+	}
+
+	inFlight = false
+	now = now.Add(time.Second)
+	m, _ = m.Update(pollTickMsg{gen: m.gen, fast: true})
+	now = now.Add(time.Second)
+	m, _ = m.Update(pollTickMsg{gen: m.gen, fast: true})
+	if m.profilesRefreshing || m.refreshing {
+		t.Fatalf("expected fast polling to finish after 2 unlocked ticks")
+	}
+	if v := m.View(100, 26); !strings.Contains(v, "$42.00") {
+		t.Fatalf("expected By Profile view to pick up refreshed $42.00:\n%s", v)
+	}
+
+	// 5. Within 30s AutoRetryCooldown of "work" failure, idle tick MUST NOT respawn.
+	now = workFailedAt.Add(10 * time.Second)
+	m, _ = m.Update(pollTickMsg{gen: m.gen, fast: false})
+	if len(spawns) != 1 {
+		t.Fatalf("expected 30s cooldown to suppress retry for failed profile, got %d spawns", len(spawns))
+	}
+
+	// Once 30s cooldown elapses, idle tick retries "work" via --all-profiles.
+	now = workFailedAt.Add(usage.AutoRetryCooldown + time.Second)
+	var retryCmd tea.Cmd
+	m, retryCmd = m.Update(pollTickMsg{gen: m.gen, fast: false})
+	if retryCmd == nil {
+		t.Fatal("expected retry cmd after AutoRetryCooldown elapsed")
+	}
+	m, _ = m.Update(retryCmd())
+	if len(spawns) != 2 {
+		t.Fatalf("spawns = %d, want 2 after cooldown", len(spawns))
+	}
+
+	// 6. Finding #4: Changing usage.refresh_interval to off via SyncProfiles(..., 0)
+	// rebuilds default loaders so neither LoadProfiles nor LoadUsage spawns auto-workers.
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\nusage:\n  refresh_interval: off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.profileSpawnPending.Store(0)
+	now = now.Add(10 * time.Minute)
+	m.SyncProfiles([]string{"default", "work"}, 0)
+
+	if offProfCmd := m.loadProfilesCmd(false); offProfCmd != nil {
+		m, _ = m.Update(offProfCmd())
+	}
+	if offLoadCmd := m.reloadScope(false); offLoadCmd != nil {
+		m, _ = m.Update(offLoadCmd())
+	}
+	if len(spawns) != 2 {
+		t.Fatalf("expected 0 spawns after SyncProfiles(..., 0) set refresh_interval=off, got %d", len(spawns))
 	}
 }

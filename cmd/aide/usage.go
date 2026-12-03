@@ -358,6 +358,11 @@ func runStandaloneUsageTUI(cmd *cobra.Command, cfg *config.Config, b usage.Backe
 			return b.Setup(cfg, home, strings.NewReader("y\n"), &out, true, false)
 		}
 	}
+	profileList := slices.Sorted(maps.Keys(cfg.Contexts))
+	if scope.Kind == usage.ScopeProfile && scope.Profile != "" && !slices.Contains(profileList, scope.Profile) {
+		profileList = append(profileList, scope.Profile)
+		slices.Sort(profileList)
+	}
 	return runUsageTUI(ctx, usageview.RunConfig{
 		Config: usageview.Config{
 			Mode:                usageview.ModeStandalone,
@@ -365,7 +370,7 @@ func runStandaloneUsageTUI(cmd *cobra.Command, cfg *config.Config, b usage.Backe
 			ConfigDir:           config.Dir(),
 			HomeDir:             home,
 			InitialScope:        scope,
-			ProfileList:         slices.Sorted(maps.Keys(cfg.Contexts)),
+			ProfileList:         profileList,
 			RefreshInterval:     interval,
 			ForceInitialRefresh: forceRefresh,
 			OnSetupPi:           onSetupPi,
@@ -440,7 +445,7 @@ func runRefreshCache(cmd *cobra.Command, opts usageOptions) error {
 		return usage.RefreshAllProfiles(ctx, refreshOpts)
 	}
 	if opts.profile != "" {
-		if _, err := usage.ResolveProfile(cfg, opts.profile); err != nil {
+		if _, err := usage.ResolveProfile(cfg, opts.profile); err != nil && opts.profile != config.DefaultProfileName {
 			return err
 		}
 		refreshOpts.Scope = usage.Scope{Kind: usage.ScopeProfile, Profile: opts.profile}

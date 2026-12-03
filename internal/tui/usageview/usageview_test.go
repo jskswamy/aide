@@ -1139,3 +1139,113 @@ func TestAutoRefreshPreservesScrollAndSessionCursorWhileScopeChangeResets(t *tes
 		m, _ = m.Update(cmd())
 	}
 }
+
+func TestResponsiveTrendsAndHeatmap_FullWidthAndDataAware(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.Local)
+	noColor := true
+	asciiTheme := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	makeDays := func(span int) []usage.PeriodEntry {
+		out := make([]usage.PeriodEntry, 0, span)
+		for i := span - 1; i >= 0; i-- {
+			d := now.AddDate(0, 0, -i).Format("2006-01-02")
+			out = append(out, usage.PeriodEntry{
+				Period:       d,
+				TotalCostUSD: float64((i%7)+1) * 5.0,
+				TotalTokens:  int64((i%7)+1) * 100_000,
+			})
+		}
+		return out
+	}
+
+	// 1. dailyTrendWindow adapts to data span and viewport width (capped at 90d).
+	if got := dailyTrendWindow(nil, now, 120); got != 30 {
+		t.Errorf("dailyTrendWindow(empty, 120) = %d, want 30", got)
+	}
+	if got := dailyTrendWindow(makeDays(3), now, 120); got != 7 {
+		t.Errorf("dailyTrendWindow(3d, 120) = %d, want 7 (min floor)", got)
+	}
+	if got := dailyTrendWindow(makeDays(28), now, 120); got != 28 {
+		t.Errorf("dailyTrendWindow(28d, 120) = %d, want 28", got)
+	}
+	if got := dailyTrendWindow(makeDays(60), now, 160); got != 60 {
+		t.Errorf("dailyTrendWindow(60d, 160) = %d, want 60", got)
+	}
+	if got := dailyTrendWindow(makeDays(120), now, 220); got != 90 {
+		t.Errorf("dailyTrendWindow(120d, 220) = %d, want 90 (cap)", got)
+	}
+
+	// 2. RenderVBarChart scales bars to fill viewport width and preserves start/end ticks.
+	for _, tc := range []struct {
+		name  string
+		count int
+		width int
+	}{
+		{"1bar_64", 1, 64},
+		{"3bars_100", 3, 100},
+		{"14bars_100", 14, 100},
+		{"30bars_120", 30, 120},
+		{"60bars_160", 60, 160},
+		{"90bars_190", 90, 190},
+	} {
+		t.Run("vbar_"+tc.name, func(t *testing.T) {
+			days := makeDays(tc.count)
+			labels, vals := ZeroFilledDailySeries(days, now, tc.count, true)
+			rows := RenderVBarChart(asciiTheme, labels, vals, tc.width, 6, true)
+			if len(rows) < 8 {
+				t.Fatalf("expected >=8 rows, got %d", len(rows))
+			}
+			for _, r := range rows {
+				if lipgloss.Width(r) > tc.width {
+					t.Errorf("row exceeds width %d: len=%d %q", tc.width, lipgloss.Width(r), r)
+				}
+			}
+			tickLine := rows[len(rows)-1]
+			first := shortPeriodLabel(labels[0])
+			last := shortPeriodLabel(labels[len(labels)-1])
+			if !strings.Contains(tickLine, first) || !strings.Contains(tickLine, last) {
+				t.Errorf("expected tick line to contain %q and %q, got %q", first, last, tickLine)
+			}
+			// For >=14 bars on wide viewports, x-axis should fill >=70% of available plot width.
+			if tc.count >= 14 {
+				xAxisW := lipgloss.Width(strings.TrimSpace(rows[6]))
+				plotW := tc.width - 10
+				if xAxisW < (plotW*7)/10 {
+					t.Errorf("expected x-axis width %d to fill >=70%% of plotW %d", xAxisW, plotW)
+				}
+			}
+		})
+	}
+
+	// 3. RenderCalendarHeatmap adapts week count and column stride to fill viewport.
+	for _, tc := range []struct {
+		name     string
+		spanDays int
+		width    int
+		minFill  int
+	}{
+		{"5w_110", 30, 110, 85},
+		{"20w_120", 140, 120, 95},
+		{"52w_140", 360, 140, 100},
+		{"narrow_64", 30, 64, 50},
+	} {
+		t.Run("heatmap_"+tc.name, func(t *testing.T) {
+			hm := RenderCalendarHeatmap(asciiTheme, makeDays(tc.spanDays), now, tc.width, true)
+			if len(hm) != 9 {
+				t.Fatalf("expected 9 heatmap lines, got %d", len(hm))
+			}
+			for _, line := range hm {
+				if lipgloss.Width(line) > tc.width {
+					t.Errorf("heatmap line exceeds width %d: len=%d %q", tc.width, lipgloss.Width(line), line)
+				}
+			}
+			// Monday row (index 2) should span at least minFill chars.
+			monW := lipgloss.Width(hm[2])
+			if monW < tc.minFill {
+				t.Errorf("expected Mon row width %d >= %d (width=%d): %q", monW, tc.minFill, tc.width, hm[2])
+			}
+		})
+	}
+}

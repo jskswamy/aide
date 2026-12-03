@@ -3,6 +3,7 @@ package usageview
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -504,7 +505,7 @@ func (m Model) renderTrends(rep usage.Report, maxW int) []string {
 	switch m.granularity {
 	case GranularityDaily:
 		entries = rep.Days
-		labels, vals = ZeroFilledDailySeries(rep.Days, now, min(max(maxW-12, 14), 30), !m.metricTokens)
+		labels, vals = ZeroFilledDailySeries(rep.Days, now, dailyTrendWindow(rep.Days, now, maxW), !m.metricTokens)
 	case GranularityWeekly:
 		entries = rep.Weeks
 		for _, e := range entries {
@@ -565,6 +566,38 @@ func (m Model) renderTrends(rep usage.Report, maxW int) []string {
 		lines = append(lines, m.theme.Text.Render(tui.Truncate(row, maxW)))
 	}
 	return lines
+}
+
+// dailyTrendWindow chooses how many daily bars to display based on the user's
+// actual recorded history and available viewport width (capped at 90 days).
+func dailyTrendWindow(days []usage.PeriodEntry, now time.Time, maxW int) int {
+	plotW := max(maxW-10, 4)
+	maxDaysByWidth := min(max(plotW/2, 14), 90)
+	if now.IsZero() {
+		now = time.Now()
+	}
+	local := now.In(time.Local)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
+
+	var earliest time.Time
+	for _, d := range days {
+		if d.TotalCostUSD <= 0 && d.TotalTokens <= 0 {
+			continue
+		}
+		parsed, err := time.ParseInLocation("2006-01-02", d.Period, time.Local)
+		if err != nil || parsed.After(today) {
+			continue
+		}
+		if earliest.IsZero() || parsed.Before(earliest) {
+			earliest = parsed
+		}
+	}
+	if earliest.IsZero() {
+		return min(30, maxDaysByWidth)
+	}
+	span := int(math.Round(today.Sub(earliest).Hours()/24)) + 1
+	minDays := min(7, maxDaysByWidth)
+	return min(max(span, minDays), maxDaysByWidth)
 }
 
 func (m Model) renderBreakdown(rep usage.Report, maxW int) []string {

@@ -360,27 +360,32 @@ func RenderVBarChart(theme tui.Theme, labels []string, values []float64, width, 
 	yLabelW := 8
 	plotW := max(width-yLabelW-2, 4)
 
-	// Pick bar width and gap dynamically so Weekly/Monthly charts with few bars
-	// fill space gracefully instead of rendering 1-char slivers.
-	barW, barGap := 1, 0
-	switch {
-	case len(values) <= 4 && len(values)*6 <= plotW:
-		barW, barGap = 4, 2
-	case len(values) <= 8 && len(values)*5 <= plotW:
-		barW, barGap = 3, 2
-	case len(values) <= 14 && len(values)*3 <= plotW:
-		barW, barGap = 2, 1
-	case len(values)*2 <= plotW:
-		barW, barGap = 1, 1
-	}
-	barStep := barW + barGap
-	maxBars := max(plotW/barStep, 1)
+	// Slice tail if there are more bars than plot columns, then scale bar width
+	// and gap dynamically so Daily/Weekly/Monthly charts fill the viewport.
 	startIdx := 0
-	if len(values) > maxBars {
-		startIdx = len(values) - maxBars
+	if len(values) > plotW {
+		startIdx = len(values) - plotW
 	}
 	visLabels := labels[startIdx:]
 	visVals := values[startIdx:]
+	n := len(visVals)
+
+	barGap := 0
+	if n > 1 && n*2-1 <= plotW {
+		barGap = 1
+	}
+	if n > 1 && n <= 12 && n*5 <= plotW {
+		barGap = 2
+	}
+	var barW int
+	if n == 1 {
+		barW = min(plotW, 12)
+	} else {
+		barW = max((plotW-(n-1)*barGap)/n, 1)
+		if n <= 3 && barW > 12 {
+			barW = 12
+		}
+	}
 
 	maxVal := 0.0
 	for _, v := range visVals {
@@ -461,10 +466,11 @@ func RenderVBarChart(theme tui.Theme, labels []string, values []float64, width, 
 	axisW := barsW
 	if len(visLabels) > 1 {
 		minLabelAxis := len(first) + len(last) + 2
-		if minLabelAxis > axisW && minLabelAxis <= plotW {
+		if minLabelAxis > axisW {
 			axisW = minLabelAxis
 		}
 	}
+	axisW = min(axisW, plotW)
 	xAxis := strings.Repeat(" ", yLabelW+1) + strings.Repeat(axisH, axisW+1)
 	rows = append(rows, theme.Muted.Render(tui.Truncate(xAxis, width)))
 
@@ -487,9 +493,10 @@ func shortPeriodLabel(p string) string {
 }
 
 // RenderCalendarHeatmap renders a 7-row (Mon..Sun) x N-week spend/token heatmap
-// scaled by quartiles of non-zero daily values.
+// scaled by quartiles of non-zero daily values, automatically adapting week
+// count and column width to available data and viewport width.
 func RenderCalendarHeatmap(theme tui.Theme, days []usage.PeriodEntry, now time.Time, width int, isCost bool) []string {
-	if width < 50 {
+	if width < 40 {
 		return nil
 	}
 	if now.IsZero() {
@@ -502,23 +509,46 @@ func RenderCalendarHeatmap(theme tui.Theme, days []usage.PeriodEntry, now time.T
 	offsetFromMon := (int(today.Weekday()) + 6) % 7 // Mon=0 .. Sun=6
 	currentMon := today.AddDate(0, 0, -offsetFromMon)
 
-	maxWeeks := min((width-8)/2, 16)
-	if maxWeeks < 4 {
+	gridW := width - 5 // " Mon " prefix is 5 chars
+	fitWeeks := min(gridW/2, 52)
+	if fitWeeks < 4 {
 		return nil
 	}
-	startMon := currentMon.AddDate(0, 0, -(maxWeeks-1)*7)
 
 	byDate := make(map[string]float64, len(days))
+	var earliest time.Time
 	for _, d := range days {
+		var v float64
 		if isCost {
-			byDate[d.Period] += d.TotalCostUSD
+			v = d.TotalCostUSD
 		} else {
-			byDate[d.Period] += float64(d.TotalTokens)
+			v = float64(d.TotalTokens)
+		}
+		byDate[d.Period] += v
+		if v > 0 {
+			if parsed, err := time.ParseInLocation("2006-01-02", d.Period, time.Local); err == nil && !parsed.After(today) {
+				if earliest.IsZero() || parsed.Before(earliest) {
+					earliest = parsed
+				}
+			}
 		}
 	}
 
+	dataWeeks := 0
+	if !earliest.IsZero() {
+		earliestOffset := (int(earliest.Weekday()) + 6) % 7
+		earliestMon := earliest.AddDate(0, 0, -earliestOffset)
+		dataWeeks = int(math.Round(currentMon.Sub(earliestMon).Hours()/(24*7))) + 1
+	}
+
+	targetWeeks := min(max(dataWeeks, 16), fitWeeks)
+	colW := min(max(gridW/targetWeeks, 2), 6)
+	numWeeks := min(gridW/colW, 52)
+	cellW := colW - 1
+	startMon := currentMon.AddDate(0, 0, -(numWeeks-1)*7)
+
 	var nonZero []float64
-	for w := range maxWeeks {
+	for w := range numWeeks {
 		for dow := range 7 {
 			dt := startMon.AddDate(0, 0, w*7+dow)
 			if dt.After(today) {
@@ -559,11 +589,11 @@ func RenderCalendarHeatmap(theme tui.Theme, days []usage.PeriodEntry, now time.T
 	uniGlyphs := []string{"·", "░", "▒", "▓", "█"}
 	dayNames := []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
 
-	renderCell := func(level int) string {
+	renderCell := func(level, repeat int) string {
 		if theme.NoColor {
-			return asciiGlyphs[level]
+			return strings.Repeat(asciiGlyphs[level], repeat)
 		}
-		g := uniGlyphs[level]
+		g := strings.Repeat(uniGlyphs[level], repeat)
 		switch level {
 		case 0:
 			return theme.Muted.Render(g)
@@ -579,23 +609,23 @@ func RenderCalendarHeatmap(theme tui.Theme, days []usage.PeriodEntry, now time.T
 	}
 
 	out := make([]string, 0, 10)
-	title := fmt.Sprintf("Activity Heatmap (%dw)", maxWeeks)
-	legend := "less " + strings.Join([]string{renderCell(0), renderCell(1), renderCell(2), renderCell(3), renderCell(4)}, "") + " more"
+	title := fmt.Sprintf("Activity Heatmap (%dw)", numWeeks)
+	legend := "less " + strings.Join([]string{renderCell(0, 1), renderCell(1, 1), renderCell(2, 1), renderCell(3, 1), renderCell(4, 1)}, "") + " more"
 	out = append(out, tui.Truncate(theme.Title.Render(title)+"  "+theme.Muted.Render(legend), width))
 
-	// Month header aligned to week columns (2 chars per week column).
-	monthBuf := make([]byte, maxWeeks*2)
+	// Month header aligned to week columns (colW chars per week column).
+	monthBuf := make([]byte, numWeeks*colW)
 	for i := range monthBuf {
 		monthBuf[i] = ' '
 	}
 	var prevMonth time.Month
 	lastLabelEnd := -1
-	for w := range maxWeeks {
+	for w := range numWeeks {
 		mon := startMon.AddDate(0, 0, w*7)
 		m := mon.Month()
-		if m != prevMonth && w*2 >= lastLabelEnd {
+		pos := w * colW
+		if m != prevMonth && pos >= lastLabelEnd {
 			abbr := mon.Format("Jan")
-			pos := w * 2
 			if pos+len(abbr) <= len(monthBuf) {
 				copy(monthBuf[pos:], abbr)
 				lastLabelEnd = pos + len(abbr) + 1
@@ -606,6 +636,8 @@ func RenderCalendarHeatmap(theme tui.Theme, days []usage.PeriodEntry, now time.T
 	monthLine := "     " + strings.TrimRight(string(monthBuf), " ")
 	out = append(out, theme.Muted.Render(tui.Truncate(monthLine, width)))
 
+	emptyPad := strings.Repeat(" ", colW-1)
+	futurePad := strings.Repeat(" ", colW)
 	for dow := range 7 {
 		var row strings.Builder
 		lbl := fmt.Sprintf(" %-3s ", dayNames[dow])
@@ -614,15 +646,20 @@ func RenderCalendarHeatmap(theme tui.Theme, days []usage.PeriodEntry, now time.T
 		} else {
 			row.WriteString(theme.Muted.Render(lbl))
 		}
-		for w := range maxWeeks {
+		for w := range numWeeks {
 			dt := startMon.AddDate(0, 0, w*7+dow)
 			if dt.After(today) {
-				row.WriteString("  ")
+				row.WriteString(futurePad)
 				continue
 			}
-			v := byDate[dt.Format("2006-01-02")]
-			row.WriteString(renderCell(levelFor(v)))
-			row.WriteByte(' ')
+			lvl := levelFor(byDate[dt.Format("2006-01-02")])
+			if lvl == 0 {
+				row.WriteString(renderCell(0, 1))
+				row.WriteString(emptyPad)
+			} else {
+				row.WriteString(renderCell(lvl, cellW))
+				row.WriteByte(' ')
+			}
 		}
 		out = append(out, tui.Truncate(row.String(), width))
 	}

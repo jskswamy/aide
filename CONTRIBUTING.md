@@ -56,6 +56,9 @@ pre-commit install --hook-type pre-push
 | `lint` | `make lint` | Run golangci-lint |
 | `security/gosec` | `make security/gosec` | Run gosec (`SARIF=1` for CI output) with exclusions from `.gosec.yaml` |
 | `security/vuln` | `make security/vuln` | Run govulncheck for known CVEs |
+| `site/serve` | `make site/serve` | Serve the docs site locally with live reload |
+| `site/build` | `make site/build` | Build the static docs site into `site/public` |
+| `site/check` | `make site/check` | Build and validate docs site and internal links |
 | `clean` | `make clean` | Remove build artifacts and coverage output |
 | `devcontainer-build` | `make devcontainer-build` | Build the Linux devcontainer image |
 | `test/linux` | `make test/linux` | Run full test suite inside the Linux devcontainer |

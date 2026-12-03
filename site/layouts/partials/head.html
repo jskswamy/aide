@@ -4,7 +4,7 @@
 {{- /* Link-preview title and description. A guide takes its title from data/docs.yaml. */}}
 {{- $title := site.Title }}
 {{- with .File }}{{ $name := .LogicalName }}{{ range hugo.Data.docs.groups }}{{ range .pages }}{{ if eq .file $name }}{{ $title = printf "%s · %s" .title site.Title }}{{ end }}{{ end }}{{ end }}{{ end }}
-<link rel="icon" type="image/svg+xml" href="{{ "favicon.svg" | relURL }}">
+<link rel="icon" type="image/svg+xml" href="{{ "logo-dark.svg" | relURL }}">
 <meta property="og:title" content="{{ $title }}">
 <meta property="og:description" content="One command. The right agent, credentials and sandbox for every project.">
 {{- /* Sets the theme before first paint: the saved choice, else the system setting. */}}

@@ -159,7 +159,7 @@ site/serve: ## Serve the docs site locally with live reload
 	$(SITE_CMD)hugo server --source site
 
 site/build: ## Build the static docs site into site/public
-	$(SITE_CMD)hugo --source site --minify
+	$(SITE_CMD)hugo --source site --minify --cleanDestinationDir
 
 site/check: site/build ## Build and validate docs site and internal links
 	$(SITE_CMD)./site/check.sh
@@ -167,4 +167,4 @@ site/check: site/build ## Build and validate docs site and internal links
 # ── Utility ───────────────────────────────────────────────────────────────────
 
 clean: ## Remove build artifacts and coverage output
-	rm -rf bin/ coverage.out
+	rm -rf bin/ coverage.out site/public/ site/resources/ site/.hugo_build.lock

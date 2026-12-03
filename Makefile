@@ -1,7 +1,8 @@
 .PHONY: all build install install-dev vet generate lint clean devcontainer-build help \
 	libghostty-vt \
 	test/unit test/race test/coverage test/sandbox test/integration test/linux test/all \
-	security/gosec security/vuln
+	security/gosec security/vuln \
+	site/serve site/build site/check
 
 # Version metadata for `make build` — mirrors .goreleaser.yml so dev binaries
 # report a meaningful version. `make install` instead delegates to goreleaser
@@ -149,6 +150,19 @@ security/gosec: libghostty-vt ## Run gosec scan (SARIF=1 for CI output)
 security/vuln: libghostty-vt ## Run govulncheck for known CVEs
 	@GOBIN=$(GOBIN) go install golang.org/x/vuln/cmd/govulncheck@latest
 	$(CGO_ENV) $(GOBIN)/govulncheck ./...
+
+# ── Site ──────────────────────────────────────────────────────────────────────
+
+SITE_CMD = $(if $(shell command -v hugo 2>/dev/null),,nix develop .\#site --command )
+
+site/serve: ## Serve the docs site locally with live reload
+	$(SITE_CMD)hugo server --source site
+
+site/build: ## Build the static docs site into site/public
+	$(SITE_CMD)hugo --source site --minify
+
+site/check: site/build ## Build and validate docs site and internal links
+	$(SITE_CMD)./site/check.sh
 
 # ── Utility ───────────────────────────────────────────────────────────────────
 

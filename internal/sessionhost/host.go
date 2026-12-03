@@ -774,7 +774,7 @@ func (h *Host) requestRestart(
 	h.stdoutMu.Lock()
 	if h.modalAltScreen {
 		h.modalAltScreen = false
-		_, _ = h.writeStdoutLocked([]byte("\x1b[<u\x1b[?1049l\x1b[<u"))
+		_, _ = h.writeStdoutLocked([]byte("\x1b[<u\x1b[?1049l"))
 	}
 	h.stdoutMu.Unlock()
 	h.modalMu.Unlock()
@@ -1884,7 +1884,7 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 	h.lastHotkeyAction = action
 	plain, _ := h.vt.SnapshotPlain()
 	cols, rows := h.vt.Dimensions()
-	_, _ = h.writeStdoutLocked([]byte("\x1b[>0u\x1b[?1049h\x1b[>0u"))
+	_, _ = h.writeStdoutLocked([]byte("\x1b[?1049h\x1b[0m\x1b[r\x1b[H\x1b[2J\x1b[>0u"))
 	if h.epermNotified.Swap(false) {
 		_, _ = h.writeStdoutLocked([]byte(osc.Format7501Clear("aide-eperm")))
 	}
@@ -1910,6 +1910,7 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 		inspectPtr = &inspCopy
 	}
 
+	outWriter := newModalOutputWriter(h)
 	req := ModalRequest{
 		PlainBackdrop:   plain,
 		Cols:            int(cols),
@@ -1923,7 +1924,7 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 		HomeDir:         h.cfg.HomeDir,
 		RuntimeDir:      h.cfg.RuntimeDir,
 		Input:           input,
-		Output:          &modalOutputWriter{host: h},
+		Output:          outWriter,
 		ResizeCh:        resizeCh,
 		OnStage:         h.Stage,
 		OnDiscard:       h.Discard,
@@ -1944,6 +1945,7 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 		} else {
 			res, err = h.cfg.ModalRunner.Run(modalCtx, req)
 		}
+		_ = outWriter.Flush()
 
 		// If the host is shutting down, exit alt-screen cleanly under modalMu -> stdoutMu
 		// before closing ms.done.
@@ -1955,7 +1957,7 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 			}
 			if h.modalSeq == ms.id && h.modalAltScreen {
 				h.modalAltScreen = false
-				_, _ = h.writeStdoutLocked([]byte("\x1b[<u\x1b[?1049l\x1b[<u"))
+				_, _ = h.writeStdoutLocked([]byte("\x1b[<u\x1b[?1049l"))
 			}
 			h.stdoutMu.Unlock()
 			h.modalMu.Unlock()
@@ -2052,7 +2054,7 @@ func (h *Host) restoreVTFromModalStates(ms *modalSession, allowRestarting bool) 
 	if exiting {
 		if h.modalAltScreen {
 			h.modalAltScreen = false
-			_, _ = h.writeStdoutLocked([]byte("\x1b[<u\x1b[?1049l\x1b[<u"))
+			_, _ = h.writeStdoutLocked([]byte("\x1b[<u\x1b[?1049l"))
 		}
 		h.stdoutMu.Unlock()
 		h.modalMu.Unlock()
@@ -2067,12 +2069,12 @@ func (h *Host) restoreVTFromModalStates(ms *modalSession, allowRestarting bool) 
 	if scr == libghostty.ScreenAlternate {
 		// Outer terminal is already in alternate screen from openModal; never emit
 		// \x1b[?1049l here or it would switch back to and erase the outer primary screen.
-		out.WriteString("\x1b[<u\x1b[r\x1b[0m\x1b[2J\x1b[H")
+		out.WriteString("\x1b[r\x1b[0m\x1b[2J\x1b[H")
 		if !hasAltScreenEnter(vtBytes) {
 			out.WriteString("\x1b[?1049h")
 		}
 	} else {
-		out.WriteString("\x1b[?1049l\x1b[<u\x1b[r\x1b[0m\x1b[2J\x1b[H")
+		out.WriteString("\x1b[?1049l\x1b[r\x1b[0m\x1b[2J\x1b[H")
 	}
 	if len(vtBytes) > 0 {
 		out.Write(vtBytes)
@@ -2463,14 +2465,6 @@ func (h *Host) buildLiveDiagnoseMarkdown(_ context.Context) (string, error) {
 	}
 
 	return diag.Markdown(report), nil
-}
-
-type modalOutputWriter struct {
-	host *Host
-}
-
-func (w *modalOutputWriter) Write(p []byte) (int, error) {
-	return w.host.writeStdout(p)
 }
 
 func hasAltScreenEnter(b []byte) bool {

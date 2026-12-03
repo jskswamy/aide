@@ -481,8 +481,20 @@ func TestMux_RexInstallWireRespectsREXConfigAndRemoves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read REX_CONFIG: %v", err)
 	}
-	if !strings.Contains(string(rawCustom), `require("aide").setup()`) || !strings.Contains(string(rawCustom), userContent) {
-		t.Errorf("REX_CONFIG missing wired setup or user content:\n%s", string(rawCustom))
+	gotCustom := string(rawCustom)
+	for _, want := range []string{
+		userContent,
+		`os.getenv("XDG_CONFIG_HOME")`,
+		`package.path = cfg_home .. "/rex/?.lua;" .. package.path`,
+		`pcall(require, "aide")`,
+		`pcall(aide.setup)`,
+	} {
+		if !strings.Contains(gotCustom, want) {
+			t.Errorf("REX_CONFIG missing %q:\n%s", want, gotCustom)
+		}
+	}
+	if strings.Contains(gotCustom, opts.HomeDir) || strings.Contains(gotCustom, opts.ConfigHome) {
+		t.Errorf("REX_CONFIG must not hardcode user/config paths:\n%s", gotCustom)
 	}
 	rawXDG, err := os.ReadFile(xdgInit)
 	if err != nil || string(rawXDG) != xdgUserContent {
@@ -502,6 +514,166 @@ func TestMux_RexInstallWireRespectsREXConfigAndRemoves(t *testing.T) {
 	if markers := scanAideMarkers(t, customInit, filepath.Join(opts.ConfigHome, "rex")); len(markers) != 0 {
 		t.Errorf("Remove left aide markers behind: %v", markers)
 	}
+}
+
+func TestMux_RexSafeLoader(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default_same_dir_omits_package_path_and_upgrades_legacy_block", func(t *testing.T) {
+		opts, envMap := isolatedOpts(t)
+		delete(envMap, "REX_CONFIG")
+		opts.WireInit = true
+
+		rexDir := filepath.Join(opts.ConfigHome, "rex")
+		if err := os.MkdirAll(rexDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		initLua := filepath.Join(rexDir, "init.lua")
+		legacy := "-- user-keep\n" +
+			luaBeginMarker + "\n" +
+			`package.path = "/Users/example/.config/rex/?.lua" .. ';' .. package.path` + "\n" +
+			`require("aide").setup()` + "\n" +
+			luaEndMarker + "\n"
+		if err := os.WriteFile(initLua, []byte(legacy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := Install(MuxRex, opts)
+		if err != nil {
+			t.Fatalf("Install(rex --wire): %v", err)
+		}
+
+		raw, err := os.ReadFile(initLua)
+		if err != nil {
+			t.Fatalf("read init.lua: %v", err)
+		}
+		got := string(raw)
+		for _, want := range []string{
+			"-- user-keep",
+			"do\n",
+			`local ok, aide = pcall(require, "aide")`,
+			`if ok and type(aide) == "table" and type(aide.setup) == "function" then`,
+			`pcall(aide.setup)`,
+			"\nend\n",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("init.lua missing %q:\n%s", want, got)
+			}
+		}
+		for _, forbidden := range []string{
+			"package.path",
+			opts.HomeDir,
+			opts.ConfigHome,
+			"/Users/example",
+		} {
+			if strings.Contains(got, forbidden) {
+				t.Errorf("default init.lua must not contain %q:\n%s", forbidden, got)
+			}
+		}
+		if strings.Count(got, luaBeginMarker) != 1 || strings.Count(got, luaEndMarker) != 1 {
+			t.Errorf("expected single fenced block after upgrade:\n%s", got)
+		}
+		if strings.Contains(res.Instructions, "package.path") || !strings.Contains(res.Instructions, `pcall(require, "aide")`) {
+			t.Errorf("Instructions out of sync with same-dir loader:\n%s", res.Instructions)
+		}
+	})
+
+	rexBin, err := exec.LookPath("rex")
+	if err != nil {
+		return
+	}
+
+	runRexCheck := func(t *testing.T, opts Options, initPath string) map[string]any {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, rexBin, "config", "check", "--autostart=false", "--json", initPath)
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + opts.HomeDir,
+			"XDG_CONFIG_HOME=" + opts.ConfigHome,
+			"XDG_STATE_HOME=" + filepath.Dir(opts.StateDir),
+			"REX_AUTOSTART=0",
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("rex config check failed: %v\n%s", err, out)
+		}
+		var doc map[string]any
+		if jerr := json.Unmarshal(out, &doc); jerr != nil {
+			t.Fatalf("invalid JSON: %v\n%s", jerr, out)
+		}
+		if diags, ok := doc["diagnostics"].([]any); !ok || len(diags) != 0 {
+			t.Errorf("rex diagnostics = %v, want empty", doc["diagnostics"])
+		}
+		return doc
+	}
+
+	hasAction := func(doc map[string]any, name string) bool {
+		actions, _ := doc["actions"].([]any)
+		for _, a := range actions {
+			if m, ok := a.(map[string]any); ok && m["name"] == name {
+				return true
+			}
+			if s, ok := a.(string); ok && s == name {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("rex_config_check_present_absent_and_broken_aide_lua", func(t *testing.T) {
+		opts, envMap := isolatedOpts(t)
+		delete(envMap, "REX_CONFIG")
+		opts.WireInit = true
+
+		if _, err := Install(MuxRex, opts); err != nil {
+			t.Fatalf("Install(rex --wire): %v", err)
+		}
+		rexDir := filepath.Join(opts.ConfigHome, "rex")
+		initLua := filepath.Join(rexDir, "init.lua")
+		aideLua := filepath.Join(rexDir, "aide.lua")
+
+		// 1. aide.lua present: setup runs and registers aide actions.
+		doc := runRexCheck(t, opts, initLua)
+		if !hasAction(doc, "aide_capabilities") {
+			t.Errorf("expected aide_capabilities action when aide.lua is present; actions=%v", doc["actions"])
+		}
+
+		// 2. aide.lua absent: init.lua loads cleanly with zero diagnostics.
+		if err := os.Remove(aideLua); err != nil {
+			t.Fatal(err)
+		}
+		docAbsent := runRexCheck(t, opts, initLua)
+		if hasAction(docAbsent, "aide_capabilities") {
+			t.Errorf("unexpected aide_capabilities action when aide.lua is absent")
+		}
+
+		// 3. aide.lua with syntax error: init.lua still loads cleanly.
+		if err := os.WriteFile(aideLua, []byte("this is not valid lua (((\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runRexCheck(t, opts, initLua)
+
+		// 4. aide.lua whose setup() throws: init.lua still loads cleanly.
+		if err := os.WriteFile(aideLua, []byte("return { setup = function() error('boom') end }\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runRexCheck(t, opts, initLua)
+	})
+
+	t.Run("rex_config_check_custom_rex_config_dir", func(t *testing.T) {
+		opts, envMap := isolatedOpts(t)
+		opts.WireInit = true
+
+		if _, err := Install(MuxRex, opts); err != nil {
+			t.Fatalf("Install(rex --wire): %v", err)
+		}
+		doc := runRexCheck(t, opts, envMap["REX_CONFIG"])
+		if !hasAction(doc, "aide_capabilities") {
+			t.Errorf("expected aide_capabilities action with custom REX_CONFIG; actions=%v", doc["actions"])
+		}
+	})
 }
 
 func TestMux_RexZeroDefaultBindingsAndLuaOptsOverride(t *testing.T) {

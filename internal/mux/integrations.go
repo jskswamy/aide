@@ -438,18 +438,15 @@ func installRex(ro resolvedOpts) (ActionResult, error) {
 	files := []string{sessionctl.UIBridgeKeyPath(ro.stateDir), luaPath}
 
 	initPath := rexInitPath(ro)
+	block := rexInitLoaderBlock(initPath, luaPath)
 	if ro.wireInit {
-		block := fmt.Sprintf("package.path = %q .. ';' .. package.path\nrequire(\"aide\").setup()",
-			filepath.Join(ro.configHome, "rex", "?.lua"))
 		if err := upsertFencedBlock(initPath, luaBeginMarker, luaEndMarker, block); err != nil {
 			return ActionResult{}, fmt.Errorf("wiring %s: %w", initPath, err)
 		}
 		files = append(files, initPath)
 	}
 
-	instructions := fmt.Sprintf("Add to %s:\n  package.path = %q .. ';' .. package.path\n  require(\"aide\").setup()",
-		initPath,
-		filepath.Join(ro.configHome, "rex", "?.lua"))
+	instructions := fmt.Sprintf("Add to %s:\n  %s", initPath, strings.ReplaceAll(block, "\n", "\n  "))
 
 	return ActionResult{
 		Mux:          MuxRex,
@@ -458,6 +455,42 @@ func installRex(ro resolvedOpts) (ActionResult, error) {
 		Files:        files,
 		Instructions: instructions,
 	}, nil
+}
+
+func sameDir(a, b string) bool {
+	norm := func(p string) string {
+		if abs, err := filepath.Abs(p); err == nil {
+			return filepath.Dir(abs)
+		}
+		return filepath.Dir(filepath.Clean(p))
+	}
+	return norm(a) == norm(b)
+}
+
+func rexInitLoaderBlock(initPath, luaPath string) string {
+	lines := []string{"do"}
+	if !sameDir(initPath, luaPath) {
+		lines = append(lines,
+			`  local cfg_home = os.getenv("XDG_CONFIG_HOME")`,
+			`  if not cfg_home or cfg_home == "" then`,
+			`    local home = os.getenv("HOME")`,
+			`    if home and home ~= "" then`,
+			`      cfg_home = home .. "/.config"`,
+			"    end",
+			"  end",
+			`  if cfg_home and cfg_home ~= "" then`,
+			`    package.path = cfg_home .. "/rex/?.lua;" .. package.path`,
+			"  end",
+		)
+	}
+	lines = append(lines,
+		`  local ok, aide = pcall(require, "aide")`,
+		`  if ok and type(aide) == "table" and type(aide.setup) == "function" then`,
+		"    pcall(aide.setup)",
+		"  end",
+		"end",
+	)
+	return strings.Join(lines, "\n")
 }
 
 func removeRex(ro resolvedOpts) (ActionResult, error) {

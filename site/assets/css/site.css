@@ -41,7 +41,11 @@ a { color: inherit; }
 
 /* Top bar (partials/topbar.html). */
 header.top { position: sticky; top: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; padding: 12px 24px; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); font-family: var(--label); font-size: 13px; }
-header.top .logo { font-family: var(--serif); font-style: italic; font-size: 1.55rem; text-decoration: none; line-height: 1; }
+header.top .logo { display: inline-flex; align-items: center; gap: 8px; font-family: var(--serif); font-style: italic; font-size: 1.55rem; text-decoration: none; line-height: 1; }
+header.top .logo .mark { width: 24px; height: 24px; border-radius: 5px; flex-shrink: 0; }
+header.top .logo .mark-light { display: none; }
+[data-theme="light"] header.top .logo .mark-dark { display: none; }
+[data-theme="light"] header.top .logo .mark-light { display: block; }
 header.top .tag { color: var(--muted); margin-right: auto; }
 header.top a { text-decoration: none; color: var(--muted); }
 header.top a:hover, header.top a.on { color: var(--ink); }

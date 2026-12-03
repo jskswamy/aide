@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/static/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="site/static/logo-light.svg">
+    <img alt="aide logo" src="site/static/logo-dark.svg" width="96" height="96">
+  </picture>
+</p>
+
 # aide
 
 [![CI](https://github.com/jskswamy/aide/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/jskswamy/aide/actions/workflows/checks.yml)

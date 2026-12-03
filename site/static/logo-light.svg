@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="aide logo">
+  <rect width="512" height="512" rx="96" fill="#f5f2ea"/>
+  <path d="M 436 334 V 380 A 56 56 0 0 1 380 436 H 132 A 56 56 0 0 1 76 380 V 132 A 56 56 0 0 1 132 76 H 380 A 56 56 0 0 1 436 132 V 178" fill="none" stroke="#0969da" stroke-width="34" stroke-linecap="butt"/>
+  <rect x="419" y="198" width="34" height="116" fill="#2da44e"/>
+  <path d="M 142 194 L 208 256 L 142 318" fill="none" stroke="#1b1e23" stroke-width="30" stroke-linecap="butt" stroke-linejoin="miter"/>
+  <path fill="#1b1e23" fill-rule="evenodd" d="M 252 208 C 266 184, 290 174, 316 174 C 352 174, 372 196, 372 232 V 332 H 340 V 312 C 328 328, 310 336, 288 336 C 258 336, 240 318, 240 290 C 240 260, 262 242, 302 240 L 338 238 V 230 C 338 210, 327 200, 310 200 C 293 200, 282 208, 274 222 Z M 338 262 L 306 264 C 283 266, 273 275, 273 289 C 273 303, 283 311, 298 311 C 321 311, 338 297, 338 276 Z"/>
+</svg>

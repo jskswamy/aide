@@ -19,6 +19,7 @@ import (
 	"github.com/jskswamy/aide/internal/consent"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/display"
+	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
@@ -163,12 +164,15 @@ func initCmd() *cobra.Command {
 				}
 				if len(backedUp) > 0 {
 					fmt.Fprintf(out, "\nBacked up %d config file(s) to %s\n", len(backedUp), backupDir)
-					fmt.Fprintf(out, "To restore (preserves secrets/ and *.bak files): rm -f %q %q %q %q && cp -R %q %q\n",
+					rmCmd := doctor.ShellJoin([]string{
+						"rm", "-f",
 						filepath.Join(configDir, "config.yaml"),
 						filepath.Join(configDir, "sandbox.yaml"),
 						filepath.Join(configDir, "provisioning.yaml"),
 						filepath.Join(configDir, "profiles", "default.yaml"),
-						backupDir+"/.", configDir+"/")
+					})
+					cpCmd := doctor.ShellJoin([]string{"cp", "-R", backupDir + "/.", configDir + "/"})
+					fmt.Fprintf(out, "To restore (preserves secrets/ and *.bak files): %s && %s\n", rmCmd, cpCmd)
 				}
 			}
 

@@ -1,0 +1,208 @@
+package usage
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jskswamy/aide/internal/config"
+)
+
+func TestEnrichSessions_ClaudePiCodexAndSecurityGuards(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	claudeDir := filepath.Join(tmp, "claude")
+	piDir := filepath.Join(tmp, "pi", "sessions")
+	codexDir := filepath.Join(tmp, "codex")
+
+	// 1. Claude: sessions-index.json + JSONL fallback + symlink rejected.
+	claudeProj := filepath.Join(claudeDir, "projects", "-Users-dev-aide")
+	if err := os.MkdirAll(claudeProj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	indexJSON := `{"entries":[{"sessionId":"claude-idx-1","projectPath":"/Users/dev/aide","customTitle":"  \u001b[31mFix\u001b[0m\n  sandbox\tguard  "}]}`
+	if err := os.WriteFile(filepath.Join(claudeProj, "sessions-index.json"), []byte(indexJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeJSONL := strings.Join([]string{
+		`{"type":"mode","cwd":"/Users/dev/nixos-config"}`,
+		`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Update flake inputs for macOS"}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(claudeProj, "claude-jsonl-2.jsonl"), []byte(claudeJSONL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink file must be ignored.
+	outsideFile := filepath.Join(tmp, "outside.jsonl")
+	if err := os.WriteFile(outsideFile, []byte(`{"type":"mode","cwd":"/etc/secret","customTitle":"LEAK"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(claudeProj, "claude-sym-3.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Pi: session header + session_info name, and second session falling back to user message.
+	piProj := filepath.Join(piDir, "--Users-dev-aide--")
+	if err := os.MkdirAll(piProj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	piNamed := strings.Join([]string{
+		`{"type":"session","cwd":"/Users/dev/aide"}`,
+		`{"type":"session_info","name":"Audit usage cache"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(piProj, "2026-12-03T10-00-00_pi-named-1.jsonl"), []byte(piNamed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	piFallback := strings.Join([]string{
+		`{"type":"session","cwd":"/Users/dev/skills"}`,
+		`{"type":"message","message":{"role":"user","content":"Refactor commit validator"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(piProj, "2026-12-03T11-00-00_pi-msg-2.jsonl"), []byte(piFallback), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Codex: YYYY/MM/DD/rollout-...-<id>.jsonl.
+	codexDay := filepath.Join(codexDir, "sessions", "2026", "12", "03")
+	if err := os.MkdirAll(codexDay, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	codexJSONL := strings.Join([]string{
+		`{"type":"session_meta","payload":{"cwd":"/Users/dev/vanguard"}}`,
+		`{"type":"event_msg","payload":{"type":"user_message","message":"Add telemetry metrics"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(codexDay, "rollout-2026-12-03-codex-1.jsonl"), []byte(codexJSONL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions := []Session{
+		{SessionID: "claude-idx-1", Agent: "claude"},
+		{SessionID: "claude-jsonl-2", Agent: "claude"},
+		{SessionID: "claude-sym-3", Agent: "claude"},
+		{SessionID: "../escape", Agent: "claude"},
+		{SessionID: "pi-named-1", Agent: "pi"},
+		{SessionID: "pi-msg-2", Agent: "pi"},
+		{SessionID: "codex-1", Agent: "codex"},
+		{SessionID: "agy-1", Agent: "antigravity"},
+	}
+
+	enrichSessions(sessions, sessionMetaDirs{
+		claudeDirs:     []string{claudeDir},
+		piSessionsDirs: []string{piDir},
+		codexDirs:      []string{codexDir},
+	})
+
+	if sessions[0].Project != "/Users/dev/aide" || sessions[0].Title != "Fix sandbox guard" {
+		t.Errorf("claude-idx-1 = (%q, %q), want (/Users/dev/aide, Fix sandbox guard)", sessions[0].Project, sessions[0].Title)
+	}
+	if sessions[1].Project != "/Users/dev/nixos-config" || sessions[1].Title != "Update flake inputs for macOS" {
+		t.Errorf("claude-jsonl-2 = (%q, %q)", sessions[1].Project, sessions[1].Title)
+	}
+	if sessions[2].Project != "" || sessions[2].Title != "" {
+		t.Errorf("symlink session must not be enriched, got (%q, %q)", sessions[2].Project, sessions[2].Title)
+	}
+	if sessions[3].Project != "" || sessions[3].Title != "" {
+		t.Errorf("invalid session ID must not be enriched, got (%q, %q)", sessions[3].Project, sessions[3].Title)
+	}
+	if sessions[4].Project != "/Users/dev/aide" || sessions[4].Title != "Audit usage cache" {
+		t.Errorf("pi-named-1 = (%q, %q)", sessions[4].Project, sessions[4].Title)
+	}
+	if sessions[5].Project != "/Users/dev/skills" || sessions[5].Title != "Refactor commit validator" {
+		t.Errorf("pi-msg-2 = (%q, %q)", sessions[5].Project, sessions[5].Title)
+	}
+	if sessions[6].Project != "/Users/dev/vanguard" || sessions[6].Title != "Add telemetry metrics" {
+		t.Errorf("codex-1 = (%q, %q)", sessions[6].Project, sessions[6].Title)
+	}
+	if sessions[7].Project != "" || sessions[7].Title != "" {
+		t.Errorf("antigravity session should remain empty for fallback, got (%q, %q)", sessions[7].Project, sessions[7].Title)
+	}
+}
+
+func TestResolveSessionMetaDirs_ProfileIsolationVsScopeAll(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	for _, rel := range []string{".claude", ".codex", ".pi/agent/sessions", "work-claude"} {
+		if err := os.MkdirAll(filepath.Join(home, rel), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// ScopeProfile must read strictly from scopeEnv (never fall back to global ~/.codex or ~/.pi).
+	profDirs := resolveSessionMetaDirs(nil, Scope{Kind: ScopeProfile, Profile: "work"}, []string{
+		"CLAUDE_CONFIG_DIR=" + filepath.Join(home, "work-claude"),
+		"CODEX_HOME=/dev/null/aide-unscoped",
+	}, home)
+	if len(profDirs.claudeDirs) != 1 || profDirs.claudeDirs[0] != filepath.Join(home, "work-claude") {
+		t.Errorf("ScopeProfile claudeDirs = %v", profDirs.claudeDirs)
+	}
+	if len(profDirs.codexDirs) != 0 || len(profDirs.piSessionsDirs) != 0 {
+		t.Errorf("ScopeProfile leaked global dirs: codex=%v pi=%v", profDirs.codexDirs, profDirs.piSessionsDirs)
+	}
+
+	// ScopeAll with cfg == nil falls back to default home dirs for Claude, Codex, and Pi.
+	allDirs := resolveSessionMetaDirs(nil, Scope{Kind: ScopeAll}, nil, home)
+	if len(allDirs.claudeDirs) != 1 || len(allDirs.codexDirs) != 1 || len(allDirs.piSessionsDirs) != 1 {
+		t.Errorf("ScopeAll default-home fallback incomplete: %+v", allDirs)
+	}
+
+	// ScopeAll with configured profiles collects Pi session dirs from cfg.Contexts.
+	cfg := &config.Config{
+		Contexts: map[string]config.Context{
+			"default": {},
+		},
+	}
+	cfgAll := resolveSessionMetaDirs(cfg, Scope{Kind: ScopeAll}, nil, home)
+	if len(cfgAll.piSessionsDirs) != 1 || cfgAll.piSessionsDirs[0] != filepath.Join(home, ".pi", "agent", "sessions") {
+		t.Errorf("ScopeAll cfg Pi dirs = %v", cfgAll.piSessionsDirs)
+	}
+}
+
+func TestCacheSchemaV2_InvalidatesV1SnapshotAndParsesMetadataTitle(t *testing.T) {
+	t.Parallel()
+
+	if CacheSchemaVersion != 2 {
+		t.Fatalf("CacheSchemaVersion = %d, want 2", CacheSchemaVersion)
+	}
+
+	cacheDir := t.TempDir()
+	scope := Scope{Kind: ScopeAll}
+	fp := "sha256:test"
+	v1 := CachedSnapshot{
+		SchemaVersion:     1,
+		Scope:             scope,
+		ConfigFingerprint: fp,
+		UpdatedAt:         time.Now().UTC(),
+	}
+	raw, err := json.Marshal(v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapPath := SnapshotPath(cacheDir, scope)
+	if err := os.MkdirAll(filepath.Dir(snapPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(snapPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, _, err := ReadSnapshot(cacheDir, scope, fp)
+	if err != nil {
+		t.Fatalf("ReadSnapshot error: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("expected v1 snapshot to be invalidated under schema v2, got %+v", got)
+	}
+
+	// ParseCCUsageUnifiedJSON extracts optional metadata title.
+	unified := `{"daily":[],"session":[{"period":"s1","agent":"claude","totalCost":1.5,"totalTokens":1000,"metadata":{"project":"/repo/app","title":"  Fix\nauth  "}}]}`
+	rep, err := ParseCCUsageUnifiedJSON([]byte(unified), scope)
+	if err != nil {
+		t.Fatalf("ParseCCUsageUnifiedJSON: %v", err)
+	}
+	if len(rep.Sessions) != 1 || rep.Sessions[0].Title != "Fix auth" || rep.Sessions[0].Project != "/repo/app" {
+		t.Fatalf("unexpected parsed session: %+v", rep.Sessions)
+	}
+}

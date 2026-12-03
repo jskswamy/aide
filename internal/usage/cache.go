@@ -18,7 +18,7 @@ import (
 
 const (
 	// CacheSchemaVersion is the on-disk snapshot format version.
-	CacheSchemaVersion = 1
+	CacheSchemaVersion = 2
 
 	cacheDirName     = "usage"
 	snapshotsDirName = "snapshots"

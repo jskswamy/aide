@@ -99,6 +99,7 @@ type Session struct {
 	SessionID       string       `json:"session_id"`
 	Agent           string       `json:"agent,omitempty"`
 	Project         string       `json:"project,omitempty"`
+	Title           string       `json:"title,omitempty"`
 	LastActivity    string       `json:"last_activity,omitempty"`
 	Models          []string     `json:"models,omitempty"`
 	InputTokens     int64        `json:"input_tokens"`
@@ -449,6 +450,8 @@ func FetchLiveReport(ctx context.Context, opts FetchOptions) (Report, error) {
 			parsed.ActiveBlock = active
 		}
 	}
+
+	enrichSessions(parsed.Sessions, resolveSessionMetaDirs(cfg, scope, scopeEnv, homeDir))
 
 	parsed.Warnings = append(warnings, parsed.Warnings...)
 	return parsed, nil
@@ -844,7 +847,7 @@ func parseSessionRows(rows []ccusageSessionRowJSON) []Session {
 		}
 		models := extractRowModels(s.Models, s.ModelsUsed, s.ModelBreakdowns)
 		lastAct := s.LastActivity
-		var project string
+		var project, title string
 		if s.Metadata != nil {
 			if lastAct == "" {
 				if v, ok := s.Metadata["lastActivity"].(string); ok {
@@ -857,6 +860,14 @@ func parseSessionRows(rows []ccusageSessionRowJSON) []Session {
 				project = v
 			} else if v, ok := s.Metadata["projectPath"].(string); ok {
 				project = v
+			}
+			for _, key := range []string{"title", "name", "summary"} {
+				if v, ok := s.Metadata[key].(string); ok {
+					if clean := sanitizeSessionTitle(v); clean != "" {
+						title = clean
+						break
+					}
+				}
 			}
 		}
 		var mbOut []ModelSlice
@@ -889,6 +900,7 @@ func parseSessionRows(rows []ccusageSessionRowJSON) []Session {
 			SessionID:       id,
 			Agent:           s.Agent,
 			Project:         project,
+			Title:           title,
 			LastActivity:    lastAct,
 			Models:          models,
 			InputTokens:     s.InputTokens,

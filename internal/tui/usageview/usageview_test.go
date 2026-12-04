@@ -1367,4 +1367,47 @@ func TestGroupedSessions_FoldersTitlesFallbackSortAndFilter(t *testing.T) {
 	if !strings.Contains(expanded, "Folder: /Users/dev/nixos-config") || !strings.Contains(expanded, "Session ID: 33333333-aaaa-bbbb-cccc-333333333333") {
 		t.Errorf("expected expanded Folder and raw Session ID:\n%s", expanded)
 	}
+
+	// 5. Wide CJK titles pad by terminal display width so COST, TOKENS, and LAST ACTIVITY stay visible.
+	wideRep := usage.Report{
+		Scope: usage.Scope{Kind: usage.ScopeAll},
+		Sessions: []usage.Session{
+			{
+				SessionID:    "wide-cjk-1",
+				Agent:        "claude",
+				Project:      "/Users/dev/aide",
+				Title:        strings.Repeat("汉", 27), // 27 runes = 54 terminal columns
+				LastActivity: "2026-12-03T12:00:00Z",
+				TotalCostUSD: 42.50,
+				TotalTokens:  8_400_000,
+			},
+		},
+	}
+	wm := New(Config{
+		Mode:            ModeStandalone,
+		Theme:           th,
+		HomeDir:         home,
+		InitialScope:    usage.Scope{Kind: usage.ScopeAll},
+		RefreshInterval: 5 * time.Minute,
+		Now:             func() time.Time { return now },
+		LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+			return usage.CacheResult{
+				State: usage.CacheFresh,
+				Snapshot: &usage.CachedSnapshot{
+					SchemaVersion: usage.CacheSchemaVersion,
+					Scope:         scope,
+					UpdatedAt:     now,
+					Report:        wideRep,
+				},
+			}
+		},
+	})
+	wm, _ = wm.Update(wm.Init()())
+	wm, _ = wm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	wideView := wm.View(110, 20)
+	for _, want := range []string{"$42.50", "8.4M", "2026-12-03"} {
+		if !strings.Contains(wideView, want) {
+			t.Errorf("wide CJK title hid column %q at 110 cols:\n%s", want, wideView)
+		}
+	}
 }

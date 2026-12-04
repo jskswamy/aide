@@ -451,7 +451,7 @@ func FetchLiveReport(ctx context.Context, opts FetchOptions) (Report, error) {
 		}
 	}
 
-	enrichSessions(parsed.Sessions, resolveSessionMetaDirs(cfg, scope, scopeEnv, homeDir))
+	enrichSessions(ctx, parsed.Sessions, resolveSessionMetaDirs(cfg, scope, scopeEnv, homeDir))
 
 	parsed.Warnings = append(warnings, parsed.Warnings...)
 	return parsed, nil

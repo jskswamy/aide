@@ -785,11 +785,14 @@ func (m Model) renderSessions(maxW int) []string {
 			if idx == m.sessionCursor {
 				prefix = "  > "
 			}
-			row := fmt.Sprintf("%s%-*s  %-11s  %9s  %7s  %s",
+			disp := tui.Truncate(sessionDisplayName(s), nameW)
+			dispCol := disp + strings.Repeat(" ", max(nameW-lipgloss.Width(disp), 0))
+			agent := tui.Truncate(s.Agent, 11)
+			agentCol := agent + strings.Repeat(" ", max(11-lipgloss.Width(agent), 0))
+			row := fmt.Sprintf("%s%s  %s  %9s  %7s  %s",
 				prefix,
-				nameW,
-				tui.Truncate(sessionDisplayName(s), nameW),
-				tui.Truncate(s.Agent, 11),
+				dispCol,
+				agentCol,
 				FormatUSD(s.TotalCostUSD),
 				CompactTokens(s.TotalTokens),
 				formatActivityTime(s.LastActivity, compactTime),

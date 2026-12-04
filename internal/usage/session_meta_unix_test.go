@@ -3,6 +3,7 @@
 package usage
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -28,7 +29,7 @@ func TestEnrichSessions_RejectsFIFONonBlocking(t *testing.T) {
 	sessions := []Session{
 		{SessionID: "fifo-1", Agent: "claude"},
 	}
-	enrichSessions(sessions, sessionMetaDirs{
+	enrichSessions(context.Background(), sessions, sessionMetaDirs{
 		claudeDirs: []string{fifoClaude},
 	})
 

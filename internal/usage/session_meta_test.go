@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -88,7 +89,7 @@ func TestEnrichSessions_ClaudePiCodexAndSecurityGuards(t *testing.T) {
 		{SessionID: "agy-1", Agent: "antigravity"},
 	}
 
-	enrichSessions(sessions, sessionMetaDirs{
+	enrichSessions(context.Background(), sessions, sessionMetaDirs{
 		claudeDirs:     []string{claudeDir},
 		piSessionsDirs: []string{piDir},
 		codexDirs:      []string{codexDir},
@@ -242,7 +243,7 @@ func TestEnrichSessions_RejectsSymlinkSubrootAndSanitizesProject(t *testing.T) {
 		{SessionID: "escaped-1", Agent: "claude"},
 		{SessionID: "ansi-1", Agent: "claude"},
 	}
-	enrichSessions(sessions, sessionMetaDirs{
+	enrichSessions(context.Background(), sessions, sessionMetaDirs{
 		claudeDirs: []string{symClaude, cleanClaude},
 	})
 
@@ -251,5 +252,14 @@ func TestEnrichSessions_RejectsSymlinkSubrootAndSanitizesProject(t *testing.T) {
 	}
 	if sessions[1].Project != "/Users/dev/my repospoof" || strings.ContainsAny(sessions[1].Project, "\x1b\n\r\x07") {
 		t.Errorf("expected sanitized Project preserving space without ANSI/newlines, got %q", sessions[1].Project)
+	}
+
+	// 3. Cancelled context returns immediately without enriching.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cancelledSess := []Session{{SessionID: "ansi-1", Agent: "claude"}}
+	enrichSessions(cancelledCtx, cancelledSess, sessionMetaDirs{claudeDirs: []string{cleanClaude}})
+	if cancelledSess[0].Project != "" || cancelledSess[0].Title != "" {
+		t.Errorf("cancelled context must skip enrichment: got (%q, %q)", cancelledSess[0].Project, cancelledSess[0].Title)
 	}
 }

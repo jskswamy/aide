@@ -466,7 +466,8 @@ func TestMux_RexInstallWireRespectsREXConfigAndRemoves(t *testing.T) {
 		userContent,
 		`os.getenv("XDG_CONFIG_HOME")`,
 		`cfg_home:sub(1, 1) ~= "/"`,
-		`loadfile(cfg_home .. "/rex/aide.lua")`,
+		`cfg_home .. "/rex"`,
+		`loadfile(dir .. "/aide.lua")`,
 		`pcall(aide.setup)`,
 	} {
 		if !strings.Contains(gotCustom, want) {
@@ -565,7 +566,8 @@ func TestMux_RexSafeLoader(t *testing.T) {
 		for _, want := range []string{
 			"-- user-keep",
 			"do\n",
-			`loadfile(cfg_home .. "/rex/aide.lua")`,
+			`cfg_home .. "/rex"`,
+			`loadfile(dir .. "/aide.lua")`,
 			`if type(chunk) == "function" then`,
 			`local ok, aide = pcall(chunk)`,
 			`if ok and type(aide) == "table" and type(aide.setup) == "function" then`,
@@ -590,8 +592,13 @@ func TestMux_RexSafeLoader(t *testing.T) {
 		if strings.Count(got, luaBeginMarker) != 1 || strings.Count(got, luaEndMarker) != 1 {
 			t.Errorf("expected single fenced block after upgrade:\n%s", got)
 		}
-		if strings.Contains(res.Instructions, "package.path") || !strings.Contains(res.Instructions, `loadfile(cfg_home .. "/rex/aide.lua")`) {
-			t.Errorf("Instructions out of sync with loadfile loader:\n%s", res.Instructions)
+		for _, want := range []string{luaBeginMarker, `loadfile(dir .. "/aide.lua")`, luaEndMarker} {
+			if !strings.Contains(res.Instructions, want) {
+				t.Errorf("Instructions missing %q:\n%s", want, res.Instructions)
+			}
+		}
+		if strings.Contains(res.Instructions, "package.path") {
+			t.Errorf("Instructions must not contain package.path:\n%s", res.Instructions)
 		}
 	})
 

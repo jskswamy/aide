@@ -438,7 +438,7 @@ func installRex(ro resolvedOpts) (ActionResult, error) {
 	files := []string{sessionctl.UIBridgeKeyPath(ro.stateDir), luaPath}
 
 	initPath := rexInitPath(ro)
-	block := rexInitLoaderBlock()
+	block := luaSafeLoaderBlock("", "rex", "setup", "")
 	if ro.wireInit {
 		if err := upsertFencedBlock(initPath, luaBeginMarker, luaEndMarker, block); err != nil {
 			return ActionResult{}, fmt.Errorf("wiring %s: %w", initPath, err)
@@ -446,7 +446,8 @@ func installRex(ro resolvedOpts) (ActionResult, error) {
 		files = append(files, initPath)
 	}
 
-	instructions := fmt.Sprintf("Add to %s:\n  %s", initPath, strings.ReplaceAll(block, "\n", "\n  "))
+	fenced := luaBeginMarker + "\n" + block + "\n" + luaEndMarker
+	instructions := fmt.Sprintf("Add to %s:\n  %s", initPath, strings.ReplaceAll(fenced, "\n", "\n  "))
 
 	return ActionResult{
 		Mux:          MuxRex,
@@ -457,29 +458,52 @@ func installRex(ro resolvedOpts) (ActionResult, error) {
 	}, nil
 }
 
-func rexInitLoaderBlock() string {
-	return strings.Join([]string{
-		"do",
-		`  local cfg_home = os.getenv("XDG_CONFIG_HOME")`,
-		`  if type(cfg_home) ~= "string" or cfg_home:sub(1, 1) ~= "/" then`,
-		`    local home = os.getenv("HOME")`,
-		`    if type(home) == "string" and home:sub(1, 1) == "/" then`,
-		`      cfg_home = home .. "/.config"`,
-		"    else",
-		"      cfg_home = nil",
-		"    end",
-		"  end",
-		"  if cfg_home then",
-		`    local chunk = loadfile(cfg_home .. "/rex/aide.lua")`,
+func luaSafeLoaderBlock(envDirVar, subdir, fnName, callArgs string) string {
+	lines := []string{"do"}
+	indent := "  "
+	if envDirVar != "" {
+		lines = append(lines,
+			fmt.Sprintf(`  local dir = os.getenv(%q)`, envDirVar),
+			`  if type(dir) ~= "string" or dir:sub(1, 1) ~= "/" then`,
+		)
+		indent = "    "
+	}
+	lines = append(lines,
+		indent+`local cfg_home = os.getenv("XDG_CONFIG_HOME")`,
+		indent+`if type(cfg_home) ~= "string" or cfg_home:sub(1, 1) ~= "/" then`,
+		indent+`  local home = os.getenv("HOME")`,
+		indent+`  if type(home) == "string" and home:sub(1, 1) == "/" then`,
+		indent+`    cfg_home = home .. "/.config"`,
+		indent+`  else`,
+		indent+`    cfg_home = nil`,
+		indent+`  end`,
+		indent+`end`,
+	)
+	if envDirVar != "" {
+		lines = append(lines,
+			fmt.Sprintf(`    dir = cfg_home and (cfg_home .. "/%s") or nil`, subdir),
+			"  end",
+		)
+	} else {
+		lines = append(lines, fmt.Sprintf(`  local dir = cfg_home and (cfg_home .. "/%s") or nil`, subdir))
+	}
+	pcallExpr := fmt.Sprintf("pcall(aide.%s)", fnName)
+	if callArgs != "" {
+		pcallExpr = fmt.Sprintf("pcall(aide.%s, %s)", fnName, callArgs)
+	}
+	lines = append(lines,
+		"  if dir then",
+		`    local chunk = loadfile(dir .. "/aide.lua")`,
 		`    if type(chunk) == "function" then`,
 		"      local ok, aide = pcall(chunk)",
-		`      if ok and type(aide) == "table" and type(aide.setup) == "function" then`,
-		"        pcall(aide.setup)",
+		fmt.Sprintf(`      if ok and type(aide) == "table" and type(aide.%s) == "function" then`, fnName),
+		"        "+pcallExpr,
 		"      end",
 		"    end",
 		"  end",
 		"end",
-	}, "\n")
+	)
+	return strings.Join(lines, "\n")
 }
 
 func removeRex(ro resolvedOpts) (ActionResult, error) {
@@ -871,7 +895,7 @@ func installWezterm(ro resolvedOpts) (ActionResult, error) {
 	if err := writeMuxFile(luaPath, weztermAideLua(ordered)); err != nil {
 		return ActionResult{}, fmt.Errorf("writing %s: %w", luaPath, err)
 	}
-	snippet := weztermInitLoaderBlock()
+	snippet := luaBeginMarker + "\n" + luaSafeLoaderBlock("WEZTERM_CONFIG_DIR", "wezterm", "apply_to_config", "config") + "\n" + luaEndMarker
 	summary := fmt.Sprintf("Module written to %s (zero default keybindings; configure mux.wezterm.keys to bind shortcuts)", luaPath)
 	if len(ordered) > 0 {
 		summary = fmt.Sprintf("Module written to %s (%d binding(s) configured)", luaPath, len(ordered))
@@ -885,37 +909,6 @@ func installWezterm(ro resolvedOpts) (ActionResult, error) {
 		Files:        []string{luaPath},
 		Instructions: instructions,
 	}, nil
-}
-
-func weztermInitLoaderBlock() string {
-	return strings.Join([]string{
-		luaBeginMarker,
-		"do",
-		`  local dir = os.getenv("WEZTERM_CONFIG_DIR")`,
-		`  if type(dir) ~= "string" or dir:sub(1, 1) ~= "/" then`,
-		`    local cfg_home = os.getenv("XDG_CONFIG_HOME")`,
-		`    if type(cfg_home) ~= "string" or cfg_home:sub(1, 1) ~= "/" then`,
-		`      local home = os.getenv("HOME")`,
-		`      if type(home) == "string" and home:sub(1, 1) == "/" then`,
-		`        cfg_home = home .. "/.config"`,
-		"      else",
-		"        cfg_home = nil",
-		"      end",
-		"    end",
-		`    dir = cfg_home and (cfg_home .. "/wezterm") or nil`,
-		"  end",
-		"  if dir then",
-		`    local chunk = loadfile(dir .. "/aide.lua")`,
-		`    if type(chunk) == "function" then`,
-		"      local ok, aide = pcall(chunk)",
-		`      if ok and type(aide) == "table" and type(aide.apply_to_config) == "function" then`,
-		"        pcall(aide.apply_to_config, config)",
-		"      end",
-		"    end",
-		"  end",
-		"end",
-		luaEndMarker,
-	}, "\n")
 }
 
 func removeWezterm(ro resolvedOpts) (ActionResult, error) {

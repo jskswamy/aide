@@ -373,17 +373,18 @@ default_profile: work
 	}
 
 	// Wait for the initial modal view to render before sending Ctrl+O.
-	waitOutput(0, "Esc", 4*time.Second)
+	waitOutput(0, "Esc:close", 4*time.Second)
 	snapBeforeCtrlO := len(out.String())
 	_, _ = inW.Write([]byte{0x0F})
 
 	waitOutput(snapBeforeCtrlO, "Profiles & Match Rules", 4*time.Second)
 
-	// Quit embedded dashboard with 'q'; wait for modal to re-render before sending Esc,
+	// Quit embedded dashboard with 'q'; wait for modal to re-render ("Esc:close"
+	// only appears in the modal footer, whereas the dashboard prints "q/Esc/Ctrl+C:back to modal"),
 	// and verify the embedded dashboard did NOT emit alt-screen exit sequence.
 	snapBeforeQ := len(out.String())
 	_, _ = inW.Write([]byte("q"))
-	afterQ := waitOutput(snapBeforeQ, "Esc", 4*time.Second)
+	afterQ := waitOutput(snapBeforeQ, "Esc:close", 4*time.Second)
 	if strings.Contains(afterQ, "\x1b[?1049l") {
 		t.Fatalf("embedded dashboard emitted \\x1b[?1049l on q:\n%q", afterQ)
 	}
@@ -397,7 +398,7 @@ default_profile: work
 			t.Fatalf("runner.Run: %v", err)
 		}
 	case <-time.After(4 * time.Second):
-		t.Fatal("timed out waiting for modal exit after Ctrl+O -> q -> Esc")
+		t.Fatalf("timed out waiting for modal exit after Ctrl+O -> q -> Esc\nafterQ=%q\nfullTail=%q", afterQ, out.String()[snapBeforeQ:])
 	}
 	res := <-done
 	if res.Outcome != sessionhost.ModalOutcomeClose {

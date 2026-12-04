@@ -113,11 +113,11 @@ func Run(ctx context.Context, req Request) (Result, error) {
 						_, _ = io.WriteString(req.Output, "\x1b[0m\x1b[r\x1b[H\x1b[2J")
 					}
 					derr := req.Deps.OpenDashboard(dashCtx)
+					dashCancel()
+					cleanDashInput()
 					if req.Output != nil {
 						_, _ = io.WriteString(req.Output, "\x1b[0m\x1b[r\x1b[H\x1b[2J")
 					}
-					dashCancel()
-					cleanDashInput()
 					if derr != nil {
 						m.infoMsg = "Dashboard error: " + derr.Error()
 					} else if req.Deps.ReloadState != nil {

@@ -353,26 +353,37 @@ default_profile: work
 		done <- res
 	}()
 
-	// Trigger Ctrl+O to open the default embedded dashboard.
-	time.Sleep(80 * time.Millisecond)
+	waitOutput := func(offset int, substr string, timeout time.Duration) string {
+		t.Helper()
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			cur := out.String()
+			if len(cur) > offset && strings.Contains(stripLauncherANSI(cur[offset:]), substr) {
+				return cur[offset:]
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cur := out.String()
+		slice := ""
+		if len(cur) > offset {
+			slice = cur[offset:]
+		}
+		t.Fatalf("timed out waiting for %q in output:\n%s", substr, slice)
+		return ""
+	}
+
+	// Wait for the initial modal view to render before sending Ctrl+O.
+	waitOutput(0, "Esc", 4*time.Second)
+	snapBeforeCtrlO := len(out.String())
 	_, _ = inW.Write([]byte{0x0F})
 
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		if strings.Contains(stripLauncherANSI(out.String()), "Profiles & Match Rules") {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if !strings.Contains(stripLauncherANSI(out.String()), "Profiles & Match Rules") {
-		t.Fatalf("default dashboard did not render on Ctrl+O:\n%s", out.String())
-	}
+	waitOutput(snapBeforeCtrlO, "Profiles & Match Rules", 4*time.Second)
 
-	// Quit embedded dashboard with 'q'; must NOT emit alt-screen exit sequence.
+	// Quit embedded dashboard with 'q'; wait for modal to re-render before sending Esc,
+	// and verify the embedded dashboard did NOT emit alt-screen exit sequence.
 	snapBeforeQ := len(out.String())
 	_, _ = inW.Write([]byte("q"))
-	time.Sleep(150 * time.Millisecond)
-	afterQ := out.String()[snapBeforeQ:]
+	afterQ := waitOutput(snapBeforeQ, "Esc", 4*time.Second)
 	if strings.Contains(afterQ, "\x1b[?1049l") {
 		t.Fatalf("embedded dashboard emitted \\x1b[?1049l on q:\n%q", afterQ)
 	}

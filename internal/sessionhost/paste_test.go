@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -744,15 +745,37 @@ func TestPasteFilter_SliceB_KittyModalOpenAndCrossChunkEsc(t *testing.T) {
 				t.Fatalf("usePrefix=%v cross-chunk Esc+a = (%q, %v), want \"\\x1b[27ua\"", usePrefix, emit2, act2)
 			}
 
-			// Timed-out bare 0x1b during !allowEscHotkey flushes verbatim without triggering hotkeys.
+			// Timed-out bare 0x1b during !allowEscHotkey emits self-delimiting \x1b[27u
+			// so PipeInputBridge cannot coalesce it with a subsequent key into Alt+<key>.
 			_, _, _ = pf.FeedAction([]byte{0x1b}, false)
 			pending, gen := pf.PendingCSIGen()
 			if !pending {
 				t.Fatalf("usePrefix=%v expected PendingCSIGen=true", usePrefix)
 			}
 			fEmit, fAct, fTail, ok := pf.FlushPendingCSIGen(gen, false)
-			if !ok || fAct != HotkeyNone || string(fEmit) != "\x1b" || len(fTail) != 0 {
-				t.Fatalf("usePrefix=%v FlushPendingCSIGen(false) = (%q, %v, %q, %v)", usePrefix, fEmit, fAct, fTail, ok)
+			if !ok || fAct != HotkeyNone || string(fEmit) != "\x1b[27u" || len(fTail) != 0 {
+				t.Fatalf("usePrefix=%v FlushPendingCSIGen(false) = (%q, %v, %q, %v), want \\x1b[27u", usePrefix, fEmit, fAct, fTail, ok)
+			}
+
+			// Split-chunk SS3 application cursor keys (\x1b + OA, \x1bO + B) must
+			// stay verbatim and never rewrite to \x1b[27uOA (which would close modal).
+			for _, parts := range [][]string{
+				{"\x1b", "OA"},
+				{"\x1bO", "B"},
+				{"\x1b", "O", "C"},
+			} {
+				var got strings.Builder
+				for _, p := range parts {
+					em, act, tail := pf.FeedAction([]byte(p), false)
+					if act != HotkeyNone || len(tail) != 0 {
+						t.Fatalf("usePrefix=%v SS3 %q -> act=%v tail=%q, want passthrough", usePrefix, parts, act, tail)
+					}
+					got.Write(em)
+				}
+				want := strings.Join(parts, "")
+				if got.String() != want {
+					t.Fatalf("usePrefix=%v split SS3 %q emitted %q, want %q", usePrefix, parts, got.String(), want)
+				}
 			}
 		}
 	})

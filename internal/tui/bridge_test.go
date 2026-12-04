@@ -251,7 +251,7 @@ func TestPipeInputBridge_KittyEscVsAltA(t *testing.T) {
 	defer clean()
 
 	prog := tea.NewProgram(
-		bridgeKeyRecorder{want: 3},
+		bridgeKeyRecorder{want: 6},
 		tea.WithInput(pr),
 		tea.WithOutput(io.Discard),
 		tea.WithoutSignalHandler(),
@@ -269,10 +269,17 @@ func TestPipeInputBridge_KittyEscVsAltA(t *testing.T) {
 		resCh <- finalModel
 	}()
 
-	// Write \x1b[27ua (simulating pasteFilter cross-chunk Esc abort + 'a')
-	// followed immediately by \x1ba (same-chunk Alt+a).
+	// Write \x1b[27ua (cross-chunk Esc abort + 'a'), \x1ba (same-chunk Alt+a),
+	// separate \x1b[27u + 'q' (timed-out Esc followed immediately by 'q'), and
+	// SS3 \x1bOA (application cursor Up arrow).
 	if _, err := srcW.Write([]byte("\x1b[27ua\x1ba")); err != nil {
 		t.Fatalf("write kitty esc + alt+a: %v", err)
+	}
+	if _, err := srcW.Write([]byte("\x1b[27u")); err != nil {
+		t.Fatalf("write timed-out kitty esc: %v", err)
+	}
+	if _, err := srcW.Write([]byte("q\x1bOA")); err != nil {
+		t.Fatalf("write q + SS3 Up: %v", err)
 	}
 	_ = srcW.Close()
 
@@ -284,7 +291,7 @@ func TestPipeInputBridge_KittyEscVsAltA(t *testing.T) {
 		if !ok {
 			t.Fatalf("unexpected model type %T", finalModel)
 		}
-		want := []string{"esc", "a", "alt+a"}
+		want := []string{"esc", "a", "alt+a", "esc", "q", "up"}
 		if !reflect.DeepEqual(rec.keys, want) {
 			t.Fatalf("decoded keys = %v, want %v", rec.keys, want)
 		}

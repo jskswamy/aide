@@ -872,8 +872,9 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
   While open, `openModal` pushes Kitty keyboard disambiguation (`\x1b[>1u`)
   and pops it once (`\x1b[<u`) before `FormatterFormatVT` (`FormatterExtrasAll`
   preserves child Kitty stack depth), `modalOutputWriter` strips sub-program
-  Kitty/query sequences, and `pasteFilter` upgrades cross-chunk bare `0x1b`
-  to `\x1b[27u` for `PipeInputBridge`.
+  Kitty/query sequences, and `pasteFilter` preserves split CSI/SS3 sequences
+  while upgrading cross-chunk aborted or timed-out bare `0x1b` to `\x1b[27u`
+  for `PipeInputBridge`.
 - **Validated hot restart (`Restarting`):** Runs policy and SOPS secret
   validation before signaling the child (`-pgid` `SIGTERM`, 5s grace,
   `SIGKILL`), preserves and closes prior-generation Linux `memfd`s via

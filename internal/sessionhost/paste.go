@@ -378,6 +378,9 @@ func (f *pasteFilter) FlushPendingCSIGen(gen uint64, allowEscHotkey bool) (emit 
 	f.csiBuf = f.csiBuf[:0]
 	f.csiCrossChunk = false
 	if !allowEscHotkey {
+		if len(seq) == 1 && seq[0] == 0x1b {
+			seq = []byte("\x1b[27u")
+		}
 		f.advanceMatchSlice(seq, pasteStartSeq)
 		return seq, HotkeyNone, nil, true
 	}
@@ -561,12 +564,52 @@ func (f *pasteFilter) flushAbortedCSILocked(emit, rest []byte, allowEscHotkey bo
 	return f.emitSliceLocked(emit, flushed), HotkeyNone, nil, false
 }
 
+// stepCSIBufLocked advances a buffered CSI (\x1b[...<final>) or SS3
+// (\x1bO<final>) escape sequence by one byte. It returns consumed=true when b
+// was absorbed into the sequence (and handled=true if a hotkey action fired).
+func (f *pasteFilter) stepCSIBufLocked(
+	emit []byte,
+	b byte,
+	restWithCurrent []byte,
+	onComplete func(emit, seq, rest []byte) ([]byte, HotkeyAction, []byte, bool),
+	onAbort func(emit, rest []byte) ([]byte, HotkeyAction, []byte, bool),
+) (outEmit []byte, action HotkeyAction, tail []byte, consumed bool, handled bool) {
+	switch {
+	case len(f.csiBuf) == 1 && (b == '[' || b == 'O'):
+		f.csiBuf = append(f.csiBuf, b)
+		f.csiGen++
+		return emit, HotkeyNone, nil, true, false
+	case len(f.csiBuf) == 2 && f.csiBuf[1] == 'O' && b >= 0x20 && b <= 0x7E:
+		f.csiBuf = append(f.csiBuf, b)
+		seq := slices.Clone(f.csiBuf)
+		f.csiBuf = f.csiBuf[:0]
+		f.csiCrossChunk = false
+		emit, action, tail, handled = onComplete(emit, seq, restWithCurrent[1:])
+		return emit, action, tail, true, handled
+	case len(f.csiBuf) >= 2 && f.csiBuf[1] == '[' && ((b >= '0' && b <= '9') || b == ';' || b == ':') && len(f.csiBuf) < maxCSIBufLen-1:
+		f.csiBuf = append(f.csiBuf, b)
+		f.csiGen++
+		return emit, HotkeyNone, nil, true, false
+	case len(f.csiBuf) >= 2 && f.csiBuf[1] == '[' && b >= 0x40 && b <= 0x7E:
+		f.csiBuf = append(f.csiBuf, b)
+		seq := slices.Clone(f.csiBuf)
+		f.csiBuf = f.csiBuf[:0]
+		f.csiCrossChunk = false
+		emit, action, tail, handled = onComplete(emit, seq, restWithCurrent[1:])
+		return emit, action, tail, true, handled
+	default:
+		emit, action, tail, handled = onAbort(emit, restWithCurrent)
+		return emit, action, tail, false, handled
+	}
+}
+
 // FeedAction consumes chunk up to at most the first un-pasted tuiKey or
 // reloadKey occurrence. When allowEscHotkey is false (e.g. while modal is open),
 // chord/reload/prefix holds are flushed and disabled, tuiKey == 0x1b passes
 // through without closing the modal, and for tuiKey != 0x1b a trailing 0x1b
-// still buffers for CSI hotkeys while upgrading cross-chunk aborted bare 0x1b
-// to Kitty \x1b[27u so PipeInputBridge cannot coalesce Esc + next byte into Alt.
+// buffers for CSI/SS3 sequences while upgrading cross-chunk aborted or
+// timed-out bare 0x1b to Kitty \x1b[27u so PipeInputBridge cannot coalesce
+// Esc + next byte into Alt.
 func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte, action HotkeyAction, tail []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -591,32 +634,21 @@ func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte
 		}
 
 		if len(f.csiBuf) > 0 {
-			switch {
-			case len(f.csiBuf) == 1 && b == '[':
-				f.csiBuf = append(f.csiBuf, '[')
-				f.csiGen++
+			var consumed, handled bool
+			emit, action, tail, consumed, handled = f.stepCSIBufLocked(
+				emit, b, chunk[i:],
+				func(em, seq, rest []byte) ([]byte, HotkeyAction, []byte, bool) {
+					return f.handleCompleteCSILocked(em, seq, rest, hasTwoByteReload, sharedChordPrefix, allowEscHotkey)
+				},
+				func(em, rest []byte) ([]byte, HotkeyAction, []byte, bool) {
+					return f.flushAbortedCSILocked(em, rest, allowEscHotkey)
+				},
+			)
+			if handled {
+				return emit, action, tail
+			}
+			if consumed {
 				continue
-			case len(f.csiBuf) >= 2 && ((b >= '0' && b <= '9') || b == ';' || b == ':') && len(f.csiBuf) < maxCSIBufLen-1:
-				f.csiBuf = append(f.csiBuf, b)
-				f.csiGen++
-				continue
-			case len(f.csiBuf) >= 2 && b >= 0x40 && b <= 0x7E:
-				f.csiBuf = append(f.csiBuf, b)
-				seq := slices.Clone(f.csiBuf)
-				f.csiBuf = f.csiBuf[:0]
-				f.csiCrossChunk = false
-				var handled bool
-				emit, action, tail, handled = f.handleCompleteCSILocked(emit, seq, chunk[i+1:], hasTwoByteReload, sharedChordPrefix, allowEscHotkey)
-				if handled {
-					return emit, action, tail
-				}
-				continue
-			default:
-				var done bool
-				emit, action, tail, done = f.flushAbortedCSILocked(emit, chunk[i:], allowEscHotkey)
-				if done {
-					return emit, action, tail
-				}
 			}
 		}
 
@@ -624,10 +656,10 @@ func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte
 			if f.chordHeld && sharedChordPrefix {
 				b0 := f.tuiKey
 				b1 := f.reloadKey[1]
-				if b0 == 0x1b && len(f.heldBytes) <= 1 && b == '[' {
+				if b0 == 0x1b && len(f.heldBytes) <= 1 && (b == '[' || b == 'O') {
 					f.chordHeld = false
 					f.heldBytes = nil
-					f.startCSIBufLocked(allowEscHotkey, 0x1b, '[')
+					f.startCSIBufLocked(allowEscHotkey, 0x1b, b)
 					continue
 				}
 				if b == 0x1b {
@@ -651,10 +683,10 @@ func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte
 			if f.reloadHeld && hasTwoByteReload && !sharedChordPrefix {
 				b0 := f.reloadKey[0]
 				b1 := f.reloadKey[1]
-				if b0 == 0x1b && len(f.heldBytes) <= 1 && b == '[' {
+				if b0 == 0x1b && len(f.heldBytes) <= 1 && (b == '[' || b == 'O') {
 					f.reloadHeld = false
 					f.heldBytes = nil
-					f.startCSIBufLocked(allowEscHotkey, 0x1b, '[')
+					f.startCSIBufLocked(allowEscHotkey, 0x1b, b)
 					continue
 				}
 				if b == 0x1b {
@@ -672,9 +704,9 @@ func (f *pasteFilter) FeedAction(chunk []byte, allowEscHotkey bool) (emit []byte
 
 			if f.escHeld {
 				f.escHeld = false
-				if b == '[' {
-					// CSI / bracketed paste sequence, not standalone hotkey Esc.
-					f.startCSIBufLocked(allowEscHotkey, 0x1b, '[')
+				if b == '[' || b == 'O' {
+					// CSI / SS3 / bracketed paste sequence, not standalone hotkey Esc.
+					f.startCSIBufLocked(allowEscHotkey, 0x1b, b)
 					continue
 				}
 				// Standalone 0x1b followed by another byte: trigger hotkey, keep chunk[i:] as tail.
@@ -920,32 +952,21 @@ func (f *pasteFilter) feedPrefixActionLocked(chunk []byte, allowEscHotkey bool) 
 		}
 
 		if len(f.csiBuf) > 0 {
-			switch {
-			case len(f.csiBuf) == 1 && b == '[':
-				f.csiBuf = append(f.csiBuf, '[')
-				f.csiGen++
+			var consumed, handled bool
+			emit, action, tail, consumed, handled = f.stepCSIBufLocked(
+				emit, b, chunk[i:],
+				func(em, seq, rest []byte) ([]byte, HotkeyAction, []byte, bool) {
+					return f.handlePrefixCSILocked(em, seq, rest, allowEscHotkey)
+				},
+				func(em, rest []byte) ([]byte, HotkeyAction, []byte, bool) {
+					return f.flushPrefixAbortedCSILocked(em, rest, allowEscHotkey)
+				},
+			)
+			if handled {
+				return emit, action, tail
+			}
+			if consumed {
 				continue
-			case len(f.csiBuf) >= 2 && ((b >= '0' && b <= '9') || b == ';' || b == ':') && len(f.csiBuf) < maxCSIBufLen-1:
-				f.csiBuf = append(f.csiBuf, b)
-				f.csiGen++
-				continue
-			case len(f.csiBuf) >= 2 && b >= 0x40 && b <= 0x7E:
-				f.csiBuf = append(f.csiBuf, b)
-				seq := slices.Clone(f.csiBuf)
-				f.csiBuf = f.csiBuf[:0]
-				f.csiCrossChunk = false
-				var handled bool
-				emit, action, tail, handled = f.handlePrefixCSILocked(emit, seq, chunk[i+1:], allowEscHotkey)
-				if handled {
-					return emit, action, tail
-				}
-				continue
-			default:
-				var done bool
-				emit, action, tail, done = f.flushPrefixAbortedCSILocked(emit, chunk[i:], allowEscHotkey)
-				if done {
-					return emit, action, tail
-				}
 			}
 		}
 

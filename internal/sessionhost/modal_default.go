@@ -4,15 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/colorprofile"
 
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/tui"
 )
 
 // ModalOutcome describes why a ModalRunner exited.
@@ -68,17 +67,6 @@ type ModalRunner interface {
 
 type defaultModalRunner struct{}
 
-func modalColorProfile() colorprofile.Profile {
-	if os.Getenv("NO_COLOR") != "" {
-		return colorprofile.ASCII
-	}
-	prof := colorprofile.Env(os.Environ())
-	if prof < colorprofile.ANSI && os.Getenv("TERM") != "dumb" {
-		prof = colorprofile.ANSI
-	}
-	return prof
-}
-
 // Run displays a centered modal with session permissions/status over a dimmed
 // plain-text backdrop of the underlying VT screen.
 func (d *defaultModalRunner) Run(ctx context.Context, req ModalRequest) (ModalResult, error) {
@@ -90,7 +78,7 @@ func (d *defaultModalRunner) Run(ctx context.Context, req ModalRequest) (ModalRe
 		tea.WithContext(subCtx),
 		tea.WithInput(req.Input),
 		tea.WithOutput(req.Output),
-		tea.WithColorProfile(modalColorProfile()),
+		tea.WithColorProfile(tui.EnvColorProfile()),
 		tea.WithoutSignalHandler(),
 	}
 	if req.Cols > 0 && req.Rows > 0 {
@@ -321,7 +309,7 @@ func (m defaultModalModel) View() tea.View {
 				continue
 			}
 			if i < len(bgLines) {
-				if cleanBG := sanitizeControlChars(bgLines[i]); cleanBG != "" {
+				if cleanBG := tui.SanitizeText(bgLines[i]); cleanBG != "" {
 					lines[i] = dimStyle.MaxWidth(m.width).Render(cleanBG)
 				}
 			}
@@ -340,22 +328,6 @@ func (m defaultModalModel) View() tea.View {
 	v.DisableBracketedPasteMode = true
 	v.MouseMode = tea.MouseModeNone
 	return v
-}
-
-func sanitizeControlChars(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == '\t' {
-			b.WriteByte(' ')
-			continue
-		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
 }
 
 func nonEmpty(val, fallback string) string {

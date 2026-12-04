@@ -335,7 +335,7 @@ default_profile: work
 		_ = inR.Close()
 		_ = inW.Close()
 	}()
-	var out syncBuffer
+	out := newNotifyWriter()
 
 	done := make(chan sessionhost.ModalResult, 1)
 	errCh := make(chan error, 1)
@@ -346,7 +346,7 @@ default_profile: work
 			Hotkey:       0x1D,
 			SessionState: session.State{Profile: "work", Harness: "claude"},
 			Input:        inR,
-			Output:       &out,
+			Output:       out,
 			HomeDir:      home,
 		})
 		errCh <- err
@@ -355,21 +355,17 @@ default_profile: work
 
 	waitOutput := func(offset int, substr string, timeout time.Duration) string {
 		t.Helper()
-		deadline := time.Now().Add(timeout)
-		for time.Now().Before(deadline) {
-			cur := out.String()
-			if len(cur) > offset && strings.Contains(stripLauncherANSI(cur[offset:]), substr) {
-				return cur[offset:]
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		cur := out.String()
+		cur, ok := out.waitFor(timeout, func(s string) bool {
+			return len(s) > offset && strings.Contains(stripLauncherANSI(s[offset:]), substr)
+		})
 		slice := ""
 		if len(cur) > offset {
 			slice = cur[offset:]
 		}
-		t.Fatalf("timed out waiting for %q in output:\n%s", substr, slice)
-		return ""
+		if !ok {
+			t.Fatalf("timed out waiting for %q in output:\n%s", substr, slice)
+		}
+		return slice
 	}
 
 	// Wait for the initial modal view to render before sending Ctrl+O.

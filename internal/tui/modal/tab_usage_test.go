@@ -14,7 +14,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/session"
-	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/modal"
 	"github.com/jskswamy/aide/internal/usage"
@@ -546,8 +545,6 @@ func TestUsageModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 	}
 }
 
-var _ = sessionctl.SchemaVersion
-
 func TestUsageModel_HarnessBaselineFallbackAndDefaultCachedLoader(t *testing.T) {
 	st := session.State{
 		AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
@@ -671,5 +668,120 @@ func TestUsageModelOverhaul_CompactSummaryAndDivider(t *testing.T) {
 	}
 	if m.IsCapturingInput() {
 		t.Fatal("expected IsCapturingInput()=false after HandleEsc()")
+	}
+}
+
+func TestModalTab3_ForwardsUsageNavEnterAndConditionalD(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	diagCalls := 0
+	req := modal.Request{
+		Cols:       110,
+		Rows:       32,
+		InitialTab: "usage",
+		SessionState: session.State{
+			AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
+			Profile:       "work",
+			Harness:       "claude",
+			CWD:           "/tmp/proj",
+		},
+		Deps: modal.Deps{
+			HomeDir: "/Users/dev",
+			Usage: modal.UsageDeps{
+				Now: func() time.Time { return now },
+				LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+					return sampleModalCacheResult(scope, now, usage.Report{
+						TotalCostUSD: 25.0,
+						TotalTokens:  5_000_000,
+						Days: []usage.PeriodEntry{
+							{Period: "2026-12-03", TotalCostUSD: 25.0, TotalTokens: 5_000_000},
+						},
+						Sessions: []usage.Session{
+							{
+								SessionID:    "sess-modal-1",
+								Agent:        "claude",
+								Project:      "/Users/dev/aide",
+								Title:        "Modal parity check",
+								LastActivity: "2026-12-03T17:00:00Z",
+								Models:       []string{"claude-opus-5-5"},
+								TotalCostUSD: 25.0,
+								TotalTokens:  5_000_000,
+							},
+						},
+					})
+				},
+				RunDiagnose: func(_ context.Context) (modal.DiagnoseResult, error) {
+					diagCalls++
+					return modal.DiagnoseResult{Path: "/tmp/diag.md"}, nil
+				},
+			},
+		},
+	}
+
+	var mdl tea.Model = modal.NewModel(req)
+	if initCmd := mdl.Init(); initCmd != nil {
+		// Execute batch messages so usage snapshot loads.
+		if batch, ok := initCmd().(tea.BatchMsg); ok {
+			for _, fn := range batch {
+				if fn != nil {
+					mdl, _ = mdl.Update(fn())
+				}
+			}
+		}
+	}
+
+	mustModal := func(v tea.Model) modal.Model {
+		t.Helper()
+		mm, ok := v.(modal.Model)
+		if !ok {
+			t.Fatalf("expected modal.Model, got %T", v)
+		}
+		return mm
+	}
+
+	// 1. Pressing 'l' on Tab 3 switches Usage sub-view Overview -> Trends (stays on Tab 3).
+	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	m := mustModal(mdl)
+	if m.ActiveTabIndex() != 2 {
+		t.Fatalf("expected 'l' to stay on Tab 3, switched to tab %d", m.ActiveTabIndex())
+	}
+	if !strings.Contains(m.View(), "Trends: Daily") {
+		t.Fatalf("expected Trends view after 'l' on Tab 3:\n%s", m.View())
+	}
+
+	// 2. Pressing 'd' on Trends selects Daily and does NOT trigger RunDiagnose.
+	mdl, cmd := mdl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if cmd != nil {
+		mdl, _ = mdl.Update(cmd())
+	}
+	if diagCalls != 0 {
+		t.Fatalf("expected 'd' on Trends not to call RunDiagnose, got %d calls", diagCalls)
+	}
+
+	// 3. Pressing Right twice (Trends -> Breakdown -> Sessions) and Enter expands the session drawer.
+	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyRight})
+	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyRight})
+	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	view := mustModal(mdl).View()
+	if !strings.Contains(view, "Folder: /Users/dev/aide") || !strings.Contains(view, "Session ID: sess-modal-1") {
+		t.Fatalf("expected Enter on Tab 3 Sessions to expand drawer:\n%s", view)
+	}
+
+	// 4. Pressing 'h' (Sessions -> Breakdown -> Trends -> Overview) then 'd' triggers RunDiagnose.
+	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	mdl, _ = mdl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	mdl, cmd = mdl.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if cmd == nil {
+		t.Fatal("expected 'd' on Tab 3 Overview to return diagnose cmd")
+	}
+	mdl, _ = mdl.Update(cmd())
+	if diagCalls != 1 {
+		t.Fatalf("expected 1 RunDiagnose call from Tab 3 Overview 'd', got %d", diagCalls)
+	}
+	diagView := mustModal(mdl).View()
+	if !strings.Contains(diagView, "/tmp/diag.md") {
+		t.Fatalf("expected diagnose path in Diagnostics sub-mode:\n%s", diagView)
 	}
 }

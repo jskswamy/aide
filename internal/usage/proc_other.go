@@ -3,11 +3,15 @@
 package usage
 
 import (
+	"os"
 	"os/exec"
 	"time"
 )
 
-const cmdWaitDelay = 300 * time.Millisecond
+const (
+	cmdWaitDelay          = 300 * time.Millisecond
+	openReadNonBlockFlags = os.O_RDONLY
+)
 
 func configureProcessGroup(cmd *exec.Cmd) {
 	if cmd == nil {

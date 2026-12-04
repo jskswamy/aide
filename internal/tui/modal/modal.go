@@ -461,7 +461,7 @@ func (m Model) handleKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.prevTab()
 
 	case tea.KeyLeft, tea.KeyRight:
-		if idx := m.tabBar.ActiveIndex(); idx == 0 || idx == 1 {
+		if idx := m.tabBar.ActiveIndex(); idx == 0 || idx == 1 || (idx == 2 && m.usage.SubMode() == UsageSubUsage) {
 			return m.forwardToActiveTab(km)
 		}
 		if km.Type == tea.KeyLeft {
@@ -478,8 +478,12 @@ func (m Model) handleKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyEnter:
+		if m.activeTabCanConsumeEnter() {
+			m.infoMsg = ""
+			return m.forwardToActiveTab(km)
+		}
 		if idx := m.tabBar.ActiveIndex(); idx == 0 || idx == 1 {
-			if !m.draft.HasPendingChanges() || m.activeTabCanConsumeEnter() {
+			if !m.draft.HasPendingChanges() {
 				m.infoMsg = ""
 				return m.forwardToActiveTab(km)
 			}
@@ -513,7 +517,7 @@ func (m Model) handleKey(km tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.enterConfirmation()
 			return m, nil
 		case "h", "l":
-			if idx := m.tabBar.ActiveIndex(); idx == 2 || idx == 3 {
+			if idx := m.tabBar.ActiveIndex(); idx == 3 || (idx == 2 && m.usage.SubMode() != UsageSubUsage) {
 				if string(km.Runes) == "h" {
 					return m, m.prevTab()
 				}
@@ -748,6 +752,8 @@ func (m Model) activeTabCanConsumeEnter() bool {
 		return m.perm.CanConsumeEnter()
 	case 1:
 		return m.rt.CanConsumeEnter()
+	case 2:
+		return m.usage.CanConsumeEnter()
 	default:
 		return false
 	}

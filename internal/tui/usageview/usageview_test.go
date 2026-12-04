@@ -1107,8 +1107,8 @@ func TestAutoRefreshPreservesScrollAndSessionCursorWhileScopeChangeResets(t *tes
 		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
 	}
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.sessionCursor != 20 || m.expandedSessionID != "sess-20" || m.scrollOffset == 0 {
-		t.Fatalf("unexpected pre-refresh state: cursor=%d expanded=%q scroll=%d", m.sessionCursor, m.expandedSessionID, m.scrollOffset)
+	if m.sessionCursor != 20 || !m.hasExpandedSession || m.expandedSession.id != "sess-20" || m.scrollOffset == 0 {
+		t.Fatalf("unexpected pre-refresh state: cursor=%d expanded=%+v scroll=%d", m.sessionCursor, m.expandedSession, m.scrollOffset)
 	}
 
 	prependTopSession = true
@@ -1122,18 +1122,18 @@ func TestAutoRefreshPreservesScrollAndSessionCursorWhileScopeChangeResets(t *tes
 		t.Fatalf("reloadScope reset Sessions position before load completed: cursor=%d scroll=%d", m.sessionCursor, m.scrollOffset)
 	}
 	m, _ = m.Update(cmd())
-	if m.sessionCursor != 21 || m.expandedSessionID != "sess-20" {
-		t.Fatalf("expected sess-20 selection & detail preserved at shifted index 21, got cursor=%d expanded=%q", m.sessionCursor, m.expandedSessionID)
+	if m.sessionCursor != 21 || !m.hasExpandedSession || m.expandedSession.id != "sess-20" {
+		t.Fatalf("expected sess-20 selection & detail preserved at shifted index 21, got cursor=%d expanded=%+v", m.sessionCursor, m.expandedSession)
 	}
 	sessView := m.View(80, 18)
 	if !strings.Contains(sessView, "> claude-sonnet-4-5 · sess-20") || !strings.Contains(sessView, "Folder: /repo/proj-20") {
 		t.Fatalf("expected '> claude-sonnet-4-5 · sess-20' and expanded folder still visible after auto-refresh:\n%s", sessView)
 	}
 
-	// 3. Explicit scope change ('p') resets scrollOffset, sessionCursor, and expandedSessionID.
+	// 3. Explicit scope change ('p') resets scrollOffset, sessionCursor, and expandedSession.
 	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
-	if m.scrollOffset != 0 || m.sessionCursor != 0 || m.expandedSessionID != "" {
-		t.Fatalf("expected scope change to reset position, got scroll=%d cursor=%d expanded=%q", m.scrollOffset, m.sessionCursor, m.expandedSessionID)
+	if m.scrollOffset != 0 || m.sessionCursor != 0 || m.hasExpandedSession {
+		t.Fatalf("expected scope change to reset position, got scroll=%d cursor=%d expanded=%+v", m.scrollOffset, m.sessionCursor, m.expandedSession)
 	}
 	if cmd != nil {
 		m, _ = m.Update(cmd())

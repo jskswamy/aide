@@ -35,7 +35,8 @@ type Mode int
 const (
 	// ModeStandalone powers bare `aide usage` (enables 1-4 view hotkeys and q/Esc quit).
 	ModeStandalone Mode = iota
-	// ModeEmbedded powers `aide config` Area 5 (disables 1-4, top-level m, and q).
+	// ModeEmbedded powers `aide config` Area 5 and the `Ctrl+]` modal Tab 3
+	// (disables 1-4 and q so parent shells keep top-level tab/quit bindings).
 	ModeEmbedded
 )
 
@@ -169,7 +170,8 @@ type Model struct {
 	breakdown           BreakdownMode
 	sessionSort         SessionSort
 	sessionCursor       int
-	expandedSessionID   string
+	expandedSession     sessionKey
+	hasExpandedSession  bool
 	filtering           bool
 	filterInput         textinput.Model
 	filterQuery         string
@@ -1033,7 +1035,7 @@ func (m *Model) ensureSessionCursorVisible() {
 		lineIdx++ // folder header row
 		for j, s := range g.Sessions {
 			extra := 0
-			if s.SessionID == m.expandedSessionID {
+			if m.isSessionExpanded(s) {
 				if s.Project != "" {
 					extra++ // Folder:
 				}
@@ -1077,13 +1079,19 @@ func (m *Model) toggleExpandedSession() {
 	if m.sessionCursor < 0 || m.sessionCursor >= len(sess) {
 		return
 	}
-	id := sess[m.sessionCursor].SessionID
-	if m.expandedSessionID == id {
-		m.expandedSessionID = ""
+	key := sessionKeyFor(sess[m.sessionCursor])
+	if m.hasExpandedSession && m.expandedSession == key {
+		m.expandedSession = sessionKey{}
+		m.hasExpandedSession = false
 	} else {
-		m.expandedSessionID = id
+		m.expandedSession = key
+		m.hasExpandedSession = true
 	}
 	m.ensureSessionCursorVisible()
+}
+
+func (m Model) isSessionExpanded(s usage.Session) bool {
+	return m.hasExpandedSession && sessionKeyFor(s) == m.expandedSession
 }
 
 func (m Model) setView(v ViewKind) (Model, tea.Cmd) {
@@ -1106,17 +1114,20 @@ func (m Model) setView(v ViewKind) (Model, tea.Cmd) {
 func (m *Model) resetPosition() {
 	m.scrollOffset = 0
 	m.sessionCursor = 0
-	m.expandedSessionID = ""
+	m.expandedSession = sessionKey{}
+	m.hasExpandedSession = false
 }
 
 // applyResult updates the cached report while preserving the user's scroll
 // offset and selected session row across automatic and manual refreshes.
 func (m *Model) applyResult(res usage.CacheResult) {
 	prevCursor := m.sessionCursor
-	var prevSessionID string
-	if prevCursor > 0 || m.expandedSessionID != "" {
+	var prevKey sessionKey
+	var hasPrevKey bool
+	if prevCursor > 0 || m.hasExpandedSession {
 		if prevSess := m.filteredSortedSessions(); prevCursor >= 0 && prevCursor < len(prevSess) {
-			prevSessionID = prevSess[prevCursor].SessionID
+			prevKey = sessionKeyFor(prevSess[prevCursor])
+			hasPrevKey = true
 		}
 	}
 
@@ -1128,10 +1139,10 @@ func (m *Model) applyResult(res usage.CacheResult) {
 	switch {
 	case len(sess) == 0:
 		m.sessionCursor = 0
-	case prevSessionID != "":
+	case hasPrevKey:
 		found := -1
 		for i, s := range sess {
-			if s.SessionID == prevSessionID {
+			if sessionKeyFor(s) == prevKey {
 				found = i
 				break
 			}

@@ -857,9 +857,9 @@ func parseSessionRows(rows []ccusageSessionRowJSON) []Session {
 				}
 			}
 			if v, ok := s.Metadata["project"].(string); ok {
-				project = v
+				project = sanitizeSessionPath(v)
 			} else if v, ok := s.Metadata["projectPath"].(string); ok {
-				project = v
+				project = sanitizeSessionPath(v)
 			}
 			for _, key := range []string{"title", "name", "summary"} {
 				if v, ok := s.Metadata[key].(string); ok {

@@ -249,6 +249,12 @@ func (m UsageModel) SubMode() UsageSubMode {
 	return m.subMode
 }
 
+// CanConsumeEnter reports true when Tab 3 is on the Usage Sessions view where
+// Enter toggles the selected session's detail drawer.
+func (m UsageModel) CanConsumeEnter() bool {
+	return m.subMode == UsageSubUsage && m.usageView.ActiveView() == usageview.ViewSessions
+}
+
 // UpdateTab implements TabModel for polymorphic modal hosting.
 func (m UsageModel) UpdateTab(msg tea.Msg) (TabModel, tea.Cmd) {
 	next, cmd := m.Update(msg)
@@ -361,8 +367,6 @@ func (m UsageModel) handleDiagnosticsKey(msg tea.KeyMsg) (UsageModel, tea.Cmd) {
 		case "k":
 			m.scrollBy(-1)
 			return m, nil
-		case "d":
-			return m.triggerDiagnose()
 		}
 	default:
 	}

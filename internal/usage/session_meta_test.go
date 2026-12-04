@@ -196,13 +196,60 @@ func TestCacheSchemaV2_InvalidatesV1SnapshotAndParsesMetadataTitle(t *testing.T)
 		t.Fatalf("expected v1 snapshot to be invalidated under schema v2, got %+v", got)
 	}
 
-	// ParseCCUsageUnifiedJSON extracts optional metadata title.
-	unified := `{"daily":[],"session":[{"period":"s1","agent":"claude","totalCost":1.5,"totalTokens":1000,"metadata":{"project":"/repo/app","title":"  Fix\nauth  "}}]}`
+	// ParseCCUsageUnifiedJSON extracts optional metadata title and sanitizes project ANSI/newlines.
+	unified := `{"daily":[],"session":[{"period":"s1","agent":"claude","totalCost":1.5,"totalTokens":1000,"metadata":{"project":"/repo/\u001b]52;c;cHduZWQ=\u0007app\nline2","title":"  Fix\nauth  "}}]}`
 	rep, err := ParseCCUsageUnifiedJSON([]byte(unified), scope)
 	if err != nil {
 		t.Fatalf("ParseCCUsageUnifiedJSON: %v", err)
 	}
-	if len(rep.Sessions) != 1 || rep.Sessions[0].Title != "Fix auth" || rep.Sessions[0].Project != "/repo/app" {
+	if len(rep.Sessions) != 1 || rep.Sessions[0].Title != "Fix auth" || rep.Sessions[0].Project != "/repo/appline2" {
 		t.Fatalf("unexpected parsed session: %+v", rep.Sessions)
+	}
+}
+
+func TestEnrichSessions_RejectsSymlinkSubrootAndSanitizesProject(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	outsideProjects := filepath.Join(tmp, "outside-projects", "-Users-other")
+	if err := os.MkdirAll(outsideProjects, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideProjects, "escaped-1.jsonl"), []byte(`{"type":"mode","cwd":"/secret/other","customTitle":"LEAK"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Symlinked <claudeDir>/projects must be rejected by baseRoot.OpenRoot("projects").
+	symClaude := filepath.Join(tmp, "sym-claude")
+	if err := os.MkdirAll(symClaude, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(tmp, "outside-projects"), filepath.Join(symClaude, "projects")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Valid file with ANSI/OSC 52 + newline in cwd must be sanitized.
+	cleanClaude := filepath.Join(tmp, "clean-claude")
+	cleanProj := filepath.Join(cleanClaude, "projects", "-Users-dev")
+	if err := os.MkdirAll(cleanProj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cleanProj, "ansi-1.jsonl"), []byte(`{"type":"mode","cwd":"/Users/dev/\u001b]52;c;cHduZWQ=\u0007my repo\nspoof","customTitle":"Clean title"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions := []Session{
+		{SessionID: "escaped-1", Agent: "claude"},
+		{SessionID: "ansi-1", Agent: "claude"},
+	}
+	enrichSessions(sessions, sessionMetaDirs{
+		claudeDirs: []string{symClaude, cleanClaude},
+	})
+
+	if sessions[0].Project != "" || sessions[0].Title != "" {
+		t.Errorf("symlinked projects root must not enrich: got (%q, %q)", sessions[0].Project, sessions[0].Title)
+	}
+	if sessions[1].Project != "/Users/dev/my repospoof" || strings.ContainsAny(sessions[1].Project, "\x1b\n\r\x07") {
+		t.Errorf("expected sanitized Project preserving space without ANSI/newlines, got %q", sessions[1].Project)
 	}
 }

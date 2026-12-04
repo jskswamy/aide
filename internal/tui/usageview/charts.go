@@ -1,6 +1,6 @@
 // Package usageview implements the shared multi-view BubbleTea usage dashboard
-// and pure-Go chart renderers for standalone `aide usage`, `aide config` Area 5,
-// and compact `Ctrl+]` modal Tab 3 widgets.
+// and pure-Go chart renderers embedded by standalone `aide usage`,
+// `aide config` Area 5, and the `Ctrl+]` modal Tab 3.
 package usageview
 
 import (

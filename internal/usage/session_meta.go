@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -57,7 +59,11 @@ func resolveSessionMetaDirs(cfg *config.Config, scope Scope, scopeEnv []string, 
 		return dirs
 	}
 
-	out.claudeDirs = collectClaudeConfigDirs(scopeEnv, homeDir, scope.Kind == ScopeAll)
+	seenClaude := map[string]bool{}
+	for _, d := range collectClaudeConfigDirs(scopeEnv, homeDir, scope.Kind == ScopeAll) {
+		addMetaDir(&out.claudeDirs, seenClaude, d)
+	}
+	slices.Sort(out.claudeDirs)
 	out.codexDirs = collectVar("CODEX_HOME")
 	out.piSessionsDirs = collectVar("PI_AGENT_DIR")
 
@@ -144,6 +150,26 @@ func sanitizeSessionTitle(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
+// sanitizeSessionPath strips ANSI escape sequences and non-printable/control
+// runes (including CR/LF/BEL) from an untrusted session folder path while
+// preserving legitimate spaces, then normalizes with filepath.Clean.
+func sanitizeSessionPath(raw string) string {
+	s := ansiEscapeRe.ReplaceAllString(raw, "")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || !unicode.IsPrint(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" {
+		return ""
+	}
+	return filepath.Clean(cleaned)
+}
+
 // enrichSessions fills missing Project and Title fields on sessions in place
 // using scoped local agent metadata stores.
 func enrichSessions(sessions []Session, dirs sessionMetaDirs) {
@@ -170,9 +196,10 @@ func enrichSessions(sessions []Session, dirs sessionMetaDirs) {
 	}
 
 	applyMeta := func(idxs []int, m sessionMeta) {
+		cleanProj := sanitizeSessionPath(m.project)
 		for _, idx := range idxs {
-			if sessions[idx].Project == "" && m.project != "" {
-				sessions[idx].Project = filepath.Clean(m.project)
+			if sessions[idx].Project == "" && cleanProj != "" {
+				sessions[idx].Project = cleanProj
 			}
 			if sessions[idx].Title == "" && m.title != "" {
 				sessions[idx].Title = m.title
@@ -201,13 +228,17 @@ func enrichSessions(sessions []Session, dirs sessionMetaDirs) {
 }
 
 func readSafeRegularBounded(root *os.Root, relPath string, maxBytes int64) ([]byte, error) {
-	f, err := root.Open(relPath)
+	info, err := root.Lstat(relPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
+	f, err := root.OpenFile(relPath, openReadNonBlockFlags, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() {
 		return nil, os.ErrInvalid
 	}
 	return io.ReadAll(io.LimitReader(f, maxBytes))
@@ -216,12 +247,16 @@ func readSafeRegularBounded(root *os.Root, relPath string, maxBytes int64) ([]by
 func enrichClaudeSessions(need map[string][]int, claudeDirs []string) map[string]sessionMeta {
 	resolved := make(map[string]sessionMeta, len(need))
 	for _, claudeDir := range claudeDirs {
-		projectsDir := filepath.Join(claudeDir, "projects")
-		root, err := os.OpenRoot(projectsDir)
+		baseRoot, err := os.OpenRoot(claudeDir)
 		if err != nil {
 			continue
 		}
-		projEntries, err := os.ReadDir(projectsDir)
+		root, err := baseRoot.OpenRoot("projects")
+		_ = baseRoot.Close()
+		if err != nil {
+			continue
+		}
+		projEntries, err := fs.ReadDir(root.FS(), ".")
 		if err != nil {
 			_ = root.Close()
 			continue
@@ -231,7 +266,7 @@ func enrichClaudeSessions(need map[string][]int, claudeDirs []string) map[string
 			if !pe.IsDir() || pe.Type()&os.ModeSymlink != 0 {
 				continue
 			}
-			raw, rErr := readSafeRegularBounded(root, filepath.Join(pe.Name(), "sessions-index.json"), maxIndexFileBytes)
+			raw, rErr := readSafeRegularBounded(root, path.Join(pe.Name(), "sessions-index.json"), maxIndexFileBytes)
 			if rErr != nil {
 				continue
 			}
@@ -267,12 +302,12 @@ func enrichClaudeSessions(need map[string][]int, claudeDirs []string) map[string
 			if !pe.IsDir() || pe.Type()&os.ModeSymlink != 0 {
 				continue
 			}
-			subEntries, err := os.ReadDir(filepath.Join(projectsDir, pe.Name()))
+			subEntries, err := fs.ReadDir(root.FS(), pe.Name())
 			if err != nil {
 				continue
 			}
 			for _, fe := range subEntries {
-				if fe.IsDir() || fe.Type()&os.ModeSymlink != 0 {
+				if !fe.Type().IsRegular() {
 					continue
 				}
 				name := fe.Name()
@@ -286,7 +321,7 @@ func enrichClaudeSessions(need map[string][]int, claudeDirs []string) map[string
 				if cur := resolved[id]; cur.project != "" && cur.title != "" {
 					continue
 				}
-				raw, rErr := readSafeRegularBounded(root, filepath.Join(pe.Name(), name), maxMetaJSONLBytes)
+				raw, rErr := readSafeRegularBounded(root, path.Join(pe.Name(), name), maxMetaJSONLBytes)
 				if rErr != nil {
 					continue
 				}
@@ -348,7 +383,7 @@ func enrichPiSessions(need map[string][]int, piDirs []string) map[string]session
 		if err != nil {
 			continue
 		}
-		projEntries, err := os.ReadDir(piDir)
+		projEntries, err := fs.ReadDir(root.FS(), ".")
 		if err != nil {
 			_ = root.Close()
 			continue
@@ -357,12 +392,12 @@ func enrichPiSessions(need map[string][]int, piDirs []string) map[string]session
 			if !pe.IsDir() || pe.Type()&os.ModeSymlink != 0 {
 				continue
 			}
-			subEntries, err := os.ReadDir(filepath.Join(piDir, pe.Name()))
+			subEntries, err := fs.ReadDir(root.FS(), pe.Name())
 			if err != nil {
 				continue
 			}
 			for _, fe := range subEntries {
-				if fe.IsDir() || fe.Type()&os.ModeSymlink != 0 {
+				if !fe.Type().IsRegular() {
 					continue
 				}
 				name := fe.Name()
@@ -376,7 +411,7 @@ func enrichPiSessions(need map[string][]int, piDirs []string) map[string]session
 				if cur := resolved[id]; cur.project != "" && cur.title != "" {
 					continue
 				}
-				raw, rErr := readSafeRegularBounded(root, filepath.Join(pe.Name(), name), maxMetaJSONLBytes)
+				raw, rErr := readSafeRegularBounded(root, path.Join(pe.Name(), name), maxMetaJSONLBytes)
 				if rErr != nil {
 					continue
 				}
@@ -431,13 +466,17 @@ func parsePiJSONLMeta(raw []byte) sessionMeta {
 func enrichCodexSessions(need map[string][]int, codexDirs []string) map[string]sessionMeta {
 	resolved := make(map[string]sessionMeta, len(need))
 	for _, codexDir := range codexDirs {
-		sessionsDir := filepath.Join(codexDir, "sessions")
-		root, err := os.OpenRoot(sessionsDir)
+		baseRoot, err := os.OpenRoot(codexDir)
 		if err != nil {
 			continue
 		}
-		// Bounded depth-3 walk: YYYY/MM/DD/*.jsonl
-		walkCodexLevel(root, sessionsDir, "", 0, func(relPath, fileName string) {
+		root, err := baseRoot.OpenRoot("sessions")
+		_ = baseRoot.Close()
+		if err != nil {
+			continue
+		}
+		// Bounded depth-3 walk: YYYY/MM/DD/*.jsonl confined to root.FS().
+		walkCodexLevel(root, ".", 0, func(relPath, fileName string) {
 			id := matchSessionIDFromFilename(fileName, need)
 			if id == "" {
 				return
@@ -459,15 +498,11 @@ func enrichCodexSessions(need map[string][]int, codexDirs []string) map[string]s
 	return resolved
 }
 
-func walkCodexLevel(root *os.Root, baseDir, relDir string, depth int, onFile func(relPath, name string)) {
+func walkCodexLevel(root *os.Root, relDir string, depth int, onFile func(relPath, name string)) {
 	if depth > 3 {
 		return
 	}
-	absDir := baseDir
-	if relDir != "" {
-		absDir = filepath.Join(baseDir, relDir)
-	}
-	entries, err := os.ReadDir(absDir)
+	entries, err := fs.ReadDir(root.FS(), relDir)
 	if err != nil {
 		return
 	}
@@ -476,14 +511,14 @@ func walkCodexLevel(root *os.Root, baseDir, relDir string, depth int, onFile fun
 			continue
 		}
 		childRel := e.Name()
-		if relDir != "" {
-			childRel = filepath.Join(relDir, e.Name())
+		if relDir != "." && relDir != "" {
+			childRel = path.Join(relDir, e.Name())
 		}
 		if e.IsDir() {
-			walkCodexLevel(root, baseDir, childRel, depth+1, onFile)
+			walkCodexLevel(root, childRel, depth+1, onFile)
 			continue
 		}
-		if strings.HasSuffix(e.Name(), ".jsonl") {
+		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".jsonl") {
 			onFile(childRel, e.Name())
 		}
 	}

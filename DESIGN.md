@@ -906,9 +906,9 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
 - **`internal/tui`:** Shared BubbleTea, Bubbles, and Lipgloss primitives
   powering `internal/tui/modal`, `internal/tui/dashboard` (`aide config`,
   `aide setup`, `aide init --ui`, `Ctrl+O` modal handoff), and the shared
-  4-view Usage dashboard (`internal/tui/usageview` via interactive TTY
-  `aide usage` and `aide config` Area 5) with `NO_COLOR` and `COLORFGBG`
-  adaptive theming (without terminal OSC stdin queries).
+  4-view Usage dashboard (`internal/tui/usageview` embedded by interactive TTY
+  `aide usage`, `aide config` Area 5, and `modal` Tab 3) with `NO_COLOR` and
+  `COLORFGBG` adaptive theming (without terminal OSC stdin queries).
 - **`internal/usage` & daemonless background cache:** Owns canonical
   `ccusage` report fetching (`report.go`), `0700`/`0600` per-scope
   snapshots at `$XDG_STATE_HOME/aide/usage/snapshots/{all.json,profile-<sha256[:16]>.json}`
@@ -995,6 +995,7 @@ internal/
     usage.go              # Backend env/profile scoping and passthrough runner (ccusage)
     report.go             # Canonical Report parser & single-pass ccusage --sections + blocks fetcher
     cache.go              # 0700/0600 snapshot store, SHA-256 ConfigFingerprint, orphan pruning
+    session_meta.go       # Bounded, symlink/FIFO-safe local Claude/Pi/Codex folder & title enrichment
     refresh.go            # refresh.lock coordination, LoadCachedOrRefresh, sessionhost loop, worker spawner
 pkg/seatbelt/
     profile.go            # Profile builder (composable modules)
@@ -1396,7 +1397,7 @@ Complete context names, agent names, secrets file names.
 **Why:** Gives users consistent pane targeting and conflict-free one-command keybinding/bridge installation regardless of which terminal multiplexer they run.
 
 ### DD-40: Shared BubbleTea TUI (`modal/` + `dashboard/` + `usageview/`)
-**Decision:** Share BubbleTea/Bubbles/Lipgloss primitives (`internal/tui`) across the Mid-Session Centered Modal (`internal/tui/modal`), Standalone 5-Area Config & Onboarding Dashboard (`internal/tui/dashboard` via `aide config`, `aide setup`, `aide init --ui`, and `Ctrl+O`), and Shared 4-View Usage Dashboard (`internal/tui/usageview` via interactive TTY `aide usage` and `aide config` Area 5, with pure-Go chart helpers reused by `modal` Tab 3), honoring `NO_COLOR` and `COLORFGBG` without sending terminal OSC 11 stdin queries.
+**Decision:** Share BubbleTea/Bubbles/Lipgloss primitives (`internal/tui`) across the Mid-Session Centered Modal (`internal/tui/modal`), Standalone 5-Area Config & Onboarding Dashboard (`internal/tui/dashboard` via `aide config`, `aide setup`, `aide init --ui`, and `Ctrl+O`), and Shared 4-View Usage Dashboard (`internal/tui/usageview` embedded directly by interactive TTY `aide usage`, `aide config` Area 5, and `modal` Tab 3 with a `D`-toggled `Diagnostics` sub-mode), honoring `NO_COLOR` and `COLORFGBG` without sending terminal OSC 11 stdin queries.
 **Why:** Keeps modal, standalone config, and usage dashboards visually and behaviorally consistent without duplicate widget code or terminal OSC query interference inside `sessionhost`.
 
 ### DD-41: Built-In Cross-Harness Conversation Transfer (`internal/handoff`)

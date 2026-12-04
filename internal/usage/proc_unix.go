@@ -3,12 +3,16 @@
 package usage
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
 )
 
-const cmdWaitDelay = 300 * time.Millisecond
+const (
+	cmdWaitDelay          = 300 * time.Millisecond
+	openReadNonBlockFlags = os.O_RDONLY | syscall.O_NONBLOCK
+)
 
 // configureProcessGroup puts cmd in its own process group so context
 // cancellation kills both the direct binary and any wrapper descendants

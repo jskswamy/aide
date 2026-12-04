@@ -705,6 +705,24 @@ func (m Model) renderBreakdown(rep usage.Report, maxW int) []string {
 
 const ungroupedFolderLabel = "(other / no folder)"
 
+type sessionKey struct {
+	agent   string
+	project string
+	id      string
+}
+
+func sessionKeyFor(s usage.Session) sessionKey {
+	proj := strings.TrimSpace(s.Project)
+	if proj != "" {
+		proj = filepath.Clean(proj)
+	}
+	return sessionKey{
+		agent:   strings.ToLower(strings.TrimSpace(s.Agent)),
+		project: proj,
+		id:      s.SessionID,
+	}
+}
+
 type sessionGroup struct {
 	Folder      string
 	DisplayPath string
@@ -781,7 +799,7 @@ func (m Model) renderSessions(maxW int) []string {
 			} else {
 				lines = append(lines, m.theme.Text.Render(tui.Truncate(row, maxW)))
 			}
-			if s.SessionID == m.expandedSessionID {
+			if m.isSessionExpanded(s) {
 				if s.Project != "" {
 					lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Folder: "+s.Project, maxW)))
 				}

@@ -43,8 +43,10 @@ the current pane:
 Capability, sandbox, and gateway changes ask for a scope (this session, the
 project, or global config) and then restart the agent in place; Switch Harness
 asks for the transfer mode; Reload restarts immediately. To require an extra
-confirmation dialog before restarting, pass `confirm = true` to `aide.setup`
-(for example `aide.setup({ confirm = true })`).
+confirmation dialog for capability, sandbox, gateway, and harness changes,
+change `pcall(aide.setup)` inside the loader block to
+`pcall(aide.setup, { confirm = true })`. Reload always restarts without this
+dialog.
 
 Rex gets these actions with no keys bound; see [Keys](#keys) to bind
 some. The install stops if a binding

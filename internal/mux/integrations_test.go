@@ -3,6 +3,7 @@ package mux
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -1195,4 +1196,119 @@ func TestMux_WeztermSafeInstructions(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("wezterm_loader_lua_behavior", func(t *testing.T) {
+		var runner []string
+		for _, bin := range []string{"lua", "luajit"} {
+			if p, err := exec.LookPath(bin); err == nil {
+				runner = []string{p}
+				break
+			}
+		}
+		if len(runner) == 0 {
+			if rexBin, err := exec.LookPath("rex"); err == nil {
+				runner = []string{rexBin, "config", "check", "--autostart=false", "--json"}
+			}
+		}
+		if len(runner) == 0 {
+			t.Skip("no lua, luajit, or rex binary on PATH")
+		}
+
+		root := t.TempDir()
+		overrideDir := filepath.Join(root, "override-wezterm")
+		xdgConfig := filepath.Join(root, "xdg-config")
+		xdgWezterm := filepath.Join(xdgConfig, "wezterm")
+		homeDir := filepath.Join(root, "home")
+		homeWezterm := filepath.Join(homeDir, ".config", "wezterm")
+		for _, d := range []string{overrideDir, xdgWezterm, homeWezterm} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeStub := func(dir, marker string) {
+			t.Helper()
+			src := fmt.Sprintf("return { apply_to_config = function(c) c.applied_from = %q end }\n", marker)
+			if err := os.WriteFile(filepath.Join(dir, "aide.lua"), []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeStub(overrideDir, "override")
+		writeStub(xdgWezterm, "xdg")
+		writeStub(homeWezterm, "home")
+
+		loader := luaSafeLoaderBlock("WEZTERM_CONFIG_DIR", "wezterm", "apply_to_config", "config")
+
+		cases := []struct {
+			name string
+			env  []string
+			want string
+		}{
+			{
+				name: "absolute_wezterm_config_dir_wins",
+				env: []string{
+					"WEZTERM_CONFIG_DIR=" + overrideDir,
+					"XDG_CONFIG_HOME=" + xdgConfig,
+					"HOME=" + homeDir,
+				},
+				want: "override",
+			},
+			{
+				name: "empty_wezterm_config_dir_falls_back_to_xdg",
+				env: []string{
+					"WEZTERM_CONFIG_DIR=",
+					"XDG_CONFIG_HOME=" + xdgConfig,
+					"HOME=" + homeDir,
+				},
+				want: "xdg",
+			},
+			{
+				name: "relative_wezterm_config_dir_falls_back_to_xdg",
+				env: []string{
+					"WEZTERM_CONFIG_DIR=.",
+					"XDG_CONFIG_HOME=" + xdgConfig,
+					"HOME=" + homeDir,
+				},
+				want: "xdg",
+			},
+			{
+				name: "empty_wezterm_and_xdg_falls_back_to_home",
+				env: []string{
+					"WEZTERM_CONFIG_DIR=",
+					"XDG_CONFIG_HOME=",
+					"HOME=" + homeDir,
+				},
+				want: "home",
+			},
+			{
+				name: "all_env_empty_is_clean_noop",
+				env: []string{
+					"WEZTERM_CONFIG_DIR=",
+					"XDG_CONFIG_HOME=",
+					"HOME=",
+				},
+				want: "none",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				scriptPath := filepath.Join(t.TempDir(), "wezterm.lua")
+				script := fmt.Sprintf(
+					"local config = { tag = 'user' }\n%s\nassert(config.tag == 'user')\nassert((config.applied_from or 'none') == %q, 'got=' .. tostring(config.applied_from))\n",
+					loader, tc.want,
+				)
+				if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				args := append(append([]string{}, runner[1:]...), scriptPath)
+				cmd := exec.CommandContext(ctx, runner[0], args...)
+				cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "REX_AUTOSTART=0"}, tc.env...)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("wezterm loader lua check failed: %v\n%s", err, out)
+				}
+			})
+		}
+	})
 }

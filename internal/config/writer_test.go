@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -631,14 +632,25 @@ func TestWriteConfigTo_SynthesizedDefaultSkipVsMaterialize(t *testing.T) {
 	defCtx := cfg2.Contexts[DefaultProfileName]
 	defCtx.Capabilities = []string{"docker"}
 	cfg2.Contexts[DefaultProfileName] = defCtx
+	orig2 := cfg2.Clone()
 	if err := WriteConfigTo(cfg2, filepath.Join(dir, "config.yaml")); err != nil {
 		t.Fatalf("WriteConfigTo (mutated default): %v", err)
 	}
-	if cfg2.SynthesizedDefault {
-		t.Error("expected SynthesizedDefault cleared after materializing mutated default")
+	if !configDeepEqual(cfg2, orig2) {
+		t.Error("WriteConfigTo mutated caller cfg2")
 	}
 	if _, err := os.Stat(ProfileFilePath(dir, DefaultProfileName)); err != nil {
 		t.Errorf("expected profiles/default.yaml written when mutated, stat err = %v", err)
+	}
+	reloaded, err := Load(dir, "")
+	if err != nil {
+		t.Fatalf("Load after materialize: %v", err)
+	}
+	if reloaded.SynthesizedDefault {
+		t.Error("expected reloaded SynthesizedDefault = false after materializing mutated default")
+	}
+	if reloaded.Agents["claude"].Binary != "claude" {
+		t.Errorf("expected discovered claude agent written to disk, got %+v", reloaded.Agents)
 	}
 }
 
@@ -784,5 +796,471 @@ func TestWriteConfigTo_RejectsInvalidUsageConfig(t *testing.T) {
 	}
 	if err := WriteConfigTo(cfg, path); err == nil {
 		t.Fatal("expected WriteConfigTo to reject usage.refresh_interval < 30s")
+	}
+}
+
+
+func TestValidateForWrite_DoesNotMutateConfig(t *testing.T) {
+	home := t.TempDir()
+	cfg := &Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
+		Contexts: map[string]Context{
+			// Named profile with empty Profile & Name would be populated by applyDefaultProfileDirs.
+			"work": {Agent: "claude"},
+			// Default profile with config-dir overrides and env var would be stripped by stripDefaultConfigDirOverrides.
+			"default": {
+				Agent:      "claude",
+				Profile:    "custom",
+				ProfileDir: filepath.Join(home, ".claude-custom"),
+				ConfigDirs: map[string]string{"claude": filepath.Join(home, ".claude-pinned")},
+				Env: map[string]string{
+					"CLAUDE_CONFIG_DIR": filepath.Join(home, ".claude-env"),
+					"KEEP_ME":           "1",
+				},
+			},
+		},
+	}
+	orig := cfg.Clone()
+
+	if err := ValidateForWrite(cfg, home); err != nil {
+		t.Fatalf("ValidateForWrite() error = %v", err)
+	}
+	if !configDeepEqual(cfg, orig) {
+		t.Fatalf("ValidateForWrite mutated caller Config:\ngot:  %#v\nwant: %#v", cfg, orig)
+	}
+}
+
+func TestWriteConfigWithRollback_DoesNotMutateConfig(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	cfg := &Config{
+		ProfileSchema:             true,
+		DefaultContext:            DefaultProfileName,
+		SynthesizedDefault:        true,
+		SynthesizedDefaultContext: true,
+		SynthesizedDefaultAgent:   "claude",
+		Contexts: map[string]Context{
+			// Non-bare synthesized default triggers harness discovery + flag clearing on local copy.
+			DefaultProfileName: {
+				Agent:        "claude",
+				Capabilities: []string{"docker"},
+				Env: map[string]string{
+					"CLAUDE_CONFIG_DIR": filepath.Join(home, ".claude-ignored"),
+					"FOO":               "bar",
+				},
+			},
+			// Named profile with empty Profile & Name triggers applyDefaultProfileDirs on local copy.
+			"work": {Agent: "claude"},
+		},
+	}
+	orig := cfg.Clone()
+
+	if _, err := WriteConfigWithRollback(cfg, filepath.Join(dir, "config.yaml"), home); err != nil {
+		t.Fatalf("WriteConfigWithRollback() error = %v", err)
+	}
+	if !configDeepEqual(cfg, orig) {
+		t.Fatalf("WriteConfigWithRollback mutated caller Config:\ngot:  %#v\nwant: %#v", cfg, orig)
+	}
+}
+
+func TestCanonicalSplit_PureDeterministicAndValidationFree(t *testing.T) {
+	// Point PATH to an empty directory and HOME to a non-existent path to prove
+	// CanonicalSplit performs zero filesystem I/O or exec.LookPath calls.
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "does-not-exist"))
+
+	// Draft with intentionally invalid settings that ValidateForWrite would reject:
+	// invalid tui_key, invalid usage.refresh_interval, invalid profile filename,
+	// and loadErr set.
+	cfg := &Config{
+		ProfileSchema:             true,
+		DefaultContext:            DefaultProfileName,
+		SynthesizedDefault:        true,
+		SynthesizedDefaultContext: true,
+		SynthesizedDefaultAgent:   "claude",
+		Agents:                    map[string]AgentDef{"claude": {Binary: "claude"}},
+		Preferences:               &Preferences{TUIKey: "not-a-valid-key"},
+		Usage:                     &UsageConfig{RefreshInterval: "1s"},
+		Sandboxes:                 map[string]SandboxPolicy{"strict": {Writable: []string{"/tmp"}}},
+		MCPServers:                MCPServerMap{"srv": {Command: "echo"}},
+		Contexts: map[string]Context{
+			DefaultProfileName: {
+				Agent: "claude",
+				Env:   map[string]string{"CLAUDE_CONFIG_DIR": "/tmp/ignored"},
+			},
+			"bad profile!": {Agent: "claude"},
+		},
+		loadErr: errors.New("load failed"),
+	}
+	orig := cfg.Clone()
+
+	first, err := CanonicalSplit(cfg)
+	if err != nil {
+		t.Fatalf("CanonicalSplit(first) error = %v", err)
+	}
+	if !configDeepEqual(cfg, orig) {
+		t.Fatal("CanonicalSplit mutated caller Config")
+	}
+
+	// Second call on an equal config must be byte-identical.
+	second, err := CanonicalSplit(cfg.Clone())
+	if err != nil {
+		t.Fatalf("CanonicalSplit(second) error = %v", err)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("CanonicalSplit is not deterministic:\nfirst:  %v\nsecond: %v", first, second)
+	}
+
+	// Expected logical filenames present.
+	for _, key := range []string{"config.yaml", "sandbox.yaml", "provisioning.yaml", "profiles/default.yaml", "profiles/bad profile!.yaml"} {
+		if len(first[key]) == 0 {
+			t.Errorf("CanonicalSplit missing expected key %q", key)
+		}
+	}
+
+	// Undo round-trip: bare synthesized default -> edit -> revert back to bare
+	// must produce byte-identical map to baseline.
+	base := &Config{
+		ProfileSchema:             true,
+		DefaultContext:            DefaultProfileName,
+		SynthesizedDefault:        true,
+		SynthesizedDefaultContext: true,
+		SynthesizedDefaultAgent:   "claude",
+		Contexts: map[string]Context{
+			DefaultProfileName: {Agent: "claude"},
+		},
+	}
+	baseSplit, err := CanonicalSplit(base)
+	if err != nil {
+		t.Fatalf("CanonicalSplit(base) error = %v", err)
+	}
+	if _, hasDefault := baseSplit["profiles/default.yaml"]; hasDefault {
+		t.Fatal("bare SynthesizedDefault should not emit profiles/default.yaml")
+	}
+	if _, hasSbx := baseSplit["sandbox.yaml"]; hasSbx {
+		t.Fatal("empty sandbox should not emit sandbox.yaml")
+	}
+	if _, hasProv := baseSplit["provisioning.yaml"]; hasProv {
+		t.Fatal("empty provisioning should not emit provisioning.yaml")
+	}
+
+	draft := base.Clone()
+	dCtx := draft.Contexts[DefaultProfileName]
+	dCtx.Capabilities = []string{"docker"}
+	draft.Contexts[DefaultProfileName] = dCtx
+
+	editedSplit, err := CanonicalSplit(draft)
+	if err != nil {
+		t.Fatalf("CanonicalSplit(edited) error = %v", err)
+	}
+	if _, hasDefault := editedSplit["profiles/default.yaml"]; !hasDefault {
+		t.Fatal("edited SynthesizedDefault should emit profiles/default.yaml")
+	}
+
+	// Revert edit.
+	dCtx.Capabilities = nil
+	draft.Contexts[DefaultProfileName] = dCtx
+	revertedSplit, err := CanonicalSplit(draft)
+	if err != nil {
+		t.Fatalf("CanonicalSplit(reverted) error = %v", err)
+	}
+	if !reflect.DeepEqual(baseSplit, revertedSplit) {
+		t.Fatalf("reverted CanonicalSplit differs from baseline:\nbase:     %v\nreverted: %v", baseSplit, revertedSplit)
+	}
+}
+
+func TestWriteConfigWithRollback_PreservesCommentsModelinesMtimeAndRestores(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	sbxPath := filepath.Join(dir, "sandbox.yaml")
+	provPath := filepath.Join(dir, "provisioning.yaml")
+	profDir := filepath.Join(dir, "profiles")
+	if err := os.MkdirAll(profDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	workPath := filepath.Join(profDir, "work.yaml")
+	keepPath := filepath.Join(profDir, "keep.yaml")
+	stalePath := filepath.Join(profDir, "stale.yaml")
+	addedPath := filepath.Join(profDir, "added.yaml")
+
+	origCore := []byte("# yaml-language-server: $schema=https://custom.example/config.json\n# core comment\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n")
+	origSbx := []byte("# sbx comment\nnever_allow:\n  - ~/.ssh\n")
+	origProv := []byte("# prov comment\nmcp_servers:\n  srv:\n    command: echo\n")
+	origWork := []byte("# work comment\nagent: claude\nenv:\n  FOO: old\n")
+	origKeep := []byte("# yaml-language-server: $schema=" + schemas.DefaultURL(schemas.KindProfile) + "\nagent: claude\n")
+	origStale := []byte("# stale comment\nagent: claude\n")
+
+	for _, f := range []struct {
+		path string
+		data []byte
+		mode os.FileMode
+	}{
+		{cfgPath, origCore, 0o640},
+		{sbxPath, origSbx, 0o644},
+		{provPath, origProv, 0o644},
+		{workPath, origWork, 0o640},
+		{keepPath, origKeep, 0o600},
+		{stalePath, origStale, 0o644},
+	} {
+		if err := os.WriteFile(f.path, f.data, f.mode); err != nil {
+			t.Fatalf("WriteFile(%s): %v", f.path, err)
+		}
+	}
+
+	// Set an older mtime on keep.yaml to verify unchanged files are not rewritten.
+	past := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(keepPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	keepStatBefore, err := os.Stat(keepPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Apply a change that:
+	// - updates config.yaml (changes default_profile to "keep")
+	// - empties sandbox.yaml and provisioning.yaml (both should be removed)
+	// - updates profiles/work.yaml (preserving comment)
+	// - leaves profiles/keep.yaml unchanged (preserving mtime)
+	// - deletes profiles/stale.yaml
+	// - creates profiles/added.yaml
+	nextCfg := &Config{
+		ProfileSchema:  true,
+		DefaultContext: "keep",
+		Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
+		Contexts: map[string]Context{
+			"work":  {Agent: "claude", Env: map[string]string{"FOO": "new"}},
+			"keep":  {Agent: "claude"},
+			"added": {Agent: "claude"},
+		},
+	}
+
+	restore, err := WriteConfigWithRollback(nextCfg, cfgPath, home)
+	if err != nil {
+		t.Fatalf("WriteConfigWithRollback() error = %v", err)
+	}
+
+	// Verify comments and custom modeline preserved in updated files.
+	gotCore, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotCore), "# yaml-language-server: $schema=https://custom.example/config.json") {
+		t.Errorf("custom modeline lost in config.yaml:\n%s", gotCore)
+	}
+	if !strings.Contains(string(gotCore), "# core comment") {
+		t.Errorf("YAML comment lost in config.yaml:\n%s", gotCore)
+	}
+
+	gotWork, err := os.ReadFile(workPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotWork), "# work comment") {
+		t.Errorf("YAML comment lost in profiles/work.yaml:\n%s", gotWork)
+	}
+	if !strings.Contains(string(gotWork), schemas.DefaultURL(schemas.KindProfile)) {
+		t.Errorf("default modeline not injected in profiles/work.yaml:\n%s", gotWork)
+	}
+
+	// Verify unchanged keep.yaml mtime preserved.
+	keepStatAfter, err := os.Stat(keepPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !keepStatAfter.ModTime().Equal(keepStatBefore.ModTime()) {
+		t.Errorf("keep.yaml mtime changed: before=%v after=%v", keepStatBefore.ModTime(), keepStatAfter.ModTime())
+	}
+
+	// Verify emptied section files and stale profile were removed, and added profile was created.
+	for _, removed := range []string{sbxPath, provPath, stalePath} {
+		if _, err := os.Stat(removed); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected %s to be removed, stat err = %v", removed, err)
+		}
+	}
+	if _, err := os.Stat(addedPath); err != nil {
+		t.Errorf("expected %s to be created, stat err = %v", addedPath, err)
+	}
+
+	// Invoke restore() and verify byte-for-byte & permission restoration.
+	if err := restore(); err != nil {
+		t.Fatalf("restore() error = %v", err)
+	}
+
+	for _, f := range []struct {
+		path string
+		want []byte
+		mode os.FileMode
+	}{
+		{cfgPath, origCore, 0o640},
+		{sbxPath, origSbx, 0o644},
+		{provPath, origProv, 0o644},
+		{workPath, origWork, 0o640},
+		{keepPath, origKeep, 0o600},
+		{stalePath, origStale, 0o644},
+	} {
+		got, err := os.ReadFile(f.path)
+		if err != nil {
+			t.Fatalf("ReadFile(%s) after restore: %v", f.path, err)
+		}
+		if !bytes.Equal(got, f.want) {
+			t.Errorf("%s bytes mismatch after restore:\ngot:\n%s\nwant:\n%s", f.path, got, f.want)
+		}
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(f.path)
+			if err != nil {
+				t.Fatalf("Stat(%s) after restore: %v", f.path, err)
+			}
+			if info.Mode().Perm() != f.mode {
+				t.Errorf("%s perm after restore = %o, want %o", f.path, info.Mode().Perm(), f.mode)
+			}
+		}
+	}
+	if _, err := os.Stat(addedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected newly created %s to be removed on restore, stat err = %v", addedPath, err)
+	}
+}
+
+func TestWriteConfigWithRollback_MidWriteFailureRollsBackAutomatically(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory rename failure test not reliable on Windows")
+	}
+
+	dir := t.TempDir()
+	home := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	profDir := filepath.Join(dir, "profiles")
+	if err := os.MkdirAll(profDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origCore := []byte("# yaml-language-server: $schema=" + schemas.DefaultURL(schemas.KindConfig) + "\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n")
+	if err := os.WriteFile(cfgPath, origCore, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a non-empty directory at profiles/zzfail.yaml so writing it fails
+	// AFTER config.yaml and profiles/work.yaml have already been written.
+	blockerDir := filepath.Join(profDir, "zzfail.yaml")
+	if err := os.MkdirAll(blockerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blockerDir, "keep"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	nextCfg := &Config{
+		ProfileSchema:  true,
+		DefaultContext: "zzfail",
+		Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
+		Contexts: map[string]Context{
+			"work":   {Agent: "claude"},
+			"zzfail": {Agent: "claude"},
+		},
+	}
+
+	restore, err := WriteConfigWithRollback(nextCfg, cfgPath, home)
+	if err == nil {
+		t.Fatal("expected WriteConfigWithRollback to fail on non-empty directory target")
+	}
+	if restore != nil {
+		t.Error("expected nil restore closure on error")
+	}
+
+	// config.yaml must be rolled back to origCore, and newly created profiles/work.yaml removed.
+	gotCore, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("ReadFile(config.yaml) after mid-write failure: %v", err)
+	}
+	if !bytes.Equal(gotCore, origCore) {
+		t.Errorf("config.yaml was not rolled back:\ngot:\n%s\nwant:\n%s", gotCore, origCore)
+	}
+	if _, err := os.Stat(filepath.Join(profDir, "work.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("newly created profiles/work.yaml was not removed on rollback, stat err = %v", err)
+	}
+}
+
+func TestWriteIfChangedWithUndo_ReadErrorDoesNotTreatAsAbsent(t *testing.T) {
+	dir := t.TempDir()
+	// A directory at the target path causes os.ReadFile to fail with a
+	// non-ErrNotExist error (EISDIR) reliably across platforms and users.
+	target := filepath.Join(dir, "config.yaml")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	undo, err := writeIfChangedWithUndo(target, schemas.KindConfig, []byte("default_profile: work\n"), nil)
+	if err == nil {
+		t.Fatal("expected writeIfChangedWithUndo to return an error when ReadFile fails")
+	}
+	if undo != nil {
+		t.Error("expected nil undo func when ReadFile fails")
+	}
+	info, statErr := os.Stat(target)
+	if statErr != nil || !info.IsDir() {
+		t.Errorf("expected target directory to remain untouched, stat=%v err=%v", info, statErr)
+	}
+}
+
+func TestValidateForWrite_SecretAndStoreNames(t *testing.T) {
+	home := t.TempDir()
+	for _, bad := range []string{"../escape", "a/b", "bad name", "-leading", "/abs/../escape.enc.yaml", ".enc.yaml"} {
+		cfg := &Config{
+			ProfileSchema:  true,
+			DefaultContext: "work",
+			Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
+			Contexts: map[string]Context{
+				"work": {Agent: "claude", Secret: bad},
+			},
+		}
+		if err := ValidateForWrite(cfg, home); err == nil {
+			t.Errorf("ValidateForWrite(Secret=%q) = nil, want error", bad)
+		}
+
+		credCfg := &Config{
+			ProfileSchema:  true,
+			DefaultContext: "work",
+			Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
+			Contexts: map[string]Context{
+				"work": {
+					Agent: "claude",
+					Credentials: map[string]CredentialBinding{
+						"anthropic": {Backend: CredentialBackendAge, Store: bad, Key: "api_key"},
+					},
+				},
+			},
+		}
+		if err := ValidateForWrite(credCfg, home); err == nil {
+			t.Errorf("ValidateForWrite(Credential.Store=%q) = nil, want error", bad)
+		}
+	}
+
+	for _, good := range []string{"my-store_1", "my-store_1.enc.yaml", filepath.Join(home, "custom.enc.yaml")} {
+		validCfg := &Config{
+			ProfileSchema:  true,
+			DefaultContext: "work",
+			Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
+			Contexts: map[string]Context{
+				"work": {
+					Agent:  "claude",
+					Secret: good,
+					Credentials: map[string]CredentialBinding{
+						"anthropic": {Backend: CredentialBackendAge, Store: good, Key: "api_key"},
+					},
+				},
+			},
+		}
+		if err := ValidateForWrite(validCfg, home); err != nil {
+			t.Fatalf("ValidateForWrite(valid store ref %q) error = %v", good, err)
+		}
 	}
 }

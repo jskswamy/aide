@@ -149,4 +149,28 @@ func TestPathPrimitives(t *testing.T) {
 	if got := ResolveNearest("/nonexistent/root/missing.yaml"); got != "/nonexistent/root/missing.yaml" {
 		t.Errorf("ResolveNearest(nonexistent) = %q", got)
 	}
+
+	if base, ok := SplitSubtreePath(missingUnderLink + "/"); !ok || base != missingUnderLink {
+		t.Errorf("SplitSubtreePath(trailing slash) = (%q, %v), want (%q, true)", base, ok, missingUnderLink)
+	}
+	if base, ok := SplitSubtreePath(missingUnderLink + "/**"); !ok || base != missingUnderLink {
+		t.Errorf("SplitSubtreePath(/**) = (%q, %v), want (%q, true)", base, ok, missingUnderLink)
+	}
+	if _, ok := SplitSubtreePath("/"); ok {
+		t.Error("SplitSubtreePath(/) should be false")
+	}
+	if _, ok := SplitSubtreePath("/**"); ok {
+		t.Error("SplitSubtreePath(/**) should be false")
+	}
+	wantSubpath := `(subpath "` + filepath.Join(realDir, "sub", "missing.yaml") + `")`
+	if got := Path(missingUnderLink + "/"); got != wantSubpath {
+		t.Errorf("Path(trailing /) = %q, want %q", got, wantSubpath)
+	}
+	if got := Path(missingUnderLink + "/**"); got != wantSubpath {
+		t.Errorf("Path(/**) = %q, want %q", got, wantSubpath)
+	}
+	expanded := ExpandGlobs([]string{missingUnderLink + "/**"})
+	if len(expanded) != 1 || expanded[0] != missingUnderLink+"/**" {
+		t.Errorf("ExpandGlobs(/**) = %v, want preserved subtree pattern", expanded)
+	}
 }

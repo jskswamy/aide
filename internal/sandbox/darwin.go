@@ -78,9 +78,9 @@ func (d *darwinSandbox) Apply(cmd *exec.Cmd, policy Policy, runtimeDir string) (
 		originalArgs...,
 	)
 
-	// 4. Handle clean_env (DD-17)
-	if policy.CleanEnv {
-		cmd.Env = filterEnv(cmd.Env, policy)
+	// 4. Handle clean_env (DD-17) and env_deny
+	if policy.CleanEnv || len(policy.EnvDeny) > 0 {
+		cmd.Env = FilterEnv(cmd.Env, policy)
 	}
 
 	return ApplyResult{}, nil

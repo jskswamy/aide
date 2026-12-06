@@ -17,12 +17,59 @@ package envscrub
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/jskswamy/aide/internal/harness"
 )
+
+var validEnvPatternRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\*?$`)
+
+// IsValidEnvPattern reports whether pattern is a valid environment variable
+// name or single-trailing-wildcard prefix pattern (^[A-Za-z_][A-Za-z0-9_]*\*?$).
+// A bare "*" is rejected.
+func IsValidEnvPattern(pattern string) bool {
+	return validEnvPatternRE.MatchString(pattern)
+}
+
+// MatchEnvPattern reports whether name matches pattern, where pattern is an
+// exact variable name or a single trailing PREFIX_* wildcard validated by
+// IsValidEnvPattern.
+func MatchEnvPattern(pattern, name string) bool {
+	if name == "" || !IsValidEnvPattern(pattern) {
+		return false
+	}
+	if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
+		return strings.HasPrefix(name, prefix)
+	}
+	return pattern == name
+}
+
+// PatternsOverlap reports whether two env patterns could match at least one
+// common variable name. A bare "*" is treated as overlapping every valid pattern
+// so defensive checks reject "*" consistently.
+func PatternsOverlap(a, b string) bool {
+	if a == "*" || b == "*" {
+		return a != "" && b != ""
+	}
+	if !IsValidEnvPattern(a) || !IsValidEnvPattern(b) {
+		return false
+	}
+	ap, aWild := strings.CutSuffix(a, "*")
+	bp, bWild := strings.CutSuffix(b, "*")
+	switch {
+	case aWild && bWild:
+		return strings.HasPrefix(ap, bp) || strings.HasPrefix(bp, ap)
+	case aWild:
+		return strings.HasPrefix(b, ap)
+	case bWild:
+		return strings.HasPrefix(a, bp)
+	default:
+		return a == b
+	}
+}
 
 // providerSecretNames are secret-bearing provider credentials: API
 // keys, bearer/OAuth tokens and auth-file/profile selectors. In a
@@ -262,8 +309,7 @@ var gatewayKeyNames = []string{"AIDE_GW_*"}
 // secretMaterialNames are aide's own secret-decryption inputs. They are
 // scrubbed on every route, including the no-config passthrough.
 var secretMaterialNames = []string{
-	"SOPS_AGE_KEY",
-	"SOPS_AGE_KEY_FILE",
+	"SOPS_AGE_KEY*",
 }
 
 // protocolSecretNames are aide's terminal-protocol authentication tokens.
@@ -392,6 +438,74 @@ func (n nameSet) matches(name string) bool {
 	return false
 }
 
+// matchesPattern reports whether pattern overlaps any entry in n. A bare "*"
+// overlaps any non-empty set.
+func (n nameSet) matchesPattern(pattern string) bool {
+	if pattern == "*" {
+		return len(n.exact) > 0 || len(n.prefixes) > 0
+	}
+	if !IsValidEnvPattern(pattern) {
+		return false
+	}
+	if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
+		for k := range n.exact {
+			if strings.HasPrefix(k, prefix) {
+				return true
+			}
+		}
+		for _, np := range n.prefixes {
+			if strings.HasPrefix(prefix, np) || strings.HasPrefix(np, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	return n.matches(pattern)
+}
+
+func pinnedNameSet() nameSet {
+	return nameSet{}.
+		with(secretMaterialNames...).
+		with(protocolSecretNames...).
+		with(gatewayKeyNames...).
+		with(providerSecretNames...).
+		with(providerSelectorNames...).
+		with(providerEndpointNames...).
+		with(ConfigDirRedirects()...)
+}
+
+func permittableNameSet() nameSet {
+	return nameSet{}.with(cloudNames...).with(multiplexerNames...)
+}
+
+// IsPinnedEnvKey reports whether key belongs to any inviolable pinned category
+// (provider secrets/selectors/endpoints, SOPS_AGE_KEY*, OSC7577_TOKEN,
+// AIDE_GW_*, or harness ConfigDirRedirects).
+func IsPinnedEnvKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	return pinnedNameSet().matches(key)
+}
+
+// MatchesPinnedPattern reports whether pattern ("*" or exact/PREFIX_* pattern)
+// matches any pinned variable in IsPinnedEnvKey.
+func MatchesPinnedPattern(pattern string) bool {
+	if pattern == "*" {
+		return true
+	}
+	return pinnedNameSet().matchesPattern(pattern)
+}
+
+// MatchesPermittablePattern reports whether pattern ("*" or exact/PREFIX_*
+// pattern) matches any ambient cloudNames or multiplexerNames entry.
+func MatchesPermittablePattern(pattern string) bool {
+	if pattern == "*" {
+		return true
+	}
+	return permittableNameSet().matchesPattern(pattern)
+}
+
 // Registry is a set of variable names (exact, or prefix when ending in
 // "*") to scrub. Pinned names are always scrubbed; other names can be
 // exempted with Permit. The zero value scrubs nothing. Methods never
@@ -399,7 +513,7 @@ func (n nameSet) matches(name string) bool {
 type Registry struct {
 	pinned    nameSet
 	names     nameSet
-	permitted map[string]bool
+	permitted nameSet
 }
 
 // New returns a registry of names.
@@ -442,17 +556,36 @@ func (r Registry) Pin(names ...string) Registry {
 }
 
 // Permit returns a copy of r that no longer matches those of names that
-// are ambient cloud or multiplexer variables. Pinned names stay matched
-// whenever they were pinned.
-func (r Registry) Permit(names ...string) Registry {
-	permittable := nameSet{}.with(cloudNames...).with(multiplexerNames...)
-	permitted := maps.Clone(r.permitted)
-	if permitted == nil {
-		permitted = map[string]bool{}
-	}
-	for _, n := range names {
-		if permittable.matches(n) {
-			permitted[n] = true
+// are ambient cloud or multiplexer variables, supporting PREFIX_* wildcards
+// intersected strictly against cloudNames and multiplexerNames. Pinned names
+// stay matched whenever they were pinned.
+func (r Registry) Permit(patterns ...string) Registry {
+	permittable := permittableNameSet()
+	permitted := r.permitted
+	for _, p := range patterns {
+		if !IsValidEnvPattern(p) {
+			continue
+		}
+		if prefix, isWild := strings.CutSuffix(p, "*"); isWild {
+			// Intersect p exclusively against cloudNames and multiplexerNames so a
+			// broad prefix never exempts pinned keys or arbitrary non-cloud names.
+			for k := range permittable.exact {
+				if strings.HasPrefix(k, prefix) {
+					permitted = permitted.with(k)
+				}
+			}
+			for _, np := range permittable.prefixes {
+				switch {
+				case strings.HasPrefix(prefix, np):
+					permitted = permitted.with(p)
+				case strings.HasPrefix(np, prefix):
+					permitted = permitted.with(np + "*")
+				}
+			}
+			continue
+		}
+		if permittable.matches(p) {
+			permitted = permitted.with(p)
 		}
 	}
 	r.permitted = permitted
@@ -464,7 +597,7 @@ func (r Registry) Matches(name string) bool {
 	if r.pinned.matches(name) {
 		return true
 	}
-	return !r.permitted[name] && r.names.matches(name)
+	return !r.permitted.matches(name) && r.names.matches(name)
 }
 
 // MatchingNames returns, sorted, the keys of env that r matches. Used

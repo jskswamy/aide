@@ -58,7 +58,7 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 	// Writable paths
 	if len(writable) > 0 {
 		rules = append(rules, seatbelt.AllowRule(
-			fmt.Sprintf("(allow file-read* file-write*\n    %s)", buildRequireAny(writable))))
+			fmt.Sprintf("(allow file-read* file-write*\n    %s)", buildRequireAny(writable, home))))
 	}
 
 	// Scoped $HOME reads — narrow baseline only
@@ -102,10 +102,10 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		if len(ctx.ExtraReadable) > 0 {
 			for _, p := range ctx.ExtraReadable {
 				rules = append(rules,
-					seatbelt.AllowRule(fmt.Sprintf(`(allow file-read* %s)`, seatbelt.Path(p))))
+					seatbelt.AllowRule(fmt.Sprintf(`(allow file-read* %s)`, allowPathExpr(p, home))))
 				if resolved, ok := safeResolvedWidening(p, home); ok {
 					rules = append(rules,
-						seatbelt.AllowRule(fmt.Sprintf(`(allow file-read* %s)`, seatbelt.Path(resolved))))
+						seatbelt.AllowRule(fmt.Sprintf(`(allow file-read* %s)`, allowPathExpr(resolved, home))))
 				}
 			}
 		}
@@ -133,6 +133,16 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		denyTargets := make([]string, 0, len(expanded)*2)
 		seen := make(map[string]bool, len(expanded)*2)
 		for _, p := range expanded {
+			if base, ok := seatbelt.SplitSubtreePath(p); ok {
+				for _, cand := range []string{base, seatbelt.ResolveNearest(base)} {
+					sub := cand + "/"
+					if !seen[sub] {
+						seen[sub] = true
+						denyTargets = append(denyTargets, sub)
+					}
+				}
+				continue
+			}
 			if !seen[p] {
 				seen[p] = true
 				denyTargets = append(denyTargets, p)
@@ -170,13 +180,31 @@ func safeResolvedWidening(path, home string) (string, bool) {
 	return resolved, true
 }
 
-func buildRequireAny(paths []string) string {
+// allowPathExpr converts an allow path into a Seatbelt expression. For explicit
+// subtree patterns (trailing "/" or "/**") it resolves the nearest existing
+// ancestor via seatbelt.ResolveNearest, while suppressing outside-$HOME symlink
+// widening when the literal path is nested under home.
+func allowPathExpr(p, home string) string {
+	base, ok := seatbelt.SplitSubtreePath(p)
+	if !ok {
+		return seatbelt.Path(p)
+	}
+	resolved := seatbelt.ResolveNearest(base)
+	if home != "" && seatbelt.IsUnderDir(base, home) &&
+		!seatbelt.IsUnderDir(resolved, home) &&
+		!seatbelt.IsUnderDir(resolved, seatbelt.ResolveNearest(home)) {
+		return fmt.Sprintf(`(subpath "%s")`, base)
+	}
+	return fmt.Sprintf(`(subpath "%s")`, resolved)
+}
+
+func buildRequireAny(paths []string, home string) string {
 	if len(paths) == 1 {
-		return seatbelt.Path(paths[0])
+		return allowPathExpr(paths[0], home)
 	}
 	var exprs []string
 	for _, p := range paths {
-		exprs = append(exprs, "    "+seatbelt.Path(p))
+		exprs = append(exprs, "    "+allowPathExpr(p, home))
 	}
 	return fmt.Sprintf("(require-any\n%s)", strings.Join(exprs, "\n"))
 }

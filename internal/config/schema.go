@@ -715,6 +715,8 @@ type SandboxPolicy struct {
 	WritableExtra   []string       `yaml:"writable_extra,omitempty"`
 	ReadableExtra   []string       `yaml:"readable_extra,omitempty"`
 	DeniedExtra     []string       `yaml:"denied_extra,omitempty"`
+	EnvAllow        []string       `yaml:"env_allow,omitempty"`
+	EnvDeny         []string       `yaml:"env_deny,omitempty"`
 	Network         *NetworkPolicy `yaml:"network,omitempty"`
 	AllowSubprocess *bool          `yaml:"allow_subprocess,omitempty"`
 	CleanEnv        *bool          `yaml:"clean_env,omitempty"`

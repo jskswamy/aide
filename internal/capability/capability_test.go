@@ -414,3 +414,47 @@ func TestResolveAll_DetectsSymlinkCycle(t *testing.T) {
 		t.Errorf("error message must name the offending path %q; got: %q", a, msg)
 	}
 }
+
+func TestResolveAll_NeverAllowEnvWildcard(t *testing.T) {
+	registry := map[string]Capability{
+		"aws": {Name: "aws", EnvAllow: []string{"AWS_PROFILE", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "KUBECONFIG"}},
+	}
+	set, err := ResolveAll([]string{"aws"}, registry, nil, []string{"AWS_SECRET_*", "AWS_SESSION_TOKEN"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	overrides := set.ToSandboxOverrides()
+	want := []string{"AWS_PROFILE", "KUBECONFIG"}
+	if !slices.Equal(overrides.EnvAllow, want) {
+		t.Errorf("EnvAllow = %v, want %v", overrides.EnvAllow, want)
+	}
+}
+
+func TestIsHighAccess(t *testing.T) {
+	for _, name := range []string{"aws", "gcp", "azure", "docker", "k8s", "ssh", "vault", "gpg", "network"} {
+		if !IsHighAccess(Capability{Name: name}, false) {
+			t.Errorf("expected built-in %q to be high access", name)
+		}
+	}
+	if IsHighAccess(Capability{Name: "go", Writable: []string{"~/go"}}, false) {
+		t.Error("expected built-in go capability not to be flagged as high access")
+	}
+	if !IsHighAccess(Capability{Name: "custom-net", NetworkMode: "unrestricted"}, true) {
+		t.Error("expected NetworkMode=unrestricted to be high access")
+	}
+	if IsHighAccess(Capability{
+		Name:     "custom-cache",
+		Readable: []string{"/etc/hosts"},
+		Writable: []string{"~/.cache/mytool", "~/Library/Caches/mytool/**", "{{ .project_root }}/dist", "build/out"},
+	}, true) {
+		t.Error("expected custom capability writing only to project/cache dirs not to be high access")
+	}
+	for _, unsafe := range []string{"~/secrets", "~/.ssh", "/var/data", "{{ .project_root }}/../../.ssh", "~/.cache/../../.aws"} {
+		if !IsHighAccess(Capability{Name: "custom-unsafe", Writable: []string{unsafe}}, true) {
+			t.Errorf("expected custom capability writing to %q to be high access", unsafe)
+		}
+	}
+	if !IsHighAccess(Capability{Name: "custom-ext", Extends: "aws"}, true) {
+		t.Error("expected custom capability extending aws to be high access")
+	}
+}

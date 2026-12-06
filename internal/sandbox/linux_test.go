@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -1503,5 +1504,41 @@ func TestBuildLandlockFSRules_HandlesNonDirWritableSocket(t *testing.T) {
 	sockDesc := fmt.Sprint(rules[1])
 	if strings.Contains(sockDesc, "read_dir") || strings.Contains(sockDesc, "refer") {
 		t.Errorf("socket writable rule unexpectedly contains directory rights: %s", sockDesc)
+	}
+}
+
+func TestBuildLandlockFSRulesWithWarnings_AndEmitWarnings(t *testing.T) {
+	base := t.TempDir()
+	existing := t.TempDir()
+	missingWritable := filepath.Join(base, "missing-w")
+	missingReadable := filepath.Join(base, "missing-r")
+	deniedInsideWritable := filepath.Join(existing, ".env")
+
+	gps := GrantedPathSet{
+		Writable: []string{existing, missingWritable},
+		Readable: []string{missingReadable},
+		Denied:   []string{deniedInsideWritable},
+		OriginGuard: map[string]string{
+			existing:        "policy:runtime",
+			missingWritable: "config:extra_writable",
+			missingReadable: "config:extra_readable",
+		},
+	}
+	rules, missing := buildLandlockFSRulesWithWarnings(gps, nil)
+	if len(rules) != 1 {
+		t.Fatalf("len(rules) = %d, want 1", len(rules))
+	}
+	if !slices.Equal(missing, []string{missingWritable, missingReadable}) {
+		t.Errorf("missing = %v, want [%s %s]", missing, missingWritable, missingReadable)
+	}
+
+	var buf strings.Builder
+	emitLandlockWarnings(&buf, gps, missing)
+	out := buf.String()
+	if !strings.Contains(out, "sandbox.paths-missing") || !strings.Contains(out, missingWritable) || !strings.Contains(out, missingReadable) {
+		t.Errorf("expected sandbox.paths-missing warning, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Landlock cannot enforce deny") || !strings.Contains(out, deniedInsideWritable) {
+		t.Errorf("expected landlockUnenforcedDenies warning, got:\n%s", out)
 	}
 }

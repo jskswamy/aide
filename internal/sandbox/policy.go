@@ -10,6 +10,7 @@ import (
 	"text/template"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
@@ -128,6 +129,13 @@ func PolicyFromConfig(
 		policy.CleanEnv = *cfg.CleanEnv
 	}
 
+	if len(cfg.EnvAllow) > 0 {
+		policy.EnvAllow = slices.Clone(cfg.EnvAllow)
+	}
+	if len(cfg.EnvDeny) > 0 {
+		policy.EnvDeny = slices.Clone(cfg.EnvDeny)
+	}
+
 	if len(cfg.Allow) > 0 {
 		policy.ExtraAllow = cfg.Allow
 	}
@@ -234,12 +242,13 @@ func isGlobPattern(path string) bool {
 	return strings.ContainsAny(path, "*?[{")
 }
 
-// validateAndFilterPaths checks each resolved path. Non-glob paths that
-// don't exist on disk are skipped and a warning is added.
+// validateAndFilterPaths checks each resolved path. Globs and explicit subtree
+// patterns (trailing "/" or "/**") are preserved as-is; plain paths that don't
+// exist on disk are skipped with a warning.
 func validateAndFilterPaths(paths []string, warnings *[]string) []string {
 	var filtered []string
 	for _, p := range paths {
-		if isGlobPattern(p) {
+		if _, isSubtree := seatbelt.SplitSubtreePath(p); isSubtree || isGlobPattern(p) {
 			filtered = append(filtered, p)
 			continue
 		}
@@ -252,7 +261,8 @@ func validateAndFilterPaths(paths []string, warnings *[]string) []string {
 	return filtered
 }
 
-// ResolvePaths resolves template variables and ~ in a list of path strings.
+// ResolvePaths resolves template variables and ~ in a list of path strings,
+// preserving trailing slashes on subtree patterns.
 func ResolvePaths(paths []string, vars map[string]string) ([]string, error) {
 	var resolved []string
 	for _, p := range paths {
@@ -261,9 +271,9 @@ func ResolvePaths(paths []string, vars map[string]string) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("resolving path %q: %w", p, err)
 		}
-		// 2. Expand ~
-		if strings.HasPrefix(r, "~/") {
-			r = filepath.Join(vars["home"], r[2:])
+		// 2. Expand ~ without stripping trailing slash
+		if r == "~" || strings.HasPrefix(r, "~/") {
+			r = seatbelt.ExpandHome(r, vars["home"])
 		}
 		resolved = append(resolved, r)
 	}
@@ -384,7 +394,48 @@ func ValidateSandboxConfigDetailed(cfg *config.SandboxPolicy) *seatbelt.Validati
 		}
 	}
 
+	// Validate path slices: reject unsupported mid-path "**" globs.
+	pathLists := []struct {
+		field string
+		paths []string
+	}{
+		{"writable", cfg.Writable},
+		{"readable", cfg.Readable},
+		{"denied", cfg.Denied},
+		{"writable_extra", cfg.WritableExtra},
+		{"readable_extra", cfg.ReadableExtra},
+		{"denied_extra", cfg.DeniedExtra},
+	}
+	for _, pl := range pathLists {
+		for _, p := range pl.paths {
+			if hasMidPathDoubleStar(p) {
+				result.AddError("sandbox.%s: unsupported mid-path ** glob in %q (only trailing /** or single-segment * are supported)", pl.field, p)
+			}
+		}
+	}
+
+	// Validate EnvAllow and EnvDeny patterns.
+	for _, pat := range cfg.EnvAllow {
+		if !envscrub.IsValidEnvPattern(pat) {
+			result.AddError("sandbox.env_allow: invalid pattern %q (expected NAME or PREFIX_*)", pat)
+			continue
+		}
+		if envscrub.MatchesPinnedPattern(pat) {
+			result.AddError("sandbox.env_allow: pattern %q cannot override pinned credential, gateway, or config-dir variables", pat)
+		}
+	}
+	for _, pat := range cfg.EnvDeny {
+		if !envscrub.IsValidEnvPattern(pat) {
+			result.AddError("sandbox.env_deny: invalid pattern %q (expected NAME or PREFIX_*)", pat)
+		}
+	}
+
 	return result
+}
+
+func hasMidPathDoubleStar(p string) bool {
+	trimmed := strings.TrimSuffix(p, "/**")
+	return strings.Contains(trimmed, "**")
 }
 
 // isHomeDirPath returns true if the path looks like a user home directory.
@@ -444,7 +495,7 @@ func ResolveSandboxRef(ref *config.SandboxRef, sandboxes map[string]config.Sandb
 		return nil, true, nil
 	}
 	if ref.Inline != nil {
-		return ref.Inline, false, nil
+		return config.CloneSandboxPolicy(ref.Inline), false, nil
 	}
 	if ref.ProfileName == "" || ref.ProfileName == "default" {
 		return nil, false, nil
@@ -459,5 +510,5 @@ func ResolveSandboxRef(ref *config.SandboxRef, sandboxes map[string]config.Sandb
 	if !ok {
 		return nil, false, fmt.Errorf("sandbox profile %q not found in sandboxes map", ref.ProfileName)
 	}
-	return &sp, false, nil
+	return config.CloneSandboxPolicy(&sp), false, nil
 }

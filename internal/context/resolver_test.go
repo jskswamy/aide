@@ -3,6 +3,7 @@ package context
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1385,5 +1386,56 @@ func TestResolve_FallbackToBuiltinDefaultWhenDefaultContextUnset(t *testing.T) {
 	}
 	if rc2.Name != "work" || rc2.Source != SourceDefault || rc2.Context.Agent != "codex" {
 		t.Errorf("got Name=%q Source=%q Agent=%q, want work / SourceDefault / codex", rc2.Name, rc2.Source, rc2.Context.Agent)
+	}
+}
+
+func TestResolve_ProjectOverrideSandbox_CleanEnvLockAndEnvSanitization(t *testing.T) {
+	yes, no := true, false
+	cfg := &config.Config{
+		Contexts: map[string]config.Context{
+			"work": {
+				Agent: "claude",
+				Sandbox: &config.SandboxRef{
+					ProfileName: "strict",
+				},
+			},
+		},
+		Sandboxes: map[string]config.SandboxPolicy{
+			"strict": {
+				CleanEnv: &yes,
+				EnvAllow: []string{"PROFILE_ONLY", "HERDR_*"},
+				EnvDeny:  []string{"PROFILE_DENY"},
+			},
+		},
+		DefaultContext: "work",
+		ProjectOverride: &config.ProjectOverride{
+			Sandbox: &config.SandboxPolicy{
+				CleanEnv: &no, // must NOT weaken true -> false
+				EnvAllow: []string{"REPO_SAFE", "SOPS_*", "ANTHROPIC_*", "AWS_PROFILE", "TMUX", "*"},
+				EnvDeny:  []string{"REPO_DENY_*"},
+			},
+		},
+	}
+
+	rc, err := Resolve(cfg, "/tmp/somedir", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	inline := rc.Context.Sandbox.Inline
+	if inline.CleanEnv == nil || !*inline.CleanEnv {
+		t.Fatalf("CleanEnv = %v, want true (project override cannot weaken true -> false)", inline.CleanEnv)
+	}
+	wantAllow := []string{"PROFILE_ONLY", "HERDR_*", "REPO_SAFE"}
+	if !slices.Equal(inline.EnvAllow, wantAllow) {
+		t.Errorf("EnvAllow = %v, want %v", inline.EnvAllow, wantAllow)
+	}
+	wantDeny := []string{"PROFILE_DENY", "REPO_DENY_*"}
+	if !slices.Equal(inline.EnvDeny, wantDeny) {
+		t.Errorf("EnvDeny = %v, want %v", inline.EnvDeny, wantDeny)
+	}
+	// Mutating resolved sandbox must not mutate Config.Sandboxes["strict"].
+	inline.EnvAllow[0] = "MUTATED"
+	if cfg.Sandboxes["strict"].EnvAllow[0] != "PROFILE_ONLY" {
+		t.Errorf("Config.Sandboxes[strict] mutated in place: %v", cfg.Sandboxes["strict"].EnvAllow)
 	}
 }

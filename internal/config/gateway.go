@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"gopkg.in/yaml.v3"
 )
@@ -458,11 +459,13 @@ func checkGatewayKey(gw GatewayConfig, neverAllowEnv []string) error {
 	if err := checkBindingEnv("key", env); err != nil {
 		return err
 	}
-	if slices.Contains(neverAllowEnv, env) {
-		return fmt.Errorf("key: %s is in never_allow_env", env)
+	for _, pattern := range neverAllowEnv {
+		if envscrub.MatchEnvPattern(pattern, env) {
+			return fmt.Errorf("key: %s is in never_allow_env", env)
+		}
 	}
 	for _, d := range gatewayDangerousEnv {
-		if p, ok := strings.CutSuffix(d, "*"); ok && strings.HasPrefix(env, p) || env == d {
+		if envscrub.MatchEnvPattern(d, env) {
 			return fmt.Errorf("key: %s changes how agents load code, trust TLS or route traffic; choose another key", env)
 		}
 	}

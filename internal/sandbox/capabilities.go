@@ -39,9 +39,11 @@ func ApplyOverrides(cfg **config.SandboxPolicy, overrides config.SandboxOverride
 	(*cfg).AllowedMultiplexers = sliceutil.Dedup(append((*cfg).AllowedMultiplexers, overrides.AllowedMultiplexers...))
 	if overrides.NetworkMode != "" {
 		if (*cfg).Network == nil {
-			(*cfg).Network = &config.NetworkPolicy{}
+			(*cfg).Network = &config.NetworkPolicy{Mode: overrides.NetworkMode}
+		} else if (*cfg).Network.Mode == "" {
+			// Explicit profile/preset Network.Mode takes precedence over capability NetworkMode.
+			(*cfg).Network.Mode = overrides.NetworkMode
 		}
-		(*cfg).Network.Mode = overrides.NetworkMode
 	}
 }
 

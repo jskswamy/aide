@@ -177,9 +177,21 @@ type Policy struct {
 	// (DD-17). When false the agent inherits the full shell env.
 	CleanEnv bool
 
-	// EnvAllow holds capability-declared environment variable names that
-	// should survive CleanEnv filtering (still subject to credential scrubbing).
+	// EnvAllow holds capability- and sandbox-declared environment variable names
+	// or PREFIX_* patterns that should survive CleanEnv filtering (still subject
+	// to credential scrubbing).
 	EnvAllow []string
+
+	// EnvDeny holds environment variable names or PREFIX_* patterns stripped
+	// from inherited ambient env and capability EnvAllow (never stripping
+	// ExplicitEnv or AgentModule env keys).
+	EnvDeny []string `json:"EnvDeny,omitempty"`
+
+	// ExplicitEnv holds keys injected explicitly by aide (Context.Env,
+	// CredentialBinding, SessionEnv, AgentEnv) that must never be stripped by
+	// CleanEnv or EnvDeny. Not serialized to Landlock JSON because env
+	// filtering runs in the parent process prior to memfd serialization.
+	ExplicitEnv []string `json:"-"`
 
 	// AllowedMultiplexers lists multiplexer names opted-in via capabilities.
 	AllowedMultiplexers []string `json:"AllowedMultiplexers,omitempty"`
@@ -441,10 +453,12 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 	// Add explicit extra-denied paths from policy.
 	for _, p := range policy.ExtraDenied {
 		for _, expanded := range expandGlobs([]string{p}) {
-			resolved := resolveSymlinkForDeny(expanded)
-			deniedSet[resolved] = true
-			if origin[resolved] == "" {
-				origin[resolved] = "config:extra_denied"
+			norm := normalizeGrantedPath(expanded)
+			for _, candidate := range denyPathVariants(norm) {
+				deniedSet[candidate] = true
+				if origin[candidate] == "" {
+					origin[candidate] = "config:extra_denied"
+				}
 			}
 		}
 	}
@@ -519,7 +533,7 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 		}
 	}
 	for _, expanded := range expandGlobs(policy.ExtraWritable) {
-		resolved := resolveSymlink(expanded)
+		resolved := resolveSymlink(normalizeGrantedPath(expanded))
 		writableSet[resolved] = true
 		if origin[resolved] == "" {
 			origin[resolved] = "config:extra_writable"
@@ -540,7 +554,7 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 	// OriginGuard and bounded to the dir the agent actually needs.
 	readableSet := make(map[string]bool)
 	for _, expanded := range expandGlobs(policy.ExtraReadable) {
-		resolved := resolveSymlink(expanded)
+		resolved := resolveSymlink(normalizeGrantedPath(expanded))
 		readableSet[resolved] = true
 		if origin[resolved] == "" {
 			origin[resolved] = "config:extra_readable"
@@ -712,27 +726,85 @@ func AvailableGuardNames(activeNames []string) []string {
 //
 // Credential names from the scrub registry (internal/envscrub) never
 // survive, even when a module declares them.
+func normalizeGrantedPath(p string) string {
+	if base, ok := seatbelt.SplitSubtreePath(p); ok {
+		return base
+	}
+	return p
+}
+
+// filterEnv applies CleanEnv filtering (POSIX essentials, non-denied EnvAllow,
+// non-credential AgentModule keys, and ExplicitEnv) regardless of policy.CleanEnv.
+// Callers honoring policy.CleanEnv should call FilterEnv.
 func filterEnv(env []string, policy Policy) []string {
+	policy.CleanEnv = true
+	return FilterEnv(env, policy)
+}
+
+// FilterEnv applies CleanEnv and EnvDeny filtering to env.
+//   - Keys in Policy.ExplicitEnv survive both CleanEnv and EnvDeny (except
+//     protocol secrets like OSC7577_TOKEN).
+//   - AgentModule env keys survive CleanEnv and EnvDeny unless matched by
+//     envscrub.Credentials().
+//   - Under CleanEnv=true, inherited vars survive only if essential or matched
+//     by Policy.EnvAllow (supporting PREFIX_*), provided they are not matched
+//     by Policy.EnvDeny or envscrub.Credentials(). Within the same tier,
+//     EnvDeny beats EnvAllow.
+//   - Under CleanEnv=false, inherited vars matching Policy.EnvDeny are still
+//     stripped while other vars remain untouched.
+func FilterEnv(env []string, policy Policy) []string {
 	essential := map[string]bool{
 		"PATH": true, "HOME": true, "USER": true,
 		"SHELL": true, "TERM": true, "LANG": true,
 		"TMPDIR": true, "XDG_RUNTIME_DIR": true, "XDG_CONFIG_HOME": true,
 	}
+	agentSet := make(map[string]bool)
 	for _, k := range agentEnvKeys(policy) {
-		essential[k] = true
+		agentSet[k] = true
 	}
-	for _, k := range policy.EnvAllow {
-		essential[k] = true
+	explicitSet := make(map[string]bool, len(policy.ExplicitEnv))
+	for _, k := range policy.ExplicitEnv {
+		if k != "" {
+			explicitSet[k] = true
+		}
 	}
 	credentials := envscrub.Credentials()
-	var filtered []string
+	filtered := make([]string, 0, len(env))
 	for _, e := range env {
 		k := strings.SplitN(e, "=", 2)[0]
-		if essential[k] && !credentials.Matches(k) {
+		if explicitSet[k] {
+			if !envscrub.IsProtocolSecretName(k) {
+				filtered = append(filtered, e)
+			}
+			continue
+		}
+		if matchesAnyEnvPattern(policy.EnvDeny, k) && !agentSet[k] {
+			continue
+		}
+		if !policy.CleanEnv {
+			filtered = append(filtered, e)
+			continue
+		}
+		if agentSet[k] {
+			if !credentials.Matches(k) {
+				filtered = append(filtered, e)
+			}
+			continue
+		}
+		if (essential[k] || matchesAnyEnvPattern(policy.EnvAllow, k)) && !credentials.Matches(k) {
 			filtered = append(filtered, e)
 		}
 	}
 	return filtered
+}
+
+func matchesAnyEnvPattern(patterns []string, name string) bool {
+	for _, pat := range patterns {
+		if envscrub.MatchEnvPattern(pat, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // agentEnvKeys returns the env keys the policy's AgentModule wants present

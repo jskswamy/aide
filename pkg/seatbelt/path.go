@@ -7,9 +7,30 @@ import (
 	"strings"
 )
 
+// SplitSubtreePath reports whether p is an explicit directory-subtree
+// pattern (ending in "/**" or a trailing "/" on a non-root path) and
+// returns its cleaned directory base.
+func SplitSubtreePath(p string) (string, bool) {
+	if p == "" {
+		return "", false
+	}
+	if base, ok := strings.CutSuffix(p, "/**"); ok && base != "" {
+		return filepath.Clean(base), true
+	}
+	if len(p) > 1 && strings.HasSuffix(p, "/") {
+		return filepath.Clean(p), true
+	}
+	return "", false
+}
+
 // Path returns the Seatbelt path expression for a filesystem path.
-// Directories use (subpath ...), files use (literal ...).
+// Explicit subtree patterns (trailing "/" or "/**") always emit (subpath ...)
+// resolved through ResolveNearest so uncreated target directories still match;
+// other existing directories use (subpath ...) and files use (literal ...).
 func Path(p string) string {
+	if base, ok := SplitSubtreePath(p); ok {
+		return fmt.Sprintf(`(subpath "%s")`, ResolveNearest(base))
+	}
 	info, err := os.Stat(p)
 	if err == nil && info.IsDir() {
 		return fmt.Sprintf(`(subpath "%s")`, p)
@@ -42,11 +63,16 @@ func SubpathWithParentMetadata(path string) []Rule {
 }
 
 // ExpandGlobs expands glob patterns in a list of paths.
-// Non-glob paths and existing literal paths that contain glob characters
-// (such as brackets) are preserved alongside any glob matches.
+// Subtree patterns (trailing "/" or "/**"), non-glob paths, and existing
+// literal paths that contain glob characters (such as brackets) are preserved
+// alongside any glob matches.
 func ExpandGlobs(patterns []string) []string {
 	var result []string
 	for _, p := range patterns {
+		if _, ok := SplitSubtreePath(p); ok {
+			result = append(result, p)
+			continue
+		}
 		if strings.ContainsAny(p, "*?[") {
 			matches, _ := filepath.Glob(p)
 			if _, err := os.Lstat(p); err == nil {

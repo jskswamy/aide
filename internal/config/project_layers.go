@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/sliceutil"
 )
 
@@ -159,24 +160,46 @@ func without(a, b []string) []string {
 	return out
 }
 
+// SanitizeProjectEnvAllow filters out invalid patterns and any pattern matching
+// pinned credential/protocol/redirect keys or permittable cloud/multiplexer
+// categories so repository-level .aide.yaml files cannot re-admit them.
+func SanitizeProjectEnvAllow(patterns []string) []string {
+	var out []string
+	for _, p := range patterns {
+		if !envscrub.IsValidEnvPattern(p) ||
+			envscrub.MatchesPinnedPattern(p) ||
+			envscrub.MatchesPermittablePattern(p) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return sliceutil.Dedup(out)
+}
+
 func mergeSandboxPolicies(base, top *SandboxPolicy) *SandboxPolicy {
 	switch {
 	case base == nil && top == nil:
 		return nil
 	case top == nil:
-		return cloneSandboxPolicy(base)
+		out := CloneSandboxPolicy(base)
+		out.EnvAllow = SanitizeProjectEnvAllow(out.EnvAllow)
+		return out
 	case base == nil, top.Disabled, base.Disabled:
 		// sandbox: false on either side is a whole-value setting:
 		// the worktree's choice stands.
-		return cloneSandboxPolicy(top)
+		out := CloneSandboxPolicy(top)
+		out.EnvAllow = SanitizeProjectEnvAllow(out.EnvAllow)
+		return out
 	}
-	out := cloneSandboxPolicy(base)
+	out := CloneSandboxPolicy(base)
 	out.WritableExtra = sliceutil.Dedup(append(out.WritableExtra, top.WritableExtra...))
 	out.ReadableExtra = sliceutil.Dedup(append(out.ReadableExtra, top.ReadableExtra...))
 	out.DeniedExtra = sliceutil.Dedup(append(out.DeniedExtra, top.DeniedExtra...))
 	out.GuardsExtra = sliceutil.Dedup(append(out.GuardsExtra, top.GuardsExtra...))
 	out.Unguard = sliceutil.Dedup(append(out.Unguard, top.Unguard...))
 	out.Allow = sliceutil.Dedup(append(out.Allow, top.Allow...))
+	out.EnvDeny = sliceutil.Dedup(append(out.EnvDeny, top.EnvDeny...))
+	out.EnvAllow = SanitizeProjectEnvAllow(append(out.EnvAllow, top.EnvAllow...))
 	if len(top.Writable) > 0 {
 		out.Writable = slices.Clone(top.Writable)
 	}
@@ -190,30 +213,18 @@ func mergeSandboxPolicies(base, top *SandboxPolicy) *SandboxPolicy {
 		out.Guards = slices.Clone(top.Guards)
 	}
 	if top.Network != nil {
-		out.Network = top.Network
+		out.Network = cloneNetworkPolicy(top.Network)
 	}
 	if top.AllowSubprocess != nil {
-		out.AllowSubprocess = top.AllowSubprocess
+		out.AllowSubprocess = cloneBoolPtr(top.AllowSubprocess)
 	}
-	if top.CleanEnv != nil {
-		out.CleanEnv = top.CleanEnv
+	// Never downgrade CleanEnv from true to false across layers.
+	if out.CleanEnv == nil || !*out.CleanEnv {
+		if top.CleanEnv != nil {
+			out.CleanEnv = cloneBoolPtr(top.CleanEnv)
+		}
 	}
 	return out
-}
-
-func cloneSandboxPolicy(p *SandboxPolicy) *SandboxPolicy {
-	c := *p
-	c.Writable = slices.Clone(p.Writable)
-	c.Readable = slices.Clone(p.Readable)
-	c.Denied = slices.Clone(p.Denied)
-	c.WritableExtra = slices.Clone(p.WritableExtra)
-	c.ReadableExtra = slices.Clone(p.ReadableExtra)
-	c.DeniedExtra = slices.Clone(p.DeniedExtra)
-	c.Guards = slices.Clone(p.Guards)
-	c.GuardsExtra = slices.Clone(p.GuardsExtra)
-	c.Unguard = slices.Clone(p.Unguard)
-	c.Allow = slices.Clone(p.Allow)
-	return &c
 }
 
 func mergePreferences(base, top *Preferences) *Preferences {

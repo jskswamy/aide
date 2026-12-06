@@ -351,6 +351,20 @@ func checkRouteClashes(ctx Context) error {
 	return nil
 }
 
+// isValidSecretStoreRef reports whether s is a valid secret store reference
+// accepted by ResolveSecretPathFrom: either a clean absolute path (no ".."
+// segments) or a bare store name (optionally suffixed with ".enc.yaml")
+// matching IsGatewayName.
+func isValidSecretStoreRef(s string) bool {
+	if s == "" {
+		return false
+	}
+	if filepath.IsAbs(s) {
+		return !slices.Contains(strings.Split(filepath.ToSlash(s), "/"), "..")
+	}
+	return IsGatewayName(strings.TrimSuffix(s, ".enc.yaml"))
+}
+
 func validateBinding(name string, b CredentialBinding) error {
 	keyless := b.Keyless()
 	if !keyless {
@@ -359,6 +373,9 @@ func validateBinding(name string, b CredentialBinding) error {
 		}
 		if b.Store == "" {
 			return errors.New("store: is required (the secret store holding the key, as named by secret:)")
+		}
+		if !isValidSecretStoreRef(b.Store) {
+			return fmt.Errorf("store: %q must be a secret store name (letters, digits, '-' or '_') or absolute path", b.Store)
 		}
 		if b.Key == "" {
 			return errors.New("key: is required (the key inside the secret store)")

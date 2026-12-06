@@ -141,12 +141,23 @@ func TestApplyOverrides_NetworkMode(t *testing.T) {
 	}
 	ApplyOverrides(&cfg, overrides)
 
-	if cfg.Network == nil || cfg.Network.Mode != "unrestricted" {
-		t.Errorf("expected network mode unrestricted, got %v", cfg.Network)
+	// Explicit profile/preset Network.Mode must NOT be overwritten by capability NetworkMode.
+	if cfg.Network == nil || cfg.Network.Mode != "outbound" {
+		t.Errorf("expected explicit network mode outbound preserved, got %v", cfg.Network)
 	}
-	// Port deny list from config must be preserved
 	if len(cfg.Network.DenyPorts) != 1 || cfg.Network.DenyPorts[0] != 22 {
 		t.Errorf("expected deny_ports [22] preserved, got %v", cfg.Network.DenyPorts)
+	}
+
+	// Empty Mode on an existing NetworkPolicy inherits capability NetworkMode.
+	cfgEmptyMode := &config.SandboxPolicy{
+		Network: &config.NetworkPolicy{
+			DenyPorts: []int{25},
+		},
+	}
+	ApplyOverrides(&cfgEmptyMode, overrides)
+	if cfgEmptyMode.Network.Mode != "unrestricted" || len(cfgEmptyMode.Network.DenyPorts) != 1 || cfgEmptyMode.Network.DenyPorts[0] != 25 {
+		t.Errorf("expected empty Mode to adopt unrestricted while keeping ports, got %v", cfgEmptyMode.Network)
 	}
 }
 
@@ -257,7 +268,8 @@ func TestNetworkCapability_EndToEnd(t *testing.T) {
 		t.Errorf("expected NetworkMode unrestricted, got %q", overrides.NetworkMode)
 	}
 
-	// Apply to a sandbox config with port deny list
+	// Apply to a sandbox config with explicit outbound network + port deny list:
+	// explicit profile Network.Mode takes precedence over capability NetworkMode.
 	sandboxCfg := &config.SandboxPolicy{
 		Network: &config.NetworkPolicy{
 			Mode:      "outbound",
@@ -266,12 +278,18 @@ func TestNetworkCapability_EndToEnd(t *testing.T) {
 	}
 	ApplyOverrides(&sandboxCfg, overrides)
 
-	// Network mode should be unrestricted but deny ports preserved
-	if sandboxCfg.Network.Mode != "unrestricted" {
-		t.Errorf("expected unrestricted, got %q", sandboxCfg.Network.Mode)
+	if sandboxCfg.Network.Mode != "outbound" {
+		t.Errorf("expected explicit outbound preserved, got %q", sandboxCfg.Network.Mode)
 	}
 	if len(sandboxCfg.Network.DenyPorts) != 1 {
 		t.Errorf("expected deny_ports preserved, got %v", sandboxCfg.Network.DenyPorts)
+	}
+
+	// Without an explicit Network.Mode, --with network enables unrestricted.
+	var defaultCfg *config.SandboxPolicy
+	ApplyOverrides(&defaultCfg, overrides)
+	if defaultCfg.Network == nil || defaultCfg.Network.Mode != "unrestricted" {
+		t.Errorf("expected unrestricted when profile has no network mode, got %v", defaultCfg)
 	}
 }
 

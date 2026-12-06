@@ -3,9 +3,12 @@ package capability
 import (
 	"fmt"
 	"maps"
+	"path"
 	"slices"
+	"strings"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/sliceutil"
@@ -41,6 +44,98 @@ type Capability struct {
 	// match or when the user declines the consent prompt. It is the
 	// safe fallback for a capability; members must exist in Variants.
 	DefaultVariants []string
+}
+
+// IsRetired reports whether c is a retired built-in capability kept only for
+// backwards compatibility.
+func (c Capability) IsRetired() bool {
+	return strings.HasPrefix(c.Description, "Retired:")
+}
+
+var highAccessBuiltins = map[string]bool{
+	"aws":     true,
+	"gcp":     true,
+	"azure":   true,
+	"docker":  true,
+	"k8s":     true,
+	"ssh":     true,
+	"vault":   true,
+	"gpg":     true,
+	"network": true,
+}
+
+// IsHighAccess reports whether c grants elevated access:
+//   - built-in high-risk capabilities (aws, gcp, azure, docker, k8s, ssh, vault, gpg, network)
+//   - unrestricted network access (NetworkMode == "unrestricted")
+//   - custom capabilities extending/combining high-risk built-ins or declaring
+//     Writable paths outside project and cache directories.
+func IsHighAccess(c Capability, isCustom bool) bool {
+	if c.NetworkMode == "unrestricted" {
+		return true
+	}
+	if !isCustom && highAccessBuiltins[c.Name] {
+		return true
+	}
+	if !isCustom {
+		return false
+	}
+	if highAccessBuiltins[c.Extends] || slices.ContainsFunc(c.Combines, func(n string) bool { return highAccessBuiltins[n] }) {
+		return true
+	}
+	for _, w := range c.Writable {
+		if strings.TrimSpace(w) == "" {
+			continue
+		}
+		if !isProjectOrCachePath(w) {
+			return true
+		}
+	}
+	return false
+}
+
+// isProjectOrCachePath reports whether a capability writable path stays inside
+// the project directory or standard user cache directories without escaping via "..".
+func isProjectOrCachePath(raw string) bool {
+	p := strings.TrimSpace(strings.ReplaceAll(raw, `\`, "/"))
+	p = strings.TrimSuffix(p, "/**")
+	if len(p) > 1 {
+		p = strings.TrimSuffix(p, "/")
+	}
+
+	safeRoots := []string{
+		"{{ .project_root }}",
+		"{{.project_root}}",
+		"~/.cache",
+		"~/Library/Caches",
+		"{{ .home }}/.cache",
+		"{{.home}}/.cache",
+		"{{ .home }}/Library/Caches",
+		"{{.home}}/Library/Caches",
+		"$HOME/.cache",
+		"${HOME}/.cache",
+		"$HOME/Library/Caches",
+		"${HOME}/Library/Caches",
+		"$XDG_CACHE_HOME",
+		"${XDG_CACHE_HOME}",
+	}
+	for _, root := range safeRoots {
+		if p == root {
+			return true
+		}
+		if tail, ok := strings.CutPrefix(p, root+"/"); ok {
+			return isSafeContainedSubpath(tail)
+		}
+	}
+	// Bare relative path (no leading "/", "~", "$", or template marker) is project-relative.
+	if !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~") && !strings.HasPrefix(p, "$") && !strings.Contains(p, "{{") {
+		return isSafeContainedSubpath(p)
+	}
+	return false
+}
+
+func isSafeContainedSubpath(tail string) bool {
+	cleaned := path.Clean(tail)
+	return cleaned != ".." && !strings.HasPrefix(cleaned, "../")
 }
 
 // ResolvedCapability is the flattened result after inheritance resolution.
@@ -323,15 +418,18 @@ func (cs *Set) ToSandboxOverrides() SandboxOverrides {
 	// Append never_allow to denied
 	o.DeniedExtra = append(o.DeniedExtra, cs.NeverAllow...)
 
-	// Strip never_allow_env from env_allow
+	// Strip never_allow_env patterns from env_allow
 	if len(cs.NeverAllowEnv) > 0 {
-		blocked := make(map[string]bool, len(cs.NeverAllowEnv))
-		for _, e := range cs.NeverAllowEnv {
-			blocked[e] = true
-		}
 		var filtered []string
 		for _, e := range o.EnvAllow {
-			if !blocked[e] {
+			blocked := false
+			for _, pat := range cs.NeverAllowEnv {
+				if envscrub.MatchEnvPattern(pat, e) {
+					blocked = true
+					break
+				}
+			}
+			if !blocked {
 				filtered = append(filtered, e)
 			}
 		}

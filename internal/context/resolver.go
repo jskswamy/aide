@@ -231,18 +231,21 @@ func applyProjectOverride(rc *ResolvedContext, po *config.ProjectOverride, sandb
 	}
 	if po.Sandbox != nil {
 		// Ensure we have an inline policy to merge into.
-		// If context uses a profile reference, expand it first.
+		// If context uses a profile reference, expand a deep clone first so
+		// global Config.Sandboxes entries are never mutated in place.
 		if rc.Context.Sandbox == nil {
 			rc.Context.Sandbox = &config.SandboxRef{Inline: &config.SandboxPolicy{}}
 		}
 		if rc.Context.Sandbox.ProfileName != "" && sandboxes != nil {
 			if profile, ok := sandboxes[rc.Context.Sandbox.ProfileName]; ok {
-				profileCopy := profile
+				profileCopy := profile.Clone()
 				rc.Context.Sandbox = &config.SandboxRef{Inline: &profileCopy}
 			}
 		}
 		if rc.Context.Sandbox.Inline == nil {
 			rc.Context.Sandbox.Inline = &config.SandboxPolicy{}
+		} else {
+			rc.Context.Sandbox.Inline = config.CloneSandboxPolicy(rc.Context.Sandbox.Inline)
 		}
 		inline := rc.Context.Sandbox.Inline
 
@@ -252,28 +255,40 @@ func applyProjectOverride(rc *ResolvedContext, po *config.ProjectOverride, sandb
 		inline.WritableExtra = sliceutil.Dedup(append(inline.WritableExtra, po.Sandbox.WritableExtra...))
 		inline.GuardsExtra = sliceutil.Dedup(append(inline.GuardsExtra, po.Sandbox.GuardsExtra...))
 		inline.Unguard = sliceutil.Dedup(append(inline.Unguard, po.Sandbox.Unguard...))
+		inline.EnvDeny = sliceutil.Dedup(append(inline.EnvDeny, po.Sandbox.EnvDeny...))
+		if sanitizedAllow := config.SanitizeProjectEnvAllow(po.Sandbox.EnvAllow); len(sanitizedAllow) > 0 {
+			inline.EnvAllow = sliceutil.Dedup(append(inline.EnvAllow, sanitizedAllow...))
+		}
 
 		// Replace-if-set fields
 		if len(po.Sandbox.Writable) > 0 {
-			inline.Writable = po.Sandbox.Writable
+			inline.Writable = slices.Clone(po.Sandbox.Writable)
 		}
 		if len(po.Sandbox.Readable) > 0 {
-			inline.Readable = po.Sandbox.Readable
+			inline.Readable = slices.Clone(po.Sandbox.Readable)
 		}
 		if len(po.Sandbox.Denied) > 0 {
-			inline.Denied = po.Sandbox.Denied
+			inline.Denied = slices.Clone(po.Sandbox.Denied)
 		}
 		if len(po.Sandbox.Guards) > 0 {
-			inline.Guards = po.Sandbox.Guards
+			inline.Guards = slices.Clone(po.Sandbox.Guards)
 		}
 		if po.Sandbox.Network != nil {
-			inline.Network = po.Sandbox.Network
+			netCopy := *po.Sandbox.Network
+			netCopy.AllowPorts = slices.Clone(po.Sandbox.Network.AllowPorts)
+			netCopy.DenyPorts = slices.Clone(po.Sandbox.Network.DenyPorts)
+			inline.Network = &netCopy
 		}
 		if po.Sandbox.AllowSubprocess != nil {
-			inline.AllowSubprocess = po.Sandbox.AllowSubprocess
+			v := *po.Sandbox.AllowSubprocess
+			inline.AllowSubprocess = &v
 		}
-		if po.Sandbox.CleanEnv != nil {
-			inline.CleanEnv = po.Sandbox.CleanEnv
+		// Never downgrade CleanEnv from true to false via .aide.yaml.
+		if inline.CleanEnv == nil || !*inline.CleanEnv {
+			if po.Sandbox.CleanEnv != nil {
+				v := *po.Sandbox.CleanEnv
+				inline.CleanEnv = &v
+			}
 		}
 	}
 	if po.Yolo != nil {

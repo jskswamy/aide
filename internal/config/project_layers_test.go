@@ -267,3 +267,45 @@ func TestMergeProjectOverrides_PreferencesAndStatusline(t *testing.T) {
 		t.Errorf("empty merge invented preferences/statusline: %+v", m)
 	}
 }
+
+func TestMergeProjectOverrides_SandboxEnvLocksAndDeepClone(t *testing.T) {
+	yes, no := boolPtr(true), boolPtr(false)
+	base := &ProjectOverride{
+		Sandbox: &SandboxPolicy{
+			EnvAllow: []string{"APP_OK", "ANTHROPIC_API_KEY", "AWS_PROFILE"},
+			EnvDeny:  []string{"INHERITED_DENY"},
+			CleanEnv: yes,
+		},
+	}
+	top := &ProjectOverride{
+		Sandbox: &SandboxPolicy{
+			EnvAllow:        []string{"LOCAL_OK", "SOPS_*", "HERDR_*", "*"},
+			EnvDeny:         []string{"LOCAL_DENY_*"},
+			CleanEnv:        no, // attempt to weaken true -> false
+			Network:         &NetworkPolicy{Mode: "outbound", AllowPorts: []int{443}},
+			AllowSubprocess: no,
+		},
+	}
+	got := MergeProjectOverrides(base, top).Sandbox
+
+	// CleanEnv true must never be downgraded to false.
+	if got.CleanEnv == nil || !*got.CleanEnv {
+		t.Fatalf("CleanEnv = %v, want true (locked across layers)", got.CleanEnv)
+	}
+	// EnvDeny is merged monotonically.
+	if !reflect.DeepEqual(got.EnvDeny, []string{"INHERITED_DENY", "LOCAL_DENY_*"}) {
+		t.Errorf("EnvDeny = %v, want [INHERITED_DENY LOCAL_DENY_*]", got.EnvDeny)
+	}
+	// EnvAllow strips pinned, cloud/mux, and invalid "*" patterns.
+	if !reflect.DeepEqual(got.EnvAllow, []string{"APP_OK", "LOCAL_OK"}) {
+		t.Errorf("EnvAllow = %v, want [APP_OK LOCAL_OK]", got.EnvAllow)
+	}
+	// Network, AllowSubprocess, CleanEnv pointers must be deep-cloned.
+	if got.Network == top.Sandbox.Network || got.AllowSubprocess == top.Sandbox.AllowSubprocess || got.CleanEnv == base.Sandbox.CleanEnv {
+		t.Errorf("merged SandboxPolicy shares pointers with input layers")
+	}
+	got.Network.AllowPorts[0] = 80
+	if top.Sandbox.Network.AllowPorts[0] != 443 {
+		t.Errorf("mutating merged AllowPorts mutated input slice")
+	}
+}

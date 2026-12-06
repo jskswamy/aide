@@ -553,3 +553,44 @@ func TestFilesystemGuard_NarrowBaseline(t *testing.T) {
 		t.Error("expected home metadata traversal")
 	}
 }
+
+func TestFilesystemGuard_SubtreePaths_MissingAndOutsideHome(t *testing.T) {
+	tmp := testutil.CanonicalTempDir(t)
+	home := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(filepath.Join(home, "existing"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(tmp, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(home, "escape")
+	if err := os.Symlink(outside, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+
+	g := guards.FilesystemGuard()
+	out := renderTestRules(g.Rules(&seatbelt.Context{
+		HomeDir:       home,
+		ProjectRoot:   filepath.Join(home, "project"),
+		ExtraWritable: []string{filepath.Join(home, "future", "out") + "/"},
+		ExtraReadable: []string{
+			filepath.Join(home, "future", "ro") + "/**",
+			filepath.Join(escapeLink, "sub") + "/**",
+		},
+		ExtraDenied: []string{filepath.Join(escapeLink, "blocked") + "/**"},
+	}).Rules)
+
+	if !strings.Contains(out, `(subpath "`+filepath.Join(home, "future", "out")+`")`) {
+		t.Errorf("expected subpath for uncreated writable trailing /: %s", out)
+	}
+	if !strings.Contains(out, `(allow file-read* (subpath "`+filepath.Join(home, "future", "ro")+`"))`) {
+		t.Errorf("expected subpath for uncreated readable /**: %s", out)
+	}
+	if strings.Contains(out, `(allow file-read* (subpath "`+filepath.Join(outside, "sub")+`"))`) {
+		t.Errorf("must not widen readable allow outside $HOME: %s", out)
+	}
+	if !strings.Contains(out, `(deny file-write* (subpath "`+filepath.Join(outside, "blocked")+`"))`) {
+		t.Errorf("expected deny rule covering resolved symlink target for /**: %s", out)
+	}
+}

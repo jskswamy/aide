@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -252,6 +253,7 @@ type landlockPolicyJSON struct {
 	AllowSubprocess     bool                                `json:"AllowSubprocess"`
 	CleanEnv            bool                                `json:"CleanEnv"`
 	EnvAllow            []string                            `json:"EnvAllow,omitempty"`
+	EnvDeny             []string                            `json:"EnvDeny,omitempty"`
 	AgentReadable       []string                            `json:"AgentReadable,omitempty"`
 	AgentWritable       []string                            `json:"AgentWritable,omitempty"`
 }
@@ -279,6 +281,7 @@ func policyToJSON(p Policy) (landlockPolicyJSON, error) {
 		AllowSubprocess:     p.AllowSubprocess,
 		CleanEnv:            p.CleanEnv,
 		EnvAllow:            p.EnvAllow,
+		EnvDeny:             p.EnvDeny,
 	}
 	if p.AgentModule != nil {
 		// Re-evaluate the module so we can serialise its per-platform path
@@ -333,6 +336,7 @@ func policyFromJSON(j landlockPolicyJSON) Policy {
 		AllowSubprocess:     j.AllowSubprocess,
 		CleanEnv:            j.CleanEnv,
 		EnvAllow:            j.EnvAllow,
+		EnvDeny:             j.EnvDeny,
 		agentWritable:       append([]string{}, j.AgentWritable...),
 	}
 }
@@ -349,6 +353,11 @@ func (l *LinuxSandbox) applyLandlock(cmd *exec.Cmd, policy Policy, _ string) (Ap
 	if err != nil {
 		return ApplyResult{}, fmt.Errorf("marshal sandbox policy: %w", err)
 	}
+
+	resolvedPolicy := policyFromJSON(policyJSON)
+	gps := linuxLandlockGrantedPaths(resolvedPolicy)
+	_, missing := buildLandlockFSRulesWithWarnings(gps, nil)
+	emitLandlockWarnings(os.Stderr, gps, missing)
 
 	policyFD, err := writePolicyToMemfd(policyBytes)
 	if err != nil {
@@ -375,11 +384,28 @@ func (l *LinuxSandbox) applyLandlock(cmd *exec.Cmd, policy Policy, _ string) (Ap
 	cmd.Path = aideBin
 	cmd.Args = innerArgs
 
-	if policy.CleanEnv {
-		cmd.Env = filterEnv(cmd.Env, policy)
+	if policy.CleanEnv || len(policy.EnvDeny) > 0 {
+		cmd.Env = FilterEnv(cmd.Env, policy)
 	}
 
 	return ApplyResult{ExtraFiles: []*os.File{policyFD}}, nil
+}
+
+func emitLandlockWarnings(w io.Writer, gps GrantedPathSet, missing []string) {
+	if len(missing) > 0 {
+		fmt.Fprintf(w, "aide: warning: sandbox.paths-missing: Landlock skipped uncreated paths: %s\n", strings.Join(missing, ", "))
+	}
+	unenforced := landlockUnenforcedDenies(gps)
+	if len(unenforced) > 0 {
+		denies := make([]string, 0, len(unenforced))
+		for d := range unenforced {
+			denies = append(denies, d)
+		}
+		sort.Strings(denies)
+		for _, d := range denies {
+			fmt.Fprintf(w, "aide: warning: sandbox: Landlock cannot enforce deny %q inside writable %q\n", d, unenforced[d])
+		}
+	}
 }
 
 // shouldGateNetwork decides whether to enable Landlock network gating.
@@ -539,10 +565,23 @@ func RunSandboxApply(policyFDStr string, agentCmd []string) error {
 }
 
 func buildLandlockFSRules(gps GrantedPathSet, execPaths []string) []landlock.Rule {
+	rules, _ := buildLandlockFSRulesWithWarnings(gps, execPaths)
+	return rules
+}
+
+func buildLandlockFSRulesWithWarnings(gps GrantedPathSet, execPaths []string) ([]landlock.Rule, []string) {
 	var rules []landlock.Rule
+	var missing []string
+	recordMissing := func(p string) {
+		origin := gps.OriginGuard[p]
+		if origin == "" || origin == "config:extra_writable" || origin == "config:extra_readable" || origin == "agent:writable" {
+			missing = append(missing, p)
+		}
+	}
 	for _, p := range gps.Writable {
 		info, err := os.Stat(p)
 		if err != nil {
+			recordMissing(p)
 			continue
 		}
 		var rule landlock.FSRule
@@ -575,6 +614,7 @@ func buildLandlockFSRules(gps GrantedPathSet, execPaths []string) []landlock.Rul
 	for _, p := range allReadable {
 		info, err := os.Stat(p)
 		if err != nil {
+			recordMissing(p)
 			continue
 		}
 		if info.IsDir() {
@@ -588,7 +628,7 @@ func buildLandlockFSRules(gps GrantedPathSet, execPaths []string) []landlock.Rul
 			rules = append(rules, landlock.PathAccess(llsyscall.AccessFSReadDir, p))
 		}
 	}
-	return rules
+	return rules, missing
 }
 
 // forkExecInPIDNamespace forks into a new PID namespace, runs
@@ -1069,8 +1109,8 @@ func (l *LinuxSandbox) applyBwrap(cmd *exec.Cmd, policy Policy, bwrapPath string
 	cmd.Path = bwrapPath
 	cmd.Args = append([]string{"bwrap"}, bwrapArgs...)
 
-	if policy.CleanEnv {
-		cmd.Env = filterEnv(cmd.Env, policy)
+	if policy.CleanEnv || len(policy.EnvDeny) > 0 {
+		cmd.Env = FilterEnv(cmd.Env, policy)
 	}
 
 	return ApplyResult{ExtraFiles: cmd.ExtraFiles}, nil

@@ -438,3 +438,89 @@ func TestRemapArgvFDs_NoSequentialCollision(t *testing.T) {
 		t.Fatalf("RemapArgvFDs swap = %v, want %v", got, want)
 	}
 }
+
+func TestFilterEnv_PatternsDenyAndExplicitPrecedence(t *testing.T) {
+	env := []string{
+		"PATH=/usr/bin",
+		"HOME=/home/user",
+		"MY_APP_URL=https://app.example",
+		"MY_APP_SECRET=drop-me",
+		"KEEP_WILDCARD_A=1",
+		"KEEP_WILDCARD_DROP=2",
+		"EXPLICIT_OVERRIDE=from-context",
+		"CRED_API_KEY=sk-binding",
+		"AMBIENT_DROP=should-drop",
+	}
+
+	t.Run("CleanEnv true with PREFIX_* EnvAllow, EnvDeny beats EnvAllow, ExplicitEnv exempt", func(t *testing.T) {
+		got := FilterEnv(env, Policy{
+			CleanEnv:    true,
+			EnvAllow:    []string{"MY_APP_*", "KEEP_*"},
+			EnvDeny:     []string{"MY_APP_SECRET", "KEEP_WILDCARD_DROP", "EXPLICIT_*", "CRED_*"},
+			ExplicitEnv: []string{"EXPLICIT_OVERRIDE", "CRED_API_KEY"},
+		})
+		gotMap := map[string]string{}
+		for _, kv := range got {
+			k, v, _ := strings.Cut(kv, "=")
+			gotMap[k] = v
+		}
+		for _, keep := range []string{"PATH", "HOME", "MY_APP_URL", "KEEP_WILDCARD_A", "EXPLICIT_OVERRIDE", "CRED_API_KEY"} {
+			if gotMap[keep] == "" {
+				t.Errorf("expected %s to survive FilterEnv, got %v", keep, got)
+			}
+		}
+		for _, drop := range []string{"MY_APP_SECRET", "KEEP_WILDCARD_DROP", "AMBIENT_DROP"} {
+			if _, ok := gotMap[drop]; ok {
+				t.Errorf("expected %s to be stripped by FilterEnv, got %v", drop, got)
+			}
+		}
+	})
+
+	t.Run("CleanEnv false still strips EnvDeny from inherited env but spares ExplicitEnv", func(t *testing.T) {
+		got := FilterEnv(env, Policy{
+			CleanEnv:    false,
+			EnvDeny:     []string{"MY_APP_SECRET", "EXPLICIT_*", "CRED_*", "AMBIENT_*"},
+			ExplicitEnv: []string{"EXPLICIT_OVERRIDE", "CRED_API_KEY"},
+		})
+		gotMap := map[string]string{}
+		for _, kv := range got {
+			k, v, _ := strings.Cut(kv, "=")
+			gotMap[k] = v
+		}
+		for _, keep := range []string{"PATH", "MY_APP_URL", "KEEP_WILDCARD_A", "EXPLICIT_OVERRIDE", "CRED_API_KEY"} {
+			if gotMap[keep] == "" {
+				t.Errorf("expected %s to survive CleanEnv=false, got %v", keep, got)
+			}
+		}
+		for _, drop := range []string{"MY_APP_SECRET", "AMBIENT_DROP"} {
+			if _, ok := gotMap[drop]; ok {
+				t.Errorf("expected %s to be stripped by EnvDeny when CleanEnv=false, got %v", drop, got)
+			}
+		}
+	})
+}
+
+func TestDeriveGrantedPathSet_NormalizesSubtreePaths(t *testing.T) {
+	base := t.TempDir()
+	futureW := filepath.Join(base, "future-w")
+	futureR := filepath.Join(base, "future-r")
+	futureD := filepath.Join(base, "future-d")
+
+	gps := DeriveGrantedPathSet(Policy{
+		ProjectRoot:   t.TempDir(),
+		HomeDir:       t.TempDir(),
+		TempDir:       "/tmp",
+		ExtraWritable: []string{futureW + "/"},
+		ExtraReadable: []string{futureR + "/**"},
+		ExtraDenied:   []string{futureD + "/**"},
+	})
+	if !slices.Contains(gps.Writable, futureW) {
+		t.Errorf("Writable = %v, want %q", gps.Writable, futureW)
+	}
+	if !slices.Contains(gps.Readable, futureR) {
+		t.Errorf("Readable = %v, want %q", gps.Readable, futureR)
+	}
+	if !slices.Contains(gps.Denied, futureD) {
+		t.Errorf("Denied = %v, want %q", gps.Denied, futureD)
+	}
+}

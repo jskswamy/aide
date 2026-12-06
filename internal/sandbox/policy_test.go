@@ -730,6 +730,90 @@ func TestPolicyFromConfig_DuplicateGuardNames(t *testing.T) {
 	}
 }
 
+func TestPolicyFromConfig_EnvAllowDenyAndSubtreePaths(t *testing.T) {
+	home := t.TempDir()
+	cfg := &config.SandboxPolicy{
+		WritableExtra: []string{"~/future-out/"},
+		ReadableExtra: []string{"{{ .home }}/future-ro/**"},
+		DeniedExtra:   []string{"~/future-deny/**"},
+		EnvAllow:      []string{"MY_TOOL_*"},
+		EnvDeny:       []string{"SECRET_*"},
+	}
+	policy, warnings, err := PolicyFromConfig(cfg, Paths{
+		ProjectRoot: t.TempDir(),
+		RuntimeDir:  t.TempDir(),
+		HomeDir:     home,
+		TempDir:     "/tmp",
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig: %v", err)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("subtree patterns should not warn when uncreated: %v", warnings)
+	}
+	if want := filepath.Join(home, "future-out") + "/"; !slices.Contains(policy.ExtraWritable, want) {
+		t.Errorf("ExtraWritable = %v, want %q (trailing slash preserved)", policy.ExtraWritable, want)
+	}
+	if want := filepath.Join(home, "future-ro") + "/**"; !slices.Contains(policy.ExtraReadable, want) {
+		t.Errorf("ExtraReadable = %v, want %q", policy.ExtraReadable, want)
+	}
+	if want := filepath.Join(home, "future-deny") + "/**"; !slices.Contains(policy.ExtraDenied, want) {
+		t.Errorf("ExtraDenied = %v, want %q", policy.ExtraDenied, want)
+	}
+	if !slices.Equal(policy.EnvAllow, []string{"MY_TOOL_*"}) {
+		t.Errorf("EnvAllow = %v", policy.EnvAllow)
+	}
+	if !slices.Equal(policy.EnvDeny, []string{"SECRET_*"}) {
+		t.Errorf("EnvDeny = %v", policy.EnvDeny)
+	}
+}
+
+func TestValidateSandboxConfigDetailed_EnvAndMidPathDoubleStar(t *testing.T) {
+	badPaths := ValidateSandboxConfigDetailed(&config.SandboxPolicy{
+		WritableExtra: []string{"~/foo/**/bar"},
+		DeniedExtra:   []string{"/etc/**/passwd"},
+	})
+	if len(badPaths.Errors) != 2 {
+		t.Errorf("expected 2 mid-path ** errors, got: %v", badPaths.Errors)
+	}
+
+	badEnv := ValidateSandboxConfigDetailed(&config.SandboxPolicy{
+		EnvAllow: []string{"*", "bad-key", "SOPS_*", "ANTHROPIC_*", "CLAUDE_CONFIG_DIR"},
+		EnvDeny:  []string{"*", "1BAD"},
+	})
+	if len(badEnv.Errors) != 7 {
+		t.Errorf("expected 7 env validation errors, got %d: %v", len(badEnv.Errors), badEnv.Errors)
+	}
+
+	good := ValidateSandboxConfigDetailed(&config.SandboxPolicy{
+		WritableExtra: []string{"~/out/**", "~/dir/"},
+		ReadableExtra: []string{"~/ro/*.txt"},
+		EnvAllow:      []string{"MY_TOOL_*", "GOPATH"},
+		EnvDeny:       []string{"MY_TOOL_SECRET", "AWS_*"},
+	})
+	if len(good.Errors) != 0 {
+		t.Errorf("expected no errors for valid config, got: %v", good.Errors)
+	}
+}
+
+func TestResolveSandboxRef_ClonesPolicy(t *testing.T) {
+	sandboxes := map[string]config.SandboxPolicy{
+		"strict": {
+			WritableExtra: []string{"~/a"},
+			Network:       &config.NetworkPolicy{Mode: "outbound"},
+		},
+	}
+	got, disabled, err := ResolveSandboxRef(&config.SandboxRef{ProfileName: "strict"}, sandboxes)
+	if err != nil || disabled || got == nil {
+		t.Fatalf("ResolveSandboxRef = (%v, %v, %v)", got, disabled, err)
+	}
+	got.WritableExtra[0] = "/mutated"
+	got.Network.Mode = "unrestricted"
+	if sandboxes["strict"].WritableExtra[0] != "~/a" || sandboxes["strict"].Network.Mode != "outbound" {
+		t.Errorf("ResolveSandboxRef mutated sandboxes map entry: %+v", sandboxes["strict"])
+	}
+}
+
 // helper
 func assertSliceEqual(t *testing.T, got, want []string, name string) {
 	t.Helper()

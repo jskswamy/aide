@@ -408,3 +408,108 @@ func TestMultiplexerNamesScrubbedByDefaultAndPermittable(t *testing.T) {
 		t.Errorf("scrub_env must beat Permit: got %v, want %v", gotPinned, want)
 	}
 }
+
+func TestEnvPatternValidationAndMatching(t *testing.T) {
+	valid := []string{"FOO", "_BAR_2", "AWS_*", "HERDR_PANE_*", "A*"}
+	for _, p := range valid {
+		if !envscrub.IsValidEnvPattern(p) {
+			t.Errorf("IsValidEnvPattern(%q) = false, want true", p)
+		}
+	}
+	invalid := []string{"", "*", "*FOO", "1FOO", "FOO*BAR", "FOO**", "FOO-BAR", "FOO BAR"}
+	for _, p := range invalid {
+		if envscrub.IsValidEnvPattern(p) {
+			t.Errorf("IsValidEnvPattern(%q) = true, want false", p)
+		}
+	}
+
+	if !envscrub.MatchEnvPattern("AWS_*", "AWS_PROFILE") {
+		t.Error("expected AWS_* to match AWS_PROFILE")
+	}
+	if !envscrub.MatchEnvPattern("FOO", "FOO") {
+		t.Error("expected FOO to match FOO")
+	}
+	if envscrub.MatchEnvPattern("FOO", "FOO_BAR") {
+		t.Error("exact FOO must not match FOO_BAR")
+	}
+	if envscrub.MatchEnvPattern("*", "FOO") || envscrub.MatchEnvPattern("FOO*", "") {
+		t.Error("bare * or empty name must not match")
+	}
+
+	if !envscrub.PatternsOverlap("FOO_*", "FOO_BAR_*") || !envscrub.PatternsOverlap("FOO_BAR_*", "FOO_*") {
+		t.Error("expected prefix wildcards to overlap")
+	}
+	if envscrub.PatternsOverlap("FOO_*", "BAR_*") {
+		t.Error("expected disjoint prefixes not to overlap")
+	}
+}
+
+func TestPinnedHelpersAndWildcardPermit(t *testing.T) {
+	for _, key := range []string{
+		"ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "OPENAI_BASE_URL",
+		"SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE", "SOPS_AGE_KEY_EXTRA",
+		"OSC7577_TOKEN", "AIDE_GW_TEST_KEY", "CLAUDE_CONFIG_DIR",
+	} {
+		if !envscrub.IsPinnedEnvKey(key) {
+			t.Errorf("IsPinnedEnvKey(%q) = false, want true", key)
+		}
+	}
+	for _, key := range []string{"AWS_PROFILE", "HERDR_PANE_ID", "PATH", "MY_APP_VAR"} {
+		if envscrub.IsPinnedEnvKey(key) {
+			t.Errorf("IsPinnedEnvKey(%q) = true, want false", key)
+		}
+	}
+
+	for _, pat := range []string{"*", "SOPS_*", "SOPS_AGE_KEY_CUSTOM", "ANTHROPIC_*", "AIDE_GW_*", "AIDE_*", "OSC*", "CLAUDE_*", "AWS_*"} {
+		if !envscrub.MatchesPinnedPattern(pat) {
+			t.Errorf("MatchesPinnedPattern(%q) = false, want true", pat)
+		}
+	}
+	for _, pat := range []string{"MY_APP_*", "GOPATH", "HERDR_*"} {
+		if envscrub.MatchesPinnedPattern(pat) {
+			t.Errorf("MatchesPinnedPattern(%q) = true, want false", pat)
+		}
+	}
+	if !envscrub.MatchesPermittablePattern("AWS_*") || !envscrub.MatchesPermittablePattern("HERDR_PANE_ID") || envscrub.MatchesPermittablePattern("MY_APP_*") {
+		t.Error("MatchesPermittablePattern misclassified")
+	}
+
+	// Wildcard Permit intersects ONLY cloudNames and multiplexerNames while keeping pinned inviolable.
+	reg := envscrub.Credentials().
+		With(envscrub.ConfigDirRedirects()...).
+		With(envscrub.MultiplexerNames()...).
+		With("CUSTOM_SECRET").
+		Pin("CUSTOM_PIN").
+		Permit("AWS_*", "AZURE_*", "HERDR_*", "TMUX_*", "CUSTOM_*", "*", "SOPS_*", "ANTHROPIC_*", "CLAUDE_*")
+
+	for _, shouldScrub := range []string{
+		"AWS_BEARER_TOKEN_BEDROCK",
+		"AZURE_OPENAI_API_KEY",
+		"ANTHROPIC_API_KEY",
+		"CLAUDE_CONFIG_DIR",
+		"SOPS_AGE_KEY",
+		"SOPS_AGE_KEY_OTHER",
+		"OSC7577_TOKEN",
+		"AIDE_GW_1_KEY",
+		"CUSTOM_SECRET", // not in cloudNames/multiplexerNames
+		"CUSTOM_PIN",
+	} {
+		if !reg.Matches(shouldScrub) {
+			t.Errorf("expected %s to remain scrubbed after wildcard Permit", shouldScrub)
+		}
+	}
+	for _, shouldAllow := range []string{
+		"AWS_PROFILE",
+		"AWS_REGION",
+		"AZURE_CLIENT_ID",
+		"HERDR_PANE_ID",
+		"TMUX_PANE",
+	} {
+		if reg.Matches(shouldAllow) {
+			t.Errorf("expected %s to be permitted by wildcard Permit", shouldAllow)
+		}
+	}
+	if !reg.Matches("TMUX") {
+		t.Error("TMUX_* must not match TMUX")
+	}
+}

@@ -795,3 +795,77 @@ func TestSeatbeltProfile_AideControlAndMultiplexerCompilesSBPL(t *testing.T) {
 		}
 	}
 }
+
+func TestDarwinSandbox_Apply_EnvDenyWithoutCleanEnv(t *testing.T) {
+	runtimeDir := t.TempDir()
+	cmd := exec.Command("/usr/bin/echo", "hello")
+	cmd.Env = []string{
+		"PATH=/usr/bin",
+		"KEEP_VAR=yes",
+		"DROP_PREFIX_ONE=secret",
+		"EXPLICIT_VAR=from-profile",
+	}
+	policy := Policy{
+		Guards:      guards.DefaultGuardNames(),
+		Network:     NetworkNone,
+		CleanEnv:    false,
+		EnvDeny:     []string{"DROP_PREFIX_*", "EXPLICIT_*"},
+		ExplicitEnv: []string{"EXPLICIT_VAR"},
+	}
+
+	s := &darwinSandbox{}
+	res, err := s.Apply(cmd, policy, runtimeDir)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() { _ = res.Close() }()
+
+	envMap := make(map[string]string)
+	for _, e := range cmd.Env {
+		k, v, _ := strings.Cut(e, "=")
+		envMap[k] = v
+	}
+	if envMap["KEEP_VAR"] != "yes" {
+		t.Errorf("KEEP_VAR missing: %v", cmd.Env)
+	}
+	if envMap["EXPLICIT_VAR"] != "from-profile" {
+		t.Errorf("EXPLICIT_VAR missing: %v", cmd.Env)
+	}
+	if _, ok := envMap["DROP_PREFIX_ONE"]; ok {
+		t.Errorf("DROP_PREFIX_ONE should have been stripped by EnvDeny: %v", cmd.Env)
+	}
+}
+
+func TestSeatbeltProfile_SubtreeGlobMissingTargetCompiles(t *testing.T) {
+	home := t.TempDir()
+	policy := DefaultPolicy(Paths{
+		ProjectRoot: t.TempDir(),
+		RuntimeDir:  t.TempDir(),
+		TempDir:     "/tmp",
+		HomeDir:     home,
+	}, nil)
+	missingOut := filepath.Join(home, "uncreated", "out")
+	missingRo := filepath.Join(home, "uncreated", "ro")
+	policy.ExtraWritable = []string{missingOut + "/"}
+	policy.ExtraReadable = []string{missingRo + "/**"}
+
+	profile, err := generateSeatbeltProfile(policy)
+	if err != nil {
+		t.Fatalf("generateSeatbeltProfile: %v", err)
+	}
+	resolvedOut := filepath.Join(resolveSymlink(home), "uncreated", "out")
+	resolvedRo := filepath.Join(resolveSymlink(home), "uncreated", "ro")
+	if !strings.Contains(profile, `(subpath "`+resolvedOut+`")`) {
+		t.Errorf("missing ResolveNearest subpath for %s:\n%s", resolvedOut, profile)
+	}
+	if !strings.Contains(profile, `(subpath "`+resolvedRo+`")`) {
+		t.Errorf("missing ResolveNearest subpath for %s:\n%s", resolvedRo, profile)
+	}
+
+	cmd := exec.Command("/usr/bin/sandbox-exec", "-p", profile, "/usr/bin/true")
+	if out, runErr := cmd.CombinedOutput(); runErr != nil {
+		if strings.Contains(string(out), "unbound variable") || strings.Contains(string(out), "Backtrace") || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 65) {
+			t.Fatalf("SBPL compile error: %v\n%s", runErr, out)
+		}
+	}
+}

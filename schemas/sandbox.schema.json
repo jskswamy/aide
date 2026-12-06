@@ -169,6 +169,16 @@
           "description": "Additional paths explicitly denied.",
           "items": { "type": "string" }
         },
+        "env_allow": {
+          "type": "array",
+          "description": "Additional environment variable names or PREFIX_* patterns allowed.",
+          "items": { "type": "string" }
+        },
+        "env_deny": {
+          "type": "array",
+          "description": "Environment variable names or PREFIX_* patterns stripped from inherited env.",
+          "items": { "type": "string" }
+        },
         "network": {
           "$ref": "#/$defs/NetworkPolicy"
         },

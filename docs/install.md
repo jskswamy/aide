@@ -30,16 +30,45 @@ Set `VERSION` to a release tag:
 curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=v0.1.0 sh
 ```
 
-## Install from source
-
-With Go:
+## Install with Homebrew
 
 ```bash
-go install github.com/jskswamy/aide/cmd/aide@latest
+brew install jskswamy/tap/aide
 ```
 
-Or clone and build. The build needs Zig 0.17.1 and `CGO_ENABLED=1` for
-libghostty-vt; `nix develop` in the repository provides both.
+The cask comes from the [jskswamy/homebrew-tap](https://github.com/jskswamy/homebrew-tap)
+repository and is updated on every release. Upgrade with
+`brew upgrade jskswamy/tap/aide`.
+
+## Install with Nix
+
+The repository flake builds aide as its default package:
+
+```bash
+nix profile install github:jskswamy/aide   # Install into your profile
+nix run github:jskswamy/aide               # Run once without installing
+```
+
+Pin a release by adding its tag: `github:jskswamy/aide/v3.8.0`.
+
+## Download a release binary
+
+Each [GitHub release](https://github.com/jskswamy/aide/releases) has an
+archive per platform, named `aide_<version>_<os>_<arch>.tar.gz`, and a
+`sha256sums.txt`. Download the archive for your platform, check it, and put
+`aide` on your `PATH`:
+
+```bash
+tar -xzf aide_3.8.0_darwin_arm64.tar.gz
+shasum -a 256 -c sha256sums.txt --ignore-missing
+sudo install aide /usr/local/bin/aide
+```
+
+## Install from source
+
+The build needs Zig 0.17.1 and `CGO_ENABLED=1` for libghostty-vt, so a
+plain `go install` does not work. `nix develop` in the repository provides
+both.
 
 ```bash
 git clone https://github.com/jskswamy/aide.git
@@ -83,8 +112,9 @@ first profile.
 
 Run the installer again with the same `INSTALL_DIR`. It replaces the binary
 with the latest release. To move to a chosen release, or back to an older
-one, set `VERSION` as above. A `go install` or source build is upgraded by
-running the same command again.
+one, set `VERSION` as above. Homebrew users run `brew upgrade
+jskswamy/tap/aide`; Nix users run `nix profile upgrade`. A source build is
+upgraded by pulling and running `make build` again.
 
 After an upgrade, aide migrates older config formats on the next launch and
 keeps a backup first. See

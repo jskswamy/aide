@@ -11,7 +11,7 @@
     <h1>Let coding agents run freely. <em>Keep your machine safe.</em></h1>
     <p class="lede">aide launches your coding agent inside a deny-by-default OS sandbox, isolated per project and account. Your code stays open; SSH keys, cloud credentials, browser data, and other accounts are blocked by the kernel.</p>
     <div class="install"><span class="p">$</span><code id="cmd">{{ site.Params.installCommand }}</code><button id="copy" type="button" hidden>copy</button></div>
-    <p class="agents" style="margin-top:10px">Zero config to start · Or install via <a href="{{ "docs/install/" | relURL }}" style="color:var(--accent)">Homebrew, Nix, Go, or binaries →</a></p>
+    <p class="agents" style="margin-top:10px">Zero config to start · Or install via <a href="{{ "docs/install/" | relURL }}" style="color:var(--accent)">Homebrew, Nix, or binaries →</a></p>
     {{ partial "terminal.html" (dict "id" "hero" "page" . "title" "~/work/api" "auto" true "rows" "18em") }}
     <div class="agents">works with <b>claude</b> / <b>codex</b> / <b>gemini</b> / <b>copilot</b> / <a href="{{ "docs/getting-started/" | relURL }}" style="color:var(--accent)">and 8 more</a></div>
     <div class="pillars">
@@ -85,7 +85,7 @@
     <h2>Get started</h2>
     <div class="install"><span class="p">$</span><code>{{ site.Params.installCommand }}</code></div>
     <div class="steps reveal" style="text-align:left">
-      <div><strong>Install</strong>Run the install script, or choose <a href="{{ "docs/install/" | relURL }}">Homebrew, Nix, Go, or release binaries</a>.</div>
+      <div><strong>Install</strong>Run the install script, or choose <a href="{{ "docs/install/" | relURL }}">Homebrew, Nix, or release binaries</a>.</div>
       <div><strong>Run</strong>Open any repo and run <code>aide --auto-approve</code> (or <code>aide --agent codex</code> to pick an agent). Plain <code>aide</code> applies the same sandbox while keeping the agent's own prompts.</div>
       <div><strong>Opt out anytime</strong>Your existing agent config stays untouched. Run <code>claude</code>, <code>codex</code>, or any agent directly whenever you want.</div>
     </div>

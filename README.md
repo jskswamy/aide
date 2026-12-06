@@ -226,7 +226,7 @@ Then run `aide` in any repository (or `aide --agent codex` to select a specific 
 cd your-project && aide
 ```
 
-Other install methods (Homebrew, Nix, Go, release binaries), verifying the install, first commands, and upgrading are in [docs/install.md](docs/install.md).
+Other install methods (Homebrew, Nix, release binaries, source), verifying the install, first commands, and upgrading are in [docs/install.md](docs/install.md).
 
 ### Passing args to your agent
 

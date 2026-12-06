@@ -118,3 +118,25 @@ release:
   header: '{{ readFile "RELEASE_NOTES.md" }}'
   extra_files:
     - glob: schemas/*.schema.json
+
+# Publishes Casks/aide.rb to jskswamy/homebrew-tap: brew install jskswamy/tap/aide.
+# GITHUB_TOKEN cannot push to another repo, so the tap needs its own token.
+homebrew_casks:
+  - name: aide
+    repository:
+      owner: jskswamy
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Casks
+    homepage: https://getaide.dev/
+    description: Launch AI coding agents in a per-project OS sandbox
+    license: MIT
+    skip_upload: auto
+    commit_msg_template: "Update aide to {{ .Tag }}"
+    hooks:
+      post:
+        # Release binaries are not notarized; clear quarantine so Gatekeeper allows them.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/aide"]
+          end

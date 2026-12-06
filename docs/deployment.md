@@ -27,7 +27,7 @@ Each team member clones the shared config repo:
 git clone git@github.com:your-org/aide-config.git ~/.config/aide
 ```
 
-Add each member's age public key as a recipient (they run `age-keygen -y ~/.config/sops/age/keys.txt` on their own machine to derive their public key from their private key, and send you the `age1...` output):
+Add each member's age public key as a recipient (they run `age-keygen -y <keys-file>` on their own machine, where `<keys-file>` is `~/Library/Application Support/sops/age/keys.txt` on macOS or `~/.config/sops/age/keys.txt` on Linux, to derive their public key from their private key) and send you the `age1...` output:
 
 ```sh
 aide secrets rotate work --add-key age1alicepubkey...
@@ -59,6 +59,7 @@ RUN aide --version
 **Run with the age key injected:**
 
 ```sh
+# Linux key file; on macOS use "$HOME/Library/Application Support/sops/age/keys.txt"
 docker run -e SOPS_AGE_KEY="$(cat ~/.config/sops/age/keys.txt)" your-image aide --agent claude -- -p "run tests"
 ```
 
@@ -84,9 +85,15 @@ jobs:
 
 ## Multiple Machines
 
-Generate one age key per device:
+Generate one age key per device. The canonical keys file is `~/Library/Application Support/sops/age/keys.txt` on macOS (aide also falls back to `~/.config/sops/age/keys.txt`) and `~/.config/sops/age/keys.txt` on Linux:
 
 ```sh
+# macOS
+mkdir -p "$HOME/Library/Application Support/sops/age"
+age-keygen -o "$HOME/Library/Application Support/sops/age/keys.txt"
+
+# Linux
+mkdir -p ~/.config/sops/age
 age-keygen -o ~/.config/sops/age/keys.txt
 ```
 

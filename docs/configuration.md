@@ -6,7 +6,7 @@ aide splits its global configuration by concern under `~/.config/aide/` (or `$XD
 
 ```
 ~/.config/aide/
-├── config.yaml         # Global settings: default_profile, agents, preferences, statusline
+├── config.yaml         # Global settings: default_profile, agents, preferences, mux, statusline, usage
 ├── sandbox.yaml        # Security & isolation: capabilities, sandboxes, custom_guards, guard_types, never_allow, never_allow_env, scrub_env
 ├── provisioning.yaml   # Shared tooling: plugins, mcp_servers, hooks
 ├── profiles/           # One flat YAML file per profile (no outer profiles: wrapper)
@@ -23,16 +23,20 @@ To override settings for a specific project, place a `.aide.yaml` file in the pr
 
 ## Minimal Format
 
-For a single profile setup, a flat `config.yaml` with no `agents:` key acts as a single default profile:
+For a single profile setup, point `default_profile` at one profile file. Profile settings (`agent`, `gateways`, `gateway_choice`, `yolo`) live in the profile, not in `config.yaml`; aide ignores them at the top level of `config.yaml`:
 
 ```yaml
 # ~/.config/aide/config.yaml
+default_profile: default
+```
+
+```yaml
+# ~/.config/aide/profiles/default.yaml
 agent: claude
 gateways:
   anthropic: {preset: anthropic, store: personal, key: anthropic_api_key}
 gateway_choice: {claude: anthropic}
 yolo: true          # optional: skip agent permission checks
-auto_approve: true  # alias for yolo
 ```
 
 aide registers the agent binary automatically using the name provided. Credentials belong on the profile, not on a separate agent definition.
@@ -118,12 +122,22 @@ agent: aider
 secret: oss
 credentials:
   openai-key:
+    backend: age
     store: oss
     key: openai_api_key
     env: [OPENAI_API_KEY]
     agents: [aider]
 default_credentials: [openai-key]
-sandbox: strict
+sandbox: strict   # must match a sandboxes: entry (below); there is no built-in "strict"
+```
+
+```yaml
+# ~/.config/aide/sandbox.yaml
+sandboxes:
+  strict:
+    network: none
+    writable:
+      - "{{ .project_root }}"
 ```
 
 ```yaml
@@ -133,7 +147,7 @@ match:
 agent: claude
 secret: work
 capabilities: [docker, k8s]
-auto_approve: true
+yolo: true
 ```
 
 ---
@@ -250,9 +264,11 @@ hooks:
   pre_tool:
     - command: "rtk hook {agent}"
       matcher: shell   # optional: "shell" → agent-native name (e.g. Bash)
+      name: rtk        # optional: label for the entry
+      timeout: 10      # optional: seconds; 0 or omitted uses the agent driver's default
 ```
 
-The `{agent}` template variable is replaced with the resolved agent name for each profile. Reconciled by `aide sync`. See [Hooks](#hooks) below.
+The `{agent}` template variable is replaced with the resolved agent name for each profile, and `{agent_dir}` with the agent's config directory. Reconciled by `aide sync`. See [Hooks](#hooks) below.
 
 ---
 
@@ -536,7 +552,7 @@ launch uses a gateway only when you chose it:
 
 | Order | Source | Set with |
 | :--- | :--- | :--- |
-| 1 | `--gateway <name\|none>` for this run (`--auth login` means `none`) | the flag |
+| 1 | `--gateway <name\|none>` for this run (`--auth login` is a deprecated alias for `--gateway none`) | the flag |
 | 2 | Repository preference | `aide gateway use <name\|none> --agent <a> --repo`, or `aide project set --gateway <name\|none> --agent <a>` |
 | 3 | The profile's `gateway_choice:` | `aide gateway use <name\|none> --agent <a>` |
 | 4 | No gateway marked for the agent | the agent's own login |
@@ -785,10 +801,10 @@ all of this.
 
 ## Control Environment Variables
 
-Alongside `AIDE_SANDBOX`, `AIDE_NETWORK_MODE`, and `AIDE_INFO_STYLE` (used
-elsewhere in this doc to detect or override aide's runtime state), aide
+Alongside `AIDE_SANDBOX` and `AIDE_NETWORK_MODE` (runtime state aide exports to the agent), aide
 also honors:
 
+- `AIDE_INFO_STYLE` - Overrides the startup banner style for one launch. Values: `compact`, `boxed`, `clean`. It wins over `preferences.info_style`. When stdout is not a terminal and the override is unset, aide uses `compact` regardless of the preference.
 - `AIDE_PROFILE` and `AIDE_CONTEXT` (set by aide; read only by
   `aide statusline`) - The name of
   the resolved profile, exported to the agent and its child processes.
@@ -915,10 +931,13 @@ mux:
 
 ## Per-Project Override
 
-`.aide.yaml` supports: `agent`, `env`, `sandbox`, `preferences`, `yolo`, `capabilities`, `disabled_capabilities`, `statusline`, `mcp_servers`, `capability_variants`. aide merges it on top of the matched global profile. It cannot set `secret:`; set the secret store in the profile.
+`.aide.yaml` supports: `profile`, `agent`, `env`, `sandbox`, `preferences`, `yolo`, `capabilities`, `disabled_capabilities`, `statusline`, `mcp_servers`, `capability_variants`. aide merges it on top of the matched global profile. It cannot set `secret:`; set the secret store in the profile.
 
 - `env:` merges additively; project values win on key conflicts.
-- All other fields replace the matched profile value entirely.
+- `capabilities` add to the profile's list, and `disabled_capabilities` remove entries from the merged result.
+- `preferences` merge per field: only the fields you set override the profile's.
+- `sandbox` fields replace the profile value only when set; the `_extra` lists (`writable_extra`, `readable_extra`, `denied_extra`, `guards_extra`) and `unguard` add to it.
+- `agent`, `yolo`, `statusline`, `mcp_servers`, and `capability_variants` replace the profile value.
 - In a linked git worktree, the main checkout's `.aide.yaml` applies
   first; see [Linked git worktrees](#linked-git-worktrees).
 
@@ -1018,7 +1037,7 @@ written: inherited settings are never copied into it.
 - Template syntax in `env:` values is valid.
 - `env:` values referencing `.secrets.*` have a `secret:` configured on that profile.
 
-Warnings print separately from hard errors. The command exits non-zero on any error.
+Warnings, such as an agent binary not found on `PATH` or a profile with no `match:` rules (it never activates), print separately from hard errors. The command exits non-zero on any error.
 
 ---
 
@@ -1068,10 +1087,10 @@ the tool name themselves and return early for other tools.
 - **Pi** - individual `aide-<hash>.ts` extension files written to `~/.pi/agent/extensions/` (or under `$PI_CODING_AGENT_DIR`).
 - **Codex** - no hook support.
 
-### The `{agent}` template variable
+### Template variables
 
 The command field supports `{agent}`, replaced with the profile's resolved
-agent name at sync time:
+agent name at sync time, and `{agent_dir}`, replaced with the agent's config directory:
 
 ```yaml
 hooks:

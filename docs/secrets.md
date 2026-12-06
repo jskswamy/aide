@@ -63,19 +63,18 @@ grep '^# public key:' "$KEYS_FILE" | tail -n1
 
 Copy the `age1...` value - you will pass it to `aide secrets create`.
 
-**4. Verify aide can find the key.**
+**4. Verify aide can find the key.** Once you have created a secret (see [Creating Secrets](#creating-secrets)), run:
 
 ```sh
-aide status
+aide which --resolve
 ```
 
-`aide status` will show your secret with a key count if aide successfully found and decrypted with your age key - that's an indirect confirmation the key is discoverable. It does not print which source (env var, key file, YubiKey) was used or the file path. If the secret fails to load, see [Finding Your Existing Age
+`aide which --resolve` decrypts the matched profile's secret and lists its keys, which proves aide found a working age key. `aide status` does not prove this: it counts key names without decrypting. aide does not print which source (env var, key file, YubiKey) it used or the file path. If decryption fails, see [Finding Your Existing Age
 Key](#finding-your-existing-age-key).
 
 ## Quick Start: Wiring an Anthropic API Key
 
-The most common first secret is an Anthropic API key consumed by the
-Claude agent via `ANTHROPIC_API_KEY`. End-to-end:
+aide wires provider keys such as `ANTHROPIC_API_KEY` through a [gateway](configuration.md#gateways), not through `env:`; `aide env set ANTHROPIC_API_KEY` is refused. End-to-end:
 
 **1. Create an API key.** Sign in at <https://console.anthropic.com/>,
 go to *API keys*, create a new key, and copy the `sk-ant-...` value.
@@ -87,7 +86,7 @@ go to *API keys*, create a new key, and copy the `sk-ant-...` value.
 aide secrets create personal --age-key age1abc...
 ```
 
-aide opens `$EDITOR` with a YAML template. Replace it with:
+aide opens your editor with a YAML template (see [Creating Secrets](#creating-secrets)). Replace it with:
 
 ```yaml
 anthropic_api_key: sk-ant-XXXXXXXX
@@ -96,34 +95,18 @@ anthropic_api_key: sk-ant-XXXXXXXX
 Save and close. aide encrypts the file to
 `~/.config/aide/secrets/personal.enc.yaml`.
 
-**3. Wire it into a profile.** Two steps from the CLI: bind the
-directory to the `claude` agent + secret store, then attach an env
-variable that pulls from the store.
+**3. Wire it into a profile.** Create a profile bound to this directory that uses the secret store:
 
 ```sh
-aide use claude --secret personal
-aide env set ANTHROPIC_API_KEY --secret-key anthropic_api_key --global
+aide profile create personal --agent claude --secret-store personal --here
 ```
 
-What each command does:
+This creates a profile that runs `claude`, decrypts `personal.enc.yaml` at
+launch, and matches the current directory. To attach this directory to an
+existing profile instead, run `aide profile bind <name>`.
 
-- `aide use claude --secret personal` - binds the current working
-  directory to a profile that runs `claude` and decrypts
-  `personal.enc.yaml` at launch.
-- `aide env set ANTHROPIC_API_KEY --secret-key anthropic_api_key --global`
-  - adds an env variable on the active profile whose value comes from
-  the `anthropic_api_key` field inside the bound secret. `--global`
-  writes the entry to the user-level profile file (`~/.config/aide/profiles/<name>.yaml`)
-  so it applies wherever this profile matches; drop `--global` to keep
-  the entry in the project-local config.
-
-If you forget which fields exist in your secret, run `aide env set
-ANTHROPIC_API_KEY --pick --global` and aide presents an interactive
-picker.
-
-**Advanced: edit the profile file directly.** The two commands above
-write into `~/.config/aide/profiles/personal.yaml`. If you prefer hand-editing,
-the resulting file looks like this:
+Then add a gateway that reads the key from the store, in
+`~/.config/aide/profiles/personal.yaml`:
 
 ```yaml
 # ~/.config/aide/profiles/personal.yaml
@@ -131,23 +114,43 @@ agent: claude
 secret: personal
 match:
   - path: ~/projects/*
-env:
-  ANTHROPIC_API_KEY: "{{ .secrets.anthropic_api_key }}"
+gateways:
+  anthropic: {preset: anthropic, store: personal, key: anthropic_api_key}
+gateway_choice: {claude: anthropic}
 ```
 
-The `{{ .secrets.<key> }}` Go-template syntax injects the decrypted
-value into `ANTHROPIC_API_KEY` for the agent process only.
+Alternatively, `aide gateway add anthropic --profile personal --key-stdin` writes the key into the store and registers the gateway in one step (it names the key `anthropic_token` unless you pass `--key`), so you can skip step 2.
 
 **4. Verify and launch.**
 
 ```sh
 aide secrets keys personal     # confirm 'anthropic_api_key' is listed
+aide which --resolve           # decrypts the secret and lists its keys
 aide                           # decrypts in-process and runs claude
 ```
 
 The plaintext API key never lands on disk: aide decrypts in-memory and
 exposes it only to the agent process's environment for the lifetime of
 that launch.
+
+### Other secrets in env
+
+Keys that are not provider credentials, such as a `GITHUB_TOKEN`, reach the agent through `env:`. Store the value in the profile's secret store, then reference it:
+
+```sh
+aide env set GITHUB_TOKEN --secret-key github_token --global
+```
+
+Secret references require `--global`: they write to the user-level profile file
+(`~/.config/aide/profiles/<name>.yaml`), never to the project's `.aide.yaml`. Run `aide env set GITHUB_TOKEN --pick --global` to choose from the store's keys interactively. The resulting profile entry is:
+
+```yaml
+env:
+  GITHUB_TOKEN: "{{ .secrets.github_token }}"
+```
+
+The `{{ .secrets.<key> }}` Go-template syntax injects the decrypted
+value into `GITHUB_TOKEN` for the agent process only.
 
 > **Tip - multiple accounts.** To keep separate Claude Code states for
 > personal and work API keys (separate auth, MCP servers, history),
@@ -199,10 +202,10 @@ aide secrets keys personal
 To confirm aide can decrypt with whichever key it picked up, run:
 
 ```sh
-aide status
+aide which --resolve
 ```
 
-This shows the secret name and key count if decryption succeeded - it does not report which source was used.
+This lists the secret's keys if decryption succeeded - it does not report which source was used. `aide status` shows a key count but does not decrypt, so it cannot confirm this.
 
 ## Creating Secrets
 
@@ -210,7 +213,7 @@ This shows the secret name and key count if decryption succeeded - it does not r
 aide secrets create personal --age-key age1abc...
 ```
 
-aide opens `$EDITOR` with a YAML template. After you save and close the editor, aide encrypts the file and writes it to the secrets directory. aide holds the plaintext in a temp file during the editing session and removes it immediately after re-encryption.
+aide opens your editor (`$EDITOR`, then `$VISUAL`, then `vi`) with a YAML template. The content must be flat YAML: top-level keys with string values, no nesting. After you save and close the editor, aide encrypts the file and writes it to the secrets directory. aide holds the plaintext in a temp file during the editing session and removes it immediately after re-encryption.
 
 The `--age-key` flag sets the recipient for encryption. To encrypt for multiple recipients, create with one key and then add more via `aide secrets rotate personal --add-key age1...`.
 
@@ -220,7 +223,7 @@ The `--age-key` flag sets the recipient for encryption. To encrypt for multiple 
 aide secrets edit personal
 ```
 
-aide decrypts the secret to a temporary file, opens `$EDITOR`, and re-encrypts the result when you close the editor. After re-encryption, aide displays a diff of added and removed keys so you can confirm the changes.
+aide decrypts the secret to a temporary file, opens your editor (`$EDITOR`, then `$VISUAL`, then `vi`), and re-encrypts the result when you close the editor. The edited content must stay flat YAML. After re-encryption, aide displays a diff of added and removed keys so you can confirm the changes.
 
 ## Listing and Inspecting
 
@@ -262,27 +265,27 @@ Rotation re-encrypts the secret for the updated recipient set. aide decrypts the
 
 Set `SOPS_AGE_KEY` to the inline age key. No key file or YubiKey is required.
 
+Never bake the key into an image: an `ARG` or `ENV` value stays readable in the image layers and history. Build the image without the key, and pass the key when the container starts:
+
 ```dockerfile
 FROM ubuntu:24.04
 
-ARG SOPS_AGE_KEY
-ENV SOPS_AGE_KEY=${SOPS_AGE_KEY}
-
 COPY . /app
 WORKDIR /app
-
-RUN aide --agent claude -- -p "run tests"
 ```
-
-Pass the key at build or runtime:
 
 ```sh
 # Linux
-docker build --build-arg SOPS_AGE_KEY="$(cat ~/.config/sops/age/keys.txt)" .
+docker run -e SOPS_AGE_KEY="$(cat ~/.config/sops/age/keys.txt)" myimage aide --agent claude -- -p "run tests"
 # macOS
-docker build --build-arg SOPS_AGE_KEY="$(cat ~/Library/Application\ Support/sops/age/keys.txt)" .
-# or at runtime
-docker run -e SOPS_AGE_KEY="AGE-SECRET-KEY-..." myimage
+docker run -e SOPS_AGE_KEY="$(cat ~/Library/Application\ Support/sops/age/keys.txt)" myimage aide --agent claude -- -p "run tests"
+```
+
+To keep the key out of the process environment of `docker run`, mount the key file read-only and set `SOPS_AGE_KEY_FILE` instead:
+
+```sh
+docker run -v "$HOME/.config/sops/age/keys.txt:/run/secrets/age-keys.txt:ro" \
+  -e SOPS_AGE_KEY_FILE=/run/secrets/age-keys.txt myimage aide --agent claude -- -p "run tests"
 ```
 
 In GitHub Actions or similar CI systems, store the key in a repository secret and expose it as an environment variable:

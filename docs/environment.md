@@ -58,12 +58,12 @@ env:
 
 ## Setting Env Vars
 
-`aide env set KEY VALUE` writes a literal value to the CWD-matched profile:
+`aide env set KEY VALUE` writes a literal value to the project's `.aide.yaml`. Add `--global` to write to the CWD-matched profile instead, and `--profile <name>` (which requires `--global`) to target a different profile:
 
 ```sh
-aide env set AWS_PROFILE work
-aide env set AWS_REGION us-east-1
-aide env set CONTEXT_VAR value --profile work
+aide env set AWS_PROFILE work                          # project .aide.yaml
+aide env set AWS_REGION us-east-1 --global             # matched profile
+aide env set CONTEXT_VAR value --profile work --global # profile "work"
 ```
 
 ## Referencing Secrets in Env Vars
@@ -106,11 +106,12 @@ aide env list --profile work
 
 ## Removing Env Vars
 
-`aide env remove KEY` deletes an env var from the CWD-matched profile:
+`aide env remove KEY` deletes an env var from the project's `.aide.yaml`. Add `--global` to delete from the CWD-matched profile, and `--profile <name>` (with `--global`) to target another profile:
 
 ```sh
-aide env remove GITHUB_TOKEN
-aide env remove AWS_REGION --profile work
+aide env remove AWS_PROFILE
+aide env remove GITHUB_TOKEN --global
+aide env remove AWS_REGION --profile work --global
 ```
 
 ## Gateway Keys, Protocol Tokens, and Multiplexer Vars

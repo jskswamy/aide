@@ -49,7 +49,7 @@ aide    # agent launches sandboxed automatically
    🛡 sandbox: primary (Seatbelt), network outbound only, code-only
 ```
 
-On Linux the tier reads `primary (Landlock)`.
+On Linux the tier reads `primary (Landlock ABI N)`.
 
 In default code-only mode, your agent can read and edit your project, run tests, and make outbound network requests, while 13 default guards (out of 14 built-in) enforce the policy and block access to SSH keys, cloud credentials, browser data, `.env` files, `.git/hooks` writes, other terminal panes, and `aide`'s own config. (On Linux, project-local exclusions such as `.env` and `.git/hooks` inside writable directories require bubblewrap rather than Landlock; see [Platform details](docs/sandbox.md#platform-details) for the full guard list and kernel matrix.)
 
@@ -122,7 +122,7 @@ aide cap create k8s-dev --extends k8s --deny ~/.kube/prod-config
 aide --with k8s-dev,docker    # dev clusters only, production blocked
 ```
 
-35 built-in capabilities: `aws`, `gcp`, `azure`, `docker`, `k8s`, `helm`, `terraform`, `vault`, `ssh`, `npm`, `go`, `rust`, `python`, `ruby`, `java`, `github`, `gpg`, `gpu`, `terminal-browser`, 6 opt-in multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`), and more. Or define your own.
+35 built-in capabilities (34 active plus retired `git-remote`): `aws`, `gcp`, `azure`, `docker`, `k8s`, `helm`, `terraform`, `vault`, `ssh`, `npm`, `go`, `rust`, `python`, `ruby`, `java`, `github`, `gpg`, `gpu`, `terminal-browser`, 6 opt-in multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`), and more. Or define your own.
 
 ### Unified launcher - one command, any agent
 
@@ -186,7 +186,7 @@ On interactive terminals, `aide` runs a lightweight supervisor around the agent 
 
 ### Standalone dashboard (`aide config`, `aide init --ui`) and `aide usage`
 
-Run `aide config` (or `aide init --ui`, or `aide setup` on an interactive terminal, or press `Ctrl+O` inside the mid-session menu) to open an interactive configuration dashboard covering onboarding, profiles and match rules, capabilities and sandbox, provisioning sync, `aide doctor`, and cross-profile spend reporting.
+Run `aide config` (or `aide init --ui`, or press `Ctrl+O` inside the mid-session menu) to open an interactive configuration dashboard covering onboarding, profiles and match rules, capabilities and sandbox, provisioning sync, `aide doctor`, and cross-profile spend reporting.
 
 Run bare `aide usage` on an interactive terminal to open the 4-view usage dashboard (overview KPIs, trend charts and calendar heatmap, agent/model/profile breakdown, and searchable sessions). Pass `--raw`, pipe output, or pass explicit subcommands like `aide usage daily` for plain-text output.
 
@@ -350,6 +350,11 @@ All config lives under `~/.config/aide/` (or `$XDG_CONFIG_HOME/aide/`), split by
 
 ```yaml
 # ~/.config/aide/config.yaml
+default_profile: personal
+```
+
+```yaml
+# ~/.config/aide/profiles/personal.yaml
 agent: claude
 secret: personal
 env:

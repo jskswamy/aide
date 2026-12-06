@@ -27,7 +27,7 @@ gateways:
 gateway_choice: {claude: anthropic}
 ```
 
-Each profile contains: `agent`, `secret`, `env`, `match`, `sandbox`, `capabilities`, and optionally `yolo`, `config_dir_name`, `config_dir`, `config_dirs`, `gateways`, `gateway_choice`, and `credentials` (plain environment-variable secrets; see [Configuration](configuration.md) and [Gateways](configuration.md#gateways)).
+A profile file accepts these keys: `agent`, `icon`, `secret`, `env`, `match`, `sandbox`, `capabilities`, `yolo`, `config_dir_name`, `config_dir`, `config_dirs`, `gateways`, `gateway_choice`, `credentials`, `default_credentials`, `mcp_servers`, `plugins`, and `hooks`. Unknown keys fail validation. See [Configuration](configuration.md) and [Gateways](configuration.md#gateways) for `credentials` (plain environment-variable secrets) and gateway settings.
 
 ## Match Rules
 
@@ -38,7 +38,7 @@ Two rule types select a profile based on the current working directory or git re
 ```yaml
 match:
   - path: ~/work/*        # any subdirectory of ~/work
-  - path: ~/work/acme     # exact directory
+  - path: ~/work/acme     # exact path; also matches its subdirectories, at a higher score than a glob
   - path: ~/clients/**    # recursive glob
 ```
 
@@ -132,17 +132,18 @@ work (default)
   Match:  ~/work/*
 ```
 
-## The `aide use` Shortcut
+## Creating and Binding in One Step
 
-`aide use` creates or updates a profile named after the CWD basename and binds it in one step. The first profile created automatically becomes `default_profile`.
+`aide profile create <name> --here` creates a profile and binds the current folder in one step. When the config has no `default_profile`, creating a profile sets it to `default`; it never changes an existing `default_profile`.
 
 ```
-aide use claude                       # bind CWD to claude
-aide use claude --match "~/work/*"    # bind a glob pattern instead of CWD
-aide use claude --secret work         # also attach a secret
-aide use claude --sandbox strict      # use a named sandbox profile
-aide use --profile work               # add CWD as a match rule to existing profile
+aide profile create work --agent claude --here                       # create and bind CWD
+aide profile create work --agent claude --secret-store work --here   # also attach a secret
+aide profile create work --agent claude --no-here                    # create without binding
+aide profile bind work                                               # bind CWD to an existing profile
 ```
+
+For a glob such as `~/work/*`, edit `match:` in the profile file.
 
 ## Codex identities and native settings
 
@@ -281,12 +282,9 @@ own config dirs, see [Skillshare](skillshare.md).
 
 Upgrading also migrates legacy gateways (`base_url:`) and the gateway names in `default_credentials:` to `gateways:` plus `gateway_choice:` on the first launch or config write, with backups under `~/.local/state/aide/migrations/`; `aide config migrate` previews it. See [Gateways](configuration.md#upgrading-from-earlier-gateways).
 
-`aide config migrate` previews splitting a single-file `config.yaml` (upgrading `contexts:` to `profiles:` if needed) into the modular file layout (`config.yaml`, `sandbox.yaml`, `provisioning.yaml`, and `profiles/<name>.yaml`) without writing anything; `aide config migrate --write` writes the split files and keeps the original as `config.yaml.bak`.
+`aide config migrate` previews splitting a single-file `config.yaml` (upgrading `contexts:` to `profiles:` if needed) into the modular file layout (`config.yaml`, `sandbox.yaml`, `provisioning.yaml`, and `profiles/<name>.yaml`) without writing anything; `aide config migrate --write` writes the split files and keeps the original as `config.yaml.bak`. The split extracts each profile into its own flat `~/.config/aide/profiles/<name>.yaml` file, moves sandbox/guard/capability settings to `sandbox.yaml`, and moves plugins/MCP servers/hooks to `provisioning.yaml`. When mutating commands (`aide profile`, `aide gateway`, `aide sandbox`, `aide cap`, `aide hook`, `aide env`, `aide adopt`) run against a legacy single-file `config.yaml` on an interactive terminal, aide prompts to migrate before saving.
 
-`aide profile migrate` converts a legacy `contexts:` config to `profiles:` in place without splitting files:
-
-- Each profile is extracted into its own flat `~/.config/aide/profiles/<name>.yaml` file, sandbox/guard/capability settings move to `sandbox.yaml`, and plugins/MCP servers/hooks move to `provisioning.yaml`.
-- When mutating commands (`aide profile`, `aide gateway`, `aide sandbox`, `aide cap`, `aide hook`, `aide env`, `aide adopt`) run against a legacy single-file `config.yaml` on an interactive terminal, aide prompts to migrate before saving.
+`aide profile migrate` renames a legacy `contexts:` config to `profiles:` and prints a preview; pass `--write` to apply it. Unlike `aide config migrate`, it does not split `config.yaml` into separate files. The migration:
 
 - `contexts:` becomes `profiles:` and `default_context:` becomes
   `default_profile:`. Profile names stay the same.
@@ -326,24 +324,20 @@ aide profile set-default personal
 
 ## Inspecting
 
-`aide which` shows the matched profile and the reason for the match:
+`aide which` prints the launch banner without starting the agent. It shows the matched profile, the reason for the match, the agent, the sandbox tier, and the gateway choices:
 
 ```
 $ aide which
-Profile:  work
-Matched:  path glob match: ~/work/*
-Agent:    claude
-Secret:   work
+🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))
+   📁 path glob match: ~/work/*
+
+   🛡 sandbox: primary (Seatbelt), network outbound only, code-only
+Gateways (profile work)
+  claude    —    no gateways marked
+  codex     —    no gateways marked
+  omp       —    no gateways marked
+  opencode  —    no gateways marked
+  pi        —    no gateways marked
 ```
 
-`aide which --resolve` decrypts the secret and shows resolved environment variable values (redacted):
-
-```
-$ aide which --resolve
-Profile:  work
-Matched:  path glob match: ~/work/*
-Agent:    claude (/usr/local/bin/claude)
-Secret:   work  [keys: ANTHROPIC_API_KEY]
-Env:
-  ANTHROPIC_API_KEY  <- secret (sk-ant-........)
-```
+`aide which --resolve` adds resolved details, such as the secret keys and environment variable values (redacted).

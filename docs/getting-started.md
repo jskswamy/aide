@@ -34,9 +34,8 @@ $ aide --auto-approve
 
 This injects the agent-specific approval flag (for example,
 `--dangerously-skip-permissions` for Claude or `--approve-for-me` for
-Codex). `--yolo` is kept as an alias. You can also set
-`auto_approve: true` (or `yolo: true`) in config for specific profiles.
-Use `--no-auto-approve` (or `--no-yolo`) to override config-level settings.
+Codex). To enable it for a profile, set `yolo: true` in the profile file.
+Use `--no-auto-approve` to override a config-level setting.
 
 aide's `sandbox:` policy is enforced by its OS sandbox and is not translated
 into Codex's separate `--sandbox` option. Pass native Codex options after
@@ -44,9 +43,9 @@ into Codex's separate `--sandbox` option. Pass native Codex options after
 
 ## First-Time Setup
 
-Run `aide config` (or `aide init --ui`, or `aide setup` in an interactive terminal) to launch the 5-area Standalone Configuration and Onboarding Dashboard. It handles age/YubiKey setup, default agent and gateway presets, profile match rules, capabilities and sandbox settings, provisioning sync and `aide doctor`, and `ccusage` spend reporting.
+Run `aide config` (or `aide init --ui`) to launch the 5-area Standalone Configuration and Onboarding Dashboard. It handles age/YubiKey setup, default agent and gateway presets, profile match rules, capabilities and sandbox settings, provisioning sync and `aide doctor`, and `ccusage` spend reporting.
 
-In non-interactive scripts, `aide setup` prints the legacy deprecation hint pointing to `aide profile bind` and `aide profile create` (see [CLI Reference](cli-reference.md#aide-setup)). During an interactive agent session, press `Ctrl+B m` (configurable via `preferences.prefix` / `preferences.bindings`) or `Ctrl+]` (`preferences.tui_key`) to open the Mid-Session Modal, or use `aide --resume` to resume a previous session.
+To attach a folder or create a profile without the dashboard, use `aide profile bind` and `aide profile create` (see below). During an interactive agent session, press `Ctrl+B m` (configurable via `preferences.prefix` / `preferences.bindings`) or `Ctrl+]` (`preferences.tui_key`) to open the Mid-Session Modal, or use `aide --resume` to resume a previous session.
 
 ```
 $ cd ~/work/myproject
@@ -80,21 +79,38 @@ See [Capabilities](capabilities.md) for details on built-in and custom capabilit
 
 ```
 $ aide init
+Welcome to aide! Let's set up your configuration.
+
 Detected agents on PATH: claude
 Primary agent (default: claude):
 Set up secrets? (y/N): n
 
-Created /home/user/.config/aide/config.yaml:
-  agent: claude
+Created /home/user/.config/aide/config.yaml and /home/user/.config/aide/profiles/default.yaml
+
+Next steps:
+  aide                     Launch claude
+  aide profile bind <name> Attach this folder to an existing profile
+  aide secrets create      Set up encrypted secrets
+  aide agents add <name>   Register another agent
 ```
 
-The resulting file contains a single line:
+`aide init` writes two files. `config.yaml` holds the default profile and the agents found on PATH:
+
+```yaml
+default_profile: default
+agents:
+  claude:
+    binary: claude
+```
+
+`profiles/default.yaml` holds the `default` profile:
 
 ```yaml
 agent: claude
 ```
 
-Add secrets, environment variables, and profiles by editing the file directly.
+If a config already exists, `aide init` stops with an error. Pass `--force` to overwrite it; aide backs up the old files first.
+Add secrets, environment variables, and match rules by editing the profile file directly.
 
 ## Folders with No Matching Profile
 
@@ -124,7 +140,6 @@ Other ways to change what an unmatched folder gets:
 
 ```
 aide profile create [name]          # create a new profile for this folder
-aide use <name> -- <agent-args>     # launch once without persisting
 aide profile set-default <name>     # use another profile for unmatched folders
 ```
 
@@ -160,7 +175,7 @@ $ aide profile create work --agent claude --here
 $ aide profile create work --agent claude --no-here
 ```
 
-The first profile created automatically becomes the `default_profile`.
+When the config has no `default_profile`, creating a profile sets it to `default`. Creating a profile never changes an existing `default_profile`; use `aide profile set-default <name>` for that.
 
 ## Binding a Directory to an Existing Profile
 
@@ -187,57 +202,48 @@ $ aide profile bind work --scope path
 Bound this folder to profile "work" (matched by path /home/user/work/myproject)
 ```
 
-## Binding a Directory (legacy aide use)
+## Binding a Directory with a New Profile
 
-`aide use <agent>` creates or updates a profile that matches the current directory.
-For new setups, `aide profile create` and `aide profile bind` are preferred.
+To create a profile and bind the current folder in one step, pass `--here` to `aide profile create`:
 
 ```
 $ cd ~/work/myproject
-$ aide use claude
-Created profile "myproject":
-  agent: claude
-  match: /home/user/work/myproject
+$ aide profile create myproject --agent claude --here
+Created profile "myproject" (agent: claude).
+Bound this folder (matched by path /home/user/work/myproject).
 ```
 
-Available flags:
+Useful flags:
 
 ```
---match "~/work/*"     Glob pattern instead of exact CWD
---secret work          Attach a named secrets file
---sandbox strict       Apply a sandbox profile
+--secret-store work    Attach a named secrets file
+--no-here              Create the profile without binding this folder
 ```
+
+To match a glob such as `~/work/*`, edit `match:` in the profile file (see [Profiles](profiles.md#match-rules)).
 
 ## Your First Multi-Profile Setup
 
 Two profiles: work uses AWS Bedrock, personal uses a direct API key.
 
 ```
-# Work profile: bind ~/work/* to claude with Bedrock credentials
+# Work profile: claude with Bedrock credentials
 $ aide secrets create work --age-key age1abc...
 Created secrets/work.enc.yaml
 
-$ aide use claude --match "~/work/*" --secret work
-Created profile "work":
-  agent: claude
-  match: ~/work/*
-  secret: work
+$ aide profile create work --agent claude --secret-store work --no-here
 
-# Personal profile: bind ~/oss/* to claude with Anthropic API key
+# Personal profile: claude with Anthropic API key
 $ aide secrets create personal --age-key age1abc...
 Created secrets/personal.enc.yaml
 
-$ aide use claude --match "~/oss/*" --secret personal
-Created profile "oss":
-  agent: claude
-  match: ~/oss/*
-  secret: personal
+$ aide profile create oss --agent claude --secret-store personal --no-here
 
 # Set default for unmatched directories
 $ aide profile set-default oss
 ```
 
-Edit the profile files under `~/.config/aide/profiles/` to add env var templates that pull values from secrets:
+Edit the profile files under `~/.config/aide/profiles/` to add match rules and env var templates that pull values from secrets:
 
 ```yaml
 # ~/.config/aide/profiles/work.yaml
@@ -268,17 +274,21 @@ $ aide gateway use bedrock --agent claude --profile work
 
 ## Verifying
 
-`aide which` shows which profile matched and why:
+`aide which` prints the launch banner without starting the agent. It shows which profile matched and why:
 
 ```
 $ cd ~/work/myproject
 $ aide which
-Profile:  work
-Matched:  path glob match: ~/work/*
-Agent:    claude (/usr/local/bin/claude)
-Secret:   work
-Env:
-  AWS_PROFILE              ← from secrets.aws_profile
+🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))
+   📁 path glob match: ~/work/*
+
+   🛡 sandbox: primary (Seatbelt), network outbound only, code-only
+Gateways (profile work)
+  claude    —    no gateways marked
+  codex     —    no gateways marked
+  omp       —    no gateways marked
+  opencode  —    no gateways marked
+  pi        —    no gateways marked
 ```
 
 `aide doctor` reports what launch would use here and every problem it finds, each with a fix command or steps (`aide doctor --fix` applies them, asking first):

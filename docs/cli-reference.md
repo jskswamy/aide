@@ -28,10 +28,8 @@ sandbox policy.
 | `--auth <mode>` | api | Deprecated: `--auth login` is `--gateway none` |
 | `--with <caps>` | | Activate capabilities for this session (e.g., `--with k8s,docker`) |
 | `--without <caps>` | | Disable profile capabilities for this session |
-| `--auto-approve` | false | Run agent without permission checks (replaces `--yolo`) |
+| `--auto-approve` | false | Run agent without permission checks (the sandbox still applies) |
 | `--no-auto-approve` | false | Override config: require permission checks |
-| `--yolo` | false | Alias for `--auto-approve` (kept for backwards compatibility) |
-| `--no-yolo` | false | Alias for `--no-auto-approve` (kept for backwards compatibility) |
 | `--clean-env` | false | Start agent with only essential environment variables |
 | `--ignore-project-config` | false | Launch without applying .aide.yaml |
 | `--no-session-host` | false | Disable the interactive PTY session host and run the agent directly |
@@ -223,7 +221,16 @@ authoritative 5-hour/weekly percentages remain in the agent's own `/usage`.
 
 ---
 
-## aide rtk gain
+## aide rtk
+
+```
+aide rtk gain [--profile NAME [rtk-gain-args...]]
+```
+
+Reports [rtk](https://github.com/rtk-ai/rtk) token savings per aide
+profile. `gain` is its only subcommand; `rtk` itself takes no flags.
+
+### aide rtk gain
 
 ```
 aide rtk gain
@@ -251,10 +258,10 @@ current profile's rtk dir. aide sets `RTK_DB_PATH`, `RTK_TEE_DIR` and
 ## aide gateway
 
 ```
-aide gateway add [<preset>|<name>] [--url <url>] [--api <protocol>] [--no-auth] [--region <r>] [--project <p>] [--from-env[=VAR] | --key-stdin] [--key <name>] [--secret-store <name>] [--age-key <key>] [--generate-age-key] [--model <id>] [--refresh-ttl <dur>] [--agents <list>] [--default | --default-for <a>]... [--force] [--profile <name>]
-aide gateway list [--all] [--models] [--format json]
+aide gateway add [<preset>|<name>] [flags]
+aide gateway list [--all] [--models]
 aide gateway use [<name|none>] --agent <a> [--repo] [--unset]
-aide gateway edit [<name>] [--name <new>] [--url <url>] [--ttl <dur>] [--agents <list>] [--rotate-token] [--token-stdin] [--token-env <var>] [--store <name>] [--key <name>] [--age-key <key>] [--force] [--profile <name>]
+aide gateway edit [<name>] [flags]
 aide gateway sync [<name>]
 aide gateway remove <name> [--keep-secret]
 ```
@@ -264,54 +271,156 @@ age secret store, and writes `aide-<name>` provider entries into each
 marked agent's config. `--profile` (default: the profile matched for
 the directory) applies to every subcommand.
 
-- `add` encrypts the key (creating a default age identity on a terminal,
-  or with `--generate-age-key`), saves `gateways:` and records
-  `gateway_choice: none` for any marked `claude` or `codex` whose choice was
-  unset, unless `--default` or `--default-for <a>` makes the new gateway the
-  choice. It fetches `/v1/models` and syncs the agent files. The key is
-  read from a hidden prompt, `--key-stdin` or `--from-env`, never from a
-  flag value. `--token-stdin`, `--token-env`, `--ttl`, `--store` and
-  `--harnesses` remain as deprecated aliases; `--no-credentials` is removed.
-
-  | Flag | Default | Description |
-  |------|---------|-------------|
-  | `--url <url>` | | Gateway base URL (`https://`, or `http://` for localhost only) |
-  | `--api <protocol>` | | Wire protocol for a custom gateway (`anthropic-messages`, `openai-chat`, or `openai-responses`) |
-  | `--no-auth` | false | Gateway takes no key (loopback URLs only) |
-  | `--region <r>` | | Cloud region for a provider switch (`bedrock`, `vertex`) |
-  | `--project <p>` | | Cloud project for a provider switch (`vertex`) |
-  | `--from-env[=VAR]` | | Read the key from `VAR` (bare `--from-env` reads the preset's usual variable) |
-  | `--key-stdin` | false | Read the key from stdin |
-  | `--key <name>` | `<name>_token` | Secret key name inside the secret store |
-  | `--secret-store <name>` | profile store or profile name | Secret store for the gateway key |
-  | `--age-key <key>` | discovered age identity | `age1...` recipient for a new secret store |
-  | `--generate-age-key` | false | Create an age identity when none exists, even without a terminal |
-  | `--model <id>` | none | Model the agents start on |
-  | `--refresh-ttl <dur>` | `"24h"` | Launch-time model refresh interval (e.g. `12h`, `24h`, `168h`) |
-  | `--agents <list>` | preset's, else `claude,pi,omp,opencode,codex` | Comma-separated agents to configure |
-  | `--default` | false | Make this gateway the choice for every agent it serves |
-  | `--default-for <agent>` | | Make this gateway the choice for these agents (repeatable) |
-  | `--force` | false | Replace a gateway of the same name with another URL, or overwrite an existing secret key |
-  | `--profile <name>` | matched profile | Target profile |
-- `use` sets the choice for one agent in the profile (or this
-  repository with `--repo`); `none` is the agent's own login and `--unset`
-  removes the choice (`--harness` is a deprecated alias for `--agent`). On a
-  terminal without a name it shows the picker. Pass `--restart` (with
-  optional `--ui-bridge-stdin` and target flags `--pid`, `--pane`,
-  `--rex-block`, `--cwd`) to hot-restart a matching active session after
-  saving; confirmation proof runs before mutating config and rolls back on
-  failure.
-- `edit --name <new>` renames a gateway (there is no `rename`),
-  migrating its key, cache, choices and agent entries.
-- `list` shows each gateway's URL, store and key name, cache age, file
-  status per agent and the agents it is chosen for. Values are never
-  printed.
-- `remove` deletes the gateway, cache and agent entries, and the key
-  unless `--keep-secret` or another user of the key remains. Choices that
-  named it become unset.
-
 A launch with an unset `claude` or `codex` choice and no terminal exits `78`.
 Full behaviour, presets and migration: [Gateways](configuration.md#gateways).
+
+### aide gateway add
+
+```
+aide gateway add [<preset>|<name>] [--url <url>] [--api <protocol>] [--no-auth] [--region <r>] [--project <p>] [--from-env[=VAR] | --key-stdin] [--key <name>] [--secret-store <name>] [--age-key <key>] [--generate-age-key] [--model <id>] [--refresh-ttl <dur>] [--agents <list>] [--default | --default-for <a>]... [--force] [--profile <name>]
+```
+
+Encrypts the key (creating a default age identity on a terminal, or with
+`--generate-age-key`), saves `gateways:` and records `gateway_choice: none`
+for any marked `claude` or `codex` whose choice was unset, unless
+`--default` or `--default-for <a>` makes the new gateway the choice. It
+fetches `/v1/models` and syncs the agent files. The key is read from a
+hidden prompt, `--key-stdin` or `--from-env`, never from a flag value.
+`--token-stdin`, `--token-env`, `--ttl`, `--store` and `--harnesses` remain
+as deprecated aliases; `--no-credentials` is removed.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--url <url>` | | Gateway base URL (`https://`, or `http://` for localhost only) |
+| `--api <protocol>` | | Wire protocol for a custom gateway (`anthropic-messages`, `openai-chat`, or `openai-responses`) |
+| `--no-auth` | false | Gateway takes no key (loopback URLs only) |
+| `--region <r>` | | Cloud region for a provider switch (`bedrock`, `vertex`) |
+| `--project <p>` | | Cloud project for a provider switch (`vertex`) |
+| `--from-env[=VAR]` | | Read the key from `VAR` (bare `--from-env` reads the preset's usual variable) |
+| `--key-stdin` | false | Read the key from stdin |
+| `--key <name>` | `<name>_token` | Secret key name inside the secret store |
+| `--secret-store <name>` | profile store or profile name | Secret store for the gateway key |
+| `--age-key <key>` | discovered age identity | `age1...` recipient for a new secret store |
+| `--generate-age-key` | false | Create an age identity when none exists, even without a terminal |
+| `--model <id>` | none | Model the agents start on |
+| `--refresh-ttl <dur>` | `"24h"` | Launch-time model refresh interval (e.g. `12h`, `24h`, `168h`) |
+| `--agents <list>` | preset's, else `claude,pi,omp,opencode,codex` | Comma-separated agents to configure |
+| `--default` | false | Make this gateway the choice for every agent it serves |
+| `--default-for <agent>` | | Make this gateway the choice for these agents (repeatable) |
+| `--force` | false | Replace a gateway of the same name with another URL, or overwrite an existing secret key |
+| `--profile <name>` | matched profile | Target profile |
+
+```
+aide gateway add openrouter-anthropic --from-env --profile work
+aide gateway add corp --url https://gateway.example.com --key-stdin
+```
+
+### aide gateway list
+
+```
+aide gateway list [--all] [--models] [--format json]
+```
+
+Shows each gateway's URL, store and key name, cache age, file status per
+agent and the agents it is chosen for. Values are never printed.
+
+| Flag | Description |
+|------|-------------|
+| `--all` | Show gateways across all profiles |
+| `--models` | Include each gateway's cached models |
+
+```
+aide gateway list --models
+```
+
+### aide gateway use
+
+```
+aide gateway use [<name|none>] --agent <a> [--repo] [--unset] [--restart]
+```
+
+Sets the choice for one agent in the profile (or this repository with
+`--repo`). `none` is the agent's own login and `--unset` removes the
+choice (`--harness` is a deprecated alias for `--agent`). On a terminal
+without a name it shows the picker, with nothing preselected.
+
+| Flag | Description |
+|------|-------------|
+| `--agent <a>` | Agent the choice is for (`claude`, `codex`, `pi`, `omp` or `opencode`) |
+| `--repo` | Save for this repository only, not in the profile |
+| `--unset` | Remove the saved choice |
+| `--restart` | Hot-restart the matching active aide session after saving |
+| `--ui-bridge-stdin` | Read the `ui-bridge.key` confirmation proof from stdin (with `--restart`) |
+| `--pid <n>`, `--pane <id>`, `--rex-block <id>`, `--cwd <dir>` | Target the session to restart (see [aide session](#aide-session)) |
+
+Confirmation proof runs before mutating config and rolls back on failure.
+
+```
+aide gateway use corp --agent claude
+aide gateway use none --agent codex --repo
+```
+
+### aide gateway edit
+
+```
+aide gateway edit [<name>] [--name <new>] [--url <url>] [--ttl <dur>] [--agents <list>] [--rotate-token] [--token-stdin] [--token-env <var>] [--store <name>] [--key <name>] [--age-key <key>] [--force] [--profile <name>]
+```
+
+Updates a custom gateway in place. With no flags on a terminal, it walks
+each field with its current value as the default. `--name <new>` renames
+a gateway (there is no `rename`), migrating its key, cache, choices and
+agent entries.
+
+| Flag | Description |
+|------|-------------|
+| `--name <new>` | Rename the gateway |
+| `--url <url>` | New base URL (`https://`, or `http://` for localhost only) |
+| `--ttl <dur>` | New launch-time model refresh interval |
+| `--agents <list>` | Comma-separated agents to configure, or `all` |
+| `--rotate-token` | Prompt for a new bearer token and re-sync models |
+| `--token-stdin` | Read a new bearer token from stdin |
+| `--token-env <var>` | Read a new bearer token from this environment variable |
+| `--store <name>` | Move the token to this secret store |
+| `--key <name>` | Secret key name inside the store |
+| `--age-key <key>` | `age1...` recipient for a new secret store |
+| `--force` | Overwrite an existing unclaimed secret key in the target store |
+
+```
+aide gateway edit corp --rotate-token
+aide gateway edit corp --name corp-prod
+```
+
+### aide gateway sync
+
+```
+aide gateway sync [<name>]
+```
+
+Fetches each gateway's `/v1/models` now, whatever its `refresh_ttl`,
+updates the cached catalogue, and writes it into every provisioned agent
+config. Takes no flags beyond `--profile`.
+
+```
+aide gateway sync corp
+```
+
+### aide gateway remove
+
+```
+aide gateway remove <name> [--keep-secret]
+```
+
+Deletes the gateway, its cache and its agent entries, and the key unless
+`--keep-secret` is set or another user of the key remains. Choices that
+named it become unset.
+
+| Flag | Description |
+|------|-------------|
+| `--keep-secret` | Keep the token in the secret store |
+
+```
+aide gateway remove corp --keep-secret
+```
 
 ---
 
@@ -332,22 +441,57 @@ aide project clear --reset
 aide project show [--profile <name>] [--format json]
 ```
 
-- `set` changes only the fields it names and checks them the way a
-  launch would (agent known and supported by the profile's config
-  dir, credentials defined in the profile and allowed for the
-  agent). `--gateway none` saves the agent's own login;
-  `--agent` says which agent the gateway applies to (or uses the saved
-  default agent). `--no-credentials` is removed; `--auth login` is the
-  deprecated form of `--gateway none`.
-- `clear` with `--agent` or `--gateway` clears that field (`--gateway
-  --agent <a>` clears one agent's choice); with neither, both. Cleared fields fall back to `.aide.yaml` and the
-  profile defaults.
-- `clear --reset` moves the whole preferences file aside to
-  `<file>.corrupt-<timestamp>` (nothing is deleted) and starts empty;
-  use it when aide reports the file unreadable.
-- `show --format json` prints `profile`, `repository`, `agent`,
-  `credentials` (`null` when unset, `[]` for an explicit empty
-  selection) and `file`.
+### aide project set
+
+Changes only the fields it names and checks them the way a launch would
+(agent known and supported by the profile's config dir, credentials
+defined in the profile and allowed for the agent). `--gateway none` saves
+the agent's own login; `--agent` says which agent the gateway applies to
+(or uses the saved default agent). `--no-credentials` is removed;
+`--auth login` is the deprecated form of `--gateway none`.
+
+| Flag | Description |
+|------|-------------|
+| `--agent <name>` | Default agent for this repository (or the agent `--gateway` applies to) |
+| `--gateway <name\|none>` | Gateway to use by default, or `none` for the agent's own login |
+| `--profile <name>` | Save under this profile instead of the one matched here |
+
+```
+aide project set --gateway corp --agent claude
+```
+
+### aide project show
+
+Prints the preferences saved for this repository. `--format json` prints
+`profile`, `repository`, `agent`, `credentials` (`null` when unset, `[]`
+for an explicit empty selection) and `file`.
+
+| Flag | Description |
+|------|-------------|
+| `--profile <name>` | Show preferences under this profile instead of the one matched here |
+
+```
+aide project show --format json
+```
+
+### aide project clear
+
+With `--agent` or `--gateway` it clears that field (`--gateway --agent <a>`
+clears one agent's choice); with neither, both. Cleared fields fall back
+to `.aide.yaml` and the profile defaults. `--reset` moves the whole
+preferences file aside to `<file>.corrupt-<timestamp>` (nothing is
+deleted) and starts empty; use it when aide reports the file unreadable.
+
+| Flag | Description |
+|------|-------------|
+| `--agent [<agent>]` | Clear only the saved agent (with `--gateway`, only this agent's choice) |
+| `--gateway` | Clear only the saved gateway choices |
+| `--profile <name>` | Clear under this profile instead of the one matched here |
+| `--reset` | Move the whole preferences file aside |
+
+```
+aide project clear --gateway --agent claude
+```
 
 ---
 
@@ -489,43 +633,28 @@ aide init --ui
 
 ---
 
-## aide setup
+## Deprecated commands
+
+`aide setup` and `aide use` are hidden and deprecated. Use
+[`aide profile bind`](#aide-profile-bind) to bind a directory to a profile,
+[`aide profile create`](#aide-profile-create) to create one, and
+`aide config` for the interactive dashboard. In non-interactive runs both
+commands print a deprecation notice pointing to those commands.
+
+### aide setup
+
+On an interactive terminal (TTY on both stdin and stdout), opens the
+Standalone Configuration Dashboard (`aide config`). Otherwise prints the
+deprecation notice.
+
+### aide use
 
 ```
-aide setup
+aide use [agent] [--match <pattern>] [--profile <name>] [--secret <name>] [--sandbox <profile>]
 ```
 
-When run on an interactive terminal (TTY on both stdin and stdout), `aide setup`
-opens the Standalone Configuration Dashboard (`aide config`). In non-interactive or
-scripted runs, it prints the legacy deprecation notice pointing to
-`aide profile bind` or `aide profile create`.
-
-```
-aide setup
-```
-
----
-
-## aide use
-
-```
-aide use [agent] [flags]
-```
-
-Binds the current directory to an agent or profile in global config. Without
-`--profile`, creates or updates a profile named after the current directory
-basename.
-
-| Flag | Description |
-|------|-------------|
-| `--match <pattern>` | Glob pattern to match instead of CWD |
-| `--profile <name>` | Add a match rule to an existing named profile |
-| `--secret <name>` | Set a secret on the profile |
-| `--sandbox <profile>` | Set a sandbox profile name (e.g. strict, none) |
-
-```
-aide use claude --match "~/work/*" --secret personal
-```
+Binds the current directory to an agent or profile. Replace it with
+`aide profile bind` (existing profile) or `aide profile create` (new profile).
 
 ---
 
@@ -929,19 +1058,23 @@ aide env set KEY [VALUE] [flags]
 Sets an environment variable on a profile. Provide a literal value as the
 second argument, or use `--secret-key`, `--secret-store`, or `--pick` to
 generate a template referencing a key in the profile's bound secret store.
-`--global` is required when using any secret flag.
+Without `--global` it writes the variable to the project's `.aide.yaml`.
+`--global` is required when using any secret flag, and `--profile` takes
+effect only together with `--global`. Provider API keys and endpoints such as
+`ANTHROPIC_API_KEY` are refused: add a gateway with
+[`aide gateway add`](#aide-gateway-add) instead.
 
 | Flag | Description |
 |------|-------------|
 | `--secret-key <key>` | Reference a key inside the bound (or explicit) secret store |
 | `--secret-store <name>` | Override which secret store to read from (without changing the profile binding) |
 | `--pick` | Interactively pick a key from the resolved store |
-| `--profile <name>` | Target profile (default: CWD-matched) |
+| `--profile <name>` | Target profile (requires `--global`) |
 | `--global` | Apply to user-level config instead of the project |
 | `--main` | In a linked git worktree, edit the main checkout's `.aide.yaml` instead of the worktree's own |
 
 ```
-aide env set ANTHROPIC_API_KEY --secret-key api_key --profile work --global
+aide env set GITHUB_TOKEN --secret-key github_token --profile work --global
 ```
 
 ### aide env list
@@ -967,11 +1100,12 @@ aide env list --profile work
 aide env remove KEY [--profile name]
 ```
 
-Removes an env var from a profile.
+Removes an env var from the project's `.aide.yaml`, or from a profile with
+`--global`.
 
 | Flag | Description |
 |------|-------------|
-| `--profile <name>` | Target profile (default: CWD-matched) |
+| `--profile <name>` | Target profile (requires `--global`) |
 | `--global` | Apply to user-level config instead of the project |
 | `--main` | In a linked git worktree, edit the main checkout's `.aide.yaml` instead of the worktree's own |
 
@@ -986,14 +1120,14 @@ aide env remove ANTHROPIC_API_KEY
 ### aide secrets create
 
 ```
-aide secrets create <name> --age-key <key>
+aide secrets create <name> [--age-key <key>]
 ```
 
 Creates a new encrypted secrets file at `~/.config/aide/secrets/<name>.enc.yaml`.
 
 | Flag | Description |
 |------|-------------|
-| `--age-key <key>` | Age public key for encryption (required) |
+| `--age-key <key>` | Age public key for encryption (default: discovered automatically) |
 
 ```
 aide secrets create personal --age-key age1...
@@ -1450,7 +1584,17 @@ in-memory inverse journal.
 
 ---
 
-## aide skillshare targets
+## aide skillshare
+
+```
+aide skillshare targets [--write]
+```
+
+Points [Skillshare](https://skillshare.runkids.cc) at the config dirs
+aide launches profiles with. `targets` is its only subcommand;
+`skillshare` itself takes no flags.
+
+### aide skillshare targets
 
 ```
 aide skillshare targets [--write]
@@ -1483,7 +1627,9 @@ aide adopt [--profile <name>] [--yes]
 ```
 
 Walks agent-installed but undeclared plugins / MCP servers /
-marketplaces and prompts to add them to `provisioning.yaml`, then records
+marketplaces and prompts to add them to your declarations (the `plugins:`
+and `mcp_servers:` sections, stored in `provisioning.yaml` in the split
+layout and in `config.yaml` in the legacy single-file layout), then records
 them as managed in state. Use this to bring a hand-installed setup
 under aide management.
 
@@ -1545,14 +1691,15 @@ Flags:
 aide hook add --event <event> --command <cmd> [--matcher <matcher>] [--profile <name>]
 ```
 
-Appends a hook entry to `profiles/<name>.yaml` under the profile's `hooks.extra`
-block. Does not write anything to the agent: run `aide sync` to apply.
+Appends a hook entry to the top-level `hooks:` declarations, which aide stores in
+`provisioning.yaml` (or in `config.yaml` with the legacy single-file layout). Does
+not write anything to the agent: run `aide sync` to apply.
 
 Flags:
 - `--event <event>`: hook event (required): `pre_tool`, `post_tool`, `session_start`, `session_end`, `notification`, `stop`.
 - `--command <cmd>`: shell command to run (required). Shell metacharacters (`;|&\`$(){}` etc.) are rejected to prevent injection.
 - `--matcher <matcher>`: narrow the hook to a tool class (optional). `shell` targets the Bash/shell tool only (mapped to the agent's native name, e.g. `Bash` for Claude).
-- `--profile <name>`: defaults to CWD match.
+- `--profile <name>`: accepted but unused. Hooks are declared top-level for all profiles; per-profile support is planned for a future release.
 
 ---
 
@@ -1562,8 +1709,8 @@ Flags:
 aide hook remove --event <event> --command <cmd> [--matcher <matcher>] [--profile <name>]
 ```
 
-Removes the matching hook entry from `profiles/<name>.yaml`. Does not touch the agent
-until you run `aide sync`.
+Removes the matching entry from the top-level `hooks:` declarations. Does not touch
+the agent until you run `aide sync`.
 
 Flags mirror `hook add`. The hook is identified by the `(event, matcher,
 command)` triple: all three must match the entry to remove.
@@ -1607,11 +1754,8 @@ aide config
 aide config profiles --profile work
 aide config --tab usage
 aide config capabilities
-aide config sandbox
-aide config gateways
-aide config secrets
-aide config doctor
-aide config keys
+aide config onboarding
+aide config provision
 ```
 
 ### aide config show
@@ -1785,6 +1929,21 @@ aide statusline claude --install                    # one-time setup (CWD-matche
 aide statusline claude --install --profile work     # install for a specific profile
 aide statusline claude --remove                     # undo
 aide statusline claude --remove --profile work      # undo for a specific profile
+```
+
+### aide statusline claude
+
+```
+aide statusline claude [--install | --remove] [--module <name>]... [--profile <name>]
+```
+
+Renders, installs or removes the statusline for Claude Code. It is the
+same as `aide statusline --agent claude` and takes `--install`,
+`--remove`, `--module` and `--profile` as described under
+[aide statusline [agent]](#aide-statusline-agent).
+
+```bash
+aide statusline claude --install
 ```
 
 ---

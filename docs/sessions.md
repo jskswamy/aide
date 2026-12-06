@@ -82,7 +82,8 @@ disk and restarts.
 
 Without a target flag, aide matches the session by the directory you run
 the command in, and lists the candidates when several match. To name one,
-pass `--pid`, `--pane` or `--cwd`; the order they apply in is under
+pass `--pid`, `--rex-block`, `--pane` or `--cwd`; the order they apply in
+(`--pid`, then `--rex-block`, `--pane`, `--cwd`) is under
 [aide session](cli-reference.md#aide-session).
 
 To prepare a change and review it before the restart:

@@ -81,9 +81,9 @@
     </div>
     <div class="side reveal" style="margin-top:44px">
       <div><h3>Inspect decisions without launching</h3>
-        <p><code>aide which</code> shows the matched profile, agent binary, secrets, and environment variables without starting the agent.</p>
+        <p><code>aide which</code> prints the launch banner without starting the agent: the matched profile and why it matched, the agent binary, secrets, and the sandbox summary.</p>
         <p><code>aide doctor</code> checks for configuration or sandbox problems in the current directory and suggests the command to fix each one.</p></div>
-      <div class="term done"><header><i></i><i></i><i></i> ~/work/myproject</header><pre class="screen"><span class="l"><span class="p">$ </span><span>aide which</span></span><span class="l">Profile:  work</span><span class="l">Matched:  path glob match: ~/work/*</span><span class="l">Agent:    claude (/usr/local/bin/claude)</span><span class="l">Secret:   work</span><span class="l">Env:</span><span class="l">  AWS_PROFILE  ← from secrets.aws_profile</span></pre></div>
+      <div class="term done"><header><i></i><i></i><i></i> ~/work/myproject</header><pre class="screen"><span class="l"><span class="p">$ </span><span>aide which</span></span><span class="l">🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))</span><span class="l">   📁 remote match: github.com/acme/*</span><span class="l">   🔐 secret: work</span><span class="l"></span><span class="l">   🛡 sandbox: primary (Seatbelt), network outbound only, code-only</span></pre></div>
     </div>
   </section>
 
@@ -118,18 +118,18 @@
   <section class="feature story" id="gateways">
     <div class="reveal"><div class="eyebrow">Gateways</div>
     <h2>One gateway config for every supported agent</h2>
-    <p class="lede">Each agent stores custom endpoints and model lists in a different file and format. With aide, you register a corporate proxy, OpenRouter, Bedrock, Vertex, or local server once; aide encrypts the key and syncs configuration across supported agents.</p></div>
+    <p class="lede">Each agent stores custom endpoints and model lists in a different file and format. With aide, you register a corporate proxy, OpenRouter, or local server once; aide encrypts the key and syncs configuration across supported agents.</p></div>
     <div class="duo" style="--rows: 22em">
       {{ partial "terminal.html" (dict "id" "gwWithout" "page" . "title" "without aide" "cls" "bad" "verdict" "manual config per agent") }}
       {{ partial "terminal.html" (dict "id" "gwWith" "page" . "title" "with aide" "cls" "good" "verdict" "configured once, synced to all") }}
     </div>
     <button class="replay" type="button" hidden>replay</button>
     <div class="cards reveal">
-      <div class="card"><h3>Explicit selection</h3><p>aide never silently picks a gateway, even when only one is configured. Interactive sessions prompt with nothing preselected, and non-interactive runs exit with an error.</p></div>
+      <div class="card"><h3>Explicit selection</h3><p>aide never silently picks a gateway, even when only one is configured. Interactive sessions prompt with nothing preselected, and non-interactive <code>claude</code> and <code>codex</code> launches exit with an error (code 78). <code>pi</code>, <code>omp</code>, and <code>opencode</code> list every gateway in their model menu.</p></div>
       <div class="card"><h3>Encrypted key storage</h3><p>Keys are passed via stdin rather than CLI flags so they stay out of shell history, stored encrypted, and decrypted only in memory at launch.</p></div>
       <div class="card"><h3>Cross-agent sync</h3><p>Supported agents (<code>claude</code>, <code>codex</code>, <code>pi</code>, <code>omp</code>, and <code>opencode</code>) each receive native gateway settings and model lists. Add another agent later and sync with one command.</p><code>aide gateway sync</code></div>
     </div>
-    <p class="sublede reveal" style="margin-top:22px">Built-in presets cover Anthropic, OpenAI, OpenRouter, Bedrock, Vertex, and keyless local servers like Ollama. Bypass a gateway for one run with <code>aide --gateway none</code>. <a href="{{ "docs/gateways/" | relURL }}">Read the Gateways guide →</a></p>
+    <p class="sublede reveal" style="margin-top:22px">Built-in presets cover Anthropic, OpenAI, OpenRouter, and keyless local servers like Ollama. The Bedrock and Vertex presets switch Claude to your cloud provider; they serve <code>claude</code> only. Bypass a gateway for one run with <code>aide --gateway none</code>. <a href="{{ "docs/gateways/" | relURL }}">Read the Gateways guide →</a></p>
   </section>
 
   <section class="feature story" id="portable">
@@ -168,7 +168,7 @@
     <div class="cards reveal">
       <div class="card"><h3>Statusline</h3><p>Display active profile, sandbox status, network mode, and enabled capabilities directly in Claude Code's status bar.</p><code>aide statusline claude --install</code></div>
       <div class="card"><h3>Terminal multiplexers</h3><p>Integrate keybindings and menus with tmux, WezTerm, Zellij, kitty, Rex, and herdr while blocking sandboxed agents from controlling other panes.</p><a class="more" href="{{ "docs/multiplexers/" | relURL }}">Multiplexers guide →</a></div>
-      <div class="card"><h3>35 built-in capabilities</h3><p>Predefined bundles for cloud CLIs, Docker, Kubernetes, Terraform, language runtimes, and more, plus custom capability extensions.</p><a class="more" href="{{ "docs/capabilities/" | relURL }}">Capabilities reference →</a></div>
+      <div class="card"><h3>34 built-in capabilities</h3><p>Predefined bundles for cloud CLIs, Docker, Kubernetes, Terraform, language runtimes, and more, plus custom capability extensions.</p><a class="more" href="{{ "docs/capabilities/" | relURL }}">Capabilities reference →</a></div>
       <div class="card"><h3>Doctor</h3><p>Checks your sandbox backend and enforcement level, profile match, and credentials in the current directory and offers step-by-step fixes.</p><code>aide doctor --fix</code></div>
       <div class="card"><h3>Redacted diagnostics</h3><p>Generate a shareable, secret-redacted diagnostic report when an agent fails to launch or behaves unexpectedly.</p><code>aide --diagnose</code></div>
       <div class="card"><h3>Usage and spend</h3><p>Track token usage and cost per profile or across all accounts in an interactive dashboard or as plain text.</p><code>aide usage</code></div>

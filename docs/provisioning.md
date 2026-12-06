@@ -74,6 +74,7 @@ The reconciler walks four state sources:
 2. **Installed** - what the agent reports installed (via the driver's
    CLI surface)
 3. **Managed** - what aide previously installed (recorded in
+   `$XDG_STATE_HOME/aide/managed.json`, default
    `~/.local/state/aide/managed.json`)
 4. **Adopted** - items installed by hand that you want aide to
    manage going forward
@@ -155,8 +156,9 @@ agent: claude
 config_dir_name: oss
 plugins:
   only:
-    - jskswamy/claude-plugins: [commit-tools, refactor]
-    - steveyegge/beads: [beads]
+    - jskswamy/claude-plugins/commit-tools
+    - jskswamy/claude-plugins/refactor
+    - steveyegge/beads
 ```
 
 Three keywords:
@@ -165,7 +167,8 @@ Three keywords:
   `repo/plugin` reaches inside a marketplace entry, removing one
   plugin without touching the rest.
 - **`extra:`** - add on top of inherited entries.
-- **`only:`** - replace the inherited set entirely with this list.
+- **`only:`** - replace the inherited set entirely with this list. Each
+  item is a path: `repo`, `name`, or `repo/plugin`.
 
 The same three keywords apply to `mcp_servers:` blocks per-profile.
 Entries use the full inline-table form (just like the top-level schema),
@@ -336,8 +339,10 @@ sync completes end-to-end.
 `aide which` shows a one-line banner under the active profile when
 the profile is out of sync. Two cheap signals fire it:
 
-1. The profile's recorded `config_hash` differs from the current
-   `config.yaml` hash (someone edited the config).
+1. The profile's recorded `config_hash` differs from the current config
+   hash (someone edited the config). The hash covers `config.yaml` plus
+   the split files beside it (`sandbox.yaml`, `provisioning.yaml` and
+   `profiles/*.yaml`).
 2. The desired set computed for the profile has items not yet
    recorded as managed in `managed.json` (sync never ran, or new
    declarations were added).
@@ -358,7 +363,7 @@ what it consumes via `SupportedSourceShapes` and optional interfaces
 | `claude` | ✅ | - | ✅ (`claude mcp` / `~/.claude.json`) | ✅ (`pre_tool`, `post_tool`, `session_start`, `session_end`, `notification`, `stop` in `settings.json`) | `CLAUDE_CONFIG_DIR`, `DirectoryGranter` (`additionalDirectories`) |
 | `codex` | ✅ (via TOML edit) | - | ✅ (`config.toml`) | - | `CODEX_HOME` |
 | `copilot` | ✅ | - | ✅ (`~/.copilot/mcp-config.json`) | ✅ (`pre_tool`) | `COPILOT_HOME` |
-| `gemini` | - | ✅ (`extensions` block) | ✅ (`~/.gemini/settings.json`) | ✅ (`pre_tool`) | `GEMINI_HOME` |
+| `gemini` | - | ✅ (`extensions` block) | ✅ (via the `gemini mcp` CLI) | ✅ (`pre_tool`) | `GEMINI_HOME` |
 | `pi` | - | ✅ (packages) | ✅ | ✅ (`pre_tool`, `post_tool`, `session_start`, `session_end`) | `PI_CODING_AGENT_DIR` |
 | `omp` | - | ✅ | ✅ | ✅ (`pre_tool`, `post_tool`, `session_start`, `session_end`) | `PI_CODING_AGENT_DIR` |
 | `opencode` | - | ✅ | ✅ | ✅ (`pre_tool`, `post_tool`, `session_start`, `session_end`) | `OPENCODE_CONFIG_DIR` |

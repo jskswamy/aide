@@ -69,7 +69,7 @@ one warns that this grants the whole capability.
 |------------|----------------|-------|-------------|
 | `go` | Go toolchain | `~/go/` | `GOPATH`, `GOROOT`, `GOBIN` |
 | `rust` | Rust toolchain | `~/.cargo/`, `~/.rustup/` | `CARGO_HOME`, `RUSTUP_HOME` |
-| `python` | Python toolchain | `~/.pyenv/` | `PYENV_ROOT`, `VIRTUAL_ENV` |
+| `python` | Python toolchain, with [variants](#variants-and-consent): `uv`, `pyenv`, `conda`, `poetry`, `venv` (default) | Per variant: `~/.local/share/uv`, `~/.cache/uv`, `~/.pyenv`, `~/.conda`, `~/miniconda3`, `~/anaconda3`, `~/.cache/pypoetry` | Per variant: `VIRTUAL_ENV`, `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`, `PYENV_ROOT`, `CONDA_PREFIX`, `CONDA_DEFAULT_ENV`, `POETRY_HOME` |
 | `ruby` | Ruby toolchain | `~/.rbenv/` | `RBENV_ROOT`, `GEM_HOME` |
 | `java` | Java/JVM toolchain | `~/.sdkman/`, `~/.gradle/`, `~/.m2/` | `JAVA_HOME`, `SDKMAN_DIR` |
 
@@ -339,10 +339,10 @@ Now `aide --with my-deploy` activates all three plus the production deny.
 ### Management commands
 
 ```bash
-aide cap create                # interactive guided flow
-aide cap create k8s-dev \      # expert mode with flags
+aide cap create k8s-dev \      # name is required
   --extends k8s \
-  --readable "~/.kube/dev-config"
+  --readable "~/.kube/dev-config" \
+  --description "Dev cluster access"
 
 aide cap show k8s-dev          # inspect grants, denies, inheritance chain
 
@@ -352,9 +352,62 @@ aide cap edit k8s-dev \        # modify an existing capability
   --remove-deny "~/.kube/old-config" \
   --add-env-allow KUBECONFIG_EXTRA
 
-aide cap enable k8s-dev        # persist in current profile config
-aide cap disable k8s-dev       # remove from current profile config
+aide cap enable k8s-dev        # add to the project's .aide.yaml
+aide cap disable k8s-dev       # remove from the project's .aide.yaml
+
+# Target a profile instead of the project
+aide cap enable k8s-dev --global --profile work
 ```
+
+`aide cap enable` and `aide cap disable` write to the project's `.aide.yaml` by
+default. Pass `--global` to edit user-level config; add `--profile <name>` to
+pick the profile (it requires `--global`).
+
+## Variants and Consent
+
+Some capabilities have variants: tool-specific flavours with their own paths and
+env vars. `python` is the one built-in variant capability, with `uv`, `pyenv`,
+`conda`, `poetry` and `venv` (the default). List every pair with:
+
+```bash
+aide cap variants              # python/conda, python/poetry, python/pyenv, ...
+```
+
+aide picks variants in this order:
+
+1. `--variant <capability>=<variant>` on the command line. Repeat the flag for
+   more variants. It must match a capability in `--with`.
+2. A pin in `.aide.yaml` (`capability_variants`, project scope):
+
+   ```yaml
+   capability_variants:
+     python: [uv]
+   ```
+
+3. Detection. aide looks for marker files in the project (for example
+   `uv.lock`, `.python-version`, `poetry.lock`, `environment.yml`). With no
+   markers, the default variant applies. With markers and no earlier consent,
+   an interactive launch asks you to confirm the detected variants. A
+   non-interactive launch falls back to the default.
+
+```bash
+aide --with python --variant python=uv
+aide --with python --yes       # approve variant prompts without asking
+```
+
+aide records each confirmed choice for the project and reuses it silently while
+the detected evidence stays the same. Manage the records with:
+
+```bash
+aide cap consent list                   # consents for the current project
+aide cap consent list --project <dir>
+aide cap consent revoke python          # forget python consents here
+```
+
+The banner shows the chosen variants after the capability name, such as
+`python[uv]`. A capability that aide detects in the project but you have not
+enabled appears as a dim `○` row with a hint, such as
+`○ python  detected evidence: uv.lock — aide --with python`.
 
 ## Protection
 
@@ -446,25 +499,30 @@ aide cap never-allow --remove "~/.kube/prod-config" # remove a path
 Some capabilities expose environment variables that contain credentials -
 `AWS_SECRET_ACCESS_KEY`, `VAULT_TOKEN`, `DIGITALOCEAN_ACCESS_TOKEN`. aide cannot
 block these variables without breaking the capability (the tool is useless
-without its credentials). Instead, aide warns at session start:
+without its credentials). Instead, aide marks them wherever it lists them. In
+the launch banner's `Env` list, each known credential variable carries a
+`⚠ credential` marker:
 
 ```
-⚠ credentials exposed: AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN
+Env       🔧 AWS_SECRET_ACCESS_KEY  ← aws  ⚠ credential
+          🔧 AWS_SESSION_TOKEN      ← aws  ⚠ credential
 ```
 
-The warning lists the exact variable names so you make an informed choice. When
-multiple capabilities combine credential access with network egress, aide adds a
-composition warning:
+`aide cap check` lists the same variables under `Warnings:`:
 
 ```
-⚠ 3 capabilities combine credential + network access
+[credential] AWS_SECRET_ACCESS_KEY is a known credential-bearing env var
 ```
+
+The known set is `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `VAULT_TOKEN`,
+`DIGITALOCEAN_ACCESS_TOKEN`, `NPM_TOKEN`, `NODE_AUTH_TOKEN` and
+`GOOGLE_APPLICATION_CREDENTIALS`. To strip one, add it to `never_allow_env`.
 
 Multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`)
-also emit out-of-sandbox execution warnings, and `bivouac` emits a
+emit out-of-sandbox execution warnings, and `bivouac` emits a
 reconciliation notice explaining whether `herdr` multiplexer control is blocked
-or active. All composition warnings are surfaced at launch, in `aide cap audit`,
-and in `aide doctor`.
+or active. These composition warnings appear in the banner as `⚠` lines, in
+`aide cap audit`, in `aide cap check` and in `aide doctor`.
 
 ## CLI Reference
 
@@ -481,16 +539,15 @@ All capability management lives under `aide cap`.
 
 | Command | Purpose |
 |---------|---------|
-| `aide cap create` | Interactive guided flow |
-| `aide cap create <name> [flags]` | Expert mode with `--extends`, `--readable`, `--writable`, `--deny`, `--env-allow` |
-| `aide cap edit <name> [flags]` | Modify with `--add-readable`, `--add-deny`, `--remove-deny`, `--add-env-allow` |
+| `aide cap create <name> [flags]` | Create with `--extends`, `--combines`, `--readable`, `--writable`, `--deny`, `--env-allow`, `--description` |
+| `aide cap edit <name> [flags]` | Modify with `--add-readable`, `--add-writable`, `--add-deny`, `--remove-deny`, `--add-env-allow`, `--remove-env-allow`, `--description` |
 
 ### Enabling and disabling
 
 | Command | Purpose |
 |---------|---------|
-| `aide cap enable <name>` | Persist capability in current profile config |
-| `aide cap disable <name>` | Remove capability from current profile config |
+| `aide cap enable <name>` | Persist capability in the project's `.aide.yaml` (`--global --profile <name>` for a profile) |
+| `aide cap disable <name>` | Remove capability from the project's `.aide.yaml` (`--global --profile <name>` for a profile) |
 
 ### Protection
 
@@ -508,6 +565,8 @@ All capability management lives under `aide cap`.
 | `aide cap check <cap1>[,cap2...]` | Preview composition - shows merged permissions before launching |
 | `aide cap audit` | All active capabilities with full resolved permissions |
 | `aide cap suggest-for-path <path>` | Map a path to the capability that would grant access (used by sandbox error interception) |
+| `aide cap variants` | List every capability/variant pair |
+| `aide cap consent list` / `revoke <capability>` | Show or forget recorded variant consents for a project |
 
 ## Banner
 
@@ -521,8 +580,10 @@ blocked.
 |--------|---------|
 | `✓` (green) | Capability active |
 | `✗` (red) | Path denied (never-allow) |
-| `○` (dim) | Capability disabled this session via `--without` |
-| `⚠` (yellow) | Warning - credentials exposed or composition risk |
+| `⊕` (yellow) | Extra writable or readable paths from `writable_extra` / `readable_extra` |
+| `⊘` (red) | Extra denied paths from `denied_extra` |
+| `○` (dim) | Capability disabled this session via `--without`, or detected in the project but not enabled (hint: `aide --with <name>`) |
+| `⚠` (yellow) | Warning - multiplexer or other composition risk |
 | `⚡` (red bold) | Auto-approve mode active - always the last line |
 
 ### Example banner
@@ -530,13 +591,12 @@ blocked.
 ```
 aide · infra (claude)
    github.com/acme/infra
-   sandbox: network outbound
+   sandbox: primary (Seatbelt), network outbound
       ✓ k8s-dev   ~/.kube/dev-config, ~/.kube/staging-config
       ✓ aws       ~/.aws/ (AWS_PROFILE=staging)
       ✓ docker    ~/.docker/config.json
+      ⊕ writable:  ~/scratch
       ✗ denied    ~/.kube/prod-config (never-allow)
-
-      ⚠ credentials exposed: AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN
 ```
 
 With mixed sources (`aide --with vault --without docker --auto-approve`):
@@ -544,14 +604,12 @@ With mixed sources (`aide --with vault --without docker --auto-approve`):
 ```
 aide · infra (claude)
    github.com/acme/infra
-   sandbox: network outbound
+   sandbox: primary (Seatbelt), network outbound
       ✓ k8s-dev   ~/.kube/dev-config, ~/.kube/staging-config
       ✓ aws       ~/.aws/ (AWS_PROFILE=staging)
       ✓ vault     ~/.vault-token (VAULT_ADDR)            ← --with
       ○ docker    disabled for this session               ← --without
       ✗ denied    ~/.kube/prod-config (never-allow)
-
-      ⚠ credentials exposed: AWS_SECRET_ACCESS_KEY, VAULT_TOKEN
 
    ⚡ AUTO-APPROVE - all agent actions execute without confirmation
 ```

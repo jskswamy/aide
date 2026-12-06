@@ -51,9 +51,12 @@ aide auto-detects known agent config directories and adds them to the writable l
 | Amp          | `AMP_HOME`          | `~/.amp`, `~/.config/amp`             |
 | Claude       | `CLAUDE_CONFIG_DIR` | **Linux**: `~/.config/aide/claude` (aide-managed redirect; this is the only path in the Landlock writable allow-list). **macOS**: `~/.claude`, `~/.config/claude`, `~/Library/Application Support/Claude`. Setting `CLAUDE_CONFIG_DIR` to a path outside the managed directory on Linux requires adding it to `writable_extra`. |
 | Codex        | `CODEX_HOME`        | `~/.codex`                            |
-| Cursor       | `CURSOR_CONFIG_DIR` | `~/.cursor` (also `$XDG_CONFIG_HOME/cursor` on Linux when set) |
-| Gemini       | `GEMINI_HOME`       | `~/.gemini`                           |
+| Copilot      | `COPILOT_HOME`      | `~/.copilot` |
+| Cursor       | `CURSOR_CONFIG_DIR` | `~/.cursor`, plus `$XDG_CONFIG_HOME/cursor` (default `~/.config/cursor`). `CURSOR_CONFIG_DIR` adds a directory only when it is under `$HOME` |
+| Gemini       | `GEMINI_HOME`       | `~/.gemini`, `~/.config/gemini`       |
+| Antigravity  | (none)              | `~/.gemini`, `~/.config/gemini`       |
 | Goose        | `GOOSE_PATH_ROOT`   | `~/.config/goose`, `~/.local/share/goose`, `~/.local/state/goose` |
+| OpenCode     | `OPENCODE_CONFIG_DIR` | `~/.config/opencode`; data, state and cache stay writable in `~/.local/share/opencode`, `~/.local/state/opencode`, `~/.cache/opencode` |
 | OMP          | `PI_CODING_AGENT_DIR` | `~/.omp` (`~/.omp/natives`, `~/.omp/logs`, `~/.omp/run` stay writable on profile launches; on Linux, aide creates the granted directories before Landlock or bubblewrap applies) |
 | Pi           | `PI_CODING_AGENT_DIR` | `~/.pi`                             |
 
@@ -166,13 +169,13 @@ aide sandbox list
 sandbox: strict
 ```
 
-aide loads the `strict` sandbox profile (from `~/.config/aide/sandbox.yaml`) and applies it to the `secure` aide profile.
+aide loads the `strict` sandbox profile (defined under `sandboxes:` in `~/.config/aide/sandbox.yaml`) and applies it to the `secure` aide profile.
 
 ## Yolo Mode and Sandbox
 
-`yolo: true` in config or `--yolo` on the CLI disables the agent's own permission checks (e.g. Claude's `--dangerously-skip-permissions`). The OS sandbox remains fully active. Yolo mode does not weaken the sandbox; it only removes the agent's interactive approval prompts.
+`yolo: true` in config or `--auto-approve` on the CLI disables the agent's own permission checks (e.g. Claude's `--dangerously-skip-permissions`). The OS sandbox remains fully active. Yolo mode does not weaken the sandbox; it only removes the agent's interactive approval prompts.
 
-Use `--no-yolo` to override config-based yolo and restore agent permission checks.
+Use `--no-auto-approve` to override config-based yolo and restore agent permission checks.
 
 ## Disabling Sandbox
 
@@ -190,7 +193,7 @@ When a `.aide.yaml` file exists in a project, aide checks its trust status befor
 | Status | Behavior |
 |--------|----------|
 | Trusted | Config applies normally |
-| Untrusted | Config is shown but not applied; a warning prints |
+| Untrusted | Config is not applied. Interactive launches prompt `[y] Trust`, `[s] Skip for this launch` (default) or `[d] Deny permanently`; other launches show the config and print a warning |
 | Denied | Config is silently skipped |
 
 Manage trust with:
@@ -244,14 +247,18 @@ These commands are available for power users who want to inspect or adjust guard
 ```bash
 aide sandbox guards                    # List all guards with status
 aide sandbox guard dev-credentials     # Enable a guard
-aide sandbox unguard dev-credentials          # Disable a guard
+aide sandbox unguard dev-credentials   # Disable a guard
 aide sandbox types                     # List guard types
 aide sandbox test                      # Preview generated sandbox profile
 ```
 
-All commands accept `--profile <name>` to target a specific profile.
+`guards`, `show` and `test` accept `--profile <name>` to inspect a specific profile. `guard` and `unguard` change the project's `.aide.yaml` by default; add `--global` to edit user-level config, and `--profile <name>` (which requires `--global`) to pick the profile. `types` takes no `--profile`.
+
+Define your own guards with `custom_guards:` and `guard_types:` in `sandbox.yaml`; see [Configuration](configuration.md#sandboxyaml-security-and-isolation).
 
 ### Quick CLI adjustments
+
+These commands write to the project's `.aide.yaml` by default. Add `--global` to edit user-level config; `--profile <name>` then picks the profile (it requires `--global`).
 
 ```sh
 # Add a path to the deny list

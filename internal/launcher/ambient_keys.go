@@ -81,11 +81,9 @@ func isExcludedAmbientKey(k string, excluded map[string]bool, permitted []string
 	return false
 }
 
-// loadStoreFrom returns a StoreLoader that checks secretsDir first for
-// relative store names (or stores resolved against default SecretsDir)
-// before falling back to loadSecretStore.
-func loadStoreFrom(secretsDir string) StoreLoader {
+func loadStoreFromWith(secretsDir string, load StoreLoader) StoreLoader {
 	return func(path string) (map[string]string, error) {
+		target := config.ResolveSecretPath(path)
 		if secretsDir != "" {
 			base := filepath.Base(path)
 			if !strings.HasSuffix(base, ".enc.yaml") {
@@ -93,10 +91,13 @@ func loadStoreFrom(secretsDir string) StoreLoader {
 			}
 			candidate := filepath.Join(secretsDir, base)
 			if _, err := os.Stat(candidate); err == nil {
-				return loadSecretStore(candidate)
+				target = candidate
 			}
 		}
-		return loadSecretStore(config.ResolveSecretPath(path))
+		if loadSecretStore != nil {
+			return loadSecretStore(target)
+		}
+		return load(target)
 	}
 }
 

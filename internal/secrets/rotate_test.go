@@ -3,10 +3,13 @@ package secrets
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"filippo.io/age"
+	"filippo.io/age/plugin"
 )
 
 // createEncryptedTestFile creates a sops-encrypted YAML file using the given
@@ -252,5 +255,113 @@ func TestRotate_DataIntegrity(t *testing.T) {
 		if after[k] != v {
 			t.Errorf("value changed for key %q: before=%q, after=%q", k, v, after[k])
 		}
+	}
+}
+
+func TestRotateWithUI_PluginAndYubiKeyRecipients(t *testing.T) {
+	isolateAgeEnv(t)
+
+	binDir := installMockPlugin(t, "testmock")
+	t.Setenv("PATH", binDir)
+	t.Setenv("MOCK_PLUGIN_MODE", "ok")
+
+	primaryID, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pluginRecipient := plugin.EncodeRecipient("testmock", []byte("mock-recipient-data"))
+	pluginIdentity := plugin.EncodeIdentity("testmock", []byte("mock-identity-data"))
+	t.Setenv("SOPS_AGE_KEY", primaryID.String()+"\n"+pluginIdentity)
+
+	var confirmCount, pinCount atomic.Int32
+	ui := &plugin.ClientUI{
+		DisplayMessage: func(_, _ string) error { return nil },
+		Confirm: func(_, _, _, _ string) (bool, error) {
+			confirmCount.Add(1)
+			return true, nil
+		},
+		RequestValue: func(_, _ string, _ bool) (string, error) {
+			pinCount.Add(1)
+			return "123456", nil
+		},
+	}
+
+	dir := t.TempDir()
+	storePath := createEncryptedTestFile(t, dir, "plugin-rotate", primaryID)
+
+	// RotateWithUI adding a plugin recipient alongside the X25519 recipient.
+	if err := RotateWithUI(storePath, []string{primaryID.Recipient().String(), pluginRecipient}, ui); err != nil {
+		t.Fatalf("RotateWithUI(add plugin): %v", err)
+	}
+	if confirmCount.Load() != 1 {
+		t.Errorf("Confirm calls = %d, want 1", confirmCount.Load())
+	}
+
+	recs, err := ListRecipients(storePath)
+	if err != nil {
+		t.Fatalf("ListRecipients: %v", err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("recipients = %v, want 2", recs)
+	}
+
+	// Rotate to exclusively the plugin recipient (dropping primaryID), then decrypt using only pluginIdentity.
+	if err := RotateWithUI(storePath, []string{pluginRecipient}, ui); err != nil {
+		t.Fatalf("RotateWithUI(plugin only): %v", err)
+	}
+	t.Setenv("SOPS_AGE_KEY", pluginIdentity)
+	dec, err := DecryptSecretsWithUI(storePath, ui)
+	if err != nil {
+		t.Fatalf("DecryptSecretsWithUI after rotate: %v", err)
+	}
+	defer ClearMapValues(dec)
+	if string(dec["anthropic_api_key"]) == "" {
+		t.Errorf("missing expected decrypted secret after rotation: %v", dec)
+	}
+	if pinCount.Load() != 1 {
+		t.Errorf("PIN prompts = %d, want 1", pinCount.Load())
+	}
+
+	// Verify RotateWithUI no-op when recipients are unchanged (zero extra prompts).
+	beforeConfirm := confirmCount.Load()
+	if err := RotateWithUI(storePath, []string{pluginRecipient}, ui); err != nil {
+		t.Fatalf("RotateWithUI(noop): %v", err)
+	}
+	if confirmCount.Load() != beforeConfirm {
+		t.Errorf("expected zero confirm prompts on no-op RotateWithUI")
+	}
+
+	// Verify age1yubikey1... recipient format is accepted by RotateKeysWithUI validation
+	// (validates before touching keyservice when file is checked).
+	ykRec := plugin.EncodeRecipient("yubikey", []byte("slot-1-yk"))
+	if err := ValidateRecipient(ykRec); err != nil {
+		t.Fatalf("ValidateRecipient(age1yubikey1...): %v", err)
+	}
+}
+
+func TestRotateWithUI_RejectsSymlinkAndEmpty(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require elevated privileges on Windows")
+	}
+	isolateAgeEnv(t)
+
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SOPS_AGE_KEY", id.String())
+
+	dir := t.TempDir()
+	realPath := createEncryptedTestFile(t, dir, "real", id)
+	linkPath := filepath.Join(dir, "link.enc.yaml")
+	if err := os.Symlink(realPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RotateWithUI(linkPath, []string{id.Recipient().String()}, NonTTYClientUI()); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("RotateWithUI(symlink) = %v, want symlink error", err)
+	}
+	if err := RotateWithUI(realPath, nil, NonTTYClientUI()); err == nil || !strings.Contains(err.Error(), "cannot remove all recipients") {
+		t.Fatalf("RotateWithUI(empty) = %v, want cannot remove all recipients", err)
 	}
 }

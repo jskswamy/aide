@@ -5,12 +5,12 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	"filippo.io/age/plugin"
 	"github.com/spf13/cobra"
 
 	"github.com/jskswamy/aide/internal/config"
@@ -21,13 +21,6 @@ import (
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/trust"
-)
-
-// Test seams. Production code uses the real implementations; tests
-// override these to avoid real SOPS encryption.
-var (
-	discoverAgeKey     = secrets.DiscoverAgeKey
-	decryptSecretsFile = secrets.DecryptSecretsFile
 )
 
 type envVarEntry struct {
@@ -84,7 +77,7 @@ Examples:
 			key := args[0]
 			hasValueArg := len(args) == 2
 			out := cmd.OutOrStdout()
-			reader := bufio.NewReader(os.Stdin)
+			reader := bufio.NewReader(cmd.InOrStdin())
 
 			useSecret := secretKey != "" || pick || secretStore != ""
 			if envscrub.IsProviderSecretName(key) {
@@ -183,7 +176,7 @@ Examples:
 				resolvedKey := secretKey
 				if pick {
 					secretsFilePath := config.ResolveSecretPath(store)
-					picked, err := selectSecretKey(out, reader, secretsFilePath)
+					picked, err := selectSecretKey(cmd, out, reader, secretsFilePath)
 					if err != nil {
 						return err
 					}
@@ -192,23 +185,26 @@ Examples:
 					// Validate the key exists in the store now, surfacing a
 					// helpful error before writing the template.
 					secretsFilePath := config.ResolveSecretPath(store)
-					identity, err := discoverAgeKey()
-					if err != nil {
+					var decrypted map[string][]byte
+					if err := runSecretActionWithCmd(cmd, "Unlocking Secrets", func(ui *plugin.ClientUI) error {
+						var derr error
+						decrypted, derr = secrets.DecryptSecretsWithUI(secretsFilePath, ui)
+						return derr
+					}); err != nil {
 						return err
 					}
-					decrypted, err := decryptSecretsFile(secretsFilePath, identity)
-					if err != nil {
-						return err
-					}
-					if _, ok := decrypted[resolvedKey]; !ok {
+					_, ok := decrypted[resolvedKey]
+					if !ok {
 						available := make([]string, 0, len(decrypted))
 						for k := range decrypted {
 							available = append(available, k)
 						}
 						sort.Strings(available)
+						secrets.ClearMapValues(decrypted)
 						return fmt.Errorf("key %q not found in %s.\nAvailable keys: %s",
 							resolvedKey, store, strings.Join(available, ", "))
 					}
+					secrets.ClearMapValues(decrypted)
 				}
 				value = fmt.Sprintf("{{ .secrets.%s }}", resolvedKey)
 			} else {
@@ -239,15 +235,16 @@ Examples:
 	return cmd
 }
 
-func selectSecretKey(out io.Writer, reader *bufio.Reader, secretsFilePath string) (string, error) {
-	identity, err := discoverAgeKey()
-	if err != nil {
+func selectSecretKey(cmd *cobra.Command, out io.Writer, reader *bufio.Reader, secretsFilePath string) (string, error) {
+	var decrypted map[string][]byte
+	if err := runSecretActionWithCmd(cmd, "Unlocking Secrets", func(ui *plugin.ClientUI) error {
+		var derr error
+		decrypted, derr = secrets.DecryptSecretsWithUI(secretsFilePath, ui)
+		return derr
+	}); err != nil {
 		return "", err
 	}
-	decrypted, err := decryptSecretsFile(secretsFilePath, identity)
-	if err != nil {
-		return "", err
-	}
+	defer secrets.ClearMapValues(decrypted)
 	if len(decrypted) == 0 {
 		return "", fmt.Errorf("secrets file contains no keys")
 	}

@@ -827,3 +827,56 @@ func TestGenerateDefaultAgeKey_RejectsDanglingSymlink(t *testing.T) {
 		t.Fatal("dangling symlink was replaced with a regular file")
 	}
 }
+
+func TestDiscoverYubiKeyRecipients(t *testing.T) {
+	t.Run("binary missing returns empty slice", func(t *testing.T) {
+		t.Setenv("PATH", "")
+		recs, err := DiscoverYubiKeyRecipients()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(recs) != 0 {
+			t.Errorf("expected empty recipients, got %v", recs)
+		}
+	})
+
+	t.Run("unplugged or non-zero exit returns empty slice gracefully", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("shell script test requires POSIX /bin/sh")
+		}
+		bin := t.TempDir()
+		script := "#!/bin/sh\necho 'Error: No YubiKey found' >&2\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(bin, "age-plugin-yubikey"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin)
+		recs, err := DiscoverYubiKeyRecipients()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(recs) != 0 {
+			t.Errorf("expected empty recipients on non-zero exit, got %v", recs)
+		}
+	})
+
+	t.Run("parses recipients skipping comments and duplicates", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("shell script test requires POSIX /bin/sh")
+		}
+		bin := t.TempDir()
+		rec1 := "age1yubikey1q000000000000000000000000000000000000000000000000000abcdef"
+		rec2 := "age1yubikey1q111111111111111111111111111111111111111111111111111zyxwvu"
+		script := "#!/bin/sh\nprintf '%s\\n' '# Serial: 12345, Slot: 1' '" + rec1 + "' '' '# duplicate line:' '" + rec1 + "' 'not-a-recipient' '" + rec2 + "'\n"
+		if err := os.WriteFile(filepath.Join(bin, "age-plugin-yubikey"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin)
+		recs, err := DiscoverYubiKeyRecipients()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(recs) != 2 || recs[0] != rec1 || recs[1] != rec2 {
+			t.Fatalf("DiscoverYubiKeyRecipients() = %v, want [%s %s]", recs, rec1, rec2)
+		}
+	})
+}

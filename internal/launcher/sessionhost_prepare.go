@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -112,6 +111,21 @@ func (l *Launcher) makePrepareGeneration(
 	keptCLIArgs, ephemeralSecretArgs []string,
 	mem *handoffMemory,
 ) sessionhost.PrepareGenerationFunc {
+	return l.makePrepareGenerationWithCache(
+		cwd, homeDir, projectRoot, rtDirPath, sbDirPath,
+		cleanEnv, origProfile, origAgentOverride, origHarness,
+		keptCLIArgs, ephemeralSecretArgs, mem, nil,
+	)
+}
+
+func (l *Launcher) makePrepareGenerationWithCache(
+	cwd, homeDir, projectRoot, rtDirPath, sbDirPath string,
+	cleanEnv bool,
+	origProfile, origAgentOverride, origHarness string,
+	keptCLIArgs, ephemeralSecretArgs []string,
+	mem *handoffMemory,
+	secretCache *sessionSecretCache,
+) sessionhost.PrepareGenerationFunc {
 	secretArgs := slices.Clone(ephemeralSecretArgs)
 	return func(ctx context.Context, candidate session.State, cs *session.ChangeSet, _ int) (*sessionhost.GenerationSpec, error) {
 		if ctx != nil && ctx.Err() != nil {
@@ -124,11 +138,12 @@ func (l *Launcher) makePrepareGeneration(
 				opts.SourceHarness = src
 			}
 		}
-		return l.prepareGenerationWithOpts(cwd, homeDir, projectRoot, rtDirPath, sbDirPath, cleanEnv, origProfile, origAgentOverride, origHarness, keptCLIArgs, secretArgs, candidate, cs, opts)
+		return l.prepareGenerationWithOpts(ctx, cwd, homeDir, projectRoot, rtDirPath, sbDirPath, cleanEnv, origProfile, origAgentOverride, origHarness, keptCLIArgs, secretArgs, candidate, cs, opts, secretCache)
 	}
 }
 
 func (l *Launcher) prepareGenerationWithOpts(
+	ctx context.Context,
 	cwd, homeDir, projectRoot, rtDirPath, sbDirPath string,
 	cleanEnv bool,
 	origProfile, origAgentOverride, origHarness string,
@@ -136,6 +151,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 	candidate session.State,
 	cs *session.ChangeSet,
 	opts prepareGenerationOpts,
+	secretCache *sessionSecretCache,
 ) (*sessionhost.GenerationSpec, error) {
 	if err := EnsureRuntimeDir(rtDirPath); err != nil {
 		return nil, fmt.Errorf("ensuring runtime dir: %w", err)
@@ -240,7 +256,10 @@ func (l *Launcher) prepareGenerationWithOpts(
 		}
 	}
 
-	loadStore := CachingStoreLoader(loadStoreFrom(filepath.Join(l2.configDir(), "secrets")))
+	loadStore := CachingStoreLoader(loadStoreFromWith(
+		filepath.Join(l2.configDir(), "secrets"),
+		secretCache.Loader(ctx, false, nil, nil),
+	))
 	credEnv, withheld, err := resolveCredentialEnv(credPlan, loadStore)
 	if err != nil {
 		return nil, err
@@ -417,53 +436,29 @@ func (l *Launcher) prepareGenerationWithOpts(
 	}
 	resolvedCapSet, capOverrides, capProvenance := sbRes.Caps, sbRes.Overrides, sbRes.Provenance
 
-	baseEnv := os.Environ()
-	if cleanEnv {
-		baseEnv = filterEssentialEnv(baseEnv, capOverrides.EnvAllow)
-	}
-	permitted := slices.Clone(capOverrides.EnvAllow)
-	for _, b := range credPlan.Bindings {
-		permitted = append(permitted, b.Permit...)
-	}
-	baseEnv = envscrub.ScrubCredentials(baseEnv, launchScrubRegistry(rc.Context, permitted), scrubNames)
-	env := mergeEnv(baseEnv, resolvedEnv)
-	env = mergeEnv(env, credEnv)
-	if len(sessionSecretEnv) > 0 {
-		env = mergeEnv(env, sessionSecretEnv)
-	}
-
-	var blockedVars []string
-	if len(cfg.NeverAllowEnv) > 0 {
-		blockedVars = append(blockedVars, cfg.NeverAllowEnv...)
-	}
-	if resolvedCapSet != nil && len(resolvedCapSet.NeverAllowEnv) > 0 {
-		blockedVars = append(blockedVars, resolvedCapSet.NeverAllowEnv...)
-	}
-	for _, b := range credPlan.Bindings {
-		for k, v := range b.Set {
-			if v == config.KeylessPlaceholder && slices.Contains(blockedVars, k) {
-				return nil, fmt.Errorf("never_allow_env strips %s, which keyless gateway %q needs so %s does not send its login; "+
-					"remove it from never_allow_env or use a gateway with a token", k, b.Name, cfg.HarnessOf(agentName))
-			}
-		}
-	}
-	rtkDir, rtkEnv, rtkErr := rtkSessionEnv(resolvedCapSet, rc.Name, rc.Context.Env, blockedVars, homeDir, runtime.GOOS)
-	if rtkErr == nil && rtkDir != "" {
-		rtkErr = os.MkdirAll(filepath.Join(rtkDir, "tee"), 0o700)
-	}
-	if rtkErr != nil {
-		fmt.Fprintf(l2.stderr(), "aide: warning: rtk tracking is off for this session: %v\n", rtkErr)
-	} else if rtkDir != "" {
-		env = mergeEnv(env, rtkEnv)
-	}
-	if len(blockedVars) > 0 {
-		env = filterNeverAllowEnv(env, blockedVars)
-	}
-	env = l2.mergeChoiceEnv(env, choiceEnv, sel.Gateway.Source == SourceFlag, blockedVars)
-	env = slices.DeleteFunc(env, func(e string) bool {
-		k, _, _ := strings.Cut(e, "=")
-		return envscrub.IsProtocolSecretName(k)
+	envRes, err := assembleLaunchEnv(launchEnvSpec{
+		Stderr:           l2.stderr(),
+		Context:          rc.Context,
+		SandboxCfg:       sandboxCfg,
+		ResolvedCapSet:   resolvedCapSet,
+		CapOverrides:     capOverrides,
+		CredPlan:         credPlan,
+		CleanEnv:         cleanEnv,
+		ScrubNames:       scrubNames,
+		NeverAllowEnv:    cfg.NeverAllowEnv,
+		ResolvedEnv:      resolvedEnv,
+		CredEnv:          credEnv,
+		SessionSecretEnv: sessionSecretEnv,
+		ChoiceEnv:        choiceEnv,
+		GatewayExplicit:  sel.Gateway.Source == SourceFlag,
+		ProfileName:      rc.Name,
+		HarnessName:      harnessName,
+		HomeDir:          homeDir,
 	})
+	if err != nil {
+		return nil, err
+	}
+	env, blockedVars := envRes.Env, envRes.BlockedVars
 
 	var openCodeDB string
 	if harnessName == "opencode" && rc.Context.SelectsConfigDir() && opensOpenCodeProfileDB(extraArgs) {
@@ -535,7 +530,9 @@ func (l *Launcher) prepareGenerationWithOpts(
 				ownedHandoffFile = ""
 			}
 			policy.Env = env
-			policy.EnvAllow = capOverrides.EnvAllow
+			policy.EnvAllow = envRes.EnvAllow
+			policy.EnvDeny = envRes.EnvDeny
+			policy.ExplicitEnv = envRes.ExplicitKeys
 			if slices.Contains(policy.Guards, "multiplexer") {
 				policy.MuxDenied = sandbox.CollectPreScrubMuxDenied(sessionGetenv, policy.AllowedMultiplexers)
 			}

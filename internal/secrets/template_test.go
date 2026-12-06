@@ -1,10 +1,13 @@
 package secrets_test
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"filippo.io/age"
 
 	"github.com/jskswamy/aide/internal/secrets"
 )
@@ -46,5 +49,52 @@ func TestLoadSecretsMap_Success(t *testing.T) {
 	}
 	if got["anthropic_api_key"] == "" {
 		t.Errorf("expected anthropic_api_key to be decrypted, got map: %+v", got)
+	}
+}
+
+func TestLoadSecretsMapWithUI_RelativeAndExplicit(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("PATH", "")
+	t.Setenv("SOPS_AGE_KEY_FILE", "")
+
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SOPS_AGE_KEY", id.String())
+
+	secretsDir := filepath.Join(xdg, "aide", "secrets")
+	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(secretsDir, "work.enc.yaml")
+	prepared, _, _, err := secrets.PrepareKeysWithUI(
+		storePath,
+		map[string][]byte{"token": []byte("sk-work-123")},
+		[]string{id.Recipient().String()},
+		secrets.NonTTYClientUI(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storePath, prepared, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gotRel, err := secrets.LoadSecretsMapWithUI("work.enc.yaml", nil)
+	if err != nil {
+		t.Fatalf("LoadSecretsMapWithUI(rel): %v", err)
+	}
+	if gotRel["token"] != "sk-work-123" {
+		t.Errorf("gotRel[token] = %q, want sk-work-123", gotRel["token"])
+	}
+
+	gotAbs, err := secrets.LoadSecretsMapWithUI(storePath, secrets.NonTTYClientUI())
+	if err != nil {
+		t.Fatalf("LoadSecretsMapWithUI(abs): %v", err)
+	}
+	if gotAbs["token"] != "sk-work-123" {
+		t.Errorf("gotAbs[token] = %q, want sk-work-123", gotAbs["token"])
 	}
 }

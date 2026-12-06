@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/jskswamy/aide/internal/fsutil"
@@ -22,7 +21,7 @@ import (
 // When PI_CODING_AGENT_DIR points at the global default (~/.omp/agent),
 // "" is returned so PI_CONFIG_DIR stays at its default (.omp).
 func ompProfileConfigRoot(env []string, home string, blocked []string) (string, error) {
-	if slices.Contains(blocked, "PI_CONFIG_DIR") {
+	if matchesAnyEnvPattern(blocked, "PI_CONFIG_DIR") {
 		return "", errors.New("omp profile config root is blocked by never_allow_env")
 	}
 	var dir string

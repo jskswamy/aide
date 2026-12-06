@@ -118,6 +118,21 @@ func (l *Launcher) makePrepareSwitch(
 	keptCLIArgs, ephemeralSecretArgs []string,
 	mem *handoffMemory,
 ) sessionhost.PrepareSwitchFunc {
+	return l.makePrepareSwitchWithCache(
+		cwd, homeDir, projectRoot, rtDirPath, sbDirPath,
+		cleanEnv, origProfile, origAgentOverride, origHarness,
+		keptCLIArgs, ephemeralSecretArgs, mem, nil,
+	)
+}
+
+func (l *Launcher) makePrepareSwitchWithCache(
+	cwd, homeDir, projectRoot, rtDirPath, sbDirPath string,
+	cleanEnv bool,
+	origProfile, origAgentOverride, origHarness string,
+	keptCLIArgs, ephemeralSecretArgs []string,
+	mem *handoffMemory,
+	secretCache *sessionSecretCache,
+) sessionhost.PrepareSwitchFunc {
 	secretArgs := slices.Clone(ephemeralSecretArgs)
 	if mem == nil {
 		mem = &handoffMemory{}
@@ -196,13 +211,14 @@ func (l *Launcher) makePrepareSwitch(
 		}
 
 		rebuilt, rerr := l.prepareGenerationWithOpts(
-			cwd, homeDir, projectRoot, rtDirPath, sbDirPath,
+			ctx, cwd, homeDir, projectRoot, rtDirPath, sbDirPath,
 			cleanEnv, origProfile, origAgentOverride, origHarness,
 			keptCLIArgs, secretArgs, req.Candidate, req.ChangeSet,
 			prepareGenerationOpts{
 				HandoffPath:   res.HandoffFile,
 				SourceHarness: srcHarness,
 			},
+			secretCache,
 		)
 		if rerr != nil {
 			_ = os.Remove(res.HandoffFile)

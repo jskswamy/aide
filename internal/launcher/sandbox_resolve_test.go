@@ -87,3 +87,34 @@ func TestResolveSandbox_RtkGrantUsesProfileName(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveSandbox_MergesDeniedAndPreservesExplicitNetworkMode(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	cfg := &config.Config{
+		Sandboxes: map[string]config.SandboxPolicy{
+			"restricted": {
+				Denied:      []string{"/secret-a"},
+				DeniedExtra: []string{"/secret-b", "/secret-a"},
+				Network:     &config.NetworkPolicy{Mode: "outbound", DenyPorts: []int{25}},
+			},
+		},
+	}
+	rc := &aidectx.ResolvedContext{Name: "work", Context: config.Context{
+		Agent:        "claude",
+		Capabilities: []string{"network"},
+		Sandbox:      &config.SandboxRef{ProfileName: "restricted"},
+	}}
+	got, err := ResolveSandbox(cfg, rc, SandboxInputs{ProjectRoot: t.TempDir(), HomeDir: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDenied := []string{"/secret-a", "/secret-b"}
+	if !slices.Equal(got.ConfigDenied, wantDenied) {
+		t.Errorf("ConfigDenied = %v, want %v", got.ConfigDenied, wantDenied)
+	}
+	if got.Config.Network == nil || got.Config.Network.Mode != "outbound" {
+		t.Errorf("expected explicit outbound network preserved against network capability, got %+v", got.Config.Network)
+	}
+}

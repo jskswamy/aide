@@ -35,13 +35,24 @@ func DecryptSecretsFile(filePath string, identity *AgeIdentity) (map[string]stri
 		return nil, fmt.Errorf("failed to decrypt %s: %s", filePath, sopsErrorDetail(err))
 	}
 
-	// Unmarshal into map[string]interface{} first, then validate and flatten.
-	var raw map[string]interface{}
-	if err := yaml.Unmarshal(decrypted, &raw); err != nil {
-		return nil, fmt.Errorf("failed to parse decrypted YAML from %s: %w", filePath, err)
+	// Parse decrypted YAML and flatten scalar values.
+	result, err := parseFlatSecretsYAML(decrypted)
+	if err != nil {
+		return nil, fmt.Errorf("secrets file %s: %w", filePath, err)
 	}
 
-	// Convert to map[string]string, rejecting non-scalar values.
+	return result, nil
+}
+
+// parseFlatSecretsYAML unmarshals a flat YAML mapping into string values,
+// coercing scalar types (int, int64, float64, bool, nil) and rejecting
+// nested maps or sequences.
+func parseFlatSecretsYAML(plaintext []byte) (map[string]string, error) {
+	var raw map[string]any
+	if err := yaml.Unmarshal(plaintext, &raw); err != nil {
+		return nil, fmt.Errorf("failed to parse decrypted YAML: %w", err)
+	}
+
 	result := make(map[string]string, len(raw))
 	for k, v := range raw {
 		switch val := v.(type) {
@@ -53,12 +64,11 @@ func DecryptSecretsFile(filePath string, identity *AgeIdentity) (map[string]stri
 			result[k] = fmt.Sprintf("%v", val)
 		default:
 			return nil, fmt.Errorf(
-				"secrets file %s contains non-string value for key %q, only flat key-value pairs are supported",
-				filePath, k,
+				"contains non-string value for key %q, only flat key-value pairs are supported",
+				k,
 			)
 		}
 	}
-
 	return result, nil
 }
 

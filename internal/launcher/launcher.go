@@ -39,6 +39,7 @@ import (
 	"github.com/jskswamy/aide/internal/sessionhost"
 	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/trust"
+	"github.com/jskswamy/aide/internal/tui/yubikey"
 	"github.com/jskswamy/aide/internal/ui"
 	"github.com/jskswamy/aide/internal/usage"
 	"github.com/jskswamy/aide/pkg/seatbelt"
@@ -70,24 +71,173 @@ func isStdoutTTY() bool {
 	return (fi.Mode() & os.ModeCharDevice) != 0
 }
 
-// filterNeverAllowEnv removes any entry from env whose key is in the blocked set.
-// This prevents never-allow variables from reaching the agent process.
+// matchesAnyEnvPattern reports whether name matches any pattern in patterns
+// (exact variable name or trailing PREFIX_* wildcard).
+func matchesAnyEnvPattern(patterns []string, name string) bool {
+	for _, pat := range patterns {
+		if envscrub.MatchEnvPattern(pat, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func stripMatchingEnvPatterns(values, denyPatterns []string) []string {
+	if len(values) == 0 || len(denyPatterns) == 0 {
+		return slices.Clone(values)
+	}
+	var out []string
+	for _, v := range values {
+		if !matchesAnyEnvPattern(denyPatterns, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// filterNeverAllowEnv removes any entry from env whose key matches any blocked
+// exact name or PREFIX_* pattern.
 func filterNeverAllowEnv(env []string, blocked []string) []string {
 	if len(blocked) == 0 {
 		return env
 	}
-	blockedSet := make(map[string]bool, len(blocked))
-	for _, k := range blocked {
-		blockedSet[k] = true
-	}
 	result := env[:0:0] // avoid aliasing
 	for _, e := range env {
 		k, _, _ := strings.Cut(e, "=")
-		if !blockedSet[k] {
+		if !matchesAnyEnvPattern(blocked, k) {
 			result = append(result, e)
 		}
 	}
 	return result
+}
+
+type launchEnvSpec struct {
+	Stderr           io.Writer
+	Context          config.Context
+	SandboxCfg       *config.SandboxPolicy
+	ResolvedCapSet   *capability.Set
+	CapOverrides     config.SandboxOverrides
+	CredPlan         CredentialPlan
+	CleanEnv         bool
+	ScrubNames       []string
+	NeverAllowEnv    []string
+	ResolvedEnv      map[string]string
+	CredEnv          map[string]string
+	SessionSecretEnv map[string]string
+	ChoiceEnv        map[string]string
+	GatewayExplicit  bool
+	ProfileName      string
+	HarnessName      string
+	HomeDir          string
+}
+
+type launchEnvResult struct {
+	Env          []string
+	ExplicitKeys []string
+	BlockedVars  []string
+	EnvAllow     []string
+	EnvDeny      []string
+}
+
+// assembleLaunchEnv builds the agent process environment for both direct launch
+// and sessionhost restarts, enforcing Tier 1 (never_allow_env, envscrub pinned,
+// scrub_env) -> Tier 2 (sandbox env_deny, clean_env, env_allow) -> Tier 3
+// (capability env_allow), while preserving explicit Context.Env and
+// CredentialBinding entries against EnvDeny and CleanEnv.
+func assembleLaunchEnv(in launchEnvSpec) (launchEnvResult, error) {
+	var blockedVars []string
+	if len(in.NeverAllowEnv) > 0 {
+		blockedVars = append(blockedVars, in.NeverAllowEnv...)
+	}
+	if in.ResolvedCapSet != nil && len(in.ResolvedCapSet.NeverAllowEnv) > 0 {
+		blockedVars = append(blockedVars, in.ResolvedCapSet.NeverAllowEnv...)
+	}
+	// A stripped keyless placeholder would let Claude Code send its
+	// saved login to the gateway.
+	for _, b := range in.CredPlan.Bindings {
+		for k, v := range b.Set {
+			if v == config.KeylessPlaceholder && matchesAnyEnvPattern(blockedVars, k) {
+				return launchEnvResult{}, fmt.Errorf("never_allow_env strips %s, which keyless gateway %q needs so %s does not send its login; "+
+					"remove it from never_allow_env or use a gateway with a token", k, b.Name, in.HarnessName)
+			}
+		}
+	}
+
+	var envDeny, sbAllow []string
+	if in.SandboxCfg != nil {
+		envDeny = slices.Clone(in.SandboxCfg.EnvDeny)
+		sbAllow = slices.Clone(in.SandboxCfg.EnvAllow)
+	}
+	filteredCapAllow := stripMatchingEnvPatterns(in.CapOverrides.EnvAllow, envDeny)
+	effectiveSbAllow := stripMatchingEnvPatterns(sbAllow, envDeny)
+	mergedEnvAllow := sliceutil.Dedup(append(effectiveSbAllow, filteredCapAllow...))
+
+	permitted := slices.Clone(mergedEnvAllow)
+	for _, b := range in.CredPlan.Bindings {
+		permitted = append(permitted, b.Permit...)
+	}
+
+	baseEnv := os.Environ()
+	if len(envDeny) > 0 {
+		baseEnv = filterNeverAllowEnv(baseEnv, envDeny)
+	}
+	if len(blockedVars) > 0 {
+		baseEnv = filterNeverAllowEnv(baseEnv, blockedVars)
+	}
+	if in.CleanEnv || (in.SandboxCfg != nil && in.SandboxCfg.CleanEnv != nil && *in.SandboxCfg.CleanEnv) {
+		baseEnv = sandbox.FilterEnv(baseEnv, sandbox.Policy{
+			CleanEnv: true,
+			EnvAllow: mergedEnvAllow,
+			EnvDeny:  envDeny,
+		})
+	}
+	baseEnv = envscrub.ScrubCredentials(baseEnv, launchScrubRegistry(in.Context, permitted), in.ScrubNames)
+
+	var explicitKeys []string
+	addExplicit := func(m map[string]string) {
+		for k := range m {
+			if !matchesAnyEnvPattern(blockedVars, k) && !envscrub.IsProtocolSecretName(k) && !slices.Contains(explicitKeys, k) {
+				explicitKeys = append(explicitKeys, k)
+			}
+		}
+	}
+
+	env := mergeEnv(baseEnv, in.ResolvedEnv)
+	addExplicit(in.ResolvedEnv)
+	env = mergeEnv(env, in.CredEnv)
+	addExplicit(in.CredEnv)
+	if len(in.SessionSecretEnv) > 0 {
+		env = mergeEnv(env, in.SessionSecretEnv)
+		addExplicit(in.SessionSecretEnv)
+	}
+
+	rtkDir, rtkEnv, rtkErr := rtkSessionEnv(in.ResolvedCapSet, in.ProfileName, in.Context.Env, blockedVars, in.HomeDir, runtime.GOOS)
+	if rtkErr == nil && rtkDir != "" {
+		rtkErr = os.MkdirAll(filepath.Join(rtkDir, "tee"), 0o700)
+	}
+	if rtkErr != nil {
+		fmt.Fprintf(in.Stderr, "aide: warning: rtk tracking is off for this session: %v\n", rtkErr)
+	} else if rtkDir != "" {
+		env = mergeEnv(env, rtkEnv)
+		addExplicit(rtkEnv)
+	}
+	if len(blockedVars) > 0 {
+		env = filterNeverAllowEnv(env, blockedVars)
+	}
+	env = mergeChoiceEnvWithWriter(in.Stderr, env, in.ChoiceEnv, in.GatewayExplicit, blockedVars)
+	addExplicit(in.ChoiceEnv)
+	env = slices.DeleteFunc(env, func(e string) bool {
+		k, _, _ := strings.Cut(e, "=")
+		return envscrub.IsProtocolSecretName(k)
+	})
+
+	return launchEnvResult{
+		Env:          env,
+		ExplicitKeys: explicitKeys,
+		BlockedVars:  blockedVars,
+		EnvAllow:     mergedEnvAllow,
+		EnvDeny:      envDeny,
+	}, nil
 }
 
 // injectAideSessionEnv appends AIDE_* environment variables reflecting the
@@ -163,7 +313,9 @@ type Launcher struct {
 	NoYolo              bool         // override: disable yolo mode (overrides config and --yolo)
 	Stderr              io.Writer    // override for testing (default: os.Stderr)
 	Stdin               io.Reader    // override for testing (default: os.Stdin)
+	Stdout              io.Writer    // override for testing (default: os.Stdout)
 	StdinIsTTY          func() bool  // override for testing (default: checks os.Stdin)
+	ForceNonTTYSecrets  bool         // fail fast without YubiKey TUI (e.g. --format json)
 	IgnoreProjectConfig bool         // skip .aide.yaml entirely
 	UnrestrictedNetwork bool         // force unrestricted network, clear port rules (-N flag)
 	// PolicyHook, when set, receives the final sandbox policy just
@@ -226,6 +378,20 @@ func (l *Launcher) stderr() io.Writer {
 		return l.Stderr
 	}
 	return os.Stderr
+}
+
+func (l *Launcher) stdinReaderOrFile() io.Reader {
+	if l.Stdin != nil {
+		return l.Stdin
+	}
+	return os.Stdin
+}
+
+func (l *Launcher) stdoutWriterOrFile() io.Writer {
+	if l.Stdout != nil {
+		return l.Stdout
+	}
+	return os.Stdout
 }
 
 // stdinReader returns the shared buffered stdin reader for interactive prompts.
@@ -443,7 +609,15 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	if len(credPlan.Ignored) > 0 {
 		fmt.Fprintf(l.stderr(), "aide: note: native login: not injecting credentials %s\n", strings.Join(credPlan.Ignored, ", "))
 	}
-	loadStore := CachingStoreLoader(loadStoreFrom(filepath.Join(l.configDir(), "secrets")))
+	secretCache := newSessionSecretCache()
+	defer secretCache.Close()
+	interactiveSecrets := l.Interactive && !l.ForceNonTTYSecrets &&
+		(l.StdinIsTTY == nil || l.StdinIsTTY()) &&
+		yubikey.IsInteractiveTerminal(l.stdinReaderOrFile(), l.stdoutWriterOrFile())
+	loadStore := CachingStoreLoader(loadStoreFromWith(
+		filepath.Join(l.configDir(), "secrets"),
+		secretCache.Loader(context.Background(), interactiveSecrets, l.stdinReaderOrFile(), l.stdoutWriterOrFile()),
+	))
 	if len(credPlan.Bindings) == 0 && credPlan.Auth != AuthLogin && !l.CredentialsSet {
 		l.noteAmbientProviderKeys(cfg, rc, nil)
 	}
@@ -632,67 +806,30 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	contextCapSet := sbRes.ContextCaps
 	configWritableExtra, configReadableExtra, configDeniedExtra := sbRes.ConfigWritable, sbRes.ConfigReadable, sbRes.ConfigDenied
 
-	// Build environment: the inherited env with credentials
-	// scrubbed (independent of --clean-env), then the context/profile
-	// env, which already carries the profile dir, on top. It is built
-	// after capability resolution because a capability's env_allow
-	// re-admits the ambient cloud variables it grants.
-	baseEnv := os.Environ()
-	if cleanEnv {
-		baseEnv = filterEssentialEnv(baseEnv, capOverrides.EnvAllow)
-	}
-	permitted := slices.Clone(capOverrides.EnvAllow)
-	for _, b := range credPlan.Bindings {
-		permitted = append(permitted, b.Permit...)
-	}
-	baseEnv = envscrub.ScrubCredentials(baseEnv, launchScrubRegistry(rc.Context, permitted), scrubNames)
-	env := mergeEnv(baseEnv, resolvedEnv)
-	// Selected credential bindings and session secret refs go on top of the general env.
-	env = mergeEnv(env, credEnv)
-	if len(sessionSecretEnv) > 0 {
-		env = mergeEnv(env, sessionSecretEnv)
-	}
-
-	// Filter never-allow env vars from the agent's environment.
-	// Combine top-level config and capability-resolved never-allow vars.
-	var blockedVars []string
-	if len(cfg.NeverAllowEnv) > 0 {
-		blockedVars = append(blockedVars, cfg.NeverAllowEnv...)
-	}
-	if resolvedCapSet != nil && len(resolvedCapSet.NeverAllowEnv) > 0 {
-		blockedVars = append(blockedVars, resolvedCapSet.NeverAllowEnv...)
-	}
-	// A stripped keyless placeholder would let Claude Code send its
-	// saved login to the gateway.
-	for _, b := range credPlan.Bindings {
-		for k, v := range b.Set {
-			if v == config.KeylessPlaceholder && slices.Contains(blockedVars, k) {
-				cleanup()
-				return fmt.Errorf("never_allow_env strips %s, which keyless gateway %q needs so %s does not send its login; "+
-					"remove it from never_allow_env or use a gateway with a token", k, b.Name, cfg.HarnessOf(agentName))
-			}
-		}
-	}
-	// rtk records into the profile's own dir, the sandbox's only rtk
-	// grant; it must exist before the policy is built.
-	rtkDir, rtkEnv, rtkErr := rtkSessionEnv(resolvedCapSet, rc.Name, rc.Context.Env, blockedVars, homeDir, runtime.GOOS)
-	if rtkErr == nil && rtkDir != "" {
-		rtkErr = os.MkdirAll(filepath.Join(rtkDir, "tee"), 0o700)
-	}
-	// A dir rtk cannot use must not stop the agent from launching.
-	if rtkErr != nil {
-		fmt.Fprintf(l.stderr(), "aide: warning: rtk tracking is off for this session: %v\n", rtkErr)
-	} else if rtkDir != "" {
-		env = mergeEnv(env, rtkEnv)
-	}
-	if len(blockedVars) > 0 {
-		env = filterNeverAllowEnv(env, blockedVars)
-	}
-	env = l.mergeChoiceEnv(env, choiceEnv, sel.Gateway.Source == SourceFlag, blockedVars)
-	env = slices.DeleteFunc(env, func(e string) bool {
-		k, _, _ := strings.Cut(e, "=")
-		return envscrub.IsProtocolSecretName(k)
+	envRes, err := assembleLaunchEnv(launchEnvSpec{
+		Stderr:           l.stderr(),
+		Context:          rc.Context,
+		SandboxCfg:       sandboxCfg,
+		ResolvedCapSet:   resolvedCapSet,
+		CapOverrides:     capOverrides,
+		CredPlan:         credPlan,
+		CleanEnv:         cleanEnv,
+		ScrubNames:       scrubNames,
+		NeverAllowEnv:    cfg.NeverAllowEnv,
+		ResolvedEnv:      resolvedEnv,
+		CredEnv:          credEnv,
+		SessionSecretEnv: sessionSecretEnv,
+		ChoiceEnv:        choiceEnv,
+		GatewayExplicit:  sel.Gateway.Source == SourceFlag,
+		ProfileName:      rc.Name,
+		HarnessName:      cfg.HarnessOf(agentName),
+		HomeDir:          homeDir,
 	})
+	if err != nil {
+		cleanup()
+		return err
+	}
+	env, blockedVars := envRes.Env, envRes.BlockedVars
 
 	// An OpenCode profile with a config dir keeps its accounts in its own
 	// database there. The path is read from OPENCODE_CONFIG_DIR before the
@@ -757,10 +894,12 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 				policy.ExtraWritable = session.FilterNeverAllowPaths(policy.ExtraWritable, resolvedNever, homeDir)
 			}
 			runtimeDirDenied = isPathDenied(rtDir.Path(), policy.ExtraDenied)
-			// 12b. Propagate merged env and capability EnvAllow so modules and
-			// CleanEnv filtering see the active session's allowed keys.
+			// 12b. Propagate merged env, capability/sandbox EnvAllow, EnvDeny, and
+			// explicit keys so modules and FilterEnv preserve configured grants.
 			policy.Env = env
-			policy.EnvAllow = capOverrides.EnvAllow
+			policy.EnvAllow = envRes.EnvAllow
+			policy.EnvDeny = envRes.EnvDeny
+			policy.ExplicitEnv = envRes.ExplicitKeys
 			if slices.Contains(policy.Guards, "multiplexer") {
 				policy.MuxDenied = sandbox.CollectPreScrubMuxDenied(sessionGetenv, policy.AllowedMultiplexers)
 			}
@@ -960,15 +1099,15 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 			Diagnose:      l.Diagnose,
 			DiagnoseTrace: l.DiagnoseTrace,
 			ModalRunner:   modalRunner,
-			PrepareGeneration: l.makePrepareGeneration(
+			PrepareGeneration: l.makePrepareGenerationWithCache(
 				cwd, homeDir, projectRoot, rtDir.Path(), sbDir.Path(),
 				cleanEnv, origProfile, origAgentOverride, harnessName, keptCLIArgs, ephemeralSecretArgs,
-				handoffMem,
+				handoffMem, secretCache,
 			),
-			PrepareSwitch: l.makePrepareSwitch(
+			PrepareSwitch: l.makePrepareSwitchWithCache(
 				cwd, homeDir, projectRoot, rtDir.Path(), sbDir.Path(),
 				cleanEnv, origProfile, origAgentOverride, harnessName, keptCLIArgs, ephemeralSecretArgs,
-				handoffMem,
+				handoffMem, secretCache,
 			),
 			BuildInspect:      l.makeBuildInspect(cwd, homeDir, projectRoot, rtDir.Path()),
 			ValidateChangeSet: l.makeValidateChangeSet(cwd, homeDir, projectRoot, rtDir.Path()),
@@ -1215,7 +1354,7 @@ func wrapTemplateError(err error, contextName string, secret string) error {
 // custom profiles use their isolated directory and "default" uses the
 // native harness directory without ambient shell interference.
 func launchScrubRegistry(_ config.Context, permitted []string) envscrub.Registry {
-	return envscrub.Credentials().With(envscrub.ConfigDirRedirects()...).With(envscrub.MultiplexerNames()...).Permit(permitted...)
+	return envscrub.Credentials().Pin(envscrub.ConfigDirRedirects()...).With(envscrub.MultiplexerNames()...).Permit(permitted...)
 }
 
 // warnLegacyCredentialEnv flags context env: entries whose names are
@@ -1248,23 +1387,10 @@ func profileLabel(cfg *config.Config, name string) string {
 // clean_env, matching sandbox.filterEnv so --no-sandbox --clean-env cannot
 // leak ambient credentials from other active capabilities.
 func filterEssentialEnv(env, extraAllowed []string) []string {
-	essential := map[string]bool{
-		"PATH": true, "HOME": true, "USER": true,
-		"SHELL": true, "TERM": true, "LANG": true,
-		"TMPDIR": true, "XDG_RUNTIME_DIR": true, "XDG_CONFIG_HOME": true,
-	}
-	for _, k := range extraAllowed {
-		essential[k] = true
-	}
-	credentials := envscrub.Credentials()
-	var filtered []string
-	for _, e := range env {
-		k, _, _ := strings.Cut(e, "=")
-		if essential[k] && !credentials.Matches(k) {
-			filtered = append(filtered, e)
-		}
-	}
-	return filtered
+	return sandbox.FilterEnv(env, sandbox.Policy{
+		CleanEnv: true,
+		EnvAllow: extraAllowed,
+	})
 }
 
 // mergeEnv adds resolved env vars on top of base env, replacing any
@@ -1310,6 +1436,11 @@ func applyAgentEnv(env []string, policy *sandbox.Policy) []string {
 	overrides := provider.AgentEnv(policy.ToSeatbeltContext())
 	if len(overrides) == 0 {
 		return env
+	}
+	for k := range overrides {
+		if !slices.Contains(policy.ExplicitEnv, k) {
+			policy.ExplicitEnv = append(policy.ExplicitEnv, k)
+		}
 	}
 	return mergeEnv(env, overrides)
 }

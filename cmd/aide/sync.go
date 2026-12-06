@@ -11,6 +11,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"filippo.io/age/plugin"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/spf13/cobra"
@@ -41,7 +42,7 @@ Flags:
                      already-installed values; use this to repair a
                      manually-edited/corrupted installed value.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runSync(cmd.OutOrStdout(), cmd.InOrStdin(), contextName, planOnly, yes, forceSecrets)
+			return runSync(cmd, cmd.OutOrStdout(), cmd.InOrStdin(), contextName, planOnly, yes, forceSecrets)
 		},
 	}
 	cmd.Flags().StringVar(&contextName, "context", "", "Profile name (default: matched by CWD)")
@@ -52,7 +53,7 @@ Flags:
 	return cmd
 }
 
-func runSync(out io.Writer, in io.Reader, contextName string, planOnly, yes, forceSecrets bool) error {
+func runSync(cmd *cobra.Command, out io.Writer, in io.Reader, contextName string, planOnly, yes, forceSecrets bool) error {
 	env, err := loadProvisionEnv(contextName, out)
 	if err != nil {
 		return err
@@ -84,7 +85,7 @@ func runSync(out io.Writer, in io.Reader, contextName string, planOnly, yes, for
 	// sync would propose an unnecessary update every run. Plan output
 	// itself only prints op kind + name (not env values), so resolving
 	// here does not leak secrets to stdout / journal files.
-	if err := resolveMCPSecretsForSync(env, &desired, installed, managedCtxState, forceSecrets); err != nil {
+	if err := resolveMCPSecretsForSync(cmd, env, &desired, installed, managedCtxState, forceSecrets); err != nil {
 		return err
 	}
 
@@ -240,9 +241,11 @@ func updateStateAfterSync(env *provisionEnv, desired provision.Desired, plan pro
 	)
 }
 
-func resolveMCPSecretsForSync(env *provisionEnv, desired *provision.Desired, installed provision.Installed, cs provision.ContextState, force bool) error {
+func resolveMCPSecretsForSync(cmd *cobra.Command, env *provisionEnv, desired *provision.Desired, installed provision.Installed, cs provision.ContextState, force bool) error {
 	cwd, _ := os.Getwd()
-	return provision.ResolveMCPSecretsForSync(config.FilePath(), cwd, env.contextName, env.ctx, desired, installed, cs, force)
+	return runSecretActionWithCmd(cmd, "Unlocking Secrets", func(ui *plugin.ClientUI) error {
+		return provision.ResolveMCPSecretsForSyncWithUI(config.FilePath(), cwd, env.contextName, env.ctx, desired, installed, cs, force, ui)
+	})
 }
 
 // warnAndFilterDesired emits a warning and zeros out Desired fields

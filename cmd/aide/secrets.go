@@ -10,12 +10,108 @@ import (
 	"sort"
 	"strings"
 
+	"filippo.io/age/plugin"
 	"github.com/spf13/cobra"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/secrets"
+	"github.com/jskswamy/aide/internal/tui/yubikey"
 )
+
+func resolveCmdOutputFormat(cmd *cobra.Command) (output.Format, error) {
+	if cmd == nil || cmd.Flag("format") == nil {
+		return output.Human, nil
+	}
+	return output.FromCmd(cmd)
+}
+
+func canPromptYubiKey(cmd *cobra.Command) (bool, error) {
+	if cmd == nil {
+		return false, nil
+	}
+	format, ferr := resolveCmdOutputFormat(cmd)
+	if ferr != nil {
+		return false, ferr
+	}
+	if format == output.JSON {
+		return false, nil
+	}
+	in := cmd.InOrStdin()
+	out := cmd.OutOrStdout()
+	if !yubikey.IsInteractiveTerminal(in, out) {
+		return false, nil
+	}
+	if in == os.Stdin && !isInputTTY(cmd) {
+		return false, nil
+	}
+	return true, nil
+}
+
+func runSecretActionWithCmd(cmd *cobra.Command, title string, fn func(ui *plugin.ClientUI) error) error {
+	ok, err := canPromptYubiKey(cmd)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return yubikey.RunActionWithIO(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), title, fn)
+	}
+	return fn(secrets.NonTTYClientUI())
+}
+
+func storeLoaderForCmd(cmd *cobra.Command, title string) launcher.StoreLoader {
+	return func(storePath string) (map[string]string, error) {
+		var loaded map[string]string
+		err := runSecretActionWithCmd(cmd, title, func(ui *plugin.ClientUI) error {
+			var lerr error
+			loaded, lerr = secrets.LoadSecretsMapWithUI(storePath, ui)
+			return lerr
+		})
+		if err != nil {
+			return nil, err
+		}
+		return loaded, nil
+	}
+}
+
+func createSecretStoreInteractive(cmd *cobra.Command, name, secretsDir, recipient string) error {
+	mgr := secrets.NewManager(secretsDir, os.TempDir())
+	tmpFile, cleanup, err := mgr.PrepareCreateTemp(name, secretsDir)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	editorBin := resolveCLIEditor()
+	if err := mgr.Editor().Run(editorBin, []string{tmpFile}, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()); err != nil {
+		return fmt.Errorf("editor exited with error: %w", err)
+	}
+
+	content, err := os.ReadFile(tmpFile) // #nosec G304 -- temp file owned by current user
+	if err != nil {
+		return fmt.Errorf("failed to read edited file: %w", err)
+	}
+	defer clear(content)
+
+	if err := secrets.ValidateCreateContent(content); err != nil {
+		return err
+	}
+
+	return runSecretActionWithCmd(cmd, "Encrypting Secrets", func(ui *plugin.ClientUI) error {
+		return mgr.CreateFromContentWithUI(name, secretsDir, recipient, content, ui)
+	})
+}
+
+func resolveCLIEditor() string {
+	if ed := os.Getenv("EDITOR"); ed != "" {
+		return ed
+	}
+	if ed := os.Getenv("VISUAL"); ed != "" {
+		return ed
+	}
+	return "vi"
+}
 
 type secretsKeysResult struct {
 	File string   `json:"file"`
@@ -53,13 +149,11 @@ func secretsCreateCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			secretsDir := config.SecretsDir()
-			runtimeDir := os.TempDir()
 			recipient, err := secrets.ResolveRecipient(ageKey, bufio.NewReader(cmd.InOrStdin()), cmd.OutOrStdout(), isInputTTY(cmd), false)
 			if err != nil {
 				return err
 			}
-			mgr := secrets.NewManager(secretsDir, runtimeDir)
-			if err := mgr.Create(name, secretsDir, recipient); err != nil {
+			if err := createSecretStoreInteractive(cmd, name, secretsDir, recipient); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Created secrets/%s.enc.yaml\n", name)
@@ -83,63 +177,48 @@ func secretsEditCmd() *cobra.Command {
 			runtimeDir := os.TempDir()
 			out := cmd.OutOrStdout()
 
-			// Capture keys before edit for diff.
-			filePath := config.ResolveSecretPath(name + ".enc.yaml")
-			var keysBefore map[string]bool
-			if identity, err := secrets.DiscoverAgeKey(); err == nil {
-				if data, err := secrets.DecryptSecretsFile(filePath, identity); err == nil {
-					keysBefore = make(map[string]bool, len(data))
-					for k := range data {
-						keysBefore[k] = true
-					}
-				}
+			mgr := secrets.NewManager(secretsDir, runtimeDir)
+
+			// Single decrypt pass before opening $EDITOR; BubbleTea exits AltScreen
+			// cleanly prior to handing stdin/stdout to the external editor.
+			var editSess *secrets.EditSession
+			if err := runSecretActionWithCmd(cmd, "Unlocking Secrets", func(ui *plugin.ClientUI) error {
+				var perr error
+				editSess, perr = mgr.PrepareEditWithUI(name, secretsDir, ui)
+				return perr
+			}); err != nil {
+				return err
+			}
+			defer editSess.Close()
+
+			if err := editSess.RunEditor(cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()); err != nil {
+				return err
 			}
 
-			mgr := secrets.NewManager(secretsDir, runtimeDir)
-			if err := mgr.Edit(name, secretsDir); err != nil {
+			var editRes secrets.EditResult
+			if err := runSecretActionWithCmd(cmd, "Saving Secrets", func(ui *plugin.ClientUI) error {
+				var cerr error
+				editRes, cerr = editSess.CommitWithUI(ui)
+				return cerr
+			}); err != nil {
 				return err
 			}
 
 			fmt.Fprintf(out, "Updated secrets/%s.enc.yaml\n", name)
 
-			// Show key diff if we had keys before.
-			if keysBefore != nil {
-				if identity, err := secrets.DiscoverAgeKey(); err == nil {
-					if data, err := secrets.DecryptSecretsFile(filePath, identity); err == nil {
-						var added, removed []string
-						keysAfter := make(map[string]bool, len(data))
-						for k := range data {
-							keysAfter[k] = true
-							if !keysBefore[k] {
-								added = append(added, k)
-							}
-						}
-						for k := range keysBefore {
-							if !keysAfter[k] {
-								removed = append(removed, k)
-							}
-						}
-						sort.Strings(added)
-						sort.Strings(removed)
-
-						if len(added) > 0 || len(removed) > 0 {
-							fmt.Fprintln(out)
-						}
-						for _, k := range added {
-							fmt.Fprintf(out, "  + %s (new)\n", k)
-						}
-						for _, k := range removed {
-							fmt.Fprintf(out, "  - %s (removed)\n", k)
-						}
-
-						// Tip for new keys
-						if len(added) > 0 {
-							fmt.Fprintf(out, "\nTip: Wire new keys to env vars:\n")
-							for _, k := range added {
-								fmt.Fprintf(out, "  aide env set MY_VAR --secret-key %s --global\n", k)
-							}
-						}
-					}
+			if len(editRes.Added) > 0 || len(editRes.Removed) > 0 {
+				fmt.Fprintln(out)
+			}
+			for _, k := range editRes.Added {
+				fmt.Fprintf(out, "  + %s (new)\n", k)
+			}
+			for _, k := range editRes.Removed {
+				fmt.Fprintf(out, "  - %s (removed)\n", k)
+			}
+			if len(editRes.Added) > 0 {
+				fmt.Fprintf(out, "\nTip: Wire new keys to env vars:\n")
+				for _, k := range editRes.Added {
+					fmt.Fprintf(out, "  aide env set MY_VAR --secret-key %s --global\n", k)
 				}
 			}
 
@@ -155,6 +234,11 @@ func secretsKeysCmd() *cobra.Command {
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			format, ferr := resolveCmdOutputFormat(cmd)
+			if ferr != nil {
+				return ferr
+			}
+
 			name := args[0]
 			filePath := config.ResolveSecretPath(name + ".enc.yaml")
 
@@ -162,15 +246,15 @@ func secretsKeysCmd() *cobra.Command {
 				return fmt.Errorf("secrets/%s.enc.yaml not found", name)
 			}
 
-			identity, err := secrets.DiscoverAgeKey()
-			if err != nil {
-				return fmt.Errorf("discovering age key: %w", err)
-			}
-
-			data, err := secrets.DecryptSecretsFile(filePath, identity)
-			if err != nil {
+			var data map[string][]byte
+			if err := runSecretActionWithCmd(cmd, "Unlocking Secrets", func(ui *plugin.ClientUI) error {
+				var decErr error
+				data, decErr = secrets.DecryptSecretsWithUI(filePath, ui)
+				return decErr
+			}); err != nil {
 				return fmt.Errorf("decrypting secrets file: %w", err)
 			}
+			defer secrets.ClearMapValues(data)
 
 			keys := make([]string, 0, len(data))
 			for k := range data {
@@ -180,10 +264,6 @@ func secretsKeysCmd() *cobra.Command {
 
 			result := secretsKeysResult{File: fmt.Sprintf("secrets/%s.enc.yaml", name), Keys: keys}
 			out := cmd.OutOrStdout()
-			format, ferr := output.FromCmd(cmd)
-			if ferr != nil {
-				return ferr
-			}
 			return output.Emit(out, format, result, func(w io.Writer) error {
 				for _, k := range result.Keys {
 					fmt.Fprintln(w, k)
@@ -288,7 +368,9 @@ func secretsRotateCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			filePath := config.ResolveSecretPath(name + ".enc.yaml")
-			if err := secrets.Rotate(filePath, addKeys, removeKeys); err != nil {
+			if err := runSecretActionWithCmd(cmd, "Rotating Recipients", func(ui *plugin.ClientUI) error {
+				return secrets.RotateKeysWithUI(filePath, addKeys, removeKeys, ui)
+			}); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Rotated secrets/%s.enc.yaml\n", name)

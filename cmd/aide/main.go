@@ -92,6 +92,8 @@ capture sandbox-deny events from the failed run.`,
 			if serr != nil {
 				return serr
 			}
+			format, ferr := output.FromCmd(cmd)
+			isJSON := ferr == nil && format == output.JSON
 
 			l := &launcher.Launcher{
 				Execer:              &launcher.SyscallExecer{},
@@ -101,7 +103,8 @@ capture sandbox-deny events from the failed run.`,
 				UnrestrictedNetwork: unrestrictedNetwork,
 				VariantOverrides:    variantOverrides,
 				AutoYes:             autoYes,
-				Interactive:         isInteractiveTerminal(os.Stdin) && isInteractiveTerminal(os.Stdout),
+				Interactive:         isInteractiveTerminal(os.Stdin) && isInteractiveTerminal(os.Stdout) && !isJSON,
+				ForceNonTTYSecrets:  isJSON,
 				ConsentStore:        consent.DefaultStore(),
 				Diagnose:            diagnose || diagnoseTrace,
 				DiagnoseTrace:       diagnoseTrace,

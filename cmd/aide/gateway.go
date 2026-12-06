@@ -21,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+	"filippo.io/age/plugin"
 
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
@@ -313,7 +314,7 @@ Examples:
 				return err
 			}
 			if token != "" && !force {
-				if err := checkKeyUnclaimed(cfg, gw.Store, gw.Key); err != nil {
+				if err := checkKeyUnclaimed(cmd, cfg, gw.Store, gw.Key); err != nil {
 					return err
 				}
 			}
@@ -367,8 +368,12 @@ Examples:
 				}
 			}
 			if token != "" {
-				restore, err := secrets.NewManager(secretsDir, "").ReplaceKey(gw.Store, secretsDir, gw.Key, token, ageKey)
-				if err != nil {
+				var restore func() error
+				if err := runSecretActionWithCmd(cmd, "Encrypting Gateway Key", func(ui *plugin.ClientUI) error {
+					var rerr error
+					restore, rerr = secrets.NewManager(secretsDir, "").ReplaceKeyWithUI(gw.Store, secretsDir, gw.Key, token, ageKey, ui)
+					return rerr
+				}); err != nil {
 					return fmt.Errorf("storing the gateway token: %w", err)
 				}
 				restoreSecret = restore
@@ -381,7 +386,9 @@ Examples:
 				return errors.Join(fmt.Errorf("writing config: %w", err), restoreErr(restoreSecret()))
 			}
 			if force && hadOld && old.RequiresToken() && !gw.RequiresToken() && secretUser(cfg, old.Store, old.Key) == "" {
-				_ = secrets.NewManager(secretsDir, "").DeleteKey(old.Store, secretsDir, old.Key)
+				_ = runSecretActionWithCmd(cmd, "Updating Secret Store", func(ui *plugin.ClientUI) error {
+					return secrets.NewManager(secretsDir, "").DeleteKeyWithUI(old.Store, secretsDir, old.Key, ui)
+				})
 			}
 			fmt.Fprintf(out, "✓ Saved gateway %q under profile %q in %s\n", name, profileName, homepath.Tilde(config.FilePath(), home))
 
@@ -913,7 +920,7 @@ value as the default.`,
 				}
 			}
 
-			return applyGatewayEdit(cmd.Context(), out, cmd.ErrOrStderr(), cfg, profileName, oldName, newName, oldGW, newGW, newToken, ageKey, wantTokenRotate, force)
+			return applyGatewayEdit(cmd.Context(), cmd, out, cmd.ErrOrStderr(), cfg, profileName, oldName, newName, oldGW, newGW, newToken, ageKey, wantTokenRotate, force)
 		},
 	}
 	cmd.Flags().StringVar(&flagName, "name", "", "Rename the gateway to this name")
@@ -961,7 +968,7 @@ cached catalogue, and write it into every provisioned harness config.`,
 				return fmt.Errorf("profile %q has no gateways; add one with: aide gateway add", profileName)
 			}
 			home := userHomeDir()
-			load := launcher.CachingStoreLoader(secrets.LoadSecretsMap)
+			load := launcher.CachingStoreLoader(storeLoaderForCmd(cmd, "Unlocking Gateway Secrets"))
 			var failed []string
 			for _, name := range names {
 				gw := ctx.Gateways[name]
@@ -1060,7 +1067,9 @@ func gatewayRemoveCmd(profile *string) *cobra.Command {
 					fmt.Fprintf(out, "- Kept secret key %q in %s (still used by %s)\n", gw.Key, storePath, user)
 				default:
 					secretsDir := config.SecretsDir()
-					if err := secrets.NewManager(secretsDir, "").DeleteKey(gw.Store, secretsDir, gw.Key); err != nil {
+					if err := runSecretActionWithCmd(cmd, "Updating Secret Store", func(ui *plugin.ClientUI) error {
+						return secrets.NewManager(secretsDir, "").DeleteKeyWithUI(gw.Store, secretsDir, gw.Key, ui)
+					}); err != nil {
 						return fmt.Errorf("deleting secret key %q: %w", gw.Key, err)
 					}
 					fmt.Fprintf(out, "✓ Deleted secret key %q from %s\n", gw.Key, storePath)
@@ -1376,7 +1385,7 @@ func restoreErr(err error) error {
 	return fmt.Errorf("restoring the previous gateway token: %w", err)
 }
 
-func applyGatewayEdit(syncCtx context.Context, out, errOut io.Writer, cfg *config.Config, profileName, oldName, newName string, oldGW, newGW config.GatewayConfig, newToken, ageKey string, tokenChanged, force bool) error {
+func applyGatewayEdit(syncCtx context.Context, cmd *cobra.Command, out, errOut io.Writer, cfg *config.Config, profileName, oldName, newName string, oldGW, newGW config.GatewayConfig, newToken, ageKey string, tokenChanged, force bool) error {
 	ctx := cfg.Contexts[profileName]
 	if newName != oldName {
 		if !config.IsGatewayName(newName) {
@@ -1415,14 +1424,14 @@ func applyGatewayEdit(syncCtx context.Context, out, errOut io.Writer, cfg *confi
 	needsLiveSync := tokenChanged || urlChanged
 
 	if keyOrStoreChanged && newGW.RequiresToken() && !force {
-		if err := checkKeyUnclaimed(cfg, newGW.Store, newGW.Key); err != nil {
+		if err := checkKeyUnclaimed(cmd, cfg, newGW.Store, newGW.Key); err != nil {
 			return err
 		}
 	}
 
 	activeToken := newToken
 	if !tokenChanged && (keyOrStoreChanged || needsLiveSync) && oldGW.RequiresToken() {
-		load := launcher.CachingStoreLoader(secrets.LoadSecretsMap)
+		load := launcher.CachingStoreLoader(storeLoaderForCmd(cmd, "Unlocking Gateway Secrets"))
 		var err error
 		activeToken, err = launcher.ResolveStoreKey(load, fmt.Sprintf("gateway %q", oldName), oldGW.Store, oldGW.Key)
 		if err != nil {
@@ -1457,8 +1466,12 @@ func applyGatewayEdit(syncCtx context.Context, out, errOut io.Writer, cfg *confi
 	secretsDir := config.SecretsDir()
 	restoreSecret := func() error { return nil }
 	if (tokenChanged || keyOrStoreChanged) && newGW.RequiresToken() {
-		restore, err := secrets.NewManager(secretsDir, "").ReplaceKey(newGW.Store, secretsDir, newGW.Key, activeToken, ageKey)
-		if err != nil {
+		var restore func() error
+		if err := runSecretActionWithCmd(cmd, "Encrypting Gateway Key", func(ui *plugin.ClientUI) error {
+			var rerr error
+			restore, rerr = secrets.NewManager(secretsDir, "").ReplaceKeyWithUI(newGW.Store, secretsDir, newGW.Key, activeToken, ageKey, ui)
+			return rerr
+		}); err != nil {
 			return fmt.Errorf("storing the gateway token: %w", err)
 		}
 		restoreSecret = restore
@@ -1472,7 +1485,7 @@ func applyGatewayEdit(syncCtx context.Context, out, errOut io.Writer, cfg *confi
 	}
 
 	cfg.Contexts[profileName] = updatedCtx
-	if err := saveConfigWithMigrationPrompt(nil, cfg); err != nil {
+	if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
 		return errors.Join(fmt.Errorf("writing config: %w", err), restoreErr(restoreSecret()))
 	}
 	if newName != oldName {
@@ -1484,7 +1497,9 @@ func applyGatewayEdit(syncCtx context.Context, out, errOut io.Writer, cfg *confi
 	}
 
 	if keyOrStoreChanged && secretUser(cfg, oldGW.Store, oldGW.Key) == "" {
-		_ = secrets.NewManager(secretsDir, "").DeleteKey(oldGW.Store, secretsDir, oldGW.Key)
+		_ = runSecretActionWithCmd(cmd, "Updating Secret Store", func(ui *plugin.ClientUI) error {
+			return secrets.NewManager(secretsDir, "").DeleteKeyWithUI(oldGW.Store, secretsDir, oldGW.Key, ui)
+		})
 	}
 
 	if newName != oldName {
@@ -1850,7 +1865,7 @@ func readGatewayToken(cmd *cobra.Command, reader *bufio.Reader, fromStdin bool, 
 
 // checkKeyUnclaimed refuses a key that already holds a value in store
 // unless a gateway owns it (re-adding a gateway rotates its own token).
-func checkKeyUnclaimed(cfg *config.Config, store, key string) error {
+func checkKeyUnclaimed(cmd *cobra.Command, cfg *config.Config, store, key string) error {
 	for _, ctx := range cfg.Contexts {
 		for _, gw := range ctx.Gateways {
 			if gw.Store == store && gw.Key == key {
@@ -1862,7 +1877,12 @@ func checkKeyUnclaimed(cfg *config.Config, store, key string) error {
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	data, err := secrets.LoadSecretsMap(path)
+	var data map[string]string
+	err := runSecretActionWithCmd(cmd, "Checking Secret Store", func(ui *plugin.ClientUI) error {
+		var lerr error
+		data, lerr = secrets.LoadSecretsMapWithUI(path, ui)
+		return lerr
+	})
 	if err != nil {
 		return fmt.Errorf("checking secret store %q for key %q: %w", store, key, err)
 	}

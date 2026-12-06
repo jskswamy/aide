@@ -3,6 +3,7 @@ package secrets
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -265,6 +266,44 @@ func DiscoverRecipients() ([]AgeRecipient, error) {
 	}
 
 	return all, nil
+}
+
+// DiscoverYubiKeyRecipients runs `age-plugin-yubikey --list` when available
+// and returns discovered age1yubikey1... recipient public keys. When the plugin
+// binary is absent, no YubiKey is plugged in, or the smartcard service is
+// unavailable, it gracefully returns an empty slice and nil error.
+func DiscoverYubiKeyRecipients() ([]string, error) {
+	exe, err := exec.LookPath("age-plugin-yubikey")
+	if err != nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, exe, "--list").Output() // #nosec G204 -- fixed binary/args from PATH lookup
+	if err != nil {
+		// Unplugged token, stopped CTK/pcscd, or timeout is non-fatal for discovery.
+		return nil, nil
+	}
+	var recipients []string
+	seen := make(map[string]bool)
+	sc := bufio.NewScanner(strings.NewReader(string(out)))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if err := ValidateRecipient(line); err != nil {
+			continue
+		}
+		if !seen[line] {
+			seen[line] = true
+			recipients = append(recipients, line)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return recipients, nil
+	}
+	return recipients, nil
 }
 
 // GenerateDefaultAgeKey generates a new X25519 age keypair in-process and

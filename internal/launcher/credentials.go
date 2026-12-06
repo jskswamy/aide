@@ -11,7 +11,6 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/ui"
 )
@@ -222,9 +221,10 @@ func CachingStoreLoader(load StoreLoader) StoreLoader {
 	}
 }
 
-// loadSecretStore decrypts a secret store; a var so tests can count
-// decryptions.
-var loadSecretStore StoreLoader = secrets.LoadSecretsMap
+// loadSecretStore is an optional test seam replacing secret-store decryption
+// when non-nil. Production code routes through sessionSecretCache and
+// secrets.LoadSecretsMapWithUI.
+var loadSecretStore StoreLoader
 
 // profileCredentials returns rc's profile without what became a gateway
 // (the gateway injects that). .aide.yaml may not set provider
@@ -233,7 +233,11 @@ var loadSecretStore StoreLoader = secrets.LoadSecretsMap
 // variable (that picks the login the profile runs under).
 func profileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext) (config.Context, error) {
 	label := profileLabel(cfg, rc.Name)
-	if po := cfg.ProjectOverride; po != nil {
+	for _, layer := range activeProjectOverrides(cfg) {
+		po := layer.Override
+		if po == nil {
+			continue
+		}
 		for _, k := range slices.Sorted(maps.Keys(po.Env)) {
 			if envscrub.IsProviderName(k) {
 				return config.Context{}, fmt.Errorf("%w: %s sets %s; repository config cannot set provider credentials, "+
@@ -247,6 +251,22 @@ func profileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext) (config
 					"(config_dir_name:, config_dir: or config_dirs:)",
 					projectFileSettingEnv(cfg, k), k, label)
 			}
+			if envscrub.IsPinnedEnvKey(k) {
+				return config.Context{}, fmt.Errorf("%s sets %s; repository config cannot set pinned aide or protocol secret variables",
+					projectFileSettingEnv(cfg, k), k)
+			}
+		}
+		if po.Sandbox != nil {
+			for _, p := range po.Sandbox.EnvAllow {
+				switch {
+				case !envscrub.IsValidEnvPattern(p):
+					return config.Context{}, fmt.Errorf("%s sets invalid sandbox.env_allow pattern %q", layer.Path, p)
+				case envscrub.MatchesPinnedPattern(p):
+					return config.Context{}, fmt.Errorf("%s sets sandbox.env_allow pattern %q; repository config cannot allow pinned secret, gateway, or config-dir variables", layer.Path, p)
+				case envscrub.MatchesPermittablePattern(p):
+					return config.Context{}, fmt.Errorf("%s sets sandbox.env_allow pattern %q; repository config cannot re-admit cloud or multiplexer credentials via env_allow (use capabilities)", layer.Path, p)
+				}
+			}
 		}
 	}
 	res := rc.Context.Residual()
@@ -254,6 +274,22 @@ func profileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext) (config
 		return config.Context{}, fmt.Errorf("%w: %s: %s", config.ErrInvalidCredentials, label, err)
 	}
 	return res, nil
+}
+
+func activeProjectOverrides(cfg *config.Config) []config.ProjectLayer {
+	if len(cfg.ProjectLayers) > 0 {
+		var active []config.ProjectLayer
+		for _, l := range cfg.ProjectLayers {
+			if !l.Rejected && l.Override != nil {
+				active = append(active, l)
+			}
+		}
+		return active
+	}
+	if cfg.ProjectOverride != nil {
+		return []config.ProjectLayer{{Path: cfg.ProjectConfigPath, Override: cfg.ProjectOverride}}
+	}
+	return nil
 }
 
 // projectFileSettingEnv names the .aide.yaml whose env: sets key.

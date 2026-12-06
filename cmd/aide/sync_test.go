@@ -10,7 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"filippo.io/age"
+
 	"github.com/jskswamy/aide/internal/provision"
+	"github.com/jskswamy/aide/internal/secrets"
 )
 
 func runSyncCmd(t *testing.T, stdin string, args ...string) (string, error) {
@@ -427,8 +430,26 @@ contexts:
 	return home, secretsPath
 }
 
+func dummySOPSCiphertext(t *testing.T, val string) []byte {
+	t.Helper()
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, _, _, err := secrets.PrepareKeysWithUI(
+		filepath.Join(t.TempDir(), "gate.enc.yaml"),
+		map[string][]byte{"token": []byte(val)},
+		[]string{id.Recipient().String()},
+		secrets.NonTTYClientUI(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prepared
+}
+
 func TestSync_SkipsDecryptWhenNothingChanged(t *testing.T) {
-	setupSecretGateFixture(t, []byte("dummy-ciphertext-v1"), "already-correct-token", true)
+	setupSecretGateFixture(t, dummySOPSCiphertext(t, "v1"), "already-correct-token", true)
 
 	out, err := runSyncCmd(t, "", "--profile", "work", "--yes")
 	if err != nil {
@@ -440,9 +461,9 @@ func TestSync_SkipsDecryptWhenNothingChanged(t *testing.T) {
 }
 
 func TestSync_DecryptsWhenSecretsFileChanged(t *testing.T) {
-	_, secretsPath := setupSecretGateFixture(t, []byte("dummy-ciphertext-v1"), "already-correct-token", true)
+	_, secretsPath := setupSecretGateFixture(t, dummySOPSCiphertext(t, "v1"), "already-correct-token", true)
 	// Rotate: change the encrypted file's bytes without touching config.yaml.
-	if err := os.WriteFile(secretsPath, []byte("dummy-ciphertext-v2-rotated"), 0o600); err != nil {
+	if err := os.WriteFile(secretsPath, dummySOPSCiphertext(t, "v2-rotated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -450,13 +471,13 @@ func TestSync_DecryptsWhenSecretsFileChanged(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected sync to attempt decryption (secrets file changed) and fail with no age key available")
 	}
-	if !strings.Contains(err.Error(), "age key") {
-		t.Errorf("expected an age-key discovery error, got: %v", err)
+	if !strings.Contains(err.Error(), "no age identities available") {
+		t.Errorf("expected an age-identity discovery error, got: %v", err)
 	}
 }
 
 func TestSync_DecryptsWhenConfigChanged(t *testing.T) {
-	home, _ := setupSecretGateFixture(t, []byte("dummy-ciphertext-v1"), "already-correct-token", true)
+	home, _ := setupSecretGateFixture(t, dummySOPSCiphertext(t, "v1"), "already-correct-token", true)
 	// Change config.yaml (add an unrelated declared plugin) without
 	// touching the secrets file.
 	cfgPath := filepath.Join(home, "xdg", "aide", "config.yaml")
@@ -472,20 +493,20 @@ func TestSync_DecryptsWhenConfigChanged(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected sync to attempt decryption (config.yaml changed) and fail with no age key available")
 	}
-	if !strings.Contains(err.Error(), "age key") {
-		t.Errorf("expected an age-key discovery error, got: %v", err)
+	if !strings.Contains(err.Error(), "no age identities available") {
+		t.Errorf("expected an age-identity discovery error, got: %v", err)
 	}
 }
 
 func TestSync_ForceSecretsBypassesGate(t *testing.T) {
-	setupSecretGateFixture(t, []byte("dummy-ciphertext-v1"), "already-correct-token", true)
+	setupSecretGateFixture(t, dummySOPSCiphertext(t, "v1"), "already-correct-token", true)
 
 	_, err := runSyncCmd(t, "", "--profile", "work", "--yes", "--force-secrets")
 	if err == nil {
 		t.Fatal("expected --force-secrets to force a decrypt attempt and fail with no age key available")
 	}
-	if !strings.Contains(err.Error(), "age key") {
-		t.Errorf("expected an age-key discovery error, got: %v", err)
+	if !strings.Contains(err.Error(), "no age identities available") {
+		t.Errorf("expected an age-identity discovery error, got: %v", err)
 	}
 }
 
@@ -494,14 +515,14 @@ func TestSync_FallsBackToDecryptWhenInstalledMissingKey(t *testing.T) {
 	// (e.g. manually deleted) — substitution has nothing to copy, so
 	// sync must fall back to a real decrypt rather than silently
 	// leaving the template unresolved.
-	setupSecretGateFixture(t, []byte("dummy-ciphertext-v1"), "", false)
+	setupSecretGateFixture(t, dummySOPSCiphertext(t, "v1"), "", false)
 
 	_, err := runSyncCmd(t, "", "--profile", "work", "--yes")
 	if err == nil {
 		t.Fatal("expected fallback to decrypt (installed missing templated key) and fail with no age key available")
 	}
-	if !strings.Contains(err.Error(), "age key") {
-		t.Errorf("expected an age-key discovery error, got: %v", err)
+	if !strings.Contains(err.Error(), "no age identities available") {
+		t.Errorf("expected an age-identity discovery error, got: %v", err)
 	}
 }
 

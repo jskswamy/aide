@@ -97,28 +97,32 @@ func hasFlag(args []string, flag string) bool {
 // --gateway flag) replaces only its model key, a saved one yields, and
 // a value that is not a JSON object is left alone with a warning.
 func (l *Launcher) mergeChoiceEnv(env []string, choiceEnv map[string]string, explicit bool, blocked []string) []string {
+	return mergeChoiceEnvWithWriter(l.stderr(), env, choiceEnv, explicit, blocked)
+}
+
+func mergeChoiceEnvWithWriter(w io.Writer, env []string, choiceEnv map[string]string, explicit bool, blocked []string) []string {
 	for k, v := range choiceEnv {
 		cur, set := envSliceToMap(env)[k]
 		switch {
-		case slices.Contains(blocked, k):
-			fmt.Fprintf(l.stderr(), "aide: warning: never_allow_env blocks %s, so the gateway choice is not preselected\n", k)
+		case matchesAnyEnvPattern(blocked, k):
+			fmt.Fprintf(w, "aide: warning: never_allow_env blocks %s, so the gateway choice is not preselected\n", k)
 			continue
 		case !set || cur == "":
 		default:
 			var user, ours map[string]json.RawMessage
 			if json.Unmarshal([]byte(cur), &user) != nil || user == nil {
-				fmt.Fprintf(l.stderr(), "aide: warning: %s is not a JSON object, so the gateway choice is not preselected\n", k)
+				fmt.Fprintf(w, "aide: warning: %s is not a JSON object, so the gateway choice is not preselected\n", k)
 				continue
 			}
 			if !explicit {
-				fmt.Fprintf(l.stderr(), "aide: note: %s sets its own config, so it keeps its startup model over the saved gateway choice\n", k)
+				fmt.Fprintf(w, "aide: note: %s sets its own config, so it keeps its startup model over the saved gateway choice\n", k)
 				continue
 			}
 			_ = json.Unmarshal([]byte(v), &ours)
 			user["model"] = ours["model"]
 			b, _ := json.Marshal(user)
 			v = string(b)
-			fmt.Fprintf(l.stderr(), "aide: note: --gateway replaces the model in %s\n", k)
+			fmt.Fprintf(w, "aide: note: --gateway replaces the model in %s\n", k)
 		}
 		env = mergeEnv(env, map[string]string{k: v})
 	}

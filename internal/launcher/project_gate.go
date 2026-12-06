@@ -3,6 +3,7 @@ package launcher
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -243,14 +244,24 @@ func formatTrustWants(w ui.TrustWants) string {
 // subprocess and environment loosening, a disabled sandbox and
 // auto-approve.
 func inheritedGrants(layers []config.ProjectLayer, merged *config.ProjectOverride, homeDir string) []ui.InheritedGrant {
-	var inh *config.ProjectLayer
+	var inh, local *config.ProjectLayer
 	for i := range layers {
-		if layers[i].Source == config.LayerInherited && !layers[i].Rejected {
+		if layers[i].Rejected {
+			continue
+		}
+		if layers[i].Source == config.LayerInherited {
 			inh = &layers[i]
+		}
+		if layers[i].Source == config.LayerLocal {
+			local = &layers[i]
 		}
 	}
 	if inh == nil || merged == nil {
 		return nil
+	}
+	var localSb *config.SandboxPolicy
+	if local != nil && local.Override != nil {
+		localSb = local.Override.Sandbox
 	}
 	src := homepath.Collapse(inh.Path, homeDir)
 	var out []ui.InheritedGrant
@@ -282,17 +293,23 @@ func inheritedGrants(layers []config.ProjectLayer, merged *config.ProjectOverrid
 		}
 		addEach("unguard", sb.Unguard, msb.Unguard)
 		addEach("allow", sb.Allow, msb.Allow)
-		if sb.Network != nil && msb.Network == sb.Network {
+		if sb.Network != nil && msb.Network != nil &&
+			(localSb == nil || localSb.Network == nil) &&
+			reflect.DeepEqual(sb.Network, msb.Network) {
 			add("network", sb.Network.Mode)
 		}
-		if sb.AllowSubprocess != nil && msb.AllowSubprocess == sb.AllowSubprocess {
+		if sb.AllowSubprocess != nil && msb.AllowSubprocess != nil &&
+			(localSb == nil || localSb.AllowSubprocess == nil) &&
+			*sb.AllowSubprocess == *msb.AllowSubprocess {
 			add("allow_subprocess", strconv.FormatBool(*sb.AllowSubprocess))
 		}
-		if sb.CleanEnv != nil && !*sb.CleanEnv && msb.CleanEnv == sb.CleanEnv {
+		if sb.CleanEnv != nil && !*sb.CleanEnv && msb.CleanEnv != nil && !*msb.CleanEnv &&
+			(localSb == nil || localSb.CleanEnv == nil) {
 			add("clean_env", "false")
 		}
 	}
-	if po.Yolo != nil && *po.Yolo && merged.Yolo == po.Yolo {
+	if po.Yolo != nil && *po.Yolo && merged.Yolo != nil && *merged.Yolo &&
+		(local == nil || local.Override == nil || local.Override.Yolo == nil) {
 		add("auto_approve", "on")
 	}
 	return out

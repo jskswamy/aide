@@ -1,178 +1,270 @@
 package secrets
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 
-	"filippo.io/age"
+	"filippo.io/age/plugin"
+	sops "github.com/getsops/sops/v3"
 	sopsage "github.com/getsops/sops/v3/age"
 	"github.com/getsops/sops/v3/keyservice"
 	"github.com/getsops/sops/v3/stores/yaml"
-	"github.com/jskswamy/aide/internal/fsutil"
 
-	sops "github.com/getsops/sops/v3"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 // Rotate adds and/or removes age recipients from an existing sops-encrypted
-// file without decrypting secret values to disk. The data key is decrypted
-// in memory, the recipient list is modified, and the data key is re-encrypted
-// for the updated set of recipients.
+// file without decrypting secret values to disk. Uses a fail-fast non-TTY
+// ClientUI so hardware prompts never drop to /dev/tty; interactive callers should
+// call RotateKeysWithUI or RotateWithUI.
 func Rotate(filePath string, addKeys []string, removeKeys []string) error {
-	// 1. Validate file exists
-	fileBytes, err := os.ReadFile(filePath)
+	return RotateKeysWithUI(filePath, addKeys, removeKeys, NonTTYClientUI())
+}
+
+// RotateKeysWithUI adds and/or removes age recipients from storePath, routing
+// all hardware-key / plugin prompts through ui and writing atomically without
+// following symlinks.
+func RotateKeysWithUI(storePath string, addKeys, removeKeys []string, ui *plugin.ClientUI) error {
+	if strings.TrimSpace(storePath) == "" {
+		return errors.New("secrets store path cannot be empty")
+	}
+	tree, preHash, err := loadEncryptedTreeRegular(storePath)
 	if err != nil {
-		return fmt.Errorf("failed to read file: %w", err)
+		return err
 	}
 
-	// 2. Validate provided public keys
-	addRecipients := make([]string, 0, len(addKeys))
 	for _, k := range addKeys {
-		_, err := age.ParseX25519Recipient(k)
-		if err != nil {
-			return fmt.Errorf("invalid age public key %q: %w", k, err)
+		if err := ValidateRecipient(k); err != nil {
+			return err
 		}
-		addRecipients = append(addRecipients, k)
 	}
-
 	removeSet := make(map[string]bool, len(removeKeys))
 	for _, k := range removeKeys {
-		_, err := age.ParseX25519Recipient(k)
-		if err != nil {
-			return fmt.Errorf("invalid age public key %q: %w", k, err)
+		trimmed := strings.TrimSpace(k)
+		if err := ValidateRecipient(trimmed); err != nil {
+			return err
 		}
-		removeSet[k] = true
+		removeSet[trimmed] = true
 	}
 
-	// 3. Load the encrypted sops tree
-	store := &yaml.Store{}
-	tree, err := store.LoadEncryptedFile(fileBytes)
-	if err != nil {
-		return fmt.Errorf("failed to load encrypted file: %w", err)
+	existing := ageRecipientsFromTree(tree)
+	existingSet := make(map[string]bool, len(existing))
+	for _, r := range existing {
+		existingSet[r] = true
 	}
 
-	// 4. Get existing age recipients from key groups
-	existingRecipients := make(map[string]bool)
-	for _, kg := range tree.Metadata.KeyGroups {
-		for _, key := range kg {
-			if ageKey, ok := key.(*sopsage.MasterKey); ok {
-				existingRecipients[ageKey.Recipient] = true
-			}
-		}
-	}
-
-	// 5. Validate removals
 	for k := range removeSet {
-		if !existingRecipients[k] {
+		if !existingSet[k] {
 			return fmt.Errorf("key %s is not a recipient of this file", k)
 		}
 	}
 
-	// Count remaining after removals and before adds
-	remainingCount := 0
-	for r := range existingRecipients {
-		if !removeSet[r] {
-			remainingCount++
+	target := make([]string, 0, len(existing)+len(addKeys))
+	targetSet := make(map[string]bool, len(existing)+len(addKeys))
+	for _, r := range existing {
+		if removeSet[r] || targetSet[r] {
+			continue
 		}
+		targetSet[r] = true
+		target = append(target, r)
 	}
-	// Count genuinely new adds (not already present)
-	for _, k := range addRecipients {
-		if !existingRecipients[k] || removeSet[k] {
-			remainingCount++
+	for _, k := range addKeys {
+		trimmed := strings.TrimSpace(k)
+		if targetSet[trimmed] {
+			continue
 		}
+		targetSet[trimmed] = true
+		target = append(target, trimmed)
 	}
-	if remainingCount == 0 {
+	if len(target) == 0 {
 		return fmt.Errorf("cannot remove all recipients. At least one age key must remain")
 	}
 
-	// 6. Check if there's actually anything to do
-	hasChanges := false
-	for _, k := range addRecipients {
-		if !existingRecipients[k] {
-			hasChanges = true
-			break
+	return rotateTreeWithUI(storePath, preHash, tree, target, ui)
+}
+
+// RotateWithUI updates storePath's age recipients to match the given recipients
+// list without re-encrypting the secret tree data. Supports both native age1...
+// X25519 recipients and plugin recipients (such as age1yubikey1...), suppresses
+// SOPS stderr logging, routes plugin prompts through ui (never /dev/tty), and
+// writes atomically without following symlinks.
+func RotateWithUI(storePath string, recipients []string, ui *plugin.ClientUI) error {
+	if strings.TrimSpace(storePath) == "" {
+		return errors.New("secrets store path cannot be empty")
+	}
+	tree, preHash, err := loadEncryptedTreeRegular(storePath)
+	if err != nil {
+		return err
+	}
+	normalized, err := normalizeAndValidateRecipients(recipients, ui)
+	if err != nil {
+		return err
+	}
+	return rotateTreeWithUI(storePath, preHash, tree, normalized, ui)
+}
+
+func loadEncryptedTreeRegular(storePath string) (sops.Tree, [32]byte, error) {
+	fileBytes, preHash, existed, err := readRegularStoreFile(storePath)
+	if err != nil {
+		return sops.Tree{}, [32]byte{}, fmt.Errorf("failed to read file: %w", err)
+	}
+	if !existed {
+		return sops.Tree{}, [32]byte{}, fmt.Errorf("failed to read file: %w", os.ErrNotExist)
+	}
+	store := &yaml.Store{}
+	tree, err := store.LoadEncryptedFile(fileBytes)
+	if err != nil {
+		return sops.Tree{}, [32]byte{}, fmt.Errorf("failed to load encrypted file: %w", err)
+	}
+	return tree, preHash, nil
+}
+
+func normalizeAndValidateRecipients(recipients []string, ui *plugin.ClientUI) ([]string, error) {
+	normalized := make([]string, 0, len(recipients))
+	seen := make(map[string]bool, len(recipients))
+	for _, r := range recipients {
+		trimmed := strings.TrimSpace(r)
+		if err := ValidateRecipient(trimmed); err != nil {
+			return nil, err
+		}
+		if _, err := parseRecipientWithUI(trimmed, ui); err != nil {
+			return nil, err
+		}
+		if !seen[trimmed] {
+			seen[trimmed] = true
+			normalized = append(normalized, trimmed)
 		}
 	}
-	if len(removeSet) > 0 {
-		hasChanges = true
+	if len(normalized) == 0 {
+		return nil, fmt.Errorf("cannot remove all recipients. At least one age key must remain")
 	}
-	if !hasChanges {
-		// All add keys are duplicates and no removals - no-op
+	return normalized, nil
+}
+
+func ageRecipientsFromTree(tree sops.Tree) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, kg := range tree.Metadata.KeyGroups {
+		for _, key := range kg {
+			if ageKey, ok := key.(*sopsage.MasterKey); ok && !seen[ageKey.Recipient] {
+				seen[ageKey.Recipient] = true
+				out = append(out, ageKey.Recipient)
+			}
+		}
+	}
+	return out
+}
+
+func sameRecipientSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	setA := make(map[string]bool, len(a))
+	for _, r := range a {
+		setA[r] = true
+	}
+	for _, r := range b {
+		if !setA[r] {
+			return false
+		}
+	}
+	return true
+}
+
+func rotateTreeWithUI(storePath string, preHash [32]byte, tree sops.Tree, recipients []string, ui *plugin.ClientUI) error {
+	normalized, err := normalizeAndValidateRecipients(recipients, ui)
+	if err != nil {
+		return err
+	}
+
+	existing := ageRecipientsFromTree(tree)
+	if sameRecipientSet(existing, normalized) {
 		return nil
 	}
 
-	// 7. Decrypt the data key using our local age identity
-	svcs := []keyservice.KeyServiceClient{keyservice.NewLocalClient()}
+	restoreLogs := suppressSopsLogs()
+	defer restoreLogs()
+
+	if ui == nil {
+		ui = NonTTYClientUI()
+	}
+	srv := newUIKeyServiceServer(ui)
+	svcs := []keyservice.KeyServiceClient{keyservice.NewCustomLocalClient(srv)}
+
 	dataKey, err := tree.Metadata.GetDataKeyWithKeyServices(svcs, nil)
 	if err != nil {
-		return fmt.Errorf("cannot rotate — unable to decrypt data key: %w", err)
+		return fmt.Errorf("cannot rotate — unable to decrypt data key: %w", wrapSopsUIErr(srv, err))
 	}
+	defer clear(dataKey)
 
-	// 8. Build updated key groups
-	updatedKeyGroups := make([]sops.KeyGroup, len(tree.Metadata.KeyGroups))
+	// Build updated key groups, preserving non-age keys in place and placing all
+	// target age recipients into the first key group without calling
+	// sopsage.MasterKeyFromRecipient (which hardcodes /dev/tty for plugins).
+	var updatedKeyGroups []sops.KeyGroup
+	ageMasters := make(sops.KeyGroup, 0, len(normalized))
+	for _, r := range normalized {
+		ageMasters = append(ageMasters, &sopsage.MasterKey{Recipient: r})
+	}
 	for i, kg := range tree.Metadata.KeyGroups {
-		var newGroup sops.KeyGroup
+		var nonAge sops.KeyGroup
 		for _, key := range kg {
-			if ageKey, ok := key.(*sopsage.MasterKey); ok {
-				if removeSet[ageKey.Recipient] {
-					continue // skip removed keys
-				}
+			if _, ok := key.(*sopsage.MasterKey); ok {
+				continue
 			}
-			newGroup = append(newGroup, key)
+			nonAge = append(nonAge, key)
 		}
-		updatedKeyGroups[i] = newGroup
+		if i == 0 {
+			group0 := make(sops.KeyGroup, 0, len(nonAge)+len(ageMasters))
+			group0 = append(group0, nonAge...)
+			group0 = append(group0, ageMasters...)
+			updatedKeyGroups = append(updatedKeyGroups, group0)
+		} else if len(nonAge) > 0 {
+			updatedKeyGroups = append(updatedKeyGroups, nonAge)
+		}
 	}
-
-	// Add new keys to the first key group
 	if len(updatedKeyGroups) == 0 {
-		updatedKeyGroups = []sops.KeyGroup{{}}
-	}
-	for _, k := range addRecipients {
-		if existingRecipients[k] && !removeSet[k] {
-			continue // skip duplicates
-		}
-		mk, err := sopsage.MasterKeyFromRecipient(k)
-		if err != nil {
-			return fmt.Errorf("failed to create master key from recipient %s: %w", k, err)
-		}
-		updatedKeyGroups[0] = append(updatedKeyGroups[0], mk)
+		updatedKeyGroups = []sops.KeyGroup{ageMasters}
 	}
 
-	// 9. Update the tree's key groups
 	tree.Metadata.KeyGroups = updatedKeyGroups
 
-	// 10. Re-encrypt the data key for the new set of recipients
 	errs := tree.Metadata.UpdateMasterKeysWithKeyServices(dataKey, svcs)
 	for _, e := range errs {
 		if e != nil {
-			return fmt.Errorf("failed to update master keys: %w", e)
+			return fmt.Errorf("failed to update master keys: %w", wrapSopsUIErr(srv, e))
 		}
 	}
 
-	// NOTE: We do NOT re-encrypt the tree data. The secret values remain
-	// encrypted with the same data key. We only re-wrapped the data key
-	// for the new set of recipients. The MAC stays valid since neither the
-	// encrypted data nor the data key changed.
-
-	// 11. Serialize the updated tree back to YAML
+	store := &yaml.Store{}
 	output, err := store.EmitEncryptedFile(tree)
 	if err != nil {
 		return fmt.Errorf("failed to emit encrypted file: %w", err)
 	}
 
-	// 13. Atomic write
-	if err := fsutil.AtomicWrite(filePath, output); err != nil {
-		return fmt.Errorf("failed to atomically write rotated file: %w", err)
+	// Optimistic concurrency check: verify store did not change during UI prompts.
+	if _, curHash, existed, curErr := readRegularStoreFile(storePath); curErr != nil {
+		return curErr
+	} else if !existed || curHash != preHash {
+		return fmt.Errorf("secret store %q changed on disk during rotation; aborting", storePath)
 	}
 
+	if err := fsutil.AtomicWriteNoFollow(storePath, output); err != nil {
+		return fmt.Errorf("failed to atomically write rotated file: %w", err)
+	}
 	return nil
 }
 
 // ListRecipients returns the list of age recipient public keys from a
 // sops-encrypted file's metadata.
 func ListRecipients(filePath string) ([]string, error) {
-	fileBytes, err := os.ReadFile(filePath)
+	fileBytes, _, existed, err := readRegularStoreFile(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read file: %w", err)
+	}
+	if !existed {
+		return nil, fmt.Errorf("failed to read file: %w", os.ErrNotExist)
 	}
 
 	store := &yaml.Store{}

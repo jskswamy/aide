@@ -20,6 +20,7 @@ import (
 	"github.com/jskswamy/aide/internal/provision"
 	_ "github.com/jskswamy/aide/internal/provision/agents/claude"
 	_ "github.com/jskswamy/aide/internal/provision/agents/pi"
+	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 )
 
@@ -1814,5 +1815,103 @@ contexts:
 		if got, ok := envValue(capturedEnv, key); !ok || got != "upstream-rule" {
 			t.Errorf("%s = %q (present=%v), want upstream-rule", key, got, ok)
 		}
+	}
+}
+
+func TestLauncher_SandboxEnvAllowDenyAndPrecedence(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("AWS_PROFILE", "prod")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("MY_APP_KEEP", "keep-val")
+	t.Setenv("MY_APP_SECRET", "drop-same-tier")
+	t.Setenv("AMBIENT_BLOCK_ONE", "drop-ambient-glob")
+	t.Setenv("CONTEXT_EXPLICIT_VAR", "from-ambient-overridden")
+	t.Setenv("NEVER_BLOCKED_EXPLICIT", "from-ambient")
+
+	configDir := t.TempDir()
+	cwd := t.TempDir()
+	writeMinimalConfig(t, configDir, `
+never_allow_env:
+  - NEVER_*
+agents:
+  claude:
+    binary: /usr/local/bin/claude
+profiles:
+  work:
+    agent: claude
+    capabilities: [aws, go]
+    env:
+      CONTEXT_EXPLICIT_VAR: explicit-value
+      NEVER_BLOCKED_EXPLICIT: must-be-stripped-by-never-allow
+    sandbox:
+      clean_env: true
+      env_allow:
+        - MY_APP_*
+      env_deny:
+        - MY_APP_SECRET
+        - AWS_PROFILE
+        - CONTEXT_EXPLICIT_*
+        - AMBIENT_BLOCK_*
+        - CLAUDE_CONFIG_*
+default_profile: work
+`)
+
+	ctrl := gomock.NewController(t)
+	var capturedEnv []string
+	var capturedPolicy sandbox.Policy
+	mockExec := mocks.NewMockExecer(ctrl)
+	mockExec.EXPECT().
+		Exec(gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ string, _ []string, env []string) error {
+			capturedEnv = env
+			return nil
+		})
+	l := &Launcher{
+		Execer:     mockExec,
+		ConfigDir:  configDir,
+		LookPath:   okLookPath,
+		PolicyHook: func(p sandbox.Policy) { capturedPolicy = p },
+	}
+	if err := l.Launch(cwd, "", nil, false, false, nil, nil); err != nil {
+		t.Fatalf("Launch failed: %v", err)
+	}
+
+	// policy.EnvAllow must retain sandboxCfg.EnvAllow alongside capOverrides.EnvAllow
+	// (with EnvDeny entries removed from capability EnvAllow).
+	if !slices.Contains(capturedPolicy.EnvAllow, "MY_APP_*") {
+		t.Errorf("policy.EnvAllow missing sandbox env_allow MY_APP_*: %v", capturedPolicy.EnvAllow)
+	}
+	if !slices.Contains(capturedPolicy.EnvAllow, "GOPATH") {
+		t.Errorf("policy.EnvAllow missing capability go GOPATH: %v", capturedPolicy.EnvAllow)
+	}
+	if slices.Contains(capturedPolicy.EnvAllow, "AWS_PROFILE") {
+		t.Errorf("policy.EnvAllow should have AWS_PROFILE stripped by EnvDeny: %v", capturedPolicy.EnvAllow)
+	}
+
+	if v, _ := envValue(capturedEnv, "MY_APP_KEEP"); v != "keep-val" {
+		t.Errorf("MY_APP_KEEP = %q, want keep-val", v)
+	}
+	if _, ok := envValue(capturedEnv, "MY_APP_SECRET"); ok {
+		t.Error("MY_APP_SECRET should be dropped (EnvDeny beats EnvAllow)")
+	}
+	if _, ok := envValue(capturedEnv, "AWS_PROFILE"); ok {
+		t.Error("AWS_PROFILE should be dropped by EnvDeny despite aws capability")
+	}
+	if _, ok := envValue(capturedEnv, "AMBIENT_BLOCK_ONE"); ok {
+		t.Error("AMBIENT_BLOCK_ONE should be dropped by EnvDeny")
+	}
+	// Explicit Context.Env and AgentEnv must NOT be stripped by EnvDeny or CleanEnv.
+	if v, _ := envValue(capturedEnv, "CONTEXT_EXPLICIT_VAR"); v != "explicit-value" {
+		t.Errorf("CONTEXT_EXPLICIT_VAR = %q, want explicit-value", v)
+	}
+	if _, ok := envValue(capturedEnv, "CLAUDE_CONFIG_DIR"); !ok {
+		t.Errorf("CLAUDE_CONFIG_DIR should survive EnvDeny/CleanEnv: %v", capturedEnv)
+	}
+	// Tier 1 never_allow_env wildcard overrides even explicit Context.Env.
+	if _, ok := envValue(capturedEnv, "NEVER_BLOCKED_EXPLICIT"); ok {
+		t.Error("NEVER_BLOCKED_EXPLICIT should be dropped by never_allow_env NEVER_*")
 	}
 }

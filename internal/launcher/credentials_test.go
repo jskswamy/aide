@@ -773,3 +773,45 @@ func TestLauncher_KeylessGateway(t *testing.T) {
 		}
 	})
 }
+
+func TestProfileCredentials_RejectsProjectEnvAllowPinnedAndPermittable(t *testing.T) {
+	baseCfg := func(layerPath string, envAllow []string, poEnv map[string]string) *config.Config {
+		po := &config.ProjectOverride{
+			Env:     poEnv,
+			Sandbox: &config.SandboxPolicy{EnvAllow: envAllow},
+		}
+		return &config.Config{
+			Contexts: map[string]config.Context{
+				"work": {Agent: "claude"},
+			},
+			ProjectConfigPath: layerPath,
+			ProjectOverride:   po,
+			ProjectLayers: []config.ProjectLayer{
+				{Path: layerPath, Override: po},
+			},
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		envAllow []string
+		poEnv    map[string]string
+		wantSub  string
+	}{
+		"wildcard star":          {envAllow: []string{"*"}, wantSub: "invalid sandbox.env_allow"},
+		"pinned SOPS_*":          {envAllow: []string{"SOPS_*"}, wantSub: "pinned"},
+		"pinned ANTHROPIC_*":     {envAllow: []string{"ANTHROPIC_*"}, wantSub: "pinned"},
+		"pinned config redirect": {envAllow: []string{"CLAUDE_CONFIG_DIR"}, wantSub: "pinned"},
+		"cloud AWS_PROFILE":      {envAllow: []string{"AWS_PROFILE"}, wantSub: "cloud or multiplexer"},
+		"mux HERDR_*":            {envAllow: []string{"HERDR_*"}, wantSub: "cloud or multiplexer"},
+		"pinned po.Env SOPS":     {poEnv: map[string]string{"SOPS_AGE_KEY": "x"}, wantSub: "pinned"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := baseCfg("/repo/.aide.yaml", tc.envAllow, tc.poEnv)
+			rc := &aidectx.ResolvedContext{Name: "work", Context: cfg.Contexts["work"]}
+			_, err := profileCredentials(cfg, rc)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) || !strings.Contains(err.Error(), "/repo/.aide.yaml") {
+				t.Fatalf("err = %v, want substring %q and file path", err, tc.wantSub)
+			}
+		})
+	}
+}

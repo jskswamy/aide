@@ -36,7 +36,7 @@ func rtkSessionEnv(caps *capability.Set, profile string, profileEnv map[string]s
 	}
 	env = rtk.SessionEnv(dir)
 	for k := range env {
-		if _, set := profileEnv[k]; set || slices.Contains(blocked, k) {
+		if _, set := profileEnv[k]; set || matchesAnyEnvPattern(blocked, k) {
 			delete(env, k)
 		}
 	}

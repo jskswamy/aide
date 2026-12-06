@@ -75,7 +75,7 @@ func ResolveSandbox(cfg *config.Config, rc *aidectx.ResolvedContext, in SandboxI
 	if res.Config != nil {
 		res.ConfigWritable = append([]string{}, res.Config.WritableExtra...)
 		res.ConfigReadable = append([]string{}, res.Config.ReadableExtra...)
-		res.ConfigDenied = append([]string{}, res.Config.DeniedExtra...)
+		res.ConfigDenied = sliceutil.Dedup(append(slices.Clone(res.Config.Denied), res.Config.DeniedExtra...))
 	}
 
 	opts := in.Variants

@@ -1,15 +1,21 @@
 package secrets
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"filippo.io/age"
+	"filippo.io/age/plugin"
+	"github.com/getsops/sops/v3"
+	sopsage "github.com/getsops/sops/v3/age"
+	"github.com/getsops/sops/v3/keyservice"
 	"go.uber.org/mock/gomock"
 
 	smocks "github.com/jskswamy/aide/internal/secrets/mocks"
@@ -1207,5 +1213,183 @@ func TestManager_ReplaceKey_Restore(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(secretsDir, "fresh.enc.yaml")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("new store still exists after restore: %v", err)
+	}
+}
+
+type countingKeyServiceServer struct {
+	keyservice.KeyServiceServer
+	encryptCalls atomic.Int32
+}
+
+func (c *countingKeyServiceServer) Encrypt(ctx context.Context, req *keyservice.EncryptRequest) (*keyservice.EncryptResponse, error) {
+	c.encryptCalls.Add(1)
+	return c.KeyServiceServer.Encrypt(ctx, req)
+}
+
+func TestEncryptWithKeyGroupsWithServices_SingleEncryptCall(t *testing.T) {
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &countingKeyServiceServer{KeyServiceServer: newUIKeyServiceServer(nil)}
+	client := keyservice.NewCustomLocalClient(srv)
+
+	keyGroups := []sops.KeyGroup{{&sopsage.MasterKey{Recipient: id.Recipient().String()}}}
+	encrypted, err := encryptWithKeyGroupsWithServices([]byte("api_key: sk-once\n"), keyGroups, []keyservice.KeyServiceClient{client})
+	if err != nil {
+		t.Fatalf("encryptWithKeyGroupsWithServices() error = %v", err)
+	}
+	if len(encrypted) == 0 {
+		t.Fatal("expected non-empty encrypted output")
+	}
+	if got := srv.encryptCalls.Load(); got != 1 {
+		t.Errorf("keyservice Encrypt called %d times, want 1 (redundant UpdateMasterKeysWithKeyServices call?)", got)
+	}
+}
+
+func TestManager_EditWithUI_SinglePassDecryptAndDiff(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockEditor := smocks.NewMockEditorRunner(ctrl)
+
+	isolateAgeEnv(t)
+	binDir := installMockPlugin(t, "testmock")
+	t.Setenv("PATH", binDir)
+	t.Setenv("MOCK_PLUGIN_MODE", "ok")
+
+	logPath := filepath.Join(t.TempDir(), "plugin.log")
+	t.Setenv("MOCK_PLUGIN_LOG", logPath)
+
+	pluginRecipient := plugin.EncodeRecipient("testmock", []byte("mock-recipient-data"))
+	pluginIdentity := plugin.EncodeIdentity("testmock", []byte("mock-identity-data"))
+	t.Setenv("SOPS_AGE_KEY", pluginIdentity)
+
+	var pinCalls, confirmCalls atomic.Int32
+	ui := &plugin.ClientUI{
+		DisplayMessage: func(_, _ string) error { return nil },
+		Confirm: func(_, _, _, _ string) (bool, error) {
+			confirmCalls.Add(1)
+			return true, nil
+		},
+		RequestValue: func(_, _ string, _ bool) (string, error) {
+			pinCalls.Add(1)
+			return "123456", nil
+		},
+	}
+
+	tmpDir := t.TempDir()
+	secretsDir := filepath.Join(tmpDir, "secrets")
+	runtimeDir := filepath.Join(tmpDir, "runtime")
+	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManagerWithEditor(secretsDir, runtimeDir, mockEditor)
+	if err := mgr.CreateFromContentWithUI("singlepass", secretsDir, pluginRecipient, []byte("keep_key: v1\nold_key: v2\n"), ui); err != nil {
+		t.Fatalf("CreateFromContentWithUI(): %v", err)
+	}
+
+	// Reset log and counters before EditWithUI so we count strictly what EditWithUI invokes.
+	_ = os.Remove(logPath)
+	pinCalls.Store(0)
+	confirmCalls.Store(0)
+	t.Setenv("EDITOR", "fake-editor")
+
+	mockEditor.EXPECT().
+		Run(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ string, args []string, _ io.Reader, _, _ io.Writer) error {
+			return os.WriteFile(args[0], []byte("keep_key: v1\nadded_key: v3\n"), 0o600)
+		})
+
+	res, err := mgr.EditWithUI("singlepass", secretsDir, ui)
+	if err != nil {
+		t.Fatalf("EditWithUI(): %v", err)
+	}
+	if !res.Changed {
+		t.Error("expected Changed=true")
+	}
+	if len(res.Added) != 1 || res.Added[0] != "added_key" {
+		t.Errorf("Added = %v, want [added_key]", res.Added)
+	}
+	if len(res.Removed) != 1 || res.Removed[0] != "old_key" {
+		t.Errorf("Removed = %v, want [old_key]", res.Removed)
+	}
+	if pinCalls.Load() != 1 {
+		t.Errorf("decrypt PIN prompt count = %d, want 1 (must decrypt once)", pinCalls.Load())
+	}
+	if confirmCalls.Load() != 1 {
+		t.Errorf("encrypt Confirm count = %d, want 1", confirmCalls.Load())
+	}
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotLog := strings.TrimSpace(string(logBytes)); gotLog != "identity-v1\nrecipient-v1" {
+		t.Errorf("plugin invocations =\n%s\nwant strictly 1 identity-v1 and 1 recipient-v1", gotLog)
+	}
+
+	// Verify unchanged edit triggers zero re-encryption calls.
+	_ = os.Remove(logPath)
+	pinCalls.Store(0)
+	confirmCalls.Store(0)
+	mockEditor.EXPECT().
+		Run(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(nil)
+	resNoop, err := mgr.EditWithUI("singlepass", secretsDir, ui)
+	if err != nil {
+		t.Fatalf("EditWithUI(noop): %v", err)
+	}
+	if resNoop.Changed {
+		t.Error("expected Changed=false for unchanged edit")
+	}
+	if pinCalls.Load() != 1 || confirmCalls.Load() != 0 {
+		t.Errorf("noop EditWithUI prompts: pin=%d confirm=%d, want 1 and 0", pinCalls.Load(), confirmCalls.Load())
+	}
+}
+
+func TestManager_ReplaceKeyWithUI_PluginAndRestore(t *testing.T) {
+	isolateAgeEnv(t)
+	binDir := installMockPlugin(t, "testmock")
+	t.Setenv("PATH", binDir)
+	t.Setenv("MOCK_PLUGIN_MODE", "ok")
+
+	pluginRecipient := plugin.EncodeRecipient("testmock", []byte("mock-recipient-data"))
+	pluginIdentity := plugin.EncodeIdentity("testmock", []byte("mock-identity-data"))
+	t.Setenv("SOPS_AGE_KEY", pluginIdentity)
+
+	var confirmCount atomic.Int32
+	ui := &plugin.ClientUI{
+		DisplayMessage: func(_, _ string) error { return nil },
+		Confirm: func(_, _, _, _ string) (bool, error) {
+			confirmCount.Add(1)
+			return true, nil
+		},
+		RequestValue: func(_, _ string, _ bool) (string, error) { return "123456", nil },
+	}
+
+	tmpDir := t.TempDir()
+	secretsDir := filepath.Join(tmpDir, "secrets")
+	mgr := NewManager(secretsDir, filepath.Join(tmpDir, "runtime"))
+
+	restore, err := mgr.ReplaceKeyWithUI("default", secretsDir, "api_key", "sk-plugin", pluginRecipient, ui)
+	if err != nil {
+		t.Fatalf("ReplaceKeyWithUI(): %v", err)
+	}
+	if confirmCount.Load() != 1 {
+		t.Errorf("confirmCount = %d, want 1", confirmCount.Load())
+	}
+	storePath := filepath.Join(secretsDir, "default.enc.yaml")
+	got, err := LoadSecretsMapWithUI(storePath, ui)
+	if err != nil || got["api_key"] != "sk-plugin" {
+		t.Fatalf("LoadSecretsMapWithUI() = %v, %v", got, err)
+	}
+	if err := restore(); err != nil {
+		t.Fatalf("restore(): %v", err)
+	}
+	if _, err := os.Stat(storePath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected store removed on restore, stat err = %v", err)
 	}
 }

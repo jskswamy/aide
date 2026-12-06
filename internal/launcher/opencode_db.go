@@ -26,7 +26,7 @@ func opensOpenCodeProfileDB(args []string) bool {
 // dir, so a path that is not absolute is an error, as is a
 // never_allow_env entry that would strip it. The file is not created.
 func openCodeProfileDB(env, blocked []string) (string, error) {
-	if slices.Contains(blocked, "OPENCODE_DB") {
+	if matchesAnyEnvPattern(blocked, "OPENCODE_DB") {
 		return "", errors.New("opencode profile database path is blocked by never_allow_env")
 	}
 	var path string

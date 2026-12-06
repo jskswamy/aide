@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"filippo.io/age/plugin"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/secrets"
 )
@@ -64,8 +65,8 @@ func ReadInstalled(prov Provisioner, pCtx Context, desired Desired, managed Cont
 }
 
 // ResolveMCPSecretsForSync resolves {{ .secrets.X }} placeholders in desired's
-// MCP server env maps, skipping SOPS decryption when force is false and
-// configPath + ctxCfg.Secret hashes match cs and installed values satisfy templates.
+// MCP server env maps using a fail-fast non-TTY ClientUI. Interactive callers
+// should call ResolveMCPSecretsForSyncWithUI instead.
 func ResolveMCPSecretsForSync(
 	configPath, projectRoot, contextName string,
 	ctxCfg config.Context,
@@ -73,6 +74,32 @@ func ResolveMCPSecretsForSync(
 	installed Installed,
 	cs ContextState,
 	force bool,
+) error {
+	return ResolveMCPSecretsForSyncWithUI(
+		configPath,
+		projectRoot,
+		contextName,
+		ctxCfg,
+		desired,
+		installed,
+		cs,
+		force,
+		secrets.NonTTYClientUI(),
+	)
+}
+
+// ResolveMCPSecretsForSyncWithUI resolves {{ .secrets.X }} placeholders in
+// desired's MCP server env maps, skipping SOPS decryption when force is false
+// and configPath + ctxCfg.Secret hashes match cs and installed values satisfy
+// templates, and routing any hardware-key decryption prompts through ui.
+func ResolveMCPSecretsForSyncWithUI(
+	configPath, projectRoot, contextName string,
+	ctxCfg config.Context,
+	desired *Desired,
+	installed Installed,
+	cs ContextState,
+	force bool,
+	ui *plugin.ClientUI,
 ) error {
 	if !force {
 		cHash, err := ConfigHash(configPath)
@@ -93,7 +120,7 @@ func ResolveMCPSecretsForSync(
 	var td *config.TemplateData
 	if ctxCfg.Secret != "" {
 		secretsPath := config.ResolveSecretPath(ctxCfg.Secret)
-		secretsMap, err := secrets.LoadSecretsMap(secretsPath)
+		secretsMap, err := secrets.LoadSecretsMapWithUI(secretsPath, ui)
 		if err != nil {
 			if contextName != "" {
 				return fmt.Errorf("resolving secrets for context %q: %w", contextName, err)

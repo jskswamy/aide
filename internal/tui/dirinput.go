@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,11 +12,49 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-const defaultMaxDirSuggestions = 6
+const (
+	defaultMaxDirSuggestions = 6
+	maxReadDirEntries        = 256
+)
+
+// SuggestionItem describes a single autocomplete candidate for DirInput.
+type SuggestionItem struct {
+	Text        string
+	Badge       string
+	Blocked     bool
+	BlockReason string
+}
+
+// SuggestionSource supplies live autocomplete candidates for a raw input query.
+type SuggestionSource interface {
+	Suggest(query string) []SuggestionItem
+}
+
+// PathCandidate describes a filesystem entry returned by SuggestPathEntries.
+type PathCandidate struct {
+	Text  string
+	IsDir bool
+}
 
 // SuggestDirectories returns matching directory paths for rawInput along with
 // whether the expanded input path currently exists as a directory.
 func SuggestDirectories(rawInput, homeDir, cwd string, maxItems int) (suggestions []string, dirExists bool) {
+	cands, exists := SuggestPathEntries(rawInput, homeDir, cwd, maxItems, false)
+	if len(cands) == 0 {
+		return nil, exists
+	}
+	suggestions = make([]string, len(cands))
+	for i, c := range cands {
+		suggestions[i] = c.Text
+	}
+	return suggestions, exists
+}
+
+// SuggestPathEntries returns matching filesystem directories (and optionally
+// files when includeFiles is true) for rawInput along with whether the expanded
+// input path currently exists on disk. Directory reads are bounded to 256
+// entries per lookup via File.ReadDir.
+func SuggestPathEntries(rawInput, homeDir, cwd string, maxItems int, includeFiles bool) (candidates []PathCandidate, exists bool) {
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
@@ -28,35 +68,56 @@ func SuggestDirectories(rawInput, homeDir, cwd string, maxItems int) (suggestion
 	trimmed := strings.TrimSpace(rawInput)
 	if trimmed != "" {
 		expanded := expandDirPath(trimmed, homeDir, cwd)
-		dirExists = isExistingDir(expanded)
+		if includeFiles {
+			exists = isExistingPath(expanded)
+		} else {
+			exists = isExistingDir(expanded)
+		}
 	}
 
 	scanDir, prefix, displayBase := splitDirSuggestTarget(trimmed, homeDir, cwd)
-	entries, err := os.ReadDir(scanDir)
+	f, err := os.Open(scanDir)
 	if err != nil {
-		return nil, dirExists
+		return nil, exists
 	}
+	defer func() { _ = f.Close() }()
+
+	entries, err := f.ReadDir(maxReadDirEntries)
+	if err != nil && !errors.Is(err, io.EOF) && len(entries) == 0 {
+		return nil, exists
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int {
+		return strings.Compare(a.Name(), b.Name())
+	})
 
 	lowerPrefix := strings.ToLower(prefix)
 	showHidden := strings.HasPrefix(prefix, ".")
-	suggestions = make([]string, 0, min(len(entries), maxItems))
+	candidates = make([]PathCandidate, 0, min(len(entries), maxItems))
 	for _, entry := range entries {
 		name := entry.Name()
 		if !showHidden && strings.HasPrefix(name, ".") {
 			continue
 		}
-		if !isDirEntry(scanDir, entry) {
+		isDir, ok := classifyDirEntry(scanDir, entry, includeFiles)
+		if !ok {
 			continue
 		}
 		if lowerPrefix != "" && !strings.HasPrefix(strings.ToLower(name), lowerPrefix) {
 			continue
 		}
-		suggestions = append(suggestions, displayBase+name+"/")
-		if len(suggestions) >= maxItems {
+		text := displayBase + name
+		if isDir {
+			text += "/"
+		}
+		candidates = append(candidates, PathCandidate{
+			Text:  text,
+			IsDir: isDir,
+		})
+		if len(candidates) >= maxItems {
 			break
 		}
 	}
-	return suggestions, dirExists
+	return candidates, exists
 }
 
 func expandDirPath(p, homeDir, cwd string) string {
@@ -115,29 +176,47 @@ func isExistingDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-func isDirEntry(parent string, entry os.DirEntry) bool {
-	if entry.IsDir() {
-		return true
-	}
-	if entry.Type()&os.ModeSymlink != 0 {
-		return isExistingDir(filepath.Join(parent, entry.Name()))
-	}
-	return false
+func isExistingPath(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
-// DirInput is a path textinput with live filesystem directory autosuggest and Tab completion.
+func classifyDirEntry(parent string, entry os.DirEntry, includeFiles bool) (isDir, ok bool) {
+	if entry.IsDir() {
+		return true, true
+	}
+	t := entry.Type()
+	if t&os.ModeSymlink != 0 || t == 0 {
+		info, err := os.Stat(filepath.Join(parent, entry.Name()))
+		if err != nil {
+			return false, false
+		}
+		if info.IsDir() {
+			return true, true
+		}
+		return false, includeFiles && info.Mode().IsRegular()
+	}
+	return false, includeFiles && t.IsRegular()
+}
+
+// DirInput is a textinput with live autosuggest (filesystem paths by default,
+// or any domain SuggestionSource) and Tab completion.
 type DirInput struct {
-	theme       Theme
-	homeDir     string
-	cwd         string
-	maxItems    int
-	active      bool
-	input       textinput.Model
-	suggestions []string
-	selIdx      int
-	dirExists   bool
-	errMsg      string
-	Validate    func(val string) error
+	theme             Theme
+	homeDir           string
+	cwd               string
+	maxItems          int
+	IncludeFiles      bool
+	active            bool
+	input             textinput.Model
+	suggestions       []SuggestionItem
+	suggestionsHidden bool
+	selIdx            int
+	dirExists         bool
+	errMsg            string
+	Validate          func(val string) error
+	suggestionSrc     SuggestionSource
+	statusBadgeFn     func(val string) string
 }
 
 // NewDirInput constructs a DirInput rooted at homeDir and cwd.
@@ -164,10 +243,24 @@ func (d *DirInput) SetWidth(w int) {
 	d.input.SetWidth(max(w-12, 12))
 }
 
+// SetSuggestionSource installs a custom autocomplete source (nil restores default
+// filesystem path suggestions) and immediately refreshes suggestions.
+func (d *DirInput) SetSuggestionSource(src SuggestionSource) {
+	d.suggestionSrc = src
+	d.refreshSuggestions()
+}
+
+// SetStatusBadgeFunc installs a custom status badge renderer for the current
+// input value. Returning an empty string hides the status badge.
+func (d *DirInput) SetStatusBadgeFunc(fn func(val string) string) {
+	d.statusBadgeFn = fn
+}
+
 // Focus activates the directory input and computes initial suggestions.
 func (d *DirInput) Focus(prompt, placeholder string) tea.Cmd {
 	d.active = true
 	d.errMsg = ""
+	d.suggestionsHidden = false
 	d.input.Prompt = prompt
 	d.input.Placeholder = placeholder
 	d.input.SetValue("")
@@ -179,6 +272,7 @@ func (d *DirInput) Focus(prompt, placeholder string) tea.Cmd {
 func (d *DirInput) Blur() {
 	d.active = false
 	d.errMsg = ""
+	d.suggestionsHidden = false
 	d.input.Blur()
 }
 
@@ -199,9 +293,29 @@ func (d *DirInput) SetValue(v string) {
 	d.refreshSuggestions()
 }
 
-// Suggestions returns the current directory suggestions.
+// Suggestions returns the currently visible suggestion texts.
 func (d DirInput) Suggestions() []string {
+	if d.suggestionsHidden || len(d.suggestions) == 0 {
+		return nil
+	}
+	out := make([]string, len(d.suggestions))
+	for i, s := range d.suggestions {
+		out[i] = s.Text
+	}
+	return out
+}
+
+// SuggestionItems returns the currently visible SuggestionItem entries.
+func (d DirInput) SuggestionItems() []SuggestionItem {
+	if d.suggestionsHidden || len(d.suggestions) == 0 {
+		return nil
+	}
 	return slices.Clone(d.suggestions)
+}
+
+// SuggestionsVisible reports whether autocomplete suggestions are currently shown.
+func (d DirInput) SuggestionsVisible() bool {
+	return !d.suggestionsHidden && len(d.suggestions) > 0
 }
 
 // SelectedIndex returns the currently highlighted suggestion index.
@@ -209,7 +323,8 @@ func (d DirInput) SelectedIndex() int {
 	return d.selIdx
 }
 
-// DirExists reports whether the current path exists on disk as a directory.
+// DirExists reports whether the current path exists on disk (directory, or file
+// when IncludeFiles is enabled). Always false when using a custom SuggestionSource.
 func (d DirInput) DirExists() bool {
 	return d.dirExists
 }
@@ -220,11 +335,28 @@ func (d DirInput) Error() string {
 }
 
 func (d *DirInput) refreshSuggestions() {
-	d.suggestions, d.dirExists = SuggestDirectories(d.input.Value(), d.homeDir, d.cwd, d.maxItems)
+	d.suggestionsHidden = false
 	d.selIdx = 0
+	if d.suggestionSrc != nil {
+		d.suggestions = slices.Clone(d.suggestionSrc.Suggest(d.input.Value()))
+		d.dirExists = false
+		return
+	}
+	cands, exists := SuggestPathEntries(d.input.Value(), d.homeDir, d.cwd, d.maxItems, d.IncludeFiles)
+	d.dirExists = exists
+	if len(cands) == 0 {
+		d.suggestions = nil
+		return
+	}
+	items := make([]SuggestionItem, len(cands))
+	for i, c := range cands {
+		items[i] = SuggestionItem{Text: c.Text}
+	}
+	d.suggestions = items
 }
 
-// Update processes keyboard events while active, handling Tab completion and suggestion navigation.
+// Update processes keyboard events while active, handling Tab completion,
+// two-step Esc, literal Enter submission, and suggestion navigation.
 func (d DirInput) Update(msg tea.Msg) (DirInput, KeyValueSubmit, tea.Cmd) {
 	if !d.active {
 		return d, KeyValueSubmit{}, nil
@@ -242,28 +374,60 @@ func (d DirInput) Update(msg tea.Msg) (DirInput, KeyValueSubmit, tea.Cmd) {
 	}
 
 	switch km.String() {
-	case "esc", "ctrl+c":
+	case "ctrl+c":
+		d.Blur()
+		return d, KeyValueSubmit{Cancelled: true}, nil
+
+	case "esc":
+		if !d.suggestionsHidden && len(d.suggestions) > 0 {
+			d.suggestionsHidden = true
+			d.errMsg = ""
+			return d, KeyValueSubmit{}, nil
+		}
 		d.Blur()
 		return d, KeyValueSubmit{Cancelled: true}, nil
 
 	case "tab":
-		if len(d.suggestions) > 0 {
+		if !d.suggestionsHidden && len(d.suggestions) > 0 {
 			idx := min(max(d.selIdx, 0), len(d.suggestions)-1)
-			d.SetValue(d.suggestions[idx])
+			item := d.suggestions[idx]
+			if item.Blocked {
+				reason := strings.TrimSpace(SanitizeText(item.BlockReason))
+				if reason == "" {
+					reason = "suggestion is blocked"
+				}
+				d.errMsg = reason
+				return d, KeyValueSubmit{}, nil
+			}
+			d.SetValue(item.Text)
 			d.errMsg = ""
 		}
 		return d, KeyValueSubmit{}, nil
 
 	case "down", "ctrl+n":
 		if len(d.suggestions) > 0 {
-			d.selIdx = (d.selIdx + 1) % len(d.suggestions)
+			if d.suggestionsHidden {
+				d.suggestionsHidden = false
+			} else {
+				d.selIdx = (d.selIdx + 1) % len(d.suggestions)
+			}
+			d.errMsg = ""
 		}
 		return d, KeyValueSubmit{}, nil
 
-	case "up", "ctrl+p":
+	case "up", "shift+tab":
 		if len(d.suggestions) > 0 {
-			d.selIdx = (d.selIdx - 1 + len(d.suggestions)) % len(d.suggestions)
+			if d.suggestionsHidden {
+				d.suggestionsHidden = false
+			} else {
+				d.selIdx = (d.selIdx - 1 + len(d.suggestions)) % len(d.suggestions)
+			}
+			d.errMsg = ""
 		}
+		return d, KeyValueSubmit{}, nil
+
+	case "ctrl+p":
+		// Keep ctrl+p unbound for terminal multiplexer prefix safety.
 		return d, KeyValueSubmit{}, nil
 
 	case "enter":
@@ -290,7 +454,8 @@ func (d DirInput) Update(msg tea.Msg) (DirInput, KeyValueSubmit, tea.Cmd) {
 	return d, KeyValueSubmit{}, cmd
 }
 
-// View renders the path input line, live existence/suggestion status line, and any error banner.
+// View renders the path input line, live status/suggestion line, and any
+// active block reason or error banner.
 func (d DirInput) View(width int) string {
 	if !d.active && d.errMsg == "" {
 		return ""
@@ -300,6 +465,12 @@ func (d DirInput) View(width int) string {
 	if d.active {
 		lines = append(lines, Truncate(d.input.View(), maxW))
 		lines = append(lines, d.renderStatusLine(maxW))
+		if d.errMsg == "" && !d.suggestionsHidden && len(d.suggestions) > 0 {
+			idx := min(max(d.selIdx, 0), len(d.suggestions)-1)
+			if item := d.suggestions[idx]; item.Blocked && item.BlockReason != "" {
+				lines = append(lines, Banner{Level: BannerWarn, Prefix: "!", Message: SanitizeText(item.BlockReason)}.Render(d.theme, maxW))
+			}
+		}
 	}
 	if d.errMsg != "" {
 		lines = append(lines, Banner{Level: BannerError, Prefix: "!", Message: d.errMsg}.Render(d.theme, maxW))
@@ -308,12 +479,17 @@ func (d DirInput) View(width int) string {
 }
 
 func (d DirInput) renderStatusLine(maxW int) string {
-	badge := d.theme.StatusWarn.Render("[new path]")
-	if d.dirExists {
-		badge = d.theme.StatusOK.Render("[✓ exists]")
+	badge := d.renderStatusBadge()
+
+	escAction := "Esc:cancel"
+	if !d.suggestionsHidden && len(d.suggestions) > 0 {
+		escAction = "Esc:hide"
 	}
-	exitHint := "  (" + RenderKeyHints(d.theme, "Enter:apply  Esc:cancel", max(maxW-16, 12)) + ")"
-	if len(d.suggestions) == 0 {
+	exitHint := "(" + RenderKeyHints(d.theme, "Enter:apply  "+escAction, max(maxW-16, 12)) + ")"
+	if badge != "" {
+		exitHint = "  " + exitHint
+	}
+	if d.suggestionsHidden || len(d.suggestions) == 0 {
 		return Truncate(badge+exitHint, maxW)
 	}
 
@@ -324,12 +500,58 @@ func (d DirInput) renderStatusLine(maxW int) string {
 	}
 	parts := make([]string, 0, len(d.suggestions)-start)
 	for i := start; i < len(d.suggestions); i++ {
-		if i == d.selIdx {
-			parts = append(parts, d.theme.Cursor.Render("▸ "+d.suggestions[i]))
-		} else {
-			parts = append(parts, d.theme.Muted.Render(d.suggestions[i]))
+		item := d.suggestions[i]
+		label := formatSuggestionLabel(item)
+		switch {
+		case item.Blocked && i == d.selIdx:
+			parts = append(parts, d.theme.StatusErr.Render("▸ "+label))
+		case item.Blocked:
+			parts = append(parts, d.theme.Muted.Render(label))
+		case i == d.selIdx:
+			parts = append(parts, d.theme.Cursor.Render("▸ "+label))
+		default:
+			parts = append(parts, d.theme.Muted.Render(label))
 		}
 	}
 	hint := d.theme.KeyBadge.Render("Tab:") + " " + strings.Join(parts, "  ")
 	return Truncate(badge+exitHint+"  "+hint, maxW)
+}
+
+func (d DirInput) renderStatusBadge() string {
+	if d.statusBadgeFn != nil {
+		custom := strings.TrimSpace(SanitizeText(d.statusBadgeFn(d.input.Value())))
+		if custom == "" {
+			return ""
+		}
+		lower := strings.ToLower(custom)
+		switch {
+		case strings.Contains(lower, "blocked"):
+			return d.theme.StatusErr.Render(custom)
+		case strings.Contains(lower, "exists"):
+			return d.theme.StatusOK.Render(custom)
+		case strings.Contains(lower, "new path"):
+			return d.theme.StatusWarn.Render(custom)
+		default:
+			return d.theme.StatusInfo.Render(custom)
+		}
+	}
+	if d.suggestionSrc != nil {
+		return ""
+	}
+	if d.dirExists {
+		return d.theme.StatusOK.Render("[✓ exists]")
+	}
+	return d.theme.StatusWarn.Render("[new path]")
+}
+
+func formatSuggestionLabel(item SuggestionItem) string {
+	label := SanitizeText(item.Text)
+	badge := strings.TrimSpace(SanitizeText(item.Badge))
+	if badge != "" {
+		label += " [" + badge + "]"
+	}
+	if item.Blocked && !strings.Contains(strings.ToLower(badge), "blocked") {
+		label += " [blocked]"
+	}
+	return label
 }

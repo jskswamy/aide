@@ -6,7 +6,6 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
-	"charm.land/huh/v2"
 	"github.com/charmbracelet/colorprofile"
 
 	"github.com/jskswamy/aide/internal/tui"
@@ -79,19 +78,6 @@ func TestNoColorStripsAllSGRColors(t *testing.T) {
 		th.ApplyViewportStyles(&vp)
 		vp.SetContent("hello")
 		assertNoSGRColors(t, "NO_COLOR="+val+" viewport", vp.View())
-
-		var selected string
-		form := huh.NewForm(
-			huh.NewGroup(
-				huh.NewInput().Title("Name").Placeholder("alice"),
-				huh.NewSelect[string]().
-					Title("Mode").
-					Options(huh.NewOption("Outbound", "outbound"), huh.NewOption("Offline", "none")).
-					Value(&selected),
-			),
-		).WithTheme(tui.NewAideHuhTheme(th)).WithWidth(60)
-		_ = form.Init()
-		assertNoSGRColors(t, "NO_COLOR="+val+" huh.Form", form.View())
 
 		th.ApplyListStyles(nil)
 		th.ApplyTextInputStyles(nil)

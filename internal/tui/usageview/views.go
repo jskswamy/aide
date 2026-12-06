@@ -149,11 +149,14 @@ func shortError(s string) string {
 
 func (m Model) renderViewPills(maxW int) string {
 	names := []string{"Overview", "Trends", "Breakdown", "Sessions"}
-	if m.cfg.Mode == ModeStandalone {
+	if m.cfg.Mode == ModeStandalone && !m.cfg.SubTabBracketsOnly {
 		names = []string{"1 Overview", "2 Trends", "3 Breakdown", "4 Sessions"}
 	}
 	hints := []string{"(h/l or click)"}
-	if m.cfg.Mode == ModeStandalone {
+	switch {
+	case m.cfg.SubTabBracketsOnly:
+		hints = []string{"([/] or click)"}
+	case m.cfg.Mode == ModeStandalone:
 		hints = []string{"(1-4 / h/l / click)"}
 	}
 	return tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
@@ -198,7 +201,11 @@ func (m Model) renderScopePills(maxW int) string {
 
 	prefix := m.theme.Muted.Render("Scope: ")
 	allPill, pills := buildPills(true)
-	hint := " " + m.theme.Muted.Render("(p / click)")
+	hintText := "(p / click)"
+	if m.cfg.DisableProfileSwitch {
+		hintText = "(click All Profiles)"
+	}
+	hint := " " + m.theme.Muted.Render(hintText)
 	line := prefix + strings.Join(pills, " ") + hint
 	if lipgloss.Width(line) <= maxW {
 		return line
@@ -219,19 +226,29 @@ func (m Model) renderScopePills(maxW int) string {
 
 func (m Model) renderFooter(maxW, offset, vpH, totalLines int) string {
 	var parts []string
-	if m.cfg.Mode == ModeStandalone {
+	switch {
+	case m.cfg.SubTabBracketsOnly:
+		parts = append(parts, "[/]:view")
+	case m.cfg.Mode == ModeStandalone:
 		parts = append(parts, "1-4:view")
-	} else {
+	default:
 		parts = append(parts, "h/l:view")
 	}
-	parts = append(parts, "p:scope", "r:refresh")
+	if !m.cfg.DisableProfileSwitch {
+		parts = append(parts, "p:scope")
+	}
+	parts = append(parts, "r:refresh")
 	switch m.view {
 	case ViewOverview:
 		if m.cfg.OnSetupPi != nil {
 			parts = append(parts, "s:Pi")
 		}
 	case ViewTrends:
-		parts = append(parts, "d/w/m", "$:metric")
+		granHint := "d/w/m"
+		if m.cfg.SubTabBracketsOnly {
+			granHint = "d/W/m"
+		}
+		parts = append(parts, granHint, "$:metric")
 	case ViewBreakdown:
 		if m.scope.Kind == usage.ScopeAll {
 			parts = append(parts, "a/m/c:mode")
@@ -273,12 +290,22 @@ func (m Model) renderFooter(maxW, offset, vpH, totalLines int) string {
 }
 
 func (m Model) renderHelp(maxW int) []string {
+	viewHint := "  h / l / [ / ] / ← / →   Switch view (Overview, Trends, Breakdown, Sessions)"
+	granHint := "  d / w / m                Trends: Daily / Weekly / Monthly"
+	if m.cfg.SubTabBracketsOnly {
+		viewHint = "  [ / ]                    Switch view (Overview, Trends, Breakdown, Sessions)"
+		granHint = "  d / W / m                Trends: Daily / Weekly / Monthly"
+	}
+	scopeHint := "  p / click                Cycle scope (All Profiles + configured profiles)"
+	if m.cfg.DisableProfileSwitch {
+		scopeHint = "  click All Profiles       Toggle All Profiles vs active profile"
+	}
 	rows := []string{
 		m.theme.Title.Render("Usage Dashboard Shortcuts"),
-		"  h / l / [ / ] / ← / →   Switch view (Overview, Trends, Breakdown, Sessions)",
-		"  p / click                Cycle scope (All Profiles + configured profiles)",
+		viewHint,
+		scopeHint,
 		"  r                        Force refresh active scope (or all on By Profile)",
-		"  d / w / m                Trends: Daily / Weekly / Monthly",
+		granHint,
 		"  $ / t                    Trends: Toggle Cost (USD) vs Tokens",
 		"  a / m / c                Breakdown: By Agent / By Model / By Profile",
 		"  o / / / Enter            Sessions: Sort / Filter / Expand model detail",
@@ -500,8 +527,12 @@ func (m Model) renderTrends(rep usage.Report, maxW int) []string {
 	if m.metricTokens {
 		metricLabel = "Tokens"
 	}
+	granKeys := "d:daily w:weekly m:monthly"
+	if m.cfg.SubTabBracketsOnly {
+		granKeys = "d:daily W:weekly m:monthly"
+	}
 	lines := []string{
-		m.theme.Title.Render(tui.Truncate(fmt.Sprintf("Trends: %s · %s  (d:daily w:weekly m:monthly $:toggle metric)", granLabel, metricLabel), maxW)),
+		m.theme.Title.Render(tui.Truncate(fmt.Sprintf("Trends: %s · %s  (%s $:toggle metric)", granLabel, metricLabel, granKeys), maxW)),
 	}
 
 	var (

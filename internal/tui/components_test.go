@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/tui"
@@ -687,4 +688,180 @@ func stripANSI(s string) string {
 		i++
 	}
 	return b.String()
+}
+
+func TestWrapTextNarrowWidths(t *testing.T) {
+	t.Parallel()
+	input := "network: none (was outbound) /Users/example/very/long/path"
+	for _, w := range []int{80, 40, 18, 4, 1} {
+		lines := tui.WrapText(input, w)
+		if len(lines) == 0 {
+			t.Fatalf("WrapText(..., %d) returned empty slice", w)
+		}
+		for i, line := range lines {
+			if got := lipgloss.Width(line); got > w {
+				t.Fatalf("WrapText(..., %d) line %d width = %d > %d: %q", w, i, got, w, line)
+			}
+		}
+		joined := strings.Join(lines, "")
+		for _, tok := range []string{"network:", "none", "(was", "outbound)", "/Users/example/very/long/path"} {
+			if !strings.Contains(joined, tok) {
+				t.Fatalf("WrapText(..., %d) lost token %q in %q", w, tok, joined)
+			}
+		}
+	}
+	if lines := tui.WrapText("abc", 0); len(lines) != 3 {
+		t.Fatalf("WrapText(\"abc\", 0) = %q, want 3 single-char lines", lines)
+	}
+}
+
+func TestDiffViewWrapAtNarrowViewports(t *testing.T) {
+	t.Parallel()
+	noColor := false
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	diffLines := []tui.DiffLine{
+		{Kind: tui.DiffAdded, Section: "caps", Label: "k8s"},
+		{Kind: tui.DiffModified, Section: "network", Label: "none", Detail: "was outbound"},
+		{Kind: tui.DiffWarning, Section: "harness", Label: "codex", Detail: "starts fresh conversation"},
+	}
+
+	for _, tc := range []struct {
+		width  int
+		height int
+	}{
+		{80, 24},
+		{40, 12},
+		{18, 8},
+	} {
+		dv := tui.NewDiffView(th, diffLines)
+		dv.Wrap = true
+		dv.SetSize(tc.width, tc.height)
+		out := dv.View()
+		lines := strings.Split(out, "\n")
+		if len(lines) > tc.height {
+			t.Fatalf("DiffView %dx%d rendered %d lines > %d", tc.width, tc.height, len(lines), tc.height)
+		}
+		for i, line := range lines {
+			if got := lipgloss.Width(line); got > tc.width {
+				t.Fatalf("DiffView %dx%d line %d width = %d > %d: %q", tc.width, tc.height, i, got, tc.width, line)
+			}
+		}
+
+		// Verify all content is preserved when given enough height to display all wrapped lines.
+		dvFull := tui.NewDiffView(th, diffLines)
+		dvFull.Wrap = true
+		dvFull.SetSize(tc.width, 40)
+		fullOut := stripANSI(dvFull.View())
+		for i, line := range strings.Split(fullOut, "\n") {
+			if got := lipgloss.Width(line); got > tc.width {
+				t.Fatalf("DiffView full %d line %d width = %d > %d: %q", tc.width, i, got, tc.width, line)
+			}
+		}
+		collapsed := strings.Join(strings.Fields(fullOut), " ")
+		for _, want := range []string{"+ caps: k8s", "~ network: none (was outbound)", "! harness: codex (starts fresh conversation)"} {
+			if !strings.Contains(collapsed, want) {
+				t.Fatalf("DiffView Wrap=true width=%d missing %q in %q", tc.width, want, collapsed)
+			}
+		}
+	}
+
+	// Empty DiffView with Wrap=true at narrow width 18 must also stay within 18 cols.
+	dvEmpty := tui.NewDiffView(th, nil)
+	dvEmpty.Wrap = true
+	dvEmpty.SetSize(18, 8)
+	for i, line := range strings.Split(dvEmpty.View(), "\n") {
+		if got := lipgloss.Width(line); got > 18 {
+			t.Fatalf("empty DiffView width=18 line %d width = %d > 18: %q", i, got, line)
+		}
+	}
+
+	// Default Wrap=false preserves single-line truncation behavior.
+	dvDefault := tui.NewDiffView(th, []tui.DiffLine{
+		{Kind: tui.DiffWarning, Section: "harness", Label: "codex", Detail: "starts fresh conversation"},
+	})
+	dvDefault.SetSize(24, 4)
+	if !strings.Contains(stripANSI(dvDefault.View()), "...") {
+		t.Fatalf("default Wrap=false DiffView should truncate long lines: %q", dvDefault.View())
+	}
+}
+
+func TestKeyValueInputFocusSecret(t *testing.T) {
+	t.Parallel()
+	th := tui.NewTheme()
+	kv := tui.NewKeyValueInput(th)
+	kv.SetWidth(40)
+
+	typeText := func(s string) {
+		for _, r := range s {
+			kv, _, _ = kv.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
+	}
+
+	// 1. FocusSecret masks rendered text and submit returns value + resets EchoMode + wipes value.
+	kv.FocusSecret("API Key: ", "sk-...")
+	if kv.EchoMode() != textinput.EchoPassword {
+		t.Fatalf("EchoMode after FocusSecret = %v, want EchoPassword", kv.EchoMode())
+	}
+	typeText("sk-secret-token")
+	view := stripANSI(kv.View(40))
+	if strings.Contains(view, "sk-secret-token") {
+		t.Fatalf("FocusSecret view leaked raw secret: %q", view)
+	}
+	if !strings.Contains(view, "•") {
+		t.Fatalf("FocusSecret view missing mask character '•': %q", view)
+	}
+
+	var sub tui.KeyValueSubmit
+	kv, sub, _ = kv.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !sub.Submitted || sub.Value != "sk-secret-token" {
+		t.Fatalf("FocusSecret submit = %+v, want Submitted=true Value=sk-secret-token", sub)
+	}
+	if kv.Focused() || kv.EchoMode() != textinput.EchoNormal || kv.Value() != "" {
+		t.Fatalf("after submit: focused=%v echo=%v val=%q, want false/EchoNormal/empty", kv.Focused(), kv.EchoMode(), kv.Value())
+	}
+
+	// 2. Cancel (Esc) resets EchoMode and wipes buffered value.
+	kv.FocusSecret("API Key: ", "sk-...")
+	typeText("do-not-keep")
+	kv, sub, _ = kv.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !sub.Cancelled {
+		t.Fatalf("expected Cancelled=true on Esc, got %+v", sub)
+	}
+	if kv.Focused() || kv.EchoMode() != textinput.EchoNormal || kv.Value() != "" {
+		t.Fatalf("after cancel: focused=%v echo=%v val=%q, want false/EchoNormal/empty", kv.Focused(), kv.EchoMode(), kv.Value())
+	}
+
+	// 3. Blur resets EchoMode and wipes buffered value.
+	kv.FocusSecret("API Key: ", "sk-...")
+	typeText("blurred-secret")
+	kv.Blur()
+	if kv.Focused() || kv.EchoMode() != textinput.EchoNormal || kv.Value() != "" {
+		t.Fatalf("after Blur: focused=%v echo=%v val=%q, want false/EchoNormal/empty", kv.Focused(), kv.EchoMode(), kv.Value())
+	}
+
+	// 4. FocusSingle after FocusSecret resets EchoMode and renders unmasked.
+	kv.FocusSecret("API Key: ", "sk-...")
+	typeText("leaked")
+	kv.FocusSingle("Plain: ", "abc")
+	if kv.EchoMode() != textinput.EchoNormal || kv.Value() != "" {
+		t.Fatalf("after FocusSingle: echo=%v val=%q, want EchoNormal/empty", kv.EchoMode(), kv.Value())
+	}
+	typeText("visible-val")
+	if v := stripANSI(kv.View(40)); !strings.Contains(v, "visible-val") {
+		t.Fatalf("FocusSingle view should render unmasked text, got: %q", v)
+	}
+
+	// 5. FocusPair after FocusSecret resets EchoMode and renders value unmasked.
+	kv.FocusSecret("API Key: ", "sk-...")
+	typeText("leaked")
+	kv.FocusPair("Key: ", "K", "Val: ", "V")
+	if kv.EchoMode() != textinput.EchoNormal || kv.Value() != "" {
+		t.Fatalf("after FocusPair: echo=%v val=%q, want EchoNormal/empty", kv.EchoMode(), kv.Value())
+	}
+	kv, _, _ = kv.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	typeText("plain-pair-val")
+	if v := stripANSI(kv.View(40)); !strings.Contains(v, "plain-pair-val") {
+		t.Fatalf("FocusPair view should render unmasked value, got: %q", v)
+	}
 }

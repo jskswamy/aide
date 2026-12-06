@@ -1,8 +1,10 @@
 package tui_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +39,21 @@ func typeRunes(kv tui.KeyValueInput, s string) tui.KeyValueInput {
 		kv, _, _ = kv.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
 	return kv
+}
+
+func typeDirRunes(d tui.DirInput, s string) tui.DirInput {
+	for _, r := range s {
+		d, _, _ = d.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	return d
+}
+
+type staticSuggestSource struct {
+	fn func(query string) []tui.SuggestionItem
+}
+
+func (s staticSuggestSource) Suggest(query string) []tui.SuggestionItem {
+	return s.fn(query)
 }
 
 func TestSuggestDirectories_HomeRelativeAbsoluteAndHidden(t *testing.T) {
@@ -91,6 +108,71 @@ func TestSuggestDirectories_HomeRelativeAbsoluteAndHidden(t *testing.T) {
 	}
 }
 
+func TestSuggestPathEntries_IncludeFilesBoundedAndBrokenSymlinks(t *testing.T) {
+	t.Parallel()
+	homeDir, cwd := setupDirTree(t)
+
+	// Broken symlink should be ignored gracefully without error/panic.
+	if err := os.Symlink("/nonexistent/target", filepath.Join(cwd, "broken-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	// includeFiles=false excludes readme.txt and broken-link.
+	cands, exists := tui.SuggestPathEntries("~/work/r", homeDir, cwd, 10, false)
+	if exists {
+		t.Fatal("expected ~/work/r not to exist")
+	}
+	if len(cands) != 2 || cands[0].Text != "~/work/repo/" || cands[1].Text != "~/work/review/" {
+		t.Fatalf("includeFiles=false got %+v", cands)
+	}
+
+	// includeFiles=true includes readme.txt without trailing slash and marks exists=true for it.
+	cands, _ = tui.SuggestPathEntries("~/work/r", homeDir, cwd, 10, true)
+	wantWithFile := []tui.PathCandidate{
+		{Text: "~/work/readme.txt", IsDir: false},
+		{Text: "~/work/repo/", IsDir: true},
+		{Text: "~/work/review/", IsDir: true},
+	}
+	if !slices.Equal(cands, wantWithFile) {
+		t.Fatalf("includeFiles=true got %+v, want %+v", cands, wantWithFile)
+	}
+	_, fileExists := tui.SuggestPathEntries("~/work/readme.txt", homeDir, cwd, 10, true)
+	if !fileExists {
+		t.Fatal("expected exists=true for regular file when includeFiles=true")
+	}
+
+	// Unreadable directory fails gracefully without crashing.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		lockedDir := filepath.Join(homeDir, "locked")
+		if err := os.MkdirAll(filepath.Join(lockedDir, "secret"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(lockedDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(lockedDir, 0o755) })
+		lockedSugs, _ := tui.SuggestDirectories("~/locked/", homeDir, cwd, 10)
+		if len(lockedSugs) != 0 {
+			t.Fatalf("expected 0 suggestions for unreadable dir, got %v", lockedSugs)
+		}
+	}
+
+	// Bounded File.ReadDir(256) cap: directory with 300 entries yields at most 256.
+	hugeDir := filepath.Join(homeDir, "huge")
+	if err := os.MkdirAll(hugeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 300 {
+		if err := os.Mkdir(filepath.Join(hugeDir, fmt.Sprintf("d-%03d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bounded, _ := tui.SuggestDirectories("~/huge/", homeDir, cwd, 300)
+	if len(bounded) > 256 {
+		t.Fatalf("SuggestDirectories returned %d entries, expected <= 256 cap", len(bounded))
+	}
+}
+
 func TestKeyValueInputFocusPath_TabCompleteCycleAndStatus(t *testing.T) {
 	t.Parallel()
 	homeDir, cwd := setupDirTree(t)
@@ -105,18 +187,23 @@ func TestKeyValueInputFocusPath_TabCompleteCycleAndStatus(t *testing.T) {
 	if kv.DirExists() {
 		t.Fatal("expected DirExists=false for partial ~/work/re")
 	}
-	if view := stripANSI(kv.View(80)); !strings.Contains(view, "[new path]") || !strings.Contains(view, "~/work/repo/") || !strings.Contains(view, "(Enter:apply  Esc:cancel)") {
+	if view := stripANSI(kv.View(80)); !strings.Contains(view, "[new path]") || !strings.Contains(view, "~/work/repo/") || !strings.Contains(view, "(Enter:apply  Esc:hide)") {
 		t.Fatalf("unexpected FocusPath partial view:\n%s", view)
 	}
 
-	// Cycle Down/Ctrl+N and Up/Ctrl+P across suggestions.
+	// Ctrl+P must NOT cycle (removed for multiplexer safety).
 	kv, _, _ = kv.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if kv.SelectedIndex() != 1 {
 		t.Fatalf("SelectedIndex after Down = %d, want 1", kv.SelectedIndex())
 	}
 	kv, _, _ = kv.Update(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
+	if kv.SelectedIndex() != 1 {
+		t.Fatalf("SelectedIndex after Ctrl+P = %d, want 1 (Ctrl+P must be unbound)", kv.SelectedIndex())
+	}
+	// Shift+Tab cycles backward cleanly.
+	kv, _, _ = kv.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 	if kv.SelectedIndex() != 0 {
-		t.Fatalf("SelectedIndex after Ctrl+P = %d, want 0", kv.SelectedIndex())
+		t.Fatalf("SelectedIndex after Shift+Tab = %d, want 0", kv.SelectedIndex())
 	}
 
 	// Tab completes ~/work/repo/ and immediately recalculates subdirectories.
@@ -146,11 +233,145 @@ func TestKeyValueInputFocusPath_TabCompleteCycleAndStatus(t *testing.T) {
 		t.Fatalf("unexpected submit result: %+v", sub)
 	}
 
-	// Ctrl+C cancels DirInput cleanly.
+	// Ctrl+C cancels DirInput cleanly even when suggestions are visible.
 	kv.FocusPath("Read path: ", "~/dir", homeDir, cwd)
 	kv, sub, _ = kv.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if !sub.Cancelled || kv.Focused() {
 		t.Fatalf("DirInput Ctrl+C: sub=%+v focused=%v, want Cancelled=true focused=false", sub, kv.Focused())
+	}
+}
+
+func TestDirInput_TwoStepEscAndLiteralGlobEnter(t *testing.T) {
+	t.Parallel()
+	homeDir, cwd := setupDirTree(t)
+	noColor := true
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	d := tui.NewDirInput(th, homeDir, cwd)
+	d.SetWidth(80)
+	d.Focus("Path: ", "~/dir")
+	d = typeDirRunes(d, "~/work/re")
+	if !d.SuggestionsVisible() || len(d.Suggestions()) != 2 {
+		t.Fatalf("expected visible suggestions, got visible=%v sugs=%v", d.SuggestionsVisible(), d.Suggestions())
+	}
+
+	// First Esc hides suggestion list without losing input focus.
+	d, sub, _ := d.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if sub.Cancelled || !d.Focused() || d.SuggestionsVisible() {
+		t.Fatalf("1st Esc: sub=%+v focused=%v visible=%v, want not cancelled, focused, hidden", sub, d.Focused(), d.SuggestionsVisible())
+	}
+	if d.Value() != "~/work/re" {
+		t.Fatalf("1st Esc altered input value to %q", d.Value())
+	}
+	// Tab while suggestions are hidden must not complete a hidden item.
+	d, _, _ = d.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if d.Value() != "~/work/re" {
+		t.Fatalf("Tab while hidden altered value to %q", d.Value())
+	}
+	if view := stripANSI(d.View(80)); !strings.Contains(view, "Esc:cancel") || strings.Contains(view, "~/work/repo/") {
+		t.Fatalf("expected hidden suggestions and Esc:cancel hint, got:\n%s", view)
+	}
+
+	// Second Esc cancels input completely.
+	d, sub, _ = d.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !sub.Cancelled || d.Focused() {
+		t.Fatalf("2nd Esc: sub=%+v focused=%v, want Cancelled=true focused=false", sub, d.Focused())
+	}
+
+	// Enter always submits literal glob patterns like ~/work/** even if source returns items.
+	d.SetSuggestionSource(staticSuggestSource{fn: func(_ string) []tui.SuggestionItem {
+		return []tui.SuggestionItem{{Text: "~/work/repo/"}}
+	}})
+	d.Focus("Path: ", "~/dir")
+	d = typeDirRunes(d, "~/work/**")
+	d, sub, _ = d.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !sub.Submitted || sub.Value != "~/work/**" {
+		t.Fatalf("Enter should submit literal ~/work/**, got %+v", sub)
+	}
+
+	// IncludeFiles=true lists regular files in DirInput.
+	d = tui.NewDirInput(th, homeDir, cwd)
+	d.IncludeFiles = true
+	d.SetWidth(80)
+	d.Focus("Path: ", "~/file")
+	d = typeDirRunes(d, "~/work/read")
+	if !slices.Equal(d.Suggestions(), []string{"~/work/readme.txt"}) {
+		t.Fatalf("IncludeFiles=true suggestions = %v, want [~/work/readme.txt]", d.Suggestions())
+	}
+}
+
+func TestDirInput_SuggestionSourceBlockedTabAndStatusBadge(t *testing.T) {
+	t.Parallel()
+	noColor := true
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	d := tui.NewDirInput(th, "/home/u", "/home/u")
+	d.SetWidth(100)
+	d.SetSuggestionSource(staticSuggestSource{fn: func(query string) []tui.SuggestionItem {
+		all := []tui.SuggestionItem{
+			{Text: "ANTHROPIC_API_KEY", Badge: "secret key", Blocked: true, BlockReason: "pinned provider credential"},
+			{Text: "AWS_REGION", Badge: "cloud"},
+			{Text: "BAD\x1b_VAR", Badge: "tag\nline"},
+		}
+		if query == "" {
+			return all
+		}
+		var out []tui.SuggestionItem
+		for _, it := range all {
+			if strings.HasPrefix(it.Text, query) {
+				out = append(out, it)
+			}
+		}
+		return out
+	}})
+	d.Focus("Env var: ", "AWS_*")
+
+	// Non-filesystem SuggestionSource hides [new path]/[✓ exists] by default.
+	rawView := d.View(140)
+	v := stripANSI(rawView)
+	if strings.Contains(v, "[new path]") || strings.Contains(v, "[✓ exists]") {
+		t.Fatalf("expected [new path]/[✓ exists] hidden for SuggestionSource, got:\n%s", v)
+	}
+	if !strings.Contains(v, "ANTHROPIC_API_KEY [secret key] [blocked]") || !strings.Contains(v, "pinned provider credential") {
+		t.Fatalf("expected blocked item badge and reason in view:\n%s", v)
+	}
+	if !strings.Contains(v, "BAD_VAR [tagline]") {
+		t.Fatalf("expected SanitizeText to strip ESC/control chars from BAD_VAR, got:\n%s", v)
+	}
+
+	// Tab on blocked suggestion refuses completion and sets inline error.
+	d, _, _ = d.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if d.Value() != "" {
+		t.Fatalf("Tab completed blocked item into value %q", d.Value())
+	}
+	if d.Error() != "pinned provider credential" {
+		t.Fatalf("Error() = %q, want %q", d.Error(), "pinned provider credential")
+	}
+
+	// Cycling down selects AWS_REGION (non-blocked) and clears Tab error; Tab completes it.
+	d, _, _ = d.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if d.Error() != "" {
+		t.Fatalf("expected Error cleared on navigation, got %q", d.Error())
+	}
+	d, _, _ = d.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if d.Value() != "AWS_REGION" {
+		t.Fatalf("Value after Tab on non-blocked item = %q, want AWS_REGION", d.Value())
+	}
+
+	// Custom status badge function renders sanitized custom badge (stripping ESC/newlines).
+	d.SetStatusBadgeFunc(func(val string) string {
+		return "[env\x1b:\n" + val + "]"
+	})
+	v2 := stripANSI(d.View(100))
+	if !strings.Contains(v2, "[env:"+d.Value()+"]") {
+		t.Fatalf("unexpected custom status badge view:\n%s", v2)
+	}
+
+	// Enter submits literal glob pattern AWS_*.
+	d.SetValue("AWS_*")
+	_, sub, _ := d.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !sub.Submitted || sub.Value != "AWS_*" {
+		t.Fatalf("Enter should submit literal AWS_*, got %+v", sub)
 	}
 }
 
@@ -212,28 +433,5 @@ func TestFilterListVimTopBottomAndHalfPage(t *testing.T) {
 	fl, _, _ = fl.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
 	if fl.Cursor() != 0 {
 		t.Fatalf("Cursor after Ctrl+U = %d, want 0", fl.Cursor())
-	}
-}
-
-func TestNewAideHuhKeyMapAndTheme(t *testing.T) {
-	t.Parallel()
-	km := tui.NewAideHuhKeyMap()
-	if !slices.Contains(km.Quit.Keys(), "esc") {
-		t.Fatalf("expected esc in Quit keys, got %v", km.Quit.Keys())
-	}
-	if !slices.Contains(km.Select.Filter.Keys(), "/") || !slices.Contains(km.Select.Down.Keys(), "j") {
-		t.Fatalf("Select missing / or j bindings: filter=%v down=%v", km.Select.Filter.Keys(), km.Select.Down.Keys())
-	}
-	if !slices.Contains(km.MultiSelect.Toggle.Keys(), "space") || !slices.Contains(km.MultiSelect.Up.Keys(), "k") {
-		t.Fatalf("MultiSelect missing space or k bindings: toggle=%v up=%v", km.MultiSelect.Toggle.Keys(), km.MultiSelect.Up.Keys())
-	}
-
-	noColor := true
-	if th := tui.NewAideHuhTheme(tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})); th == nil {
-		t.Fatal("NewAideHuhTheme(NoColor) returned nil")
-	}
-	color := false
-	if th := tui.NewAideHuhTheme(tui.NewTheme(tui.ThemeOptions{NoColor: &color})); th == nil {
-		t.Fatal("NewAideHuhTheme(color) returned nil")
 	}
 }

@@ -944,7 +944,7 @@ func (fl FilterList) badgeStyle(badge string, locked bool) lipgloss.Style {
 	switch {
 	case locked || strings.Contains(low, "locked") || low == "builtin" || low == "baseline":
 		return fl.theme.Muted
-	case strings.Contains(low, "staged -") || strings.Contains(low, "deny") || strings.Contains(low, "untrusted") || strings.Contains(low, "error") || low == "unset":
+	case strings.Contains(low, "staged -") || strings.Contains(low, "deny") || strings.Contains(low, "untrusted") || strings.Contains(low, "error") || strings.Contains(low, "high access") || low == "unset":
 		return fl.theme.StatusErr
 	case strings.Contains(low, "staged") || strings.Contains(low, "override") || strings.Contains(low, "write") || strings.Contains(low, "writable") || low == "rw" || strings.Contains(low, "warn") || low == "env":
 		return fl.theme.StatusWarn
@@ -1155,6 +1155,24 @@ func (kv *KeyValueInput) FocusSingle(prompt, placeholder string) tea.Cmd {
 	kv.active = true
 	kv.errMsg = ""
 	kv.dir.Blur()
+	kv.valIn.EchoMode = textinput.EchoNormal
+	kv.valIn.Prompt = prompt
+	kv.valIn.Placeholder = placeholder
+	kv.valIn.SetValue("")
+	kv.keyIn.Blur()
+	return kv.valIn.Focus()
+}
+
+// FocusSecret activates single-line masked input mode (value returned in KeyValueSubmit.Value).
+func (kv *KeyValueInput) FocusSecret(prompt, placeholder string) tea.Cmd {
+	kv.dual = false
+	kv.pathMode = false
+	kv.focusKey = false
+	kv.active = true
+	kv.errMsg = ""
+	kv.dir.Blur()
+	kv.valIn.EchoMode = textinput.EchoPassword
+	kv.valIn.EchoCharacter = '•'
 	kv.valIn.Prompt = prompt
 	kv.valIn.Placeholder = placeholder
 	kv.valIn.SetValue("")
@@ -1170,6 +1188,8 @@ func (kv *KeyValueInput) FocusPath(prompt, placeholder, homeDir, cwd string) tea
 	kv.active = true
 	kv.errMsg = ""
 	kv.keyIn.Blur()
+	kv.valIn.EchoMode = textinput.EchoNormal
+	kv.valIn.SetValue("")
 	kv.valIn.Blur()
 	kv.dir = NewDirInput(kv.theme, homeDir, cwd)
 	if kv.width > 0 {
@@ -1189,6 +1209,7 @@ func (kv *KeyValueInput) FocusPair(keyPrompt, keyPlaceholder, valPrompt, valPlac
 	kv.keyIn.Prompt = keyPrompt
 	kv.keyIn.Placeholder = keyPlaceholder
 	kv.keyIn.SetValue("")
+	kv.valIn.EchoMode = textinput.EchoNormal
 	kv.valIn.Prompt = valPrompt
 	kv.valIn.Placeholder = valPlaceholder
 	kv.valIn.SetValue("")
@@ -1215,8 +1236,15 @@ func (kv *KeyValueInput) Blur() {
 	kv.pathMode = false
 	kv.errMsg = ""
 	kv.keyIn.Blur()
+	kv.valIn.EchoMode = textinput.EchoNormal
+	kv.valIn.SetValue("")
 	kv.valIn.Blur()
 	kv.dir.Blur()
+}
+
+// EchoMode returns the value field's current echo mode.
+func (kv KeyValueInput) EchoMode() textinput.EchoMode {
+	return kv.valIn.EchoMode
 }
 
 // Value returns the active primary value (or dir input value in path mode).
@@ -1413,11 +1441,13 @@ type DiffLine struct {
 
 // DiffView renders DiffLines with optional viewport scrolling.
 type DiffView struct {
-	theme    Theme
-	lines    []DiffLine
-	viewport viewport.Model
-	width    int
-	height   int
+	theme      Theme
+	lines      []DiffLine
+	viewport   viewport.Model
+	width      int
+	height     int
+	Wrap       bool
+	syncedWrap bool
 }
 
 // NewDiffView creates a DiffView initialized with lines.
@@ -1451,7 +1481,7 @@ func (dv *DiffView) SetLines(lines []DiffLine) {
 
 // SetSize updates viewport dimensions.
 func (dv *DiffView) SetSize(width, height int) {
-	dv.width = max(width, 20)
+	dv.width = max(width, 1)
 	dv.height = max(height, 1)
 	dv.viewport.SetWidth(dv.width)
 	dv.viewport.SetHeight(dv.height)
@@ -1467,13 +1497,27 @@ func (dv DiffView) Update(msg tea.Msg) (DiffView, tea.Cmd) {
 
 // View returns the rendered diff view.
 func (dv DiffView) View() string {
+	if dv.Wrap != dv.syncedWrap {
+		dv.syncContent()
+	}
 	return dv.viewport.View()
 }
 
 func (dv *DiffView) syncContent() {
-	maxW := max(dv.width, 20)
+	dv.syncedWrap = dv.Wrap
+	maxW := max(dv.width, 1)
 	if len(dv.lines) == 0 {
-		dv.viewport.SetContent(dv.theme.DiffUnchanged.Render(Truncate("  (no pending changes)", maxW)))
+		empty := "  (no pending changes)"
+		if dv.Wrap {
+			wrapped := WrapText(empty, maxW)
+			rendered := make([]string, 0, len(wrapped))
+			for _, wl := range wrapped {
+				rendered = append(rendered, dv.theme.DiffUnchanged.Render(wl))
+			}
+			dv.viewport.SetContent(strings.Join(rendered, "\n"))
+			return
+		}
+		dv.viewport.SetContent(dv.theme.DiffUnchanged.Render(Truncate(empty, maxW)))
 		return
 	}
 	rendered := make([]string, 0, len(dv.lines))
@@ -1500,15 +1544,36 @@ func (dv *DiffView) syncContent() {
 			prefix = "  "
 			style = dv.theme.Text
 		}
-		text := prefix
+		body := ""
 		if dl.Section != "" {
-			text += dl.Section + ": "
+			body += dl.Section + ": "
 		}
-		text += dl.Label
+		body += dl.Label
 		if dl.Detail != "" {
-			text += " (" + dl.Detail + ")"
+			body += " (" + dl.Detail + ")"
 		}
-		rendered = append(rendered, style.Render(Truncate(text, maxW)))
+		if dv.Wrap {
+			if maxW >= 4 {
+				wrapped := WrapText(body, maxW-len(prefix))
+				if len(wrapped) == 0 {
+					rendered = append(rendered, style.Render(prefix))
+					continue
+				}
+				for i, wl := range wrapped {
+					p := "  "
+					if i == 0 {
+						p = prefix
+					}
+					rendered = append(rendered, style.Render(p+wl))
+				}
+			} else {
+				for _, wl := range WrapText(prefix+body, maxW) {
+					rendered = append(rendered, style.Render(wl))
+				}
+			}
+			continue
+		}
+		rendered = append(rendered, style.Render(Truncate(prefix+body, maxW)))
 	}
 	dv.viewport.SetContent(strings.Join(rendered, "\n"))
 }
@@ -1571,9 +1636,9 @@ func (b Banner) Render(theme Theme, width int) string {
 		style = theme.Text
 	}
 
-	full := prefix + " " + b.Message
+	full := prefix + " " + SanitizeText(b.Message)
 	if b.Hint != "" {
-		full += " — " + b.Hint
+		full += " — " + SanitizeText(b.Hint)
 	}
 	wrapped := WrapText(full, maxW)
 	out := make([]string, 0, len(wrapped))
@@ -1603,9 +1668,9 @@ func SanitizeText(s string) string {
 	return b.String()
 }
 
-// WrapText wraps s onto lines of at most max(width, 20) runes.
+// WrapText wraps s onto lines of at most max(width, 1) runes.
 func WrapText(s string, width int) []string {
-	maxW := max(width, 20)
+	maxW := max(width, 1)
 	if s == "" {
 		return nil
 	}

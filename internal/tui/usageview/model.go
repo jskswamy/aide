@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -87,22 +88,24 @@ type LoadProfilesFunc func(ctx context.Context, forceRefresh bool) (summaries []
 
 // Config configures New.
 type Config struct {
-	Mode                Mode
-	Theme               tui.Theme
-	StateDir            string
-	ConfigDir           string
-	HomeDir             string
-	InitialScope        usage.Scope
-	ProfileList         []string
-	RefreshInterval     time.Duration
-	ForceInitialRefresh bool
-	LoadUsage           usage.LoadUsageFunc
-	LoadProfiles        LoadProfilesFunc
-	Spawner             usage.BackgroundSpawner
-	OnSetupPi           func() error
-	Now                 func() time.Time
-	IsInFlight          func(cacheDir string) bool
-	StatSnapshot        func(cacheDir string, scope usage.Scope) (time.Time, int64, bool)
+	Mode                 Mode
+	Theme                tui.Theme
+	StateDir             string
+	ConfigDir            string
+	HomeDir              string
+	InitialScope         usage.Scope
+	ProfileList          []string
+	RefreshInterval      time.Duration
+	ForceInitialRefresh  bool
+	SubTabBracketsOnly   bool
+	DisableProfileSwitch bool
+	LoadUsage            usage.LoadUsageFunc
+	LoadProfiles         LoadProfilesFunc
+	Spawner              usage.BackgroundSpawner
+	OnSetupPi            func() error
+	Now                  func() time.Time
+	IsInFlight           func(cacheDir string) bool
+	StatSnapshot         func(cacheDir string, scope usage.Scope) (time.Time, int64, bool)
 }
 
 // RunConfig configures the standalone alt-screen runner.
@@ -182,6 +185,7 @@ type Model struct {
 	setupErr            string
 
 	scope               usage.Scope
+	lastProfile         string
 	profileList         []string
 	profileIdx          int
 	gen                 uint64
@@ -243,7 +247,9 @@ func New(cfg Config) Model {
 		scope = usage.Scope{Kind: usage.ScopeAll}
 	}
 	profIdx := 0
+	lastProfile := ""
 	if scope.Kind == usage.ScopeProfile {
+		lastProfile = scope.Profile
 		for i, p := range cfg.ProfileList {
 			if p == scope.Profile {
 				profIdx = i
@@ -262,6 +268,7 @@ func New(cfg Config) Model {
 		width:                  80,
 		height:                 24,
 		scope:                  scope,
+		lastProfile:            lastProfile,
 		profileList:            append([]string(nil), cfg.ProfileList...),
 		profileIdx:             profIdx,
 		filterInput:            fi,
@@ -433,6 +440,18 @@ func (m Model) ActiveView() ViewKind {
 	return m.view
 }
 
+// Scope returns the currently selected usage scope.
+func (m Model) Scope() usage.Scope {
+	return m.scope
+}
+
+// SetScope updates the active usage scope and schedules a snapshot load.
+func (m *Model) SetScope(s usage.Scope) tea.Cmd {
+	next, cmd := m.setScope(s)
+	*m = next
+	return cmd
+}
+
 // SetTheme updates the theme applied to usageview and its viewport.
 func (m *Model) SetTheme(theme tui.Theme) {
 	m.theme = theme
@@ -478,6 +497,9 @@ func (m *Model) SyncProfiles(profiles []string, refreshInterval time.Duration) {
 	}
 	if m.profileIdx >= len(m.profileList) {
 		m.profileIdx = 0
+	}
+	if m.lastProfile != "" && len(m.profileList) > 0 && !slices.Contains(m.profileList, m.lastProfile) {
+		m.lastProfile = ""
 	}
 }
 
@@ -769,16 +791,21 @@ func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 			return m.setView(ViewKind(idx))
 		}
 		if zone.Get(m.zonePrefix + "scope-all").InBounds(mm) {
+			if m.cfg.DisableProfileSwitch && m.scope.Kind == usage.ScopeAll && m.lastProfile != "" {
+				return m.setScope(usage.Scope{Kind: usage.ScopeProfile, Profile: m.lastProfile})
+			}
 			return m.setScope(usage.Scope{Kind: usage.ScopeAll})
 		}
-		if zone.Get(m.zonePrefix + "scope-cycle").InBounds(mm) {
-			m.cycleScope()
-			return m, m.reloadScope(false)
-		}
-		for i, p := range m.profileList {
-			if zone.Get(m.zonePrefix + "scope-" + strconv.Itoa(i)).InBounds(mm) {
-				m.profileIdx = i
-				return m.setScope(usage.Scope{Kind: usage.ScopeProfile, Profile: p})
+		if !m.cfg.DisableProfileSwitch {
+			if zone.Get(m.zonePrefix + "scope-cycle").InBounds(mm) {
+				m.cycleScope()
+				return m, m.reloadScope(false)
+			}
+			for i, p := range m.profileList {
+				if zone.Get(m.zonePrefix + "scope-" + strconv.Itoa(i)).InBounds(mm) {
+					m.profileIdx = i
+					return m.setScope(usage.Scope{Kind: usage.ScopeProfile, Profile: p})
+				}
 			}
 		}
 	}
@@ -846,10 +873,18 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 		if m.cfg.Mode == ModeStandalone {
 			return m, tea.Quit
 		}
-	case "left", "h", "[":
+	case "[":
 		return m.setView((m.view + 3) % 4)
-	case "right", "l", "]":
+	case "]":
 		return m.setView((m.view + 1) % 4)
+	case "left", "h":
+		if !m.cfg.SubTabBracketsOnly {
+			return m.setView((m.view + 3) % 4)
+		}
+	case "right", "l":
+		if !m.cfg.SubTabBracketsOnly {
+			return m.setView((m.view + 1) % 4)
+		}
 	case "up", "k":
 		return m.moveCursor(-1), nil
 	case "down", "j":
@@ -888,8 +923,11 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 			return m.setView(ViewSessions)
 		}
 	case "p":
-		m.cycleScope()
-		return m, m.reloadScope(false)
+		if !m.cfg.DisableProfileSwitch {
+			m.cycleScope()
+			return m, m.reloadScope(false)
+		}
+		return m, nil
 	case "r":
 		m.infoMsg = ""
 		m.setupErr = ""
@@ -912,7 +950,13 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 		}
 		return m, nil
 	case "w":
-		if m.view == ViewTrends {
+		if !m.cfg.SubTabBracketsOnly && m.view == ViewTrends {
+			m.granularity = GranularityWeekly
+			m.scrollOffset = 0
+		}
+		return m, nil
+	case "W":
+		if m.cfg.SubTabBracketsOnly && m.view == ViewTrends {
 			m.granularity = GranularityWeekly
 			m.scrollOffset = 0
 		}
@@ -943,7 +987,11 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 	case "c":
 		if m.view == ViewBreakdown {
 			if m.scope.Kind != usage.ScopeAll {
-				m.infoMsg = "By Profile comparison is available in All Profiles scope (press p)"
+				if m.cfg.DisableProfileSwitch {
+					m.infoMsg = "By Profile comparison is available in All Profiles scope (click All Profiles)"
+				} else {
+					m.infoMsg = "By Profile comparison is available in All Profiles scope (press p)"
+				}
 				return m, nil
 			}
 			m.breakdown = BreakdownProfile
@@ -1181,6 +1229,15 @@ func (m Model) setScope(s usage.Scope) (Model, tea.Cmd) {
 		m.resetPosition()
 	}
 	m.scope = s
+	if s.Kind == usage.ScopeProfile && s.Profile != "" {
+		m.lastProfile = s.Profile
+		for i, p := range m.profileList {
+			if p == s.Profile {
+				m.profileIdx = i
+				break
+			}
+		}
+	}
 	if s.Kind != usage.ScopeAll && m.breakdown == BreakdownProfile {
 		m.breakdown = BreakdownAgent
 	}
@@ -1205,6 +1262,9 @@ func (m *Model) cycleScope() {
 		m.scope = usage.Scope{Kind: usage.ScopeProfile, Profile: m.profileList[m.profileIdx]}
 	default:
 		m.scope = usage.Scope{Kind: usage.ScopeAll}
+	}
+	if m.scope.Kind == usage.ScopeProfile && m.scope.Profile != "" {
+		m.lastProfile = m.scope.Profile
 	}
 	if m.scope != prev {
 		m.resetPosition()

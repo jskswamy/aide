@@ -1790,7 +1790,7 @@ func TestTier3_Pair_28_F27_F28_EPERMTabQuickStageToTab1AndRestart(t *testing.T) 
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[tab2Off:]))
-		return strings.Contains(plain, "runtime") || strings.Contains(plain, "route")
+		return strings.Contains(plain, "agent & provider")
 	}) {
 		t.Fatalf("Tab 2 did not render before switching to Tab 1:\n%s", stripANSI(sess.Snapshot()))
 	}
@@ -1803,7 +1803,7 @@ func TestTier3_Pair_28_F27_F28_EPERMTabQuickStageToTab1AndRestart(t *testing.T) 
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[tab1Off:]))
-		return strings.Contains(plain, "permissions") && strings.Contains(plain, "ssh")
+		return strings.Contains(plain, "tools & folders") && strings.Contains(plain, "ssh")
 	}) {
 		t.Fatalf("Tab 1 did not reflect quick-staged ssh:\n%s", stripANSI(sess.Snapshot()))
 	}
@@ -2407,14 +2407,14 @@ func TestTier3_Pair_36_F32_F33_CtrlOModalToDashboardHandoffAndReturn(t *testing.
 		t.Fatalf("footer missing 1 staged before Ctrl+O")
 	}
 
-	_ = sess.WriteBytes([]byte{0x0F}) // Ctrl+O
+	_ = sess.WriteBytes([]byte("O"))
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return strings.Contains(plain, "profile") &&
-			(strings.Contains(plain, "capabilit") || strings.Contains(plain, "usage")) &&
-			(strings.Contains(plain, "doctor") || strings.Contains(plain, "provision") || strings.Contains(plain, "onboarding"))
+		return strings.Contains(plain, "overview") &&
+			(strings.Contains(plain, "tools & integrations") || strings.Contains(plain, "usage & cost")) &&
+			strings.Contains(plain, "health & sync")
 	}) {
-		t.Fatalf("Ctrl+O did not open 5-area standalone dashboard:\n%s", stripANSI(sess.Snapshot()))
+		t.Fatalf("O did not open standalone SPA dashboard:\n%s", stripANSI(sess.Snapshot()))
 	}
 
 	closeOff := len(sess.Snapshot())
@@ -2476,17 +2476,17 @@ func TestTier3_Pair_37_F33_F10_StandaloneConfigAndCLICoexistWithSessions(t *test
 
 	ui := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "config")
 	if !waitForCondition(10*time.Second, func() bool {
-		return strings.Contains(strings.ToLower(stripANSI(ui.Snapshot())), "profile")
+		return strings.Contains(strings.ToLower(stripANSI(ui.Snapshot())), "overview")
 	}) {
 		t.Fatalf("aide config did not render")
 	}
-	for _, k := range []string{"2", "3", "4", "5"} {
-		_ = ui.WriteBytes([]byte(k))
-	}
+	_ = ui.WriteBytes([]byte{0x1B})
+	time.Sleep(100 * time.Millisecond)
+	_ = ui.WriteBytes([]byte("k"))
 	if !waitForCondition(5*time.Second, func() bool {
 		return strings.Contains(stripANSI(ui.Snapshot()), "5.55")
 	}) {
-		t.Errorf("aide config usage area did not display ccusage 5.55")
+		t.Errorf("aide config usage route did not display ccusage 5.55")
 	}
 	_ = ui.WriteBytes([]byte("q"))
 	if code, err := ui.WaitExit(10 * time.Second); err != nil || code != 0 {

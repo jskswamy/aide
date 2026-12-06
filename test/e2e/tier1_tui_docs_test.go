@@ -52,7 +52,7 @@ func TestTier1_F27_ModalOpensWithDimmedVTBackdrop(t *testing.T) {
 	}
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := stripANSI(sess.Snapshot())
-		return strings.Contains(plain, "Permissions") || strings.Contains(plain, "Sandbox")
+		return strings.Contains(plain, "Tools & Folders") || strings.Contains(plain, "Agent & Provider")
 	}) {
 		t.Errorf("modal content did not render over backdrop:\n%s", stripANSI(sess.Snapshot()))
 	}
@@ -242,11 +242,11 @@ func TestTier1_F28_Tab1RendersCapabilitiesScopePathsGuardsAndNetwork(t *testing.
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return strings.Contains(plain, "permissions") &&
-			(strings.Contains(plain, "capabilit") || strings.Contains(plain, "scope")) &&
+		return strings.Contains(plain, "tools & folders") &&
+			(strings.Contains(plain, "caps") || strings.Contains(plain, "scope")) &&
 			strings.Contains(plain, "network")
 	}) {
-		t.Errorf("Tab 1 missing Permissions/Capabilities/Network view:\n%s", stripANSI(sess.Snapshot()))
+		t.Errorf("Tab 1 missing Tools & Folders/Caps/Network view:\n%s", stripANSI(sess.Snapshot()))
 	}
 
 	_ = sess.WriteBytes([]byte{0x1B})
@@ -449,11 +449,11 @@ gateway_choice:
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return strings.Contains(plain, "runtime") &&
+		return strings.Contains(plain, "agent & provider") &&
 			strings.Contains(plain, "gateway") &&
 			strings.Contains(plain, "gw-one")
 	}) {
-		t.Errorf("Tab 2 missing Runtime/Gateway content:\n%s", stripANSI(sess.Snapshot()))
+		t.Errorf("Tab 2 missing Agent & Provider/Gateway content:\n%s", stripANSI(sess.Snapshot()))
 	}
 
 	_ = sess.WriteBytes([]byte{0x1B})
@@ -1085,7 +1085,7 @@ func TestTier1_F32_FooterDisplaysStagedCountAcrossStageAndDiscard(t *testing.T) 
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
-		hasModal := strings.Contains(plain, "permissions") || strings.Contains(plain, "sandbox") ||
+		hasModal := strings.Contains(plain, "tools & folders") || strings.Contains(plain, "agent & provider") ||
 			strings.Contains(plain, "0 staged") || strings.Contains(plain, "staged: 0")
 		return hasModal && !strings.Contains(plain, "1 staged") && !strings.Contains(plain, "staged: 1")
 	}) {
@@ -1129,7 +1129,7 @@ func TestTier1_F32_EnterShowsDiffAndResumeCmdBeforeConfirm(t *testing.T) {
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
-		return strings.Contains(plain, "permissions") || strings.Contains(plain, "1 staged")
+		return strings.Contains(plain, "tools & folders") || strings.Contains(plain, "1 staged")
 	}) {
 		t.Fatalf("modal did not render before Enter:\n%s", stripANSI(sess.Snapshot()))
 	}
@@ -1270,14 +1270,14 @@ func TestTier1_F32_CtrlOHandsOffToStandaloneDashboard(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte{0x0F}) // Ctrl+O
+	_ = sess.WriteBytes([]byte("O"))
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return strings.Contains(plain, "profile") &&
-			(strings.Contains(plain, "doctor") || strings.Contains(plain, "provisioning") || strings.Contains(plain, "onboarding"))
+		return strings.Contains(plain, "overview") &&
+			(strings.Contains(plain, "tools & integrations") || strings.Contains(plain, "health & sync") || strings.Contains(plain, "usage & cost"))
 	}) {
-		t.Errorf("Ctrl+O did not hand off to Standalone Dashboard:\n%s", stripANSI(sess.Snapshot()))
+		t.Errorf("O did not hand off to Standalone Dashboard:\n%s", stripANSI(sess.Snapshot()))
 	}
 
 	_ = sess.WriteBytes([]byte("q"))
@@ -1300,12 +1300,12 @@ func TestTier1_F33_AideConfigOpensFiveAreaDashboardAndQuitsOnQ(t *testing.T) {
 	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "config")
 	if !waitForCondition(10*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return strings.Contains(plain, "profile") &&
-			strings.Contains(plain, "capabilit") &&
-			strings.Contains(plain, "usage") &&
-			(strings.Contains(plain, "doctor") || strings.Contains(plain, "provision"))
+		return strings.Contains(plain, "overview") &&
+			strings.Contains(plain, "tools & integrations") &&
+			strings.Contains(plain, "health & sync") &&
+			strings.Contains(plain, "usage & cost")
 	}) {
-		t.Fatalf("aide config did not render 5-area dashboard:\n%s", stripANSI(sess.Snapshot()))
+		t.Fatalf("aide config did not render SPA dashboard:\n%s", stripANSI(sess.Snapshot()))
 	}
 
 	_ = sess.WriteBytes([]byte("q"))
@@ -1324,20 +1324,20 @@ func TestTier1_F33_AideConfigNavigatesAreasWithCCUsageAndQuitsOnCtrlC(t *testing
 
 	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "config")
 	if !waitForCondition(10*time.Second, func() bool {
-		return strings.Contains(strings.ToLower(stripANSI(sess.Snapshot())), "profile")
+		return strings.Contains(strings.ToLower(stripANSI(sess.Snapshot())), "overview")
 	}) {
 		t.Fatalf("aide config did not render")
 	}
 
-	for _, key := range []string{"2", "3", "4", "5"} {
-		_ = sess.WriteBytes([]byte(key))
-		time.Sleep(150 * time.Millisecond)
-	}
+	// Esc focuses the sidebar; 'k' wraps directly from Overview to Usage & Cost.
+	_ = sess.WriteBytes([]byte{0x1B})
+	time.Sleep(100 * time.Millisecond)
+	_ = sess.WriteBytes([]byte("k"))
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := stripANSI(sess.Snapshot())
 		return strings.Contains(plain, "9.87") || strings.Contains(plain, "2500") || strings.Contains(plain, "2,500")
 	}) {
-		t.Errorf("aide config Usage area did not show ccusage spend:\n%s", stripANSI(sess.Snapshot()))
+		t.Errorf("aide config Usage & Cost route did not show ccusage spend:\n%s", stripANSI(sess.Snapshot()))
 	}
 
 	_ = sess.WriteBytes([]byte{0x03}) // Ctrl+C
@@ -1353,11 +1353,13 @@ func TestTier1_F33_AideInitUIOpensOnboardingWizard(t *testing.T) {
 	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "init", "--ui")
 	if !waitForCondition(10*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return strings.Contains(plain, "onboard") || strings.Contains(plain, "init") || strings.Contains(plain, "age")
+		return strings.Contains(plain, "first-run setup") || strings.Contains(plain, "choose your ai agent")
 	}) {
-		t.Fatalf("aide init --ui did not open onboarding wizard:\n%s", stripANSI(sess.Snapshot()))
+		t.Fatalf("aide init --ui did not open First-Run Setup modal:\n%s", stripANSI(sess.Snapshot()))
 	}
 
+	_ = sess.WriteBytes([]byte{0x1B})
+	time.Sleep(100 * time.Millisecond)
 	_ = sess.WriteBytes([]byte("q"))
 	code, err := sess.WaitExit(10 * time.Second)
 	if err != nil || code != 0 {
@@ -1374,11 +1376,13 @@ func TestTier1_F33_AideSetupOpensDashboardOnTTY(t *testing.T) {
 	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "setup")
 	if !waitForCondition(10*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return strings.Contains(plain, "profile") || strings.Contains(plain, "onboard")
+		return strings.Contains(plain, "first-run setup") || strings.Contains(plain, "overview")
 	}) {
 		t.Fatalf("aide setup did not launch dashboard on TTY:\n%s", stripANSI(sess.Snapshot()))
 	}
 
+	_ = sess.WriteBytes([]byte{0x1B})
+	time.Sleep(100 * time.Millisecond)
 	_ = sess.WriteBytes([]byte("q"))
 	code, err := sess.WaitExit(10 * time.Second)
 	if err != nil || code != 0 {

@@ -83,7 +83,14 @@ func Run(ctx context.Context, cfg Config) error {
 		}(resizeDone)
 	}
 
-	_, err := prog.Run()
+	finalModel, err := prog.Run()
+	if fm, ok := finalModel.(Model); ok {
+		fm.cancelCommitAndDrain()
+		fm.zeroPendingSecrets()
+	} else {
+		m.cancelCommitAndDrain()
+		m.zeroPendingSecrets()
+	}
 	progCancel()
 	cleanupPipe()
 	if resizeDone != nil {

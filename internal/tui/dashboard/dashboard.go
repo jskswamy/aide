@@ -2,43 +2,58 @@ package dashboard
 
 import (
 	"errors"
-	"path/filepath"
+	"fmt"
+	"reflect"
 	"strings"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
+	aidectx "github.com/jskswamy/aide/internal/context"
+	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/usageview"
+	"github.com/jskswamy/aide/internal/tui/yubikey"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 type dashboardState struct {
-	configDir    string
-	configPath   string
-	stateDir     string
-	cwd          string
-	homeDir      string
-	version      string
-	profileHint  string
-	forceInit    bool
-	cfg          *config.Config
-	configExists bool
-	loadErr      string
-	statusMsg    string
-	errMsg       string
+	configDir      string
+	configPath     string
+	stateDir       string
+	cwd            string
+	projectRoot    string
+	homeDir        string
+	version        string
+	profileHint    string
+	forceOverwrite bool
+	stage          *configStage
+	cfg            *config.Config
+	activeCommit   *commitSession
+	onboardRun     *onboardApplyRun
+	provRun        *provisionLoadRun
+	configExists   bool
+	loadErr        string
+	statusMsg      string
+	errMsg         string
 }
 
 func newDashboardState(cfg Config) *dashboardState {
+	projRoot := cfg.ProjectRoot
+	if projRoot == "" && cfg.CWD != "" {
+		projRoot = aidectx.ProjectRoot(cfg.CWD)
+	}
 	s := &dashboardState{
-		configDir:   cfg.ConfigDir,
-		configPath:  filepath.Join(cfg.ConfigDir, "config.yaml"),
-		stateDir:    cfg.StateDir,
-		cwd:         cfg.CWD,
-		homeDir:     cfg.HomeDir,
-		version:     cfg.Version,
-		profileHint: cfg.ProfileHint,
-		forceInit:   cfg.ForceInit,
+		configDir:      cfg.ConfigDir,
+		configPath:     strings.TrimRight(cfg.ConfigDir, "/") + "/config.yaml",
+		stateDir:       cfg.StateDir,
+		cwd:            cfg.CWD,
+		projectRoot:    projRoot,
+		homeDir:        cfg.HomeDir,
+		version:        cfg.Version,
+		profileHint:    cfg.ProfileHint,
+		forceOverwrite: cfg.ForceOverwrite || cfg.ForceInit,
 	}
 	s.reload()
 	return s
@@ -50,133 +65,291 @@ func (s *dashboardState) reload() {
 	loaded, err := config.Load(s.configDir, s.cwd)
 	if err != nil {
 		s.loadErr = err.Error()
-		s.cfg = config.FailedLoad(err)
+		failed := config.FailedLoad(err)
+		if s.stage == nil {
+			s.stage = newConfigStage(failed, s.configDir)
+		} else {
+			s.stage.ResetFromDisk(failed)
+		}
+		s.cfg = s.stage.Draft()
 		return
 	}
 	s.loadErr = ""
-	s.cfg = loaded
+	if s.stage == nil {
+		s.stage = newConfigStage(loaded, s.configDir)
+	} else {
+		s.stage.ResetFromDisk(loaded)
+	}
+	s.cfg = s.stage.Draft()
 }
 
-func (s *dashboardState) saveConfig() error {
-	if s.cfg == nil {
-		return errors.New("configuration not loaded")
+func (s *dashboardState) syncCfgFromStage() {
+	if s != nil && s.stage != nil {
+		s.cfg = s.stage.Draft()
 	}
-	if err := config.ValidateForWrite(s.cfg, s.homeDir); err != nil {
+}
+
+func (s *dashboardState) draftConfig() *config.Config {
+	if s == nil {
+		return nil
+	}
+	if s.stage != nil {
+		return s.stage.Draft()
+	}
+	return s.cfg
+}
+
+func (s *dashboardState) baselineConfig() *config.Config {
+	if s == nil {
+		return nil
+	}
+	if s.stage != nil {
+		return s.stage.Baseline()
+	}
+	return s.cfg
+}
+
+func (s *dashboardState) isReadOnly() bool {
+	return s != nil && s.stage != nil && s.stage.ReadOnly()
+}
+
+func (s *dashboardState) isSavingLocked() bool {
+	return s != nil && s.activeCommit != nil
+}
+
+func (s *dashboardState) stageRevision() uint64 {
+	if s != nil && s.stage != nil {
+		return s.stage.Revision()
+	}
+	return 0
+}
+
+func (s *dashboardState) mutateStage(fn func(draft *config.Config) error) error {
+	if s.isSavingLocked() {
+		return fmt.Errorf("cannot edit configuration while save is in progress")
+	}
+	if s == nil || s.stage == nil {
+		return fmt.Errorf("configuration stage not initialized")
+	}
+	if err := s.stage.Mutate(fn); err != nil {
 		return err
 	}
-	if err := config.WriteConfigTo(s.cfg, s.configPath); err != nil {
-		return err
-	}
-	s.reload()
+	s.syncCfgFromStage()
 	return nil
 }
 
-// Model is the top-level BubbleTea model for aide's standalone dashboard.
-type Model struct {
-	cfg    Config
-	theme  tui.Theme
-	state  *dashboardState
-	tabBar tui.TabBar
-	width  int
-	height int
-
-	home         HomeModel
-	onboarding   OnboardingModel
-	profiles     ProfilesModel
-	capabilities CapabilitiesModel
-	provision    ProvisionModel
-	usage        UsageModel
+func (s *dashboardState) mutateProfile(name string, fn func(ctx *config.Context) error) error {
+	return s.mutateStage(func(draft *config.Config) error {
+		ctx, exists := draft.Contexts[name]
+		if !exists {
+			return fmt.Errorf("profile %q not found", name)
+		}
+		if err := fn(&ctx); err != nil {
+			return err
+		}
+		draft.Contexts[name] = ctx
+		return nil
+	})
 }
 
-// NewModel builds the dashboard Model from cfg.
+// Model is the top-level BubbleTea model for aide's 9-route SPA dashboard.
+type Model struct {
+	cfg           Config
+	theme         tui.Theme
+	state         *dashboardState
+	width         int
+	height        int
+	activeProfile string
+	route         Route
+	focus         FocusPane
+	drawerOpen    bool
+	modalStack    []spaModalKind
+	toast         string
+	toastIsErr    bool
+
+	setup     setupModal
+	overview  overviewModel
+	general   generalModel
+	tools     toolsModel
+	providers providersModel
+	access    accessModel
+	blocked   blockedModel
+	presets   presetsModel
+	health    healthModel
+	usage     usageModel
+
+	review     reviewModal
+	yubikey    yubikeyModal
+	saving     bool
+	commitSess *commitSession
+
+	// Modal view states held on value-semantic Model.
+	profFilter          textinput.Model
+	profFiltering       bool
+	profCursor          int
+	cmdFilter           textinput.Model
+	cmdCursor           int
+	deleteTarget        string
+	defaultChoices      []string
+	defaultChoiceCursor int
+	ruleReq             openRuleModalMsg
+	ruleWrite           bool
+	ruleInput           tui.DirInput
+	kvInput             tui.KeyValueInput
+	matchIsGit          bool
+	toolForm            newToolForm
+	provAddCursor       int
+	tokenProfile        string
+	tokenGW             string
+	tokenStore          string
+	tokenKey            string
+	tokenInput          textinput.Model
+	modalErr            string
+}
+
+// NewModel builds the SPA dashboard Model from cfg.
 func NewModel(cfg Config) Model {
 	tui.EnsureZoneManager()
 	cfg = normalizeConfig(cfg)
 	theme := buildDashboardTheme()
 	state := newDashboardState(cfg)
 
-	tabs := []tui.TabItem{
-		{ID: string(AreaHome), Label: "Home", Shortcut: "0"},
-		{ID: string(AreaOnboarding), Label: "Onboarding", Shortcut: "1"},
-		{ID: string(AreaProfiles), Label: "Profiles", Shortcut: "2"},
-		{ID: string(AreaCapabilities), Label: "Capabilities", Shortcut: "3"},
-		{ID: string(AreaProvision), Label: "Provision & Doctor", Shortcut: "4"},
-		{ID: string(AreaUsage), Label: "Usage", Shortcut: "5"},
-	}
-	tb := tui.NewTabBar(theme, tabs)
+	activeProf := resolveInitialActiveProfile(state.draftConfig(), cfg.ProfileHint, cfg.CWD)
+	initialRoute, openSetup := resolveInitialRouteAndSetup(cfg, state.configExists, cfg.Embedded)
 
-	initial := resolveInitialArea(cfg.InitialArea, state.configExists, cfg.Embedded)
-	tb.SelectByID(string(initial))
+	profTi := textinput.New()
+	profTi.Prompt = "/ "
+	profTi.Placeholder = "filter profiles..."
+	theme.ApplyTextInputStyles(&profTi)
+
+	cmdTi := textinput.New()
+	cmdTi.Prompt = ": "
+	cmdTi.Placeholder = "search routes or actions..."
+	theme.ApplyTextInputStyles(&cmdTi)
 
 	m := Model{
-		cfg:          cfg,
-		theme:        theme,
-		state:        state,
-		tabBar:       tb,
-		width:        cfg.Cols,
-		height:       cfg.Rows,
-		home:         NewHomeModel(state, theme),
-		onboarding:   NewOnboardingModel(state, cfg.Deps, theme),
-		profiles:     NewProfilesModel(state, theme),
-		capabilities: NewCapabilitiesModel(state, theme),
-		provision:    NewProvisionModel(state, cfg.Deps, theme),
-		usage:        NewUsageModel(state, cfg.Deps, theme),
+		cfg:           cfg,
+		theme:         theme,
+		state:         state,
+		width:         cfg.Cols,
+		height:        cfg.Rows,
+		activeProfile: activeProf,
+		route:         initialRoute,
+		focus:         FocusCanvas,
+		setup:         newSetupModal(state, cfg.Deps, theme, state.forceOverwrite),
+		overview:      newOverviewModel(state, theme),
+		general:       newGeneralModel(state, theme),
+		tools:         newToolsModel(state, theme),
+		providers:     newProvidersModel(state, theme),
+		access:        newAccessModel(state, theme),
+		blocked:       newBlockedModel(state, theme),
+		presets:       newPresetsModel(state, theme),
+		health:        newHealthModel(state, cfg.Deps, theme),
+		usage:         newUsageModel(state, cfg.Deps, theme, activeProf),
+		review:        newReviewModal(theme),
+		yubikey:       newYubiKeyModal(theme),
+		profFilter:    profTi,
+		cmdFilter:     cmdTi,
+		ruleInput:     tui.NewDirInput(theme, state.homeDir, state.cwd),
+		kvInput:       tui.NewKeyValueInput(theme),
+		toolForm:      newToolFormModal(theme),
 	}
-	_ = m.usage.SetActive(initial == AreaUsage)
+	if openSetup {
+		m.pushModal(modalFirstRunSetup)
+	}
+	_ = m.syncAllViews()
+	_ = m.usage.SetActive(m.route == RouteSystemUsage)
 	m.propagateSize()
 	return m
 }
 
-func resolveInitialArea(requested Area, configExists, embedded bool) Area {
-	switch requested {
-	case AreaHome, AreaOnboarding, AreaProfiles, AreaCapabilities, AreaProvision, AreaUsage:
-		return requested
-	case AreaAuto:
-		if !configExists {
-			return AreaOnboarding
+func resolveInitialActiveProfile(cfg *config.Config, hint, cwd string) string {
+	if cfg == nil || len(cfg.Contexts) == 0 {
+		return "default"
+	}
+	if hint != "" {
+		if _, ok := cfg.Contexts[hint]; ok {
+			return hint
 		}
-		if embedded {
-			return AreaProfiles
+	}
+	if cwd != "" {
+		if rc, err := aidectx.Resolve(cfg, cwd, aidectx.GitRemotes(cwd)); err == nil && rc != nil {
+			if _, ok := cfg.Contexts[rc.Name]; ok {
+				return rc.Name
+			}
 		}
-		return AreaHome
+	}
+	if cfg.DefaultContext != "" {
+		if _, ok := cfg.Contexts[cfg.DefaultContext]; ok {
+			return cfg.DefaultContext
+		}
+	}
+	names := sortedMapKeys(cfg.Contexts)
+	if len(names) > 0 {
+		return names[0]
+	}
+	return "default"
+}
+
+func resolveInitialRouteAndSetup(cfg Config, configExists, embedded bool) (Route, bool) {
+	openSetup := !embedded && (cfg.OpenSetupModal || cfg.InitialArea == AreaOnboarding)
+	var r Route
+	switch {
+	case cfg.InitialRoute.IsValid():
+		r = cfg.InitialRoute
+	case cfg.InitialArea == AreaProfiles:
+		r = RouteProfileGeneral
+	case cfg.InitialArea == AreaCapabilities:
+		r = RouteProfileTools
+	case cfg.InitialArea == AreaProvision:
+		r = RouteSystemHealth
+	case cfg.InitialArea == AreaUsage:
+		r = RouteSystemUsage
+	case cfg.InitialArea == AreaHome, cfg.InitialArea == AreaOnboarding, cfg.InitialArea == AreaAuto:
+		r = RouteProfileOverview
 	default:
-		if !configExists {
-			return AreaOnboarding
-		}
-		if embedded {
-			return AreaProfiles
-		}
-		return AreaHome
+		r = RouteProfileOverview
 	}
+	if !embedded && !configExists && cfg.InitialRoute == "" && cfg.InitialArea == "" {
+		openSetup = true
+	}
+	return r, openSetup
 }
 
-// ActiveArea returns the currently selected dashboard Area.
-func (m Model) ActiveArea() Area {
-	if it, ok := m.tabBar.ActiveItem(); ok {
-		return Area(it.ID)
-	}
-	return AreaProfiles
+// ActiveRoute returns the currently selected SPA route.
+func (m Model) ActiveRoute() Route {
+	return m.route
 }
 
-// Init kicks off initial async loading for the active area and age discovery.
+// ActiveProfile returns the active profile currently selected across the SPA.
+func (m Model) ActiveProfile() string {
+	return m.activeProfile
+}
+
+// ActiveFocus returns whether focus currently rests on FocusSidebar or FocusCanvas.
+func (m Model) ActiveFocus() FocusPane {
+	return m.focus
+}
+
+// Init kicks off initial async loading for First-Run Setup and the active route.
 func (m Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{m.onboarding.Init()}
-	switch m.ActiveArea() {
-	case AreaProvision:
-		cmds = append(cmds, m.provision.Init())
-	case AreaUsage:
+	cmds := []tea.Cmd{m.setup.Init()}
+	switch m.route {
+	case RouteSystemHealth:
+		cmds = append(cmds, m.health.Init(m.activeProfile))
+	case RouteSystemUsage:
 		cmds = append(cmds, m.usage.Init())
-	case AreaAuto, AreaHome, AreaOnboarding, AreaProfiles, AreaCapabilities:
-		// Loaded lazily when opened or synced on demand.
+	case RouteProfileOverview, RouteProfileGeneral, RouteProfileTools,
+		RouteProfileProviders, RouteProfileAccess, RouteSharedBlocked, RouteSharedPresets:
 	}
 	return tea.Batch(cmds...)
 }
 
-// Update routes messages, top-level navigation, and area actions.
+// Update handles SPA chrome, overlays, saving locks, focus/Esc unwinding, and routes.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if usageview.IsUsageMsg(msg) {
 		var cmd tea.Cmd
-		m.usage, cmd = m.usage.Update(msg)
+		m.usage, cmd = m.usage.Update(msg, m.activeProfile)
 		return m, cmd
 	}
 
@@ -188,358 +361,994 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Height > 0 {
 			m.height = msg.Height
 		}
+		if m.width >= 88 {
+			m.drawerOpen = false
+		}
 		m.propagateSize()
 		return m, nil
 
-	case configReloadedMsg:
-		m.state.reload()
-		m.syncAllAreas()
-		return m, nil
-
-	case onboardAgeLoadedMsg, onboardAppliedMsg:
-		var cmd tea.Cmd
-		m.onboarding, cmd = m.onboarding.Update(msg)
-		if applied, ok := msg.(onboardAppliedMsg); ok && applied.err == nil {
-			m.state.reload()
-			m.provision.loaded = false
-			m.syncAllAreas()
-			if invCmd := m.usage.Invalidate(); invCmd != nil {
-				return m, tea.Batch(cmd, invCmd)
-			}
+	case commitPromptMsg:
+		if msg.sess != m.commitSess {
+			return m, nil
 		}
+		promptCmd := m.yubikey.HandlePrompt(msg.prompt)
+		return m, tea.Batch(promptCmd, waitCommitCmd(m.commitSess))
+
+	case commitEventMsg:
+		if msg.sess != m.commitSess {
+			return m, nil
+		}
+		m.yubikey.HandleEvent(msg.event)
+		return m, waitCommitCmd(m.commitSess)
+
+	case commitDoneMsg:
+		return m.handleCommitDone(msg)
+
+	case configReloadedMsg:
+		if m.saving {
+			return m, nil
+		}
+		m.state.reload()
+		m.ensureValidActiveProfile("")
+		return m, m.syncAllViews()
+
+	case onboardAgeLoadedMsg:
+		var cmd tea.Cmd
+		m.setup, _, cmd = m.setup.Update(msg)
+		return m, cmd
+
+	case onboardAppliedMsg:
+		if m.saving {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.setup, _, cmd = m.setup.Update(msg)
+		if msg.err == nil {
+			m.state.reload()
+			m.health.syncLoaded = false
+			m.health.docLoaded = false
+			m.ensureValidActiveProfile("")
+			syncCmd := m.syncAllViews()
+			m.setToast("First-run setup applied ✓")
+			invCmd := m.usage.Invalidate(m.activeProfile)
+			return m, batchCmds(cmd, syncCmd, invCmd)
+		}
+		return m, cmd
+
+	case onboardApplyRequestedMsg:
+		if m.saving {
+			return m, nil
+		}
+		if m.isStageDirty() {
+			m.review.OpenOnboardGuard(m.state.stage, m.width, m.height)
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.setup, cmd = m.setup.applyOnboarding()
 		return m, cmd
 
 	case provisionLoadedMsg, provisionAppliedMsg, doctorLoadedMsg, doctorFixDoneMsg:
 		var cmd tea.Cmd
-		m.provision, cmd = m.provision.Update(msg)
+		m.health, cmd = m.health.Update(msg, m.activeProfile)
 		return m, cmd
 
-	case tea.MouseMsg:
-		if !m.isCapturingInput() {
-			if _, clicked := m.tabBar.HandleMouse(msg); clicked {
-				return m, m.onAreaActivated()
-			}
+	case yubikey.PromptMsg, yubikey.EventMsg, yubikey.DoneMsg:
+		var sess *yubikey.Session
+		switch m2 := msg.(type) {
+		case yubikey.PromptMsg:
+			sess = m2.Session
+		case yubikey.EventMsg:
+			sess = m2.Session
+		case yubikey.DoneMsg:
+			sess = m2.Session
 		}
-		return m.updateActiveArea(msg)
+		if m.state != nil && m.state.onboardRun != nil && sess == m.state.onboardRun.sess {
+			var cmd tea.Cmd
+			m.setup, _, cmd = m.setup.Update(msg)
+			return m, cmd
+		}
+		if m.state != nil && m.state.provRun != nil && sess == m.state.provRun.sess {
+			var cmd tea.Cmd
+			m.health, cmd = m.health.Update(msg, m.activeProfile)
+			return m, cmd
+		}
+		return m, nil
+	}
 
-	case tea.PasteMsg:
-		if m.isCapturingInput() {
-			return m.updateActiveArea(msg)
+	// Lock UI state transitions, profile switches, reloads, and modals while saving == true.
+	if m.saving {
+		if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
+			m.cancelCommitAndDrain()
+			return m, tea.Quit
+		}
+		if _, isMouse := msg.(tea.MouseMsg); isMouse {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.yubikey, cmd = m.yubikey.Update(msg, m.commitSess)
+		return m, cmd
+	}
+
+	// Sub-model navigation and modal open requests (gated by !m.saving above).
+	switch msg := msg.(type) {
+	case navigateRouteMsg:
+		focusCanvas := msg.focus == FocusCanvas
+		return m, m.activateRoute(msg.route, focusCanvas)
+
+	case openModalRequestMsg:
+		if msg.kind == modalProfileSwitcher {
+			m.openProfileSwitcher()
 		}
 		return m, nil
 
-	case tea.KeyPressMsg:
-		if msg.String() == "ctrl+c" {
-			return m, tea.Quit
-		}
-		if m.isCapturingInput() {
-			return m.updateActiveArea(msg)
-		}
+	case openReviewModalMsg:
+		m.review.Open(reviewModeSave, m.state.stage, m.stageValidateDeps(), m.width, m.height)
+		return m, nil
 
-		if msg.String() == "esc" {
-			if m.handleActiveEsc() {
-				return m, nil
-			}
-			if !m.cfg.Embedded && m.ActiveArea() != AreaHome {
-				return m, m.selectArea(AreaHome)
-			}
-			return m, tea.Quit
-		}
+	case openMatchModalMsg:
+		m.openMatchModal(msg.isGit)
+		return m, nil
 
-		switch s := msg.String(); s {
-		case "tab":
-			m.tabBar.Next()
-			return m, m.onAreaActivated()
-		case "shift+tab":
-			m.tabBar.Prev()
-			return m, m.onAreaActivated()
-		case "backspace":
-			if m.ActiveArea() != AreaHome {
-				return m, m.selectArea(AreaHome)
-			}
-		case "ctrl+r":
-			m.state.reload()
-			m.state.statusMsg = "Reloaded configuration"
-			m.state.errMsg = ""
-			m.profiles.dirty = false
-			m.profiles.infoMsg = ""
-			m.profiles.errMsg = ""
-			m.capabilities.dirty = false
-			m.capabilities.infoMsg = ""
-			m.capabilities.errMsg = ""
-			m.syncAllAreas()
-			return m, m.onAreaActivated()
-		case "q":
-			return m, tea.Quit
-		case "0":
-			return m, m.selectArea(AreaHome)
-		case "1", "2", "3", "4", "5":
-			if m.ActiveArea() != AreaHome {
-				if m.ActiveArea() == AreaCapabilities && m.capabilities.HandlesDigit(s) {
-					return m.updateActiveArea(msg)
-				}
-				switch s {
-				case "1":
-					return m, m.selectArea(AreaOnboarding)
-				case "2":
-					return m, m.selectArea(AreaProfiles)
-				case "3":
-					return m, m.selectArea(AreaCapabilities)
-				case "4":
-					return m, m.selectArea(AreaProvision)
-				case "5":
-					return m, m.selectArea(AreaUsage)
-				}
-			}
-		}
-		return m.updateActiveArea(msg)
+	case openNewToolModalMsg:
+		m.openNewToolModal()
+		return m, nil
+
+	case openAddProviderModalMsg:
+		m.openAddProviderModal()
+		return m, nil
+
+	case openTokenModalMsg:
+		m.openTokenModal(msg.gwName)
+		return m, nil
+
+	case openRuleModalMsg:
+		m.openRuleModal(msg)
+		return m, nil
+
+	case openNewPresetModalMsg:
+		m.openNewPresetModal()
+		return m, nil
 	}
 
-	return m.updateActiveArea(msg)
+	// Hardware key modals inside Setup or Health & Sync.
+	if m.setup.ykVisible && m.state != nil && m.state.onboardRun != nil {
+		if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
+			m.cancelCommitAndDrain()
+			return m, tea.Quit
+		}
+		if _, isMouse := msg.(tea.MouseMsg); isMouse {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.setup.ykModal, cmd = m.setup.ykModal.Update(msg, m.state.onboardRun.sess)
+		return m, cmd
+	}
+	if m.health.ykVisible && m.state != nil && m.state.provRun != nil {
+		if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
+			m.cancelCommitAndDrain()
+			return m, tea.Quit
+		}
+		if _, isMouse := msg.(tea.MouseMsg); isMouse {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.health.ykModal, cmd = m.health.ykModal.Update(msg, m.state.provRun.sess)
+		return m, cmd
+	}
+
+	// Emergency exit on Ctrl+C across all modals & views.
+	if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
+		m.cancelCommitAndDrain()
+		return m, tea.Quit
+	}
+
+	// Review & Save / Conflict / Exit-on-dirty modal.
+	if m.review.Active() {
+		var act reviewAction
+		var cmd tea.Cmd
+		m.review, act, cmd = m.review.Update(msg)
+		return m.handleReviewAction(act, cmd)
+	}
+
+	// Active modal on modalStack.
+	if topKind, hasModal := m.topModal(); hasModal {
+		return m.updateTopModal(msg, topKind)
+	}
+
+	// Inline active input / filter inside the active route.
+	if m.isCanvasCapturingInput() {
+		if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "esc" {
+			_ = m.handleCanvasEsc()
+			return m, nil
+		}
+		return m.updateActiveCanvas(msg)
+	}
+
+	// Mouse clicks on top bar chrome, drawer, sidebar routes, or canvas.
+	if mm, ok := msg.(tea.MouseMsg); ok {
+		return m.handleSPAMouse(mm)
+	}
+
+	if _, ok := msg.(tea.PasteMsg); ok {
+		return m, nil
+	}
+
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return m.updateActiveCanvas(msg)
+	}
+
+	// Strict Esc unwind stack: Active Input/Suggestion -> Top Modal -> Inline Filter -> FocusCanvas -> FocusSidebar (no-op).
+	if km.String() == "esc" {
+		if m.handleCanvasEsc() {
+			return m, nil
+		}
+		if m.focus == FocusCanvas {
+			m.focus = FocusSidebar
+			if m.width < 88 {
+				m.drawerOpen = true
+			}
+			return m, nil
+		}
+		// Base FocusSidebar: Esc is intentionally a no-op (q quits with dirty guard).
+		return m, nil
+	}
+
+	switch km.String() {
+	case "q":
+		if m.isStageDirty() {
+			m.review.Open(reviewModeExitDirty, m.state.stage, m.stageValidateDeps(), m.width, m.height)
+			return m, nil
+		}
+		return m, tea.Quit
+
+	case "p":
+		m.openProfileSwitcher()
+		return m, nil
+
+	case ":":
+		m.openCommandPalette()
+		return m, nil
+
+	case "w":
+		m.review.Open(reviewModeSave, m.state.stage, m.stageValidateDeps(), m.width, m.height)
+		return m, nil
+
+	case "b":
+		if m.width < 88 {
+			m.drawerOpen = !m.drawerOpen
+			if m.drawerOpen {
+				m.focus = FocusSidebar
+			} else {
+				m.focus = FocusCanvas
+			}
+			return m, nil
+		}
+
+	case "ctrl+r":
+		if m.isStageDirty() {
+			m.review.Open(reviewModeReloadDirty, m.state.stage, m.stageValidateDeps(), m.width, m.height)
+			return m, nil
+		}
+		cmd := m.reloadAll("Reloaded configuration")
+		return m, cmd
+
+	case "tab":
+		if m.width < 88 {
+			if !m.drawerOpen {
+				m.drawerOpen = true
+				m.focus = FocusSidebar
+			} else {
+				m.drawerOpen = false
+				m.focus = FocusCanvas
+			}
+			return m, nil
+		}
+		if m.focus == FocusSidebar {
+			m.focus = FocusCanvas
+		} else {
+			m.focus = FocusSidebar
+		}
+		return m, nil
+
+	case "h":
+		if m.focus == FocusCanvas && !m.activeRouteSelectorFocused() {
+			m.focus = FocusSidebar
+			if m.width < 88 {
+				m.drawerOpen = true
+			}
+			return m, nil
+		}
+
+	case "l":
+		if m.focus == FocusSidebar {
+			m.focus = FocusCanvas
+			if m.width < 88 {
+				m.drawerOpen = false
+			}
+			return m, nil
+		}
+
+	case "/":
+		if m.routeHasInlineFilter() {
+			m.focus = FocusCanvas
+			if m.width < 88 {
+				m.drawerOpen = false
+			}
+			return m.updateActiveCanvas(km)
+		}
+		m.openCommandPalette()
+		return m, nil
+	}
+
+	if m.focus == FocusSidebar {
+		switch km.String() {
+		case "j", "down":
+			return m, m.activateRoute(adjacentRoute(m.route, 1), false)
+		case "k", "up":
+			return m, m.activateRoute(adjacentRoute(m.route, -1), false)
+		case "enter", "right":
+			m.focus = FocusCanvas
+			if m.width < 88 {
+				m.drawerOpen = false
+			}
+			return m, nil
+		}
+		return m, nil
+	}
+
+	return m.updateActiveCanvas(km)
 }
 
-func (m *Model) selectArea(area Area) tea.Cmd {
-	if !m.tabBar.SelectByID(string(area)) {
+func (m Model) handleSPAMouse(mm tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
+		if zone.Get("spa-drawer").InBounds(mm) && m.width < 88 {
+			m.drawerOpen = !m.drawerOpen
+			if m.drawerOpen {
+				m.focus = FocusSidebar
+			} else {
+				m.focus = FocusCanvas
+			}
+			return m, nil
+		}
+		if zone.Get("spa-profile").InBounds(mm) {
+			m.openProfileSwitcher()
+			return m, nil
+		}
+		if zone.Get("spa-cmd").InBounds(mm) {
+			m.openCommandPalette()
+			return m, nil
+		}
+		if zone.Get("spa-save").InBounds(mm) {
+			m.review.Open(reviewModeSave, m.state.stage, m.stageValidateDeps(), m.width, m.height)
+			return m, nil
+		}
+		for _, r := range spaRoutes {
+			if zone.Get("spa-route-" + string(r.id)).InBounds(mm) {
+				m.drawerOpen = false
+				return m, m.activateRoute(r.id, true)
+			}
+		}
+		if zone.Get("spa-sidebar-box").InBounds(mm) {
+			m.focus = FocusSidebar
+			return m, nil
+		}
+		if m.width < 88 && m.drawerOpen {
+			m.drawerOpen = false
+		}
+		m.focus = FocusCanvas
+	}
+	return m.updateActiveCanvas(mm)
+}
+
+func adjacentRoute(cur Route, delta int) Route {
+	idx := 0
+	for i, r := range spaRoutes {
+		if r.id == cur {
+			idx = i
+			break
+		}
+	}
+	next := (idx + delta + len(spaRoutes)) % len(spaRoutes)
+	return spaRoutes[next].id
+}
+
+func (m *Model) activateRoute(r Route, focusCanvas bool) tea.Cmd {
+	if !r.IsValid() {
 		return nil
 	}
-	return m.onAreaActivated()
-}
-
-func (m *Model) applyHomeNav(nav HomeNavTarget) tea.Cmd {
-	if !m.tabBar.SelectByID(string(nav.area)) {
-		return nil
+	prevRoute := m.route
+	m.route = r
+	if focusCanvas {
+		m.focus = FocusCanvas
+		if m.width < 88 {
+			m.drawerOpen = false
+		}
 	}
-	switch nav.area {
-	case AreaProfiles:
-		m.profiles.section = nav.profSection
-		m.profiles.focusRight = nav.profFocusRight
-	case AreaCapabilities:
-		m.capabilities.section = nav.capSection
-	case AreaProvision:
-		m.provision.focus = nav.provFocus
-	default:
-	}
-	return m.onAreaActivated()
-}
-
-func (m *Model) onAreaActivated() tea.Cmd {
 	m.state.errMsg = ""
-	if m.ActiveArea() != AreaUsage {
+	if prevRoute == RouteSystemUsage && r != RouteSystemUsage {
 		_ = m.usage.SetActive(false)
 	}
-	switch m.ActiveArea() {
-	case AreaHome:
-		m.home.SyncFromState()
-	case AreaOnboarding:
-		m.onboarding.SyncFromState()
-		if !m.onboarding.ageLoaded {
-			return m.onboarding.Init()
-		}
-	case AreaProfiles:
-		m.profiles.SyncFromState()
-	case AreaCapabilities:
-		m.capabilities.SyncFromState()
-	case AreaProvision:
-		m.provision.SyncFromState()
-		return m.provision.EnsureLoaded()
-	case AreaUsage:
-		m.usage.SyncFromState()
-		if cmd := m.usage.SetActive(true); cmd != nil {
-			return cmd
-		}
-		return m.usage.EnsureLoaded()
-	case AreaAuto:
+	switch r {
+	case RouteProfileOverview:
+		m.overview.SyncFromState(m.activeProfile)
+	case RouteProfileGeneral:
+		m.general.SyncFromState(m.activeProfile)
+	case RouteProfileTools:
+		m.tools.SyncFromState(m.activeProfile)
+	case RouteProfileProviders:
+		m.providers.SyncFromState(m.activeProfile)
+	case RouteProfileAccess:
+		m.access.SyncFromState(m.activeProfile)
+	case RouteSharedBlocked:
+		m.blocked.SyncFromState()
+	case RouteSharedPresets:
+		m.presets.SyncFromState()
+	case RouteSystemHealth:
+		cmd1 := m.health.SyncFromState(m.activeProfile)
+		cmd2 := m.health.EnsureLoaded(m.activeProfile)
+		return batchCmds(cmd1, cmd2)
+	case RouteSystemUsage:
+		cmd1 := m.usage.SyncFromState(m.activeProfile)
+		cmd2 := m.usage.SetActive(true)
+		cmd3 := m.usage.EnsureLoaded()
+		return batchCmds(cmd1, cmd2, cmd3)
 	}
 	return nil
 }
 
-func (m *Model) syncAllAreas() {
-	m.home.SyncFromState()
-	m.onboarding.SyncFromState()
-	m.profiles.SyncFromState()
-	m.capabilities.SyncFromState()
-	m.provision.SyncFromState()
-	m.usage.SyncFromState()
+func (m *Model) switchActiveProfile(target, toast string) tea.Cmd {
+	if m.saving || target == "" {
+		return nil
+	}
+	cfg := m.state.draftConfig()
+	if cfg != nil {
+		if _, ok := cfg.Contexts[target]; !ok {
+			return nil
+		}
+	}
+	m.activeProfile = target
+	m.ensureValidActiveProfile(target)
+	if toast != "" {
+		m.setToast(toast)
+	}
+	return m.syncActiveProfileViews()
+}
+
+func (m *Model) ensureValidActiveProfile(preferred string) {
+	cfg := m.state.draftConfig()
+	if cfg == nil || len(cfg.Contexts) == 0 {
+		return
+	}
+	if _, ok := cfg.Contexts[m.activeProfile]; ok {
+		return
+	}
+	if preferred != "" {
+		if _, ok := cfg.Contexts[preferred]; ok {
+			m.activeProfile = preferred
+			return
+		}
+	}
+	if cfg.DefaultContext != "" {
+		if _, ok := cfg.Contexts[cfg.DefaultContext]; ok {
+			m.activeProfile = cfg.DefaultContext
+			return
+		}
+	}
+	if names := sortedMapKeys(cfg.Contexts); len(names) > 0 {
+		m.activeProfile = names[0]
+	}
+}
+
+func (m *Model) syncAllViews() tea.Cmd {
+	m.ensureValidActiveProfile("")
+	m.overview.SyncFromState(m.activeProfile)
+	m.general.SyncFromState(m.activeProfile)
+	m.tools.SyncFromState(m.activeProfile)
+	m.providers.SyncFromState(m.activeProfile)
+	m.access.SyncFromState(m.activeProfile)
+	m.blocked.SyncFromState()
+	m.presets.SyncFromState()
+	return batchCmds(
+		m.health.SyncFromState(m.activeProfile),
+		m.usage.SyncFromState(m.activeProfile),
+	)
+}
+
+func (m *Model) syncActiveProfileViews() tea.Cmd {
+	cmds := []tea.Cmd{m.syncAllViews()}
+	if m.route == RouteSystemHealth {
+		cmds = append(cmds, m.health.EnsureLoaded(m.activeProfile))
+	}
+	if m.route == RouteSystemUsage {
+		cmds = append(cmds, m.usage.EnsureLoaded())
+	}
+	return batchCmds(cmds...)
+}
+
+func (m *Model) reloadAll(status string) tea.Cmd {
+	m.state.reload()
+	m.state.statusMsg = status
+	m.state.errMsg = ""
+	m.general.infoMsg, m.general.errMsg = "", ""
+	m.tools.infoMsg, m.tools.errMsg = "", ""
+	m.providers.infoMsg, m.providers.errMsg = "", ""
+	m.access.infoMsg, m.access.errMsg = "", ""
+	m.blocked.infoMsg, m.blocked.errMsg = "", ""
+	m.presets.infoMsg, m.presets.errMsg = "", ""
+	m.health.infoMsg, m.health.errMsg = "", ""
+	m.health.syncLoaded = false
+	m.health.docLoaded = false
+	m.setToast(status)
+	m.ensureValidActiveProfile("")
+	return batchCmds(
+		m.syncAllViews(),
+		m.activateRoute(m.route, m.focus == FocusCanvas),
+	)
+}
+
+func (m *Model) setToast(msg string) {
+	m.toast = msg
+	m.toastIsErr = false
+}
+
+func (m *Model) setToastErr(msg string) {
+	m.toast = msg
+	m.toastIsErr = true
+}
+
+func (m Model) isStageDirty() bool {
+	return m.state != nil && m.state.stage != nil && m.state.stage.Dirty()
+}
+
+func (m Model) stageValidateDeps() StageValidateDeps {
+	return StageValidateDeps{
+		HomeDir:            m.state.homeDir,
+		ConfigDir:          m.state.configDir,
+		ProjectRoot:        m.state.projectRoot,
+		DiscoverAgeKey:     m.cfg.Deps.DiscoverAgeKey,
+		DiscoverRecipients: m.cfg.Deps.DiscoverRecipients,
+	}
+}
+
+func (m *Model) zeroPendingSecrets() {
+	if m.state != nil && m.state.stage != nil {
+		m.state.stage.ZeroPendingSecrets()
+	}
+	m.setup.cancelInput()
+	m.setup.clearSecretValue()
+	m.clearTransientModalInputs()
+}
+
+func (m *Model) cancelCommitAndDrain() {
+	sess := m.commitSess
+	if sess == nil && m.state != nil {
+		sess = m.state.activeCommit
+	}
+	if sess != nil {
+		sess.Cancel()
+		sess.WaitDrain(commitDrainTimeout)
+	}
+	m.commitSess = nil
+	if m.state != nil {
+		m.state.activeCommit = nil
+		if m.state.onboardRun != nil && m.state.onboardRun.sess != nil {
+			m.state.onboardRun.sess.Cancel()
+			m.state.onboardRun.sess.WaitDrain(commitDrainTimeout)
+			m.state.onboardRun = nil
+		}
+		if m.state.provRun != nil && m.state.provRun.sess != nil {
+			m.state.provRun.sess.Cancel()
+			m.state.provRun.sess.WaitDrain(commitDrainTimeout)
+			m.state.provRun = nil
+		}
+	}
+	m.saving = false
+	m.yubikey.Reset()
+	m.setup.ykVisible = false
+	m.setup.ykModal.Reset()
+	m.health.ykVisible = false
+	m.health.ykModal.Reset()
+	m.zeroPendingSecrets()
+}
+
+func (m Model) startCommit(forceOverwrite bool, after reviewAfterAction) (tea.Model, tea.Cmd) {
+	if m.state == nil || m.state.stage == nil {
+		m.review.SetError("configuration stage is not initialized")
+		return m, nil
+	}
+	sess := startCommitSession(commitSessionParams{
+		stage:              m.state.stage,
+		configDir:          m.state.configDir,
+		configPath:         m.state.configPath,
+		homeDir:            m.state.homeDir,
+		forceOverwrite:     forceOverwrite,
+		afterAction:        after,
+		prepareFn:          m.cfg.Deps.PrepareSecretKeys,
+		discoverRecipients: m.cfg.Deps.DiscoverRecipients,
+	})
+	m.commitSess = sess
+	m.state.activeCommit = sess
+	m.saving = true
+	m.yubikey.Reset()
+	m.yubikey.SetSize(m.width, m.height)
+	return m, waitCommitCmd(sess)
+}
+
+func (m Model) handleReviewAction(act reviewAction, prevCmd tea.Cmd) (tea.Model, tea.Cmd) {
+	switch act {
+	case reviewActionNone:
+		return m, prevCmd
+
+	case reviewActionClose:
+		m.review.Close()
+		return m, prevCmd
+
+	case reviewActionCommit:
+		return m.startCommit(false, m.review.afterAction())
+
+	case reviewActionForceCommit:
+		return m.startCommit(true, m.review.afterAction())
+
+	case reviewActionDiscard:
+		after := m.review.afterAction()
+		if m.state.stage != nil {
+			m.state.stage.DiscardAll()
+			m.state.syncCfgFromStage()
+		}
+		m.review.Close()
+		m.ensureValidActiveProfile("")
+		syncCmd := m.syncAllViews()
+		switch after {
+		case reviewAfterExit:
+			return m, tea.Quit
+		case reviewAfterReload:
+			return m, batchCmds(syncCmd, m.reloadAll("Discarded changes and reloaded configuration"))
+		default:
+			m.setToast("Discarded staged changes")
+			return m, syncCmd
+		}
+
+	case reviewActionReloadDiscard:
+		m.review.Close()
+		return m, m.reloadAll("Reloaded configuration from disk")
+
+	case reviewActionConfirmOnboard:
+		if m.state.stage != nil {
+			m.state.stage.DiscardAll()
+			m.state.syncCfgFromStage()
+		}
+		m.review.Close()
+		m.ensureValidActiveProfile("")
+		syncCmd := m.syncAllViews()
+		var cmd tea.Cmd
+		m.setup, cmd = m.setup.applyOnboarding()
+		return m, batchCmds(syncCmd, cmd)
+	}
+	return m, prevCmd
+}
+
+func (m Model) handleCommitDone(msg commitDoneMsg) (tea.Model, tea.Cmd) {
+	if msg.sess != m.commitSess {
+		return m, nil
+	}
+	after := msg.sess.afterAction
+	m.saving = false
+	m.commitSess = nil
+	if m.state != nil && m.state.activeCommit == msg.sess {
+		m.state.activeCommit = nil
+	}
+	m.yubikey.Reset()
+
+	if msg.result.conflict {
+		m.review.OpenConflict(msg.result.conflictMsg, msg.result.conflictFiles, after, m.width, m.height)
+		return m, nil
+	}
+
+	if msg.result.err != nil {
+		errText := msg.result.err.Error()
+		if errors.Is(msg.result.err, errCommitCancelled) {
+			errText = "Commit cancelled"
+		}
+		if msg.result.rollbackErr != nil {
+			errText = fmt.Sprintf("%s (rollback error: %v)", errText, msg.result.rollbackErr)
+		}
+		if !m.review.Active() {
+			m.review.Open(reviewModeSave, m.state.stage, m.stageValidateDeps(), m.width, m.height)
+		}
+		m.review.SetError(errText)
+		return m, nil
+	}
+
+	m.zeroPendingSecrets()
+	cmd := m.reloadAll("Saved configuration ✓")
+	m.review.Close()
+
+	switch after {
+	case reviewAfterExit:
+		return m, tea.Quit
+	case reviewAfterReload:
+		return m, cmd
+	default:
+		inv := m.usage.Invalidate(m.activeProfile)
+		return m, batchCmds(cmd, inv)
+	}
 }
 
 func (m *Model) propagateSize() {
-	innerW, innerH := m.bodySize()
-	m.home.SetSize(innerW, innerH)
-	m.onboarding.SetSize(innerW, innerH)
-	m.profiles.SetSize(innerW, innerH)
-	m.capabilities.SetSize(innerW, innerH)
-	m.provision.SetSize(innerW, innerH)
-	m.usage.SetSize(innerW, innerH)
+	_, _, contentW, bodyH := m.canvasDims()
+	m.overview.SetSize(contentW, bodyH)
+	m.general.SetSize(contentW, bodyH)
+	m.tools.SetSize(contentW, bodyH)
+	m.providers.SetSize(contentW, bodyH)
+	m.access.SetSize(contentW, bodyH)
+	m.blocked.SetSize(contentW, bodyH)
+	m.presets.SetSize(contentW, bodyH)
+	m.health.SetSize(contentW, bodyH)
+	m.usage.SetSize(contentW, bodyH)
+	m.review.SetSize(m.width, m.height)
+	m.yubikey.SetSize(m.width, m.height)
+	m.setup.SetSize(m.width, m.height)
+	m.profFilter.SetWidth(min(max(m.width-14, 16), 56))
+	m.cmdFilter.SetWidth(min(max(m.width-14, 16), 60))
+	m.ruleInput.SetWidth(min(max(m.width-8, 24), 68))
+	m.kvInput.SetWidth(min(max(m.width-8, 24), 66))
+	m.toolForm.setWidth(min(max(m.width-8, 24), 68))
 }
 
-func (m Model) bodySize() (int, int) {
-	w := max(m.width, 16)
-	h := max(m.height, 8)
-	// Header (1) + TabBar (1) + Footer (1) + panel border (2 when bordered).
-	chrome := 3
-	if w >= 24 {
-		w = max(w-6, 16)
-		chrome += 2
-	}
-	return w, max(h-chrome, 3)
-}
-
-func (m Model) isCapturingInput() bool {
-	switch m.ActiveArea() {
-	case AreaHome:
-		return m.home.IsCapturingInput()
-	case AreaOnboarding:
-		return m.onboarding.IsCapturingInput()
-	case AreaProfiles:
-		return m.profiles.IsCapturingInput()
-	case AreaCapabilities:
-		return m.capabilities.IsCapturingInput()
-	case AreaProvision:
-		return m.provision.IsCapturingInput()
-	case AreaUsage:
-		return m.usage.IsCapturingInput()
-	case AreaAuto:
-		return false
-	default:
-		return false
-	}
-}
-
-func (m *Model) handleActiveEsc() bool {
-	switch m.ActiveArea() {
-	case AreaHome:
-		return m.home.HandleEsc()
-	case AreaOnboarding:
-		return m.onboarding.HandleEsc()
-	case AreaProfiles:
-		return m.profiles.HandleEsc()
-	case AreaCapabilities:
-		return m.capabilities.HandleEsc()
-	case AreaProvision:
-		return m.provision.HandleEsc()
-	case AreaUsage:
-		return m.usage.HandleEsc()
-	case AreaAuto:
-		return false
-	default:
-		return false
-	}
-}
-
-func (m Model) updateActiveArea(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var cmd tea.Cmd
-	switch m.ActiveArea() {
-	case AreaHome:
-		var nav *HomeNavTarget
-		m.home, nav, cmd = m.home.Update(msg)
-		if nav != nil {
-			return m, m.applyHomeNav(*nav)
-		}
-	case AreaOnboarding:
-		m.onboarding, cmd = m.onboarding.Update(msg)
-	case AreaProfiles:
-		m.profiles, cmd = m.profiles.Update(msg)
-	case AreaCapabilities:
-		m.capabilities, cmd = m.capabilities.Update(msg)
-	case AreaProvision:
-		m.provision, cmd = m.provision.Update(msg)
-	case AreaUsage:
-		m.usage, cmd = m.usage.Update(msg)
-	case AreaAuto:
-	}
-	return m, cmd
-}
-
-// View renders the full-screen 5-area dashboard safely within m.width x m.height.
-func (m Model) View() tea.View {
-	maxW := max(m.width, 16)
-	maxH := max(m.height, 8)
-
-	headerLeft := "aide config"
-	if m.cfg.Embedded {
-		headerLeft = "aide dashboard (Ctrl+O)"
-	}
-	if m.state.version != "" {
-		headerLeft += " " + m.state.version
-	}
-	cfgStatus := "config: " + m.state.configDir
-	if !m.state.configExists {
-		cfgStatus = "uninitialized (" + m.state.configDir + ")"
-	}
-	if m.profiles.Dirty() || m.capabilities.Dirty() {
-		cfgStatus += " [unsaved]"
-	}
-	headerText := tui.Truncate(headerLeft+"  "+cfgStatus, maxW)
-	header := m.theme.Header.Render(headerText)
-	tabLine := tui.Truncate(m.tabBar.View(maxW), maxW)
-
-	var bannerLines []string
+func (m Model) bannerLines(maxW int) []string {
+	var out []string
 	switch {
 	case m.state.loadErr != "":
 		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.state.loadErr}.Render(m.theme, maxW)
 		if b != "" {
-			bannerLines = append(bannerLines, strings.Split(b, "\n")...)
+			out = append(out, strings.Split(b, "\n")...)
 		}
 	case m.state.errMsg != "":
 		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.state.errMsg}.Render(m.theme, maxW)
 		if b != "" {
-			bannerLines = append(bannerLines, strings.Split(b, "\n")...)
+			out = append(out, strings.Split(b, "\n")...)
 		}
-	case m.state.statusMsg != "":
-		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.state.statusMsg}.Render(m.theme, maxW)
+	case m.state.stage != nil && m.state.stage.ReadOnly():
+		b := tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: m.state.stage.ReadOnlyReason()}.Render(m.theme, maxW)
 		if b != "" {
-			bannerLines = append(bannerLines, strings.Split(b, "\n")...)
+			out = append(out, strings.Split(b, "\n")...)
 		}
 	}
+	return out
+}
 
-	footerText := "0:home  1-5/Tab:areas  Ctrl+R:reload  q/Ctrl+C:quit"
-	if m.cfg.Embedded {
-		footerText = "0-5/Tab:areas  q/Esc/Ctrl+C:back to modal"
-	}
-	footer := tui.RenderKeyHints(m.theme, footerText, maxW)
+func (m Model) canvasDims() (sbOuterW, cvOuterW, contentW, contentH int) {
+	maxW := max(m.width, 16)
+	maxH := max(m.height, 8)
+	banners := m.bannerLines(maxW)
+	// TopBar (1) + Banners + StatusBar (1)
+	bodyH := max(maxH-2-len(banners), 3)
 
-	overhead := 3 + len(bannerLines)
-	if maxW >= 24 {
-		overhead += 2
+	if maxW >= 88 {
+		sbOuterW = 24
+		if maxW >= 112 {
+			sbOuterW = 26
+		}
+		cvOuterW = max(maxW-sbOuterW-1, 16)
+		contentW = max(cvOuterW-4, 16)
+		contentH = max(bodyH-2, 3)
+		return sbOuterW, cvOuterW, contentW, contentH
 	}
-	bodyH := max(maxH-overhead, 1)
-	bodyW := maxW
-	contentW := maxW
-	if maxW >= 24 {
-		contentW = max(maxW-6, 16)
-		bodyW = min(contentW+4, maxW)
+	if m.drawerOpen && maxW >= 54 && bodyH >= 5 {
+		sbOuterW = 23
+		cvOuterW = max(maxW-sbOuterW-1, 16)
+		contentW = max(cvOuterW-4, 16)
+		contentH = max(bodyH-2, 3)
+		return sbOuterW, cvOuterW, contentW, contentH
 	}
+	if maxW >= 24 && bodyH >= 5 {
+		return 0, maxW, max(maxW-4, 16), max(bodyH-2, 3)
+	}
+	return 0, maxW, maxW, bodyH
+}
 
-	var body string
-	switch m.ActiveArea() {
-	case AreaHome:
-		body = m.home.View(contentW, bodyH)
-	case AreaOnboarding:
-		body = m.onboarding.View(contentW, bodyH)
-	case AreaProfiles:
-		body = m.profiles.View(contentW, bodyH)
-	case AreaCapabilities:
-		body = m.capabilities.View(contentW, bodyH)
-	case AreaProvision:
-		body = m.provision.View(contentW, bodyH)
-	case AreaUsage:
-		body = m.usage.View(contentW, bodyH)
-	case AreaAuto:
-		body = m.home.View(contentW, bodyH)
+func (m Model) isCanvasCapturingInput() bool {
+	switch m.route {
+	case RouteProfileGeneral:
+		return m.general.IsCapturingInput()
+	case RouteProfileTools:
+		return m.tools.IsCapturingInput()
+	case RouteProfileProviders:
+		return m.providers.IsCapturingInput()
+	case RouteProfileAccess:
+		return m.access.IsCapturingInput()
+	case RouteSharedBlocked:
+		return m.blocked.IsCapturingInput()
+	case RouteSharedPresets:
+		return m.presets.IsCapturingInput()
+	case RouteSystemHealth:
+		return m.health.IsCapturingInput()
+	case RouteSystemUsage:
+		return m.usage.IsCapturingInput()
+	case RouteProfileOverview:
+		return false
+	default:
+		return false
 	}
+}
 
-	body = clampLines(body, contentW, bodyH)
+func (m Model) activeRouteSelectorFocused() bool {
+	switch m.route {
+	case RouteProfileGeneral:
+		return m.general.SelectorFocused()
+	case RouteProfileAccess:
+		return m.access.SelectorFocused()
+	case RouteSharedPresets:
+		return m.presets.SelectorFocused()
+	case RouteProfileOverview, RouteProfileTools, RouteProfileProviders,
+		RouteSharedBlocked, RouteSystemHealth, RouteSystemUsage:
+		return false
+	default:
+		return false
+	}
+}
+
+func (m Model) routeHasInlineFilter() bool {
+	switch m.route {
+	case RouteProfileGeneral, RouteProfileTools, RouteProfileProviders,
+		RouteSharedBlocked, RouteSharedPresets:
+		return true
+	case RouteProfileAccess:
+		return m.access.panel.tab != AccessProtections
+	case RouteSystemHealth:
+		return m.health.tab == HealthTabDoctor
+	case RouteSystemUsage:
+		return m.usage.view.ActiveView() == usageview.ViewSessions
+	case RouteProfileOverview:
+		return false
+	default:
+		return false
+	}
+}
+
+func (m *Model) handleCanvasEsc() bool {
+	switch m.route {
+	case RouteProfileGeneral:
+		return m.general.HandleEsc()
+	case RouteProfileTools:
+		return m.tools.HandleEsc()
+	case RouteProfileProviders:
+		return m.providers.HandleEsc()
+	case RouteProfileAccess:
+		return m.access.HandleEsc()
+	case RouteSharedBlocked:
+		return m.blocked.HandleEsc()
+	case RouteSharedPresets:
+		return m.presets.HandleEsc()
+	case RouteSystemHealth:
+		return m.health.HandleEsc()
+	case RouteSystemUsage:
+		return m.usage.HandleEsc()
+	case RouteProfileOverview:
+		return false
+	default:
+		return false
+	}
+}
+
+func (m Model) updateActiveCanvas(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	var docPtr *doctor.Report
+	if m.health.docLoaded {
+		rep := m.health.report
+		docPtr = &rep
+	}
+	switch m.route {
+	case RouteProfileOverview:
+		m.overview, cmd = m.overview.Update(msg, m.activeProfile, docPtr)
+	case RouteProfileGeneral:
+		m.general, cmd = m.general.Update(msg, m.activeProfile)
+	case RouteProfileTools:
+		m.tools, cmd = m.tools.Update(msg, m.activeProfile)
+	case RouteProfileProviders:
+		m.providers, cmd = m.providers.Update(msg, m.activeProfile)
+	case RouteProfileAccess:
+		m.access, cmd = m.access.Update(msg, m.activeProfile)
+	case RouteSharedBlocked:
+		m.blocked, cmd = m.blocked.Update(msg)
+	case RouteSharedPresets:
+		m.presets, cmd = m.presets.Update(msg)
+	case RouteSystemHealth:
+		m.health, cmd = m.health.Update(msg, m.activeProfile)
+	case RouteSystemUsage:
+		m.usage, cmd = m.usage.Update(msg, m.activeProfile)
+	}
+	return m, cmd
+}
+
+// View renders the 9-route SPA shell, top bar, collapsible drawer (<88 cols),
+// focus borders, active route canvas, and floating overlays.
+func (m Model) View() tea.View {
+	maxW := max(m.width, 16)
+	maxH := max(m.height, 8)
+
+	topBar := tui.Truncate(m.renderTopBar(maxW), maxW)
+	banners := m.bannerLines(maxW)
+	statusBar := tui.Truncate(m.renderStatusBar(maxW), maxW)
+
+	bodyH := max(maxH-2-len(banners), 3)
+	sbOuterW, cvOuterW, contentW, contentH := m.canvasDims()
+
+	var bodyStr string
+	switch {
+	case maxW >= 88:
+		sbInnerW := max(sbOuterW-4, 12)
+		sbInnerH := max(bodyH-2, 1)
+		sbContent := clampLines(m.renderSidebar(sbInnerW, sbInnerH), sbInnerW, sbInnerH)
+		cvContent := clampLines(m.renderActiveCanvas(contentW, contentH), contentW, contentH)
+		sbStyle := m.theme.Panel
+		if m.focus == FocusSidebar {
+			sbStyle = m.theme.PanelFocused
+		}
+		cvStyle := m.theme.Panel
+		if m.focus == FocusCanvas {
+			cvStyle = m.theme.PanelFocused
+		}
+		sbBox := sbStyle.Width(sbOuterW).Render(sbContent)
+		if zone.DefaultManager != nil {
+			sbBox = zone.Mark("spa-sidebar-box", sbBox)
+		}
+		cvBox := cvStyle.Width(cvOuterW).Render(cvContent)
+		bodyStr = lipgloss.JoinHorizontal(lipgloss.Top, sbBox, " ", cvBox)
+
+	case m.drawerOpen && sbOuterW > 0:
+		sbInnerW := max(sbOuterW-4, 12)
+		sbInnerH := max(bodyH-2, 1)
+		sbContent := clampLines(m.renderSidebar(sbInnerW, sbInnerH), sbInnerW, sbInnerH)
+		cvContent := clampLines(m.renderActiveCanvas(contentW, contentH), contentW, contentH)
+		sbStyle := m.theme.Panel
+		if m.focus == FocusSidebar {
+			sbStyle = m.theme.PanelFocused
+		}
+		cvStyle := m.theme.Panel
+		if m.focus == FocusCanvas {
+			cvStyle = m.theme.PanelFocused
+		}
+		sbBox := sbStyle.Width(sbOuterW).Render(sbContent)
+		if zone.DefaultManager != nil {
+			sbBox = zone.Mark("spa-sidebar-box", sbBox)
+		}
+		cvBox := cvStyle.Width(cvOuterW).Render(cvContent)
+		bodyStr = lipgloss.JoinHorizontal(lipgloss.Top, sbBox, " ", cvBox)
+
+	case m.drawerOpen:
+		if maxW >= 24 && bodyH >= 5 {
+			sbInnerW := max(maxW-4, 12)
+			sbInnerH := max(bodyH-2, 1)
+			sbContent := clampLines(m.renderSidebar(sbInnerW, sbInnerH), sbInnerW, sbInnerH)
+			sbStyle := m.theme.PanelFocused
+			bodyStr = sbStyle.Width(maxW).Render(sbContent)
+			if zone.DefaultManager != nil {
+				bodyStr = zone.Mark("spa-sidebar-box", bodyStr)
+			}
+		} else {
+			bodyStr = clampLines(m.renderSidebar(maxW, bodyH), maxW, bodyH)
+		}
+
+	default:
+		cvContent := clampLines(m.renderActiveCanvas(contentW, contentH), contentW, contentH)
+		if maxW >= 24 && bodyH >= 5 {
+			cvStyle := m.theme.Panel
+			if m.focus == FocusCanvas {
+				cvStyle = m.theme.PanelFocused
+			}
+			bodyStr = cvStyle.Width(cvOuterW).Render(cvContent)
+		} else {
+			bodyStr = cvContent
+		}
+	}
 
 	var lines []string
-	lines = append(lines, header, tabLine)
-	lines = append(lines, bannerLines...)
-	if maxW >= 24 {
-		panel := m.theme.PanelFocused.Width(bodyW).Render(body)
-		lines = append(lines, strings.Split(panel, "\n")...)
-	} else {
-		lines = append(lines, strings.Split(body, "\n")...)
-	}
-	lines = append(lines, footer)
+	lines = append(lines, topBar)
+	lines = append(lines, banners...)
+	lines = append(lines, strings.Split(bodyStr, "\n")...)
+	lines = append(lines, statusBar)
 
 	for i := range lines {
 		if lipgloss.Width(lines[i]) > maxW {
@@ -549,10 +1358,34 @@ func (m Model) View() tea.View {
 	if len(lines) > maxH {
 		lines = lines[:maxH]
 	}
+
 	out := strings.Join(lines, "\n")
 	if zone.DefaultManager != nil {
 		out = zone.Scan(out)
 	}
+
+	var modalView string
+	switch {
+	case m.saving:
+		modalView = m.yubikey.View(maxW, maxH)
+	case m.setup.ykVisible:
+		modalView = m.setup.ykModal.View(maxW, maxH)
+	case m.health.ykVisible:
+		modalView = m.health.ykModal.View(maxW, maxH)
+	case m.review.Active():
+		modalView = m.review.View(maxW, maxH)
+	default:
+		if topKind, hasModal := m.topModal(); hasModal {
+			modalView = m.renderTopModal(maxW, maxH, topKind)
+		}
+	}
+	if modalView != "" {
+		out = renderFloatingModal(out, modalView, maxW, maxH, m.theme)
+		if zone.DefaultManager != nil {
+			out = zone.Scan(out)
+		}
+	}
+
 	v := tea.NewView(out)
 	if m.cfg.UseAltScreen && !m.cfg.Embedded {
 		v.AltScreen = true
@@ -564,6 +1397,350 @@ func (m Model) View() tea.View {
 		v.DisableBracketedPasteMode = true
 	}
 	return v
+}
+
+func (m Model) renderTopBar(maxW int) string {
+	cfg := m.state.draftConfig()
+	isDefault := cfg != nil && cfg.DefaultContext == m.activeProfile
+	profDirty := dirtyCountForProfile(m.state.stage, cfg, m.activeProfile)
+	totalDirty := 0
+	if m.state != nil && m.state.stage != nil {
+		totalDirty = len(m.state.stage.Diff())
+	}
+
+	var leftParts []string
+	if maxW < 88 {
+		btn := m.theme.KeyBadge.Render("[☰]")
+		if m.theme.NoColor {
+			btn = "[=]"
+		}
+		if m.drawerOpen && !m.theme.NoColor {
+			btn = m.theme.TabActive.Render("☰")
+		}
+		if zone.DefaultManager != nil {
+			btn = zone.Mark("spa-drawer", btn)
+		}
+		leftParts = append(leftParts, btn)
+	}
+
+	brand := m.theme.Header.Render("aide")
+	leftParts = append(leftParts, brand)
+
+	star := ""
+	if isDefault {
+		star = " ★"
+		if m.theme.NoColor {
+			star = " *"
+		}
+	}
+	dirtyBadge := ""
+	if profDirty > 0 {
+		dirtyBadge = fmt.Sprintf(" ●%d", profDirty)
+		if m.theme.NoColor {
+			dirtyBadge = fmt.Sprintf(" *%d", profDirty)
+		}
+	}
+	profKey := " p"
+	if maxW < 88 {
+		profKey = ""
+	}
+	profText := fmt.Sprintf("[▾ %s%s%s%s]", nonEmpty(m.activeProfile, "default"), star, dirtyBadge, profKey)
+	profPill := m.theme.PillAccent.Render(profText)
+	if !m.theme.NoColor {
+		profPill = profileColorStyle(m.activeProfile).Render(profText)
+	}
+	if m.theme.NoColor {
+		profPill = profText
+	}
+	if zone.DefaultManager != nil {
+		profPill = zone.Mark("spa-profile", profPill)
+	}
+	leftParts = append(leftParts, profPill)
+
+	saveText := "[✓ Saved w]"
+	saveStyle := m.theme.StatusOK
+	if maxW < 88 {
+		saveText = "[✓ Saved]"
+	}
+	if totalDirty > 0 {
+		saveText = fmt.Sprintf("[● %d unsaved w]", totalDirty)
+		if maxW < 88 {
+			saveText = fmt.Sprintf("[● %d unsaved]", totalDirty)
+		}
+		if m.theme.NoColor {
+			saveText = fmt.Sprintf("[* %d unsaved]", totalDirty)
+		}
+		saveStyle = m.theme.PillWarn
+	} else if m.theme.NoColor {
+		saveText = "[Saved]"
+	}
+	savePill := saveStyle.Render(saveText)
+	if m.theme.NoColor {
+		savePill = saveText
+	}
+	if zone.DefaultManager != nil {
+		savePill = zone.Mark("spa-save", savePill)
+	}
+
+	cmdText := "[: Commands…]"
+	if maxW < 88 {
+		cmdText = "[:]"
+	}
+	cmdPill := m.theme.Muted.Render(cmdText)
+	if zone.DefaultManager != nil {
+		cmdPill = zone.Mark("spa-cmd", cmdPill)
+	}
+
+	left := strings.Join(leftParts, " ")
+	leftW := lipgloss.Width(left)
+	saveW := lipgloss.Width(savePill)
+	cmdW := lipgloss.Width(cmdPill)
+
+	if leftW+1+cmdW+1+saveW <= maxW {
+		gapL := max((maxW-leftW-cmdW-saveW)/2, 1)
+		gapR := max(maxW-leftW-gapL-cmdW-saveW, 1)
+		return tui.Truncate(left+strings.Repeat(" ", gapL)+cmdPill+strings.Repeat(" ", gapR)+savePill, maxW)
+	}
+	if leftW+1+saveW <= maxW {
+		return joinLR(left, savePill, maxW)
+	}
+	return tui.Truncate(left, maxW)
+}
+
+func (m Model) renderStatusBar(maxW int) string {
+	hints := "p:profile  ::commands  w:save  Tab/h/l:focus  j/k:move  Esc:back  q:quit"
+	if m.width < 88 {
+		hints = "p:prof  ::cmd  w:save  b:menu  q:quit"
+	}
+	if m.cfg.Embedded {
+		hints = "p:profile  ::commands  w:save  Tab/h/l:focus  q:back to modal"
+		if m.width < 88 {
+			hints = "p:prof  w:save  b:menu  q:back to modal"
+		}
+		if maxW < 46 {
+			hints = "b:menu  w:save  q:back to modal"
+		}
+	}
+	if m.toast != "" {
+		toastStr := m.theme.StatusOK.Render(m.toast)
+		if m.toastIsErr {
+			toastStr = m.theme.StatusErr.Render(m.toast)
+		}
+		if m.theme.NoColor {
+			toastStr = m.toast
+		}
+		if maxW >= 64 {
+			tw := lipgloss.Width(toastStr)
+			leftW := max(maxW-tw-2, 16)
+			return joinLR(tui.RenderKeyHints(m.theme, hints, leftW), toastStr, maxW)
+		}
+		return tui.Truncate(toastStr, maxW)
+	}
+	return tui.RenderKeyHints(m.theme, hints, maxW)
+}
+
+func (m Model) renderSidebar(innerW, innerH int) string {
+	var lines []string
+	hdr := "Navigation"
+	if m.focus == FocusSidebar {
+		hdr = "▸ Navigation"
+	}
+	lines = append(lines, m.theme.Title.Render(tui.Truncate(hdr, innerW)))
+
+	cfg := m.state.draftConfig()
+	groups := []routeGroup{routeGroupProfile, routeGroupAllProfiles, routeGroupSystem}
+	for _, grp := range groups {
+		grpLabel := string(grp)
+		if grp == routeGroupProfile && m.activeProfile != "" {
+			grpLabel = fmt.Sprintf("PROFILE (%s)", m.activeProfile)
+		}
+		lines = append(lines, m.theme.Muted.Render(tui.Truncate(grpLabel, innerW)))
+		for _, spec := range spaRoutes {
+			if spec.group != grp {
+				continue
+			}
+			active := m.route == spec.id
+			marker := "  "
+			if active {
+				marker = "▸ "
+			}
+			badge := m.sidebarBadge(cfg, spec.id)
+			labelW := innerW - len([]rune(marker))
+			if badge != "" {
+				labelW -= lipgloss.Width(badge) + 1
+			}
+			labelText := tui.Truncate(spec.label, max(labelW, 4))
+			rowStr := marker + labelText
+			if badge != "" && labelW >= 6 {
+				rowStr = joinLR(marker+labelText, badge, innerW)
+			} else {
+				rowStr = tui.Truncate(rowStr, innerW)
+			}
+			if active {
+				if m.theme.NoColor {
+					rowStr = m.theme.Title.Render(rowStr)
+				} else {
+					rowStr = m.theme.TabActive.Render(rowStr)
+				}
+			} else {
+				rowStr = m.theme.Text.Render(rowStr)
+			}
+			if zone.DefaultManager != nil {
+				rowStr = zone.Mark("spa-route-"+string(spec.id), rowStr)
+			}
+			lines = append(lines, rowStr)
+		}
+	}
+	if len(lines) > innerH {
+		lines = lines[:innerH]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) sidebarBadge(cfg *config.Config, r Route) string {
+	if cfg == nil {
+		return ""
+	}
+	ctx, ok := cfg.Contexts[m.activeProfile]
+	switch r {
+	case RouteProfileGeneral:
+		if ok && len(ctx.Match) > 0 {
+			return fmt.Sprintf("%d", len(ctx.Match))
+		}
+	case RouteProfileTools:
+		if ok && len(ctx.Capabilities) > 0 {
+			return fmt.Sprintf("%d", len(ctx.Capabilities))
+		}
+	case RouteProfileProviders:
+		if ok && len(ctx.Gateways) > 0 {
+			return fmt.Sprintf("%d", len(ctx.Gateways))
+		}
+	case RouteProfileAccess:
+		if ok {
+			_, pol := resolvedProfilePolicy(cfg, ctx)
+			if pol != nil {
+				cnt := len(pol.Readable) + len(pol.ReadableExtra) + len(pol.Writable) + len(pol.WritableExtra) +
+					len(pol.Denied) + len(pol.DeniedExtra) + len(pol.EnvAllow) + len(pol.EnvDeny)
+				if cnt > 0 {
+					return fmt.Sprintf("%d", cnt)
+				}
+			}
+		}
+	case RouteSharedBlocked:
+		cnt := len(cfg.NeverAllow) + len(cfg.NeverAllowEnv)
+		if cnt > 0 {
+			return fmt.Sprintf("%d", cnt)
+		}
+	case RouteSharedPresets:
+		if len(cfg.Sandboxes) > 0 {
+			return fmt.Sprintf("%d", len(cfg.Sandboxes))
+		}
+	case RouteSystemHealth:
+		var repPtr *doctor.Report
+		if m.health.docLoaded {
+			rep := m.health.report
+			repPtr = &rep
+		}
+		if issues := computeProfileHealth(m.state, m.activeProfile, repPtr); len(issues) > 0 {
+			return fmt.Sprintf("!%d", len(issues))
+		}
+		return "✓"
+	case RouteProfileOverview, RouteSystemUsage:
+	}
+	return ""
+}
+
+func (m Model) renderActiveCanvas(contentW, contentH int) string {
+	var docPtr *doctor.Report
+	if m.health.docLoaded {
+		rep := m.health.report
+		docPtr = &rep
+	}
+	switch m.route {
+	case RouteProfileOverview:
+		return m.overview.View(contentW, contentH, m.activeProfile, docPtr)
+	case RouteProfileGeneral:
+		return m.general.View(contentW, contentH, m.activeProfile)
+	case RouteProfileTools:
+		return m.tools.View(contentW, contentH, m.activeProfile)
+	case RouteProfileProviders:
+		return m.providers.View(contentW, contentH, m.activeProfile)
+	case RouteProfileAccess:
+		return m.access.View(contentW, contentH, m.activeProfile)
+	case RouteSharedBlocked:
+		return m.blocked.View(contentW, contentH)
+	case RouteSharedPresets:
+		return m.presets.View(contentW, contentH)
+	case RouteSystemHealth:
+		return m.health.View(contentW, contentH, m.activeProfile)
+	case RouteSystemUsage:
+		return m.usage.View(contentW, contentH, m.activeProfile)
+	default:
+		return m.overview.View(contentW, contentH, m.activeProfile, docPtr)
+	}
+}
+
+func profileColorStyle(name string) lipgloss.Style {
+	colors := []string{"3", "4", "2", "5", "6"} // ANSI yellow, blue, green, magenta, cyan
+	sum := 0
+	for i := 0; i < len(name); i++ {
+		sum += int(name[i])
+	}
+	c := lipgloss.Color(colors[sum%len(colors)])
+	return lipgloss.NewStyle().Bold(true).Foreground(c)
+}
+
+func dirtyCountForProfile(stage *configStage, cfg *config.Config, profName string) int {
+	if stage == nil || !stage.Dirty() || profName == "" {
+		return 0
+	}
+	base := stage.Baseline()
+	draft := stage.Draft()
+	count := 0
+	entityPrefix := "profile/" + profName
+	for _, d := range stage.Diff() {
+		if d.Entity == entityPrefix {
+			count++
+		}
+	}
+	if cfg != nil {
+		if ctx, ok := cfg.Contexts[profName]; ok {
+			seenStoreKey := map[SecretKey]bool{}
+			for _, gw := range ctx.Gateways {
+				if gw.Store != "" && gw.Key != "" {
+					sk := SecretKey{Store: gw.Store, Key: gw.Key}
+					if !seenStoreKey[sk] && stage.HasPendingSecret(gw.Store, gw.Key) {
+						seenStoreKey[sk] = true
+						count++
+					}
+				}
+			}
+		}
+	}
+	if count == 0 && base != nil && draft != nil {
+		bCtx, bOK := base.Contexts[profName]
+		dCtx, dOK := draft.Contexts[profName]
+		if !bOK || !dOK || !reflect.DeepEqual(bCtx, dCtx) {
+			count = 1
+		}
+	}
+	return count
+}
+
+func batchCmds(cmds ...tea.Cmd) tea.Cmd {
+	var nonNil []tea.Cmd
+	for _, c := range cmds {
+		if c != nil {
+			nonNil = append(nonNil, c)
+		}
+	}
+	if len(nonNil) == 0 {
+		return nil
+	}
+	if len(nonNil) == 1 {
+		return nonNil[0]
+	}
+	return tea.Batch(nonNil...)
 }
 
 func clampLines(s string, width, height int) string {
@@ -618,38 +1795,6 @@ func nonEmpty(val, fallback string) string {
 	return val
 }
 
-func splitCSV(raw string) []string {
-	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		p := strings.TrimSpace(part)
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 func formatSectionHeader(theme tui.Theme, title string, width int) string {
 	return theme.SectionHeader.Render(tui.Truncate(title, width))
-}
-
-func renderSectionPills(theme tui.Theme, zonePrefix string, names []string, active int, suffix string, maxW int) string {
-	var hints []string
-	if suffix != "" {
-		hints = append(hints, suffix)
-		if strings.Contains(suffix, "f:pane") {
-			hints = append(hints, "(←/→  f:pane)")
-		}
-		hints = append(hints, "(←/→)")
-	}
-	return tui.RenderSectionPills(theme, tui.SectionPillsSpec{
-		ZonePrefix: zonePrefix,
-		Names:      names,
-		Active:     active,
-		Hints:      hints,
-	}, maxW)
-}
-
-func clickedSectionPill(zonePrefix string, count int, msg tea.MouseMsg) (int, bool) {
-	return tui.ClickedSectionPill(zonePrefix, count, msg)
 }

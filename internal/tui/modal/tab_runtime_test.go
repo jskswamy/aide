@@ -80,7 +80,7 @@ func TestRuntimeModelGatewaysHarnessTrustEnvAndSecretRefs(t *testing.T) {
 	}
 
 	overview := m.View(100, 30)
-	for _, want := range []string{"Runtime", "gw-alpha", "gw-beta", ".aide.yaml", "untrusted", "MY_API_KEY"} {
+	for _, want := range []string{"Agent & Provider", "gw-alpha", "gw-beta", ".aide.yaml", "untrusted", "MY_API_KEY"} {
 		if !strings.Contains(overview, want) {
 			t.Fatalf("overview missing %q:\n%s", want, overview)
 		}
@@ -98,6 +98,16 @@ func TestRuntimeModelGatewaysHarnessTrustEnvAndSecretRefs(t *testing.T) {
 	if draft.ChangeSet.Gateway != "gw-beta" {
 		t.Fatalf("expected Gateway=gw-beta, got %q", draft.ChangeSet.Gateway)
 	}
+	if gwView := stripANSISeqs(m.View(100, 30)); !strings.Contains(gwView, "[staged] [this session only]") {
+		t.Fatalf("expected explicit session scope pill on staged gateway:\n%s", gwView)
+	}
+	draft.ChangeSet.Scope = session.ScopeProfile
+	m.Refresh()
+	if gwProfileView := stripANSISeqs(m.View(100, 30)); !strings.Contains(gwProfileView, "[staged] [profile]") {
+		t.Fatalf("expected explicit profile scope pill on staged gateway when ScopeProfile:\n%s", gwProfileView)
+	}
+	draft.ChangeSet.Scope = session.ScopeSession
+	m.Refresh()
 	prevGW := modal.BuildResumePreview(st, draft.ChangeSetPtr())
 	if prevGW.FreshConversation || prevGW.HarnessSessionID != "claude-sid-1" {
 		t.Fatalf("gateway switch broke conversation continuity: %+v", prevGW)
@@ -111,6 +121,9 @@ func TestRuntimeModelGatewaysHarnessTrustEnvAndSecretRefs(t *testing.T) {
 	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 't', Text: "t"})
 	if len(draft.TrustApprovals) != 1 {
 		t.Fatalf("expected 1 staged TrustApproval, got %d", len(draft.TrustApprovals))
+	}
+	if trustStagedView := stripANSISeqs(m.View(100, 30)); !strings.Contains(trustStagedView, "[APPROVED (staged)] [.aide.yaml]") {
+		t.Fatalf("expected explicit .aide.yaml scope pill on staged trust approval:\n%s", trustStagedView)
 	}
 
 	// Reject provider secret in env input via 'a'.
@@ -430,8 +443,9 @@ func TestRuntimeModel_TrustOnTheFlyHash_DefaultGateway_And_SOPSDiscovery(t *test
 	if !ok || ref.Store != "default" || ref.Key != "anthropic_token" {
 		t.Fatalf("expected ANTHROPIC_TOKEN -> default:anthropic_token staged, got %+v", draft.ChangeSet.SessionSecretRefs)
 	}
-	if afterEnv := stripANSISeqs(m.View(100, 24)); !strings.Contains(afterEnv, "[x] default:anthropic_token -> ANTHROPIC_TOKEN") {
-		t.Fatalf("expected checked SOPS entry after Enter:\n%s", afterEnv)
+	if afterEnv := stripANSISeqs(m.View(100, 24)); !strings.Contains(afterEnv, "[x] default:anthropic_token -> ANTHROPIC_TOKEN") ||
+		!strings.Contains(afterEnv, "[SOPS staged] [this session only]") {
+		t.Fatalf("expected checked SOPS entry + explicit session scope after Enter:\n%s", afterEnv)
 	}
 }
 

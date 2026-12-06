@@ -17,6 +17,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	_ "github.com/jskswamy/aide/internal/provision/agents/claude"
 	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/sessionhost"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui/modal"
@@ -254,7 +255,7 @@ default_profile: work
 		t.Fatalf("expected %s revoked from %s, got:\n%s", extraDir, claudeSettings, string(rawAfter))
 	}
 
-	// DashboardRunner wiring via Run + Ctrl+O -> Esc.
+	// DashboardRunner wiring via Run + 'O' -> Esc.
 	var dashCalled atomic.Int32
 	l.DashboardRunner = func(_ context.Context, _ sessionhost.ModalRequest) error {
 		dashCalled.Add(1)
@@ -269,9 +270,9 @@ default_profile: work
 		_ = inW.Close()
 	}()
 	go func() {
-		_, _ = inW.Write([]byte{0x0F}) // Ctrl+O
-		// Wait briefly for dashboard callback before sending Esc.
-		for dashCalled.Load() == 0 {
+		_, _ = inW.Write([]byte{'O'}) // O opens Full Settings
+		deadline := time.Now().Add(3 * time.Second)
+		for dashCalled.Load() == 0 && time.Now().Before(deadline) {
 			time.Sleep(5 * time.Millisecond)
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -313,7 +314,7 @@ func (s *syncBuffer) String() string {
 	return s.buf.String()
 }
 
-func TestLauncherModalRunner_DefaultDashboardCtrlOQEscRoundTrip(t *testing.T) {
+func TestLauncherModalRunner_DefaultDashboardOQEscRoundTrip(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
@@ -368,21 +369,24 @@ default_profile: work
 		return slice
 	}
 
-	// Wait for the initial modal view to render before sending Ctrl+O.
+	// Wait for the initial modal view to render before sending 'O'.
 	waitOutput(0, "Esc:close", 4*time.Second)
-	snapBeforeCtrlO := len(out.String())
-	_, _ = inW.Write([]byte{0x0F})
+	snapBeforeO := len(out.String())
+	_, _ = inW.Write([]byte{'O'})
 
-	waitOutput(snapBeforeCtrlO, "Profiles & Match Rules", 4*time.Second)
+	waitOutput(snapBeforeO, "q:back to modal", 4*time.Second)
 
 	// Quit embedded dashboard with 'q'; wait for modal to re-render ("Esc:close"
-	// only appears in the modal footer, whereas the dashboard prints "q/Esc/Ctrl+C:back to modal"),
+	// only appears in the modal footer, whereas the dashboard prints "q:back to modal"),
 	// and verify the embedded dashboard did NOT emit alt-screen exit sequence.
 	snapBeforeQ := len(out.String())
 	_, _ = inW.Write([]byte("q"))
 	afterQ := waitOutput(snapBeforeQ, "Esc:close", 4*time.Second)
 	if strings.Contains(afterQ, "\x1b[?1049l") {
 		t.Fatalf("embedded dashboard emitted \\x1b[?1049l on q:\n%q", afterQ)
+	}
+	if strings.Contains(stripLauncherANSI(afterQ), "Config updated") {
+		t.Fatalf("did not expect Config updated banner when dashboard quit without changes:\n%s", stripLauncherANSI(afterQ))
 	}
 
 	// Now press Esc to exit modal cleanly.
@@ -394,11 +398,110 @@ default_profile: work
 			t.Fatalf("runner.Run: %v", err)
 		}
 	case <-time.After(4 * time.Second):
-		t.Fatalf("timed out waiting for modal exit after Ctrl+O -> q -> Esc\nafterQ=%q\nfullTail=%q", afterQ, out.String()[snapBeforeQ:])
+		t.Fatalf("timed out waiting for modal exit after O -> q -> Esc\nafterQ=%q\nfullTail=%q", afterQ, out.String()[snapBeforeQ:])
 	}
 	res := <-done
 	if res.Outcome != sessionhost.ModalOutcomeClose {
 		t.Fatalf("outcome = %v, want ModalOutcomeClose", res.Outcome)
+	}
+}
+
+func TestLauncherModalRunner_ConfigUpdatedBannerWhenDiskChangedInSettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("NO_COLOR", "1")
+	configDir := t.TempDir()
+	projectDir := t.TempDir()
+
+	writeMinimalConfig(t, configDir, `
+profiles:
+  work:
+    agent: claude
+    sandbox: false
+default_profile: work
+`)
+
+	var dashCalls atomic.Int32
+	l := &Launcher{
+		ConfigDir: configDir,
+		DashboardRunner: func(_ context.Context, _ sessionhost.ModalRequest) error {
+			dashCalls.Add(1)
+			// Mutate disk config while Full Settings is open.
+			writeMinimalConfig(t, configDir, `
+profiles:
+  work:
+    agent: claude
+    yolo: true
+    sandbox: false
+default_profile: work
+`)
+			return nil
+		},
+	}
+
+	inR, inW := io.Pipe()
+	defer func() {
+		_ = inR.Close()
+		_ = inW.Close()
+	}()
+	out := newNotifyWriter()
+
+	done := make(chan sessionhost.ModalResult, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, err := l.newModalRunner(projectDir, home, projectDir).Run(context.Background(), sessionhost.ModalRequest{
+			Cols:         100,
+			Rows:         28,
+			Hotkey:       0x1D,
+			SessionState: session.State{Profile: "work", Harness: "claude"},
+			Input:        inR,
+			Output:       out,
+			HomeDir:      home,
+		})
+		errCh <- err
+		done <- res
+	}()
+
+	_, ok := out.waitFor(4*time.Second, func(s string) bool {
+		return strings.Contains(stripLauncherANSI(s), "Esc:close")
+	})
+	if !ok {
+		t.Fatalf("timed out waiting for initial modal render")
+	}
+	offBeforeO := len(out.String())
+	_, _ = inW.Write([]byte{'O'})
+
+	_, okBanner := out.waitFor(4*time.Second, func(s string) bool {
+		return len(s) > offBeforeO && strings.Contains(stripLauncherANSI(s[offBeforeO:]), "Config updated — restart session to apply")
+	})
+	if !okBanner {
+		t.Fatalf("expected Config updated restart banner after disk change in O:\n%s", stripLauncherANSI(out.String()))
+	}
+	if dashCalls.Load() != 1 {
+		t.Fatalf("expected DashboardRunner called once, got %d", dashCalls.Load())
+	}
+
+	// 'A' -> 'y' restarts with updated config on disk.
+	_, _ = inW.Write([]byte{'A'})
+	_, okConf := out.waitFor(4*time.Second, func(s string) bool {
+		return strings.Contains(stripLauncherANSI(s), "updated on disk")
+	})
+	if !okConf {
+		t.Fatalf("expected updated on disk confirmation diff line:\n%s", stripLauncherANSI(out.String()))
+	}
+	_, _ = inW.Write([]byte{'y'})
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("runner.Run: %v", err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for modal restart exit")
+	}
+	res := <-done
+	if res.Outcome != sessionhost.ModalOutcomeRestart {
+		t.Fatalf("outcome = %v, want ModalOutcomeRestart", res.Outcome)
 	}
 }
 
@@ -563,5 +666,89 @@ func TestLauncherModalRunner_CreateCustomCapability(t *testing.T) {
 		Write: true,
 	}); err == nil {
 		t.Fatal("expected duplicate custom capability error")
+	}
+}
+
+func TestLauncherModalRunner_ReloadStateRemovesDeletedGatewaysAndProfile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configDir := t.TempDir()
+	projectDir := t.TempDir()
+
+	writeMinimalConfig(t, configDir, `
+profiles:
+  work:
+    agent: claude
+    sandbox: false
+    gateways:
+      keep:
+        base_url: https://keep.example.test
+        requires_token: false
+      removed:
+        base_url: https://removed.example.test
+        requires_token: false
+  other:
+    agent: claude
+    sandbox: false
+default_profile: other
+`)
+
+	l := &Launcher{ConfigDir: configDir}
+	runner, ok := l.newModalRunner(projectDir, home, projectDir).(*launcherModalRunner)
+	if !ok {
+		t.Fatal("expected *launcherModalRunner")
+	}
+
+	req := sessionhost.ModalRequest{
+		SessionState: session.State{Profile: "work", Harness: "claude", Gateway: "keep"},
+		Inspect: &sessionctl.InspectResponse{
+			Available: sessionctl.InspectAvailable{
+				Gateways: []sessionctl.GatewaySummary{
+					{Name: "keep", Kind: "keyless", URL: "https://keep.example.test", Active: true},
+					{Name: "removed", Kind: "keyless", URL: "https://removed.example.test"},
+				},
+			},
+		},
+	}
+
+	// a. Deleting a gateway from the profile removes it from Available.Gateways on reload.
+	writeMinimalConfig(t, configDir, `
+profiles:
+  work:
+    agent: claude
+    sandbox: false
+    gateways:
+      keep:
+        base_url: https://keep.example.test
+        requires_token: false
+  other:
+    agent: claude
+    sandbox: false
+default_profile: other
+`)
+
+	_, insp := runner.reloadState(req)
+	if insp == nil {
+		t.Fatal("expected non-nil InspectResponse after deleting gateway")
+	}
+	if len(insp.Available.Gateways) != 1 || insp.Available.Gateways[0].Name != "keep" || !insp.Available.Gateways[0].Active {
+		t.Fatalf("Available.Gateways = %+v, want only active 'keep'", insp.Available.Gateways)
+	}
+
+	// b. Deleting the running session's profile clears Available.Gateways to nil.
+	writeMinimalConfig(t, configDir, `
+profiles:
+  other:
+    agent: claude
+    sandbox: false
+default_profile: other
+`)
+
+	_, inspDeleted := runner.reloadState(req)
+	if inspDeleted == nil {
+		t.Fatal("expected non-nil InspectResponse after deleting profile")
+	}
+	if inspDeleted.Available.Gateways != nil {
+		t.Fatalf("Available.Gateways = %+v, want nil when profile deleted", inspDeleted.Available.Gateways)
 	}
 }

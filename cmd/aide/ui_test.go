@@ -149,20 +149,22 @@ func TestStandaloneDashboardPTYDispatchForConfigInitAndSetup(t *testing.T) {
 	if err := cmdCfgTab.Execute(); err != nil {
 		t.Fatalf("aide config --tab usage on PTY: %v", err)
 	}
-	if !captured.UseAltScreen || captured.Embedded || captured.InitialArea != dashboard.AreaUsage || captured.ProfileHint != "work" {
+	if !captured.UseAltScreen || captured.Embedded || captured.InitialRoute != dashboard.RouteSystemUsage || captured.OpenSetupModal || captured.ProfileHint != "work" {
 		t.Fatalf("unexpected dashboard config for aide config --tab usage: %+v", captured)
 	}
 
 	// 2. aide config <section> (positional), --section, and --area
 	for _, tc := range []struct {
-		name     string
-		args     []string
-		wantArea dashboard.Area
+		name      string
+		args      []string
+		wantRoute dashboard.Route
+		wantSetup bool
 	}{
-		{"bare", []string{"config"}, dashboard.AreaAuto},
-		{"positional", []string{"config", "capabilities"}, dashboard.AreaCapabilities},
-		{"section flag", []string{"config", "--section", "secrets"}, dashboard.AreaOnboarding},
-		{"area flag", []string{"config", "--area", "doctor"}, dashboard.AreaProvision},
+		{"bare", []string{"config"}, "", false},
+		{"positional", []string{"config", "capabilities"}, dashboard.RouteProfileTools, false},
+		{"section flag secrets", []string{"config", "--section", "secrets"}, dashboard.RouteProfileProviders, false},
+		{"section flag onboarding", []string{"config", "--section", "init"}, dashboard.RouteProfileOverview, true},
+		{"area flag doctor", []string{"config", "--area", "doctor"}, dashboard.RouteSystemHealth, false},
 	} {
 		captured = dashboard.Config{}
 		cmdCfg := buildRootCmd(nil)
@@ -173,12 +175,26 @@ func TestStandaloneDashboardPTYDispatchForConfigInitAndSetup(t *testing.T) {
 		if err := cmdCfg.Execute(); err != nil {
 			t.Fatalf("aide %v on PTY: %v", tc.args, err)
 		}
-		if !captured.UseAltScreen || captured.Embedded || captured.InitialArea != tc.wantArea {
-			t.Fatalf("%s: unexpected dashboard config: %+v (want InitialArea=%q)", tc.name, captured, tc.wantArea)
+		if !captured.UseAltScreen || captured.Embedded || captured.InitialRoute != tc.wantRoute || captured.OpenSetupModal != tc.wantSetup {
+			t.Fatalf("%s: unexpected dashboard config: %+v (want InitialRoute=%q, OpenSetupModal=%v)", tc.name, captured, tc.wantRoute, tc.wantSetup)
 		}
 	}
 
-	// 3. aide init --ui --force
+	// 3a. aide init --ui (without --force keeps ForceOverwrite false)
+	captured = dashboard.Config{}
+	cmdInitNoForce := buildRootCmd(nil)
+	cmdInitNoForce.SetIn(tty)
+	cmdInitNoForce.SetOut(tty)
+	cmdInitNoForce.SetErr(tty)
+	cmdInitNoForce.SetArgs([]string{"init", "--ui"})
+	if err := cmdInitNoForce.Execute(); err != nil {
+		t.Fatalf("aide init --ui on PTY: %v", err)
+	}
+	if !captured.UseAltScreen || captured.Embedded || !captured.OpenSetupModal || captured.ForceOverwrite {
+		t.Fatalf("aide init --ui must open setup WITHOUT ForceOverwrite: %+v", captured)
+	}
+
+	// 3b. aide init --ui --force
 	captured = dashboard.Config{}
 	cmdInit := buildRootCmd(nil)
 	cmdInit.SetIn(tty)
@@ -188,11 +204,11 @@ func TestStandaloneDashboardPTYDispatchForConfigInitAndSetup(t *testing.T) {
 	if err := cmdInit.Execute(); err != nil {
 		t.Fatalf("aide init --ui --force on PTY: %v", err)
 	}
-	if !captured.UseAltScreen || captured.Embedded || captured.InitialArea != dashboard.AreaOnboarding || !captured.ForceInit {
-		t.Fatalf("unexpected dashboard config for aide init --ui: %+v", captured)
+	if !captured.UseAltScreen || captured.Embedded || captured.InitialRoute != dashboard.RouteProfileOverview || !captured.OpenSetupModal || !captured.ForceOverwrite {
+		t.Fatalf("unexpected dashboard config for aide init --ui --force: %+v", captured)
 	}
 
-	// 4. aide setup on PTY routes to standalone dashboard while remaining Hidden: true
+	// 4. aide setup on PTY opens setup modal WITHOUT ForceOverwrite while remaining Hidden: true
 	if !setupCmd().Hidden {
 		t.Fatal("setupCmd must stay Hidden: true")
 	}
@@ -205,12 +221,12 @@ func TestStandaloneDashboardPTYDispatchForConfigInitAndSetup(t *testing.T) {
 	if err := cmdSetup.Execute(); err != nil {
 		t.Fatalf("aide setup on PTY: %v", err)
 	}
-	if !captured.UseAltScreen || captured.Embedded || captured.InitialArea != dashboard.AreaAuto {
+	if !captured.UseAltScreen || captured.Embedded || captured.InitialRoute != dashboard.RouteProfileOverview || !captured.OpenSetupModal || captured.ForceOverwrite {
 		t.Fatalf("unexpected dashboard config for aide setup: %+v", captured)
 	}
 }
 
-func TestResolveDashboardAreaFlagsErrors(t *testing.T) {
+func TestResolveDashboardSectionFlagsErrorsAndAliases(t *testing.T) {
 	t.Parallel()
 
 	for _, conflict := range [][4]string{
@@ -219,53 +235,71 @@ func TestResolveDashboardAreaFlagsErrors(t *testing.T) {
 		{"profiles", "", "usage", ""},
 		{"", "profiles", "", "usage"},
 	} {
-		if _, err := resolveDashboardAreaFlags(conflict[0], conflict[1], conflict[2], conflict[3]); err == nil {
+		if _, _, err := resolveDashboardSectionFlags(conflict[0], conflict[1], conflict[2], conflict[3]); err == nil {
 			t.Fatalf("expected conflict error for %v", conflict)
 		}
 	}
-	if got, err := resolveDashboardAreaFlags("profiles", "", "PROFILES", ""); err != nil || got != dashboard.AreaProfiles {
-		t.Fatalf("matching case-insensitive flags returned (%q, %v), want (%q, nil)", got, err, dashboard.AreaProfiles)
+	if got, setup, err := resolveDashboardSectionFlags("profiles", "", "PROFILES", ""); err != nil || got != dashboard.RouteProfileGeneral || setup {
+		t.Fatalf("matching case-insensitive flags returned (%q, %v, %v), want (%q, false, nil)", got, setup, err, dashboard.RouteProfileGeneral)
 	}
-	if _, err := resolveDashboardAreaFlags("bogus", "", "", ""); err == nil {
-		t.Fatal("expected error for unknown area")
+	if _, _, err := resolveDashboardSectionFlags("bogus", "", "", ""); err == nil {
+		t.Fatal("expected error for unknown section")
 	}
-	for in, want := range map[string]dashboard.Area{
-		"":             dashboard.AreaAuto,
-		"auto":         dashboard.AreaAuto,
-		"home":         dashboard.AreaAuto,
-		"1":            dashboard.AreaOnboarding,
-		"onboard":      dashboard.AreaOnboarding,
-		"onboarding":   dashboard.AreaOnboarding,
-		"init":         dashboard.AreaOnboarding,
-		"secrets":      dashboard.AreaOnboarding,
-		"vault":        dashboard.AreaOnboarding,
-		"2":            dashboard.AreaProfiles,
-		"profile":      dashboard.AreaProfiles,
-		"profiles":     dashboard.AreaProfiles,
-		"agents":       dashboard.AreaProfiles,
-		"gateways":     dashboard.AreaProfiles,
-		"gateway":      dashboard.AreaProfiles,
-		"3":            dashboard.AreaCapabilities,
-		"cap":          dashboard.AreaCapabilities,
-		"caps":         dashboard.AreaCapabilities,
-		"capabilities": dashboard.AreaCapabilities,
-		"sandbox":      dashboard.AreaCapabilities,
-		"4":            dashboard.AreaProvision,
-		"provision":    dashboard.AreaProvision,
-		"provisioning": dashboard.AreaProvision,
-		"sync":         dashboard.AreaProvision,
-		"doctor":       dashboard.AreaProvision,
-		"health":       dashboard.AreaProvision,
-		"keys":         dashboard.AreaProvision,
-		"mux":          dashboard.AreaProvision,
-		"preferences":  dashboard.AreaProvision,
-		"5":            dashboard.AreaUsage,
-		"usage":        dashboard.AreaUsage,
-		"spend":        dashboard.AreaUsage,
+
+	type wantAlias struct {
+		route dashboard.Route
+		setup bool
+	}
+	for in, want := range map[string]wantAlias{
+		"":                 {route: "", setup: false},
+		"auto":             {route: dashboard.RouteProfileOverview, setup: false},
+		"home":             {route: dashboard.RouteProfileOverview, setup: false},
+		"overview":         {route: dashboard.RouteProfileOverview, setup: false},
+		"profile/overview": {route: dashboard.RouteProfileOverview, setup: false},
+		"1":                {route: dashboard.RouteProfileOverview, setup: true},
+		"onboard":          {route: dashboard.RouteProfileOverview, setup: true},
+		"onboarding":       {route: dashboard.RouteProfileOverview, setup: true},
+		"init":             {route: dashboard.RouteProfileOverview, setup: true},
+		"setup":            {route: dashboard.RouteProfileOverview, setup: true},
+		"2":                {route: dashboard.RouteProfileGeneral, setup: false},
+		"profile":          {route: dashboard.RouteProfileGeneral, setup: false},
+		"profiles":         {route: dashboard.RouteProfileGeneral, setup: false},
+		"agents":           {route: dashboard.RouteProfileGeneral, setup: false},
+		"general":          {route: dashboard.RouteProfileGeneral, setup: false},
+		"profile/general":  {route: dashboard.RouteProfileGeneral, setup: false},
+		"gateways":         {route: dashboard.RouteProfileProviders, setup: false},
+		"gateway":          {route: dashboard.RouteProfileProviders, setup: false},
+		"secrets":          {route: dashboard.RouteProfileProviders, setup: false},
+		"vault":            {route: dashboard.RouteProfileProviders, setup: false},
+		"providers":        {route: dashboard.RouteProfileProviders, setup: false},
+		"3":                {route: dashboard.RouteProfileTools, setup: false},
+		"cap":              {route: dashboard.RouteProfileTools, setup: false},
+		"caps":             {route: dashboard.RouteProfileTools, setup: false},
+		"capabilities":     {route: dashboard.RouteProfileTools, setup: false},
+		"tools":            {route: dashboard.RouteProfileTools, setup: false},
+		"sandbox":          {route: dashboard.RouteProfileAccess, setup: false},
+		"access":           {route: dashboard.RouteProfileAccess, setup: false},
+		"isolation":        {route: dashboard.RouteProfileAccess, setup: false},
+		"blocked":          {route: dashboard.RouteSharedBlocked, setup: false},
+		"shared/blocked":   {route: dashboard.RouteSharedBlocked, setup: false},
+		"presets":          {route: dashboard.RouteSharedPresets, setup: false},
+		"sandboxes":        {route: dashboard.RouteSharedPresets, setup: false},
+		"4":                {route: dashboard.RouteSystemHealth, setup: false},
+		"provision":        {route: dashboard.RouteSystemHealth, setup: false},
+		"provisioning":     {route: dashboard.RouteSystemHealth, setup: false},
+		"sync":             {route: dashboard.RouteSystemHealth, setup: false},
+		"doctor":           {route: dashboard.RouteSystemHealth, setup: false},
+		"health":           {route: dashboard.RouteSystemHealth, setup: false},
+		"keys":             {route: dashboard.RouteSystemHealth, setup: false},
+		"mux":              {route: dashboard.RouteSystemHealth, setup: false},
+		"preferences":      {route: dashboard.RouteSystemHealth, setup: false},
+		"5":                {route: dashboard.RouteSystemUsage, setup: false},
+		"usage":            {route: dashboard.RouteSystemUsage, setup: false},
+		"spend":            {route: dashboard.RouteSystemUsage, setup: false},
 	} {
-		got, err := resolveDashboardAreaFlags(in, "", "", "")
-		if err != nil || got != want {
-			t.Fatalf("resolveDashboardAreaFlags(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		got, setup, err := resolveDashboardSectionFlags(in, "", "", "")
+		if err != nil || got != want.route || setup != want.setup {
+			t.Fatalf("resolveDashboardSectionFlags(%q) = (%q, %v, %v), want (%q, %v, nil)", in, got, setup, err, want.route, want.setup)
 		}
 	}
 	_ = os.DevNull

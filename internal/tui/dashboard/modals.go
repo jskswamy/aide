@@ -1,0 +1,1778 @@
+package dashboard
+
+import (
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/config"
+	aidectx "github.com/jskswamy/aide/internal/context"
+	"github.com/jskswamy/aide/internal/envscrub"
+	"github.com/jskswamy/aide/internal/gatewaypreset"
+	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/pkg/seatbelt"
+	zone "github.com/lrstanley/bubblezone/v2"
+)
+
+type spaModalKind int
+
+const (
+	modalFirstRunSetup spaModalKind = iota
+	modalProfileSwitcher
+	modalNewProfile
+	modalDeleteConfirm
+	modalDeleteDefaultPicker
+	modalCommandPalette
+	modalRuleInput
+	modalMatchInput
+	modalNewTool
+	modalAddProvider
+	modalTokenInput
+	modalNewPreset
+)
+
+type newToolForm struct {
+	nameInput   textinput.Model
+	descInput   textinput.Model
+	folderInput textinput.Model
+	envInput    textinput.Model
+	folderRW    bool
+	enableNow   bool
+	focusIdx    int // 0:name 1:desc 2:folder 3:folderRW 4:env 5:enableNow
+	errMsg      string
+}
+
+func newToolFormModal(theme tui.Theme) newToolForm {
+	mk := func(ph string) textinput.Model {
+		ti := textinput.New()
+		ti.Prompt = ""
+		ti.Placeholder = ph
+		theme.ApplyTextInputStyles(&ti)
+		return ti
+	}
+	f := newToolForm{
+		nameInput:   mk("Name (e.g. internal-cli)"),
+		descInput:   mk("Description (e.g. Company CLI & certs)"),
+		folderInput: mk("Allowed folders (comma-separated, e.g. ~/.internal-cli)"),
+		envInput:    mk("Allowed env keys (comma-separated, e.g. INTERNAL_API_URL)"),
+		enableNow:   true,
+	}
+	f.nameInput.Focus()
+	return f
+}
+
+func (f *newToolForm) setWidth(w int) {
+	iw := max(w-8, 16)
+	f.nameInput.SetWidth(iw)
+	f.descInput.SetWidth(iw)
+	f.folderInput.SetWidth(iw)
+	f.envInput.SetWidth(iw)
+}
+
+func (f *newToolForm) setFocus(idx int) tea.Cmd {
+	f.focusIdx = ((idx % 6) + 6) % 6
+	f.nameInput.Blur()
+	f.descInput.Blur()
+	f.folderInput.Blur()
+	f.envInput.Blur()
+	switch f.focusIdx {
+	case 0:
+		return f.nameInput.Focus()
+	case 1:
+		return f.descInput.Focus()
+	case 2:
+		return f.folderInput.Focus()
+	case 4:
+		return f.envInput.Focus()
+	default:
+		return nil
+	}
+}
+
+func (m *Model) pushModal(k spaModalKind) {
+	m.modalStack = append(m.modalStack, k)
+}
+
+func (m *Model) popModal() {
+	if len(m.modalStack) > 0 {
+		m.modalStack = m.modalStack[:len(m.modalStack)-1]
+	}
+}
+
+func (m Model) topModal() (spaModalKind, bool) {
+	if len(m.modalStack) == 0 {
+		return 0, false
+	}
+	return m.modalStack[len(m.modalStack)-1], true
+}
+
+func (m *Model) openProfileSwitcher() {
+	if m.saving {
+		return
+	}
+	m.profFilter.SetValue("")
+	m.profFilter.Blur()
+	m.profFiltering = false
+	m.profCursor = 0
+	m.modalErr = ""
+	names := m.filteredProfiles()
+	for i, n := range names {
+		if n == m.activeProfile {
+			m.profCursor = i
+			break
+		}
+	}
+	m.pushModal(modalProfileSwitcher)
+}
+
+func (m *Model) openCommandPalette() {
+	if m.saving {
+		return
+	}
+	m.cmdFilter.SetValue("")
+	m.cmdCursor = 0
+	m.modalErr = ""
+	m.pushModal(modalCommandPalette)
+	m.cmdFilter.Focus()
+}
+
+func (m *Model) openNewProfileModal() {
+	if m.state.isReadOnly() {
+		m.setToastErr(m.state.stage.ReadOnlyReason())
+		return
+	}
+	m.kvInput = tui.NewKeyValueInput(m.theme)
+	m.kvInput.SetWidth(min(max(m.width-8, 24), 66))
+	m.kvInput.Validate = func(k, _ string) error {
+		name := strings.TrimSpace(k)
+		if !config.IsGatewayName(name) {
+			return fmt.Errorf("profile name must start with letter/digit and use [a-zA-Z0-9_-]")
+		}
+		if cfg := m.state.draftConfig(); cfg != nil {
+			if _, exists := cfg.Contexts[name]; exists {
+				return fmt.Errorf("profile %q already exists", name)
+			}
+		}
+		return nil
+	}
+	m.modalErr = ""
+	m.pushModal(modalNewProfile)
+	_ = m.kvInput.FocusPair("Profile: ", "work", "Agent: ", "claude")
+}
+
+func (m *Model) beginDeleteProfileModal(target string) {
+	if m.state.isReadOnly() {
+		m.modalErr = m.state.stage.ReadOnlyReason()
+		return
+	}
+	cfg := m.state.draftConfig()
+	if cfg == nil || target == "" {
+		return
+	}
+	if config.IsDefaultProfile(target) {
+		m.modalErr = "built-in default profile cannot be deleted"
+		return
+	}
+	m.modalErr = ""
+	m.deleteTarget = target
+	if cfg.DefaultContext == target {
+		var choices []string
+		if _, hasDef := cfg.Contexts["default"]; hasDef {
+			choices = append(choices, "default")
+		}
+		for _, name := range slices.Sorted(maps.Keys(cfg.Contexts)) {
+			if name == target || name == "default" {
+				continue
+			}
+			choices = append(choices, name)
+		}
+		if len(choices) == 0 {
+			m.modalErr = "cannot delete the only remaining profile"
+			m.deleteTarget = ""
+			return
+		}
+		m.defaultChoices = choices
+		m.defaultChoiceCursor = 0
+		m.pushModal(modalDeleteDefaultPicker)
+		return
+	}
+	m.pushModal(modalDeleteConfirm)
+}
+
+func (m *Model) openRuleModal(req openRuleModalMsg) {
+	if m.state.isReadOnly() {
+		m.setToastErr(m.state.stage.ReadOnlyReason())
+		return
+	}
+	m.ruleReq = req
+	m.ruleWrite = false
+	m.modalErr = ""
+	m.ruleInput = tui.NewDirInput(m.theme, m.state.homeDir, m.state.cwd)
+	m.ruleInput.SetWidth(min(max(m.width-8, 28), 68))
+	m.configureRuleInputSource()
+	prompt := "Allow Folder: "
+	placeholder := "~/work/certs/ or ~/scratch/**"
+	if req.domain == ruleDomainFolder && req.polarity == PolarityBlock {
+		prompt = "Block Folder: "
+		placeholder = "~/.aws or ~/private/"
+	} else if req.domain == ruleDomainEnv {
+		if req.polarity == PolarityAllow {
+			prompt = "Allow Env Key: "
+			placeholder = "HTTPS_PROXY or AWS_*"
+		} else {
+			prompt = "Block Env Key: "
+			placeholder = "STRIPE_LIVE_KEY or CORP_*"
+		}
+	}
+	m.pushModal(modalRuleInput)
+	_ = m.ruleInput.Focus(prompt, placeholder)
+}
+
+func (m *Model) configureRuleInputSource() {
+	cfg := m.state.draftConfig()
+	var neverAllow, neverAllowEnv, scrubEnv []string
+	if cfg != nil {
+		neverAllow = cfg.NeverAllow
+		neverAllowEnv = cfg.NeverAllowEnv
+		scrubEnv = cfg.ScrubEnv
+	}
+	vars := session.PathVars{
+		Home:        m.state.homeDir,
+		ConfigDir:   m.state.configDir,
+		ProjectRoot: m.state.projectRoot,
+	}
+
+	if m.ruleReq.domain == ruleDomainFolder {
+		m.ruleInput.IncludeFiles = true
+		src := PathSegmentSource{
+			Polarity:     m.ruleReq.polarity,
+			Write:        m.ruleWrite,
+			HomeDir:      m.state.homeDir,
+			CWD:          m.state.cwd,
+			ConfigDir:    m.state.configDir,
+			ProjectRoot:  m.state.projectRoot,
+			NeverAllow:   neverAllow,
+			IncludeFiles: true,
+		}
+		m.ruleInput.SetSuggestionSource(src)
+		m.ruleInput.SetStatusBadgeFunc(src.StatusBadge)
+		m.ruleInput.Validate = func(raw string) error {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				return fmt.Errorf("folder or file path cannot be empty")
+			}
+			if hasUnsupportedMidGlob(trimmed) {
+				return fmt.Errorf("unsupported mid-path '**'; use trailing '/**' for subtrees")
+			}
+			item := src.classifyPath(trimmed)
+			if m.ruleReq.polarity == PolarityAllow && item.Blocked {
+				return fmt.Errorf("%s", item.BlockReason)
+			}
+			if m.ruleReq.polarity == PolarityBlock {
+				checkTarget := trimmed
+				if base, ok := seatbelt.SplitSubtreePath(checkTarget); ok {
+					checkTarget = base
+				}
+				exp := homepath.Expand(checkTarget, m.state.homeDir)
+				if exp != "" && !filepath.IsAbs(exp) {
+					exp = filepath.Join(m.state.cwd, exp)
+				}
+				res := seatbelt.ResolveNearest(exp)
+				if session.CheckControlPlanePath(checkTarget, false, vars) != nil ||
+					session.CheckControlPlanePath(checkTarget, true, vars) != nil ||
+					(res != "" && (session.CheckControlPlanePath(res, false, vars) != nil || session.CheckControlPlanePath(res, true, vars) != nil)) {
+					return fmt.Errorf("already always blocked by aide settings & vault protection")
+				}
+			}
+			return nil
+		}
+		return
+	}
+
+	m.ruleInput.IncludeFiles = false
+	src := HostEnvKeySource{
+		Polarity:      m.ruleReq.polarity,
+		NeverAllowEnv: neverAllowEnv,
+		ScrubEnv:      scrubEnv,
+	}
+	m.ruleInput.SetSuggestionSource(src)
+	m.ruleInput.SetStatusBadgeFunc(nil)
+	m.ruleInput.Validate = func(raw string) error {
+		trimmed := strings.TrimSpace(raw)
+		if !envscrub.IsValidEnvPattern(trimmed) {
+			return fmt.Errorf("invalid variable pattern %q (expected NAME or PREFIX_*)", trimmed)
+		}
+		if m.ruleReq.polarity == PolarityAllow {
+			if envscrub.MatchesPinnedPattern(trimmed) {
+				return fmt.Errorf("%q is a protected aide/provider credential key (configure via AI Providers & Keys)", trimmed)
+			}
+			for _, np := range neverAllowEnv {
+				if envscrub.PatternsOverlap(trimmed, np) {
+					return fmt.Errorf("%q conflicts with Always Blocked variable %q", trimmed, np)
+				}
+			}
+			if matchesAnyEnvPattern(scrubEnv, trimmed) {
+				return fmt.Errorf("%q is always scrubbed by policy", trimmed)
+			}
+		}
+		return nil
+	}
+}
+
+func hasUnsupportedMidGlob(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if base, ok := seatbelt.SplitSubtreePath(s); ok {
+		return strings.Contains(base, "**")
+	}
+	return strings.Contains(s, "**")
+}
+
+func (m *Model) applySubmittedRule(val string) error {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return nil
+	}
+	switch m.ruleReq.target {
+	case ruleTargetGlobalBlocked:
+		return m.state.mutateStage(func(draft *config.Config) error {
+			if m.ruleReq.domain == ruleDomainFolder {
+				if !slices.Contains(draft.NeverAllow, val) {
+					draft.NeverAllow = append(slices.Clone(draft.NeverAllow), val)
+				}
+			} else {
+				if !slices.Contains(draft.NeverAllowEnv, val) {
+					draft.NeverAllowEnv = append(slices.Clone(draft.NeverAllowEnv), val)
+				}
+			}
+			return nil
+		})
+	case ruleTargetPreset:
+		presetName := m.ruleReq.presetName
+		return m.presets.mutatePreset(presetName, func(sp *config.SandboxPolicy) error {
+			return applyRuleToPolicy(sp, m.ruleReq.domain, m.ruleReq.polarity, m.ruleWrite, val)
+		})
+	case ruleTargetProfile:
+		return m.access.mutateWithFork(m.activeProfile, func(sp *config.SandboxPolicy) error {
+			return applyRuleToPolicy(sp, m.ruleReq.domain, m.ruleReq.polarity, m.ruleWrite, val)
+		})
+	}
+	return nil
+}
+
+func applyRuleToPolicy(sp *config.SandboxPolicy, domain ruleDomain, polarity RulePolarity, write bool, val string) error {
+	if domain == ruleDomainFolder {
+		switch {
+		case polarity == PolarityAllow && write:
+			if !slices.Contains(sp.WritableExtra, val) {
+				sp.WritableExtra = append(slices.Clone(sp.WritableExtra), val)
+			}
+		case polarity == PolarityAllow && !write:
+			if !slices.Contains(sp.ReadableExtra, val) {
+				sp.ReadableExtra = append(slices.Clone(sp.ReadableExtra), val)
+			}
+		default:
+			if !slices.Contains(sp.DeniedExtra, val) {
+				sp.DeniedExtra = append(slices.Clone(sp.DeniedExtra), val)
+			}
+		}
+		return nil
+	}
+	if polarity == PolarityAllow {
+		if !slices.Contains(sp.EnvAllow, val) {
+			sp.EnvAllow = append(slices.Clone(sp.EnvAllow), val)
+		}
+	} else if !slices.Contains(sp.EnvDeny, val) {
+		sp.EnvDeny = append(slices.Clone(sp.EnvDeny), val)
+	}
+	return nil
+}
+
+func (m *Model) openMatchModal(isGit bool) {
+	if m.state.isReadOnly() {
+		m.setToastErr(m.state.stage.ReadOnlyReason())
+		return
+	}
+	m.matchIsGit = isGit
+	m.modalErr = ""
+	if isGit {
+		m.kvInput = tui.NewKeyValueInput(m.theme)
+		m.kvInput.SetWidth(min(max(m.width-8, 28), 68))
+		remote := aidectx.CurrentRemote(m.state.cwd)
+		placeholder := "github.com/org/*"
+		if remote != "" {
+			placeholder = remote
+		}
+		m.kvInput.Validate = func(_, v string) error {
+			return aidectx.ValidateRemotePattern(v)
+		}
+		m.pushModal(modalMatchInput)
+		_ = m.kvInput.FocusSingle("Git Repo: ", placeholder)
+		if remote != "" {
+			m.kvInput.SetValues("", remote)
+		}
+		return
+	}
+	m.ruleInput = tui.NewDirInput(m.theme, m.state.homeDir, m.state.cwd)
+	m.ruleInput.IncludeFiles = false
+	m.ruleInput.SetWidth(min(max(m.width-8, 28), 68))
+	src := PathSegmentSource{
+		Polarity:    PolarityAllow,
+		Write:       false,
+		HomeDir:     m.state.homeDir,
+		CWD:         m.state.cwd,
+		ConfigDir:   m.state.configDir,
+		ProjectRoot: m.state.projectRoot,
+	}
+	m.ruleInput.SetSuggestionSource(src)
+	m.ruleInput.Validate = aidectx.ValidatePathPattern
+	m.pushModal(modalMatchInput)
+	_ = m.ruleInput.Focus("Folder Pattern: ", homepath.Tilde(m.state.cwd, m.state.homeDir))
+}
+
+func (m *Model) openNewToolModal() {
+	if m.state.isReadOnly() {
+		m.setToastErr(m.state.stage.ReadOnlyReason())
+		return
+	}
+	m.toolForm = newToolFormModal(m.theme)
+	m.toolForm.setWidth(min(max(m.width-8, 28), 68))
+	m.pushModal(modalNewTool)
+}
+
+func (m *Model) openAddProviderModal() {
+	if m.state.isReadOnly() {
+		m.setToastErr(m.state.stage.ReadOnlyReason())
+		return
+	}
+	m.provAddCursor = 0
+	m.modalErr = ""
+	m.pushModal(modalAddProvider)
+}
+
+func (m *Model) openTokenModal(gwName string) {
+	if m.state.isReadOnly() {
+		m.setToastErr(m.state.stage.ReadOnlyReason())
+		return
+	}
+	cfg := m.state.draftConfig()
+	if cfg == nil {
+		return
+	}
+	ctx, ok := cfg.Contexts[m.activeProfile]
+	if !ok {
+		return
+	}
+	gw, exists := ctx.Gateways[gwName]
+	if !exists {
+		return
+	}
+	if gw.NoAuth || gw.SwitchSpec() != nil {
+		m.providers.editing = true
+		m.providers.editName = gwName
+		m.providers.syncEditSheet(m.activeProfile)
+		return
+	}
+	m.tokenProfile = m.activeProfile
+	m.tokenGW = gwName
+	m.tokenStore = nonEmpty(gw.Store, nonEmpty(ctx.Secret, "default"))
+	m.tokenKey = nonEmpty(gw.Key, gwName+"_token")
+	m.modalErr = ""
+	ti := textinput.New()
+	ti.Prompt = "API Key: "
+	ti.Placeholder = "paste secret value..."
+	ti.EchoMode = textinput.EchoPassword
+	ti.EchoCharacter = '*'
+	ti.SetWidth(min(max(m.width-12, 20), 60))
+	m.theme.ApplyTextInputStyles(&ti)
+	m.tokenInput = ti
+	m.pushModal(modalTokenInput)
+	m.tokenInput.Focus()
+}
+
+func (m *Model) openNewPresetModal() {
+	if m.state.isReadOnly() {
+		m.setToastErr(m.state.stage.ReadOnlyReason())
+		return
+	}
+	m.kvInput = tui.NewKeyValueInput(m.theme)
+	m.kvInput.SetWidth(min(max(m.width-8, 24), 66))
+	m.kvInput.Validate = func(_, v string) error {
+		name := strings.TrimSpace(v)
+		if !config.IsGatewayName(name) {
+			return fmt.Errorf("preset name must start with letter/digit and use [a-zA-Z0-9_-]")
+		}
+		if name == "default" || name == "none" {
+			return fmt.Errorf("preset name %q is reserved", name)
+		}
+		if cfg := m.state.draftConfig(); cfg != nil {
+			if _, exists := cfg.Sandboxes[name]; exists {
+				return fmt.Errorf("isolation preset %q already exists", name)
+			}
+		}
+		return nil
+	}
+	m.modalErr = ""
+	m.pushModal(modalNewPreset)
+	_ = m.kvInput.FocusSingle("Preset Name: ", "strict-corp")
+}
+
+func (m *Model) clearTransientModalInputs() {
+	m.kvInput.Blur()
+	m.kvInput.Validate = nil
+	m.ruleInput.Blur()
+	m.tokenInput.Blur()
+	m.tokenInput.SetValue("")
+	m.tokenProfile = ""
+	m.tokenGW = ""
+	m.tokenStore = ""
+	m.tokenKey = ""
+	m.modalErr = ""
+}
+
+func (m Model) updateTopModal(msg tea.Msg, kind spaModalKind) (tea.Model, tea.Cmd) {
+	switch kind {
+	case modalFirstRunSetup:
+		next, closed, cmd := m.setup.Update(msg)
+		m.setup = next
+		if closed {
+			m.popModal()
+		}
+		return m, cmd
+
+	case modalProfileSwitcher:
+		return m.updateProfileSwitcherModal(msg)
+
+	case modalNewProfile:
+		var sub tui.KeyValueSubmit
+		var cmd tea.Cmd
+		m.kvInput, sub, cmd = m.kvInput.Update(msg)
+		if sub.Cancelled {
+			m.clearTransientModalInputs()
+			m.popModal()
+			return m, cmd
+		}
+		if sub.Submitted {
+			profName := strings.TrimSpace(sub.Key)
+			agentName := strings.TrimSpace(sub.Value)
+			if agentName == "" {
+				agentName = "claude"
+			}
+			if err := m.state.mutateStage(func(draft *config.Config) error {
+				if draft.Contexts == nil {
+					draft.Contexts = map[string]config.Context{}
+				}
+				if draft.Agents == nil {
+					draft.Agents = map[string]config.AgentDef{}
+				}
+				if _, exists := draft.Agents[agentName]; !exists {
+					draft.Agents[agentName] = config.AgentDef{Binary: agentName}
+				}
+				draft.Contexts[profName] = config.Context{
+					Agent:   agentName,
+					Profile: profName,
+				}
+				return nil
+			}); err != nil {
+				m.modalErr = err.Error()
+				return m, nil
+			}
+			m.clearTransientModalInputs()
+			m.modalStack = nil
+			return m, m.switchActiveProfile(profName, fmt.Sprintf("Created profile %q", profName))
+		}
+		return m, cmd
+
+	case modalDeleteConfirm:
+		if km, ok := msg.(tea.KeyPressMsg); ok {
+			switch strings.ToLower(km.String()) {
+			case "y":
+				target := m.deleteTarget
+				m.deleteTarget = ""
+				m.popModal()
+				if err := m.state.mutateStage(func(draft *config.Config) error {
+					delete(draft.Contexts, target)
+					return nil
+				}); err != nil {
+					m.modalErr = err.Error()
+					return m, nil
+				}
+				m.modalStack = nil
+				m.ensureValidActiveProfile("")
+				m.setToast(fmt.Sprintf("Deleted profile %q", target))
+				return m, m.syncActiveProfileViews()
+			case "n", "esc":
+				m.deleteTarget = ""
+				m.popModal()
+				return m, nil
+			}
+		}
+		return m, nil
+
+	case modalDeleteDefaultPicker:
+		if km, ok := msg.(tea.KeyPressMsg); ok {
+			switch km.String() {
+			case "esc":
+				m.deleteTarget = ""
+				m.defaultChoices = nil
+				m.popModal()
+				return m, nil
+			case "j", "down":
+				if m.defaultChoiceCursor < len(m.defaultChoices)-1 {
+					m.defaultChoiceCursor++
+				}
+			case "k", "up":
+				if m.defaultChoiceCursor > 0 {
+					m.defaultChoiceCursor--
+				}
+			case "enter":
+				if m.defaultChoiceCursor >= 0 && m.defaultChoiceCursor < len(m.defaultChoices) {
+					target := m.deleteTarget
+					rep := m.defaultChoices[m.defaultChoiceCursor]
+					m.deleteTarget = ""
+					m.defaultChoices = nil
+					if err := m.state.mutateStage(func(draft *config.Config) error {
+						delete(draft.Contexts, target)
+						draft.DefaultContext = rep
+						return nil
+					}); err != nil {
+						m.modalErr = err.Error()
+						return m, nil
+					}
+					m.modalStack = nil
+					return m, m.switchActiveProfile(rep, fmt.Sprintf("Deleted %q; default profile -> %q", target, rep))
+				}
+			}
+		}
+		return m, nil
+
+	case modalCommandPalette:
+		return m.updateCommandPaletteModal(msg)
+
+	case modalRuleInput:
+		return m.updateRuleInputModal(msg)
+
+	case modalMatchInput:
+		if m.matchIsGit {
+			var sub tui.KeyValueSubmit
+			var cmd tea.Cmd
+			m.kvInput, sub, cmd = m.kvInput.Update(msg)
+			if sub.Cancelled {
+				m.clearTransientModalInputs()
+				m.popModal()
+				return m, cmd
+			}
+			if sub.Submitted {
+				canon := aidectx.CanonicalizeRemotePattern(strings.TrimSpace(sub.Value))
+				if err := m.state.mutateProfile(m.activeProfile, func(c *config.Context) error {
+					c.Match = append(slices.Clone(c.Match), config.MatchRule{Remote: canon})
+					return nil
+				}); err != nil {
+					m.modalErr = err.Error()
+					return m, nil
+				}
+				m.clearTransientModalInputs()
+				m.popModal()
+				m.general.infoMsg = fmt.Sprintf("Added Git repo rule %q", canon)
+				m.setToast("Added Git repo auto-switch rule")
+				return m, batchCmds(cmd, m.syncAllViews())
+			}
+			return m, cmd
+		}
+		var sub tui.KeyValueSubmit
+		var cmd tea.Cmd
+		m.ruleInput, sub, cmd = m.ruleInput.Update(msg)
+		if sub.Cancelled {
+			m.clearTransientModalInputs()
+			m.popModal()
+			return m, cmd
+		}
+		if sub.Submitted {
+			val := strings.TrimSpace(sub.Value)
+			if err := m.state.mutateProfile(m.activeProfile, func(c *config.Context) error {
+				c.Match = append(slices.Clone(c.Match), config.MatchRule{Path: val})
+				return nil
+			}); err != nil {
+				m.modalErr = err.Error()
+				return m, nil
+			}
+			m.clearTransientModalInputs()
+			m.popModal()
+			m.general.infoMsg = "Added folder auto-switch rule"
+			m.setToast("Added folder auto-switch rule")
+			return m, batchCmds(cmd, m.syncAllViews())
+		}
+		return m, cmd
+
+	case modalNewTool:
+		return m.updateNewToolModal(msg)
+
+	case modalAddProvider:
+		return m.updateAddProviderModal(msg)
+
+	case modalTokenInput:
+		return m.updateTokenModal(msg)
+
+	case modalNewPreset:
+		var sub tui.KeyValueSubmit
+		var cmd tea.Cmd
+		m.kvInput, sub, cmd = m.kvInput.Update(msg)
+		if sub.Cancelled {
+			m.clearTransientModalInputs()
+			m.popModal()
+			return m, cmd
+		}
+		if sub.Submitted {
+			name := strings.TrimSpace(sub.Value)
+			if err := m.state.mutateStage(func(draft *config.Config) error {
+				if draft.Sandboxes == nil {
+					draft.Sandboxes = map[string]config.SandboxPolicy{}
+				}
+				draft.Sandboxes[name] = config.SandboxPolicy{}
+				return nil
+			}); err != nil {
+				m.modalErr = err.Error()
+				return m, nil
+			}
+			m.clearTransientModalInputs()
+			m.popModal()
+			m.presets.SelectPreset(name)
+			m.presets.infoMsg = fmt.Sprintf("Created isolation preset %q", name)
+			m.setToast(fmt.Sprintf("Created isolation preset %q", name))
+			return m, batchCmds(cmd, m.syncAllViews())
+		}
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m Model) updateRuleInputModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.ruleReq.domain == ruleDomainFolder && m.ruleReq.polarity == PolarityAllow {
+		if mm, ok := msg.(tea.MouseMsg); ok {
+			if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
+				if zone.Get("rm-ro").InBounds(mm) {
+					m.ruleWrite = false
+					m.configureRuleInputSource()
+					return m, nil
+				}
+				if zone.Get("rm-rw").InBounds(mm) {
+					m.ruleWrite = true
+					m.configureRuleInputSource()
+					return m, nil
+				}
+			}
+			return m, nil
+		}
+		if km, ok := msg.(tea.KeyPressMsg); ok {
+			switch km.String() {
+			case "f2", "alt+m":
+				m.ruleWrite = !m.ruleWrite
+				m.configureRuleInputSource()
+				return m, nil
+			}
+		}
+	}
+	var sub tui.KeyValueSubmit
+	var cmd tea.Cmd
+	m.ruleInput, sub, cmd = m.ruleInput.Update(msg)
+	if sub.Cancelled {
+		m.clearTransientModalInputs()
+		m.popModal()
+		return m, cmd
+	}
+	if sub.Submitted {
+		if err := m.applySubmittedRule(sub.Value); err != nil {
+			m.modalErr = err.Error()
+			return m, nil
+		}
+		m.clearTransientModalInputs()
+		m.popModal()
+		m.setToast("Added rule: " + strings.TrimSpace(sub.Value))
+		return m, batchCmds(cmd, m.syncAllViews())
+	}
+	return m, cmd
+}
+
+func (m Model) updateProfileSwitcherModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	names := m.filteredProfiles()
+	if m.profCursor >= len(names) && len(names) > 0 {
+		m.profCursor = len(names) - 1
+	}
+
+	if mm, ok := msg.(tea.MouseMsg); ok {
+		if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
+			if zone.Get("psw-new").InBounds(mm) {
+				m.openNewProfileModal()
+				return m, nil
+			}
+			if zone.Get("psw-def").InBounds(mm) && m.profCursor >= 0 && m.profCursor < len(names) {
+				return m.setDefaultFromSwitcher(names[m.profCursor])
+			}
+			if zone.Get("psw-del").InBounds(mm) && m.profCursor >= 0 && m.profCursor < len(names) {
+				m.beginDeleteProfileModal(names[m.profCursor])
+				return m, nil
+			}
+			for i, name := range names {
+				if zone.Get(fmt.Sprintf("psw-row-%d", i)).InBounds(mm) {
+					m.modalStack = nil
+					return m, m.switchActiveProfile(name, "Switched profile -> "+name)
+				}
+			}
+		}
+		return m, nil
+	}
+
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		if m.profFiltering {
+			var cmd tea.Cmd
+			m.profFilter, cmd = m.profFilter.Update(msg)
+			return m, cmd
+		}
+		return m, nil
+	}
+
+	if m.profFiltering {
+		switch km.String() {
+		case "esc":
+			if m.profFilter.Value() != "" {
+				m.profFilter.SetValue("")
+				m.profCursor = 0
+				return m, nil
+			}
+			m.profFiltering = false
+			m.profFilter.Blur()
+			return m, nil
+		case "up":
+			if m.profCursor > 0 {
+				m.profCursor--
+			}
+			return m, nil
+		case "down":
+			if m.profCursor < len(names)-1 {
+				m.profCursor++
+			}
+			return m, nil
+		case "enter":
+			if m.profCursor >= 0 && m.profCursor < len(names) {
+				target := names[m.profCursor]
+				m.modalStack = nil
+				return m, m.switchActiveProfile(target, "Switched profile -> "+target)
+			}
+			return m, nil
+		default:
+			prev := m.profFilter.Value()
+			var cmd tea.Cmd
+			m.profFilter, cmd = m.profFilter.Update(km)
+			if m.profFilter.Value() != prev {
+				m.profCursor = 0
+			}
+			return m, cmd
+		}
+	}
+
+	switch km.String() {
+	case "esc", "p":
+		m.popModal()
+		m.modalErr = ""
+		return m, nil
+	case "/":
+		m.profFiltering = true
+		return m, m.profFilter.Focus()
+	case "j", "down":
+		if len(names) > 0 {
+			m.profCursor = (m.profCursor + 1) % len(names)
+		}
+	case "k", "up":
+		if len(names) > 0 {
+			m.profCursor = (m.profCursor - 1 + len(names)) % len(names)
+		}
+	case "enter":
+		if m.profCursor >= 0 && m.profCursor < len(names) {
+			target := names[m.profCursor]
+			m.modalStack = nil
+			return m, m.switchActiveProfile(target, "Switched profile -> "+target)
+		}
+	case "n", "+":
+		m.openNewProfileModal()
+	case "s", "*":
+		if m.profCursor >= 0 && m.profCursor < len(names) {
+			return m.setDefaultFromSwitcher(names[m.profCursor])
+		}
+	case "D":
+		if m.profCursor >= 0 && m.profCursor < len(names) {
+			m.beginDeleteProfileModal(names[m.profCursor])
+		}
+	}
+	return m, nil
+}
+
+func (m Model) setDefaultFromSwitcher(name string) (tea.Model, tea.Cmd) {
+	if m.state.isReadOnly() {
+		m.modalErr = m.state.stage.ReadOnlyReason()
+		return m, nil
+	}
+	if err := m.state.mutateStage(func(draft *config.Config) error {
+		draft.DefaultContext = name
+		return nil
+	}); err != nil {
+		m.modalErr = err.Error()
+		return m, nil
+	}
+	m.modalErr = ""
+	m.setToast(fmt.Sprintf("Set %q as default profile", name))
+	return m, m.syncAllViews()
+}
+
+type paletteCmd struct {
+	id    string
+	label string
+	kbd   string
+}
+
+func (m Model) commandPaletteItems() []paletteCmd {
+	items := []paletteCmd{
+		{id: "act:setup", label: "Run First-Run Setup Wizard", kbd: ""},
+		{id: "act:profile", label: "Switch Profile…", kbd: "p"},
+		{id: "act:newprof", label: "Create New Profile", kbd: ""},
+		{id: "act:save", label: "Review & Save Changes", kbd: "w"},
+		{id: "act:newtool", label: "New Custom Tool Integration", kbd: ""},
+		{id: "act:allow-env", label: "Allow Environment Variable (key-only suggestions)", kbd: ""},
+		{id: "act:allow-folder", label: "Allow Folder (path suggestions)", kbd: ""},
+		{id: "act:add-prov", label: "Add AI Provider Preset", kbd: ""},
+	}
+	for _, r := range spaRoutes {
+		items = append(items, paletteCmd{
+			id:    "route:" + string(r.id),
+			label: fmt.Sprintf("Go to %s (%s)", r.label, r.group),
+			kbd:   "",
+		})
+	}
+	q := strings.ToLower(strings.TrimSpace(m.cmdFilter.Value()))
+	if q == "" {
+		return items
+	}
+	var out []paletteCmd
+	for _, it := range items {
+		if strings.Contains(strings.ToLower(it.label), q) || strings.Contains(strings.ToLower(it.id), q) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func (m Model) runPaletteItem(it paletteCmd) (tea.Model, tea.Cmd) {
+	m.modalStack = nil
+	switch it.id {
+	case "act:setup":
+		m.setup.resetForOpen(m.cfg.ForceOverwrite || m.cfg.ForceInit)
+		m.pushModal(modalFirstRunSetup)
+		return m, m.setup.Init()
+	case "act:profile":
+		m.openProfileSwitcher()
+		return m, nil
+	case "act:newprof":
+		m.openNewProfileModal()
+		return m, nil
+	case "act:save":
+		m.review.Open(reviewModeSave, m.state.stage, m.stageValidateDeps(), m.width, m.height)
+		return m, nil
+	case "act:newtool":
+		cmd := m.activateRoute(RouteProfileTools, true)
+		m.openNewToolModal()
+		return m, cmd
+	case "act:allow-env":
+		m.access.panel.tab = AccessEnv
+		cmd := m.activateRoute(RouteProfileAccess, true)
+		m.openRuleModal(openRuleModalMsg{target: ruleTargetProfile, domain: ruleDomainEnv, polarity: PolarityAllow})
+		return m, cmd
+	case "act:allow-folder":
+		m.access.panel.tab = AccessFolders
+		cmd := m.activateRoute(RouteProfileAccess, true)
+		m.openRuleModal(openRuleModalMsg{target: ruleTargetProfile, domain: ruleDomainFolder, polarity: PolarityAllow})
+		return m, cmd
+	case "act:add-prov":
+		cmd := m.activateRoute(RouteProfileProviders, true)
+		m.openAddProviderModal()
+		return m, cmd
+	default:
+		if strings.HasPrefix(it.id, "route:") {
+			r := Route(strings.TrimPrefix(it.id, "route:"))
+			return m, m.activateRoute(r, true)
+		}
+	}
+	return m, nil
+}
+
+func (m Model) updateCommandPaletteModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	items := m.commandPaletteItems()
+	if m.cmdCursor >= len(items) && len(items) > 0 {
+		m.cmdCursor = len(items) - 1
+	}
+
+	if mm, ok := msg.(tea.MouseMsg); ok {
+		if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
+			for i, it := range items {
+				if zone.Get(fmt.Sprintf("cmd-row-%d", i)).InBounds(mm) {
+					return m.runPaletteItem(it)
+				}
+			}
+		}
+		return m, nil
+	}
+
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		var cmd tea.Cmd
+		m.cmdFilter, cmd = m.cmdFilter.Update(msg)
+		return m, cmd
+	}
+
+	switch km.String() {
+	case "esc":
+		m.cmdFilter.Blur()
+		m.popModal()
+		return m, nil
+	case "up":
+		if len(items) > 0 {
+			m.cmdCursor = (m.cmdCursor - 1 + len(items)) % len(items)
+		}
+		return m, nil
+	case "down":
+		if len(items) > 0 {
+			m.cmdCursor = (m.cmdCursor + 1) % len(items)
+		}
+		return m, nil
+	case "enter":
+		if m.cmdCursor >= 0 && m.cmdCursor < len(items) {
+			return m.runPaletteItem(items[m.cmdCursor])
+		}
+		return m, nil
+	}
+
+	prev := m.cmdFilter.Value()
+	var cmd tea.Cmd
+	m.cmdFilter, cmd = m.cmdFilter.Update(km)
+	if m.cmdFilter.Value() != prev {
+		m.cmdCursor = 0
+	}
+	return m, cmd
+}
+
+func (m Model) updateNewToolModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if mm, ok := msg.(tea.MouseMsg); ok {
+		if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
+			if zone.Get("nt-perm").InBounds(mm) {
+				m.toolForm.folderRW = !m.toolForm.folderRW
+				return m, nil
+			}
+			if zone.Get("nt-enable").InBounds(mm) {
+				m.toolForm.enableNow = !m.toolForm.enableNow
+				return m, nil
+			}
+			if zone.Get("nt-create").InBounds(mm) {
+				return m.submitNewToolForm()
+			}
+			if zone.Get("nt-cancel").InBounds(mm) {
+				m.popModal()
+				return m, nil
+			}
+		}
+		return m, nil
+	}
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		var cmd tea.Cmd
+		switch m.toolForm.focusIdx {
+		case 0:
+			m.toolForm.nameInput, cmd = m.toolForm.nameInput.Update(msg)
+		case 1:
+			m.toolForm.descInput, cmd = m.toolForm.descInput.Update(msg)
+		case 2:
+			m.toolForm.folderInput, cmd = m.toolForm.folderInput.Update(msg)
+		case 4:
+			m.toolForm.envInput, cmd = m.toolForm.envInput.Update(msg)
+		}
+		return m, cmd
+	}
+
+	switch km.String() {
+	case "esc":
+		m.popModal()
+		return m, nil
+	case "tab", "down":
+		return m, m.toolForm.setFocus(m.toolForm.focusIdx + 1)
+	case "shift+tab", "up":
+		return m, m.toolForm.setFocus(m.toolForm.focusIdx - 1)
+	case " ", "space":
+		if m.toolForm.focusIdx == 3 {
+			m.toolForm.folderRW = !m.toolForm.folderRW
+			return m, nil
+		}
+		if m.toolForm.focusIdx == 5 {
+			m.toolForm.enableNow = !m.toolForm.enableNow
+			return m, nil
+		}
+	case "enter":
+		return m.submitNewToolForm()
+	}
+
+	m.toolForm.errMsg = ""
+	var cmd tea.Cmd
+	switch m.toolForm.focusIdx {
+	case 0:
+		m.toolForm.nameInput, cmd = m.toolForm.nameInput.Update(km)
+	case 1:
+		m.toolForm.descInput, cmd = m.toolForm.descInput.Update(km)
+	case 2:
+		m.toolForm.folderInput, cmd = m.toolForm.folderInput.Update(km)
+	case 4:
+		m.toolForm.envInput, cmd = m.toolForm.envInput.Update(km)
+	}
+	return m, cmd
+}
+
+func (m Model) submitNewToolForm() (tea.Model, tea.Cmd) {
+	name := strings.TrimSpace(m.toolForm.nameInput.Value())
+	if !config.IsGatewayName(name) {
+		m.toolForm.errMsg = "tool name must start with letter/digit and use [a-zA-Z0-9_-]"
+		return m, nil
+	}
+	if _, isBuiltin := capability.Builtins()[name]; isBuiltin {
+		m.toolForm.errMsg = fmt.Sprintf("cannot overwrite built-in tool %q", name)
+		return m, nil
+	}
+	if cfg := m.state.draftConfig(); cfg != nil {
+		if _, exists := cfg.Capabilities[name]; exists {
+			m.toolForm.errMsg = fmt.Sprintf("custom tool %q already exists", name)
+			return m, nil
+		}
+	}
+
+	folders := splitCSV(m.toolForm.folderInput.Value())
+	vars := session.PathVars{Home: m.state.homeDir, ConfigDir: m.state.configDir, ProjectRoot: m.state.projectRoot}
+	for _, p := range folders {
+		if err := session.CheckControlPlanePath(p, m.toolForm.folderRW, vars); err != nil {
+			m.toolForm.errMsg = err.Error()
+			return m, nil
+		}
+	}
+	envVars := splitCSV(m.toolForm.envInput.Value())
+	for _, ev := range envVars {
+		if !envscrub.IsValidEnvPattern(ev) {
+			m.toolForm.errMsg = fmt.Sprintf("invalid env variable pattern %q", ev)
+			return m, nil
+		}
+		if envscrub.MatchesPinnedPattern(ev) {
+			m.toolForm.errMsg = fmt.Sprintf("env variable %q is pinned and cannot be exposed", ev)
+			return m, nil
+		}
+	}
+
+	def := config.CapabilityDef{
+		Description: strings.TrimSpace(m.toolForm.descInput.Value()),
+		EnvAllow:    envVars,
+	}
+	if m.toolForm.folderRW {
+		def.Writable = folders
+	} else {
+		def.Readable = folders
+	}
+
+	activeProfile := m.activeProfile
+	enableNow := m.toolForm.enableNow
+	if err := m.state.mutateStage(func(draft *config.Config) error {
+		if draft.Capabilities == nil {
+			draft.Capabilities = map[string]config.CapabilityDef{}
+		}
+		draft.Capabilities[name] = def
+		if enableNow && activeProfile != "" {
+			if ctx, ok := draft.Contexts[activeProfile]; ok {
+				if !slices.Contains(ctx.Capabilities, name) {
+					ctx.Capabilities = append(slices.Clone(ctx.Capabilities), name)
+					slices.Sort(ctx.Capabilities)
+					draft.Contexts[activeProfile] = ctx
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		m.toolForm.errMsg = err.Error()
+		return m, nil
+	}
+
+	m.popModal()
+	m.tools.SelectTool(name)
+	m.tools.infoMsg = fmt.Sprintf("Created custom tool %q", name)
+	m.setToast(fmt.Sprintf("Created custom tool %q", name))
+	return m, m.syncAllViews()
+}
+
+func (m Model) updateAddProviderModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	presets := gatewaypreset.All()
+	// Include presets plus a final "custom" option.
+	total := len(presets) + 1
+	if mm, ok := msg.(tea.MouseMsg); ok {
+		if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
+			for i := 0; i < total; i++ {
+				if zone.Get(fmt.Sprintf("ap-row-%d", i)).InBounds(mm) {
+					return m.applyAddProviderChoice(i, presets)
+				}
+			}
+		}
+		return m, nil
+	}
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return m, nil
+	}
+	switch km.String() {
+	case "esc":
+		m.popModal()
+		return m, nil
+	case "j", "down":
+		m.provAddCursor = (m.provAddCursor + 1) % total
+	case "k", "up":
+		m.provAddCursor = (m.provAddCursor - 1 + total) % total
+	case "enter":
+		return m.applyAddProviderChoice(m.provAddCursor, presets)
+	}
+	return m, nil
+}
+
+func (m Model) applyAddProviderChoice(idx int, presets []gatewaypreset.Preset) (tea.Model, tea.Cmd) {
+	cfg := m.state.draftConfig()
+	if cfg == nil {
+		m.popModal()
+		return m, nil
+	}
+	ctx, ok := cfg.Contexts[m.activeProfile]
+	if !ok {
+		m.popModal()
+		return m, nil
+	}
+
+	var name string
+	var gw config.GatewayConfig
+	if idx >= 0 && idx < len(presets) {
+		p := presets[idx]
+		name = p.Name
+		if _, exists := ctx.Gateways[name]; exists {
+			name = nextUniqueName(ctx.Gateways, p.Name)
+		}
+		gw = config.GatewayConfig{
+			Preset:  p.Name,
+			URL:     p.BaseURL,
+			BaseURL: p.BaseURL,
+			API:     string(p.API),
+		}
+		switch p.Kind {
+		case gatewaypreset.KindKeylessLoopback:
+			gw.NoAuth = true
+		case gatewaypreset.KindStaticKey:
+			gw.Store = nonEmpty(ctx.Secret, "default")
+			gw.Key = strings.ToUpper(p.Name) + "_API_KEY"
+		case gatewaypreset.KindProviderSwitch:
+			if p.Switch != nil && p.Switch.RegionEnv != "" {
+				gw.Region = "us-east-1"
+			}
+		}
+	} else {
+		name = nextUniqueName(ctx.Gateways, "custom-provider")
+		gw = config.GatewayConfig{
+			URL:   "https://api.example.com/v1",
+			Store: nonEmpty(ctx.Secret, "default"),
+			Key:   strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_API_KEY",
+		}
+	}
+
+	h := cfg.HarnessOf(ctx.Agent)
+	if err := m.state.mutateProfile(m.activeProfile, func(c *config.Context) error {
+		if c.Gateways == nil {
+			c.Gateways = map[string]config.GatewayConfig{}
+		}
+		c.Gateways[name] = gw
+		if h != "" && c.GatewayChoice[h] == "" {
+			if c.GatewayChoice == nil {
+				c.GatewayChoice = map[string]string{}
+			}
+			c.GatewayChoice[h] = name
+		}
+		return nil
+	}); err != nil {
+		m.modalErr = err.Error()
+		return m, nil
+	}
+
+	m.popModal()
+	syncCmd := m.syncAllViews()
+	m.providers.selectByID(name)
+	m.providers.infoMsg = fmt.Sprintf("Added provider %q", name)
+	m.setToast(fmt.Sprintf("Added provider %q to %s", name, m.activeProfile))
+	if !gw.NoAuth && gw.SwitchSpec() == nil && idx >= len(presets) {
+		m.providers.editing = true
+		m.providers.editName = name
+		m.providers.syncEditSheet(m.activeProfile)
+	}
+	return m, syncCmd
+}
+
+func (m Model) updateTokenModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if mm, ok := msg.(tea.MouseMsg); ok {
+		if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
+			if zone.Get("tok-cancel").InBounds(mm) {
+				m.clearTransientModalInputs()
+				m.popModal()
+				return m, nil
+			}
+			if zone.Get("tok-stage").InBounds(mm) {
+				return m.submitTokenModal()
+			}
+		}
+		return m, nil
+	}
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		var cmd tea.Cmd
+		m.tokenInput, cmd = m.tokenInput.Update(msg)
+		return m, cmd
+	}
+	switch km.String() {
+	case "esc":
+		m.clearTransientModalInputs()
+		m.popModal()
+		return m, nil
+	case "enter":
+		return m.submitTokenModal()
+	}
+	var cmd tea.Cmd
+	m.tokenInput, cmd = m.tokenInput.Update(km)
+	return m, cmd
+}
+
+func (m Model) submitTokenModal() (tea.Model, tea.Cmd) {
+	val := strings.TrimSpace(m.tokenInput.Value())
+	if val == "" {
+		m.modalErr = "API key cannot be empty"
+		return m, nil
+	}
+	if m.state.stage == nil {
+		m.modalErr = "configuration stage not initialized"
+		return m, nil
+	}
+	store := m.tokenStore
+	key := m.tokenKey
+	prof := m.tokenProfile
+	gwName := m.tokenGW
+
+	raw := []byte(val)
+	err := m.state.stage.StageSecret(store, key, raw)
+	clear(raw)
+	if err != nil {
+		m.modalErr = err.Error()
+		return m, nil
+	}
+	// Ensure context/gateway explicitly records store:key for pinned transparency.
+	if prof != "" && gwName != "" {
+		_ = m.state.mutateProfile(prof, func(c *config.Context) error {
+			if gw, ok := c.Gateways[gwName]; ok {
+				if gw.Store == "" || gw.Key == "" {
+					gw.Store = store
+					gw.Key = key
+					c.Gateways[gwName] = gw
+				}
+			}
+			return nil
+		})
+	}
+	m.clearTransientModalInputs()
+	m.popModal()
+	m.providers.infoMsg = fmt.Sprintf("Staged key for %s › %s:%s", prof, store, key)
+	m.setToast(fmt.Sprintf("Staged API key for %s (masked; save with w)", gwName))
+	return m, m.syncAllViews()
+}
+
+func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
+	switch kind {
+	case modalFirstRunSetup:
+		return m.setup.View(termW, termH)
+
+	case modalProfileSwitcher:
+		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(termW, termH)
+		names := m.filteredProfiles()
+		cfg := m.state.draftConfig()
+		var lines []string
+		lines = append(lines, joinLR(m.theme.Title.Render("Switch Profile"), m.theme.KeyBadge.Render("p / Esc"), innerW))
+		if m.profFiltering || m.profFilter.Value() != "" {
+			lines = append(lines, tui.Truncate(m.profFilter.View(), innerW))
+		}
+		if m.modalErr != "" {
+			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
+		}
+		for i, name := range names {
+			if len(lines) >= innerH-2 {
+				break
+			}
+			var meta string
+			var badges []string
+			if cfg != nil {
+				if ctx, ok := cfg.Contexts[name]; ok {
+					meta = nonEmpty(ctx.Agent, "claude")
+				}
+				if name == cfg.DefaultContext {
+					if m.theme.NoColor {
+						badges = append(badges, "*")
+					} else {
+						badges = append(badges, "★")
+					}
+				}
+			}
+			if dc := dirtyCountForProfile(m.state.stage, cfg, name); dc > 0 {
+				badges = append(badges, fmt.Sprintf("●%d", dc))
+			}
+			if name == m.activeProfile {
+				badges = append(badges, "active")
+			}
+			prefix := "  "
+			nameRender := m.theme.Text.Render(name)
+			if i == m.profCursor {
+				prefix = "▸ "
+				nameRender = m.theme.Cursor.Render(name)
+			}
+			left := prefix + nameRender + " " + m.theme.Muted.Render(meta)
+			right := strings.Join(badges, " ")
+			row := joinLR(left, right, innerW)
+			if zone.DefaultManager != nil {
+				row = zone.Mark(fmt.Sprintf("psw-row-%d", i), row)
+			}
+			lines = append(lines, row)
+		}
+		lines = append(lines, tui.RenderDivider(m.theme, innerW))
+		btnNew := m.theme.KeyBadge.Render("[+ New (n)]")
+		btnDef := m.theme.KeyBadge.Render("[★ Default (s)]")
+		btnDel := m.theme.StatusErr.Render("[Delete (D)]")
+		if zone.DefaultManager != nil {
+			btnNew = zone.Mark("psw-new", btnNew)
+			btnDef = zone.Mark("psw-def", btnDef)
+			btnDel = zone.Mark("psw-del", btnDel)
+		}
+		lines = append(lines, joinLR(tui.RenderKeyHints(m.theme, "j/k:move Enter:switch /:filter", max(innerW-34, 8)), btnNew+" "+btnDef+" "+btnDel, innerW))
+		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+
+	case modalNewProfile:
+		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 60), min(termH, 12))
+		var lines []string
+		lines = append(lines, m.theme.Title.Render(tui.Truncate("Create New Profile", innerW)))
+		lines = append(lines, m.theme.Muted.Render(tui.Truncate("Name (letters, digits, '-' or '_') and default AI Agent:", innerW)))
+		lines = append(lines, m.kvInput.View(innerW))
+		if m.modalErr != "" {
+			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
+		}
+		lines = append(lines, tui.RenderKeyHints(m.theme, "Tab:next field  Enter:create  Esc:cancel", innerW))
+		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+
+	case modalDeleteConfirm:
+		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 56), min(termH, 10))
+		lines := []string{
+			m.theme.Title.Render(tui.Truncate("Delete Profile?", innerW)),
+			tui.Banner{
+				Level:   tui.BannerWarn,
+				Prefix:  "!",
+				Message: fmt.Sprintf("Delete profile %q? Stage changes until saved (w).", m.deleteTarget),
+			}.Render(m.theme, innerW),
+			tui.RenderKeyHints(m.theme, "y:delete profile  n/Esc:cancel", innerW),
+		}
+		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+
+	case modalDeleteDefaultPicker:
+		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 62), min(termH, 16))
+		lines := []string{
+			m.theme.Title.Render(tui.Truncate(fmt.Sprintf("Replace Default Profile before deleting %q", m.deleteTarget), innerW)),
+			m.theme.Muted.Render(tui.Truncate("Pick the replacement default profile:", innerW)),
+		}
+		for i, ch := range m.defaultChoices {
+			marker := "  "
+			style := m.theme.Text
+			if i == m.defaultChoiceCursor {
+				marker = "▸ "
+				style = m.theme.Cursor
+			}
+			lines = append(lines, style.Render(tui.Truncate(marker+ch, innerW)))
+		}
+		lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:select  Enter:delete & set default  Esc:cancel", innerW))
+		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+
+	case modalCommandPalette:
+		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(termW, termH)
+		items := m.commandPaletteItems()
+		lines := []string{
+			joinLR(m.theme.Title.Render("Command Palette"), m.theme.KeyBadge.Render(": / Esc"), innerW),
+			tui.Truncate(m.cmdFilter.View(), innerW),
+			tui.RenderDivider(m.theme, innerW),
+		}
+		maxRows := max(innerH-4, 1)
+		start := 0
+		if m.cmdCursor >= maxRows {
+			start = m.cmdCursor - maxRows + 1
+		}
+		for i := start; i < len(items) && i < start+maxRows; i++ {
+			it := items[i]
+			marker := "  "
+			lbl := m.theme.Text.Render(it.label)
+			if i == m.cmdCursor {
+				marker = "▸ "
+				lbl = m.theme.Cursor.Render(it.label)
+			}
+			row := joinLR(marker+lbl, m.theme.Muted.Render(it.kbd), innerW)
+			if zone.DefaultManager != nil {
+				row = zone.Mark(fmt.Sprintf("cmd-row-%d", i), row)
+			}
+			lines = append(lines, row)
+		}
+		if len(items) == 0 {
+			lines = append(lines, m.theme.Muted.Render("(no matching commands or sections)"))
+		}
+		lines = append(lines, tui.RenderKeyHints(m.theme, "↑/↓:move  Enter:run  Esc:close", innerW))
+		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+
+	case modalRuleInput:
+		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 74), min(termH, 16))
+		actionWord := "Allow"
+		if m.ruleReq.polarity == PolarityBlock {
+			actionWord = "Block"
+		}
+		domainWord := "Folder"
+		if m.ruleReq.domain == ruleDomainEnv {
+			domainWord = "Environment Variable"
+		}
+		scopeWord := m.activeProfile
+		switch m.ruleReq.target {
+		case ruleTargetGlobalBlocked:
+			scopeWord = "All Profiles"
+		case ruleTargetPreset:
+			scopeWord = "preset:" + m.ruleReq.presetName
+		case ruleTargetProfile:
+		}
+		lines := []string{
+			m.theme.Title.Render(tui.Truncate(fmt.Sprintf("%s %s › %s", actionWord, domainWord, scopeWord), innerW)),
+		}
+		if m.ruleReq.domain == ruleDomainFolder && m.ruleReq.polarity == PolarityAllow {
+			var roLbl, rwLbl string
+			if !m.ruleWrite {
+				roLbl = m.theme.TabActive.Render("[Read-Only]")
+				rwLbl = m.theme.TabInactive.Render("Read & Write")
+			} else {
+				roLbl = m.theme.TabInactive.Render("Read-Only")
+				rwLbl = m.theme.TabActive.Render("[Read & Write]")
+			}
+			if zone.DefaultManager != nil {
+				roLbl = zone.Mark("rm-ro", roLbl)
+				rwLbl = zone.Mark("rm-rw", rwLbl)
+			}
+			lines = append(lines, tui.Truncate("Permission: "+roLbl+" "+rwLbl+"  "+m.theme.Muted.Render("(F2 to switch)"), innerW))
+		} else if m.ruleReq.domain == ruleDomainEnv {
+			lines = append(lines, m.theme.Muted.Render(tui.Truncate("Key names only — variable values are never read or shown.", innerW)))
+		}
+		lines = append(lines, m.ruleInput.View(innerW))
+		if m.modalErr != "" {
+			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
+		}
+		lines = append(lines, tui.RenderKeyHints(m.theme, "Tab:complete  ↑/↓:suggestions  Enter:add rule  Esc:hide/close", innerW))
+		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+
+	case modalMatchInput:
+		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 70), min(termH, 14))
+		title := "Add Folder Auto-Switch Rule › " + m.activeProfile
+		var inputView string
+		if m.matchIsGit {
+			title = "Add Git Repo Auto-Switch Rule › " + m.activeProfile
+			inputView = m.kvInput.View(innerW)
+		} else {
+			inputView = m.ruleInput.View(innerW)
+		}
+		lines := []string{
+			m.theme.Title.Render(tui.Truncate(title, innerW)),
+			m.theme.Muted.Render(tui.Truncate("Automatically activate "+m.activeProfile+" when matching:", innerW)),
+			inputView,
+		}
+		if m.modalErr != "" {
+			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
+		}
+		lines = append(lines, tui.RenderKeyHints(m.theme, "Enter:add rule  Esc:cancel", innerW))
+		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+
+	case modalNewTool:
+		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 72), min(termH, 18))
+		focusMark := func(idx int, label string) string {
+			if m.toolForm.focusIdx == idx {
+				return m.theme.Cursor.Render("▸ " + label)
+			}
+			return "  " + m.theme.Muted.Render(label)
+		}
+		permVal := "Read-Only"
+		if m.toolForm.folderRW {
+			permVal = "Read & Write"
+		}
+		permBtn := m.theme.KeyBadge.Render("[" + permVal + "]")
+		if zone.DefaultManager != nil {
+			permBtn = zone.Mark("nt-perm", permBtn)
+		}
+		chk := "[ ]"
+		if m.toolForm.enableNow {
+			chk = "[x]"
+		}
+		chkLine := chk + " Enable immediately on " + m.activeProfile
+		if zone.DefaultManager != nil {
+			chkLine = zone.Mark("nt-enable", chkLine)
+		}
+		btnCreate := m.theme.KeyBadge.Render("[Create Tool (Enter)]")
+		btnCancel := m.theme.Muted.Render("[Cancel (Esc)]")
+		if zone.DefaultManager != nil {
+			btnCreate = zone.Mark("nt-create", btnCreate)
+			btnCancel = zone.Mark("nt-cancel", btnCancel)
+		}
+		lines := []string{
+			m.theme.Title.Render(tui.Truncate("New Custom Tool Integration", innerW)),
+			m.theme.Muted.Render(tui.Truncate("Saved globally so any profile can toggle it on or off.", innerW)),
+			tui.Truncate(focusMark(0, "Name:        ")+m.toolForm.nameInput.View(), innerW),
+			tui.Truncate(focusMark(1, "Description: ")+m.toolForm.descInput.View(), innerW),
+			tui.Truncate(focusMark(2, "Folders:     ")+m.toolForm.folderInput.View(), innerW),
+			tui.Truncate(focusMark(3, "Folder Mode: ")+permBtn+" "+m.theme.Muted.Render("(Space toggles)"), innerW),
+			tui.Truncate(focusMark(4, "Env Vars:    ")+m.toolForm.envInput.View(), innerW),
+			tui.Truncate(focusMark(5, chkLine), innerW),
+		}
+		if m.toolForm.errMsg != "" {
+			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.toolForm.errMsg}.Render(m.theme, innerW))
+		}
+		lines = append(lines, joinLR(tui.RenderKeyHints(m.theme, "Tab:next Space:toggle", max(innerW-36, 8)), btnCreate+" "+btnCancel, innerW))
+		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+
+	case modalAddProvider:
+		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 64), min(termH, 16))
+		presets := gatewaypreset.All()
+		lines := []string{
+			m.theme.Title.Render(tui.Truncate("Add AI Provider › "+m.activeProfile, innerW)),
+			m.theme.Muted.Render(tui.Truncate("Pick a preset or custom endpoint:", innerW)),
+		}
+		for i, p := range presets {
+			marker := "  "
+			nameRender := m.theme.Text.Render(p.Name)
+			if i == m.provAddCursor {
+				marker = "▸ "
+				nameRender = m.theme.Cursor.Render(p.Name)
+			}
+			badge := "API key"
+			switch p.Kind {
+			case gatewaypreset.KindKeylessLoopback:
+				badge = "no key needed"
+			case gatewaypreset.KindProviderSwitch:
+				badge = "cloud auth"
+			case gatewaypreset.KindStaticKey:
+			}
+			row := joinLR(marker+nameRender+" "+m.theme.Muted.Render(p.BaseURL), badge, innerW)
+			if zone.DefaultManager != nil {
+				row = zone.Mark(fmt.Sprintf("ap-row-%d", i), row)
+			}
+			lines = append(lines, row)
+		}
+		customMarker := "  "
+		customName := m.theme.Text.Render("Custom Endpoint")
+		if m.provAddCursor == len(presets) {
+			customMarker = "▸ "
+			customName = m.theme.Cursor.Render("Custom Endpoint")
+		}
+		customRow := joinLR(customMarker+customName, "custom URL", innerW)
+		if zone.DefaultManager != nil {
+			customRow = zone.Mark(fmt.Sprintf("ap-row-%d", len(presets)), customRow)
+		}
+		lines = append(lines, customRow)
+		if m.modalErr != "" {
+			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
+		}
+		lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:select  Enter:add provider  Esc:cancel", innerW))
+		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+
+	case modalTokenInput:
+		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 64), min(termH, 12))
+		pinned := fmt.Sprintf("%s › %s:%s", nonEmpty(m.tokenProfile, m.activeProfile), nonEmpty(m.tokenStore, "default"), m.tokenKey)
+		btnStage := m.theme.KeyBadge.Render("[Stage Key (Enter)]")
+		btnCancel := m.theme.Muted.Render("[Cancel (Esc)]")
+		if zone.DefaultManager != nil {
+			btnStage = zone.Mark("tok-stage", btnStage)
+			btnCancel = zone.Mark("tok-cancel", btnCancel)
+		}
+		lines := []string{
+			joinLR(m.theme.Title.Render("Set API Key"), m.theme.PillAccent.Render(pinned), innerW),
+			m.theme.Muted.Render(tui.Truncate("Encrypted on save into your vault (never written in plain text).", innerW)),
+			tui.Truncate(m.tokenInput.View(), innerW),
+		}
+		if m.modalErr != "" {
+			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
+		}
+		lines = append(lines, joinLR(tui.RenderKeyHints(m.theme, "Cleared on cancel", max(innerW-32, 8)), btnStage+" "+btnCancel, innerW))
+		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+
+	case modalNewPreset:
+		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 60), min(termH, 11))
+		lines := []string{
+			m.theme.Title.Render(tui.Truncate("Create Isolation Preset", innerW)),
+			m.theme.Muted.Render(tui.Truncate("Shared template name selectable by any profile:", innerW)),
+			m.kvInput.View(innerW),
+		}
+		if m.modalErr != "" {
+			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
+		}
+		lines = append(lines, tui.RenderKeyHints(m.theme, "Enter:create preset  Esc:cancel", innerW))
+		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+	}
+	return ""
+}
+
+func splitCSV(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		t := strings.TrimSpace(part)
+		if t != "" && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func nextUniqueName(existing map[string]config.GatewayConfig, base string) string {
+	if _, exists := existing[base]; !exists {
+		return base
+	}
+	for i := 2; ; i++ {
+		cand := fmt.Sprintf("%s-%d", base, i)
+		if _, exists := existing[cand]; !exists {
+			return cand
+		}
+	}
+}
+
+func (m Model) filteredProfiles() []string {
+	cfg := m.state.draftConfig()
+	if cfg == nil {
+		return nil
+	}
+	q := strings.ToLower(strings.TrimSpace(m.profFilter.Value()))
+	names := sortedMapKeys(cfg.Contexts)
+	if q == "" {
+		return names
+	}
+	var out []string
+	for _, n := range names {
+		ctx := cfg.Contexts[n]
+		if strings.Contains(strings.ToLower(n), q) || strings.Contains(strings.ToLower(ctx.Agent), q) {
+			out = append(out, n)
+		}
+	}
+	return out
+}

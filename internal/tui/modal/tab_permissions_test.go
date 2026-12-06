@@ -41,7 +41,7 @@ func TestPermissionsModelInteractionsAndSecurity(t *testing.T) {
 
 	// View at 40x12 must not panic and must contain key sections.
 	small := m.View(40, 12)
-	if !strings.Contains(small, "Permissions") || !strings.Contains(small, "Scope") {
+	if !strings.Contains(small, "Tools & Folders") || !strings.Contains(small, "Scope") {
 		t.Fatalf("unexpected 40x12 view: %q", small)
 	}
 
@@ -643,8 +643,11 @@ func TestPermissionsModelOverhaul_OneLineHeaderAndCapGrantsLine2(t *testing.T) {
 	out80 := m.View(80, 24)
 	assertBalancedANSI(t, "PermissionsModel 80x24", out80)
 	lines80 := strings.Split(out80, "\n")
-	if !strings.Contains(lines80[0], "Permissions & Sandbox") || !strings.Contains(lines80[0], "Scope:") {
+	if !strings.Contains(lines80[0], "Tools & Folders") || !strings.Contains(lines80[0], "Scope:") {
 		t.Fatalf("expected combined header+scope on row 0 at 80 cols, got %q", lines80[0])
+	}
+	if !strings.Contains(out80, "[High Access]") {
+		t.Fatalf("expected [High Access] indicator on custom writable-outside-project cap:\n%s", out80)
 	}
 	if !strings.Contains(lines80[1], "Caps") {
 		t.Fatalf("expected section tabs on row 1 at 80 cols, got %q", lines80[1])

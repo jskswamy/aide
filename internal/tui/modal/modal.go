@@ -2,23 +2,28 @@ package modal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"filippo.io/age/plugin"
 
 	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/usageview"
+	"github.com/jskswamy/aide/internal/tui/yubikey"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
 
@@ -54,6 +59,14 @@ type Request struct {
 	// ValidateApply optionally overrides default restart pre-flight validation
 	// (which calls ChangeSet.Validate + Deps.ValidateRestart).
 	ValidateApply func(ctx context.Context, draft *DraftState) error
+	// ValidateTimeout sets the non-interactive validation budget before abort
+	// (defaults to 15s; paused automatically during YubiKey PIN/touch waits).
+	ValidateTimeout time.Duration
+	// ConfigUpdated marks that on-disk configuration changed while Settings was open.
+	ConfigUpdated bool
+	// ConfigChanged is queried after OpenDashboard completes to update the
+	// "Config updated — restart session to apply" banner in the Quick Menu.
+	ConfigChanged func() bool
 }
 
 // Result carries the modal's exit outcome and any confirmed mutations.
@@ -67,6 +80,50 @@ type Result struct {
 
 type validateRestartDoneMsg struct {
 	err error
+}
+
+type applySessionState struct {
+	mu       sync.Mutex
+	sess     *yubikey.Session
+	deadline *pausableDeadline
+}
+
+func (a *applySessionState) set(sess *yubikey.Session, dl *pausableDeadline) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.sess = sess
+	a.deadline = dl
+	a.mu.Unlock()
+}
+
+func (a *applySessionState) session() *yubikey.Session {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sess
+}
+
+func (a *applySessionState) deadlinePtr() *pausableDeadline {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.deadline
+}
+
+func (a *applySessionState) clear() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.sess = nil
+	a.deadline = nil
+	a.mu.Unlock()
 }
 
 // Model is the top-level BubbleTea model for aide's mid-session centered modal.
@@ -86,14 +143,18 @@ type Model struct {
 	width  int
 	height int
 
-	confirming bool
-	applying   bool
-	confirmErr string
-	infoMsg    string
-	diffView   tui.DiffView
-	resumePrev ResumePreview
-	result     Result
-	zonePrefix string
+	confirming    bool
+	applying      bool
+	applyState    *applySessionState
+	ykModal       yubikey.Modal
+	ykVisible     bool
+	configUpdated bool
+	confirmErr    string
+	infoMsg       string
+	diffView      tui.DiffView
+	resumePrev    ResumePreview
+	result        Result
+	zonePrefix    string
 }
 
 var modalZoneSeq uint64
@@ -120,6 +181,7 @@ func NewModel(req Request) Model {
 		reg = make(map[string]capability.Capability, len(req.CapabilityRegistry))
 		maps.Copy(reg, req.CapabilityRegistry)
 	}
+	draft.CapabilityRegistry = reg
 
 	activeCaps := make(map[string]bool)
 	for name := range reg {
@@ -159,28 +221,31 @@ func NewModel(req Request) Model {
 	}
 
 	tabs := []tui.TabItem{
-		{ID: "permissions", Label: "Permissions", Shortcut: "1"},
-		{ID: "runtime", Label: "Runtime", Shortcut: "2"},
+		{ID: "permissions", Label: "Tools & Folders", Shortcut: "1"},
+		{ID: "runtime", Label: "Agent & Provider", Shortcut: "2"},
 		{ID: "usage", Label: "Usage", Shortcut: "3"},
 		{ID: "sessions", Label: "Sessions", Shortcut: "4"},
 	}
 
 	m := Model{
-		req:        req,
-		theme:      theme,
-		draft:      draft,
-		registry:   reg,
-		eperm:      eperm,
-		tabBar:     tui.NewTabBar(theme, tabs),
-		perm:       NewPermissionsModel(draft, reg, theme),
-		rt:         NewRuntimeModel(draft, rtDeps, theme),
-		usage:      NewUsageModel(draft, usageDeps, theme),
-		sessions:   NewSessionsModel(sessDeps, theme),
-		width:      w,
-		height:     h,
-		diffView:   tui.NewDiffView(theme, nil),
-		result:     Result{Outcome: OutcomeClose},
-		zonePrefix: fmt.Sprintf("modal-%d-", atomic.AddUint64(&modalZoneSeq, 1)),
+		req:           req,
+		theme:         theme,
+		draft:         draft,
+		registry:      reg,
+		eperm:         eperm,
+		tabBar:        tui.NewTabBar(theme, tabs),
+		perm:          NewPermissionsModel(draft, reg, theme),
+		rt:            NewRuntimeModel(draft, rtDeps, theme),
+		usage:         NewUsageModel(draft, usageDeps, theme),
+		sessions:      NewSessionsModel(sessDeps, theme),
+		width:         w,
+		height:        h,
+		applyState:    &applySessionState{},
+		ykModal:       yubikey.NewModal(theme, "Unlocking Secrets", yubikey.DefaultTouchWaitMsg),
+		configUpdated: req.ConfigUpdated,
+		diffView:      tui.NewDiffView(theme, nil),
+		result:        Result{Outcome: OutcomeClose},
+		zonePrefix:    fmt.Sprintf("modal-%d-", atomic.AddUint64(&modalZoneSeq, 1)),
 	}
 	if req.Deps.CreateCustomCapability != nil {
 		m.perm.SetCreateCapFunc(req.Deps.CreateCustomCapability)
@@ -244,6 +309,16 @@ func (m Model) Confirming() bool {
 	return m.confirming
 }
 
+// ConfigUpdated reports whether on-disk configuration changed while Settings was open.
+func (m Model) ConfigUpdated() bool {
+	return m.configUpdated
+}
+
+// SetConfigUpdated updates whether on-disk configuration changed while Settings was open.
+func (m *Model) SetConfigUpdated(updated bool) {
+	m.configUpdated = updated
+}
+
 // ApplyZoneID returns the bubblezone ID used for the clickable footer apply badge.
 func (m Model) ApplyZoneID() string {
 	return m.zonePrefix + "modal-apply"
@@ -280,6 +355,9 @@ func (m *Model) ReloadFromDashboard(reg map[string]capability.Capability, insp *
 		}
 		maps.Copy(m.registry, reg)
 		m.perm.SetRegistry(m.registry)
+		if m.draft != nil {
+			m.draft.CapabilityRegistry = m.registry
+		}
 	}
 	if insp != nil && m.draft != nil {
 		cp := cloneInspectResponse(*insp)
@@ -341,22 +419,48 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case validateRestartDoneMsg:
-		m.applying = false
-		if msg.err != nil {
-			m.confirmErr = msg.err.Error()
+		return m.finishApplyValidation(msg.err)
+
+	case yubikey.PromptMsg:
+		if m.applyState == nil || msg.Session != m.applyState.session() {
 			return m, nil
 		}
-		approvals := make([]TrustApproval, 0, len(m.draft.TrustApprovals))
-		for _, k := range slices.Sorted(maps.Keys(m.draft.TrustApprovals)) {
-			approvals = append(approvals, m.draft.TrustApprovals[k])
+		m.ykVisible = true
+		_, _, innerW, innerH := m.boxGeometry()
+		m.ykModal.SetSize(innerW, max(innerH/2, 6))
+		cmd := m.ykModal.HandlePrompt(msg.Prompt)
+		return m, tea.Batch(cmd, msg.Session.WaitCmd())
+
+	case yubikey.EventMsg:
+		if m.applyState == nil || msg.Session != m.applyState.session() {
+			return m, nil
 		}
-		m.result = Result{
-			Outcome:         OutcomeRestart,
-			ChangeSet:       m.draft.ChangeSetPtr(),
-			DirectoryGrants: slices.Clone(m.draft.DirectoryGrants),
-			TrustApprovals:  approvals,
+		m.ykVisible = true
+		_, _, innerW, innerH := m.boxGeometry()
+		m.ykModal.SetSize(innerW, max(innerH/2, 6))
+		m.ykModal.HandleEvent(msg.Event)
+		return m, msg.Session.WaitCmd()
+
+	case yubikey.DoneMsg:
+		if m.applyState == nil || msg.Session != m.applyState.session() {
+			return m, nil
 		}
-		return m, tea.Quit
+		timedOut := false
+		if dl := m.applyState.deadlinePtr(); dl != nil {
+			timedOut = dl.TimedOut()
+			dl.Stop()
+		}
+		m.applyState.clear()
+		m.applying = false
+		m.ykVisible = false
+		m.ykModal.Reset()
+		m.syncSubSizes()
+
+		err := msg.Err
+		if timedOut && (err == nil || errors.Is(err, yubikey.ErrCancelled) || errors.Is(err, context.Canceled)) {
+			err = fmt.Errorf("validation timed out: %w", context.DeadlineExceeded)
+		}
+		return m.finishApplyValidation(err)
 
 	case trustLoadedMsg, secretStoresLoadedMsg:
 		var cmd tea.Cmd
@@ -374,9 +478,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case tea.MouseMsg:
-		if !m.confirming && !m.activeTabIsCapturing() {
+		if m.confirming {
+			if m.applying && m.ykVisible {
+				var cmd tea.Cmd
+				m.ykModal, cmd = m.ykModal.Update(msg, m.applyState.session())
+				return m, cmd
+			}
+			return m, nil
+		}
+		if !m.activeTabIsCapturing() {
 			if mc, ok := msg.(tea.MouseClickMsg); ok && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
-				if m.draft != nil && m.draft.HasPendingChanges() && zone.Get(m.ApplyZoneID()).InBounds(mc) {
+				if m.canApply() && zone.Get(m.ApplyZoneID()).InBounds(mc) {
 					m.enterConfirmation()
 					return m, nil
 				}
@@ -401,7 +513,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.forwardToActiveTab(msg)
 
 	case tea.PasteMsg:
-		if m.confirming || !m.activeTabIsCapturing() {
+		if m.confirming {
+			if m.applying && m.ykVisible {
+				var cmd tea.Cmd
+				m.ykModal, cmd = m.ykModal.Update(msg, m.applyState.session())
+				return m, cmd
+			}
+			return m, nil
+		}
+		if !m.activeTabIsCapturing() {
 			return m, nil
 		}
 		return m.forwardToActiveTab(msg)
@@ -410,6 +530,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKey(msg)
 	}
 
+	if m.confirming && m.applying && m.ykVisible {
+		var cmd tea.Cmd
+		m.ykModal, cmd = m.ykModal.Update(msg, m.applyState.session())
+		return m, cmd
+	}
 	// Forward remaining async messages (such as textinput blink) to the active tab.
 	return m.forwardToActiveTab(msg)
 }
@@ -417,6 +542,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// Never treat Esc (0x1b) as a forwarded hotkey when tui_key is "ctrl+[".
 	if m.req.Hotkey != 0 && m.req.Hotkey != 0x1b && matchesControlByte(km, m.req.Hotkey) {
+		m.cancelApplyAndDrain()
 		m.result = Result{
 			Outcome:      OutcomeForwardHotkey,
 			ForwardBytes: []byte{m.req.Hotkey},
@@ -444,7 +570,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.result = Result{Outcome: OutcomeClose}
 		return m, tea.Quit
 
-	case "ctrl+o":
+	case "O":
 		if m.req.Deps.OpenDashboard != nil {
 			m.result = Result{Outcome: OutcomeOpenDashboard}
 			return m, tea.Quit
@@ -471,7 +597,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.nextTab()
 
 	case "ctrl+s":
-		if !m.draft.HasPendingChanges() {
+		if !m.canApply() {
 			m.infoMsg = "No staged changes to apply"
 			return m, nil
 		}
@@ -484,14 +610,14 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.forwardToActiveTab(km)
 		}
 		if idx := m.tabBar.ActiveIndex(); idx == 0 || idx == 1 {
-			if !m.draft.HasPendingChanges() {
+			if m.draft == nil || !m.draft.HasPendingChanges() {
 				m.infoMsg = ""
 				return m.forwardToActiveTab(km)
 			}
 			m.enterConfirmation()
 			return m, nil
 		}
-		if !m.draft.HasPendingChanges() {
+		if !m.canApply() {
 			m.infoMsg = "No staged changes to apply"
 			return m, nil
 		}
@@ -509,7 +635,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.startCreateCapFromEPERM()
 		}
 	case "A":
-		if !m.draft.HasPendingChanges() {
+		if !m.canApply() {
 			m.infoMsg = "No staged changes to apply"
 			return m, nil
 		}
@@ -540,20 +666,31 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleConfirmKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if km.String() == "ctrl+c" {
+		m.cancelApplyAndDrain()
+		m.applying = false
+		m.ykVisible = false
+		m.ykModal.Reset()
+		m.result = Result{Outcome: OutcomeClose}
+		return m, tea.Quit
+	}
 	if m.applying {
+		if m.ykVisible {
+			var cmd tea.Cmd
+			m.ykModal, cmd = m.ykModal.Update(km, m.applyState.session())
+			return m, cmd
+		}
+		if km.String() == "esc" {
+			if sess := m.applyState.session(); sess != nil {
+				sess.Cancel()
+			}
+		}
 		return m, nil
 	}
 	switch km.String() {
 	case "ctrl+c":
 		m.result = Result{Outcome: OutcomeClose}
 		return m, tea.Quit
-	case "ctrl+o":
-		if m.req.Deps.OpenDashboard != nil {
-			m.result = Result{Outcome: OutcomeOpenDashboard}
-			return m, tea.Quit
-		}
-		m.confirmErr = "Standalone dashboard unavailable in modal (run: aide config)"
-		return m, nil
 	case "esc":
 		m.confirming = false
 		m.confirmErr = ""
@@ -608,51 +745,122 @@ func (m *Model) cycleConfirmScope() {
 		m.confirmErr = ""
 	}
 	m.perm.Refresh()
-	m.diffView.SetLines(BuildChangeDiff(m.draft))
+	m.rt.Refresh()
+	m.diffView.SetLines(m.buildConfirmDiff())
 }
 
-func confirmScopeLabel(scope session.Scope) string {
-	switch scope {
-	case session.ScopeProject:
-		return ".aide.yaml (project)"
-	case session.ScopeProfile:
-		return "Profile (global)"
-	case session.ScopeSession, "":
-		return "Session (this run only)"
-	default:
-		return string(scope)
+func (m Model) canApply() bool {
+	return (m.draft != nil && m.draft.HasPendingChanges()) || m.configUpdated
+}
+
+func (m Model) stagedHighAccessCaps() []string {
+	if m.draft == nil || len(m.draft.ChangeSet.WithCaps) == 0 {
+		return nil
 	}
+	var out []string
+	for _, name := range m.draft.ChangeSet.WithCaps {
+		def, isCustom := resolveCapForRisk(name, m.registry, m.draft.Inspect)
+		if capability.IsHighAccess(def, isCustom) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func (m Model) buildConfirmDiff() []tui.DiffLine {
+	diff := BuildChangeDiff(m.draft)
+	if m.configUpdated {
+		diff = append([]tui.DiffLine{{
+			Kind:    tui.DiffModified,
+			Section: "config",
+			Label:   "updated on disk",
+			Detail:  "restart session to apply",
+		}}, diff...)
+	}
+	return diff
 }
 
 func (m Model) startApplyValidation() (tea.Model, tea.Cmd) {
-	if !m.draft.HasPendingChanges() {
+	if !m.canApply() {
 		m.confirming = false
 		m.infoMsg = "No staged changes to apply"
 		return m, nil
 	}
+	m.cancelApplyAndDrain()
 	m.applying = true
+	m.ykVisible = false
+	m.ykModal.Reset()
 	m.confirmErr = ""
 
 	draft := m.draft
 	validateApply := m.req.ValidateApply
 	validateRestart := m.req.Deps.ValidateRestart
 	cs := draft.ChangeSetPtr()
+	timeout := m.req.ValidateTimeout
+	if timeout <= 0 {
+		timeout = defaultValidateTimeout
+	}
 
-	return m, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
+	dl := newPausableDeadline(context.Background(), timeout)
+	sess := yubikey.Start(dl.Context(), func(sctx context.Context, ui *plugin.ClientUI) error {
+		wrappedUI, resumeTouch := wrapDeadlineClientUI(ui, dl)
+		defer resumeTouch()
+		ctx := secrets.WithClientUI(sctx, wrappedUI)
 		if validateApply != nil {
-			return validateRestartDoneMsg{err: validateApply(ctx, draft)}
+			return validateApply(ctx, draft)
 		}
 		if cs != nil {
 			if err := cs.Validate(); err != nil {
-				return validateRestartDoneMsg{err: err}
+				return err
 			}
 		}
 		if validateRestart != nil {
-			return validateRestartDoneMsg{err: validateRestart(ctx, cs)}
+			return validateRestart(ctx, cs)
 		}
-		return validateRestartDoneMsg{}
+		return nil
+	})
+	if m.applyState != nil {
+		m.applyState.set(sess, dl)
+	}
+	return m, sess.WaitCmd()
+}
+
+func (m Model) finishApplyValidation(err error) (tea.Model, tea.Cmd) {
+	m.applying = false
+	if err != nil {
+		m.confirmErr = err.Error()
+		return m, nil
+	}
+	approvals := make([]TrustApproval, 0, len(m.draft.TrustApprovals))
+	for _, k := range slices.Sorted(maps.Keys(m.draft.TrustApprovals)) {
+		approvals = append(approvals, m.draft.TrustApprovals[k])
+	}
+	m.result = Result{
+		Outcome:         OutcomeRestart,
+		ChangeSet:       m.draft.ChangeSetPtr(),
+		DirectoryGrants: slices.Clone(m.draft.DirectoryGrants),
+		TrustApprovals:  approvals,
+	}
+	return m, tea.Quit
+}
+
+func (m *Model) cancelApplyAndDrain() {
+	if m.applyState == nil {
+		return
+	}
+	m.applyState.mu.Lock()
+	sess := m.applyState.sess
+	dl := m.applyState.deadline
+	m.applyState.sess = nil
+	m.applyState.deadline = nil
+	m.applyState.mu.Unlock()
+
+	if dl != nil {
+		dl.Stop()
+	}
+	if sess != nil {
+		sess.Cancel()
+		sess.WaitDrain(yubikey.DefaultDrainTimeout)
 	}
 }
 
@@ -662,7 +870,7 @@ func (m *Model) enterConfirmation() {
 	m.confirmErr = ""
 	m.infoMsg = ""
 	m.resumePrev = BuildResumePreviewWithDefault(m.draft.Baseline, m.draft.ChangeSetPtr(), m.draft.DefaultTransferMode())
-	m.diffView.SetLines(BuildChangeDiff(m.draft))
+	m.diffView.SetLines(m.buildConfirmDiff())
 	m.syncSubSizes()
 }
 
@@ -830,6 +1038,7 @@ func (m *Model) syncSubSizes() {
 
 	diffH := max(innerH-5, 2)
 	m.diffView.SetSize(innerW, diffH)
+	m.ykModal.SetSize(innerW, max(innerH/2, 6))
 }
 
 // View renders the centered modal card composited over the dimmed VT backdrop.
@@ -907,8 +1116,16 @@ func (m Model) buildTabLines(innerW, innerH int) []string {
 	stagedAction, isStaged := m.eperm.StagedActionWithRegistry(m.draft, m.registry)
 	banner := m.eperm.RenderBannerWithZones(m.theme, innerW, isStaged, homeDir, m.zonePrefix, stagedAction)
 	var bannerLines []string
+	if m.configUpdated {
+		cfgBanner := tui.Banner{
+			Level:   tui.BannerWarn,
+			Prefix:  "!",
+			Message: "Config updated — restart session to apply",
+		}.Render(m.theme, innerW)
+		bannerLines = append(bannerLines, strings.Split(cfgBanner, "\n")...)
+	}
 	if banner != "" {
-		bannerLines = strings.Split(banner, "\n")
+		bannerLines = append(bannerLines, strings.Split(banner, "\n")...)
 	}
 
 	var infoLine string
@@ -966,20 +1183,31 @@ func (m Model) buildConfirmLines(innerW, innerH int) []string {
 	header := m.theme.Header.Render(tui.Truncate("Confirm Restart & Apply Changes", innerW))
 	scopeLine := m.theme.StatusInfo.Render(tui.Truncate("Apply scope: "+confirmScopeLabel(m.draft.EffectiveScope()), innerW))
 	var footer string
-	if m.applying {
+	switch {
+	case m.applying && m.ykVisible:
+		footer = m.theme.KeyBadge.Render(tui.Truncate("Validating with hardware key...", innerW))
+	case m.applying:
 		footer = m.theme.KeyBadge.Render(tui.Truncate("Validating policy & config before restart...", innerW))
-	} else {
+	default:
 		footer = tui.RenderKeyHints(m.theme, "y/Enter:confirm  s:scope  n/Esc:back  j/k:scroll", innerW)
 	}
 
 	var warnLines []string
+	if highCaps := m.stagedHighAccessCaps(); len(highCaps) > 0 {
+		notice := tui.Banner{
+			Level:   tui.BannerWarn,
+			Prefix:  "!",
+			Message: "Security Notice: staging high-access tool(s): " + strings.Join(highCaps, ", "),
+		}.Render(m.theme, innerW)
+		warnLines = append(warnLines, strings.Split(notice, "\n")...)
+	}
 	if m.resumePrev.FreshConversation && m.resumePrev.Warning != "" {
 		warn := tui.Banner{
 			Level:   tui.BannerWarn,
 			Prefix:  "!",
 			Message: m.resumePrev.Warning,
 		}.Render(m.theme, innerW)
-		warnLines = strings.Split(warn, "\n")
+		warnLines = append(warnLines, strings.Split(warn, "\n")...)
 	}
 
 	var cmdLines []string
@@ -1000,8 +1228,16 @@ func (m Model) buildConfirmLines(innerW, innerH int) []string {
 		errLines = strings.Split(eb, "\n")
 	}
 
+	var ykLines []string
+	if m.applying && m.ykVisible {
+		if innerH >= 12 {
+			ykLines = append(ykLines, tui.RenderDivider(m.theme, innerW))
+		}
+		ykLines = append(ykLines, m.ykModal.ViewLines(innerW, max(innerH/2, 4))...)
+	}
+
 	hasTopDiv := innerH >= 10
-	reserved := 3 + len(warnLines) + len(cmdLines) + len(errLines)
+	reserved := 3 + len(warnLines) + len(cmdLines) + len(errLines) + len(ykLines)
 	if hasTopDiv {
 		reserved++
 	}
@@ -1027,6 +1263,7 @@ func (m Model) buildConfirmLines(innerW, innerH int) []string {
 	lines = append(lines, diffLines...)
 	lines = append(lines, cmdLines...)
 	lines = append(lines, errLines...)
+	lines = append(lines, ykLines...)
 	lines = append(lines, footer)
 	return lines
 }
@@ -1034,18 +1271,18 @@ func (m Model) buildConfirmLines(innerW, innerH int) []string {
 func (m Model) renderFooter(innerW int) string {
 	stagedCount := m.draft.ChangeCount()
 	stagedLabel := fmt.Sprintf("%d staged", stagedCount)
+	markApply := func(label string) string {
+		rendered := m.theme.KeyBadge.Render(label)
+		if zone.DefaultManager != nil {
+			return zone.Mark(m.ApplyZoneID(), rendered)
+		}
+		return rendered
+	}
 
 	if stagedCount > 0 {
 		stagedStyled := m.theme.StatusWarn.Render(stagedLabel)
-		markApply := func(label string) string {
-			rendered := m.theme.KeyBadge.Render(label)
-			if zone.DefaultManager != nil {
-				return zone.Mark(m.ApplyZoneID(), rendered)
-			}
-			return rendered
-		}
 		candidates := []string{
-			stagedStyled + "  " + markApply("[ Enter/A: Apply & Restart ]") + "  " + tui.RenderKeyHints(m.theme, "1-4:tab  ^O:ui  Esc:close", innerW),
+			stagedStyled + "  " + markApply("[ Enter/A: Apply & Restart ]") + "  " + tui.RenderKeyHints(m.theme, "1-4:tab  O:settings  Esc:close", innerW),
 			stagedStyled + "  " + markApply("[ Enter/A: Apply ]") + "  " + tui.RenderKeyHints(m.theme, "Esc:close", innerW),
 			stagedStyled + " " + markApply("[Apply]") + " " + tui.RenderKeyHints(m.theme, "Esc", innerW),
 		}
@@ -1061,12 +1298,31 @@ func (m Model) renderFooter(innerW int) string {
 		return tui.Truncate(compact, innerW)
 	}
 
+	if m.configUpdated {
+		stagedStyled := m.theme.Muted.Render(stagedLabel)
+		candidates := []string{
+			stagedStyled + "  " + markApply("[ A: Restart ]") + "  " + tui.RenderKeyHints(m.theme, "1-4:tab  O:settings  Esc:close", innerW),
+			stagedStyled + "  " + markApply("[ A: Restart ]") + "  " + tui.RenderKeyHints(m.theme, "Esc:close", innerW),
+			stagedStyled + " " + markApply("[Restart]") + " " + tui.RenderKeyHints(m.theme, "Esc", innerW),
+		}
+		for _, cand := range candidates {
+			if lipgloss.Width(cand) <= innerW {
+				return cand
+			}
+		}
+		compact := stagedLabel + " " + m.theme.KeyBadge.Render("[Restart]")
+		if lipgloss.Width(compact) <= innerW {
+			return stagedLabel + " " + markApply("[Restart]")
+		}
+		return tui.Truncate(compact, innerW)
+	}
+
 	var hints string
 	switch {
 	case innerW >= 72:
-		hints = "Enter:select  Tab:quick/next  1-4:tabs  ^O:ui  Esc:close"
+		hints = "Enter:select  Tab:quick/next  1-4:tabs  O:settings  Esc:close"
 	case innerW >= 50:
-		hints = "Enter:select  1-4:tab  ^O:ui  Esc:close"
+		hints = "Enter:sel 1-4:tab O:settings Esc:close"
 	default:
 		hints = "Ret:sel Esc:exit"
 	}

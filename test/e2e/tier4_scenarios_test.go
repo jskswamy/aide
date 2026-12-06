@@ -980,7 +980,9 @@ default_credentials: [api]
 	}
 	_ = os.Remove(filepath.Join(repoDir, ".aide.yaml"))
 
-	// Part B: Missing SOPS age key aborts bridge apply before killing child.
+	// Part B: Missing SOPS age key aborts bridge apply before killing child (rotate ciphertext so sessionSecretCache misses).
+	_ = os.Remove(filepath.Join(env.configDir(), "secrets", "work.enc.yaml"))
+	seedSopsStore(t, env, "work", "api_tok", secretVal+"-rotated")
 	_ = os.Remove(env.ExtraEnv["SOPS_AGE_KEY_FILE"])
 	key := mustReadBridgeKey(t, env)
 	if _, _, code := env.runAideStdin(t, repoDir, key, "session", "apply", "--pid", pidStr, "--with", "aws", "--ui-bridge-stdin"); code == 0 {
@@ -1209,13 +1211,13 @@ func TestTier4_Scenario14_ModalCtrlOHandoffAndStandaloneOnboardingTUI(t *testing
 	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
 		t.Fatalf("modal did not open on Ctrl+]")
 	}
-	_ = sess.WriteBytes([]byte{0x0F}) // Ctrl+O
+	_ = sess.WriteBytes([]byte("O"))
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return strings.Contains(plain, "profile") &&
-			(strings.Contains(plain, "doctor") || strings.Contains(plain, "provision") || strings.Contains(plain, "onboarding"))
+		return strings.Contains(plain, "overview") &&
+			(strings.Contains(plain, "health & sync") || strings.Contains(plain, "tools & integrations") || strings.Contains(plain, "usage & cost"))
 	}) {
-		t.Fatalf("Ctrl+O did not hand off to Standalone Dashboard:\n%s", stripANSI(sess.Snapshot()))
+		t.Fatalf("O did not hand off to Standalone Dashboard:\n%s", stripANSI(sess.Snapshot()))
 	}
 	closeOff := len(sess.Snapshot())
 	_ = sess.WriteBytes([]byte("q"))
@@ -1247,16 +1249,18 @@ func TestTier4_Scenario14_ModalCtrlOHandoffAndStandaloneOnboardingTUI(t *testing
 	initUI := startPTY(t, aideBin, envB.envSlice(), envB.Root, 32, 110, "init", "--ui")
 	if !waitForCondition(10*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(initUI.Snapshot()))
-		return strings.Contains(plain, "onboard") || strings.Contains(plain, "init") || strings.Contains(plain, "age")
+		return strings.Contains(plain, "first-run setup") || strings.Contains(plain, "choose your ai agent")
 	}) {
-		t.Fatalf("aide init --ui did not render onboarding:\n%s", stripANSI(initUI.Snapshot()))
+		t.Fatalf("aide init --ui did not render First-Run Setup:\n%s", stripANSI(initUI.Snapshot()))
 	}
+	_ = initUI.WriteBytes([]byte{0x1B})
+	time.Sleep(100 * time.Millisecond)
 	_ = initUI.WriteBytes([]byte("q"))
 	if code, err := initUI.WaitExit(10 * time.Second); err != nil || code != 0 {
 		t.Fatalf("aide init --ui exited %d (err=%v)", code, err)
 	}
 
-	// Part C: aide setup & aide config navigating areas 2-5.
+	// Part C: aide setup & aide config navigating to Usage & Cost.
 	envC := newE2EEnv(t)
 	installCCUsageStub(t, envC, ccusageStubSpec{DailyCost: 3.21, InputTokens: 800, OutputTokens: 200})
 	envC.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
@@ -1265,10 +1269,12 @@ func TestTier4_Scenario14_ModalCtrlOHandoffAndStandaloneOnboardingTUI(t *testing
 	setupUI := startPTY(t, aideBin, envC.envSlice(), envC.Root, 32, 110, "setup")
 	if !waitForCondition(10*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(setupUI.Snapshot()))
-		return strings.Contains(plain, "profile") || strings.Contains(plain, "onboard")
+		return strings.Contains(plain, "first-run setup") || strings.Contains(plain, "overview")
 	}) {
 		t.Fatalf("aide setup did not render dashboard")
 	}
+	_ = setupUI.WriteBytes([]byte{0x1B})
+	time.Sleep(100 * time.Millisecond)
 	_ = setupUI.WriteBytes([]byte("q"))
 	if code, err := setupUI.WaitExit(10 * time.Second); err != nil || code != 0 {
 		t.Fatalf("aide setup exited %d (err=%v)", code, err)
@@ -1276,17 +1282,17 @@ func TestTier4_Scenario14_ModalCtrlOHandoffAndStandaloneOnboardingTUI(t *testing
 
 	ui := startPTY(t, aideBin, envC.envSlice(), envC.Root, 32, 110, "config")
 	if !waitForCondition(10*time.Second, func() bool {
-		return strings.Contains(strings.ToLower(stripANSI(ui.Snapshot())), "profile")
+		return strings.Contains(strings.ToLower(stripANSI(ui.Snapshot())), "overview")
 	}) {
 		t.Fatalf("aide config did not render")
 	}
-	for _, k := range []string{"2", "3", "4", "5"} {
-		_ = ui.WriteBytes([]byte(k))
-	}
+	_ = ui.WriteBytes([]byte{0x1B})
+	time.Sleep(100 * time.Millisecond)
+	_ = ui.WriteBytes([]byte("k"))
 	if !waitForCondition(5*time.Second, func() bool {
 		return strings.Contains(stripANSI(ui.Snapshot()), "3.21")
 	}) {
-		t.Errorf("aide config Usage area missing 3.21")
+		t.Errorf("aide config Usage & Cost route missing 3.21")
 	}
 	_ = ui.WriteBytes([]byte("q"))
 	if code, err := ui.WaitExit(10 * time.Second); err != nil || code != 0 {

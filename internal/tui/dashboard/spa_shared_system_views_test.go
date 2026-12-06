@@ -1,0 +1,666 @@
+package dashboard_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"filippo.io/age/plugin"
+	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/doctor"
+	"github.com/jskswamy/aide/internal/provision"
+	"github.com/jskswamy/aide/internal/tui/dashboard"
+	"github.com/jskswamy/aide/internal/tui/yubikey"
+	"github.com/jskswamy/aide/internal/usage"
+)
+
+func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	sandboxYAML := strings.Join([]string{
+		"never_allow:",
+		"  - ~/.initial-block",
+		"sandboxes:",
+		"  strict:",
+		"    readable_extra:",
+		"      - ~/strict-ro",
+		"  unused:",
+		"    readable_extra:",
+		"      - ~/unused-ro",
+		"",
+	}, "\n")
+	setupTwoProfileTestConfig(t, configDir, "", "", "sandbox: strict\n")
+	if err := os.WriteFile(filepath.Join(configDir, "sandbox.yaml"), []byte(sandboxYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: dashboard.RouteSharedBlocked,
+		Deps:         testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+
+	// Locked vault rule cannot be removed.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "cannot be removed") {
+		t.Fatalf("expected locked vault removal error:\n%s", cur.View().Content)
+	}
+
+	// Add Always Blocked folder ('a') and env var ('e').
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	cur = typeAndPump(t, cur, "~/.company-keys")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	cur = typeAndPump(t, cur, "COMPANY_MASTER_KEY")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	// Delete ~/.initial-block (row index 1 right below locked vault).
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	plain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "~/.company-keys") || !strings.Contains(plain, "COMPANY_MASTER_KEY") || strings.Contains(plain, "~/.initial-block [") {
+		t.Fatalf("Always Blocked list state unexpected:\n%s", cur.View().Content)
+	}
+
+	// Switch to Isolation Presets via sidebar (Esc -> j -> Enter -> l).
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	if dm := mustDashboardModel(t, cur); dm.ActiveRoute() != dashboard.RouteSharedPresets {
+		t.Fatalf("expected RouteSharedPresets, got %s", dm.ActiveRoute())
+	}
+
+	// Attempt to delete 'strict' while 'work' uses it -> referential block!
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'D', Text: "D"})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "used by work") {
+		t.Fatalf("expected referential delete refusal for strict:\n%s", cur.View().Content)
+	}
+
+	// Move to 'unused' and delete it cleanly ('j', 'D').
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'D', Text: "D"})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), `Deleted isolation preset "unused"`) {
+		t.Fatalf("expected unused preset deleted:\n%s", cur.View().Content)
+	}
+
+	// Create new preset 'corp-strict' ('a'), enter right panel ('Enter'), allow folder & env & strict posture.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	cur = typeAndPump(t, cur, "corp-strict")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), `Created isolation preset "corp-strict"`) {
+		t.Fatalf("expected corp-strict created:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter}) // focus right panel
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	cur = typeAndPump(t, cur, "~/corp-ro")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Env tab
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"}) // Strict CleanEnv
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	cur = typeAndPump(t, cur, "CORP_TOOL_FLAG")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Protections tab (cursor starts on Network Access row)
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyRight})
+
+	cur = commitViaReviewModal(t, cur)
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Saved") {
+		t.Fatalf("expected Saved status after commit:\n%s", cur.View().Content)
+	}
+	reloaded, err := config.LoadQuiet(configDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsString(reloaded.NeverAllow, "~/.company-keys") || containsString(reloaded.NeverAllow, "~/.initial-block") {
+		t.Fatalf("persisted NeverAllow = %v", reloaded.NeverAllow)
+	}
+	if !containsString(reloaded.NeverAllowEnv, "COMPANY_MASTER_KEY") {
+		t.Fatalf("persisted NeverAllowEnv = %v", reloaded.NeverAllowEnv)
+	}
+	if _, exists := reloaded.Sandboxes["unused"]; exists {
+		t.Fatalf("unused preset still exists on disk after delete")
+	}
+	cs, ok := reloaded.Sandboxes["corp-strict"]
+	if !ok || cs.CleanEnv == nil || !*cs.CleanEnv || !containsString(cs.ReadableExtra, "~/corp-ro") || !containsString(cs.EnvAllow, "CORP_TOOL_FLAG") {
+		t.Fatalf("persisted corp-strict = %+v, ok=%v", cs, ok)
+	}
+	if cs.Network == nil || cs.Network.Mode != "none" {
+		t.Fatalf("corp-strict Network = %+v, want none", cs.Network)
+	}
+}
+
+func TestSPAHealthDoctorJumpsFixesAndRefusal(t *testing.T) {
+	t.Parallel()
+
+	// 1. Verify deterministic Finding.ID -> Route mapping.
+	jumpCases := []struct {
+		id     string
+		want   dashboard.Route
+		wantOK bool
+	}{
+		{"credential.key-missing", dashboard.RouteProfileProviders, true},
+		{"gateway.unreachable", dashboard.RouteProfileProviders, true},
+		{"secret.store-locked", dashboard.RouteProfileProviders, true},
+		{"config.secret-bad", dashboard.RouteProfileProviders, true},
+		{"config.template-invalid", dashboard.RouteProfileProviders, true},
+		{"sandbox.landlock-deny", dashboard.RouteProfileAccess, true},
+		{"config.sandbox-missing", dashboard.RouteProfileAccess, true},
+		{"capability.missing-binary", dashboard.RouteProfileTools, true},
+		{"cap.deprecated", dashboard.RouteProfileTools, true},
+		{"config.unknown-agent", dashboard.RouteProfileGeneral, true},
+		{"config.no-match-rules", dashboard.RouteProfileGeneral, true},
+		{"profile.bad-dir", dashboard.RouteProfileGeneral, true},
+		{"other.unmapped", "", false},
+	}
+	for _, tc := range jumpCases {
+		got, ok := dashboard.RouteForDoctorFinding(tc.id)
+		if ok != tc.wantOK || got != tc.want {
+			t.Fatalf("RouteForDoctorFinding(%q) = (%q, %v), want (%q, %v)", tc.id, got, ok, tc.want, tc.wantOK)
+		}
+	}
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+
+	var (
+		mu         sync.Mutex
+		ranFixes   []string
+		insideSbx  bool
+	)
+	deps := testStubDeps()
+	deps.LoadDoctor = func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
+		mu.Lock()
+		inSbx := insideSbx
+		mu.Unlock()
+		rep := doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, []doctor.Finding{
+			{
+				ID:       "credential.key-missing",
+				Profile:  "default",
+				Severity: doctor.SeverityError,
+				Subject:  "anthropic",
+				Message:  "Missing key for anthropic",
+			},
+			{
+				ID:       "sandbox.overlap",
+				Profile:  "default",
+				Severity: doctor.SeverityWarning,
+				Subject:  "sandbox",
+				Message:  "Sandbox minor issue",
+				Fix:      doctor.Fix{Argv: []string{"aide", "fix-sbx"}},
+			},
+			{
+				ID:           "capability.missing",
+				Profile:      "default",
+				Severity:     doctor.SeverityWarning,
+				Subject:      "docker",
+				Message:      "Docker permission wide",
+				WidensAccess: true,
+				Fix:          doctor.Fix{Argv: []string{"aide", "fix-docker"}},
+			},
+			{
+				ID:       "profile.other-only",
+				Profile:  "work",
+				Severity: doctor.SeverityError,
+				Subject:  "work",
+				Message:  "Other profile issue should be hidden on default",
+			},
+		})
+		rep.InsideSandbox = inSbx
+		return rep, nil
+	}
+	deps.RunDoctorFix = func(_ context.Context, argv []string) (string, int, error) {
+		mu.Lock()
+		ranFixes = append(ranFixes, strings.Join(argv, " "))
+		mu.Unlock()
+		return "ok", 0, nil
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: dashboard.RouteSystemHealth,
+		Deps:         deps,
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+
+	plain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "Missing key for anthropic") {
+		t.Fatalf("expected default finding in Health tab:\n%s", cur.View().Content)
+	}
+	if strings.Contains(plain, "Other profile issue should be hidden") {
+		t.Fatalf("other profile's finding leaked into activeProfile default Health view:\n%s", cur.View().Content)
+	}
+
+	// Deterministic jump ('g') on credential.key-missing -> RouteProfileProviders.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'g', Text: "g"})
+	if dm := mustDashboardModel(t, cur); dm.ActiveRoute() != dashboard.RouteProfileProviders {
+		t.Fatalf("expected jump to RouteProfileProviders, got %s", dm.ActiveRoute())
+	}
+
+	// Return to Health & Sync (via ':' command palette).
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ':', Text: ":"})
+	cur = typeAndPump(t, cur, "health")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // capability.missing (sorted alphabetically within Warning)
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // sandbox.overlap
+
+	// Single fix ('x' -> confirm -> 'y').
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "aide fix-sbx") {
+		t.Fatalf("expected single-fix confirm modal:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'y', Text: "y"})
+
+	// Fix-all ('X') warns on WidensAccess.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'X', Text: "X"})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "widens what the sandboxed agent can access") {
+		t.Fatalf("expected WidensAccess warning on fix-docker:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'n', Text: "n"}) // skip fix-docker
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'n', Text: "n"}) // skip fix-sbx (already in static stub)
+
+	mu.Lock()
+	gotRuns := len(ranFixes)
+	mu.Unlock()
+	if gotRuns != 1 || ranFixes[0] != "aide fix-sbx" {
+		t.Fatalf("ranFixes = %v, want [aide fix-sbx]", ranFixes)
+	}
+
+	// InsideSandbox refusal on 'x' / 'X'.
+	mu.Lock()
+	insideSbx = true
+	mu.Unlock()
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'r', Text: "r"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'X', Text: "X"})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "inside an aide sandbox") {
+		t.Fatalf("expected InsideSandbox refusal banner:\n%s", cur.View().Content)
+	}
+}
+
+func TestSPASyncScopedToProfileWithYubiKeyAndApply(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+
+	var (
+		mu          sync.Mutex
+		loadedProfs []string
+		appliedProf string
+		gotPIN      string
+	)
+	deps := testStubDeps()
+	deps.LoadProvisionPlan = nil
+	deps.LoadProvisionPlanWithUI = func(_ context.Context, _, _, _, profile string, _ bool, ui *plugin.ClientUI) (dashboard.ProvisionSnapshot, error) {
+		mu.Lock()
+		loadedProfs = append(loadedProfs, profile)
+		mu.Unlock()
+		if profile == "work" && ui != nil {
+			pin, err := ui.RequestValue("yubikey", "Unlock Sync Vault PIN", true)
+			if err != nil {
+				return dashboard.ProvisionSnapshot{}, err
+			}
+			mu.Lock()
+			gotPIN = pin
+			mu.Unlock()
+		}
+		return dashboard.ProvisionSnapshot{
+			ProfileName: profile,
+			AgentName:   "claude",
+			Plan: provision.Plan{
+				Ops: []provision.Op{{
+					Kind:   provision.KindPlugin,
+					Name:   "test-skill-" + profile,
+					OpKind: provision.OpInstall,
+				}},
+			},
+			DiffLines: nil,
+		}, nil
+	}
+	deps.ApplyProvision = func(_ context.Context, snap dashboard.ProvisionSnapshot) (provision.ApplyResult, error) {
+		mu.Lock()
+		appliedProf = snap.ProfileName
+		mu.Unlock()
+		return provision.ApplyResult{Performed: 1, Skipped: 0}, nil
+	}
+
+	// Launch cleanly via Init and drive YubiKey PIN prompt delivered on load.
+	var m tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		ProfileHint:  "work",
+		InitialRoute: dashboard.RouteSystemHealth,
+		Deps:         deps,
+	})
+	initCmd := m.Init()
+	// Drive init batch messages until RequestValue PIN prompt appears.
+	var pending []tea.Cmd
+	m, pending = driveUntilPromptOrDone(t, m, []tea.Cmd{initCmd})
+	if !strings.Contains(stripDashboardANSI(m.View().Content), "Unlock Sync Vault PIN") {
+		t.Fatalf("expected inline Sync YubiKey PIN prompt:\n%s", m.View().Content)
+	}
+	m = sendRunes(t, m, "778899")
+	next, enterCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if enterCmd != nil {
+		pending = append(pending, enterCmd)
+	}
+	m, _ = driveUntilPromptOrDone(t, next, pending)
+	if !strings.Contains(stripDashboardANSI(m.View().Content), "test-skill-work") && gotPIN != "778899" {
+		t.Fatalf("gotPIN=%q, want 778899", gotPIN)
+	}
+
+	// Switch to Sync sub-tab (']') and apply ('a' -> 'y').
+	m = pressKey(t, m, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: ']', Text: "]"})
+	if !strings.Contains(stripDashboardANSI(m.View().Content), "Target: work") {
+		t.Fatalf("expected Sync tab scoped to Target: work:\n%s", m.View().Content)
+	}
+	m = pressKey(t, m, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	if !strings.Contains(stripDashboardANSI(m.View().Content), `Apply sync plan for profile "work"`) {
+		t.Fatalf("expected Sync apply confirm for work:\n%s", m.View().Content)
+	}
+	// Note: applying reloads plan for work, which will trigger RequestValue again; answer PIN cleanly!
+	var applyCmd tea.Cmd
+	m, applyCmd = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	m, pending = driveUntilPromptOrDone(t, m, []tea.Cmd{applyCmd})
+	if strings.Contains(stripDashboardANSI(m.View().Content), "Unlock Sync Vault PIN") {
+		m = sendRunes(t, m, "778899")
+		next, eCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if eCmd != nil {
+			pending = append(pending, eCmd)
+		}
+		m, _ = driveUntilPromptOrDone(t, next, pending)
+	}
+	mu.Lock()
+	gotApplied := appliedProf
+	mu.Unlock()
+	if gotApplied != "work" {
+		t.Fatalf("appliedProf = %q, want work", gotApplied)
+	}
+
+	// Switch profile via 'p' -> default -> Sync plan reloads scoped to default!
+	m = pressKey(t, m, tea.KeyPressMsg{Code: 'p', Text: "p"})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: 'k', Text: "k"}) // work -> default
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(m.View().Content), "Target: default") {
+		t.Fatalf("expected Sync tab updated to Target: default after profile switch:\n%s", m.View().Content)
+	}
+	mu.Lock()
+	profs := append([]string(nil), loadedProfs...)
+	mu.Unlock()
+	if !containsString(profs, "work") || !containsString(profs, "default") {
+		t.Fatalf("loadedProfs = %v, want both work and default", profs)
+	}
+}
+
+func driveUntilPromptOrDone(t *testing.T, m tea.Model, queue []tea.Cmd) (tea.Model, []tea.Cmd) {
+	t.Helper()
+	for steps := 0; len(queue) > 0 && steps < 32; steps++ {
+		c := queue[0]
+		queue = queue[1:]
+		if c == nil {
+			continue
+		}
+		msg := c()
+		if msg == nil {
+			continue
+		}
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			queue = append(queue, batch...)
+			continue
+		}
+		var nextCmd tea.Cmd
+		m, nextCmd = m.Update(msg)
+		if pm, ok := msg.(yubikey.PromptMsg); ok && pm.Prompt.Kind == yubikey.PromptRequestValue {
+			if nextCmd != nil {
+				queue = append(queue, nextCmd)
+			}
+			return m, queue
+		}
+		if nextCmd != nil {
+			queue = append(queue, nextCmd)
+		}
+	}
+	return m, nil
+}
+
+func TestSPAPreferencesAndMuxEditing(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: dashboard.RouteSystemHealth,
+		Deps:         testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Sync
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Preferences & Mux
+
+	// Row 1 (after subheader): Prefix Shortcut -> set "ctrl+g".
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = typeAndPump(t, cur, "ctrl+g")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	// Row 2: Quick Menu Hotkey -> test invalid value "bogus-key" rejected cleanly!
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = typeAndPump(t, cur, "bogus-key")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "invalid") {
+		t.Fatalf("expected invalid TUIKey rejection:\n%s", cur.View().Content)
+	}
+
+	// Move down cleanly to "Statusline Modules" and set "sandbox, context", then "tmux Integration" -> Enabled & "tmux Prefix" -> "C-b".
+	for range 12 {
+		if viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "Statusline Modules") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = typeAndPump(t, cur, "sandbox, context")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	for range 15 {
+		if viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "tmux Integration") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	}
+	if !viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "tmux Integration") {
+		t.Fatalf("failed to navigate to tmux Integration row:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyRight}) // Default -> Enabled
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "tmux Integration: < Enabled >") {
+		t.Fatalf("expected tmux Integration cycled to Enabled:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = typeAndPump(t, cur, "C-b")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	cur = commitViaReviewModal(t, cur)
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Saved") {
+		t.Fatalf("expected Saved status after commit:\n%s", cur.View().Content)
+	}
+	reloaded, err := config.LoadQuiet(configDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Preferences == nil || reloaded.Preferences.Prefix != "ctrl+g" {
+		t.Fatalf("persisted Preferences = %+v, want Prefix ctrl+g", reloaded.Preferences)
+	}
+	if reloaded.Statusline == nil || len(reloaded.Statusline.Order) != 2 || reloaded.Statusline.Order[0] != "sandbox" {
+		t.Fatalf("persisted Statusline = %+v", reloaded.Statusline)
+	}
+	tm, ok := reloaded.Mux["tmux"]
+	if !ok || tm.Enabled == nil || !*tm.Enabled || tm.Prefix != "C-b" {
+		t.Fatalf("persisted Mux[tmux] = %+v, ok=%v", tm, ok)
+	}
+}
+
+func TestSPAUsageSyncedToActiveProfileWithBracketsAndW(t *testing.T) {
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+
+	var (
+		mu          sync.Mutex
+		loadedScope []usage.Scope
+	)
+	deps := testStubDeps()
+	deps.LoadUsage = func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+		mu.Lock()
+		loadedScope = append(loadedScope, scope)
+		mu.Unlock()
+		return usage.CacheResult{
+			State: usage.CacheFresh,
+			Snapshot: &usage.CachedSnapshot{
+				SchemaVersion: usage.CacheSchemaVersion,
+				Scope:         scope,
+				UpdatedAt:     time.Now().UTC(),
+				Report: usage.Report{
+					Scope:        scope,
+					TotalCostUSD: 12.34,
+					TotalTokens:  5000,
+					Days: []usage.PeriodEntry{{
+						Period:       time.Now().Format("2006-01-02"),
+						TotalCostUSD: 12.34,
+						TotalTokens:  5000,
+						Models:       []string{"claude-sonnet"},
+					}},
+					Weeks: []usage.PeriodEntry{{
+						Period:       "2026-W49",
+						TotalCostUSD: 12.34,
+						TotalTokens:  5000,
+						Models:       []string{"claude-sonnet"},
+					}},
+				},
+			},
+		}
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		ProfileHint:  "work",
+		InitialRoute: dashboard.RouteSystemUsage,
+		Deps:         deps,
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	plain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "Usage & Cost › work") || !strings.Contains(plain, "[/]:view") {
+		t.Fatalf("expected Usage & Cost synced to work with [/]:view footer:\n%s", cur.View().Content)
+	}
+	if strings.Contains(plain, "p:scope") {
+		t.Fatalf("usageview footer should omit p:scope when DisableProfileSwitch is set:\n%s", cur.View().Content)
+	}
+
+	// Switch to Trends via ']' and press uppercase 'W' -> switches granularity to Weekly WITHOUT opening Review modal!
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "d/W/m") {
+		t.Fatalf("expected Trends footer hint d/W/m when SubTabBracketsOnly=true:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'W', Text: "W"})
+	plain = stripDashboardANSI(cur.View().Content)
+	if strings.Contains(plain, "Review & Save") || !strings.Contains(plain, "Weekly") {
+		t.Fatalf("expected 'W' to switch to Weekly trends without opening Review modal:\n%s", cur.View().Content)
+	}
+
+	// Lowercase 'w' still opens Review & Save cleanly!
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'w', Text: "w"})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Review") {
+		t.Fatalf("expected lowercase 'w' to open Review & Save modal:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// Switch active profile via 'p' -> k (work -> default) -> Enter syncs Usage & Cost to 'default'!
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'p', Text: "p"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Usage & Cost › default") {
+		t.Fatalf("expected Usage & Cost synced to default:\n%s", cur.View().Content)
+	}
+
+	// 'P' toggles All Profiles <-> default, and clicking All Profiles pill via mouse works too!
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'P', Text: "P"})
+	viewOut := cur.View().Content
+	dashboard.WaitZoneForTest(t, dashboard.SidebarRouteZoneIDForTest(dashboard.RouteProfileOverview))
+	allX, allY, ok := findViewCoords(viewOut, "All Profiles")
+	if !ok {
+		t.Fatalf("expected All Profiles pill rendered:\n%s", viewOut)
+	}
+	// Click 'default' pill, then click 'All Profiles' pill.
+	if dx, dy, okDef := findViewCoords(viewOut, " default "); okDef {
+		cur = pressKeyClick(t, cur, dx, dy)
+	}
+	_ = cur.View().Content
+	dashboard.WaitZoneForTest(t, dashboard.SidebarRouteZoneIDForTest(dashboard.RouteProfileOverview))
+	cur = pressKeyClick(t, cur, allX, allY)
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "All Profiles") {
+		t.Fatalf("expected All Profiles pill rendered:\n%s", cur.View().Content)
+	}
+
+	mu.Lock()
+	scopes := append([]usage.Scope(nil), loadedScope...)
+	mu.Unlock()
+	var sawWork, sawDefault, sawAll bool
+	for _, sc := range scopes {
+		switch {
+		case sc.Kind == usage.ScopeProfile && sc.Profile == "work":
+			sawWork = true
+		case sc.Kind == usage.ScopeProfile && sc.Profile == "default":
+			sawDefault = true
+		case sc.Kind == usage.ScopeAll:
+			sawAll = true
+		}
+	}
+	if !sawWork || !sawDefault || !sawAll {
+		t.Fatalf("expected LoadUsage calls for work, default, and All; got %+v", scopes)
+	}
+}
+
+func pressKeyClick(t *testing.T, cur tea.Model, x, y int) tea.Model {
+	t.Helper()
+	next, cmd := cur.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+	cur = runModelCmd(t, next, cmd)
+	next, cmd = cur.Update(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft})
+	return runModelCmd(t, next, cmd)
+}

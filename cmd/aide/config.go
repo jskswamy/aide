@@ -47,15 +47,15 @@ func configCmd() *cobra.Command {
 			if len(args) > 0 {
 				positional = args[0]
 			}
-			area, err := resolveDashboardAreaFlags(positional, sectionFlag, tabFlag, areaFlag)
+			route, openSetup, err := resolveDashboardSectionFlags(positional, sectionFlag, tabFlag, areaFlag)
 			if err != nil {
 				return err
 			}
-			return runStandaloneDashboard(cmd, area, false, profileFlag)
+			return runStandaloneDashboard(cmd, route, openSetup, false, profileFlag)
 		},
 	}
 
-	cmd.Flags().StringVar(&sectionFlag, "section", "", "Initial section (home, onboarding, profiles, capabilities, provision, usage)")
+	cmd.Flags().StringVar(&sectionFlag, "section", "", "Initial section (overview, general, tools, providers, access, blocked, presets, health, usage, setup)")
 	cmd.Flags().StringVar(&tabFlag, "tab", "", "Alias for --section")
 	cmd.Flags().StringVar(&areaFlag, "area", "", "Alias for --section")
 	cmd.Flags().StringVar(&profileFlag, "profile", "", "Initial profile to focus")
@@ -67,7 +67,7 @@ func configCmd() *cobra.Command {
 	return cmd
 }
 
-func resolveDashboardAreaFlags(positional, sectionFlag, tabFlag, areaFlag string) (dashboard.Area, error) {
+func resolveDashboardSectionFlags(positional, sectionFlag, tabFlag, areaFlag string) (dashboard.Route, bool, error) {
 	sources := []struct {
 		label string
 		val   string
@@ -88,29 +88,39 @@ func resolveDashboardAreaFlags(positional, sectionFlag, tabFlag, areaFlag string
 			continue
 		}
 		if !strings.EqualFold(raw, v) {
-			return dashboard.AreaAuto, fmt.Errorf("%s (%s) and %s (%s) conflict", chosenLabel, raw, s.label, v)
+			return "", false, fmt.Errorf("%s (%s) and %s (%s) conflict", chosenLabel, raw, s.label, v)
 		}
 	}
 
 	switch strings.ToLower(raw) {
-	case "", "auto", "home":
-		return dashboard.AreaAuto, nil
-	case "1", "onboard", "onboarding", "init", "secrets", "vault":
-		return dashboard.AreaOnboarding, nil
-	case "2", "profile", "profiles", "agents", "gateways", "gateway":
-		return dashboard.AreaProfiles, nil
-	case "3", "cap", "caps", "capabilities", "sandbox":
-		return dashboard.AreaCapabilities, nil
-	case "4", "provision", "provisioning", "sync", "doctor", "health", "keys", "mux", "preferences":
-		return dashboard.AreaProvision, nil
-	case "5", "usage", "spend":
-		return dashboard.AreaUsage, nil
+	case "":
+		return "", false, nil
+	case "auto", "home", "overview", "profile/overview":
+		return dashboard.RouteProfileOverview, false, nil
+	case "1", "onboard", "onboarding", "init", "setup":
+		return dashboard.RouteProfileOverview, true, nil
+	case "2", "profile", "profiles", "agents", "general", "profile/general":
+		return dashboard.RouteProfileGeneral, false, nil
+	case "gateways", "gateway", "secrets", "vault", "providers", "profile/providers":
+		return dashboard.RouteProfileProviders, false, nil
+	case "3", "cap", "caps", "capabilities", "tools", "profile/tools":
+		return dashboard.RouteProfileTools, false, nil
+	case "sandbox", "access", "isolation", "profile/access":
+		return dashboard.RouteProfileAccess, false, nil
+	case "blocked", "never-allow", "shared/blocked":
+		return dashboard.RouteSharedBlocked, false, nil
+	case "presets", "sandboxes", "shared/presets":
+		return dashboard.RouteSharedPresets, false, nil
+	case "4", "provision", "provisioning", "sync", "doctor", "health", "keys", "mux", "preferences", "system/health":
+		return dashboard.RouteSystemHealth, false, nil
+	case "5", "usage", "spend", "cost", "system/usage":
+		return dashboard.RouteSystemUsage, false, nil
 	default:
-		return dashboard.AreaAuto, fmt.Errorf("unknown dashboard area %q (valid: home, onboarding, profiles, capabilities, provision, usage)", raw)
+		return "", false, fmt.Errorf("unknown dashboard section %q (valid: overview, general, tools, providers, access, blocked, presets, health, usage, setup)", raw)
 	}
 }
 
-func runStandaloneDashboard(cmd *cobra.Command, initialArea dashboard.Area, forceInit bool, profileHint string) error {
+func runStandaloneDashboard(cmd *cobra.Command, initialRoute dashboard.Route, openSetupModal, forceOverwrite bool, profileHint string) error {
 	inFile, inOK := cmd.InOrStdin().(*os.File)
 	outFile, outOK := cmd.OutOrStdout().(*os.File)
 	if !inOK || !outOK || !isInteractiveTerminal(inFile) || !isInteractiveTerminal(outFile) {
@@ -128,19 +138,21 @@ func runStandaloneDashboard(cmd *cobra.Command, initialArea dashboard.Area, forc
 	}
 
 	return runDashboard(ctx, dashboard.Config{
-		ConfigDir:    config.Dir(),
-		StateDir:     statedir.Dir(homeDir),
-		CWD:          cwd,
-		HomeDir:      homeDir,
-		Version:      version,
-		InitialArea:  initialArea,
-		ForceInit:    forceInit,
-		Embedded:     false,
-		UseAltScreen: true,
-		Input:        inFile,
-		Output:       outFile,
-		ProfileHint:  profileHint,
-		Deps:         cmdDashboardDeps(cmd, profileHint),
+		ConfigDir:      config.Dir(),
+		StateDir:       statedir.Dir(homeDir),
+		CWD:            cwd,
+		HomeDir:        homeDir,
+		Version:        version,
+		InitialRoute:   initialRoute,
+		OpenSetupModal: openSetupModal,
+		ForceOverwrite: forceOverwrite,
+		ForceInit:      forceOverwrite,
+		Embedded:       false,
+		UseAltScreen:   true,
+		Input:          inFile,
+		Output:         outFile,
+		ProfileHint:    profileHint,
+		Deps:           cmdDashboardDeps(cmd, profileHint),
 	})
 }
 

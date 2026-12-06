@@ -138,6 +138,7 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 					UseAltScreen: false,
 					Cols:         sz.cols,
 					Rows:         sz.rows,
+					InitialRoute: dashboard.RouteProfileOverview,
 					Input:        inR,
 					Output:       out,
 				})
@@ -154,7 +155,7 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 
 			rawBeforeClose, rendered := out.waitFor(3*time.Second, func(s string) bool {
 				plain := stripLauncherANSI(s)
-				return strings.Contains(plain, "aide") && strings.Contains(plain, "0-5/Tab:areas")
+				return strings.Contains(plain, "aide") && strings.Contains(plain, "q:back to modal")
 			})
 			if !rendered {
 				t.Fatalf("timed out waiting for complete dashboard frame (header + footer); got:\n%q", out.String())

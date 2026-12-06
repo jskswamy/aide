@@ -87,6 +87,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		if fm, ok := finalModel.(Model); ok {
 			m = fm
 		}
+		m.cancelApplyAndDrain()
 		if err != nil && ctx.Err() == nil {
 			return Result{Outcome: OutcomeClose}, err
 		}
@@ -120,9 +121,14 @@ func Run(ctx context.Context, req Request) (Result, error) {
 					}
 					if derr != nil {
 						m.infoMsg = "Dashboard error: " + derr.Error()
-					} else if req.Deps.ReloadState != nil {
-						reg, insp := req.Deps.ReloadState(ctx)
-						m.ReloadFromDashboard(reg, insp)
+					} else {
+						if req.Deps.ReloadState != nil {
+							reg, insp := req.Deps.ReloadState(ctx)
+							m.ReloadFromDashboard(reg, insp)
+						}
+						if req.ConfigChanged != nil {
+							m.SetConfigUpdated(req.ConfigChanged())
+						}
 					}
 				}
 			} else {

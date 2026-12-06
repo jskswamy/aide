@@ -178,7 +178,7 @@ func TestPermissionsModel_PathTreeHierarchyAlignmentFilterAndDeepCap(t *testing.
 	// All badge columns inside the list body must align to the exact same visual column.
 	badgeCol := -1
 	for _, line := range strings.Split(plain, "\n") {
-		if strings.HasPrefix(line, "Section:") || strings.HasPrefix(line, "Permissions") ||
+		if strings.HasPrefix(line, "Section:") || strings.HasPrefix(line, "Tools & Folders") ||
 			strings.HasPrefix(line, "─") || strings.HasPrefix(line, "▎") || strings.Contains(line, "space:RO/RW") {
 			continue
 		}

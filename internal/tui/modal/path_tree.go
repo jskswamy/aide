@@ -222,7 +222,7 @@ func canonicalTreePathKey(display string) string {
 	return rootKey + "/" + strings.Join(segs, "/")
 }
 
-func dedupPathEntries(entries []pathEntry) []pathEntry {
+func dedupPathEntries(entries []pathEntry, scopeLabel string) []pathEntry {
 	type pathGroup struct {
 		best    pathEntry
 		entries []pathEntry
@@ -267,6 +267,9 @@ func dedupPathEntries(entries []pathEntry) []pathEntry {
 		}
 		if len(pending) > 0 {
 			best.badge += " (" + strings.Join(pending, ", ") + ")"
+			if scopeLabel != "" {
+				best.badge += "] [" + scopeLabel
+			}
 			best.meta.pendingStaged = pendingRefs
 		}
 		out = append(out, best)
@@ -276,10 +279,10 @@ func dedupPathEntries(entries []pathEntry) []pathEntry {
 
 // buildPathTreeItems converts path entries into a prefix-compressed, width-aware
 // tree of tui.ListItem rows with non-selectable intermediate group headers.
-func buildPathTreeItems(entries []pathEntry, query string, maxW int) []tui.ListItem {
+func buildPathTreeItems(entries []pathEntry, query string, maxW int, scopeLabel string) []tui.ListItem {
 	// Resolve winning precedence per canonical path before filtering so search
 	// queries (e.g. "RO") cannot resurrect superseded rules for a path.
-	deduped := dedupPathEntries(entries)
+	deduped := dedupPathEntries(entries, scopeLabel)
 	filtered := filterPathEntries(deduped, query)
 	if len(filtered) == 0 {
 		return nil

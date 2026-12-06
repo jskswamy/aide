@@ -145,7 +145,6 @@ func TestTier1_F2_GoModDeclaresRequiredCGoAndTUIDeps(t *testing.T) {
 		"charm.land/bubbletea/v2",
 		"charm.land/bubbles/v2",
 		"charm.land/lipgloss/v2",
-		"charm.land/huh/v2",
 		"github.com/charmbracelet/colorprofile",
 		"github.com/lrstanley/bubblezone/v2",
 	} {
@@ -1285,8 +1284,8 @@ func TestTier1_F8_ModalBackdropShowsDimmedVTAndModalTabs(t *testing.T) {
 	if !ok {
 		t.Fatalf("modal did not open:\n%s", out)
 	}
-	if _, ok := sess.WaitForOutput("Permissions", 5*time.Second); !ok {
-		t.Errorf("modal output missing Permissions tab:\n%s", sess.Snapshot())
+	if _, ok := sess.WaitForOutput("Tools & Folders", 5*time.Second); !ok {
+		t.Errorf("modal output missing Tools & Folders tab:\n%s", sess.Snapshot())
 	}
 	_ = sess.WriteBytes([]byte{0x1B})
 	_, _ = sess.WaitForOutput("\x1b[?1049l", 5*time.Second)

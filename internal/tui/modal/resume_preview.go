@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/session"
@@ -21,6 +22,7 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 		return nil
 	}
 	cs := d.ChangeSet
+	scope := d.EffectiveScope()
 	var lines []tui.DiffLine
 
 	if cs.Scope != "" && cs.Scope != session.ScopeSession {
@@ -28,54 +30,61 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 			Kind:    tui.DiffModified,
 			Section: "scope",
 			Label:   string(cs.Scope),
-			Detail:  "persistent save",
+			Detail:  "persistent save (" + confirmScopeLabel(cs.Scope) + ")",
 		})
 	}
 	for _, c := range cs.WithCaps {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "cap", Label: c})
+		detail := grantScopeLabel(scope, "cap")
+		def, isCustom := resolveCapForRisk(c, d.CapabilityRegistry, d.Inspect)
+		if capability.IsHighAccess(def, isCustom) {
+			detail = "High Access, " + detail
+		}
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "cap", Label: c, Detail: detail})
 	}
 	for _, c := range cs.WithoutCaps {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "cap", Label: c})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "cap", Label: c, Detail: grantScopeLabel(scope, "cap")})
 	}
 	for _, capName := range slices.Sorted(maps.Keys(cs.Variants)) {
 		lines = append(lines, tui.DiffLine{
 			Kind:    tui.DiffModified,
 			Section: "variants",
 			Label:   fmt.Sprintf("%s=%s", capName, strings.Join(cs.Variants[capName], ",")),
+			Detail:  grantScopeLabel(scope, "variants"),
 		})
 	}
 	for _, p := range cs.ExtraReadable {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "read", Label: p})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "read", Label: p, Detail: grantScopeLabel(scope, "path")})
 	}
 	for _, p := range cs.ExtraWritable {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "write", Label: p})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "write", Label: p, Detail: grantScopeLabel(scope, "path")})
 	}
 	for _, p := range cs.ExtraDenied {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "deny", Label: p})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "deny", Label: p, Detail: grantScopeLabel(scope, "path")})
 	}
 	for _, g := range cs.Unguard {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "guard", Label: g, Detail: "unguard"})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "guard", Label: g, Detail: "unguard, " + grantScopeLabel(scope, "guard")})
 	}
 	for _, g := range cs.Reguard {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "guard", Label: g, Detail: "re-enable"})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "guard", Label: g, Detail: "re-enable, " + grantScopeLabel(scope, "guard")})
 	}
 	if cs.NetworkMode != "" {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffModified, Section: "network", Label: cs.NetworkMode})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffModified, Section: "network", Label: cs.NetworkMode, Detail: grantScopeLabel(scope, "network")})
 	} else if cs.UnrestrictedNetwork != nil {
 		mode := "outbound"
 		if *cs.UnrestrictedNetwork {
 			mode = "unrestricted"
 		}
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffModified, Section: "network", Label: mode})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffModified, Section: "network", Label: mode, Detail: grantScopeLabel(scope, "network")})
 	}
 	for _, port := range cs.AllowPorts {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "port", Label: strconv.Itoa(port)})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "port", Label: strconv.Itoa(port), Detail: grantScopeLabel(scope, "port")})
 	}
 	if cs.AutoApprove != nil {
 		lines = append(lines, tui.DiffLine{
 			Kind:    tui.DiffModified,
 			Section: "auto-approve",
 			Label:   strconv.FormatBool(*cs.AutoApprove),
+			Detail:  grantScopeLabel(scope, "auto-approve"),
 		})
 	}
 	if cs.Gateway != "" {
@@ -83,10 +92,11 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 			Kind:    tui.DiffModified,
 			Section: "gateway",
 			Label:   cs.Gateway,
-			Detail:  "resumes conversation",
+			Detail:  "resumes conversation, " + grantScopeLabel(scope, "gateway"),
 		})
 	}
 	if cs.Harness != "" {
+		hScope := grantScopeLabel(scope, "harness")
 		if d.Baseline.Harness != "" && cs.Harness != d.Baseline.Harness {
 			mode := cmp.Or(cs.TransferMode, d.DefaultTransferMode(), config.HarnessSwitchTransfer)
 			if mode == config.HarnessSwitchFresh {
@@ -94,18 +104,18 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 					Kind:    tui.DiffWarning,
 					Section: "harness",
 					Label:   fmt.Sprintf("%s -> %s", d.Baseline.Harness, cs.Harness),
-					Detail:  "starts fresh conversation",
+					Detail:  "starts fresh conversation, " + hScope,
 				})
 			} else {
 				lines = append(lines, tui.DiffLine{
 					Kind:    tui.DiffModified,
 					Section: "harness",
 					Label:   fmt.Sprintf("%s -> %s", d.Baseline.Harness, cs.Harness),
-					Detail:  transferDetailForHarness(cs.Harness),
+					Detail:  transferDetailForHarness(cs.Harness) + ", " + hScope,
 				})
 			}
 		} else {
-			lines = append(lines, tui.DiffLine{Kind: tui.DiffModified, Section: "harness", Label: cs.Harness})
+			lines = append(lines, tui.DiffLine{Kind: tui.DiffModified, Section: "harness", Label: cs.Harness, Detail: hScope})
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(cs.SessionEnv)) {
@@ -113,10 +123,11 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 			Kind:    tui.DiffAdded,
 			Section: "env",
 			Label:   fmt.Sprintf("%s=%s", k, cs.SessionEnv[k]),
+			Detail:  grantScopeLabel(scope, "env"),
 		})
 	}
 	for _, k := range cs.UnsetSessionEnv {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "env", Label: k})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "env", Label: k, Detail: grantScopeLabel(scope, "env")})
 	}
 	for _, k := range slices.Sorted(maps.Keys(cs.SessionSecretRefs)) {
 		ref := cs.SessionSecretRefs[k]
@@ -124,11 +135,11 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 			Kind:    tui.DiffAdded,
 			Section: "secret",
 			Label:   fmt.Sprintf("%s -> %s:%s", k, ref.Store, ref.Key),
-			Detail:  "SOPS ref",
+			Detail:  "SOPS ref, " + grantScopeLabel(scope, "secret"),
 		})
 	}
 	for _, k := range cs.UnsetSecretRefs {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "secret", Label: k})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "secret", Label: k, Detail: grantScopeLabel(scope, "secret")})
 	}
 	for _, p := range slices.Sorted(maps.Keys(d.TrustApprovals)) {
 		lines = append(lines, tui.DiffLine{
@@ -149,7 +160,7 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 			Kind:    tui.DiffModified,
 			Section: "agent-dir",
 			Label:   grant.Path,
-			Detail:  action,
+			Detail:  action + ", " + grantScopeLabel(scope, "agent-dir"),
 		})
 	}
 	return lines

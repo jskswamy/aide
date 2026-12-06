@@ -1,66 +1,65 @@
 package dashboard
 
 import (
+	"strconv"
 	"strings"
+	"testing"
+	"time"
 
 	"charm.land/lipgloss/v2"
-	"github.com/jskswamy/aide/internal/tui"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
-// RenderActiveAreaPreScanForTest renders the active area through the same
-// clamping, panel-wrapping, and truncation pipeline as Model.View, returning
-// the raw output immediately before zone.Scan strips bubblezone markers.
-func RenderActiveAreaPreScanForTest(m Model) string {
+// WaitZoneForTest polls bubblezone until zoneID is registered (non-zero bounds),
+// failing the test if the bounded deadline elapses.
+func WaitZoneForTest(t *testing.T, zoneID string) {
+	t.Helper()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if z := zone.Get(zoneID); z != nil && !z.IsZero() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for bubblezone %q registration", zoneID)
+}
+
+// SidebarRouteZoneIDForTest returns the bubblezone ID for route r in the SPA sidebar.
+func SidebarRouteZoneIDForTest(r Route) string {
+	return "spa-route-" + string(r)
+}
+
+// ToolsCategoryZoneIDForTest returns the bubblezone ID for the idx-th category pill in Tools & Integrations.
+func ToolsCategoryZoneIDForTest(m Model, idx int) string {
+	return m.tools.zonePrefix + "sec-" + strconv.Itoa(idx)
+}
+
+// AccessTabZoneIDForTest returns the bubblezone ID for the idx-th sub-tab pill in Access & Isolation.
+func AccessTabZoneIDForTest(m Model, idx int) string {
+	return m.access.zonePrefix + "sec-" + strconv.Itoa(idx)
+}
+
+// HealthTabZoneIDForTest returns the bubblezone ID for the idx-th sub-tab pill in Health & Sync.
+func HealthTabZoneIDForTest(m Model, idx int) string {
+	return m.health.zonePrefix + "sec-" + strconv.Itoa(idx)
+}
+
+// RenderActiveCanvasPreScanForTest renders the active SPA route through the same
+// clamping and truncation pipeline as Model.View, returning the raw output
+// before zone.Scan strips bubblezone markers.
+func RenderActiveCanvasPreScanForTest(m Model) string {
 	maxW := max(m.width, 16)
 	maxH := max(m.height, 8)
-	overhead := 3
-	if m.state.loadErr != "" || m.state.errMsg != "" || m.state.statusMsg != "" {
-		overhead++
-	}
-	if maxW >= 24 {
-		overhead += 2
-	}
-	bodyH := max(maxH-overhead, 1)
-	bodyW := maxW
-	contentW := maxW
-	if maxW >= 24 {
-		contentW = max(maxW-6, 16)
-		bodyW = min(contentW+4, maxW)
-	}
+	_, _, contentW, contentH := m.canvasDims()
+	body := clampLines(m.renderActiveCanvas(contentW, contentH), contentW, contentH)
 
-	var body string
-	switch m.ActiveArea() {
-	case AreaHome:
-		body = m.home.View(contentW, bodyH)
-	case AreaOnboarding:
-		body = m.onboarding.View(contentW, bodyH)
-	case AreaProfiles:
-		body = m.profiles.View(contentW, bodyH)
-	case AreaCapabilities:
-		body = m.capabilities.View(contentW, bodyH)
-	case AreaProvision:
-		body = m.provision.View(contentW, bodyH)
-	case AreaUsage:
-		body = m.usage.View(contentW, bodyH)
-	case AreaAuto:
-		body = m.home.View(contentW, bodyH)
-	}
-	body = clampLines(body, contentW, bodyH)
-
-	tabLine := tui.Truncate(m.tabBar.View(maxW), maxW)
 	var lines []string
-	lines = append(lines, "header", tabLine)
-	if maxW >= 24 {
-		panel := m.theme.PanelFocused.Width(bodyW).Render(body)
-		lines = append(lines, strings.Split(panel, "\n")...)
-	} else {
-		lines = append(lines, strings.Split(body, "\n")...)
-	}
-	lines = append(lines, "footer")
-
+	lines = append(lines, m.renderTopBar(maxW))
+	lines = append(lines, strings.Split(body, "\n")...)
+	lines = append(lines, m.renderStatusBar(maxW))
 	for i := range lines {
 		if lipgloss.Width(lines[i]) > maxW {
-			lines[i] = tui.Truncate(lines[i], maxW)
+			lines[i] = strings.ReplaceAll(lines[i], "\r", "")
 		}
 	}
 	if len(lines) > maxH {

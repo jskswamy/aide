@@ -1,0 +1,473 @@
+package dashboard
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/jskswamy/aide/internal/config"
+	aidectx "github.com/jskswamy/aide/internal/context"
+	"github.com/jskswamy/aide/internal/harness"
+	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/tui"
+	zone "github.com/lrstanley/bubblezone/v2"
+)
+
+const (
+	approvalUnset      = "Use global default"
+	approvalStandard   = "Ask before risky actions"
+	approvalAutonomous = "Autonomous (auto-approve)"
+)
+
+type generalModel struct {
+	state         *dashboardState
+	theme         tui.Theme
+	sheet         tui.PropertySheet
+	ruleList      tui.FilterList
+	focusRules    bool
+	matchTestText string
+	errMsg        string
+	infoMsg       string
+	zonePrefix    string
+	width         int
+	height        int
+}
+
+func newGeneralModel(state *dashboardState, theme tui.Theme) generalModel {
+	fl := tui.NewFilterList(theme, nil)
+	fl.EmptyText = "(no auto-switch rules yet; press a for Folder Rule or g for Git Repo Rule)"
+	fl.HideDescription = true
+	return generalModel{
+		state:      state,
+		theme:      theme,
+		sheet:      tui.NewPropertySheet(theme),
+		ruleList:   fl,
+		zonePrefix: "gen-",
+		width:      76,
+		height:     18,
+	}
+}
+
+func (m *generalModel) SetSize(w, h int) {
+	m.width = max(w, 16)
+	m.height = max(h, 4)
+	m.ruleList.SetSize(m.width, max(m.height-12, 3))
+}
+
+func (m generalModel) IsCapturingInput() bool {
+	return m.sheet.IsEditing() || m.ruleList.IsFiltering()
+}
+
+func (m generalModel) SelectorFocused() bool {
+	return false
+}
+
+func (m *generalModel) HandleEsc() bool {
+	if m.sheet.IsEditing() {
+		var cmd tea.Cmd
+		m.sheet, cmd = m.sheet.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+		_ = cmd
+		return true
+	}
+	if m.ruleList.IsFiltering() || m.ruleList.FilterValue() != "" {
+		m.ruleList.ClearFilter()
+		return true
+	}
+	if m.focusRules {
+		m.focusRules = false
+		return true
+	}
+	return false
+}
+
+func (m *generalModel) SyncFromState(activeProfile string) {
+	m.sheet.SetPathContext(m.state.homeDir, m.state.cwd)
+	cfg := m.state.draftConfig()
+	if cfg == nil || activeProfile == "" {
+		m.sheet.SetRows(nil)
+		m.ruleList.SetItems(nil)
+		return
+	}
+	ctx, ok := cfg.Contexts[activeProfile]
+	if !ok {
+		m.sheet.SetRows(nil)
+		m.ruleList.SetItems(nil)
+		return
+	}
+
+	ro := m.state.isReadOnly()
+	isDefault := cfg.DefaultContext == activeProfile
+	isBuiltInDefault := config.IsDefaultProfile(activeProfile)
+
+	dirBadge := ""
+	if isBuiltInDefault {
+		dirBadge = "locked"
+	}
+
+	defVal := "No (press Enter to set default)"
+	defBadge := ""
+	if isDefault {
+		defVal = "Yes (active default)"
+		defBadge = "★ Default Profile"
+	}
+
+	rows := []tui.PropertyRow{
+		{
+			ID:       "gen-agent",
+			Kind:     tui.RowCycle,
+			Label:    "AI Agent",
+			Value:    nonEmpty(ctx.Agent, "claude"),
+			Options:  knownHarnessOptions(cfg, ctx.Agent),
+			ReadOnly: ro,
+			OnCycle: func(val string) error {
+				return m.state.mutateStage(func(draft *config.Config) error {
+					c, exists := draft.Contexts[activeProfile]
+					if !exists {
+						return fmt.Errorf("profile %q not found", activeProfile)
+					}
+					c.Agent = val
+					if draft.Agents == nil {
+						draft.Agents = map[string]config.AgentDef{}
+					}
+					if _, hasAgent := draft.Agents[val]; !hasAgent {
+						draft.Agents[val] = config.AgentDef{Binary: val}
+					}
+					draft.Contexts[activeProfile] = c
+					return nil
+				})
+			},
+		},
+		{
+			ID:          "gen-folder",
+			Kind:        tui.RowText,
+			Label:       "Settings Folder Name",
+			Value:       ctx.Profile,
+			Badge:       dirBadge,
+			Placeholder: activeProfile + " (empty uses default)",
+			ReadOnly:    ro || isBuiltInDefault,
+			OnSubmit: func(val string) error {
+				trimmed := strings.TrimSpace(val)
+				if err := config.ValidateConfigDirName(trimmed); err != nil {
+					return err
+				}
+				return m.state.mutateProfile(activeProfile, func(c *config.Context) error {
+					c.Profile = trimmed
+					return nil
+				})
+			},
+		},
+		{
+			ID:       "gen-approval",
+			Kind:     tui.RowCycle,
+			Label:    "Approval Mode",
+			Value:    approvalModeLabel(ctx.Yolo),
+			Options:  []string{approvalUnset, approvalStandard, approvalAutonomous},
+			ReadOnly: ro,
+			OnCycle: func(val string) error {
+				return m.state.mutateProfile(activeProfile, func(c *config.Context) error {
+					switch val {
+					case approvalAutonomous:
+						t := true
+						c.Yolo = &t
+					case approvalStandard:
+						f := false
+						c.Yolo = &f
+					default:
+						c.Yolo = nil
+					}
+					return nil
+				})
+			},
+		},
+		{
+			ID:       "gen-default",
+			Kind:     tui.RowAction,
+			Label:    "★ Set as Default",
+			Value:    defVal,
+			Badge:    defBadge,
+			ReadOnly: ro || isDefault,
+			OnAction: func() tea.Cmd {
+				return m.setDefaultProfile(activeProfile)
+			},
+		},
+	}
+	m.sheet.SetRows(rows)
+
+	ruleItems := make([]tui.ListItem, 0, len(ctx.Match))
+	for i, r := range ctx.Match {
+		kind := "Folder"
+		val := homepath.Tilde(r.Path, m.state.homeDir)
+		if r.Remote != "" {
+			kind = "Git Repo"
+			val = r.Remote
+			if r.RemoteName != "" && r.RemoteName != "origin" {
+				val += " (" + r.RemoteName + ")"
+			}
+		}
+		ruleItems = append(ruleItems, tui.ListItem{
+			ID:    fmt.Sprintf("%d", i),
+			Title: val,
+			Badge: kind,
+		})
+	}
+	m.ruleList.SetItems(ruleItems)
+}
+
+func (m *generalModel) setDefaultProfile(activeProfile string) tea.Cmd {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return nil
+	}
+	if err := m.state.mutateStage(func(draft *config.Config) error {
+		if _, ok := draft.Contexts[activeProfile]; !ok {
+			return fmt.Errorf("profile %q not found", activeProfile)
+		}
+		draft.DefaultContext = activeProfile
+		return nil
+	}); err != nil {
+		m.errMsg = err.Error()
+		return nil
+	}
+	m.errMsg = ""
+	m.infoMsg = fmt.Sprintf("Set %q as default profile", activeProfile)
+	m.SyncFromState(activeProfile)
+	return nil
+}
+
+func (m *generalModel) removeSelectedRule(activeProfile string) {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return
+	}
+	it, ok := m.ruleList.SelectedItem()
+	if !ok {
+		return
+	}
+	var idx int
+	if _, err := fmt.Sscanf(it.ID, "%d", &idx); err != nil {
+		return
+	}
+	if err := m.state.mutateProfile(activeProfile, func(c *config.Context) error {
+		if idx < 0 || idx >= len(c.Match) {
+			return nil
+		}
+		c.Match = append(slices.Clone(c.Match[:idx]), c.Match[idx+1:]...)
+		return nil
+	}); err != nil {
+		m.errMsg = err.Error()
+		return
+	}
+	m.errMsg = ""
+	m.infoMsg = "Removed auto-switch rule"
+	m.SyncFromState(activeProfile)
+}
+
+func (m *generalModel) runMatchTest() {
+	cfg := m.state.draftConfig()
+	if cfg == nil {
+		return
+	}
+	rc, err := aidectx.Resolve(cfg, m.state.cwd, aidectx.GitRemotes(m.state.cwd))
+	dir := homepath.Tilde(m.state.cwd, m.state.homeDir)
+	if err != nil {
+		m.matchTestText = fmt.Sprintf("Test Current Folder (%s): error — %v", dir, err)
+		return
+	}
+	m.matchTestText = fmt.Sprintf("Current folder %s activates profile %q (%s)", dir, rc.Name, rc.MatchReason)
+}
+
+func (m generalModel) Update(msg tea.Msg, activeProfile string) (generalModel, tea.Cmd) {
+	if m.sheet.IsEditing() {
+		prevRev := m.state.stageRevision()
+		var cmd tea.Cmd
+		m.sheet, cmd = m.sheet.Update(msg)
+		if errText := m.sheet.ErrMsg(); errText != "" {
+			m.errMsg = errText
+		} else if m.state.stageRevision() != prevRev {
+			m.errMsg = ""
+			m.SyncFromState(activeProfile)
+		}
+		return m, cmd
+	}
+
+	if mm, ok := msg.(tea.MouseMsg); ok {
+		mc, isClick := mm.(tea.MouseClickMsg)
+		if isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
+			if zone.Get(m.zonePrefix + "set-default").InBounds(mm) {
+				return m, m.setDefaultProfile(activeProfile)
+			}
+			if zone.Get(m.zonePrefix + "add-folder").InBounds(mm) {
+				return m, func() tea.Msg { return openMatchModalMsg{isGit: false} }
+			}
+			if zone.Get(m.zonePrefix + "add-git").InBounds(mm) {
+				return m, func() tea.Msg { return openMatchModalMsg{isGit: true} }
+			}
+			if zone.Get(m.zonePrefix + "test-cwd").InBounds(mm) {
+				m.runMatchTest()
+				return m, nil
+			}
+		}
+		if m.focusRules {
+			var cmd tea.Cmd
+			m.ruleList, _, cmd = m.ruleList.Update(mm)
+			return m, cmd
+		}
+		var cmd tea.Cmd
+		m.sheet, cmd = m.sheet.Update(mm)
+		return m, cmd
+	}
+
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		if m.ruleList.IsFiltering() {
+			var cmd tea.Cmd
+			m.ruleList, _, cmd = m.ruleList.Update(msg)
+			return m, cmd
+		}
+		return m, nil
+	}
+
+	if !m.ruleList.IsFiltering() {
+		switch km.String() {
+		case "a":
+			return m, func() tea.Msg { return openMatchModalMsg{isGit: false} }
+		case "g":
+			return m, func() tea.Msg { return openMatchModalMsg{isGit: true} }
+		case "t":
+			m.runMatchTest()
+			return m, nil
+		case "d", "x", "backspace", "delete":
+			if m.focusRules || len(m.ruleList.FilteredItems()) > 0 {
+				m.removeSelectedRule(activeProfile)
+				return m, nil
+			}
+		case "[", "]":
+			m.focusRules = !m.focusRules
+			return m, nil
+		}
+	}
+
+	if m.focusRules {
+		if !m.ruleList.IsFiltering() && (km.String() == "k" || km.String() == "up") && m.ruleList.Cursor() == 0 {
+			m.focusRules = false
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.ruleList, _, cmd = m.ruleList.Update(km)
+		return m, cmd
+	}
+
+	if (km.String() == "j" || km.String() == "down") && m.sheet.Cursor() >= len(m.sheet.Rows())-1 && len(m.ruleList.Items()) > 0 {
+		m.focusRules = true
+		m.ruleList.SetCursor(0)
+		return m, nil
+	}
+
+	prevRev := m.state.stageRevision()
+	var cmd tea.Cmd
+	m.sheet, cmd = m.sheet.Update(km)
+	if errText := m.sheet.ErrMsg(); errText != "" {
+		m.errMsg = errText
+	} else if m.state.stageRevision() != prevRev {
+		m.errMsg = ""
+		m.SyncFromState(activeProfile)
+	}
+	return m, cmd
+}
+
+func (m generalModel) View(width, height int, activeProfile string) string {
+	maxW := max(width, 16)
+	cfg := m.state.draftConfig()
+	isDefault := cfg != nil && cfg.DefaultContext == activeProfile
+
+	var defAction string
+	if isDefault {
+		badge := m.theme.PillAccent.Render("★ Default Profile")
+		if m.theme.NoColor {
+			badge = "[* Default Profile]"
+		}
+		defAction = badge
+	} else {
+		btn := m.theme.KeyBadge.Render("[★ Set as Default]")
+		if m.theme.NoColor {
+			btn = "[* Set as Default]"
+		}
+		if zone.DefaultManager != nil {
+			btn = zone.Mark(m.zonePrefix+"set-default", btn)
+		}
+		defAction = btn
+	}
+
+	var lines []string
+	head := formatSectionHeader(m.theme, "General & Auto-Switch › "+activeProfile, max(maxW-22, 12))
+	lines = append(lines, joinLR(head, defAction, maxW))
+	lines = append(lines, m.theme.Muted.Render(tui.Truncate("Choose the AI agent and set which folders or Git repos activate "+activeProfile+".", maxW)))
+
+	if m.errMsg != "" {
+		lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW))
+	} else if m.infoMsg != "" {
+		lines = append(lines, tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW))
+	}
+	if m.matchTestText != "" {
+		lines = append(lines, tui.Banner{Level: tui.BannerInfo, Prefix: "✓", Message: m.matchTestText}.Render(m.theme, maxW))
+	}
+
+	sheetH := min(max(len(m.sheet.Rows())+1, 4), 7)
+	sheetView := clampBody(m.sheet.View(maxW, sheetH), maxW, sheetH)
+	lines = append(lines, m.theme.Title.Render(tui.Truncate("Profile Settings", maxW)))
+	lines = append(lines, sheetView)
+	lines = append(lines, tui.RenderDivider(m.theme, maxW))
+
+	btnFolder := m.theme.KeyBadge.Render("[+ Folder Rule (a)]")
+	btnGit := m.theme.KeyBadge.Render("[+ Git Repo Rule (g)]")
+	btnTest := m.theme.StatusInfo.Render("[Test Current Folder (t)]")
+	if zone.DefaultManager != nil {
+		btnFolder = zone.Mark(m.zonePrefix+"add-folder", btnFolder)
+		btnGit = zone.Mark(m.zonePrefix+"add-git", btnGit)
+		btnTest = zone.Mark(m.zonePrefix+"test-cwd", btnTest)
+	}
+	rulesHdr := m.theme.Title.Render("Auto-Switch Rules") + "  " + btnFolder + " " + btnGit + " " + btnTest
+	lines = append(lines, tui.Truncate(rulesHdr, maxW))
+
+	listH := max(height-countRenderedLines(lines)-1, 3)
+	rl := m.ruleList
+	rl.SetSize(maxW, listH)
+	lines = append(lines, rl.View())
+	lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:move  ←/→:cycle agent  Enter:edit  a:+folder  g:+git repo  t:test CWD  d:remove  [/]:section  Esc:sidebar", maxW))
+	return strings.Join(lines, "\n")
+}
+
+func approvalModeLabel(yolo *bool) string {
+	if yolo == nil {
+		return approvalUnset
+	}
+	if *yolo {
+		return approvalAutonomous
+	}
+	return approvalStandard
+}
+
+func knownHarnessOptions(cfg *config.Config, current string) []string {
+	seen := make(map[string]bool)
+	var opts []string
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		opts = append(opts, name)
+	}
+	for _, d := range harness.All() {
+		add(d.Name)
+	}
+	if cfg != nil {
+		for _, name := range slices.Sorted(maps.Keys(cfg.Agents)) {
+			add(name)
+		}
+	}
+	add(current)
+	return opts
+}

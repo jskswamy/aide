@@ -151,22 +151,22 @@ func TestBuildChangeDiffAndFormatText(t *testing.T) {
 
 	diffText := modal.FormatChangeDiffText(d)
 	for _, want := range []string{
-		"+ cap: k8s",
-		"~ scope: project",
-		"~ variants: python=uv",
-		"+ read: /tmp/ro",
-		"+ write: /tmp/rw",
-		"- deny: /tmp/deny",
-		"- guard: multiplexer",
-		"~ network: none",
-		"+ port: 5432",
-		"~ auto-approve: true",
-		"~ gateway: gw-beta",
-		"~ harness: claude -> codex (transfers conversation via initial catch-up prompt)",
-		"+ env: RUST_BACKTRACE=1",
-		"+ secret: API_TOKEN -> work:api_tok (SOPS ref)",
-		"! trust: /tmp/proj/.aide.yaml",
-		"~ agent-dir: /tmp/rw (grant RW)",
+		"+ cap: k8s (High Access, .aide.yaml)",
+		"~ scope: project (persistent save (.aide.yaml))",
+		"~ variants: python=uv (.aide.yaml)",
+		"+ read: /tmp/ro (.aide.yaml)",
+		"+ write: /tmp/rw (.aide.yaml)",
+		"- deny: /tmp/deny (.aide.yaml)",
+		"- guard: multiplexer (unguard, .aide.yaml)",
+		"~ network: none (.aide.yaml)",
+		"+ port: 5432 (.aide.yaml)",
+		"~ auto-approve: true (.aide.yaml)",
+		"~ gateway: gw-beta (resumes conversation, this session only)",
+		"~ harness: claude -> codex (transfers conversation via initial catch-up prompt, .aide.yaml)",
+		"+ env: RUST_BACKTRACE=1 (.aide.yaml)",
+		"+ secret: API_TOKEN -> work:api_tok (SOPS ref, this session only)",
+		"! trust: /tmp/proj/.aide.yaml (approve .aide.yaml on apply)",
+		"~ agent-dir: /tmp/rw (grant RW, .aide.yaml)",
 	} {
 		if !strings.Contains(diffText, want) {
 			t.Errorf("diff text missing %q\nfull diff:\n%s", want, diffText)

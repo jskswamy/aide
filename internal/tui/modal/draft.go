@@ -149,6 +149,69 @@ func (d *DraftState) EffectiveScope() session.Scope {
 	return d.ChangeSet.Scope
 }
 
+func confirmScopeLabel(scope session.Scope) string {
+	switch scope {
+	case session.ScopeProject:
+		return ".aide.yaml"
+	case session.ScopeProfile:
+		return "profile"
+	case session.ScopeSession, "":
+		return "this session only"
+	default:
+		return string(scope)
+	}
+}
+
+func grantScopeLabel(scope session.Scope, field string) string {
+	switch field {
+	case "trust":
+		return ".aide.yaml"
+	case "secret":
+		return "this session only"
+	case "gateway":
+		if scope == session.ScopeProfile {
+			return "profile"
+		}
+		return "this session only"
+	default:
+		return confirmScopeLabel(scope)
+	}
+}
+
+// resolveCapForRisk returns the capability definition for name and whether it
+// is a custom (non-builtin) capability for capability.IsHighAccess evaluation.
+func resolveCapForRisk(name string, registry map[string]capability.Capability, insp *sessionctl.InspectResponse) (capability.Capability, bool) {
+	builtins := capability.Builtins()
+	if b, isBuiltin := builtins[name]; isBuiltin {
+		if def, ok := registry[name]; ok {
+			if def.Name == "" {
+				def.Name = name
+			}
+			return def, false
+		}
+		return b, false
+	}
+	if def, ok := registry[name]; ok {
+		if def.Name == "" {
+			def.Name = name
+		}
+		return def, true
+	}
+	if insp != nil {
+		for _, cs := range insp.Available.Capabilities {
+			if cs.Name == name {
+				return capability.Capability{
+					Name:        cs.Name,
+					Description: cs.Description,
+					Readable:    cs.ReadablePaths,
+					Writable:    cs.WritablePaths,
+				}, true
+			}
+		}
+	}
+	return capability.Capability{Name: name}, true
+}
+
 // SetScope sets the persistence scope for staged changes, rejecting
 // ScopeProfile when capability variants are staged.
 func (d *DraftState) SetScope(scope session.Scope) error {

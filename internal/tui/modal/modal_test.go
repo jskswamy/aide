@@ -134,7 +134,7 @@ func TestModalNoColorStripsAllSGRColors(t *testing.T) {
 	if modalSGRColorRE.MatchString(view) {
 		t.Fatalf("NO_COLOR=1 modal emitted SGR color codes:\n%q", view)
 	}
-	if !strings.Contains(view, "Permissions") || !strings.Contains(view, "0 staged") {
+	if !strings.Contains(view, "Tools & Folders") || !strings.Contains(view, "Agent & Provider") || !strings.Contains(view, "0 staged") {
 		t.Fatalf("unexpected NO_COLOR view:\n%s", view)
 	}
 
@@ -312,21 +312,57 @@ func TestModalHotkeyAndEscHandling(t *testing.T) {
 	}
 }
 
-func TestModalCtrlONilAndWiredDashboardViaRun(t *testing.T) {
+func TestModalOpenSettingsONilWiredDashboardAndGuards(t *testing.T) {
 	t.Parallel()
 	req := testModalRequest(t.TempDir())
 
-	// When OpenDashboard == nil, Ctrl+O stays open with info notice.
+	// When OpenDashboard == nil, 'O' stays open with info notice (while Ctrl+O is ignored).
 	m := modal.NewModel(req)
-	m1, cmd1 := m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
-	if cmd1 != nil {
-		t.Fatal("Ctrl+O with nil OpenDashboard must not quit")
+	mCtrl, cmdCtrl := m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	if cmdCtrl != nil || mustModel(t, mCtrl).Result().Outcome != modal.OutcomeClose {
+		t.Fatal("legacy Ctrl+O must not quit or trigger OpenDashboard")
 	}
-	if view := mustModel(t, m1).View().Content; !strings.Contains(view, "Standalone dashboard unavailable in modal (run: aide config)") {
-		t.Fatalf("expected info notice on Ctrl+O:\n%s", view)
+	if strings.Contains(mustModel(t, mCtrl).View().Content, "Standalone dashboard unavailable") {
+		t.Fatalf("legacy Ctrl+O unexpectedly triggered dashboard notice:\n%s", mustModel(t, mCtrl).View().Content)
 	}
 
-	// When OpenDashboard != nil, modal.Run invokes OpenDashboard and re-enters modal preserving state.
+	m1, cmd1 := m.Update(tea.KeyPressMsg{Code: 'O', Text: "O"})
+	if cmd1 != nil {
+		t.Fatal("O with nil OpenDashboard must not quit")
+	}
+	if view := mustModel(t, m1).View().Content; !strings.Contains(view, "Standalone dashboard unavailable in modal (run: aide config)") {
+		t.Fatalf("expected info notice on O:\n%s", view)
+	}
+
+	// Guard 1: 'O' must NOT trigger OpenDashboard when activeTabIsCapturing() (e.g. '/' filter).
+	reqGuard := testModalRequest(t.TempDir())
+	reqGuard.Staged = &session.ChangeSet{WithCaps: []string{"ssh"}}
+	reqGuard.Deps.OpenDashboard = func(_ context.Context) error { return nil }
+	var tm tea.Model = modal.NewModel(reqGuard)
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: 'O', Text: "O"})
+	if mustModel(t, tm).Result().Outcome == modal.OutcomeOpenDashboard || !strings.Contains(mustModel(t, tm).View().Content, "O") {
+		t.Fatal("'O' during active filter input must type into filter instead of triggering OutcomeOpenDashboard")
+	}
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	tm, escCmd := tm.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if escCmd == nil || mustModel(t, tm).Result().Outcome != modal.OutcomeClose {
+		t.Fatal("expected Esc after clearing filter to close modal")
+	}
+
+	// Guard 2: 'O' must NOT trigger OpenDashboard when confirming == true.
+	tmConf := modal.NewModel(reqGuard)
+	var ctm tea.Model = tmConf
+	ctm, _ = ctm.Update(tea.KeyPressMsg{Code: 'A', Text: "A"})
+	if !mustModel(t, ctm).Confirming() {
+		t.Fatal("expected confirmation gate open")
+	}
+	ctm, cmdConfO := ctm.Update(tea.KeyPressMsg{Code: 'O', Text: "O"})
+	if cmdConfO != nil || mustModel(t, ctm).Result().Outcome == modal.OutcomeOpenDashboard {
+		t.Fatal("'O' while confirming must not trigger OutcomeOpenDashboard")
+	}
+
+	// When OpenDashboard != nil, modal.Run invokes OpenDashboard on 'O' and re-enters modal preserving state.
 	var dashCalls atomic.Int32
 	inR, inW := io.Pipe()
 	resizeCh := make(chan [2]int, 2)
@@ -347,9 +383,9 @@ func TestModalCtrlONilAndWiredDashboardViaRun(t *testing.T) {
 		done <- res
 	}()
 
-	// Send resize, Ctrl+O, then Esc to close after returning from dashboard.
+	// Send resize, 'O', then Esc to close after returning from dashboard.
 	resizeCh <- [2]int{90, 26}
-	_, _ = inW.Write([]byte{0x0F})
+	_, _ = inW.Write([]byte{'O'})
 	deadline := time.Now().Add(3 * time.Second)
 	for dashCalls.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -951,7 +987,7 @@ func TestModalCtrlOReloadStateRefreshesCapabilitiesAndGateways(t *testing.T) {
 		t.Fatalf("expected gw-new in reloaded gateways view:\n%s", view)
 	}
 
-	// 2. End-to-end modal.Run Ctrl+O triggers OpenDashboard -> ReloadState -> refreshes modal before re-entry.
+	// 2. End-to-end modal.Run 'O' triggers OpenDashboard -> ReloadState & ConfigChanged -> refreshes modal before re-entry.
 	inR, inW := io.Pipe()
 	var outBuf syncBuffer
 	reqRun := testModalRequest(home)
@@ -973,6 +1009,7 @@ func TestModalCtrlOReloadStateRefreshesCapabilitiesAndGateways(t *testing.T) {
 		dashAdded.Store(true)
 		return nil
 	}
+	reqRun.ConfigChanged = dashAdded.Load
 	reqRun.Deps.ReloadState = func(_ context.Context) (map[string]capability.Capability, *sessionctl.InspectResponse) {
 		reloadCalls.Add(1)
 		if !dashAdded.Load() {
@@ -989,22 +1026,25 @@ func TestModalCtrlOReloadStateRefreshesCapabilitiesAndGateways(t *testing.T) {
 		done <- res
 	}()
 
-	// Trigger Ctrl+O -> OpenDashboard -> ReloadState.
-	_, _ = inW.Write([]byte{0x0F})
+	// Trigger 'O' -> OpenDashboard -> ReloadState.
+	_, _ = inW.Write([]byte{'O'})
 	deadline := time.Now().Add(3 * time.Second)
 	for reloadCalls.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if reloadCalls.Load() != 1 {
-		t.Fatalf("expected ReloadState called once after Ctrl+O, got %d", reloadCalls.Load())
+		t.Fatalf("expected ReloadState called once after O, got %d", reloadCalls.Load())
 	}
 
 	deadline = time.Now().Add(3 * time.Second)
-	for !strings.Contains(outBuf.String(), "aaa-custom-db") && time.Now().Before(deadline) {
+	for (!strings.Contains(outBuf.String(), "aaa-custom-db") || !strings.Contains(outBuf.String(), "Config updated")) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if !strings.Contains(outBuf.String(), "aaa-custom-db") {
 		t.Fatalf("expected aaa-custom-db in re-entered modal view after ReloadState:\n%s", outBuf.String())
+	}
+	if !strings.Contains(stripModalANSI(outBuf.String()), "Config updated — restart session to apply") {
+		t.Fatalf("expected Config updated restart banner after O change:\n%s", stripModalANSI(outBuf.String()))
 	}
 	_, _ = inW.Write([]byte{'q'})
 
@@ -1013,7 +1053,7 @@ func TestModalCtrlOReloadStateRefreshesCapabilitiesAndGateways(t *testing.T) {
 	}
 	res := <-done
 	if res.Outcome != modal.OutcomeClose {
-		t.Fatalf("expected OutcomeClose after Ctrl+O reload + q, got %+v", res)
+		t.Fatalf("expected OutcomeClose after O reload + q, got %+v", res)
 	}
 	_ = inW.Close()
 }
@@ -1247,5 +1287,122 @@ func TestModalNarrowBalancedZoneMarkers(t *testing.T) {
 		if out := mustModel(t, tm).View().Content; modalZoneMarkerRE.MatchString(out) {
 			t.Fatalf("leaked zone marker in Tab 2 modal View (%dx%d): %q", w, h, out)
 		}
+	}
+}
+
+func TestModalAlignedQuickMenuHighAccessScopeLabelsAndConfigUpdated(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	req := testModalRequest(home)
+	req.Cols = 110
+	req.Rows = 30
+	req.CapabilityRegistry = map[string]capability.Capability{
+		"aws":           capability.Builtins()["aws"],
+		"custom-safe":   {Name: "custom-safe", Description: "Safe cache tool", Writable: []string{"~/.cache/safe-tool"}},
+		"custom-unsafe": {Name: "custom-unsafe", Description: "Writes outside project", Writable: []string{"~/outside"}},
+		"go":            capability.Builtins()["go"],
+	}
+
+	m := modal.NewModel(req)
+	initialPlain := stripModalANSI(m.View().Content)
+	for _, want := range []string{"Tools & Folders", "Agent & Provider", "Usage", "Sessions", "O:settings", "Scope: < this session only >"} {
+		if !strings.Contains(initialPlain, want) {
+			t.Fatalf("aligned Quick Menu missing %q:\n%s", want, initialPlain)
+		}
+	}
+	// Built-in high access ("aws") and custom outside-project ("custom-unsafe") show [High Access].
+	for _, line := range strings.Split(initialPlain, "\n") {
+		isListRow := strings.Contains(line, "[ ] ") || strings.Contains(line, "[x] ")
+		if !isListRow {
+			continue
+		}
+		if strings.Contains(line, "aws") && !strings.Contains(line, "[High Access]") {
+			t.Fatalf("expected [High Access] on aws row: %q", line)
+		}
+		if strings.Contains(line, "custom-unsafe") && !strings.Contains(line, "[High Access]") {
+			t.Fatalf("expected [High Access] on custom-unsafe row: %q", line)
+		}
+		if strings.Contains(line, "custom-safe") && strings.Contains(line, "[High Access]") {
+			t.Fatalf("custom-safe should NOT show [High Access]: %q", line)
+		}
+	}
+
+	// Stage custom-unsafe -> shows [High Access] [staged] [this session only], and Security Notice on confirm.
+	var tm tea.Model = m
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	for _, r := range "custom-unsafe" {
+		tm, _ = tm.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	stagedPlain := stripModalANSI(mustModel(t, tm).View().Content)
+	if !strings.Contains(stagedPlain, "[High Access] [staged] [this session only]") {
+		t.Fatalf("expected explicit High Access + staged + scope badges:\n%s", stagedPlain)
+	}
+
+	// Cycle scope to .aide.yaml and check badge updates to [.aide.yaml], then profile -> [profile].
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	if !strings.Contains(stripModalANSI(mustModel(t, tm).View().Content), "[High Access] [staged] [.aide.yaml]") {
+		t.Fatalf("expected [.aide.yaml] scope badge on staged capability:\n%s", mustModel(t, tm).View().Content)
+	}
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	if !strings.Contains(stripModalANSI(mustModel(t, tm).View().Content), "[High Access] [staged] [profile]") {
+		t.Fatalf("expected [profile] scope badge on staged capability:\n%s", mustModel(t, tm).View().Content)
+	}
+
+	// Confirmation gate must display Security Notice banner for staged high-access cap.
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: 'A', Text: "A"})
+	confPlain := stripModalANSI(mustModel(t, tm).View().Content)
+	if !strings.Contains(confPlain, "Security Notice: staging high-access tool(s): custom-unsafe") {
+		t.Fatalf("confirmation view missing Security Notice banner:\n%s", confPlain)
+	}
+	if !strings.Contains(confPlain, "Apply scope: profile") {
+		t.Fatalf("confirmation view missing Apply scope: profile:\n%s", confPlain)
+	}
+
+	// ConfigUpdated=true renders restart banner and permits 'A' -> restart even when 0 changes staged.
+	reqCfg := testModalRequest(home)
+	reqCfg.Cols = 110
+	reqCfg.Rows = 30
+	reqCfg.ConfigUpdated = true
+	var cfgModel tea.Model = modal.NewModel(reqCfg)
+	cfgPlain := stripModalANSI(mustModel(t, cfgModel).View().Content)
+	if !strings.Contains(cfgPlain, "Config updated — restart session to apply") || !strings.Contains(cfgPlain, "[ A: Restart ]") {
+		t.Fatalf("ConfigUpdated view missing banner or Restart badge:\n%s", cfgPlain)
+	}
+	cfgModel, _ = cfgModel.Update(tea.KeyPressMsg{Code: 'A', Text: "A"})
+	if !mustModel(t, cfgModel).Confirming() {
+		t.Fatal("expected 'A' with ConfigUpdated=true to open confirmation gate")
+	}
+	if !strings.Contains(stripModalANSI(mustModel(t, cfgModel).View().Content), "updated on disk (restart session to apply)") {
+		t.Fatalf("confirmation view missing disk config update diff line:\n%s", mustModel(t, cfgModel).View().Content)
+	}
+	cfgModel, cmd := cfgModel.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if cmd == nil {
+		t.Fatal("expected validation command on ConfigUpdated confirm")
+	}
+	cfgModel, quitCmd := cfgModel.Update(cmd())
+	if quitCmd == nil {
+		t.Fatal("expected tea.Quit on ConfigUpdated restart confirm")
+	}
+	if res := mustModel(t, cfgModel).Result(); res.Outcome != modal.OutcomeRestart || res.ChangeSet != nil {
+		t.Fatalf("expected OutcomeRestart with nil ChangeSet for disk-only restart, got %+v", res)
+	}
+}
+
+func TestModalAlignedQuickMenuHighAccessRedBadgeColor(t *testing.T) {
+	home := t.TempDir()
+	reqColor := testModalRequest(home)
+	reqColor.Cols = 110
+	reqColor.Rows = 30
+	reqColor.CapabilityRegistry = map[string]capability.Capability{
+		"aws": capability.Builtins()["aws"],
+	}
+	t.Setenv("NO_COLOR", "")
+	mColor := modal.NewModel(reqColor)
+	noColorFalse := false
+	wantBadge := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse}).StatusErr.Render("[High Access]")
+	if colorView := mColor.View().Content; !strings.Contains(colorView, wantBadge) {
+		t.Fatalf("expected red StatusErr-styled %q in color modal view", wantBadge)
 	}
 }

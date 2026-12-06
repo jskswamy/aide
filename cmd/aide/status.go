@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"filippo.io/age/plugin"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/consent"
@@ -42,7 +43,7 @@ func initCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if useUI {
-				return runStandaloneDashboard(cmd, dashboard.AreaOnboarding, force, "")
+				return runStandaloneDashboard(cmd, dashboard.RouteProfileOverview, true, force, "")
 			}
 			out := cmd.OutOrStdout()
 			configPath := config.FilePath()
@@ -144,8 +145,7 @@ func initCmd() *cobra.Command {
 
 				// Create the secrets file
 				secretsDir := config.SecretsDir()
-				mgr := secrets.NewManager(secretsDir, os.TempDir())
-				if err := mgr.Create(secretsName, secretsDir, ageKey); err != nil {
+				if err := createSecretStoreInteractive(cmd, secretsName, secretsDir, ageKey); err != nil {
 					return fmt.Errorf("creating secrets: %w", err)
 				}
 				fmt.Fprintf(out, "Created secrets/%s.enc.yaml\n", secretsName)
@@ -246,6 +246,10 @@ func whichCmd() *cobra.Command {
 			resolved, inputs, sel, notices := preview.RC, preview.Inputs, preview.Sel, preview.Notices
 
 			out := cmd.OutOrStdout()
+			format, ferr := output.FromCmd(cmd)
+			if ferr != nil {
+				return ferr
+			}
 			prefs := resolved.Preferences
 
 			// Credentials by binding and env var name; what became a
@@ -301,17 +305,19 @@ func whichCmd() *cobra.Command {
 				// Resolve secret keys
 				if resolved.Context.Secret != "" {
 					filePath := config.ResolveSecretPath(resolved.Context.Secret)
-					identity, idErr := secrets.DiscoverAgeKey()
-					if idErr == nil {
-						decrypted, decErr := secrets.DecryptSecretsFile(filePath, identity)
-						if decErr == nil {
-							secretMap = decrypted
-							data.SecretKeys = make([]string, 0, len(decrypted))
-							for k := range decrypted {
-								data.SecretKeys = append(data.SecretKeys, k)
-							}
-							sort.Strings(data.SecretKeys)
+					var decrypted map[string]string
+					decErr := runSecretActionWithCmd(cmd, "Unlocking Secrets", func(ui *plugin.ClientUI) error {
+						var lerr error
+						decrypted, lerr = secrets.LoadSecretsMapWithUI(filePath, ui)
+						return lerr
+					})
+					if decErr == nil {
+						secretMap = decrypted
+						data.SecretKeys = make([]string, 0, len(decrypted))
+						for k := range decrypted {
+							data.SecretKeys = append(data.SecretKeys, k)
 						}
+						sort.Strings(data.SecretKeys)
 					}
 				}
 			}
@@ -477,10 +483,6 @@ func whichCmd() *cobra.Command {
 			}
 
 			// aide which always renders regardless of show_info
-			format, ferr := output.FromCmd(cmd)
-			if ferr != nil {
-				return ferr
-			}
 			style := effectiveBannerStyle(prefs.InfoStyle, isInteractiveTerminal(os.Stdout), os.Getenv("AIDE_INFO_STYLE"))
 			return output.Emit(out, format, data, func(w io.Writer) error {
 				if err := ui.RenderBanner(w, style, data); err != nil {
@@ -677,7 +679,7 @@ func setupCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if inFile, inOK := cmd.InOrStdin().(*os.File); inOK {
 				if outFile, outOK := cmd.OutOrStdout().(*os.File); outOK && isInteractiveTerminal(inFile) && isInteractiveTerminal(outFile) {
-					return runStandaloneDashboard(cmd, dashboard.AreaAuto, false, "")
+					return runStandaloneDashboard(cmd, dashboard.RouteProfileOverview, true, false, "")
 				}
 			}
 			fmt.Fprintln(cmd.ErrOrStderr(), "aide setup is deprecated; use 'aide profile bind' to attach a folder to an existing profile or 'aide profile create' to create a new one")

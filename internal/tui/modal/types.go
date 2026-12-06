@@ -57,15 +57,16 @@ type TrustApproval struct {
 // DraftState holds the shared mutable ChangeSet and staging metadata across
 // Tabs 1–4 and the confirmation gate.
 type DraftState struct {
-	Baseline        session.State
-	Inspect         *sessionctl.InspectResponse
-	ChangeSet       session.ChangeSet
-	DirectoryGrants []DirectoryGrantIntent
-	TrustApprovals  map[string]TrustApproval
-	NeverAllow      []string
-	HomeDir         string
-	ProjectRoot     string
-	RuntimeDir      string
+	Baseline           session.State
+	Inspect            *sessionctl.InspectResponse
+	CapabilityRegistry map[string]capability.Capability
+	ChangeSet          session.ChangeSet
+	DirectoryGrants    []DirectoryGrantIntent
+	TrustApprovals     map[string]TrustApproval
+	NeverAllow         []string
+	HomeDir            string
+	ProjectRoot        string
+	RuntimeDir         string
 }
 
 // DiagnoseResult captures the output path or error from a zero-restart
@@ -96,7 +97,7 @@ type ResumePreview struct {
 	Warning           string
 }
 
-// RuntimeDeps provides injectable backend lookups for Tab 2 (Runtime & Route).
+// RuntimeDeps provides injectable backend lookups for Tab 2 (Agent & Provider).
 type RuntimeDeps struct {
 	ListTrustReviews func(ctx context.Context) ([]TrustFileReview, error)
 	ListSecretStores func() ([]string, error)

@@ -72,7 +72,7 @@ type envItemMeta struct {
 	envName          string
 }
 
-// RuntimeModel is the BubbleTea sub-model for Tab 2 (Runtime & Route).
+// RuntimeModel is the BubbleTea sub-model for Tab 2 (Agent & Provider).
 type RuntimeModel struct {
 	draft          *DraftState
 	deps           RuntimeDeps
@@ -951,7 +951,7 @@ func (m RuntimeModel) View(width, height int) string {
 	maxH := max(height, 4)
 
 	var lines []string
-	lines = append(lines, m.theme.SectionHeader.Render(tui.Truncate("Runtime & Route", maxW)))
+	lines = append(lines, m.theme.SectionHeader.Render(tui.Truncate("Agent & Provider", maxW)))
 	lines = append(lines, m.renderSectionTabs(maxW))
 	headerRows := 2
 	if maxH >= 14 {
@@ -1214,15 +1214,20 @@ func (m RuntimeModel) renderOverviewLines(maxW int) []string {
 	if len(gwNames) > 0 {
 		gwAvail = " [" + strings.Join(gwNames, ", ") + "]"
 	}
-	lines = append(lines, renderRow(1, "Gateway: "+effGW+" (resumes conversation)"+gwAvail+"  [Enter/g: choose]", false))
+	gwState := effGW + " (resumes conversation)"
+	if m.draft.ChangeSet.Gateway != "" {
+		gwState = effGW + " (staged · " + grantScopeLabel(m.draft.EffectiveScope(), "gateway") + ", resumes conversation)"
+	}
+	lines = append(lines, renderRow(1, "Gateway: "+gwState+gwAvail+"  [Enter/g: choose]", false))
 
 	// 3. Harness
 	hLine := "Harness: " + nonEmptyStr(effHarness, "unknown")
 	if m.draft.ChangeSet.Harness != "" && m.draft.ChangeSet.Harness != m.draft.Baseline.Harness {
+		hScope := grantScopeLabel(m.draft.EffectiveScope(), "harness")
 		if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
-			hLine += " (! starts fresh conversation)"
+			hLine += " (! starts fresh conversation, staged · " + hScope + ")"
 		} else {
-			hLine += " (transfers conversation)"
+			hLine += " (transfers conversation, staged · " + hScope + ")"
 		}
 	} else {
 		hLine += " (resumes conversation)"
@@ -1231,13 +1236,17 @@ func (m RuntimeModel) renderOverviewLines(maxW int) []string {
 
 	// 4. .aide.yaml trust status
 	untrustedNames, firstSummary := m.overviewUntrustedSummary()
-	if len(untrustedNames) > 0 {
+	switch {
+	case len(untrustedNames) > 0:
 		msg := fmt.Sprintf("Project Trust (.aide.yaml): untrusted (%s)", strings.Join(untrustedNames, ", "))
 		if firstSummary != "" {
 			msg += " — " + firstSummary
 		}
 		lines = append(lines, renderRow(3, msg+"  [Enter/t: review & trust]", true))
-	} else {
+	case len(m.draft.TrustApprovals) > 0:
+		msg := fmt.Sprintf("Project Trust (.aide.yaml): %d approved (staged · .aide.yaml)  [Enter/t: review]", len(m.draft.TrustApprovals))
+		lines = append(lines, renderRow(3, msg, false))
+	default:
 		lines = append(lines, renderRow(3, "Project Trust (.aide.yaml): all trusted / none  [Enter/t: review]", false))
 	}
 
@@ -1351,10 +1360,11 @@ func (m RuntimeModel) renderOverviewDetail(maxW int) []string {
 func (m RuntimeModel) overviewAutoApproveState(effHarness string) (state, detail string) {
 	state = "off"
 	if m.draft.ChangeSet.AutoApprove != nil {
+		scope := grantScopeLabel(m.draft.EffectiveScope(), "auto-approve")
 		if *m.draft.ChangeSet.AutoApprove {
-			state = "on (staged)"
+			state = "on (staged · " + scope + ")"
 		} else {
-			state = "off (staged)"
+			state = "off (staged · " + scope + ")"
 		}
 	} else if m.draft.Inspect != nil && m.draft.Inspect.Effective.AutoApprove {
 		state = "on"
@@ -1581,9 +1591,15 @@ func (m RuntimeModel) buildGatewayItems() []tui.ListItem {
 			Checkable:   true,
 		})
 	}
+	gwScope := grantScopeLabel(m.draft.EffectiveScope(), "gateway")
+	noneBadge := ""
+	if m.draft.ChangeSet.Gateway == "none" {
+		noneBadge = "staged] [" + gwScope
+	}
 	items = append(items, tui.ListItem{
 		ID:          "none",
 		Title:       "none",
+		Badge:       noneBadge,
 		Description: "native login (no gateway)",
 		Selected:    eff == "none",
 		Checkable:   true,
@@ -1595,7 +1611,12 @@ func (m RuntimeModel) buildGatewayItems() []tui.ListItem {
 				badge = joinBadge(badge, gw.Store+":"+gw.Key)
 			}
 			if gw.Name == m.draft.ChangeSet.Gateway {
-				badge = joinBadge(badge, "staged")
+				stagedStr := "staged] [" + gwScope
+				if badge != "" {
+					badge += "] [" + stagedStr
+				} else {
+					badge = stagedStr
+				}
 			}
 			desc := gw.URL
 			if len(gw.Harnesses) > 0 {
@@ -1631,6 +1652,7 @@ func (m RuntimeModel) buildHarnessItems() []tui.ListItem {
 	}
 	slices.Sort(names)
 
+	hScope := grantScopeLabel(m.draft.EffectiveScope(), "harness")
 	items := make([]tui.ListItem, 0, len(names))
 	for _, name := range names {
 		badge := ""
@@ -1639,9 +1661,9 @@ func (m RuntimeModel) buildHarnessItems() []tui.ListItem {
 			badge = "current"
 		case eff:
 			if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
-				badge = "staged (fresh)"
+				badge = "staged (fresh)] [" + hScope
 			} else {
-				badge = "staged (transfer)"
+				badge = "staged (transfer)] [" + hScope
 			}
 		}
 		desc := ""
@@ -1794,7 +1816,7 @@ func (m RuntimeModel) buildTrustItems() []tui.ListItem {
 		badge := "UNTRUSTED"
 		switch {
 		case approved:
-			badge = "APPROVED (staged)"
+			badge = "APPROVED (staged)] [.aide.yaml"
 		case rev.Status == "trusted":
 			badge = "TRUSTED"
 		case rev.Status == "denied":
@@ -1840,11 +1862,13 @@ func (m RuntimeModel) buildEnvItems() []tui.ListItem {
 			Meta:  envItemMeta{name: k},
 		})
 	}
+	envScope := grantScopeLabel(m.draft.EffectiveScope(), "env")
+	secScope := grantScopeLabel(m.draft.EffectiveScope(), "secret")
 	for _, k := range slices.Sorted(maps.Keys(m.draft.ChangeSet.SessionEnv)) {
 		items = append(items, tui.ListItem{
 			ID:    "env:" + k,
 			Title: fmt.Sprintf("%s=%s", k, m.draft.ChangeSet.SessionEnv[k]),
-			Badge: "staged",
+			Badge: "staged] [" + envScope,
 			Meta:  envItemMeta{name: k, staged: true},
 		})
 	}
@@ -1881,7 +1905,7 @@ func (m RuntimeModel) buildEnvItems() []tui.ListItem {
 		items = append(items, tui.ListItem{
 			ID:    "ref:" + k,
 			Title: fmt.Sprintf("%s -> %s:%s", k, ref.Store, ref.Key),
-			Badge: "SOPS ref staged",
+			Badge: "SOPS ref staged] [" + secScope,
 			Meta:  envItemMeta{name: k, isRef: true, staged: true},
 		})
 	}
@@ -1892,7 +1916,7 @@ func (m RuntimeModel) buildEnvItems() []tui.ListItem {
 		isBase := slices.Contains(baseRefs, envName) && !slices.Contains(m.draft.ChangeSet.UnsetSecretRefs, envName)
 		badge := "SOPS"
 		if isStaged {
-			badge = "SOPS staged"
+			badge = "SOPS staged] [" + secScope
 		} else if isBase {
 			badge = "SOPS active"
 		}

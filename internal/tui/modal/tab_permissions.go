@@ -67,7 +67,7 @@ const (
 	permInputCreateCap
 )
 
-// PermissionsModel is the BubbleTea sub-model for Tab 1 (Permissions & Sandbox).
+// PermissionsModel is the BubbleTea sub-model for Tab 1 (Tools & Folders).
 type PermissionsModel struct {
 	draft    *DraftState
 	registry map[string]capability.Capability
@@ -101,9 +101,9 @@ func NewPermissionsModel(draft *DraftState, registry map[string]capability.Capab
 		registry = capability.Builtins()
 	}
 	scopeSel := tui.NewSelector(theme, "Scope", []tui.SelectorOption{
-		{Value: string(session.ScopeSession), Label: "Session", Hint: "this run only"},
-		{Value: string(session.ScopeProject), Label: ".aide.yaml", Hint: "project override"},
-		{Value: string(session.ScopeProfile), Label: "Profile", Hint: "global profile"},
+		{Value: string(session.ScopeSession), Label: "this session only"},
+		{Value: string(session.ScopeProject), Label: ".aide.yaml", Hint: "project"},
+		{Value: string(session.ScopeProfile), Label: "profile", Hint: "global"},
 	})
 	netPicker := tui.NewNetworkModePicker(theme)
 	if draft != nil {
@@ -339,7 +339,11 @@ func (m *PermissionsModel) syncPathTree() {
 	if w <= 0 {
 		w = 72
 	}
-	m.pathList.SetItems(buildPathTreeItems(m.buildPathEntries(), m.pathList.FilterValue(), w))
+	scopeLabel := ""
+	if m.draft != nil {
+		scopeLabel = grantScopeLabel(m.draft.EffectiveScope(), "path")
+	}
+	m.pathList.SetItems(buildPathTreeItems(m.buildPathEntries(), m.pathList.FilterValue(), w, scopeLabel))
 }
 
 // UpdateTab implements TabModel for polymorphic modal hosting.
@@ -1043,7 +1047,7 @@ func (m PermissionsModel) View(width, height int) string {
 	maxH := max(height, 4)
 
 	var lines []string
-	titleRendered := m.theme.SectionHeader.Render(tui.Truncate("Permissions & Sandbox", maxW))
+	titleRendered := m.theme.SectionHeader.Render(tui.Truncate("Tools & Folders", maxW))
 	scopeLine := m.scopeSel.View(maxW)
 	if zone.DefaultManager != nil && m.zonePrefix != "" && width >= 20 {
 		scopeLine = zone.Mark(m.zonePrefix+"scope-sel", scopeLine)
@@ -1128,7 +1132,11 @@ func (m PermissionsModel) View(width, height int) string {
 			fl.SetSize(maxW, listH)
 		}
 		if maxW != m.pathTreeWidth {
-			fl.SetItems(buildPathTreeItems(m.buildPathEntries(), fl.FilterValue(), maxW))
+			scopeLabel := ""
+			if m.draft != nil {
+				scopeLabel = grantScopeLabel(m.draft.EffectiveScope(), "path")
+			}
+			fl.SetItems(buildPathTreeItems(m.buildPathEntries(), fl.FilterValue(), maxW, scopeLabel))
 		}
 		lines = append(lines, fl.View())
 		if hasPathDetail {
@@ -1160,16 +1168,23 @@ func (m PermissionsModel) View(width, height int) string {
 	case permSecNetwork:
 		lines = append(lines, m.netPicker.View(maxW))
 		effMode := "outbound"
+		netStageTag := ""
+		netStagePrefix := ""
 		if m.draft != nil {
 			effMode = m.draft.EffectiveNetworkMode()
+			if m.draft.ChangeSet.NetworkMode != "" || m.draft.ChangeSet.UnrestrictedNetwork != nil {
+				netScope := grantScopeLabel(m.draft.EffectiveScope(), "network")
+				netStageTag = " [staged · " + netScope + "]"
+				netStagePrefix = "[staged · " + netScope + "] "
+			}
 		}
 		switch effMode {
 		case "unrestricted":
 			if inputView == "" && maxH >= 12 {
 				lines = append(lines, tui.RenderDivider(m.theme, maxW))
-				lines = append(lines, m.renderNetworkModeDesc("unrestricted", "All outbound and inbound ports are permitted in unrestricted mode.", "Switch to Outbound (filtered) to restrict traffic to specific ports, or Offline (none) to block external access.", maxW)...)
+				lines = append(lines, m.renderNetworkModeDesc("unrestricted", "All outbound and inbound ports are permitted in unrestricted mode.", netStagePrefix+"Switch to Outbound (filtered) to restrict traffic to specific ports, or Offline (none) to block external access.", maxW)...)
 			} else if inputView == "" {
-				lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate("All outbound and inbound ports are permitted in unrestricted mode.", maxW)))
+				lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate("All outbound and inbound ports are permitted in unrestricted mode."+netStageTag, maxW)))
 			}
 			if inputView == "" {
 				lines = append(lines, tui.RenderKeyHints(m.theme, "↑/↓:nav  space/m:mode  p:add port  ←/→:sec", maxW))
@@ -1177,9 +1192,9 @@ func (m PermissionsModel) View(width, height int) string {
 		case "none":
 			if inputView == "" && maxH >= 12 {
 				lines = append(lines, tui.RenderDivider(m.theme, maxW))
-				lines = append(lines, m.renderNetworkModeDesc("none", "All external network traffic is blocked in offline (none) mode.", "Localhost loopback remains available for local dev servers and tools.", maxW)...)
+				lines = append(lines, m.renderNetworkModeDesc("none", "All external network traffic is blocked in offline (none) mode.", netStagePrefix+"Localhost loopback remains available for local dev servers and tools.", maxW)...)
 			} else if inputView == "" {
-				lines = append(lines, m.theme.StatusWarn.Render(tui.Truncate("All external network traffic is blocked in offline (none) mode.", maxW)))
+				lines = append(lines, m.theme.StatusWarn.Render(tui.Truncate("All external network traffic is blocked in offline (none) mode."+netStageTag, maxW)))
 			}
 			if inputView == "" {
 				lines = append(lines, tui.RenderKeyHints(m.theme, "↑/↓:nav  space/m:mode  ←/→:sec", maxW))
@@ -1190,7 +1205,7 @@ func (m PermissionsModel) View(width, height int) string {
 				lines = append(lines, tui.RenderDivider(m.theme, maxW))
 				portReserve = 5
 			}
-			lines = append(lines, m.theme.Title.Render(tui.Truncate("Allowed Outbound Ports (p:add  d:remove)", maxW)))
+			lines = append(lines, m.theme.Title.Render(tui.Truncate("Allowed Outbound Ports (p:add  d:remove)"+netStageTag, maxW)))
 			fl := m.portList
 			fl.HideCursor = !m.netFocusPorts
 			fl.SetSize(maxW, max(listH-portReserve, 1))
@@ -1229,12 +1244,20 @@ func (m PermissionsModel) View(width, height int) string {
 func (m PermissionsModel) renderSelectedCapDetail(maxW int) []string {
 	var subDetail string
 	if sel, ok := m.capList.SelectedItem(); ok {
-		if capDef, found := m.registry[sel.ID]; found {
-			homeDir := ""
-			if m.draft != nil {
-				homeDir = m.draft.HomeDir
+		var insp *sessionctl.InspectResponse
+		homeDir := ""
+		if m.draft != nil {
+			insp = m.draft.Inspect
+			homeDir = m.draft.HomeDir
+		}
+		capDef, isCustom := resolveCapForRisk(sel.ID, m.registry, insp)
+		subDetail = formatCapGrantsSummary(capDef, homeDir)
+		if capability.IsHighAccess(capDef, isCustom) {
+			if subDetail != "" {
+				subDetail += "  •  [High Access]"
+			} else {
+				subDetail = "[High Access] Grants elevated access"
 			}
-			subDetail = formatCapGrantsSummary(capDef, homeDir)
 		}
 	}
 	return m.renderSelectedItemDetail(m.capList, func(id string) string {
@@ -1477,26 +1500,43 @@ func (m PermissionsModel) buildCapItems() []tui.ListItem {
 		return strings.Compare(a, b)
 	})
 
+	scope := m.draft.EffectiveScope()
+	capScopeLabel := grantScopeLabel(scope, "cap")
 	items := make([]tui.ListItem, 0, len(names))
 	for _, name := range names {
-		def := m.registry[name]
+		def, isCustom := resolveCapForRisk(name, m.registry, m.draft.Inspect)
 		desc := descMap[name]
 		if desc == "" {
 			desc = def.Description
+		} else if def.Description == "" {
+			def.Description = desc
 		}
 		active := m.draft.IsCapabilityEffective(name)
-		if strings.HasPrefix(desc, "Retired:") && !active && !suggestedMap[name] {
+		if def.IsRetired() && !active && !suggestedMap[name] {
 			continue
 		}
-		badge := sourceMap[name]
-		if slices.Contains(m.draft.ChangeSet.WithCaps, name) || slices.Contains(m.draft.ChangeSet.WithoutCaps, name) {
-			badge = "staged"
+		isStaged := slices.Contains(m.draft.ChangeSet.WithCaps, name) || slices.Contains(m.draft.ChangeSet.WithoutCaps, name)
+		stagedVars := m.draft.ChangeSet.Variants[name]
+		var pills []string
+		if capability.IsHighAccess(def, isCustom) {
+			pills = append(pills, "High Access")
 		}
-		if vars := m.draft.ChangeSet.Variants[name]; len(vars) > 0 {
-			badge = joinBadge(badge, "var:"+strings.Join(vars, ","))
+		if isStaged {
+			pills = append(pills, "staged")
+		} else if src := sourceMap[name]; src != "" {
+			pills = append(pills, src)
+		}
+		if len(stagedVars) > 0 {
+			pills = append(pills, "var:"+strings.Join(stagedVars, ","))
 		} else if len(varMap[name]) > 0 {
-			badge = joinBadge(badge, "var:"+strings.Join(varMap[name], ","))
+			pills = append(pills, "var:"+strings.Join(varMap[name], ","))
 		}
+		if isStaged {
+			pills = append(pills, capScopeLabel)
+		} else if len(stagedVars) > 0 {
+			pills = append(pills, grantScopeLabel(scope, "variants"))
+		}
+		badge := strings.Join(pills, "] [")
 		items = append(items, tui.ListItem{
 			ID:          name,
 			Title:       name,
@@ -1534,10 +1574,11 @@ func (m PermissionsModel) buildPathEntries() []pathEntry {
 		return nil
 	}
 	var entries []pathEntry
+	pathScope := grantScopeLabel(m.draft.EffectiveScope(), "path")
 	add := func(kind PathKind, tag, p string, staged, locked bool) {
 		badge := tag
 		if staged {
-			badge += " staged"
+			badge += " staged] [" + pathScope
 		}
 		if locked {
 			badge += " never_allow"
@@ -1615,13 +1656,14 @@ func (m PermissionsModel) buildGuardItems() []tui.ListItem {
 	})
 
 	items := make([]tui.ListItem, 0, len(list))
+	guardScope := grantScopeLabel(m.draft.EffectiveScope(), "guard")
 	for _, gs := range list {
 		eff := m.draft.IsGuardEffective(gs.Name)
 		badge := gs.Type
 		if gs.Type == "always" {
 			badge = "always, locked"
 		} else if slices.Contains(m.draft.ChangeSet.Unguard, gs.Name) || slices.Contains(m.draft.ChangeSet.Reguard, gs.Name) {
-			badge += " staged"
+			badge += " staged] [" + guardScope
 		}
 		desc := ""
 		if g, ok := guards.GuardByName(gs.Name); ok {
@@ -1674,11 +1716,12 @@ func (m PermissionsModel) buildPortItems() []tui.ListItem {
 			Meta:  portItemMeta{port: p, staged: false},
 		})
 	}
+	portScope := grantScopeLabel(m.draft.EffectiveScope(), "port")
 	for _, p := range m.draft.ChangeSet.AllowPorts {
 		items = append(items, tui.ListItem{
 			ID:    strconv.Itoa(p),
 			Title: strconv.Itoa(p),
-			Badge: "staged",
+			Badge: "staged] [" + portScope,
 			Meta:  portItemMeta{port: p, staged: true},
 		})
 	}

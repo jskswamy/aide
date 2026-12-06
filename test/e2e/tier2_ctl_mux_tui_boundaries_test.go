@@ -1002,7 +1002,7 @@ func TestTier2_F27_EPERMPushedPast60LineScrollbackNotFlagged(t *testing.T) {
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
-		return strings.Contains(plain, "permissions") || strings.Contains(plain, "sandbox")
+		return strings.Contains(plain, "tools & folders") || strings.Contains(plain, "scope:")
 	}) {
 		t.Fatalf("modal did not render:\n%s", stripANSI(sess.Snapshot()))
 	}
@@ -1415,7 +1415,9 @@ default_credentials: [work_tok]
 	}
 	waitForCtlMeta(t, env, sess.cmd.Process.Pid, 5*time.Second)
 
-	// Delete age key file so pre-restart SOPS decryption fails.
+	// Rotate secret ciphertext on disk so sessionSecretCache misses before deleting age key file.
+	_ = os.Remove(filepath.Join(env.configDir(), "secrets", "work.enc.yaml"))
+	seedSopsStore(t, env, "work", "tok", secretVal+"-rotated")
 	_ = os.Remove(env.ExtraEnv["SOPS_AGE_KEY_FILE"])
 
 	key := mustReadBridgeKey(t, env)
@@ -1961,7 +1963,7 @@ func TestTier2_F32_NoColorStripsANSISGRColorsInModal(t *testing.T) {
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
-		return strings.Contains(plain, "permissions") || strings.Contains(plain, "sandbox") ||
+		return strings.Contains(plain, "tools & folders") || strings.Contains(plain, "scope:") ||
 			strings.Contains(plain, "staged") || strings.Contains(plain, "runtime")
 	}) {
 		t.Fatalf("modal content did not render under NO_COLOR=1:\n%s", stripANSI(sess.Snapshot()))
@@ -2106,9 +2108,22 @@ func TestTier2_F33_AideConfigWithoutConfigAutoSelectsOnboarding(t *testing.T) {
 	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "config")
 	if !waitForCondition(10*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return strings.Contains(plain, "onboard") || strings.Contains(plain, "init") || strings.Contains(plain, "age")
+		return strings.Contains(plain, "first-run setup")
 	}) {
-		t.Fatalf("aide config with no config.yaml did not auto-select Onboarding:\n%s", stripANSI(sess.Snapshot()))
+		t.Fatalf("aide config with no config.yaml did not open First-Run Setup modal:\n%s", stripANSI(sess.Snapshot()))
+	}
+	// Close First-Run Setup modal (Esc), wait for Overview canvas, then quit on 'q'.
+	escOff := sess.SnapshotLen()
+	_ = sess.WriteBytes([]byte{0x1B})
+	if !waitForCondition(5*time.Second, func() bool {
+		snap := sess.Snapshot()
+		if len(snap) <= escOff {
+			return false
+		}
+		plain := strings.ToLower(stripANSI(snap[escOff:]))
+		return strings.Contains(plain, "j/k:row") && strings.Contains(plain, "enter:open section")
+	}) {
+		t.Fatalf("Esc did not dismiss First-Run Setup to SPA:\n%s", stripANSI(sess.Snapshot()))
 	}
 	_ = sess.WriteBytes([]byte("q"))
 	code, err := sess.WaitExit(10 * time.Second)

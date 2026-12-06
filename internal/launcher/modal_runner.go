@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
@@ -24,6 +26,7 @@ import (
 	"github.com/jskswamy/aide/internal/sessionhost"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/modal"
 )
 
@@ -48,15 +51,25 @@ func (r *launcherModalRunner) Run(ctx context.Context, req sessionhost.ModalRequ
 }
 
 func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost.ModalRequest, action sessionhost.HotkeyAction) (sessionhost.ModalResult, error) {
+	baselineSnap := snapshotModalDiskConfig(r.launcher.configDir())
+	var configChanged atomic.Bool
+
 	openDashboard := func(dctx context.Context) error {
 		dashReq := req
 		if bridged := tui.BridgedInputFromContext(dctx); bridged != nil {
 			dashReq.Input = bridged
 		}
+		var err error
 		if r.launcher.DashboardRunner != nil {
-			return r.launcher.DashboardRunner(dctx, dashReq)
+			err = r.launcher.DashboardRunner(dctx, dashReq)
+		} else {
+			err = r.runDefaultDashboard(dctx, dashReq)
 		}
-		return r.runDefaultDashboard(dctx, dashReq)
+		if err == nil {
+			afterSnap := snapshotModalDiskConfig(r.launcher.configDir())
+			configChanged.Store(!maps.Equal(baselineSnap, afterSnap))
+		}
+		return err
 	}
 
 	if action == sessionhost.HotkeyConfig {
@@ -115,37 +128,7 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 		ValidateRestart: req.ValidateRestart,
 		OpenDashboard:   openDashboard,
 		ReloadState: func(_ context.Context) (map[string]capability.Capability, *sessionctl.InspectResponse) {
-			cfg, err := config.Load(r.launcher.configDir(), r.cwd)
-			if err != nil || cfg == nil {
-				return nil, nil
-			}
-			reg := capability.MergedRegistry(capability.FromConfigDefs(cfg.Capabilities))
-			if req.Inspect == nil {
-				return reg, nil
-			}
-			inspCopy := *req.Inspect
-			inspCopy.Available.Capabilities = buildCapabilitySummaries(reg)
-			profileName := req.SessionState.Profile
-			if profileName == "" {
-				profileName = cfg.DefaultContext
-			}
-			if ctxCfg, ok := cfg.Contexts[profileName]; ok {
-				gwMap := make(map[string]sessionctl.GatewaySummary, len(req.Inspect.Available.Gateways))
-				for _, gw := range req.Inspect.Available.Gateways {
-					gwMap[gw.Name] = gw
-				}
-				for _, gw := range buildGatewaySummaries(ctxCfg, req.SessionState.Gateway) {
-					gwMap[gw.Name] = gw
-				}
-				merged := make([]sessionctl.GatewaySummary, 0, len(gwMap))
-				for _, name := range slices.Sorted(maps.Keys(gwMap)) {
-					merged = append(merged, gwMap[name])
-				}
-				inspCopy.Available.Gateways = merged
-			} else {
-				inspCopy.Available.Gateways = slices.Clone(req.Inspect.Available.Gateways)
-			}
-			return reg, &inspCopy
+			return r.reloadState(req)
 		},
 	}
 
@@ -163,6 +146,7 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 		Output:             req.Output,
 		ResizeCh:           req.ResizeCh,
 		CapabilityRegistry: reg,
+		ConfigChanged:      configChanged.Load,
 		Deps:               deps,
 		ValidateApply: func(vctx context.Context, draft *modal.DraftState) error {
 			if draft == nil {
@@ -221,6 +205,29 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 		out.Outcome = sessionhost.ModalOutcomeClose
 	}
 	return out, nil
+}
+
+func (r *launcherModalRunner) reloadState(req sessionhost.ModalRequest) (map[string]capability.Capability, *sessionctl.InspectResponse) {
+	cfg, err := config.Load(r.launcher.configDir(), r.cwd)
+	if err != nil || cfg == nil {
+		return nil, nil
+	}
+	reg := capability.MergedRegistry(capability.FromConfigDefs(cfg.Capabilities))
+	if req.Inspect == nil {
+		return reg, nil
+	}
+	inspCopy := *req.Inspect
+	inspCopy.Available.Capabilities = buildCapabilitySummaries(reg)
+	profileName := req.SessionState.Profile
+	if profileName == "" {
+		profileName = cfg.DefaultContext
+	}
+	if ctxCfg, ok := cfg.Contexts[profileName]; ok {
+		inspCopy.Available.Gateways = buildGatewaySummaries(ctxCfg, req.SessionState.Gateway)
+	} else {
+		inspCopy.Available.Gateways = nil
+	}
+	return reg, &inspCopy
 }
 
 func modalTargetForAction(action sessionhost.HotkeyAction) (tab, section string) {
@@ -565,6 +572,27 @@ func (r *launcherModalRunner) createCustomCapability(home, runtimeDir string, sp
 		return capability.Capability{}, err
 	}
 	return capability.FromConfigDefs(cfg.Capabilities)[name], nil
+}
+
+func snapshotModalDiskConfig(configDir string) map[string][32]byte {
+	out := dashboard.SnapshotConfigFingerprints(configDir)
+	if configDir == "" {
+		return out
+	}
+	matches, err := filepath.Glob(filepath.Join(configDir, "secrets", "*.enc.yaml"))
+	if err != nil {
+		return out
+	}
+	for _, p := range matches {
+		data, rerr := os.ReadFile(p) // #nosec G304 -- configDir is trusted aide config root
+		if rerr != nil {
+			continue
+		}
+		if rel, rerr := filepath.Rel(configDir, p); rerr == nil {
+			out[filepath.ToSlash(rel)] = sha256.Sum256(data)
+		}
+	}
+	return out
 }
 
 func diagCacheDirFor(homeDir string) string {

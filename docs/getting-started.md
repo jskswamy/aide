@@ -43,14 +43,14 @@ into Codex's separate `--sandbox` option. Pass native Codex options after
 
 ## First-Time Setup
 
-Run `aide config` (or `aide init --ui`) to launch the 5-area Standalone Configuration and Onboarding Dashboard. It handles age/YubiKey setup, default agent and gateway presets, profile match rules, capabilities and sandbox settings, provisioning sync and `aide doctor`, and `ccusage` spend reporting.
+Run `aide config` (or `aide init --ui`, or `aide setup` in an interactive terminal) to launch the 9-route SPA Configuration Dashboard and 3-step First-Run Setup modal. It handles agent selection, age/YubiKey setup and initial API key encryption, profile match rules, tools & integrations, folder/environment isolation rules, global Always Blocked ceilings and isolation presets, health & sync checks, and `ccusage` spend reporting using mux-safe single-key shortcuts (`p`, `:`, `w`, `Tab`/`h`/`l`, `j`/`k`, `[`/`]`, `a`/`x`/`d`, `Esc`, and `b` for the narrow `<88`-column drawer).
 
-To attach a folder or create a profile without the dashboard, use `aide profile bind` and `aide profile create` (see below). During an interactive agent session, press `Ctrl+B m` (configurable via `preferences.prefix` / `preferences.bindings`) or `Ctrl+]` (`preferences.tui_key`) to open the Mid-Session Modal, or use `aide --resume` to resume a previous session.
+In non-interactive scripts, `aide setup` prints the legacy deprecation hint pointing to `aide profile bind` and `aide profile create` (see [CLI Reference](cli-reference.md#aide-setup)). During an interactive agent session, press `Ctrl+B m` (configurable via `preferences.prefix` / `preferences.bindings`) or `Ctrl+]` (`preferences.tui_key`) to open the Mid-Session Quick Menu (or press `O` inside it to open full settings), or use `aide --resume` to resume a previous session.
 
 ```
 $ cd ~/work/myproject
-$ aide config            # interactive 5-area configuration dashboard
-$ aide init --ui         # open directly on the onboarding wizard
+$ aide config            # 9-route SPA configuration dashboard
+$ aide init --ui         # open directly on the 3-step First-Run Setup modal
 ```
 
 ## Using Capabilities

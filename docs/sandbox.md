@@ -114,15 +114,33 @@ sandbox:
   unguard: [dev-credentials]          # disable default guards
 ```
 
-### Guard configuration fields
+### Policy and guard configuration fields
 
 | Field | Purpose |
 |-------|---------|
+| `writable`, `writable_extra` | Read+write directories/files (supports trailing `/**` subtree rules) |
+| `readable`, `readable_extra` | Read-only directories/files (supports trailing `/**` subtree rules) |
+| `denied`, `denied_extra` | Explicit path denies (overrides allow rules within Tier 2; supports `/**`) |
+| `env_allow` | Permit matching host environment variables (`NAME` or `PREFIX_*`; cannot override pinned or `never_allow_env` keys) |
+| `env_deny` | Strip matching inherited host environment variables (`NAME` or `PREFIX_*`) |
+| `clean_env` | Inherit only minimal base env plus aide-injected, explicit `env:`, credential bindings, and permitted `env_allow` keys |
+| `network` | `outbound` (default), `none`, or `unrestricted`, with optional `allow_ports` / `deny_ports` |
+| `allow_subprocess` | Permit spawning child processes (enabled by default; sets Seatbelt `process-exec` / Linux seccomp rules) |
 | `guards` | Override: use ONLY these guards (plus always guards) |
 | `guards_extra` | Extend: add guards to the default set |
-| `unguard` | Disable: remove guards from the active set |
-| `denied` | Explicit path denies (for one-off paths) |
-| `denied_extra` | Extend explicit denies without replacing defaults |
+| `unguard` | Disable: remove guards from the active set (`default` and `opt-in` only) |
+
+**Three-tier precedence and `.aide.yaml` constraints**
+
+When resolving filesystem and environment policies across launches and hot restarts:
+
+1. **Tier 1 (hard ceilings):** `never_allow`, `never_allow_env` (`NAME` / `PREFIX_*`), non-unguardable `aide-control`, `envscrub` pinned provider secrets/redirects/`OSC7577_TOKEN`, and top-level `scrub_env:` always block.
+2. **Tier 2 (profile / preset / project policy):** Profile or named-preset `denied`/`denied_extra`, `env_deny` (`NAME` / `PREFIX_*`), `clean_env`, explicit `network`, and active guards override lower-tier grants. Within a tier, Deny beats Allow. In trusted `.aide.yaml` files, `env_deny` merges additively (union), `clean_env: true` cannot be downgraded back to `false`, and `sandbox.env_allow` cannot admit pinned, cloud, or multiplexer credentials.
+3. **Tier 3 (capabilities):** Active capabilities add path grants and `env_allow` entries subject to Tier 1 and Tier 2 denials. Explicit profile `env:` and `credentials:`/`gateways:` bindings remain exempt from `env_deny` and `clean_env`, while Tier 1 (`never_allow_env`) still strips them.
+
+**Trailing `/**` subtree paths (`PREFIX_*` vs `/**`)**
+
+Folder rules accept exact paths, single-segment globs, and trailing `/**` recursive subtrees (mid-path `**` is rejected by validation). On macOS, Seatbelt expands directory rules with `seatbelt.ResolveNearest` so uncreated target subtrees still enforce on creation. On Linux, Landlock only attaches inode rules to existing targets and emits non-fatal startup warnings when skipping uncreated paths (`sandbox.paths-missing`) or when a deny sits beneath a writable grant (`aide sandbox test` marks those entries `# not enforced`).
 
 **Template variables**
 
@@ -170,6 +188,8 @@ sandbox: strict
 ```
 
 aide loads the `strict` sandbox profile (defined under `sandboxes:` in `~/.config/aide/sandbox.yaml`) and applies it to the `secure` aide profile.
+
+In `aide config`, shared named isolation presets live globally under **`Isolation Presets`** (`ALL PROFILES`), global blocks live under **`Always Blocked`** (`never_allow` + `never_allow_env`), and per-profile posture (`Standard | preset:<name> | Custom | Disabled`) plus `[Folders] [Environment] [Protections]` rules live under **`Access & Isolation`** (`PROFILE`). Editing a preset-backed profile prompts to detach/fork cleanly to `Custom`, `Access & Isolation` uses key-only env (`HostEnvKeySource`) and bounded path autocomplete, and all edits commit via `w` (Review & Save modal with pinned privilege-widening and secret-key warnings). Mid-session in the Quick Menu (`Tools & Folders`), elevated tools carry `[High Access]` risk badges and pin a **Security Notice** warning before restarting.
 
 ## Yolo Mode and Sandbox
 

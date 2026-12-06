@@ -223,7 +223,7 @@ value stays out of version-controlled config.
 
 ## CLI commands
 
-Four commands drive the workflow (also available interactively in `aide config provision` — Provisioning & Doctor, which combines `aide sync` plan/apply with `aide doctor [--fix]`):
+Four commands drive the workflow (also available interactively in `aide config health` under the **Health & Sync** route, which combines `aide sync` plan/apply with `aide doctor [--fix]` and `Preferences & Mux`):
 
 ### `aide sync`
 

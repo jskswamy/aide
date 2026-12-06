@@ -12,24 +12,19 @@ fresh sandbox with the conversation resumed.
 To run the agent directly, without the session host, pass
 `--no-session-host`.
 
-## The in-session modal
+## The in-session Quick Menu
 
-Press `Ctrl+B` then `m`, or `Ctrl+]`, while the agent is running. A modal
+Press `Ctrl+B` then `m`, or `Ctrl+]`, while the agent is running. A Quick Menu
 opens over the dimmed terminal. Press `1` to `4` to switch tabs and `Esc` to
 close it.
 
-- **Permissions** has four sections: capabilities, paths, guards and
-  network. A scope selector says where a change is saved: this session, the
-  project's `.aide.yaml`, or the profile.
-- **Runtime** shows the gateway, the agent, the trust state of `.aide.yaml`
-  and the environment for the session, and lets you switch gateway or agent.
-- **Usage** shows spend for the profile and the effective policy and
-  environment. Press `d` to write a redacted diagnostics report without
-  restarting.
-- **Sessions** lists the aide sessions running on this machine. It is
+- **`Tools & Folders`** has four sections: capabilities (with red `[High Access]` risk badges on elevated built-in and custom tools), paths, guards and network. A scope selector labels every staged grant explicitly: `this session only`, `.aide.yaml`, or `profile`.
+- **`Agent & Provider`** shows the gateway, the agent (`Harness`), the trust state of `.aide.yaml` and the environment/SOPS refs for the session, and lets you switch gateway or agent (with explicit `this session only` / `profile` / `.aide.yaml` labels).
+- **`Usage`** shows spend for the profile (`All Profiles` toggle included) and the effective policy and environment (`D` toggles Diagnostics). Press `d` to write a redacted diagnostics report without restarting.
+- **`Sessions`** lists the aide sessions running on this machine. It is
   read-only; press `r` to refresh.
 
-`Ctrl+O` opens the full `aide config` dashboard from the modal.
+Press uppercase `O` (when not typing in an input or confirming) to open the full 9-route `aide config` SPA directly from the Quick Menu. When returning from `O` after saving changes on disk, the Quick Menu surfaces a `"Config updated"` restart banner and `[ A: Restart ]` action so you can apply disk edits immediately even with zero session-staged changes.
 
 Pressing `Ctrl+B` twice sends one `Ctrl+B` to the agent. All of these keys
 can be changed or turned off; see
@@ -37,18 +32,20 @@ can be changed or turned off; see
 
 ## Change permissions and restart
 
-1. Open the modal. When the agent has just been denied a path, aide has
+1. Open the Quick Menu. When the agent has just been denied a path, aide has
    already found it in the terminal output and offers the matching
    capability or path grant. Press `Tab` to stage it.
-2. Or select what you need on the Permissions tab: a capability, a path, a
-   guard, the network mode.
-3. Confirm. aide shows what will change. Press `y` or `Enter` to confirm,
-   `s` to change the scope, `n` or `Esc` to go back.
+2. Or select what you need on `Tools & Folders`: a capability, a path, a
+   guard, the network mode (or press `A` to jump straight to confirmation).
+3. Confirm. aide shows the scoped diff, any **Security Notice** banner for
+   staged `[High Access]` capabilities, and the resume command. Press `y` or
+   `Enter` to confirm, `s` to change the scope, `n` or `Esc` to go back. If a
+   secret store requires a hardware YubiKey PIN or touch during validation, an
+   inline prompt appears inside the modal without breaking the timeout.
 4. aide checks the new policy and config, then restarts the agent in a fresh
    sandbox and resumes the conversation.
 
-Switching to another agent on the Runtime tab starts a fresh conversation,
-because a conversation belongs to the agent that held it.
+Switching to another agent on `Agent & Provider` starts a transferred or fresh conversation according to `preferences.harness_switch` (`transfer` by default, toggleable per switch with `t`).
 
 What each capability grants is in [Capabilities](capabilities.md); guards and
 network modes are in [Sandbox](sandbox.md).

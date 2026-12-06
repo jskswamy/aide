@@ -478,12 +478,10 @@ above grants only the specific dev/staging files: a narrow grant doesn't need
 never_allow_env:
   - VAULT_ROOT_TOKEN
   - PRODUCTION_DB_PASSWORD
+  - PROD_SECRET_*
 ```
 
-These environment variables are stripped even if a capability lists them in
-`env_allow`. If the `vault` capability includes `VAULT_TOKEN` in its env_allow
-list but you've added `VAULT_TOKEN` to `never_allow_env`, the variable will not
-pass through.
+Entries accept exact variable names or single-trailing `PREFIX_*` wildcards (`envscrub.MatchEnvPattern`; a bare `*` is rejected). These variables are stripped at **Tier 1** (the hard ceiling), even if a capability lists them in `env_allow` or the profile sets them explicitly. If the `vault` capability includes `VAULT_TOKEN` in its `env_allow` list but you add `VAULT_TOKEN` to `never_allow_env`, the variable does not pass through.
 
 ### CLI management
 
@@ -567,6 +565,18 @@ All capability management lives under `aide cap`.
 | `aide cap suggest-for-path <path>` | Map a path to the capability that would grant access (used by sandbox error interception) |
 | `aide cap variants` | List every capability/variant pair |
 | `aide cap consent list` / `revoke <capability>` | Show or forget recorded variant consents for a project |
+
+### Interactive SPA (`aide config`) & Quick Menu Risk Badges
+
+In `aide config`, profile-scoped tool toggles and global security ceilings live in separate sidebar groups:
+
+- **`Tools & Integrations`** (under `PROFILE (<active>)`): Search and toggle built-in or custom capabilities for the active profile, switch categories with `[` / `]`, or add `+ New Custom` tool bundles.
+- **`Always Blocked`** (under `ALL PROFILES`): Manage global `never_allow` folder rules and `never_allow_env` variable/prefix rules enforced across every profile.
+- **`Isolation Presets`** (under `ALL PROFILES`): Edit reusable named `sandboxes:` shared across profiles.
+
+All SPA mutations accumulate in the unified session draft (`configStage`) and commit together via `w` (Review & Save modal with pinned privilege-widening warnings).
+
+Mid-session in the Quick Menu (`Ctrl+]` or `Ctrl+B m`, tab **`Tools & Folders`**), elevated-risk tools carry a red `[High Access]` risk badge via `capability.IsHighAccess(c, isCustom)` (triggered for built-in high-risk tools `aws`, `gcp`, `azure`, `docker`, `k8s`, `ssh`, `vault`, `gpg`, and `network`, `network: unrestricted`, or custom capabilities extending/combining them or declaring `writable` paths outside project and cache directories). Staging a high-access tool pins a **Security Notice** banner on confirmation before restarting.
 
 ## Banner
 

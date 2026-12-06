@@ -150,12 +150,12 @@ a full-screen 4-view BubbleTea TUI served immediately from cache with an
 
 Running `aide` sessions (`sessionhost`) periodically refresh cached snapshots in
 the background (default every `5m`, configurable via `usage.refresh_interval`).
-If the cache is cold or stale when you open the TUI (or `aide config` Usage tab
-or the `Ctrl+]` modal Usage tab, which embeds the same 4-view dashboard with a
-`D`-toggled `Diagnostics` sub-mode for Effective Policy, Env Inspector, and
-zero-restart `d:diagnose`), aide serves any cached data immediately and
-spawns a detached one-shot refresher under a single `refresh.lock`, auto-reloading
-the view as soon as the fresh snapshot lands.
+If the cache is cold or stale when you open the TUI (or `aide config usage`
+in the SPA or the `Ctrl+]` Quick Menu `Usage` tab, which embeds the same 4-view
+dashboard with a `D`-toggled `Diagnostics` sub-mode for Effective Policy, Env
+Inspector, and zero-restart `d:diagnose`), aide serves any cached data
+immediately and spawns a detached one-shot refresher under a single
+`refresh.lock`, auto-reloading the view as soon as the fresh snapshot lands.
 
 When stdout or stdin is **not** a TTY (piped/scripted), `--raw` is given, or
 explicit `ccusage` arguments are passed, `aide usage` falls back directly to
@@ -617,9 +617,8 @@ primary agent. Optionally sets up a secrets file. With `--force`, backs up all
 existing split config YAML files (`config.yaml`, `sandbox.yaml`,
 `provisioning.yaml`, `profiles/*.yaml`) to
 `$XDG_STATE_HOME/aide/backups/<UTC-timestamp>/` (leaving `secrets/` untouched)
-after prompts complete and before overwriting. With `--ui`, opens the
-interactive onboarding wizard in the Standalone Configuration Dashboard
-(requires a TTY on stdin and stdout).
+after prompts complete and before overwriting. With `--ui`, opens the 9-route SPA Dashboard directly on the 3-step **First-Run Setup**
+modal (requires a TTY on stdin and stdout).
 
 | Flag | Description |
 |------|-------------|
@@ -1139,8 +1138,11 @@ aide secrets create personal --age-key age1...
 aide secrets edit <name>
 ```
 
-Opens the secrets file in your editor (decrypts to a temp file, re-encrypts on
-save). Shows added and removed keys after editing.
+Opens the secrets file in your editor using a single-pass `EditSession`: decrypts
+once (routing any hardware YubiKey PIN/touch prompts through the in-TUI
+`yubikey.Modal` on interactive terminals), exits alt-screen cleanly for `$EDITOR`,
+and re-encrypts on exit if normalized values changed. Shows added and removed
+keys after editing.
 
 ```
 aide secrets edit personal
@@ -1176,7 +1178,9 @@ aide secrets list
 aide secrets rotate <name> [--add-key key] [--remove-key key]
 ```
 
-Rotates age recipients for a secrets file. At least one of `--add-key` or
+Rotates age recipients (supporting native `age1...` and plugin recipients such as
+`age1yubikey1...`, routing hardware prompts into the in-TUI YubiKey modal on
+interactive non-JSON TTY runs) for a secrets file. At least one of `--add-key` or
 `--remove-key` is required.
 
 | Flag | Description |
@@ -1736,14 +1740,14 @@ block agent startup.
 aide config [section] [--section <name>] [--tab <name>] [--area <name>] [--profile <name>]
 ```
 
-With no subcommand, opens the full-screen 5-area Standalone Configuration and
-Onboarding Dashboard (also reachable mid-session via `<prefix> u` — default
-`Ctrl+B u` — or `Ctrl+O` inside the modal). Requires a real interactive TTY on
+With no subcommand, opens the full-screen 9-route SPA Configuration and
+First-Run Setup Dashboard (also reachable mid-session via `<prefix> u` - default
+`Ctrl+B u` - or uppercase `O` inside the Quick Menu). Requires a real interactive TTY on
 both stdin and stdout; exits `1` in non-TTY runs.
 
 | Section / Flag | Description |
 |----------------|-------------|
-| `[section]` | Optional positional section: `home`/`auto` (default), `onboarding` (`1`/`onboard`/`init`/`secrets`/`vault`), `profiles` (`2`/`profile`/`agents`/`gateways`/`gateway`), `capabilities` (`3`/`cap`/`caps`/`sandbox`), `provision` (`4`/`provisioning`/`sync`/`doctor`/`health`/`keys`/`mux`/`preferences`), `usage` (`5`/`spend`) |
+| `[section]` | Optional positional section: `overview` (`home`/`auto`, default), `setup` (`onboarding`/`onboard`/`init`/`1`), `general` (`profiles`/`profile`/`agents`/`2`), `tools` (`capabilities`/`cap`/`caps`/`3`), `providers` (`gateways`/`gateway`/`secrets`/`vault`), `access` (`sandbox`/`isolation`), `blocked` (`never-allow`), `presets` (`sandboxes`), `health` (`provision`/`provisioning`/`sync`/`doctor`/`keys`/`mux`/`preferences`/`4`), `usage` (`5`/`spend`/`cost`) |
 | `--section <name>` | Initial section (equivalent to positional `[section]`) |
 | `--tab <name>` | Alias for `--section` |
 | `--area <name>` | Alias for `--section` |
@@ -1751,11 +1755,15 @@ both stdin and stdout; exits `1` in non-TTY runs.
 
 ```
 aide config
-aide config profiles --profile work
+aide config general --profile work
 aide config --tab usage
-aide config capabilities
-aide config onboarding
-aide config provision
+aide config tools
+aide config access
+aide config blocked
+aide config presets
+aide config providers
+aide config health
+aide config setup
 ```
 
 ### aide config show

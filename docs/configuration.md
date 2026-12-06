@@ -232,8 +232,8 @@ capabilities:
 ```
 
 - `sandboxes:` (map) - Named sandbox profiles referenced from profiles (`sandbox: <name>`).
-- `never_allow:` (list) - Paths that no capability can ever access. These are enforced globally regardless of which capabilities are active.
-- `never_allow_env:` (list) - Environment variables always stripped from the agent process, even if a capability would otherwise permit them.
+- `never_allow:` (list) - Paths (exact or trailing `/**` subtree patterns) that no capability can ever access. These are enforced globally regardless of which capabilities are active.
+- `never_allow_env:` (list) - Environment variables (exact names or trailing `PREFIX_*` wildcards) always stripped from the agent process at Tier 1, even if a capability or profile `env:` sets them.
 - `scrub_env:` (list) - Extra variable names added to the credential scrub registry (see [Credential-clean environment](#credential-clean-environment)). An entry ending in `*` matches a prefix (`CORP_LLM_*`).
 - `custom_guards:` and `guard_types:` (advanced) - Deny the agent your own paths. Each custom guard lists `paths` (`~/` expands to home; globs such as `~/.ssh/prod_*` expand at launch), an optional `description`, `allowed` paths exempted from `paths` (for example, exempting `~/.ssh/prod_bastion.pub` from `~/.ssh/prod_*`; does not carve out a file inside a directory listed directly in `paths`), and `env_override` (a variable whose value replaces a single path). Its `type` is `default` (on unless unguarded; the default when omitted), `opt-in` (on only when named in `guards:` or `guards_extra:`), or a name from `guard_types:`, whose `behavior` is `default` or `opt-in`. Names must not clash with built-in guards, and `always` is reserved for them. `aide sandbox guards` lists custom guards next to the built-in ones. On Linux (Landlock), a guarded path inside a read-only grant such as `~/.ssh` is blocked, but one inside a writable grant such as the project directory is not; see [never_allow](capabilities.md#never_allow-the-hard-ceiling).
 
@@ -847,15 +847,23 @@ hooks:
 ```
 - `capabilities:` (list) - Capability names to activate for this profile (e.g. `[docker, k8s]`). See [Capabilities](capabilities.md) for details.
 - `yolo:` (bool, optional): skip agent permission checks for this profile. The agent-specific flag is injected automatically (e.g. `--dangerously-skip-permissions` for Claude). The OS sandbox remains active.
-- `sandbox:`: accepts `false` (disable), a string profile name (e.g. `strict`), or an inline policy mapping:
+- `sandbox:`: accepts `false` (disable), a string preset name (e.g. `strict`), or an inline policy mapping (`writable`/`readable`/`denied` and `_extra` equivalents supporting trailing `/**` subtree paths, `env_allow`/`env_deny` with `PREFIX_*` wildcards, `clean_env`, `network`, `allow_subprocess`, `guards`/`guards_extra`/`unguard`):
 
 ```yaml
 sandbox:
-  writable:
+  writable_extra:
     - "{{ .project_root }}"
+    - "~/workspace/shared/**"
+  env_allow:
+    - CUSTOM_SDK_*
+  env_deny:
+    - PROD_DB_*
   network: outbound
   allow_subprocess: true
+  clean_env: true
 ```
+
+See [Sandbox](sandbox.md) for the three-tier precedence model, `PREFIX_*` env matching, `/**` subtree behavior across macOS and Linux, and `.aide.yaml` monotonic constraints.
 
 ---
 
@@ -870,17 +878,17 @@ The top-level `preferences:` block controls the startup display and mid-session 
 - `prompt_gateway:` (bool, default `false`). Include the active harness's gateway choice (`⇄<gw>`, `⇄login`, or `⇄?` when unset; omitted on harnesses without gateway support) in `aide prompt`. Computed passively from config and repository preferences without decrypting secret stores or writing to disk.
 - `prefix:` (string, default `"ctrl+b"`). Leader prefix key for mid-session actions during interactive `sessionhost` launches. Accepts `ctrl+<key>` (matching `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$`) or `"none"` / `""` to disable prefix mode. Pressing the prefix twice in a row passes a single literal prefix key through to the child agent (for example, `Ctrl+B Ctrl+B` forwards `Ctrl+B`).
 - `bindings:` (map). Maps mid-session actions to either a single printable ASCII key (combined with `prefix`) or a direct `ctrl+<key>` chord. Defaults:
-  - `menu:` `"m"` — open the mid-session control menu
-  - `capabilities:` `"c"` — open the capabilities screen
-  - `sandbox:` `"s"` — open the sandbox & `EPERM` repair screen
-  - `gateway:` `"g"` — open the runtime & gateway switcher
-  - `harness:` `"h"` — open the harness switcher directly (Tab 2 → Harness)
-  - `diagnostics:` `"d"` — open session diagnostics
-  - `reload:` `"r"` — trigger a silent hot-reload from disk
-  - `config:` `"u"` — open the full `aide config` overlay
-- `tui_key:` (string, default `"ctrl+]"`). Direct single-key hotkey that opens the mid-session centered modal during interactive `sessionhost` launches. Must match `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$` with no surrounding whitespace (for example `"ctrl+]"`, `"ctrl+k"`, `"ctrl+a"`..`"ctrl+z"`, `"ctrl+["`, `"ctrl+\\"`, `"ctrl+^"`, `"ctrl+_"`), validated at config load/save.
-- `reload_key:` (string, default `"ctrl+\\"`). Direct hotkey or 2-key chord that triggers a silent hot-reload of the active session (applying any staged changes or reloading config without opening the modal or printing the restarting banner). Must match `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])(>([Cc][Tt][Rr][Ll]\+)?([A-Za-z\[\\\]\^_]))?$` with no surrounding whitespace — either a single control key (`"ctrl+\\"`, `"ctrl+r"`) or a 2-key combination (`"ctrl+]>r"`, `"ctrl+a>ctrl+r"`). Note that setting `tui_key` to `"ctrl+\\"` without setting `reload_key` disables the default `reload_key` instead of conflicting, whereas setting both in the same `preferences` block to the same single key is rejected by validation.
-- `harness_switch:` (`transfer` | `fresh`, default `"transfer"`). Default conversation behavior when switching harnesses mid-session via the modal (`Ctrl+B h` opens Tab 2 → Harness directly; toggle with `t`) or `aide session stage|apply --harness <target>`. `"transfer"` extracts turns from the source harness's last native compaction boundary (or pre-kill terminal viewport fallback), omits raw tool-output blobs, scrubs credentials and in-memory runtime secrets, writes an ephemeral `$AIDE_RUNTIME_DIR/handoff-<rand>.md` (`0600`), and delivers it via verified target CLI flags (passive silent attachment on `claude`/`pi`/`omp`/`aider`, interactive passive catch-up prompt on `opencode`/`agy`/`gemini`/`codex`/`copilot`, or path notice on `goose`/`amp`/`cursor-agent`). `"fresh"` starts the target harness blank. Overridable per switch via `t` in the modal or `--transfer <transfer|fresh>` on the CLI.
+  - `menu:` `"m"` - open the mid-session Quick Menu
+  - `capabilities:` `"c"` - open `Tools & Folders` on capabilities
+  - `sandbox:` `"s"` - open `Tools & Folders` on paths & `EPERM` repair
+  - `gateway:` `"g"` - open `Agent & Provider` gateway switcher
+  - `harness:` `"h"` - open the harness switcher directly (`Agent & Provider` -> Harness)
+  - `diagnostics:` `"d"` - open Usage (Diagnostics sub-mode)
+  - `reload:` `"r"` - trigger a silent hot-reload from disk
+  - `config:` `"u"` - open the full 9-route `aide config` SPA directly (also reachable via uppercase `O` inside the Quick Menu)
+- `tui_key:` (string, default `"ctrl+]"`). Direct single-key hotkey that opens the mid-session Quick Menu during interactive `sessionhost` launches. Must match `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$` with no surrounding whitespace (for example `"ctrl+]"`, `"ctrl+k"`, `"ctrl+a"`..`"ctrl+z"`, `"ctrl+["`, `"ctrl+\\"`, `"ctrl+^"`, `"ctrl+_"`), validated at config load/save.
+- `reload_key:` (string, default `"ctrl+\\"`). Direct hotkey or 2-key chord that triggers a silent hot-reload of the active session (applying any staged changes or reloading config without opening the modal or printing the restarting banner). Must match `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])(>([Cc][Tt][Rr][Ll]\+)?([A-Za-z\[\\\]\^_]))?$` with no surrounding whitespace, either a single control key (`"ctrl+\\"`, `"ctrl+r"`) or a 2-key combination (`"ctrl+]>r"`, `"ctrl+a>ctrl+r"`). Setting `tui_key` to `"ctrl+\\"` without setting `reload_key` disables the default `reload_key` instead of conflicting, whereas setting both in the same `preferences` block to the same single key is rejected by validation.
+- `harness_switch:` (`transfer` | `fresh`, default `"transfer"`). Default conversation behavior when switching harnesses mid-session via the Quick Menu (`Ctrl+B h` opens `Agent & Provider` -> Harness directly; toggle with `t`) or `aide session stage|apply --harness <target>`. `"transfer"` extracts turns from the source harness's last native compaction boundary (or pre-kill terminal viewport fallback), omits raw tool-output blobs, scrubs credentials and in-memory runtime secrets, writes an ephemeral `$AIDE_RUNTIME_DIR/handoff-<rand>.md` (`0600`), and delivers it via verified target CLI flags (passive silent attachment on `claude`/`pi`/`omp`/`aider`, interactive passive catch-up prompt on `opencode`/`agy`/`gemini`/`codex`/`copilot`, or path notice on `goose`/`amp`/`cursor-agent`). `"fresh"` starts the target harness blank. Overridable per switch via `t` in the Quick Menu or `--transfer <transfer|fresh>` on the CLI.
 
 Override any of these per-project in `.aide.yaml` under a `preferences:` key (including `preferences.prefix`, `preferences.bindings`, `preferences.tui_key`, `preferences.reload_key`, and `preferences.harness_switch`).
 
@@ -1115,6 +1123,7 @@ aide sync                                               # write to agent config
 ## Viewing and Editing
 
 ```
+aide config                           # open 9-route interactive SPA settings dashboard
 aide config show                      # print all global config files (with YAML syntax highlighting on TTY)
 aide config edit                      # open $EDITOR on config.yaml, validate after save
 aide config migrate [--write]         # split a single-file config.yaml into modular files
@@ -1122,6 +1131,21 @@ aide config schema show <kind>        # print an embedded JSON Schema to stdout
 aide config schema export [--dir]     # export all JSON Schemas locally
 aide config schema stamp [flags]      # add yaml-language-server $schema headers to existing files
 ```
+
+### Interactive SPA Dashboard (`aide config`)
+
+`aide config` (also launched via `aide setup`, `aide init --ui`, or `O` inside the mid-session Quick Menu) opens a 9-route sidebar SPA organized into three groups:
+
+- **`PROFILE (<active>)`**: `Overview` (`profile/overview`), `General & Auto-Switch` (`profile/general`, including `D` safe profile deletion with a `default_profile` replacement picker), `Tools & Integrations` (`profile/tools`, built-in/custom capabilities + `+ New Custom`), `AI Providers & Keys` (`profile/providers`, masked API token entry), and `Access & Isolation` (`profile/access`, mode selector `Standard | preset:<name> | Custom | Disabled` plus `[Folders] [Environment] [Protections]` sub-tabs).
+- **`ALL PROFILES`**: `Always Blocked` (`shared/blocked`, managing `never_allow` folders and `never_allow_env` env keys/wildcards) and `Isolation Presets` (`shared/presets`, shared `sandboxes:` with `Used by:` counts).
+- **`SYSTEM`**: `Health & Sync` (`system/health` with `[Health] [Sync] [Preferences & Mux]` sub-tabs, deterministic finding fix jumps, and `preferences:`/`mux:` editing) and `Usage & Cost` (`system/usage`, synced to the active profile with `All Profiles` toggle).
+
+**Navigation, autocomplete, setup, and safe writes:**
+
+- **Mux-safe single-key shortcuts:** `p` opens the Profile Switcher, `:` opens the Command Palette, `w` opens Review & Save, `/` filters or jumps to the Command Palette, `Tab` / `h` / `l` moves focus between the sidebar and canvas, `j`/`k` navigates rows, `[`/`]` switches sub-tabs or tool categories, `a`/`x`/`d` allow, block, or remove rules in `Access & Isolation` / `Always Blocked`, `Esc` unwinds active input/modals/filters back to the sidebar, and `ctrl+r` reloads (with a dirty guard). Below 88 columns, the sidebar collapses into a toggleable drawer (`b`).
+- **Key-only env and bounded path autocomplete:** Rule modals use `DirInput` `SuggestionSource` plugins: `PathSegmentSource` (bounded `ReadDir(256)` path completion, `Tab` accept, `Esc` dismiss-then-close) and `HostEnvKeySource` (suggests only host environment variable *names* without storing, returning, or rendering values; blocks pinned keys and `never_allow_env` on Allow; flags variables matching `TOKEN|KEY|SECRET|PASSWORD|PASS|CREDENTIAL` as `secret key` with Review & Save warnings).
+- **3-step First-Run Setup modal:** Opens automatically when no config exists or with `aide init --ui` / `aide config setup`: Step 1 **Choose Your AI Agent**, Step 2 **Protect Your API Keys** (local age key generation, `age-plugin-yubikey` hardware key discovery, manual `age1...` entry, and optional AI provider/key), Step 3 **Review & Confirm** (enforcing the `--force` backup guard; `Esc`/`S` skips directly into the SPA).
+- **Staged Review & Save (`w`) & in-TUI YubiKey prompts:** All route mutations accumulate in `configStage`. Pressing `w` opens Review & Save (pinning privilege-widening and secret-key warnings, verifying on-disk hashes against external edits, and writing atomically with two-phase rollback). Any hardware-key PIN, confirmation, or touch prompts route into the in-TUI `yubikey.Modal` (`internal/tui/yubikey`).
 
 ---
 

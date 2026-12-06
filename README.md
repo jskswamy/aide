@@ -79,7 +79,7 @@ aide --with docker,k8s,gcp  # debug cloud infra too
      ✓ gcp        ~/.config/gcloud  ← --with
 ```
 
-Each capability unlocks only the paths and environment variables that tool needs—for example, Docker registry credentials, Kubernetes kubeconfig, or gcloud auth—while everything else stays blocked. Some capabilities also have to expose a credential as an environment variable rather than a scoped file path - aide flags those explicitly (see the ⚠ above) so you know what the agent can see.
+Each capability grants only the paths and environment variables that tool needs (for example, Docker registry credentials, Kubernetes kubeconfig, or gcloud auth), while everything else stays blocked. Some capabilities also have to expose a credential as an environment variable rather than a scoped file path - aide flags those explicitly (see the ⚠ above) so you know what the agent can see.
 
 **Protect what matters:**
 
@@ -88,7 +88,7 @@ aide cap never-allow ~/.kube/prod-config
 aide cap never-allow --env PRODUCTION_DB_PASSWORD
 ```
 
-Now no capability—not even `k8s`—can read your production kubeconfig. Because `never-allow` paths are added to the OS sandbox deny list, broader capabilities cannot override them. (On Linux, this holds under bubblewrap; Landlock cannot block a single file inside an already-writable directory—see [docs/capabilities.md](docs/capabilities.md#never_allow-the-hard-ceiling) for the platform-specific workaround.) The agent can access dev and staging clusters while production remains blocked:
+Now no capability (not even `k8s`) can read your production kubeconfig. Because `never-allow` paths are added to the OS sandbox deny list, broader capabilities cannot override them. (On Linux, this holds under bubblewrap; Landlock cannot block a single file inside an already-writable directory - see [docs/capabilities.md](docs/capabilities.md#never_allow-the-hard-ceiling) for the platform-specific workaround.) The agent can access dev and staging clusters while production remains blocked:
 
 ```
 🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))
@@ -180,13 +180,13 @@ Each indicator reflects live session state - sandbox mode, network mode, active 
 
 On interactive terminals, `aide` runs a lightweight supervisor around the agent (pass `--no-session-host` to disable):
 
-- **Press `Ctrl+B m`** (works in any terminal, no tmux required; use `Ctrl+]` if tmux uses `Ctrl+B`) to open a 4-tab menu for permissions and sandbox rules, runtime routing, usage and redacted diagnostics, and active sessions. Press `Ctrl+B` twice to send a literal `Ctrl+B` to the agent.
+- **Press `Ctrl+B m`** (works in any terminal, no tmux required; use `Ctrl+]` if tmux uses `Ctrl+B`) to open the 4-tab Quick Menu (`Tools & Folders`, `Agent & Provider`, `Usage`, `Sessions`) with `[High Access]` risk badges, explicit per-grant scope labels, and `O` handoff to full settings. Press `Ctrl+B` twice to send a literal `Ctrl+B` to the agent.
 - **Quick-stage denied paths**: `aide` detects permission denials in recent output and lets you press `Tab` to stage the matching capability or path grant.
-- **Human-confirmed restart**: Running sandboxes are never weakened in place. Applying staged changes validates the policy, asks for keyboard confirmation, and restarts the agent into a fresh sandbox via `aide --resume` across all 12 supported agents.
+- **Human-confirmed restart**: Running sandboxes are never weakened in place. Applying staged changes validates the policy (routing any YubiKey PIN/touch prompt inline inside the modal), asks for keyboard confirmation, and restarts the agent into a fresh sandbox via `aide --resume` across all 12 supported agents (`libghostty-vt` terminal shadow restores child output cleanly).
 
-### Standalone dashboard (`aide config`, `aide init --ui`) and `aide usage`
+### Standalone SPA settings (`aide config`, `aide init --ui`) and `aide usage`
 
-Run `aide config` (or `aide init --ui`, or press `Ctrl+O` inside the mid-session menu) to open an interactive configuration dashboard covering onboarding, profiles and match rules, capabilities and sandbox, provisioning sync, `aide doctor`, and cross-profile spend reporting.
+Run `aide config` (or `aide init --ui`, or `aide setup` on an interactive terminal, or press `O` inside the Quick Menu) to open the 9-route configuration SPA and 3-step First-Run Setup modal covering profiles, match rules, tools, AI providers, folder/env/protection isolation, Always Blocked rules, isolation presets, health/sync/mux preferences, and cross-profile usage reporting.
 
 Run bare `aide usage` on an interactive terminal to open the 4-view usage dashboard (overview KPIs, trend charts and calendar heatmap, agent/model/profile breakdown, and searchable sessions). Pass `--raw`, pipe output, or pass explicit subcommands like `aide usage daily` for plain-text output.
 
@@ -462,7 +462,7 @@ ahead of what's installed, so the gap doesn't go unnoticed.
 
 The reason you can declare different plugin sets for different
 projects is that each profile can carry a `config_dir_name:`.
-Without it, every `claude` invocation reads from one shared `~/.claude/` directory—work and personal plugins collide, client A's session history appears in client B's repository, and experimental MCP servers load in production projects.
+Without it, every `claude` invocation reads from one shared `~/.claude/` directory: work and personal plugins collide, client A's session history appears in client B's repository, and experimental MCP servers load in production projects.
 
 `config_dir_name: work` tells aide's claude driver to set
 `CLAUDE_CONFIG_DIR=~/.claude-work` everywhere: at launch, during

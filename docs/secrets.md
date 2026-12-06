@@ -168,7 +168,7 @@ store without decrypting, so it does not need your age key. See
 
 aide tries the following sources in order and uses the first one it finds:
 
-1. **YubiKey** via `age-plugin-yubikey` (hardware-bound key, requires the plugin binary on `$PATH`)
+1. **YubiKey** via `age-plugin-yubikey` (hardware-bound key, requires the plugin binary on `$PATH`). On interactive non-JSON terminal runs (CLI `create`/`edit`/`keys`/`rotate`, launches, SPA `w` saves, and mid-session Quick Menu restarts), `aide` routes PIN, confirmation, and touch prompts into the in-TUI `yubikey.Modal` via `filippo.io/age/plugin.ClientUI` (`secrets.PrepareKeysWithUI`, `DecryptSecretsWithUI`, `LoadSecretsMapWithUI`, `RotateWithUI`, and single-pass `EditSession`) instead of dropping to `/dev/tty`. Non-TTY and `--format json` runs fail fast without ANSI.
 2. **`$SOPS_AGE_KEY`**: inline key material, useful for CI environments
 3. **`$SOPS_AGE_KEY_FILE`**: path to a key file at a custom location
 4. **Default key file**, in OS-canonical location (matches sops):
@@ -219,7 +219,7 @@ The `--age-key` flag sets the recipient for encryption. To encrypt for multiple 
 aide secrets edit personal
 ```
 
-aide decrypts the secret to a temporary file, opens your editor (`$EDITOR`, then `$VISUAL`, then `vi`), and re-encrypts the result when you close the editor. The edited content must stay flat YAML. After re-encryption, aide displays a diff of added and removed keys so you can confirm the changes.
+aide decrypts the store once into a temporary file via a single-pass `EditSession`, leaves the alternate screen cleanly while your editor (`$EDITOR`, then `$VISUAL`, then `vi`) is open, and re-encrypts when you close the editor if normalized keys/values changed (performing an optimistic hash check on the store before re-encrypting; the edited content must stay flat YAML). On interactive terminals with a YubiKey recipient, both decrypt and re-encrypt PIN/touch prompts render inside the TUI modal; afterwards, aide displays added and removed key names.
 
 ## Listing and Inspecting
 
@@ -249,7 +249,7 @@ Remove a recipient (for example, when revoking access):
 aide secrets rotate personal --remove-key age1oldkey...
 ```
 
-Rotation re-encrypts the secret for the updated recipient set. aide decrypts the plaintext in-process and re-encrypts immediately, never writing it to persistent disk.
+Rotation updates the SOPS recipient list (supporting both native `age1...` and plugin recipients such as `age1yubikey1...`) without decrypting or re-entering secret values, using the in-TUI YubiKey modal on interactive TTY runs when a plugin prompt is needed.
 
 ## Security Guarantees
 

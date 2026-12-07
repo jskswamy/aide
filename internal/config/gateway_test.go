@@ -485,3 +485,32 @@ func TestGateway_TokenEnvIsPerGatewayKeyVar(t *testing.T) {
 		t.Errorf("claude TokenEnv = %q, want Claude's fixed variable", got)
 	}
 }
+
+func TestGateway_BaseURLHarnessAPI(t *testing.T) {
+	chat := GatewayConfig{BaseURL: "https://gw.example.com/v1", API: "openai-chat"}
+	if got := chat.EffectiveHarnesses(); !slices.Equal(got, []string{"pi", "omp", "opencode"}) {
+		t.Errorf("EffectiveHarnesses(BaseURL+openai-chat) = %v, want [pi omp opencode]", got)
+	}
+	resp := GatewayConfig{BaseURL: "https://gw.example.com/v1", API: "openai-responses"}
+	if got := resp.EffectiveHarnesses(); !slices.Equal(got, []string{"pi", "omp", "opencode", "codex"}) {
+		t.Errorf("EffectiveHarnesses(BaseURL+openai-responses) = %v, want [pi omp opencode codex]", got)
+	}
+
+	for _, harness := range []string{"claude", "codex"} {
+		ctx := Context{
+			Gateways: map[string]GatewayConfig{
+				"chatgw": {
+					BaseURL:   "https://gw.example.com/v1",
+					API:       "openai-chat",
+					Store:     "work",
+					Key:       "gw_key",
+					Harnesses: []string{harness},
+				},
+			},
+		}
+		err := ValidateGateways("profiles.work", ctx, nil)
+		if !errors.Is(err, ErrInvalidGateway) || !strings.Contains(err.Error(), harness) {
+			t.Errorf("ValidateGateways(%s on BaseURL openai-chat) = %v, want ErrInvalidGateway naming %q", harness, err, harness)
+		}
+	}
+}

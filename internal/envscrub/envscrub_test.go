@@ -513,3 +513,20 @@ func TestPinnedHelpersAndWildcardPermit(t *testing.T) {
 		t.Error("TMUX_* must not match TMUX")
 	}
 }
+
+func TestMatchAnyEnvPattern(t *testing.T) {
+	patterns := []string{"EXACT_KEY", "PREFIX_*"}
+	for _, match := range []string{"EXACT_KEY", "PREFIX_A", "PREFIX_"} {
+		if !envscrub.MatchAnyEnvPattern(patterns, match) {
+			t.Errorf("MatchAnyEnvPattern(%v, %q) = false, want true", patterns, match)
+		}
+	}
+	for _, miss := range []string{"", "EXACT_KEY_2", "OTHER_PREFIX_A"} {
+		if envscrub.MatchAnyEnvPattern(patterns, miss) {
+			t.Errorf("MatchAnyEnvPattern(%v, %q) = true, want false", patterns, miss)
+		}
+	}
+	if envscrub.MatchAnyEnvPattern(nil, "EXACT_KEY") {
+		t.Error("MatchAnyEnvPattern(nil, ...) = true, want false")
+	}
+}

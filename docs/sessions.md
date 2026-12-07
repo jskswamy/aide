@@ -18,8 +18,13 @@ Press `Ctrl+B` then `m`, or `Ctrl+]`, while the agent is running. A Quick Menu
 opens over the dimmed terminal. Press `1` to `4` to switch tabs and `Esc` to
 close it.
 
-- **`Tools & Folders`** has four sections: capabilities (with red `[High Access]` risk badges on elevated built-in and custom tools), paths, guards and network. A scope selector labels every staged grant explicitly: `this session only`, `.aide.yaml`, or `profile`.
-- **`Agent & Provider`** shows the gateway, the agent (`Harness`), the trust state of `.aide.yaml` and the environment/SOPS refs for the session, and lets you switch gateway or agent (with explicit `this session only` / `profile` / `.aide.yaml` labels).
+- **`Tools & Folders`** has four sections (`←`/`→` to switch): capabilities (with red `[High Access]` risk badges on elevated built-in and custom tools), paths, guards and network. Press `s` (`s:scope`) directly on this tab (or on Confirm) to cycle where staged grants apply (`this session only`, `.aide.yaml`, or `profile`).
+- **`Agent & Provider`** has five sections (`←`/`→` or `[`/`]` to switch) and shares `s:scope` directly on the tab (and on Confirm):
+  - `Overview`: `y:yolo` toggles auto-approve, `g:gw` jumps to Gateways, `H:harn` jumps to Harnesses, `t:trust` jumps to Trust, and `e:env` jumps to Env/SOPS.
+  - `Gateways`: select a gateway with `space` (resumes conversation).
+  - `Harnesses`: switch agent with `space` and toggle conversation mode with `t` (`t:transfer/fresh`).
+  - `Trust`: approve and trust `.aide.yaml` with `space` or `t`.
+  - `Env/SOPS`: manage session environment variables and SOPS references with `space:toggle SOPS`, `a:add env`, `k:SOPS ref`, and `x:unset`.
 - **`Usage`** shows spend for the profile (`All Profiles` toggle included) and the effective policy and environment (`D` toggles Diagnostics). Press `d` to write a redacted diagnostics report without restarting.
 - **`Sessions`** lists the aide sessions running on this machine. It is
   read-only; press `r` to refresh.
@@ -35,8 +40,9 @@ can be changed or turned off; see
 1. Open the Quick Menu. When the agent has just been denied a path, aide has
    already found it in the terminal output and offers the matching
    capability or path grant. Press `Tab` to stage it.
-2. Or select what you need on `Tools & Folders`: a capability, a path, a
-   guard, the network mode (or press `A` to jump straight to confirmation).
+2. Or select what you need on `Tools & Folders` or `Agent & Provider` (press
+   `s` anytime on Tabs 1 & 2 to pick `this session only`, `.aide.yaml`, or
+   `profile`, or press `A` to jump straight to confirmation).
 3. Confirm. aide shows the scoped diff, any **Security Notice** banner for
    staged `[High Access]` capabilities, and the resume command. Press `y` or
    `Enter` to confirm, `s` to change the scope, `n` or `Esc` to go back. If a
@@ -45,7 +51,7 @@ can be changed or turned off; see
 4. aide checks the new policy and config, then restarts the agent in a fresh
    sandbox and resumes the conversation.
 
-Switching to another agent on `Agent & Provider` starts a transferred or fresh conversation according to `preferences.harness_switch` (`transfer` by default, toggleable per switch with `t`).
+Switching to another agent on `Agent & Provider` starts a transferred or fresh conversation according to `preferences.harness_switch` (`transfer` by default, toggleable per switch with `t:transfer/fresh`).
 
 What each capability grants is in [Capabilities](capabilities.md); guards and
 network modes are in [Sandbox](sandbox.md).

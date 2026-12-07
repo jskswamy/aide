@@ -11,6 +11,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/envscrub"
+	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
@@ -48,7 +49,7 @@ func PolicyFromConfig(
 		"project_root": p.ProjectRoot,
 		"runtime_dir":  p.RuntimeDir,
 		"home":         p.HomeDir,
-		"config_dir":   filepath.Join(p.HomeDir, ".config", "aide"),
+		"config_dir":   filepath.Join(homepath.XDG(os.Getenv("XDG_CONFIG_HOME"), p.HomeDir, ".config"), "aide"),
 	}
 
 	policy := defaults // copy

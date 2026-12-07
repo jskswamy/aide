@@ -542,7 +542,7 @@ func (wl wrappedList) View() string {
 	visible := slices.Clone(allLines[offset:end])
 	visibleOwners := lineOwner[offset:end]
 	if visH == 1 && len(visible) == 1 {
-		if ind := scrollIndicatorText(wl.theme, offset, 1, totalLines); ind != "" && lipgloss.Width(ind)+4 <= maxW {
+		if ind := tui.FormatScrollBadge(offset, 1, totalLines); ind != "" && lipgloss.Width(ind)+4 <= maxW {
 			indRendered := wl.theme.Muted.Render(ind)
 			availForRow := maxW - lipgloss.Width(ind) - 2
 			row := visible[0]
@@ -559,7 +559,7 @@ func (wl wrappedList) View() string {
 	wl.markVisibleLines(visible, visibleOwners, 0, len(visible), maxW)
 	lines = append(lines, visible...)
 
-	if ind := scrollIndicatorText(wl.theme, offset, end-offset, totalLines); ind != "" {
+	if ind := tui.FormatScrollBadge(offset, end-offset, totalLines); ind != "" {
 		indRendered := wl.theme.Muted.Render(ind)
 		pad := max(maxW-lipgloss.Width(ind), 0)
 		lines = append(lines, strings.Repeat(" ", pad)+indRendered)

@@ -501,7 +501,7 @@ func (m UsageModel) View(width, height int) string {
 	if len(rendered) > bodyH {
 		maxOffset := len(rendered) - bodyH
 		offset = min(max(m.scrollOffset, 0), maxOffset)
-		scrollInd = scrollIndicatorText(m.theme, offset, bodyH, len(rendered))
+		scrollInd = tui.FormatScrollBadge(offset, bodyH, len(rendered))
 		if scrollInd != "" {
 			padW := m.theme.SubheadingBar.GetHorizontalPadding()
 			if lipgloss.Width(diagTitle)+2+lipgloss.Width(scrollInd) > maxW-padW {

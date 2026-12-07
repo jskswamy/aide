@@ -5,12 +5,15 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/secrets"
+	"github.com/jskswamy/aide/internal/tui"
 )
 
 func boolPtr(v bool) *bool { return &v }
@@ -834,5 +837,361 @@ func TestConfigStage_DiffAndValidateEnvPathHighAccessRules(t *testing.T) {
 		if !strings.Contains(errStr, want) {
 			t.Errorf("Validate() missing expected EnvAllow conflict %q in:\n%s", want, errStr)
 		}
+	}
+}
+
+func TestConfigStage_Validate_CapabilityNeverAllowAndMidPathDoubleStar(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+	projRoot := filepath.Join(home, "proj")
+	deps := StageValidateDeps{
+		HomeDir:     home,
+		ConfigDir:   cfgDir,
+		ProjectRoot: projRoot,
+	}
+
+	cfg := sampleStageConfig()
+	cfg.NeverAllow = []string{
+		"~/.ssh/id_ed25519",
+		"~/vault/**",
+		"{{ .project_root }}/secrets",
+	}
+	stage := newConfigStage(cfg, cfgDir)
+
+	if err := stage.Mutate(func(d *config.Config) error {
+		d.Capabilities["bad-never"] = config.CapabilityDef{
+			Readable: []string{"~/.ssh/id_ed25519"},
+			Writable: []string{"~/vault/sub"},
+			Deny:     []string{"{{ .project_root }}/secrets/key.pem"},
+		}
+		d.Capabilities["bad-glob"] = config.CapabilityDef{
+			Readable: []string{"~/foo/**/bar"},
+			Writable: []string{"~/a/**b"},
+			Deny:     []string{"/etc/**/passwd"},
+		}
+		d.Capabilities["good-cap"] = config.CapabilityDef{
+			Readable: []string{"~/tool-cache/**"},
+			Writable: []string{"~/tool-logs/*.log"},
+			Deny:     []string{"~/tool-cache/private/**"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Mutate: %v", err)
+	}
+
+	errs := stage.Validate(deps)
+	byKey := map[string]string{}
+	for _, e := range errs {
+		byKey[e.Entity+"."+e.Field] = e.Message
+	}
+
+	for _, key := range []string{
+		"capabilities.bad-never.readable",
+		"capabilities.bad-never.writable",
+		"capabilities.bad-never.deny",
+	} {
+		if msg, ok := byKey[key]; !ok || !strings.Contains(msg, "never_allow") {
+			t.Errorf("expected never_allow error for %s, got %q (ok=%v)", key, msg, ok)
+		}
+	}
+	for _, key := range []string{
+		"capabilities.bad-glob.readable",
+		"capabilities.bad-glob.writable",
+		"capabilities.bad-glob.deny",
+	} {
+		if msg, ok := byKey[key]; !ok || !strings.Contains(msg, "mid-path ** glob") {
+			t.Errorf("expected mid-path ** glob error for %s, got %q (ok=%v)", key, msg, ok)
+		}
+	}
+	for _, key := range []string{
+		"capabilities.good-cap.readable",
+		"capabilities.good-cap.writable",
+		"capabilities.good-cap.deny",
+	} {
+		if msg, ok := byKey[key]; ok {
+			t.Errorf("unexpected error on valid capability %s: %s", key, msg)
+		}
+	}
+}
+
+func TestConfigStage_Validate_KeylessRemoteGatewayRejected(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+	deps := StageValidateDeps{HomeDir: home, ConfigDir: cfgDir}
+
+	stage := newConfigStage(sampleStageConfig(), cfgDir)
+	if err := stage.Mutate(func(d *config.Config) error {
+		ctx := d.Contexts["default"]
+		ctx.Gateways["keyless-remote"] = config.GatewayConfig{
+			URL:    "https://api.example.com/v1",
+			API:    "anthropic-messages",
+			NoAuth: false,
+		}
+		ctx.Gateways["keyless-local"] = config.GatewayConfig{
+			URL:    "http://127.0.0.1:11434/v1",
+			API:    "openai-chat",
+			NoAuth: false,
+		}
+		d.Contexts["default"] = ctx
+		return nil
+	}); err != nil {
+		t.Fatalf("Mutate: %v", err)
+	}
+
+	errs := stage.Validate(deps)
+	foundRemote := false
+	for _, e := range errs {
+		if e.Entity == "profiles.default" && e.Field == "gateways.keyless-remote" && strings.Contains(e.Message, "keyless") {
+			foundRemote = true
+		}
+		if e.Field == "gateways.keyless-local" {
+			t.Errorf("unexpected error on loopback keyless gateway: %v", e)
+		}
+	}
+	if !foundRemote {
+		t.Fatalf("expected keyless remote gateway validation error even with NoAuth=false, got: %v", errs)
+	}
+}
+
+func TestDirtyCountForProfile_MultipleEditsAndPendingSecrets(t *testing.T) {
+	t.Parallel()
+
+	cfgDir := t.TempDir()
+	stage := newConfigStage(sampleStageConfig(), cfgDir)
+
+	if err := stage.Mutate(func(d *config.Config) error {
+		w := d.Contexts["work"]
+		w.Agent = "codex"
+		w.Yolo = boolPtr(true)
+		w.Match = []config.MatchRule{{Path: "~/work/**"}}
+		w.Capabilities = append(slices.Clone(w.Capabilities), "docker")
+		w.Gateways = map[string]config.GatewayConfig{
+			"openrouter": {
+				Preset: "openrouter",
+				URL:    "https://openrouter.ai/api/v1",
+				API:    "openai-chat",
+				Store:  "default",
+				Key:    "OPENROUTER_API_KEY",
+			},
+		}
+		d.Contexts["work"] = w
+		return nil
+	}); err != nil {
+		t.Fatalf("Mutate: %v", err)
+	}
+	if err := stage.StageSecret("default", "OPENROUTER_API_KEY", []byte("sk-or-test")); err != nil {
+		t.Fatalf("StageSecret: %v", err)
+	}
+
+	expectedProfileDiffs := 0
+	for _, de := range stage.Diff() {
+		if de.Entity == "profiles.work" {
+			expectedProfileDiffs++
+		}
+	}
+	if expectedProfileDiffs < 4 {
+		t.Fatalf("expected at least 4 diff entries for profiles.work, got %d: %+v", expectedProfileDiffs, stage.Diff())
+	}
+
+	got := dirtyCountForProfile(stage, stage.Draft(), "work")
+	want := expectedProfileDiffs + 1 // +1 staged secret referenced by work
+	if got != want || got <= 1 {
+		t.Fatalf("dirtyCountForProfile(work) = %d, want %d (> 1)", got, want)
+	}
+	if defGot := dirtyCountForProfile(stage, stage.Draft(), "default"); defGot != 0 {
+		t.Fatalf("dirtyCountForProfile(default) = %d, want 0", defGot)
+	}
+}
+
+func TestProvidersModel_PresetCycleClearsStaleRegionAndProject(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+	cfg := sampleStageConfig()
+	ctx := cfg.Contexts["default"]
+	ctx.Capabilities = append(ctx.Capabilities, "aws", "gcp")
+	ctx.Gateways = map[string]config.GatewayConfig{
+		"cloud": {
+			Preset:  "vertex",
+			Region:  "us-east5",
+			Project: "my-gcp-proj",
+		},
+	}
+	ctx.GatewayChoice = map[string]string{"claude": "cloud"}
+	cfg.Contexts["default"] = ctx
+
+	stage := newConfigStage(cfg, cfgDir)
+	state := &dashboardState{
+		configDir: cfgDir,
+		homeDir:   home,
+		cwd:       home,
+		stage:     stage,
+		cfg:       stage.Draft(),
+	}
+	noColor := true
+	theme := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+	pm := newProvidersModel(state, theme)
+	pm.SyncFromState("default")
+	pm.editing = true
+	pm.editName = "cloud"
+	pm.syncEditSheet("default")
+
+	// 1. Cycle vertex -> bedrock (Left): clears Project, preserves Region.
+	pm, _ = pm.Update(tea.KeyPressMsg{Code: tea.KeyLeft}, "default")
+	gw := stage.Draft().Contexts["default"].Gateways["cloud"]
+	if gw.Preset != "bedrock" || gw.Project != "" || gw.Region != "us-east5" {
+		t.Fatalf("after vertex -> bedrock: got %+v, want Preset=bedrock Project=\"\" Region=us-east5", gw)
+	}
+	if errs := stage.Validate(StageValidateDeps{HomeDir: home, ConfigDir: cfgDir}); len(errs) != 0 {
+		t.Fatalf("bedrock after cycle failed validation: %v", errs)
+	}
+
+	// 2. Restore vertex with Region+Project, then cycle vertex -> custom -> anthropic (Right x2).
+	if err := state.mutateProfile("default", func(c *config.Context) error {
+		c.Gateways["cloud"] = config.GatewayConfig{
+			Preset:  "vertex",
+			Region:  "us-east5",
+			Project: "my-gcp-proj",
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pm.syncEditSheet("default")
+	pm, _ = pm.Update(tea.KeyPressMsg{Code: tea.KeyRight}, "default") // -> custom
+	pm, _ = pm.Update(tea.KeyPressMsg{Code: tea.KeyRight}, "default") // -> anthropic
+	gw = stage.Draft().Contexts["default"].Gateways["cloud"]
+	if gw.Preset != "anthropic" || gw.Region != "" || gw.Project != "" {
+		t.Fatalf("after vertex -> anthropic: got %+v, want Preset=anthropic Region=\"\" Project=\"\"", gw)
+	}
+	if errs := stage.Validate(StageValidateDeps{HomeDir: home, ConfigDir: cfgDir}); len(errs) != 0 {
+		t.Fatalf("anthropic after vertex cycle failed validation: %v", errs)
+	}
+
+	// 3. Also verify cycling vertex -> ollama clears Region and Project and clears GatewayChoice-free config cleanly.
+	if err := state.mutateProfile("default", func(c *config.Context) error {
+		c.Gateways["cloud"] = config.GatewayConfig{
+			Preset:  "vertex",
+			Region:  "us-east5",
+			Project: "my-gcp-proj",
+		}
+		delete(c.GatewayChoice, "claude")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pm.syncEditSheet("default")
+	pm, _ = pm.Update(tea.KeyPressMsg{Code: tea.KeyLeft}, "default") // -> bedrock
+	pm, _ = pm.Update(tea.KeyPressMsg{Code: tea.KeyLeft}, "default") // -> ollama
+	gw = stage.Draft().Contexts["default"].Gateways["cloud"]
+	if gw.Preset != "ollama" || gw.Region != "" || gw.Project != "" || !gw.NoAuth {
+		t.Fatalf("after vertex -> ollama: got %+v, want Preset=ollama Region=\"\" Project=\"\" NoAuth=true", gw)
+	}
+	if errs := stage.Validate(StageValidateDeps{HomeDir: home, ConfigDir: cfgDir}); len(errs) != 0 {
+		t.Fatalf("ollama after vertex cycle failed validation: %v", errs)
+	}
+}
+
+func TestComputeProfileHealth_ValidationErrorsConsistencyAndRouting(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+	noColor := true
+	theme := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	makeState := func(mutate func(*config.Config)) *dashboardState {
+		cfg := sampleStageConfig()
+		// Use a binary guaranteed to exist on PATH and a keyless loopback gateway
+		// so the clean baseline has zero unrelated health warnings.
+		cfg.Agents["claude"] = config.AgentDef{Binary: "sh"}
+		defCtx := cfg.Contexts["default"]
+		defCtx.Gateways = map[string]config.GatewayConfig{
+			"corp": {
+				URL:    "http://127.0.0.1:11434/v1",
+				API:    "openai-chat",
+				NoAuth: true,
+			},
+		}
+		cfg.Contexts["default"] = defCtx
+		if mutate != nil {
+			mutate(cfg)
+		}
+		stage := newConfigStage(cfg, cfgDir)
+		return &dashboardState{
+			configDir: cfgDir,
+			homeDir:   home,
+			cwd:       home,
+			stage:     stage,
+			cfg:       stage.Draft(),
+		}
+	}
+
+	// 1. Valid profile -> 0 issues and Overview renders "Everything looks good".
+	validState := makeState(nil)
+	if issues := computeProfileHealth(validState, "default", nil); len(issues) != 0 {
+		t.Fatalf("expected 0 health issues on valid config, got: %+v", issues)
+	}
+	ovr := newOverviewModel(validState, theme)
+	if view := ovr.View(100, 30, "default", nil); !strings.Contains(view, "Everything looks good") {
+		t.Fatalf("expected 'Everything looks good' on clean profile:\n%s", view)
+	}
+
+	// 2. Sandbox validation error -> RouteProfileAccess and NOT "Everything looks good".
+	sbxState := makeState(func(c *config.Config) {
+		ctx := c.Contexts["default"]
+		ctx.Sandbox = &config.SandboxRef{
+			Inline: &config.SandboxPolicy{
+				EnvAllow: []string{"PROD_MASTER_KEY"},
+			},
+		}
+		c.Contexts["default"] = ctx
+	})
+	sbxIssues := computeProfileHealth(sbxState, "default", nil)
+	if len(sbxIssues) == 0 || sbxIssues[0].fixRoute != RouteProfileAccess {
+		t.Fatalf("expected RouteProfileAccess health issue for sandbox validation error, got: %+v", sbxIssues)
+	}
+	sbxOvr := newOverviewModel(sbxState, theme)
+	if view := sbxOvr.View(100, 30, "default", nil); strings.Contains(view, "Everything looks good") || !strings.Contains(view, "item(s) need attention") {
+		t.Fatalf("Overview showed green healthy state despite sandbox validation error:\n%s", view)
+	}
+
+	// 3. Gateway validation error -> RouteProfileProviders and NOT "Everything looks good".
+	gwState := makeState(func(c *config.Config) {
+		ctx := c.Contexts["default"]
+		ctx.Gateways["broken"] = config.GatewayConfig{
+			URL:    "https://api.example.com/v1",
+			API:    "anthropic-messages",
+			NoAuth: false,
+		}
+		c.Contexts["default"] = ctx
+	})
+	gwIssues := computeProfileHealth(gwState, "default", nil)
+	if len(gwIssues) == 0 || gwIssues[0].fixRoute != RouteProfileProviders {
+		t.Fatalf("expected RouteProfileProviders health issue for gateway validation error, got: %+v", gwIssues)
+	}
+	gwOvr := newOverviewModel(gwState, theme)
+	if view := gwOvr.View(100, 30, "default", nil); strings.Contains(view, "Everything looks good") {
+		t.Fatalf("Overview showed green healthy state despite gateway validation error:\n%s", view)
+	}
+
+	// 4. General/capability validation error -> RouteProfileGeneral and NOT "Everything looks good".
+	genState := makeState(func(c *config.Config) {
+		ctx := c.Contexts["default"]
+		ctx.Capabilities = append(ctx.Capabilities, "nonexistent-cap")
+		c.Contexts["default"] = ctx
+	})
+	genIssues := computeProfileHealth(genState, "default", nil)
+	if len(genIssues) == 0 || genIssues[0].fixRoute != RouteProfileGeneral {
+		t.Fatalf("expected RouteProfileGeneral health issue for general/capability validation error, got: %+v", genIssues)
+	}
+	genOvr := newOverviewModel(genState, theme)
+	if view := genOvr.View(100, 30, "default", nil); strings.Contains(view, "Everything looks good") {
+		t.Fatalf("Overview showed green healthy state despite general validation error:\n%s", view)
 	}
 }

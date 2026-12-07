@@ -18,21 +18,37 @@ import (
 // itself does not auto-resolve (callers may want the literal form for
 // some rules).
 func AllowSubpath(path string, ops ...string) Rule {
-	return AllowRule(fmt.Sprintf(`(allow %s (subpath %q))`, strings.Join(ops, " "), path))
+	quoted, ok := QuoteSBPL(path)
+	if !ok {
+		return Rule{}
+	}
+	return AllowRule(fmt.Sprintf(`(allow %s (subpath %s))`, strings.Join(ops, " "), quoted))
 }
 
 // DenySubpath is the (deny ...) counterpart of AllowSubpath.
 func DenySubpath(path string, ops ...string) Rule {
-	return DenyRule(fmt.Sprintf(`(deny %s (subpath %q))`, strings.Join(ops, " "), path))
+	quoted, ok := QuoteSBPL(path)
+	if !ok {
+		return Rule{}
+	}
+	return DenyRule(fmt.Sprintf(`(deny %s (subpath %s))`, strings.Join(ops, " "), quoted))
 }
 
 // AllowLiteral returns an allow rule for a single file path:
 // (allow <ops...> (literal "<path>")).
 func AllowLiteral(path string, ops ...string) Rule {
-	return AllowRule(fmt.Sprintf(`(allow %s (literal %q))`, strings.Join(ops, " "), path))
+	quoted, ok := QuoteSBPL(path)
+	if !ok {
+		return Rule{}
+	}
+	return AllowRule(fmt.Sprintf(`(allow %s (literal %s))`, strings.Join(ops, " "), quoted))
 }
 
 // DenyLiteral is the (deny ...) counterpart of AllowLiteral.
 func DenyLiteral(path string, ops ...string) Rule {
-	return DenyRule(fmt.Sprintf(`(deny %s (literal %q))`, strings.Join(ops, " "), path))
+	quoted, ok := QuoteSBPL(path)
+	if !ok {
+		return Rule{}
+	}
+	return DenyRule(fmt.Sprintf(`(deny %s (literal %s))`, strings.Join(ops, " "), quoted))
 }

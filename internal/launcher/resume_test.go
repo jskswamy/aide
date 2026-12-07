@@ -439,6 +439,79 @@ default_profile: work
 	}
 }
 
+func TestLauncher_NeverAllowConfigDirTemplateRespectsXDGConfigHome(t *testing.T) {
+	home := t.TempDir()
+	customXDG := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", customXDG)
+
+	configDir := t.TempDir()
+	cwd := t.TempDir()
+	store := session.NewStore(t.TempDir())
+
+	xdgSecrets := filepath.Join(customXDG, "aide", "secrets")
+	if err := os.MkdirAll(xdgSecrets, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	allowedDir := t.TempDir()
+
+	writeMinimalConfig(t, configDir, `
+never_allow:
+  - "{{ .config_dir }}/secrets"
+profiles:
+  work:
+    agent: claude
+default_profile: work
+`)
+
+	saved, err := session.NewState(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.CWD = cwd
+	saved.ProjectRoot = cwd
+	saved.Profile = "work"
+	saved.Harness = "claude"
+	saved.HarnessSessionID = "claude-sess-xdg"
+	saved.ExtraReadable = []string{xdgSecrets, allowedDir}
+	saved.ExtraWritable = []string{filepath.Join(xdgSecrets, "work.enc.yaml"), allowedDir}
+	if err := store.Save(saved); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := gomock.NewController(t)
+	var capturedPolicy sandbox.Policy
+	mockExec := mocks.NewMockExecer(ctrl)
+	mockExec.EXPECT().Exec(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+
+	l := &Launcher{
+		Execer:       mockExec,
+		ConfigDir:    configDir,
+		LookPath:     func(name string) (string, error) { return "/usr/local/bin/" + name, nil },
+		SessionStore: store,
+		Resume:       saved.AideSessionID,
+		ResumeSet:    true,
+		PolicyHook:   func(p sandbox.Policy) { capturedPolicy = p },
+	}
+
+	if err := l.Launch(cwd, "", nil, false, false, nil, nil); err != nil {
+		t.Fatalf("Launch(--resume) error = %v", err)
+	}
+
+	if !slices.Contains(capturedPolicy.ExtraDenied, xdgSecrets) {
+		t.Errorf("ExtraDenied = %v, want %q from {{ .config_dir }}/secrets", capturedPolicy.ExtraDenied, xdgSecrets)
+	}
+	if slices.Contains(capturedPolicy.ExtraReadable, xdgSecrets) {
+		t.Errorf("ExtraReadable leaked XDG never_allow %q: %v", xdgSecrets, capturedPolicy.ExtraReadable)
+	}
+	if slices.Contains(capturedPolicy.ExtraWritable, filepath.Join(xdgSecrets, "work.enc.yaml")) {
+		t.Errorf("ExtraWritable leaked XDG never_allow subpath: %v", capturedPolicy.ExtraWritable)
+	}
+	if !slices.Contains(capturedPolicy.ExtraReadable, allowedDir) || !slices.Contains(capturedPolicy.ExtraWritable, allowedDir) {
+		t.Errorf("allowed dir missing after XDG filter: R=%v W=%v", capturedPolicy.ExtraReadable, capturedPolicy.ExtraWritable)
+	}
+}
+
 func TestLauncher_ResumeWithNonSessionArgsDoesNotPartiallyApplyState(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

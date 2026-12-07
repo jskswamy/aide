@@ -142,8 +142,8 @@ func classifyEnvKey(
 	isSecretName := secretEnvKeyRE.MatchString(key)
 	isRedirect := slices.Contains(redirects, key)
 	isPinned := isRedirect || envscrub.IsPinnedEnvKey(key)
-	isNeverAllow := matchesAnyEnvPattern(neverAllowEnv, key)
-	isScrub := matchesAnyEnvPattern(scrubEnv, key)
+	isNeverAllow := envscrub.MatchAnyEnvPattern(neverAllowEnv, key)
+	isScrub := envscrub.MatchAnyEnvPattern(scrubEnv, key)
 	isCred := credReg.Matches(key)
 
 	item := tui.SuggestionItem{
@@ -192,15 +192,6 @@ func classifyEnvKey(
 	item.Badge = tui.SanitizeText(item.Badge)
 	item.BlockReason = tui.SanitizeText(item.BlockReason)
 	return item
-}
-
-func matchesAnyEnvPattern(patterns []string, name string) bool {
-	for _, pat := range patterns {
-		if envscrub.MatchEnvPattern(pat, name) {
-			return true
-		}
-	}
-	return false
 }
 
 // PathSegmentSource provides segment-by-segment filesystem path suggestions
@@ -350,14 +341,7 @@ func matchesNeverAllowPaths(rawTarget, resolvedTarget string, neverAllow []strin
 	if len(neverAllow) == 0 {
 		return false
 	}
-	normalized := make([]string, 0, len(neverAllow))
-	for _, na := range neverAllow {
-		if base, ok := seatbelt.SplitSubtreePath(na); ok {
-			normalized = append(normalized, base)
-		} else {
-			normalized = append(normalized, na)
-		}
-	}
+	normalized := normalizeNeverAllowPaths(neverAllow)
 	if session.MatchesNeverAllowWithVars(rawTarget, normalized, vars) {
 		return true
 	}

@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/rtk"
 )
 
@@ -36,7 +37,7 @@ func rtkSessionEnv(caps *capability.Set, profile string, profileEnv map[string]s
 	}
 	env = rtk.SessionEnv(dir)
 	for k := range env {
-		if _, set := profileEnv[k]; set || matchesAnyEnvPattern(blocked, k) {
+		if _, set := profileEnv[k]; set || envscrub.MatchAnyEnvPattern(blocked, k) {
 			delete(env, k)
 		}
 	}

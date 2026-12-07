@@ -238,7 +238,7 @@ func Start(ctx context.Context, fn func(context.Context, *plugin.ClientUI) error
 		}
 		sessCancel()
 		if s.IsCancelled() && err != nil && !errors.Is(err, ErrCancelled) {
-			err = fmt.Errorf("%w: %v", ErrCancelled, err)
+			err = fmt.Errorf("%w: %w", ErrCancelled, err)
 		}
 
 		s.mu.Lock()

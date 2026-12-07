@@ -16,7 +16,7 @@
     "agent": {
       "description": "Default coding agent to launch for this profile.",
       "anyOf": [
-        { "enum": ["claude", "codex", "gemini", "omp", "opencode", "pi", "agy"] },
+        { "enum": ["agy", "aider", "amp", "claude", "codex", "copilot", "cursor-agent", "gemini", "goose", "omp", "opencode", "pi"] },
         { "type": "string" }
       ]
     },
@@ -114,7 +114,7 @@
   "$defs": {
     "HarnessName": {
       "anyOf": [
-        { "enum": ["claude", "codex", "gemini", "omp", "opencode", "pi", "agy"] },
+        { "enum": ["agy", "aider", "amp", "claude", "codex", "copilot", "cursor-agent", "gemini", "goose", "omp", "opencode", "pi"] },
         { "type": "string" }
       ]
     },

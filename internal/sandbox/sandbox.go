@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -154,6 +155,10 @@ type Policy struct {
 
 	// ExtraDenied holds user-configured denied paths from config.
 	ExtraDenied []string
+
+	// NeverAllow holds resolved never_allow paths from config so Linux
+	// Landlock can reject writable grants that enclose them.
+	NeverAllow []string `json:"NeverAllow,omitempty"`
 
 	// ExtraWritable holds user-configured extra writable paths from config.
 	ExtraWritable []string
@@ -642,6 +647,132 @@ func denyPathVariants(p string) []string {
 	return variants
 }
 
+func isSameOrDescendant(p, ancestor string) bool {
+	if p == ancestor {
+		return true
+	}
+	if ancestor == "/" {
+		return strings.HasPrefix(p, "/")
+	}
+	return strings.HasPrefix(p, strings.TrimSuffix(ancestor, "/")+"/")
+}
+
+// checkWritableNeverAllowOverlap rejects Landlock policies where a writable
+// grant (ProjectRoot, RuntimeDir, ExtraWritable, or guard/agent Writable) is
+// an ancestor of (or equal to) a never_allow, ExtraDenied, or aide control/
+// secrets protected path. Landlock has no deny rules, so granting RW access
+// on an enclosing directory would expose protected paths inside it. Legitimate
+// ProjectRoot grants containing project-secrets (.env, .git/hooks) or
+// WriteDenied (.aide.yaml) are unaffected unless ProjectRoot itself encloses
+// a never_allow or denied path.
+func checkWritableNeverAllowOverlap(policy Policy, gps GrantedPathSet) error {
+	gpsWritable := make(map[string]bool, len(gps.Writable))
+	for _, w := range gps.Writable {
+		gpsWritable[w] = true
+	}
+
+	var writableGrants []string
+	seenW := make(map[string]bool)
+	addWritable := func(raw string) {
+		if raw == "" {
+			return
+		}
+		norm := normalizeGrantedPath(raw)
+		if strings.HasPrefix(norm, "~") {
+			norm = seatbelt.ExpandHome(norm, policy.HomeDir)
+		}
+		resolved := resolveSymlink(norm)
+		if !gpsWritable[resolved] {
+			return
+		}
+		for _, w := range []string{resolved, seatbelt.ResolveNearest(norm)} {
+			if w != "" && !seenW[w] {
+				seenW[w] = true
+				writableGrants = append(writableGrants, w)
+			}
+		}
+	}
+	addWritable(policy.ProjectRoot)
+	addWritable(policy.RuntimeDir)
+	for _, expanded := range expandGlobs(policy.ExtraWritable) {
+		addWritable(expanded)
+	}
+	for _, w := range gps.Writable {
+		if strings.HasSuffix(gps.OriginGuard[w], ":writable") && !seenW[w] {
+			seenW[w] = true
+			writableGrants = append(writableGrants, w)
+		}
+	}
+	if len(writableGrants) == 0 {
+		return nil
+	}
+
+	var deniedTargets []string
+	seenD := make(map[string]bool)
+	addDeniedPath := func(raw string) {
+		if raw == "" {
+			return
+		}
+		if strings.HasPrefix(raw, "~") {
+			raw = seatbelt.ExpandHome(raw, policy.HomeDir)
+		}
+		if isGlobPattern(raw) {
+			for _, m := range expandGlobs([]string{raw}) {
+				norm := normalizeGrantedPath(m)
+				for _, v := range denyPathVariants(norm) {
+					if v != "" && !seenD[v] {
+						seenD[v] = true
+						deniedTargets = append(deniedTargets, v)
+					}
+				}
+			}
+			prefix := raw[:strings.IndexAny(raw, "*?[{")]
+			if base := filepath.Dir(prefix + "_"); base != "" && base != "." {
+				for _, v := range denyPathVariants(base) {
+					if v != "" && !seenD[v] {
+						seenD[v] = true
+						deniedTargets = append(deniedTargets, v)
+					}
+				}
+			}
+			return
+		}
+		norm := normalizeGrantedPath(raw)
+		for _, v := range denyPathVariants(norm) {
+			if v != "" && !seenD[v] {
+				seenD[v] = true
+				deniedTargets = append(deniedTargets, v)
+			}
+		}
+	}
+	for _, p := range policy.NeverAllow {
+		addDeniedPath(p)
+	}
+	for _, p := range policy.ExtraDenied {
+		addDeniedPath(p)
+	}
+	for _, d := range gps.Denied {
+		origin := gps.OriginGuard[d]
+		if origin == "config:extra_denied" || origin == "aide-control" || origin == "aide-secrets" {
+			if !seenD[d] {
+				seenD[d] = true
+				deniedTargets = append(deniedTargets, d)
+			}
+		}
+	}
+
+	sort.Strings(writableGrants)
+	sort.Strings(deniedTargets)
+	for _, w := range writableGrants {
+		for _, d := range deniedTargets {
+			if isSameOrDescendant(d, w) {
+				return fmt.Errorf("sandbox: Landlock cannot enforce never_allow/denied path %q inside writable grant %q; narrow the writable path or ProjectRoot", d, w)
+			}
+		}
+	}
+	return nil
+}
+
 // isUnderDeniedTree reports whether p is exactly in the denied set, or is a
 // descendant of a denied directory (prefix match terminated by a separator).
 // This ensures deny-wins applies to the entire subtree of a denied path, not
@@ -778,7 +909,7 @@ func FilterEnv(env []string, policy Policy) []string {
 			}
 			continue
 		}
-		if matchesAnyEnvPattern(policy.EnvDeny, k) && !agentSet[k] {
+		if envscrub.MatchAnyEnvPattern(policy.EnvDeny, k) && !agentSet[k] {
 			continue
 		}
 		if !policy.CleanEnv {
@@ -791,20 +922,11 @@ func FilterEnv(env []string, policy Policy) []string {
 			}
 			continue
 		}
-		if (essential[k] || matchesAnyEnvPattern(policy.EnvAllow, k)) && !credentials.Matches(k) {
+		if (essential[k] || envscrub.MatchAnyEnvPattern(policy.EnvAllow, k)) && !credentials.Matches(k) {
 			filtered = append(filtered, e)
 		}
 	}
 	return filtered
-}
-
-func matchesAnyEnvPattern(patterns []string, name string) bool {
-	for _, pat := range patterns {
-		if envscrub.MatchEnvPattern(pat, name) {
-			return true
-		}
-	}
-	return false
 }
 
 // agentEnvKeys returns the env keys the policy's AgentModule wants present

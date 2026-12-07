@@ -28,6 +28,7 @@ type dashboardState struct {
 	version        string
 	profileHint    string
 	forceOverwrite bool
+	deps           Deps
 	stage          *configStage
 	cfg            *config.Config
 	activeCommit   *commitSession
@@ -54,6 +55,7 @@ func newDashboardState(cfg Config) *dashboardState {
 		version:        cfg.Version,
 		profileHint:    cfg.ProfileHint,
 		forceOverwrite: cfg.ForceOverwrite || cfg.ForceInit,
+		deps:           cfg.Deps,
 	}
 	s.reload()
 	return s
@@ -1729,7 +1731,7 @@ func dirtyCountForProfile(stage *configStage, cfg *config.Config, profName strin
 	base := stage.Baseline()
 	draft := stage.Draft()
 	count := 0
-	entityPrefix := "profile/" + profName
+	entityPrefix := "profiles." + profName
 	for _, d := range stage.Diff() {
 		if d.Entity == entityPrefix {
 			count++

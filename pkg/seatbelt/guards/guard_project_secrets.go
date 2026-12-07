@@ -57,23 +57,28 @@ func (g *projectSecretsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 			result.Allowed = append(result.Allowed, f)
 			continue
 		}
-		result.Rules = append(result.Rules, DenyFile(f)...)
+		rules := DenyFile(f)
+		if len(rules) == 0 {
+			continue
+		}
+		result.Rules = append(result.Rules, rules...)
 		result.Protected = append(result.Protected, f)
 	}
 
 	// Deny writes to .git/hooks/
 	hooksDir := filepath.Join(ctx.ProjectRoot, ".git", "hooks")
 	if dirExists(hooksDir) {
-		result.Rules = append(result.Rules,
-			seatbelt.DenySubpath(hooksDir, "file-write*"))
-		result.Protected = append(result.Protected, hooksDir)
+		if rule := seatbelt.DenySubpath(hooksDir, "file-write*"); rule.String() != "" {
+			result.Rules = append(result.Rules, rule)
+			result.Protected = append(result.Protected, hooksDir)
+		}
 	}
 
 	return result
 }
 
 // scanEnvFiles walks the project root for .env* and .envrc files,
-// skipping known non-project directories.
+// skipping known non-project directories and paths unsafe for SBPL strings.
 func scanEnvFiles(root string) []string {
 	var found []string
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
@@ -88,7 +93,9 @@ func scanEnvFiles(root string) []string {
 		}
 		name := d.Name()
 		if isEnvFile(name) {
-			found = append(found, path)
+			if _, ok := seatbelt.QuoteSBPL(path); ok {
+				found = append(found, path)
+			}
 		}
 		return nil
 	})

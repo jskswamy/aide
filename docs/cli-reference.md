@@ -90,7 +90,7 @@ aide which --resolve
 
 Pass `--agent <name>` to report what `aide --agent <name>` would launch:
 that agent, and the profile directory it gets when the profile sets
-`profile:`.
+`config_dir_name:`.
 
 ```
 aide which --agent pi
@@ -143,10 +143,11 @@ a full-screen 4-view BubbleTea TUI served immediately from cache with an
 `Updated @ HH:MM` freshness badge:
 
 - **`1` Overview**: 4 responsive KPI cards (`Today`, `Last 7d`, `Last 30d`, `All Time`) with cache-hit ratio, live Active 5h Billing Block burn bar (when active), 14–30 day spend sparkline, and Top Agents / Top Models bars.
-- **`2` Trends**: Viewport-filling Daily (`d`), Weekly (`w`), and Monthly (`m`) vertical bar charts (data-aware daily window up to 90 days), Cost/Tokens toggle (`$`), a data-aware viewport-filling calendar activity heatmap (up to 52 weeks in Daily view), and a scrollable ledger.
+- **`2` Trends**: Viewport-filling Daily (`d`), Weekly (`w`, or uppercase `W` in embedded SPA `Usage & Cost`), and Monthly (`m`) vertical bar charts (data-aware daily window up to 90 days), Cost/Tokens toggle (`$`), a data-aware viewport-filling calendar activity heatmap (up to 52 weeks in Daily view), and a scrollable ledger.
 - **`3` Breakdown**: By Agent (`a`), By Model (`m` with Input/Output/Cache stacked token bars), and By Profile (`c` in `All Profiles` scope).
 - **`4` Sessions**: Grouped by project folder with cost/token/count subtotals, displaying human-readable session titles (enriched from local Claude, Pi, and Codex session metadata, with a model + short-ID fallback), sort (`o`: Cost / Tokens / Recent), live filter (`/`), and expandable drawer (`Enter`) showing full folder path, raw session ID, and per-model breakdowns.
-- **Global keys**: `h`/`l`/`[`/`]`/`←`/`→` switch views, `p` cycles scope (`All Profiles` + configured profiles), `r` force-refreshes, `s` configures Pi named stores, `?` opens help, `q`/`Esc` quits.
+- **Global keys (standalone & Quick Menu)**: `1`–`4` (standalone) or `h`/`l`/`[`/`]`/`←`/`→` switch views, `p` cycles scope (`All Profiles` + configured profiles), `r` force-refreshes, `s` configures Pi named stores, `?` opens help, `q`/`Esc` quits.
+- **Embedded SPA (`aide config` -> `Usage & Cost`) remappings**: Inside the SPA dashboard, `P` (`P:scope`) toggles `All Profiles` vs the active profile, `[`/`]` switches views, and uppercase `W` selects Weekly trends so they do not collide with the SPA's global `p` (Profile Switcher), `h`/`l` (pane focus), and `w` (Review & Save) shortcuts. Standalone `aide usage` and the Quick Menu `Usage` tab keep `p`, `h`/`l`, and `w`.
 
 Running `aide` sessions (`sessionhost`) periodically refresh cached snapshots in
 the background (default every `5m`, configurable via `usage.refresh_interval`).
@@ -1109,7 +1110,7 @@ Removes an env var from the project's `.aide.yaml`, or from a profile with
 | `--main` | In a linked git worktree, edit the main checkout's `.aide.yaml` instead of the worktree's own |
 
 ```
-aide env remove ANTHROPIC_API_KEY
+aide env remove GITHUB_TOKEN
 ```
 
 ---
@@ -1126,9 +1127,10 @@ Creates a new encrypted secrets file at `~/.config/aide/secrets/<name>.enc.yaml`
 
 | Flag | Description |
 |------|-------------|
-| `--age-key <key>` | Age public key for encryption (default: discovered automatically) |
+| `--age-key <key>` | Age public key for encryption (optional; discovered automatically if omitted) |
 
 ```
+aide secrets create personal
 aide secrets create personal --age-key age1...
 ```
 

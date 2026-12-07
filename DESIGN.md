@@ -462,47 +462,52 @@ When no profile match rules apply and `default_profile` is unset, aide falls bac
 2. Every launch runs through the full launcher pipeline (OS-native sandbox, credential scrubbing, and `.aide.yaml` trust gate).
 3. The `default` profile is always unisolated and uses the agent's native config directory (`~/.claude`, `~/.codex`, etc.), while custom profiles isolate into `~/.<agent>-<name>`.
 
-### Context Matching
+### Profile Matching
 
-1. Check for `.aide.yaml` in current directory (walk up to git root)
+1. Check for `.aide.yaml` in current directory (walk up to git root; linked git worktrees layer the main checkout's `.aide.yaml` before the worktree's own)
 2. Detect git remote URL: `git remote get-url origin`
-3. Match against `contexts[].match` rules (most specific wins)
-4. Fall back to `default_context`
-5. Merge: global defaults < context config < project override
+3. Match against `match:` rules in `profiles/*.yaml` (most specific wins)
+4. Fall back to `default_profile` (or synthesized built-in `default` profile)
+5. Merge: global defaults < profile config < project override
 
 ### Match Specificity
 
-- Exact path match > glob path match > remote match
-- Longer patterns are more specific (path > remote, longer glob > shorter)
-- Project `.aide.yaml` always wins
+- Exact path match (300) > exact remote match (250) > glob path match (200) > glob remote match (100), plus pattern length (lexically earliest profile name breaks ties)
+- Project `.aide.yaml` overrides the winning profile (except `secret:`, `credentials:`, `gateways:`, and `gateway_choice:`)
 
 ### Edge Cases
 
 - **No git remote:** Gracefully fall back to path matching only. Not an error.
 - **Multiple matches:** Most specific wins per the rules above.
 - **Multiple git remotes:** Check `origin` by default. Configurable via
-  `match.remote_name` if needed.
+  `match[].remote_name` if needed.
 - **`aide which`:** Shows what matched AND what else could have matched, so
-  users can debug context resolution without guessing.
+  users can debug profile resolution without guessing.
 
 ## Config Layout
 
 Everything lives under `$XDG_CONFIG_HOME/aide/` (defaults to `~/.config/aide/`).
 No XDG_DATA_HOME split - this keeps config and secrets together so the entire
-aide setup can be git-tracked as a single repository.
+aide setup can be git-tracked as a single repository. Global settings and per-profile
+configs split cleanly by concern:
 
 ```
 $XDG_CONFIG_HOME/aide/
-  config.yaml                  # Global config (agents, contexts, MCP, defaults)
-  secrets/
-    personal.enc.yaml          # Encrypted secrets for personal context
-    work.enc.yaml              # Encrypted secrets for work context
+  config.yaml                  # Global settings (default_profile, agents, preferences, mux, statusline, usage)
+  sandbox.yaml                 # Security & isolation (capabilities, sandboxes, custom_guards, guard_types, never_allow, never_allow_env, scrub_env)
+  provisioning.yaml            # Shared tooling (plugins, mcp_servers, hooks)
+  profiles/                    # One flat YAML file per profile (no outer profiles: wrapper)
+    personal.yaml
+    work.yaml
+  secrets/                     # Age-encrypted secret stores
+    personal.enc.yaml
+    work.enc.yaml
 ```
 
 Per-project overrides are optional:
 
 ```
-.aide.yaml                     # In project root, overrides context settings
+.aide.yaml                     # In project root, overrides profile settings
 ```
 
 This enables full reproducibility:
@@ -513,28 +518,32 @@ cd ~/.config/aide && git init && git add -A && git commit -m "initial aide confi
 
 ## Config Format
 
-### Minimal Config (Single Context)
+### Minimal Config (Single Profile)
 
-Single-context users do not need the full agents/contexts structure. When aide
-detects a flat config (no `agents` or `contexts` keys), it treats the file as
-a single default context.
-
-Agent name is enough - aide assumes binary name matches agent name unless
-overridden.
-
-```yaml
-# $XDG_CONFIG_HOME/aide/config.yaml - minimal
-agent: claude
-env:
-  ANTHROPIC_API_KEY: "{{ .secrets.anthropic_api_key }}"
-secret: personal
-mcp_servers: [git, context7]
-```
-
-### Full Config (Multi-Context)
+Single-profile setups place global defaults in `config.yaml` and the `default` profile in `profiles/default.yaml` (what `aide init` generates):
 
 ```yaml
 # $XDG_CONFIG_HOME/aide/config.yaml
+default_profile: default
+```
+
+```yaml
+# $XDG_CONFIG_HOME/aide/profiles/default.yaml
+agent: claude
+secret: personal
+gateways:
+  anthropic: {preset: anthropic, store: personal, key: anthropic_token}
+gateway_choice:
+  claude: anthropic
+env:
+  GITHUB_TOKEN: "{{ .secrets.github_token }}"
+```
+
+### Full Config (Multi-Profile)
+
+```yaml
+# $XDG_CONFIG_HOME/aide/config.yaml
+default_profile: personal
 
 # Agent definitions - just binary mappings. No env or secrets here.
 agents:
@@ -544,75 +553,32 @@ agents:
     binary: gemini
   codex:
     binary: codex
+```
 
-# MCP server definitions (top-level, shared across contexts)
-mcp:
-  aggregator:
-    command: 1mcp
-    # or: url: http://localhost:3000
-  servers:
-    git:
-      command: git-mcp
-    context7:
-      command: context7-mcp
-      env:
-        CONTEXT7_TOKEN: "{{ .secrets.context7_token }}"
-    serena:
-      command: serena-mcp
-      args: ["--project", "{{ .project_root }}"]
-      env:
-        SERENA_LICENSE: "{{ .secrets.serena_license }}"
-    things:
-      command: things-mcp
-
-# Context definitions - matched by git remote or directory
-contexts:
-  work:
-    match:
-      - remote: "github.com/work-org/*"
-      - path: "~/work/*"
-    agent: claude
-    secret: work
+```yaml
+# $XDG_CONFIG_HOME/aide/provisioning.yaml
+# Shared MCP servers, plugins, and hooks across profiles
+mcp_servers:
+  git:
+    command: git-mcp
+  context7:
+    command: context7-mcp
     env:
-      CLAUDE_CODE_USE_BEDROCK: "1"
-      AWS_PROFILE: "{{ .secrets.aws_profile }}"
-    mcp_servers: [git, context7, serena]
-    capabilities: [k8s-dev, docker]
-    sandbox:
-      guards_extra: [company-tokens]
-      denied_extra: ["~/sensitive"]
-      network:
-        mode: outbound
-    mcp_server_overrides:
-      serena:
-        args: ["--project", "{{ .project_root }}", "--mode", "strict"]
-
-  personal:
-    match:
-      - remote: "github.com/jskswamy/*"
-      - path: "~/source/github.com/jskswamy/*"
-    agent: claude
-    secret: personal
+      CONTEXT7_TOKEN: "{{ .secrets.context7_token }}"
+  serena:
+    command: serena-mcp
+    args: ["--project", "{{ .project_root }}"]
     env:
-      ANTHROPIC_API_KEY: "{{ .secrets.anthropic_api_key }}"
-    mcp_servers: [git, context7, serena, things]
+      SERENA_LICENSE: "{{ .secrets.serena_license }}"
+  things:
+    command: things-mcp
+```
 
-  oss:
-    match:
-      - remote: "github.com/*"     # catch-all for other GitHub repos
-    agent: claude
-    secret: personal
-    env:
-      ANTHROPIC_API_KEY: "{{ .secrets.anthropic_api_key }}"
-
-# Default context when no match
-default_context: personal
-
-# Global protection
+```yaml
+# $XDG_CONFIG_HOME/aide/sandbox.yaml
 never_allow:
   - "~/.kube/prod-config"
 
-# Custom capabilities
 capabilities:
   k8s-dev:
     extends: k8s
@@ -620,28 +586,102 @@ capabilities:
     deny: ["~/.kube/prod-config"]
 ```
 
-### Why Env Lives on Context, Not Agent
-
-Agents are just binary definitions (name to binary path). All env vars,
-secret, and MCP server selection live on the context. This avoids
-confusion where agent-level env templates would be misleading - for example,
-a work context uses Bedrock (CLAUDE_CODE_USE_BEDROCK), not ANTHROPIC_API_KEY,
-even though both use the same `claude` binary.
-
-### Optional Secrets (Env Passthrough)
-
-`secret` is optional. If a user already has `ANTHROPIC_API_KEY` in their
-shell environment (via `.envrc`, direnv, etc.), aide works without sops. Env
-values without `{{ }}` template syntax pass through as literals. This supports
-zero-config and gradual adoption.
+```yaml
+# $XDG_CONFIG_HOME/aide/profiles/work.yaml
+match:
+  - remote: "github.com/work-org/*"
+  - path: "~/work/*"
+agent: claude
+secret: work
+gateways:
+  bedrock:
+    preset: bedrock
+    region: us-east-1
+gateway_choice:
+  claude: bedrock
+env:
+  AWS_PROFILE: "{{ .secrets.aws_profile }}"
+mcp_servers:
+  only: [git, context7, serena]
+  extra:
+    serena:
+      command: serena-mcp
+      args: ["--project", "{{ .project_root }}", "--mode", "strict"]
+capabilities: [k8s-dev, docker]
+sandbox:
+  guards_extra: [company-tokens]
+  denied_extra: ["~/sensitive"]
+  network:
+    mode: outbound
+```
 
 ```yaml
-# No secret needed - CLAUDE_CODE_USE_BEDROCK is a literal
-contexts:
-  work:
-    agent: claude
-    env:
-      CLAUDE_CODE_USE_BEDROCK: "1"
+# $XDG_CONFIG_HOME/aide/profiles/personal.yaml
+match:
+  - remote: "github.com/jskswamy/*"
+  - path: "~/source/github.com/jskswamy/*"
+agent: claude
+secret: personal
+gateways:
+  anthropic:
+    preset: anthropic
+    store: personal
+    key: anthropic_token
+gateway_choice:
+  claude: anthropic
+mcp_servers: [git, context7, serena, things]
+```
+
+```yaml
+# $XDG_CONFIG_HOME/aide/profiles/oss.yaml
+match:
+  - remote: "github.com/*"     # catch-all for other GitHub repos
+agent: aider
+secret: personal
+credentials:
+  anthropic-key:
+    backend: age
+    store: personal
+    key: anthropic_api_key
+    env: [ANTHROPIC_API_KEY]
+    agents: [aider]
+default_credentials: [anthropic-key]
+```
+
+### Why Env, Gateways, and Credentials Live on Profiles, Not Agents
+
+Agents are just binary definitions (name to binary path). All `env:`,
+`secret:`, `gateways:`, `gateway_choice:`, `credentials:`, and tooling overrides
+live on the profile. This avoids confusion where agent-level config would be
+misleading - for example, a work profile uses Bedrock via `gateways:` while a
+personal profile uses Anthropic, even though both launch the same `claude`
+binary.
+
+### Optional Secrets & Credential Scrubbing
+
+`secret` is optional. Profiles without API keys launch using the harness's own
+native login (isolated per `config_dir_name:`), a keyless loopback gateway such
+as `ollama`, or keyless `credentials:` bindings. Non-provider `env:` values
+without `{{ }}` template syntax pass through as literals.
+
+Shell provider API keys, endpoints, and switches (`ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`, and so on) are scrubbed from the
+inherited environment by `internal/envscrub` (never passed through from the
+shell), and setting them in `env:` is refused. Configure LLM endpoints and keys
+via `gateways:` (`aide gateway add`), and use `credentials:` for plain
+environment-variable secrets or env-only harnesses (`aider`, `goose`, `amp`,
+`gemini`).
+
+```yaml
+# No secret needed - AWS_REGION is a non-provider literal
+# ~/.config/aide/profiles/work.yaml
+agent: claude
+gateways:
+  bedrock: {preset: bedrock, region: us-east-1}
+gateway_choice:
+  claude: bedrock
+env:
+  AWS_REGION: "us-east-1"
 ```
 
 ### Per-Project Override (`.aide.yaml`)
@@ -656,66 +696,64 @@ env:
   CUSTOM_VAR: "value"
 ```
 
-## MCP System
+## Provisioning & MCP System
 
-MCP is a top-level config section with server definitions shared across contexts.
-Contexts select which servers to activate.
+Shared plugins, MCP servers, and hooks are declared in
+`~/.config/aide/provisioning.yaml` under top-level `plugins:`, `mcp_servers:`,
+and `hooks:`, and reconciled into each profile's isolated config directory via
+`aide sync`.
 
 ### Server Definitions
 
-Servers support secrets via template syntax, just like context env vars:
+Servers in `provisioning.yaml` support secrets via template syntax, just like
+profile `env:` vars:
 
 ```yaml
-mcp:
-  servers:
-    git:
-      command: git-mcp
-    context7:
-      command: context7-mcp
-      env:
-        CONTEXT7_TOKEN: "{{ .secrets.context7_token }}"
+# ~/.config/aide/provisioning.yaml
+mcp_servers:
+  git:
+    command: git-mcp
+  context7:
+    command: context7-mcp
+    env:
+      CONTEXT7_TOKEN: "{{ .secrets.context7_token }}"
+  serena:
+    command: serena-mcp
+    args: ["--project", "{{ .project_root }}"]
+    env:
+      SERENA_LICENSE: "{{ .secrets.serena_license }}"
+  things:
+    command: things-mcp
+```
+
+### Native Driver Installation
+
+aide installs servers through each agent's own `mcp` subcommand where supported
+(`claude mcp add-json --scope user`, `gemini mcp add --scope user`,
+`codex mcp add`, and so on). The CLI route keeps aide insulated from each
+agent's on-disk format (Claude's `type: http` discriminator, Gemini's
+`~/.gemini/settings.json` schema, Codex's TOML layout) - schema drift in any
+one agent doesn't break aide. Drivers expose this via the `MCPInstaller`
+interface; agents without a non-interactive `mcp` CLI fall back to the
+file-based `MCPHandler` path.
+
+### Profile-Level MCP Overrides
+
+By default a profile inherits all `mcp_servers:` from `provisioning.yaml`. A
+profile can also pick a list of server names or apply `{ only, exclude, extra }`
+deltas:
+
+```yaml
+# ~/.config/aide/profiles/personal.yaml
+mcp_servers: [git, context7, serena, things]
+
+# ~/.config/aide/profiles/work.yaml
+mcp_servers:
+  exclude: [things]
+  extra:
     serena:
       command: serena-mcp
-      args: ["--project", "{{ .project_root }}"]
-      env:
-        SERENA_LICENSE: "{{ .secrets.serena_license }}"
-    things:
-      command: things-mcp
-```
-
-### Aggregator Support
-
-If an aggregator is configured (e.g., 1mcp), aide generates aggregator config
-and points the agent at it. If no aggregator, aide installs servers through
-each agent's own `mcp` subcommand: `claude mcp add-json --scope user`,
-`gemini mcp add --scope user`, `codex mcp add`, and so on. The CLI route
-keeps aide insulated from each agent's on-disk format (Claude's `type: http`
-discriminator, Gemini's `~/.gemini/settings.json` schema, Codex's TOML
-layout) - schema drift in any one agent doesn't break aide. Drivers expose
-this via the `MCPInstaller` interface; agents without a non-interactive
-`mcp` CLI fall back to the file-based `MCPHandler` path.
-
-```yaml
-mcp:
-  aggregator:
-    command: 1mcp
-    # or: url: http://localhost:3000
-  servers: ...
-```
-
-### Context-Level MCP Selection
-
-Contexts select which servers to activate and can override server settings:
-
-```yaml
-contexts:
-  personal:
-    mcp_servers: [git, context7, serena, things]
-  work:
-    mcp_servers: [git, context7, serena]
-    mcp_server_overrides:
-      serena:
-        args: ["--project", "{{ .project_root }}", "--mode", "strict"]
+      args: ["--project", "{{ .project_root }}", "--mode", "strict"]
 ```
 
 ## Trust Gate
@@ -764,13 +802,13 @@ aide --ignore-project-config  # launch without applying .aide.yaml
 aide provides detailed, actionable error messages:
 
 - **Decryption failure:**
-  `"Failed to decrypt secrets/work.enc.yaml: age identity not found. Is your YubiKey plugged in? Check aide setup for key configuration."`
+  `"Failed to decrypt secrets/work.enc.yaml: age identity not found. Is your YubiKey plugged in? Check aide config for key configuration."`
 
 - **Template resolution failure:**
-  `"Template error in contexts.work.env.AWS_PROFILE: key 'aws_profile' not found in secrets/work.enc.yaml. Available keys: anthropic_api_key, aws_region"`
+  `"Template error in profiles.work.env.AWS_PROFILE: key 'aws_profile' not found in secrets/work.enc.yaml. Available keys: github_token, aws_region"`
 
-- **Context resolution conflict:**
-  `"Multiple contexts matched: work (via remote github.com/work-org/repo), personal (via path ~/work/repo). Most specific wins: work. Use --context to override."`
+- **Profile resolution conflict:**
+  `"Multiple profiles matched: work (via remote github.com/work-org/repo), personal (via path ~/work/repo). Most specific wins: work. Use --profile to override."`
 
 - **No agent found:**
   `"No known agent binaries found on PATH. Install one of: claude, gemini, codex. Or set agents.<name>.binary in config."`
@@ -1400,7 +1438,7 @@ Complete context names, agent names, secrets file names.
 **Why:** Minimal effort (cobra generates them), big UX improvement for daily use.
 
 ### DD-25: Preferences System
-**Decision:** Global display and behavior settings live in a `preferences:` block at config top level. Controls: `show_info` (bool), `info_style` (compact|boxed|clean), `info_detail` (normal|detailed), `yolo` (bool), `prompt_gateway` (bool), `prefix` (string, default `"ctrl+b"`, double-press passthrough), `bindings` (`menu: "m"`, `capabilities: "c"`, `sandbox: "s"`, `gateway: "g"`, `diagnostics: "d"`, `reload: "r"`, `config: "u"`), `tui_key` (string, default `"ctrl+]"`), `reload_key` (string, default `"ctrl+\\"`), and `harness_switch` (`transfer` | `fresh`, default `"transfer"`). Project-level `.aide.yaml` can override field-by-field.
+**Decision:** Global display and behavior settings live in a `preferences:` block at config top level. Controls: `show_info` (bool), `info_style` (compact|boxed|clean), `info_detail` (normal|detailed), `yolo` (bool), `prompt_gateway` (bool), `prefix` (string, default `"ctrl+b"`, double-press passthrough), `bindings` (`menu: "m"`, `capabilities: "c"`, `sandbox: "s"`, `gateway: "g"`, `harness: "h"`, `diagnostics: "d"`, `reload: "r"`, `config: "u"`), `tui_key` (string, default `"ctrl+]"`), `reload_key` (string, default `"ctrl+\\"`), and `harness_switch` (`transfer` | `fresh`, default `"transfer"`). Project-level `.aide.yaml` can override field-by-field.
 **Why:** Startup banners, prompt gateway indicators, and mid-session leader/hotkey bindings are user preferences that shouldn't be buried in context config or require CLI flags. Keeping them in `preferences:` separates personal UX from profile/agent config and supports per-project overrides.
 
 ### DD-34: Pass-Through PTY + Shadow `libghostty-vt` Supervisor (`sessionhost`)

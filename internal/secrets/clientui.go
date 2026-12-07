@@ -175,7 +175,7 @@ func wrapSopsUIErr(srv *uiKeyServiceServer, err error) error {
 		return err
 	}
 	if uerr := srv.uiErr(); uerr != nil && !errors.Is(err, uerr) {
-		return fmt.Errorf("%w: %s", uerr, err.Error())
+		return fmt.Errorf("%w: %w", uerr, err)
 	}
 	return err
 }

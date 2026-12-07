@@ -12,7 +12,13 @@
     },
     "agents": {
       "type": "object",
-      "description": "Registered coding agent binaries keyed by agent name (e.g. claude, codex, gemini, pi, omp, opencode, agy).",
+      "description": "Registered coding agent binaries keyed by agent name (e.g. agy, aider, amp, claude, codex, copilot, cursor-agent, gemini, goose, omp, opencode, pi).",
+      "propertyNames": {
+        "anyOf": [
+          { "enum": ["agy", "aider", "amp", "claude", "codex", "copilot", "cursor-agent", "gemini", "goose", "omp", "opencode", "pi"] },
+          { "type": "string" }
+        ]
+      },
       "additionalProperties": {
         "$ref": "#/$defs/AgentDef"
       }
@@ -67,7 +73,7 @@
         "info_style": {
           "description": "Visual style of the startup info banner.",
           "anyOf": [
-            { "enum": ["compact", "box", "minimal"] },
+            { "enum": ["compact", "boxed", "clean"] },
             { "type": "string" }
           ],
           "default": "compact"
@@ -75,7 +81,7 @@
         "info_detail": {
           "description": "Verbosity level of the startup info banner.",
           "anyOf": [
-            { "enum": ["minimal", "normal", "full"] },
+            { "enum": ["normal", "detailed"] },
             { "type": "string" }
           ],
           "default": "normal"

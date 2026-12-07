@@ -561,6 +561,159 @@ func TestSPAProfileAccessForkPostureFoldersEnvAndProtections(t *testing.T) {
 	_ = cur
 }
 
+func TestSPAProfileToolsCustomValidationNeverAllowAndDoubleStar(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+	if err := os.WriteFile(filepath.Join(configDir, "sandbox.yaml"), []byte("never_allow:\n  - ~/.corp-vault/**\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		ProfileHint:  "default",
+		InitialRoute: dashboard.RouteProfileTools,
+		Deps:         testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+
+	// Open '+ New Custom' tool ('c'), enter name "bad-tool", folder "~/.corp-vault/keys" -> blocked by never_allow!
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'c', Text: "c"})
+	cur = typeAndPump(t, cur, "bad-tool")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
+	cur = typeAndPump(t, cur, "Blocked tool")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
+	cur = typeAndPump(t, cur, "~/.corp-vault/keys")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "never_allow") {
+		t.Fatalf("expected never_allow error in new tool modal:\n%s", cur.View().Content)
+	}
+
+	// Replace folder with mid-path '**' glob ("~/cache/**/tmp") -> rejected!
+	cur = clearTextAndType(t, cur, len("~/.corp-vault/keys"), "~/cache/**/tmp")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "mid-path ** glob") {
+		t.Fatalf("expected mid-path ** glob error in new tool modal:\n%s", cur.View().Content)
+	}
+
+	// Replace folder with valid trailing '/**' ("~/cache/**") -> succeeds and commits cleanly!
+	cur = clearTextAndType(t, cur, len("~/cache/**/tmp"), "~/cache/**")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), `Created custom tool "bad-tool"`) {
+		t.Fatalf("expected custom tool created with valid trailing /**:\n%s", cur.View().Content)
+	}
+	cur = commitViaReviewModal(t, cur)
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Saved") {
+		t.Fatalf("expected Saved status after custom tool commit:\n%s", cur.View().Content)
+	}
+}
+
+func TestSPAProvidersAddHyphenatedKeysAndIncompatibleHarnessGuard(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "gateways:\n  my-custom:\n    url: https://gw.example.com\n    api: anthropic-messages\n")
+
+	presets := gatewaypreset.All()
+	openrouterAntIdx := indexOfPreset(presets, "openrouter-anthropic")
+	opencodeGoIdx := indexOfPreset(presets, "opencode-go")
+	if openrouterAntIdx < 0 || opencodeGoIdx < 0 {
+		t.Fatalf("expected openrouter-anthropic and opencode-go in gatewaypreset.All()")
+	}
+
+	// 1. On default (agent: claude), add opencode-go FIRST (incompatible with claude!).
+	//    Verify key is OPENCODE_GO_API_KEY (normalized '_') and gateway_choice["claude"] stays unset!
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		ProfileHint:  "default",
+		InitialRoute: dashboard.RouteProfileProviders,
+		Deps:         testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	for range opencodeGoIdx {
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	plain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "OPENCODE_GO_API_KEY") {
+		t.Fatalf("expected normalized OPENCODE_GO_API_KEY:\n%s", cur.View().Content)
+	}
+	if strings.Contains(plain, "OPENCODE-GO_API_KEY") {
+		t.Fatalf("invalid hyphenated key OPENCODE-GO_API_KEY generated:\n%s", cur.View().Content)
+	}
+	if strings.Contains(plain, "active ·") {
+		t.Fatalf("incompatible opencode-go should NOT be auto-activated on claude:\n%s", cur.View().Content)
+	}
+
+	// Pressing Space to activate opencode-go on claude must display inline error and leave it inactive.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ' ', Text: " "})
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "does not support agent") {
+		t.Fatalf("expected incompatible agent error banner on toggleActive:\n%s", cur.View().Content)
+	}
+	if strings.Contains(plain, "active ·") {
+		t.Fatalf("opencode-go became active despite incompatible agent:\n%s", cur.View().Content)
+	}
+
+	// 2. Add openrouter-anthropic (compatible with claude) -> key OPENROUTER_ANTHROPIC_API_KEY and auto-activated!
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	for range openrouterAntIdx {
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "OPENROUTER_ANTHROPIC_API_KEY") || !strings.Contains(plain, "active ·") {
+		t.Fatalf("expected OPENROUTER_ANTHROPIC_API_KEY and active badge:\n%s", cur.View().Content)
+	}
+
+	// 3. Switch to "work" and press 'K' on "my-custom" (empty Key) -> openTokenModal normalizes to my_custom_token.
+	//    Remove "my-custom" after verifying so Review & Save commits cleanly on default.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'p', Text: "p"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'K', Text: "K"})
+	if tokPlain := stripDashboardANSI(cur.View().Content); !strings.Contains(tokPlain, "work › default:my_custom_token") {
+		t.Fatalf("expected normalized token key work › default:my_custom_token:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
+
+	// Commit and verify persisted config passes Load and has normalized keys & valid gateway_choice.
+	cur = commitViaReviewModal(t, cur)
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Saved") {
+		t.Fatalf("expected Saved status after provider commit:\n%s", cur.View().Content)
+	}
+	reloaded, err := config.LoadQuiet(configDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defCtx := reloaded.Contexts["default"]
+	if defCtx.Gateways["opencode-go"].Key != "OPENCODE_GO_API_KEY" {
+		t.Fatalf("opencode-go.Key = %q, want OPENCODE_GO_API_KEY", defCtx.Gateways["opencode-go"].Key)
+	}
+	if defCtx.Gateways["openrouter-anthropic"].Key != "OPENROUTER_ANTHROPIC_API_KEY" {
+		t.Fatalf("openrouter-anthropic.Key = %q, want OPENROUTER_ANTHROPIC_API_KEY", defCtx.Gateways["openrouter-anthropic"].Key)
+	}
+	if defCtx.GatewayChoice["claude"] != "openrouter-anthropic" {
+		t.Fatalf("GatewayChoice[claude] = %q, want openrouter-anthropic", defCtx.GatewayChoice["claude"])
+	}
+}
+
 func closeModalViaEsc(t *testing.T, cur tea.Model, titleSubstr string) tea.Model {
 	t.Helper()
 	for range 3 {

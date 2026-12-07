@@ -224,18 +224,34 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 					g.BaseURL = ""
 					g.NoAuth = false
 					g.API = ""
+					if p.Switch == nil || p.Switch.RegionEnv == "" {
+						g.Region = ""
+					}
+					if p.Switch == nil || p.Switch.ProjectEnv == "" {
+						g.Project = ""
+					}
 				case gatewaypreset.KindKeylessLoopback:
 					g.Store = ""
 					g.Key = ""
+					g.Region = ""
+					g.Project = ""
 					g.NoAuth = true
 					g.URL = p.BaseURL
 					g.BaseURL = p.BaseURL
 					g.API = string(p.API)
 				case gatewaypreset.KindStaticKey:
+					g.Region = ""
+					g.Project = ""
 					g.NoAuth = false
 					g.URL = p.BaseURL
 					g.BaseURL = p.BaseURL
 					g.API = string(p.API)
+					if g.Store == "" {
+						g.Store = nonEmpty(ctx.Secret, "default")
+					}
+					if g.Key == "" {
+						g.Key = defaultGatewaySecretKey(p.Name)
+					}
 				}
 				return nil
 			})
@@ -394,6 +410,22 @@ func (m *providersModel) toggleActive(activeProfile string) {
 	if h == "" {
 		m.errMsg = "Set profile AI agent before choosing active provider"
 		return
+	}
+	if ctx.GatewayChoice[h] != it.ID {
+		gw, exists := ctx.Gateways[it.ID]
+		if !exists {
+			return
+		}
+		supported := gw.EffectiveHarnesses()
+		if !slices.Contains(supported, h) {
+			m.infoMsg = ""
+			if len(supported) > 0 {
+				m.errMsg = fmt.Sprintf("Provider %q does not support agent %q (supported: %s)", it.ID, h, strings.Join(supported, ", "))
+			} else {
+				m.errMsg = fmt.Sprintf("Provider %q does not support agent %q", it.ID, h)
+			}
+			return
+		}
 	}
 	if err := m.state.mutateProfile(activeProfile, func(c *config.Context) error {
 		if c.GatewayChoice == nil {
@@ -578,7 +610,7 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 		switch km.String() {
 		case "a":
 			return m, func() tea.Msg { return openAddProviderModalMsg{} }
-		case " ", "s":
+		case " ", "space", "s":
 			m.toggleActive(activeProfile)
 			return m, nil
 		case "enter":

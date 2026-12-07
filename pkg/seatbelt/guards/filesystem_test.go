@@ -594,3 +594,89 @@ func TestFilesystemGuard_SubtreePaths_MissingAndOutsideHome(t *testing.T) {
 		t.Errorf("expected deny rule covering resolved symlink target for /**: %s", out)
 	}
 }
+
+func TestFilesystemGuard_EscapesPathsAndValidatesExtraAllow(t *testing.T) {
+	tmp := testutil.CanonicalTempDir(t)
+	home := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	g := guards.FilesystemGuard()
+	res := g.Rules(&seatbelt.Context{
+		HomeDir:     home,
+		ProjectRoot: filepath.Join(home, `proj"quote`),
+		ExtraWritable: []string{
+			filepath.Join(home, `w\slash`) + "/",
+			filepath.Join(home, "bad\ninjection") + "/",
+		},
+		ExtraReadable: []string{
+			filepath.Join(home, `r"quote`) + "/**",
+			filepath.Join(home, "bad\rread"),
+		},
+		ExtraDenied: []string{
+			filepath.Join(home, `d"quote\slash`),
+			filepath.Join(home, "bad\x00deny"),
+		},
+		ExtraAllow: []string{
+			"mach-lookup",
+			`mach-lookup (global-name "com.apple.pasteboard.1")`,
+			`network-bind (local unix-socket (subpath "/private/var/folders"))`,
+			"signal (target others)",
+			// Injection attempts — must all be rejected:
+			"mach-lookup\n(allow file-write*)",
+			"mach-lookup\r(allow file-write*)",
+			"mach-lookup\x00(allow file-write*)",
+			`mach-lookup) (allow file-write*`,
+			`mach-lookup (global-name "unclosed)`,
+			`mach-lookup "bare-quote"`,
+			`mach-lookup ; (allow default)`,
+			`(allow mach-lookup)`,
+		},
+	})
+	out := renderTestRules(res.Rules)
+
+	for _, want := range []string{
+		`proj\"quote`,
+		`w\\slash`,
+		`r\"quote`,
+		`d\"quote\\slash`,
+		`(allow mach-lookup)`,
+		`(allow mach-lookup (global-name "com.apple.pasteboard.1"))`,
+		`(allow network-bind (local unix-socket (subpath "/private/var/folders")))`,
+		`(allow signal (target others))`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in rendered rules:\n%s", want, out)
+		}
+	}
+
+	for _, forbidden := range []string{
+		"bad\ninjection",
+		"bad\rread",
+		"bad\x00deny",
+		"(allow file-write*)",
+		"unclosed",
+		"bare-quote",
+		"; (allow default)",
+		"(allow (allow mach-lookup))",
+	} {
+		if strings.Contains(out, forbidden) {
+			t.Errorf("malicious or malformed content %q leaked into rendered rules:\n%s", forbidden, out)
+		}
+	}
+}
+
+func TestFilesystemGuard_AllInvalidExtraAllowOmitsSectionAndInvalidHomeSkipped(t *testing.T) {
+	g := guards.FilesystemGuard()
+	res := g.Rules(&seatbelt.Context{
+		HomeDir:       "/home/bad\nhome",
+		ProjectRoot:   "/proj/bad\nroot",
+		ExtraReadable: []string{"/proj/bad\rread"},
+		ExtraAllow:    []string{"mach-lookup) (allow default", "bad\nop"},
+	})
+	out := renderTestRules(res.Rules)
+	if out != "" {
+		t.Errorf("expected empty output when all inputs contain control chars or invalid ExtraAllow, got:\n%s", out)
+	}
+}

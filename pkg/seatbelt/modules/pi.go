@@ -32,7 +32,9 @@ func (m *piInstallationModule) Rules(ctx *seatbelt.Context) seatbelt.GuardResult
 	result.Rules = append(result.Rules, seatbelt.SectionAllow("Pi managed installation"), seatbelt.AllowSubpath(m.root, "file-read*", "file-write*"))
 	result.Writable = append(result.Writable, m.root)
 	for _, path := range m.readable {
-		result.Rules = append(result.Rules, seatbelt.AllowRule(fmt.Sprintf("(allow file-read* %s)", seatbelt.Path(path))))
+		if expr := seatbelt.Path(path); expr != "" {
+			result.Rules = append(result.Rules, seatbelt.AllowRule(fmt.Sprintf("(allow file-read* %s)", expr)))
+		}
 	}
 	result.Readable = append(result.Readable, m.readable...)
 	// mkdir -p and runtime traversal stat ancestors without needing their contents.

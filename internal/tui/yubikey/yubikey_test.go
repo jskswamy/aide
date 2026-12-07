@@ -160,6 +160,7 @@ func TestModal_EscDuringPromptNoneBlocksRetryUntilDoneCloses(t *testing.T) {
 
 	touchStarted := make(chan struct{})
 	releaseTouch := make(chan struct{})
+	errTouchTimeout := errors.New("touch timed out")
 
 	sess := Start(context.Background(), func(_ context.Context, ui *plugin.ClientUI) error {
 		if err := ui.DisplayMessage("yubikey", "Touch your YubiKey"); err != nil {
@@ -168,7 +169,7 @@ func TestModal_EscDuringPromptNoneBlocksRetryUntilDoneCloses(t *testing.T) {
 		ui.WaitTimer("yubikey")
 		close(touchStarted)
 		<-releaseTouch
-		return errors.New("touch timed out")
+		return errTouchTimeout
 	})
 
 	modal := NewModal(tui.DefaultTheme(), "Unlocking Secrets", "Starting...")
@@ -228,6 +229,9 @@ func TestModal_EscDuringPromptNoneBlocksRetryUntilDoneCloses(t *testing.T) {
 	}
 	if !errors.Is(dm.Err, ErrCancelled) {
 		t.Fatalf("expected DoneMsg.Err to wrap ErrCancelled, got %v", dm.Err)
+	}
+	if !errors.Is(dm.Err, errTouchTimeout) {
+		t.Fatalf("expected DoneMsg.Err to preserve underlying error chain, got %v", dm.Err)
 	}
 	select {
 	case <-sess.Done():

@@ -119,3 +119,33 @@ func TestProjectSecrets_RespectsWritableExtra(t *testing.T) {
 		t.Error("should NOT deny .env when in ExtraWritable")
 	}
 }
+
+func TestProjectSecrets_EscapesQuotesAndSkipsNewlineEnvFiles(t *testing.T) {
+	g := guards.ProjectSecretsGuard()
+
+	projectDir := t.TempDir()
+	quotedEnv := `.env."evil`
+	newlineEnv := ".env.\nevil"
+	if err := os.WriteFile(filepath.Join(projectDir, quotedEnv), []byte("SECRET=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, newlineEnv), []byte("SECRET=2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result := g.Rules(&seatbelt.Context{
+		HomeDir:     "/Users/testuser",
+		ProjectRoot: projectDir,
+	})
+	output := renderTestRules(result.Rules)
+
+	if !strings.Contains(output, `.env.\"evil`) {
+		t.Errorf("expected escaped quote for .env.\"evil in output:\n%s", output)
+	}
+	if strings.Contains(output, newlineEnv) {
+		t.Errorf("newline env filename must be skipped from SBPL output:\n%s", output)
+	}
+	if len(guards.DenyFile("/tmp/bad\n.env")) != 0 {
+		t.Error("DenyFile must return nil for path containing newline")
+	}
+}

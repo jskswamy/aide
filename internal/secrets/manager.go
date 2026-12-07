@@ -492,17 +492,6 @@ func (m *Manager) EditFromContent(name, secretsDir string, newContent []byte) er
 		return err
 	}
 
-	tmpDir, cleanup, err := m.secureTempDir("aide-secrets-")
-	if err != nil {
-		return fmt.Errorf("failed to create temp directory: %w", err)
-	}
-	defer cleanup()
-
-	tmpFile := filepath.Join(tmpDir, name+".yaml")
-	if err := os.WriteFile(tmpFile, newContent, 0o600); err != nil {
-		return fmt.Errorf("failed to write temp file: %w", err)
-	}
-
 	return reencryptInPlaceWithUI(srcPath, newContent, NonTTYClientUI())
 }
 

@@ -814,6 +814,54 @@ func TestResolveSandboxRef_ClonesPolicy(t *testing.T) {
 	}
 }
 
+func TestPolicyFromConfig_CustomXDGConfigDir(t *testing.T) {
+	home := t.TempDir()
+	customXDG := t.TempDir()
+	secretsDir := filepath.Join(customXDG, "aide", "secrets")
+	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", customXDG)
+
+	cfg := &config.SandboxPolicy{
+		Denied: []string{"{{ .config_dir }}/secrets"},
+	}
+	pol, warnings, err := PolicyFromConfig(cfg, Paths{
+		ProjectRoot: t.TempDir(),
+		RuntimeDir:  t.TempDir(),
+		HomeDir:     home,
+		TempDir:     t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig() error = %v", err)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("unexpected warnings: %v", warnings)
+	}
+	if !slices.Contains(pol.ExtraDenied, secretsDir) {
+		t.Errorf("ExtraDenied = %v, want %q", pol.ExtraDenied, secretsDir)
+	}
+
+	// Relative XDG_CONFIG_HOME must be ignored per XDG spec, falling back to $HOME/.config/aide.
+	fallbackSecrets := filepath.Join(home, ".config", "aide", "secrets")
+	if err := os.MkdirAll(fallbackSecrets, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", "relative/config")
+	polRel, _, err := PolicyFromConfig(cfg, Paths{
+		ProjectRoot: t.TempDir(),
+		RuntimeDir:  t.TempDir(),
+		HomeDir:     home,
+		TempDir:     t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig(relative XDG_CONFIG_HOME) error = %v", err)
+	}
+	if !slices.Contains(polRel.ExtraDenied, fallbackSecrets) {
+		t.Errorf("ExtraDenied = %v, want fallback %q", polRel.ExtraDenied, fallbackSecrets)
+	}
+}
+
 // helper
 func assertSliceEqual(t *testing.T, got, want []string, name string) {
 	t.Helper()

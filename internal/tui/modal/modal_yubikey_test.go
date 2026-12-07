@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"runtime"
 	"strings"
 	"sync"
@@ -71,6 +72,69 @@ func (s *cmdStepper) pumpUntil(t *testing.T, m modal.Model, match func(tea.Msg) 
 	}
 }
 
+type ptyWatcher struct {
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	notify chan struct{}
+	done   chan struct{}
+}
+
+func startPTYWatcher(r io.Reader) *ptyWatcher {
+	w := &ptyWatcher{
+		notify: make(chan struct{}, 1),
+		done:   make(chan struct{}),
+	}
+	go func() {
+		defer close(w.done)
+		tmp := make([]byte, 4096)
+		for {
+			n, err := r.Read(tmp)
+			if n > 0 {
+				w.mu.Lock()
+				w.buf.Write(tmp[:n])
+				w.mu.Unlock()
+				select {
+				case w.notify <- struct{}{}:
+				default:
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return w
+}
+
+func (w *ptyWatcher) clean() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return stripModalANSI(w.buf.String())
+}
+
+func (w *ptyWatcher) waitFor(t *testing.T, substr string) {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		snap := w.clean()
+		if strings.Contains(snap, substr) {
+			return
+		}
+		select {
+		case <-w.notify:
+		case <-w.done:
+			snap = w.clean()
+			if strings.Contains(snap, substr) {
+				return
+			}
+			t.Fatalf("PTY closed before rendering %q:\n%s", substr, snap)
+		case <-timer.C:
+			t.Fatalf("timed out waiting for %q in PTY output:\n%s", substr, w.clean())
+		}
+	}
+}
+
 func TestModalRun_InlineYubiKeyPINAndRestartPTY(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("PTY test requires POSIX")
@@ -84,36 +148,7 @@ func TestModalRun_InlineYubiKeyPINAndRestartPTY(t *testing.T) {
 	defer func() { _ = ptmx.Close(); _ = pts.Close() }()
 	_ = pty.Setsize(ptmx, &pty.Winsize{Rows: 24, Cols: 88})
 
-	var outMu sync.Mutex
-	var ptyOut bytes.Buffer
-	confirmSeen := make(chan struct{})
-	pinPromptSeen := make(chan struct{})
-	readerDone := make(chan struct{})
-	go func() {
-		defer close(readerDone)
-		buf := make([]byte, 4096)
-		var sentConfirm, sentPIN bool
-		for {
-			n, rerr := ptmx.Read(buf)
-			if n > 0 {
-				outMu.Lock()
-				ptyOut.Write(buf[:n])
-				clean := stripModalANSI(ptyOut.String())
-				outMu.Unlock()
-				if !sentConfirm && strings.Contains(clean, "1 staged") {
-					sentConfirm = true
-					close(confirmSeen)
-				}
-				if !sentPIN && strings.Contains(clean, "Enter hardware PIN") {
-					sentPIN = true
-					close(pinPromptSeen)
-				}
-			}
-			if rerr != nil {
-				return
-			}
-		}
-	}()
+	watcher := startPTYWatcher(ptmx)
 
 	var gotPIN atomic.Value
 	req := testModalRequest(t.TempDir())
@@ -146,27 +181,16 @@ func TestModalRun_InlineYubiKeyPINAndRestartPTY(t *testing.T) {
 		resCh <- res
 	}()
 
-	select {
-	case <-confirmSeen:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for initial modal render")
-	}
+	watcher.waitFor(t, "1 staged")
 	if _, err := ptmx.Write([]byte("A")); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	watcher.waitFor(t, "Confirm Restart & Apply Changes")
 	if _, err := ptmx.Write([]byte("y")); err != nil {
 		t.Fatal(err)
 	}
 
-	select {
-	case <-pinPromptSeen:
-	case <-time.After(5 * time.Second):
-		outMu.Lock()
-		snap := stripModalANSI(ptyOut.String())
-		outMu.Unlock()
-		t.Fatalf("timed out waiting for inline PIN prompt:\n%s", snap)
-	}
+	watcher.waitFor(t, "Enter hardware PIN")
 	if _, err := ptmx.Write([]byte("123456\r")); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +201,7 @@ func TestModalRun_InlineYubiKeyPINAndRestartPTY(t *testing.T) {
 	res := <-resCh
 	_ = pts.Close()
 	_ = ptmx.Close()
-	<-readerDone
+	<-watcher.done
 
 	if res.Outcome != modal.OutcomeRestart {
 		t.Fatalf("res.Outcome = %v, want OutcomeRestart", res.Outcome)
@@ -386,31 +410,7 @@ func TestModalRun_CtrlCDrainsInlineYubiKeySession(t *testing.T) {
 	defer func() { _ = ptmx.Close(); _ = pts.Close() }()
 	_ = pty.Setsize(ptmx, &pty.Winsize{Rows: 24, Cols: 88})
 
-	var outMu sync.Mutex
-	var ptyOut bytes.Buffer
-	promptSeen := make(chan struct{})
-	readerDone := make(chan struct{})
-	go func() {
-		defer close(readerDone)
-		buf := make([]byte, 4096)
-		var sawPrompt bool
-		for {
-			n, rerr := ptmx.Read(buf)
-			if n > 0 {
-				outMu.Lock()
-				ptyOut.Write(buf[:n])
-				clean := stripModalANSI(ptyOut.String())
-				outMu.Unlock()
-				if !sawPrompt && strings.Contains(clean, "Blocking prompt") {
-					sawPrompt = true
-					close(promptSeen)
-				}
-			}
-			if rerr != nil {
-				return
-			}
-		}
-	}()
+	watcher := startPTYWatcher(ptmx)
 
 	var workerCleaned atomic.Bool
 	workerReturned := make(chan struct{})
@@ -435,13 +435,15 @@ func TestModalRun_CtrlCDrainsInlineYubiKeySession(t *testing.T) {
 		doneRun <- res
 	}()
 
-	time.Sleep(40 * time.Millisecond)
-	_, _ = ptmx.Write([]byte("Ay"))
-	select {
-	case <-promptSeen:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for inline prompt")
+	watcher.waitFor(t, "1 staged")
+	if _, err := ptmx.Write([]byte("A")); err != nil {
+		t.Fatal(err)
 	}
+	watcher.waitFor(t, "Confirm Restart & Apply Changes")
+	if _, err := ptmx.Write([]byte("y")); err != nil {
+		t.Fatal(err)
+	}
+	watcher.waitFor(t, "Blocking prompt")
 
 	// Ctrl+C must wait for workerReturned/WaitDrain before modal.Run returns.
 	if _, err := ptmx.Write([]byte{0x03}); err != nil {
@@ -450,7 +452,7 @@ func TestModalRun_CtrlCDrainsInlineYubiKeySession(t *testing.T) {
 	res := <-doneRun
 	_ = pts.Close()
 	_ = ptmx.Close()
-	<-readerDone
+	<-watcher.done
 
 	if res.Outcome != modal.OutcomeClose {
 		t.Fatalf("Ctrl+C outcome = %v, want OutcomeClose", res.Outcome)

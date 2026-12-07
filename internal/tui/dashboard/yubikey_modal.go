@@ -451,16 +451,12 @@ func (s *commitSession) execute() commitResult {
 		}
 	}
 
-	restoreCfg, err := config.WriteConfigWithRollback(s.commitCfg, s.configPath, s.homeDir)
-	if err != nil {
+	if _, err := config.WriteConfigWithRollback(s.commitCfg, s.configPath, s.homeDir); err != nil {
 		rbErr := runRollback()
 		return commitResult{
 			err:         fmt.Errorf("writing configuration: %w", err),
 			rollbackErr: rbErr,
 		}
-	}
-	if restoreCfg != nil {
-		rollbacks = append(rollbacks, restoreCfg)
 	}
 
 	return commitResult{}

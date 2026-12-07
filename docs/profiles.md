@@ -132,10 +132,10 @@ work (default)
   Match:  ~/work/*
 ```
 
-For interactive editing, run `aide config` and switch profiles anytime with `p` (Profile Switcher). Profile-scoped routes split across five sidebar views under `PROFILE (<active>)`:
+For interactive editing, run `aide config` and open the Switch Profile modal anytime with `p` (supporting `n`/`+` to create, `s`/`*` to set default, and `D` safe profile deletion with a `default_profile` replacement picker when deleting the current default). Profile-scoped routes split across five sidebar views under `PROFILE (<active>)`:
 
 - **`Overview`**: Plain-English summary sheet and quick route jumps (`:`).
-- **`General & Auto-Switch`**: Default agent, native settings folder (`config_dir_name`), default fallback toggle, `Auto-Switch Match Rules` (with directory path autocomplete), and safe `D` deletion (prompting a `default_profile` replacement picker when deleting the current default).
+- **`General & Auto-Switch`**: Default agent, native settings folder (`config_dir_name`), approval mode, default fallback toggle, and `Auto-Switch Match Rules` (with directory path autocomplete).
 - **`Tools & Integrations`**: Enable/disable built-in or custom capabilities (`+ New Custom`) on the active profile.
 - **`AI Providers & Keys`**: Configure providers/gateways, endpoints, and masked API key entry (routing hardware-key encryption through an in-TUI YubiKey PIN/touch modal).
 - **`Access & Isolation`**: Switch isolation posture (`Standard`, a shared preset under `Isolation Presets`, `Custom`, or `Disabled`) and manage `[Folders | Environment | Protections]`; editing a preset-backed profile prompts to detach/fork cleanly to `Custom`.
@@ -226,7 +226,7 @@ You can also create, edit, delete, and test profile settings and match rules int
 **Walkthrough - personal + work.**
 
 Create one encrypted secret per account (see [Secrets - Quick
-Start](secrets.md#quick-start-wiring-an-anthropic-api-key) for the
+Start](secrets.md#quick-start-llm-api-keys-and-profile-secrets) for the
 editor flow):
 
 ```sh

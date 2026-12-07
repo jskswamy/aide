@@ -47,6 +47,17 @@ func MatchEnvPattern(pattern, name string) bool {
 	return pattern == name
 }
 
+// MatchAnyEnvPattern reports whether name matches any pattern in patterns
+// (exact variable name or trailing PREFIX_* wildcard).
+func MatchAnyEnvPattern(patterns []string, name string) bool {
+	for _, pat := range patterns {
+		if MatchEnvPattern(pat, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // PatternsOverlap reports whether two env patterns could match at least one
 // common variable name. A bare "*" is treated as overlapping every valid pattern
 // so defensive checks reject "*" consistently.

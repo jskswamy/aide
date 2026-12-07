@@ -1360,7 +1360,7 @@ func (m RuntimeModel) buildOverviewBodyLines(maxW, bodyBudget int) ([]string, st
 
 	offset := m.computeOverviewOffset(len(allRows), spans, ovBudget)
 	end := min(offset+ovBudget, len(allRows))
-	ind := scrollIndicatorText(m.theme, offset, end-offset, len(allRows))
+	ind := tui.FormatScrollBadge(offset, end-offset, len(allRows))
 	out := append([]string(nil), allRows[offset:end]...)
 	if showDetail {
 		for len(out) < ovBudget {
@@ -1832,7 +1832,7 @@ func (m RuntimeModel) renderSelectedTrustCardWithScroll(maxW, availH int) ([]str
 			if len(contentLines) > rem {
 				off := min(max(m.trustCardOffset, 0), len(contentLines)-rem)
 				end := min(off+rem, len(contentLines))
-				ind = scrollIndicatorText(m.theme, off, end-off, len(contentLines))
+				ind = tui.FormatScrollBadge(off, end-off, len(contentLines))
 				out = append(out, titleLine)
 				out = append(out, contentLines[off:end]...)
 				if len(actionLines) > 0 {

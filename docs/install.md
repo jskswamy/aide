@@ -95,8 +95,9 @@ secrets. See [aide doctor](cli-reference.md#aide-doctor).
 
 ## First commands
 
-No config file is required. If one agent is on `PATH` with its API key in
-the environment, `aide` launches it sandboxed with no setup.
+No config file is required. If one agent is on `PATH`, `aide` launches it
+sandboxed using the agent's own login (shell provider API keys are scrubbed by
+`envscrub` by default; configure API keys via `aide gateway` or `aide config`).
 
 ```bash
 aide                        # Resolve profile and launch the agent (sandboxed)

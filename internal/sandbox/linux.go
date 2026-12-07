@@ -185,16 +185,6 @@ func linuxLandlockGrantedPaths(policy Policy) GrantedPathSet {
 	return gps
 }
 
-func isSameOrDescendant(p, ancestor string) bool {
-	if p == ancestor {
-		return true
-	}
-	if ancestor == "/" {
-		return strings.HasPrefix(p, "/")
-	}
-	return strings.HasPrefix(p, strings.TrimSuffix(ancestor, "/")+"/")
-}
-
 func isStrictDescendant(p, ancestor string) bool {
 	return p != ancestor && isSameOrDescendant(p, ancestor)
 }
@@ -245,6 +235,7 @@ type landlockPolicyJSON struct {
 	DenyPorts           []int                               `json:"DenyPorts,omitempty"`
 	SSHPorts            []int                               `json:"SSHPorts,omitempty"`
 	ExtraDenied         []string                            `json:"ExtraDenied,omitempty"`
+	NeverAllow          []string                            `json:"NeverAllow,omitempty"`
 	ExtraWritable       []string                            `json:"ExtraWritable,omitempty"`
 	ExtraReadable       []string                            `json:"ExtraReadable,omitempty"`
 	ExtraAllow          []string                            `json:"ExtraAllow,omitempty"`
@@ -273,6 +264,7 @@ func policyToJSON(p Policy) (landlockPolicyJSON, error) {
 		DenyPorts:           p.DenyPorts,
 		SSHPorts:            p.SSHPorts,
 		ExtraDenied:         p.ExtraDenied,
+		NeverAllow:          p.NeverAllow,
 		ExtraWritable:       p.ExtraWritable,
 		ExtraReadable:       p.ExtraReadable,
 		ExtraAllow:          p.ExtraAllow,
@@ -328,6 +320,7 @@ func policyFromJSON(j landlockPolicyJSON) Policy {
 		DenyPorts:           j.DenyPorts,
 		SSHPorts:            j.SSHPorts,
 		ExtraDenied:         j.ExtraDenied,
+		NeverAllow:          j.NeverAllow,
 		ExtraWritable:       append([]string{}, j.ExtraWritable...),
 		ExtraReadable:       extraReadable,
 		ExtraAllow:          j.ExtraAllow,
@@ -356,6 +349,9 @@ func (l *LinuxSandbox) applyLandlock(cmd *exec.Cmd, policy Policy, _ string) (Ap
 
 	resolvedPolicy := policyFromJSON(policyJSON)
 	gps := linuxLandlockGrantedPaths(resolvedPolicy)
+	if err := checkWritableNeverAllowOverlap(resolvedPolicy, gps); err != nil {
+		return ApplyResult{}, err
+	}
 	_, missing := buildLandlockFSRulesWithWarnings(gps, nil)
 	emitLandlockWarnings(os.Stderr, gps, missing)
 
@@ -502,6 +498,9 @@ func RunSandboxApply(policyFDStr string, agentCmd []string) error {
 	agentPath = filepath.Clean(agentPath)
 
 	gps := linuxLandlockGrantedPaths(policy)
+	if err := checkWritableNeverAllowOverlap(policy, gps); err != nil {
+		return err
+	}
 
 	// Both the agent symlink and its resolved target must be readable for execve.
 	// When AllowSubprocess=false, Phase 2 re-execs the aide binary inside the

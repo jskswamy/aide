@@ -17,6 +17,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
+	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/homepath"
@@ -104,7 +105,7 @@ func mergeChoiceEnvWithWriter(w io.Writer, env []string, choiceEnv map[string]st
 	for k, v := range choiceEnv {
 		cur, set := envSliceToMap(env)[k]
 		switch {
-		case matchesAnyEnvPattern(blocked, k):
+		case envscrub.MatchAnyEnvPattern(blocked, k):
 			fmt.Fprintf(w, "aide: warning: never_allow_env blocks %s, so the gateway choice is not preselected\n", k)
 			continue
 		case !set || cur == "":

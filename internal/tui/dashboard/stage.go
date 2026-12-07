@@ -21,6 +21,7 @@ import (
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/pkg/seatbelt"
 )
 
 const readOnlyMigrateHint = "Run 'aide config migrate --write' to edit"
@@ -1205,7 +1206,7 @@ func (s *configStage) Validate(deps StageValidateDeps) []ValidationError {
 	errs = append(errs, validateControlPlanePaths(s.draftCfg, pathVars)...)
 
 	// 4. Merged non-retired capability registry, custom cap refs & cycle detection.
-	errs = append(errs, validateCapabilities(s.draftCfg, deps.BuiltinCaps)...)
+	errs = append(errs, validateCapabilities(s.draftCfg, deps.BuiltinCaps, pathVars)...)
 
 	// 5. Named sandbox presets & per-profile sandbox refs.
 	errs = append(errs, validateSandboxes(s.draftCfg)...)
@@ -1266,7 +1267,53 @@ func validateControlPlanePaths(cfg *config.Config, vars session.PathVars) []Vali
 	return errs
 }
 
-func validateCapabilities(cfg *config.Config, builtinCaps map[string]capability.Capability) []ValidationError {
+func hasMidPathDoubleStar(p string) bool {
+	trimmed := strings.TrimSuffix(strings.TrimSpace(p), "/**")
+	return strings.Contains(trimmed, "**")
+}
+
+func normalizeNeverAllowPaths(neverAllow []string) []string {
+	if len(neverAllow) == 0 {
+		return nil
+	}
+	normalized := make([]string, 0, len(neverAllow))
+	for _, na := range neverAllow {
+		if base, ok := seatbelt.SplitSubtreePath(na); ok {
+			normalized = append(normalized, base)
+		} else {
+			normalized = append(normalized, na)
+		}
+	}
+	return normalized
+}
+
+func matchesNeverAllowPath(p string, normalizedNeverAllow []string, vars session.PathVars) bool {
+	if len(normalizedNeverAllow) == 0 || strings.TrimSpace(p) == "" {
+		return false
+	}
+	target := strings.TrimSpace(p)
+	if base, ok := seatbelt.SplitSubtreePath(target); ok {
+		target = base
+	}
+	return session.MatchesNeverAllowWithVars(target, normalizedNeverAllow, vars)
+}
+
+func validateCustomCapabilityPath(p string, write, checkControlPlane bool, normalizedNeverAllow []string, vars session.PathVars) error {
+	if hasMidPathDoubleStar(p) {
+		return fmt.Errorf("unsupported mid-path ** glob in %q (only trailing /** or single-segment * are supported)", p)
+	}
+	if matchesNeverAllowPath(p, normalizedNeverAllow, vars) {
+		return fmt.Errorf("path %q is blocked by never_allow", p)
+	}
+	if checkControlPlane {
+		if err := session.CheckControlPlanePath(p, write, vars); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateCapabilities(cfg *config.Config, builtinCaps map[string]capability.Capability, vars session.PathVars) []ValidationError {
 	if builtinCaps == nil {
 		builtinCaps = capability.Builtins()
 	}
@@ -1285,10 +1332,29 @@ func validateCapabilities(cfg *config.Config, builtinCaps map[string]capability.
 	}
 
 	var errs []ValidationError
+	normalizedNeverAllow := normalizeNeverAllowPaths(cfg.NeverAllow)
 
 	for _, name := range slices.Sorted(maps.Keys(cfg.Capabilities)) {
 		def := cfg.Capabilities[name]
 		entity := "capabilities." + name
+		for _, pl := range []struct {
+			field string
+			paths []string
+		}{
+			{"readable", def.Readable},
+			{"writable", def.Writable},
+			{"deny", def.Deny},
+		} {
+			for _, p := range pl.paths {
+				if err := validateCustomCapabilityPath(p, false, false, normalizedNeverAllow, vars); err != nil {
+					errs = append(errs, ValidationError{
+						Entity:  entity,
+						Field:   pl.field,
+						Message: err.Error(),
+					})
+				}
+			}
+		}
 		errs = append(errs, validateEnvAllowPatterns(entity, "env_allow", def.EnvAllow, cfg.NeverAllowEnv)...)
 
 		if def.Extends != "" && len(def.Combines) > 0 {
@@ -1466,6 +1532,12 @@ func validateProfileGateways(cfg *config.Config) []ValidationError {
 					Entity:  entity,
 					Field:   "gateways." + gwName,
 					Message: fmt.Sprintf("gateway %q: no_auth is only allowed for loopback endpoints (localhost, 127.0.0.1, ::1)", gwName),
+				})
+			} else if err := config.ValidateGatewayTarget(gwName, gw); err != nil {
+				errs = append(errs, ValidationError{
+					Entity:  entity,
+					Field:   "gateways." + gwName,
+					Message: err.Error(),
 				})
 			}
 		}

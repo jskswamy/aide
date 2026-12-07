@@ -1542,3 +1542,57 @@ func TestBuildLandlockFSRulesWithWarnings_AndEmitWarnings(t *testing.T) {
 		t.Errorf("expected landlockUnenforcedDenies warning, got:\n%s", out)
 	}
 }
+
+func TestApplyLandlock_RejectsWritableAncestorOfNeverAllow(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	proj := filepath.Join(base, "proj")
+	sshDir := filepath.Join(home, ".ssh")
+	for _, d := range []string{home, proj, sshDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(proj, ".env"), []byte("A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &LinuxSandbox{}
+
+	// Writable grant enclosing never_allow must fail closed.
+	cmdReject := exec.Command("/usr/bin/echo", "hi")
+	resReject, err := s.applyLandlock(cmdReject, Policy{
+		HomeDir:       home,
+		ProjectRoot:   proj,
+		RuntimeDir:    t.TempDir(),
+		TempDir:       os.TempDir(),
+		ExtraWritable: []string{home},
+		ExtraDenied:   []string{sshDir},
+		NeverAllow:    []string{sshDir},
+		Network:       NetworkOutbound,
+	}, t.TempDir())
+	_ = resReject.Close()
+	if err == nil {
+		t.Fatal("applyLandlock should reject ExtraWritable enclosing never_allow")
+	}
+
+	// Legitimate ProjectRoot (containing .env from project-secrets) with disjoint never_allow passes.
+	cmdOK := exec.Command("/usr/bin/echo", "hi")
+	resOK, err := s.applyLandlock(cmdOK, Policy{
+		HomeDir:     home,
+		ProjectRoot: proj,
+		RuntimeDir:  t.TempDir(),
+		TempDir:     os.TempDir(),
+		ExtraDenied: []string{sshDir},
+		NeverAllow:  []string{sshDir},
+		Guards:      []string{"project-secrets"},
+		Network:     NetworkOutbound,
+	}, t.TempDir())
+	if err != nil {
+		t.Fatalf("applyLandlock rejected legitimate ProjectRoot: %v", err)
+	}
+	_ = resOK.Close()
+}

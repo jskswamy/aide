@@ -398,7 +398,7 @@ match:
 agent: aider
 secret: personal
 credentials:
-  anthropic-key: {store: personal, key: anthropic_api_key, env: [ANTHROPIC_API_KEY], agents: [aider]}
+  anthropic-key: {backend: age, store: personal, key: anthropic_api_key, env: [ANTHROPIC_API_KEY], agents: [aider]}
 default_credentials: [anthropic-key]
 ```
 

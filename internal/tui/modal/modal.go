@@ -79,10 +79,6 @@ type Result struct {
 	TrustApprovals  []TrustApproval
 }
 
-type validateRestartDoneMsg struct {
-	err error
-}
-
 type applySessionState struct {
 	mu       sync.Mutex
 	sess     *yubikey.Session
@@ -436,9 +432,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.syncSubSizes()
 		return m, nil
-
-	case validateRestartDoneMsg:
-		return m.finishApplyValidation(msg.err)
 
 	case yubikey.PromptMsg:
 		if m.applyState == nil || msg.Session != m.applyState.session() {

@@ -9,6 +9,9 @@ import (
 
 // DenyDir denies read+write to a directory tree using (subpath ...).
 func DenyDir(path string) []seatbelt.Rule {
+	if _, ok := seatbelt.QuoteSBPL(path); !ok {
+		return nil
+	}
 	return []seatbelt.Rule{
 		seatbelt.DenySubpath(path, "file-read-data"),
 		seatbelt.DenySubpath(path, "file-write*"),
@@ -17,6 +20,9 @@ func DenyDir(path string) []seatbelt.Rule {
 
 // DenyFile denies read+write to a single file using (literal ...).
 func DenyFile(path string) []seatbelt.Rule {
+	if _, ok := seatbelt.QuoteSBPL(path); !ok {
+		return nil
+	}
 	return []seatbelt.Rule{
 		seatbelt.DenyLiteral(path, "file-read-data"),
 		seatbelt.DenyLiteral(path, "file-write*"),

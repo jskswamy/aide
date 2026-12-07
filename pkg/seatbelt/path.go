@@ -23,19 +23,54 @@ func SplitSubtreePath(p string) (string, bool) {
 	return "", false
 }
 
+// QuoteSBPL validates and formats s as a double-quoted Seatbelt SBPL string
+// literal. It returns ("", false) when s contains NUL, CR, or LF bytes, and
+// escapes backslashes and double quotes so s cannot break out of a quoted
+// S-expression.
+func QuoteSBPL(s string) (string, bool) {
+	if strings.ContainsAny(s, "\x00\r\n") {
+		return "", false
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\', '"':
+			b.WriteByte('\\')
+			b.WriteByte(s[i])
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	b.WriteByte('"')
+	return b.String(), true
+}
+
 // Path returns the Seatbelt path expression for a filesystem path.
 // Explicit subtree patterns (trailing "/" or "/**") always emit (subpath ...)
 // resolved through ResolveNearest so uncreated target directories still match;
 // other existing directories use (subpath ...) and files use (literal ...).
+// Paths containing NUL, CR, or LF bytes return "" so callers skip emitting
+// malformed SBPL.
 func Path(p string) string {
+	if _, ok := QuoteSBPL(p); !ok {
+		return ""
+	}
 	if base, ok := SplitSubtreePath(p); ok {
-		return fmt.Sprintf(`(subpath "%s")`, ResolveNearest(base))
+		q, ok := QuoteSBPL(ResolveNearest(base))
+		if !ok {
+			return ""
+		}
+		return fmt.Sprintf(`(subpath %s)`, q)
 	}
 	info, err := os.Stat(p)
 	if err == nil && info.IsDir() {
-		return fmt.Sprintf(`(subpath "%s")`, p)
+		q, _ := QuoteSBPL(p)
+		return fmt.Sprintf(`(subpath %s)`, q)
 	}
-	return fmt.Sprintf(`(literal "%s")`, p)
+	q, _ := QuoteSBPL(p)
+	return fmt.Sprintf(`(literal %s)`, q)
 }
 
 // HomeSubpath returns (subpath "<home>/<rel>") for use in profile rules.
@@ -48,7 +83,11 @@ func HomeLiteral(home, rel string) string { return homeExpr("literal", home, rel
 func HomePrefix(home, rel string) string { return homeExpr("prefix", home, rel) }
 
 func homeExpr(form, home, rel string) string {
-	return fmt.Sprintf(`(%s "%s")`, form, filepath.Join(home, rel))
+	q, ok := QuoteSBPL(filepath.Join(home, rel))
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf(`(%s %s)`, form, q)
 }
 
 // SubpathWithParentMetadata returns two rules: (allow file-read* (subpath ...))

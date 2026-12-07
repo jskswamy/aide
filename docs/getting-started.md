@@ -5,7 +5,9 @@ Run `aide` in any project and it resolves which agent to launch and which secret
 
 ## Zero Config
 
-If one agent is on PATH with its API key in the environment, `aide` launches it without a config file.
+If one agent is on PATH, `aide` launches it sandboxed without a config file
+using the agent's own login (shell provider API keys are scrubbed by `envscrub`
+by default; use `aide gateway` or `aide config` to store and inject API keys).
 
 ```
 $ aide
@@ -34,8 +36,9 @@ $ aide --auto-approve
 
 This injects the agent-specific approval flag (for example,
 `--dangerously-skip-permissions` for Claude or `--approve-for-me` for
-Codex). To enable it for a profile, set `yolo: true` in the profile file.
-Use `--no-auto-approve` to override a config-level setting.
+Codex). `--yolo` is kept as an alias. To enable it for a profile, set
+`yolo: true` in the profile file. Use `--no-auto-approve` (or `--no-yolo`)
+to override a config-level setting.
 
 aide's `sandbox:` policy is enforced by its OS sandbox and is not translated
 into Codex's separate `--sandbox` option. Pass native Codex options after
@@ -75,7 +78,7 @@ See [Capabilities](capabilities.md) for details on built-in and custom capabilit
 
 ## Creating Config Manually
 
-`aide init` creates a minimal config without the full wizard:
+`aide init` creates a minimal modular config without the full wizard:
 
 ```
 $ aide init
@@ -106,11 +109,12 @@ agents:
 `profiles/default.yaml` holds the `default` profile:
 
 ```yaml
+# ~/.config/aide/profiles/default.yaml
 agent: claude
 ```
 
 If a config already exists, `aide init` stops with an error. Pass `--force` to overwrite it; aide backs up the old files first.
-Add secrets, environment variables, and match rules by editing the profile file directly.
+Add secrets, environment variables, gateways, and match rules by editing the profile file directly.
 
 ## Folders with No Matching Profile
 
@@ -139,8 +143,9 @@ or fresh checkout of the same repo.
 Other ways to change what an unmatched folder gets:
 
 ```
-aide profile create [name]          # create a new profile for this folder
-aide profile set-default <name>     # use another profile for unmatched folders
+aide profile create [name]              # create a new profile for this folder
+aide --profile <name> -- <agent-args>   # launch once without persisting
+aide profile set-default <name>         # use another profile for unmatched folders
 ```
 
 ## Using a Gateway

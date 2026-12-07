@@ -64,30 +64,6 @@ func ReadInstalled(prov Provisioner, pCtx Context, desired Desired, managed Cont
 	return installed, nil
 }
 
-// ResolveMCPSecretsForSync resolves {{ .secrets.X }} placeholders in desired's
-// MCP server env maps using a fail-fast non-TTY ClientUI. Interactive callers
-// should call ResolveMCPSecretsForSyncWithUI instead.
-func ResolveMCPSecretsForSync(
-	configPath, projectRoot, contextName string,
-	ctxCfg config.Context,
-	desired *Desired,
-	installed Installed,
-	cs ContextState,
-	force bool,
-) error {
-	return ResolveMCPSecretsForSyncWithUI(
-		configPath,
-		projectRoot,
-		contextName,
-		ctxCfg,
-		desired,
-		installed,
-		cs,
-		force,
-		secrets.NonTTYClientUI(),
-	)
-}
-
 // ResolveMCPSecretsForSyncWithUI resolves {{ .secrets.X }} placeholders in
 // desired's MCP server env maps, skipping SOPS decryption when force is false
 // and configPath + ctxCfg.Secret hashes match cs and installed values satisfy

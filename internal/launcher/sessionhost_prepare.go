@@ -169,6 +169,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 	if cs != nil && !cs.IsEmpty() {
 		if err := cs.ValidateWithConfigVars(cfg, candidate.Profile, session.PathVars{
 			Home:        homeDir,
+			ConfigDir:   xdgConfigDir(homeDir),
 			ProjectRoot: projectRoot,
 			RuntimeDir:  rtDirPath,
 		}); err != nil {
@@ -430,6 +431,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 	if !sbDisabled {
 		sandboxCfg = applySessionSandboxOverrides(sandboxCfg, &candidate, false, cfg.NeverAllow, session.PathVars{
 			Home:        homeDir,
+			ConfigDir:   xdgConfigDir(homeDir),
 			ProjectRoot: projectRoot,
 			RuntimeDir:  rtDirPath,
 		})
@@ -497,7 +499,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 					"project_root": projectRoot,
 					"runtime_dir":  rtDirPath,
 					"home":         homeDir,
-					"config_dir":   filepath.Join(homeDir, ".config", "aide"),
+					"config_dir":   xdgConfigDir(homeDir),
 				}
 				resolvedNever, rerr := sandbox.ResolvePaths(cfg.NeverAllow, templateVars)
 				if rerr != nil {
@@ -507,6 +509,9 @@ func (l *Launcher) prepareGenerationWithOpts(
 					expanded := filepath.Clean(homepath.Expand(na, homeDir))
 					if !slices.Contains(policy.ExtraDenied, expanded) {
 						policy.ExtraDenied = append(policy.ExtraDenied, expanded)
+					}
+					if !slices.Contains(policy.NeverAllow, expanded) {
+						policy.NeverAllow = append(policy.NeverAllow, expanded)
 					}
 				}
 				policy.ExtraReadable = session.FilterNeverAllowPaths(policy.ExtraReadable, resolvedNever, homeDir)
@@ -674,6 +679,7 @@ func (l *Launcher) makeValidateChangeSet(cwd, homeDir, projectRoot, rtDirPath st
 		}
 		if err := cs.ValidateWithConfigVars(cfg, profile, session.PathVars{
 			Home:        homeDir,
+			ConfigDir:   xdgConfigDir(homeDir),
 			ProjectRoot: projectRoot,
 			RuntimeDir:  rtDirPath,
 		}); err != nil {
@@ -752,6 +758,7 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 		if !sbDisabled {
 			sandboxCfg = applySessionSandboxOverrides(sandboxCfg, &st, false, cfg.NeverAllow, session.PathVars{
 				Home:        homeDir,
+				ConfigDir:   xdgConfigDir(homeDir),
 				ProjectRoot: projectRoot,
 				RuntimeDir:  rtDirPath,
 			})

@@ -524,3 +524,104 @@ func TestDeriveGrantedPathSet_NormalizesSubtreePaths(t *testing.T) {
 		t.Errorf("Denied = %v, want %q", gps.Denied, futureD)
 	}
 }
+
+func TestCheckWritableNeverAllowOverlap(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	proj := filepath.Join(base, "proj")
+	sshDir := filepath.Join(home, ".ssh")
+	secretsDir := filepath.Join(home, ".config", "aide", "secrets")
+	for _, d := range []string{home, proj, sshDir, secretsDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Create .env and .git/hooks inside legitimate ProjectRoot.
+	if err := os.WriteFile(filepath.Join(proj, ".env"), []byte("K=V\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(proj, ".git", "hooks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, ".aide.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("valid project root with disjoint never_allow passes", func(t *testing.T) {
+		pol := DefaultPolicy(Paths{
+			HomeDir:     home,
+			ProjectRoot: proj,
+			RuntimeDir:  filepath.Join(base, "rt"),
+			TempDir:     os.TempDir(),
+		}, nil)
+		pol.NeverAllow = []string{sshDir}
+		pol.ExtraDenied = []string{sshDir}
+		gps := DeriveGrantedPathSet(pol)
+		if err := checkWritableNeverAllowOverlap(pol, gps); err != nil {
+			t.Fatalf("expected valid ProjectRoot to pass, got: %v", err)
+		}
+	})
+
+	t.Run("ExtraWritable ancestor of never_allow rejected", func(t *testing.T) {
+		pol := DefaultPolicy(Paths{
+			HomeDir:     home,
+			ProjectRoot: proj,
+			RuntimeDir:  filepath.Join(base, "rt"),
+			TempDir:     os.TempDir(),
+		}, nil)
+		pol.ExtraWritable = []string{home}
+		pol.NeverAllow = []string{sshDir}
+		pol.ExtraDenied = []string{sshDir}
+		gps := DeriveGrantedPathSet(pol)
+		if err := checkWritableNeverAllowOverlap(pol, gps); err == nil {
+			t.Fatal("expected ExtraWritable enclosing never_allow to be rejected")
+		}
+	})
+
+	t.Run("ExtraWritable .config enclosing config_dir secrets rejected", func(t *testing.T) {
+		pol := DefaultPolicy(Paths{
+			HomeDir:     home,
+			ProjectRoot: proj,
+			RuntimeDir:  filepath.Join(base, "rt"),
+			TempDir:     os.TempDir(),
+		}, nil)
+		pol.ExtraWritable = []string{filepath.Join(home, ".config")}
+		pol.NeverAllow = []string{secretsDir}
+		gps := DeriveGrantedPathSet(pol)
+		if err := checkWritableNeverAllowOverlap(pol, gps); err == nil {
+			t.Fatal("expected ExtraWritable ~/.config enclosing never_allow secrets to be rejected")
+		}
+	})
+
+	t.Run("ProjectRoot equal to home enclosing never_allow rejected", func(t *testing.T) {
+		pol := DefaultPolicy(Paths{
+			HomeDir:     home,
+			ProjectRoot: home,
+			RuntimeDir:  filepath.Join(base, "rt"),
+			TempDir:     os.TempDir(),
+		}, nil)
+		pol.NeverAllow = []string{sshDir}
+		gps := DeriveGrantedPathSet(pol)
+		if err := checkWritableNeverAllowOverlap(pol, gps); err == nil {
+			t.Fatal("expected ProjectRoot==$HOME enclosing never_allow to be rejected")
+		}
+	})
+
+	t.Run("ExtraDenied without NeverAllow field still rejected when enclosed by ExtraWritable", func(t *testing.T) {
+		pol := Policy{
+			HomeDir:       home,
+			ProjectRoot:   proj,
+			TempDir:       os.TempDir(),
+			ExtraWritable: []string{home},
+			ExtraDenied:   []string{filepath.Join(sshDir, "*")},
+			Guards:        []string{},
+		}
+		gps := DeriveGrantedPathSet(pol)
+		if err := checkWritableNeverAllowOverlap(pol, gps); err == nil {
+			t.Fatal("expected ExtraWritable enclosing glob ExtraDenied to be rejected")
+		}
+	})
+}

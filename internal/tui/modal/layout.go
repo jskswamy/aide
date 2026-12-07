@@ -1,7 +1,6 @@
 package modal
 
 import (
-	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -299,31 +298,6 @@ func renderWrappedDetailBox(theme tui.Theme, title, body, subDetail string, maxW
 	return out
 }
 
-// scrollIndicatorText formats a compact scroll position indicator when total > visible.
-func scrollIndicatorText(theme tui.Theme, offset, visible, total int) string {
-	if total <= visible || visible <= 0 || total <= 0 {
-		return ""
-	}
-	end := min(offset+visible, total)
-	arrows := "↑↓"
-	if offset <= 0 {
-		arrows = "↓"
-	} else if end >= total {
-		arrows = "↑"
-	}
-	if theme.NoColor {
-		switch arrows {
-		case "↓":
-			arrows = "v"
-		case "↑":
-			arrows = "^"
-		default:
-			arrows = "^v"
-		}
-	}
-	return fmt.Sprintf("%s %d-%d/%d", arrows, offset+1, end, total)
-}
-
 // wrapIndentedClean wraps text with firstPrefix on line 0 and contPrefix on
 // subsequent lines so total width per line never exceeds width.
 func wrapIndentedClean(firstPrefix, contPrefix, text string, width int) []string {
@@ -339,47 +313,23 @@ func wrapIndentedClean(firstPrefix, contPrefix, text string, width int) []string
 
 	firstBudget := max(maxW-firstW, 1)
 	contBudget := max(maxW-contW, 1)
-
-	if firstBudget == contBudget {
-		wrapped := wrapStringClean(text, firstBudget)
-		if len(wrapped) == 0 {
-			return []string{firstPrefix}
-		}
-		out := make([]string, len(wrapped))
-		for i, line := range wrapped {
-			if i == 0 {
-				out[i] = firstPrefix + line
-			} else {
-				out[i] = contPrefix + line
-			}
-		}
-		return out
-	}
-
-	var out []string
-	rem := strings.TrimSpace(text)
-	lineIdx := 0
-	for rem != "" {
-		pfx := contPrefix
-		budget := contBudget
-		if lineIdx == 0 {
-			pfx = firstPrefix
-			budget = firstBudget
-		}
-		chunk, rest := takeWrappedSegment(rem, budget)
-		out = append(out, pfx+chunk)
-		rem = strings.TrimLeft(rest, " \t")
-		lineIdx++
-	}
-	if len(out) == 0 {
+	wrapped := tui.WrapPathOrText(text, firstBudget, contBudget)
+	if len(wrapped) == 0 {
 		return []string{firstPrefix}
+	}
+	out := make([]string, len(wrapped))
+	for i, line := range wrapped {
+		if i == 0 {
+			out[i] = firstPrefix + line
+		} else {
+			out[i] = contPrefix + line
+		}
 	}
 	return out
 }
 
-// wrapStringClean wraps s to display width <= max(width, 1), breaking cleanly on
-// whitespace first and on path/punctuation boundaries (/, ,, :, -, _) for long
-// tokens like paths or URLs before falling back to hard rune breaks.
+// wrapStringClean wraps s to display width <= max(width, 1), preserving
+// paragraph newlines and delegating each paragraph to tui.WrapPathOrText.
 func wrapStringClean(s string, width int) []string {
 	maxW := max(width, 1)
 	if s == "" {
@@ -388,17 +338,16 @@ func wrapStringClean(s string, width int) []string {
 	var out []string
 	norm := strings.ReplaceAll(s, "\r\n", "\n")
 	for _, para := range strings.Split(norm, "\n") {
-		trimmed := strings.TrimRight(para, " \t")
-		if strings.TrimSpace(trimmed) == "" {
+		if strings.TrimSpace(para) == "" {
 			out = append(out, "")
 			continue
 		}
-		rem := trimmed
-		for rem != "" {
-			chunk, rest := takeWrappedSegment(rem, maxW)
-			out = append(out, chunk)
-			rem = strings.TrimLeft(rest, " \t")
+		wrapped := tui.WrapPathOrText(para, maxW, maxW)
+		if len(wrapped) == 0 {
+			out = append(out, "")
+			continue
 		}
+		out = append(out, wrapped...)
 	}
 	return out
 }

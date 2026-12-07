@@ -422,14 +422,7 @@ func (cs *Set) ToSandboxOverrides() SandboxOverrides {
 	if len(cs.NeverAllowEnv) > 0 {
 		var filtered []string
 		for _, e := range o.EnvAllow {
-			blocked := false
-			for _, pat := range cs.NeverAllowEnv {
-				if envscrub.MatchEnvPattern(pat, e) {
-					blocked = true
-					break
-				}
-			}
-			if !blocked {
+			if !envscrub.MatchAnyEnvPattern(cs.NeverAllowEnv, e) {
 				filtered = append(filtered, e)
 			}
 		}

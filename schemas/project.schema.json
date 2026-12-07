@@ -13,7 +13,7 @@
     "agent": {
       "description": "Override the coding agent launched in this project.",
       "anyOf": [
-        { "enum": ["claude", "codex", "gemini", "omp", "opencode", "pi", "agy"] },
+        { "enum": ["agy", "aider", "amp", "claude", "codex", "copilot", "cursor-agent", "gemini", "goose", "omp", "opencode", "pi"] },
         { "type": "string" }
       ]
     },
@@ -199,14 +199,14 @@
         "info_style": {
           "description": "Visual style of the startup info banner.",
           "anyOf": [
-            { "enum": ["compact", "box", "minimal"] },
+            { "enum": ["compact", "boxed", "clean"] },
             { "type": "string" }
           ]
         },
         "info_detail": {
           "description": "Verbosity level of the startup info banner.",
           "anyOf": [
-            { "enum": ["minimal", "normal", "full"] },
+            { "enum": ["normal", "detailed"] },
             { "type": "string" }
           ]
         },

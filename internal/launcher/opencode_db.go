@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/jskswamy/aide/internal/envscrub"
 )
 
 // opensOpenCodeProfileDB reports whether an OpenCode launch with these
@@ -26,7 +28,7 @@ func opensOpenCodeProfileDB(args []string) bool {
 // dir, so a path that is not absolute is an error, as is a
 // never_allow_env entry that would strip it. The file is not created.
 func openCodeProfileDB(env, blocked []string) (string, error) {
-	if matchesAnyEnvPattern(blocked, "OPENCODE_DB") {
+	if envscrub.MatchAnyEnvPattern(blocked, "OPENCODE_DB") {
 		return "", errors.New("opencode profile database path is blocked by never_allow_env")
 	}
 	var path string

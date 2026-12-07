@@ -56,13 +56,13 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 	var rules []seatbelt.Rule
 
 	// Writable paths
-	if len(writable) > 0 {
+	if expr := buildRequireAny(writable, home); expr != "" {
 		rules = append(rules, seatbelt.AllowRule(
-			fmt.Sprintf("(allow file-read* file-write*\n    %s)", buildRequireAny(writable, home))))
+			fmt.Sprintf("(allow file-read* file-write*\n    %s)", expr)))
 	}
 
 	// Scoped $HOME reads — narrow baseline only
-	if home != "" {
+	if _, ok := seatbelt.QuoteSBPL(home); home != "" && ok {
 		rules = append(rules,
 			// aide's own paths
 			seatbelt.SectionAllow("aide configuration (read-only)"),
@@ -101,11 +101,15 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		// aide cap show so the user can see what's being granted.
 		if len(ctx.ExtraReadable) > 0 {
 			for _, p := range ctx.ExtraReadable {
-				rules = append(rules,
-					seatbelt.AllowRule(fmt.Sprintf(`(allow file-read* %s)`, allowPathExpr(p, home))))
-				if resolved, ok := safeResolvedWidening(p, home); ok {
+				if expr := allowPathExpr(p, home); expr != "" {
 					rules = append(rules,
-						seatbelt.AllowRule(fmt.Sprintf(`(allow file-read* %s)`, allowPathExpr(resolved, home))))
+						seatbelt.AllowRule(fmt.Sprintf(`(allow file-read* %s)`, expr)))
+				}
+				if resolved, ok := safeResolvedWidening(p, home); ok {
+					if expr := allowPathExpr(resolved, home); expr != "" {
+						rules = append(rules,
+							seatbelt.AllowRule(fmt.Sprintf(`(allow file-read* %s)`, expr)))
+					}
 				}
 			}
 		}
@@ -113,9 +117,15 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 
 	// Non-filesystem operations (from capability Allow field)
 	if len(ctx.ExtraAllow) > 0 {
-		rules = append(rules, seatbelt.SectionAllow("Non-filesystem operations (via capability)"))
+		var allowRules []seatbelt.Rule
 		for _, op := range ctx.ExtraAllow {
-			rules = append(rules, seatbelt.AllowRule(fmt.Sprintf("(allow %s)", op)))
+			if isValidExtraAllowOp(op) {
+				allowRules = append(allowRules, seatbelt.AllowRule(fmt.Sprintf("(allow %s)", op)))
+			}
+		}
+		if len(allowRules) > 0 {
+			rules = append(rules, seatbelt.SectionAllow("Non-filesystem operations (via capability)"))
+			rules = append(rules, allowRules...)
 		}
 	}
 
@@ -154,6 +164,9 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		}
 		for _, p := range denyTargets {
 			expr := seatbelt.Path(p)
+			if expr == "" {
+				continue
+			}
 			rules = append(rules,
 				seatbelt.DenyRule(fmt.Sprintf("(deny file-read-data %s)", expr)),
 				seatbelt.DenyRule(fmt.Sprintf("(deny file-write* %s)", expr)),
@@ -162,6 +175,58 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 	}
 
 	return seatbelt.GuardResult{Rules: rules}
+}
+
+// isValidExtraAllowOp validates a non-filesystem Seatbelt allow rule body
+// before interpolating it into "(allow %s)". It rejects control bytes
+// (NUL, CR, LF), quotes outside parenthesized filter clauses, unclosed quotes,
+// outside-string line comments, and unbalanced parentheses so untrusted syntax
+// cannot inject arbitrary rules.
+func isValidExtraAllowOp(op string) bool {
+	trimmed := strings.TrimSpace(op)
+	if trimmed == "" || strings.ContainsAny(op, "\x00\r\n") {
+		return false
+	}
+	first := trimmed[0]
+	if first == '(' || first == '"' || first == ';' || first == ')' {
+		return false
+	}
+	inQuotes := false
+	escaped := false
+	parenDepth := 0
+	for i := 0; i < len(op); i++ {
+		c := op[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inQuotes {
+			switch c {
+			case '\\':
+				escaped = true
+			case '"':
+				inQuotes = false
+			}
+			continue
+		}
+		switch c {
+		case '(':
+			parenDepth++
+		case ')':
+			parenDepth--
+			if parenDepth < 0 {
+				return false
+			}
+		case '"':
+			if parenDepth == 0 {
+				return false
+			}
+			inQuotes = true
+		case ';', '\\':
+			return false
+		}
+	}
+	return !inQuotes && !escaped && parenDepth == 0
 }
 
 // safeResolvedWidening returns (resolved, true) when path is a symlink
@@ -185,6 +250,9 @@ func safeResolvedWidening(path, home string) (string, bool) {
 // ancestor via seatbelt.ResolveNearest, while suppressing outside-$HOME symlink
 // widening when the literal path is nested under home.
 func allowPathExpr(p, home string) string {
+	if _, ok := seatbelt.QuoteSBPL(p); !ok {
+		return ""
+	}
 	base, ok := seatbelt.SplitSubtreePath(p)
 	if !ok {
 		return seatbelt.Path(p)
@@ -193,18 +261,32 @@ func allowPathExpr(p, home string) string {
 	if home != "" && seatbelt.IsUnderDir(base, home) &&
 		!seatbelt.IsUnderDir(resolved, home) &&
 		!seatbelt.IsUnderDir(resolved, seatbelt.ResolveNearest(home)) {
-		return fmt.Sprintf(`(subpath "%s")`, base)
+		if q, ok := seatbelt.QuoteSBPL(base); ok {
+			return fmt.Sprintf(`(subpath %s)`, q)
+		}
+		return ""
 	}
-	return fmt.Sprintf(`(subpath "%s")`, resolved)
+	if q, ok := seatbelt.QuoteSBPL(resolved); ok {
+		return fmt.Sprintf(`(subpath %s)`, q)
+	}
+	return ""
 }
 
 func buildRequireAny(paths []string, home string) string {
-	if len(paths) == 1 {
-		return allowPathExpr(paths[0], home)
-	}
 	var exprs []string
 	for _, p := range paths {
-		exprs = append(exprs, "    "+allowPathExpr(p, home))
+		if expr := allowPathExpr(p, home); expr != "" {
+			exprs = append(exprs, expr)
+		}
+	}
+	if len(exprs) == 0 {
+		return ""
+	}
+	if len(exprs) == 1 {
+		return exprs[0]
+	}
+	for i := range exprs {
+		exprs[i] = "    " + exprs[i]
 	}
 	return fmt.Sprintf("(require-any\n%s)", strings.Join(exprs, "\n"))
 }

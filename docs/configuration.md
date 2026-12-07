@@ -23,7 +23,7 @@ To override settings for a specific project, place a `.aide.yaml` file in the pr
 
 ## Minimal Format
 
-For a single profile setup, point `default_profile` at one profile file. Profile settings (`agent`, `gateways`, `gateway_choice`, `yolo`) live in the profile, not in `config.yaml`; aide ignores them at the top level of `config.yaml`:
+For a single profile setup, point `default_profile` at one profile file. Profile settings (`agent`, `gateways`, `gateway_choice`, `yolo`) live in `profiles/<name>.yaml`, not at the top level of `config.yaml`:
 
 ```yaml
 # ~/.config/aide/config.yaml
@@ -306,7 +306,7 @@ not `--clean-env` is set:
   `GCLOUD_PROJECT`, and the Azure default-credential variables
   (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET`,
   `AZURE_CLIENT_CERTIFICATE_PATH`, `AZURE_FEDERATED_TOKEN_FILE`, ...);
-- aide's own secret material and terminal resume protocol token: `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE`, and `OSC7577_TOKEN` (`OSC7577_TOKEN` is pinned unconditionally and cannot be re-admitted by any capability, `env:`, or `clean_env: false`);
+- aide's own secret material and terminal resume protocol token: `SOPS_AGE_KEY*` and `OSC7577_TOKEN` (`OSC7577_TOKEN` is pinned unconditionally and cannot be re-admitted by any capability, `env:`, or `clean_env: false`);
 - parent terminal multiplexer control variables (`REX_*`, `HERDR_*`, `TMUX*`, `WEZTERM_*`, `ZELLIJ*`, `KITTY_*`), unless the corresponding opt-in multiplexer capability (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, or `kitty`) is active;
 - names you list in `scrub_env:`;
 - every agent config-dir redirect (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
@@ -1136,13 +1136,13 @@ aide config schema stamp [flags]      # add yaml-language-server $schema headers
 
 `aide config` (also launched via `aide setup`, `aide init --ui`, or `O` inside the mid-session Quick Menu) opens a 9-route sidebar SPA organized into three groups:
 
-- **`PROFILE (<active>)`**: `Overview` (`profile/overview`), `General & Auto-Switch` (`profile/general`, including `D` safe profile deletion with a `default_profile` replacement picker), `Tools & Integrations` (`profile/tools`, built-in/custom capabilities + `+ New Custom`), `AI Providers & Keys` (`profile/providers`, masked API token entry), and `Access & Isolation` (`profile/access`, mode selector `Standard | preset:<name> | Custom | Disabled` plus `[Folders] [Environment] [Protections]` sub-tabs).
+- **`PROFILE (<active>)`**: `Overview` (`profile/overview`), `General & Auto-Switch` (`profile/general`), `Tools & Integrations` (`profile/tools`, built-in/custom capabilities + `+ New Custom`), `AI Providers & Keys` (`profile/providers`, masked API token entry), and `Access & Isolation` (`profile/access`, mode selector `Standard | preset:<name> | Custom | Disabled` plus `[Folders] [Environment] [Protections]` sub-tabs).
 - **`ALL PROFILES`**: `Always Blocked` (`shared/blocked`, managing `never_allow` folders and `never_allow_env` env keys/wildcards) and `Isolation Presets` (`shared/presets`, shared `sandboxes:` with `Used by:` counts).
-- **`SYSTEM`**: `Health & Sync` (`system/health` with `[Health] [Sync] [Preferences & Mux]` sub-tabs, deterministic finding fix jumps, and `preferences:`/`mux:` editing) and `Usage & Cost` (`system/usage`, synced to the active profile with `All Profiles` toggle).
+- **`SYSTEM`**: `Health & Sync` (`system/health` with `[Health] [Sync] [Preferences & Mux]` sub-tabs, deterministic finding fix jumps, and `preferences:`/`mux:` editing) and `Usage & Cost` (`system/usage`, synced to the active profile; uses `P:scope` to toggle `All Profiles`, `[/]` to switch views, and uppercase `W` for Weekly trends to avoid colliding with SPA `p`/`h`/`l`/`w`, while standalone `aide usage` and Quick Menu `Usage` keep `p`, `h`/`l`, and `w`).
 
 **Navigation, autocomplete, setup, and safe writes:**
 
-- **Mux-safe single-key shortcuts:** `p` opens the Profile Switcher, `:` opens the Command Palette, `w` opens Review & Save, `/` filters or jumps to the Command Palette, `Tab` / `h` / `l` moves focus between the sidebar and canvas, `j`/`k` navigates rows, `[`/`]` switches sub-tabs or tool categories, `a`/`x`/`d` allow, block, or remove rules in `Access & Isolation` / `Always Blocked`, `Esc` unwinds active input/modals/filters back to the sidebar, and `ctrl+r` reloads (with a dirty guard). Below 88 columns, the sidebar collapses into a toggleable drawer (`b`).
+- **Mux-safe single-key shortcuts:** `p` opens the Profile Switcher (with `n`/`+` to create, `s`/`*` to set default, and `D` safe profile deletion with a `default_profile` replacement picker), `:` opens the Command Palette, `w` opens Review & Save, `/` filters or jumps to the Command Palette, `Tab` / `h` / `l` moves focus between the sidebar and canvas, `j`/`k` navigates rows, `[`/`]` switches sub-tabs or tool categories, `a`/`x`/`d` allow, block, or remove rules in `Access & Isolation` / `Always Blocked`, `Esc` unwinds active input/modals/filters back to the sidebar, and `ctrl+r` reloads (with a dirty guard). Below 88 columns, the sidebar collapses into a toggleable drawer (`b`).
 - **Key-only env and bounded path autocomplete:** Rule modals use `DirInput` `SuggestionSource` plugins: `PathSegmentSource` (bounded `ReadDir(256)` path completion, `Tab` accept, `Esc` dismiss-then-close) and `HostEnvKeySource` (suggests only host environment variable *names* without storing, returning, or rendering values; blocks pinned keys and `never_allow_env` on Allow; flags variables matching `TOKEN|KEY|SECRET|PASSWORD|PASS|CREDENTIAL` as `secret key` with Review & Save warnings).
 - **3-step First-Run Setup modal:** Opens automatically when no config exists or with `aide init --ui` / `aide config setup`: Step 1 **Choose Your AI Agent**, Step 2 **Protect Your API Keys** (local age key generation, `age-plugin-yubikey` hardware key discovery, manual `age1...` entry, and optional AI provider/key), Step 3 **Review & Confirm** (enforcing the `--force` backup guard; `Esc`/`S` skips directly into the SPA).
 - **Staged Review & Save (`w`) & in-TUI YubiKey prompts:** All route mutations accumulate in `configStage`. Pressing `w` opens Review & Save (pinning privilege-widening and secret-key warnings, verifying on-disk hashes against external edits, and writing atomically with two-phase rollback). Any hardware-key PIN, confirmation, or touch prompts route into the in-TUI `yubikey.Modal` (`internal/tui/yubikey`).

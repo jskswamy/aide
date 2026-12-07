@@ -2,7 +2,6 @@ package tui
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -491,17 +490,9 @@ func (ps PropertySheet) renderWrappedView(maxW, maxH int, footer []string) strin
 	lines := make([]string, 0, end-offset+len(footer)+1)
 	lines = append(lines, allLines[offset:end]...)
 	if showScroll {
-		arrows := "↑↓"
-		if offset == 0 {
-			arrows = "↓"
-		} else if end >= len(allLines) {
-			arrows = "↑"
+		if badge := FormatScrollBadge(offset, visH, len(allLines)); badge != "" {
+			lines = append(lines, ps.theme.Muted.Render(Truncate(badge, maxW)))
 		}
-		if ps.theme.NoColor {
-			arrows = "scroll"
-		}
-		badge := arrows + " " + strconv.Itoa(offset+1) + "-" + strconv.Itoa(end) + "/" + strconv.Itoa(len(allLines))
-		lines = append(lines, ps.theme.Muted.Render(Truncate(badge, maxW)))
 	}
 	lines = append(lines, footer...)
 	if len(lines) > maxH {
@@ -652,7 +643,7 @@ func (ps PropertySheet) renderRowWrapped(idx, maxW int) []string {
 		}
 		firstAvail := max(maxW-lipgloss.Width(prefix), 4)
 		contAvail := max(maxW-lipgloss.Width(contIndent), 4)
-		bodyWrapped := wrapFirstAndCont(body, firstAvail, contAvail)
+		bodyWrapped := WrapPathOrText(body, firstAvail, contAvail)
 		if len(bodyWrapped) == 0 {
 			bodyWrapped = []string{""}
 		}
@@ -694,98 +685,6 @@ func (ps PropertySheet) renderRowWrapped(idx, maxW int) []string {
 			out = append(out, ps.theme.Muted.Render(hintIndent+hl))
 		}
 	}
-	return out
-}
-
-func wrapFirstAndCont(s string, firstW, contW int) []string {
-	firstW = max(firstW, 1)
-	contW = max(contW, 1)
-	clean := SanitizeText(strings.TrimSpace(s))
-	if clean == "" {
-		return nil
-	}
-	var out []string
-	cur := ""
-	curLimit := firstW
-	flush := func() {
-		if cur != "" {
-			out = append(out, cur)
-			cur = ""
-			curLimit = contW
-		}
-	}
-	pushSeg := func(seg string, spaceBefore bool) {
-		segW := len([]rune(seg))
-		for segW > curLimit {
-			if cur != "" {
-				flush()
-				spaceBefore = false
-				continue
-			}
-			chunk, rest := splitRunes(seg, curLimit)
-			out = append(out, chunk)
-			curLimit = contW
-			seg = rest
-			segW = len([]rune(seg))
-			spaceBefore = false
-		}
-		if seg == "" {
-			return
-		}
-		if cur == "" {
-			cur = seg
-			return
-		}
-		pfx := ""
-		if spaceBefore {
-			pfx = " "
-		}
-		if len([]rune(cur))+len(pfx)+segW <= curLimit {
-			cur += pfx + seg
-			return
-		}
-		flush()
-		cur = seg
-	}
-
-	for _, word := range strings.Fields(clean) {
-		wordW := len([]rune(word))
-		if cur == "" && wordW <= curLimit {
-			cur = word
-			continue
-		}
-		if cur != "" && len([]rune(cur))+1+wordW <= curLimit {
-			cur += " " + word
-			continue
-		}
-		if cur != "" && wordW <= contW {
-			flush()
-			cur = word
-			continue
-		}
-		if strings.Contains(word, "/") {
-			start := 0
-			var segs []string
-			for i := 0; i < len(word); i++ {
-				if word[i] == '/' {
-					if i+1 < len(word) && word[i+1] == '/' {
-						continue
-					}
-					segs = append(segs, word[start:i+1])
-					start = i + 1
-				}
-			}
-			if start < len(word) {
-				segs = append(segs, word[start:])
-			}
-			for i, seg := range segs {
-				pushSeg(seg, i == 0 && cur != "")
-			}
-			continue
-		}
-		pushSeg(word, cur != "")
-	}
-	flush()
 	return out
 }
 

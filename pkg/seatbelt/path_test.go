@@ -3,6 +3,7 @@ package seatbelt
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -172,5 +173,61 @@ func TestPathPrimitives(t *testing.T) {
 	expanded := ExpandGlobs([]string{missingUnderLink + "/**"})
 	if len(expanded) != 1 || expanded[0] != missingUnderLink+"/**" {
 		t.Errorf("ExpandGlobs(/**) = %v, want preserved subtree pattern", expanded)
+	}
+}
+
+func TestQuoteSBPL_AndEscaping(t *testing.T) {
+	if q, ok := QuoteSBPL(`/tmp/a"b\c`); !ok || q != `"/tmp/a\"b\\c"` {
+		t.Errorf(`QuoteSBPL(quote+backslash) = (%q, %v), want ("\"/tmp/a\\\"b\\\\c\"", true)`, q, ok)
+	}
+	if q, ok := QuoteSBPL("/tmp/café"); !ok || q != `"/tmp/café"` {
+		t.Errorf("QuoteSBPL(utf8) = (%q, %v), want preserved UTF-8", q, ok)
+	}
+	for _, bad := range []string{"/tmp/a\x00b", "/tmp/a\rb", "/tmp/a\nb"} {
+		if q, ok := QuoteSBPL(bad); ok || q != "" {
+			t.Errorf("QuoteSBPL(%q) = (%q, %v), want (\"\", false)", bad, q, ok)
+		}
+		if got := Path(bad); got != "" {
+			t.Errorf("Path(%q) = %q, want empty", bad, got)
+		}
+		if got := Path(bad + "/"); got != "" {
+			t.Errorf("Path(%q) = %q, want empty", bad+"/", got)
+		}
+		if got := HomeSubpath(bad, ".ssh"); got != "" {
+			t.Errorf("HomeSubpath(%q) = %q, want empty", bad, got)
+		}
+		if got := HomeLiteral("/home/user", bad); got != "" {
+			t.Errorf("HomeLiteral(%q) = %q, want empty", bad, got)
+		}
+		if got := HomePrefix("/home/user", bad); got != "" {
+			t.Errorf("HomePrefix(%q) = %q, want empty", bad, got)
+		}
+		for _, r := range []Rule{
+			AllowSubpath(bad, "file-read*"),
+			DenySubpath(bad, "file-write*"),
+			AllowLiteral(bad, "file-read*"),
+			DenyLiteral(bad, "file-read-data"),
+		} {
+			if s := r.String(); s != "" {
+				t.Errorf("rule builder for %q emitted %q, want empty", bad, s)
+			}
+		}
+	}
+
+	dir := t.TempDir()
+	quotedFile := filepath.Join(dir, `evil"name\here`)
+	if err := os.WriteFile(quotedFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotPath := Path(quotedFile)
+	if !strings.Contains(gotPath, `evil\"name\\here`) {
+		t.Errorf("Path(%q) = %q, expected escaped quote and backslash", quotedFile, gotPath)
+	}
+	gotSub := Path(filepath.Join(dir, `sub"dir`) + "/")
+	if !strings.Contains(gotSub, `sub\"dir`) {
+		t.Errorf("Path(subtree with quote) = %q, expected escaped quote", gotSub)
+	}
+	if gotHome := HomeSubpath(`/home/al"ice`, `sub\dir`); gotHome != `(subpath "/home/al\"ice/sub\\dir")` {
+		t.Errorf("HomeSubpath escaped = %q", gotHome)
 	}
 }

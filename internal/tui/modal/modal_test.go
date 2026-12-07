@@ -36,18 +36,55 @@ func stripModalANSI(s string) string {
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
+	ch  chan struct{}
+}
+
+func (s *syncBuffer) notifyCh() chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ch == nil {
+		s.ch = make(chan struct{}, 1)
+	}
+	return s.ch
 }
 
 func (s *syncBuffer) Write(p []byte) (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.buf.Write(p)
+	n, err := s.buf.Write(p)
+	if s.ch == nil {
+		s.ch = make(chan struct{}, 1)
+	}
+	ch := s.ch
+	s.mu.Unlock()
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+	return n, err
 }
 
 func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.buf.String()
+}
+
+func (s *syncBuffer) waitFor(timeout time.Duration, pred func(string) bool) (string, bool) {
+	ch := s.notifyCh()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		cur := s.String()
+		if pred(cur) {
+			return cur, true
+		}
+		select {
+		case <-ch:
+		case <-timer.C:
+			cur = s.String()
+			return cur, pred(cur)
+		}
+	}
 }
 
 func mustModel(t *testing.T, tm tea.Model) modal.Model {
@@ -364,6 +401,7 @@ func TestModalOpenSettingsONilWiredDashboardAndGuards(t *testing.T) {
 
 	// When OpenDashboard != nil, modal.Run invokes OpenDashboard on 'O' and re-enters modal preserving state.
 	var dashCalls atomic.Int32
+	dashDoneOff := make(chan int, 1)
 	inR, inW := io.Pipe()
 	resizeCh := make(chan [2]int, 2)
 	var outBuf syncBuffer
@@ -372,6 +410,7 @@ func TestModalOpenSettingsONilWiredDashboardAndGuards(t *testing.T) {
 	req.ResizeCh = resizeCh
 	req.Deps.OpenDashboard = func(_ context.Context) error {
 		dashCalls.Add(1)
+		dashDoneOff <- len(outBuf.String())
 		return nil
 	}
 
@@ -383,18 +422,28 @@ func TestModalOpenSettingsONilWiredDashboardAndGuards(t *testing.T) {
 		done <- res
 	}()
 
-	// Send resize, 'O', then Esc to close after returning from dashboard.
+	// Wait for initial render, send resize, 'O', wait for modal re-entry render, then Esc.
+	if snap, ok := outBuf.waitFor(3*time.Second, func(s string) bool {
+		return strings.Contains(stripModalANSI(s), "Esc:close")
+	}); !ok {
+		t.Fatalf("timed out waiting for initial modal render:\n%s", stripModalANSI(snap))
+	}
 	resizeCh <- [2]int{90, 26}
 	_, _ = inW.Write([]byte{'O'})
-	deadline := time.Now().Add(3 * time.Second)
-	for dashCalls.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	var reenterOff int
+	select {
+	case reenterOff = <-dashDoneOff:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for OpenDashboard; dashCalls=%d", dashCalls.Load())
 	}
 	if dashCalls.Load() != 1 {
 		t.Fatalf("expected OpenDashboard called once, got %d", dashCalls.Load())
 	}
-	// Small pause for modal re-entry, then Esc.
-	time.Sleep(50 * time.Millisecond)
+	if snap, ok := outBuf.waitFor(3*time.Second, func(s string) bool {
+		return len(s) > reenterOff && strings.Contains(stripModalANSI(s[reenterOff:]), "Esc:close")
+	}); !ok {
+		t.Fatalf("timed out waiting for modal re-entry render:\n%s", stripModalANSI(snap))
+	}
 	_, _ = inW.Write([]byte{0x1B})
 
 	if err := <-errCh; err != nil {

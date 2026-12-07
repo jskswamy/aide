@@ -951,4 +951,19 @@ func TestClientUIContextHelpers(t *testing.T) {
 	}
 }
 
+func TestWrapSopsUIErr_PreservesBothErrors(t *testing.T) {
+	uiSentinel := errors.New("ui cancelled")
+	sopsSentinel := errors.New("sops decrypt failed")
+	srv := &uiKeyServiceServer{}
+	srv.recordUIErr(uiSentinel)
+
+	wrapped := wrapSopsUIErr(srv, sopsSentinel)
+	if !errors.Is(wrapped, uiSentinel) {
+		t.Errorf("errors.Is(wrapped, uiSentinel) = false; err = %v", wrapped)
+	}
+	if !errors.Is(wrapped, sopsSentinel) {
+		t.Errorf("errors.Is(wrapped, sopsSentinel) = false; err = %v", wrapped)
+	}
+}
+
 var _ keyservice.KeyServiceServer = (*uiKeyServiceServer)(nil)

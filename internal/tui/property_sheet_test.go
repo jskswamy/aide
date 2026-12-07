@@ -507,3 +507,52 @@ func TestPropertySheetWrapAndSubheadingBar(t *testing.T) {
 		t.Fatalf("wrapped PropertySheet missing full wrapped path or hint:\n%s", view)
 	}
 }
+
+func TestPropertySheetWrappedScrollBadgeAndNoColor(t *testing.T) {
+	t.Parallel()
+	noColor := true
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+	ps := tui.NewPropertySheet(th)
+	ps.Wrap = true
+
+	var rows []tui.PropertyRow
+	for i := range 10 {
+		rows = append(rows, tui.PropertyRow{
+			ID:       "r-" + string(rune('a'+i)),
+			Kind:     tui.RowText,
+			Label:    "設定項目",
+			Value:    "/workspace/path/日本語テスト/directory/item-" + string(rune('a'+i)),
+			OnSubmit: func(string) error { return nil },
+		})
+	}
+	ps.SetRows(rows)
+
+	top := ps.View(30, 8)
+	if !strings.Contains(top, "↓ 1-") {
+		t.Fatalf("expected FormatScrollBadge downward indicator at top:\n%s", top)
+	}
+	assertNoSGRColors(t, "PropertySheet wrapped top NO_COLOR", top)
+	for i, l := range strings.Split(top, "\n") {
+		if w := lipgloss.Width(l); w > 30 {
+			t.Fatalf("top wrapped line %d width %d > 30: %q", i, w, l)
+		}
+	}
+
+	for range 4 {
+		ps, _ = ps.Update(keyRune('j'))
+	}
+	mid := ps.View(30, 8)
+	if !strings.Contains(mid, "↑↓ ") && !strings.Contains(mid, "↑ ") {
+		t.Fatalf("expected FormatScrollBadge mid/up indicator after scrolling:\n%s", mid)
+	}
+	assertNoSGRColors(t, "PropertySheet wrapped mid NO_COLOR", mid)
+
+	for range 5 {
+		ps, _ = ps.Update(keyRune('j'))
+	}
+	bot := ps.View(30, 8)
+	if !strings.Contains(bot, "↑ ") {
+		t.Fatalf("expected FormatScrollBadge upward indicator at bottom:\n%s", bot)
+	}
+	assertNoSGRColors(t, "PropertySheet wrapped bot NO_COLOR", bot)
+}

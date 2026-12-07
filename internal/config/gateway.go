@@ -142,7 +142,7 @@ func (gw GatewayConfig) EffectiveHarnesses() []string {
 	if p, ok := gw.ResolvedPreset(); ok {
 		return slices.Clone(p.Harnesses)
 	}
-	if gw.URL == "" {
+	if cmp.Or(gw.BaseURL, gw.URL) == "" {
 		return slices.Clone(DefaultGatewayHarnesses)
 	}
 	api := gatewaypreset.API(cmp.Or(gw.API, apiAnthropicMessages))
@@ -395,7 +395,7 @@ func checkHarnessAPI(gw GatewayConfig, isPreset bool) error {
 	if !slices.Contains([]gatewaypreset.API{gatewaypreset.APIAnthropicMessages, gatewaypreset.APIOpenAIChat, gatewaypreset.APIOpenAIResponses}, api) {
 		return fmt.Errorf("api: %q is not anthropic-messages, openai-chat or openai-responses", gw.API)
 	}
-	if gw.URL == "" && !isPreset {
+	if cmp.Or(gw.BaseURL, gw.URL) == "" && !isPreset {
 		return nil
 	}
 	for _, h := range gw.EffectiveHarnesses() {

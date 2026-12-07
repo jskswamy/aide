@@ -24,7 +24,7 @@ make security/vuln    # Run govulncheck for known CVEs
    - Config schema or profile changes in `internal/config/` must update `docs/configuration.md` or `docs/profiles.md`.
    - Capability or sandbox guard changes in `internal/capability/` or `internal/sandbox/` must update `docs/capabilities.md` or `docs/sandbox.md`.
    - Provisioning or skillshare changes in `internal/provision/` must update `docs/provisioning.md` or `docs/skillshare.md`.
-   - Architecture or `DD-1..DD-33` changes must update `DESIGN.md`.
+   - Architecture or `DD-1..DD-43` changes must update `DESIGN.md`.
    - Any TUI changes in `internal/tui/` must follow `docs/tui-design-system.md` (use shared `internal/tui` primitives, Option B zero-background palette, `▸ ` cursor, aligned badges, bottom-pinned footers, and 3-width visual invariant tests).
 3. **Greptile Review & Rebase-Only Merge**:
    - Open a focused Pull Request against `main` (`gh pr create --fill`) so GitHub Actions CI and Greptile (`.greptile/`) run the 5-Boundary Sandbox Threat-Model Sweep, Ponytail review, refactoring scan, and doc-sync audit.

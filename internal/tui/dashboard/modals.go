@@ -319,7 +319,7 @@ func (m *Model) configureRuleInputSource() {
 					return fmt.Errorf("%q conflicts with Always Blocked variable %q", trimmed, np)
 				}
 			}
-			if matchesAnyEnvPattern(scrubEnv, trimmed) {
+			if envscrub.MatchAnyEnvPattern(scrubEnv, trimmed) {
 				return fmt.Errorf("%q is always scrubbed by policy", trimmed)
 			}
 		}
@@ -483,7 +483,7 @@ func (m *Model) openTokenModal(gwName string) {
 	m.tokenProfile = m.activeProfile
 	m.tokenGW = gwName
 	m.tokenStore = nonEmpty(gw.Store, nonEmpty(ctx.Secret, "default"))
-	m.tokenKey = nonEmpty(gw.Key, gwName+"_token")
+	m.tokenKey = nonEmpty(gw.Key, strings.ReplaceAll(gwName, "-", "_")+"_token")
 	m.modalErr = ""
 	ti := textinput.New()
 	ti.Prompt = "API Key: "
@@ -1149,17 +1149,20 @@ func (m Model) submitNewToolForm() (tea.Model, tea.Cmd) {
 		m.toolForm.errMsg = fmt.Sprintf("cannot overwrite built-in tool %q", name)
 		return m, nil
 	}
+	var neverAllow []string
 	if cfg := m.state.draftConfig(); cfg != nil {
 		if _, exists := cfg.Capabilities[name]; exists {
 			m.toolForm.errMsg = fmt.Sprintf("custom tool %q already exists", name)
 			return m, nil
 		}
+		neverAllow = cfg.NeverAllow
 	}
 
 	folders := splitCSV(m.toolForm.folderInput.Value())
 	vars := session.PathVars{Home: m.state.homeDir, ConfigDir: m.state.configDir, ProjectRoot: m.state.projectRoot}
+	normalizedNeverAllow := normalizeNeverAllowPaths(neverAllow)
 	for _, p := range folders {
-		if err := session.CheckControlPlanePath(p, m.toolForm.folderRW, vars); err != nil {
+		if err := validateCustomCapabilityPath(p, m.toolForm.folderRW, true, normalizedNeverAllow, vars); err != nil {
 			m.toolForm.errMsg = err.Error()
 			return m, nil
 		}
@@ -1278,7 +1281,7 @@ func (m Model) applyAddProviderChoice(idx int, presets []gatewaypreset.Preset) (
 			gw.NoAuth = true
 		case gatewaypreset.KindStaticKey:
 			gw.Store = nonEmpty(ctx.Secret, "default")
-			gw.Key = strings.ToUpper(p.Name) + "_API_KEY"
+			gw.Key = defaultGatewaySecretKey(p.Name)
 		case gatewaypreset.KindProviderSwitch:
 			if p.Switch != nil && p.Switch.RegionEnv != "" {
 				gw.Region = "us-east-1"
@@ -1289,7 +1292,7 @@ func (m Model) applyAddProviderChoice(idx int, presets []gatewaypreset.Preset) (
 		gw = config.GatewayConfig{
 			URL:   "https://api.example.com/v1",
 			Store: nonEmpty(ctx.Secret, "default"),
-			Key:   strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_API_KEY",
+			Key:   defaultGatewaySecretKey(name),
 		}
 	}
 
@@ -1299,7 +1302,7 @@ func (m Model) applyAddProviderChoice(idx int, presets []gatewaypreset.Preset) (
 			c.Gateways = map[string]config.GatewayConfig{}
 		}
 		c.Gateways[name] = gw
-		if h != "" && c.GatewayChoice[h] == "" {
+		if h != "" && c.GatewayChoice[h] == "" && slices.Contains(gw.EffectiveHarnesses(), h) {
 			if c.GatewayChoice == nil {
 				c.GatewayChoice = map[string]string{}
 			}
@@ -1820,6 +1823,10 @@ func splitCSV(raw string) []string {
 		}
 	}
 	return out
+}
+
+func defaultGatewaySecretKey(name string) string {
+	return strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_API_KEY"
 }
 
 func nextUniqueName(existing map[string]config.GatewayConfig, base string) string {

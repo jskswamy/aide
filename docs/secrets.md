@@ -72,55 +72,93 @@ aide which --resolve
 `aide which --resolve` decrypts the matched profile's secret and lists its keys, which proves aide found a working age key. `aide status` does not prove this: it counts key names without decrypting. aide does not print which source (env var, key file, YubiKey) it used or the file path. If decryption fails, see [Finding Your Existing Age
 Key](#finding-your-existing-age-key).
 
-## Quick Start: Wiring an Anthropic API Key
+## Quick Start: LLM API Keys and Profile Secrets
 
-aide wires provider keys such as `ANTHROPIC_API_KEY` through a [gateway](configuration.md#gateways), not through `env:`; `aide env set ANTHROPIC_API_KEY` is refused. End-to-end:
+Use `aide gateway` for LLM API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and
+so on) and `aide env set` for non-provider secrets such as `GITHUB_TOKEN` or
+`AWS_PROFILE`. `aide env set` and `env:` reject LLM provider keys, endpoints,
+and switches so provider authentication always goes through explicit gateway
+choices.
+
+### LLM API Keys (via Gateways)
 
 **1. Create an API key.** Sign in at <https://console.anthropic.com/>,
 go to *API keys*, create a new key, and copy the `sk-ant-...` value.
 
-**2. Create an encrypted secret.** Use the public key from your
-`keys.txt` (see [Setting Up Age](#setting-up-age) step 3):
+**2. Register and choose the gateway.** `aide gateway add` prompts for the key
+(or reads `--from-env` / `--key-stdin`), creates a default age identity on a
+terminal if needed, and encrypts the token into the profile's secret store.
+`aide gateway use` selects it for the agent:
 
 ```sh
-aide secrets create personal --age-key age1abc...
+aide gateway add anthropic --profile personal
+aide gateway use anthropic --agent claude --profile personal
 ```
 
-aide opens your editor with a YAML template (see [Creating Secrets](#creating-secrets)). Replace it with:
+Alternatively, `aide gateway add anthropic --profile personal --key-stdin --default-for claude` writes the key into the store, registers the gateway, and routes `claude` through it in one step. It names the key `anthropic_token` unless you pass `--key`. Without `--default-for claude`, `claude` keeps its own login.
+
+See [Gateway keys](#gateway-keys) and [Gateways](configuration.md#gateways)
+for presets, custom endpoints, and key rotation.
+
+### Non-Provider Secrets (via `aide env set`)
+
+**1. Create an encrypted secret store.** If `--age-key` is omitted,
+`aide secrets create` discovers your recipient automatically from your keys
+file, environment, or YubiKey (pass `--age-key age1...` when specifying one
+explicitly):
+
+```sh
+aide secrets create personal
+```
+
+aide opens your editor (`$EDITOR`, then `$VISUAL`, then `vi`) with a YAML template (see [Creating Secrets](#creating-secrets)). Add non-provider secrets such as:
 
 ```yaml
-anthropic_api_key: sk-ant-XXXXXXXX
+github_token: ghp_XXXXXXXX
 ```
 
 Save and close. aide encrypts the file to
 `~/.config/aide/secrets/personal.enc.yaml`.
 
-**3. Wire it into a profile.** Create a profile bound to this directory that uses the secret store:
+**2. Wire it into a profile.** Create a profile bound to this directory and attach a non-provider env variable that pulls from the store:
 
 ```sh
 aide profile create personal --agent claude --secret-store personal --here
+aide env set GITHUB_TOKEN --secret-key github_token --global
 ```
 
 This creates a profile that runs `claude`, decrypts `personal.enc.yaml` at
 launch, and matches the current directory. To attach this directory to an
 existing profile instead, run `aide profile bind <name>`.
 
-Then add a gateway that reads the key from the store. Add these keys to
-`~/.config/aide/profiles/personal.yaml`, and keep the `match` entry that
-`--here` wrote:
+If you forget which fields exist in your secret, run `aide env set
+GITHUB_TOKEN --pick --global` and aide presents an interactive picker.
+
+**Advanced: edit the profile file directly.** The gateway and env commands
+above write into `~/.config/aide/profiles/personal.yaml`. If you prefer
+hand-editing, the resulting file looks like this:
 
 ```yaml
+# ~/.config/aide/profiles/personal.yaml
+agent: claude
+secret: personal
+match:
+  - path: ~/projects/*
 gateways:
-  anthropic: {preset: anthropic, store: personal, key: anthropic_api_key}
-gateway_choice: {claude: anthropic}
+  anthropic: {preset: anthropic, store: personal, key: anthropic_token}
+gateway_choice:
+  claude: anthropic
+env:
+  GITHUB_TOKEN: "{{ .secrets.github_token }}"
 ```
 
-Alternatively, `aide gateway add anthropic --profile personal --key-stdin --default-for claude` writes the key into the store, registers the gateway and routes claude through it in one step, so you can skip step 2. It names the key `anthropic_token` unless you pass `--key`. Without `--default-for claude`, claude keeps its own login.
+The `{{ .secrets.<key> }}` Go-template syntax injects the decrypted
+value into `GITHUB_TOKEN` for the agent process only.
 
-**4. Verify and launch.**
+**3. Verify and launch.**
 
 ```sh
-aide secrets keys personal     # confirm 'anthropic_api_key' (or 'anthropic_token') is listed
+aide secrets keys personal     # confirm 'anthropic_token' / 'github_token' are listed
 aide which --resolve           # decrypts the secret and lists its keys
 aide                           # decrypts in-process and runs claude
 ```
@@ -206,12 +244,12 @@ This lists the secret's keys if decryption succeeded - it does not report which 
 ## Creating Secrets
 
 ```sh
-aide secrets create personal --age-key age1abc...
+aide secrets create personal [--age-key age1abc...]
 ```
 
 aide opens your editor (`$EDITOR`, then `$VISUAL`, then `vi`) with a YAML template. The content must be flat YAML: top-level keys with string values, no nesting. After you save and close the editor, aide encrypts the file and writes it to the secrets directory. aide holds the plaintext in a temp file during the editing session and removes it immediately after re-encryption.
 
-The `--age-key` flag sets the recipient for encryption. To encrypt for multiple recipients, create with one key and then add more via `aide secrets rotate personal --add-key age1...`.
+The optional `--age-key` flag overrides the recipient for encryption (otherwise aide auto-discovers your recipient from your keys file, environment, or YubiKey). To encrypt for multiple recipients, create with one key and then add more via `aide secrets rotate personal --add-key age1...`.
 
 ## Editing Secrets
 

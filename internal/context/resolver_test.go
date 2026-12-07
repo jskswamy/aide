@@ -1439,3 +1439,74 @@ func TestResolve_ProjectOverrideSandbox_CleanEnvLockAndEnvSanitization(t *testin
 		t.Errorf("Config.Sandboxes[strict] mutated in place: %v", cfg.Sandboxes["strict"].EnvAllow)
 	}
 }
+
+func TestResolve_ProjectOverrideSandbox_Disabled(t *testing.T) {
+	t.Run("project override sandbox false disables active profile sandbox", func(t *testing.T) {
+		cfg := &config.Config{
+			Contexts: map[string]config.Context{
+				"work": {
+					Agent:   "claude",
+					Sandbox: &config.SandboxRef{ProfileName: "strict"},
+				},
+			},
+			Sandboxes: map[string]config.SandboxPolicy{
+				"strict": {Readable: []string{"/usr"}},
+			},
+			DefaultContext: "work",
+			ProjectOverride: &config.ProjectOverride{
+				Sandbox: &config.SandboxPolicy{Disabled: true},
+			},
+		}
+		rc, err := Resolve(cfg, "/tmp/somedir", nil)
+		if err != nil {
+			t.Fatalf("Resolve() error = %v", err)
+		}
+		if rc.Context.Sandbox == nil || !rc.Context.Sandbox.Disabled || rc.Context.Sandbox.Inline != nil {
+			t.Fatalf("Sandbox = %+v, want Disabled=true and Inline=nil", rc.Context.Sandbox)
+		}
+	})
+
+	t.Run("base sandbox Disabled stays disabled when project override sets fields", func(t *testing.T) {
+		cfg := &config.Config{
+			Contexts: map[string]config.Context{
+				"work": {
+					Agent:   "claude",
+					Sandbox: &config.SandboxRef{Disabled: true},
+				},
+			},
+			DefaultContext: "work",
+			ProjectOverride: &config.ProjectOverride{
+				Sandbox: &config.SandboxPolicy{ReadableExtra: []string{"/opt/data"}},
+			},
+		}
+		rc, err := Resolve(cfg, "/tmp/somedir", nil)
+		if err != nil {
+			t.Fatalf("Resolve() error = %v", err)
+		}
+		if rc.Context.Sandbox == nil || !rc.Context.Sandbox.Disabled || rc.Context.Sandbox.Inline != nil {
+			t.Fatalf("Sandbox = %+v, want Disabled=true and Inline=nil", rc.Context.Sandbox)
+		}
+	})
+
+	t.Run("base sandbox profile none stays disabled when project override sets fields", func(t *testing.T) {
+		cfg := &config.Config{
+			Contexts: map[string]config.Context{
+				"work": {
+					Agent:   "claude",
+					Sandbox: &config.SandboxRef{ProfileName: "none"},
+				},
+			},
+			DefaultContext: "work",
+			ProjectOverride: &config.ProjectOverride{
+				Sandbox: &config.SandboxPolicy{ReadableExtra: []string{"/opt/data"}},
+			},
+		}
+		rc, err := Resolve(cfg, "/tmp/somedir", nil)
+		if err != nil {
+			t.Fatalf("Resolve() error = %v", err)
+		}
+		if rc.Context.Sandbox == nil || rc.Context.Sandbox.ProfileName != "none" || rc.Context.Sandbox.Inline != nil {
+			t.Fatalf("Sandbox = %+v, want ProfileName=none and Inline=nil", rc.Context.Sandbox)
+		}
+	})
+}

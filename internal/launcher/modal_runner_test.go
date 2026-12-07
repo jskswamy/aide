@@ -257,8 +257,11 @@ default_profile: work
 
 	// DashboardRunner wiring via Run + 'O' -> Esc.
 	var dashCalled atomic.Int32
+	dashDoneOff := make(chan int, 1)
+	out := newNotifyWriter()
 	l.DashboardRunner = func(_ context.Context, _ sessionhost.ModalRequest) error {
 		dashCalled.Add(1)
+		dashDoneOff <- len(out.String())
 		return nil
 	}
 	inR, inW, err := os.Pipe()
@@ -270,12 +273,23 @@ default_profile: work
 		_ = inW.Close()
 	}()
 	go func() {
-		_, _ = inW.Write([]byte{'O'}) // O opens Full Settings
-		deadline := time.Now().Add(3 * time.Second)
-		for dashCalled.Load() == 0 && time.Now().Before(deadline) {
-			time.Sleep(5 * time.Millisecond)
+		if _, ok := out.waitFor(3*time.Second, func(s string) bool {
+			return strings.Contains(stripLauncherANSI(s), "Esc:close")
+		}); !ok {
+			_, _ = inW.Write([]byte{0x1B})
+			return
 		}
-		time.Sleep(50 * time.Millisecond)
+		_, _ = inW.Write([]byte{'O'}) // O opens Full Settings
+		var reenterOff int
+		select {
+		case reenterOff = <-dashDoneOff:
+		case <-time.After(3 * time.Second):
+			_, _ = inW.Write([]byte{0x1B})
+			return
+		}
+		_, _ = out.waitFor(3*time.Second, func(s string) bool {
+			return len(s) > reenterOff && strings.Contains(stripLauncherANSI(s[reenterOff:]), "Esc:close")
+		})
 		_, _ = inW.Write([]byte{0x1B}) // Esc
 	}()
 
@@ -285,7 +299,7 @@ default_profile: work
 		Hotkey:       0x1D,
 		SessionState: session.State{Profile: "work", Harness: "claude"},
 		Input:        inR,
-		Output:       io.Discard,
+		Output:       out,
 		HomeDir:      home,
 	})
 	if err != nil {
@@ -566,9 +580,11 @@ default_profile: work
 				_ = inR.Close()
 				_ = inW.Close()
 			}()
-			var out syncBuffer
+			out := newNotifyWriter()
 			go func() {
-				time.Sleep(50 * time.Millisecond)
+				_, _ = out.waitFor(4*time.Second, func(s string) bool {
+					return strings.Contains(stripLauncherANSI(s), tc.want)
+				})
 				_, _ = inW.Write([]byte{0x1B}) // Esc
 			}()
 			res, rerr := runner.RunWithAction(context.Background(), sessionhost.ModalRequest{
@@ -577,7 +593,7 @@ default_profile: work
 				Hotkey:       0x1D,
 				SessionState: session.State{Profile: "work", Harness: "claude"},
 				Input:        inR,
-				Output:       &out,
+				Output:       out,
 				HomeDir:      home,
 			}, tc.action)
 			if rerr != nil {

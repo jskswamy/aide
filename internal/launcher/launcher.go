@@ -71,15 +71,8 @@ func isStdoutTTY() bool {
 	return (fi.Mode() & os.ModeCharDevice) != 0
 }
 
-// matchesAnyEnvPattern reports whether name matches any pattern in patterns
-// (exact variable name or trailing PREFIX_* wildcard).
-func matchesAnyEnvPattern(patterns []string, name string) bool {
-	for _, pat := range patterns {
-		if envscrub.MatchEnvPattern(pat, name) {
-			return true
-		}
-	}
-	return false
+func xdgConfigDir(homeDir string) string {
+	return filepath.Join(homepath.XDG(os.Getenv("XDG_CONFIG_HOME"), homeDir, ".config"), "aide")
 }
 
 func stripMatchingEnvPatterns(values, denyPatterns []string) []string {
@@ -88,7 +81,7 @@ func stripMatchingEnvPatterns(values, denyPatterns []string) []string {
 	}
 	var out []string
 	for _, v := range values {
-		if !matchesAnyEnvPattern(denyPatterns, v) {
+		if !envscrub.MatchAnyEnvPattern(denyPatterns, v) {
 			out = append(out, v)
 		}
 	}
@@ -104,7 +97,7 @@ func filterNeverAllowEnv(env []string, blocked []string) []string {
 	result := env[:0:0] // avoid aliasing
 	for _, e := range env {
 		k, _, _ := strings.Cut(e, "=")
-		if !matchesAnyEnvPattern(blocked, k) {
+		if !envscrub.MatchAnyEnvPattern(blocked, k) {
 			result = append(result, e)
 		}
 	}
@@ -156,7 +149,7 @@ func assembleLaunchEnv(in launchEnvSpec) (launchEnvResult, error) {
 	// saved login to the gateway.
 	for _, b := range in.CredPlan.Bindings {
 		for k, v := range b.Set {
-			if v == config.KeylessPlaceholder && matchesAnyEnvPattern(blockedVars, k) {
+			if v == config.KeylessPlaceholder && envscrub.MatchAnyEnvPattern(blockedVars, k) {
 				return launchEnvResult{}, fmt.Errorf("never_allow_env strips %s, which keyless gateway %q needs so %s does not send its login; "+
 					"remove it from never_allow_env or use a gateway with a token", k, b.Name, in.HarnessName)
 			}
@@ -196,7 +189,7 @@ func assembleLaunchEnv(in launchEnvSpec) (launchEnvResult, error) {
 	var explicitKeys []string
 	addExplicit := func(m map[string]string) {
 		for k := range m {
-			if !matchesAnyEnvPattern(blockedVars, k) && !envscrub.IsProtocolSecretName(k) && !slices.Contains(explicitKeys, k) {
+			if !envscrub.MatchAnyEnvPattern(blockedVars, k) && !envscrub.IsProtocolSecretName(k) && !slices.Contains(explicitKeys, k) {
 				explicitKeys = append(explicitKeys, k)
 			}
 		}
@@ -798,6 +791,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	if sessionActive && activeState != nil && !sbDisabled {
 		sandboxCfg = applySessionSandboxOverrides(sandboxCfg, activeState, l.UnrestrictedNetwork, cfg.NeverAllow, session.PathVars{
 			Home:        homeDir,
+			ConfigDir:   xdgConfigDir(homeDir),
 			ProjectRoot: projectRoot,
 			RuntimeDir:  rtDir.Path(),
 		})
@@ -878,7 +872,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 					"project_root": projectRoot,
 					"runtime_dir":  rtDir.Path(),
 					"home":         homeDir,
-					"config_dir":   filepath.Join(homeDir, ".config", "aide"),
+					"config_dir":   xdgConfigDir(homeDir),
 				}
 				resolvedNever, rerr := sandbox.ResolvePaths(cfg.NeverAllow, templateVars)
 				if rerr != nil {
@@ -888,6 +882,9 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 					expanded := filepath.Clean(homepath.Expand(na, homeDir))
 					if !slices.Contains(policy.ExtraDenied, expanded) {
 						policy.ExtraDenied = append(policy.ExtraDenied, expanded)
+					}
+					if !slices.Contains(policy.NeverAllow, expanded) {
+						policy.NeverAllow = append(policy.NeverAllow, expanded)
 					}
 				}
 				policy.ExtraReadable = session.FilterNeverAllowPaths(policy.ExtraReadable, resolvedNever, homeDir)

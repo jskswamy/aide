@@ -138,7 +138,36 @@ func computeProfileHealth(state *dashboardState, profName string, docRep *doctor
 		}
 	}
 
-	// 4. Incorporate loaded Doctor findings scoped to this profile.
+	// 4. Pre-save validation errors scoped to this profile so Overview matches Review & Save.
+	if state != nil && state.stage != nil && !state.isReadOnly() {
+		deps := StageValidateDeps{
+			HomeDir:            state.homeDir,
+			ConfigDir:          state.configDir,
+			ProjectRoot:        state.projectRoot,
+			DiscoverAgeKey:     state.deps.DiscoverAgeKey,
+			DiscoverRecipients: state.deps.DiscoverRecipients,
+		}
+		profileEntity := "profiles." + profName
+		profileSandbox := ""
+		if ctx.Sandbox != nil && ctx.Sandbox.ProfileName != "" && ctx.Sandbox.ProfileName != "default" && ctx.Sandbox.ProfileName != "none" {
+			profileSandbox = "sandboxes." + ctx.Sandbox.ProfileName
+		}
+		valErrs := state.stage.Validate(deps)
+		for _, ve := range valErrs {
+			if !validationErrorAppliesToProfile(ve, profName, profileEntity, profileSandbox, ctx) {
+				continue
+			}
+			if skipDuplicateProfileValidationError(ve, profileEntity, valErrs) {
+				continue
+			}
+			issues = append(issues, profileHealthIssue{
+				msg:      ve.Error(),
+				fixRoute: routeForValidationError(ve),
+			})
+		}
+	}
+
+	// 5. Incorporate loaded Doctor findings scoped to this profile.
 	if docRep != nil {
 		for _, f := range docRep.Findings {
 			if f.Profile != "" && f.Profile != profName {
@@ -155,6 +184,65 @@ func computeProfileHealth(state *dashboardState, profName string, docRep *doctor
 	}
 
 	return issues
+}
+
+func validationErrorAppliesToProfile(ve ValidationError, profName, profileEntity, profileSandbox string, ctx config.Context) bool {
+	if ve.Entity == profileEntity {
+		return true
+	}
+	if profileSandbox != "" && ve.Entity == profileSandbox {
+		return true
+	}
+	if strings.HasPrefix(ve.Entity, "capabilities.") {
+		capName := strings.TrimPrefix(ve.Entity, "capabilities.")
+		return slices.Contains(ctx.Capabilities, capName)
+	}
+	if ve.Entity == "config" {
+		if strings.Contains(ve.Message, "profiles."+profName+":") ||
+			strings.Contains(ve.Message, "contexts."+profName+":") ||
+			strings.Contains(ve.Message, fmt.Sprintf("profile %q", profName)) {
+			return true
+		}
+		if ve.Field == "default_profile" {
+			return true
+		}
+	}
+	if strings.HasPrefix(ve.Entity, "secrets.") {
+		storeName := strings.TrimPrefix(ve.Entity, "secrets.")
+		for _, gw := range ctx.Gateways {
+			if !gw.NoAuth && gw.SwitchSpec() == nil && gw.Store == storeName && gw.Key != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func skipDuplicateProfileValidationError(ve ValidationError, profileEntity string, all []ValidationError) bool {
+	if ve.Entity == profileEntity && ve.Field == "sandbox" && strings.Contains(ve.Message, "not found") {
+		return true
+	}
+	if ve.Entity == "config" && strings.Contains(ve.Message, profileEntity+": gateways.") {
+		for _, other := range all {
+			if other.Entity == profileEntity && other.Field == "gateways" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func routeForValidationError(ve ValidationError) Route {
+	switch {
+	case strings.HasPrefix(ve.Field, "sandbox"), strings.HasPrefix(ve.Entity, "sandboxes."):
+		return RouteProfileAccess
+	case strings.HasPrefix(ve.Field, "gateway"),
+		strings.HasPrefix(ve.Entity, "secrets."),
+		strings.Contains(ve.Message, "gateways."):
+		return RouteProfileProviders
+	default:
+		return RouteProfileGeneral
+	}
 }
 
 func (m overviewModel) buildRows(activeProfile string, docRep *doctor.Report) ([]overviewRow, []profileHealthIssue) {

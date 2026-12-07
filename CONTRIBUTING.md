@@ -172,7 +172,18 @@ To release:
 1. On a branch, replace `RELEASE_NOTES.md` with only the new version, under `## vX.Y.Z (YYYY-MM-DD)`. Commit it as "Prepare release notes for vX.Y.Z" and merge the PR. goreleaser publishes this file as the top of the GitHub release.
 2. Tag the merged commit and push the tag: `git tag -a vX.Y.Z -m "Release vX.Y.Z"` and `git push origin vX.Y.Z`. The `v*` tag starts `.github/workflows/release.yml`, which runs the tests and security scans, then goreleaser.
 
-goreleaser also pushes `Casks/aide.rb` to [jskswamy/homebrew-tap](https://github.com/jskswamy/homebrew-tap). That needs the `HOMEBREW_TAP_GITHUB_TOKEN` repository secret: a fine-grained token limited to the homebrew-tap repository with contents read and write. Without it the GitHub release is published, but the cask update fails.
+### Homebrew tap
+
+goreleaser also writes `Casks/aide.rb` from the `homebrew_casks` section of `.goreleaser.yml` and pushes it to [jskswamy/homebrew-tap](https://github.com/jskswamy/homebrew-tap). The workflow's `GITHUB_TOKEN` cannot push to another repository, so the release job reads a separate token from the `HOMEBREW_TAP_GITHUB_TOKEN` repository secret. Without it, the GitHub release is published but the cask update fails.
+
+To create or renew the token:
+
+1. On GitHub, open Settings, then Developer settings, then Personal access tokens, then Fine-grained tokens, and generate a new token.
+2. Set the resource owner to `jskswamy`. Under repository access, choose *Only select repositories* and pick `jskswamy/homebrew-tap`.
+3. Under repository permissions, set Contents to *Read and write*. Leave everything else at *No access*.
+4. Save the token as the aide secret: `gh secret set HOMEBREW_TAP_GITHUB_TOKEN -R jskswamy/aide`. It prompts for the value, which keeps the token out of shell history.
+
+Do not use a classic token with the `repo` scope: it can write to every repository the owner has. Note the token's expiry date and renew it before then, or the next release fails at the cask step.
 
 ## Security
 

@@ -139,7 +139,7 @@ build_target() {
       export PATH="/usr/bin:${PATH}"
     fi
     cd "${SRC_DIR}"
-    zig build \
+    GIT_CEILING_DIRECTORIES="${CACHE_DIR}" zig build \
       -Demit-lib-vt \
       -Demit-xcframework=false \
       -Doptimize=ReleaseFast \

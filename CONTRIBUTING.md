@@ -172,6 +172,8 @@ To release:
 1. On a branch, replace `RELEASE_NOTES.md` with only the new version, under `## vX.Y.Z (YYYY-MM-DD)`. Commit it as "Prepare release notes for vX.Y.Z" and merge the PR. goreleaser publishes this file as the top of the GitHub release.
 2. Tag the merged commit and push the tag: `git tag -a vX.Y.Z -m "Release vX.Y.Z"` and `git push origin vX.Y.Z`. The `v*` tag starts `.github/workflows/release.yml`, which runs the tests and security scans, then goreleaser.
 
+goreleaser also pushes `Casks/aide.rb` to [jskswamy/homebrew-tap](https://github.com/jskswamy/homebrew-tap). That needs the `HOMEBREW_TAP_GITHUB_TOKEN` repository secret: a fine-grained token limited to the homebrew-tap repository with contents read and write. Without it the GitHub release is published, but the cask update fails.
+
 ## Security
 
 - gosec and gitleaks run in CI.

@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1351,5 +1353,91 @@ func TestComputeUnenforcedLandlockDenies(t *testing.T) {
 	}
 	if !hasSecrets {
 		t.Fatalf("overlaps = %v, expected entry for proj/secrets", overlaps)
+	}
+}
+
+func TestCommitSession_YubiKeyOnlyRecipientCreatesNewStore(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test requires POSIX /bin/sh")
+	}
+	home := t.TempDir()
+	xdgCfg := filepath.Join(home, ".config")
+	cfgDir := filepath.Join(xdgCfg, "aide")
+	writeModalTestConfig(t, cfgDir)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
+	t.Setenv("SOPS_AGE_KEY", "")
+	t.Setenv("SOPS_AGE_KEY_FILE", "")
+
+	ykRecip := "age1yubikey1q000000000000000000000000000000000000000000000000000abcdef"
+	binDir := t.TempDir()
+	script := "#!/bin/sh\nprintf '%s\\n' '" + ykRecip + "'\n"
+	if err := os.WriteFile(filepath.Join(binDir, "age-plugin-yubikey"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	var gotRecips []string
+	deps := Deps{
+		PrepareSecretKeys: func(_ string, kv map[string][]byte, recipients []string, _ *plugin.ClientUI) ([]byte, [32]byte, bool, error) {
+			gotRecips = slices.Clone(recipients)
+			if string(kv["anthropic_token"]) != "sk-yk-new-store" {
+				t.Errorf("unexpected secret value %q", kv["anthropic_token"])
+			}
+			return []byte("sops-yk-new-store\n"), [32]byte{}, false, nil
+		},
+	}
+
+	m := newTestDashboard(t, cfgDir, 100, 28, RouteProfileGeneral, deps)
+	if err := m.state.stage.StageSecret("default", "anthropic_token", []byte("sk-yk-new-store")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default nil discoverRecipients on commitSessionParams falls back to discoverAllRecipients.
+	sess := startCommitSession(commitSessionParams{
+		stage:      m.state.stage,
+		configDir:  cfgDir,
+		configPath: filepath.Join(cfgDir, "config.yaml"),
+		homeDir:    home,
+		prepareFn:  deps.PrepareSecretKeys,
+	})
+	res := <-sess.resultCh
+	if res.err != nil {
+		t.Fatalf("commit with YubiKey-only recipient failed: %v", res.err)
+	}
+	if !slices.Equal(gotRecips, []string{ykRecip}) {
+		t.Fatalf("PrepareSecretKeys recipients = %v, want [%s]", gotRecips, ykRecip)
+	}
+	storeBytes, err := os.ReadFile(filepath.Join(cfgDir, "secrets", "default.enc.yaml"))
+	if err != nil || string(storeBytes) != "sops-yk-new-store\n" {
+		t.Fatalf("created store = (%q, %v), want sops-yk-new-store", string(storeBytes), err)
+	}
+
+	// Model-level startCommit & stageValidateDeps also combine Deps.DiscoverYubiKey.
+	cfgDir2 := filepath.Join(t.TempDir(), "aide2")
+	writeModalTestConfig(t, cfgDir2)
+	var modelGotRecips []string
+	deps2 := modalStubDeps()
+	deps2.DiscoverRecipients = func() ([]secrets.AgeRecipient, error) { return nil, nil }
+	deps2.DiscoverYubiKey = func() ([]string, error) { return []string{ykRecip}, nil }
+	deps2.PrepareSecretKeys = func(_ string, _ map[string][]byte, recipients []string, _ *plugin.ClientUI) ([]byte, [32]byte, bool, error) {
+		modelGotRecips = slices.Clone(recipients)
+		return []byte("sops-model-yk\n"), [32]byte{}, false, nil
+	}
+	m2 := newTestDashboard(t, cfgDir2, 100, 28, RouteProfileGeneral, deps2)
+	if err := m2.state.stage.StageSecret("default", "anthropic_token", []byte("sk-model-yk")); err != nil {
+		t.Fatal(err)
+	}
+	if valErrs := m2.state.stage.Validate(m2.stageValidateDeps()); len(valErrs) != 0 {
+		t.Fatalf("stageValidateDeps() with DiscoverYubiKey returned unexpected errors: %v", valErrs)
+	}
+	nextM, cmd := m2.startCommit(false, reviewAfterStay)
+	m2 = mustModalModel(t, nextM)
+	m2, _ = drainCmd(t, m2, cmd)
+	if m2.review.commitErr != "" {
+		t.Fatalf("m2.startCommit failed: %s", m2.review.commitErr)
+	}
+	if !slices.Equal(modelGotRecips, []string{ykRecip}) {
+		t.Fatalf("model startCommit recipients = %v, want [%s]", modelGotRecips, ykRecip)
 	}
 }

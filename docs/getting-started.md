@@ -46,13 +46,13 @@ into Codex's separate `--sandbox` option. Pass native Codex options after
 
 ## First-Time Setup
 
-Run `aide config` (or `aide init --ui`, or `aide setup` in an interactive terminal) to launch the 9-route SPA Configuration Dashboard and 3-step First-Run Setup modal. It handles agent selection, age/YubiKey setup and initial API key encryption, profile match rules, tools & integrations, folder/environment isolation rules, global Always Blocked ceilings and isolation presets, health & sync checks, and `ccusage` spend reporting using mux-safe single-key shortcuts (`p`, `:`, `w`, `Tab`/`h`/`l`, `j`/`k`, `[`/`]`, `a`/`x`/`d`, `Esc`, and `b` for the narrow `<88`-column drawer).
+Run `aide config` (or `aide init --ui`, or `aide setup` in an interactive terminal) to launch the interactive settings UI and guided 3-step First-Run Setup. It handles agent selection, age/YubiKey setup and initial API key encryption, profile match rules, tools & integrations, folder/environment isolation rules, global Always Blocked ceilings and isolation presets, health & sync checks, and `ccusage` spend reporting using mux-safe single-key shortcuts (`p`, `:`, `w`, `Tab`/`h`/`l`, `j`/`k`, `[`/`]`, `a`/`x`/`d`/`e` for isolation rules, env defaults, and `Always Blocked` folder/env blocks, `Esc`, and `b` for the narrow `<88`-column drawer).
 
 In non-interactive scripts, `aide setup` prints the legacy deprecation hint pointing to `aide profile bind` and `aide profile create` (see [CLI Reference](cli-reference.md#aide-setup)). During an interactive agent session, press `Ctrl+B m` (configurable via `preferences.prefix` / `preferences.bindings`) or `Ctrl+]` (`preferences.tui_key`) to open the Mid-Session Quick Menu (or press `O` inside it to open full settings), or use `aide --resume` to resume a previous session.
 
 ```
 $ cd ~/work/myproject
-$ aide config            # 9-route SPA configuration dashboard
+$ aide config            # interactive settings UI
 $ aide init --ui         # open directly on the 3-step First-Run Setup modal
 ```
 

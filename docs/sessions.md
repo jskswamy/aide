@@ -29,7 +29,7 @@ close it.
 - **`Sessions`** lists the aide sessions running on this machine. It is
   read-only; press `r` to refresh.
 
-Press uppercase `O` (when not typing in an input or confirming) to open the full 9-route `aide config` SPA directly from the Quick Menu. When returning from `O` after saving changes on disk, the Quick Menu surfaces a `"Config updated"` restart banner and `[ A: Restart ]` action so you can apply disk edits immediately even with zero session-staged changes.
+Press uppercase `O` (when not typing in an input or confirming) to open the full interactive `aide config` settings UI directly from the Quick Menu. When returning from `O` after saving changes on disk, the Quick Menu surfaces a `"Config updated"` restart banner and `[ A: Restart ]` action so you can apply disk edits immediately even with zero session-staged changes.
 
 Pressing `Ctrl+B` twice sends one `Ctrl+B` to the agent. All of these keys
 can be changed or turned off; see

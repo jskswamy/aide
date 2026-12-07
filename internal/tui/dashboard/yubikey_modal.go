@@ -288,7 +288,7 @@ func (s *commitSession) execute() commitResult {
 			if !recipientsLoaded {
 				discoverFn := s.discoverRecipients
 				if discoverFn == nil {
-					discoverFn = secrets.DiscoverRecipients
+					discoverFn = discoverAllRecipients
 				}
 				recs, rerr := discoverFn()
 				if rerr != nil {

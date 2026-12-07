@@ -372,3 +372,126 @@ func waitForLogContains(t *testing.T, path, substr string, timeout time.Duration
 		return err == nil && strings.Contains(string(raw), substr)
 	})
 }
+
+func TestHost_DiskHarnessEditTriggersPrepareSwitchAndHandoff(t *testing.T) {
+	rtDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(rtDir, "session_id"), []byte("claude-disk-edit-sid\n"), 0o600)
+
+	var mu sync.Mutex
+	var gotSwitchReq SwitchRequest
+	var switchCalls int
+
+	makeSleepSpec := func(harnessName, marker string, st session.State) *GenerationSpec {
+		st.Harness = harnessName
+		return &GenerationSpec{
+			Binary: "/bin/sh",
+			Args:   []string{"/bin/sh", "-c", "printf '" + marker + "\\n'; sleep 30"},
+			Env:    os.Environ(),
+			State:  st,
+		}
+	}
+
+	st, err := session.NewState(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.CWD = t.TempDir()
+	st.Harness = "claude"
+	st.Agent = "claude"
+
+	readyCh := make(chan *Host, 1)
+	doneCh := make(chan error, 1)
+
+	cfg := Config{
+		OuterStdin:   os.Stdin,
+		OuterStdout:  os.Stdout,
+		Stderr:       &strings.Builder{},
+		RuntimeDir:   rtDir,
+		GraceTimeout: 500 * time.Millisecond,
+		IsTerminal:   func(int) bool { return false },
+		Initial:      makeSleepSpec("claude", "DISK_EDIT_SRC_LINE", st),
+		OnReady:      func(h *Host) { readyCh <- h },
+		PrepareGeneration: func(_ context.Context, cand session.State, _ *session.ChangeSet, _ int) (*GenerationSpec, error) {
+			// Simulate dashboard disk edit changing profile agent from claude -> codex while ChangeSet is nil.
+			next := cand.Clone()
+			next.Agent = "codex"
+			next.Harness = "codex"
+			next.HarnessSessionID = ""
+			return makeSleepSpec("codex", "DISK_EDIT_FRESH_CODEX", next), nil
+		},
+		PrepareSwitch: func(_ context.Context, req SwitchRequest) (*GenerationSpec, string, error) {
+			mu.Lock()
+			switchCalls++
+			gotSwitchReq = req
+			mu.Unlock()
+			rebuilt := makeSleepSpec("codex", "DISK_EDIT_TRANSFERRED_CODEX", req.NextSpec.State)
+			return rebuilt, "aide: transferred conversation to codex", nil
+		},
+	}
+
+	h, err := NewHost(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	go func() { doneCh <- h.Run(runCtx) }()
+
+	select {
+	case <-readyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("host did not become ready")
+	}
+	waitUntil(t, 3*time.Second, "shadowVT did not capture DISK_EDIT_SRC_LINE", func() bool {
+		plain, _ := h.vt.SnapshotPlain()
+		return strings.Contains(plain, "DISK_EDIT_SRC_LINE")
+	})
+
+	// Restart with nil ChangeSet (confirming "Config updated — restart session to apply").
+	if err := h.RequestRestart(context.Background(), nil); err != nil {
+		t.Fatalf("RequestRestart(nil) after disk harness change failed: %v", err)
+	}
+
+	mu.Lock()
+	calls := switchCalls
+	captured := gotSwitchReq
+	mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("PrepareSwitch calls = %d, want 1", calls)
+	}
+	if captured.PrevSpec == nil || captured.PrevSpec.State.Harness != "claude" {
+		t.Fatalf("PrevSpec.State.Harness = %v, want claude", captured.PrevSpec)
+	}
+	if captured.NextSpec == nil || captured.NextSpec.State.Harness != "codex" {
+		t.Fatalf("NextSpec.State.Harness = %v, want codex", captured.NextSpec)
+	}
+	if captured.SourceSessionID != "claude-disk-edit-sid" {
+		t.Fatalf("SourceSessionID = %q, want claude-disk-edit-sid", captured.SourceSessionID)
+	}
+	if !strings.Contains(captured.VTFallback, "DISK_EDIT_SRC_LINE") {
+		t.Fatalf("VTFallback missing pre-kill VT content: %q", captured.VTFallback)
+	}
+	if _, statErr := os.Stat(filepath.Join(rtDir, "session_id")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("stale runtime session_id should be removed after disk-driven switch: err=%v", statErr)
+	}
+
+	h.stateMu.Lock()
+	gotHarness := h.sessionState.Harness
+	cur := h.curGen
+	h.hostExiting = true
+	h.stateMu.Unlock()
+	if gotHarness != "codex" {
+		t.Fatalf("sessionState.Harness = %q, want codex", gotHarness)
+	}
+
+	cancelRun()
+	if cur != nil {
+		h.terminateGen(cur, 9)
+	}
+	select {
+	case runErr := <-doneCh:
+		_ = runErr
+	case <-time.After(3 * time.Second):
+		t.Fatal("host did not exit")
+	}
+}

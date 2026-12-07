@@ -17,6 +17,7 @@ import (
 	"github.com/jskswamy/aide/internal/hashutil"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/sliceutil"
+	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
 
@@ -556,24 +557,25 @@ func MatchesNeverAllow(target string, neverAllow []string, home string) bool {
 	return MatchesNeverAllowWithVars(target, neverAllow, PathVars{Home: home})
 }
 
-// MatchesNeverAllowWithVars reports whether target matches or is contained within
-// any entry of neverAllow while expanding template variables in vars.
+// MatchesNeverAllowWithVars reports whether target matches, is contained within,
+// or encloses any entry of neverAllow while expanding template variables in vars
+// and resolving ProjectRoot-relative paths.
 func MatchesNeverAllowWithVars(target string, neverAllow []string, vars PathVars) bool {
-	if target == "" || len(neverAllow) == 0 {
+	if strings.TrimSpace(target) == "" || len(neverAllow) == 0 {
 		return false
 	}
 	if vars.Home == "" {
 		vars.Home, _ = os.UserHomeDir()
 	}
-	targetVariants := pathContainmentVariantsWithVars(target, vars)
+	targetVariants := targetPathVariantsWithVars(target, vars)
 	for _, na := range neverAllow {
-		if na == "" {
+		if strings.TrimSpace(na) == "" {
 			continue
 		}
 		neverVariants := pathContainmentVariantsWithVars(na, vars)
 		for _, tv := range targetVariants {
 			for _, nv := range neverVariants {
-				if isPathContained(tv, nv) {
+				if isPathContained(tv, nv) || isPathContained(nv, tv) {
 					return true
 				}
 			}
@@ -606,7 +608,25 @@ func FilterNeverAllowPathsWithVars(paths, neverAllow []string, vars PathVars) []
 	return out
 }
 
+func normalizeContainmentPattern(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	if base, ok := seatbelt.SplitSubtreePath(trimmed); ok {
+		return base
+	}
+	if filepath.Clean(trimmed) == "/**" {
+		return "/"
+	}
+	return trimmed
+}
+
 func pathContainmentVariantsWithVars(raw string, vars PathVars) []string {
+	trimmed := normalizeContainmentPattern(raw)
+	if trimmed == "" {
+		return nil
+	}
 	var pairs []string
 	if vars.Home != "" {
 		pairs = append(pairs, "{{ .home }}", vars.Home, "{{.home}}", vars.Home)
@@ -624,10 +644,11 @@ func pathContainmentVariantsWithVars(raw string, vars PathVars) []string {
 	if vars.RuntimeDir != "" {
 		pairs = append(pairs, "{{ .runtime_dir }}", vars.RuntimeDir, "{{.runtime_dir}}", vars.RuntimeDir)
 	}
-	expanded := raw
+	expanded := trimmed
 	if len(pairs) > 0 {
 		expanded = strings.NewReplacer(pairs...).Replace(expanded)
 	}
+	expanded = normalizeContainmentPattern(expanded)
 	cleaned := filepath.Clean(homepath.Expand(expanded, vars.Home))
 	variants := []string{cleaned}
 	if resolved := fsutil.ResolveOrSelf(cleaned); resolved != "" && !slices.Contains(variants, resolved) {
@@ -653,11 +674,13 @@ func isPathContained(target, base string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// CheckControlPlanePath reports an error if rawPath targets or lies inside any
-// path protected by the immutable 'aide-control' guard. Read+write protected
-// paths (~/.local/state/aide, ~/.config/aide/secrets) are always rejected;
-// write-protected paths (~/.config/aide, ~/.local/share/aide, <project>/.aide.yaml)
-// are rejected when write is true.
+// CheckControlPlanePath reports an error if rawPath targets, lies inside, or
+// encloses any path protected by the immutable 'aide-control' guard.
+// Read+write protected paths (~/.local/state/aide, ~/.config/aide/secrets) are
+// always rejected (except reading ~/.config/aide itself, which is read-allowed
+// by default while its secrets/ subdirectory remains blocked); write-protected
+// paths (~/.config/aide, ~/.local/share/aide, <project>/.aide.yaml) are
+// rejected when write is true.
 func CheckControlPlanePath(rawPath string, write bool, vars PathVars) error {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
@@ -667,12 +690,16 @@ func CheckControlPlanePath(rawPath string, write bool, vars PathVars) error {
 		vars.Home, _ = os.UserHomeDir()
 	}
 	targetVariants := targetPathVariantsWithVars(trimmed, vars)
-	rwProtected, woProtected := controlPlaneProtectedPaths(vars)
+	rwProtected, woDirs, woFiles := controlPlaneProtectedPaths(vars)
+	aideCfgVariants := allPathVariants(aideConfigDirs(vars), vars)
 
-	if matchesAnyProtectedPath(targetVariants, rwProtected, vars) {
+	if matchesAnyProtectedPath(targetVariants, rwProtected, vars) ||
+		enclosesAnyProtectedPath(targetVariants, rwProtected, aideCfgVariants, vars) {
 		return fmt.Errorf("path %q is protected by the immutable 'aide-control' guard (read and write are always blocked inside the sandbox)", rawPath)
 	}
-	if write && matchesAnyProtectedPath(targetVariants, woProtected, vars) {
+	if write && (matchesAnyProtectedPath(targetVariants, woDirs, vars) ||
+		enclosesAnyProtectedPath(targetVariants, woDirs, nil, vars) ||
+		matchesAnyProtectedPath(targetVariants, woFiles, vars)) {
 		return fmt.Errorf("write access to %q is blocked by the immutable 'aide-control' guard (aide config/state cannot be modified from inside the sandbox; edit on the host or via 'aide config')", rawPath)
 	}
 	return nil
@@ -700,7 +727,7 @@ func CheckGuardPathWarning(rawPath string, write bool, activeGuards []string, va
 	}
 
 	if !write {
-		rwProtected, _ := controlPlaneProtectedPaths(vars)
+		rwProtected, _, _ := controlPlaneProtectedPaths(vars)
 		if !matchesAnyProtectedPath(targetVariants, rwProtected, vars) &&
 			matchesAnyProtectedPath(targetVariants, aideConfigDirs(vars), vars) {
 			return "Note: ~/.config/aide is already readable by default; writes remain blocked by the immutable 'aide-control' guard"
@@ -754,20 +781,20 @@ func aideConfigDirs(vars PathVars) []string {
 	return dirs
 }
 
-func controlPlaneProtectedPaths(vars PathVars) (rwProtected, woProtected []string) {
+func controlPlaneProtectedPaths(vars PathVars) (rwProtected, woDirs, woFiles []string) {
 	if vars.Home != "" {
 		rwProtected = append(rwProtected,
 			filepath.Join(vars.Home, ".local", "state", "aide"),
 			filepath.Join(vars.Home, ".config", "aide", "secrets"),
 		)
-		woProtected = append(woProtected,
+		woDirs = append(woDirs,
 			filepath.Join(vars.Home, ".config", "aide"),
 			filepath.Join(vars.Home, ".local", "share", "aide"),
 		)
 	}
 	if vars.ConfigDir != "" {
 		rwProtected = append(rwProtected, filepath.Join(vars.ConfigDir, "secrets"))
-		woProtected = append(woProtected, vars.ConfigDir)
+		woDirs = append(woDirs, vars.ConfigDir)
 	}
 	if v := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(v) {
 		rwProtected = append(rwProtected, filepath.Join(filepath.Clean(v), "aide"))
@@ -775,15 +802,49 @@ func controlPlaneProtectedPaths(vars PathVars) (rwProtected, woProtected []strin
 	if v := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(v) {
 		cfg := filepath.Join(filepath.Clean(v), "aide")
 		rwProtected = append(rwProtected, filepath.Join(cfg, "secrets"))
-		woProtected = append(woProtected, cfg)
+		woDirs = append(woDirs, cfg)
 	}
 	if v := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(v) {
-		woProtected = append(woProtected, filepath.Join(filepath.Clean(v), "aide"))
+		woDirs = append(woDirs, filepath.Join(filepath.Clean(v), "aide"))
 	}
 	if vars.ProjectRoot != "" {
-		woProtected = append(woProtected, filepath.Join(vars.ProjectRoot, ".aide.yaml"))
+		woFiles = append(woFiles, filepath.Join(vars.ProjectRoot, ".aide.yaml"))
 	}
-	return rwProtected, woProtected
+	return rwProtected, woDirs, woFiles
+}
+
+func allPathVariants(paths []string, vars PathVars) []string {
+	var out []string
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		for _, pv := range pathContainmentVariantsWithVars(p, vars) {
+			if !slices.Contains(out, pv) {
+				out = append(out, pv)
+			}
+		}
+	}
+	return out
+}
+
+func enclosesAnyProtectedPath(targetVariants, protected, exemptTargets []string, vars PathVars) bool {
+	for _, tv := range targetVariants {
+		if slices.Contains(exemptTargets, tv) {
+			continue
+		}
+		for _, p := range protected {
+			if p == "" {
+				continue
+			}
+			for _, pv := range pathContainmentVariantsWithVars(p, vars) {
+				if isPathContained(pv, tv) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func matchesAnyProtectedPath(targetVariants, protected []string, vars PathVars) bool {

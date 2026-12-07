@@ -5,10 +5,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -54,6 +54,14 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 	baselineSnap := snapshotModalDiskConfig(r.launcher.configDir())
 	var configChanged atomic.Bool
 
+	var sharedBridge *tui.PipeInputBridge
+	if action == sessionhost.HotkeyConfig && req.Input != nil {
+		if _, isFile := req.Input.(*os.File); !isFile {
+			sharedBridge = tui.NewPipeInputBridge(req.Input)
+			defer sharedBridge.Close()
+		}
+	}
+
 	openDashboard := func(dctx context.Context) error {
 		dashReq := req
 		if bridged := tui.BridgedInputFromContext(dctx); bridged != nil {
@@ -73,10 +81,27 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 	}
 
 	if action == sessionhost.HotkeyConfig {
-		if err := openDashboard(ctx); err != nil {
+		dashCtx := ctx
+		cleanDashInput := func() {}
+		if sharedBridge != nil {
+			pr, clean, berr := sharedBridge.NextPipe(dashCtx)
+			if berr != nil {
+				return sessionhost.ModalResult{Outcome: sessionhost.ModalOutcomeClose}, berr
+			}
+			dashCtx = tui.WithBridgedInput(dashCtx, pr)
+			cleanDashInput = clean
+		}
+		err := openDashboard(dashCtx)
+		cleanDashInput()
+		if err != nil {
 			return sessionhost.ModalResult{Outcome: sessionhost.ModalOutcomeClose}, err
 		}
-		return sessionhost.ModalResult{Outcome: sessionhost.ModalOutcomeClose}, nil
+		if !configChanged.Load() {
+			return sessionhost.ModalResult{Outcome: sessionhost.ModalOutcomeClose}, nil
+		}
+		if req.Output != nil {
+			_, _ = io.WriteString(req.Output, "\x1b[0m\x1b[r\x1b[H\x1b[2J")
+		}
 	}
 
 	home := req.HomeDir
@@ -143,9 +168,11 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 		SessionState:       req.SessionState,
 		Staged:             req.Staged,
 		Input:              req.Input,
+		InputBridge:        sharedBridge,
 		Output:             req.Output,
 		ResizeCh:           req.ResizeCh,
 		CapabilityRegistry: reg,
+		ConfigUpdated:      configChanged.Load(),
 		ConfigChanged:      configChanged.Load,
 		Deps:               deps,
 		ValidateApply: func(vctx context.Context, draft *modal.DraftState) error {
@@ -505,15 +532,13 @@ func nonEmptyContentLines(s string) []string {
 	return out
 }
 
-var customCapIdentRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
-
 func (r *launcherModalRunner) createCustomCapability(home, runtimeDir string, spec modal.CustomCapabilitySpec) (capability.Capability, error) {
 	name := strings.TrimSpace(spec.Name)
 	if name == "" {
 		return capability.Capability{}, errors.New("capability name cannot be empty")
 	}
-	if !customCapIdentRE.MatchString(name) {
-		return capability.Capability{}, fmt.Errorf("capability name %q must match [a-z0-9][a-z0-9_-]*", name)
+	if !config.IsGatewayName(name) {
+		return capability.Capability{}, fmt.Errorf("capability name %q must start with letter/digit and use [a-zA-Z0-9_-]", name)
 	}
 	if _, isBuiltin := capability.Builtins()[name]; isBuiltin {
 		return capability.Capability{}, fmt.Errorf("capability %q is a built-in and cannot be overridden", name)

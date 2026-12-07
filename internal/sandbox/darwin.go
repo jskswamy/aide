@@ -125,7 +125,70 @@ func generateSeatbeltProfile(policy Policy) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := validateSeatbeltDenyTargets(policy, result.Guards); err != nil {
+		return "", err
+	}
 	return result.Profile, nil
+}
+
+// validateSeatbeltDenyTargets fails closed if any deny target (from guard
+// Protected/WriteProtected, policy ExtraDenied, or policy NeverAllow) contains
+// NUL, CR, or LF bytes and therefore cannot be safely encoded in SBPL.
+func validateSeatbeltDenyTargets(policy Policy, guardResults []seatbelt.GuardResult) error {
+	checkPath := func(source, target string) error {
+		if target == "" {
+			return nil
+		}
+		if _, ok := seatbelt.QuoteSBPL(target); !ok {
+			return fmt.Errorf("sandbox: cannot encode %s deny target %q in Seatbelt SBPL (contains control characters)", source, target)
+		}
+		return nil
+	}
+	checkList := func(source string, raw []string) error {
+		for _, p := range raw {
+			if err := checkPath(source, p); err != nil {
+				return err
+			}
+		}
+		for _, p := range seatbelt.ExpandGlobs(raw) {
+			if err := checkPath(source, p); err != nil {
+				return err
+			}
+			if base, ok := seatbelt.SplitSubtreePath(p); ok {
+				if err := checkPath(source, base); err != nil {
+					return err
+				}
+				if err := checkPath(source, seatbelt.ResolveNearest(base)); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := checkPath(source, seatbelt.ResolveOrSelf(p)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	for _, gr := range guardResults {
+		for _, p := range gr.Protected {
+			if err := checkPath("guard "+gr.Name, p); err != nil {
+				return err
+			}
+		}
+		for _, p := range gr.WriteProtected {
+			if err := checkPath("guard "+gr.Name, p); err != nil {
+				return err
+			}
+		}
+	}
+	if err := checkList("extra_denied", policy.ExtraDenied); err != nil {
+		return err
+	}
+	if err := checkList("never_allow", policy.NeverAllow); err != nil {
+		return err
+	}
+	return nil
 }
 
 // PlatformGrantedPaths falls back to DeriveGrantedPathSet on macOS; the

@@ -1592,7 +1592,7 @@ func (s *configStage) validatePendingSecrets(deps StageValidateDeps, cfgDir stri
 	}
 	discoverRecipients := deps.DiscoverRecipients
 	if discoverRecipients == nil {
-		discoverRecipients = secrets.DiscoverRecipients
+		discoverRecipients = discoverAllRecipients
 	}
 
 	var (
@@ -1672,6 +1672,52 @@ func (s *configStage) validatePendingSecrets(deps StageValidateDeps, cfgDir stri
 	}
 
 	return errs
+}
+
+func combineRecipients(
+	discoverRecips func() ([]secrets.AgeRecipient, error),
+	discoverYK func() ([]string, error),
+) ([]secrets.AgeRecipient, error) {
+	if discoverRecips == nil {
+		discoverRecips = secrets.DiscoverRecipients
+	}
+	if discoverYK == nil {
+		discoverYK = secrets.DiscoverYubiKeyRecipients
+	}
+	recips, err := discoverRecips()
+	if ykRecs, ykErr := discoverYK(); ykErr == nil && len(ykRecs) > 0 {
+		seen := make(map[string]bool, len(recips))
+		for _, r := range recips {
+			seen[r.PublicKey] = true
+		}
+		for _, pk := range ykRecs {
+			if !seen[pk] {
+				seen[pk] = true
+				recips = append(recips, secrets.AgeRecipient{
+					PublicKey: pk,
+					Source:    "yubikey",
+					Label:     "YubiKey",
+				})
+			}
+		}
+	}
+	return recips, err
+}
+
+func discoverAllRecipients() ([]secrets.AgeRecipient, error) {
+	return combineRecipients(secrets.DiscoverRecipients, secrets.DiscoverYubiKeyRecipients)
+}
+
+func effectiveDiscoverRecipients(deps Deps) func() ([]secrets.AgeRecipient, error) {
+	if deps.DiscoverRecipients == nil && deps.DiscoverYubiKey == nil {
+		return nil
+	}
+	if deps.DiscoverYubiKey != nil {
+		return func() ([]secrets.AgeRecipient, error) {
+			return combineRecipients(deps.DiscoverRecipients, deps.DiscoverYubiKey)
+		}
+	}
+	return deps.DiscoverRecipients
 }
 
 func unionMapKeys[V any](a, b map[string]V) []string {

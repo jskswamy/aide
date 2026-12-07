@@ -193,11 +193,16 @@ func (l *Launcher) prepareGenerationWithOpts(
 	l2.VariantOverrides = cloneVariantsMap(candidate.Variants)
 	l2.UnrestrictedNetwork = candidate.UnrestrictedNetwork || candidate.NetworkMode == "unrestricted"
 
-	agentForGen := cmp.Or(candidate.Agent, origAgentOverride, candidate.Harness)
-	if cs != nil && cs.Harness != "" {
-		agentForGen = cs.Harness
-	}
 	leftOrigHarness := origHarness != "" && candidate.Harness != "" && candidate.Harness != origHarness
+	var agentForGen string
+	switch {
+	case cs != nil && cs.Harness != "":
+		agentForGen = cs.Harness
+	case leftOrigHarness:
+		agentForGen = cmp.Or(candidate.Agent, candidate.Harness)
+	case origAgentOverride != "":
+		agentForGen = origAgentOverride
+	}
 	if ((cs != nil && cs.Harness != "") || leftOrigHarness) && (cs == nil || cs.Gateway == "") {
 		// Clear inherited CLI --gateway flags after leaving the original harness
 		// so a single-harness launch gateway never breaks later restarts.
@@ -230,17 +235,27 @@ func (l *Launcher) prepareGenerationWithOpts(
 	}
 
 	sel.prompt = nil
+	switchingHarness := (cs != nil && cs.Harness != "") || (candidate.Harness != "" && harnessName != candidate.Harness)
+	if (switchingHarness || (origHarness != "" && harnessName != origHarness)) && (cs == nil || cs.Gateway == "") {
+		inputs.Credentials = nil
+		inputs.CredentialsSet = false
+	}
 	credInputs := inputs
-	switch candidate.Gateway {
-	case gatewayNone:
-		if len(rc.Context.GatewayCandidates(harnessName)) > 0 {
-			credInputs.GatewayOverride = gatewayNone
+	if !switchingHarness {
+		switch candidate.Gateway {
+		case gatewayNone:
+			if len(rc.Context.GatewayCandidates(harnessName)) > 0 {
+				credInputs.GatewayOverride = gatewayNone
+				credInputs.GatewaySet = true
+			}
+		case "":
+			// Preserve CLI/profile default gateway selection.
+		default:
+			credInputs.GatewayOverride = candidate.Gateway
 			credInputs.GatewaySet = true
 		}
-	case "":
-		// Preserve CLI/profile default gateway selection.
-	default:
-		credInputs.GatewayOverride = candidate.Gateway
+	} else if cs != nil && cs.Gateway != "" {
+		credInputs.GatewayOverride = cs.Gateway
 		credInputs.GatewaySet = true
 	}
 
@@ -276,11 +291,18 @@ func (l *Launcher) prepareGenerationWithOpts(
 		effectiveYolo = *candidate.AutoApprove
 	}
 
-	sameHarness := (cs == nil || cs.Harness == "") && (origHarness == "" || harnessName == origHarness)
+	sameHarness := !switchingHarness && (origHarness == "" || harnessName == origHarness)
+	userArgsBase := candidate.UserArgs
+	if switchingHarness && (cs == nil || cs.Harness == "") {
+		// Mirror cs.Apply harness-switch semantics when the harness changed via disk config.
+		userArgsBase = nil
+		candidate.UserArgs = nil
+		candidate.HarnessSessionID = ""
+	}
 	var extraArgs []string
 	if hasHarnessDesc {
-		userArgs := harnessDesc.Resume.StripConflictingArgs(candidate.UserArgs)
-		if cs != nil && cs.Harness != "" {
+		userArgs := harnessDesc.Resume.StripConflictingArgs(userArgsBase)
+		if switchingHarness {
 			// Mid-session harness switch starts a fresh conversation on the new harness.
 			seedID := uuid.NewString()
 			if seedArgs := harnessDesc.Resume.LaunchSeedArgs(seedID); len(seedArgs) > 0 {
@@ -309,9 +331,9 @@ func (l *Launcher) prepareGenerationWithOpts(
 		}
 	} else {
 		if sameHarness && len(ephemeralSecretArgs) > 0 {
-			extraArgs = slices.Concat(candidate.UserArgs, ephemeralSecretArgs)
+			extraArgs = slices.Concat(userArgsBase, ephemeralSecretArgs)
 		} else {
-			extraArgs = slices.Clone(candidate.UserArgs)
+			extraArgs = slices.Clone(userArgsBase)
 		}
 	}
 
@@ -330,7 +352,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 			_ = os.Remove(ownedHandoffFile)
 		}
 	}()
-	if handoffFile == "" && opts.PriorBlock != "" && (cs == nil || cs.Harness == "") &&
+	if handoffFile == "" && opts.PriorBlock != "" && !switchingHarness &&
 		hasHarnessDesc && harnessDesc.HandoffPassive && harnessDesc.HandoffArgs != nil {
 		if hres, werr := handoff.Build(context.Background(), handoff.Request{
 			SourceHarness: opts.SourceHarness,

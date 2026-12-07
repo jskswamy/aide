@@ -899,6 +899,9 @@ func (l *LinuxSandbox) applyBwrap(cmd *exec.Cmd, policy Policy, bwrapPath string
 	var bwrapArgs []string
 
 	gps := linuxGrantedPaths(policy)
+	if err := checkWritableNeverAllowOverlap(policy, gps); err != nil {
+		return ApplyResult{}, err
+	}
 	writable := gps.Writable
 	readable := gps.Readable
 	denied := gps.Denied
@@ -1143,17 +1146,7 @@ func collectAgentExecPaths(agentPath string) []string {
 // caller with spare capacity would otherwise corrupt the original.
 func appendMissingPaths(readable, writable, candidates []string) []string {
 	covered := func(p string) bool {
-		for _, w := range writable {
-			if w == p || strings.HasPrefix(p, w+"/") {
-				return true
-			}
-		}
-		for _, r := range readable {
-			if r == p || strings.HasPrefix(p, r+"/") {
-				return true
-			}
-		}
-		return false
+		return pathCoveredBy(p, writable, readable)
 	}
 	result := append([]string(nil), readable...)
 	for _, c := range candidates {

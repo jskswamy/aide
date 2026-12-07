@@ -880,3 +880,154 @@ default_profile: work
 		t.Fatal("expected Launcher.Launch to wire sessionhost.Config.BackgroundTask")
 	}
 }
+
+func TestLauncher_DiskProfileAgentEditResolvesNewHarnessAndSwitch(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	configDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Dir(configDir))
+	cwd := t.TempDir()
+
+	writeMinimalConfig(t, configDir, `
+profiles:
+  work:
+    agent: claude
+    sandbox: false
+    gateways:
+      claude-gw:
+        url: http://127.0.0.1:18081
+        requires_token: false
+        harnesses: [claude]
+      codex-gw:
+        url: http://127.0.0.1:18082
+        requires_token: false
+        harnesses: [codex]
+    gateway_choice:
+      claude: claude-gw
+      codex: codex-gw
+default_profile: work
+`)
+
+	// 1. Launch without --agent (origAgentOverride == "").
+	var capturedCfg sessionhost.Config
+	l := &Launcher{
+		ConfigDir:   configDir,
+		LookPath:    func(name string) (string, error) { return "/usr/local/bin/" + name, nil },
+		Interactive: true,
+		TrustStore:  trust.NewStore(filepath.Join(t.TempDir(), "trust")),
+		SessionHostRunner: func(cfg sessionhost.Config) error {
+			capturedCfg = cfg
+			return nil
+		},
+	}
+	if err := l.Launch(cwd, "", []string{"--model", "opus"}, false, false, nil, nil); err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	if capturedCfg.Initial != nil {
+		_ = capturedCfg.Initial.ApplyRes.Close()
+	}
+	if err := os.MkdirAll(capturedCfg.RuntimeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if capturedCfg.Initial.State.Agent != "claude" || capturedCfg.Initial.State.Harness != "claude" || capturedCfg.Initial.State.Gateway != "claude-gw" {
+		t.Fatalf("unexpected Gen 1 state: %+v", capturedCfg.Initial.State)
+	}
+
+	// 2. Edit profile on disk via SPA Save (agent: claude -> codex) and confirm restart (ChangeSet == nil).
+	writeMinimalConfig(t, configDir, `
+profiles:
+  work:
+    agent: codex
+    sandbox: false
+    gateways:
+      claude-gw:
+        url: http://127.0.0.1:18081
+        requires_token: false
+        harnesses: [claude]
+      codex-gw:
+        url: http://127.0.0.1:18082
+        requires_token: false
+        harnesses: [codex]
+    gateway_choice:
+      claude: claude-gw
+      codex: codex-gw
+default_profile: work
+`)
+
+	cand := capturedCfg.Initial.State.Clone()
+	cand.HarnessSessionID = "claude-sid-stale"
+	spec2, err := capturedCfg.PrepareGeneration(context.Background(), cand, nil, 2)
+	if err != nil {
+		t.Fatalf("PrepareGeneration after disk edit error = %v", err)
+	}
+	defer func() { _ = spec2.ApplyRes.Close() }()
+
+	if spec2.State.Agent != "codex" || spec2.State.Harness != "codex" {
+		t.Fatalf("expected Gen 2 state agent/harness = codex, got agent=%q harness=%q", spec2.State.Agent, spec2.State.Harness)
+	}
+	if spec2.Binary != "/usr/local/bin/codex" {
+		t.Fatalf("expected Gen 2 Binary = /usr/local/bin/codex, got %q", spec2.Binary)
+	}
+	if spec2.State.Gateway != "codex-gw" {
+		t.Fatalf("expected Gen 2 Gateway = codex-gw, got %q", spec2.State.Gateway)
+	}
+	if spec2.State.HarnessSessionID != "" || slices.Contains(spec2.Args, "claude-sid-stale") || slices.Contains(spec2.Args, "resume") || slices.Contains(spec2.Args, "--model") {
+		t.Fatalf("stale claude session/args leaked into codex spec: state=%+v args=%v", spec2.State, spec2.Args)
+	}
+
+	// 3. PrepareSwitch with ChangeSet == nil builds handoff and rebuilds codex spec cleanly.
+	rebuilt, notice, swErr := capturedCfg.PrepareSwitch(context.Background(), sessionhost.SwitchRequest{
+		PrevSpec:   capturedCfg.Initial,
+		NextSpec:   spec2,
+		Candidate:  cand,
+		ChangeSet:  nil,
+		GenNum:     2,
+		VTFallback: "User: refactor auth\nAssistant: working on it",
+	})
+	if swErr != nil {
+		t.Fatalf("PrepareSwitch after disk edit error = %v", swErr)
+	}
+	if rebuilt != nil {
+		defer func() { _ = rebuilt.ApplyRes.Close() }()
+		if rebuilt.State.Harness != "codex" || rebuilt.Binary != "/usr/local/bin/codex" {
+			t.Fatalf("rebuilt spec unexpected: binary=%q state=%+v", rebuilt.Binary, rebuilt.State)
+		}
+		if rebuilt.HandoffFile == "" {
+			t.Fatal("expected rebuilt spec to attach HandoffFile")
+		}
+	}
+	if !strings.Contains(notice, "codex") {
+		t.Fatalf("expected switch notice mentioning codex, got %q", notice)
+	}
+
+	// 4. Explicit CLI --agent override still takes precedence over profile disk agent edit.
+	var flagCfg sessionhost.Config
+	lFlag := &Launcher{
+		ConfigDir:   configDir,
+		LookPath:    func(name string) (string, error) { return "/usr/local/bin/" + name, nil },
+		Interactive: true,
+		TrustStore:  trust.NewStore(filepath.Join(t.TempDir(), "trust")),
+		SessionHostRunner: func(cfg sessionhost.Config) error {
+			flagCfg = cfg
+			return nil
+		},
+	}
+	if err := lFlag.Launch(cwd, "claude", nil, false, false, nil, nil); err != nil {
+		t.Fatalf("Launch(--agent claude) error = %v", err)
+	}
+	if flagCfg.Initial != nil {
+		_ = flagCfg.Initial.ApplyRes.Close()
+	}
+	if err := os.MkdirAll(flagCfg.RuntimeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	specFlag, err := flagCfg.PrepareGeneration(context.Background(), flagCfg.Initial.State, nil, 2)
+	if err != nil {
+		t.Fatalf("PrepareGeneration with CLI --agent error = %v", err)
+	}
+	_ = specFlag.ApplyRes.Close()
+	if specFlag.State.Harness != "claude" {
+		t.Fatalf("CLI --agent claude overridden by disk edit: got harness=%q", specFlag.State.Harness)
+	}
+}

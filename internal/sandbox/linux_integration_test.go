@@ -413,14 +413,16 @@ func TestLinuxIntegration_Bwrap_ExtraWritableConfigAncestorProtectsAideControl(t
 	aideConfig := filepath.Join(dotConfig, "aide")
 	claudeDir := filepath.Join(aideConfig, "claude")
 	secretsDir := filepath.Join(aideConfig, "secrets")
-	otherConfig := filepath.Join(dotConfig, "other")
-	for _, d := range []string{proj, claudeDir, secretsDir, otherConfig} {
+	localShare := filepath.Join(home, ".local", "share")
+	aideData := filepath.Join(localShare, "aide")
+	otherData := filepath.Join(localShare, "other")
+	for _, d := range []string{proj, claudeDir, secretsDir, aideData, otherData} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	configFile := filepath.Join(aideConfig, "config.yaml")
-	if err := os.WriteFile(configFile, []byte("default_profile: work\n"), 0o600); err != nil {
+	trustFile := filepath.Join(aideData, "trust.json")
+	if err := os.WriteFile(trustFile, []byte(`{"trusted":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	secretFile := filepath.Join(secretsDir, "prod.enc.yaml")
@@ -428,7 +430,12 @@ func TestLinuxIntegration_Bwrap_ExtraWritableConfigAncestorProtectsAideControl(t
 		t.Fatal(err)
 	}
 
-	policy := Policy{
+	s := &LinuxSandbox{}
+	bwrapPath, _ := exec.LookPath("bwrap")
+
+	// ExtraWritable on ~/.config encloses aide-control's secretsDir and must fail closed.
+	rejectCmd := exec.Command("/bin/sh", "-c", "true")
+	resReject, err := s.applyBwrap(rejectCmd, Policy{
 		Guards:          []string{"aide-control"},
 		HomeDir:         home,
 		ProjectRoot:     proj,
@@ -437,19 +444,33 @@ func TestLinuxIntegration_Bwrap_ExtraWritableConfigAncestorProtectsAideControl(t
 		AgentModule:     modules.ClaudeAgent(),
 		Network:         NetworkNone,
 		AllowSubprocess: true,
+	}, bwrapPath)
+	_ = resReject.Close()
+	if err == nil {
+		t.Fatal("applyBwrap should reject ExtraWritable enclosing aide-control secrets")
+	}
+
+	// ExtraWritable on ~/.local/share encloses WriteDenied ~/.local/share/aide and
+	// must protect trust.json RO while leaving sibling dirs writable and secrets denied.
+	policy := Policy{
+		Guards:          []string{"aide-control"},
+		HomeDir:         home,
+		ProjectRoot:     proj,
+		TempDir:         os.TempDir(),
+		ExtraWritable:   []string{localShare},
+		AgentModule:     modules.ClaudeAgent(),
+		Network:         NetworkNone,
+		AllowSubprocess: true,
 	}
 
 	script := `set -e
-echo ok > ` + filepath.Join(otherConfig, "ok.txt") + `
-echo ok > ` + filepath.Join(claudeDir, "state.txt") + `
-if (echo PWN > ` + configFile + `) 2>/dev/null; then echo CONFIG_WRITABLE; exit 1; fi
+echo ok > ` + filepath.Join(otherData, "ok.txt") + `
+if (echo PWN > ` + trustFile + `) 2>/dev/null; then echo TRUST_WRITABLE; exit 1; fi
 if cat ` + secretFile + ` 2>/dev/null; then echo SECRET_READABLE; exit 1; fi
 echo PROTECTED_OK`
 	cmd := exec.Command("/bin/sh", "-c", script)
 	cmd.Env = os.Environ()
 
-	s := &LinuxSandbox{}
-	bwrapPath, _ := exec.LookPath("bwrap")
 	res, err := s.applyBwrap(cmd, policy, bwrapPath)
 	if err != nil {
 		t.Fatalf("applyBwrap: %v", err)
@@ -463,7 +484,7 @@ echo PROTECTED_OK`
 	if !strings.Contains(string(out), "PROTECTED_OK") {
 		t.Errorf("expected PROTECTED_OK in output, got:\n%s", out)
 	}
-	if data, rerr := os.ReadFile(configFile); rerr != nil || string(data) != "default_profile: work\n" {
-		t.Errorf("config.yaml was modified or unreadable: err=%v data=%q", rerr, data)
+	if data, rerr := os.ReadFile(trustFile); rerr != nil || string(data) != `{"trusted":true}` {
+		t.Errorf("trust.json was modified or unreadable: err=%v data=%q", rerr, data)
 	}
 }

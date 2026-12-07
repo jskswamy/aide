@@ -20,8 +20,8 @@ import (
 func Run(ctx context.Context, req Request) (Result, error) {
 	m := NewModel(req)
 
-	var bridge *tui.PipeInputBridge
-	if req.Input != nil {
+	bridge := req.InputBridge
+	if bridge == nil && req.Input != nil {
 		if _, isFile := req.Input.(*os.File); !isFile {
 			bridge = tui.NewPipeInputBridge(req.Input)
 			defer bridge.Close()

@@ -557,11 +557,19 @@ func resolveEditor() string {
 	return "vi"
 }
 
-// secureTempDir creates a 0700 temp directory inside runtimeDir.
+// secureTempDir creates a 0700 temp directory inside runtimeDir (falling back
+// to $XDG_RUNTIME_DIR if set to an existing absolute directory, or os.TempDir()).
 func (m *Manager) secureTempDir(prefix string) (string, func(), error) {
 	baseDir := m.runtimeDir
 	if baseDir == "" {
-		baseDir = os.TempDir()
+		if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" && filepath.IsAbs(xdg) {
+			if info, err := os.Stat(xdg); err == nil && info.IsDir() {
+				baseDir = xdg
+			}
+		}
+		if baseDir == "" {
+			baseDir = os.TempDir()
+		}
 	}
 
 	tmpDir, err := os.MkdirTemp(baseDir, prefix)

@@ -101,7 +101,7 @@ sandboxed using the agent's own login (shell provider API keys are scrubbed by
 
 ```bash
 aide                        # Resolve profile and launch the agent (sandboxed)
-aide config                 # Open the 9-route SPA configuration dashboard
+aide config                 # Open the interactive settings UI
 aide --resume               # Resume the latest session for this directory
 aide --with k8s,docker      # Enable capabilities for this session
 aide cap list               # See all available capabilities

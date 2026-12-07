@@ -409,9 +409,16 @@ func ValidateSandboxConfigDetailed(cfg *config.SandboxPolicy) *seatbelt.Validati
 	}
 	for _, pl := range pathLists {
 		for _, p := range pl.paths {
-			if hasMidPathDoubleStar(p) {
+			if HasMidPathDoubleStar(p) {
 				result.AddError("sandbox.%s: unsupported mid-path ** glob in %q (only trailing /** or single-segment * are supported)", pl.field, p)
 			}
+		}
+	}
+
+	// Validate non-filesystem Seatbelt allow operations.
+	for _, op := range cfg.Allow {
+		if !guards.IsValidExtraAllowOp(op) {
+			result.AddError("sandbox.allow: invalid or disallowed Seatbelt operation %q", op)
 		}
 	}
 
@@ -434,8 +441,13 @@ func ValidateSandboxConfigDetailed(cfg *config.SandboxPolicy) *seatbelt.Validati
 	return result
 }
 
-func hasMidPathDoubleStar(p string) bool {
-	trimmed := strings.TrimSuffix(p, "/**")
+// HasMidPathDoubleStar reports whether p contains an unsupported "**" glob
+// (anything other than a non-root trailing "/**" or "/**/" subtree pattern).
+func HasMidPathDoubleStar(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	if base, ok := seatbelt.SplitSubtreePath(trimmed); ok {
+		return strings.Contains(base, "**")
+	}
 	return strings.Contains(trimmed, "**")
 }
 

@@ -961,19 +961,7 @@ func (wl wrappedList) renderWrappedBadgeLines(badge string, locked, isCursor boo
 }
 
 func (wl wrappedList) badgeStyle(badge string, locked bool) lipgloss.Style {
-	low := strings.ToLower(badge)
-	switch {
-	case locked || strings.Contains(low, "locked") || low == "builtin" || low == "baseline":
-		return wl.theme.Muted
-	case strings.Contains(low, "staged -") || strings.Contains(low, "deni") || strings.Contains(low, "deny") || strings.Contains(low, "untrusted") || strings.Contains(low, "error") || strings.Contains(low, "high access") || low == "unset":
-		return wl.theme.StatusErr
-	case strings.Contains(low, "staged") || strings.Contains(low, "override") || strings.Contains(low, "write") || strings.Contains(low, "writable") || low == "rw" || strings.Contains(low, "warn") || low == "env":
-		return wl.theme.StatusWarn
-	case strings.Contains(low, "active") || strings.Contains(low, "current") || strings.Contains(low, "selected") || strings.Contains(low, "trusted") || strings.Contains(low, "on path") || low == "exposed":
-		return wl.theme.StatusOK
-	default:
-		return wl.theme.StatusInfo
-	}
+	return tui.BadgeStyle(wl.theme, badge, locked)
 }
 
 func (wl wrappedList) computePadWidths(maxW int) (titlePadW, checkPadW int) {

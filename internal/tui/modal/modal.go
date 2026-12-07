@@ -53,6 +53,10 @@ type Request struct {
 	SessionState       session.State
 	Staged             *session.ChangeSet
 	Input              io.Reader
+	// InputBridge optionally supplies an existing PipeInputBridge shared with an
+	// outer caller (such as HotkeyConfig -> modal fallback) so no input bytes are
+	// dropped across BubbleTea program handoffs.
+	InputBridge        *tui.PipeInputBridge
 	Output             io.Writer
 	ResizeCh           <-chan [2]int
 	CapabilityRegistry map[string]capability.Capability
@@ -710,9 +714,6 @@ func (m Model) handleConfirmKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch km.String() {
-	case "ctrl+c":
-		m.result = Result{Outcome: OutcomeClose}
-		return m, tea.Quit
 	case "esc":
 		m.confirming = false
 		m.confirmErr = ""

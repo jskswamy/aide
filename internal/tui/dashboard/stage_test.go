@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1193,5 +1194,58 @@ func TestComputeProfileHealth_ValidationErrorsConsistencyAndRouting(t *testing.T
 	genOvr := newOverviewModel(genState, theme)
 	if view := genOvr.View(100, 30, "default", nil); strings.Contains(view, "Everything looks good") {
 		t.Fatalf("Overview showed green healthy state despite general validation error:\n%s", view)
+	}
+}
+
+func TestConfigStage_Validate_YubiKeyOnlyRecipient(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test requires POSIX /bin/sh")
+	}
+	home := t.TempDir()
+	xdgCfg := filepath.Join(home, ".config")
+	cfgDir := filepath.Join(xdgCfg, "aide")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
+	t.Setenv("SOPS_AGE_KEY", "")
+	t.Setenv("SOPS_AGE_KEY_FILE", "")
+
+	ykRecip := "age1yubikey1q000000000000000000000000000000000000000000000000000abcdef"
+	binDir := t.TempDir()
+	script := "#!/bin/sh\nprintf '%s\\n' '" + ykRecip + "'\n"
+	if err := os.WriteFile(filepath.Join(binDir, "age-plugin-yubikey"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	recs, err := discoverAllRecipients()
+	if err != nil {
+		t.Fatalf("discoverAllRecipients() error = %v", err)
+	}
+	if len(recs) != 1 || recs[0].PublicKey != ykRecip {
+		t.Fatalf("discoverAllRecipients() = %+v, want single %s", recs, ykRecip)
+	}
+
+	// Deduplication when SOPS_AGE_KEY also lists the same YubiKey recipient.
+	t.Setenv("SOPS_AGE_KEY", "# public key: "+ykRecip+"\n")
+	deduped, err := discoverAllRecipients()
+	if err != nil {
+		t.Fatalf("discoverAllRecipients(dedup) error = %v", err)
+	}
+	if len(deduped) != 1 || deduped[0].PublicKey != ykRecip {
+		t.Fatalf("discoverAllRecipients(dedup) = %+v, want deduplicated single %s", deduped, ykRecip)
+	}
+	t.Setenv("SOPS_AGE_KEY", "")
+
+	stage := newConfigStage(sampleStageConfig(), cfgDir)
+	if err := stage.StageSecret("default", "CORP_API_KEY", []byte("tok")); err != nil {
+		t.Fatalf("StageSecret failed: %v", err)
+	}
+	// DiscoverRecipients left nil to verify default uses discoverAllRecipients.
+	errs := stage.Validate(StageValidateDeps{
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+	})
+	if len(errs) != 0 {
+		t.Fatalf("expected 0 validation errors for YubiKey-only new store, got: %v", errs)
 	}
 }

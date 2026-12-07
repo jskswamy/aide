@@ -144,10 +144,12 @@ Folder rules accept exact paths, single-segment globs, and trailing `/**` recurs
 
 **Template variables**
 
-| Variable             | Resolves to                              |
-|----------------------|------------------------------------------|
-| `{{ .project_root }}` | Absolute path of the project directory  |
-| `{{ .runtime_dir }}`  | Agent runtime/state directory           |
+| Variable             | Resolves to                                       |
+|----------------------|---------------------------------------------------|
+| `{{ .home }}`         | User's home directory                             |
+| `{{ .config_dir }}`   | `$XDG_CONFIG_HOME/aide` (default `~/.config/aide`) |
+| `{{ .project_root }}` | Absolute path of the project directory            |
+| `{{ .runtime_dir }}`  | Agent runtime/state directory                     |
 
 **Network configuration**
 
@@ -189,7 +191,7 @@ sandbox: strict
 
 aide loads the `strict` sandbox profile (defined under `sandboxes:` in `~/.config/aide/sandbox.yaml`) and applies it to the `secure` aide profile.
 
-In `aide config`, shared named isolation presets live globally under **`Isolation Presets`** (`ALL PROFILES`), global blocks live under **`Always Blocked`** (`never_allow` + `never_allow_env`), and per-profile posture (`Standard | preset:<name> | Custom | Disabled`) plus `[Folders] [Environment] [Protections]` rules live under **`Access & Isolation`** (`PROFILE`). Editing a preset-backed profile prompts to detach/fork cleanly to `Custom`, `Access & Isolation` uses key-only env (`HostEnvKeySource`) and bounded path autocomplete, and all edits commit via `w` (Review & Save modal with pinned privilege-widening and secret-key warnings). Mid-session in the Quick Menu (`Tools & Folders`), elevated tools carry `[High Access]` risk badges and pin a **Security Notice** warning before restarting.
+In `aide config`, shared named isolation presets live globally under **`Isolation Presets`** (`ALL PROFILES`), global blocks live under **`Always Blocked`** (`never_allow` + `never_allow_env`), and per-profile posture (`Standard | preset:<name> | Custom | Disabled`) plus `[Folders] [Environment] [Protections]` rules live under **`Access & Isolation`** (`PROFILE`). Editing rules on a `Standard` or preset-backed profile automatically detaches and forks a `Custom` copy in the staged draft with an info banner (reviewable in `w` before saving), `Access & Isolation` uses key-only env (`HostEnvKeySource`) and bounded path autocomplete, and all edits commit via `w` (Review & Save modal with pinned privilege-widening and secret-key warnings). Mid-session in the Quick Menu (`Tools & Folders`), elevated tools carry `[High Access]` risk badges and pin a **Security Notice** warning before restarting.
 
 ## Yolo Mode and Sandbox
 
@@ -199,7 +201,7 @@ Use `--no-auto-approve` to override config-based yolo and restore agent permissi
 
 ## Disabling Sandbox
 
-Set `sandbox: false` in your profile config or `.aide.yaml` to disable sandboxing entirely for that profile or project. The agent runs with full filesystem and network access, subject only to OS-level user permissions. Placing `sandbox: false` in `.aide.yaml` triggers the [Trust Gate](#trust-gate) and displays `sandbox off` in the trust prompt and Quick Menu `Trust` tab before taking effect.
+Set `sandbox: false` in your profile config or `.aide.yaml` to disable sandboxing entirely for that profile or project. The agent runs with full filesystem and network access, subject only to OS-level user permissions. Placing `sandbox: false` in `.aide.yaml` triggers the [Trust Gate](#trust-gate) and displays `sandbox off` in the trust prompt and Quick Menu `Agent & Provider` -> `Trust` section before taking effect.
 
 ```yaml
 # ~/.config/aide/profiles/local-dev.yaml (or .aide.yaml)

@@ -184,9 +184,9 @@ On interactive terminals, `aide` runs a lightweight supervisor around the agent 
 - **Quick-stage denied paths**: `aide` detects permission denials in recent output and lets you press `Tab` to stage the matching capability or path grant.
 - **Human-confirmed restart**: Running sandboxes are never weakened in place. Applying staged changes validates the policy (routing any YubiKey PIN/touch prompt inline inside the modal), asks for keyboard confirmation, and restarts the agent into a fresh sandbox via `aide --resume` across all 12 supported agents (`libghostty-vt` terminal shadow restores child output cleanly).
 
-### Standalone SPA settings (`aide config`, `aide init --ui`) and `aide usage`
+### Interactive settings (`aide config`, `aide init --ui`) and `aide usage`
 
-Run `aide config` (or `aide init --ui`, or `aide setup` on an interactive terminal, or press `O` inside the Quick Menu) to open the 9-route configuration SPA and 3-step First-Run Setup modal covering profiles, match rules, tools, AI providers, folder/env/protection isolation, Always Blocked rules, isolation presets, health/sync/mux preferences, and cross-profile usage reporting.
+Run `aide config` (or `aide init --ui`, or `aide setup` on an interactive terminal, or press `O` inside the Quick Menu) to open the interactive settings UI and guided 3-step First-Run Setup covering profiles, match rules, tools, AI providers, folder/env/protection isolation, Always Blocked rules, isolation presets, health/sync/mux preferences, and cross-profile usage reporting.
 
 Run bare `aide usage` on an interactive terminal to open the 4-view usage dashboard (overview KPIs, trend charts and calendar heatmap, agent/model/profile breakdown, and searchable sessions). Pass `--raw`, pipe output, or pass explicit subcommands like `aide usage daily` for plain-text output.
 

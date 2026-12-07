@@ -145,7 +145,7 @@ func computeProfileHealth(state *dashboardState, profName string, docRep *doctor
 			ConfigDir:          state.configDir,
 			ProjectRoot:        state.projectRoot,
 			DiscoverAgeKey:     state.deps.DiscoverAgeKey,
-			DiscoverRecipients: state.deps.DiscoverRecipients,
+			DiscoverRecipients: effectiveDiscoverRecipients(state.deps),
 		}
 		profileEntity := "profiles." + profName
 		profileSandbox := ""

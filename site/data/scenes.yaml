@@ -23,7 +23,7 @@ hero:
   - { cap: 'Need Docker mid-task? Grant it with one shortcut—no restart friction.' }
   - { out: '  ● Bash(docker compose up -d)   ✗ permission denied (~/.docker/config.json)', cls: err, pause: 600 }
   - { key: 'Ctrl+B m', pause: 450 }
-  - { out: '  [x] docker [High Access]   Scope (s): [this session only]   → ↻ Resuming claude…', cls: ok, pause: 550 }
+  - { out: '  ✓ docker enabled (this session only)   → ↻ Resuming claude…', cls: ok, pause: 550 }
   - { out: '  ● Bash(docker compose up -d)   ok', cls: dim, pause: 450 }
   - { cap: 'Grant or revoke capabilities with the same shortcut; the agent cannot open this menu.' }
 
@@ -106,7 +106,7 @@ sbWith:
   - { out: '    permission denied', cls: err, pause: 500 }
   - { out: 'Permission denied (read): ~/.kube/config — press Ctrl+B m to allow', pause: 800 }
   - { key: 'Ctrl+B m', pause: 500 }
-  - { out: '  [x] k8s [High Access]   Scope (s): [this session only]', cls: dim, pause: 800 }
+  - { out: '  ✓ k8s enabled (this session only)', cls: dim, pause: 800 }
   - { out: '↻ Restarting claude with updated permissions…', cls: ok, pause: 500 }
   - { out: '  ● Bash(kubectl get pods)   ok', cls: dim, pause: 700 }
   - { cap: 'Disable a capability for a single run.' }
@@ -127,3 +127,27 @@ portWith:
   - { out: '     ✓ docker     ~/.docker', cls: ok }
   - { out: '     ✗ denied    /Users/you/.kube/prod-config (never-allow)', cls: err, pause: 700 }
   - { cap: 'Same profiles, capabilities, and deny rules on every machine.' }
+
+settingsUI:
+  - { cap: 'Manage profiles, tools, folders, and providers interactively without editing YAML.' }
+  - { cmd: 'aide config' }
+  - { cap: 'Pick a profile, toggle a tool, or add an extra read-only folder.' }
+  - { out: '  Profile: work   (auto-matched to github.com/acme/*)', cls: dim, pause: 350 }
+  - { out: '  + tool:   aws', cls: ok, pause: 300 }
+  - { out: '  + folder: ~/.config/k9s  (read-only)', cls: ok, pause: 450 }
+  - { cap: 'Changes stay staged until you review the diff and confirm.' }
+  - { out: '  ✓ Validated and saved ~/.config/aide/config.yaml', cls: ok, pause: 450 }
+  - { cap: 'Invalid changes are rejected before anything is written; secrets stay encrypted.' }
+
+quickMenu:
+  - { cap: 'Agent hits a sandbox block while working on a task.' }
+  - { out: '  ● Bash(kubectl get pods)', cls: dim, pause: 350 }
+  - { out: '    ✗ permission denied (~/.kube/config)', cls: err, pause: 550 }
+  - { cap: 'Press Ctrl+B m to open the Quick Menu without exiting your agent.' }
+  - { key: 'Ctrl+B m', pause: 450 }
+  - { out: '  Detected block: k8s (~/.kube/config)', cls: dim, pause: 400 }
+  - { out: '  Allow for: this session only (profile unchanged)', cls: dim, pause: 450 }
+  - { cap: 'Confirm and resume — your conversation continues where it left off.' }
+  - { out: '  ↻ Resuming claude with k8s enabled for this session…', cls: ok, pause: 450 }
+  - { out: '  ● Bash(kubectl get pods)   ok', cls: dim, pause: 450 }
+  - { cap: 'The agent cannot open this menu or change its own permissions.' }

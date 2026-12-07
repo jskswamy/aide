@@ -231,3 +231,17 @@ func TestQuoteSBPL_AndEscaping(t *testing.T) {
 		t.Errorf("HomeSubpath escaped = %q", gotHome)
 	}
 }
+
+func TestSplitSubtreePath_EdgeCases(t *testing.T) {
+	if base, ok := SplitSubtreePath("/tmp/work/**/"); !ok || base != "/tmp/work" {
+		t.Errorf("SplitSubtreePath(/tmp/work/**/) = (%q, %v), want (/tmp/work, true)", base, ok)
+	}
+	if base, ok := SplitSubtreePath("~/work/**/"); !ok || base != "~/work" {
+		t.Errorf("SplitSubtreePath(~/work/**/) = (%q, %v), want (~/work, true)", base, ok)
+	}
+	for _, rootLike := range []string{"/", "/**", "/**/", "//**"} {
+		if base, ok := SplitSubtreePath(rootLike); ok || base != "" {
+			t.Errorf("SplitSubtreePath(%q) = (%q, %v), want (\"\", false)", rootLike, base, ok)
+		}
+	}
+}

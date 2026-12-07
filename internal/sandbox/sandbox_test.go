@@ -625,3 +625,42 @@ func TestCheckWritableNeverAllowOverlap(t *testing.T) {
 		}
 	})
 }
+
+func TestSplitAroundDenied_RootGrantSplitsAroundDenied(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deniedFile := filepath.Join(base, "secret.key")
+	allowedFile := filepath.Join(base, "public.txt")
+	for _, f := range []string{deniedFile, allowedFile} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !isSameOrDescendant("/etc/passwd", "/") {
+		t.Fatal("isSameOrDescendant(/etc/passwd, /) must be true")
+	}
+	if !pathCoveredBy("/etc/passwd", nil, []string{"/"}) {
+		t.Fatal("pathCoveredBy with readable [/] must return true")
+	}
+	if !isUnderDeniedTree("/etc/passwd", map[string]bool{"/": true}) {
+		t.Fatal("isUnderDeniedTree with denied [/] must return true")
+	}
+
+	origin := map[string]string{"/": "config:readable"}
+	got, splitDirs := splitAroundDenied([]string{"/"}, []string{deniedFile}, origin)
+	if slices.Contains(got, "/") {
+		t.Fatalf("grant / must be split when containing a denied path, got %v", got)
+	}
+	if !slices.Contains(splitDirs, "/") || !slices.Contains(splitDirs, base) {
+		t.Errorf("expected splitDirs to contain / and %s, got %v", base, splitDirs)
+	}
+	if slices.Contains(got, deniedFile) {
+		t.Errorf("denied file %q must not be present in grants: %v", deniedFile, got)
+	}
+	if !slices.Contains(got, allowedFile) {
+		t.Errorf("sibling file %q should remain readable in grants: %v", allowedFile, got)
+	}
+}

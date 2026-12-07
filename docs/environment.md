@@ -141,14 +141,29 @@ In addition, every launch scrubs:
 Enable with `--clean-env` at launch or `clean_env: true` in the sandbox config.
 The agent starts with only aide-injected vars. aide preserves standard vars (`PATH`, `HOME`,
 `USER`, `SHELL`, `TERM`, `LANG`, `TMPDIR`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`) and strips
-all other inherited shell environment:
+all other inherited shell environment.
+
+To allow or strip specific inherited host variables, configure `sandbox.env_allow`
+and `sandbox.env_deny` using exact names (`NAME`) or trailing prefix wildcards
+(`PREFIX_*`):
 
 ```yaml
 # ~/.config/aide/profiles/work.yaml
 agent: claude
 sandbox:
   clean_env: true
+  env_allow: ["MY_TOOL_*", "GOPATH"]
+  env_deny: ["MY_TOOL_SECRET", "AWS_*"]
 ```
+
+- `sandbox.env_allow` permits matching host variables when `clean_env: true` is active
+  (it cannot admit `never_allow_env`, `scrub_env`, or pinned provider/protocol keys).
+- `sandbox.env_deny` strips matching inherited host variables even when `clean_env` is
+  `false`, and overrides `env_allow`. Explicit profile `env:`, `credentials:`, and
+  `gateways:` bindings remain exempt unless blocked by `never_allow_env`.
+
+See [Policy and guard configuration fields](sandbox.md#policy-and-guard-configuration-fields)
+for the full three-tier precedence and `.aide.yaml` constraints.
 
 Clean env mode prevents credential leakage from the parent shell and makes the
 agent's environment predictable and controlled within a given configuration.

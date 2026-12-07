@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"syscall"
 
 	"filippo.io/age/plugin"
 	"github.com/spf13/cobra"
@@ -75,8 +78,123 @@ func storeLoaderForCmd(cmd *cobra.Command, title string) launcher.StoreLoader {
 	}
 }
 
+var secretsSignalExit = defaultSecretsSignalExit
+
+func defaultSecretsSignalExit(sig os.Signal) {
+	if s, ok := sig.(syscall.Signal); ok {
+		signal.Reset(s)
+		_ = syscall.Kill(os.Getpid(), s)
+	}
+	os.Exit(1)
+}
+
+func secretsStagingBaseDir() string {
+	base := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR"))
+	if base == "" || !filepath.IsAbs(base) {
+		return os.TempDir()
+	}
+	if info, err := os.Lstat(base); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if resolved, rerr := filepath.EvalSymlinks(base); rerr == nil && resolved != "" {
+			base = resolved
+		}
+	}
+	return base
+}
+
+func ensurePrivateDir(dirPath string) error {
+	info, err := os.Lstat(dirPath)
+	switch {
+	case err == nil:
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("secrets staging dir %s is not a real directory", dirPath)
+		}
+	case os.IsNotExist(err):
+		if mkErr := os.MkdirAll(dirPath, 0o700); mkErr != nil {
+			return fmt.Errorf("create secrets staging dir %s: %w", dirPath, mkErr)
+		}
+	default:
+		return fmt.Errorf("stat secrets staging dir %s: %w", dirPath, err)
+	}
+	// #nosec G302 -- 0700 required for owner-only secrets staging dir
+	if err := os.Chmod(dirPath, 0o700); err != nil {
+		return fmt.Errorf("chmod secrets staging dir %s: %w", dirPath, err)
+	}
+	return nil
+}
+
+func startStagingSignalWatcher(sigCh <-chan os.Signal, stop func(), wipe func(), onExit func(os.Signal)) func() {
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	var closeOnce sync.Once
+	go func() {
+		defer close(finished)
+		select {
+		case sig, ok := <-sigCh:
+			if !ok {
+				return
+			}
+			stop()
+			wipe()
+			onExit(sig)
+		case <-done:
+			stop()
+		}
+	}()
+	return func() {
+		closeOnce.Do(func() {
+			close(done)
+			<-finished
+		})
+	}
+}
+
+// prepareSecretsStagingDir creates an owner-only (0700) staging directory
+// under $XDG_RUNTIME_DIR/aide-<pid>/ (falling back to os.TempDir() when
+// XDG_RUNTIME_DIR is unset) and registers signal cleanup for SIGINT, SIGTERM,
+// and SIGHUP so plaintext YAML never lingers after an interrupt.
+func prepareSecretsStagingDir() (stagingDir string, cleanup func(), err error) {
+	pidDir := filepath.Join(secretsStagingBaseDir(), fmt.Sprintf("aide-%d", os.Getpid()))
+	if err := ensurePrivateDir(pidDir); err != nil {
+		return "", func() {}, err
+	}
+	stagingDir, err = os.MkdirTemp(pidDir, "secrets-")
+	if err != nil {
+		return "", func() {}, fmt.Errorf("create secrets staging dir: %w", err)
+	}
+	// #nosec G302 -- 0700 required for owner-only secrets staging dir
+	if err := os.Chmod(stagingDir, 0o700); err != nil {
+		_ = os.RemoveAll(stagingDir)
+		_ = os.Remove(pidDir)
+		return "", func() {}, fmt.Errorf("chmod secrets staging dir: %w", err)
+	}
+
+	var once sync.Once
+	wipe := func() {
+		once.Do(func() {
+			_ = os.RemoveAll(stagingDir)
+			_ = os.Remove(pidDir)
+		})
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	stopSignals := startStagingSignalWatcher(sigCh, func() { signal.Stop(sigCh) }, wipe, secretsSignalExit)
+
+	cleanup = func() {
+		stopSignals()
+		wipe()
+	}
+	return stagingDir, cleanup, nil
+}
+
 func createSecretStoreInteractive(cmd *cobra.Command, name, secretsDir, recipient string) error {
-	mgr := secrets.NewManager(secretsDir, os.TempDir())
+	stagingDir, stageCleanup, err := prepareSecretsStagingDir()
+	if err != nil {
+		return err
+	}
+	defer stageCleanup()
+
+	mgr := secrets.NewManager(secretsDir, stagingDir)
 	tmpFile, cleanup, err := mgr.PrepareCreateTemp(name, secretsDir)
 	if err != nil {
 		return err
@@ -174,10 +292,15 @@ func secretsEditCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			secretsDir := config.SecretsDir()
-			runtimeDir := os.TempDir()
 			out := cmd.OutOrStdout()
 
-			mgr := secrets.NewManager(secretsDir, runtimeDir)
+			stagingDir, stageCleanup, err := prepareSecretsStagingDir()
+			if err != nil {
+				return err
+			}
+			defer stageCleanup()
+
+			mgr := secrets.NewManager(secretsDir, stagingDir)
 
 			// Single decrypt pass before opening $EDITOR; BubbleTea exits AltScreen
 			// cleanly prior to handing stdin/stdout to the external editor.

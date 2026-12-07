@@ -735,6 +735,12 @@ func (h *Host) requestRestart(
 	if err != nil {
 		return false, err
 	}
+	if !switchingHarness && nextSpec != nil && prevState.Harness != "" && nextSpec.State.Harness != "" && nextSpec.State.Harness != prevState.Harness {
+		switchingHarness = true
+		if h.vt != nil {
+			preKillVT, _ = h.vt.SnapshotPlain()
+		}
+	}
 
 	if cs != nil && (cs.Scope == session.ScopeProject || cs.Scope == session.ScopeProfile) && h.cfg.PersistScope != nil {
 		if perr := h.cfg.PersistScope(ctx, prevState, nextSpec.State, cs); perr != nil {

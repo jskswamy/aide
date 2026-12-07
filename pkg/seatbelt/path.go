@@ -8,17 +8,25 @@ import (
 )
 
 // SplitSubtreePath reports whether p is an explicit directory-subtree
-// pattern (ending in "/**" or a trailing "/" on a non-root path) and
-// returns its cleaned directory base.
+// pattern (ending in "/**", "/**/", or a trailing "/" on a non-root path)
+// and returns its cleaned directory base. Bare "/" and "/**" return ("", false).
 func SplitSubtreePath(p string) (string, bool) {
 	if p == "" {
 		return "", false
 	}
-	if base, ok := strings.CutSuffix(p, "/**"); ok && base != "" {
+	hasTrailingSlash := len(p) > 1 && strings.HasSuffix(p, "/")
+	trimmed := strings.TrimRight(p, "/")
+	if trimmed == "" {
+		return "", false
+	}
+	if base, ok := strings.CutSuffix(trimmed, "/**"); ok {
+		if strings.TrimRight(base, "/") == "" {
+			return "", false
+		}
 		return filepath.Clean(base), true
 	}
-	if len(p) > 1 && strings.HasSuffix(p, "/") {
-		return filepath.Clean(p), true
+	if hasTrailingSlash {
+		return filepath.Clean(trimmed), true
 	}
 	return "", false
 }

@@ -1,6 +1,8 @@
 package dashboard_test
 
 import (
+	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -311,5 +313,155 @@ func TestSetupModalCustomLoopbackRejectionAndZeroHTTP(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("expected 0 HTTP requests, got %d", hits.Load())
+	}
+}
+
+func TestSetupModalForceOverwriteReplacesStaleSecretStoreAndRollsBackOnError(t *testing.T) {
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, ".config")
+	stateDir := filepath.Join(home, ".local", "state", "aide")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_STATE_HOME", filepath.Dir(stateDir))
+	t.Setenv("SOPS_AGE_KEY", "")
+	t.Setenv("SOPS_AGE_KEY_FILE", "")
+
+	configDir := filepath.Join(xdgConfig, "aide")
+	writeTestConfig(t, configDir)
+
+	oldID, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newID, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newKeyPath := filepath.Join(home, "new-keys.txt")
+	if err := os.WriteFile(newKeyPath, []byte(newID.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	secretsDir := filepath.Join(configDir, "secrets")
+	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staleBytes, _, _, err := secrets.PrepareKeysWithUI(
+		filepath.Join(t.TempDir(), "default.enc.yaml"),
+		map[string][]byte{"stale_key": []byte("stale-val")},
+		[]string{oldID.Recipient().String()},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(secretsDir, "default.enc.yaml")
+	if err := os.WriteFile(storePath, staleBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Rollback when PrepareSecretKeys fails after removing stale store.
+	failDeps := testStubDeps()
+	failDeps.DiscoverAgeKey = func() (*secrets.AgeIdentity, error) {
+		return &secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: newKeyPath}, nil
+	}
+	failDeps.DiscoverRecipients = func() ([]secrets.AgeRecipient, error) {
+		return []secrets.AgeRecipient{{PublicKey: newID.Recipient().String(), Source: newKeyPath}}, nil
+	}
+	failDeps.PrepareSecretKeys = func(_ string, _ map[string][]byte, _ []string, _ *plugin.ClientUI) ([]byte, [32]byte, bool, error) {
+		return nil, [32]byte{}, false, errors.New("synthetic yubikey cancel")
+	}
+
+	var failCur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:      configDir,
+		StateDir:       stateDir,
+		CWD:            home,
+		HomeDir:        home,
+		Cols:           110,
+		Rows:           32,
+		OpenSetupModal: true,
+		ForceOverwrite: true,
+		Deps:           failDeps,
+	})
+	failCur = runModelCmd(t, failCur, failCur.Init())
+	failCur, _ = failCur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	failCur, _ = failCur.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	failCur, _ = failCur.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	failCur, _ = failCur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	failCur = sendRunes(t, failCur, "sk-rollback-secret")
+	failCur, _ = failCur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	var failApply tea.Cmd
+	failCur, failApply = failCur.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	_ = runModelCmd(t, failCur, failApply)
+
+	afterFailBytes, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("stale store missing after rollback: %v", err)
+	}
+	if !bytes.Equal(afterFailBytes, staleBytes) {
+		t.Fatalf("rollback did not restore original stale secret store bytes")
+	}
+
+	// 2. Successful forceOverwrite backs up stale store and creates fresh store encrypted for newID.
+	okDeps := testStubDeps()
+	okDeps.DiscoverAgeKey = failDeps.DiscoverAgeKey
+	okDeps.DiscoverRecipients = failDeps.DiscoverRecipients
+	// Leave PrepareSecretKeys nil so real secrets.PrepareKeysWithUI runs.
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:      configDir,
+		StateDir:       stateDir,
+		CWD:            home,
+		HomeDir:        home,
+		Cols:           110,
+		Rows:           32,
+		OpenSetupModal: true,
+		ForceOverwrite: true,
+		Deps:           okDeps,
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = sendRunes(t, cur, "sk-fresh-reset")
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	var applyCmd tea.Cmd
+	cur, applyCmd = cur.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	cur = runModelCmd(t, cur, applyCmd)
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "First-Run Setup complete") {
+		t.Fatalf("expected setup completion after forceOverwrite reset:\n%s", cur.View().Content)
+	}
+
+	dec, err := secrets.DecryptSecretsFile(storePath, &secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: newKeyPath})
+	if err != nil {
+		t.Fatalf("new store not decryptable by newID: %v", err)
+	}
+	if dec["anthropic_token"] != "sk-fresh-reset" || dec["stale_key"] != "" {
+		t.Fatalf("unexpected decrypted keys after clean reset: %+v", dec)
+	}
+
+	oldKeyPath := filepath.Join(home, "old-keys.txt")
+	if err := os.WriteFile(oldKeyPath, []byte(oldID.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.DecryptSecretsFile(storePath, &secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: oldKeyPath}); err == nil {
+		t.Fatal("freshly reset store must no longer be decryptable by oldID")
+	}
+
+	backups, err := os.ReadDir(filepath.Join(stateDir, "backups"))
+	if err != nil || len(backups) == 0 {
+		t.Fatalf("expected backups in %s/backups, got err=%v len=%d", stateDir, err, len(backups))
+	}
+	foundSecretBackup := false
+	for _, entry := range backups {
+		bPath := filepath.Join(stateDir, "backups", entry.Name(), "secrets", "default.enc.yaml")
+		if got, rerr := os.ReadFile(bPath); rerr == nil && bytes.Equal(got, staleBytes) {
+			foundSecretBackup = true
+			break
+		}
+	}
+	if !foundSecretBackup {
+		t.Fatalf("expected backed-up stale secret store in %s/backups/*/secrets/default.enc.yaml", stateDir)
 	}
 }

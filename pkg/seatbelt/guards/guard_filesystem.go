@@ -7,6 +7,8 @@ package guards
 
 import (
 	"fmt"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/jskswamy/aide/pkg/seatbelt"
@@ -63,13 +65,26 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 
 	// Scoped $HOME reads — narrow baseline only
 	if _, ok := seatbelt.QuoteSBPL(home); home != "" && ok {
-		rules = append(rules,
-			// aide's own paths
-			seatbelt.SectionAllow("aide configuration (read-only)"),
-			seatbelt.AllowRule(`(allow file-read*
-    `+seatbelt.HomeSubpath(home, ".config/aide")+`
-)`),
+		cfgDirs := []string{filepath.Join(xdgBase(ctx, "XDG_CONFIG_HOME", ".config"), "aide")}
+		defaultCfgDir := ctx.HomePath(".config/aide")
+		if cfgDirs[0] != defaultCfgDir {
+			cfgDirs = append(cfgDirs, defaultCfgDir)
+		}
+		var cfgExprs []string
+		for _, d := range cfgDirs {
+			if q, ok := seatbelt.QuoteSBPL(d); ok {
+				cfgExprs = append(cfgExprs, fmt.Sprintf("(subpath %s)", q))
+			}
+		}
+		if len(cfgExprs) > 0 {
+			rules = append(rules,
+				// aide's own paths
+				seatbelt.SectionAllow("aide configuration (read-only)"),
+				seatbelt.AllowRule(fmt.Sprintf("(allow file-read*\n    %s\n)", strings.Join(cfgExprs, "\n    "))),
+			)
+		}
 
+		rules = append(rules,
 			// Build caches (read-write)
 			seatbelt.SectionAllow("Build caches (read-write)"),
 			seatbelt.AllowRule(`(allow file-read* file-write*
@@ -119,7 +134,7 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 	if len(ctx.ExtraAllow) > 0 {
 		var allowRules []seatbelt.Rule
 		for _, op := range ctx.ExtraAllow {
-			if isValidExtraAllowOp(op) {
+			if IsValidExtraAllowOp(op) {
 				allowRules = append(allowRules, seatbelt.AllowRule(fmt.Sprintf("(allow %s)", op)))
 			}
 		}
@@ -177,25 +192,62 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 	return seatbelt.GuardResult{Rules: rules}
 }
 
-// isValidExtraAllowOp validates a non-filesystem Seatbelt allow rule body
-// before interpolating it into "(allow %s)". It rejects control bytes
-// (NUL, CR, LF), quotes outside parenthesized filter clauses, unclosed quotes,
-// outside-string line comments, and unbalanced parentheses so untrusted syntax
-// cannot inject arbitrary rules.
-func isValidExtraAllowOp(op string) bool {
+// allowedExtraAllowOps is the explicit allowlist of non-filesystem, non-process,
+// non-default Seatbelt operations permitted in capability/sandbox allow rules.
+var allowedExtraAllowOps = map[string]bool{
+	"distributed-notification-post": true,
+	"iokit-get-properties":          true,
+	"iokit-open":                    true,
+	"iokit-open-user-client":        true,
+	"ipc-posix-sem*":                true,
+	"ipc-posix-shm*":                true,
+	"ipc-posix-shm-read*":           true,
+	"ipc-posix-shm-read-data":       true,
+	"ipc-posix-shm-read-metadata":   true,
+	"ipc-posix-shm-write*":          true,
+	"ipc-posix-shm-write-create":    true,
+	"ipc-posix-shm-write-data":      true,
+	"ipc-sysv-sem*":                 true,
+	"ipc-sysv-shm*":                 true,
+	"mach-lookup":                   true,
+	"mach-per-user-lookup":          true,
+	"mach-register":                 true,
+	"pseudo-tty":                    true,
+	"signal":                        true,
+	"sysctl-read":                   true,
+	"system-socket":                 true,
+	"user-preference-read":          true,
+}
+
+// IsValidExtraAllowOp validates a non-filesystem Seatbelt allow rule body
+// before interpolating it into "(allow %s)". It enforces SBPL syntax safety
+// (no control bytes, balanced parentheses, quoted strings only inside filter
+// clauses, no ';' or '#' comments) and validates leading operation tokens
+// against an explicit non-filesystem allowlist (rejecting default, file*,
+// process*, and broad network* operations while keeping scoped capability
+// unix-socket and localhost TCP rules).
+func IsValidExtraAllowOp(op string) bool {
+	for i := 0; i < len(op); i++ {
+		c := op[i]
+		if c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
 	trimmed := strings.TrimSpace(op)
-	if trimmed == "" || strings.ContainsAny(op, "\x00\r\n") {
+	if trimmed == "" {
 		return false
 	}
 	first := trimmed[0]
-	if first == '(' || first == '"' || first == ';' || first == ')' {
+	if first == '(' || first == '"' || first == ';' || first == ')' || first == '#' {
 		return false
 	}
 	inQuotes := false
 	escaped := false
 	parenDepth := 0
-	for i := 0; i < len(op); i++ {
-		c := op[i]
+	sawParen := false
+	firstParenIdx := -1
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
 		if escaped {
 			escaped = false
 			continue
@@ -211,6 +263,12 @@ func isValidExtraAllowOp(op string) bool {
 		}
 		switch c {
 		case '(':
+			if parenDepth == 0 {
+				sawParen = true
+				if firstParenIdx < 0 {
+					firstParenIdx = i
+				}
+			}
 			parenDepth++
 		case ')':
 			parenDepth--
@@ -222,11 +280,172 @@ func isValidExtraAllowOp(op string) bool {
 				return false
 			}
 			inQuotes = true
-		case ';', '\\':
+		case ';', '\\', '#':
+			return false
+		default:
+			if parenDepth == 0 && sawParen && c != ' ' {
+				return false
+			}
+		}
+	}
+	if inQuotes || escaped || parenDepth != 0 {
+		return false
+	}
+
+	opsPart := trimmed
+	if firstParenIdx >= 0 {
+		opsPart = trimmed[:firstParenIdx]
+	}
+	ops := strings.Fields(opsPart)
+	if len(ops) == 0 {
+		return false
+	}
+
+	if len(ops) == 1 && (ops[0] == "network-bind" || ops[0] == "network-outbound") {
+		if firstParenIdx < 0 {
+			return false
+		}
+		return isValidScopedNetworkFilter(ops[0], strings.TrimSpace(trimmed[firstParenIdx:]))
+	}
+
+	for _, tok := range ops {
+		if !allowedExtraAllowOps[tok] {
 			return false
 		}
 	}
-	return !inQuotes && !escaped && parenDepth == 0
+	return true
+}
+
+func isValidScopedNetworkFilter(opName, filter string) bool {
+	body, ok := unwrapSexp(filter)
+	if !ok {
+		return false
+	}
+	direction := "local"
+	if opName == "network-outbound" {
+		direction = "remote"
+	}
+	rest, ok := consumeWord(body, direction)
+	if !ok {
+		return false
+	}
+	if opName == "network-outbound" {
+		if tcpRest, ok := consumeWord(rest, "tcp"); ok {
+			addr, tail, ok := consumeSBPLString(tcpRest)
+			return ok && strings.TrimSpace(tail) == "" && isLocalhostTCPTarget(addr)
+		}
+	}
+	sockRest, ok := consumeWord(rest, "unix-socket")
+	if !ok {
+		return false
+	}
+	inner, ok := unwrapSexp(strings.TrimSpace(sockRest))
+	if !ok {
+		return false
+	}
+	pathArg, isPath := consumeWord(inner, "subpath")
+	if !isPath {
+		pathArg, isPath = consumeWord(inner, "path-literal")
+	}
+	if !isPath {
+		return false
+	}
+	pathVal, tail, ok := consumeSBPLString(pathArg)
+	return ok && pathVal != "" && strings.TrimSpace(tail) == ""
+}
+
+func unwrapSexp(s string) (string, bool) {
+	if len(s) < 2 || s[0] != '(' || s[len(s)-1] != ')' {
+		return "", false
+	}
+	// Ensure outer '(' matches the final ')' rather than closing mid-string.
+	inQuotes := false
+	escaped := false
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inQuotes {
+			switch c {
+			case '\\':
+				escaped = true
+			case '"':
+				inQuotes = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inQuotes = true
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 && i != len(s)-1 {
+				return "", false
+			}
+			if depth < 0 {
+				return "", false
+			}
+		}
+	}
+	if depth != 0 {
+		return "", false
+	}
+	return strings.TrimSpace(s[1 : len(s)-1]), true
+}
+
+func consumeWord(s, word string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, word) {
+		return "", false
+	}
+	rest := s[len(word):]
+	if rest == "" || (rest[0] != ' ' && rest[0] != '(') {
+		return "", false
+	}
+	return strings.TrimSpace(rest), true
+}
+
+func consumeSBPLString(s string) (val, rest string, ok bool) {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 || s[0] != '"' {
+		return "", "", false
+	}
+	var b strings.Builder
+	escaped := false
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			b.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' {
+			escaped = true
+			continue
+		}
+		if c == '"' {
+			return b.String(), s[i+1:], true
+		}
+		b.WriteByte(c)
+	}
+	return "", "", false
+}
+
+func isLocalhostTCPTarget(addr string) bool {
+	port, ok := strings.CutPrefix(addr, "localhost:")
+	if !ok {
+		return false
+	}
+	if port == "*" {
+		return true
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
 }
 
 // safeResolvedWidening returns (resolved, true) when path is a symlink

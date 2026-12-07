@@ -915,7 +915,7 @@ func (m Model) stageValidateDeps() StageValidateDeps {
 		ConfigDir:          m.state.configDir,
 		ProjectRoot:        m.state.projectRoot,
 		DiscoverAgeKey:     m.cfg.Deps.DiscoverAgeKey,
-		DiscoverRecipients: m.cfg.Deps.DiscoverRecipients,
+		DiscoverRecipients: effectiveDiscoverRecipients(m.cfg.Deps),
 	}
 }
 
@@ -973,7 +973,7 @@ func (m Model) startCommit(forceOverwrite bool, after reviewAfterAction) (tea.Mo
 		forceOverwrite:     forceOverwrite,
 		afterAction:        after,
 		prepareFn:          m.cfg.Deps.PrepareSecretKeys,
-		discoverRecipients: m.cfg.Deps.DiscoverRecipients,
+		discoverRecipients: effectiveDiscoverRecipients(m.cfg.Deps),
 	})
 	m.commitSess = sess
 	m.state.activeCommit = sess

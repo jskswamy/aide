@@ -143,16 +143,16 @@ a full-screen 4-view BubbleTea TUI served immediately from cache with an
 `Updated @ HH:MM` freshness badge:
 
 - **`1` Overview**: 4 responsive KPI cards (`Today`, `Last 7d`, `Last 30d`, `All Time`) with cache-hit ratio, live Active 5h Billing Block burn bar (when active), 14–30 day spend sparkline, and Top Agents / Top Models bars.
-- **`2` Trends**: Viewport-filling Daily (`d`), Weekly (`w`, or uppercase `W` in embedded SPA `Usage & Cost`), and Monthly (`m`) vertical bar charts (data-aware daily window up to 90 days), Cost/Tokens toggle (`$`), a data-aware viewport-filling calendar activity heatmap (up to 52 weeks in Daily view), and a scrollable ledger.
+- **`2` Trends**: Viewport-filling Daily (`d`), Weekly (`w`, or uppercase `W` inside `aide config` `Usage & Cost`), and Monthly (`m`) vertical bar charts (data-aware daily window up to 90 days), Cost/Tokens toggle (`$`), a data-aware viewport-filling calendar activity heatmap (up to 52 weeks in Daily view), and a scrollable ledger.
 - **`3` Breakdown**: By Agent (`a`), By Model (`m` with Input/Output/Cache stacked token bars), and By Profile (`c` in `All Profiles` scope).
 - **`4` Sessions**: Grouped by project folder with cost/token/count subtotals, displaying human-readable session titles (enriched from local Claude, Pi, and Codex session metadata, with a model + short-ID fallback), sort (`o`: Cost / Tokens / Recent), live filter (`/`), and expandable drawer (`Enter`) showing full folder path, raw session ID, and per-model breakdowns.
 - **Global keys (standalone & Quick Menu)**: `1`–`4` (standalone) or `h`/`l`/`[`/`]`/`←`/`→` switch views, `p` cycles scope (`All Profiles` + configured profiles), `r` force-refreshes, `s` configures Pi named stores, `?` opens help, `q`/`Esc` quits.
-- **Embedded SPA (`aide config` -> `Usage & Cost`) remappings**: Inside the SPA dashboard, `P` (`P:scope`) toggles `All Profiles` vs the active profile, `[`/`]` switches views, and uppercase `W` selects Weekly trends so they do not collide with the SPA's global `p` (Profile Switcher), `h`/`l` (pane focus), and `w` (Review & Save) shortcuts. Standalone `aide usage` and the Quick Menu `Usage` tab keep `p`, `h`/`l`, and `w`.
+- **Inside `aide config` -> `Usage & Cost`**: `P` (`P:scope`) toggles `All Profiles` vs the active profile, `[`/`]` switches views, and uppercase `W` selects Weekly trends so they do not collide with `aide config`'s global `p` (Profile Switcher), `h`/`l` (pane focus), and `w` (Review & Save) shortcuts. Standalone `aide usage` and the Quick Menu `Usage` tab keep `p`, `h`/`l`, and `w`.
 
 Running `aide` sessions (`sessionhost`) periodically refresh cached snapshots in
 the background (default every `5m`, configurable via `usage.refresh_interval`).
 If the cache is cold or stale when you open the TUI (or `aide config usage`
-in the SPA or the `Ctrl+]` Quick Menu `Usage` tab, which embeds the same 4-view
+inside `aide config` or the `Ctrl+]` Quick Menu `Usage` tab, which embeds the same 4-view
 dashboard with a `D`-toggled `Diagnostics` sub-mode for Effective Policy, Env
 Inspector, and zero-restart `d:diagnose`), aide serves any cached data
 immediately and spawns a detached one-shot refresher under a single
@@ -618,13 +618,13 @@ primary agent. Optionally sets up a secrets file. With `--force`, backs up all
 existing split config YAML files (`config.yaml`, `sandbox.yaml`,
 `provisioning.yaml`, `profiles/*.yaml`) to
 `$XDG_STATE_HOME/aide/backups/<UTC-timestamp>/` (leaving `secrets/` untouched)
-after prompts complete and before overwriting. With `--ui`, opens the 9-route SPA Dashboard directly on the 3-step **First-Run Setup**
+after prompts complete and before overwriting. With `--ui`, opens the interactive settings UI directly on the 3-step **First-Run Setup**
 modal (requires a TTY on stdin and stdout).
 
 | Flag | Description |
 |------|-------------|
 | `--force` | Overwrite existing config (creates full backup in state directory) |
-| `--ui` | Open the 9-route SPA dashboard directly on the 3-step First-Run Setup modal |
+| `--ui` | Open the interactive settings UI directly on the 3-step First-Run Setup modal |
 
 ```
 aide init --force
@@ -644,7 +644,7 @@ commands print a deprecation notice pointing to those commands.
 ### aide setup
 
 On an interactive terminal (TTY on both stdin and stdout), opens the
-9-route SPA Configuration Dashboard (`aide config`) on the 3-step First-Run
+interactive settings UI (`aide config`) on the 3-step First-Run
 Setup modal. Otherwise prints the deprecation notice.
 
 ### aide use
@@ -1140,9 +1140,9 @@ aide secrets create personal --age-key age1...
 aide secrets edit <name>
 ```
 
-Opens the secrets file in your editor using a single-pass `EditSession`: decrypts
-once (routing any hardware YubiKey PIN/touch prompts through the in-TUI
-`yubikey.Modal` on interactive terminals), exits alt-screen cleanly for `$EDITOR`,
+Opens the secrets file in your editor: decrypts
+once into a private temporary file (keeping any hardware YubiKey PIN/touch prompts
+inline in the terminal UI), exits alt-screen cleanly for `$EDITOR`,
 and re-encrypts on exit if normalized values changed. Shows added and removed
 keys after editing.
 
@@ -1742,8 +1742,8 @@ block agent startup.
 aide config [section] [--section <name>] [--tab <name>] [--area <name>] [--profile <name>]
 ```
 
-With no subcommand, opens the full-screen 9-route SPA Configuration and
-First-Run Setup Dashboard (also reachable mid-session via `<prefix> u` - default
+With no subcommand, opens the full-screen interactive settings UI and
+First-Run Setup flow (also reachable mid-session via `<prefix> u` - default
 `Ctrl+B u` - or uppercase `O` inside the Quick Menu). Requires a real interactive TTY on
 both stdin and stdout; exits `1` in non-TTY runs.
 

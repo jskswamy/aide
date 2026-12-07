@@ -304,7 +304,10 @@ func splitAroundDenied(readable, denied []string, origin map[string]string) (gra
 	}
 	var split func(rootGrant, grant string)
 	split = func(rootGrant, grant string) {
-		if !slices.ContainsFunc(denied, func(d string) bool { return strings.HasPrefix(d, grant+"/") }) {
+		if isUnderDeniedTree(grant, deniedSet) {
+			return
+		}
+		if !slices.ContainsFunc(denied, func(d string) bool { return isSameOrDescendant(d, grant) }) {
 			emit(grant)
 			return
 		}
@@ -326,7 +329,7 @@ func splitAroundDenied(readable, denied []string, origin map[string]string) (gra
 			// covered by another readable grant; Landlock follows symlinks
 			// when opening rule targets, so granting the link would widen
 			// access to the out-of-tree target.
-			if resolved != child && !strings.HasPrefix(resolved, rootGrant+"/") && resolved != rootGrant && !pathCoveredBy(resolved, nil, readable) {
+			if resolved != child && !isSameOrDescendant(resolved, rootGrant) && !pathCoveredBy(resolved, nil, readable) {
 				continue
 			}
 			if isUnderDeniedTree(child, deniedSet) || isUnderDeniedTree(resolved, deniedSet) {
@@ -346,12 +349,12 @@ func splitAroundDenied(readable, denied []string, origin map[string]string) (gra
 
 func pathCoveredBy(p string, writable, readable []string) bool {
 	for _, w := range writable {
-		if w == p || strings.HasPrefix(p, w+"/") {
+		if isSameOrDescendant(p, w) {
 			return true
 		}
 	}
 	for _, r := range readable {
-		if r == p || strings.HasPrefix(p, r+"/") {
+		if isSameOrDescendant(p, r) {
 			return true
 		}
 	}
@@ -782,7 +785,7 @@ func isUnderDeniedTree(p string, denied map[string]bool) bool {
 		return true
 	}
 	for d := range denied {
-		if strings.HasPrefix(p, d+"/") {
+		if isSameOrDescendant(p, d) {
 			return true
 		}
 	}

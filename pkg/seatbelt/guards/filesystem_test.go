@@ -680,3 +680,105 @@ func TestFilesystemGuard_AllInvalidExtraAllowOmitsSectionAndInvalidHomeSkipped(t
 		t.Errorf("expected empty output when all inputs contain control chars or invalid ExtraAllow, got:\n%s", out)
 	}
 }
+
+func TestIsValidExtraAllowOp(t *testing.T) {
+	allowed := []string{
+		"mach-lookup",
+		`mach-lookup (global-name "com.apple.pasteboard.1")`,
+		"mach-register",
+		"mach-per-user-lookup",
+		"ipc-posix-shm*",
+		"ipc-posix-shm-read*",
+		"ipc-posix-sem*",
+		"ipc-sysv-shm*",
+		"iokit-open",
+		`iokit-open (iokit-user-client-class "IOHIDLibUserClient")`,
+		"iokit-open-user-client",
+		"iokit-get-properties",
+		"sysctl-read",
+		"distributed-notification-post",
+		"system-socket",
+		"pseudo-tty",
+		"signal (target others)",
+		"user-preference-read",
+		`network-bind (local unix-socket (subpath "/private/var/folders"))`,
+		`network-bind (local unix-socket (path-literal "/tmp/mux.sock"))`,
+		`network-outbound (remote unix-socket (subpath "/tmp/sockets"))`,
+		`network-outbound (remote tcp "localhost:*")`,
+		`network-outbound (remote tcp "localhost:9222")`,
+	}
+	for _, op := range allowed {
+		if !guards.IsValidExtraAllowOp(op) {
+			t.Errorf("IsValidExtraAllowOp(%q) = false, want true", op)
+		}
+	}
+
+	rejected := []string{
+		"",
+		"   ",
+		"default",
+		`default (global-name "com.apple.foo")`,
+		"file*",
+		"file-read*",
+		`file-write* (subpath "/")`,
+		"process*",
+		"process-exec",
+		"process-fork",
+		"network*",
+		"network",
+		"network-inbound",
+		"network-bind",
+		"network-outbound",
+		`network-outbound (remote tcp "*:443")`,
+		`network-outbound (remote tcp "example.com:80")`,
+		`network-bind (local tcp "*:8080")`,
+		"# comment",
+		"mach-lookup # comment",
+		"mach-lookup default",
+		`mach-lookup (global-name "com.apple.foo") default`,
+		"(allow mach-lookup)",
+		"mach-lookup;default",
+		"mach-lookup\\n(allow default)",
+		"mach-lookup\n(allow default)",
+	}
+	for _, op := range rejected {
+		if guards.IsValidExtraAllowOp(op) {
+			t.Errorf("IsValidExtraAllowOp(%q) = true, want false", op)
+		}
+	}
+}
+
+func TestFilesystemGuard_XDGConfigHomeParity(t *testing.T) {
+	tmp := testutil.CanonicalTempDir(t)
+	home := filepath.Join(tmp, "home")
+	xdgCfg := filepath.Join(tmp, "xdg-cfg")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	g := guards.FilesystemGuard()
+	out := renderTestRules(g.Rules(&seatbelt.Context{
+		HomeDir:     home,
+		ProjectRoot: filepath.Join(tmp, "proj"),
+		Env:         []string{"XDG_CONFIG_HOME=" + xdgCfg},
+	}).Rules)
+
+	wantXDG := `(subpath "` + filepath.Join(xdgCfg, "aide") + `")`
+	wantHome := `(subpath "` + filepath.Join(home, ".config", "aide") + `")`
+	if !strings.Contains(out, wantXDG) {
+		t.Errorf("expected XDG_CONFIG_HOME aide read allow %q in output:\n%s", wantXDG, out)
+	}
+	if !strings.Contains(out, wantHome) {
+		t.Errorf("expected default ~/.config/aide read allow %q in output:\n%s", wantHome, out)
+	}
+
+	// Relative XDG_CONFIG_HOME must be ignored per XDG Base Directory Spec.
+	outRel := renderTestRules(g.Rules(&seatbelt.Context{
+		HomeDir:     home,
+		ProjectRoot: filepath.Join(tmp, "proj"),
+		Env:         []string{"XDG_CONFIG_HOME=relative/cfg"},
+	}).Rules)
+	if strings.Contains(outRel, "relative/cfg") {
+		t.Errorf("relative XDG_CONFIG_HOME must be ignored:\n%s", outRel)
+	}
+}

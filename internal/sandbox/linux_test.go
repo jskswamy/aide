@@ -1388,12 +1388,14 @@ func TestLinuxSandbox_ApplyBwrap_ExtraWritableAncestorProtectsAideControlDirs(t 
 	}
 
 	s := &LinuxSandbox{}
+	// Enclosing WriteDenied aideData (~/.local/share) succeeds and overlays RO
+	// before --remount-ro /, while aide-control secrets remain denied.
 	cmd := exec.Command("/usr/bin/echo")
 	res, err := s.applyBwrap(cmd, Policy{
 		Guards:          []string{"aide-control"},
 		HomeDir:         home,
 		ProjectRoot:     proj,
-		ExtraWritable:   []string{dotConfig, localShare},
+		ExtraWritable:   []string{localShare},
 		AgentModule:     modules.ClaudeAgent(),
 		Network:         NetworkOutbound,
 		AllowSubprocess: true,
@@ -1404,33 +1406,27 @@ func TestLinuxSandbox_ApplyBwrap_ExtraWritableAncestorProtectsAideControlDirs(t 
 	t.Cleanup(func() { _ = res.Close() })
 
 	args := strings.Join(cmd.Args, " ")
-	bindDotConfig := "--bind-try " + dotConfig + " " + dotConfig
-	roAideConfig := "--ro-bind-try " + aideConfig + " " + aideConfig
+	bindLocalShare := "--bind-try " + localShare + " " + localShare
 	roAideData := "--ro-bind-try " + aideData + " " + aideData
-	bindClaude := "--bind-try " + claudeDir + " " + claudeDir
 	denySecrets := "--perms 0555 --tmpfs " + secretsDir
 	remountRoot := "--remount-ro /"
 
-	for _, needle := range []string{bindDotConfig, roAideConfig, roAideData, bindClaude, denySecrets, remountRoot} {
+	for _, needle := range []string{bindLocalShare, roAideData, denySecrets, remountRoot} {
 		if !strings.Contains(args, needle) {
 			t.Fatalf("missing %q in bwrap args:\n%s", needle, args)
 		}
 	}
 
-	idxConfig := strings.Index(args, bindDotConfig)
-	idxROAide := strings.Index(args, roAideConfig)
-	idxLastClaude := strings.LastIndex(args, bindClaude)
+	idxShare := strings.Index(args, bindLocalShare)
+	idxROData := strings.Index(args, roAideData)
 	idxSecrets := strings.Index(args, denySecrets)
 	idxRemount := strings.Index(args, remountRoot)
 
-	if idxConfig > idxROAide {
-		t.Errorf("%q must precede %q in: %s", bindDotConfig, roAideConfig, args)
+	if idxShare > idxROData {
+		t.Errorf("%q must precede %q in: %s", bindLocalShare, roAideData, args)
 	}
-	if idxROAide > idxLastClaude {
-		t.Errorf("agent-vouched %q must be re-bound AFTER %q in: %s", bindClaude, roAideConfig, args)
-	}
-	if idxLastClaude > idxSecrets {
-		t.Errorf("%q must come AFTER %q in: %s", denySecrets, bindClaude, args)
+	if idxROData > idxSecrets {
+		t.Errorf("%q must come BEFORE %q in: %s", roAideData, denySecrets, args)
 	}
 	if idxSecrets > idxRemount {
 		t.Errorf("%q must precede %q in: %s", denySecrets, remountRoot, args)
@@ -1595,4 +1591,83 @@ func TestApplyLandlock_RejectsWritableAncestorOfNeverAllow(t *testing.T) {
 		t.Fatalf("applyLandlock rejected legitimate ProjectRoot: %v", err)
 	}
 	_ = resOK.Close()
+}
+
+func TestApplyBwrap_RejectsWritableAncestorOfNeverAllow(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	proj := filepath.Join(base, "proj")
+	sshDir := filepath.Join(home, ".ssh")
+	dotConfig := filepath.Join(home, ".config")
+	secretsDir := filepath.Join(dotConfig, "aide", "secrets")
+	for _, d := range []string{home, proj, sshDir, secretsDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(proj, ".env"), []byte("A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &LinuxSandbox{}
+	const dummyBwrap = "/usr/bin/bwrap"
+
+	t.Run("rejects ExtraWritable enclosing never_allow", func(t *testing.T) {
+		cmd := exec.Command("/usr/bin/echo", "hi")
+		res, err := s.applyBwrap(cmd, Policy{
+			HomeDir:         home,
+			ProjectRoot:     proj,
+			RuntimeDir:      t.TempDir(),
+			TempDir:         os.TempDir(),
+			ExtraWritable:   []string{home},
+			ExtraDenied:     []string{sshDir},
+			NeverAllow:      []string{sshDir},
+			Network:         NetworkOutbound,
+			AllowSubprocess: true,
+		}, dummyBwrap)
+		_ = res.Close()
+		if err == nil {
+			t.Fatal("applyBwrap should reject ExtraWritable enclosing never_allow")
+		}
+	})
+
+	t.Run("rejects ExtraWritable enclosing aide-control secrets", func(t *testing.T) {
+		cmd := exec.Command("/usr/bin/echo", "hi")
+		res, err := s.applyBwrap(cmd, Policy{
+			Guards:          []string{"aide-control"},
+			HomeDir:         home,
+			ProjectRoot:     proj,
+			RuntimeDir:      t.TempDir(),
+			TempDir:         os.TempDir(),
+			ExtraWritable:   []string{dotConfig},
+			Network:         NetworkOutbound,
+			AllowSubprocess: true,
+		}, dummyBwrap)
+		_ = res.Close()
+		if err == nil {
+			t.Fatal("applyBwrap should reject ExtraWritable enclosing aide-control secrets")
+		}
+	})
+
+	t.Run("allows legitimate ProjectRoot with disjoint never_allow", func(t *testing.T) {
+		cmd := exec.Command("/usr/bin/echo", "hi")
+		res, err := s.applyBwrap(cmd, Policy{
+			HomeDir:         home,
+			ProjectRoot:     proj,
+			RuntimeDir:      t.TempDir(),
+			TempDir:         os.TempDir(),
+			ExtraDenied:     []string{sshDir},
+			NeverAllow:      []string{sshDir},
+			Guards:          []string{"project-secrets"},
+			Network:         NetworkOutbound,
+			AllowSubprocess: true,
+		}, dummyBwrap)
+		_ = res.Close()
+		if err != nil {
+			t.Fatalf("applyBwrap rejected legitimate ProjectRoot: %v", err)
+		}
+	})
 }

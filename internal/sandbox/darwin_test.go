@@ -869,3 +869,83 @@ func TestSeatbeltProfile_SubtreeGlobMissingTargetCompiles(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateSeatbeltProfile_FailsClosedOnUnquotableDenyTargets(t *testing.T) {
+	t.Run("project-secrets newline .env fails closed", func(t *testing.T) {
+		proj := t.TempDir()
+		if err := os.WriteFile(filepath.Join(proj, ".env.\nevil"), []byte("SECRET=1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pol := DefaultPolicy(Paths{
+			ProjectRoot: proj,
+			RuntimeDir:  t.TempDir(),
+			TempDir:     "/tmp",
+			HomeDir:     t.TempDir(),
+		}, nil)
+		if _, err := generateSeatbeltProfile(pol); err == nil {
+			t.Fatal("generateSeatbeltProfile should fail closed when .env path contains newline")
+		}
+	})
+
+	t.Run("project-secrets carriage return .envrc fails closed", func(t *testing.T) {
+		proj := t.TempDir()
+		badDir := filepath.Join(proj, "sub\rdir")
+		if err := os.MkdirAll(badDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(badDir, ".envrc"), []byte("SECRET=1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pol := DefaultPolicy(Paths{
+			ProjectRoot: proj,
+			RuntimeDir:  t.TempDir(),
+			TempDir:     "/tmp",
+			HomeDir:     t.TempDir(),
+		}, nil)
+		if _, err := generateSeatbeltProfile(pol); err == nil {
+			t.Fatal("generateSeatbeltProfile should fail closed when .envrc path contains carriage return")
+		}
+	})
+
+	t.Run("extra_denied with control chars fails closed", func(t *testing.T) {
+		pol := DefaultPolicy(Paths{
+			ProjectRoot: t.TempDir(),
+			RuntimeDir:  t.TempDir(),
+			TempDir:     "/tmp",
+			HomeDir:     t.TempDir(),
+		}, nil)
+		pol.ExtraDenied = []string{"/tmp/bad\nsecret"}
+		if _, err := generateSeatbeltProfile(pol); err == nil {
+			t.Fatal("generateSeatbeltProfile should fail closed on extra_denied with newline")
+		}
+	})
+
+	t.Run("never_allow with control chars via glob or literal fails closed", func(t *testing.T) {
+		base := t.TempDir()
+		if err := os.WriteFile(filepath.Join(base, "key\rfile"), []byte("SECRET"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pol := DefaultPolicy(Paths{
+			ProjectRoot: t.TempDir(),
+			RuntimeDir:  t.TempDir(),
+			TempDir:     "/tmp",
+			HomeDir:     t.TempDir(),
+		}, nil)
+		pol.NeverAllow = []string{filepath.Join(base, "key*")}
+		if _, err := generateSeatbeltProfile(pol); err == nil {
+			t.Fatal("generateSeatbeltProfile should fail closed when never_allow glob matches control-char path")
+		}
+	})
+
+	t.Run("aide-control and aide-secrets with control chars in home fail closed", func(t *testing.T) {
+		pol := DefaultPolicy(Paths{
+			ProjectRoot: t.TempDir(),
+			RuntimeDir:  t.TempDir(),
+			TempDir:     "/tmp",
+			HomeDir:     "/tmp/bad\nhome",
+		}, nil)
+		if _, err := generateSeatbeltProfile(pol); err == nil {
+			t.Fatal("generateSeatbeltProfile should fail closed when aide-control path contains newline")
+		}
+	})
+}

@@ -367,19 +367,7 @@ func sliceAndMarkBlocks(blocks []bodyBlock, offset, visH int) []string {
 }
 
 func listBadgeStyle(theme tui.Theme, badge string, locked bool) lipgloss.Style {
-	low := strings.ToLower(badge)
-	switch {
-	case locked || strings.Contains(low, "locked") || low == "builtin" || low == "baseline":
-		return theme.Muted
-	case strings.Contains(low, "staged -") || strings.Contains(low, "deny") || strings.Contains(low, "untrusted") || strings.Contains(low, "error") || strings.Contains(low, "high access") || low == "unset" || strings.Contains(low, "blocked"):
-		return theme.StatusErr
-	case strings.Contains(low, "secret") || strings.Contains(low, "staged") || strings.Contains(low, "override") || strings.Contains(low, "write") || strings.Contains(low, "writable") || low == "rw" || strings.Contains(low, "warn") || low == "env" || strings.Contains(low, "key missing"):
-		return theme.StatusWarn
-	case strings.Contains(low, "active") || strings.Contains(low, "current") || strings.Contains(low, "selected") || strings.Contains(low, "trusted") || strings.Contains(low, "on path") || low == "exposed" || strings.Contains(low, "read-only") || strings.Contains(low, "allowed") || strings.Contains(low, "key saved"):
-		return theme.StatusOK
-	default:
-		return theme.StatusInfo
-	}
+	return tui.BadgeStyle(theme, badge, locked)
 }
 
 func renderWrappedListHeader(fl tui.FilterList, theme tui.Theme, maxW int) []bodyBlock {

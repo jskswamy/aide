@@ -109,3 +109,47 @@ func TestAideSecrets_SymlinkedSecretsDir_DeniesResolvedTarget(t *testing.T) {
 		t.Errorf("expected deny rule covering resolved secrets target %q in output:\n%s", target, output)
 	}
 }
+
+func TestAideSecrets_XDGConfigHomeParity(t *testing.T) {
+	tmp := testutil.CanonicalTempDir(t)
+	home := filepath.Join(tmp, "home")
+	xdgCfg := filepath.Join(tmp, "xdg-cfg")
+	xdgSecrets := filepath.Join(xdgCfg, "aide", "secrets")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(xdgSecrets, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	g := guards.AideSecretsGuard()
+
+	// Only $XDG_CONFIG_HOME/aide/secrets exists; ~/.config/aide/secrets absent.
+	res := g.Rules(&seatbelt.Context{
+		HomeDir: home,
+		Env:     []string{"XDG_CONFIG_HOME=" + xdgCfg},
+	})
+	out := renderTestRules(res.Rules)
+	if !strings.Contains(out, xdgSecrets) {
+		t.Errorf("expected deny rule for XDG secrets %q in output:\n%s", xdgSecrets, out)
+	}
+	if len(res.Skipped) != 0 {
+		t.Errorf("expected empty Skipped when XDG secrets exists, got %v", res.Skipped)
+	}
+	if len(res.Protected) != 1 || res.Protected[0] != xdgSecrets {
+		t.Errorf("Protected = %v, want [%s]", res.Protected, xdgSecrets)
+	}
+
+	// Both XDG and default ~/.config/aide/secrets (symlinked) exist -> both protected.
+	_, target := testutil.MakeSymlinkedDir(t, tmp, "home/.config/aide/secrets", "real-home-secrets")
+	resBoth := g.Rules(&seatbelt.Context{
+		HomeDir: home,
+		Env:     []string{"XDG_CONFIG_HOME=" + xdgCfg},
+	})
+	outBoth := renderTestRules(resBoth.Rules)
+	for _, want := range []string{xdgSecrets, filepath.Join(home, ".config", "aide", "secrets"), target} {
+		if !strings.Contains(outBoth, want) {
+			t.Errorf("expected deny rule covering %q in output:\n%s", want, outBoth)
+		}
+	}
+}

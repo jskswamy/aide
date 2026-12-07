@@ -292,10 +292,9 @@ func TestModalConfirm_DeadlinePausesDuringInteractivePromptsAndTouches(t *testin
 	t.Run("PIN wait exceeding ValidateTimeout succeeds", func(t *testing.T) {
 		t.Parallel()
 		req := testModalRequest(t.TempDir())
-		req.ValidateTimeout = 60 * time.Millisecond
+		req.ValidateTimeout = 250 * time.Millisecond
 		req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
 		req.ValidateApply = func(ctx context.Context, _ *modal.DraftState) error {
-			time.Sleep(15 * time.Millisecond)
 			ui, _ := secrets.ClientUIFromContext(ctx)
 			pin, err := ui.RequestValue("yubikey", "PIN", true)
 			if err != nil {
@@ -304,7 +303,6 @@ func TestModalConfirm_DeadlinePausesDuringInteractivePromptsAndTouches(t *testin
 			if pin != "1234" {
 				return errors.New("wrong pin")
 			}
-			time.Sleep(10 * time.Millisecond)
 			return ctx.Err()
 		}
 
@@ -320,8 +318,8 @@ func TestModalConfirm_DeadlinePausesDuringInteractivePromptsAndTouches(t *testin
 			return ok
 		})
 
-		// Deliberately wait well beyond 60ms ValidateTimeout while interactive PIN dialog is open.
-		time.Sleep(140 * time.Millisecond)
+		// Deliberately wait well beyond 250ms ValidateTimeout while interactive PIN dialog is open.
+		time.Sleep(320 * time.Millisecond)
 		for _, r := range "1234" {
 			nextTM, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 			m = mustModel(t, nextTM)
@@ -342,12 +340,15 @@ func TestModalConfirm_DeadlinePausesDuringInteractivePromptsAndTouches(t *testin
 	t.Run("touch wait exceeding ValidateTimeout succeeds", func(t *testing.T) {
 		t.Parallel()
 		req := testModalRequest(t.TempDir())
-		req.ValidateTimeout = 60 * time.Millisecond
+		req.ValidateTimeout = 250 * time.Millisecond
 		req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
+		touchStarted := make(chan struct{})
+		releaseTouch := make(chan struct{})
 		req.ValidateApply = func(ctx context.Context, _ *modal.DraftState) error {
 			ui, _ := secrets.ClientUIFromContext(ctx)
 			_ = ui.DisplayMessage("yubikey", "Touch key...")
-			time.Sleep(140 * time.Millisecond)
+			close(touchStarted)
+			<-releaseTouch
 			return ctx.Err()
 		}
 
@@ -358,6 +359,20 @@ func TestModalConfirm_DeadlinePausesDuringInteractivePromptsAndTouches(t *testin
 
 		stepper := newCmdStepper()
 		stepper.dispatch(cmd)
+		select {
+		case <-touchStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for DisplayMessage pause")
+		}
+		m, _ = stepper.pumpUntil(t, m, func(msg tea.Msg) bool {
+			_, ok := msg.(yubikey.EventMsg)
+			return ok
+		})
+
+		// Deliberately wait well beyond 250ms ValidateTimeout while touch prompt is active.
+		time.Sleep(320 * time.Millisecond)
+		close(releaseTouch)
+
 		m, _ = stepper.pumpUntil(t, m, func(msg tea.Msg) bool {
 			_, ok := msg.(yubikey.DoneMsg)
 			return ok
@@ -370,13 +385,13 @@ func TestModalConfirm_DeadlinePausesDuringInteractivePromptsAndTouches(t *testin
 	t.Run("stuck non-interactive validation hits ValidateTimeout", func(t *testing.T) {
 		t.Parallel()
 		req := testModalRequest(t.TempDir())
-		req.ValidateTimeout = 60 * time.Millisecond
+		req.ValidateTimeout = 150 * time.Millisecond
 		req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
 		req.ValidateApply = func(ctx context.Context, _ *modal.DraftState) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(5 * time.Second):
 				return nil
 			}
 		}

@@ -786,13 +786,69 @@ func TestValidateSandboxConfigDetailed_EnvAndMidPathDoubleStar(t *testing.T) {
 	}
 
 	good := ValidateSandboxConfigDetailed(&config.SandboxPolicy{
-		WritableExtra: []string{"~/out/**", "~/dir/"},
+		WritableExtra: []string{"~/out/**", "~/work/**/", "~/dir/"},
 		ReadableExtra: []string{"~/ro/*.txt"},
-		EnvAllow:      []string{"MY_TOOL_*", "GOPATH"},
-		EnvDeny:       []string{"MY_TOOL_SECRET", "AWS_*"},
+		Allow: []string{
+			"mach-lookup",
+			"iokit-open",
+			"ipc-posix-shm*",
+			"sysctl-read",
+			"distributed-notification-post",
+			"system-socket",
+			`network-bind (local unix-socket (subpath "/private/var/folders"))`,
+			`network-outbound (remote tcp "localhost:*")`,
+		},
+		EnvAllow: []string{"MY_TOOL_*", "GOPATH"},
+		EnvDeny:  []string{"MY_TOOL_SECRET", "AWS_*"},
 	})
 	if len(good.Errors) != 0 {
 		t.Errorf("expected no errors for valid config, got: %v", good.Errors)
+	}
+}
+
+func TestValidateSandboxConfigDetailed_RejectsInvalidAllowAndRootDoubleStar(t *testing.T) {
+	badAllow := []string{
+		"default",
+		`default (global-name "x")`,
+		"file*",
+		"file-read*",
+		"process*",
+		"process-exec",
+		"network*",
+		"network",
+		"# comment",
+		"mach-lookup default",
+	}
+	res := ValidateSandboxConfigDetailed(&config.SandboxPolicy{
+		Allow: badAllow,
+	})
+	if len(res.Errors) != len(badAllow) {
+		t.Errorf("expected %d sandbox.allow errors, got %d: %v", len(badAllow), len(res.Errors), res.Errors)
+	}
+
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{"/**", true},
+		{"/**/", true},
+		{"~/foo/**/bar", true},
+		{"/**/**", true},
+		{"~/work/**", false},
+		{"~/work/**/", false},
+		{"/", false},
+	} {
+		if got := HasMidPathDoubleStar(tc.path); got != tc.want {
+			t.Errorf("HasMidPathDoubleStar(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+
+	rootGlob := ValidateSandboxConfigDetailed(&config.SandboxPolicy{
+		Readable:      []string{"/**"},
+		WritableExtra: []string{"/**/"},
+	})
+	if len(rootGlob.Errors) != 2 {
+		t.Errorf("expected 2 errors for bare /** and /**/, got %v", rootGlob.Errors)
 	}
 }
 

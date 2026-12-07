@@ -206,7 +206,7 @@ store without decrypting, so it does not need your age key. See
 
 aide tries the following sources in order and uses the first one it finds:
 
-1. **YubiKey** via `age-plugin-yubikey` (hardware-bound key, requires the plugin binary on `$PATH`). On interactive non-JSON terminal runs (CLI `create`/`edit`/`keys`/`rotate`, launches, SPA `w` saves, and mid-session Quick Menu restarts), `aide` routes PIN, confirmation, and touch prompts into the in-TUI `yubikey.Modal` via `filippo.io/age/plugin.ClientUI` (`secrets.PrepareKeysWithUI`, `DecryptSecretsWithUI`, `LoadSecretsMapWithUI`, `RotateWithUI`, and single-pass `EditSession`) instead of dropping to `/dev/tty`. Non-TTY and `--format json` runs fail fast without ANSI.
+1. **YubiKey** via `age-plugin-yubikey` (hardware-bound key, requires the plugin binary on `$PATH`). On interactive non-JSON terminal runs (CLI `create`/`edit`/`keys`/`rotate`, launches, `aide config` saves, and mid-session Quick Menu restarts), `aide` keeps PIN, confirmation, and touch prompts inline inside the terminal UI instead of dropping to `/dev/tty`. Non-TTY and `--format json` runs fail fast without ANSI.
 2. **`$SOPS_AGE_KEY`**: inline key material, useful for CI environments
 3. **`$SOPS_AGE_KEY_FILE`**: path to a key file at a custom location
 4. **Default key file**, in OS-canonical location (matches sops):
@@ -257,7 +257,7 @@ The optional `--age-key` flag overrides the recipient for encryption (otherwise 
 aide secrets edit personal
 ```
 
-aide decrypts the store once into a temporary file via a single-pass `EditSession`, leaves the alternate screen cleanly while your editor (`$EDITOR`, then `$VISUAL`, then `vi`) is open, and re-encrypts when you close the editor if normalized keys/values changed (performing an optimistic hash check on the store before re-encrypting; the edited content must stay flat YAML). On interactive terminals with a YubiKey recipient, both decrypt and re-encrypt PIN/touch prompts render inside the TUI modal; afterwards, aide displays added and removed key names.
+aide decrypts the store once into a private temporary file, leaves the alternate screen cleanly while your editor (`$EDITOR`, then `$VISUAL`, then `vi`) is open, and re-encrypts when you close the editor if normalized keys/values changed (verifying the store wasn't modified externally; the edited content must stay flat YAML). On interactive terminals with a YubiKey recipient, both decrypt and re-encrypt PIN/touch prompts render inside the terminal UI; afterwards, aide displays added and removed key names.
 
 ## Listing and Inspecting
 

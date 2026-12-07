@@ -149,3 +149,35 @@ func TestProjectSecrets_EscapesQuotesAndSkipsNewlineEnvFiles(t *testing.T) {
 		t.Error("DenyFile must return nil for path containing newline")
 	}
 }
+
+func TestProjectSecrets_PreservesControlCharPathsInProtected(t *testing.T) {
+	g := guards.ProjectSecretsGuard()
+	projectDir := t.TempDir()
+
+	newlineEnv := filepath.Join(projectDir, ".env.\nevil")
+	crEnv := filepath.Join(projectDir, ".env.\revil")
+	crSubdir := filepath.Join(projectDir, "sub\rdir")
+	crEnvrc := filepath.Join(crSubdir, ".envrc")
+	if err := os.MkdirAll(crSubdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{newlineEnv, crEnv, crEnvrc} {
+		if err := os.WriteFile(p, []byte("SECRET=1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result := g.Rules(&seatbelt.Context{
+		HomeDir:     "/Users/testuser",
+		ProjectRoot: projectDir,
+	})
+	protected := make(map[string]bool, len(result.Protected))
+	for _, p := range result.Protected {
+		protected[p] = true
+	}
+	for _, want := range []string{newlineEnv, crEnv, crEnvrc} {
+		if !protected[want] {
+			t.Errorf("Protected must include %q so Seatbelt profile generation fails closed; got %v", want, result.Protected)
+		}
+	}
+}

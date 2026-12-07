@@ -8,12 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -620,5 +620,194 @@ func TestSecretsRotate_WithPluginRecipientAndMockIdentity(t *testing.T) {
 	if len(recs) != 2 || recs[1] != pluginRec {
 		t.Fatalf("ListRecipients = %v, want %s included", recs, pluginRec)
 	}
-	_ = io.Discard
+}
+
+func TestPrepareSecretsStagingDir_XDGRuntimeAndFallback(t *testing.T) {
+	t.Run("uses XDG_RUNTIME_DIR/aide-<pid> with 0700 and cleans up", func(t *testing.T) {
+		xdgRuntime, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("XDG_RUNTIME_DIR", xdgRuntime)
+
+		stagingDir, cleanup, err := prepareSecretsStagingDir()
+		if err != nil {
+			t.Fatalf("prepareSecretsStagingDir: %v", err)
+		}
+		pidDir := filepath.Join(xdgRuntime, fmt.Sprintf("aide-%d", os.Getpid()))
+		if filepath.Dir(stagingDir) != pidDir {
+			t.Errorf("stagingDir = %q, want inside %q", stagingDir, pidDir)
+		}
+		for _, p := range []string{pidDir, stagingDir} {
+			info, serr := os.Lstat(p)
+			if serr != nil {
+				t.Fatalf("Lstat(%s): %v", p, serr)
+			}
+			if info.Mode().Perm() != 0o700 {
+				t.Errorf("%s perm = %04o, want 0700", p, info.Mode().Perm())
+			}
+		}
+
+		cleanup()
+		if _, err := os.Lstat(stagingDir); !os.IsNotExist(err) {
+			t.Errorf("stagingDir still exists after cleanup: err=%v", err)
+		}
+		if _, err := os.Lstat(pidDir); !os.IsNotExist(err) {
+			t.Errorf("pidDir still exists after cleanup: err=%v", err)
+		}
+	})
+
+	t.Run("falls back to os.TempDir when XDG_RUNTIME_DIR unset or relative", func(t *testing.T) {
+		customTmp := t.TempDir()
+		t.Setenv("TMPDIR", customTmp)
+		for _, val := range []string{"", "relative/runtime"} {
+			t.Setenv("XDG_RUNTIME_DIR", val)
+			stagingDir, cleanup, err := prepareSecretsStagingDir()
+			if err != nil {
+				t.Fatalf("prepareSecretsStagingDir(%q): %v", val, err)
+			}
+			wantParent := filepath.Join(os.TempDir(), fmt.Sprintf("aide-%d", os.Getpid()))
+			if filepath.Dir(stagingDir) != wantParent {
+				cleanup()
+				t.Fatalf("stagingDir = %q, want inside %q", stagingDir, wantParent)
+			}
+			cleanup()
+		}
+	})
+
+	t.Run("rejects symlinked aide-<pid> directory", func(t *testing.T) {
+		xdgRuntime := t.TempDir()
+		t.Setenv("XDG_RUNTIME_DIR", xdgRuntime)
+		victim := t.TempDir()
+		pidLink := filepath.Join(xdgRuntime, fmt.Sprintf("aide-%d", os.Getpid()))
+		if err := os.Symlink(victim, pidLink); err != nil {
+			t.Skip("cannot create symlink:", err)
+		}
+		if _, _, err := prepareSecretsStagingDir(); err == nil {
+			t.Fatal("expected prepareSecretsStagingDir to reject symlinked pidDir")
+		}
+	})
+}
+
+func TestStartStagingSignalWatcher(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		t.Run(sig.String(), func(t *testing.T) {
+			sigCh := make(chan os.Signal, 1)
+			stopped := false
+			wiped := false
+			exited := make(chan os.Signal, 1)
+
+			cleanup := startStagingSignalWatcher(
+				sigCh,
+				func() { stopped = true },
+				func() { wiped = true },
+				func(s os.Signal) { exited <- s },
+			)
+			sigCh <- sig
+
+			select {
+			case got := <-exited:
+				if got != sig {
+					t.Errorf("exited with signal %v, want %v", got, sig)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for signal watcher exit")
+			}
+			cleanup()
+			if !stopped || !wiped {
+				t.Errorf("stopped=%v wiped=%v, want both true", stopped, wiped)
+			}
+		})
+	}
+
+	t.Run("normal cleanup stops watcher without calling exit", func(t *testing.T) {
+		sigCh := make(chan os.Signal, 1)
+		stopped := false
+		wiped := false
+		exited := false
+		cleanup := startStagingSignalWatcher(
+			sigCh,
+			func() { stopped = true },
+			func() { wiped = true },
+			func(os.Signal) { exited = true },
+		)
+		cleanup()
+		if !stopped || wiped || exited {
+			t.Errorf("stopped=%v wiped=%v exited=%v, want true/false/false", stopped, wiped, exited)
+		}
+	})
+}
+
+func TestSecretsCreateAndEdit_StageUnderXDGRuntimeDirAndCleanUp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell mock editor requires POSIX shell")
+	}
+	xdgCfg := t.TempDir()
+	xdgRuntime, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
+	t.Setenv("XDG_RUNTIME_DIR", xdgRuntime)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SOPS_AGE_KEY_FILE", "")
+
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SOPS_AGE_KEY", id.String())
+
+	binDir := t.TempDir()
+	stagedLog := filepath.Join(t.TempDir(), "staged.log")
+	editorScript := filepath.Join(binDir, "mock-editor.sh")
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$1" >> %q
+printf 'API_KEY: "secret-value"\n' > "$1"
+`, stagedLog)
+	if err := os.WriteFile(editorScript, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", editorScript)
+
+	// 1. aide secrets create stages inside XDG_RUNTIME_DIR/aide-<pid> and wipes after exit.
+	createCmd := secretsCmd()
+	var buf bytes.Buffer
+	createCmd.SetOut(&buf)
+	createCmd.SetErr(&buf)
+	createCmd.SetArgs([]string{"create", "app", "--age-key", id.Recipient().String()})
+	if err := createCmd.Execute(); err != nil {
+		t.Fatalf("secrets create failed: %v\n%s", err, buf.String())
+	}
+
+	// 2. aide secrets edit also stages inside XDG_RUNTIME_DIR/aide-<pid> and wipes after exit.
+	editCmd := secretsCmd()
+	buf.Reset()
+	editCmd.SetOut(&buf)
+	editCmd.SetErr(&buf)
+	editCmd.SetArgs([]string{"edit", "app"})
+	if err := editCmd.Execute(); err != nil {
+		t.Fatalf("secrets edit failed: %v\n%s", err, buf.String())
+	}
+
+	data, err := os.ReadFile(stagedLog)
+	if err != nil {
+		t.Fatalf("reading stagedLog: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 staged paths recorded, got %d: %q", len(lines), string(data))
+	}
+	wantPrefix := filepath.Join(xdgRuntime, fmt.Sprintf("aide-%d", os.Getpid())) + string(filepath.Separator)
+	for _, p := range lines {
+		if !strings.HasPrefix(p, wantPrefix) {
+			t.Errorf("staged path %q not under XDG runtime dir prefix %q", p, wantPrefix)
+		}
+		if _, statErr := os.Lstat(p); !os.IsNotExist(statErr) {
+			t.Errorf("staged file %q survived cleanup: err=%v", p, statErr)
+		}
+	}
+	if _, statErr := os.Lstat(strings.TrimSuffix(wantPrefix, string(filepath.Separator))); !os.IsNotExist(statErr) {
+		t.Errorf("pid staging dir survived cleanup: err=%v", statErr)
+	}
 }

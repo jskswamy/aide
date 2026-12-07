@@ -561,6 +561,87 @@ default_profile: work
 		t.Fatalf("got dashCalls=%d outcome=%v, want 1 / Close", dashCalls.Load(), cfgRes.Outcome)
 	}
 
+	// 1b. HotkeyConfig falls through to modal.Run when disk config changes in dashboard.
+	inCfgR, inCfgW := io.Pipe()
+	defer func() {
+		_ = inCfgR.Close()
+		_ = inCfgW.Close()
+	}()
+	outCfg := newNotifyWriter()
+	var dash2Calls atomic.Int32
+	dashExited := make(chan struct{})
+	lChanged := &Launcher{
+		ConfigDir: configDir,
+		DashboardRunner: func(_ context.Context, dashReq sessionhost.ModalRequest) error {
+			defer close(dashExited)
+			dash2Calls.Add(1)
+			buf := make([]byte, 1)
+			if _, rerr := dashReq.Input.Read(buf); rerr != nil {
+				return rerr
+			}
+			writeMinimalConfig(t, configDir, `
+profiles:
+  work:
+    agent: claude
+    yolo: true
+    sandbox: false
+default_profile: work
+`)
+			return nil
+		},
+	}
+	runnerChanged, ok := lChanged.newModalRunner(projectDir, home, projectDir).(*launcherModalRunner)
+	if !ok {
+		t.Fatal("expected *launcherModalRunner")
+	}
+	doneChanged := make(chan sessionhost.ModalResult, 1)
+	errChanged := make(chan error, 1)
+	go func() {
+		res, rerr := runnerChanged.RunWithAction(context.Background(), sessionhost.ModalRequest{
+			Cols:         100,
+			Rows:         28,
+			Hotkey:       0x1D,
+			SessionState: session.State{Profile: "work", Harness: "claude"},
+			Input:        inCfgR,
+			Output:       outCfg,
+			HomeDir:      home,
+		}, sessionhost.HotkeyConfig)
+		errChanged <- rerr
+		doneChanged <- res
+	}()
+
+	// Exit dashboard with 'q', then wait for modal fallback banner and confirm restart ('A' -> 'y').
+	_, _ = inCfgW.Write([]byte{'q'})
+	select {
+	case <-dashExited:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for DashboardRunner to read 'q' and exit")
+	}
+	if _, okBanner := outCfg.waitFor(4*time.Second, func(s string) bool {
+		return strings.Contains(stripLauncherANSI(s), "Config updated — restart session to apply")
+	}); !okBanner {
+		t.Fatalf("expected Config updated restart banner after HotkeyConfig disk change:\n%s", stripLauncherANSI(outCfg.String()))
+	}
+	_, _ = inCfgW.Write([]byte{'A'})
+	if _, okConf := outCfg.waitFor(4*time.Second, func(s string) bool {
+		return strings.Contains(stripLauncherANSI(s), "updated on disk")
+	}); !okConf {
+		t.Fatalf("expected updated on disk confirmation diff line:\n%s", stripLauncherANSI(outCfg.String()))
+	}
+	_, _ = inCfgW.Write([]byte{'y'})
+	select {
+	case rerr := <-errChanged:
+		if rerr != nil {
+			t.Fatalf("RunWithAction(HotkeyConfig) changed error: %v", rerr)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for HotkeyConfig modal restart exit")
+	}
+	resChanged := <-doneChanged
+	if dash2Calls.Load() != 1 || resChanged.Outcome != sessionhost.ModalOutcomeRestart {
+		t.Fatalf("got dashCalls=%d outcome=%v, want 1 / ModalOutcomeRestart", dash2Calls.Load(), resChanged.Outcome)
+	}
+
 	// 2. Action-targeted modal launches render the expected initial tab/section.
 	cases := []struct {
 		name   string
@@ -682,6 +763,20 @@ func TestLauncherModalRunner_CreateCustomCapability(t *testing.T) {
 		Write: true,
 	}); err == nil {
 		t.Fatal("expected duplicate custom capability error")
+	}
+
+	// Mixed-case identifier matching config.IsGatewayName succeeds; invalid identifier fails.
+	if _, err := runner.createCustomCapability(home, "", modal.CustomCapabilitySpec{
+		Name: "MyCustom_Tool",
+		Path: "~/.config/mycustom",
+	}); err != nil {
+		t.Fatalf("expected mixed-case capability matching config.IsGatewayName to succeed: %v", err)
+	}
+	if _, err := runner.createCustomCapability(home, "", modal.CustomCapabilitySpec{
+		Name: "-bad-name",
+		Path: "~/.config/bad",
+	}); err == nil {
+		t.Fatal("expected invalid leading-dash capability name to be rejected")
 	}
 }
 

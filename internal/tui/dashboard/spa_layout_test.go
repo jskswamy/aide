@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/doctor"
+	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/usage"
 )
@@ -810,6 +811,48 @@ func TestSPAVisualInvariantsAcrossThreeWidths(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+func TestBadgeStyleUnifiedSeverityPrecedence(t *testing.T) {
+	noColor := false
+	theme := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	cases := []struct {
+		badge  string
+		locked bool
+		want   lipgloss.Style
+	}{
+		{"active", true, theme.Muted},
+		{"Folder · locked", false, theme.Muted},
+		{"BLOCKED · All Profiles (locked)", false, theme.Muted},
+		{"builtin", false, theme.Muted},
+		{"baseline", false, theme.Muted},
+		{"denied", false, theme.StatusErr},
+		{"deny", false, theme.StatusErr},
+		{"BLOCKED", false, theme.StatusErr},
+		{"Folder · blocked", false, theme.StatusErr},
+		{"Env · blocked", false, theme.StatusErr},
+		{"active · key missing", false, theme.StatusErr},
+		{"staged -rm", false, theme.StatusErr},
+		{"High Access", false, theme.StatusErr},
+		{"unset", false, theme.StatusErr},
+		{"ALLOWED · secret key", false, theme.StatusWarn},
+		{"READ-ONLY", false, theme.StatusWarn},
+		{"staged", false, theme.StatusWarn},
+		{"RW", false, theme.StatusWarn},
+		{"ALLOWED", false, theme.StatusOK},
+		{"active · key saved", false, theme.StatusOK},
+		{"trusted", false, theme.StatusOK},
+		{"custom", false, theme.StatusInfo},
+	}
+
+	for _, tc := range cases {
+		got := tui.BadgeStyle(theme, tc.badge, tc.locked).Render("X")
+		want := tc.want.Render("X")
+		if got != want {
+			t.Errorf("BadgeStyle(%q, locked=%v).Render = %q, want %q", tc.badge, tc.locked, got, want)
 		}
 	}
 }

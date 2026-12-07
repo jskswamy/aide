@@ -532,3 +532,109 @@ func TestCheckGuardPathWarning(t *testing.T) {
 		t.Errorf("expected no multiplexer warning for ~/.local/state/herdr/client, got %q", got)
 	}
 }
+
+func TestMatchesNeverAllowWithVars_SubtreeGlobProjectRelativeAndAncestors(t *testing.T) {
+	home := t.TempDir()
+	projRoot := t.TempDir()
+	vars := PathVars{Home: home, ProjectRoot: projRoot}
+	neverAllow := []string{
+		"~/.ssh/**",
+		"{{ .home }}/.config/secret/**/",
+		"{{ .project_root }}/topsecret/**",
+	}
+
+	mustMatch := []string{
+		"~/.ssh",
+		"~/.ssh/id_rsa",
+		filepath.Join(home, ".ssh", "config"),
+		"~/.config/secret/token",
+		"topsecret",
+		"topsecret/key.pem",
+		"./topsecret/nested/key",
+		"topsecret/**",
+		// Ancestors enclosing never_allow entries must also match.
+		"/",
+		"/**",
+		"/**/",
+		"~",
+		"~/**",
+		"~/.config",
+	}
+	for _, target := range mustMatch {
+		if !MatchesNeverAllowWithVars(target, neverAllow, vars) {
+			t.Errorf("MatchesNeverAllowWithVars(%q) = false, want true", target)
+		}
+	}
+
+	mustNotMatch := []string{
+		"~/.ssh_public/id.pub",
+		"public/key.pem",
+		filepath.Join(home, "docs"),
+		filepath.Join(projRoot, "topsecret_backup", "ok.txt"),
+	}
+	for _, target := range mustNotMatch {
+		if MatchesNeverAllowWithVars(target, neverAllow, vars) {
+			t.Errorf("MatchesNeverAllowWithVars(%q) = true, want false", target)
+		}
+	}
+
+	cfg := &config.Config{NeverAllow: neverAllow}
+	for _, cs := range []ChangeSet{
+		{ExtraReadable: []string{"/"}},
+		{ExtraReadable: []string{"/**"}},
+		{ExtraWritable: []string{"~"}},
+		{ExtraWritable: []string{"topsecret/sub"}},
+	} {
+		if err := cs.ValidateWithConfigVars(cfg, "", vars); err == nil {
+			t.Errorf("ValidateWithConfigVars(%+v) expected error, got nil", cs)
+		}
+	}
+}
+
+func TestCheckControlPlanePath_RootAndAncestorGrants(t *testing.T) {
+	home := t.TempDir()
+	projParent := t.TempDir()
+	projRoot := filepath.Join(projParent, "repo")
+	if err := os.MkdirAll(projRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+
+	vars := PathVars{Home: home, ProjectRoot: projRoot}
+
+	for _, ancestor := range []string{"/", "/**", "/**/", "~", "~/**", "~/.config", "~/.local"} {
+		for _, write := range []bool{false, true} {
+			err := CheckControlPlanePath(ancestor, write, vars)
+			if err == nil || !strings.Contains(err.Error(), "read and write") {
+				t.Errorf("CheckControlPlanePath(%q, write=%v) = %v, want read+write aide-control error", ancestor, write, err)
+			}
+		}
+	}
+
+	// ~/.local/share encloses ~/.local/share/aide (write-denied dir).
+	if err := CheckControlPlanePath("~/.local/share", false, vars); err != nil {
+		t.Errorf("CheckControlPlanePath(~/.local/share, write=false) = %v, want nil", err)
+	}
+	if err := CheckControlPlanePath("~/.local/share", true, vars); err == nil || !strings.Contains(err.Error(), "aide config") {
+		t.Errorf("CheckControlPlanePath(~/.local/share, write=true) = %v, want write aide-control error", err)
+	}
+
+	// Parent of ProjectRoot must remain allowed even though <ProjectRoot>/.aide.yaml is write-denied.
+	if err := CheckControlPlanePath(projParent, true, vars); err != nil {
+		t.Errorf("CheckControlPlanePath(projParent=%q, write=true) = %v, want nil", projParent, err)
+	}
+
+	// ChangeSet validation rejects / and /** as well.
+	for _, cs := range []ChangeSet{
+		{ExtraReadable: []string{"/"}},
+		{ExtraReadable: []string{"/**"}},
+		{ExtraWritable: []string{"/"}},
+		{ExtraWritable: []string{"/**"}},
+	} {
+		if err := cs.ValidateWithConfigVars(&config.Config{}, "", vars); err == nil {
+			t.Errorf("ValidateWithConfigVars(%+v) should reject root/wildcard control-plane enclosure", cs)
+		}
+	}
+}

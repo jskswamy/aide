@@ -179,25 +179,7 @@ func (m setupModal) Init() tea.Cmd {
 	discoverYK := m.deps.DiscoverYubiKey
 	return func() tea.Msg {
 		id, _ := discoverID()
-		recips, err := discoverRecips()
-		if discoverYK != nil {
-			if ykRecs, ykErr := discoverYK(); ykErr == nil && len(ykRecs) > 0 {
-				seen := make(map[string]bool, len(recips))
-				for _, r := range recips {
-					seen[r.PublicKey] = true
-				}
-				for _, pk := range ykRecs {
-					if !seen[pk] {
-						seen[pk] = true
-						recips = append(recips, secrets.AgeRecipient{
-							PublicKey: pk,
-							Source:    "yubikey",
-							Label:     "YubiKey",
-						})
-					}
-				}
-			}
-		}
+		recips, err := combineRecipients(discoverRecips, discoverYK)
 		return onboardAgeLoadedMsg{
 			identity:   id,
 			recipients: recips,
@@ -1061,8 +1043,11 @@ func (m setupModal) applyOnboarding() (setupModal, tea.Cmd) {
 	run.sess = yubikey.Start(context.Background(), func(opCtx context.Context, ui *plugin.ClientUI) error {
 		defer clear(secretVal)
 		var notes []string
+		var backupDir string
 		if forceOverwrite {
-			backupDir, backedUp, berr := config.BackupConfigDir(configDir, stateDir, time.Now())
+			var backedUp []string
+			var berr error
+			backupDir, backedUp, berr = config.BackupConfigDir(configDir, stateDir, time.Now())
 			if berr != nil {
 				return fmt.Errorf("backing up existing config: %w", berr)
 			}
@@ -1079,6 +1064,7 @@ func (m setupModal) applyOnboarding() (setupModal, tea.Cmd) {
 			}
 			var (
 				prevBytes []byte
+				prevMode  os.FileMode
 				prevHash  [32]byte
 				hadPrev   bool
 			)
@@ -1094,33 +1080,68 @@ func (m setupModal) applyOnboarding() (setupModal, tea.Cmd) {
 				if rerr != nil {
 					return fmt.Errorf("reading secrets/%s.enc.yaml: %w", gwStore, rerr)
 				}
+				prevMode = info.Mode().Perm()
 				prevHash = sha256.Sum256(prevBytes)
 				hadPrev = true
 			} else if !errors.Is(lerr, os.ErrNotExist) {
 				return fmt.Errorf("statting secrets/%s.enc.yaml: %w", gwStore, lerr)
 			}
 
+			resetExistingStore := forceOverwrite && hadPrev
 			var storeRecips []string
-			if !hadPrev {
+			if !hadPrev || resetExistingStore {
 				if recip == "" {
 					return fmt.Errorf("encrypting secret %s/%s: a vault public key is required", gwStore, gwKey)
 				}
 				storeRecips = []string{recip}
 			}
+
+			setRestorePrev := func() {
+				restoreSecret = func() error {
+					if werr := fsutil.AtomicWriteNoFollow(storePath, prevBytes); werr != nil {
+						return werr
+					}
+					if prevMode != 0 && prevMode != 0o600 {
+						return os.Chmod(storePath, prevMode)
+					}
+					return nil
+				}
+			}
+			if resetExistingStore {
+				if backupDir != "" {
+					backupSecPath := filepath.Join(backupDir, "secrets", gwStore+".enc.yaml")
+					if mkErr := os.MkdirAll(filepath.Dir(backupSecPath), 0o700); mkErr != nil {
+						return fmt.Errorf("creating secret backup dir: %w", mkErr)
+					}
+					if werr := fsutil.AtomicWrite(backupSecPath, prevBytes); werr != nil {
+						return fmt.Errorf("backing up secrets/%s.enc.yaml: %w", gwStore, werr)
+					}
+				}
+				setRestorePrev()
+				if rerr := os.Remove(storePath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+					return fmt.Errorf("removing stale secrets/%s.enc.yaml: %w", gwStore, rerr)
+				}
+			}
+
 			kv := map[string][]byte{gwKey: secretVal}
 			prepared, prepHash, existed, err := prepFn(storePath, kv, storeRecips, ui)
 			if err != nil {
+				_ = restoreSecret()
 				return fmt.Errorf("encrypting secret %s/%s: %w", gwStore, gwKey, err)
 			}
 			if opCtx.Err() != nil {
+				_ = restoreSecret()
 				return yubikey.ErrCancelled
 			}
-			if hadPrev && (!existed || prepHash != prevHash) {
+			expectExisting := hadPrev && !resetExistingStore
+			if expectExisting && (!existed || prepHash != prevHash) {
+				_ = restoreSecret()
 				return fmt.Errorf("secret store secrets/%s.enc.yaml changed during encryption", gwStore)
 			}
 
 			if _, lerr := os.Lstat(storePath); lerr == nil {
 				if !existed {
+					_ = restoreSecret()
 					return fmt.Errorf("secret store secrets/%s.enc.yaml was created concurrently", gwStore)
 				}
 				curBytes, rerr := os.ReadFile(storePath) // #nosec G304 -- validated via safeSecretStorePath and Lstat
@@ -1129,26 +1150,31 @@ func (m setupModal) applyOnboarding() (setupModal, tea.Cmd) {
 				}
 			} else if errors.Is(lerr, os.ErrNotExist) {
 				if existed {
+					_ = restoreSecret()
 					return fmt.Errorf("secret store secrets/%s.enc.yaml disappeared during encryption", gwStore)
 				}
 			} else {
+				_ = restoreSecret()
 				return fmt.Errorf("statting secrets/%s.enc.yaml: %w", gwStore, lerr)
 			}
 
 			if err := os.MkdirAll(filepath.Dir(storePath), 0o700); err != nil {
+				_ = restoreSecret()
 				return fmt.Errorf("creating secrets directory: %w", err)
 			}
 			if err := fsutil.AtomicWriteNoFollow(storePath, prepared); err != nil {
+				_ = restoreSecret()
 				return fmt.Errorf("writing secrets/%s.enc.yaml: %w", gwStore, err)
 			}
-			restoreSecret = func() error {
-				if hadPrev {
-					return fsutil.AtomicWriteNoFollow(storePath, prevBytes)
+			if hadPrev {
+				setRestorePrev()
+			} else {
+				restoreSecret = func() error {
+					if rerr := os.Remove(storePath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+						return rerr
+					}
+					return nil
 				}
-				if rerr := os.Remove(storePath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-					return rerr
-				}
-				return nil
 			}
 		}
 

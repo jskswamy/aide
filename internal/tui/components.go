@@ -939,20 +939,26 @@ func (fl FilterList) computePadWidths(maxW, end int) (titlePadW, checkPadW int) 
 	return titlePadW, checkPadW
 }
 
-func (fl FilterList) badgeStyle(badge string, locked bool) lipgloss.Style {
+// BadgeStyle maps a list item's badge text and lock state to its semantic Theme style.
+func BadgeStyle(theme Theme, badge string, locked bool) lipgloss.Style {
 	low := strings.ToLower(badge)
+	hasLockedWord := strings.Contains(strings.ReplaceAll(low, "blocked", ""), "locked")
 	switch {
-	case locked || strings.Contains(low, "locked") || low == "builtin" || low == "baseline":
-		return fl.theme.Muted
-	case strings.Contains(low, "staged -") || strings.Contains(low, "deny") || strings.Contains(low, "untrusted") || strings.Contains(low, "error") || strings.Contains(low, "high access") || low == "unset":
-		return fl.theme.StatusErr
-	case strings.Contains(low, "staged") || strings.Contains(low, "override") || strings.Contains(low, "write") || strings.Contains(low, "writable") || low == "rw" || strings.Contains(low, "warn") || low == "env":
-		return fl.theme.StatusWarn
-	case strings.Contains(low, "active") || strings.Contains(low, "current") || strings.Contains(low, "selected") || strings.Contains(low, "trusted") || strings.Contains(low, "on path") || low == "exposed":
-		return fl.theme.StatusOK
+	case locked || hasLockedWord || low == "builtin" || low == "baseline":
+		return theme.Muted
+	case strings.Contains(low, "staged -") || strings.Contains(low, "deni") || strings.Contains(low, "deny") || strings.Contains(low, "untrusted") || strings.Contains(low, "error") || strings.Contains(low, "high access") || low == "unset" || strings.Contains(low, "blocked") || strings.Contains(low, "key missing"):
+		return theme.StatusErr
+	case strings.Contains(low, "secret") || strings.Contains(low, "staged") || strings.Contains(low, "override") || strings.Contains(low, "write") || strings.Contains(low, "writable") || low == "rw" || strings.Contains(low, "warn") || low == "env" || strings.Contains(low, "read-only"):
+		return theme.StatusWarn
+	case strings.Contains(low, "active") || strings.Contains(low, "current") || strings.Contains(low, "selected") || strings.Contains(low, "trusted") || strings.Contains(low, "on path") || low == "exposed" || strings.Contains(low, "allowed") || strings.Contains(low, "key saved"):
+		return theme.StatusOK
 	default:
-		return fl.theme.StatusInfo
+		return theme.StatusInfo
 	}
+}
+
+func (fl FilterList) badgeStyle(badge string, locked bool) lipgloss.Style {
+	return BadgeStyle(fl.theme, badge, locked)
 }
 
 // SelectorOption describes one option in a Selector widget.

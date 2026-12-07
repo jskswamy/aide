@@ -138,7 +138,7 @@ For interactive editing, run `aide config` and open the Switch Profile modal any
 - **`General & Auto-Switch`**: Default agent, native settings folder (`config_dir_name`), approval mode, default fallback toggle, and `Auto-Switch Match Rules` (with directory path autocomplete).
 - **`Tools & Integrations`**: Enable/disable built-in or custom capabilities (`+ New Custom`) on the active profile.
 - **`AI Providers & Keys`**: Configure providers/gateways, endpoints, and masked API key entry (routing hardware-key encryption through an in-TUI YubiKey PIN/touch modal).
-- **`Access & Isolation`**: Switch isolation posture (`Standard`, a shared preset under `Isolation Presets`, `Custom`, or `Disabled`) and manage `[Folders | Environment | Protections]`; editing a preset-backed profile prompts to detach/fork cleanly to `Custom`.
+- **`Access & Isolation`**: Switch isolation posture (`Standard`, a shared preset under `Isolation Presets`, `Custom`, or `Disabled`) and manage `[Folders | Environment | Protections]`; editing rules on a `Standard` or preset-backed profile automatically detaches and forks a `Custom` copy in the staged draft with an info banner (reviewable in `w` before saving).
 
 Changes accumulate in the session draft until confirmed in the `w` Review & Save diff modal (which pins privilege-widening and secret-key warnings before saving).
 

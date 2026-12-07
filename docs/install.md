@@ -27,7 +27,7 @@ curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | sud
 Set `VERSION` to a release tag:
 
 ```bash
-curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=v0.1.0 sh
+curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=v3.8.0 sh
 ```
 
 ## Install with Homebrew
@@ -59,8 +59,8 @@ archive per platform, named `aide_<version>_<os>_<arch>.tar.gz`, and a
 `aide` on your `PATH`:
 
 ```bash
-tar -xzf aide_3.8.0_darwin_arm64.tar.gz
 shasum -a 256 -c sha256sums.txt --ignore-missing
+tar -xzf aide_3.8.0_darwin_arm64.tar.gz
 sudo install aide /usr/local/bin/aide
 ```
 

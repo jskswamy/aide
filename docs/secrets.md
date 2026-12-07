@@ -105,26 +105,22 @@ This creates a profile that runs `claude`, decrypts `personal.enc.yaml` at
 launch, and matches the current directory. To attach this directory to an
 existing profile instead, run `aide profile bind <name>`.
 
-Then add a gateway that reads the key from the store, in
-`~/.config/aide/profiles/personal.yaml`:
+Then add a gateway that reads the key from the store. Add these keys to
+`~/.config/aide/profiles/personal.yaml`, and keep the `match` entry that
+`--here` wrote:
 
 ```yaml
-# ~/.config/aide/profiles/personal.yaml
-agent: claude
-secret: personal
-match:
-  - path: ~/projects/*
 gateways:
   anthropic: {preset: anthropic, store: personal, key: anthropic_api_key}
 gateway_choice: {claude: anthropic}
 ```
 
-Alternatively, `aide gateway add anthropic --profile personal --key-stdin` writes the key into the store and registers the gateway in one step (it names the key `anthropic_token` unless you pass `--key`), so you can skip step 2.
+Alternatively, `aide gateway add anthropic --profile personal --key-stdin --default-for claude` writes the key into the store, registers the gateway and routes claude through it in one step, so you can skip step 2. It names the key `anthropic_token` unless you pass `--key`. Without `--default-for claude`, claude keeps its own login.
 
 **4. Verify and launch.**
 
 ```sh
-aide secrets keys personal     # confirm 'anthropic_api_key' is listed
+aide secrets keys personal     # confirm 'anthropic_api_key' (or 'anthropic_token') is listed
 aide which --resolve           # decrypts the secret and lists its keys
 aide                           # decrypts in-process and runs claude
 ```
@@ -274,16 +270,10 @@ COPY . /app
 WORKDIR /app
 ```
 
-```sh
-# Linux
-docker run -e SOPS_AGE_KEY="$(cat ~/.config/sops/age/keys.txt)" myimage aide --agent claude -- -p "run tests"
-# macOS
-docker run -e SOPS_AGE_KEY="$(cat ~/Library/Application\ Support/sops/age/keys.txt)" myimage aide --agent claude -- -p "run tests"
-```
-
-To keep the key out of the process environment of `docker run`, mount the key file read-only and set `SOPS_AGE_KEY_FILE` instead:
+Mount the key file read-only and point `SOPS_AGE_KEY_FILE` at it. Do not pass the key itself with `-e SOPS_AGE_KEY=...`: it would show up in `ps` and `docker inspect`.
 
 ```sh
+# Linux key file; on macOS use "$HOME/Library/Application Support/sops/age/keys.txt"
 docker run -v "$HOME/.config/sops/age/keys.txt:/run/secrets/age-keys.txt:ro" \
   -e SOPS_AGE_KEY_FILE=/run/secrets/age-keys.txt myimage aide --agent claude -- -p "run tests"
 ```

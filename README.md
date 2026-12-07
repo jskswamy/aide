@@ -17,7 +17,7 @@
 - **Sandbox** - Kernel-enforced filesystem and network boundaries with zero config.
 - **Capabilities** - Grant scoped tool access (`docker`, `aws`, `k8s`, `ssh`, and 30+ more) only when a task needs it.
 - **Profiles** - Isolate work and personal agent accounts, history, plugins, and MCP servers per repository.
-- **Gateways** - Configure corporate proxies, OpenRouter, Bedrock, Vertex, or local models once across agents.
+- **Gateways** - Configure corporate proxies, OpenRouter, or local models once across agents, and Bedrock or Vertex for Claude.
 
 Website and documentation: [getaide.dev](https://getaide.dev/) · [Features](https://getaide.dev/features/) · [Capabilities](docs/capabilities.md) · [Quick Start](#quick-start)
 
@@ -122,7 +122,7 @@ aide cap create k8s-dev --extends k8s --deny ~/.kube/prod-config
 aide --with k8s-dev,docker    # dev clusters only, production blocked
 ```
 
-35 built-in capabilities (34 active plus retired `git-remote`): `aws`, `gcp`, `azure`, `docker`, `k8s`, `helm`, `terraform`, `vault`, `ssh`, `npm`, `go`, `rust`, `python`, `ruby`, `java`, `github`, `gpg`, `gpu`, `terminal-browser`, 6 opt-in multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`), and more. Or define your own.
+34 built-in capabilities: `aws`, `gcp`, `azure`, `docker`, `k8s`, `helm`, `terraform`, `vault`, `ssh`, `npm`, `go`, `rust`, `python`, `ruby`, `java`, `github`, `gpg`, `gpu`, `terminal-browser`, 6 opt-in multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`), and more. Or define your own.
 
 ### Unified launcher - one command, any agent
 
@@ -280,7 +280,7 @@ Capabilities are task-oriented permission bundles. Instead of configuring low-le
 | `npm` | npm/yarn registry credentials |
 | `go` | Go toolchain (`~/go/`) |
 | `rust` | Rust toolchain (`~/.cargo/`, `~/.rustup/`) |
-| `python` | Python toolchain (`~/.pyenv/`) |
+| `python` | Python toolchain, with variants `uv`, `pyenv`, `conda`, `poetry`, `venv` (default) |
 | `ruby` | Ruby toolchain (`~/.rbenv/`) |
 | `java` | Java/JVM toolchain (`~/.sdkman/`, `~/.gradle/`, `~/.m2/`) |
 | `github` | GitHub CLI credentials (`~/.config/gh/`) |

@@ -741,7 +741,7 @@ aide cap edit my-k8s --add-writable /tmp/helm-cache --description "K8s with Helm
 aide cap enable <capability>[,capability...] [flags]
 ```
 
-Adds one or more capabilities to the current profile (or globally with `--global`).
+Adds one or more capabilities to the project `.aide.yaml`, or to the matched profile with `--global`.
 
 | Flag | Description |
 |------|-------------|
@@ -766,7 +766,7 @@ aide cap enable docker,k8s --restart
 aide cap disable <capability>[,capability...] [flags]
 ```
 
-Removes one or more capabilities from the current profile (or globally with `--global`).
+Removes one or more capabilities from the project `.aide.yaml`, or from the matched profile with `--global`.
 
 | Flag | Description |
 |------|-------------|

@@ -56,11 +56,12 @@ COPY --chown=app:app /path/to/aide-config /home/app/.config/aide
 RUN aide --version
 ```
 
-**Run with the age key injected:**
+**Run with the age key file mounted read-only** (passing the key with `-e SOPS_AGE_KEY=...` would expose it in `ps` and `docker inspect`):
 
 ```sh
 # Linux key file; on macOS use "$HOME/Library/Application Support/sops/age/keys.txt"
-docker run -e SOPS_AGE_KEY="$(cat ~/.config/sops/age/keys.txt)" your-image aide --agent claude -- -p "run tests"
+docker run -v "$HOME/.config/sops/age/keys.txt:/run/secrets/age-keys.txt:ro" \
+  -e SOPS_AGE_KEY_FILE=/run/secrets/age-keys.txt your-image aide --agent claude -- -p "run tests"
 ```
 
 **GitHub Actions:**

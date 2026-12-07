@@ -243,10 +243,22 @@ func TestTier2_F3_ReleaseWorkflowPinsActionAndZigVersions(t *testing.T) {
 		"mlugg/setup-zig@",
 		"version: 0.17.1",
 		"goreleaser/goreleaser-action@",
+		"version: v2.20.5",
 		"needs: [test, test-macos, gosec, govulncheck]",
 	} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("release.yml missing %q", want)
+		}
+	}
+	// The goreleaser job holds the tap token: every action must be pinned to a commit SHA.
+	_, job, found := strings.Cut(raw, "  goreleaser:")
+	if !found {
+		t.Fatal("release.yml has no goreleaser job")
+	}
+	pinned := regexp.MustCompile(`@[0-9a-f]{40}\b`)
+	for line := range strings.SplitSeq(job, "\n") {
+		if strings.Contains(line, "uses:") && !pinned.MatchString(line) {
+			t.Errorf("goreleaser job action not pinned to a commit SHA: %s", strings.TrimSpace(line))
 		}
 	}
 }

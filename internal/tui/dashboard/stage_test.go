@@ -13,8 +13,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
 
 func boolPtr(v bool) *bool { return &v }
@@ -318,6 +320,12 @@ func TestConfigStage_DiffPrivilegeWideningAndNoSecretLeak(t *testing.T) {
 	ctxWork := cfg.Contexts["work"]
 	ctxWork.Capabilities = append(ctxWork.Capabilities, "internal-tool")
 	cfg.Contexts["work"] = ctxWork
+
+	// Start strict with AllowSubprocess=false so enabling it is a genuine widening
+	// (runtime defaults nil AllowSubprocess to true).
+	strictPol := cfg.Sandboxes["strict"]
+	strictPol.AllowSubprocess = boolPtr(false)
+	cfg.Sandboxes["strict"] = strictPol
 
 	// Add a third profile to delete
 	cfg.Contexts["legacy"] = config.Context{Agent: "claude"}
@@ -891,11 +899,13 @@ func TestConfigStage_Validate_CapabilityNeverAllowAndMidPathDoubleStar(t *testin
 	for _, key := range []string{
 		"capabilities.bad-never.readable",
 		"capabilities.bad-never.writable",
-		"capabilities.bad-never.deny",
 	} {
 		if msg, ok := byKey[key]; !ok || !strings.Contains(msg, "never_allow") {
 			t.Errorf("expected never_allow error for %s, got %q (ok=%v)", key, msg, ok)
 		}
+	}
+	if msg, ok := byKey["capabilities.bad-never.deny"]; ok {
+		t.Errorf("unexpected error for deny path matching never_allow: %s", msg)
 	}
 	for _, key := range []string{
 		"capabilities.bad-glob.readable",
@@ -1247,5 +1257,219 @@ func TestConfigStage_Validate_YubiKeyOnlyRecipient(t *testing.T) {
 	})
 	if len(errs) != 0 {
 		t.Fatalf("expected 0 validation errors for YubiKey-only new store, got: %v", errs)
+	}
+}
+
+func TestToggleGuardOnPolicy_ExplicitLastGuardExcludesAlwaysGuards(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+
+	cfg := sampleStageConfig()
+	cfg.Sandboxes["explicit"] = config.SandboxPolicy{
+		Guards: []string{"dev-credentials"},
+	}
+	cfg.Sandboxes["alldef"] = config.SandboxPolicy{
+		Guards: []string{"all-default"},
+	}
+	stage := newConfigStage(cfg, cfgDir)
+
+	defaultOnly := guards.ExpandGuardName("all-default")
+	alwaysSet := make(map[string]bool)
+	for _, g := range guards.AllGuards() {
+		if g.Type() == "always" {
+			alwaysSet[g.Name()] = true
+		}
+	}
+
+	// Toggle off the last guard in an explicit guards: [dev-credentials] list via
+	// the policyPanel's OnToggle callback (exercises view_access.go:384 wiring).
+	state := &dashboardState{stage: stage, homeDir: home, cwd: home}
+	panel := newPolicyPanel(state, tui.DefaultTheme(), "test-")
+	expPol := stage.Draft().Sandboxes["explicit"]
+	panel.syncProtections(&expPol, false, func(fn func(*config.SandboxPolicy) error) error {
+		return stage.Mutate(func(d *config.Config) error {
+			sp := d.Sandboxes["explicit"]
+			if err := fn(&sp); err != nil {
+				return err
+			}
+			d.Sandboxes["explicit"] = sp
+			return nil
+		})
+	})
+	toggled := false
+	for _, r := range panel.protSheet.Rows() {
+		if r.ID == "pr-guard-dev-credentials" {
+			if err := r.OnToggle(false); err != nil {
+				t.Fatalf("OnToggle(dev-credentials, false): %v", err)
+			}
+			toggled = true
+			break
+		}
+	}
+	if !toggled {
+		t.Fatalf("pr-guard-dev-credentials row not found")
+	}
+
+	// Also verify expanding "all-default" excludes always guards.
+	if err := stage.Mutate(func(d *config.Config) error {
+		ad := d.Sandboxes["alldef"]
+		toggleGuardOnPolicy(&ad, "dev-credentials", false, defaultOnly)
+		d.Sandboxes["alldef"] = ad
+		return nil
+	}); err != nil {
+		t.Fatalf("Mutate: %v", err)
+	}
+
+	explicitPol := stage.Draft().Sandboxes["explicit"]
+	if len(explicitPol.Guards) != 0 {
+		t.Fatalf("expected explicit pol.Guards empty, got %v", explicitPol.Guards)
+	}
+	if len(explicitPol.Unguard) == 0 {
+		t.Fatalf("expected explicit pol.Unguard populated with default guards")
+	}
+	for _, u := range explicitPol.Unguard {
+		if alwaysSet[u] {
+			t.Errorf("pol.Unguard must not contain always guard %q (unguard=%v)", u, explicitPol.Unguard)
+		}
+	}
+	if err := sandbox.ValidateSandboxConfig(&explicitPol); err != nil {
+		t.Fatalf("ValidateSandboxConfig(explicit) failed: %v", err)
+	}
+
+	alldefPol := stage.Draft().Sandboxes["alldef"]
+	for _, g := range alldefPol.Guards {
+		if alwaysSet[g] {
+			t.Errorf("expanded pol.Guards must not contain always guard %q (guards=%v)", g, alldefPol.Guards)
+		}
+	}
+	if err := sandbox.ValidateSandboxConfig(&alldefPol); err != nil {
+		t.Fatalf("ValidateSandboxConfig(alldef) failed: %v", err)
+	}
+
+	errs := stage.Validate(StageValidateDeps{HomeDir: home, ConfigDir: cfgDir})
+	if len(errs) != 0 {
+		t.Fatalf("expected 0 stage validation errors, got: %v", errs)
+	}
+}
+
+func TestAllowSubprocess_NilDefaultsTrueInUIAndDiff(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+
+	// 1. UI toggle reflects nil -> true, false -> false, true -> true.
+	findSubprocRow := func(rows []tui.PropertyRow) tui.PropertyRow {
+		for _, r := range rows {
+			if r.ID == "pr-subproc" {
+				return r
+			}
+		}
+		t.Fatal("pr-subproc row not found")
+		return tui.PropertyRow{}
+	}
+
+	state := &dashboardState{
+		stage:   newConfigStage(sampleStageConfig(), cfgDir),
+		homeDir: home,
+		cwd:     home,
+	}
+	page := newPolicyPanel(state, tui.DefaultTheme(), "test-")
+
+	page.syncProtections(nil, false, nil)
+	if !findSubprocRow(page.protSheet.Rows()).BoolVal {
+		t.Errorf("nil policy: expected Allow Subprocesses toggle true")
+	}
+	page.syncProtections(&config.SandboxPolicy{}, false, nil)
+	if !findSubprocRow(page.protSheet.Rows()).BoolVal {
+		t.Errorf("nil AllowSubprocess: expected Allow Subprocesses toggle true")
+	}
+	page.syncProtections(&config.SandboxPolicy{AllowSubprocess: boolPtr(false)}, false, nil)
+	if findSubprocRow(page.protSheet.Rows()).BoolVal {
+		t.Errorf("AllowSubprocess=false: expected Allow Subprocesses toggle false")
+	}
+	page.syncProtections(&config.SandboxPolicy{AllowSubprocess: boolPtr(true)}, false, nil)
+	if !findSubprocRow(page.protSheet.Rows()).BoolVal {
+		t.Errorf("AllowSubprocess=true: expected Allow Subprocesses toggle true")
+	}
+
+	// 2. Review & Save diff warning transitions between nil, false, and true.
+	hasSubprocWarn := func(diffs []DiffEntry) bool {
+		for _, d := range diffs {
+			if d.Severity == SeverityWarning && strings.Contains(d.Summary, "allow_subprocess: true") {
+				return true
+			}
+		}
+		return false
+	}
+
+	cases := []struct {
+		name     string
+		base     *bool
+		draft    *bool
+		wantWarn bool
+	}{
+		{"nil->true", nil, boolPtr(true), false},
+		{"true->nil", boolPtr(true), nil, false},
+		{"nil->false", nil, boolPtr(false), false},
+		{"true->false", boolPtr(true), boolPtr(false), false},
+		{"false->true", boolPtr(false), boolPtr(true), true},
+		{"false->nil", boolPtr(false), nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := sampleStageConfig()
+			sp := cfg.Sandboxes["strict"]
+			sp.AllowSubprocess = tc.base
+			cfg.Sandboxes["strict"] = sp
+
+			st := newConfigStage(cfg, cfgDir)
+			if err := st.Mutate(func(d *config.Config) error {
+				dsp := d.Sandboxes["strict"]
+				dsp.AllowSubprocess = tc.draft
+				d.Sandboxes["strict"] = dsp
+				return nil
+			}); err != nil {
+				t.Fatalf("Mutate: %v", err)
+			}
+			got := hasSubprocWarn(st.Diff())
+			if got != tc.wantWarn {
+				t.Errorf("%s: allow_subprocess warning = %v, want %v (diffs=%+v)", tc.name, got, tc.wantWarn, st.Diff())
+			}
+		})
+	}
+}
+
+func TestValidateCapabilities_DenyWithNeverAllowAndMidPathDoubleStar(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+	cfg := sampleStageConfig()
+	cfg.NeverAllow = []string{"~/.ssh"}
+	cfg.Capabilities["restrict-ssh"] = config.CapabilityDef{
+		Description: "Explicitly denies ~/.ssh",
+		Deny:        []string{"~/.ssh"},
+	}
+
+	stage := newConfigStage(cfg, cfgDir)
+	errs := stage.Validate(StageValidateDeps{HomeDir: home, ConfigDir: cfgDir})
+	if len(errs) != 0 {
+		t.Fatalf("expected custom capability with deny:[~/.ssh] alongside never_allow:[~/.ssh] to pass, got: %v", errs)
+	}
+
+	for _, p := range []string{
+		"~/foo/**/bar",
+		"~/a/**b",
+		"/etc/**/passwd",
+		"~/tool-cache/**",
+		"~/tool-logs/*.log",
+		"  ~/mid/**/leaf  ",
+	} {
+		if got, want := hasMidPathDoubleStar(p), sandbox.HasMidPathDoubleStar(p); got != want {
+			t.Errorf("hasMidPathDoubleStar(%q) = %v, want %v (sandbox.HasMidPathDoubleStar)", p, got, want)
+		}
 	}
 }

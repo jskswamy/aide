@@ -627,9 +627,13 @@ func TestSPAUsageSyncedToActiveProfileWithBracketsAndW(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected All Profiles pill rendered:\n%s", viewOut)
 	}
-	// Click 'default' pill, then click 'All Profiles' pill.
-	if dx, dy, okDef := findViewCoords(viewOut, " default "); okDef {
-		cur = pressKeyClick(t, cur, dx, dy)
+	// Click 'default' pill on the Usage scope row (not the top-bar profile switcher),
+	// then click 'All Profiles' pill.
+	plainLines := strings.Split(stripDashboardANSI(viewOut), "\n")
+	if allY >= 0 && allY < len(plainLines) {
+		if idx := strings.Index(plainLines[allY], "default"); idx >= 0 {
+			cur = pressKeyClick(t, cur, idx+1, allY)
+		}
 	}
 	_ = cur.View().Content
 	dashboard.WaitZoneForTest(t, dashboard.SidebarRouteZoneIDForTest(dashboard.RouteProfileOverview))

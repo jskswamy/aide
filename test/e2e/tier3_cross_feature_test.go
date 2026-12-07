@@ -1180,7 +1180,7 @@ func TestTier3_Pair_18_F18_F19_SingleMuxCapUnlocksOneWhileFiveStayBlockedAndScru
 	}
 
 	// Verify bivouac + herdr composition check does not error or break guard list.
-	_, werr, wcode := env.runAide(t, env.Root, "--with", "bivouac", "--with", "herdr", "--agent", "claude")
+	_, werr, wcode := env.runAide(t, proj, "--with", "bivouac", "--with", "herdr", "--agent", "claude")
 	if wcode != 0 {
 		t.Fatalf("--with bivouac --with herdr failed (%d): %s", wcode, werr)
 	}
@@ -1628,8 +1628,9 @@ func TestTier3_Pair_26_F18_F26_LiveIsolatedTmuxMuxGuardAndPaneTarget(t *testing.
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\n")
 
+	proj := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
 	// Start isolated tmux passing aide directly as initial pane command.
-	tmuxSock, paneID := startIsolatedTmux(t, env, env.Root, fmt.Sprintf("%s --agent claude", shellQuote(aideBin)))
+	tmuxSock, paneID := startIsolatedTmux(t, env, proj, fmt.Sprintf("%s --agent claude", shellQuote(aideBin)))
 
 	var pid int
 	if !waitForCondition(10*time.Second, func() bool {
@@ -1658,7 +1659,6 @@ func TestTier3_Pair_26_F18_F26_LiveIsolatedTmuxMuxGuardAndPaneTarget(t *testing.
 	env.ExtraEnv["TMUX_TMPDIR"] = filepath.Dir(filepath.Dir(probeSock))
 	env.ExtraEnv["TMUX"] = probeSock + ",1,0"
 	env.installStub(t, stubSpec{Name: "claude", ProbeSockets: []string{probeSock}})
-	proj := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
 	showDef := sandboxShowData(t, env, proj)
 	defOut, _, defCode := env.runAide(t, proj, "--agent", "claude")
 	if defCode != 0 {

@@ -516,29 +516,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 			return nil, fmt.Errorf("building sandbox policy: %w", perr)
 		}
 		if policy != nil {
-			if len(cfg.NeverAllow) > 0 {
-				templateVars := map[string]string{
-					"project_root": projectRoot,
-					"runtime_dir":  rtDirPath,
-					"home":         homeDir,
-					"config_dir":   xdgConfigDir(homeDir),
-				}
-				resolvedNever, rerr := sandbox.ResolvePaths(cfg.NeverAllow, templateVars)
-				if rerr != nil {
-					resolvedNever = cfg.NeverAllow
-				}
-				for _, na := range resolvedNever {
-					expanded := filepath.Clean(homepath.Expand(na, homeDir))
-					if !slices.Contains(policy.ExtraDenied, expanded) {
-						policy.ExtraDenied = append(policy.ExtraDenied, expanded)
-					}
-					if !slices.Contains(policy.NeverAllow, expanded) {
-						policy.NeverAllow = append(policy.NeverAllow, expanded)
-					}
-				}
-				policy.ExtraReadable = session.FilterNeverAllowPaths(policy.ExtraReadable, resolvedNever, homeDir)
-				policy.ExtraWritable = session.FilterNeverAllowPaths(policy.ExtraWritable, resolvedNever, homeDir)
-			}
+			applyNeverAllowToPolicy(policy, cfg.NeverAllow, homeDir, projectRoot, rtDirPath)
 			runtimeDirDenied = isPathDenied(rtDirPath, policy.ExtraDenied)
 			if handoffFile != "" && (runtimeDirDenied || isPathDenied(handoffFile, policy.ExtraDenied)) {
 				_ = os.Remove(handoffFile)

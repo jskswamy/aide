@@ -697,6 +697,18 @@ func checkWritableNeverAllowOverlap(policy Policy, gps GrantedPathSet) error {
 	}
 	addWritable(policy.ProjectRoot)
 	addWritable(policy.RuntimeDir)
+	// Include Policy.TempDir unless HomeDir itself lives inside TempDir (e.g.
+	// Go tests using t.TempDir() on Linux where os.TempDir() is "/tmp" and
+	// HomeDir is "/tmp/Test.../001"). On real hosts (HomeDir=/home/user,
+	// TempDir=/tmp or TMPDIR=~/tmp), TempDir does not enclose HomeDir so any
+	// never_allow/denied path inside TempDir still fails closed.
+	if policy.TempDir != "" {
+		normHome := resolveSymlink(normalizeGrantedPath(policy.HomeDir))
+		normTmp := resolveSymlink(normalizeGrantedPath(policy.TempDir))
+		if normHome == "" || normTmp == "" || !isSameOrDescendant(normHome, normTmp) {
+			addWritable(policy.TempDir)
+		}
+	}
 	for _, expanded := range expandGlobs(policy.ExtraWritable) {
 		addWritable(expanded)
 	}

@@ -435,7 +435,7 @@ func TestSPAZeroTruncationAndWrappingAt80x24And110x34(t *testing.T) {
 		}
 
 		// 5. Access & Isolation: wrapped posture pills, full long folder paths, full footer hints.
-		mAcc := dashboard.NewModel(dashboard.Config{
+		var mAcc tea.Model = dashboard.NewModel(dashboard.Config{
 			ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
 			InitialRoute: dashboard.RouteProfileAccess, Output: io.Discard, Deps: deps,
 		})
@@ -444,12 +444,29 @@ func TestSPAZeroTruncationAndWrappingAt80x24And110x34(t *testing.T) {
 			"Access & Isolation › default",
 			"Folders: blocked unless allowed",
 			"[Environment: Normal vars passed (secrets hidden) (e)]",
-			"capacities-sync-workspace",
 			"Esc:sidebar",
 		} {
 			if !strings.Contains(accPlain, want) {
 				t.Fatalf("Access %dx%d missing %q:\n%s", sz[0], sz[1], want, accPlain)
 			}
+		}
+		// On Linux at 80x24, the extra Landlock warning banner reduces the
+		// visible list viewport to ~3 lines; page down until the long folder
+		// rule enters the viewport to verify it renders without truncation.
+		accCheck := accPlain
+		for range 15 {
+			if strings.Contains(accCheck, "capacities-sync-workspace") {
+				break
+			}
+			mAcc = pressKey(t, mAcc, tea.KeyPressMsg{Code: tea.KeyPgDown})
+			next := stripDashboardANSI(mAcc.View().Content)
+			if next == accCheck {
+				break
+			}
+			accCheck = next
+		}
+		if !strings.Contains(accCheck, "capacities-sync-workspace") {
+			t.Fatalf("Access %dx%d missing %q:\n%s", sz[0], sz[1], "capacities-sync-workspace", accCheck)
 		}
 
 		// 6. Health & Sync: unclipped [Open Section to Fix -> (Enter)] button & wrapped finding.
@@ -526,10 +543,14 @@ func TestSPAVerticalScrollingAndIndicators(t *testing.T) {
 		t.Fatal("unrelated env tab item shouldn't appear on Folders tab")
 	}
 	// Scroll down via PgDn and verify later items become visible.
-	for range 4 {
+	afterPgDn := initial
+	for range 20 {
 		cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyPgDown})
+		afterPgDn = stripDashboardANSI(cur.View().Content)
+		if strings.Contains(afterPgDn, "~/extra/d4") || strings.Contains(afterPgDn, "~/extra/w8") {
+			break
+		}
 	}
-	afterPgDn := stripDashboardANSI(cur.View().Content)
 	if afterPgDn == initial {
 		t.Fatalf("PgDn did not scroll Access folders view:\n%s", afterPgDn)
 	}
@@ -538,10 +559,14 @@ func TestSPAVerticalScrollingAndIndicators(t *testing.T) {
 	}
 
 	// PgUp scrolls back toward the top.
-	for range 4 {
+	afterPgUp := afterPgDn
+	for range 20 {
 		cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyPgUp})
+		afterPgUp = stripDashboardANSI(cur.View().Content)
+		if strings.Contains(afterPgUp, "~/.config/aide/secrets") {
+			break
+		}
 	}
-	afterPgUp := stripDashboardANSI(cur.View().Content)
 	if !strings.Contains(afterPgUp, "~/.config/aide/secrets") {
 		t.Fatalf("expected top locked rule visible again after PgUp:\n%s", afterPgUp)
 	}

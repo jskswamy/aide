@@ -305,7 +305,8 @@ sandbox:
   denied: [%q]
 `, roDir, rwDir, denyDir))
 
-	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 34, 110, "--agent", "claude")
+	proj := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
+	sess := startPTY(t, aideBin, env.envSlice(), proj, 34, 110, "--agent", "claude")
 	if _, ok := sess.WaitForOutput("TAB1_PATHS", 10*time.Second); !ok {
 		t.Fatalf("claude did not start")
 	}
@@ -343,7 +344,8 @@ func TestTier1_F28_Tab1DisplaysNetworkModeAndAllowPorts(t *testing.T) {
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox:\n  network:\n    mode: outbound\n    allow_ports: [5432]\n")
 
-	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 30, 100, "--agent", "claude")
+	proj := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
+	sess := startPTY(t, aideBin, env.envSlice(), proj, 30, 100, "--agent", "claude")
 	if _, ok := sess.WaitForOutput("TAB1_NET", 10*time.Second); !ok {
 		t.Fatalf("claude did not start")
 	}

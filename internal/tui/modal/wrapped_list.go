@@ -269,7 +269,7 @@ func (wl wrappedList) Update(msg tea.Msg) (wrappedList, *tui.ListItem, tea.Cmd) 
 }
 
 func (wl wrappedList) visibleItemStep() int {
-	_, _, _, blocks := wl.renderAllBlocks(max(wl.width, 20))
+	_, _, blocks := wl.renderAllBlocks(max(wl.width, 20))
 	visH := wl.bodyHeight(max(wl.width, 20))
 	if len(blocks) == 0 {
 		return 1
@@ -431,13 +431,13 @@ func (wl wrappedList) renderedLineCount(maxW int) int {
 	if len(wl.filtered) == 0 {
 		return flLines + max(len(wrapStringClean(wl.EmptyText, w)), 1)
 	}
-	allLines, _, _, _ := wl.renderAllBlocks(w)
+	allLines, _, _ := wl.renderAllBlocks(w)
 	return flLines + len(allLines)
 }
 
 func (wl *wrappedList) ensureVisible() {
 	maxW := max(wl.width, 20)
-	allLines, _, _, blocks := wl.renderAllBlocks(maxW)
+	allLines, _, blocks := wl.renderAllBlocks(maxW)
 	wl.lineOffset = wl.computeLineOffset(maxW, len(allLines), blocks)
 }
 
@@ -525,7 +525,7 @@ func (wl wrappedList) View() string {
 		return strings.Join(lines, "\n")
 	}
 
-	allLines, lineOwner, allBlocks, _ := wl.renderAllBlocks(maxW)
+	allLines, lineOwner, allBlocks := wl.renderAllBlocks(maxW)
 	visH := max(wl.height-len(lines), 1)
 	totalLines := len(allLines)
 
@@ -582,7 +582,7 @@ func (wl wrappedList) markVisibleLines(visible []string, owners []int, start, en
 	}
 }
 
-func (wl wrappedList) renderAllBlocks(maxW int) (allLines []string, lineOwner []int, blocks []itemRenderBlock, _ []itemRenderBlock) {
+func (wl wrappedList) renderAllBlocks(maxW int) (allLines []string, lineOwner []int, blocks []itemRenderBlock) {
 	titlePadW, checkPadW := wl.computePadWidths(maxW)
 	blocks = make([]itemRenderBlock, len(wl.filtered))
 
@@ -600,7 +600,7 @@ func (wl wrappedList) renderAllBlocks(maxW int) (allLines []string, lineOwner []
 			endLine:     len(allLines),
 		}
 	}
-	return allLines, lineOwner, blocks, blocks
+	return allLines, lineOwner, blocks
 }
 
 func (wl wrappedList) renderItemLines(filteredIdx int, it tui.ListItem, maxW, titlePadW, checkPadW int) []string {

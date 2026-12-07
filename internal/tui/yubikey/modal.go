@@ -66,7 +66,7 @@ func (m *Modal) SetIdle(title, status string) {
 func (m *Modal) SetSize(w, h int) {
 	m.width = max(w, 16)
 	m.height = max(h, 8)
-	_, _, innerW, _, _, _ := modalFrameDims(m.width, m.height)
+	_, _, innerW, _, _, _ := tui.ModalFrameDims(m.width, m.height)
 	m.kvInput.SetWidth(max(innerW, 12))
 }
 
@@ -120,7 +120,7 @@ func (m *Modal) HandlePrompt(p Prompt) tea.Cmd {
 	p.Yes = tui.SanitizeText(p.Yes)
 	p.No = tui.SanitizeText(p.No)
 	m.prompt = p
-	_, _, innerW, _, _, _ := modalFrameDims(m.width, m.height)
+	_, _, innerW, _, _, _ := tui.ModalFrameDims(m.width, m.height)
 	m.kvInput.SetWidth(max(innerW, 12))
 	if p.Kind == PromptRequestValue {
 		promptLabel := "Value: "
@@ -286,7 +286,7 @@ func (m Modal) ViewLines(innerW, innerH int) []string {
 func (m Modal) View(termW, termH int) string {
 	termW = max(termW, 12)
 	termH = max(termH, 6)
-	boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(termW, termH)
+	boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(termW, termH)
 
 	lines := m.ViewLines(innerW, innerH)
 	contentH := min(len(lines), innerH)
@@ -298,37 +298,7 @@ func (m Modal) View(termW, termH int) string {
 	} else {
 		rendered = content
 	}
-	return clampViewport(rendered, boxW, min(contentH+2, boxH))
-}
-
-func modalFrameDims(termW, termH int) (boxW, boxH, innerW, innerH int, useBorder bool, padX int) {
-	termW = max(termW, 1)
-	termH = max(termH, 1)
-
-	switch {
-	case termW >= 28 && termH >= 10:
-		boxW = min(termW-4, 76)
-		boxH = min(termH-2, 20)
-		useBorder = true
-		padX = 1
-		innerW = max(boxW-4, 1)
-		innerH = max(boxH-2, 1)
-	case termW >= 12 && termH >= 6:
-		boxW = termW
-		boxH = termH
-		useBorder = true
-		padX = 0
-		innerW = max(boxW-2, 1)
-		innerH = max(boxH-2, 1)
-	default:
-		boxW = termW
-		boxH = termH
-		useBorder = false
-		padX = 0
-		innerW = termW
-		innerH = termH
-	}
-	return boxW, boxH, innerW, innerH, useBorder, padX
+	return tui.ClampViewport(rendered, boxW, min(contentH+2, boxH))
 }
 
 func clampModalLines(s string, width, height int) string {
@@ -343,19 +313,6 @@ func clampModalLines(s string, width, height int) string {
 	}
 	for len(raw) < height {
 		raw = append(raw, "")
-	}
-	return strings.Join(raw, "\n")
-}
-
-func clampViewport(s string, maxW, maxH int) string {
-	raw := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
-	if len(raw) > maxH {
-		raw = raw[:maxH]
-	}
-	for i := range raw {
-		if lipgloss.Width(raw[i]) > maxW {
-			raw[i] = tui.Truncate(raw[i], maxW)
-		}
 	}
 	return strings.Join(raw, "\n")
 }

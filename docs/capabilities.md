@@ -442,10 +442,13 @@ ones out. Three consequences:
   denied file's contents (`LANDLOCK_ACCESS_FS_READ_FILE`) is blocked.
 - A file or directory created inside a split directory after launch is not
   readable until the next launch.
-- A denied path inside a **writable** grant (the project directory, for
-  example) is not enforced under Landlock. Splitting it would stop the agent
-  creating files there. `aide sandbox test` marks these entries
-  `# not enforced`.
+- A `never_allow`, `denied`, `aide-control`, or `aide-secrets` path inside a
+  **writable** grant cannot be enforced by Landlock without breaking writes, so
+  aide fails closed and refuses to launch until you narrow the writable grant
+  or use bubblewrap. Project-local `project-secrets` (`.env`, `.git/hooks`) and
+  `WriteDenied` (`.aide.yaml`) paths inside a writable directory remain
+  unenforced under Landlock and are marked `# not enforced` by
+  `aide sandbox test`.
 
 **Example: protecting production kubeconfig**
 
@@ -466,10 +469,10 @@ capabilities:
 
 Even if someone later creates a broader capability that tries to read
 `~/.kube/prod-config`, the `never_allow` rule blocks it on macOS and under
-bubblewrap. The built-in `k8s` capability makes `~/.kube` writable, so under
-Landlock the rule is not enforced while `k8s` is active. That is why `k8s-dev`
-above grants only the specific dev/staging files: a narrow grant doesn't need
-`never_allow` to carve an exception out of it.
+bubblewrap. Because the built-in `k8s` capability makes `~/.kube` writable,
+Landlock cannot enforce a file-level deny inside it and aide fails closed at
+launch while `k8s` is active. That is why `k8s-dev` above grants only the
+specific dev/staging files: a narrow grant avoids overlapping `never_allow`.
 
 ### never_allow_env: blocking sensitive variables
 

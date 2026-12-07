@@ -2,9 +2,7 @@ package launcher
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -129,23 +127,13 @@ func (c *sessionSecretCache) decryptPath(ctx context.Context, path string, inter
 }
 
 func statAndHashRegularFile(path string) (secretCacheKey, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return secretCacheKey{}, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return secretCacheKey{}, fmt.Errorf("secret store %q must not be a symlink", path)
-	}
-	if !info.Mode().IsRegular() {
-		return secretCacheKey{}, fmt.Errorf("secret store %q must be a regular file", path)
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- verified regular non-symlink secret store
+	_, info, sum, err := secrets.ReadRegularStoreFile(path)
 	if err != nil {
 		return secretCacheKey{}, err
 	}
 	return secretCacheKey{
 		modTimeUnixNano: info.ModTime().UnixNano(),
 		size:            info.Size(),
-		sha256:          sha256.Sum256(data),
+		sha256:          sum,
 	}, nil
 }

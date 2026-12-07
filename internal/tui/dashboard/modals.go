@@ -1408,7 +1408,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		return m.setup.View(termW, termH)
 
 	case modalProfileSwitcher:
-		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(termW, termH)
+		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(termW, termH)
 		names := m.filteredProfiles()
 		cfg := m.state.draftConfig()
 
@@ -1512,7 +1512,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalNewProfile:
-		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 60), min(termH, 12))
+		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(min(termW, 60), min(termH, 12))
 		var lines []string
 		lines = append(lines, m.theme.Title.Render(tui.Truncate("Create New Profile", innerW)))
 		lines = append(lines, m.theme.Muted.Render(tui.Truncate("Name (letters, digits, '-' or '_') and default AI Agent:", innerW)))
@@ -1524,7 +1524,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalDeleteConfirm:
-		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 56), min(termH, 10))
+		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(min(termW, 56), min(termH, 10))
 		lines := []string{
 			m.theme.Title.Render(tui.Truncate("Delete Profile?", innerW)),
 			tui.Banner{
@@ -1537,7 +1537,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalDeleteDefaultPicker:
-		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 62), min(termH, 16))
+		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(min(termW, 62), min(termH, 16))
 		lines := []string{
 			m.theme.Title.Render(tui.Truncate(fmt.Sprintf("Replace Default Profile before deleting %q", m.deleteTarget), innerW)),
 			m.theme.Muted.Render(tui.Truncate("Pick the replacement default profile:", innerW)),
@@ -1555,7 +1555,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalCommandPalette:
-		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(termW, termH)
+		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(termW, termH)
 		items := m.commandPaletteItems()
 		topLines := []string{
 			joinLR(m.theme.Title.Render("Command Palette"), m.theme.KeyBadge.Render(": / Esc"), innerW),
@@ -1595,7 +1595,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalRuleInput:
-		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 74), min(termH, 16))
+		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(min(termW, 74), min(termH, 16))
 		actionWord := "Allow"
 		if m.ruleReq.polarity == PolarityBlock {
 			actionWord = "Block"
@@ -1640,7 +1640,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalMatchInput:
-		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 70), min(termH, 14))
+		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(min(termW, 70), min(termH, 14))
 		title := "Add Folder Auto-Switch Rule › " + m.activeProfile
 		var inputView string
 		if m.matchIsGit {
@@ -1661,7 +1661,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalNewTool:
-		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 72), min(termH, 18))
+		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(min(termW, 72), min(termH, 18))
 		focusMark := func(idx int, label string) string {
 			if m.toolForm.focusIdx == idx {
 				return m.theme.Cursor.Render(tui.CursorGlyph + label)
@@ -1707,7 +1707,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalAddProvider:
-		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 64), min(termH, 16))
+		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(min(termW, 64), min(termH, 16))
 		presets := gatewaypreset.All()
 		lines := []string{
 			m.theme.Title.Render(tui.Truncate("Add AI Provider › "+m.activeProfile, innerW)),
@@ -1752,7 +1752,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalTokenInput:
-		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 64), min(termH, 12))
+		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(min(termW, 64), min(termH, 12))
 		pinned := fmt.Sprintf("%s › %s:%s", nonEmpty(m.tokenProfile, m.activeProfile), nonEmpty(m.tokenStore, "default"), m.tokenKey)
 		btnStage := m.theme.KeyBadge.Render("[Stage Key (Enter)]")
 		btnCancel := m.theme.Muted.Render("[Cancel (Esc)]")
@@ -1772,7 +1772,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalNewPreset:
-		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 60), min(termH, 11))
+		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(min(termW, 60), min(termH, 11))
 		lines := []string{
 			m.theme.Title.Render(tui.Truncate("Create Isolation Preset", innerW)),
 			m.theme.Muted.Render(tui.Truncate("Shared template name selectable by any profile:", innerW)),

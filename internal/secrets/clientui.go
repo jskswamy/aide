@@ -593,31 +593,40 @@ func marshalSecretsYAML(kv map[string][]byte) ([]byte, error) {
 	return yamlpkg.Marshal(mapping)
 }
 
+// ReadRegularStoreFile validates that storePath is not a symlink or
+// non-regular file and reads its bytes along with its FileInfo and SHA-256 hash.
+// Errors from os.Lstat and os.ReadFile are wrapped so callers can check
+// errors.Is(err, os.ErrNotExist).
+func ReadRegularStoreFile(storePath string) (data []byte, info os.FileInfo, hash [32]byte, err error) {
+	info, lerr := os.Lstat(storePath)
+	if lerr != nil {
+		return nil, nil, [32]byte{}, fmt.Errorf("failed to stat secrets store %s: %w", storePath, lerr)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, nil, [32]byte{}, fmt.Errorf("secret store %q must not be a symlink", storePath)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, [32]byte{}, fmt.Errorf("secret store %q must be a regular file", storePath)
+	}
+	data, readErr := os.ReadFile(storePath) // #nosec G304 -- caller-specified secrets store path
+	if readErr != nil {
+		return nil, nil, [32]byte{}, fmt.Errorf("failed to read secrets store %s: %w", storePath, readErr)
+	}
+	return data, info, sha256.Sum256(data), nil
+}
+
 // readRegularStoreFile validates that storePath is not a symlink or
 // non-regular file and reads its bytes along with its SHA-256 hash.
 // When storePath does not exist, existed is false and err is nil.
 func readRegularStoreFile(storePath string) (data []byte, hash [32]byte, existed bool, err error) {
-	info, lerr := os.Lstat(storePath)
-	if lerr != nil {
-		if errors.Is(lerr, os.ErrNotExist) {
+	data, _, hash, err = ReadRegularStoreFile(storePath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil, [32]byte{}, false, nil
 		}
-		return nil, [32]byte{}, false, fmt.Errorf("failed to stat secrets store %s: %w", storePath, lerr)
+		return nil, [32]byte{}, false, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, [32]byte{}, false, fmt.Errorf("secret store %q must not be a symlink", storePath)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, [32]byte{}, false, fmt.Errorf("secret store %q must be a regular file", storePath)
-	}
-	data, readErr := os.ReadFile(storePath) // #nosec G304 -- caller-specified secrets store path
-	if readErr != nil {
-		if errors.Is(readErr, os.ErrNotExist) {
-			return nil, [32]byte{}, false, nil
-		}
-		return nil, [32]byte{}, false, fmt.Errorf("failed to read secrets store %s: %w", storePath, readErr)
-	}
-	return data, sha256.Sum256(data), true, nil
+	return data, hash, true, nil
 }
 
 // DecryptSecretsWithUI decrypts a SOPS-encrypted secrets store into a map of

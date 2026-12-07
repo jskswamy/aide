@@ -10,6 +10,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"github.com/jskswamy/aide/internal/homepath"
 )
 
 const (
@@ -121,22 +122,16 @@ func SuggestPathEntries(rawInput, homeDir, cwd string, maxItems int, includeFile
 }
 
 func expandDirPath(p, homeDir, cwd string) string {
-	switch {
-	case p == "~":
+	if p == "~" || strings.HasPrefix(p, "~/") {
 		if homeDir != "" {
-			return homeDir
+			return filepath.Clean(homepath.Expand(p, homeDir))
 		}
 		return p
-	case strings.HasPrefix(p, "~/"):
-		if homeDir != "" {
-			return filepath.Join(homeDir, p[2:])
-		}
-		return p
-	case filepath.IsAbs(p):
-		return filepath.Clean(p)
-	default:
-		return filepath.Join(cwd, p)
 	}
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(cwd, p)
 }
 
 func splitDirSuggestTarget(trimmed, homeDir, cwd string) (scanDir, prefix, displayBase string) {

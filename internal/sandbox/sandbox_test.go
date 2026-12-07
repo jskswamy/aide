@@ -532,9 +532,10 @@ func TestCheckWritableNeverAllowOverlap(t *testing.T) {
 	}
 	home := filepath.Join(base, "home")
 	proj := filepath.Join(base, "proj")
+	tmpDir := filepath.Join(base, "tmp")
 	sshDir := filepath.Join(home, ".ssh")
 	secretsDir := filepath.Join(home, ".config", "aide", "secrets")
-	for _, d := range []string{home, proj, sshDir, secretsDir} {
+	for _, d := range []string{home, proj, tmpDir, sshDir, secretsDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -555,7 +556,7 @@ func TestCheckWritableNeverAllowOverlap(t *testing.T) {
 			HomeDir:     home,
 			ProjectRoot: proj,
 			RuntimeDir:  filepath.Join(base, "rt"),
-			TempDir:     os.TempDir(),
+			TempDir:     tmpDir,
 		}, nil)
 		pol.NeverAllow = []string{sshDir}
 		pol.ExtraDenied = []string{sshDir}
@@ -570,7 +571,7 @@ func TestCheckWritableNeverAllowOverlap(t *testing.T) {
 			HomeDir:     home,
 			ProjectRoot: proj,
 			RuntimeDir:  filepath.Join(base, "rt"),
-			TempDir:     os.TempDir(),
+			TempDir:     tmpDir,
 		}, nil)
 		pol.ExtraWritable = []string{home}
 		pol.NeverAllow = []string{sshDir}
@@ -586,7 +587,7 @@ func TestCheckWritableNeverAllowOverlap(t *testing.T) {
 			HomeDir:     home,
 			ProjectRoot: proj,
 			RuntimeDir:  filepath.Join(base, "rt"),
-			TempDir:     os.TempDir(),
+			TempDir:     tmpDir,
 		}, nil)
 		pol.ExtraWritable = []string{filepath.Join(home, ".config")}
 		pol.NeverAllow = []string{secretsDir}
@@ -601,7 +602,7 @@ func TestCheckWritableNeverAllowOverlap(t *testing.T) {
 			HomeDir:     home,
 			ProjectRoot: home,
 			RuntimeDir:  filepath.Join(base, "rt"),
-			TempDir:     os.TempDir(),
+			TempDir:     tmpDir,
 		}, nil)
 		pol.NeverAllow = []string{sshDir}
 		gps := DeriveGrantedPathSet(pol)
@@ -614,7 +615,7 @@ func TestCheckWritableNeverAllowOverlap(t *testing.T) {
 		pol := Policy{
 			HomeDir:       home,
 			ProjectRoot:   proj,
-			TempDir:       os.TempDir(),
+			TempDir:       tmpDir,
 			ExtraWritable: []string{home},
 			ExtraDenied:   []string{filepath.Join(sshDir, "*")},
 			Guards:        []string{},
@@ -622,6 +623,24 @@ func TestCheckWritableNeverAllowOverlap(t *testing.T) {
 		gps := DeriveGrantedPathSet(pol)
 		if err := checkWritableNeverAllowOverlap(pol, gps); err == nil {
 			t.Fatal("expected ExtraWritable enclosing glob ExtraDenied to be rejected")
+		}
+	})
+
+	t.Run("TempDir enclosing never_allow rejected", func(t *testing.T) {
+		tmpSecret := filepath.Join(tmpDir, "secret")
+		if err := os.MkdirAll(tmpSecret, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pol := DefaultPolicy(Paths{
+			HomeDir:     home,
+			ProjectRoot: proj,
+			RuntimeDir:  filepath.Join(base, "rt"),
+			TempDir:     tmpDir,
+		}, nil)
+		pol.NeverAllow = []string{tmpSecret}
+		gps := DeriveGrantedPathSet(pol)
+		if err := checkWritableNeverAllowOverlap(pol, gps); err == nil {
+			t.Fatal("expected TempDir enclosing never_allow to be rejected")
 		}
 	})
 }

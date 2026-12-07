@@ -19,7 +19,7 @@ func setupTwoProfileTestConfig(t *testing.T, configDir, extraCfg, extraDefault, 
 	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	cfgYAML := "default_profile: default\nagents:\n  claude:\n    binary: claude\n  codex:\n    binary: codex\n" + extraCfg
+	cfgYAML := "default_profile: default\nagents:\n  claude:\n    binary: /bin/sh\n  codex:\n    binary: /bin/sh\n" + extraCfg
 	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}

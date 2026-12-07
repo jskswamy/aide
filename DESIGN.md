@@ -374,7 +374,7 @@ ALL decrypted material must die with the process. Nothing persists.
 | Decrypted secrets | Process memory only | Dies with process |
 | Env vars for child | Passed to exec'd agent | Dies with agent process |
 | Generated MCP/aggregator configs | `$XDG_RUNTIME_DIR/aide-<pid>/` (tmpfs, mode 0700) | Cleaned on exit |
-| macOS Seatbelt profiles (`sandbox.sb`, secret-free) | `$XDG_STATE_HOME/aide/runtime/aide-<pid>/` (mode 0700, file 0600, protected by `aide-control`) | Cleaned on exit |
+| macOS Seatbelt profiles (`sandbox-*.sb`, secret-free) | `$XDG_STATE_HOME/aide/runtime/aide-<pid>/` (mode 0700, file 0600, protected by `aide-control`) | Cleaned on exit |
 | Config, encrypted secrets | `$XDG_CONFIG_HOME/aide/` | Persistent, safe on disk |
 
 **Cleanup guarantees:**
@@ -1250,7 +1250,7 @@ practical reproducibility over spec pedantry.
 ### DD-10: Ephemeral Runtime Security
 **Decision:** All decrypted material dies with the process. Generated configs
 with secrets go to `$XDG_RUNTIME_DIR/aide-<pid>/` (tmpfs, mode 0700) with
-signal handler cleanup. Secret-free macOS Seatbelt profiles (`sandbox.sb`)
+signal handler cleanup. Secret-free macOS Seatbelt profiles (`sandbox-*.sb`)
 go to `$XDG_STATE_HOME/aide/runtime/aide-<pid>/` (mode 0700, file 0600) so
 macOS temp-dir reaping cannot delete them during long-lived `sessionhost`
 runs, while `aide-control` blocks sandboxed agents from reading or tampering

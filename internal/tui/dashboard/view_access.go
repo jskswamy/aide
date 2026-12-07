@@ -307,7 +307,7 @@ func (p *policyPanel) syncProtections(pol *config.SandboxPolicy, ro bool, onMuta
 		}
 		allowPorts = pol.Network.AllowPorts
 	}
-	allowSub := pol != nil && pol.AllowSubprocess != nil && *pol.AllowSubprocess
+	allowSub := pol == nil || pol.AllowSubprocess == nil || *pol.AllowSubprocess
 
 	rows := []tui.PropertyRow{
 		{ID: "pr-hdr-net", Kind: tui.RowSubheader, Label: "Network & Processes"},
@@ -381,7 +381,7 @@ func (p *policyPanel) syncProtections(pol *config.SandboxPolicy, ro bool, onMuta
 	}
 
 	activeSet := resolveActiveGuards(pol, p.state.homeDir, p.state.cwd)
-	defaultGuards := guards.DefaultGuardNames()
+	defaultGuards := guards.ExpandGuardName("all-default")
 	var lockedRows []tui.PropertyRow
 	for _, g := range guards.AllGuards() {
 		gName := g.Name()

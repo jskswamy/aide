@@ -1160,15 +1160,16 @@ env:
 func TestLaunch_ExplicitSandbox_Applied(t *testing.T) {
 	configDir := t.TempDir()
 	cwd := t.TempDir()
+	extraWritable := t.TempDir()
 
 	// Config explicitly enables sandbox with writable paths.
-	writeMinimalConfig(t, configDir, `
+	writeMinimalConfig(t, configDir, fmt.Sprintf(`
 agent: /usr/local/bin/my-agent
 sandbox:
   writable:
-    - /tmp
+    - %q
   network: outbound
-`)
+`, extraWritable))
 
 	ctrl := gomock.NewController(t)
 	var capturedBinary string

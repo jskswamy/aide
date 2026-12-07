@@ -211,7 +211,7 @@ func buildReviewDiffLines(entries []DiffEntry, valErrs []ValidationError) []tui.
 }
 
 func (m *reviewModal) resizeDiffView() {
-	_, _, innerW, innerH, _, _ := modalFrameDims(m.width, m.height)
+	_, _, innerW, innerH, _, _ := tui.ModalFrameDims(m.width, m.height)
 	footerLines := renderKeyHintsWrapped(m.theme, m.footerText(), innerW)
 	overhead := 1 + len(footerLines) // title + footer
 	if m.hasBanner() {
@@ -319,7 +319,7 @@ func (m reviewModal) Update(msg tea.Msg) (reviewModal, reviewAction, tea.Cmd) {
 
 // View renders the modal box sized responsively to fit within termW x termH.
 func (m reviewModal) View(termW, termH int) string {
-	boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(termW, termH)
+	boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(termW, termH)
 
 	title := m.titleText()
 	banner := m.bannerLine(innerW)
@@ -435,36 +435,6 @@ func (m reviewModal) footerText() string {
 	}
 }
 
-func modalFrameDims(termW, termH int) (boxW, boxH, innerW, innerH int, useBorder bool, padX int) {
-	termW = max(termW, 1)
-	termH = max(termH, 1)
-
-	switch {
-	case termW >= 28 && termH >= 10:
-		boxW = min(termW-4, 76)
-		boxH = min(termH-2, 20)
-		useBorder = true
-		padX = 1
-		innerW = max(boxW-4, 1)
-		innerH = max(boxH-2, 1)
-	case termW >= 12 && termH >= 6:
-		boxW = termW
-		boxH = termH
-		useBorder = true
-		padX = 0
-		innerW = max(boxW-2, 1)
-		innerH = max(boxH-2, 1)
-	default:
-		boxW = termW
-		boxH = termH
-		useBorder = false
-		padX = 0
-		innerW = termW
-		innerH = termH
-	}
-	return boxW, boxH, innerW, innerH, useBorder, padX
-}
-
 func renderModalBox(content string, boxW, boxH int, useBorder bool, padX int, theme tui.Theme) string {
 	var rendered string
 	if useBorder {
@@ -473,7 +443,7 @@ func renderModalBox(content string, boxW, boxH int, useBorder bool, padX int, th
 	} else {
 		rendered = content
 	}
-	return clampModalViewport(rendered, boxW, boxH)
+	return tui.ClampViewport(rendered, boxW, boxH)
 }
 
 func dimBackground(base string, theme tui.Theme) string {
@@ -510,18 +480,5 @@ func renderFloatingModal(base, modal string, termW, termH int, theme tui.Theme) 
 		lipgloss.NewLayer(bg).X(0).Y(0).Z(0),
 		lipgloss.NewLayer(modal).X(x).Y(y).Z(1),
 	)
-	return clampModalViewport(comp.Render(), termW, termH)
-}
-
-func clampModalViewport(s string, maxW, maxH int) string {
-	raw := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
-	if len(raw) > maxH {
-		raw = raw[:maxH]
-	}
-	for i := range raw {
-		if lipgloss.Width(raw[i]) > maxW {
-			raw[i] = tui.Truncate(raw[i], maxW)
-		}
-	}
-	return strings.Join(raw, "\n")
+	return tui.ClampViewport(comp.Render(), termW, termH)
 }

@@ -151,7 +151,7 @@ func startStagingSignalWatcher(sigCh <-chan os.Signal, stop func(), wipe func(),
 // prepareSecretsStagingDir creates an owner-only (0700) staging directory
 // under $XDG_RUNTIME_DIR/aide-<pid>/ (falling back to os.TempDir() when
 // XDG_RUNTIME_DIR is unset) and registers signal cleanup for SIGINT, SIGTERM,
-// and SIGHUP so plaintext YAML never lingers after an interrupt.
+// SIGQUIT, and SIGHUP so plaintext YAML never lingers after an interrupt.
 func prepareSecretsStagingDir() (stagingDir string, cleanup func(), err error) {
 	pidDir := filepath.Join(secretsStagingBaseDir(), fmt.Sprintf("aide-%d", os.Getpid()))
 	if err := ensurePrivateDir(pidDir); err != nil {
@@ -177,7 +177,7 @@ func prepareSecretsStagingDir() (stagingDir string, cleanup func(), err error) {
 	}
 
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGHUP)
 	stopSignals := startStagingSignalWatcher(sigCh, func() { signal.Stop(sigCh) }, wipe, secretsSignalExit)
 
 	cleanup = func() {

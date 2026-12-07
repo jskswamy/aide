@@ -773,9 +773,9 @@ func diffSandboxPolicy(entity, file string, base, draft *config.SandboxPolicy, u
 		})
 	}
 
-	// allow_subprocess: true
-	baseSub := b.AllowSubprocess != nil && *b.AllowSubprocess
-	draftSub := d.AllowSubprocess != nil && *d.AllowSubprocess
+	// allow_subprocess: true (runtime defaults to true when unset)
+	baseSub := b.AllowSubprocess == nil || *b.AllowSubprocess
+	draftSub := d.AllowSubprocess == nil || *d.AllowSubprocess
 	if !baseSub && draftSub {
 		out = append(out, DiffEntry{
 			Severity: SeverityWarning,
@@ -1268,8 +1268,7 @@ func validateControlPlanePaths(cfg *config.Config, vars session.PathVars) []Vali
 }
 
 func hasMidPathDoubleStar(p string) bool {
-	trimmed := strings.TrimSuffix(strings.TrimSpace(p), "/**")
-	return strings.Contains(trimmed, "**")
+	return sandbox.HasMidPathDoubleStar(p)
 }
 
 func normalizeNeverAllowPaths(neverAllow []string) []string {
@@ -1338,15 +1337,20 @@ func validateCapabilities(cfg *config.Config, builtinCaps map[string]capability.
 		def := cfg.Capabilities[name]
 		entity := "capabilities." + name
 		for _, pl := range []struct {
-			field string
-			paths []string
+			field           string
+			paths           []string
+			checkNeverAllow bool
 		}{
-			{"readable", def.Readable},
-			{"writable", def.Writable},
-			{"deny", def.Deny},
+			{"readable", def.Readable, true},
+			{"writable", def.Writable, true},
+			{"deny", def.Deny, false},
 		} {
+			var na []string
+			if pl.checkNeverAllow {
+				na = normalizedNeverAllow
+			}
 			for _, p := range pl.paths {
-				if err := validateCustomCapabilityPath(p, false, false, normalizedNeverAllow, vars); err != nil {
+				if err := validateCustomCapabilityPath(p, false, false, na, vars); err != nil {
 					errs = append(errs, ValidationError{
 						Entity:  entity,
 						Field:   pl.field,

@@ -594,7 +594,7 @@ func TestYubiKeyClientUIPromptDisplayMessageAndEscCancel(t *testing.T) {
 		m = mustModalModel(t, next)
 
 		// Drive until we receive the RequestValue prompt (DisplayMessage event may arrive first).
-		for i := 0; i < 6 && m.yubikey.prompt.kind != commitPromptRequestValue; i++ {
+		for i := 0; i < 6 && m.yubikey.prompt.Kind != commitPromptRequestValue; i++ {
 			if cmd == nil {
 				t.Fatal("expected waitCommitCmd")
 			}
@@ -602,8 +602,8 @@ func TestYubiKeyClientUIPromptDisplayMessageAndEscCancel(t *testing.T) {
 			next, cmd = m.Update(msg)
 			m = mustModalModel(t, next)
 		}
-		if m.yubikey.prompt.kind != commitPromptRequestValue {
-			t.Fatalf("expected commitPromptRequestValue, got %v", m.yubikey.prompt.kind)
+		if m.yubikey.prompt.Kind != commitPromptRequestValue {
+			t.Fatalf("expected commitPromptRequestValue, got %v", m.yubikey.prompt.Kind)
 		}
 		if m.yubikey.kvInput.EchoMode() != textinput.EchoPassword {
 			t.Fatalf("expected EchoPassword for secret RequestValue, got %v", m.yubikey.kvInput.EchoMode())
@@ -666,8 +666,8 @@ func TestYubiKeyClientUIPromptDisplayMessageAndEscCancel(t *testing.T) {
 		msg := cmd()
 		next, cmd = m.Update(msg)
 		m = mustModalModel(t, next)
-		if m.yubikey.prompt.kind != commitPromptRequestValue {
-			t.Fatalf("expected RequestValue prompt, got %v", m.yubikey.prompt.kind)
+		if m.yubikey.prompt.Kind != commitPromptRequestValue {
+			t.Fatalf("expected RequestValue prompt, got %v", m.yubikey.prompt.Kind)
 		}
 
 		// Press Esc -> cancels prompt cleanly with zero disk writes.
@@ -960,8 +960,8 @@ func TestYubiKeyEscCancelsEvenWhenPrepareReturnsUnwrappedError(t *testing.T) {
 	msg := cmd()
 	next, cmd = m.Update(msg)
 	m = mustModalModel(t, next)
-	if m.yubikey.prompt.kind != commitPromptRequestValue {
-		t.Fatalf("expected PIN prompt, got %v", m.yubikey.prompt.kind)
+	if m.yubikey.prompt.Kind != commitPromptRequestValue {
+		t.Fatalf("expected PIN prompt, got %v", m.yubikey.prompt.Kind)
 	}
 
 	// Press Esc -> must call sess.Cancel() AND sendReply, so execute() reports errCommitCancelled.

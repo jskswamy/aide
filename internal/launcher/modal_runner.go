@@ -621,11 +621,8 @@ func snapshotModalDiskConfig(configDir string) map[string][32]byte {
 }
 
 func diagCacheDirFor(homeDir string) string {
-	if base := os.Getenv("XDG_CACHE_HOME"); base != "" {
-		return filepath.Join(base, "aide", "diagnose")
-	}
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
-	return filepath.Join(homeDir, ".cache", "aide", "diagnose")
+	return filepath.Join(homepath.XDG(os.Getenv("XDG_CACHE_HOME"), homeDir, ".cache"), "aide", "diagnose")
 }

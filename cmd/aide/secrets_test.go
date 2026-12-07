@@ -690,7 +690,7 @@ func TestPrepareSecretsStagingDir_XDGRuntimeAndFallback(t *testing.T) {
 }
 
 func TestStartStagingSignalWatcher(t *testing.T) {
-	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
 			sigCh := make(chan os.Signal, 1)
 			stopped := false

@@ -115,7 +115,7 @@ aide status
 
 `aide which` and `aide status` also accept `--profile`, `--gateway`
 and `--auth`, and report where each choice came from
-(`profile_source`, `harness_source`, `credential_source` and
+(`profile_source`, `agent_source`, `credential_source` and
 `credential_selection` in `--format json`).
 
 ---

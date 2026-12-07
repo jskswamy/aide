@@ -508,12 +508,13 @@ func TestTier1_F19_AllSixMuxEnvVarsScrubbedByDefault(t *testing.T) {
 	requireLiveSandbox(t)
 	env := newE2EEnv(t)
 	setAllMuxEnvVars(env)
-	logFile := filepath.Join(env.Root, "claude.log")
+	proj := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
+	logFile := filepath.Join(env.TmpDir, "claude.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile})
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\n")
 
-	_, stderr, code := env.runAide(t, env.Root, "--agent", "claude")
+	_, stderr, code := env.runAide(t, proj, "--agent", "claude")
 	if code != 0 {
 		t.Fatalf("launch failed (%d): %s", code, stderr)
 	}
@@ -557,7 +558,8 @@ func assertMuxCapBehavior(t *testing.T, capName string, wantEnvKey, wantEnvVal, 
 		}
 	}
 
-	logFile := filepath.Join(env.Root, "claude.log")
+	proj := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
+	logFile := filepath.Join(env.TmpDir, "claude.log")
 	var probes []string
 	if sockPath != "" {
 		probes = []string{sockPath}
@@ -566,7 +568,7 @@ func assertMuxCapBehavior(t *testing.T, capName string, wantEnvKey, wantEnvVal, 
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\n")
 
-	stdout, stderr, code := env.runAide(t, env.Root, "--with", capName, "--agent", "claude")
+	stdout, stderr, code := env.runAide(t, proj, "--with", capName, "--agent", "claude")
 	if code != 0 {
 		t.Fatalf("--with %s launch failed (%d): stderr=%q", capName, code, stderr)
 	}

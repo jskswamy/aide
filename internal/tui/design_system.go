@@ -324,3 +324,50 @@ func runeBoundaryAtWidth(s string, maxW int) int {
 	}
 	return best
 }
+
+// ModalFrameDims computes responsive outer box, inner content, border, and
+// horizontal padding dimensions for centered TUI modals within termW x termH.
+func ModalFrameDims(termW, termH int) (boxW, boxH, innerW, innerH int, useBorder bool, padX int) {
+	termW = max(termW, 1)
+	termH = max(termH, 1)
+
+	switch {
+	case termW >= 28 && termH >= 10:
+		boxW = min(termW-4, 76)
+		boxH = min(termH-2, 20)
+		useBorder = true
+		padX = 1
+		innerW = max(boxW-4, 1)
+		innerH = max(boxH-2, 1)
+	case termW >= 12 && termH >= 6:
+		boxW = termW
+		boxH = termH
+		useBorder = true
+		padX = 0
+		innerW = max(boxW-2, 1)
+		innerH = max(boxH-2, 1)
+	default:
+		boxW = termW
+		boxH = termH
+		useBorder = false
+		padX = 0
+		innerW = termW
+		innerH = termH
+	}
+	return boxW, boxH, innerW, innerH, useBorder, padX
+}
+
+// ClampViewport truncates s to at most maxH lines and maxW display columns per
+// line, normalizing CRLF line endings.
+func ClampViewport(s string, maxW, maxH int) string {
+	raw := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	if len(raw) > maxH {
+		raw = raw[:maxH]
+	}
+	for i := range raw {
+		if lipgloss.Width(raw[i]) > maxW {
+			raw[i] = Truncate(raw[i], maxW)
+		}
+	}
+	return strings.Join(raw, "\n")
+}

@@ -954,12 +954,13 @@ func TestTier2_F7_ExtraFilesFD3PlusRemappedForSandbox(t *testing.T) {
 	t.Parallel()
 	requireLiveSandbox(t)
 	env := newE2EEnv(t)
-	logFile := filepath.Join(env.Root, "claude.log")
+	proj := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
+	logFile := filepath.Join(env.TmpDir, "claude.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile, EmitStdout: "SANDBOX_PTY_OK", CheckFD3: true})
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\n")
 
-	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 24, 80, "--agent", "claude")
+	sess := startPTY(t, aideBin, env.envSlice(), proj, 24, 80, "--agent", "claude")
 	if _, ok := sess.WaitForOutput("SANDBOX_PTY_OK", 10*time.Second); !ok {
 		t.Fatalf("child failed to run in sandboxed PTY")
 	}
@@ -2659,12 +2660,13 @@ func TestTier2_F19_WithOneMuxStillScrubsOtherFiveMuxEnvs(t *testing.T) {
 	requireLiveSandbox(t)
 	env := newE2EEnv(t)
 	setAllMuxEnvVars(env)
-	logFile := filepath.Join(env.Root, "claude.log")
+	proj := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
+	logFile := filepath.Join(env.TmpDir, "claude.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile})
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\n")
 
-	_, stderr, code := env.runAide(t, env.Root, "--with", "rex", "--agent", "claude")
+	_, stderr, code := env.runAide(t, proj, "--with", "rex", "--agent", "claude")
 	if code != 0 {
 		t.Fatalf("--with rex failed (%d): %s", code, stderr)
 	}
@@ -2685,12 +2687,13 @@ func TestTier2_F19_CleanEnvCombinedWithMuxCapPreservesOnlyGrantedMuxEnv(t *testi
 	env := newE2EEnv(t)
 	setAllMuxEnvVars(env)
 	env.ExtraEnv["UNRELATED_CUSTOM_VAR"] = "drop-me"
-	logFile := filepath.Join(env.Root, "claude.log")
+	proj := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
+	logFile := filepath.Join(env.TmpDir, "claude.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile})
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\n")
 
-	_, stderr, code := env.runAide(t, env.Root, "--clean-env", "--with", "tmux", "--agent", "claude")
+	_, stderr, code := env.runAide(t, proj, "--clean-env", "--with", "tmux", "--agent", "claude")
 	if code != 0 {
 		t.Fatalf("--clean-env --with tmux failed (%d): %s", code, stderr)
 	}
@@ -2708,12 +2711,13 @@ func TestTier2_F19_WithoutMuxFlagOverridesProfileMuxCapability(t *testing.T) {
 	requireLiveSandbox(t)
 	env := newE2EEnv(t)
 	setAllMuxEnvVars(env)
-	logFile := filepath.Join(env.Root, "claude.log")
+	proj := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
+	logFile := filepath.Join(env.TmpDir, "claude.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile})
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\ncapabilities: [tmux]\n")
 
-	_, stderr, code := env.runAide(t, env.Root, "--without", "tmux", "--agent", "claude")
+	_, stderr, code := env.runAide(t, proj, "--without", "tmux", "--agent", "claude")
 	if code != 0 {
 		t.Fatalf("--without tmux failed (%d): %s", code, stderr)
 	}
@@ -2763,7 +2767,8 @@ func TestTier2_F19_LiveTmuxCommandSucceedsWithTmuxCapWhenInstalled(t *testing.T)
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\n")
 
-	stdout, stderr, code := env.runAide(t, env.Root, "--with", "tmux", "--agent", "claude")
+	proj := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
+	stdout, stderr, code := env.runAide(t, proj, "--with", "tmux", "--agent", "claude")
 	if code != 0 {
 		t.Fatalf("--with tmux failed (%d): %s", code, stderr)
 	}
@@ -2777,12 +2782,13 @@ func TestTier2_F19_NoSessionHostStillScrubsMuxEnvVars(t *testing.T) {
 	requireLiveSandbox(t)
 	env := newE2EEnv(t)
 	setAllMuxEnvVars(env)
-	logFile := filepath.Join(env.Root, "claude.log")
+	proj := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
+	logFile := filepath.Join(env.TmpDir, "claude.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile})
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\n")
 
-	_, stderr, code := env.runAide(t, env.Root, "--no-session-host", "--agent", "claude")
+	_, stderr, code := env.runAide(t, proj, "--no-session-host", "--agent", "claude")
 	if code != 0 {
 		t.Fatalf("--no-session-host failed (%d): %s", code, stderr)
 	}

@@ -75,6 +75,36 @@ func xdgConfigDir(homeDir string) string {
 	return filepath.Join(homepath.XDG(os.Getenv("XDG_CONFIG_HOME"), homeDir, ".config"), "aide")
 }
 
+// applyNeverAllowToPolicy resolves neverAllow template paths and adds them to
+// policy.ExtraDenied and policy.NeverAllow while filtering matching entries out
+// of policy.ExtraReadable and policy.ExtraWritable.
+func applyNeverAllowToPolicy(policy *sandbox.Policy, neverAllow []string, homeDir, projectRoot, rtDirPath string) {
+	if policy == nil || len(neverAllow) == 0 {
+		return
+	}
+	templateVars := map[string]string{
+		"project_root": projectRoot,
+		"runtime_dir":  rtDirPath,
+		"home":         homeDir,
+		"config_dir":   xdgConfigDir(homeDir),
+	}
+	resolvedNever, rerr := sandbox.ResolvePaths(neverAllow, templateVars)
+	if rerr != nil {
+		resolvedNever = neverAllow
+	}
+	for _, na := range resolvedNever {
+		expanded := filepath.Clean(homepath.Expand(na, homeDir))
+		if !slices.Contains(policy.ExtraDenied, expanded) {
+			policy.ExtraDenied = append(policy.ExtraDenied, expanded)
+		}
+		if !slices.Contains(policy.NeverAllow, expanded) {
+			policy.NeverAllow = append(policy.NeverAllow, expanded)
+		}
+	}
+	policy.ExtraReadable = session.FilterNeverAllowPaths(policy.ExtraReadable, resolvedNever, homeDir)
+	policy.ExtraWritable = session.FilterNeverAllowPaths(policy.ExtraWritable, resolvedNever, homeDir)
+}
+
 func stripMatchingEnvPatterns(values, denyPatterns []string) []string {
 	if len(values) == 0 || len(denyPatterns) == 0 {
 		return slices.Clone(values)
@@ -867,29 +897,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 			return fmt.Errorf("building sandbox policy: %w", err)
 		}
 		if policy != nil {
-			if len(cfg.NeverAllow) > 0 {
-				templateVars := map[string]string{
-					"project_root": projectRoot,
-					"runtime_dir":  rtDir.Path(),
-					"home":         homeDir,
-					"config_dir":   xdgConfigDir(homeDir),
-				}
-				resolvedNever, rerr := sandbox.ResolvePaths(cfg.NeverAllow, templateVars)
-				if rerr != nil {
-					resolvedNever = cfg.NeverAllow
-				}
-				for _, na := range resolvedNever {
-					expanded := filepath.Clean(homepath.Expand(na, homeDir))
-					if !slices.Contains(policy.ExtraDenied, expanded) {
-						policy.ExtraDenied = append(policy.ExtraDenied, expanded)
-					}
-					if !slices.Contains(policy.NeverAllow, expanded) {
-						policy.NeverAllow = append(policy.NeverAllow, expanded)
-					}
-				}
-				policy.ExtraReadable = session.FilterNeverAllowPaths(policy.ExtraReadable, resolvedNever, homeDir)
-				policy.ExtraWritable = session.FilterNeverAllowPaths(policy.ExtraWritable, resolvedNever, homeDir)
-			}
+			applyNeverAllowToPolicy(policy, cfg.NeverAllow, homeDir, projectRoot, rtDir.Path())
 			runtimeDirDenied = isPathDenied(rtDir.Path(), policy.ExtraDenied)
 			// 12b. Propagate merged env, capability/sandbox EnvAllow, EnvDeny, and
 			// explicit keys so modules and FilterEnv preserve configured grants.

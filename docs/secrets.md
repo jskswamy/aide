@@ -293,7 +293,7 @@ Rotation updates the SOPS recipient list (supporting both native `age1...` and p
 
 **At launch** (secrets injected into the agent's environment): decrypted values exist only in the process's memory and environment. They are not written to disk and do not persist after the process exits. Signal handlers clean up the runtime directory on normal and abnormal exit, and aide removes stale runtime directories left by previous crashed sessions on the next launch.
 
-**During `create`/`edit`**: plaintext is written to a temp file for the duration of the `$EDITOR` session and removed immediately after re-encryption. This path is not currently covered by the same signal-handler cleanup as the launch path - killing the process mid-edit (e.g. Ctrl-C while `$EDITOR` is open) can leave the plaintext temp file behind. This is a known gap, not yet fixed.
+**During `create`/`edit`**: plaintext is staged in a `0700` directory under `$XDG_RUNTIME_DIR/aide-<pid>/` (falling back to the OS temp directory when `XDG_RUNTIME_DIR` is unset) with `0600` file permissions for the duration of the `$EDITOR` session and removed immediately after re-encryption. Signal handlers clean up the staging directory on `SIGINT`, `SIGTERM`, `SIGQUIT`, and `SIGHUP`, and stale directories left by an uncatchable `SIGKILL` are cleaned up on the next launch.
 
 ## CI and Docker
 

@@ -35,36 +35,7 @@ const (
 	commitPromptConfirm      commitPromptKind = yubikey.PromptConfirm
 )
 
-type commitPrompt struct {
-	kind       commitPromptKind
-	pluginName string
-	prompt     string
-	secret     bool
-	yes        string
-	no         string
-}
-
-func (p commitPrompt) toYK() yubikey.Prompt {
-	return yubikey.Prompt{
-		Kind:       p.kind,
-		PluginName: p.pluginName,
-		Prompt:     p.prompt,
-		Secret:     p.secret,
-		Yes:        p.yes,
-		No:         p.no,
-	}
-}
-
-func fromYKPrompt(p yubikey.Prompt) commitPrompt {
-	return commitPrompt{
-		kind:       p.Kind,
-		pluginName: p.PluginName,
-		prompt:     p.Prompt,
-		secret:     p.Secret,
-		yes:        p.Yes,
-		no:         p.No,
-	}
-}
+type commitPrompt = yubikey.Prompt
 
 type commitReply struct {
 	value    string
@@ -72,19 +43,7 @@ type commitReply struct {
 	err      error
 }
 
-type commitEvent struct {
-	pluginName  string
-	message     string
-	isWaitTimer bool
-}
-
-func (e commitEvent) toYK() yubikey.Event {
-	return yubikey.Event{
-		PluginName:  e.pluginName,
-		Message:     e.message,
-		IsWaitTimer: e.isWaitTimer,
-	}
-}
+type commitEvent = yubikey.Event
 
 type commitResult struct {
 	conflict      bool
@@ -214,7 +173,7 @@ func (s *commitSession) clientUI() *plugin.ClientUI {
 	return yubikey.NewPluginClientUI(
 		func(p yubikey.Prompt) (yubikey.Reply, error) {
 			select {
-			case s.promptCh <- fromYKPrompt(p):
+			case s.promptCh <- p:
 			case <-s.cancelCh:
 				return yubikey.Reply{}, errCommitCancelled
 			}
@@ -227,11 +186,7 @@ func (s *commitSession) clientUI() *plugin.ClientUI {
 		},
 		func(ev yubikey.Event) {
 			select {
-			case s.eventCh <- commitEvent{
-				pluginName:  ev.PluginName,
-				message:     ev.Message,
-				isWaitTimer: ev.IsWaitTimer,
-			}:
+			case s.eventCh <- ev:
 			case <-s.doneCh:
 			default:
 			}
@@ -522,7 +477,7 @@ func newYubiKeyModal(theme tui.Theme) yubikeyModal {
 }
 
 func (m *yubikeyModal) syncFromInner() {
-	m.prompt = fromYKPrompt(m.inner.Prompt())
+	m.prompt = m.inner.Prompt()
 	m.kvInput = m.inner.KVInput()
 }
 
@@ -537,12 +492,12 @@ func (m *yubikeyModal) SetSize(w, h int) {
 }
 
 func (m *yubikeyModal) HandleEvent(ev commitEvent) {
-	m.inner.HandleEvent(ev.toYK())
+	m.inner.HandleEvent(ev)
 	m.syncFromInner()
 }
 
 func (m *yubikeyModal) HandlePrompt(p commitPrompt) tea.Cmd {
-	cmd := m.inner.HandlePrompt(p.toYK())
+	cmd := m.inner.HandlePrompt(p)
 	m.syncFromInner()
 	return cmd
 }

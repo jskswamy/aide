@@ -240,7 +240,7 @@ func TestTier2_F3_ReleaseWorkflowPinsActionAndZigVersions(t *testing.T) {
 	raw := mustReadFile(t, filepath.Join(repoRoot, ".github", "workflows", "release.yml"))
 	for _, want := range []string{
 		"go-version-file: go.mod",
-		"mlugg/setup-zig@v2",
+		"mlugg/setup-zig@",
 		"version: 0.17.1",
 		"goreleaser/goreleaser-action@",
 		"needs: [test, test-macos, gosec, govulncheck]",

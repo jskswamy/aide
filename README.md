@@ -497,9 +497,12 @@ COPY aide-config/ /root/.config/aide/
 ```
 
 ```bash
-docker run -e SOPS_AGE_KEY="$(cat ~/.config/sops/age/keys.txt)" your-image \
+docker run -v "$HOME/.config/sops/age/keys.txt:/run/secrets/age-keys.txt:ro" \
+  -e SOPS_AGE_KEY_FILE=/run/secrets/age-keys.txt your-image \
   aide --agent claude -- -p "run tests"
 ```
+
+Mount the key file rather than passing the key with `-e SOPS_AGE_KEY=...`, which shows it in `ps` and `docker inspect`.
 
 Same idea in CI: store the key as a repository secret and pass it via env at job-run time. See [docs/deployment.md](docs/deployment.md) for the full GitHub Actions example.
 

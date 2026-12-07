@@ -127,7 +127,7 @@
     <div class="cards reveal">
       <div class="card"><h3>Explicit selection</h3><p>aide never silently picks a gateway, even when only one is configured. Interactive sessions prompt with nothing preselected, and non-interactive <code>claude</code> and <code>codex</code> launches exit with an error (code 78). <code>pi</code>, <code>omp</code>, and <code>opencode</code> list every gateway in their model menu.</p></div>
       <div class="card"><h3>Encrypted key storage</h3><p>Keys are passed via stdin rather than CLI flags so they stay out of shell history, stored encrypted, and decrypted only in memory at launch.</p></div>
-      <div class="card"><h3>Cross-agent sync</h3><p>Supported agents (<code>claude</code>, <code>codex</code>, <code>pi</code>, <code>omp</code>, and <code>opencode</code>) each receive native gateway settings and model lists. Add another agent later and sync with one command.</p><code>aide gateway sync</code></div>
+      <div class="card"><h3>Cross-agent sync</h3><p>Supported agents (<code>claude</code>, <code>codex</code>, <code>pi</code>, <code>omp</code>, and <code>opencode</code>) each receive native gateway settings and model lists. Add an agent later with <code>aide gateway edit corp --agents …</code>; refresh model lists with one command.</p><code>aide gateway sync</code></div>
     </div>
     <p class="sublede reveal" style="margin-top:22px">Built-in presets cover Anthropic, OpenAI, OpenRouter, and keyless local servers like Ollama. The Bedrock and Vertex presets switch Claude to your cloud provider; they serve <code>claude</code> only. Bypass a gateway for one run with <code>aide --gateway none</code>. <a href="{{ "docs/gateways/" | relURL }}">Read the Gateways guide →</a></p>
   </section>

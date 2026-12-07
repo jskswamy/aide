@@ -132,7 +132,7 @@ exactly the right environment variables, and denies everything
 else. See [docs/capabilities.md](docs/capabilities.md) for the
 full reference.
 
-aide ships with 34 built-in capabilities (33 active plus retired `git-remote`):
+aide ships with 34 built-in capabilities (plus the retired `git-remote`):
 
 | Category | Capabilities |
 |----------|-------------|
@@ -943,7 +943,7 @@ cmd/
 internal/
   capability/
     capability.go         # Capability types, resolution, inheritance
-    builtin.go            # 34 built-in capability definitions (33 active + retired git-remote)
+    builtin.go            # 35 built-in capability definitions (34 active + retired git-remote)
     detect.go             # Project marker detection
     config.go             # Capability config management
     audit.go              # Composition & bivouac/mux warnings

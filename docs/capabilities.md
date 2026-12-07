@@ -69,7 +69,7 @@ one warns that this grants the whole capability.
 |------------|----------------|-------|-------------|
 | `go` | Go toolchain | `~/go/` | `GOPATH`, `GOROOT`, `GOBIN` |
 | `rust` | Rust toolchain | `~/.cargo/`, `~/.rustup/` | `CARGO_HOME`, `RUSTUP_HOME` |
-| `python` | Python toolchain, with [variants](#variants-and-consent): `uv`, `pyenv`, `conda`, `poetry`, `venv` (default) | Per variant: `~/.local/share/uv`, `~/.cache/uv`, `~/.pyenv`, `~/.conda`, `~/miniconda3`, `~/anaconda3`, `~/.cache/pypoetry` | Per variant: `VIRTUAL_ENV`, `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`, `PYENV_ROOT`, `CONDA_PREFIX`, `CONDA_DEFAULT_ENV`, `POETRY_HOME` |
+| `python` | Python toolchain, with [variants](#variants-and-consent): `uv`, `pyenv`, `conda`, `poetry`, `venv` (default) | Per variant: `~/.local/share/uv`, `~/.cache/uv`, `~/.pyenv`, `~/.conda`, `~/miniconda3`, `~/anaconda3`, `~/.cache/pypoetry`, `~/Library/Caches/pypoetry` | Per variant: `VIRTUAL_ENV`, `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`, `PYENV_ROOT`, `CONDA_PREFIX`, `CONDA_DEFAULT_ENV`, `POETRY_HOME` |
 | `ruby` | Ruby toolchain | `~/.rbenv/` | `RBENV_ROOT`, `GEM_HOME` |
 | `java` | Java/JVM toolchain | `~/.sdkman/`, `~/.gradle/`, `~/.m2/` | `JAVA_HOME`, `SDKMAN_DIR` |
 

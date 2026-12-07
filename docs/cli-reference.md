@@ -25,7 +25,7 @@ sandbox policy.
 | `--agent <name>` | | Override which agent (harness) to launch, for this run only |
 | `--profile <name>` | | Use this profile instead of the one matched for the directory |
 | `--gateway <name\|none>` | | Use this gateway for this run (one value; `none` is the harness's own login); replaces the saved choice. A plain `credentials:` binding name selects that binding instead |
-| `--auth <mode>` | api | Deprecated: `--auth login` is `--gateway none` |
+| `--auth <mode>` | | Deprecated: `--auth login` is `--gateway none` |
 | `--with <caps>` | | Activate capabilities for this session (e.g., `--with k8s,docker`) |
 | `--without <caps>` | | Disable profile capabilities for this session |
 | `--auto-approve` | false | Run agent without permission checks (the sandbox still applies) |

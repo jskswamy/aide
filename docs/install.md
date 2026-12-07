@@ -1,7 +1,8 @@
 # Install
 
 aide is a single binary for macOS and Linux, on amd64 and arm64. Release
-binaries are static and need no Zig or C runtime.
+binaries embed libghostty-vt, so they need no Zig. Linux binaries are fully
+static; macOS binaries link only against system libraries.
 
 ## Install the latest release
 

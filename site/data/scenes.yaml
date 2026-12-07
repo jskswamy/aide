@@ -65,11 +65,13 @@ gwWithout:
 gwWith:
   - { cap: 'Register the gateway once, piping the token from a password manager (e.g. 1Password CLI).' }
   - { cmd: 'op read op://Eng/Gateway/credential | aide gateway add corp --url https://llm.example.com --key-stdin', pause: 600 }
-  - { cap: 'aide writes native gateway config for each supported agent.' }
+  - { cap: 'aide writes native gateway config for each supported agent (output abridged).' }
   - { cmd: 'aide gateway list' }
   - { out: 'PROFILE: work', pause: 200 }
   - { out: '  ○ GATEWAY: corp  [standby — switch: aide gateway use corp --agent <a> --profile work, or launch: aide --gateway corp]', pause: 200 }
   - { out: '    URL:          https://llm.example.com', pause: 160 }
+  - { out: '    Secret:       store=work, key=corp_token', pause: 160 }
+  - { out: '    Refresh TTL:  24h', pause: 160 }
   - { out: '    Cache:        12 models (synced <1m ago; fresh, next auto-refresh in 24h)', pause: 160 }
   - { out: '    Agents:', pause: 160 }
   - { out: '      AGENT     ENV VAR               STATUS', pause: 160 }

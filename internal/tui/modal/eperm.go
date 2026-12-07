@@ -494,6 +494,24 @@ func (r EPERMScanResult) QuickStagePath(draft *DraftState) (bool, string) {
 	return true, tag + p.GrantPath
 }
 
+// RenderCompactWarning renders a compact single-headline EPERM notice without
+// multi-line card chrome for tight modal heights during inline text entry.
+func (r EPERMScanResult) RenderCompactWarning(theme tui.Theme, width int, homeDir string) string {
+	if r.Primary == nil {
+		return ""
+	}
+	mode := "read"
+	if r.Primary.Write {
+		mode = "write"
+	}
+	p := tui.SanitizeText(homepath.Tilde(r.Primary.Path, homeDir))
+	wrapped := wrapStringClean(fmt.Sprintf("! EPERM (%s): %s", mode, p), max(width, 20))
+	for i, wl := range wrapped {
+		wrapped[i] = theme.StatusWarn.Render(wl)
+	}
+	return strings.Join(wrapped, "\n")
+}
+
 // RenderBanner renders the smart EPERM quick-stage banner (or never_allow warning)
 // cleanly within width columns. Returns "" when no EPERM suggestions exist.
 func (r EPERMScanResult) RenderBanner(theme tui.Theme, width int, alreadyStaged bool) string {
@@ -546,7 +564,7 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 		}
 		maxW := max(width, 20)
 		msg := fmt.Sprintf("* EPERM (%s): staged %s — press Enter/A to apply & restart", tildePath, action)
-		wrapped := tui.WrapText(msg, maxW)
+		wrapped := wrapStringClean(msg, maxW)
 		out := make([]string, 0, len(wrapped))
 		for _, line := range wrapped {
 			out = append(out, theme.StatusOK.Render(line))
@@ -574,46 +592,109 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 
 	if maxW >= 54 {
 		innerW := maxW - 4
-		msgWrapped := tui.WrapText(msgText, innerW)
-		bodyLines := make([]string, 0, len(msgWrapped)+2)
+		msgWrapped := wrapIndentedClean("", "  ", msgText, innerW)
+		bodyLines := make([]string, 0, len(msgWrapped)+4)
+		if len(r.Suggestions) > 1 {
+			bodyLines = append(bodyLines, renderSubheadingBar(theme, "Recent Sandbox Denials", fmt.Sprintf("%d total", len(r.Suggestions)), innerW))
+		}
 		for _, line := range msgWrapped {
 			bodyLines = append(bodyLines, alertStyle.Render(line))
 		}
-
-		markBadge := func(suffix, label string, primary bool) string {
-			var rendered string
-			if !theme.NoColor {
-				pillText := " " + tui.Truncate(label, max(innerW-2, 1)) + " "
-				if primary {
-					rendered = theme.PillWarn.Render(pillText)
-				} else {
-					rendered = theme.PillAccent.Render(pillText)
+		if len(r.Suggestions) > 1 {
+			var extras []string
+			for _, extra := range r.Suggestions[1:] {
+				if extra.Path != "" {
+					extras = append(extras, tilde(extra.Path))
 				}
-			} else {
-				rendered = theme.KeyBadge.Render(tui.Truncate(label, innerW))
 			}
-			if zone.DefaultManager != nil && zonePrefix != "" {
-				return zone.Mark(zonePrefix+suffix, rendered)
+			if len(extras) > 0 {
+				for _, el := range wrapIndentedClean("  Also denied: ", "  ", strings.Join(extras, ", "), innerW) {
+					bodyLines = append(bodyLines, theme.Muted.Render(el))
+				}
 			}
-			return rendered
 		}
 
-		var badges []string
+		markBadgeLines := func(suffix, label string, primary bool) []string {
+			mark := func(s string) string {
+				if zone.DefaultManager != nil && zonePrefix != "" {
+					return zone.Mark(zonePrefix+suffix, s)
+				}
+				return s
+			}
+			if !theme.NoColor {
+				if lipgloss.Width(label)+2 <= innerW {
+					pillText := " " + label + " "
+					if primary {
+						return []string{mark(theme.PillWarn.Render(pillText))}
+					}
+					return []string{mark(theme.PillAccent.Render(pillText))}
+				}
+				wrapped := wrapStringClean(label, max(innerW-2, 8))
+				out := make([]string, 0, len(wrapped))
+				for i, wl := range wrapped {
+					pillText := " " + wl + " "
+					var rendered string
+					if primary {
+						rendered = theme.PillWarn.Render(pillText)
+					} else {
+						rendered = theme.PillAccent.Render(pillText)
+					}
+					if i == 0 {
+						rendered = mark(rendered)
+					}
+					out = append(out, rendered)
+				}
+				return out
+			}
+			if lipgloss.Width(label) <= innerW {
+				return []string{mark(theme.KeyBadge.Render(label))}
+			}
+			wrapped := wrapStringClean(label, max(innerW, 8))
+			out := make([]string, 0, len(wrapped))
+			for i, wl := range wrapped {
+				rendered := theme.KeyBadge.Render(wl)
+				if i == 0 {
+					rendered = mark(rendered)
+				}
+				out = append(out, rendered)
+			}
+			return out
+		}
+
+		type badgeItem struct {
+			suffix  string
+			label   string
+			primary bool
+		}
+		var badgeSpecs []badgeItem
 		if p.Kind == EPERMKindCapability {
-			badges = []string{
-				markBadge("eperm-tab", fmt.Sprintf("[Tab] Enable '%s' cap", primaryCap), true),
-				markBadge("eperm-path", fmt.Sprintf("[P] Allow %s %s", modeLabel, tildeGrantPath), false),
-				markBadge("eperm-cap", "[C] New custom cap", false),
+			badgeSpecs = []badgeItem{
+				{"eperm-tab", fmt.Sprintf("[Tab] Enable '%s' cap", primaryCap), true},
+				{"eperm-path", fmt.Sprintf("[P] Allow %s %s", modeLabel, tildeGrantPath), false},
+				{"eperm-cap", "[C] New custom cap", false},
 			}
 		} else {
-			badges = []string{
-				markBadge("eperm-tab", fmt.Sprintf("[Tab] Allow %s %s", modeLabel, tildeGrantPath), true),
-				markBadge("eperm-cap", "[C] Save as custom capability", false),
+			badgeSpecs = []badgeItem{
+				{"eperm-tab", fmt.Sprintf("[Tab] Allow %s %s", modeLabel, tildeGrantPath), true},
+				{"eperm-cap", "[C] Save as custom capability", false},
 			}
 		}
 
 		cur := ""
-		for _, b := range badges {
+		flushCur := func() {
+			if cur != "" {
+				bodyLines = append(bodyLines, cur)
+				cur = ""
+			}
+		}
+		for _, spec := range badgeSpecs {
+			bLines := markBadgeLines(spec.suffix, spec.label, spec.primary)
+			if len(bLines) > 1 {
+				flushCur()
+				bodyLines = append(bodyLines, bLines...)
+				continue
+			}
+			b := bLines[0]
 			bw := lipgloss.Width(b)
 			switch {
 			case cur == "":
@@ -621,46 +702,75 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 			case lipgloss.Width(cur)+2+bw <= innerW:
 				cur += "  " + b
 			default:
-				bodyLines = append(bodyLines, cur)
+				flushCur()
 				cur = b
 			}
 		}
-		if cur != "" {
-			bodyLines = append(bodyLines, cur)
-		}
+		flushCur()
 		return tui.RenderCalloutBox(theme, "⚠ Sandbox Permission Denied ("+modeLabel+")", bodyLines, maxW, alertStyle)
 	}
 
-	msgWrapped := tui.WrapText(msgText, maxW)
-	lines := make([]string, 0, len(msgWrapped)+2)
+	msgWrapped := wrapIndentedClean("", "  ", msgText, maxW)
+	lines := make([]string, 0, len(msgWrapped)+3)
 	for _, line := range msgWrapped {
 		lines = append(lines, alertStyle.Render(line))
 	}
 
-	markBadge := func(suffix, label string) string {
-		rendered := theme.KeyBadge.Render(tui.Truncate(label, maxW))
-		if zone.DefaultManager != nil && zonePrefix != "" {
-			return zone.Mark(zonePrefix+suffix, rendered)
+	markCompactBadge := func(suffix, label string) []string {
+		mark := func(s string) string {
+			if zone.DefaultManager != nil && zonePrefix != "" && maxW >= 24 {
+				return zone.Mark(zonePrefix+suffix, s)
+			}
+			return s
 		}
-		return rendered
+		if lipgloss.Width(label) <= maxW {
+			return []string{mark(theme.KeyBadge.Render(label))}
+		}
+		wrapped := wrapStringClean(label, maxW)
+		out := make([]string, 0, len(wrapped))
+		for i, wl := range wrapped {
+			r := theme.KeyBadge.Render(wl)
+			if i == 0 {
+				r = mark(r)
+			}
+			out = append(out, r)
+		}
+		return out
 	}
 
-	var badges []string
+	type compactBadge struct {
+		suffix string
+		label  string
+	}
+	var compactSpecs []compactBadge
 	if p.Kind == EPERMKindCapability {
-		badges = []string{
-			markBadge("eperm-tab", fmt.Sprintf("[Tab] Enable '%s' cap", primaryCap)),
-			markBadge("eperm-path", fmt.Sprintf("[P] Allow %s %s", modeLabel, tildeGrantPath)),
-			markBadge("eperm-cap", "[C] New custom cap"),
+		compactSpecs = []compactBadge{
+			{"eperm-tab", fmt.Sprintf("[Tab] Enable '%s' cap", primaryCap)},
+			{"eperm-path", fmt.Sprintf("[P] Allow %s %s", modeLabel, tildeGrantPath)},
+			{"eperm-cap", "[C] New custom cap"},
 		}
 	} else {
-		badges = []string{
-			markBadge("eperm-tab", fmt.Sprintf("[Tab] Allow %s %s", modeLabel, tildeGrantPath)),
-			markBadge("eperm-cap", "[C] Save as custom capability"),
+		compactSpecs = []compactBadge{
+			{"eperm-tab", fmt.Sprintf("[Tab] Allow %s %s", modeLabel, tildeGrantPath)},
+			{"eperm-cap", "[C] Save as custom capability"},
 		}
 	}
 
 	cur := ""
-	for _, b := range badges {
+	flushCompact := func() {
+		if cur != "" {
+			lines = append(lines, cur)
+			cur = ""
+		}
+	}
+	for _, spec := range compactSpecs {
+		bLines := markCompactBadge(spec.suffix, spec.label)
+		if len(bLines) > 1 {
+			flushCompact()
+			lines = append(lines, bLines...)
+			continue
+		}
+		b := bLines[0]
 		bw := lipgloss.Width(b)
 		switch {
 		case cur == "":
@@ -668,12 +778,10 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 		case lipgloss.Width(cur)+2+bw <= maxW:
 			cur += "  " + b
 		default:
-			lines = append(lines, cur)
+			flushCompact()
 			cur = b
 		}
 	}
-	if cur != "" {
-		lines = append(lines, cur)
-	}
+	flushCompact()
 	return strings.Join(lines, "\n")
 }

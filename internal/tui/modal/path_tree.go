@@ -352,20 +352,18 @@ func buildPathTreeItems(entries []pathEntry, query string, maxW int, scopeLabel 
 	hdrSeq := 0
 	emitHeader := func(prefix, label string) {
 		hdrSeq++
-		availW := max(w-2-lipgloss.Width(prefix), 4)
 		items = append(items, tui.ListItem{
 			ID:            "hdr:" + label + ":" + strconv.Itoa(hdrSeq),
 			Prefix:        prefix,
-			Title:         middleTruncatePath(label, availW),
+			Title:         label,
 			NonSelectable: true,
 		})
 	}
 	emitEntry := func(prefix, label string, e pathEntry) {
-		availW := max(treeBudget-lipgloss.Width(prefix), 4)
 		items = append(items, tui.ListItem{
 			ID:         e.id,
 			Prefix:     prefix,
-			Title:      middleTruncatePath(label, availW),
+			Title:      label,
 			Badge:      e.badge,
 			SearchText: e.display,
 			Locked:     e.meta.locked,

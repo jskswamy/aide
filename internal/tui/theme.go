@@ -31,6 +31,8 @@ type Theme struct {
 	Panel         lipgloss.Style
 	PanelFocused  lipgloss.Style
 	Header        lipgloss.Style
+	HeadingBar    lipgloss.Style
+	SubheadingBar lipgloss.Style
 	SectionHeader lipgloss.Style
 	Footer        lipgloss.Style
 
@@ -108,24 +110,26 @@ func NewTheme(opts ...ThemeOptions) Theme {
 		t.Panel = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
 		t.PanelFocused = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Padding(0, 1)
 		t.Header = lipgloss.NewStyle().Bold(true)
-		t.SectionHeader = lipgloss.NewStyle().Bold(true).Underline(true)
+		t.HeadingBar = lipgloss.NewStyle().Bold(true)
+		t.SubheadingBar = lipgloss.NewStyle().Bold(true)
+		t.SectionHeader = lipgloss.NewStyle().Bold(true)
 		t.Footer = lipgloss.NewStyle().Faint(true)
 
-		t.TabActive = lipgloss.NewStyle().Bold(true).Reverse(true).Padding(0, 1)
+		t.TabActive = lipgloss.NewStyle().Bold(true).Padding(0, 1)
 		t.TabInactive = lipgloss.NewStyle().Faint(true).Padding(0, 1)
 		t.TabBadge = lipgloss.NewStyle().Bold(true)
 
 		t.Title = lipgloss.NewStyle().Bold(true)
 		t.Text = lipgloss.NewStyle()
 		t.Muted = lipgloss.NewStyle().Faint(true)
-		t.Cursor = lipgloss.NewStyle().Bold(true).Reverse(true)
+		t.Cursor = lipgloss.NewStyle().Bold(true)
 		t.KeyBadge = lipgloss.NewStyle().Bold(true)
 		t.KeyDesc = lipgloss.NewStyle().Faint(true)
-		t.PillWarn = lipgloss.NewStyle().Bold(true).Reverse(true)
+		t.PillWarn = lipgloss.NewStyle().Bold(true)
 		t.PillAccent = lipgloss.NewStyle().Bold(true)
 		t.StatusOK = lipgloss.NewStyle().Bold(true)
 		t.StatusWarn = lipgloss.NewStyle().Bold(true)
-		t.StatusErr = lipgloss.NewStyle().Bold(true).Reverse(true)
+		t.StatusErr = lipgloss.NewStyle().Bold(true)
 		t.StatusInfo = lipgloss.NewStyle().Bold(true)
 
 		t.DiffAdded = lipgloss.NewStyle().Bold(true)
@@ -138,13 +142,13 @@ func NewTheme(opts ...ThemeOptions) Theme {
 	ansiRed := lipgloss.ANSIColor(1)
 	ansiGreen := lipgloss.ANSIColor(2)
 	ansiYellow := lipgloss.ANSIColor(3)
-	ansiBlue := lipgloss.ANSIColor(4)
 	ansiCyan := lipgloss.ANSIColor(6)
 	ansiGray := lipgloss.ANSIColor(8)
+	ansiBrightBlue := lipgloss.ANSIColor(12)
 
 	t.ModalBox = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(ansiBlue).
+		BorderForeground(ansiGray).
 		Padding(0, 1)
 	t.Backdrop = lipgloss.NewStyle().Faint(true).Foreground(ansiGray)
 	t.Panel = lipgloss.NewStyle().
@@ -153,24 +157,26 @@ func NewTheme(opts ...ThemeOptions) Theme {
 		Padding(0, 1)
 	t.PanelFocused = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(ansiBlue).
+		BorderForeground(ansiCyan).
 		Padding(0, 1)
-	t.Header = lipgloss.NewStyle().Bold(true).Foreground(ansiBlue)
-	t.SectionHeader = lipgloss.NewStyle().Bold(true).Foreground(ansiBlue)
-	t.Footer = lipgloss.NewStyle().Faint(true).Foreground(ansiGray)
+	t.Header = lipgloss.NewStyle().Bold(true).Foreground(ansiBrightBlue)
+	t.HeadingBar = lipgloss.NewStyle().Bold(true).Foreground(ansiBrightBlue)
+	t.SubheadingBar = lipgloss.NewStyle().Bold(true).Foreground(ansiCyan)
+	t.SectionHeader = lipgloss.NewStyle().Bold(true).Foreground(ansiCyan)
+	t.Footer = lipgloss.NewStyle().Foreground(ansiGray)
 
-	t.TabActive = lipgloss.NewStyle().Bold(true).Foreground(ansiBlue).Reverse(true).Padding(0, 1)
-	t.TabInactive = lipgloss.NewStyle().Faint(true).Padding(0, 1)
+	t.TabActive = lipgloss.NewStyle().Bold(true).Foreground(ansiBrightBlue).Padding(0, 1)
+	t.TabInactive = lipgloss.NewStyle().Foreground(ansiGray).Padding(0, 1)
 	t.TabBadge = lipgloss.NewStyle().Bold(true).Foreground(ansiYellow)
 
 	t.Title = lipgloss.NewStyle().Bold(true)
 	t.Text = lipgloss.NewStyle()
-	t.Muted = lipgloss.NewStyle().Faint(true)
-	t.Cursor = lipgloss.NewStyle().Bold(true).Foreground(ansiCyan)
+	t.Muted = lipgloss.NewStyle().Foreground(ansiGray)
+	t.Cursor = lipgloss.NewStyle().Bold(true).Foreground(ansiBrightBlue)
 	t.KeyBadge = lipgloss.NewStyle().Bold(true).Foreground(ansiCyan)
-	t.KeyDesc = lipgloss.NewStyle().Faint(true)
-	t.PillWarn = lipgloss.NewStyle().Bold(true).Foreground(ansiYellow).Reverse(true)
-	t.PillAccent = lipgloss.NewStyle().Bold(true).Foreground(ansiCyan).Reverse(true)
+	t.KeyDesc = lipgloss.NewStyle().Foreground(ansiGray)
+	t.PillWarn = lipgloss.NewStyle().Bold(true).Foreground(ansiYellow)
+	t.PillAccent = lipgloss.NewStyle().Bold(true).Foreground(ansiCyan)
 	t.StatusOK = lipgloss.NewStyle().Bold(true).Foreground(ansiGreen)
 	t.StatusWarn = lipgloss.NewStyle().Bold(true).Foreground(ansiYellow)
 	t.StatusErr = lipgloss.NewStyle().Bold(true).Foreground(ansiRed)
@@ -179,7 +185,7 @@ func NewTheme(opts ...ThemeOptions) Theme {
 	t.DiffAdded = lipgloss.NewStyle().Foreground(ansiGreen)
 	t.DiffRemoved = lipgloss.NewStyle().Foreground(ansiRed)
 	t.DiffChanged = lipgloss.NewStyle().Foreground(ansiYellow)
-	t.DiffUnchanged = lipgloss.NewStyle().Faint(true)
+	t.DiffUnchanged = lipgloss.NewStyle().Foreground(ansiGray)
 
 	return t
 }

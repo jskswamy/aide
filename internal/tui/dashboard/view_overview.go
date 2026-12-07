@@ -25,16 +25,20 @@ type profileHealthIssue struct {
 }
 
 type overviewRow struct {
-	label     string
-	value     string
-	route     Route
-	clickZone string
+	label      string
+	value      string
+	valueStyle *lipgloss.Style
+	chips      []string
+	rules      []string
+	route      Route
+	clickZone  string
 }
 
 type overviewModel struct {
 	state      *dashboardState
 	theme      tui.Theme
 	cursor     int
+	scroll     scrollState
 	launchText string
 	zonePrefix string
 	width      int
@@ -158,17 +162,15 @@ func (m overviewModel) buildRows(activeProfile string, docRep *doctor.Report) ([
 	}
 	issues := computeProfileHealth(m.state, activeProfile, docRep)
 
-	healthVal := m.theme.StatusOK.Render("Everything looks good")
-	if m.theme.NoColor {
-		healthVal = "Everything looks good"
-	}
+	healthVal := "Everything looks good"
+	healthStyle := m.theme.StatusOK
 	if len(issues) > 0 {
-		msg := fmt.Sprintf("%d item(s) need attention", len(issues))
-		if m.theme.NoColor {
-			healthVal = msg
-		} else {
-			healthVal = m.theme.StatusErr.Render(msg)
-		}
+		healthVal = fmt.Sprintf("%d item(s) need attention", len(issues))
+		healthStyle = m.theme.StatusErr
+	}
+	var healthStylePtr *lipgloss.Style
+	if !m.theme.NoColor {
+		healthStylePtr = &healthStyle
 	}
 
 	dirDisplay := nonEmpty(ctx.Profile, "(default)")
@@ -197,7 +199,11 @@ func (m overviewModel) buildRows(activeProfile string, docRep *doctor.Report) ([
 		provVal = fmt.Sprintf("%d configured (none selected active)", len(ctx.Gateways))
 	}
 
-	toolsVal := renderOverviewToolPills(m.theme, cfg, ctx.Capabilities)
+	toolChips := renderOverviewToolChipList(m.theme, cfg, ctx.Capabilities)
+	toolsVal := "none"
+	if len(toolChips) > 0 {
+		toolsVal = strings.Join(toolChips, " ")
+	}
 
 	isoMode, isoPol := resolvedProfilePolicy(cfg, ctx)
 	folderCnt := 0
@@ -209,19 +215,19 @@ func (m overviewModel) buildRows(activeProfile string, docRep *doctor.Report) ([
 	accessVal := fmt.Sprintf("%s · %d folder rule(s) · %d env rule(s)", isoMode, folderCnt, envCnt)
 
 	rows := []overviewRow{
-		{label: "Health & Setup", value: healthVal, route: RouteSystemHealth, clickZone: m.zonePrefix + "row-0"},
+		{label: "Health & Setup", value: healthVal, valueStyle: healthStylePtr, route: RouteSystemHealth, clickZone: m.zonePrefix + "row-0"},
 		{label: "AI Agent & Settings Folder", value: agentVal, route: RouteProfileGeneral, clickZone: m.zonePrefix + "row-1"},
-		{label: "Auto-Switch Rules", value: rulesVal, route: RouteProfileGeneral, clickZone: m.zonePrefix + "row-2"},
+		{label: "Auto-Switch Rules", value: rulesVal, rules: ruleParts, route: RouteProfileGeneral, clickZone: m.zonePrefix + "row-2"},
 		{label: "Active AI Provider", value: provVal, route: RouteProfileProviders, clickZone: m.zonePrefix + "row-3"},
-		{label: fmt.Sprintf("Tools & Integrations (%d)", len(ctx.Capabilities)), value: toolsVal, route: RouteProfileTools, clickZone: m.zonePrefix + "row-4"},
+		{label: fmt.Sprintf("Tools & Integrations (%d)", len(ctx.Capabilities)), value: toolsVal, chips: toolChips, route: RouteProfileTools, clickZone: m.zonePrefix + "row-4"},
 		{label: "Access & Isolation", value: accessVal, route: RouteProfileAccess, clickZone: m.zonePrefix + "row-5"},
 	}
 	return rows, issues
 }
 
-func renderOverviewToolPills(theme tui.Theme, cfg *config.Config, caps []string) string {
+func renderOverviewToolChipList(theme tui.Theme, cfg *config.Config, caps []string) []string {
 	if len(caps) == 0 {
-		return "none"
+		return nil
 	}
 	merged := capability.MergedRegistry(capability.FromConfigDefs(cfg.Capabilities))
 	parts := make([]string, 0, len(caps))
@@ -229,7 +235,7 @@ func renderOverviewToolPills(theme tui.Theme, cfg *config.Config, caps []string)
 		c, ok := merged[name]
 		_, isCustom := cfg.Capabilities[name]
 		if !ok {
-			parts = append(parts, name)
+			parts = append(parts, "["+name+"]")
 			continue
 		}
 		if theme.NoColor {
@@ -246,7 +252,7 @@ func renderOverviewToolPills(theme tui.Theme, cfg *config.Config, caps []string)
 			parts = append(parts, theme.StatusOK.Render("["+name+"]"))
 		}
 	}
-	return strings.Join(parts, " ")
+	return parts
 }
 
 type providerKeyStatus int
@@ -320,6 +326,19 @@ func (m overviewModel) Update(msg tea.Msg, activeProfile string, docRep *doctor.
 		m.cursor = len(rows) - 1
 	}
 
+	if mw, ok := msg.(tea.MouseWheelMsg); ok {
+		_, scrollBlocks, visH := m.layoutParts(activeProfile, docRep, m.width, m.height)
+		total, _, _, _ := measureBlocks(scrollBlocks)
+		switch mw.Button {
+		case tea.MouseWheelUp:
+			m.scroll.scrollBy(-2, total, visH)
+		case tea.MouseWheelDown:
+			m.scroll.scrollBy(2, total, visH)
+		default:
+		}
+		return m, nil
+	}
+
 	if mm, ok := msg.(tea.MouseMsg); ok {
 		mc, isClick := mm.(tea.MouseClickMsg)
 		if !isClick || mc.Button != tea.MouseLeft || zone.DefaultManager == nil {
@@ -337,6 +356,7 @@ func (m overviewModel) Update(msg tea.Msg, activeProfile string, docRep *doctor.
 		for i, r := range rows {
 			if zone.Get(r.clickZone).InBounds(mm) {
 				m.cursor = i
+				m.scroll.follow()
 				target := r.route
 				return m, func() tea.Msg {
 					return navigateRouteMsg{route: target, focus: FocusCanvas}
@@ -366,17 +386,37 @@ func (m overviewModel) Update(msg tea.Msg, activeProfile string, docRep *doctor.
 	case "j", "down":
 		if len(rows) > 0 {
 			m.cursor = (m.cursor + 1) % len(rows)
+			_, scrollBlocks, visH := m.layoutParts(activeProfile, docRep, m.width, m.height)
+			m.scroll.syncCursor(scrollBlocks, visH)
 		}
 	case "k", "up":
 		if len(rows) > 0 {
 			m.cursor = (m.cursor - 1 + len(rows)) % len(rows)
+			_, scrollBlocks, visH := m.layoutParts(activeProfile, docRep, m.width, m.height)
+			m.scroll.syncCursor(scrollBlocks, visH)
 		}
+	case "pgup", "ctrl+u":
+		_, scrollBlocks, visH := m.layoutParts(activeProfile, docRep, m.width, m.height)
+		total, _, _, _ := measureBlocks(scrollBlocks)
+		m.scroll.scrollBy(-max(visH/2, 2), total, visH)
+	case "pgdown", "ctrl+d":
+		_, scrollBlocks, visH := m.layoutParts(activeProfile, docRep, m.width, m.height)
+		total, _, _, _ := measureBlocks(scrollBlocks)
+		m.scroll.scrollBy(max(visH/2, 2), total, visH)
 	case "enter":
 		if m.cursor >= 0 && m.cursor < len(rows) {
 			target := rows[m.cursor].route
 			return m, func() tea.Msg {
 				return navigateRouteMsg{route: target, focus: FocusCanvas}
 			}
+		}
+	case "i":
+		return m, func() tea.Msg {
+			return navigateRouteMsg{route: RouteProfileTools, focus: FocusCanvas}
+		}
+	case "a":
+		return m, func() tea.Msg {
+			return navigateRouteMsg{route: RouteProfileAccess, focus: FocusCanvas}
 		}
 	case "f":
 		if len(issues) > 0 {
@@ -391,102 +431,237 @@ func (m overviewModel) Update(msg tea.Msg, activeProfile string, docRep *doctor.
 	return m, nil
 }
 
-func (m overviewModel) View(width, height int, activeProfile string, docRep *doctor.Report) string {
-	maxW := max(width, 16)
-	cfg := m.state.draftConfig()
-	if cfg == nil {
-		return m.theme.Muted.Render("(configuration not loaded)")
-	}
-	rows, issues := m.buildRows(activeProfile, docRep)
+const overviewHints = "j/k:row  Enter:open section  i:tools  a:access  R:test/launch  f:fix first issue  PgUp/PgDn:scroll  Esc:sidebar"
 
-	var lines []string
+func (m overviewModel) topHeaderBlocks(maxW int, activeProfile string, issues []profileHealthIssue) []bodyBlock {
+	var top []bodyBlock
+	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Overview › "+activeProfile, maxW)})
+
 	launchBtn := m.theme.StatusInfo.Render("[▶ Test / Launch]")
 	if m.theme.NoColor {
 		launchBtn = "[> Test / Launch]"
 	}
-	if zone.DefaultManager != nil {
-		launchBtn = zone.Mark(m.zonePrefix+"launch", launchBtn)
+	sub := "Summary for " + activeProfile + ". Press j/k + Enter or click any row to edit."
+	if lipgloss.Width(sub)+2+lipgloss.Width(launchBtn) <= maxW {
+		if zone.DefaultManager != nil {
+			launchBtn = zone.Mark(m.zonePrefix+"launch", launchBtn)
+		}
+		top = append(top, bodyBlock{lines: []string{joinLR(m.theme.Muted.Render(sub), launchBtn, maxW)}})
+	} else {
+		for _, wl := range wrapPathOrText(sub, maxW, maxW) {
+			top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(wl)}})
+		}
+		top = append(top, bodyBlock{lines: []string{launchBtn}, zoneID: m.zonePrefix + "launch"})
 	}
-	headTitle := formatSectionHeader(m.theme, "Overview › "+activeProfile, max(maxW-20, 10))
-	lines = append(lines, joinLR(headTitle, launchBtn, maxW))
-	lines = append(lines, m.theme.Muted.Render(tui.Truncate("Summary for "+activeProfile+". Press j/k + Enter or click any row to edit.", maxW)))
 
 	if len(issues) > 0 {
-		fixBtn := "[Fix →]"
+		fixBtn := m.theme.StatusErr.Render("[Fix →]")
 		if m.theme.NoColor {
 			fixBtn = "[Fix ->]"
 		}
-		if zone.DefaultManager != nil {
-			fixBtn = zone.Mark(m.zonePrefix+"fix", fixBtn)
-		}
 		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: issues[0].msg}.Render(m.theme, max(maxW-10, 12))
-		lines = append(lines, joinLR(b, fixBtn, maxW))
+		bLines := strings.Split(b, "\n")
+		if len(bLines) == 1 && lipgloss.Width(bLines[0])+2+lipgloss.Width(fixBtn) <= maxW {
+			if zone.DefaultManager != nil {
+				fixBtn = zone.Mark(m.zonePrefix+"fix", fixBtn)
+			}
+			top = append(top, bodyBlock{lines: []string{joinLR(bLines[0], fixBtn, maxW)}})
+		} else {
+			fullB := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: issues[0].msg}.Render(m.theme, maxW)
+			top = append(top, bodyBlock{lines: strings.Split(fullB, "\n")})
+			top = append(top, bodyBlock{lines: []string{fixBtn}, zoneID: m.zonePrefix + "fix"})
+		}
 	}
 	if m.launchText != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.launchText}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.launchText}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
+	return top
+}
 
-	availH := max(height-len(lines)-1, 3)
-
-	renderSheet := func(w int) string {
+func (m overviewModel) renderSummaryRowBlocks(rows []overviewRow, w int) []bodyBlock {
+	maxLabelW := 0
+	for _, r := range rows {
+		if lw := lipgloss.Width("  " + r.label); lw > maxLabelW {
+			maxLabelW = lw
+		}
+	}
+	aligned := w >= maxLabelW+24
+	blocks := make([]bodyBlock, 0, len(rows))
+	for i, r := range rows {
+		marker := "  "
+		lblStyle := m.theme.Muted
+		if i == m.cursor {
+			marker = "▸ "
+			lblStyle = m.theme.Cursor
+		}
 		var rLines []string
-		labelW := min(max(w/3, 18), 28)
-		for i, r := range rows {
-			marker := "  "
-			lblStyle := m.theme.Muted
-			if i == m.cursor {
-				marker = "▸ "
-				lblStyle = m.theme.Cursor
+		if aligned {
+			lbl := lblStyle.Render(padRightTruncate(marker+r.label, maxLabelW))
+			indent := strings.Repeat(" ", maxLabelW+2)
+			valW := max(w-maxLabelW-2, 8)
+			switch {
+			case len(r.chips) > 0:
+				rLines = wrapStyledTokens(lbl+"  ", r.chips, " ", indent, w)
+			case len(r.rules) > 0:
+				ruleLines := wrapStyledTokens("", packRuleTokens(r.rules, valW, m.theme), " ", "", valW)
+				if len(ruleLines) == 0 {
+					ruleLines = []string{""}
+				}
+				for wi, wl := range ruleLines {
+					if wi == 0 {
+						rLines = append(rLines, lbl+"  "+wl)
+					} else {
+						rLines = append(rLines, indent+wl)
+					}
+				}
+			default:
+				vs := m.theme.Text
+				if r.valueStyle != nil {
+					vs = *r.valueStyle
+				}
+				wrapped := wrapPathOrText(r.value, valW, valW)
+				if len(wrapped) == 0 {
+					wrapped = []string{""}
+				}
+				for wi, wl := range wrapped {
+					if wi == 0 {
+						rLines = append(rLines, lbl+"  "+vs.Render(wl))
+					} else {
+						rLines = append(rLines, indent+vs.Render(wl))
+					}
+				}
 			}
-			lbl := lblStyle.Render(padRightTruncate(marker+r.label, labelW))
-			val := tui.Truncate(r.value, max(w-labelW-2, 8))
-			rowStr := tui.Truncate(lbl+"  "+val, w)
-			if zone.DefaultManager != nil {
-				rowStr = zone.Mark(r.clickZone, rowStr)
+		} else {
+			for li, ll := range wrapPathOrText(r.label, max(w-2, 4), max(w-2, 4)) {
+				p := "  "
+				if li == 0 {
+					p = marker
+				}
+				rLines = append(rLines, lblStyle.Render(p+ll))
 			}
-			rLines = append(rLines, rowStr)
+			indent := "    "
+			if w <= 16 {
+				indent = "  "
+			}
+			valW := max(w-lipgloss.Width(indent), 4)
+			switch {
+			case len(r.chips) > 0:
+				rLines = append(rLines, wrapStyledTokens(indent, r.chips, " ", indent, w)...)
+			case len(r.rules) > 0:
+				for _, wl := range wrapStyledTokens("", packRuleTokens(r.rules, valW, m.theme), " ", "", valW) {
+					rLines = append(rLines, indent+wl)
+				}
+			default:
+				vs := m.theme.Text
+				if r.valueStyle != nil {
+					vs = *r.valueStyle
+				}
+				for _, wl := range wrapPathOrText(r.value, valW, valW) {
+					rLines = append(rLines, indent+vs.Render(wl))
+				}
+			}
 		}
-		return strings.Join(rLines, "\n")
+		blocks = append(blocks, bodyBlock{
+			lines:    rLines,
+			zoneID:   r.clickZone,
+			selected: i == m.cursor,
+		})
 	}
+	return blocks
+}
 
-	if maxW >= 78 && availH >= 6 {
-		rightW := min(32, maxW/3)
-		leftW := max(maxW-rightW-1, 28)
-		leftBox := m.theme.Panel.Width(leftW).Render(clampBody(renderSheet(max(leftW-4, 16)), max(leftW-4, 16), max(availH-2, 4)))
+func (m overviewModel) quickActionButtons() []struct {
+	id    string
+	label string
+} {
+	return []struct {
+		id    string
+		label string
+	}{
+		{"qa-profile", "[Switch / create profile (p)]"},
+		{"qa-tools", "[Tools & integrations (i)]"},
+		{"qa-access", "[Folders & env access (a)]"},
+		{"qa-save", "[Review & save changes (w)]"},
+	}
+}
 
-		selLabel := ""
-		if m.cursor >= 0 && m.cursor < len(rows) {
-			selLabel = rows[m.cursor].label
+func (m overviewModel) layoutParts(activeProfile string, docRep *doctor.Report, width, height int) (top []bodyBlock, scroll []bodyBlock, visH int) {
+	maxW := max(width, 16)
+	maxH := max(height, 4)
+	rows, issues := m.buildRows(activeProfile, docRep)
+	top = m.topHeaderBlocks(maxW, activeProfile, issues)
+	footerH := len(renderKeyHintsWrapped(m.theme, overviewHints, maxW))
+
+	topH := 0
+	for _, tb := range top {
+		topH += len(tb.lines)
+	}
+	availH := max(maxH-topH-footerH, 3)
+
+	scroll = append(scroll, bodyBlock{lines: renderSubheadingBar(m.theme, "Profile Summary", maxW)})
+	scroll = append(scroll, m.renderSummaryRowBlocks(rows, maxW)...)
+	scroll = append(scroll, bodyBlock{lines: []string{""}})
+	scroll = append(scroll, bodyBlock{lines: renderSubheadingBar(m.theme, "Quick Actions", maxW)})
+	var qaBtns []string
+	for _, qb := range m.quickActionButtons() {
+		btn := m.theme.KeyBadge.Render(qb.label)
+		if m.theme.NoColor {
+			btn = qb.label
 		}
-		qaLines := []string{
-			m.theme.Title.Render(tui.Truncate("Quick Actions", rightW-4)),
-			m.theme.Muted.Render(tui.Truncate("Selected: "+selLabel, rightW-4)),
-			"",
-		}
-		qaButtons := []struct {
-			id    string
-			label string
-		}{
-			{"qa-profile", "[Switch / create profile (p)]"},
-			{"qa-tools", "[Tools & integrations]"},
-			{"qa-access", "[Folders & env access]"},
-			{"qa-save", "[Review & save changes (w)]"},
-		}
-		for _, qb := range qaButtons {
-			btn := tui.Truncate(qb.label, max(rightW-4, 12))
+		if lipgloss.Width(btn) <= maxW {
 			if zone.DefaultManager != nil {
 				btn = zone.Mark(m.zonePrefix+qb.id, btn)
 			}
-			qaLines = append(qaLines, btn)
+			qaBtns = append(qaBtns, btn)
+		} else {
+			if len(qaBtns) > 0 {
+				for _, bl := range wrapButtons(qaBtns, "  ", maxW) {
+					scroll = append(scroll, bodyBlock{lines: []string{bl}})
+				}
+				qaBtns = nil
+			}
+			wrapped := wrapPathOrText(qb.label, maxW, maxW)
+			styled := make([]string, len(wrapped))
+			for i, wl := range wrapped {
+				if m.theme.NoColor {
+					styled[i] = wl
+				} else {
+					styled[i] = m.theme.KeyBadge.Render(wl)
+				}
+			}
+			scroll = append(scroll, bodyBlock{lines: styled, zoneID: m.zonePrefix + qb.id})
 		}
-		rightBox := m.theme.Panel.Width(rightW).Render(clampBody(strings.Join(qaLines, "\n"), max(rightW-4, 16), max(availH-2, 4)))
-		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, leftBox, " ", rightBox))
-	} else {
-		lines = append(lines, renderSheet(maxW))
 	}
+	for _, bl := range wrapButtons(qaBtns, "  ", maxW) {
+		scroll = append(scroll, bodyBlock{lines: []string{bl}})
+	}
+	return top, scroll, availH
+}
 
-	lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:row  Enter:open section  R:test/launch  f:fix first issue  Esc:sidebar", maxW))
-	return strings.Join(lines, "\n")
+func (m overviewModel) View(width, height int, activeProfile string, docRep *doctor.Report) string {
+	maxW := max(width, 16)
+	maxH := max(height, 4)
+	cfg := m.state.draftConfig()
+	if cfg == nil {
+		return m.theme.Muted.Render("(configuration not loaded)")
+	}
+	top, scroll, _ := m.layoutParts(activeProfile, docRep, maxW, maxH)
+	return renderScrollableFrame(top, scroll, overviewHints, m.scroll, maxW, maxH, m.theme)
+}
+
+func packRuleTokens(rules []string, maxW int, theme tui.Theme) []string {
+	var toks []string
+	for ri, rule := range rules {
+		tok := rule
+		if ri < len(rules)-1 {
+			tok += ","
+		}
+		for _, wl := range wrapPathOrText(tok, maxW, maxW) {
+			toks = append(toks, theme.Text.Render(wl))
+		}
+	}
+	return toks
 }
 
 func sortedMapKeys[V any](m map[string]V) []string {

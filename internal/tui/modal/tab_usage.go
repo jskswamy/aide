@@ -249,6 +249,12 @@ func (m UsageModel) SubMode() UsageSubMode {
 	return m.subMode
 }
 
+// IsSessionsView reports whether Tab 3 is currently displaying the embedded
+// Usage > Sessions sub-view, where lowercase 'o' changes sort order.
+func (m UsageModel) IsSessionsView() bool {
+	return m.subMode == UsageSubUsage && m.usageView.ActiveView() == usageview.ViewSessions
+}
+
 // CanConsumeEnter reports true when Tab 3 is on the Usage Sessions view where
 // Enter toggles the selected session's detail drawer.
 func (m UsageModel) CanConsumeEnter() bool {
@@ -436,9 +442,14 @@ func (m UsageModel) pageStep() int {
 	return 5
 }
 
+func (m UsageModel) diagnosticsRenderedLines(maxW int) []string {
+	lines := m.buildDiagnosticsLines(maxW)
+	return splitRenderedLines(lines)
+}
+
 func (m *UsageModel) scrollBy(delta int) {
 	w, h := m.renderDimensions()
-	rendered := splitRenderedLines(m.buildDiagnosticsLines(w))
+	rendered := m.diagnosticsRenderedLines(w)
 	maxOffset := max(len(rendered)-h, 0)
 	cur := min(max(m.scrollOffset, 0), maxOffset)
 	m.scrollOffset = min(max(cur+delta, 0), maxOffset)
@@ -472,29 +483,49 @@ func (m UsageModel) View(width, height int) string {
 		return subBar + "\n" + m.usageView.View(maxW, innerH)
 	}
 
-	footer := tui.RenderKeyHints(m.theme, "D:usage  d:diagnose (no restart)  j/k:scroll", maxW)
-	rendered := splitRenderedLines(m.buildDiagnosticsLines(maxW))
-	bodyH := max(maxH-2, 1)
+	footerLines := renderWrappedKeyHints(m.theme, "D:usage  d:diagnose (no restart)  j/k:scroll", maxW)
+	diagTitle := "Effective Policy & Env Inspector"
+	if maxW < 48 {
+		diagTitle = "Effective Policy & Env"
+	}
+	subHeaderLineCount := 1
+	bodyH := max(maxH-1-subHeaderLineCount-len(footerLines), 1)
 	if m.lastRenderSize != nil {
 		m.lastRenderSize.Store(packRenderSize(maxW, bodyH))
 	}
-	if len(rendered) <= bodyH {
-		out := append([]string{subBar}, rendered...)
-		out = append(out, footer)
-		if len(out) > maxH {
-			out = out[:maxH]
+
+	rendered := m.diagnosticsRenderedLines(maxW)
+	scrollInd := ""
+	offset := 0
+	if len(rendered) > bodyH {
+		maxOffset := len(rendered) - bodyH
+		offset = min(max(m.scrollOffset, 0), maxOffset)
+		scrollInd = scrollIndicatorText(m.theme, offset, bodyH, len(rendered))
+		if scrollInd != "" {
+			padW := m.theme.SubheadingBar.GetHorizontalPadding()
+			if lipgloss.Width(diagTitle)+2+lipgloss.Width(scrollInd) > maxW-padW {
+				scrollInd = ""
+			}
 		}
+	}
+
+	headerBar := renderSubheadingBar(m.theme, diagTitle, scrollInd, maxW)
+	top := []string{subBar}
+	top = append(top, splitAllLines([]string{headerBar})...)
+
+	if len(rendered) <= bodyH {
+		out := assembleModalLines(top, rendered, footerLines, maxH)
 		return strings.Join(out, "\n")
 	}
 
-	maxOffset := len(rendered) - bodyH
-	offset := min(max(m.scrollOffset, 0), maxOffset)
 	vp := m.viewport
 	vp.SetWidth(maxW)
 	vp.SetHeight(bodyH)
 	vp.SetContent(strings.Join(rendered, "\n"))
 	vp.SetYOffset(offset)
-	return subBar + "\n" + vp.View() + "\n" + footer
+	bodySlice := strings.Split(vp.View(), "\n")
+	out := assembleModalLines(top, bodySlice, footerLines, maxH)
+	return strings.Join(out, "\n")
 }
 
 func (m UsageModel) buildDiagnosticsLines(maxW int) []string {
@@ -502,17 +533,20 @@ func (m UsageModel) buildDiagnosticsLines(maxW int) []string {
 
 	// 1. Diagnose status (zero-restart)
 	if m.diagRunning {
-		lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate("Diagnose: writing redacted report (no restart)...", maxW)))
+		for _, dl := range wrapStringClean("Diagnose: writing redacted report (no restart)...", maxW) {
+			lines = append(lines, m.theme.StatusInfo.Render(dl))
+		}
 	} else if m.lastDiag != nil {
 		if m.lastDiag.Err != nil {
 			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: "Diagnose failed: " + m.lastDiag.Err.Error()}.Render(m.theme, maxW))
 		} else if m.lastDiag.Path != "" {
-			lines = append(lines, m.theme.StatusOK.Render(tui.Truncate("Diagnose wrote (0600, redacted): "+m.lastDiag.Path, maxW)))
+			for _, dl := range wrapIndentedClean("", "  ", "Diagnose wrote (0600, redacted): "+m.lastDiag.Path, maxW) {
+				lines = append(lines, m.theme.StatusOK.Render(dl))
+			}
 		}
 	}
 
 	// 2. Live effective policy & scrubbed/exposed env inspector (names/status only)
-	lines = append(lines, m.theme.Title.Render(tui.Truncate("Effective Policy & Env Inspector", maxW)))
 	if m.draft != nil && m.draft.Inspect != nil {
 		eff := m.draft.Inspect.Effective
 		sbStatus := "sandbox active"
@@ -520,33 +554,32 @@ func (m UsageModel) buildDiagnosticsLines(maxW int) []string {
 			sbStatus = "sandbox disabled"
 		}
 		harnessName := nonEmptyStr(eff.Harness, nonEmptyStr(m.draft.Baseline.Harness, "unknown"))
-		lines = append(lines, m.theme.Text.Render(tui.Truncate(
-			fmt.Sprintf("  %s | harness=%s | gw=%s | %s | net=%s",
-				nonEmptyStr(eff.Profile, "default"),
-				harnessName,
-				nonEmptyStr(eff.Gateway, "default"),
-				sbStatus,
-				nonEmptyStr(eff.NetworkMode, "outbound"),
-			),
-			maxW,
-		)))
-
-		renderField := func(prefix, val string, valStyle lipgloss.Style) string {
-			if m.theme.NoColor {
-				return valStyle.Render(tui.Truncate(prefix+val, maxW))
-			}
-			return tui.Truncate(m.theme.Title.Render(prefix)+valStyle.Render(val), maxW)
+		summary := fmt.Sprintf("%s | harness=%s | gw=%s | %s | net=%s",
+			nonEmptyStr(eff.Profile, "default"),
+			harnessName,
+			nonEmptyStr(eff.Gateway, "default"),
+			sbStatus,
+			nonEmptyStr(eff.NetworkMode, "outbound"),
+		)
+		for _, sl := range wrapIndentedClean("  ", "    ", summary, maxW) {
+			lines = append(lines, m.theme.Text.Render(sl))
 		}
-		appendWrappedField := func(label, val string) {
+
+		appendWrappedField := func(label, val string, valStyle lipgloss.Style) {
 			prefix := "  " + label
-			for i, wLine := range wrapIndentedLine("  ", label+val, maxW) {
-				if !m.theme.NoColor && i == 0 {
+			wrapped := wrapIndentedClean(prefix, "    ", val, maxW)
+			for i, wLine := range wrapped {
+				if m.theme.NoColor {
+					lines = append(lines, valStyle.Render(wLine))
+					continue
+				}
+				if i == 0 {
 					if rest, ok := strings.CutPrefix(wLine, prefix); ok {
-						lines = append(lines, tui.Truncate(m.theme.Title.Render(prefix)+m.theme.Text.Render(rest), maxW))
+						lines = append(lines, m.theme.Title.Render(prefix)+valStyle.Render(rest))
 						continue
 					}
 				}
-				lines = append(lines, m.theme.Text.Render(wLine))
+				lines = append(lines, valStyle.Render(wLine))
 			}
 		}
 
@@ -554,63 +587,41 @@ func (m UsageModel) buildDiagnosticsLines(maxW int) []string {
 		for _, c := range eff.ActiveCaps {
 			capNames = append(capNames, c.Name)
 		}
-		if maxW >= 60 {
-			appendWrappedField("Caps: ", nonEmptyStr(strings.Join(capNames, ", "), "none"))
-			appendWrappedField("Guards: ", nonEmptyStr(strings.Join(eff.ActiveGuards, ", "), "none"))
-		} else {
-			lines = append(lines, renderField("  Caps: ", nonEmptyStr(strings.Join(capNames, ", "), "none"), m.theme.Text))
-			lines = append(lines, renderField("  Guards: ", nonEmptyStr(strings.Join(eff.ActiveGuards, ", "), "none"), m.theme.Text))
-		}
+		appendWrappedField("Caps: ", nonEmptyStr(strings.Join(capNames, ", "), "none"), m.theme.Text)
+		appendWrappedField("Guards: ", nonEmptyStr(strings.Join(eff.ActiveGuards, ", "), "none"), m.theme.Text)
+
 		denyCount := len(eff.DeniedPaths) + len(m.draft.NeverAllow)
 		if len(eff.ReadablePaths) > 0 || len(eff.WritablePaths) > 0 || denyCount > 0 {
-			lines = append(lines, renderField(
-				"  Paths: ",
+			appendWrappedField(
+				"Paths: ",
 				fmt.Sprintf("%d RO / %d RW / %d deny", len(eff.ReadablePaths), len(eff.WritablePaths), denyCount),
 				m.theme.Muted,
-			))
+			)
 		}
-		if len(m.draft.NeverAllow) > 0 && maxW >= 60 {
+		if len(m.draft.NeverAllow) > 0 {
 			var shortNever []string
 			for _, p := range m.draft.NeverAllow {
 				shortNever = append(shortNever, homepath.Tilde(p, m.draft.HomeDir))
 			}
-			appendWrappedField("Never-Allow Paths: ", strings.Join(shortNever, ", "))
+			appendWrappedField("Never-Allow Paths: ", strings.Join(shortNever, ", "), m.theme.Text)
 		}
+
+		lines = append(lines, splitAllLines([]string{renderSubheadingBar(m.theme, "Runtime Environment", "", maxW)})...)
 
 		exposed := "none"
 		if len(eff.EnvNames) > 0 {
 			exposed = strings.Join(eff.EnvNames, ", ")
 		}
-		appendWrappedField("Exposed Env (names only): ", exposed)
+		appendWrappedField("Exposed Env (names only): ", exposed, m.theme.Text)
 
 		refNames := "none"
 		if len(eff.SecretRefNames) > 0 {
 			refNames = strings.Join(eff.SecretRefNames, ", ") + " (redacted)"
 		}
-		appendWrappedField("SOPS Secret Refs: ", refNames)
+		appendWrappedField("SOPS Secret Refs: ", refNames, m.theme.Text)
 	}
 
 	return lines
-}
-
-func wrapIndentedLine(indent, text string, maxW int) []string {
-	full := indent + text
-	if len([]rune(full)) <= maxW {
-		return []string{full}
-	}
-	if maxW <= len(indent)+20 {
-		wrapped := tui.WrapText(full, maxW)
-		for i := range wrapped {
-			wrapped[i] = tui.Truncate(wrapped[i], maxW)
-		}
-		return wrapped
-	}
-	wrapped := tui.WrapText(text, maxW-len(indent))
-	out := make([]string, 0, len(wrapped))
-	for _, line := range wrapped {
-		out = append(out, tui.Truncate(indent+line, maxW))
-	}
-	return out
 }
 
 func splitRenderedLines(lines []string) []string {

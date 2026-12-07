@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/secrets"
@@ -17,6 +18,7 @@ type providersModel struct {
 	state      *dashboardState
 	theme      tui.Theme
 	list       tui.FilterList
+	scroll     scrollState
 	editing    bool
 	editName   string
 	sheet      tui.PropertySheet
@@ -30,11 +32,14 @@ type providersModel struct {
 func newProvidersModel(state *dashboardState, theme tui.Theme) providersModel {
 	fl := tui.NewFilterList(theme, nil)
 	fl.EmptyText = "(no AI providers configured; press a to add a provider)"
+	ps := tui.NewPropertySheet(theme)
+	ps.Wrap = true
+	ps.UseSubheadingBar = true
 	return providersModel{
 		state:      state,
 		theme:      theme,
 		list:       fl,
-		sheet:      tui.NewPropertySheet(theme),
+		sheet:      ps,
 		zonePrefix: "prov-",
 		width:      76,
 		height:     18,
@@ -483,6 +488,18 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 	}
 
 	if mm, ok := msg.(tea.MouseMsg); ok {
+		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && !m.list.IsFiltering() {
+			_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+			total, _, _, _ := measureBlocks(bodyBlocks)
+			switch mw.Button {
+			case tea.MouseWheelUp:
+				m.scroll.scrollBy(-2, total, visH)
+			case tea.MouseWheelDown:
+				m.scroll.scrollBy(2, total, visH)
+			default:
+			}
+			return m, nil
+		}
 		if !m.list.IsFiltering() {
 			if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
 				if zone.Get(m.zonePrefix + "add").InBounds(mm) {
@@ -503,10 +520,18 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 						return m, nil
 					}
 				}
+				if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.list.FilteredItems()), mm); hit {
+					m.list.SetCursor(idx)
+					_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+					m.scroll.syncCursor(bodyBlocks, visH)
+					return m, nil
+				}
 			}
 		}
 		var cmd tea.Cmd
 		m.list, _, cmd = m.list.Update(mm)
+		_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+		m.scroll.syncCursor(bodyBlocks, visH)
 		return m, cmd
 	}
 
@@ -515,6 +540,8 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 		if m.list.IsFiltering() {
 			var cmd tea.Cmd
 			m.list, _, cmd = m.list.Update(msg)
+			_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+			m.scroll.syncCursor(bodyBlocks, visH)
 			return m, cmd
 		}
 		return m, nil
@@ -566,56 +593,83 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 		case "d", "x", "backspace", "delete":
 			m.removeSelected(activeProfile)
 			return m, nil
+		case "pgup", "ctrl+u":
+			_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+			total, _, _, _ := measureBlocks(bodyBlocks)
+			m.scroll.scrollBy(-max(visH/2, 2), total, visH)
+			return m, nil
+		case "pgdown", "ctrl+d":
+			_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+			total, _, _, _ := measureBlocks(bodyBlocks)
+			m.scroll.scrollBy(max(visH/2, 2), total, visH)
+			return m, nil
 		}
 	}
 
 	var cmd tea.Cmd
 	m.list, _, cmd = m.list.Update(km)
+	_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+	m.scroll.syncCursor(bodyBlocks, visH)
 	return m, cmd
 }
 
-func (m providersModel) View(width, height int, activeProfile string) string {
-	maxW := max(width, 16)
-	var lines []string
+const providersHints = "j/k:move  Space/s:set active  Enter/K:set key  E:edit details  a:+add  d:remove  PgUp/PgDn:scroll  Esc:sidebar"
+const providersEditHints = "j/k:row  ←/→/Space:toggle  Enter:edit  Esc:provider list"
 
-	if m.editing {
-		lines = append(lines, formatSectionHeader(m.theme, fmt.Sprintf("AI Providers & Keys › %s › %s (Esc:back)", activeProfile, m.editName), maxW))
-		if m.errMsg != "" {
-			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW))
-		}
-		sheetH := max(height-len(lines)-2, 4)
-		lines = append(lines, clampBody(m.sheet.View(maxW, sheetH), maxW, sheetH))
-		lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:row  ←/→/Space:toggle  Enter:edit  Esc:provider list", maxW))
-		return strings.Join(lines, "\n")
-	}
+func (m providersModel) layoutParts(activeProfile string, width, height int) (top []bodyBlock, body []bodyBlock, visH int) {
+	maxW := max(width, 16)
+	maxH := max(height, 4)
+
+	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "AI Providers & Keys › "+activeProfile, maxW)})
 
 	addBtn := m.theme.KeyBadge.Render("[+ Add Provider (a)]")
-	if zone.DefaultManager != nil {
-		addBtn = zone.Mark(m.zonePrefix+"add", addBtn)
+	sub := "API endpoints and encrypted vault keys for " + activeProfile + "."
+	if lipgloss.Width(sub)+2+lipgloss.Width(addBtn) <= maxW {
+		if zone.DefaultManager != nil {
+			addBtn = zone.Mark(m.zonePrefix+"add", addBtn)
+		}
+		top = append(top, bodyBlock{lines: []string{joinLR(m.theme.Muted.Render(sub), addBtn, maxW)}})
+	} else {
+		for _, wl := range wrapPathOrText(sub, maxW, maxW) {
+			top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(wl)}})
+		}
+		top = append(top, bodyBlock{lines: []string{tui.Truncate(addBtn, maxW)}, zoneID: m.zonePrefix + "add"})
 	}
-	head := formatSectionHeader(m.theme, "AI Providers & Keys › "+activeProfile, max(maxW-22, 12))
-	lines = append(lines, joinLR(head, addBtn, maxW))
-	lines = append(lines, m.theme.Muted.Render(tui.Truncate("API endpoints and encrypted vault keys for "+activeProfile+".", maxW)))
 
 	if m.errMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	} else if m.infoMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
 
 	if need := m.missingToolForSelected(activeProfile); need != "" {
 		enBtn := m.theme.KeyBadge.Render("[Enable " + need + " (e)]")
-		if zone.DefaultManager != nil {
-			enBtn = zone.Mark(m.zonePrefix+"enable-tool", enBtn)
+		msg := fmt.Sprintf("Selected provider needs the %q tool enabled", need)
+		b := tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: msg}.Render(m.theme, max(maxW-lipgloss.Width(enBtn)-2, 12))
+		bLines := strings.Split(b, "\n")
+		if len(bLines) == 1 && lipgloss.Width(bLines[0])+2+lipgloss.Width(enBtn) <= maxW {
+			if zone.DefaultManager != nil {
+				enBtn = zone.Mark(m.zonePrefix+"enable-tool", enBtn)
+			}
+			top = append(top, bodyBlock{lines: []string{joinLR(bLines[0], enBtn, maxW)}})
+		} else {
+			fullB := tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: msg}.Render(m.theme, maxW)
+			top = append(top, bodyBlock{lines: strings.Split(fullB, "\n")})
+			top = append(top, bodyBlock{lines: []string{tui.Truncate(enBtn, maxW)}, zoneID: m.zonePrefix + "enable-tool"})
 		}
-		warn := tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: fmt.Sprintf("Selected provider needs the %q tool enabled", need)}.Render(m.theme, max(maxW-20, 12))
-		lines = append(lines, joinLR(warn, enBtn, maxW))
 	}
+
+	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Configured Providers", maxW)})
 
 	// Quick action bar for selected provider.
 	if it, ok := m.list.SelectedItem(); ok {
 		setAct := m.theme.KeyBadge.Render("[Set Active (Space)]")
-		setKey := ""
+		if zone.DefaultManager != nil {
+			setAct = zone.Mark(m.zonePrefix+"set-active", setAct)
+		}
+		btns := []string{setAct}
 		cfg := m.state.draftConfig()
 		if cfg != nil {
 			if gw, exists := cfg.Contexts[activeProfile].Gateways[it.ID]; exists && !gw.NoAuth && gw.SwitchSpec() == nil && gw.Store != "" && gw.Key != "" {
@@ -623,28 +677,67 @@ func (m providersModel) View(width, height int, activeProfile string) string {
 				if providerKeyState(m.state, gw) != keyStateMissing {
 					lbl = "[Update Key (Enter)]"
 				}
-				setKey = m.theme.StatusInfo.Render(lbl)
+				setKey := m.theme.StatusInfo.Render(lbl)
 				if zone.DefaultManager != nil {
 					setKey = zone.Mark(m.zonePrefix+"set-key", setKey)
 				}
+				btns = append(btns, setKey)
 			}
 		}
-		if zone.DefaultManager != nil {
-			setAct = zone.Mark(m.zonePrefix+"set-active", setAct)
+		for _, bl := range wrapButtons(btns, "  ", maxW) {
+			body = append(body, bodyBlock{lines: []string{bl}})
 		}
-		bar := setAct
-		if setKey != "" {
-			bar += "  " + setKey
-		}
-		lines = append(lines, tui.Truncate(bar, maxW))
 	}
 
-	listH := max(height-countRenderedLines(lines)-1, 3)
-	fl := m.list
-	fl.SetSize(maxW, listH)
-	lines = append(lines, fl.View())
-	lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:move  Space/s:set active  Enter/K:set key  E:edit details  a:+add  d:remove  Esc:sidebar", maxW))
-	return strings.Join(lines, "\n")
+	cardBlocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, maxW, true)
+	for i, cb := range cardBlocks {
+		body = append(body, cb)
+		if cb.zoneID != "" && i < len(cardBlocks)-1 && maxH >= 14 {
+			body = append(body, bodyBlock{lines: []string{""}})
+		}
+	}
+
+	topH := 0
+	for _, tb := range top {
+		topH += len(tb.lines)
+	}
+	footerH := len(renderKeyHintsWrapped(m.theme, providersHints, maxW))
+	visH = max(maxH-topH-footerH, 3)
+	return top, body, visH
+}
+
+func (m providersModel) View(width, height int, activeProfile string) string {
+	maxW := max(width, 16)
+	maxH := max(height, 4)
+
+	if m.editing {
+		var top []bodyBlock
+		top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, fmt.Sprintf("AI Providers & Keys › %s › %s", activeProfile, m.editName), maxW)})
+		top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(tui.Truncate("Press Esc to return to provider list.", maxW))}})
+		if m.errMsg != "" {
+			b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
+			top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
+		}
+		footerLines := renderKeyHintsWrapped(m.theme, providersEditHints, maxW)
+		topH := 0
+		for _, tb := range top {
+			topH += len(tb.lines)
+		}
+		sheetH := max(maxH-topH-len(footerLines), 4)
+		var out []string
+		for _, tb := range top {
+			out = append(out, tb.lines...)
+		}
+		out = append(out, strings.Split(m.sheet.View(maxW, sheetH), "\n")...)
+		out = append(out, footerLines...)
+		if len(out) > maxH {
+			out = out[:maxH]
+		}
+		return strings.Join(out, "\n")
+	}
+
+	top, body, _ := m.layoutParts(activeProfile, maxW, maxH)
+	return renderScrollableFrame(top, body, providersHints, m.scroll, maxW, maxH, m.theme)
 }
 
 func gatewayPresetOptions() []string {

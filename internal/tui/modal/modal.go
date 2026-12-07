@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -227,6 +228,8 @@ func NewModel(req Request) Model {
 		{ID: "sessions", Label: "Sessions", Shortcut: "4"},
 	}
 
+	dv := tui.NewDiffView(theme, nil)
+	dv.Wrap = true
 	m := Model{
 		req:           req,
 		theme:         theme,
@@ -243,7 +246,7 @@ func NewModel(req Request) Model {
 		applyState:    &applySessionState{},
 		ykModal:       yubikey.NewModal(theme, "Unlocking Secrets", yubikey.DefaultTouchWaitMsg),
 		configUpdated: req.ConfigUpdated,
-		diffView:      tui.NewDiffView(theme, nil),
+		diffView:      dv,
 		result:        Result{Outcome: OutcomeClose},
 		zonePrefix:    fmt.Sprintf("modal-%d-", atomic.AddUint64(&modalZoneSeq, 1)),
 	}
@@ -322,6 +325,16 @@ func (m *Model) SetConfigUpdated(updated bool) {
 // ApplyZoneID returns the bubblezone ID used for the clickable footer apply badge.
 func (m Model) ApplyZoneID() string {
 	return m.zonePrefix + "modal-apply"
+}
+
+// SettingsZoneID returns the bubblezone ID used for the HeadingBar Full Settings badge.
+func (m Model) SettingsZoneID() string {
+	return m.zonePrefix + "modal-settings"
+}
+
+// NavZoneID returns the bubblezone ID for top navigation item idx (0..3).
+func (m Model) NavZoneID(idx int) string {
+	return m.zonePrefix + "nav-" + strconv.Itoa(idx)
 }
 
 // EPERMTabZoneID returns the bubblezone ID for the EPERM banner [Tab] action badge.
@@ -492,6 +505,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.enterConfirmation()
 					return m, nil
 				}
+				if zone.Get(m.SettingsZoneID()).InBounds(mc) {
+					return m.triggerOpenSettings()
+				}
 				if m.hasActionableEPERM() {
 					if zone.Get(m.EPERMTabZoneID()).InBounds(mc) {
 						m.quickStageEPERMTab()
@@ -505,9 +521,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, m.startCreateCapFromEPERM()
 					}
 				}
-			}
-			if idx, clicked := m.tabBar.HandleMouse(msg); clicked {
-				return m, m.selectTab(idx)
+				if idx, clicked := m.handleNavMouse(mc); clicked {
+					return m, m.selectTab(idx)
+				}
 			}
 		}
 		return m.forwardToActiveTab(msg)
@@ -571,12 +587,13 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 
 	case "O":
-		if m.req.Deps.OpenDashboard != nil {
-			m.result = Result{Outcome: OutcomeOpenDashboard}
-			return m, tea.Quit
+		return m.triggerOpenSettings()
+
+	case "o":
+		if m.tabBar.ActiveIndex() == 2 && m.usage.SubMode() == UsageSubUsage && m.usage.IsSessionsView() {
+			return m.forwardToActiveTab(km)
 		}
-		m.infoMsg = "Standalone dashboard unavailable in modal (run: aide config)"
-		return m, nil
+		return m.triggerOpenSettings()
 
 	case "tab":
 		if m.quickStageEPERMTab() {
@@ -864,12 +881,22 @@ func (m *Model) cancelApplyAndDrain() {
 	}
 }
 
+func (m Model) triggerOpenSettings() (tea.Model, tea.Cmd) {
+	if m.req.Deps.OpenDashboard != nil {
+		m.result = Result{Outcome: OutcomeOpenDashboard}
+		return m, tea.Quit
+	}
+	m.infoMsg = "Standalone dashboard unavailable in modal (run: aide config)"
+	return m, nil
+}
+
 func (m *Model) enterConfirmation() {
 	m.confirming = true
 	m.applying = false
 	m.confirmErr = ""
 	m.infoMsg = ""
 	m.resumePrev = BuildResumePreviewWithDefault(m.draft.Baseline, m.draft.ChangeSetPtr(), m.draft.DefaultTransferMode())
+	m.diffView.Wrap = true
 	m.diffView.SetLines(m.buildConfirmDiff())
 	m.syncSubSizes()
 }
@@ -1029,14 +1056,19 @@ func (m Model) boxGeometry() (outerW, outerH, innerW, innerH int) {
 
 func (m *Model) syncSubSizes() {
 	_, _, innerW, innerH := m.boxGeometry()
-	tabBodyH := max(innerH-2, 1) // reserve header + footer
+	reserve := 3
+	if innerH >= 16 {
+		reserve = 4
+	}
+	tabBodyH := max(innerH-reserve, 1) // reserve HeadingBar + NavRail + divider/footer
 	wsMsg := tea.WindowSizeMsg{Width: innerW, Height: tabBodyH}
 	m.perm, _ = m.perm.Update(wsMsg)
 	m.rt, _ = m.rt.Update(wsMsg)
 	m.usage, _ = m.usage.Update(wsMsg)
 	m.sessions, _ = m.sessions.Update(wsMsg)
 
-	diffH := max(innerH-5, 2)
+	diffH := max(innerH-6, 2)
+	m.diffView.Wrap = true
 	m.diffView.SetSize(innerW, diffH)
 	m.ykModal.SetSize(innerW, max(innerH/2, 6))
 }
@@ -1057,12 +1089,15 @@ func (m Model) View() tea.View {
 	// Ensure every inner line fits innerW and total inner rows == innerH so
 	// switching tabs or sections never changes the modal's width or height.
 	if len(boxLines) > innerH {
-		boxLines = clampBoxLines(boxLines, innerH)
-	} else if len(boxLines) < innerH {
-		boxLines = padBoxLines(boxLines, innerH)
+		boxLines = boxLines[:innerH]
+	}
+	for len(boxLines) < innerH {
+		boxLines = append(boxLines, "")
 	}
 	for i := range boxLines {
-		boxLines[i] = tui.Truncate(boxLines[i], innerW)
+		if lipgloss.Width(boxLines[i]) > innerW {
+			boxLines[i] = tui.Truncate(boxLines[i], innerW)
+		}
 	}
 
 	content := strings.Join(boxLines, "\n")
@@ -1090,7 +1125,9 @@ func (m Model) View() tea.View {
 		cardLines = cardLines[:h]
 	}
 	for i := range cardLines {
-		cardLines[i] = tui.Truncate(cardLines[i], w)
+		if lipgloss.Width(cardLines[i]) > w {
+			cardLines[i] = tui.Truncate(cardLines[i], w)
+		}
 	}
 	card = strings.Join(cardLines, "\n")
 
@@ -1105,9 +1142,278 @@ func (m Model) View() tea.View {
 	return v
 }
 
+func (m Model) renderHeading(innerW int) []string {
+	profile := "default"
+	agent := "agent"
+	if m.draft != nil {
+		profile = nonEmptyStr(m.draft.Baseline.Profile, "default")
+		agent = nonEmptyStr(m.draft.EffectiveHarness(), "agent")
+	}
+	left := fmt.Sprintf("aide · %s (%s)", profile, agent)
+	right := "[O] Full Settings"
+	bar := renderHeadingBar(m.theme, left, right, m.SettingsZoneID(), innerW)
+	return strings.Split(bar, "\n")
+}
+
+func (m Model) handleNavMouse(mc tea.MouseClickMsg) (int, bool) {
+	if mc.Button != tea.MouseLeft || zone.DefaultManager == nil || m.zonePrefix == "" {
+		return -1, false
+	}
+	for i := range 4 {
+		if zone.Get(m.NavZoneID(i)).InBounds(mc) {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+func (m Model) navTabCounts() (permStaged, rtStaged, untrusted int, epermAlert bool) {
+	epermAlert = m.hasActionableEPERM()
+	if m.draft != nil {
+		cs := m.draft.ChangeSet
+		permStaged = len(cs.WithCaps) + len(cs.WithoutCaps) + len(cs.Variants) +
+			len(cs.ExtraReadable) + len(cs.ExtraWritable) + len(cs.ExtraDenied) +
+			len(cs.Unguard) + len(cs.Reguard) + len(cs.AllowPorts)
+		if cs.NetworkMode != "" || cs.UnrestrictedNetwork != nil {
+			permStaged++
+		}
+		if cs.Scope != "" && cs.Scope != session.ScopeSession {
+			permStaged++
+		}
+		rtStaged = len(cs.SessionEnv) + len(cs.UnsetSessionEnv) +
+			len(cs.SessionSecretRefs) + len(cs.UnsetSecretRefs) +
+			len(m.draft.TrustApprovals)
+		if cs.AutoApprove != nil {
+			rtStaged++
+		}
+		if cs.Gateway != "" {
+			rtStaged++
+		}
+		if cs.Harness != "" {
+			rtStaged++
+		}
+		for _, rev := range m.rt.trustReviews {
+			if rev.Status != "trusted" {
+				if _, approved := m.draft.TrustApprovals[rev.Path]; !approved {
+					untrusted++
+				}
+			}
+		}
+	}
+	return permStaged, rtStaged, untrusted, epermAlert
+}
+
+func (m Model) renderNavRail(innerW int) []string {
+	maxW := max(innerW, 1)
+	activeIdx := m.tabBar.ActiveIndex()
+	permStaged, rtStaged, untrusted, epermAlert := m.navTabCounts()
+
+	type navEntry struct {
+		label string
+		badge string
+		alert bool
+	}
+	entries := []navEntry{
+		{label: "1 Tools & Folders"},
+		{label: "2 Agent & Provider"},
+		{label: "3 Usage"},
+		{label: "4 Sessions"},
+	}
+
+	formatStatusBadge := func(alertCount, stagedCount int) (string, bool) {
+		switch {
+		case alertCount > 0 && stagedCount > 0:
+			if m.theme.NoColor {
+				return fmt.Sprintf("!%d *%d", alertCount, stagedCount), true
+			}
+			return fmt.Sprintf("!%d ●%d", alertCount, stagedCount), true
+		case alertCount > 0:
+			return fmt.Sprintf("!%d", alertCount), true
+		case stagedCount > 0:
+			if m.theme.NoColor {
+				return fmt.Sprintf("*%d", stagedCount), false
+			}
+			return fmt.Sprintf("●%d", stagedCount), false
+		default:
+			return "", false
+		}
+	}
+
+	permAlert := 0
+	if epermAlert {
+		permAlert = 1
+	}
+	entries[0].badge, entries[0].alert = formatStatusBadge(permAlert, permStaged)
+	entries[1].badge, entries[1].alert = formatStatusBadge(untrusted, rtStaged)
+
+	if n := len(m.sessions.entries); n > 0 {
+		entries[3].badge = fmt.Sprintf("(%d)", n)
+	}
+
+	renderItem := func(idx int, ent navEntry) (rendered string, width int) {
+		active := idx == activeIdx
+		badgePart := ""
+		badgePlain := ""
+		if ent.badge != "" {
+			badgePlain = " " + ent.badge
+			switch {
+			case m.theme.NoColor:
+				badgePart = badgePlain
+			case ent.alert || strings.Contains(ent.badge, "●"):
+				badgePart = " " + m.theme.StatusWarn.Render(ent.badge)
+			default:
+				badgePart = " " + m.theme.StatusInfo.Render(ent.badge)
+			}
+		}
+
+		if m.theme.NoColor {
+			var plain string
+			if active {
+				plain = "[▸ " + ent.label + badgePlain + "]"
+				rendered = m.theme.Title.Render(plain)
+			} else {
+				plain = ent.label + badgePlain
+				rendered = m.theme.Muted.Render(plain)
+			}
+			if zone.DefaultManager != nil && m.zonePrefix != "" && maxW >= 24 {
+				rendered = zone.Mark(m.NavZoneID(idx), rendered)
+			}
+			return rendered, lipgloss.Width(plain)
+		}
+
+		var plainW int
+		if active {
+			lead := m.theme.Cursor.Render("▸ ")
+			lbl := m.theme.Title.Underline(true).Render(ent.label)
+			rendered = lead + lbl + badgePart
+			plainW = lipgloss.Width("▸ " + ent.label + badgePlain)
+		} else {
+			rendered = m.theme.Muted.Render(ent.label) + badgePart
+			plainW = lipgloss.Width(ent.label + badgePlain)
+		}
+		if zone.DefaultManager != nil && m.zonePrefix != "" && maxW >= 24 {
+			rendered = zone.Mark(m.NavZoneID(idx), rendered)
+		}
+		return rendered, plainW
+	}
+
+	// Pick separator & optional compact inactive labels to stay on 1 sleek line down to ~52 cols.
+	type renderedItem struct {
+		styled string
+		width  int
+		entry  navEntry
+	}
+	buildItems := func(shortInactive, tightInactive bool) ([]renderedItem, int) {
+		shortLabel := func(idx int, full string) string {
+			if idx == activeIdx || (!shortInactive && !tightInactive) {
+				return full
+			}
+			switch idx {
+			case 0:
+				return "1 Tools"
+			case 1:
+				return "2 Agent"
+			case 2:
+				if tightInactive {
+					return "3 Use"
+				}
+				return full
+			case 3:
+				if tightInactive {
+					return "4 Sess"
+				}
+				return full
+			default:
+				return full
+			}
+		}
+		built := make([]renderedItem, len(entries))
+		totalCompact := 0
+		for i, ent := range entries {
+			mod := ent
+			mod.label = shortLabel(i, ent.label)
+			st, w := renderItem(i, mod)
+			built[i] = renderedItem{styled: st, width: w, entry: mod}
+			totalCompact += w
+			if i > 0 {
+				totalCompact += 3 // " · "
+			}
+		}
+		return built, totalCompact
+	}
+
+	items, totalCompact := buildItems(false, false)
+	totalWide := totalCompact + (len(entries)-1)*2 // "  ·  " vs " · "
+	sepText := "  ·  "
+	sepW := 5
+	if totalWide > maxW {
+		sepText = " · "
+		sepW = 3
+		if totalCompact > maxW && maxW >= 46 {
+			if compactItems, compactW := buildItems(true, false); compactW <= maxW {
+				items = compactItems
+			} else if tightItems, tightW := buildItems(true, true); tightW <= maxW {
+				items = tightItems
+			}
+		}
+	}
+	sepStyled := m.theme.Muted.Render(sepText)
+
+	var lines []string
+	curLine := ""
+	curW := 0
+	flush := func() {
+		if curLine != "" {
+			lines = append(lines, curLine)
+			curLine = ""
+			curW = 0
+		}
+	}
+
+	for i, it := range items {
+		if it.width > maxW {
+			flush()
+			prefix := ""
+			if i == activeIdx {
+				prefix = "▸ "
+			}
+			raw := prefix + it.entry.label
+			if it.entry.badge != "" {
+				raw += " " + it.entry.badge
+			}
+			for _, wl := range wrapStringClean(raw, maxW) {
+				if i == activeIdx {
+					lines = append(lines, m.theme.Cursor.Render(wl))
+				} else {
+					lines = append(lines, m.theme.Muted.Render(wl))
+				}
+			}
+			continue
+		}
+		switch {
+		case curW == 0:
+			curLine = it.styled
+			curW = it.width
+		case curW+sepW+it.width <= maxW:
+			curLine += sepStyled + it.styled
+			curW += sepW + it.width
+		default:
+			flush()
+			curLine = it.styled
+			curW = it.width
+		}
+	}
+	flush()
+	if len(lines) == 0 {
+		return []string{""}
+	}
+	return lines
+}
+
 func (m Model) buildTabLines(innerW, innerH int) []string {
-	header := m.tabBar.View(innerW)
-	footer := m.renderFooter(innerW)
+	headingLines := m.renderHeading(innerW)
+	railLines := m.renderNavRail(innerW)
+	footerLines := m.renderFooterLines(innerW)
 
 	homeDir := ""
 	if m.draft != nil {
@@ -1128,20 +1434,50 @@ func (m Model) buildTabLines(innerW, innerH int) []string {
 		bannerLines = append(bannerLines, strings.Split(banner, "\n")...)
 	}
 
-	var infoLine string
+	var infoLines []string
 	if m.infoMsg != "" && innerH >= 6 {
-		infoLine = m.theme.StatusInfo.Render(tui.Truncate(m.infoMsg, innerW))
+		for _, wl := range wrapStringClean(tui.SanitizeText(m.infoMsg), innerW) {
+			infoLines = append(infoLines, m.theme.StatusInfo.Render(wl))
+		}
 	}
 
+	topLines := make([]string, 0, len(headingLines)+len(railLines)+len(bannerLines))
+	topLines = append(topLines, headingLines...)
+	topLines = append(topLines, railLines...)
+	topLines = append(topLines, bannerLines...)
+
 	hasFooterDiv := innerH >= 16
-	reserved := 2 + len(bannerLines) // header + footer + banner
+	var bottomLines []string
+	bottomLines = append(bottomLines, infoLines...)
 	if hasFooterDiv {
-		reserved++
+		bottomLines = append(bottomLines, tui.RenderDivider(m.theme, innerW))
 	}
-	if infoLine != "" {
-		reserved++
+	bottomLines = append(bottomLines, footerLines...)
+
+	bodyH := max(innerH-len(topLines)-len(bottomLines), 1)
+	if m.activeTabIsCapturing() && bodyH < 5 && len(bannerLines) > 1 {
+		// On tight modal heights while an inline input prompt is active (3-4 lines),
+		// collapse multi-line banners to a compact warning so form fields stay visible.
+		var compactBanner []string
+		if m.configUpdated {
+			compactBanner = append(compactBanner, m.theme.StatusWarn.Render("! Config updated — restart to apply"))
+		}
+		if compactEPERM := m.eperm.RenderCompactWarning(m.theme, innerW, homeDir); compactEPERM != "" {
+			compactBanner = append(compactBanner, strings.Split(compactEPERM, "\n")...)
+		}
+		if len(compactBanner) > 0 && len(compactBanner) < len(bannerLines) {
+			topLines = make([]string, 0, len(headingLines)+len(railLines)+len(compactBanner))
+			topLines = append(topLines, headingLines...)
+			topLines = append(topLines, railLines...)
+			topLines = append(topLines, compactBanner...)
+			bodyH = max(innerH-len(topLines)-len(bottomLines), 1)
+		}
 	}
-	bodyH := max(innerH-reserved, 1)
+	if len(topLines)+len(bottomLines) >= innerH && len(infoLines) > 0 {
+		// Reclaim info lines first on ultra-cramped heights so footer stays visible.
+		bottomLines = bottomLines[len(infoLines):]
+		bodyH = max(innerH-len(topLines)-len(bottomLines), 1)
+	}
 
 	var body string
 	switch m.tabBar.ActiveIndex() {
@@ -1156,40 +1492,39 @@ func (m Model) buildTabLines(innerW, innerH int) []string {
 	default:
 	}
 
-	lines := []string{header}
-	lines = append(lines, bannerLines...)
 	var bodyLines []string
 	if body != "" {
 		bodyLines = strings.Split(body, "\n")
-		if len(bodyLines) > bodyH {
-			bodyLines = bodyLines[:bodyH]
-		}
 	}
-	for len(bodyLines) < bodyH {
-		bodyLines = append(bodyLines, "")
-	}
-	lines = append(lines, bodyLines...)
-	if infoLine != "" {
-		lines = append(lines, infoLine)
-	}
-	if hasFooterDiv {
-		lines = append(lines, tui.RenderDivider(m.theme, innerW))
-	}
-	lines = append(lines, footer)
-	return lines
+	return assembleModalLines(topLines, bodyLines, bottomLines, innerH)
 }
 
 func (m Model) buildConfirmLines(innerW, innerH int) []string {
-	header := m.theme.Header.Render(tui.Truncate("Confirm Restart & Apply Changes", innerW))
-	scopeLine := m.theme.StatusInfo.Render(tui.Truncate("Apply scope: "+confirmScopeLabel(m.draft.EffectiveScope()), innerW))
-	var footer string
+	diff := m.buildConfirmDiff()
+	rightBadge := ""
+	if len(diff) > 0 {
+		rightBadge = fmt.Sprintf("%d staged", len(diff))
+	}
+	headingLines := strings.Split(renderHeadingBar(m.theme, "Confirm Restart & Apply Changes", rightBadge, "", innerW), "\n")
+
+	var scopeLines []string
+	scopeStr := "Apply scope: " + confirmScopeLabel(m.draft.EffectiveScope())
+	for _, wl := range wrapStringClean(scopeStr, innerW) {
+		scopeLines = append(scopeLines, m.theme.StatusInfo.Render(wl))
+	}
+
+	var footerLines []string
 	switch {
 	case m.applying && m.ykVisible:
-		footer = m.theme.KeyBadge.Render(tui.Truncate("Validating with hardware key...", innerW))
+		for _, wl := range wrapStringClean("Validating with hardware key...", innerW) {
+			footerLines = append(footerLines, m.theme.KeyBadge.Render(wl))
+		}
 	case m.applying:
-		footer = m.theme.KeyBadge.Render(tui.Truncate("Validating policy & config before restart...", innerW))
+		for _, wl := range wrapStringClean("Validating policy & config before restart...", innerW) {
+			footerLines = append(footerLines, m.theme.KeyBadge.Render(wl))
+		}
 	default:
-		footer = tui.RenderKeyHints(m.theme, "y/Enter:confirm  s:scope  n/Esc:back  j/k:scroll", innerW)
+		footerLines = renderWrappedKeyHints(m.theme, "y/Enter:confirm  s:scope  n/Esc:back  j/k:scroll", innerW)
 	}
 
 	var warnLines []string
@@ -1213,8 +1548,8 @@ func (m Model) buildConfirmLines(innerW, innerH int) []string {
 	var cmdLines []string
 	if m.resumePrev.Command != "" {
 		cmdStr := "Resume: " + m.resumePrev.Command
-		for _, wl := range tui.WrapText(cmdStr, innerW) {
-			cmdLines = append(cmdLines, m.theme.StatusInfo.Render(tui.Truncate(wl, innerW)))
+		for _, wl := range wrapIndentedClean("", "  ", cmdStr, innerW) {
+			cmdLines = append(cmdLines, m.theme.StatusInfo.Render(wl))
 		}
 	}
 
@@ -1236,139 +1571,173 @@ func (m Model) buildConfirmLines(innerW, innerH int) []string {
 		ykLines = append(ykLines, m.ykModal.ViewLines(innerW, max(innerH/2, 4))...)
 	}
 
-	hasTopDiv := innerH >= 10
-	reserved := 3 + len(warnLines) + len(cmdLines) + len(errLines) + len(ykLines)
-	if hasTopDiv {
-		reserved++
+	topLines := make([]string, 0, len(headingLines)+len(scopeLines)+len(warnLines)+2)
+	topLines = append(topLines, headingLines...)
+	topLines = append(topLines, scopeLines...)
+	if innerH >= 12 {
+		topLines = append(topLines, strings.Split(renderSubheadingBar(m.theme, "Staged Changes", "", innerW), "\n")...)
+	} else if innerH >= 10 {
+		topLines = append(topLines, tui.RenderDivider(m.theme, innerW))
 	}
-	diffH := max(innerH-reserved, 0)
+	topLines = append(topLines, warnLines...)
+
+	bottomLines := make([]string, 0, len(cmdLines)+len(errLines)+len(ykLines)+len(footerLines)+1)
+	bottomLines = append(bottomLines, cmdLines...)
+	bottomLines = append(bottomLines, errLines...)
+	bottomLines = append(bottomLines, ykLines...)
+	if innerH >= 16 {
+		bottomLines = append(bottomLines, tui.RenderDivider(m.theme, innerW))
+	}
+	bottomLines = append(bottomLines, footerLines...)
+
+	diffH := max(innerH-len(topLines)-len(bottomLines), 0)
 	var diffLines []string
 	if diffH > 0 {
 		dv := m.diffView
+		dv.Wrap = true
 		dv.SetSize(innerW, diffH)
 		diffLines = strings.Split(dv.View(), "\n")
-		if len(diffLines) > diffH {
-			diffLines = diffLines[:diffH]
-		}
-		for len(diffLines) < diffH {
-			diffLines = append(diffLines, "")
-		}
 	}
 
-	lines := []string{header, scopeLine}
-	if hasTopDiv {
-		lines = append(lines, tui.RenderDivider(m.theme, innerW))
-	}
-	lines = append(lines, warnLines...)
-	lines = append(lines, diffLines...)
-	lines = append(lines, cmdLines...)
-	lines = append(lines, errLines...)
-	lines = append(lines, ykLines...)
-	lines = append(lines, footer)
-	return lines
+	return assembleModalLines(topLines, diffLines, bottomLines, innerH)
 }
 
-func (m Model) renderFooter(innerW int) string {
+func (m Model) renderFooterLines(innerW int) []string {
+	maxW := max(innerW, 1)
 	stagedCount := m.draft.ChangeCount()
 	stagedLabel := fmt.Sprintf("%d staged", stagedCount)
 	markApply := func(label string) string {
 		rendered := m.theme.KeyBadge.Render(label)
-		if zone.DefaultManager != nil {
+		if zone.DefaultManager != nil && maxW >= 24 {
 			return zone.Mark(m.ApplyZoneID(), rendered)
 		}
 		return rendered
 	}
 
-	if stagedCount > 0 {
-		stagedStyled := m.theme.StatusWarn.Render(stagedLabel)
-		candidates := []string{
-			stagedStyled + "  " + markApply("[ Enter/A: Apply & Restart ]") + "  " + tui.RenderKeyHints(m.theme, "1-4:tab  O:settings  Esc:close", innerW),
-			stagedStyled + "  " + markApply("[ Enter/A: Apply ]") + "  " + tui.RenderKeyHints(m.theme, "Esc:close", innerW),
-			stagedStyled + " " + markApply("[Apply]") + " " + tui.RenderKeyHints(m.theme, "Esc", innerW),
+	type footerSeg struct {
+		styled string
+		plain  string
+		isRaw  bool
+		width  int
+	}
+	packSegs := func(segs []footerSeg) []string {
+		var out []string
+		var line []footerSeg
+		curW := 0
+		flush := func() {
+			if len(line) == 0 {
+				return
+			}
+			if !m.theme.NoColor {
+				parts := make([]string, len(line))
+				for i, s := range line {
+					parts[i] = s.styled
+				}
+				out = append(out, strings.Join(parts, "  "))
+			} else {
+				var b strings.Builder
+				var mutedRun []string
+				flushMuted := func() {
+					if len(mutedRun) > 0 {
+						b.WriteString(m.theme.Muted.Render(strings.Join(mutedRun, "  ")))
+						mutedRun = nil
+					}
+				}
+				for i, s := range line {
+					if !s.isRaw {
+						if b.Len() > 0 && len(mutedRun) == 0 {
+							b.WriteString("  ")
+						}
+						mutedRun = append(mutedRun, s.plain)
+					} else {
+						if len(mutedRun) > 0 {
+							flushMuted()
+							b.WriteString("  ")
+						} else if i > 0 {
+							b.WriteString("  ")
+						}
+						b.WriteString(s.styled)
+					}
+				}
+				flushMuted()
+				out = append(out, b.String())
+			}
+			line = nil
+			curW = 0
 		}
-		for _, cand := range candidates {
-			if lipgloss.Width(cand) <= innerW {
-				return cand
+		for _, s := range segs {
+			switch {
+			case curW == 0:
+				line = append(line, s)
+				curW = s.width
+			case curW+2+s.width <= maxW:
+				line = append(line, s)
+				curW += 2 + s.width
+			default:
+				flush()
+				line = append(line, s)
+				curW = s.width
 			}
 		}
-		compact := stagedLabel + " " + m.theme.KeyBadge.Render("[Apply]")
-		if lipgloss.Width(compact) <= innerW {
-			return stagedLabel + " " + markApply("[Apply]")
+		flush()
+		return out
+	}
+
+	buildHintSegs := func(raw string) []footerSeg {
+		tokens := strings.Split(raw, "  ")
+		segs := make([]footerSeg, 0, len(tokens))
+		for _, tok := range tokens {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			var styled string
+			if m.theme.NoColor {
+				styled = m.theme.Muted.Render(tok)
+			} else if k, v, ok := strings.Cut(tok, ":"); ok && k != "" {
+				styled = m.theme.KeyBadge.Render(k) + m.theme.KeyDesc.Render(":"+v)
+			} else {
+				styled = m.theme.KeyDesc.Render(tok)
+			}
+			segs = append(segs, footerSeg{styled: styled, plain: tok, width: lipgloss.Width(tok)})
 		}
-		return tui.Truncate(compact, innerW)
+		return segs
+	}
+
+	if stagedCount > 0 {
+		stagedStyled := m.theme.StatusWarn.Render(stagedLabel)
+		applyText := "[ Enter/A: Apply & Restart ]"
+		if lipgloss.Width(applyText) > maxW {
+			applyText = "[ Apply ]"
+		}
+		segs := []footerSeg{
+			{styled: stagedStyled, plain: stagedLabel, isRaw: true, width: lipgloss.Width(stagedLabel)},
+			{styled: markApply(applyText), plain: applyText, isRaw: true, width: lipgloss.Width(applyText)},
+		}
+		segs = append(segs, buildHintSegs("1-4:tabs  O:settings  Esc:close")...)
+		return packSegs(segs)
 	}
 
 	if m.configUpdated {
 		stagedStyled := m.theme.Muted.Render(stagedLabel)
-		candidates := []string{
-			stagedStyled + "  " + markApply("[ A: Restart ]") + "  " + tui.RenderKeyHints(m.theme, "1-4:tab  O:settings  Esc:close", innerW),
-			stagedStyled + "  " + markApply("[ A: Restart ]") + "  " + tui.RenderKeyHints(m.theme, "Esc:close", innerW),
-			stagedStyled + " " + markApply("[Restart]") + " " + tui.RenderKeyHints(m.theme, "Esc", innerW),
+		restartText := "[ A: Restart ]"
+		if lipgloss.Width(restartText) > maxW {
+			restartText = "[Restart]"
 		}
-		for _, cand := range candidates {
-			if lipgloss.Width(cand) <= innerW {
-				return cand
-			}
+		segs := []footerSeg{
+			{styled: stagedStyled, plain: stagedLabel, width: lipgloss.Width(stagedLabel)},
+			{styled: markApply(restartText), plain: restartText, isRaw: true, width: lipgloss.Width(restartText)},
 		}
-		compact := stagedLabel + " " + m.theme.KeyBadge.Render("[Restart]")
-		if lipgloss.Width(compact) <= innerW {
-			return stagedLabel + " " + markApply("[Restart]")
-		}
-		return tui.Truncate(compact, innerW)
-	}
-
-	var hints string
-	switch {
-	case innerW >= 72:
-		hints = "Enter:select  Tab:quick/next  1-4:tabs  O:settings  Esc:close"
-	case innerW >= 50:
-		hints = "Enter:sel 1-4:tab O:settings Esc:close"
-	default:
-		hints = "Ret:sel Esc:exit"
+		segs = append(segs, buildHintSegs("1-4:tabs  O:settings  Esc:close")...)
+		return packSegs(segs)
 	}
 
 	stagedStyled := m.theme.Muted.Render(stagedLabel)
-	availW := max(innerW-lipgloss.Width(stagedLabel)-2, 1)
-	full := stagedStyled + "  " + tui.RenderKeyHints(m.theme, hints, availW)
-	if lipgloss.Width(full) <= innerW {
-		return full
+	segs := []footerSeg{
+		{styled: stagedStyled, plain: stagedLabel, width: lipgloss.Width(stagedLabel)},
 	}
-	return tui.Truncate(stagedLabel+" "+hints, innerW)
-}
-
-func clampBoxLines(lines []string, maxRows int) []string {
-	if maxRows <= 0 {
-		return nil
-	}
-	if len(lines) <= maxRows {
-		return lines
-	}
-	if maxRows == 1 {
-		return []string{lines[len(lines)-1]}
-	}
-	if maxRows == 2 {
-		return []string{lines[0], lines[len(lines)-1]}
-	}
-	out := make([]string, 0, maxRows)
-	out = append(out, lines[:maxRows-1]...)
-	out = append(out, lines[len(lines)-1])
-	return out
-}
-
-func padBoxLines(lines []string, targetRows int) []string {
-	if targetRows <= 0 || len(lines) >= targetRows {
-		return lines
-	}
-	if len(lines) == 0 {
-		return make([]string, targetRows)
-	}
-	out := make([]string, 0, targetRows)
-	out = append(out, lines[:len(lines)-1]...)
-	for len(out) < targetRows-1 {
-		out = append(out, "")
-	}
-	out = append(out, lines[len(lines)-1])
-	return out
+	segs = append(segs, buildHintSegs("Enter:select  Tab:quick/next  1-4:tabs  O:settings  Esc:close")...)
+	return packSegs(segs)
 }
 
 func compositeBackdrop(plainBackdrop, card string, width, height int, theme tui.Theme) string {

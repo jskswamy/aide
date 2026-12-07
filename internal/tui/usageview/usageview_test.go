@@ -1562,3 +1562,52 @@ func TestRenderScopePillsNarrowNoUnclosedZoneMarkers(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageViewHideHeaderAndSparklineWrap(t *testing.T) {
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.Local)
+	rep := sampleReport(now)
+	rep.Days = append(rep.Days, usage.PeriodEntry{
+		Period:       now.Format("2006-01-02"),
+		TotalCostUSD: 205.90,
+		TotalTokens:  4_000_000,
+	})
+	noColor := true
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	m := New(Config{
+		Mode:                 ModeEmbedded,
+		Theme:                th,
+		HideHeader:           true,
+		SubTabBracketsOnly:   true,
+		DisableProfileSwitch: true,
+		InitialScope:         usage.Scope{Kind: usage.ScopeProfile, Profile: "default"},
+		ProfileList:          []string{"default"},
+		Now:                  func() time.Time { return now },
+		LoadUsage: func(_ context.Context, sc usage.Scope, _ bool) usage.CacheResult {
+			return usage.CacheResult{
+				State: usage.CacheFresh,
+				Snapshot: &usage.CachedSnapshot{
+					SchemaVersion: usage.CacheSchemaVersion,
+					Scope:         sc,
+					UpdatedAt:     now.Add(-3 * time.Minute),
+					Report:        rep,
+				},
+			}
+		},
+	})
+	m.SetSize(52, 24)
+	if cmd := m.SetActive(true); cmd != nil {
+		m, _ = m.Update(cmd())
+	}
+
+	view := zone.Scan(m.View(52, 24))
+	if strings.Contains(view, "Usage & Spend") {
+		t.Fatalf("HideHeader=true should suppress 'Usage & Spend':\n%s", view)
+	}
+	if !strings.Contains(view, "Updated @") {
+		t.Fatalf("HideHeader=true should preserve freshness status:\n%s", view)
+	}
+	if !strings.Contains(view, "peak $") || !strings.Contains(view, "avg $") || strings.Contains(view, "peak $205.90 (12-02) ·...") {
+		t.Fatalf("expected wrapped 14d Spend peak/avg summary without truncation:\n%s", view)
+	}
+}

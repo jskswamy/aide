@@ -476,3 +476,34 @@ func TestPropertySheetViewScrollAndWidthClamping(t *testing.T) {
 		t.Fatalf("scrolled 40x12 view has %d lines, want <= 12", len(lines))
 	}
 }
+
+func TestPropertySheetWrapAndSubheadingBar(t *testing.T) {
+	t.Parallel()
+	noColor := false
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+	ps := tui.NewPropertySheet(th)
+	ps.Wrap = true
+	ps.UseSubheadingBar = true
+	ps.SetRows([]tui.PropertyRow{
+		{ID: "h1", Kind: tui.RowSubheader, Label: "Built-In Protections"},
+		{ID: "p1", Kind: tui.RowPath, Label: "Settings Path", Value: "/Users/alice/source/github.com/acme/very-long-workspace-directory", Badge: "active"},
+		{ID: "g1", Kind: tui.RowToggle, Label: "Dev credentials", BoolVal: true, Badge: "protected", Hint: "Block cloud/database/package credentials (~/.aws, ~/.kube)"},
+	})
+
+	view := ps.View(48, 12)
+	lines := strings.Split(view, "\n")
+	if len(lines) > 12 {
+		t.Fatalf("wrapped view exceeded height 12: %d", len(lines))
+	}
+	for i, l := range lines {
+		if w := lipgloss.Width(l); w > 48 {
+			t.Fatalf("wrapped line %d width %d > 48: %q", i, w, l)
+		}
+	}
+	if strings.Contains(view, "...") {
+		t.Fatalf("wrapped PropertySheet truncated with '...':\n%s", view)
+	}
+	if !strings.Contains(view, "very-long-workspace-directory") || !strings.Contains(view, "~/.kube") {
+		t.Fatalf("wrapped PropertySheet missing full wrapped path or hint:\n%s", view)
+	}
+}

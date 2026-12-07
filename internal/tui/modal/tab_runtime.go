@@ -74,16 +74,19 @@ type envItemMeta struct {
 
 // RuntimeModel is the BubbleTea sub-model for Tab 2 (Agent & Provider).
 type RuntimeModel struct {
-	draft          *DraftState
-	deps           RuntimeDeps
-	theme          tui.Theme
-	section        runtimeSection
-	overviewCursor int
+	draft           *DraftState
+	deps            RuntimeDeps
+	theme           tui.Theme
+	section         runtimeSection
+	overviewCursor  int
+	overviewOffset  int
+	trustCardOffset int
+	lastBodySize    *atomic.Uint64
 
-	gwList      tui.FilterList
-	harnessList tui.FilterList
-	trustList   tui.FilterList
-	envList     tui.FilterList
+	gwList      wrappedList
+	harnessList wrappedList
+	trustList   wrappedList
+	envList     wrappedList
 
 	trustReviews      []TrustFileReview
 	secretStores      []string
@@ -103,21 +106,23 @@ func NewRuntimeModel(draft *DraftState, deps RuntimeDeps, theme tui.Theme) Runti
 		deps.ListSecretKeys = defaultListSecretKeys
 	}
 	m := RuntimeModel{
-		draft:       draft,
-		deps:        deps,
-		theme:       theme,
-		gwList:      tui.NewFilterList(theme, nil),
-		harnessList: tui.NewFilterList(theme, nil),
-		trustList:   tui.NewFilterList(theme, nil),
-		envList:     tui.NewFilterList(theme, nil),
-		input:       tui.NewKeyValueInput(theme),
-		zonePrefix:  fmt.Sprintf("rt-%d-", atomic.AddUint64(&rtZoneSeq, 1)),
+		draft:        draft,
+		deps:         deps,
+		theme:        theme,
+		lastBodySize: &atomic.Uint64{},
+		gwList:       newWrappedList(theme, nil),
+		harnessList:  newWrappedList(theme, nil),
+		trustList:    newWrappedList(theme, nil),
+		envList:      newWrappedList(theme, nil),
+		input:        tui.NewKeyValueInput(theme),
+		zonePrefix:   fmt.Sprintf("rt-%d-", atomic.AddUint64(&rtZoneSeq, 1)),
 	}
 	m.gwList.EmptyText = "(no gateways configured)"
 	m.harnessList.EmptyText = "(no harnesses)"
 	m.trustList.EmptyText = "(no .aide.yaml layers)"
 	m.trustList.HideDescription = true
 	m.envList.EmptyText = "(no session env or secret refs)"
+	m.envList.HideDescription = true
 
 	if draft != nil && draft.Inspect != nil {
 		for _, tf := range draft.Inspect.Effective.TrustFiles {
@@ -333,7 +338,7 @@ func (m RuntimeModel) IsCapturingInput() bool {
 
 // ClearActiveFilter clears any active filter text in the current section's list.
 func (m *RuntimeModel) ClearActiveFilter() bool {
-	var fl *tui.FilterList
+	var fl *wrappedList
 	switch m.section {
 	case rtSecGateways:
 		fl = &m.gwList
@@ -440,10 +445,12 @@ func (m RuntimeModel) Update(msg tea.Msg) (RuntimeModel, tea.Cmd) {
 		switch km.String() {
 		case "left", "[", "h":
 			m.section = (m.section - 1 + rtSecCount) % rtSecCount
+			m.trustCardOffset = 0
 			m.errMsg = ""
 			return m, nil
 		case "right", "]", "l":
 			m.section = (m.section + 1) % rtSecCount
+			m.trustCardOffset = 0
 			m.errMsg = ""
 			return m, nil
 		case "a":
@@ -499,18 +506,30 @@ func (m RuntimeModel) updateOverview(km tea.KeyPressMsg) (RuntimeModel, tea.Cmd)
 	case "up", "k":
 		if m.overviewCursor > 0 {
 			m.overviewCursor--
+			m.ensureOverviewVisible()
 		}
 		return m, nil
 	case "down", "j":
 		if m.overviewCursor < overviewRows-1 {
 			m.overviewCursor++
+			m.ensureOverviewVisible()
 		}
+		return m, nil
+	case "pgup", "ctrl+u":
+		if m.overviewOffset > 0 {
+			m.overviewOffset = max(m.overviewOffset-3, 0)
+		}
+		return m, nil
+	case "pgdown", "ctrl+d":
+		m.overviewOffset += 3
+		m.ensureOverviewOffsetBounded()
 		return m, nil
 	case "space", " ", "enter":
 		m.activateOverviewRow(m.overviewCursor)
 		return m, nil
 	case "y":
 		m.overviewCursor = 0
+		m.ensureOverviewVisible()
 		m.cycleAutoApprove()
 		return m, nil
 	case "g":
@@ -526,6 +545,7 @@ func (m RuntimeModel) updateOverview(km tea.KeyPressMsg) (RuntimeModel, tea.Cmd)
 	case "t":
 		m.overviewCursor = 3
 		m.section = rtSecTrust
+		m.trustCardOffset = 0
 		m.errMsg = ""
 		return m, nil
 	case "e":
@@ -612,6 +632,16 @@ func (m RuntimeModel) updateMouse(mm tea.MouseMsg) (RuntimeModel, tea.Cmd) {
 		}
 		return m, cmd
 	case rtSecTrust:
+		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && len(m.trustReviews) <= 1 {
+			switch mw.Button {
+			case tea.MouseWheelUp:
+				m.scrollTrustCard(-1)
+			case tea.MouseWheelDown:
+				m.scrollTrustCard(1)
+			default:
+			}
+			return m, nil
+		}
 		if isClick && mc.Button == tea.MouseLeft &&
 			zone.DefaultManager != nil && m.zonePrefix != "" &&
 			zone.Get(m.zonePrefix+"trust-approve").InBounds(mc) {
@@ -620,9 +650,13 @@ func (m RuntimeModel) updateMouse(mm tea.MouseMsg) (RuntimeModel, tea.Cmd) {
 			}
 			return m, nil
 		}
+		prevCur := m.trustList.Cursor()
 		var toggled *tui.ListItem
 		var cmd tea.Cmd
 		m.trustList, toggled, cmd = m.trustList.Update(mm)
+		if m.trustList.Cursor() != prevCur {
+			m.trustCardOffset = 0
+		}
 		if toggled != nil {
 			m.toggleTrustByPath(toggled.ID)
 		}
@@ -638,11 +672,28 @@ func (m RuntimeModel) updateMouse(mm tea.MouseMsg) (RuntimeModel, tea.Cmd) {
 		}
 		return m, cmd
 	case rtSecOverview:
+		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel {
+			switch mw.Button {
+			case tea.MouseWheelUp:
+				if m.overviewCursor > 0 {
+					m.overviewCursor--
+					m.ensureOverviewVisible()
+				}
+			case tea.MouseWheelDown:
+				if m.overviewCursor < 4 {
+					m.overviewCursor++
+					m.ensureOverviewVisible()
+				}
+			default:
+			}
+			return m, nil
+		}
 		if isClick && mc.Button == tea.MouseLeft &&
 			zone.DefaultManager != nil && m.zonePrefix != "" {
 			for i := range 5 {
 				if zone.Get(m.zonePrefix + "ov-" + strconv.Itoa(i)).InBounds(mc) {
 					m.overviewCursor = i
+					m.ensureOverviewVisible()
 					m.activateOverviewRow(i)
 					return m, nil
 				}
@@ -751,15 +802,28 @@ func (m RuntimeModel) harnessSwitchInfoMsg() string {
 }
 
 func (m RuntimeModel) updateTrust(km tea.KeyPressMsg) (RuntimeModel, tea.Cmd) {
-	if !m.trustList.IsFiltering() && km.String() == "t" {
-		if sel, ok := m.trustList.SelectedItem(); ok {
-			m.toggleTrustByPath(sel.ID)
+	if !m.trustList.IsFiltering() {
+		switch km.String() {
+		case "t":
+			if sel, ok := m.trustList.SelectedItem(); ok {
+				m.toggleTrustByPath(sel.ID)
+				return m, nil
+			}
+		case "pgup", "ctrl+u":
+			m.scrollTrustCard(-3)
+			return m, nil
+		case "pgdown", "ctrl+d":
+			m.scrollTrustCard(3)
 			return m, nil
 		}
 	}
+	prevCur := m.trustList.Cursor()
 	var toggled *tui.ListItem
 	var cmd tea.Cmd
 	m.trustList, toggled, cmd = m.trustList.Update(km)
+	if m.trustList.Cursor() != prevCur {
+		m.trustCardOffset = 0
+	}
 	if toggled != nil {
 		m.toggleTrustByPath(toggled.ID)
 	}
@@ -950,15 +1014,6 @@ func (m RuntimeModel) View(width, height int) string {
 	maxW := max(width, 20)
 	maxH := max(height, 4)
 
-	var lines []string
-	lines = append(lines, m.theme.SectionHeader.Render(tui.Truncate("Agent & Provider", maxW)))
-	lines = append(lines, m.renderSectionTabs(maxW))
-	headerRows := 2
-	if maxH >= 14 {
-		lines = append(lines, tui.RenderDivider(m.theme, maxW))
-		headerRows = 3
-	}
-
 	var inputView string
 	if m.input.IsCapturing() {
 		in := m.input
@@ -969,129 +1024,21 @@ func (m RuntimeModel) View(width, height int) string {
 	if m.errMsg != "" {
 		errView = tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
 	} else if m.infoMsg != "" && maxH >= 12 {
-		infoView = m.theme.StatusInfo.Render(tui.Truncate(m.infoMsg, maxW))
+		wrappedInfo := wrapStringClean(tui.SanitizeText(m.infoMsg), maxW)
+		styledInfo := make([]string, 0, len(wrappedInfo))
+		for _, il := range wrappedInfo {
+			styledInfo = append(styledInfo, m.theme.StatusInfo.Render(il))
+		}
+		infoView = strings.Join(styledInfo, "\n")
 	}
 
-	extraBottom := 0
-	if inputView != "" {
-		extraBottom += strings.Count(inputView, "\n") + 1
-	}
-	if errView != "" {
-		extraBottom += strings.Count(errView, "\n") + 1
-	}
-	if infoView != "" {
-		extraBottom += strings.Count(infoView, "\n") + 1
-	}
-
-	listH := max(maxH-1-headerRows-extraBottom, 1)
-
-	switch m.section {
-	case rtSecOverview:
-		lines = append(lines, m.renderOverviewLines(maxW)...)
-		if maxH >= 12 {
-			lines = append(lines, m.renderOverviewDetail(maxW)...)
-		}
-		lines = append(lines, tui.RenderKeyHints(m.theme, "↑/↓:select  Enter:open  y:yolo  g:gw  H:harness  t:trust  e:env  ←/→:sec", maxW))
-	case rtSecGateways:
-		fl := m.gwList
-		hasDetail := inputView == "" && maxH >= 10 && listH >= 5
-		if hasDetail {
-			fl.SetSize(maxW, max(listH-3, 1))
-		} else {
-			fl.SetSize(maxW, listH)
-		}
-		lines = append(lines, fl.View())
-		if hasDetail {
-			lines = append(lines, tui.RenderDivider(m.theme, maxW))
-			lines = append(lines, m.renderSelectedGatewayDesc(maxW)...)
-		}
-		if inputView == "" {
-			lines = append(lines, tui.RenderKeyHints(m.theme, "space:select gateway (resumes conversation)  /:filter  ←/→:sec", maxW))
-		}
-	case rtSecHarnesses:
-		// Fixed 1-line conversation transfer slot above the list (no layout jump).
-		var toggleLine string
-		if m.isHarnessSwitchStaged() {
-			if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
-				label := "Conversation: [○ Transfer] [● Fresh]  (t:toggle)"
-				if lipgloss.Width(label) > maxW {
-					label = "[○ Transfer] [● Fresh] (t)"
-				}
-				toggleLine = m.theme.StatusWarn.Render(tui.Truncate(label, maxW))
-			} else {
-				label := "Conversation: [● Transfer] [○ Fresh]  (t:toggle)"
-				if lipgloss.Width(label) > maxW {
-					label = "[● Transfer] [○ Fresh] (t)"
-				}
-				toggleLine = m.theme.StatusOK.Render(tui.Truncate(label, maxW))
-			}
-		} else {
-			defLabel := "Transfer"
-			if m.draft != nil && m.draft.DefaultTransferMode() == config.HarnessSwitchFresh {
-				defLabel = "Fresh"
-			}
-			label := "Default on switch: " + defLabel + " (select another harness to override)"
-			if lipgloss.Width(label) > maxW {
-				label = "Switch default: " + defLabel
-			}
-			toggleLine = m.theme.Muted.Render(tui.Truncate(label, maxW))
-		}
-		toggleLine = tui.Truncate(toggleLine, maxW)
-		if m.zonePrefix != "" && width >= 20 {
-			toggleLine = zone.Mark(m.zonePrefix+"transfer-toggle", toggleLine)
-		}
-		lines = append(lines, toggleLine)
-		listH = max(listH-1, 1)
-		fl := m.harnessList
-		hasDetail := inputView == "" && maxH >= 10 && listH >= 5
-		if hasDetail {
-			fl.SetSize(maxW, max(listH-3, 1))
-		} else {
-			fl.SetSize(maxW, listH)
-		}
-		lines = append(lines, fl.View())
-		if hasDetail {
-			lines = append(lines, tui.RenderDivider(m.theme, maxW))
-			lines = append(lines, m.renderSelectedHarnessDesc(maxW)...)
-		}
-		if inputView == "" {
-			lines = append(lines, tui.RenderKeyHints(m.theme, "space:switch harness  t:transfer/fresh  /:filter  ←/→:sec", maxW))
-		}
-	case rtSecTrust:
-		bodyH := max(maxH-1-headerRows-extraBottom, 2)
-		listRows := min(max(len(m.trustReviews), 1), max(min(bodyH/3, 4), 1))
-		fl := m.trustList
-		fl.SetSize(maxW, listRows)
-		lines = append(lines, fl.View())
-		cardH := max(bodyH-listRows, 1)
-		if bodyH >= 6 {
-			lines = append(lines, tui.RenderDivider(m.theme, maxW))
-			cardH = max(cardH-1, 1)
-		}
-		lines = append(lines, m.renderSelectedTrustCard(maxW, cardH)...)
-		if inputView == "" {
-			lines = append(lines, tui.RenderKeyHints(m.theme, "space/t:approve & trust (writes only on confirm)  ←/→:sec", maxW))
-		}
-	case rtSecEnv:
-		fl := m.envList
-		hasDetail := inputView == "" && maxH >= 10 && listH >= 5
-		if hasDetail {
-			fl.SetSize(maxW, max(listH-3, 1))
-		} else {
-			fl.SetSize(maxW, listH)
-		}
-		lines = append(lines, fl.View())
-		if hasDetail {
-			lines = append(lines, tui.RenderDivider(m.theme, maxW))
-			lines = append(lines, m.renderSelectedEnvDesc(maxW)...)
-		}
-		if inputView == "" {
-			lines = append(lines, tui.RenderKeyHints(m.theme, "space:toggle SOPS  a:add env  s:custom SOPS  x:unset  ←/→:sec", maxW))
-		}
-	default:
+	var footerLines []string
+	if inputView == "" {
+		footerLines = m.sectionFooterLines(maxW)
 	}
 
 	var bottomLines []string
+	bottomLines = append(bottomLines, footerLines...)
 	if inputView != "" {
 		bottomLines = append(bottomLines, strings.Split(inputView, "\n")...)
 	}
@@ -1101,18 +1048,168 @@ func (m RuntimeModel) View(width, height int) string {
 		bottomLines = append(bottomLines, strings.Split(infoView, "\n")...)
 	}
 
-	outLines := strings.Split(strings.Join(lines, "\n"), "\n")
-	if len(bottomLines) > 0 {
-		bodyBudget := max(maxH-len(bottomLines), 0)
-		if len(outLines) > bodyBudget {
-			outLines = outLines[:bodyBudget]
+	headerChromeRows := 2
+	if maxH >= 14 {
+		headerChromeRows = 3
+	}
+	bodyBudget := max(maxH-headerChromeRows-len(bottomLines), 1)
+	if m.lastBodySize != nil {
+		m.lastBodySize.Store(packRenderSize(maxW, bodyBudget))
+	}
+
+	var subRight string
+	var bodyLines []string
+
+	switch m.section {
+	case rtSecOverview:
+		ovLines, ovInd := m.buildOverviewBodyLines(maxW, bodyBudget)
+		bodyLines = ovLines
+		subRight = ovInd
+
+	case rtSecGateways:
+		var detail []string
+		if inputView == "" && maxH >= 10 {
+			detail = m.renderSelectedGatewayDesc(maxW)
 		}
-		outLines = append(outLines, bottomLines...)
+		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.gwList, bodyBudget, maxW, true, detail)...)
+
+	case rtSecHarnesses:
+		toggleLines := m.renderHarnessToggleLines(maxW, width)
+		bodyLines = append(bodyLines, toggleLines...)
+		remBudget := max(bodyBudget-len(toggleLines), 1)
+		var detail []string
+		if inputView == "" && maxH >= 10 {
+			detail = m.renderSelectedHarnessDesc(maxW)
+		}
+		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.harnessList, remBudget, maxW, true, detail)...)
+
+	case rtSecTrust:
+		listRows := min(max(len(m.trustReviews), 1), max(min(bodyBudget/3, 4), 1))
+		fl := m.trustList
+		fl.SetSize(maxW, listRows)
+		bodyLines = append(bodyLines, strings.Split(fl.View(), "\n")...)
+		cardH := max(bodyBudget-listRows, 1)
+		if bodyBudget >= 6 {
+			bodyLines = append(bodyLines, tui.RenderDivider(m.theme, maxW))
+			cardH = max(cardH-1, 1)
+		}
+		cardLines, trustInd := m.renderSelectedTrustCardWithScroll(maxW, cardH)
+		bodyLines = append(bodyLines, cardLines...)
+		subRight = trustInd
+
+	case rtSecEnv:
+		var detail []string
+		if inputView == "" && maxH >= 10 {
+			detail = m.renderSelectedEnvDesc(maxW)
+		}
+		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.envList, bodyBudget, maxW, true, detail)...)
+	default:
 	}
-	if len(outLines) > maxH {
-		outLines = outLines[:maxH]
+
+	headTitle := m.sectionHeadingTitle(maxW)
+	if subRight != "" {
+		headPad := m.theme.SubheadingBar.GetHorizontalPadding()
+		if lipgloss.Width(headTitle)+2+lipgloss.Width(subRight) > maxW-headPad {
+			subRight = ""
+		}
 	}
+
+	var headerLines []string
+	headerLines = append(headerLines, splitAllLines([]string{renderSubheadingBar(m.theme, headTitle, subRight, maxW)})...)
+	if inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH {
+		headerLines = append(headerLines, m.renderSectionTabs(maxW))
+	}
+	if maxH >= 14 && (inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH) {
+		headerLines = append(headerLines, tui.RenderDivider(m.theme, maxW))
+	}
+
+	outLines := assembleModalLines(headerLines, bodyLines, bottomLines, maxH)
 	return strings.Join(outLines, "\n")
+}
+
+func (m RuntimeModel) sectionHeadingTitle(maxW int) string {
+	switch m.section {
+	case rtSecOverview:
+		if maxW >= 54 {
+			return "Agent & Provider · Runtime Overview"
+		}
+		return "Agent & Provider · Overview"
+	case rtSecGateways:
+		if maxW >= 78 {
+			return "Agent & Provider · Gateways & Providers"
+		}
+		return "Agent & Provider · Gateways"
+	case rtSecHarnesses:
+		if maxW >= 78 {
+			return "Agent & Provider · Agent Harness"
+		}
+		return "Agent & Provider · Harness"
+	case rtSecTrust:
+		if maxW >= 78 {
+			return "Agent & Provider · Project Trust (.aide.yaml)"
+		}
+		return "Agent & Provider · Trust"
+	case rtSecEnv:
+		if maxW >= 78 {
+			return "Agent & Provider · Runtime Environment & Secrets"
+		}
+		if maxW >= 46 {
+			return "Agent & Provider · Runtime Environment"
+		}
+		return "Agent & Provider · Env/SOPS"
+	default:
+		return "Agent & Provider"
+	}
+}
+
+func (m RuntimeModel) sectionFooterLines(maxW int) []string {
+	switch m.section {
+	case rtSecOverview:
+		return renderWrappedKeyHints(m.theme, "↑/↓:select  Enter:open  y:yolo  g:gw  H:harness  t:trust  e:env  ←/→:sec", maxW)
+	case rtSecGateways:
+		return renderWrappedKeyHints(m.theme, "space:select gateway (resumes conversation)  /:filter  ←/→:sec", maxW)
+	case rtSecHarnesses:
+		return renderWrappedKeyHints(m.theme, "space:switch harness  t:transfer/fresh  /:filter  ←/→:sec", maxW)
+	case rtSecTrust:
+		return renderWrappedKeyHints(m.theme, "space/t:approve & trust (writes only on confirm)  pgup/dn:scroll  ←/→:sec", maxW)
+	case rtSecEnv:
+		return renderWrappedKeyHints(m.theme, "space:toggle SOPS  a:add env  s:custom SOPS  x:unset  ←/→:sec", maxW)
+	default:
+		return nil
+	}
+}
+
+func (m RuntimeModel) renderHarnessToggleLines(maxW, origWidth int) []string {
+	var raw string
+	style := m.theme.Muted
+	if m.isHarnessSwitchStaged() {
+		if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
+			raw = "Conversation: [○ Transfer] [● Fresh]  (t:toggle)"
+			style = m.theme.StatusWarn
+		} else {
+			raw = "Conversation: [● Transfer] [○ Fresh]  (t:toggle)"
+			style = m.theme.StatusOK
+		}
+	} else {
+		defLabel := "Transfer"
+		if m.draft != nil && m.draft.DefaultTransferMode() == config.HarnessSwitchFresh {
+			defLabel = "Fresh"
+		}
+		raw = "Default on switch: " + defLabel + " (select another harness to override)"
+	}
+
+	wrapped := wrapStringClean(raw, maxW)
+	if len(wrapped) == 0 {
+		wrapped = []string{""}
+	}
+	out := make([]string, len(wrapped))
+	for i, wl := range wrapped {
+		out[i] = style.Render(wl)
+	}
+	if m.zonePrefix != "" && origWidth >= 24 {
+		out[0] = zone.Mark(m.zonePrefix+"transfer-toggle", out[0])
+	}
+	return out
 }
 
 func (m RuntimeModel) renderSectionTabs(maxW int) string {
@@ -1127,85 +1224,193 @@ func (m RuntimeModel) renderSectionTabs(maxW int) string {
 	)
 }
 
-func (m RuntimeModel) renderOverviewLines(maxW int) []string {
-	if m.draft == nil {
-		return []string{m.theme.Muted.Render("(no session state)")}
+func (m RuntimeModel) buildOverviewBodyLines(maxW, bodyBudget int) ([]string, string) {
+	allRows, spans := m.renderOverviewRowSpans(maxW)
+	if len(allRows) == 0 {
+		return nil, ""
+	}
+	detail := m.renderOverviewDetail(maxW)
+	ovBudget, showDetail := fitListAndDetail(bodyBudget, len(detail), len(allRows), true)
+
+	if len(allRows) <= ovBudget {
+		out := append([]string(nil), allRows...)
+		if showDetail {
+			out = append(out, tui.RenderDivider(m.theme, maxW))
+			out = append(out, detail...)
+		}
+		return out, ""
 	}
 
-	renderRow := func(idx int, text string, warn bool) string {
-		selected := idx == m.overviewCursor
-		if m.theme.NoColor {
-			prefix := "  "
-			if selected {
-				prefix = "> "
-			}
-			raw := tui.Truncate(prefix+text, maxW)
-			var rendered string
-			switch {
-			case selected:
-				rendered = m.theme.Cursor.Render(raw)
-			case warn:
-				rendered = m.theme.StatusWarn.Render(raw)
-			default:
-				rendered = m.theme.Text.Render(raw)
-			}
-			if zone.DefaultManager != nil && m.zonePrefix != "" {
-				rendered = zone.Mark(m.zonePrefix+"ov-"+strconv.Itoa(idx), rendered)
-			}
-			return rendered
-		}
+	offset := m.computeOverviewOffset(len(allRows), spans, ovBudget)
+	end := min(offset+ovBudget, len(allRows))
+	ind := scrollIndicatorText(m.theme, offset, end-offset, len(allRows))
+	out := append([]string(nil), allRows[offset:end]...)
+	if showDetail {
+		out = append(out, tui.RenderDivider(m.theme, maxW))
+		out = append(out, detail...)
+	}
+	return out, ind
+}
 
+type lineSpan struct {
+	start int
+	end   int
+}
+
+func (m RuntimeModel) computeOverviewOffset(totalLines int, spans []lineSpan, visH int) int {
+	if totalLines <= visH || visH <= 0 || len(spans) == 0 {
+		return 0
+	}
+	curIdx := min(max(m.overviewCursor, 0), len(spans)-1)
+	cur := spans[curIdx]
+	offset := m.overviewOffset
+	if cur.start < offset {
+		offset = cur.start
+	}
+	if cur.end > offset+visH {
+		offset = cur.end - visH
+	}
+	if cur.end-cur.start > visH && offset > cur.start {
+		offset = cur.start
+	}
+	maxOff := max(totalLines-visH, 0)
+	return min(max(offset, 0), maxOff)
+}
+
+func (m *RuntimeModel) ensureOverviewVisible() {
+	if m.draft == nil {
+		return
+	}
+	w, h := resolveRenderDimensions(m.lastBodySize, true, 76, 15)
+	allRows, spans := m.renderOverviewRowSpans(w)
+	detail := m.renderOverviewDetail(w)
+	ovBudget, _ := fitListAndDetail(h, len(detail), len(allRows), true)
+	m.overviewOffset = m.computeOverviewOffset(len(allRows), spans, ovBudget)
+}
+
+func (m *RuntimeModel) ensureOverviewOffsetBounded() {
+	if m.draft == nil {
+		return
+	}
+	w, h := resolveRenderDimensions(m.lastBodySize, true, 76, 15)
+	allRows, _ := m.renderOverviewRowSpans(w)
+	detail := m.renderOverviewDetail(w)
+	ovBudget, _ := fitListAndDetail(h, len(detail), len(allRows), true)
+	maxOff := max(len(allRows)-ovBudget, 0)
+	m.overviewOffset = min(max(m.overviewOffset, 0), maxOff)
+}
+
+func (m RuntimeModel) renderOverviewRowSpans(maxW int) ([]string, []lineSpan) {
+	if m.draft == nil {
+		return []string{m.theme.Muted.Render("(no session state)")}, []lineSpan{{0, 1}}
+	}
+
+	renderRow := func(idx int, text string, warn bool) []string {
+		selected := idx == m.overviewCursor
+		prefixPlain := "  "
 		prefixStyled := "  "
 		if selected {
+			prefixPlain = "> "
 			prefixStyled = m.theme.Cursor.Render("> ")
 		}
-		var rendered string
-		if label, rest, ok := strings.Cut(text, ": "); ok {
-			valPart, actPart, hasAct := strings.Cut(rest, "  [")
-			labelStyle := m.theme.Title
-			if selected {
-				labelStyle = m.theme.Cursor
-			} else if warn {
-				labelStyle = m.theme.StatusWarn
-			}
-			valStyle := m.theme.Text
-			if warn {
-				valStyle = m.theme.StatusWarn
-			} else if strings.HasPrefix(valPart, "on") || strings.HasPrefix(valPart, "all trusted") {
-				valStyle = m.theme.StatusOK
-			}
-			actStyled := ""
-			if hasAct {
-				actStyled = m.theme.KeyBadge.Render("  [" + actPart)
-			}
-			rendered = tui.Truncate(prefixStyled+labelStyle.Render(label+": ")+valStyle.Render(valPart)+actStyled, maxW)
-		} else {
-			raw := tui.Truncate(text, max(maxW-2, 1))
-			switch {
-			case selected:
-				rendered = tui.Truncate(prefixStyled+m.theme.Cursor.Render(raw), maxW)
-			case warn:
-				rendered = tui.Truncate(prefixStyled+m.theme.StatusWarn.Render(raw), maxW)
-			default:
-				rendered = tui.Truncate(prefixStyled+m.theme.Text.Render(raw), maxW)
-			}
+
+		label, rest, hasColon := strings.Cut(text, ": ")
+		valPart, actPart, hasAct := strings.Cut(rest, "  [")
+		labelPrefix := ""
+		if hasColon {
+			labelPrefix = label + ": "
 		}
-		if zone.DefaultManager != nil && m.zonePrefix != "" {
-			rendered = zone.Mark(m.zonePrefix+"ov-"+strconv.Itoa(idx), rendered)
+		actBadgePlain := ""
+		if hasAct {
+			actBadgePlain = "[" + actPart
 		}
-		return rendered
+
+		wrapped := wrapIndentedClean("", "  ", text, max(maxW-2, 8))
+		if len(wrapped) == 0 {
+			wrapped = []string{""}
+		}
+
+		labelStyle := m.theme.Title
+		if selected {
+			labelStyle = m.theme.Cursor
+		} else if warn {
+			labelStyle = m.theme.StatusWarn
+		}
+		valStyle := m.theme.Text
+		if warn {
+			valStyle = m.theme.StatusWarn
+		} else if hasColon && (strings.HasPrefix(valPart, "on") || strings.HasPrefix(valPart, "all trusted")) {
+			valStyle = m.theme.StatusOK
+		}
+
+		out := make([]string, 0, len(wrapped))
+		for i, seg := range wrapped {
+			if m.theme.NoColor {
+				var styled string
+				switch {
+				case selected:
+					styled = m.theme.Cursor.Render(prefixPlain + seg)
+				case warn:
+					styled = m.theme.StatusWarn.Render(prefixPlain + seg)
+				default:
+					styled = m.theme.Text.Render(prefixPlain + seg)
+				}
+				if i > 0 {
+					switch {
+					case selected:
+						styled = m.theme.Cursor.Render("  " + seg)
+					case warn:
+						styled = m.theme.StatusWarn.Render("  " + seg)
+					default:
+						styled = m.theme.Text.Render("  " + seg)
+					}
+				}
+				out = append(out, styled)
+				continue
+			}
+
+			lead := "  "
+			if i == 0 {
+				lead = prefixStyled
+			}
+			lineStyled := ""
+			rem := seg
+			if i == 0 && labelPrefix != "" && strings.HasPrefix(rem, labelPrefix) {
+				lineStyled += labelStyle.Render(labelPrefix)
+				rem = strings.TrimPrefix(rem, labelPrefix)
+			}
+			if actBadgePlain != "" && strings.HasSuffix(rem, actBadgePlain) {
+				bodyPart := strings.TrimSuffix(rem, actBadgePlain)
+				if strings.HasSuffix(bodyPart, "  ") {
+					bodyPart = strings.TrimSuffix(bodyPart, "  ")
+					lineStyled += valStyle.Render(bodyPart) + m.theme.KeyBadge.Render("  "+actBadgePlain)
+				} else {
+					lineStyled += valStyle.Render(bodyPart) + m.theme.KeyBadge.Render(actBadgePlain)
+				}
+			} else if rem != "" {
+				lineStyled += valStyle.Render(rem)
+			}
+			out = append(out, lead+lineStyled)
+		}
+
+		if zone.DefaultManager != nil && m.zonePrefix != "" && maxW >= 24 && len(out) > 0 {
+			out[0] = zone.Mark(m.zonePrefix+"ov-"+strconv.Itoa(idx), out[0])
+		}
+		return out
 	}
 
 	var lines []string
+	var spans []lineSpan
+	appendRow := func(idx int, text string, warn bool) {
+		start := len(lines)
+		lines = append(lines, renderRow(idx, text, warn)...)
+		spans = append(spans, lineSpan{start: start, end: len(lines)})
+	}
 
 	// 1. Auto-approve
 	effHarness := m.draft.EffectiveHarness()
 	yoloStr, yoloDetail := m.overviewAutoApproveState(effHarness)
-	inlineYoloDetail := ""
-	if maxW >= 84 {
-		inlineYoloDetail = yoloDetail
-	}
-	lines = append(lines, renderRow(0, "Auto-approve (--yolo): "+yoloStr+inlineYoloDetail+"  [Enter/y: toggle]", false))
+	appendRow(0, "Auto-approve (--yolo): "+yoloStr+yoloDetail+"  [Enter/y: toggle]", false)
 
 	// 2. Gateway + all available gateways
 	effGW := nonEmptyStr(m.draft.EffectiveGateway(), "default")
@@ -1218,7 +1423,7 @@ func (m RuntimeModel) renderOverviewLines(maxW int) []string {
 	if m.draft.ChangeSet.Gateway != "" {
 		gwState = effGW + " (staged · " + grantScopeLabel(m.draft.EffectiveScope(), "gateway") + ", resumes conversation)"
 	}
-	lines = append(lines, renderRow(1, "Gateway: "+gwState+gwAvail+"  [Enter/g: choose]", false))
+	appendRow(1, "Gateway: "+gwState+gwAvail+"  [Enter/g: choose]", false)
 
 	// 3. Harness
 	hLine := "Harness: " + nonEmptyStr(effHarness, "unknown")
@@ -1232,7 +1437,7 @@ func (m RuntimeModel) renderOverviewLines(maxW int) []string {
 	} else {
 		hLine += " (resumes conversation)"
 	}
-	lines = append(lines, renderRow(2, hLine+"  [Enter/H: switch]", false))
+	appendRow(2, hLine+"  [Enter/H: switch]", false)
 
 	// 4. .aide.yaml trust status
 	untrustedNames, firstSummary := m.overviewUntrustedSummary()
@@ -1242,12 +1447,12 @@ func (m RuntimeModel) renderOverviewLines(maxW int) []string {
 		if firstSummary != "" {
 			msg += " — " + firstSummary
 		}
-		lines = append(lines, renderRow(3, msg+"  [Enter/t: review & trust]", true))
+		appendRow(3, msg+"  [Enter/t: review & trust]", true)
 	case len(m.draft.TrustApprovals) > 0:
 		msg := fmt.Sprintf("Project Trust (.aide.yaml): %d approved (staged · .aide.yaml)  [Enter/t: review]", len(m.draft.TrustApprovals))
-		lines = append(lines, renderRow(3, msg, false))
+		appendRow(3, msg, false)
 	default:
-		lines = append(lines, renderRow(3, "Project Trust (.aide.yaml): all trusted / none  [Enter/t: review]", false))
+		appendRow(3, "Project Trust (.aide.yaml): all trusted / none  [Enter/t: review]", false)
 	}
 
 	// 5. Session Env & SOPS Secret Refs (names + store:key only, zero plaintext values)
@@ -1261,33 +1466,17 @@ func (m RuntimeModel) renderOverviewLines(maxW int) []string {
 	if len(m.secretStores) > 0 {
 		storeDetail = " (" + strings.Join(m.secretStores, ", ") + ")"
 	}
-	inlineStoreDetail := storeDetail
-	if maxW < 92 && len(storeDetail) > 16 {
-		inlineStoreDetail = ""
-	}
-	lines = append(lines, renderRow(4,
-		fmt.Sprintf("Session Env (%d) & SOPS (%d stores%s): %s  [Enter/e: manage]", len(envNames), len(m.secretStores), inlineStoreDetail, refSummary),
+	appendRow(4,
+		fmt.Sprintf("Session Env (%d) & SOPS (%d stores%s): %s  [Enter/e: manage]", len(envNames), len(m.secretStores), storeDetail, refSummary),
 		false,
-	))
+	)
 
-	return lines
+	return lines, spans
 }
 
 func (m RuntimeModel) renderOverviewDetail(maxW int) []string {
 	if m.draft == nil {
 		return nil
-	}
-	formatLine := func(line string, primary bool) string {
-		if m.theme.NoColor {
-			return m.theme.Muted.Render(tui.Truncate(line, maxW))
-		}
-		gutter := m.theme.StatusInfo.Render("▎ ")
-		contentW := max(maxW-2, 1)
-		st := m.theme.Muted
-		if primary {
-			st = m.theme.Text
-		}
-		return tui.Truncate(gutter+st.Render(tui.Truncate(line, contentW)), maxW)
 	}
 
 	effHarness := m.draft.EffectiveHarness()
@@ -1350,11 +1539,7 @@ func (m RuntimeModel) renderOverviewDetail(maxW int) []string {
 		line2 = fmt.Sprintf("Exposed env (%d): %s", len(envNames), envSummary)
 	}
 
-	return []string{
-		tui.RenderDivider(m.theme, maxW),
-		formatLine(line1, true),
-		formatLine(line2, false),
-	}
+	return renderWrappedDetailBox(m.theme, "", line1, line2, maxW)
 }
 
 func (m RuntimeModel) overviewAutoApproveState(effHarness string) (state, detail string) {
@@ -1462,19 +1647,76 @@ func (m RuntimeModel) overviewEffectiveSecretRefNames() []string {
 	return slices.Sorted(maps.Keys(refSet))
 }
 
-func (m RuntimeModel) renderSelectedTrustCard(maxW, availH int) []string {
-	if availH <= 0 {
-		return nil
+func (m *RuntimeModel) scrollTrustCard(delta int) {
+	w, h := resolveRenderDimensions(m.lastBodySize, true, 76, 15)
+	listRows := min(max(len(m.trustReviews), 1), max(min(h/3, 4), 1))
+	cardH := max(h-listRows, 1)
+	if h >= 6 {
+		cardH = max(cardH-1, 1)
 	}
+	_, _, contentLines, actionLines := m.buildSelectedTrustCardParts(w)
+	maxOff := m.trustCardMaxOffset(cardH, contentLines, actionLines)
+	m.trustCardOffset = min(max(m.trustCardOffset+delta, 0), maxOff)
+}
+
+func (m RuntimeModel) trustCardMaxOffset(availH int, contentLines, actionLines []string) int {
+	if len(contentLines) == 0 {
+		return 0
+	}
+	vis := max(availH-len(actionLines), 1)
+	return max(len(contentLines)-vis, 0)
+}
+
+func (m RuntimeModel) renderSelectedTrustCardWithScroll(maxW, availH int) ([]string, string) {
+	if availH <= 0 {
+		return nil, ""
+	}
+	headLines, titleLine, contentLines, actionLines := m.buildSelectedTrustCardParts(maxW)
+	if len(headLines) == 0 && len(contentLines) == 0 {
+		var out []string
+		for _, ml := range wrapStringClean("No .aide.yaml files found in this project.", maxW) {
+			out = append(out, m.theme.Muted.Render(ml))
+		}
+		return out, ""
+	}
+
+	var out []string
+	out = append(out, headLines...)
+	if len(contentLines) > 0 {
+		rem := availH - len(out) - len(actionLines) - 1
+		if rem >= 1 {
+			ind := ""
+			if len(contentLines) > rem {
+				off := min(max(m.trustCardOffset, 0), len(contentLines)-rem)
+				end := min(off+rem, len(contentLines))
+				ind = scrollIndicatorText(m.theme, off, end-off, len(contentLines))
+				out = append(out, titleLine)
+				out = append(out, contentLines[off:end]...)
+				if len(actionLines) > 0 {
+					out = append(out, actionLines...)
+				}
+				return out, ind
+			}
+			out = append(out, titleLine)
+			out = append(out, contentLines...)
+		}
+	}
+	out = append(out, actionLines...)
+	if len(out) > availH {
+		out = out[:availH]
+	}
+	return out, ""
+}
+
+func (m RuntimeModel) buildSelectedTrustCardParts(maxW int) (headLines []string, titleLine string, contentLines []string, actionLines []string) {
 	sel, ok := m.trustList.SelectedItem()
 	if !ok {
-		return []string{m.theme.Muted.Render(tui.Truncate("No .aide.yaml files found in this project.", maxW))}
+		return nil, "", nil, nil
 	}
 	for _, rev := range m.trustReviews {
 		if rev.Path != sel.ID {
 			continue
 		}
-		var out []string
 		approved := false
 		if m.draft != nil {
 			_, approved = m.draft.TrustApprovals[rev.Path]
@@ -1482,33 +1724,28 @@ func (m RuntimeModel) renderSelectedTrustCard(maxW, availH int) []string {
 
 		gutter := ""
 		textW := maxW
-		if !m.theme.NoColor {
+		if !m.theme.NoColor && maxW >= 6 {
 			gutter = m.theme.StatusInfo.Render("▎ ")
-			textW = max(maxW-2, 16)
+			textW = max(maxW-2, 1)
 		}
 
-		var statusLines []string
+		var statusText string
+		statusStyle := m.theme.StatusWarn
 		switch {
 		case approved:
-			statusLines = tui.WrapText("Status: Approved (staged — will trust on Apply & Restart).", textW)
-			for _, wl := range statusLines {
-				out = append(out, tui.Truncate(gutter+m.theme.StatusOK.Render(tui.Truncate(wl, textW)), maxW))
-			}
+			statusText = "Status: Approved (staged — will trust on Apply & Restart)."
+			statusStyle = m.theme.StatusOK
 		case rev.Status == "trusted":
-			statusLines = tui.WrapText("Status: Trusted — overrides in this .aide.yaml are active.", textW)
-			for _, wl := range statusLines {
-				out = append(out, tui.Truncate(gutter+m.theme.StatusOK.Render(tui.Truncate(wl, textW)), maxW))
-			}
+			statusText = "Status: Trusted — overrides in this .aide.yaml are active."
+			statusStyle = m.theme.StatusOK
 		case rev.Status == "denied":
-			statusLines = tui.WrapText("Why untrusted: Explicitly denied. Untrusted files are ignored until approved.", textW)
-			for _, wl := range statusLines {
-				out = append(out, tui.Truncate(gutter+m.theme.StatusErr.Render(tui.Truncate(wl, textW)), maxW))
-			}
+			statusText = "Why untrusted: Explicitly denied. Untrusted files are ignored until approved."
+			statusStyle = m.theme.StatusErr
 		default:
-			statusLines = tui.WrapText("Why untrusted: Project .aide.yaml has not been approved yet (or was modified since last approval). Untrusted files are ignored until approved.", textW)
-			for _, wl := range statusLines {
-				out = append(out, tui.Truncate(gutter+m.theme.StatusWarn.Render(tui.Truncate(wl, textW)), maxW))
-			}
+			statusText = "Why untrusted: Project .aide.yaml has not been approved yet (or was modified since last approval). Untrusted files are ignored until approved."
+		}
+		for _, wl := range wrapStringClean(statusText, textW) {
+			headLines = append(headLines, gutter+statusStyle.Render(wl))
 		}
 
 		if rev.Summary != "" {
@@ -1517,53 +1754,41 @@ func (m RuntimeModel) renderSelectedTrustCard(maxW, availH int) []string {
 			if !strings.HasPrefix(low, "requests:") && !strings.HasPrefix(low, "wants:") {
 				summaryText = "Requests: " + summaryText
 			}
-			for _, wl := range tui.WrapText(summaryText, textW) {
-				out = append(out, tui.Truncate(gutter+m.theme.Text.Render(tui.Truncate(wl, textW)), maxW))
+			for _, wl := range wrapStringClean(summaryText, textW) {
+				headLines = append(headLines, gutter+m.theme.Text.Render(wl))
 			}
 		}
 
-		var actionLine string
 		if rev.Status != "trusted" {
 			prompt := "[ Space / Enter / t: Approve & Trust .aide.yaml ]"
 			if approved {
 				prompt = "[ Space / Enter / t: Unstage Trust Approval ]"
 			}
-			actionLine = m.theme.KeyBadge.Render(tui.Truncate(prompt, maxW))
-			if zone.DefaultManager != nil && m.zonePrefix != "" {
-				actionLine = zone.Mark(m.zonePrefix+"trust-approve", actionLine)
-			}
-		}
-
-		reserveAction := 0
-		if actionLine != "" {
-			reserveAction = 1
-		}
-
-		contentLines := rev.DiffLines
-		if len(contentLines) == 0 && len(rev.RawBytes) > 0 {
-			contentLines = nonEmptyTrustLines(string(rev.RawBytes))
-		}
-		if len(contentLines) > 0 && len(out)+1+reserveAction < availH {
-			out = append(out, m.theme.Title.Render(tui.Truncate("File contents:", maxW)))
-			rem := availH - len(out) - reserveAction
-			for i := 0; i < len(contentLines) && i < rem; i++ {
-				line := tui.SanitizeText(contentLines[i])
-				if i == rem-1 && len(contentLines) > rem {
-					line = fmt.Sprintf("... (+%d more lines)", len(contentLines)-i)
+			for i, pl := range wrapStringClean(prompt, maxW) {
+				line := m.theme.KeyBadge.Render(pl)
+				if i == 0 && zone.DefaultManager != nil && m.zonePrefix != "" && maxW >= 24 {
+					line = zone.Mark(m.zonePrefix+"trust-approve", line)
 				}
-				out = append(out, m.theme.Muted.Render(tui.Truncate("  "+line, maxW)))
+				actionLines = append(actionLines, line)
 			}
 		}
 
-		if actionLine != "" && len(out) < availH {
-			out = append(out, actionLine)
+		rawContent := rev.DiffLines
+		if len(rawContent) == 0 && len(rev.RawBytes) > 0 {
+			rawContent = nonEmptyTrustLines(string(rev.RawBytes))
 		}
-		if len(out) > availH {
-			out = out[:availH]
+		if len(rawContent) > 0 {
+			titleLine = m.theme.Title.Render("File contents:")
+			for _, raw := range rawContent {
+				sanitized := tui.SanitizeText(raw)
+				for _, cl := range wrapIndentedClean("  ", "    ", sanitized, maxW) {
+					contentLines = append(contentLines, m.theme.Muted.Render(cl))
+				}
+			}
 		}
-		return out
+		return headLines, titleLine, contentLines, actionLines
 	}
-	return nil
+	return nil, "", nil, nil
 }
 
 func (m RuntimeModel) buildGatewayItems() []tui.ListItem {
@@ -1692,28 +1917,13 @@ func (m RuntimeModel) buildHarnessItems() []tui.ListItem {
 }
 
 func (m RuntimeModel) renderInspectorLines(title, line1, line2 string, maxW int) []string {
-	if m.theme.NoColor {
-		return []string{
-			m.theme.Muted.Render(tui.Truncate(title+": "+line1, maxW)),
-			m.theme.Muted.Render(tui.Truncate(line2, maxW)),
-		}
-	}
-	contentW := max(maxW-2, 20)
-	gutter := m.theme.StatusInfo.Render("▎ ")
-	head := m.theme.Title.Render(title)
-	if line1 != "" {
-		head += m.theme.Muted.Render(": " + line1)
-	}
-	return []string{
-		tui.Truncate(gutter+head, maxW),
-		tui.Truncate(gutter+m.theme.Muted.Render(tui.Truncate(line2, contentW)), maxW),
-	}
+	return renderWrappedDetailBox(m.theme, title, line1, line2, maxW)
 }
 
 func (m RuntimeModel) renderSelectedGatewayDesc(maxW int) []string {
 	sel, ok := m.gwList.SelectedItem()
 	if !ok {
-		return []string{"", ""}
+		return nil
 	}
 	switch sel.ID {
 	case "":
@@ -1758,7 +1968,7 @@ func (m RuntimeModel) renderSelectedGatewayDesc(maxW int) []string {
 func (m RuntimeModel) renderSelectedHarnessDesc(maxW int) []string {
 	sel, ok := m.harnessList.SelectedItem()
 	if !ok {
-		return []string{"", ""}
+		return nil
 	}
 	line1 := sel.Description
 	if line1 == "" {
@@ -1782,7 +1992,7 @@ func (m RuntimeModel) renderSelectedHarnessDesc(maxW int) []string {
 func (m RuntimeModel) renderSelectedEnvDesc(maxW int) []string {
 	sel, ok := m.envList.SelectedItem()
 	if !ok {
-		return []string{"", ""}
+		return nil
 	}
 	line1 := "Session environment variable or SOPS secret reference"
 	line2 := "Keys: a:add KEY=VAL  •  s:custom SOPS  •  x:unset"

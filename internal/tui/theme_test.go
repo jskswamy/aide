@@ -37,6 +37,8 @@ func TestNoColorStripsAllSGRColors(t *testing.T) {
 			{"Panel", th.Panel.Render("panel")},
 			{"PanelFocused", th.PanelFocused.Render("focused")},
 			{"Header", th.Header.Render("header")},
+			{"HeadingBar", th.HeadingBar.Render("Overview › default")},
+			{"SubheadingBar", th.SubheadingBar.Render("PROFILE (default)")},
 			{"SectionHeader", th.SectionHeader.Render("section")},
 			{"Footer", th.Footer.Render("footer")},
 			{"TabActive", th.TabActive.Render("1:Perms")},

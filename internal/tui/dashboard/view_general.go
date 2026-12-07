@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/harness"
@@ -27,6 +28,7 @@ type generalModel struct {
 	sheet         tui.PropertySheet
 	ruleList      tui.FilterList
 	focusRules    bool
+	scroll        scrollState
 	matchTestText string
 	errMsg        string
 	infoMsg       string
@@ -39,10 +41,12 @@ func newGeneralModel(state *dashboardState, theme tui.Theme) generalModel {
 	fl := tui.NewFilterList(theme, nil)
 	fl.EmptyText = "(no auto-switch rules yet; press a for Folder Rule or g for Git Repo Rule)"
 	fl.HideDescription = true
+	ps := tui.NewPropertySheet(theme)
+	ps.Wrap = true
 	return generalModel{
 		state:      state,
 		theme:      theme,
-		sheet:      tui.NewPropertySheet(theme),
+		sheet:      ps,
 		ruleList:   fl,
 		zonePrefix: "gen-",
 		width:      76,
@@ -289,7 +293,22 @@ func (m generalModel) Update(msg tea.Msg, activeProfile string) (generalModel, t
 			m.errMsg = ""
 			m.SyncFromState(activeProfile)
 		}
+		_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+		m.scroll.syncCursor(bodyBlocks, visH)
 		return m, cmd
+	}
+
+	if mw, ok := msg.(tea.MouseWheelMsg); ok {
+		_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+		total, _, _, _ := measureBlocks(bodyBlocks)
+		switch mw.Button {
+		case tea.MouseWheelUp:
+			m.scroll.scrollBy(-2, total, visH)
+		case tea.MouseWheelDown:
+			m.scroll.scrollBy(2, total, visH)
+		default:
+		}
+		return m, nil
 	}
 
 	if mm, ok := msg.(tea.MouseMsg); ok {
@@ -306,6 +325,12 @@ func (m generalModel) Update(msg tea.Msg, activeProfile string) (generalModel, t
 			}
 			if zone.Get(m.zonePrefix + "test-cwd").InBounds(mm) {
 				m.runMatchTest()
+				return m, nil
+			}
+			if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.ruleList.FilteredItems()), mm); hit {
+				m.focusRules = true
+				m.ruleList.SetCursor(idx)
+				m.scroll.follow()
 				return m, nil
 			}
 		}
@@ -345,6 +370,18 @@ func (m generalModel) Update(msg tea.Msg, activeProfile string) (generalModel, t
 			}
 		case "[", "]":
 			m.focusRules = !m.focusRules
+			_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+			m.scroll.syncCursor(bodyBlocks, visH)
+			return m, nil
+		case "pgup", "ctrl+u":
+			_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+			total, _, _, _ := measureBlocks(bodyBlocks)
+			m.scroll.scrollBy(-max(visH/2, 2), total, visH)
+			return m, nil
+		case "pgdown", "ctrl+d":
+			_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+			total, _, _, _ := measureBlocks(bodyBlocks)
+			m.scroll.scrollBy(max(visH/2, 2), total, visH)
 			return m, nil
 		}
 	}
@@ -352,16 +389,22 @@ func (m generalModel) Update(msg tea.Msg, activeProfile string) (generalModel, t
 	if m.focusRules {
 		if !m.ruleList.IsFiltering() && (km.String() == "k" || km.String() == "up") && m.ruleList.Cursor() == 0 {
 			m.focusRules = false
+			_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+			m.scroll.syncCursor(bodyBlocks, visH)
 			return m, nil
 		}
 		var cmd tea.Cmd
 		m.ruleList, _, cmd = m.ruleList.Update(km)
+		_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+		m.scroll.syncCursor(bodyBlocks, visH)
 		return m, cmd
 	}
 
 	if (km.String() == "j" || km.String() == "down") && m.sheet.Cursor() >= len(m.sheet.Rows())-1 && len(m.ruleList.Items()) > 0 {
 		m.focusRules = true
 		m.ruleList.SetCursor(0)
+		_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+		m.scroll.syncCursor(bodyBlocks, visH)
 		return m, nil
 	}
 
@@ -374,15 +417,21 @@ func (m generalModel) Update(msg tea.Msg, activeProfile string) (generalModel, t
 		m.errMsg = ""
 		m.SyncFromState(activeProfile)
 	}
+	_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
+	m.scroll.syncCursor(bodyBlocks, visH)
 	return m, cmd
 }
 
-func (m generalModel) View(width, height int, activeProfile string) string {
+const generalHints = "j/k:move  ←/→:cycle agent  Enter:edit  a:+folder  g:+git repo  t:test CWD  d:remove  [/]:section  PgUp/PgDn:scroll  Esc:sidebar"
+
+func (m generalModel) layoutParts(activeProfile string, width, height int) (top []bodyBlock, body []bodyBlock, visH int) {
 	maxW := max(width, 16)
+	maxH := max(height, 4)
 	cfg := m.state.draftConfig()
 	isDefault := cfg != nil && cfg.DefaultContext == activeProfile
 
 	var defAction string
+	var defZone string
 	if isDefault {
 		badge := m.theme.PillAccent.Render("★ Default Profile")
 		if m.theme.NoColor {
@@ -394,31 +443,50 @@ func (m generalModel) View(width, height int, activeProfile string) string {
 		if m.theme.NoColor {
 			btn = "[* Set as Default]"
 		}
-		if zone.DefaultManager != nil {
-			btn = zone.Mark(m.zonePrefix+"set-default", btn)
-		}
 		defAction = btn
+		defZone = m.zonePrefix + "set-default"
 	}
 
-	var lines []string
-	head := formatSectionHeader(m.theme, "General & Auto-Switch › "+activeProfile, max(maxW-22, 12))
-	lines = append(lines, joinLR(head, defAction, maxW))
-	lines = append(lines, m.theme.Muted.Render(tui.Truncate("Choose the AI agent and set which folders or Git repos activate "+activeProfile+".", maxW)))
+	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "General & Auto-Switch › "+activeProfile, maxW)})
+
+	sub := "Choose the AI agent and set which folders or Git repos activate " + activeProfile + "."
+	if lipgloss.Width(sub)+2+lipgloss.Width(defAction) <= maxW {
+		if defZone != "" && zone.DefaultManager != nil {
+			defAction = zone.Mark(defZone, defAction)
+		}
+		top = append(top, bodyBlock{lines: []string{joinLR(m.theme.Muted.Render(sub), defAction, maxW)}})
+	} else {
+		for _, wl := range wrapPathOrText(sub, maxW, maxW) {
+			top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(wl)}})
+		}
+		top = append(top, bodyBlock{lines: []string{tui.Truncate(defAction, maxW)}, zoneID: defZone})
+	}
 
 	if m.errMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	} else if m.infoMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
 	if m.matchTestText != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerInfo, Prefix: "✓", Message: m.matchTestText}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerInfo, Prefix: "✓", Message: m.matchTestText}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
 
-	sheetH := min(max(len(m.sheet.Rows())+1, 4), 7)
-	sheetView := clampBody(m.sheet.View(maxW, sheetH), maxW, sheetH)
-	lines = append(lines, m.theme.Title.Render(tui.Truncate("Profile Settings", maxW)))
-	lines = append(lines, sheetView)
-	lines = append(lines, tui.RenderDivider(m.theme, maxW))
+	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Profile Settings", maxW)})
+	sheetMaxH := max(len(m.sheet.Rows())*3+12, 16)
+	sheetLines := strings.Split(m.sheet.View(maxW, sheetMaxH), "\n")
+	if m.sheet.IsEditing() && len(sheetLines) > 2 {
+		splitAt := max(len(sheetLines)-3, 1)
+		body = append(body, bodyBlock{lines: sheetLines[:splitAt]})
+		body = append(body, bodyBlock{lines: sheetLines[splitAt:], selected: true})
+	} else {
+		body = append(body, bodyBlock{lines: sheetLines, selected: !m.focusRules})
+	}
+
+	body = append(body, bodyBlock{lines: []string{""}})
+	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Auto-Switch Rules", maxW)})
 
 	btnFolder := m.theme.KeyBadge.Render("[+ Folder Rule (a)]")
 	btnGit := m.theme.KeyBadge.Render("[+ Git Repo Rule (g)]")
@@ -428,15 +496,32 @@ func (m generalModel) View(width, height int, activeProfile string) string {
 		btnGit = zone.Mark(m.zonePrefix+"add-git", btnGit)
 		btnTest = zone.Mark(m.zonePrefix+"test-cwd", btnTest)
 	}
-	rulesHdr := m.theme.Title.Render("Auto-Switch Rules") + "  " + btnFolder + " " + btnGit + " " + btnTest
-	lines = append(lines, tui.Truncate(rulesHdr, maxW))
+	for _, bl := range wrapButtons([]string{btnFolder, btnGit, btnTest}, "  ", maxW) {
+		body = append(body, bodyBlock{lines: []string{bl}})
+	}
 
-	listH := max(height-countRenderedLines(lines)-1, 3)
-	rl := m.ruleList
-	rl.SetSize(maxW, listH)
-	lines = append(lines, rl.View())
-	lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:move  ←/→:cycle agent  Enter:edit  a:+folder  g:+git repo  t:test CWD  d:remove  [/]:section  Esc:sidebar", maxW))
-	return strings.Join(lines, "\n")
+	ruleBlocks := renderWrappedListBlocks(m.ruleList, m.theme, m.zonePrefix, maxW, false)
+	for i := range ruleBlocks {
+		if !m.focusRules {
+			ruleBlocks[i].selected = false
+		}
+	}
+	body = append(body, ruleBlocks...)
+
+	topH := 0
+	for _, tb := range top {
+		topH += len(tb.lines)
+	}
+	footerH := len(renderKeyHintsWrapped(m.theme, generalHints, maxW))
+	visH = max(maxH-topH-footerH, 3)
+	return top, body, visH
+}
+
+func (m generalModel) View(width, height int, activeProfile string) string {
+	maxW := max(width, 16)
+	maxH := max(height, 4)
+	top, body, _ := m.layoutParts(activeProfile, maxW, maxH)
+	return renderScrollableFrame(top, body, generalHints, m.scroll, maxW, maxH, m.theme)
 }
 
 func approvalModeLabel(yolo *bool) string {

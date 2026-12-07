@@ -12,7 +12,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/session"
@@ -77,12 +76,13 @@ type PermissionsModel struct {
 	scopeSel  tui.Selector
 	netPicker tui.NetworkModePicker
 
-	capList       tui.FilterList
-	pathList      tui.FilterList
+	capList       wrappedList
+	pathList      wrappedList
 	pathTreeWidth int
-	guardList     tui.FilterList
-	portList      tui.FilterList
+	guardList     wrappedList
+	portList      wrappedList
 	netFocusPorts bool
+	initialStaged map[string]bool
 
 	input          tui.KeyValueInput
 	inputKind      permInputKind
@@ -110,27 +110,42 @@ func NewPermissionsModel(draft *DraftState, registry map[string]capability.Capab
 		netPicker.SelectValue(draft.EffectiveNetworkMode())
 	}
 
+	initialStaged := make(map[string]bool)
+	if draft != nil {
+		for _, c := range draft.ChangeSet.WithCaps {
+			initialStaged[c] = true
+		}
+		for _, c := range draft.ChangeSet.WithoutCaps {
+			initialStaged[c] = true
+		}
+	}
+
 	m := PermissionsModel{
-		draft:      draft,
-		registry:   registry,
-		theme:      theme,
-		scopeSel:   scopeSel,
-		netPicker:  netPicker,
-		capList:    tui.NewFilterList(theme, nil),
-		pathList:   tui.NewFilterList(theme, nil),
-		guardList:  tui.NewFilterList(theme, nil),
-		portList:   tui.NewFilterList(theme, nil),
-		input:      tui.NewKeyValueInput(theme),
-		zonePrefix: fmt.Sprintf("perm-%d-", atomic.AddUint64(&permZoneSeq, 1)),
+		draft:         draft,
+		registry:      registry,
+		theme:         theme,
+		scopeSel:      scopeSel,
+		netPicker:     netPicker,
+		capList:       newWrappedList(theme, nil),
+		pathList:      newWrappedList(theme, nil),
+		guardList:     newWrappedList(theme, nil),
+		portList:      newWrappedList(theme, nil),
+		initialStaged: initialStaged,
+		input:         tui.NewKeyValueInput(theme),
+		zonePrefix:    fmt.Sprintf("perm-%d-", atomic.AddUint64(&permZoneSeq, 1)),
 	}
 	m.capList.EmptyText = "(no capabilities)"
+	m.capList.HideDescription = true
+	m.capList.AlignBadgesAcrossAll = true
 	m.pathList.EmptyText = "(no extra paths)"
+	m.pathList.HideDescription = true
 	m.pathList.ExternalFilter = true
 	m.pathList.AlignBadgesAcrossAll = true
 	m.pathTreeWidth = 72
 	m.guardList.EmptyText = "(no guards)"
 	m.guardList.HideDescription = true
 	m.portList.EmptyText = "(no allow_ports)"
+	m.portList.HideDescription = true
 	m.Refresh()
 	return m
 }
@@ -293,7 +308,7 @@ func (m PermissionsModel) IsCapturingInput() bool {
 
 // ClearActiveFilter clears any active filter text in the current section's list.
 func (m *PermissionsModel) ClearActiveFilter() bool {
-	var fl *tui.FilterList
+	var fl *wrappedList
 	switch m.section {
 	case permSecCaps:
 		fl = &m.capList
@@ -1046,28 +1061,6 @@ func (m PermissionsModel) View(width, height int) string {
 	maxW := max(width, 20)
 	maxH := max(height, 4)
 
-	var lines []string
-	titleRendered := m.theme.SectionHeader.Render(tui.Truncate("Tools & Folders", maxW))
-	scopeLine := m.scopeSel.View(maxW)
-	if zone.DefaultManager != nil && m.zonePrefix != "" && width >= 20 {
-		scopeLine = zone.Mark(m.zonePrefix+"scope-sel", scopeLine)
-	}
-	headerRows := 3
-	if maxW >= 62 && lipgloss.Width(titleRendered)+2+lipgloss.Width(scopeLine) <= maxW {
-		pad := strings.Repeat(" ", maxW-lipgloss.Width(titleRendered)-lipgloss.Width(scopeLine))
-		lines = append(lines, titleRendered+pad+scopeLine)
-		lines = append(lines, m.renderSectionTabs(maxW))
-		headerRows = 2
-	} else {
-		lines = append(lines, titleRendered)
-		lines = append(lines, m.renderSectionTabs(maxW))
-		lines = append(lines, scopeLine)
-	}
-	if maxH >= 14 {
-		lines = append(lines, tui.RenderDivider(m.theme, maxW))
-		headerRows++
-	}
-
 	var inputView string
 	if m.input.IsCapturing() {
 		in := m.input
@@ -1081,143 +1074,22 @@ func (m PermissionsModel) View(width, height int) string {
 		if strings.HasPrefix(m.infoMsg, "Note:") {
 			infoView = tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: m.infoMsg}.Render(m.theme, maxW)
 		} else {
-			infoView = m.theme.Muted.Render(tui.Truncate(m.infoMsg, maxW))
+			wrappedInfo := wrapStringClean(tui.SanitizeText(m.infoMsg), maxW)
+			styledInfo := make([]string, 0, len(wrappedInfo))
+			for _, il := range wrappedInfo {
+				styledInfo = append(styledInfo, m.theme.Muted.Render(il))
+			}
+			infoView = strings.Join(styledInfo, "\n")
 		}
 	}
 
-	extraBottom := 0
-	if inputView != "" {
-		extraBottom += strings.Count(inputView, "\n") + 1
-	}
-	if errView != "" {
-		extraBottom += strings.Count(errView, "\n") + 1
-	}
-	if infoView != "" {
-		extraBottom += strings.Count(infoView, "\n") + 1
-	}
-	listH := max(maxH-1-headerRows-extraBottom, 1)
-
-	switch m.section {
-	case permSecCaps:
-		fl := m.capList
-		switch {
-		case inputView == "" && maxH >= 12 && listH >= 5:
-			fl.SetSize(maxW, max(listH-3, 1))
-			lines = append(lines, fl.View())
-			lines = append(lines, tui.RenderDivider(m.theme, maxW))
-			lines = append(lines, m.renderSelectedCapDetail(maxW)...)
-		case inputView == "" && maxH >= 8:
-			fl.SetSize(maxW, max(listH-2, 1))
-			lines = append(lines, fl.View())
-			lines = append(lines, m.renderSelectedCapDetail(maxW)...)
-		default:
-			fl.SetSize(maxW, listH)
-			lines = append(lines, fl.View())
-		}
-		if inputView == "" {
-			lines = append(lines, tui.RenderKeyHints(m.theme, "space:toggle  v:variants  /:filter  s:scope  ←/→:sec", maxW))
-		}
-	case permSecPaths:
-		if m.draft != nil && len(m.draft.DirectoryGrants) > 0 {
-			lines = append(lines, m.theme.StatusInfo.Render(
-				tui.Truncate(fmt.Sprintf("agent dir sync queued (%d)", len(m.draft.DirectoryGrants)), maxW),
-			))
-			listH = max(listH-1, 1)
-		}
-		fl := m.pathList
-		hasPathDetail := inputView == "" && maxH >= 11 && listH >= 5
-		if hasPathDetail {
-			fl.SetSize(maxW, max(listH-3, 1))
-		} else {
-			fl.SetSize(maxW, listH)
-		}
-		if maxW != m.pathTreeWidth {
-			scopeLabel := ""
-			if m.draft != nil {
-				scopeLabel = grantScopeLabel(m.draft.EffectiveScope(), "path")
-			}
-			fl.SetItems(buildPathTreeItems(m.buildPathEntries(), fl.FilterValue(), maxW, scopeLabel))
-		}
-		lines = append(lines, fl.View())
-		if hasPathDetail {
-			lines = append(lines, tui.RenderDivider(m.theme, maxW))
-			lines = append(lines, m.renderSelectedPathDesc(maxW)...)
-		}
-		if inputView == "" {
-			lines = append(lines, tui.RenderKeyHints(m.theme, "space:RO/RW  a:read  w:write  x:deny  d:remove/deny  ←/→:sec", maxW))
-		}
-	case permSecGuards:
-		fl := m.guardList
-		switch {
-		case inputView == "" && maxH >= 12 && listH >= 5:
-			fl.SetSize(maxW, max(listH-3, 1))
-			lines = append(lines, fl.View())
-			lines = append(lines, tui.RenderDivider(m.theme, maxW))
-			lines = append(lines, m.renderSelectedGuardDesc(maxW)...)
-		case inputView == "" && maxH >= 8:
-			fl.SetSize(maxW, max(listH-2, 1))
-			lines = append(lines, fl.View())
-			lines = append(lines, m.renderSelectedGuardDesc(maxW)...)
-		default:
-			fl.SetSize(maxW, listH)
-			lines = append(lines, fl.View())
-		}
-		if inputView == "" {
-			lines = append(lines, tui.RenderKeyHints(m.theme, "space:toggle default/opt-in  [always, locked]  ←/→:sec", maxW))
-		}
-	case permSecNetwork:
-		lines = append(lines, m.netPicker.View(maxW))
-		effMode := "outbound"
-		netStageTag := ""
-		netStagePrefix := ""
-		if m.draft != nil {
-			effMode = m.draft.EffectiveNetworkMode()
-			if m.draft.ChangeSet.NetworkMode != "" || m.draft.ChangeSet.UnrestrictedNetwork != nil {
-				netScope := grantScopeLabel(m.draft.EffectiveScope(), "network")
-				netStageTag = " [staged · " + netScope + "]"
-				netStagePrefix = "[staged · " + netScope + "] "
-			}
-		}
-		switch effMode {
-		case "unrestricted":
-			if inputView == "" && maxH >= 12 {
-				lines = append(lines, tui.RenderDivider(m.theme, maxW))
-				lines = append(lines, m.renderNetworkModeDesc("unrestricted", "All outbound and inbound ports are permitted in unrestricted mode.", netStagePrefix+"Switch to Outbound (filtered) to restrict traffic to specific ports, or Offline (none) to block external access.", maxW)...)
-			} else if inputView == "" {
-				lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate("All outbound and inbound ports are permitted in unrestricted mode."+netStageTag, maxW)))
-			}
-			if inputView == "" {
-				lines = append(lines, tui.RenderKeyHints(m.theme, "↑/↓:nav  space/m:mode  p:add port  ←/→:sec", maxW))
-			}
-		case "none":
-			if inputView == "" && maxH >= 12 {
-				lines = append(lines, tui.RenderDivider(m.theme, maxW))
-				lines = append(lines, m.renderNetworkModeDesc("none", "All external network traffic is blocked in offline (none) mode.", netStagePrefix+"Localhost loopback remains available for local dev servers and tools.", maxW)...)
-			} else if inputView == "" {
-				lines = append(lines, m.theme.StatusWarn.Render(tui.Truncate("All external network traffic is blocked in offline (none) mode."+netStageTag, maxW)))
-			}
-			if inputView == "" {
-				lines = append(lines, tui.RenderKeyHints(m.theme, "↑/↓:nav  space/m:mode  ←/→:sec", maxW))
-			}
-		default:
-			portReserve := 4
-			if maxH >= 14 {
-				lines = append(lines, tui.RenderDivider(m.theme, maxW))
-				portReserve = 5
-			}
-			lines = append(lines, m.theme.Title.Render(tui.Truncate("Allowed Outbound Ports (p:add  d:remove)"+netStageTag, maxW)))
-			fl := m.portList
-			fl.HideCursor = !m.netFocusPorts
-			fl.SetSize(maxW, max(listH-portReserve, 1))
-			lines = append(lines, fl.View())
-			if inputView == "" {
-				lines = append(lines, tui.RenderKeyHints(m.theme, "↑/↓:nav  space/m:mode  p:add port  d:rm port  ←/→:sec", maxW))
-			}
-		}
-	default:
+	var footerLines []string
+	if inputView == "" {
+		footerLines = m.sectionFooterLines(maxW)
 	}
 
 	var bottomLines []string
+	bottomLines = append(bottomLines, footerLines...)
 	if inputView != "" {
 		bottomLines = append(bottomLines, strings.Split(inputView, "\n")...)
 	}
@@ -1227,18 +1099,225 @@ func (m PermissionsModel) View(width, height int) string {
 		bottomLines = append(bottomLines, strings.Split(infoView, "\n")...)
 	}
 
-	outLines := strings.Split(strings.Join(lines, "\n"), "\n")
-	if len(bottomLines) > 0 {
-		bodyBudget := max(maxH-len(bottomLines), 0)
-		if len(outLines) > bodyBudget {
-			outLines = outLines[:bodyBudget]
+	scopeLine := m.scopeSel.View(maxW)
+	if zone.DefaultManager != nil && m.zonePrefix != "" && width >= 24 {
+		scopeLine = zone.Mark(m.zonePrefix+"scope-sel", scopeLine)
+	}
+
+	var headerLines []string
+	headLine, scopeInline := renderSubheadingWithWidget(m.theme, m.sectionHeadingTitle(maxW, false), scopeLine, maxW)
+	if !scopeInline && maxW >= 62 {
+		if compactLine, ok := renderSubheadingWithWidget(m.theme, m.sectionHeadingTitle(maxW, true), scopeLine, maxW); ok {
+			headLine = compactLine
+			scopeInline = true
 		}
-		outLines = append(outLines, bottomLines...)
 	}
-	if len(outLines) > maxH {
-		outLines = outLines[:maxH]
+	headerLines = append(headerLines, splitAllLines([]string{headLine})...)
+	if inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH {
+		headerLines = append(headerLines, m.renderSectionTabs(maxW))
+		if !scopeInline && (inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH) {
+			headerLines = append(headerLines, scopeLine)
+		}
 	}
+	if maxH >= 14 && (inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH) {
+		headerLines = append(headerLines, tui.RenderDivider(m.theme, maxW))
+	}
+
+	bodyBudget := max(maxH-len(headerLines)-len(bottomLines), 1)
+	var bodyLines []string
+
+	switch m.section {
+	case permSecCaps:
+		var detail []string
+		if inputView == "" && maxH >= 8 {
+			detail = m.renderSelectedCapDetail(maxW)
+		}
+		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.capList, bodyBudget, maxW, maxH >= 10, detail)...)
+
+	case permSecPaths:
+		listBudget := bodyBudget
+		if m.draft != nil && len(m.draft.DirectoryGrants) > 0 {
+			syncMsg := fmt.Sprintf("agent dir sync queued (%d)", len(m.draft.DirectoryGrants))
+			for _, sl := range wrapStringClean(syncMsg, maxW) {
+				bodyLines = append(bodyLines, m.theme.StatusInfo.Render(sl))
+			}
+			listBudget = max(bodyBudget-len(bodyLines), 1)
+		}
+		fl := m.pathList
+		if maxW != m.pathTreeWidth {
+			scopeLabel := ""
+			if m.draft != nil {
+				scopeLabel = grantScopeLabel(m.draft.EffectiveScope(), "path")
+			}
+			fl.SetItems(buildPathTreeItems(m.buildPathEntries(), fl.FilterValue(), maxW, scopeLabel))
+		}
+		var detail []string
+		if inputView == "" && maxH >= 11 && (maxW >= 40 || listBudget > 10) {
+			detail = m.renderSelectedPathDesc(maxW)
+		}
+		bodyLines = append(bodyLines, renderListWithDetail(m.theme, fl, listBudget, maxW, true, detail)...)
+
+	case permSecGuards:
+		var detail []string
+		if inputView == "" && maxH >= 8 {
+			detail = m.renderSelectedGuardDesc(maxW)
+		}
+		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.guardList, bodyBudget, maxW, maxH >= 10, detail)...)
+
+	case permSecNetwork:
+		pickerView := m.netPicker.View(maxW)
+		bodyLines = append(bodyLines, strings.Split(pickerView, "\n")...)
+		effMode := "outbound"
+		netStageTag := ""
+		netStagePrefix := ""
+		if m.draft != nil {
+			effMode = m.draft.EffectiveNetworkMode()
+			if m.draft.ChangeSet.NetworkMode != "" || m.draft.ChangeSet.UnrestrictedNetwork != nil {
+				netScope := grantScopeLabel(m.draft.EffectiveScope(), "network")
+				netStageTag = "[staged · " + netScope + "]"
+				netStagePrefix = netStageTag + " "
+			}
+		}
+		switch effMode {
+		case "unrestricted":
+			if inputView == "" {
+				if maxH >= 12 {
+					bodyLines = append(bodyLines, tui.RenderDivider(m.theme, maxW))
+				}
+				bodyLines = append(bodyLines, m.renderNetworkModeDesc(
+					"unrestricted",
+					"All outbound and inbound ports are permitted in unrestricted mode.",
+					netStagePrefix+"Switch to Outbound (filtered) to restrict traffic to specific ports, or Offline (none) to block external access.",
+					maxW,
+				)...)
+			}
+		case "none":
+			if inputView == "" {
+				if maxH >= 12 {
+					bodyLines = append(bodyLines, tui.RenderDivider(m.theme, maxW))
+				}
+				bodyLines = append(bodyLines, m.renderNetworkModeDesc(
+					"none",
+					"All external network traffic is blocked in offline (none) mode.",
+					netStagePrefix+"Localhost loopback remains available for local dev servers and tools.",
+					maxW,
+				)...)
+			}
+		default:
+			if maxH >= 14 {
+				bodyLines = append(bodyLines, tui.RenderDivider(m.theme, maxW))
+			}
+			portTitle := "Allowed Outbound Ports (p:add  d:remove)"
+			if maxW < 42 {
+				portTitle = "Allowed Outbound Ports"
+			}
+			portHeader := renderSubheadingBar(m.theme, portTitle, netStageTag, maxW)
+			bodyLines = append(bodyLines, splitAllLines([]string{portHeader})...)
+			portH := max(bodyBudget-len(bodyLines), 1)
+			fl := m.portList
+			fl.HideCursor = !m.netFocusPorts
+			fl.SetSize(maxW, portH)
+			bodyLines = append(bodyLines, strings.Split(fl.View(), "\n")...)
+		}
+	default:
+	}
+
+	outLines := assembleModalLines(headerLines, bodyLines, bottomLines, maxH)
 	return strings.Join(outLines, "\n")
+}
+
+func renderListWithDetail(theme tui.Theme, fl wrappedList, budget, maxW int, withDivider bool, detail []string) []string {
+	listH, showDetail := fitListAndDetail(budget, len(detail), fl.renderedLineCount(maxW), withDivider)
+	fl.SetSize(maxW, listH)
+	out := strings.Split(fl.View(), "\n")
+	if showDetail {
+		if withDivider {
+			out = append(out, tui.RenderDivider(theme, maxW))
+		}
+		out = append(out, detail...)
+	}
+	return out
+}
+
+func fitListAndDetail(budget, detailLen, listContentLines int, withDivider bool) (listH int, showDetail bool) {
+	if detailLen == 0 {
+		return max(budget, 1), false
+	}
+	divRows := 0
+	if withDivider {
+		divRows = 1
+	}
+	minList := min(5, max(listContentLines, 2))
+	if detailLen <= 2 && budget >= 7 && minList > 4 {
+		minList = 4
+	}
+	if budget <= minList {
+		return max(budget, 1), false
+	}
+	need := detailLen + divRows
+	if budget-need >= minList {
+		return budget - need, true
+	}
+	if !withDivider && detailLen <= 2 && budget-detailLen >= min(4, minList) {
+		return budget - detailLen, true
+	}
+	return max(budget, 1), false
+}
+
+func (m PermissionsModel) sectionHeadingTitle(maxW int, compact bool) string {
+	switch m.section {
+	case permSecCaps:
+		if !compact && maxW >= 78 {
+			return "Tools & Folders · Active Tools & Integrations"
+		}
+		if compact || maxW >= 50 {
+			return "Tools & Folders · Active Tools"
+		}
+		return "Tools & Folders · Tools"
+	case permSecPaths:
+		if !compact && maxW >= 62 {
+			return "Tools & Folders · Session Folders"
+		}
+		return "Tools & Folders · Folders"
+	case permSecGuards:
+		if !compact && maxW >= 62 {
+			return "Tools & Folders · Security Guards"
+		}
+		return "Tools & Folders · Guards"
+	case permSecNetwork:
+		if !compact && maxW >= 62 {
+			return "Tools & Folders · Outbound Network"
+		}
+		return "Tools & Folders · Network"
+	default:
+		return "Tools & Folders"
+	}
+}
+
+func (m PermissionsModel) sectionFooterLines(maxW int) []string {
+	switch m.section {
+	case permSecCaps:
+		return renderWrappedKeyHints(m.theme, "space:toggle  v:variants  /:filter  s:scope  ←/→:sec", maxW)
+	case permSecPaths:
+		return renderWrappedKeyHints(m.theme, "space:RO/RW  a:read  w:write  x:deny  d:remove/deny  ←/→:sec", maxW)
+	case permSecGuards:
+		return renderWrappedKeyHints(m.theme, "space:toggle default/opt-in  [always, locked]  ←/→:sec", maxW)
+	case permSecNetwork:
+		effMode := "outbound"
+		if m.draft != nil {
+			effMode = m.draft.EffectiveNetworkMode()
+		}
+		switch effMode {
+		case "unrestricted":
+			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  p:add port  ←/→:sec", maxW)
+		case "none":
+			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  ←/→:sec", maxW)
+		default:
+			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  p:add port  d:rm port  ←/→:sec", maxW)
+		}
+	default:
+		return nil
+	}
 }
 
 func (m PermissionsModel) renderSelectedCapDetail(maxW int) []string {
@@ -1288,7 +1367,7 @@ func (m PermissionsModel) renderSelectedGuardDesc(maxW int) []string {
 func (m PermissionsModel) renderSelectedPathDesc(maxW int) []string {
 	sel, ok := m.pathList.SelectedItem()
 	if !ok {
-		return []string{"", ""}
+		return nil
 	}
 	fullTitle := sel.Title
 	modeDesc := "Filesystem sandbox mount"
@@ -1311,24 +1390,12 @@ func (m PermissionsModel) renderSelectedPathDesc(maxW int) []string {
 			}
 		}
 	}
-	subDetail := "Keys: Space:toggle RO/RW  •  a:add RO  •  w:add RW  •  x:deny  •  d:remove"
-	return m.renderItemDetailText(fullTitle, modeDesc, subDetail, maxW)
+	subDetail := "Space:RO/RW • a:read • w:write • x:deny • d:remove"
+	return renderWrappedDetailBox(m.theme, fullTitle, modeDesc, subDetail, maxW)
 }
 
 func (m PermissionsModel) renderNetworkModeDesc(mode, line1, line2 string, maxW int) []string {
-	if m.theme.NoColor {
-		return []string{
-			m.theme.Muted.Render(tui.Truncate(mode+": "+line1, maxW)),
-			m.theme.Muted.Render(tui.Truncate(line2, maxW)),
-		}
-	}
-	contentW := max(maxW-2, 20)
-	gutter := m.theme.StatusInfo.Render("▎ ")
-	head := m.theme.Title.Render(mode+": ") + m.theme.Muted.Render(line1)
-	return []string{
-		tui.Truncate(gutter+head, maxW),
-		tui.Truncate(gutter+m.theme.Muted.Render(tui.Truncate(line2, contentW)), maxW),
-	}
+	return renderWrappedDetailBox(m.theme, mode, line1, line2, maxW)
 }
 
 func tildeCapPaths(paths []string, homeDir string) []string {
@@ -1354,78 +1421,25 @@ func formatCapGrantsSummary(c capability.Capability, homeDir string) string {
 	if len(c.Readable) > 0 {
 		parts = append(parts, "ro: "+strings.Join(tildeCapPaths(c.Readable, homeDir), ", "))
 	}
-	if len(c.Deny) > 0 && len(parts) < 3 {
+	if len(c.Deny) > 0 {
 		parts = append(parts, "deny: "+strings.Join(tildeCapPaths(c.Deny, homeDir), ", "))
 	}
-	if len(c.EnvAllow) > 0 && len(parts) < 3 {
+	if len(c.EnvAllow) > 0 {
 		parts = append(parts, "env: "+strings.Join(c.EnvAllow, ", "))
 	}
 	return strings.Join(parts, "  •  ")
 }
 
-func (m PermissionsModel) renderSelectedItemDetail(fl tui.FilterList, fallbackDesc func(string) string, subDetail string, maxW int) []string {
+func (m PermissionsModel) renderSelectedItemDetail(fl wrappedList, fallbackDesc func(string) string, subDetail string, maxW int) []string {
 	sel, ok := fl.SelectedItem()
 	if !ok {
-		return []string{"", ""}
+		return nil
 	}
 	desc := sel.Description
 	if desc == "" && fallbackDesc != nil {
 		desc = fallbackDesc(sel.ID)
 	}
-	return m.renderItemDetailText(sel.Title, desc, subDetail, maxW)
-}
-
-func (m PermissionsModel) renderItemDetailText(title, desc, subDetail string, maxW int) []string {
-	text := title
-	if desc != "" {
-		text += ": " + desc
-	}
-	if m.theme.NoColor {
-		wrapped := tui.WrapText(text, maxW)
-		out := make([]string, 2)
-		for i := 0; i < 2 && i < len(wrapped); i++ {
-			line := wrapped[i]
-			if i == 1 && len(wrapped) > 2 {
-				line = tui.Truncate(line+"...", maxW)
-			}
-			out[i] = m.theme.Muted.Render(tui.Truncate(line, maxW))
-		}
-		if len(wrapped) == 1 && subDetail != "" {
-			out[1] = m.theme.Muted.Render(tui.Truncate(subDetail, maxW))
-		}
-		return out
-	}
-
-	contentW := max(maxW-2, 20)
-	wrapped := tui.WrapText(text, contentW)
-	gutter := m.theme.StatusInfo.Render("▎ ")
-	out := make([]string, 2)
-	for i := range 2 {
-		if i >= len(wrapped) {
-			if i == 1 && len(wrapped) == 1 && subDetail != "" {
-				out[i] = tui.Truncate(gutter+m.theme.Muted.Render(tui.Truncate(subDetail, contentW)), maxW)
-			} else {
-				out[i] = tui.Truncate(gutter, maxW)
-			}
-			continue
-		}
-		line := wrapped[i]
-		if i == 1 && len(wrapped) > 2 {
-			line = tui.Truncate(line+"...", contentW)
-		}
-		var styled string
-		if i == 0 {
-			if rest, ok := strings.CutPrefix(line, title); ok {
-				styled = m.theme.Title.Render(title) + m.theme.Muted.Render(rest)
-			} else {
-				styled = m.theme.Title.Render(line)
-			}
-		} else {
-			styled = m.theme.Muted.Render(line)
-		}
-		out[i] = tui.Truncate(gutter+styled, maxW)
-	}
-	return out
+	return renderWrappedDetailBox(m.theme, sel.Title, desc, subDetail, maxW)
 }
 
 func (m PermissionsModel) renderSectionTabs(maxW int) string {
@@ -1489,11 +1503,11 @@ func (m PermissionsModel) buildCapItems() []tui.ListItem {
 	}
 
 	names := slices.Sorted(maps.Keys(namesMap))
-	// Sort once by baseline state: suggested first, then baseline-active, then alphabetical.
-	// Ranking on baseline (not live effective) state keeps rows frozen in place while toggling.
+	// Sort once by initial state: suggested first, then baseline-active or pre-staged, then alphabetical.
+	// Ignoring subsequent live toggles keeps rows frozen in place while toggling inside the modal.
 	slices.SortStableFunc(names, func(a, b string) int {
-		aRank := capSortRank(m.draft.IsCapabilityActiveBaseline(a), suggestedMap[a])
-		bRank := capSortRank(m.draft.IsCapabilityActiveBaseline(b), suggestedMap[b])
+		aRank := capSortRank(m.draft.IsCapabilityActiveBaseline(a), suggestedMap[a], m.initialStaged[a])
+		bRank := capSortRank(m.draft.IsCapabilityActiveBaseline(b), suggestedMap[b], m.initialStaged[b])
 		if aRank != bRank {
 			return aRank - bRank
 		}
@@ -1549,11 +1563,11 @@ func (m PermissionsModel) buildCapItems() []tui.ListItem {
 	return items
 }
 
-func capSortRank(active, suggested bool) int {
+func capSortRank(active, suggested, preStaged bool) int {
 	if suggested && !active {
 		return 0
 	}
-	if active {
+	if active || preStaged {
 		return 1
 	}
 	return 2
@@ -1726,46 +1740,4 @@ func (m PermissionsModel) buildPortItems() []tui.ListItem {
 		})
 	}
 	return items
-}
-
-func middleTruncatePath(p string, maxW int) string {
-	if maxW <= 0 {
-		return ""
-	}
-	if lipgloss.Width(p) <= maxW {
-		return p
-	}
-	runes := []rune(p)
-	if maxW <= 5 {
-		if maxW == 1 {
-			return "…"
-		}
-		tailLen := min(maxW-1, len(runes))
-		for tailLen > 0 {
-			cand := "…" + string(runes[len(runes)-tailLen:])
-			if lipgloss.Width(cand) <= maxW {
-				return cand
-			}
-			tailLen--
-		}
-		return "…"
-	}
-	avail := maxW - 3
-	headLen := max(avail/3, 1)
-	tailLen := max(avail-headLen, 1)
-	for headLen+tailLen < len(runes) {
-		cand := string(runes[:headLen]) + "..." + string(runes[len(runes)-tailLen:])
-		if lipgloss.Width(cand) <= maxW {
-			return cand
-		}
-		switch {
-		case headLen > 1:
-			headLen--
-		case tailLen > 1:
-			tailLen--
-		default:
-			return tui.Truncate(p, maxW)
-		}
-	}
-	return tui.Truncate(p, maxW)
 }

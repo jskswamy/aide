@@ -693,6 +693,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.drawerOpen = false
 			}
 			return m, nil
+		case "[":
+			if m.width < 88 && m.drawerOpen {
+				m.drawerOpen = false
+				m.focus = FocusCanvas
+				return m, nil
+			}
 		}
 		return m, nil
 	}
@@ -1126,9 +1132,9 @@ func (m Model) canvasDims() (sbOuterW, cvOuterW, contentW, contentH int) {
 	bodyH := max(maxH-2-len(banners), 3)
 
 	if maxW >= 88 {
-		sbOuterW = 24
-		if maxW >= 112 {
-			sbOuterW = 26
+		sbOuterW = 31
+		if maxW >= 104 {
+			sbOuterW = 32
 		}
 		cvOuterW = max(maxW-sbOuterW-1, 16)
 		contentW = max(cvOuterW-4, 16)
@@ -1136,7 +1142,10 @@ func (m Model) canvasDims() (sbOuterW, cvOuterW, contentW, contentH int) {
 		return sbOuterW, cvOuterW, contentW, contentH
 	}
 	if m.drawerOpen && maxW >= 54 && bodyH >= 5 {
-		sbOuterW = 23
+		sbOuterW = 30
+		if maxW < 62 {
+			sbOuterW = max(maxW-30, 26)
+		}
 		cvOuterW = max(maxW-sbOuterW-1, 16)
 		contentW = max(cvOuterW-4, 16)
 		contentH = max(bodyH-2, 3)
@@ -1532,11 +1541,33 @@ func (m Model) renderStatusBar(maxW int) string {
 		if maxW >= 64 {
 			tw := lipgloss.Width(toastStr)
 			leftW := max(maxW-tw-2, 16)
-			return joinLR(tui.RenderKeyHints(m.theme, hints, leftW), toastStr, maxW)
+			return joinLR(renderSingleLineHintsFit(m.theme, hints, leftW), toastStr, maxW)
 		}
 		return tui.Truncate(toastStr, maxW)
 	}
-	return tui.RenderKeyHints(m.theme, hints, maxW)
+	return renderSingleLineHintsFit(m.theme, hints, maxW)
+}
+
+func renderSingleLineHintsFit(theme tui.Theme, raw string, maxW int) string {
+	w := max(maxW, 1)
+	tokens := strings.Split(raw, "  ")
+	cur := ""
+	for _, tok := range tokens {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if cur == "" {
+			cur = tok
+			continue
+		}
+		if lipgloss.Width(cur)+2+lipgloss.Width(tok) <= w {
+			cur += "  " + tok
+		} else {
+			break
+		}
+	}
+	return tui.RenderKeyHints(theme, cur, w)
 }
 
 func (m Model) renderSidebar(innerW, innerH int) string {
@@ -1549,12 +1580,16 @@ func (m Model) renderSidebar(innerW, innerH int) string {
 
 	cfg := m.state.draftConfig()
 	groups := []routeGroup{routeGroupProfile, routeGroupAllProfiles, routeGroupSystem}
-	for _, grp := range groups {
+	showSpacers := innerH >= 15
+	for gi, grp := range groups {
+		if gi > 0 && showSpacers {
+			lines = append(lines, "")
+		}
 		grpLabel := string(grp)
 		if grp == routeGroupProfile && m.activeProfile != "" {
 			grpLabel = fmt.Sprintf("PROFILE (%s)", m.activeProfile)
 		}
-		lines = append(lines, m.theme.Muted.Render(tui.Truncate(grpLabel, innerW)))
+		lines = append(lines, renderSidebarGroupHeader(m.theme, grpLabel, innerW))
 		for _, spec := range spaRoutes {
 			if spec.group != grp {
 				continue
@@ -1565,22 +1600,19 @@ func (m Model) renderSidebar(innerW, innerH int) string {
 				marker = "▸ "
 			}
 			badge := m.sidebarBadge(cfg, spec.id)
-			labelW := innerW - len([]rune(marker))
+			var rowStr string
 			if badge != "" {
-				labelW -= lipgloss.Width(badge) + 1
-			}
-			labelText := tui.Truncate(spec.label, max(labelW, 4))
-			rowStr := marker + labelText
-			if badge != "" && labelW >= 6 {
+				labelW := max(innerW-lipgloss.Width(marker)-lipgloss.Width(badge)-1, 4)
+				labelText := tui.Truncate(spec.label, labelW)
 				rowStr = joinLR(marker+labelText, badge, innerW)
 			} else {
-				rowStr = tui.Truncate(rowStr, innerW)
+				rowStr = padRightTruncate(marker+spec.label, innerW)
 			}
 			if active {
 				if m.theme.NoColor {
 					rowStr = m.theme.Title.Render(rowStr)
 				} else {
-					rowStr = m.theme.TabActive.Render(rowStr)
+					rowStr = m.theme.TabActive.Padding(0, 0).Width(innerW).Render(rowStr)
 				}
 			} else {
 				rowStr = m.theme.Text.Render(rowStr)
@@ -1759,42 +1791,9 @@ func clampLines(s string, width, height int) string {
 	return strings.Join(raw, "\n")
 }
 
-func countRenderedLines(lines []string) int {
-	total := 0
-	for _, l := range lines {
-		total += strings.Count(l, "\n") + 1
-	}
-	return total
-}
-
-func clampBodyHeight(s string, maxLines int) string {
-	if maxLines <= 0 {
-		return ""
-	}
-	raw := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
-	if len(raw) > maxLines {
-		raw = raw[:maxLines]
-	}
-	return strings.Join(raw, "\n")
-}
-
-func clampBody(s string, maxW, maxLines int) string {
-	clamped := strings.Split(clampBodyHeight(s, maxLines), "\n")
-	for i := range clamped {
-		if lipgloss.Width(clamped[i]) > maxW {
-			clamped[i] = tui.Truncate(clamped[i], maxW)
-		}
-	}
-	return strings.Join(clamped, "\n")
-}
-
 func nonEmpty(val, fallback string) string {
 	if strings.TrimSpace(val) == "" {
 		return fallback
 	}
 	return val
-}
-
-func formatSectionHeader(theme tui.Theme, title string, width int) string {
-	return theme.SectionHeader.Render(tui.Truncate(title, width))
 }

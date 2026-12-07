@@ -21,6 +21,8 @@ type toolsModel struct {
 	category    ToolCategory
 	showDetails bool
 	list        tui.FilterList
+	listScroll  scrollState
+	inspScroll  scrollState
 	registry    map[string]capability.Capability
 	errMsg      string
 	infoMsg     string
@@ -220,9 +222,24 @@ func (m *toolsModel) deleteSelectedCustom(activeProfile string) {
 
 func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.Cmd) {
 	if mm, ok := msg.(tea.MouseMsg); ok {
+		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && zone.DefaultManager != nil && zone.Get(m.zonePrefix+"insp-box").InBounds(mm) {
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth())
+			total, _, _, _ := measureBlocks(inspBlocks)
+			visH := m.inspectorVisHeight()
+			switch mw.Button {
+			case tea.MouseWheelUp:
+				m.inspScroll.scrollBy(-2, total, visH)
+			case tea.MouseWheelDown:
+				m.inspScroll.scrollBy(2, total, visH)
+			default:
+			}
+			return m, nil
+		}
 		if !m.list.IsFiltering() {
 			if idx, clicked := tui.ClickedSectionPill(m.zonePrefix, int(toolCatCount), mm); clicked {
 				m.category = ToolCategory(idx)
+				m.listScroll.reset()
+				m.inspScroll.reset()
 				m.SyncFromState(activeProfile)
 				return m, nil
 			}
@@ -232,6 +249,7 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 				}
 				if zone.Get(m.zonePrefix + "toggle-details").InBounds(mm) {
 					m.showDetails = !m.showDetails
+					m.inspScroll.reset()
 					return m, nil
 				}
 				if zone.Get(m.zonePrefix + "toggle-sel").InBounds(mm) {
@@ -242,14 +260,29 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 					m.deleteSelectedCustom(activeProfile)
 					return m, nil
 				}
+				if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.list.FilteredItems()), mm); hit {
+					if idx == m.list.Cursor() {
+						m.toggleSelected(activeProfile)
+					} else {
+						m.list.SetCursor(idx)
+						m.inspScroll.reset()
+						m.syncListScroll()
+					}
+					return m, nil
+				}
 			}
 		}
+		prevIdx := m.list.Cursor()
 		var toggled *tui.ListItem
 		var cmd tea.Cmd
 		m.list, toggled, cmd = m.list.Update(mm)
 		if toggled != nil {
 			m.toggleSelected(activeProfile)
 		}
+		if m.list.Cursor() != prevIdx {
+			m.inspScroll.reset()
+		}
+		m.syncListScroll()
 		return m, cmd
 	}
 
@@ -258,6 +291,7 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 		if m.list.IsFiltering() {
 			var cmd tea.Cmd
 			m.list, _, cmd = m.list.Update(msg)
+			m.syncListScroll()
 			return m, cmd
 		}
 		return m, nil
@@ -267,10 +301,14 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 		switch km.String() {
 		case "[":
 			m.category = (m.category - 1 + toolCatCount) % toolCatCount
+			m.listScroll.reset()
+			m.inspScroll.reset()
 			m.SyncFromState(activeProfile)
 			return m, nil
 		case "]":
 			m.category = (m.category + 1) % toolCatCount
+			m.listScroll.reset()
+			m.inspScroll.reset()
 			m.SyncFromState(activeProfile)
 			return m, nil
 		case "c", "n", "+":
@@ -280,10 +318,37 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 			return m, nil
 		case "enter", "i":
 			m.showDetails = !m.showDetails
+			m.inspScroll.reset()
 			return m, nil
 		case "D", "x":
 			m.deleteSelectedCustom(activeProfile)
 			return m, nil
+		case "J":
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth())
+			total, _, _, _ := measureBlocks(inspBlocks)
+			m.inspScroll.scrollBy(2, total, m.inspectorVisHeight())
+			return m, nil
+		case "K":
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth())
+			total, _, _, _ := measureBlocks(inspBlocks)
+			m.inspScroll.scrollBy(-2, total, m.inspectorVisHeight())
+			return m, nil
+		case "pgup", "ctrl+u":
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth())
+			total, _, _, _ := measureBlocks(inspBlocks)
+			visH := m.inspectorVisHeight()
+			if total > visH {
+				m.inspScroll.scrollBy(-max(visH/2, 2), total, visH)
+				return m, nil
+			}
+		case "pgdown", "ctrl+d":
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth())
+			total, _, _, _ := measureBlocks(inspBlocks)
+			visH := m.inspectorVisHeight()
+			if total > visH {
+				m.inspScroll.scrollBy(max(visH/2, 2), total, visH)
+				return m, nil
+			}
 		}
 	}
 
@@ -292,22 +357,73 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 	m.list, _, cmd = m.list.Update(km)
 	if m.list.Cursor() != prevIdx {
 		m.errMsg = ""
+		m.inspScroll.reset()
 	}
+	m.syncListScroll()
 	return m, cmd
+}
+
+const toolsHints = "j/k:move  Space:toggle  Enter/i:folders & env  /:search  [/]:category  c:+new custom  D:delete custom  PgUp/PgDn:scroll details"
+
+func (m toolsModel) inspectorWidth() int {
+	maxW := max(m.width, 16)
+	if maxW >= 82 {
+		leftW := min(max((maxW*2)/5, 30), 38)
+		rightW := max(maxW-leftW-1, 24)
+		return max(rightW-4, 16)
+	}
+	return maxW
+}
+
+func (m toolsModel) inspectorVisHeight() int {
+	availH := max(m.height-7, 4)
+	if m.width >= 82 {
+		return max(availH-2, 3)
+	}
+	listH := min(max(availH/2, 4), 8)
+	if m.showDetails && availH < 18 {
+		listH = min(4, max(availH/3, 3))
+	}
+	return max(availH-listH-1, 3)
+}
+
+func (m *toolsModel) syncListScroll() {
+	maxW := max(m.width, 16)
+	listW := maxW
+	var visH int
+	if maxW >= 82 && m.height >= 12 {
+		leftW := min(max((maxW*2)/5, 30), 38)
+		listW = max(leftW-4, 16)
+		visH = max(m.height-9, 2)
+	} else {
+		availH := max(m.height-7, 4)
+		visH = min(max(availH/2, 4), 8)
+	}
+	blocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, listW, false)
+	m.listScroll.syncCursor(blocks, visH)
 }
 
 func (m toolsModel) View(width, height int, activeProfile string) string {
 	maxW := max(width, 16)
+	maxH := max(height, 4)
 	cfg := m.state.draftConfig()
 
+	var top []bodyBlock
+	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Tools & Integrations › "+activeProfile, maxW)})
+
 	newBtn := m.theme.KeyBadge.Render("[+ New Custom (c)]")
-	if zone.DefaultManager != nil {
-		newBtn = zone.Mark(m.zonePrefix+"new-custom", newBtn)
+	sub := "Toggle built-in tools for " + activeProfile + ", or create reusable custom tools shared across all profiles."
+	if lipgloss.Width(sub)+2+lipgloss.Width(newBtn) <= maxW {
+		if zone.DefaultManager != nil {
+			newBtn = zone.Mark(m.zonePrefix+"new-custom", newBtn)
+		}
+		top = append(top, bodyBlock{lines: []string{joinLR(m.theme.Muted.Render(sub), newBtn, maxW)}})
+	} else {
+		for _, wl := range wrapPathOrText(sub, maxW, maxW) {
+			top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(wl)}})
+		}
+		top = append(top, bodyBlock{lines: []string{tui.Truncate(newBtn, maxW)}, zoneID: m.zonePrefix + "new-custom"})
 	}
-	head := formatSectionHeader(m.theme, "Tools & Integrations › "+activeProfile, max(maxW-20, 12))
-	var lines []string
-	lines = append(lines, joinLR(head, newBtn, maxW))
-	lines = append(lines, m.theme.Muted.Render(tui.Truncate("Toggle built-in tools for "+activeProfile+", or create reusable custom tools shared across all profiles.", maxW)))
 
 	pills := tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
 		ZonePrefix:   m.zonePrefix,
@@ -317,49 +433,147 @@ func (m toolsModel) View(width, height int, activeProfile string) string {
 		Active:       int(m.category),
 		Hints:        []string{"([/])"},
 	}, maxW)
-	lines = append(lines, pills)
+	top = append(top, bodyBlock{lines: []string{pills}})
 
 	if m.errMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	} else if m.infoMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
 
-	availH := max(height-countRenderedLines(lines)-1, 3)
+	footerLines := renderKeyHintsWrapped(m.theme, toolsHints, maxW)
+	topH := 0
+	for _, tb := range top {
+		topH += len(tb.lines)
+	}
+	availH := maxH - topH - len(footerLines)
 
-	if maxW >= 74 && availH >= 6 {
-		leftW := min(max((maxW*2)/5, 26), 38)
+	// Side-by-side mode on wide canvases.
+	if maxW >= 82 && availH >= 8 {
+		leftW := min(max((maxW*2)/5, 30), 38)
 		rightW := max(maxW-leftW-1, 24)
 		paneH := max(availH-2, 2)
-		fl := m.list
-		fl.SetSize(max(leftW-4, 16), paneH)
-		leftBox := m.theme.Panel.Width(leftW).Render(clampBody(fl.View(), max(leftW-4, 16), paneH))
-		rightContent := clampBody(m.renderInspector(cfg, activeProfile, max(rightW-4, 16), paneH), max(rightW-4, 16), paneH)
-		rightBox := m.theme.Panel.Width(rightW).Render(rightContent)
-		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, leftBox, " ", rightBox))
-	} else {
-		listH := max(availH-4, 2)
-		fl := m.list
-		fl.SetSize(maxW, listH)
-		lines = append(lines, fl.View())
-		if m.showDetails {
-			lines = append(lines, tui.RenderDivider(m.theme, maxW))
-			lines = append(lines, m.renderInspector(cfg, activeProfile, maxW, max(availH-listH-1, 2)))
+		leftInner := max(leftW-4, 16)
+		rightInner := max(rightW-4, 16)
+
+		listBlocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, leftInner, false)
+		lTotal, lSelStart, lSelEnd, lHasSel := measureBlocks(listBlocks)
+		lOff := min(max(m.listScroll.offset, 0), max(lTotal-paneH, 0))
+		if !m.listScroll.manualScroll && lHasSel {
+			lOff = ensureRangeOffset(lOff, lSelStart, lSelEnd, lTotal, paneH)
 		}
+		leftVisH := paneH
+		lBadge := formatScrollBadge(m.theme, lOff, paneH, lTotal)
+		if lBadge != "" && paneH >= 3 {
+			leftVisH = paneH - 1
+			lOff = ensureRangeOffset(lOff, lSelStart, lSelEnd, lTotal, leftVisH)
+		}
+		leftLines := sliceAndMarkBlocks(listBlocks, lOff, leftVisH)
+		if lBadge != "" && paneH >= 3 {
+			leftLines = append(leftLines, m.theme.Muted.Render(formatScrollBadge(m.theme, lOff, leftVisH, lTotal)))
+		}
+		leftBox := m.theme.Panel.Width(leftW).Render(strings.Join(leftLines, "\n"))
+
+		inspBlocks := m.renderInspectorBlocks(cfg, activeProfile, rightInner)
+		rTotal, _, _, _ := measureBlocks(inspBlocks)
+		rVisH := paneH
+		rBadge := formatScrollBadge(m.theme, m.inspScroll.offset, paneH, rTotal)
+		if rBadge != "" && paneH >= 3 {
+			rVisH = paneH - 1
+		}
+		rOff := min(max(m.inspScroll.offset, 0), max(rTotal-rVisH, 0))
+		rightLines := sliceAndMarkBlocks(inspBlocks, rOff, rVisH)
+		if rBadge != "" && paneH >= 3 {
+			rightLines = append(rightLines, m.theme.Muted.Render(formatScrollBadge(m.theme, rOff, rVisH, rTotal)))
+		}
+		rightBox := m.theme.Panel.Width(rightW).Render(strings.Join(rightLines, "\n"))
+		if zone.DefaultManager != nil {
+			rightBox = zone.Mark(m.zonePrefix+"insp-box", rightBox)
+		}
+
+		var out []string
+		for _, tb := range top {
+			out = append(out, markVisibleBlock(tb.zoneID, tb.lines)...)
+		}
+		out = append(out, strings.Split(lipgloss.JoinHorizontal(lipgloss.Top, leftBox, " ", rightBox), "\n")...)
+		out = append(out, footerLines...)
+		if len(out) > maxH {
+			out = out[:maxH]
+		}
+		return strings.Join(out, "\n")
 	}
 
-	lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:move  Space:toggle  Enter/i:folders & env  /:search  [/]:category  c:+new custom  D:delete custom", maxW))
-	return strings.Join(lines, "\n")
+	// Stacked mode (narrow terminals or sidebar open on medium screens):
+	// ALWAYS render the selected tool's wrapped inspector card below the list!
+	inspBlocks := m.renderInspectorBlocks(cfg, activeProfile, maxW)
+	selTitle := "Selected Tool Details"
+	if it, ok := m.list.SelectedItem(); ok {
+		selTitle = "Selected Tool: " + it.ID
+	}
+
+	if availH >= 10 {
+		listH := min(max(availH/2, 4), 8)
+		if m.showDetails && availH < 18 {
+			listH = min(4, max(availH/3, 3))
+		}
+		listBlocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, maxW, false)
+		lTotal, lSelStart, lSelEnd, lHasSel := measureBlocks(listBlocks)
+		lOff := min(max(m.listScroll.offset, 0), max(lTotal-listH, 0))
+		if !m.listScroll.manualScroll && lHasSel {
+			lOff = ensureRangeOffset(lOff, lSelStart, lSelEnd, lTotal, listH)
+		}
+
+		subHdr := renderSubheadingBar(m.theme, selTitle, maxW)
+		inspBudget := max(availH-listH-len(subHdr), 2)
+		iTotal, _, _, _ := measureBlocks(inspBlocks)
+		iOff := min(max(m.inspScroll.offset, 0), max(iTotal-inspBudget, 0))
+		inspLines := sliceAndMarkBlocks(inspBlocks, iOff, inspBudget)
+		inspRendered := strings.Join(inspLines, "\n")
+		if zone.DefaultManager != nil && len(inspLines) > 0 {
+			inspRendered = zone.Mark(m.zonePrefix+"insp-box", inspRendered)
+			inspLines = strings.Split(inspRendered, "\n")
+		}
+
+		var out []string
+		for _, tb := range top {
+			out = append(out, markVisibleBlock(tb.zoneID, tb.lines)...)
+		}
+		out = append(out, sliceAndMarkBlocks(listBlocks, lOff, listH)...)
+		out = append(out, subHdr...)
+		out = append(out, inspLines...)
+		finalFooter := attachScrollBadge(m.theme, footerLines, iOff, inspBudget, iTotal, maxW)
+		if len(out)+len(finalFooter) > maxH && len(finalFooter) > len(footerLines) {
+			finalFooter = footerLines
+		}
+		out = append(out, finalFooter...)
+		if len(out) > maxH {
+			out = out[:maxH]
+		}
+		return strings.Join(out, "\n")
+	}
+
+	// Ultra-compact fallback (e.g. 40x12 / 18x8 test viewports): unified scrollable frame.
+	var body []bodyBlock
+	body = append(body, renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, maxW, false)...)
+	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, selTitle, maxW)})
+	body = append(body, inspBlocks...)
+	return renderScrollableFrame(top, body, toolsHints, m.listScroll, maxW, maxH, m.theme)
 }
 
-func (m toolsModel) renderInspector(cfg *config.Config, activeProfile string, w, h int) string {
+func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile string, w int) []bodyBlock {
 	it, ok := m.list.SelectedItem()
 	if !ok || cfg == nil {
-		return m.theme.Muted.Render("(select a tool)")
+		return []bodyBlock{{lines: []string{m.theme.Muted.Render("(select a tool)")}}}
 	}
 	res, err := capability.ResolveOne(it.ID, m.registry)
 	if err != nil {
-		return m.theme.StatusErr.Render("Resolution error: " + err.Error())
+		var errLines []string
+		for _, wl := range wrapPathOrText("Resolution error: "+err.Error(), w, w) {
+			errLines = append(errLines, m.theme.StatusErr.Render(wl))
+		}
+		return []bodyBlock{{lines: errLines}}
 	}
 	c := m.registry[it.ID]
 	_, isCustom := cfg.Capabilities[it.ID]
@@ -381,10 +595,23 @@ func (m toolsModel) renderInspector(cfg *config.Config, activeProfile string, w,
 		}
 	}
 
-	var lines []string
-	lines = append(lines, joinLR(m.theme.Title.Render(tui.Truncate(it.ID+" ("+kindLabel+")", max(w-14, 10))), riskBadge, w))
+	var blocks []bodyBlock
+	titlePlain := it.ID + " (" + kindLabel + ")"
+	if lipgloss.Width(titlePlain)+2+lipgloss.Width(riskBadge) <= w {
+		blocks = append(blocks, bodyBlock{lines: []string{joinLR(m.theme.Title.Render(titlePlain), riskBadge, w)}})
+	} else {
+		for _, wl := range wrapPathOrText(titlePlain, w, w) {
+			blocks = append(blocks, bodyBlock{lines: []string{m.theme.Title.Render(wl)}})
+		}
+		blocks = append(blocks, bodyBlock{lines: []string{tui.Truncate(riskBadge, w)}})
+	}
+
 	if c.Description != "" {
-		lines = append(lines, tui.WrapText(c.Description, w)...)
+		var descLines []string
+		for _, dl := range wrapPathOrText(c.Description, w, w) {
+			descLines = append(descLines, m.theme.Text.Render(dl))
+		}
+		blocks = append(blocks, bodyBlock{lines: descLines})
 	}
 
 	users := capabilityUsers(cfg, it.ID)
@@ -392,67 +619,94 @@ func (m toolsModel) renderInspector(cfg *config.Config, activeProfile string, w,
 	if len(users) > 0 {
 		usedByVal = strings.Join(users, ", ")
 	}
-	lines = append(lines, m.theme.Title.Render("Used by: ")+m.theme.Text.Render(tui.Truncate(usedByVal, max(w-10, 10))))
+	blocks = append(blocks, bodyBlock{lines: appendFieldWrapped(nil, m.theme, "Used by: ", usedByVal, w)})
 
-	toggleLbl := "[Enable on " + activeProfile + "]"
+	toggleText := "[Enable on " + activeProfile + "]"
 	if it.Selected {
-		toggleLbl = "[Disable on " + activeProfile + "]"
+		toggleText = "[Disable on " + activeProfile + "]"
 	}
-	detailsLbl := "[Show folders & env ▾]"
+	detailsText := "[Show folders & env ▾]"
 	if m.showDetails {
-		detailsLbl = "[Hide folders & env ▴]"
+		detailsText = "[Hide folders & env ▴]"
 	}
 	if m.theme.NoColor {
-		detailsLbl = "[Show folders & env v]"
+		detailsText = "[Show folders & env v]"
 		if m.showDetails {
-			detailsLbl = "[Hide folders & env ^]"
+			detailsText = "[Hide folders & env ^]"
 		}
+	}
+	toggleLbl := m.theme.KeyBadge.Render(toggleText)
+	detailsLbl := m.theme.StatusInfo.Render(detailsText)
+	if m.theme.NoColor {
+		toggleLbl = toggleText
+		detailsLbl = detailsText
 	}
 	if zone.DefaultManager != nil {
-		toggleLbl = zone.Mark(m.zonePrefix+"toggle-sel", m.theme.KeyBadge.Render(toggleLbl))
-		detailsLbl = zone.Mark(m.zonePrefix+"toggle-details", m.theme.StatusInfo.Render(detailsLbl))
+		toggleLbl = zone.Mark(m.zonePrefix+"toggle-sel", toggleLbl)
+		detailsLbl = zone.Mark(m.zonePrefix+"toggle-details", detailsLbl)
 	}
-	btnRow := toggleLbl + " " + detailsLbl
+	btns := []string{toggleLbl, detailsLbl}
 	if isCustom {
-		delLbl := "[Delete]"
-		if zone.DefaultManager != nil {
-			delLbl = zone.Mark(m.zonePrefix+"delete-custom", m.theme.StatusErr.Render(delLbl))
+		delText := "[Delete]"
+		delLbl := m.theme.StatusErr.Render(delText)
+		if m.theme.NoColor {
+			delLbl = delText
 		}
-		btnRow += " " + delLbl
+		if zone.DefaultManager != nil {
+			delLbl = zone.Mark(m.zonePrefix+"delete-custom", delLbl)
+		}
+		btns = append(btns, delLbl)
 	}
-	lines = append(lines, tui.Truncate(btnRow, w))
+	for _, bl := range wrapButtons(btns, " ", w) {
+		blocks = append(blocks, bodyBlock{lines: []string{bl}})
+	}
 
 	if m.showDetails {
-		lines = append(lines, tui.RenderDivider(m.theme, w))
+		blocks = append(blocks, bodyBlock{lines: renderSubheadingBar(m.theme, "Folders, Env & Protections", w)})
 		if high {
-			lines = append(lines, m.theme.StatusWarn.Render(tui.Truncate("! Elevated host access granted when enabled.", w)))
+			var warnLines []string
+			for _, wl := range wrapPathOrText("! Elevated host access granted when enabled.", w, w) {
+				warnLines = append(warnLines, m.theme.StatusWarn.Render(wl))
+			}
+			blocks = append(blocks, bodyBlock{lines: warnLines})
 		}
-		lines = appendFieldWrapped(lines, m.theme, "Read-only folders: ", nonEmpty(strings.Join(tildeSlice(res.Readable, m.state.homeDir), ", "), "(none)"), w)
-		lines = appendFieldWrapped(lines, m.theme, "Writable folders:  ", nonEmpty(strings.Join(tildeSlice(res.Writable, m.state.homeDir), ", "), "(none)"), w)
+		var detLines []string
+		detLines = appendFieldWrapped(detLines, m.theme, "Read-only folders: ", nonEmpty(strings.Join(tildeSlice(res.Readable, m.state.homeDir), ", "), "(none)"), w)
+		detLines = appendFieldWrapped(detLines, m.theme, "Writable folders:  ", nonEmpty(strings.Join(tildeSlice(res.Writable, m.state.homeDir), ", "), "(none)"), w)
 		if len(res.Deny) > 0 {
-			lines = appendFieldWrapped(lines, m.theme, "Blocked folders:   ", strings.Join(tildeSlice(res.Deny, m.state.homeDir), ", "), w)
+			detLines = appendFieldWrapped(detLines, m.theme, "Blocked folders:   ", strings.Join(tildeSlice(res.Deny, m.state.homeDir), ", "), w)
 		}
-		lines = appendFieldWrapped(lines, m.theme, "Allowed env vars:  ", nonEmpty(strings.Join(res.EnvAllow, ", "), "(none)"), w)
+		detLines = appendFieldWrapped(detLines, m.theme, "Allowed env vars:  ", nonEmpty(strings.Join(res.EnvAllow, ", "), "(none)"), w)
 		if len(res.EnableGuard) > 0 {
 			protLabels := make([]string, len(res.EnableGuard))
 			for i, g := range res.EnableGuard {
 				protLabels[i] = guardPlainLabel(g)
 			}
-			lines = appendFieldWrapped(lines, m.theme, "Protections:       ", strings.Join(protLabels, ", "), w)
+			detLines = appendFieldWrapped(detLines, m.theme, "Protections:       ", strings.Join(protLabels, ", "), w)
 		}
 		if res.NetworkMode != "" {
-			lines = appendFieldWrapped(lines, m.theme, "Network:           ", res.NetworkMode, w)
+			detLines = appendFieldWrapped(detLines, m.theme, "Network:           ", res.NetworkMode, w)
 		}
+		blocks = append(blocks, bodyBlock{lines: detLines})
 	}
-	if len(lines) > h {
-		lines = lines[:h]
-	}
-	return strings.Join(lines, "\n")
+	return blocks
 }
 
 func appendFieldWrapped(lines []string, theme tui.Theme, label, val string, wrapW int) []string {
 	labelW := lipgloss.Width(label)
-	wrapped := tui.WrapText(strings.TrimSpace(val), max(wrapW-labelW, 12))
+	valText := strings.TrimSpace(val)
+	if wrapW < labelW+14 {
+		lines = append(lines, theme.Title.Render(tui.Truncate(strings.TrimSpace(label), wrapW)))
+		indent := "  "
+		for _, wl := range wrapPathOrText(valText, max(wrapW-2, 4), max(wrapW-2, 4)) {
+			lines = append(lines, indent+theme.Text.Render(wl))
+		}
+		return lines
+	}
+	firstW := max(wrapW-labelW, 8)
+	contIndent := "    "
+	contW := max(wrapW-lipgloss.Width(contIndent), 8)
+	wrapped := wrapPathOrText(valText, firstW, contW)
 	if len(wrapped) == 0 {
 		return append(lines, theme.Title.Render(label))
 	}
@@ -460,7 +714,7 @@ func appendFieldWrapped(lines []string, theme tui.Theme, label, val string, wrap
 		if i == 0 {
 			lines = append(lines, theme.Title.Render(label)+theme.Text.Render(w))
 		} else {
-			lines = append(lines, "  "+theme.Text.Render(w))
+			lines = append(lines, contIndent+theme.Text.Render(w))
 		}
 	}
 	return lines

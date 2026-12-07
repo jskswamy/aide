@@ -97,6 +97,7 @@ type Config struct {
 	ProfileList          []string
 	RefreshInterval      time.Duration
 	ForceInitialRefresh  bool
+	HideHeader           bool
 	SubTabBracketsOnly   bool
 	DisableProfileSwitch bool
 	LoadUsage            usage.LoadUsageFunc

@@ -31,6 +31,7 @@ type blockedModel struct {
 	state      *dashboardState
 	theme      tui.Theme
 	list       tui.FilterList
+	scroll     scrollState
 	errMsg     string
 	infoMsg    string
 	zonePrefix string
@@ -144,6 +145,18 @@ func (m *blockedModel) removeSelected() {
 
 func (m blockedModel) Update(msg tea.Msg) (blockedModel, tea.Cmd) {
 	if mm, ok := msg.(tea.MouseMsg); ok {
+		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && !m.list.IsFiltering() {
+			_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
+			total, _, _, _ := measureBlocks(bodyBlocks)
+			switch mw.Button {
+			case tea.MouseWheelUp:
+				m.scroll.scrollBy(-2, total, visH)
+			case tea.MouseWheelDown:
+				m.scroll.scrollBy(2, total, visH)
+			default:
+			}
+			return m, nil
+		}
 		if !m.list.IsFiltering() {
 			if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
 				if zone.Get(m.zonePrefix + "add-folder").InBounds(mm) {
@@ -152,10 +165,18 @@ func (m blockedModel) Update(msg tea.Msg) (blockedModel, tea.Cmd) {
 				if zone.Get(m.zonePrefix + "add-env").InBounds(mm) {
 					return m.openAdd(ruleDomainEnv)
 				}
+				if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.list.FilteredItems()), mm); hit {
+					m.list.SetCursor(idx)
+					_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
+					m.scroll.syncCursor(bodyBlocks, visH)
+					return m, nil
+				}
 			}
 		}
 		var cmd tea.Cmd
 		m.list, _, cmd = m.list.Update(mm)
+		_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
+		m.scroll.syncCursor(bodyBlocks, visH)
 		return m, cmd
 	}
 
@@ -164,6 +185,8 @@ func (m blockedModel) Update(msg tea.Msg) (blockedModel, tea.Cmd) {
 		if m.list.IsFiltering() {
 			var cmd tea.Cmd
 			m.list, _, cmd = m.list.Update(msg)
+			_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
+			m.scroll.syncCursor(bodyBlocks, visH)
 			return m, cmd
 		}
 		return m, nil
@@ -178,11 +201,23 @@ func (m blockedModel) Update(msg tea.Msg) (blockedModel, tea.Cmd) {
 		case "d", "x", "backspace", "delete":
 			m.removeSelected()
 			return m, nil
+		case "pgup", "ctrl+u":
+			_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
+			total, _, _, _ := measureBlocks(bodyBlocks)
+			m.scroll.scrollBy(-max(visH/2, 2), total, visH)
+			return m, nil
+		case "pgdown", "ctrl+d":
+			_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
+			total, _, _, _ := measureBlocks(bodyBlocks)
+			m.scroll.scrollBy(max(visH/2, 2), total, visH)
+			return m, nil
 		}
 	}
 
 	var cmd tea.Cmd
 	m.list, _, cmd = m.list.Update(km)
+	_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
+	m.scroll.syncCursor(bodyBlocks, visH)
 	return m, cmd
 }
 
@@ -201,48 +236,73 @@ func (m blockedModel) openAdd(domain ruleDomain) (blockedModel, tea.Cmd) {
 	}
 }
 
-func (m blockedModel) View(width, height int) string {
+const blockedHints = "a:+block folder  e:+block variable  d/x:remove  /:search  PgUp/PgDn:scroll  Esc:sidebar"
+
+func (m blockedModel) layoutParts(width, height int) (top []bodyBlock, body []bodyBlock, visH int) {
 	maxW := max(width, 16)
+	maxH := max(height, 4)
+
+	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Always Blocked › All Profiles", maxW)})
+	for _, sl := range wrapPathOrText("Folders and environment variables that AI agents can never access on any profile.", maxW, maxW) {
+		top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(sl)}})
+	}
+
 	bFolder := m.theme.KeyBadge.Render("[+ Block Folder (a)]")
 	bEnv := m.theme.KeyBadge.Render("[+ Block Variable (e)]")
+	if m.theme.NoColor {
+		bFolder = "[+ Block Folder (a)]"
+		bEnv = "[+ Block Variable (e)]"
+	}
 	if zone.DefaultManager != nil {
 		bFolder = zone.Mark(m.zonePrefix+"add-folder", bFolder)
 		bEnv = zone.Mark(m.zonePrefix+"add-env", bEnv)
 	}
-	btns := bFolder + " " + bEnv
-	head := formatSectionHeader(m.theme, "Always Blocked › All Profiles", max(maxW-30, 12))
-
-	var lines []string
-	lines = append(lines, joinLR(head, btns, maxW))
-	lines = append(lines, m.theme.Muted.Render(tui.Truncate("Folders and environment variables that AI agents can never access on any profile.", maxW)))
-
-	if m.errMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW))
-	} else if m.infoMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW))
+	for _, bl := range wrapButtons([]string{bFolder, bEnv}, "  ", maxW) {
+		top = append(top, bodyBlock{lines: []string{bl}})
 	}
 
-	listH := max(height-countRenderedLines(lines)-1, 3)
-	fl := m.list
-	fl.SetSize(maxW, listH)
-	lines = append(lines, fl.View())
-	lines = append(lines, tui.RenderKeyHints(m.theme, "a:+block folder  e:+block variable  d/x:remove  /:search  Esc:sidebar", maxW))
-	return strings.Join(lines, "\n")
+	if m.errMsg != "" {
+		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
+	} else if m.infoMsg != "" {
+		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
+	}
+
+	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Global Always-Blocked Rules", maxW)})
+	body = append(body, renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, maxW, false)...)
+
+	topH := 0
+	for _, tb := range top {
+		topH += len(tb.lines)
+	}
+	footerH := len(renderKeyHintsWrapped(m.theme, blockedHints, maxW))
+	visH = max(maxH-topH-footerH, 3)
+	return top, body, visH
+}
+
+func (m blockedModel) View(width, height int) string {
+	maxW := max(width, 16)
+	maxH := max(height, 4)
+	top, body, _ := m.layoutParts(maxW, maxH)
+	return renderScrollableFrame(top, body, blockedHints, m.scroll, maxW, maxH, m.theme)
 }
 
 // presetsModel drives the Isolation Presets route (`shared/presets`).
 type presetsModel struct {
-	state      *dashboardState
-	theme      tui.Theme
-	list       tui.FilterList
-	panel      policyPanel
-	focusRight bool
-	selected   string
-	errMsg     string
-	infoMsg    string
-	zonePrefix string
-	width      int
-	height     int
+	state       *dashboardState
+	theme       tui.Theme
+	list        tui.FilterList
+	listScroll  scrollState
+	rightScroll scrollState
+	panel       policyPanel
+	focusRight  bool
+	selected    string
+	errMsg      string
+	infoMsg     string
+	zonePrefix  string
+	width       int
+	height      int
 }
 
 func newPresetsModel(state *dashboardState, theme tui.Theme) presetsModel {
@@ -264,7 +324,7 @@ func (m *presetsModel) SetSize(w, h int) {
 	m.width = max(w, 16)
 	m.height = max(h, 4)
 	bodyH := max(m.height-7, 3)
-	if m.width >= 74 {
+	if m.width >= 82 {
 		leftInner, rightInner := presetSplitInner(m.width)
 		m.list.SetSize(leftInner, max(bodyH-2, 2))
 		m.panel.SetSize(rightInner, max(bodyH-5, 2))
@@ -539,10 +599,26 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 	}
 
 	if mm, ok := msg.(tea.MouseMsg); ok {
+		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && !m.IsCapturingInput() {
+			if m.focusRight && m.panel.tab != AccessProtections {
+				blocks := m.renderRightListBlocks(m.rightPanelWidth())
+				total, _, _, _ := measureBlocks(blocks)
+				visH := max(m.height-14, 4)
+				switch mw.Button {
+				case tea.MouseWheelUp:
+					m.rightScroll.scrollBy(-2, total, visH)
+				case tea.MouseWheelDown:
+					m.rightScroll.scrollBy(2, total, visH)
+				default:
+				}
+				return m, nil
+			}
+		}
 		if !m.IsCapturingInput() {
 			if idx, clicked := tui.ClickedSectionPill(m.panel.zonePrefix, int(accessTabCount), mm); clicked {
 				m.panel.tab = AccessTab(idx)
 				m.focusRight = true
+				m.rightScroll.reset()
 				return m, nil
 			}
 			if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
@@ -558,6 +634,29 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 				}
 				if zone.Get(m.zonePrefix + "block-rule").InBounds(mm) {
 					return m.openRuleModal(PolarityBlock)
+				}
+				if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.list.FilteredItems()), mm); hit {
+					m.focusRight = false
+					m.list.SetCursor(idx)
+					m.syncCursorPreset()
+					return m, nil
+				}
+				switch m.panel.tab {
+				case AccessFolders:
+					if idx, hit := clickedListBlockIndex(m.panel.zonePrefix+"item-", len(m.panel.folderList.FilteredItems()), mm); hit {
+						m.focusRight = true
+						m.panel.folderList.SetCursor(idx)
+						m.syncPresetRightScroll()
+						return m, nil
+					}
+				case AccessEnv:
+					if idx, hit := clickedListBlockIndex(m.panel.zonePrefix+"item-", len(m.panel.envList.FilteredItems()), mm); hit {
+						m.focusRight = true
+						m.panel.envList.SetCursor(idx)
+						m.syncPresetRightScroll()
+						return m, nil
+					}
+				case AccessProtections, accessTabCount:
 				}
 				if zone.Get(m.zonePrefix + "left").InBounds(mm) {
 					m.focusRight = false
@@ -576,10 +675,12 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 			case AccessFolders:
 				var cmd tea.Cmd
 				m.panel.folderList, _, cmd = m.panel.folderList.Update(mm)
+				m.syncPresetRightScroll()
 				return m, cmd
 			case AccessEnv:
 				var cmd tea.Cmd
 				m.panel.envList, _, cmd = m.panel.envList.Update(mm)
+				m.syncPresetRightScroll()
 				return m, cmd
 			case AccessProtections:
 				prevRev := m.state.stageRevision()
@@ -610,11 +711,13 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 		if m.focusRight && m.panel.tab == AccessFolders && m.panel.folderList.IsFiltering() {
 			var cmd tea.Cmd
 			m.panel.folderList, _, cmd = m.panel.folderList.Update(msg)
+			m.syncPresetRightScroll()
 			return m, cmd
 		}
 		if m.focusRight && m.panel.tab == AccessEnv && m.panel.envList.IsFiltering() {
 			var cmd tea.Cmd
 			m.panel.envList, _, cmd = m.panel.envList.Update(msg)
+			m.syncPresetRightScroll()
 			return m, cmd
 		}
 		return m, nil
@@ -626,6 +729,7 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 			case "enter":
 				if m.selected != "" {
 					m.focusRight = true
+					m.rightScroll.reset()
 				}
 				return m, nil
 			case "a", "n", "+":
@@ -635,15 +739,18 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 				return m, nil
 			case "[":
 				m.panel.tab = (m.panel.tab - 1 + accessTabCount) % accessTabCount
+				m.rightScroll.reset()
 				return m, nil
 			case "]":
 				m.panel.tab = (m.panel.tab + 1) % accessTabCount
+				m.rightScroll.reset()
 				return m, nil
 			}
 		}
 		var cmd tea.Cmd
 		m.list, _, cmd = m.list.Update(km)
 		m.syncCursorPreset()
+		m.syncPresetLeftScroll()
 		return m, cmd
 	}
 
@@ -651,9 +758,11 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 		switch km.String() {
 		case "[":
 			m.panel.tab = (m.panel.tab - 1 + accessTabCount) % accessTabCount
+			m.rightScroll.reset()
 			return m, nil
 		case "]":
 			m.panel.tab = (m.panel.tab + 1) % accessTabCount
+			m.rightScroll.reset()
 			return m, nil
 		case "e":
 			m.toggleCleanEnvPosture()
@@ -671,6 +780,22 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 				m.removeSelectedRule()
 				return m, nil
 			}
+		case "pgup", "ctrl+u":
+			if m.panel.tab != AccessProtections {
+				blocks := m.renderRightListBlocks(m.rightPanelWidth())
+				total, _, _, _ := measureBlocks(blocks)
+				visH := max(m.height-14, 4)
+				m.rightScroll.scrollBy(-max(visH/2, 2), total, visH)
+				return m, nil
+			}
+		case "pgdown", "ctrl+d":
+			if m.panel.tab != AccessProtections {
+				blocks := m.renderRightListBlocks(m.rightPanelWidth())
+				total, _, _, _ := measureBlocks(blocks)
+				visH := max(m.height-14, 4)
+				m.rightScroll.scrollBy(max(visH/2, 2), total, visH)
+				return m, nil
+			}
 		}
 	}
 
@@ -678,10 +803,12 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 	case AccessFolders:
 		var cmd tea.Cmd
 		m.panel.folderList, _, cmd = m.panel.folderList.Update(km)
+		m.syncPresetRightScroll()
 		return m, cmd
 	case AccessEnv:
 		var cmd tea.Cmd
 		m.panel.envList, _, cmd = m.panel.envList.Update(km)
+		m.syncPresetRightScroll()
 		return m, cmd
 	case AccessProtections:
 		prevRev := m.state.stageRevision()
@@ -699,52 +826,136 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 	return m, nil
 }
 
+const (
+	presetsLeftHints  = "j/k:select  Enter:edit preset  a:+new preset  D:delete  /:search  Esc:sidebar"
+	presetsRightHints = "a:+allow  x:+block  d:remove  e:env default  [/]:sub-tab  PgUp/PgDn:scroll  Esc:presets list"
+)
+
+func (m presetsModel) rightPanelWidth() int {
+	maxW := max(m.width, 16)
+	if maxW >= 82 {
+		_, rightInner := presetSplitInner(maxW)
+		return rightInner
+	}
+	return maxW
+}
+
+func (m *presetsModel) syncPresetLeftScroll() {
+	maxW := max(m.width, 16)
+	leftW := maxW
+	if maxW >= 82 {
+		leftW, _ = presetSplitInner(maxW)
+	}
+	blocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, leftW, false)
+	m.listScroll.syncCursor(blocks, max(m.height-10, 4))
+}
+
+func (m *presetsModel) syncPresetRightScroll() {
+	rw := m.rightPanelWidth()
+	blocks := m.renderRightListBlocks(rw)
+	m.rightScroll.syncCursor(blocks, max(m.height-14, 4))
+}
+
+func (m presetsModel) renderRightListBlocks(rw int) []bodyBlock {
+	switch m.panel.tab {
+	case AccessFolders:
+		return renderWrappedListBlocks(m.panel.folderList, m.theme, m.panel.zonePrefix, rw, false)
+	case AccessEnv:
+		return renderWrappedListBlocks(m.panel.envList, m.theme, m.panel.zonePrefix, rw, false)
+	case AccessProtections, accessTabCount:
+		return nil
+	default:
+		return nil
+	}
+}
+
 func (m presetsModel) View(width, height int) string {
 	maxW := max(width, 16)
+	maxH := max(height, 4)
 	cfg := m.state.draftConfig()
 
+	var top []bodyBlock
+	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Isolation Presets › Reusable across profiles", maxW)})
+
 	newBtn := m.theme.KeyBadge.Render("[+ New Preset (a)]")
-	if zone.DefaultManager != nil {
-		newBtn = zone.Mark(m.zonePrefix+"new", newBtn)
+	if m.theme.NoColor {
+		newBtn = "[+ New Preset (a)]"
 	}
-	head := formatSectionHeader(m.theme, "Isolation Presets › Reusable across profiles", max(maxW-20, 12))
-	var lines []string
-	lines = append(lines, joinLR(head, newBtn, maxW))
-	lines = append(lines, m.theme.Muted.Render(tui.Truncate("Shared folder & environment isolation templates that any profile can select.", maxW)))
+	sub := "Shared folder & environment isolation templates that any profile can select."
+	if lipgloss.Width(sub)+2+lipgloss.Width(newBtn) <= maxW {
+		if zone.DefaultManager != nil {
+			newBtn = zone.Mark(m.zonePrefix+"new", newBtn)
+		}
+		top = append(top, bodyBlock{lines: []string{joinLR(m.theme.Muted.Render(sub), newBtn, maxW)}})
+	} else {
+		for _, wl := range wrapPathOrText(sub, maxW, maxW) {
+			top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(wl)}})
+		}
+		top = append(top, bodyBlock{lines: []string{tui.Truncate(newBtn, maxW)}, zoneID: m.zonePrefix + "new"})
+	}
 
 	if m.errMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	} else if m.infoMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
 
-	availH := max(height-countRenderedLines(lines)-1, 3)
+	rawHints := presetsLeftHints
+	if m.focusRight {
+		rawHints = presetsRightHints
+	}
+	footerLines := renderKeyHintsWrapped(m.theme, rawHints, maxW)
 
-	renderRight := func(rw, rh int) string {
+	topH := 0
+	for _, tb := range top {
+		topH += len(tb.lines)
+	}
+	availH := max(maxH-topH-len(footerLines), 3)
+
+	renderRightHeader := func(rw int) (rLines []string, okPreset bool) {
 		if cfg == nil || m.selected == "" {
-			return m.theme.Muted.Render("No presets configured. Press a to create one.")
+			return []string{m.theme.Muted.Render("No presets configured. Press a to create one.")}, false
 		}
 		pol, exists := cfg.Sandboxes[m.selected]
 		if !exists {
-			return m.theme.Muted.Render("Select a preset on the left.")
+			return []string{m.theme.Muted.Render("Select a preset on the left.")}, false
 		}
 		users := sandboxPresetUsers(cfg, m.selected)
 		usedBy := "unused"
 		if len(users) > 0 {
 			usedBy = strings.Join(users, ", ")
 		}
+		for _, tl := range wrapPathOrText(m.selected+" · Used by: "+usedBy, rw, rw) {
+			rLines = append(rLines, m.theme.Title.Render(tl))
+		}
 		cleanStrict := pol.CleanEnv != nil && *pol.CleanEnv
 		envLabel := "Environment: Normal vars passed (secrets hidden)"
 		if cleanStrict {
 			envLabel = "Environment: Blocked by default (strict)"
 		}
-		envBtn := m.theme.KeyBadge.Render("[" + envLabel + " (e)]")
-		if zone.DefaultManager != nil {
-			envBtn = zone.Mark(m.zonePrefix+"env-posture", envBtn)
+		envRaw := "[" + envLabel + " (e)]"
+		if lipgloss.Width(envRaw) > rw {
+			shortLbl := "Env: Normal vars passed (no secrets)"
+			if cleanStrict {
+				shortLbl = "Env: Blocked by default (strict)"
+			}
+			envRaw = "[" + shortLbl + " (e)]"
 		}
-		var rLines []string
-		rLines = append(rLines, m.theme.Title.Render(tui.Truncate(m.selected+" · Used by: "+usedBy, rw)))
-		rLines = append(rLines, tui.Truncate(envBtn, rw))
+		var envLines []string
+		for _, el := range wrapPathOrText(envRaw, rw, max(rw-2, 4)) {
+			if m.theme.NoColor {
+				envLines = append(envLines, el)
+			} else {
+				envLines = append(envLines, m.theme.KeyBadge.Render(el))
+			}
+		}
+		if zone.DefaultManager != nil && len(envLines) > 0 {
+			envLines[0] = zone.Mark(m.zonePrefix+"env-posture", envLines[0])
+		}
+		rLines = append(rLines, envLines...)
+
 		folderCnt, envCnt := m.panel.counts()
 		rLines = append(rLines, tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
 			ZonePrefix:   m.panel.zonePrefix,
@@ -754,63 +965,133 @@ func (m presetsModel) View(width, height int) string {
 			Hints:        []string{"([/])"},
 		}, rw))
 		if m.panel.tab != AccessProtections {
-			var b1, b2 string
+			var allowTxt, blockTxt string
 			if m.panel.tab == AccessFolders {
-				b1 = m.theme.KeyBadge.Render("[+ Allow Folder (a)]")
-				b2 = m.theme.StatusErr.Render("[+ Block Folder (x)]")
+				allowTxt = "[+ Allow Folder (a)]"
+				blockTxt = "[+ Block Folder (x)]"
 			} else {
-				b1 = m.theme.KeyBadge.Render("[+ Allow Variable (a)]")
-				b2 = m.theme.StatusErr.Render("[+ Block Variable (x)]")
+				allowTxt = "[+ Allow Variable (a)]"
+				blockTxt = "[+ Block Variable (x)]"
+			}
+			b1, b2 := allowTxt, blockTxt
+			if !m.theme.NoColor {
+				b1 = m.theme.KeyBadge.Render(allowTxt)
+				b2 = m.theme.StatusErr.Render(blockTxt)
 			}
 			if zone.DefaultManager != nil {
 				b1 = zone.Mark(m.zonePrefix+"allow-rule", b1)
 				b2 = zone.Mark(m.zonePrefix+"block-rule", b2)
 			}
-			rLines = append(rLines, tui.Truncate(b1+" "+b2, rw))
+			rLines = append(rLines, wrapButtons([]string{b1, b2}, " ", rw)...)
 		}
-		listH := max(rh-len(rLines), 2)
-		switch m.panel.tab {
-		case AccessFolders:
-			fl := m.panel.folderList
-			fl.SetSize(rw, listH)
-			rLines = append(rLines, fl.View())
-		case AccessEnv:
-			el := m.panel.envList
-			el.SetSize(rw, listH)
-			rLines = append(rLines, el.View())
-		case AccessProtections:
-			rLines = append(rLines, clampBody(m.panel.protSheet.View(rw, listH), rw, listH))
-		case accessTabCount:
+		return rLines, true
+	}
+
+	renderRightBoxBody := func(rw, rh int) string {
+		rHdr, okPreset := renderRightHeader(rw)
+		if !okPreset {
+			return strings.Join(rHdr, "\n")
 		}
-		return strings.Join(rLines, "\n")
+		if len(rHdr) >= rh {
+			return strings.Join(rHdr[:rh], "\n")
+		}
+		listH := max(rh-len(rHdr), 2)
+		if m.panel.tab == AccessProtections {
+			rHdr = append(rHdr, strings.Split(m.panel.protSheet.View(rw, listH), "\n")...)
+			if len(rHdr) > rh {
+				rHdr = rHdr[:rh]
+			}
+			return strings.Join(rHdr, "\n")
+		}
+		blocks := m.renderRightListBlocks(rw)
+		total, selStart, selEnd, hasSel := measureBlocks(blocks)
+		visH := listH
+		showScroll := total > visH && visH >= 3
+		if showScroll {
+			visH--
+		}
+		off := min(max(m.rightScroll.offset, 0), max(total-visH, 0))
+		if !m.rightScroll.manualScroll && hasSel {
+			off = ensureRangeOffset(off, selStart, selEnd, total, visH)
+		}
+		rHdr = append(rHdr, sliceAndMarkBlocks(blocks, off, visH)...)
+		if showScroll {
+			rHdr = append(rHdr, m.theme.Muted.Render(formatScrollBadge(m.theme, off, visH, total)))
+		}
+		return strings.Join(rHdr, "\n")
 	}
 
 	switch {
-	case maxW >= 74 && availH >= 6:
+	case maxW >= 82 && availH >= 10:
 		leftOuter := min(max((maxW*2)/5, 24), 34)
 		rightOuter := max(maxW-leftOuter-1, 24)
 		paneH := max(availH-2, 2)
-		fl := m.list
-		fl.SetSize(max(leftOuter-4, 16), paneH)
-		leftBox := tui.RenderTitledBox(m.theme, "Presets", clampBody(fl.View(), max(leftOuter-4, 16), paneH), leftOuter, paneH, !m.focusRight)
-		rightBox := tui.RenderTitledBox(m.theme, nonEmpty(m.selected, "Preset Rules"), clampBody(renderRight(max(rightOuter-4, 16), paneH), max(rightOuter-4, 16), paneH), rightOuter, paneH, m.focusRight)
+		leftInner := max(leftOuter-4, 16)
+		rightInner := max(rightOuter-4, 16)
+
+		leftBlocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, leftInner, false)
+		lTotal, lSelStart, lSelEnd, lHasSel := measureBlocks(leftBlocks)
+		lOff := min(max(m.listScroll.offset, 0), max(lTotal-paneH, 0))
+		if !m.listScroll.manualScroll && lHasSel {
+			lOff = ensureRangeOffset(lOff, lSelStart, lSelEnd, lTotal, paneH)
+		}
+		leftBody := strings.Join(sliceAndMarkBlocks(leftBlocks, lOff, paneH), "\n")
+		leftBox := tui.RenderTitledBox(m.theme, "Presets", leftBody, leftOuter, paneH, !m.focusRight)
+		rightBox := tui.RenderTitledBox(m.theme, nonEmpty(m.selected, "Preset Rules"), renderRightBoxBody(rightInner, paneH), rightOuter, paneH, m.focusRight)
 		if zone.DefaultManager != nil {
 			leftBox = zone.Mark(m.zonePrefix+"left", leftBox)
 			rightBox = zone.Mark(m.zonePrefix+"right", rightBox)
 		}
-		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, leftBox, " ", rightBox))
-	case !m.focusRight:
-		fl := m.list
-		fl.SetSize(maxW, availH)
-		lines = append(lines, fl.View())
-	default:
-		lines = append(lines, renderRight(maxW, availH))
-	}
+		var out []string
+		for _, tb := range top {
+			out = append(out, markVisibleBlock(tb.zoneID, tb.lines)...)
+		}
+		out = append(out, strings.Split(lipgloss.JoinHorizontal(lipgloss.Top, leftBox, " ", rightBox), "\n")...)
+		out = append(out, footerLines...)
+		if len(out) > maxH {
+			out = out[:maxH]
+		}
+		return strings.Join(out, "\n")
 
-	if !m.focusRight {
-		lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:select  Enter:edit preset  a:+new preset  D:delete  /:search  Esc:sidebar", maxW))
-	} else {
-		lines = append(lines, tui.RenderKeyHints(m.theme, "a:+allow  x:+block  d:remove  e:env default  [/]:sub-tab  Esc:presets list", maxW))
+	case !m.focusRight:
+		var body []bodyBlock
+		body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Isolation Presets", maxW)})
+		body = append(body, renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, maxW, false)...)
+		if cfg != nil && m.selected != "" {
+			body = append(body, bodyBlock{lines: []string{""}})
+			body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Selected: "+m.selected, maxW)})
+			users := sandboxPresetUsers(cfg, m.selected)
+			usedBy := "unused"
+			if len(users) > 0 {
+				usedBy = strings.Join(users, ", ")
+			}
+			for _, ul := range wrapPathOrText("Used by: "+usedBy+" (press Enter to edit rules)", maxW, maxW) {
+				body = append(body, bodyBlock{lines: []string{m.theme.Muted.Render(ul)}})
+			}
+		}
+		return renderScrollableFrame(top, body, presetsLeftHints, m.listScroll, maxW, maxH, m.theme)
+
+	default:
+		rHdr, okPreset := renderRightHeader(maxW)
+		if !okPreset {
+			return renderScrollableFrame(top, []bodyBlock{{lines: rHdr}}, presetsRightHints, m.rightScroll, maxW, maxH, m.theme)
+		}
+		for _, hl := range rHdr {
+			top = append(top, bodyBlock{lines: []string{hl}})
+		}
+		if m.panel.tab == AccessProtections {
+			var out []string
+			for _, tb := range top {
+				out = append(out, markVisibleBlock(tb.zoneID, tb.lines)...)
+			}
+			remH := max(maxH-len(out)-len(footerLines), 3)
+			out = append(out, strings.Split(m.panel.protSheet.View(maxW, remH), "\n")...)
+			out = append(out, footerLines...)
+			if len(out) > maxH {
+				out = out[:maxH]
+			}
+			return strings.Join(out, "\n")
+		}
+		return renderScrollableFrame(top, m.renderRightListBlocks(maxW), presetsRightHints, m.rightScroll, maxW, maxH, m.theme)
 	}
-	return strings.Join(lines, "\n")
 }

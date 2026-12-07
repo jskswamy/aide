@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/sandbox"
@@ -113,12 +114,16 @@ func newPolicyPanel(state *dashboardState, theme tui.Theme, zonePrefix string) p
 	el.HideDescription = true
 	el.EmptyText = "(no custom env rules; press a to allow or x to block key)"
 
+	ps := tui.NewPropertySheet(theme)
+	ps.Wrap = true
+	ps.UseSubheadingBar = true
+
 	return policyPanel{
 		state:      state,
 		theme:      theme,
 		folderList: fl,
 		envList:    el,
-		protSheet:  tui.NewPropertySheet(theme),
+		protSheet:  ps,
 		zonePrefix: zonePrefix,
 		width:      72,
 		height:     16,
@@ -513,6 +518,7 @@ type accessModel struct {
 	modeSel     tui.Selector
 	modeFocused bool
 	panel       policyPanel
+	scroll      scrollState
 	errMsg      string
 	infoMsg     string
 	zonePrefix  string
@@ -703,9 +709,22 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 	}
 
 	if mm, ok := msg.(tea.MouseMsg); ok {
+		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && !m.panel.IsCapturingInput() && m.panel.tab != AccessProtections {
+			_, bodyBlocks, visH := m.listLayoutParts(activeProfile, m.width, m.height)
+			total, _, _, _ := measureBlocks(bodyBlocks)
+			switch mw.Button {
+			case tea.MouseWheelUp:
+				m.scroll.scrollBy(-2, total, visH)
+			case tea.MouseWheelDown:
+				m.scroll.scrollBy(2, total, visH)
+			default:
+			}
+			return m, nil
+		}
 		if !m.panel.IsCapturingInput() {
 			if idx, clicked := tui.ClickedSectionPill(m.zonePrefix, int(accessTabCount), mm); clicked {
 				m.panel.tab = AccessTab(idx)
+				m.scroll.reset()
 				return m, nil
 			}
 			if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
@@ -724,16 +743,33 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 				if zone.Get(m.zonePrefix + "block-rule").InBounds(mm) {
 					return m.openRuleModal(mode, PolarityBlock)
 				}
+				switch m.panel.tab {
+				case AccessFolders:
+					if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.panel.folderList.FilteredItems()), mm); hit {
+						m.panel.folderList.SetCursor(idx)
+						m.syncAccessListScroll(activeProfile)
+						return m, nil
+					}
+				case AccessEnv:
+					if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.panel.envList.FilteredItems()), mm); hit {
+						m.panel.envList.SetCursor(idx)
+						m.syncAccessListScroll(activeProfile)
+						return m, nil
+					}
+				case AccessProtections, accessTabCount:
+				}
 			}
 		}
 		switch m.panel.tab {
 		case AccessFolders:
 			var cmd tea.Cmd
 			m.panel.folderList, _, cmd = m.panel.folderList.Update(mm)
+			m.syncAccessListScroll(activeProfile)
 			return m, cmd
 		case AccessEnv:
 			var cmd tea.Cmd
 			m.panel.envList, _, cmd = m.panel.envList.Update(mm)
+			m.syncAccessListScroll(activeProfile)
 			return m, cmd
 		case AccessProtections:
 			prevRev := m.state.stageRevision()
@@ -755,12 +791,14 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 			if m.panel.folderList.IsFiltering() {
 				var cmd tea.Cmd
 				m.panel.folderList, _, cmd = m.panel.folderList.Update(msg)
+				m.syncAccessListScroll(activeProfile)
 				return m, cmd
 			}
 		case AccessEnv:
 			if m.panel.envList.IsFiltering() {
 				var cmd tea.Cmd
 				m.panel.envList, _, cmd = m.panel.envList.Update(msg)
+				m.syncAccessListScroll(activeProfile)
 				return m, cmd
 			}
 		case AccessProtections, accessTabCount:
@@ -787,9 +825,11 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 		switch km.String() {
 		case "[":
 			m.panel.tab = (m.panel.tab - 1 + accessTabCount) % accessTabCount
+			m.scroll.reset()
 			return m, nil
 		case "]":
 			m.panel.tab = (m.panel.tab + 1) % accessTabCount
+			m.scroll.reset()
 			return m, nil
 		case "m":
 			m.modeFocused = true
@@ -809,6 +849,20 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 			if m.panel.tab != AccessProtections {
 				return m.removeSelectedRule(activeProfile), nil
 			}
+		case "pgup", "ctrl+u":
+			if m.panel.tab != AccessProtections {
+				_, bodyBlocks, visH := m.listLayoutParts(activeProfile, m.width, m.height)
+				total, _, _, _ := measureBlocks(bodyBlocks)
+				m.scroll.scrollBy(-max(visH/2, 2), total, visH)
+				return m, nil
+			}
+		case "pgdown", "ctrl+d":
+			if m.panel.tab != AccessProtections {
+				_, bodyBlocks, visH := m.listLayoutParts(activeProfile, m.width, m.height)
+				total, _, _, _ := measureBlocks(bodyBlocks)
+				m.scroll.scrollBy(max(visH/2, 2), total, visH)
+				return m, nil
+			}
 		}
 	}
 
@@ -820,6 +874,7 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 		}
 		var cmd tea.Cmd
 		m.panel.folderList, _, cmd = m.panel.folderList.Update(km)
+		m.syncAccessListScroll(activeProfile)
 		return m, cmd
 	case AccessEnv:
 		if !m.panel.envList.IsFiltering() && (km.String() == "k" || km.String() == "up") && m.panel.envList.Cursor() == 0 {
@@ -828,6 +883,7 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 		}
 		var cmd tea.Cmd
 		m.panel.envList, _, cmd = m.panel.envList.Update(km)
+		m.syncAccessListScroll(activeProfile)
 		return m, cmd
 	case AccessProtections:
 		if (km.String() == "k" || km.String() == "up") && m.panel.protSheet.Cursor() <= 1 {
@@ -906,12 +962,68 @@ func (m accessModel) removeSelectedRule(activeProfile string) accessModel {
 	return m
 }
 
-func (m accessModel) View(width, height int, activeProfile string) string {
-	maxW := max(width, 16)
+const (
+	accessFoldersHints     = "a:+allow folder  x:+block folder  d:remove  e:env default  m:mode  [/]:sub-tab  PgUp/PgDn:scroll  Esc:sidebar"
+	accessEnvHints         = "a:+allow var  x:+block var  d:remove  e:env default  m:mode  [/]:sub-tab  PgUp/PgDn:scroll  Esc:sidebar"
+	accessProtectionsHints = "j/k:row  Space:toggle  ←/→:cycle  Enter:edit  m:mode  [/]:sub-tab  Esc:sidebar"
+)
+
+func (m *accessModel) syncAccessListScroll(activeProfile string) {
+	_, bodyBlocks, visH := m.listLayoutParts(activeProfile, m.width, m.height)
+	m.scroll.syncCursor(bodyBlocks, visH)
+}
+
+func (m accessModel) renderSelectorBlock(maxW int) bodyBlock {
+	opt := m.modeSel.Selected()
+	val := opt.Label
+	if val == "" {
+		val = opt.Value
+	}
+	prefix := "  "
+	if m.modeFocused {
+		prefix = "▸ "
+	}
+	mainPlain := prefix + "Isolation Mode: < " + val + " >"
+	var mainStyled string
+	if m.theme.NoColor {
+		mainStyled = m.theme.Text.Render(mainPlain)
+	} else {
+		p := prefix
+		if m.modeFocused {
+			p = m.theme.Cursor.Render(prefix)
+		}
+		mainStyled = p + m.theme.Title.Render("Isolation Mode: ") + m.theme.KeyBadge.Render("< "+val+" >")
+	}
+	hintText := ""
+	if opt.Hint != "" {
+		hintText = " (" + opt.Hint + ")"
+	}
+	var lines []string
+	if lipgloss.Width(mainPlain)+lipgloss.Width(hintText) <= maxW {
+		if hintText != "" {
+			lines = append(lines, mainStyled+m.theme.Muted.Render(hintText))
+		} else {
+			lines = append(lines, mainStyled)
+		}
+	} else {
+		if lipgloss.Width(mainPlain) <= maxW {
+			lines = append(lines, mainStyled)
+		} else {
+			for _, wl := range wrapPathOrText(mainPlain, maxW, max(maxW-2, 4)) {
+				lines = append(lines, m.theme.Title.Render(wl))
+			}
+		}
+		if opt.Hint != "" {
+			for _, hl := range wrapPathOrText("("+opt.Hint+")", max(maxW-4, 4), max(maxW-4, 4)) {
+				lines = append(lines, "    "+m.theme.Muted.Render(hl))
+			}
+		}
+	}
+	return bodyBlock{lines: lines, zoneID: m.zonePrefix + "mode"}
+}
+
+func (m accessModel) topHeaderBlocks(activeProfile string, maxW int) (top []bodyBlock, mode string, resolvedPol *config.SandboxPolicy, ctx config.Context, cleanStrict bool) {
 	cfg := m.state.draftConfig()
-	var resolvedPol *config.SandboxPolicy
-	var ctx config.Context
-	var mode string
 	if cfg != nil {
 		if c, ok := cfg.Contexts[activeProfile]; ok {
 			ctx = c
@@ -919,35 +1031,36 @@ func (m accessModel) View(width, height int, activeProfile string) string {
 		}
 	}
 
-	var lines []string
-	lines = append(lines, formatSectionHeader(m.theme, "Access & Isolation › "+activeProfile, maxW))
-	lines = append(lines, m.theme.Muted.Render(tui.Truncate("Controls what folders, environment variables, and secrets the AI can reach. Always Blocked always wins.", maxW)))
-
-	modeView := m.modeSel.View(maxW)
-	if m.modeFocused {
-		modeView = "▸ " + modeView
-	} else {
-		modeView = "  " + modeView
+	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Access & Isolation › "+activeProfile, maxW)})
+	for _, sl := range wrapPathOrText("Controls what folders, environment variables, and secrets the AI can reach. Always Blocked always wins.", maxW, maxW) {
+		top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(sl)}})
 	}
-	if zone.DefaultManager != nil {
-		modeView = zone.Mark(m.zonePrefix+"mode", tui.Truncate(modeView, maxW))
-	}
-	lines = append(lines, modeView)
 
-	cleanStrict := resolvedPol != nil && resolvedPol.CleanEnv != nil && *resolvedPol.CleanEnv
+	top = append(top, m.renderSelectorBlock(maxW))
+
+	cleanStrict = resolvedPol != nil && resolvedPol.CleanEnv != nil && *resolvedPol.CleanEnv
 	envPostureLabel := "Environment: Normal vars passed (secrets hidden)"
 	if cleanStrict {
 		envPostureLabel = "Environment: Blocked by default (strict)"
 	}
-	envBtn := m.theme.KeyBadge.Render("[" + envPostureLabel + " (e)]")
+	envBtnText := "[" + envPostureLabel + " (e)]"
+	var envBtn string
+	if m.theme.NoColor {
+		envBtn = envBtnText
+	} else {
+		envBtn = m.theme.KeyBadge.Render(envBtnText)
+	}
 	if zone.DefaultManager != nil {
 		envBtn = zone.Mark(m.zonePrefix+"env-posture", envBtn)
 	}
-	postureLine := m.theme.StatusOK.Render("[Folders: blocked unless allowed]") + "  " + envBtn
+	folderPillText := "[Folders: blocked unless allowed]"
+	folderPill := m.theme.StatusOK.Render(folderPillText)
 	if m.theme.NoColor {
-		postureLine = "[Folders: blocked unless allowed]  " + envBtn
+		folderPill = folderPillText
 	}
-	lines = append(lines, tui.Truncate(postureLine, maxW))
+	for _, pl := range wrapButtons([]string{folderPill, envBtn}, "  ", maxW) {
+		top = append(top, bodyBlock{lines: []string{pl}})
+	}
 
 	folderCnt, envCnt := m.panel.counts()
 	pills := tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
@@ -958,21 +1071,24 @@ func (m accessModel) View(width, height int, activeProfile string) string {
 		Active:       int(m.panel.tab),
 		Hints:        []string{"([/])"},
 	}, maxW)
-	lines = append(lines, pills)
+	top = append(top, bodyBlock{lines: []string{pills}})
 
 	if m.errMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	} else if m.infoMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
 
 	if m.panel.tab == AccessFolders && runtime.GOOS == "linux" && mode != "Disabled" {
 		if overlaps := computeUnenforcedLandlockDenies(cfg, ctx, resolvedPol, m.state.homeDir, m.state.projectRoot); len(overlaps) > 0 {
-			lines = append(lines, tui.Banner{
+			b := tui.Banner{
 				Level:   tui.BannerWarn,
 				Prefix:  "!",
 				Message: fmt.Sprintf("Linux notice: blocked path(s) %s sit inside writable folder and are unenforced by Landlock", strings.Join(overlaps, ", ")),
-			}.Render(m.theme, maxW))
+			}.Render(m.theme, maxW)
+			top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 		}
 	}
 
@@ -985,40 +1101,90 @@ func (m accessModel) View(width, height int, activeProfile string) string {
 			allowLabel = "[+ Allow Variable (a)]"
 			blockLabel = "[+ Block Variable (x)]"
 			if !cleanStrict {
-				lines = append(lines, tui.Banner{
+				b := tui.Banner{
 					Level:   tui.BannerInfo,
 					Prefix:  "i",
 					Message: "Normal shell vars pass automatically while secrets are hidden. Allow passes a specific hidden key; Block hides extras.",
-				}.Render(m.theme, maxW))
+				}.Render(m.theme, maxW)
+				top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 			}
 		}
 		b1 := m.theme.KeyBadge.Render(allowLabel)
 		b2 := m.theme.StatusErr.Render(blockLabel)
+		if m.theme.NoColor {
+			b1 = allowLabel
+			b2 = blockLabel
+		}
 		if zone.DefaultManager != nil {
 			b1 = zone.Mark(m.zonePrefix+"allow-rule", b1)
 			b2 = zone.Mark(m.zonePrefix+"block-rule", b2)
 		}
-		lines = append(lines, tui.Truncate(b1+"  "+b2, maxW))
+		for _, bl := range wrapButtons([]string{b1, b2}, "  ", maxW) {
+			top = append(top, bodyBlock{lines: []string{bl}})
+		}
 	}
+	return top, mode, resolvedPol, ctx, cleanStrict
+}
 
-	bodyH := max(height-countRenderedLines(lines)-1, 3)
+func (m accessModel) listLayoutParts(activeProfile string, width, height int) (top []bodyBlock, body []bodyBlock, visH int) {
+	maxW := max(width, 16)
+	maxH := max(height, 4)
+	top, _, _, _, _ = m.topHeaderBlocks(activeProfile, maxW)
+
 	switch m.panel.tab {
 	case AccessFolders:
-		fl := m.panel.folderList
-		fl.SetSize(maxW, bodyH)
-		lines = append(lines, fl.View())
-		lines = append(lines, tui.RenderKeyHints(m.theme, "a:+allow folder  x:+block folder  d:remove  e:env default  m:mode  [/]:sub-tab  Esc:sidebar", maxW))
+		body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Folder Rules", maxW)})
+		body = append(body, renderWrappedListBlocks(m.panel.folderList, m.theme, m.zonePrefix, maxW, false)...)
+		footerH := len(renderKeyHintsWrapped(m.theme, accessFoldersHints, maxW))
+		topH := 0
+		for _, tb := range top {
+			topH += len(tb.lines)
+		}
+		visH = max(maxH-topH-footerH, 3)
 	case AccessEnv:
-		el := m.panel.envList
-		el.SetSize(maxW, bodyH)
-		lines = append(lines, el.View())
-		lines = append(lines, tui.RenderKeyHints(m.theme, "a:+allow var  x:+block var  d:remove  e:env default  m:mode  [/]:sub-tab  Esc:sidebar", maxW))
-	case AccessProtections:
-		lines = append(lines, clampBody(m.panel.protSheet.View(maxW, bodyH), maxW, bodyH))
-		lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:row  Space:toggle  ←/→:cycle  Enter:edit  m:mode  [/]:sub-tab  Esc:sidebar", maxW))
-	case accessTabCount:
+		body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Environment Variable Rules", maxW)})
+		body = append(body, renderWrappedListBlocks(m.panel.envList, m.theme, m.zonePrefix, maxW, false)...)
+		footerH := len(renderKeyHintsWrapped(m.theme, accessEnvHints, maxW))
+		topH := 0
+		for _, tb := range top {
+			topH += len(tb.lines)
+		}
+		visH = max(maxH-topH-footerH, 3)
+	case AccessProtections, accessTabCount:
+		visH = max(maxH-8, 3)
 	}
-	return strings.Join(lines, "\n")
+	return top, body, visH
+}
+
+func (m accessModel) View(width, height int, activeProfile string) string {
+	maxW := max(width, 16)
+	maxH := max(height, 4)
+
+	if m.panel.tab == AccessProtections {
+		top, _, _, _, _ := m.topHeaderBlocks(activeProfile, maxW)
+		footerLines := renderKeyHintsWrapped(m.theme, accessProtectionsHints, maxW)
+		var out []string
+		for _, tb := range top {
+			out = append(out, markVisibleBlock(tb.zoneID, tb.lines)...)
+		}
+		bodyH := max(maxH-len(out)-len(footerLines), 3)
+		sheetOut := m.panel.protSheet.View(maxW, bodyH)
+		if sheetOut != "" {
+			out = append(out, strings.Split(sheetOut, "\n")...)
+		}
+		out = append(out, footerLines...)
+		if len(out) > maxH {
+			out = out[:maxH]
+		}
+		return strings.Join(out, "\n")
+	}
+
+	top, body, _ := m.listLayoutParts(activeProfile, maxW, maxH)
+	hints := accessFoldersHints
+	if m.panel.tab == AccessEnv {
+		hints = accessEnvHints
+	}
+	return renderScrollableFrame(top, body, hints, m.scroll, maxW, maxH, m.theme)
 }
 
 // computeUnenforcedLandlockDenies mirrors Landlock's parent-writable overlap check

@@ -64,6 +64,7 @@ func newUsageModel(state *dashboardState, deps Deps, theme tui.Theme, initialPro
 		InitialScope:         initialScope,
 		ProfileList:          profiles,
 		RefreshInterval:      interval,
+		HideHeader:           true,
 		SubTabBracketsOnly:   true,
 		DisableProfileSwitch: true,
 		LoadUsage:            loadFn,
@@ -151,10 +152,9 @@ func (m usageModel) Update(msg tea.Msg, activeProfile string) (usageModel, tea.C
 
 func (m usageModel) View(width, height int, activeProfile string) string {
 	maxW := max(width, 16)
-	header := formatSectionHeader(m.theme, "Usage & Cost › "+nonEmpty(activeProfile, "all profiles"), maxW)
-	hdrH := 1
-	var lines []string
-	lines = append(lines, header)
+	headerLines := renderHeadingBar(m.theme, "Usage & Cost › "+nonEmpty(activeProfile, "all profiles"), maxW)
+	hdrH := len(headerLines)
+	lines := append([]string(nil), headerLines...)
 	if m.state != nil && m.state.stage != nil && m.state.stage.Dirty() {
 		n := len(m.state.stage.Diff())
 		banner := tui.Banner{

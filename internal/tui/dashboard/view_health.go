@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"filippo.io/age/plugin"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
@@ -60,6 +61,7 @@ type healthModel struct {
 	report        doctor.Report
 	filteredDoc   []doctor.Finding
 	findingList   tui.FilterList
+	docScroll     scrollState
 	fixQueue      []doctor.Finding
 	fixResults    []doctor.FixResult
 	confirmKind   healthConfirmKind
@@ -93,13 +95,20 @@ func newHealthModel(state *dashboardState, deps Deps, theme tui.Theme) healthMod
 	fl := tui.NewFilterList(theme, nil)
 	fl.EmptyText = "(no health issues for this profile)"
 
+	dv := tui.NewDiffView(theme, nil)
+	dv.Wrap = true
+
+	ps := tui.NewPropertySheet(theme)
+	ps.Wrap = true
+	ps.UseSubheadingBar = true
+
 	return healthModel{
 		state:       state,
 		deps:        deps,
 		theme:       theme,
-		diffView:    tui.NewDiffView(theme, nil),
+		diffView:    dv,
 		findingList: fl,
-		prefsSheet:  tui.NewPropertySheet(theme),
+		prefsSheet:  ps,
 		ykModal:     yubikey.NewModal(theme, "Unlocking Secrets for Sync", "Touch your YubiKey or wait..."),
 		zonePrefix:  "hlth-",
 		width:       76,
@@ -659,8 +668,22 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 		if m.confirmKind != healthConfirmNone {
 			return m, nil
 		}
+		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && m.tab == HealthTabDoctor && !m.findingList.IsFiltering() {
+			blocks := renderWrappedListBlocks(m.findingList, m.theme, m.zonePrefix, max(m.width, 16), false)
+			total, _, _, _ := measureBlocks(blocks)
+			visH := max(m.height-12, 3)
+			switch mw.Button {
+			case tea.MouseWheelUp:
+				m.docScroll.scrollBy(-2, total, visH)
+			case tea.MouseWheelDown:
+				m.docScroll.scrollBy(2, total, visH)
+			default:
+			}
+			return m, nil
+		}
 		if idx, clicked := tui.ClickedSectionPill(m.zonePrefix, int(healthTabCount), mm); clicked {
 			m.tab = HealthTab(idx)
+			m.docScroll.reset()
 			if m.tab == HealthTabSync && (!m.syncLoaded || m.syncProfile != activeProfile) && !m.syncLoading {
 				return m, m.loadPlanCmd(activeProfile)
 			}
@@ -672,6 +695,13 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 					return m, cmd
 				}
 				return m, nil
+			}
+			if m.tab == HealthTabDoctor {
+				if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.findingList.FilteredItems()), mm); hit {
+					m.findingList.SetCursor(idx)
+					m.syncDocScroll()
+					return m, nil
+				}
 			}
 			if m.tab == HealthTabSync {
 				if zone.Get(m.zonePrefix + "sync-refresh").InBounds(mm) {
@@ -687,6 +717,7 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 		case HealthTabDoctor:
 			var cmd tea.Cmd
 			m.findingList, _, cmd = m.findingList.Update(mm)
+			m.syncDocScroll()
 			return m, cmd
 		case HealthTabSync:
 			var cmd tea.Cmd
@@ -710,6 +741,7 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 		if m.tab == HealthTabDoctor && m.findingList.IsFiltering() {
 			var cmd tea.Cmd
 			m.findingList, _, cmd = m.findingList.Update(msg)
+			m.syncDocScroll()
 			return m, cmd
 		}
 		return m, nil
@@ -723,12 +755,14 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 		switch km.String() {
 		case "[":
 			m.tab = (m.tab - 1 + healthTabCount) % healthTabCount
+			m.docScroll.reset()
 			if m.tab == HealthTabSync && (!m.syncLoaded || m.syncProfile != activeProfile) && !m.syncLoading {
 				return m, m.loadPlanCmd(activeProfile)
 			}
 			return m, nil
 		case "]":
 			m.tab = (m.tab + 1) % healthTabCount
+			m.docScroll.reset()
 			if m.tab == HealthTabSync && (!m.syncLoaded || m.syncProfile != activeProfile) && !m.syncLoading {
 				return m, m.loadPlanCmd(activeProfile)
 			}
@@ -752,6 +786,18 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 				return m.promptSingleFix()
 			case "X":
 				return m.promptAllFixes(activeProfile)
+			case "pgup", "ctrl+u":
+				blocks := renderWrappedListBlocks(m.findingList, m.theme, m.zonePrefix, max(m.width, 16), false)
+				total, _, _, _ := measureBlocks(blocks)
+				visH := max(m.height-12, 3)
+				m.docScroll.scrollBy(-max(visH/2, 2), total, visH)
+				return m, nil
+			case "pgdown", "ctrl+d":
+				blocks := renderWrappedListBlocks(m.findingList, m.theme, m.zonePrefix, max(m.width, 16), false)
+				total, _, _, _ := measureBlocks(blocks)
+				visH := max(m.height-12, 3)
+				m.docScroll.scrollBy(max(visH/2, 2), total, visH)
+				return m, nil
 			}
 		case HealthTabSync:
 			switch km.String() {
@@ -772,6 +818,7 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 	case HealthTabDoctor:
 		var cmd tea.Cmd
 		m.findingList, _, cmd = m.findingList.Update(km)
+		m.syncDocScroll()
 		return m, cmd
 	case HealthTabSync:
 		var cmd tea.Cmd
@@ -1029,29 +1076,55 @@ func findingStillApplicable(findings []doctor.Finding, target doctor.Finding) bo
 	return false
 }
 
+const (
+	healthDoctorHints = "j/k:select  Enter/g:jump to fix  r:recheck  x:auto-fix  X:fix all  /:filter  [/]:tab  PgUp/PgDn:scroll"
+	healthSyncHints   = "R:refresh plan  f:force decrypt secrets  a:apply sync  [/]:tab  PgUp/PgDn:scroll  Esc:sidebar"
+	healthPrefsHints  = "j/k:row  ←/→:cycle  Space:toggle  Enter:edit  w:save  [/]:tab  Esc:sidebar"
+)
+
+func (m *healthModel) syncDocScroll() {
+	maxW := max(m.width, 16)
+	blocks := renderWrappedListBlocks(m.findingList, m.theme, m.zonePrefix, maxW, false)
+	m.docScroll.syncCursor(blocks, max(m.height-12, 3))
+}
+
 func (m healthModel) View(width, height int, activeProfile string) string {
 	maxW := max(width, 16)
-	var lines []string
-	lines = append(lines, formatSectionHeader(m.theme, "Health & Sync › "+nonEmpty(activeProfile, "system"), maxW))
-	lines = append(lines, m.theme.Muted.Render(tui.Truncate("Verify keys & setup health, sync agent skills/MCP tools, and edit global shortcuts.", maxW)))
+	maxH := max(height, 4)
+
+	var top []bodyBlock
+	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Health & Sync › "+nonEmpty(activeProfile, "system"), maxW)})
+	for _, sl := range wrapPathOrText("Verify keys & setup health, sync agent skills/MCP tools, and edit global shortcuts.", maxW, maxW) {
+		top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(sl)}})
+	}
 
 	if m.state != nil && m.state.stage != nil && m.state.stage.Dirty() {
 		n := len(m.state.stage.Diff())
-		lines = append(lines, tui.Banner{
+		b := tui.Banner{
 			Level:   tui.BannerWarn,
 			Prefix:  "!",
 			Message: fmt.Sprintf("Sync checks saved disk config — %d staged change(s) pending save (w)", n),
-		}.Render(m.theme, maxW))
+		}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
 	if m.errMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	} else if m.infoMsg != "" {
-		lines = append(lines, tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW))
+		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
 
 	if m.confirmKind != healthConfirmNone {
-		lines = append(lines, m.renderConfirm(maxW)...)
-		return strings.Join(lines, "\n")
+		var out []string
+		for _, tb := range top {
+			out = append(out, tb.lines...)
+		}
+		out = append(out, m.renderConfirm(maxW)...)
+		if len(out) > maxH {
+			out = out[:maxH]
+		}
+		return strings.Join(out, "\n")
 	}
 
 	pills := tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
@@ -1062,9 +1135,7 @@ func (m healthModel) View(width, height int, activeProfile string) string {
 		Active:       int(m.tab),
 		Hints:        []string{"([/])"},
 	}, maxW)
-	lines = append(lines, pills)
-
-	bodyH := max(height-countRenderedLines(lines)-1, 3)
+	top = append(top, bodyBlock{lines: []string{pills}})
 
 	switch m.tab {
 	case HealthTabDoctor:
@@ -1084,35 +1155,91 @@ func (m healthModel) View(width, height int, activeProfile string) string {
 				statusStr = msg
 			}
 		}
+		statusLine := "Status: " + statusStr
 		if f, ok := m.selectedFinding(); ok {
 			if _, canJump := RouteForDoctorFinding(f.ID); canJump {
-				jumpBtn := m.theme.KeyBadge.Render("[Open Section to Fix → (Enter)]")
-				if zone.DefaultManager != nil {
-					jumpBtn = zone.Mark(m.zonePrefix+"jump", jumpBtn)
+				jumpLbl := "[Open Section to Fix → (Enter)]"
+				if m.theme.NoColor {
+					jumpLbl = "[Open Section to Fix -> (Enter)]"
 				}
-				lines = append(lines, joinLR("Status: "+statusStr, jumpBtn, maxW))
+				jumpBtn := m.theme.KeyBadge.Render(jumpLbl)
+				if m.theme.NoColor {
+					jumpBtn = jumpLbl
+				}
+				if lipgloss.Width(statusLine)+2+lipgloss.Width(jumpBtn) <= maxW {
+					if zone.DefaultManager != nil {
+						jumpBtn = zone.Mark(m.zonePrefix+"jump", jumpBtn)
+					}
+					top = append(top, bodyBlock{lines: []string{joinLR(statusLine, jumpBtn, maxW)}})
+				} else {
+					top = append(top, bodyBlock{lines: []string{tui.Truncate(statusLine, maxW)}})
+					top = append(top, bodyBlock{lines: []string{tui.Truncate(jumpBtn, maxW)}, zoneID: m.zonePrefix + "jump"})
+				}
 			} else {
-				lines = append(lines, tui.Truncate("Status: "+statusStr, maxW))
+				top = append(top, bodyBlock{lines: []string{tui.Truncate(statusLine, maxW)}})
 			}
 		} else {
-			lines = append(lines, tui.Truncate("Status: "+statusStr, maxW))
+			top = append(top, bodyBlock{lines: []string{tui.Truncate(statusLine, maxW)}})
+		}
+
+		if m.docLoading {
+			var body []bodyBlock
+			body = append(body, bodyBlock{lines: []string{m.theme.Muted.Render("  checking profile health...")}})
+			return renderScrollableFrame(top, body, healthDoctorHints, m.docScroll, maxW, maxH, m.theme)
 		}
 
 		detailLines := m.renderFindingDetail(maxW)
-		listH := max(bodyH-len(detailLines)-2, 2)
-		if m.docLoading {
-			lines = append(lines, m.theme.Muted.Render(tui.Truncate("  checking profile health...", maxW)))
-		} else {
-			fl := m.findingList
-			fl.SetSize(maxW, listH)
-			lines = append(lines, fl.View())
+		footerLines := renderKeyHintsWrapped(m.theme, healthDoctorHints, maxW)
+		topH := 0
+		for _, tb := range top {
+			topH += len(tb.lines)
 		}
-		lines = append(lines, detailLines...)
-		lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:select  Enter/g:jump to fix  r:recheck  x:auto-fix  X:fix all  /:filter  [/]:tab", maxW))
+		availH := maxH - topH - len(footerLines)
+
+		var body []bodyBlock
+		body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Profile & System Findings", maxW)})
+		body = append(body, renderWrappedListBlocks(m.findingList, m.theme, m.zonePrefix, maxW, false)...)
+
+		if len(detailLines) > 0 && availH >= len(detailLines)+5 {
+			listH := max(availH-len(detailLines)-1, 3)
+			total, selStart, selEnd, hasSel := measureBlocks(body)
+			off := min(max(m.docScroll.offset, 0), max(total-listH, 0))
+			if !m.docScroll.manualScroll && hasSel {
+				off = ensureRangeOffset(off, selStart, selEnd, total, listH)
+			}
+			var out []string
+			for _, tb := range top {
+				out = append(out, markVisibleBlock(tb.zoneID, tb.lines)...)
+			}
+			out = append(out, sliceAndMarkBlocks(body, off, listH)...)
+			out = append(out, tui.RenderDivider(m.theme, maxW))
+			out = append(out, detailLines...)
+			finalFooter := attachScrollBadge(m.theme, footerLines, off, listH, total, maxW)
+			if len(out)+len(finalFooter) > maxH && len(finalFooter) > len(footerLines) {
+				finalFooter = footerLines
+			}
+			out = append(out, finalFooter...)
+			if len(out) > maxH {
+				out = out[:maxH]
+			}
+			return strings.Join(out, "\n")
+		}
+
+		if len(detailLines) > 0 {
+			body = append(body, bodyBlock{lines: []string{tui.RenderDivider(m.theme, maxW)}})
+			body = append(body, bodyBlock{lines: detailLines})
+		}
+		return renderScrollableFrame(top, body, healthDoctorHints, m.docScroll, maxW, maxH, m.theme)
 
 	case HealthTabSync:
-		refBtn := m.theme.KeyBadge.Render("[Refresh Plan (R)]")
-		applyBtn := m.theme.StatusInfo.Render("[Apply Sync (a)]")
+		refText := "[Refresh Plan (R)]"
+		applyText := "[Apply Sync (a)]"
+		refBtn := m.theme.KeyBadge.Render(refText)
+		applyBtn := m.theme.StatusInfo.Render(applyText)
+		if m.theme.NoColor {
+			refBtn = refText
+			applyBtn = applyText
+		}
 		if zone.DefaultManager != nil {
 			refBtn = zone.Mark(m.zonePrefix+"sync-refresh", refBtn)
 			applyBtn = zone.Mark(m.zonePrefix+"sync-apply", applyBtn)
@@ -1121,24 +1248,61 @@ func (m healthModel) View(width, height int, activeProfile string) string {
 		if m.forceSecrets {
 			secLabel = "Decrypt secrets: forced"
 		}
-		lines = append(lines, joinLR(fmt.Sprintf("Target: %s (%s)", nonEmpty(m.snap.ProfileName, activeProfile), secLabel), refBtn+" "+applyBtn, maxW))
+		targetText := fmt.Sprintf("Target: %s (%s)", nonEmpty(m.snap.ProfileName, activeProfile), secLabel)
+		btns := refBtn + " " + applyBtn
+		if lipgloss.Width(targetText)+2+lipgloss.Width(btns) <= maxW {
+			top = append(top, bodyBlock{lines: []string{joinLR(targetText, btns, maxW)}})
+		} else {
+			for _, tl := range wrapPathOrText(targetText, maxW, maxW) {
+				top = append(top, bodyBlock{lines: []string{m.theme.Text.Render(tl)}})
+			}
+			for _, bl := range wrapButtons([]string{refBtn, applyBtn}, "  ", maxW) {
+				top = append(top, bodyBlock{lines: []string{bl}})
+			}
+		}
+		top = append(top, bodyBlock{lines: renderSubheadingBar(m.theme, "Sync Plan", maxW)})
+
+		footerLines := renderKeyHintsWrapped(m.theme, healthSyncHints, maxW)
+		var out []string
+		for _, tb := range top {
+			out = append(out, markVisibleBlock(tb.zoneID, tb.lines)...)
+		}
+		bodyH := max(maxH-len(out)-len(footerLines), 2)
 		if m.syncLoading {
-			lines = append(lines, m.theme.Muted.Render(tui.Truncate("  computing sync plan...", maxW)))
+			out = append(out, m.theme.Muted.Render("  computing sync plan..."))
 		} else {
 			dv := m.diffView
-			dv.SetSize(maxW, max(bodyH-2, 2))
-			lines = append(lines, dv.View())
+			dv.Wrap = true
+			dv.SetSize(maxW, bodyH)
+			out = append(out, strings.Split(dv.View(), "\n")...)
 		}
-		lines = append(lines, tui.RenderKeyHints(m.theme, "R:refresh plan  f:force decrypt secrets  a:apply sync  [/]:tab  Esc:sidebar", maxW))
+		out = append(out, footerLines...)
+		if len(out) > maxH {
+			out = out[:maxH]
+		}
+		return strings.Join(out, "\n")
 
 	case HealthTabPrefs:
-		lines = append(lines, clampBody(m.prefsSheet.View(maxW, bodyH), maxW, bodyH))
-		lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:row  ←/→:cycle  Space:toggle  Enter:edit  w:save  [/]:tab  Esc:sidebar", maxW))
+		footerLines := renderKeyHintsWrapped(m.theme, healthPrefsHints, maxW)
+		var out []string
+		for _, tb := range top {
+			out = append(out, markVisibleBlock(tb.zoneID, tb.lines)...)
+		}
+		bodyH := max(maxH-len(out)-len(footerLines), 3)
+		sheetOut := m.prefsSheet.View(maxW, bodyH)
+		if sheetOut != "" {
+			out = append(out, strings.Split(sheetOut, "\n")...)
+		}
+		out = append(out, footerLines...)
+		if len(out) > maxH {
+			out = out[:maxH]
+		}
+		return strings.Join(out, "\n")
 
 	case healthTabCount:
 	}
 
-	return strings.Join(lines, "\n")
+	return renderScrollableFrame(top, nil, healthDoctorHints, m.docScroll, maxW, maxH, m.theme)
 }
 
 func (m healthModel) renderFindingDetail(maxW int) []string {
@@ -1151,13 +1315,25 @@ func (m healthModel) renderFindingDetail(maxW int) []string {
 	if f.Subject != "" && !strings.Contains(f.Message, f.Subject) {
 		detail += " [" + f.Subject + "]"
 	}
-	for _, w := range tui.WrapText("Detail: "+detail, maxW) {
-		out = append(out, m.theme.Text.Render(tui.Truncate(w, maxW)))
+	for _, w := range wrapPathOrText("Detail: "+detail, maxW, max(maxW-2, 4)) {
+		out = append(out, m.theme.Text.Render(w))
 	}
 	if len(f.Fix.Argv) > 0 {
-		out = append(out, m.theme.StatusInfo.Render(tui.Truncate("Auto-Fix (x): "+strings.Join(f.Fix.Argv, " "), maxW)))
+		for i, w := range wrapPathOrText("Auto-Fix (x): "+strings.Join(f.Fix.Argv, " "), maxW, max(maxW-2, 4)) {
+			if i == 0 {
+				out = append(out, m.theme.StatusInfo.Render(w))
+			} else {
+				out = append(out, "  "+m.theme.StatusInfo.Render(w))
+			}
+		}
 	} else if len(f.Fix.Steps) > 0 {
-		out = append(out, m.theme.Muted.Render(tui.Truncate("Step: "+strings.Join(f.Fix.Steps, "; "), maxW)))
+		for i, w := range wrapPathOrText("Step: "+strings.Join(f.Fix.Steps, "; "), maxW, max(maxW-2, 4)) {
+			if i == 0 {
+				out = append(out, m.theme.Muted.Render(w))
+			} else {
+				out = append(out, "  "+m.theme.Muted.Render(w))
+			}
+		}
 	}
 	return out
 }
@@ -1173,15 +1349,24 @@ func (m healthModel) renderConfirm(maxW int) []string {
 			Hint:    "y:confirm  n/Esc:cancel",
 		}.Render(m.theme, maxW))
 		out = append(out, tui.RenderDivider(m.theme, maxW))
-		out = append(out, m.diffView.View())
+		dv := m.diffView
+		dv.Wrap = true
+		dv.SetSize(maxW, max(m.height-10, 4))
+		out = append(out, strings.Split(dv.View(), "\n")...)
 	case healthConfirmSingleFix, healthConfirmAllFixes:
 		if m.confirmIdx >= 0 && m.confirmIdx < len(m.fixQueue) {
 			f := m.fixQueue[m.confirmIdx]
-			out = append(out, m.theme.Title.Render(tui.Truncate("Confirm Auto-Fix: "+f.Message, maxW)))
+			for _, tl := range wrapPathOrText("Confirm Auto-Fix: "+f.Message, maxW, maxW) {
+				out = append(out, m.theme.Title.Render(tl))
+			}
 			out = append(out, tui.RenderDivider(m.theme, maxW))
-			out = append(out, m.theme.Text.Render(tui.Truncate("  Command: "+doctor.ShellJoin(f.Fix.Argv), maxW)))
+			for _, cl := range wrapPathOrText("  Command: "+doctor.ShellJoin(f.Fix.Argv), maxW, max(maxW-4, 4)) {
+				out = append(out, m.theme.Text.Render(cl))
+			}
 			for _, se := range f.Fix.SideEffects {
-				out = append(out, m.theme.Muted.Render(tui.Truncate("  Also: "+se, maxW)))
+				for _, sl := range wrapPathOrText("  Also: "+se, maxW, max(maxW-4, 4)) {
+					out = append(out, m.theme.Muted.Render(sl))
+				}
 			}
 			if f.WidensAccess {
 				out = append(out, tui.Banner{
@@ -1190,7 +1375,9 @@ func (m healthModel) renderConfirm(maxW int) []string {
 					Message: "This fix widens what the sandboxed agent can access.",
 				}.Render(m.theme, maxW))
 			}
-			out = append(out, m.theme.KeyBadge.Render(tui.Truncate("Apply fix? [y/n] (Esc cancels)", maxW)))
+			for _, pl := range wrapPathOrText("Apply fix? [y/n] (Esc cancels)", maxW, maxW) {
+				out = append(out, m.theme.KeyBadge.Render(pl))
+			}
 		}
 	case healthConfirmNone:
 	}

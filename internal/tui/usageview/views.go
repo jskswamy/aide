@@ -23,7 +23,11 @@ func (m Model) View(width, height int) string {
 	maxH := max(height, 6)
 
 	var lines []string
-	lines = append(lines, m.renderHeader(maxW))
+	if m.hideHeader() {
+		lines = append(lines, m.renderFreshnessLines(maxW)...)
+	} else {
+		lines = append(lines, m.renderHeader(maxW))
+	}
 
 	if m.confirmSetup {
 		lines = append(lines, tui.Banner{
@@ -48,17 +52,27 @@ func (m Model) View(width, height int) string {
 	if m.setupErr != "" {
 		lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.setupErr}.Render(m.theme, maxW))
 	} else if m.infoMsg != "" {
-		lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate(m.infoMsg, maxW)))
+		for _, il := range tui.WrapText(m.infoMsg, maxW) {
+			lines = append(lines, m.theme.StatusInfo.Render(il))
+		}
 	}
 
-	usedLines := len(lines) + 1 // +1 for footer
+	bodyLines := m.buildBodyLines(maxW)
+	footerH := 1
+	usedLines := len(lines) + footerH
 	vpH := max(maxH-usedLines, 2)
+	maxOffset := max(len(bodyLines)-vpH, 0)
+	offset := min(max(m.scrollOffset, 0), maxOffset)
+	footerLines := m.renderFooterLines(maxW, offset, vpH, len(bodyLines))
+	if len(footerLines) > 1 && maxH-len(lines)-len(footerLines) >= 2 {
+		vpH = maxH - len(lines) - len(footerLines)
+		maxOffset = max(len(bodyLines)-vpH, 0)
+		offset = min(max(m.scrollOffset, 0), maxOffset)
+		footerLines = m.renderFooterLines(maxW, offset, vpH, len(bodyLines))
+	}
 	if m.lastRenderSize != nil {
 		m.lastRenderSize.Store(packRenderSize(maxW, vpH))
 	}
-	bodyLines := m.buildBodyLines(maxW)
-	maxOffset := max(len(bodyLines)-vpH, 0)
-	offset := min(max(m.scrollOffset, 0), maxOffset)
 
 	vp := m.viewport
 	vp.SetWidth(maxW)
@@ -66,8 +80,12 @@ func (m Model) View(width, height int) string {
 	vp.SetContent(strings.Join(bodyLines, "\n"))
 	vp.SetYOffset(offset)
 	lines = append(lines, vp.View())
-	lines = append(lines, m.renderFooter(maxW, offset, vpH, len(bodyLines)))
+	lines = append(lines, footerLines...)
 	return strings.Join(lines, "\n")
+}
+
+func (m Model) hideHeader() bool {
+	return m.cfg.HideHeader || (m.cfg.DisableProfileSwitch && m.cfg.SubTabBracketsOnly)
 }
 
 func (m Model) renderHeader(maxW int) string {
@@ -84,30 +102,51 @@ func (m Model) renderHeader(maxW int) string {
 	return tui.Truncate(left+"  "+badge, maxW)
 }
 
+func (m Model) renderFreshnessLines(maxW int) []string {
+	text, style := m.freshnessStatus()
+	if text == "" {
+		return nil
+	}
+	wrapped := tui.WrapText(text, maxW)
+	out := make([]string, 0, len(wrapped))
+	for _, wl := range wrapped {
+		out = append(out, style.Render(wl))
+	}
+	return out
+}
+
 func (m Model) freshnessBadge() string {
+	text, style := m.freshnessStatus()
+	if text == "" {
+		return ""
+	}
+	return style.Render(text)
+}
+
+func (m Model) freshnessStatus() (string, lipgloss.Style) {
 	if !m.loaded {
-		return m.theme.Muted.Render("Loading usage cache...")
+		return "Loading usage cache...", m.theme.Muted
 	}
 	snap := m.result.Snapshot
 	now := m.cfg.Now()
 
 	switch m.result.State {
 	case usage.CacheUnavailable:
-		return m.theme.StatusWarn.Render("ccusage unavailable")
+		return "ccusage unavailable", m.theme.StatusWarn
 	case usage.CacheMiss:
 		if m.refreshing {
-			return m.theme.StatusInfo.Render("Refreshing usage data...")
+			return "Refreshing usage data...", m.theme.StatusInfo
 		}
 		if snap != nil && snap.LastError != "" {
-			return m.theme.StatusWarn.Render("! refresh failed: " + shortError(snap.LastError) + " (r:retry)")
+			return "! refresh failed: " + shortError(snap.LastError) + " (r:retry)", m.theme.StatusWarn
 		}
 		if m.cfg.RefreshInterval == 0 {
-			return m.theme.Muted.Render("No cached data (refresh disabled — press r to load)")
+			return "No cached data (refresh disabled — press r to load)", m.theme.Muted
 		}
-		return m.theme.Muted.Render("No cached usage data yet (press r to load)")
+		return "No cached usage data yet (press r to load)", m.theme.Muted
 	case usage.CacheStale, usage.CacheFresh:
 		if snap == nil || snap.UpdatedAt.IsZero() {
-			return m.theme.Muted.Render("No cached usage data yet (press r to load)")
+			return "No cached usage data yet (press r to load)", m.theme.Muted
 		}
 		localAt := snap.UpdatedAt.In(time.Local).Format("15:04")
 		age := formatRelativeAge(now.Sub(snap.UpdatedAt))
@@ -116,14 +155,14 @@ func (m Model) freshnessBadge() string {
 			if m.theme.NoColor {
 				warnGlyph = "!"
 			}
-			return m.theme.StatusWarn.Render(fmt.Sprintf("Updated @ %s · %s refresh failed: %s (r:retry)", localAt, warnGlyph, shortError(snap.LastError)))
+			return fmt.Sprintf("Updated @ %s · %s refresh failed: %s (r:retry)", localAt, warnGlyph, shortError(snap.LastError)), m.theme.StatusWarn
 		}
 		if m.refreshing && (m.result.State == usage.CacheStale || m.forceInFlight) {
-			return m.theme.StatusInfo.Render(fmt.Sprintf("Updated @ %s · refreshing...", localAt))
+			return fmt.Sprintf("Updated @ %s · refreshing...", localAt), m.theme.StatusInfo
 		}
-		return m.theme.Muted.Render(fmt.Sprintf("Updated @ %s (%s)", localAt, age))
+		return fmt.Sprintf("Updated @ %s (%s)", localAt, age), m.theme.Muted
 	}
-	return ""
+	return "", m.theme.Muted
 }
 
 func formatRelativeAge(d time.Duration) string {
@@ -224,7 +263,7 @@ func (m Model) renderScopePills(maxW int) string {
 	return tui.Truncate(prefix+strings.Join(unmarkedPills, " "), maxW)
 }
 
-func (m Model) renderFooter(maxW, offset, vpH, totalLines int) string {
+func (m Model) renderFooterLines(maxW, offset, vpH, totalLines int) []string {
 	var parts []string
 	switch {
 	case m.cfg.SubTabBracketsOnly:
@@ -278,15 +317,44 @@ func (m Model) renderFooter(maxW, offset, vpH, totalLines int) string {
 		scrollBadge = fmt.Sprintf("%s %d-%d/%d", arrows, offset+1, end, totalLines)
 	}
 
-	hintsText := strings.Join(parts, "  ")
-	if scrollBadge == "" {
-		return tui.RenderKeyHints(m.theme, hintsText, maxW)
+	// Pack hint tokens cleanly onto lines without mid-token truncation.
+	var rawLines []string
+	cur := ""
+	for _, tok := range parts {
+		switch {
+		case cur == "":
+			cur = tok
+		case lipgloss.Width(cur)+2+lipgloss.Width(tok) <= maxW:
+			cur += "  " + tok
+		default:
+			rawLines = append(rawLines, cur)
+			cur = tok
+		}
 	}
-	badgeW := lipgloss.Width(scrollBadge)
-	availLeft := max(maxW-badgeW-2, 12)
-	left := tui.RenderKeyHints(m.theme, hintsText, availLeft)
-	gap := max(maxW-lipgloss.Width(left)-badgeW, 1)
-	return tui.Truncate(left+strings.Repeat(" ", gap)+m.theme.Muted.Render(scrollBadge), maxW)
+	if cur != "" {
+		rawLines = append(rawLines, cur)
+	}
+	if len(rawLines) == 0 {
+		rawLines = []string{""}
+	}
+
+	out := make([]string, 0, len(rawLines)+1)
+	for i, rl := range rawLines {
+		if i == len(rawLines)-1 && scrollBadge != "" {
+			badgeW := lipgloss.Width(scrollBadge)
+			if lipgloss.Width(rl)+2+badgeW <= maxW {
+				left := tui.RenderKeyHints(m.theme, rl, maxW-badgeW-2)
+				gap := max(maxW-lipgloss.Width(left)-badgeW, 1)
+				out = append(out, tui.Truncate(left+strings.Repeat(" ", gap)+m.theme.Muted.Render(scrollBadge), maxW))
+				continue
+			}
+			out = append(out, tui.RenderKeyHints(m.theme, rl, maxW))
+			out = append(out, m.theme.Muted.Render(tui.Truncate(scrollBadge, maxW)))
+			continue
+		}
+		out = append(out, tui.RenderKeyHints(m.theme, rl, maxW))
+	}
+	return out
 }
 
 func (m Model) renderHelp(maxW int) []string {
@@ -398,12 +466,20 @@ func (m Model) renderOverview(rep usage.Report, maxW int) []string {
 	if len(vals) > 0 {
 		avg = sumVal / float64(len(vals))
 	}
-	sparkMeta := fmt.Sprintf("  peak %s", FormatUSD(peakVal))
+	sparkMeta := fmt.Sprintf("peak %s", FormatUSD(peakVal))
 	if peakDate != "" {
 		sparkMeta += fmt.Sprintf(" (%s)", peakDate)
 	}
 	sparkMeta += fmt.Sprintf(" · avg %s/d", FormatUSD(avg))
-	lines = append(lines, "", tui.Truncate(m.theme.Title.Render(fmt.Sprintf("%dd Spend: ", sparkDays))+spark+m.theme.Muted.Render(sparkMeta), maxW))
+	sparkPrefix := m.theme.Title.Render(fmt.Sprintf("%dd Spend: ", sparkDays)) + spark
+	if lipgloss.Width(sparkPrefix)+2+lipgloss.Width(sparkMeta) <= maxW {
+		lines = append(lines, "", sparkPrefix+"  "+m.theme.Muted.Render(sparkMeta))
+	} else {
+		lines = append(lines, "", tui.Truncate(sparkPrefix, maxW))
+		for _, wl := range tui.WrapText("  "+sparkMeta, maxW) {
+			lines = append(lines, m.theme.Muted.Render(wl))
+		}
+	}
 
 	// Top Agents & Top Models side-by-side when wide, stacked when narrow.
 	lines = append(lines, "")
@@ -531,8 +607,16 @@ func (m Model) renderTrends(rep usage.Report, maxW int) []string {
 	if m.cfg.SubTabBracketsOnly {
 		granKeys = "d:daily W:weekly m:monthly"
 	}
-	lines := []string{
-		m.theme.Title.Render(tui.Truncate(fmt.Sprintf("Trends: %s · %s  (%s $:toggle metric)", granLabel, metricLabel, granKeys), maxW)),
+	titleText := fmt.Sprintf("Trends: %s · %s", granLabel, metricLabel)
+	hintText := fmt.Sprintf("(%s $:toggle metric)", granKeys)
+	var lines []string
+	if lipgloss.Width(titleText)+2+lipgloss.Width(hintText) <= maxW {
+		lines = append(lines, m.theme.Title.Render(titleText+"  "+hintText))
+	} else {
+		lines = append(lines, m.theme.Title.Render(tui.Truncate(titleText, maxW)))
+		for _, hl := range tui.WrapText("  "+hintText, maxW) {
+			lines = append(lines, m.theme.Muted.Render(hl))
+		}
 	}
 
 	var (
@@ -653,9 +737,16 @@ func (m Model) renderBreakdown(rep usage.Report, maxW int) []string {
 	if m.scope.Kind == usage.ScopeAll {
 		hint = "(a:agent  m:model  c:profile)"
 	}
-	lines := []string{
-		m.theme.Title.Render(tui.Truncate(fmt.Sprintf("Breakdown: %s  %s", sub, hint), maxW)),
-		"",
+	titleText := fmt.Sprintf("Breakdown: %s", sub)
+	var lines []string
+	if lipgloss.Width(titleText)+2+lipgloss.Width(hint) <= maxW {
+		lines = append(lines, m.theme.Title.Render(titleText+"  "+hint), "")
+	} else {
+		lines = append(lines, m.theme.Title.Render(tui.Truncate(titleText, maxW)))
+		for _, hl := range tui.WrapText("  "+hint, maxW) {
+			lines = append(lines, m.theme.Muted.Render(hl))
+		}
+		lines = append(lines, "")
 	}
 
 	switch m.breakdown {
@@ -780,8 +871,16 @@ func (m Model) renderSessions(maxW int) []string {
 	case SortByRecent:
 		sortLabel = "Recent"
 	}
-	lines := []string{
-		m.theme.Title.Render(tui.Truncate(fmt.Sprintf("Sessions (sort: %s · o:cycle  /:filter  Enter:detail)", sortLabel), maxW)),
+	titleText := fmt.Sprintf("Sessions (sort: %s)", sortLabel)
+	hintText := "(o:cycle  /:filter  Enter:detail)"
+	var lines []string
+	if lipgloss.Width(titleText)+1+lipgloss.Width(hintText) <= maxW {
+		lines = append(lines, m.theme.Title.Render(titleText+" "+hintText))
+	} else {
+		lines = append(lines, m.theme.Title.Render(tui.Truncate(titleText, maxW)))
+		for _, hl := range tui.WrapText("  "+hintText, maxW) {
+			lines = append(lines, m.theme.Muted.Render(hl))
+		}
 	}
 	if m.filtering {
 		lines = append(lines, m.filterInput.View())

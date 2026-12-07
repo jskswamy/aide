@@ -300,7 +300,7 @@ func TestSPANavigationAll9RoutesDrawerAndFocusUnwind(t *testing.T) {
 
 	// Verify narrow < 88 cols collapses sidebar into toggleable [=] drawer ('b').
 	cur, _ = cur.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	narrowClosed := cur.View().Content
+	narrowClosed := stripDashboardANSI(cur.View().Content)
 	if !strings.Contains(narrowClosed, "[=]") {
 		t.Fatalf("expected [☰]/[=] drawer trigger button at 80x24:\n%s", narrowClosed)
 	}
@@ -308,13 +308,13 @@ func TestSPANavigationAll9RoutesDrawerAndFocusUnwind(t *testing.T) {
 		t.Fatalf("did not expect permanent sidebar visible at 80x24 when drawer closed:\n%s", narrowClosed)
 	}
 	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'b', Text: "b"})
-	narrowOpen := cur.View().Content
+	narrowOpen := stripDashboardANSI(cur.View().Content)
 	if !strings.Contains(narrowOpen, "ALL PROFILES") || !strings.Contains(narrowOpen, "Always Blocked") {
 		t.Fatalf("expected drawer open at 80x24 after 'b':\n%s", narrowOpen)
 	}
 	// Esc closes FocusCanvas -> FocusSidebar, and Enter on selected route closes drawer back to FocusCanvas.
 	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	narrowAfterEnter := cur.View().Content
+	narrowAfterEnter := stripDashboardANSI(cur.View().Content)
 	if strings.Contains(narrowAfterEnter, "ALL PROFILES") {
 		t.Fatalf("expected Enter from drawer to close drawer to canvas:\n%s", narrowAfterEnter)
 	}

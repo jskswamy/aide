@@ -2,9 +2,11 @@ package tui
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 // PropertyRowKind classifies the interaction model of a PropertyRow.
@@ -50,15 +52,17 @@ type PropertyRow struct {
 // PropertySheet is a scrollable vertical row controller with inline editing
 // delegated to KeyValueInput.
 type PropertySheet struct {
-	theme   Theme
-	rows    []PropertyRow
-	cursor  int
-	offset  int
-	editIdx int
-	kv      KeyValueInput
-	errMsg  string
-	homeDir string
-	cwd     string
+	theme            Theme
+	rows             []PropertyRow
+	cursor           int
+	offset           int
+	editIdx          int
+	kv               KeyValueInput
+	errMsg           string
+	homeDir          string
+	cwd              string
+	Wrap             bool
+	UseSubheadingBar bool
 }
 
 // NewPropertySheet constructs an empty PropertySheet using theme.
@@ -426,6 +430,10 @@ func (ps PropertySheet) View(width, height int) string {
 		return strings.Join(lines, "\n")
 	}
 
+	if ps.Wrap {
+		return ps.renderWrappedView(maxW, maxH, footer)
+	}
+
 	vis := max(maxH-len(footer), 1)
 	offset := ps.computeOffset(vis)
 	end := min(offset+vis, len(ps.rows))
@@ -433,6 +441,66 @@ func (ps PropertySheet) View(width, height int) string {
 	lines := make([]string, 0, end-offset+len(footer))
 	for i := offset; i < end; i++ {
 		lines = append(lines, ps.renderRow(i, maxW))
+	}
+	lines = append(lines, footer...)
+	if len(lines) > maxH {
+		lines = lines[:maxH]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (ps PropertySheet) renderWrappedView(maxW, maxH int, footer []string) string {
+	type lineRange struct{ start, end int }
+	ranges := make([]lineRange, len(ps.rows))
+	var allLines []string
+	for i := range ps.rows {
+		start := len(allLines)
+		allLines = append(allLines, ps.renderRowWrapped(i, maxW)...)
+		ranges[i] = lineRange{start: start, end: len(allLines)}
+	}
+
+	visH := max(maxH-len(footer), 1)
+	showScroll := len(allLines) > visH && visH >= 3
+	if showScroll {
+		visH--
+	}
+
+	offset := 0
+	if ps.cursor >= 0 && ps.cursor < len(ranges) {
+		curStart := ranges[ps.cursor].start
+		curEnd := ranges[ps.cursor].end
+		for i := ps.cursor - 1; i >= 0 && ps.rows[i].Kind == RowSubheader; i-- {
+			if curEnd-ranges[i].start <= visH {
+				curStart = ranges[i].start
+			}
+		}
+		if curEnd > visH {
+			offset = curEnd - visH
+		}
+		if curStart < offset {
+			offset = curStart
+		}
+	}
+	if maxOff := max(len(allLines)-visH, 0); offset > maxOff {
+		offset = maxOff
+	}
+	offset = max(offset, 0)
+	end := min(offset+visH, len(allLines))
+
+	lines := make([]string, 0, end-offset+len(footer)+1)
+	lines = append(lines, allLines[offset:end]...)
+	if showScroll {
+		arrows := "↑↓"
+		if offset == 0 {
+			arrows = "↓"
+		} else if end >= len(allLines) {
+			arrows = "↑"
+		}
+		if ps.theme.NoColor {
+			arrows = "scroll"
+		}
+		badge := arrows + " " + strconv.Itoa(offset+1) + "-" + strconv.Itoa(end) + "/" + strconv.Itoa(len(allLines))
+		lines = append(lines, ps.theme.Muted.Render(Truncate(badge, maxW)))
 	}
 	lines = append(lines, footer...)
 	if len(lines) > maxH {
@@ -463,10 +531,261 @@ func (ps PropertySheet) computeOffset(vis int) int {
 	return max(offset, 0)
 }
 
+func (ps PropertySheet) formatRowBody(row PropertyRow) string {
+	label := SanitizeText(row.Label)
+	switch row.Kind {
+	case RowToggle:
+		box := "[ ]"
+		if row.BoolVal {
+			box = "[x]"
+		}
+		return box + " " + label
+	case RowCycle:
+		val := SanitizeText(row.Value)
+		if val == "" {
+			val = "(none)"
+		}
+		return label + ": < " + val + " >"
+	case RowText, RowPath:
+		val := SanitizeText(row.Value)
+		if val == "" {
+			val = "(unset)"
+		}
+		return label + ": " + val
+	case RowSecret:
+		val := "(not set)"
+		if row.Value != "" {
+			val = "••••••••"
+		}
+		return label + ": " + val
+	case RowAction:
+		if row.Value != "" {
+			return label + ": " + SanitizeText(row.Value)
+		}
+		return label
+	case RowSubheader:
+		return label
+	default:
+		return label
+	}
+}
+
+func (ps PropertySheet) renderSubheaderLines(label string, maxW int) []string {
+	clean := SanitizeText(label)
+	if ps.UseSubheadingBar {
+		if ps.theme.NoColor {
+			style := ps.theme.SubheadingBar.UnderlineSpaces(true)
+			wrapped := WrapText(clean, maxW)
+			out := make([]string, 0, len(wrapped))
+			for _, wl := range wrapped {
+				out = append(out, style.Render(wl))
+			}
+			return out
+		}
+		padH := ps.theme.SubheadingBar.GetHorizontalPadding()
+		style := ps.theme.SubheadingBar
+		if maxW < padH+2 {
+			style = style.Padding(0, 0)
+		}
+		return strings.Split(style.Width(maxW).Render(clean), "\n")
+	}
+	return []string{ps.theme.Muted.Render(Truncate(clean, maxW))}
+}
+
+func (ps PropertySheet) renderRowWrapped(idx, maxW int) []string {
+	row := ps.rows[idx]
+	if row.Kind == RowSubheader {
+		return ps.renderSubheaderLines(row.Label, maxW)
+	}
+
+	selected := idx == ps.cursor
+	prefix := "  "
+	if selected {
+		prefix = "> "
+	}
+	styleRow := func(s string) string {
+		switch {
+		case selected:
+			return ps.theme.Cursor.Render(s)
+		case row.ReadOnly && row.Kind != RowAction:
+			return ps.theme.Muted.Render(s)
+		default:
+			return ps.theme.Text.Render(s)
+		}
+	}
+
+	body := ps.formatRowBody(row)
+	var suffixParts []string
+	if row.Badge != "" {
+		suffixParts = append(suffixParts, "["+SanitizeText(row.Badge)+"]")
+	}
+	if row.Removable && !row.ReadOnly {
+		suffixParts = append(suffixParts, "[x:remove]")
+	}
+	suffix := ""
+	if len(suffixParts) > 0 {
+		suffix = " " + strings.Join(suffixParts, " ")
+	}
+
+	var out []string
+	fullMain := prefix + body + suffix
+	if lipgloss.Width(fullMain) <= maxW {
+		out = append(out, styleRow(fullMain))
+	} else {
+		// Wrap main body first, then attach or wrap suffix badges cleanly.
+		contIndent := "    "
+		if maxW <= 8 {
+			contIndent = " "
+		}
+		firstAvail := max(maxW-lipgloss.Width(prefix), 4)
+		contAvail := max(maxW-lipgloss.Width(contIndent), 4)
+		bodyWrapped := wrapFirstAndCont(body, firstAvail, contAvail)
+		if len(bodyWrapped) == 0 {
+			bodyWrapped = []string{""}
+		}
+		for i, line := range bodyWrapped {
+			p := contIndent
+			if i == 0 {
+				p = prefix
+			}
+			out = append(out, styleRow(p+line))
+		}
+		if suffix != "" {
+			trimSuf := strings.TrimSpace(suffix)
+			last := out[len(out)-1]
+			if lipgloss.Width(last)+1+lipgloss.Width(trimSuf) <= maxW {
+				// Re-render raw text directly to avoid nested ANSI resets.
+				lastRaw := prefix + bodyWrapped[0]
+				if len(bodyWrapped) > 1 {
+					lastRaw = contIndent + bodyWrapped[len(bodyWrapped)-1]
+				}
+				out[len(out)-1] = styleRow(lastRaw + " " + trimSuf)
+			} else {
+				for _, sl := range WrapText(trimSuf, contAvail) {
+					out = append(out, styleRow(contIndent+sl))
+				}
+			}
+		}
+	}
+
+	if row.Hint != "" {
+		hintIndent := "    "
+		if row.Kind == RowToggle {
+			hintIndent = "      "
+		}
+		if maxW <= 12 {
+			hintIndent = "  "
+		}
+		hintAvail := max(maxW-lipgloss.Width(hintIndent), 4)
+		for _, hl := range WrapText(SanitizeText(row.Hint), hintAvail) {
+			out = append(out, ps.theme.Muted.Render(hintIndent+hl))
+		}
+	}
+	return out
+}
+
+func wrapFirstAndCont(s string, firstW, contW int) []string {
+	firstW = max(firstW, 1)
+	contW = max(contW, 1)
+	clean := SanitizeText(strings.TrimSpace(s))
+	if clean == "" {
+		return nil
+	}
+	var out []string
+	cur := ""
+	curLimit := firstW
+	flush := func() {
+		if cur != "" {
+			out = append(out, cur)
+			cur = ""
+			curLimit = contW
+		}
+	}
+	pushSeg := func(seg string, spaceBefore bool) {
+		segW := len([]rune(seg))
+		for segW > curLimit {
+			if cur != "" {
+				flush()
+				spaceBefore = false
+				continue
+			}
+			chunk, rest := splitRunes(seg, curLimit)
+			out = append(out, chunk)
+			curLimit = contW
+			seg = rest
+			segW = len([]rune(seg))
+			spaceBefore = false
+		}
+		if seg == "" {
+			return
+		}
+		if cur == "" {
+			cur = seg
+			return
+		}
+		pfx := ""
+		if spaceBefore {
+			pfx = " "
+		}
+		if len([]rune(cur))+len(pfx)+segW <= curLimit {
+			cur += pfx + seg
+			return
+		}
+		flush()
+		cur = seg
+	}
+
+	for _, word := range strings.Fields(clean) {
+		wordW := len([]rune(word))
+		if cur == "" && wordW <= curLimit {
+			cur = word
+			continue
+		}
+		if cur != "" && len([]rune(cur))+1+wordW <= curLimit {
+			cur += " " + word
+			continue
+		}
+		if cur != "" && wordW <= contW {
+			flush()
+			cur = word
+			continue
+		}
+		if strings.Contains(word, "/") {
+			start := 0
+			var segs []string
+			for i := 0; i < len(word); i++ {
+				if word[i] == '/' {
+					if i+1 < len(word) && word[i+1] == '/' {
+						continue
+					}
+					segs = append(segs, word[start:i+1])
+					start = i + 1
+				}
+			}
+			if start < len(word) {
+				segs = append(segs, word[start:])
+			}
+			for i, seg := range segs {
+				pushSeg(seg, i == 0 && cur != "")
+			}
+			continue
+		}
+		pushSeg(word, cur != "")
+	}
+	flush()
+	return out
+}
+
 func (ps PropertySheet) renderRow(idx, maxW int) string {
 	row := ps.rows[idx]
 	label := SanitizeText(row.Label)
 	if row.Kind == RowSubheader {
+		if ps.UseSubheadingBar {
+			lines := ps.renderSubheaderLines(row.Label, maxW)
+			if len(lines) > 0 {
+				return lines[0]
+			}
+		}
 		return ps.theme.Muted.Render(Truncate(label, maxW))
 	}
 
@@ -476,41 +795,7 @@ func (ps PropertySheet) renderRow(idx, maxW int) string {
 		prefix = "> "
 	}
 
-	var body string
-	switch row.Kind {
-	case RowToggle:
-		box := "[ ]"
-		if row.BoolVal {
-			box = "[x]"
-		}
-		body = box + " " + label
-	case RowCycle:
-		val := SanitizeText(row.Value)
-		if val == "" {
-			val = "(none)"
-		}
-		body = label + ": < " + val + " >"
-	case RowText, RowPath:
-		val := SanitizeText(row.Value)
-		if val == "" {
-			val = "(unset)"
-		}
-		body = label + ": " + val
-	case RowSecret:
-		val := "(not set)"
-		if row.Value != "" {
-			val = "••••••••"
-		}
-		body = label + ": " + val
-	case RowAction:
-		body = label
-		if row.Value != "" {
-			body += ": " + SanitizeText(row.Value)
-		}
-	case RowSubheader:
-		// Handled above.
-	}
-
+	body := ps.formatRowBody(row)
 	if row.Badge != "" {
 		body += " [" + SanitizeText(row.Badge) + "]"
 	}

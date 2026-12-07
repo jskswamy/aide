@@ -10,6 +10,7 @@ import (
 
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/mux"
 	"github.com/jskswamy/aide/internal/sessionctl"
@@ -208,42 +209,63 @@ func (m SessionsModel) View(width, height int) string {
 	maxH := max(height, 4)
 
 	title := fmt.Sprintf("Active Sessions (%d)", len(m.entries))
-	header := m.theme.SectionHeader.Render(tui.Truncate(title, maxW))
-	footer := tui.RenderKeyHints(m.theme, "r:refresh  j/k:scroll  (read-only)", maxW)
-
+	footerLines := renderWrappedKeyHints(m.theme, "r:refresh  j/k:scroll  (read-only)", maxW)
 	rendered := splitRenderedLines(m.buildBodyLines(maxW))
-	bodyH := max(maxH-2, 1)
+
+	headerRows := 1
+	bodyH := max(maxH-headerRows-len(footerLines), 1)
 	if m.lastRenderSize != nil {
 		m.lastRenderSize.Store(packRenderSize(maxW, bodyH))
 	}
-	if len(rendered) <= bodyH {
-		out := append([]string{header}, rendered...)
-		out = append(out, footer)
-		if len(out) > maxH {
-			out = out[:maxH]
+
+	scrollInd := ""
+	offset := 0
+	if len(rendered) > bodyH {
+		maxOffset := len(rendered) - bodyH
+		offset = min(max(m.scrollOffset, 0), maxOffset)
+		scrollInd = scrollIndicatorText(m.theme, offset, bodyH, len(rendered))
+		if scrollInd != "" {
+			padW := m.theme.SubheadingBar.GetHorizontalPadding()
+			if lipgloss.Width(title)+2+lipgloss.Width(scrollInd) > maxW-padW {
+				scrollInd = ""
+			}
 		}
+	}
+
+	headerLines := splitAllLines([]string{renderSubheadingBar(m.theme, title, scrollInd, maxW)})
+
+	if len(rendered) <= bodyH {
+		out := assembleModalLines(headerLines, rendered, footerLines, maxH)
 		return strings.Join(out, "\n")
 	}
 
-	maxOffset := len(rendered) - bodyH
-	offset := min(max(m.scrollOffset, 0), maxOffset)
 	vp := m.viewport
 	vp.SetWidth(maxW)
 	vp.SetHeight(bodyH)
 	vp.SetContent(strings.Join(rendered, "\n"))
 	vp.SetYOffset(offset)
-	return header + "\n" + vp.View() + "\n" + footer
+	bodySlice := strings.Split(vp.View(), "\n")
+	out := assembleModalLines(headerLines, bodySlice, footerLines, maxH)
+	return strings.Join(out, "\n")
 }
 
 func (m SessionsModel) buildBodyLines(maxW int) []string {
 	if m.loading && len(m.entries) == 0 {
-		return []string{m.theme.Muted.Render(tui.Truncate("discovering active sessions...", maxW))}
+		out := wrapStringClean("discovering active sessions...", maxW)
+		for i, l := range out {
+			out[i] = m.theme.Muted.Render(l)
+		}
+		return out
 	}
 	if m.loadErr != "" {
 		return []string{tui.Banner{Level: tui.BannerError, Prefix: "!", Message: tui.SanitizeText(m.loadErr)}.Render(m.theme, maxW)}
 	}
 	if len(m.entries) == 0 {
-		return []string{m.theme.Muted.Render(tui.Truncate("(no active aide sessions)", maxW))}
+		out := wrapStringClean("(no active aide sessions)", maxW)
+		for i, l := range out {
+			out[i] = m.theme.Muted.Render(l)
+		}
+		return out
 	}
 
 	home := ""
@@ -274,16 +296,18 @@ func (m SessionsModel) buildBodyLines(maxW int) []string {
 		}
 		harness := tui.SanitizeText(nonEmptyStr(mt.Harness, "unknown"))
 		profile := tui.SanitizeText(nonEmptyStr(mt.Profile, "default"))
+		plainHead := fmt.Sprintf("PID %d%s  %s  profile=%s%s", mt.PID, selfMark, harness, profile, stagedBadge)
 		switch {
+		case lipgloss.Width(plainHead) > maxW:
+			st := m.theme.Title
+			if entry.HasStaged {
+				st = m.theme.StatusWarn
+			}
+			for _, hl := range wrapIndentedClean("", "  ", plainHead, maxW) {
+				lines = append(lines, st.Render(hl))
+			}
 		case entry.HasStaged:
-			head := fmt.Sprintf("PID %d%s  %s  profile=%s%s",
-				mt.PID,
-				selfMark,
-				harness,
-				profile,
-				stagedBadge,
-			)
-			lines = append(lines, m.theme.StatusWarn.Render(tui.Truncate(head, maxW)))
+			lines = append(lines, m.theme.StatusWarn.Render(plainHead))
 		case !m.theme.NoColor:
 			pidPart := m.theme.Title.Render(fmt.Sprintf("PID %d", mt.PID))
 			selfPart := ""
@@ -292,15 +316,9 @@ func (m SessionsModel) buildBodyLines(maxW int) []string {
 			}
 			harnessPart := m.theme.StatusInfo.Render(harness)
 			profilePart := m.theme.Text.Render("profile=" + profile)
-			lines = append(lines, tui.Truncate(pidPart+selfPart+"  "+harnessPart+"  "+profilePart, maxW))
+			lines = append(lines, pidPart+selfPart+"  "+harnessPart+"  "+profilePart)
 		default:
-			head := fmt.Sprintf("PID %d%s  %s  profile=%s",
-				mt.PID,
-				selfMark,
-				harness,
-				profile,
-			)
-			lines = append(lines, m.theme.Title.Render(tui.Truncate(head, maxW)))
+			lines = append(lines, m.theme.Title.Render(plainHead))
 		}
 
 		cwd := mt.CWD
@@ -312,7 +330,9 @@ func (m SessionsModel) buildBodyLines(maxW int) []string {
 		}
 		cwd = tui.SanitizeText(cwd)
 		if cwd != "" {
-			lines = append(lines, m.theme.Muted.Render(tui.Truncate("  cwd: "+cwd, maxW)))
+			for _, cl := range wrapIndentedClean("  ", "    ", "cwd: "+cwd, maxW) {
+				lines = append(lines, m.theme.Muted.Render(cl))
+			}
 		}
 
 		if panes := mux.NonEmptyPanes(mt.Panes); len(panes) > 0 {
@@ -320,12 +340,14 @@ func (m SessionsModel) buildBodyLines(maxW int) []string {
 			for j, p := range panes {
 				sanitizedPanes[j] = tui.SanitizeText(p)
 			}
-			for _, pLine := range wrapIndentedLine("  ", "panes: "+strings.Join(sanitizedPanes, ", "), maxW) {
+			for _, pLine := range wrapIndentedClean("  ", "    ", "panes: "+strings.Join(sanitizedPanes, ", "), maxW) {
 				lines = append(lines, m.theme.Text.Render(pLine))
 			}
 		}
 		if entry.InspectErr != "" {
-			lines = append(lines, m.theme.Muted.Render(tui.Truncate("  peer probe: unavailable", maxW)))
+			for _, el := range wrapIndentedClean("  ", "    ", "peer probe: unavailable", maxW) {
+				lines = append(lines, m.theme.Muted.Render(el))
+			}
 		}
 	}
 	return lines

@@ -28,7 +28,7 @@ The sandbox remains deny-default. Capabilities punch precise holes in it.
 
 ## Built-in Capabilities
 
-aide ships with 34 built-in capabilities (plus the retired `git-remote`) covering cloud providers, containers,
+aide ships with 35 built-in capabilities (34 active plus the retired `git-remote`) covering cloud providers, containers,
 orchestration, infrastructure tools, language runtimes, developer tools,
 terminal multiplexers, and network access.
 
@@ -406,8 +406,8 @@ aide cap consent revoke python          # forget python consents here
 
 The banner shows the chosen variants after the capability name, such as
 `python[uv]`. A capability that aide detects in the project but you have not
-enabled appears as a dim `○` row with a hint, such as
-`○ python  detected evidence: uv.lock — aide --with python`.
+enabled appears as a dim `○` row with an `aide --with <name>` hint beside
+`detected evidence: uv.lock`.
 
 ## Protection
 

@@ -23,7 +23,7 @@ hero:
   - { cap: 'Need Docker mid-task? Grant it with one shortcut—no restart friction.' }
   - { out: '  ● Bash(docker compose up -d)   ✗ permission denied (~/.docker/config.json)', cls: err, pause: 600 }
   - { key: 'Ctrl+B m', pause: 450 }
-  - { out: '  [x] docker   scope: ▸ session   → ↻ Resuming claude…', cls: ok, pause: 550 }
+  - { out: '  [x] docker [High Access]   Scope (s): [this session only]   → ↻ Resuming claude…', cls: ok, pause: 550 }
   - { out: '  ● Bash(docker compose up -d)   ok', cls: dim, pause: 450 }
   - { cap: 'Grant or revoke capabilities with the same shortcut; the agent cannot open this menu.' }
 
@@ -106,7 +106,7 @@ sbWith:
   - { out: '    permission denied', cls: err, pause: 500 }
   - { out: 'Permission denied (read): ~/.kube/config — press Ctrl+B m to allow', pause: 800 }
   - { key: 'Ctrl+B m', pause: 500 }
-  - { out: '  [x] k8s   scope: ▸ session', cls: dim, pause: 800 }
+  - { out: '  [x] k8s [High Access]   Scope (s): [this session only]', cls: dim, pause: 800 }
   - { out: '↻ Restarting claude with updated permissions…', cls: ok, pause: 500 }
   - { out: '  ● Bash(kubectl get pods)   ok', cls: dim, pause: 700 }
   - { cap: 'Disable a capability for a single run.' }

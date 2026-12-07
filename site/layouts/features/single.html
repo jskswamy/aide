@@ -16,6 +16,7 @@
       <a href="#profiles">Profiles</a>
       <a href="#gateways">Gateways</a>
       <a href="#portable">Portable config &amp; secrets</a>
+      <a href="#settings">Settings UI &amp; Quick Menu</a>
       <a href="#more">Integrations &amp; diagnostics</a>
     </nav>
   </section>
@@ -35,21 +36,22 @@
     <div class="moves reveal">
       <div>Enable tools for one run</div><div><code>aide --with docker,aws</code></div>
       <div>Disable a tool for one run</div><div><code>aide --without docker</code></div>
-      <div>Toggle tools mid-session (works in any terminal)</div><div><span class="key">Ctrl+B</span> <span class="key">m</span> (or <span class="key">Ctrl+]</span> if tmux uses <code>Ctrl+B</code>), then pick scope: session, project, or profile</div>
+      <div>Toggle tools mid-session (works in any terminal)</div><div><span class="key">Ctrl+B</span> <span class="key">m</span> (or <span class="key">Ctrl+]</span> if tmux uses <code>Ctrl+B</code>), then pick <code>Scope (s): [this session only] · .aide.yaml · profile</code> (press <span class="key">O</span> for full settings)</div>
       <div>Apply changes from another pane</div><div><code>aide restart --with docker</code></div>
       <div>Persist a tool for a project</div><div><code>aide cap enable docker</code> / <code>aide cap disable docker</code></div>
-      <div>Allow an extra folder</div><div><code>aide sandbox allow ~/datasets</code> (add <code>--write</code> for write access)</div>
+      <div>Allow an extra folder (supports <code>/**</code> subtrees)</div><div><code>aide sandbox allow ~/datasets</code> (add <code>--write</code> for write access)</div>
       <div>Deny a specific path</div><div><code>aide sandbox deny ~/notes</code></div>
       <div>Disable all network access</div><div><code>aide sandbox network none</code></div>
       <div>Block a path even when a capability is on</div><div><code>aide cap never-allow ~/.kube/prod-config</code></div>
+      <div>Block an env var across every profile (supports <code>PREFIX_*</code>)</div><div><code>aide cap never-allow --env 'PROD_SECRET_*'</code></div>
       <div>Inspect active rules</div><div><code>aide status</code></div>
     </div>
 
     <h3 class="sub reveal">Tamper resistance</h3>
     <div class="cards reveal">
       <div class="card"><h3>Controls stay protected</h3><p>Session control sockets and <code>secrets/</code> are inaccessible to the agent, and aide's config and the project's <code>.aide.yaml</code> are write-protected. The agent cannot edit its own policy.</p></div>
-      <div class="card"><h3>Human confirmation required</h3><p>Mid-session permission changes are staged, shown to you, and applied only after you confirm them from the keyboard.</p></div>
-      <div class="card"><h3>Untrusted repo configs are ignored</h3><p>When a cloned repository includes a <code>.aide.yaml</code>, aide displays it and applies nothing until you explicitly trust it.</p><code>aide trust</code></div>
+      <div class="card"><h3>Human confirmation required</h3><p>Mid-session changes stage in the 4-tab Quick Menu (<code>Tools &amp; Folders</code>, <code>Agent &amp; Provider</code>, <code>Usage</code>, <code>Sessions</code>), support <code>Tab</code> EPERM quick-stage, pin <code>[High Access]</code> warnings, and route YubiKey PIN/touch prompts inline before restarting.</p></div>
+      <div class="card"><h3>Untrusted repo configs are ignored</h3><p>When a cloned repository includes a <code>.aide.yaml</code> (including capabilities, extra paths, or <code>sandbox: false</code>), aide displays it and applies nothing until you explicitly trust it via <code>aide trust</code> or the Quick Menu <code>Trust</code> tab.</p><code>aide trust</code></div>
     </div>
 
     <h3 class="sub reveal" id="limits">Verify rules and platform limits</h3>
@@ -61,10 +63,11 @@
 …</pre>
         <p>Prints the exact policy the operating system will enforce before launching the agent.</p></div>
       <div class="col"><h3>Platform details and constraints</h3>
-        <p>Outbound network access is enabled by default so agents can reach package registries and APIs. Disable it with <code>aide sandbox network none</code>.</p>
+        <p>Three-tier precedence enforces global Always Blocked ceilings (<code>never_allow</code>, <code>never_allow_env</code>, pinned tokens) over profile/preset/project rules (<code>denied</code>, <code>env_deny</code>, <code>clean_env</code>, guards) and tool capabilities (<code>env_allow</code>). Folder rules accept trailing <code>/**</code> recursive subtrees.</p>
+        <p style="margin-top:.8em">Outbound network access is enabled by default so agents can reach package registries and APIs. Disable it with <code>aide sandbox network none</code>.</p>
         <p style="margin-top:.8em">Git over SSH requires <code>--with ssh</code>. Adding a capability mid-session restarts the agent and resumes the conversation.</p>
         <p style="margin-top:.8em">macOS (Seatbelt) and Linux 6.7+ (Landlock ABI ≥ 4) enforce both file rules and per-port TCP filtering. Older Linux kernels (5.13–6.6) enforce file rules via Landlock and full network blocking (<code>network: none</code>) via bubblewrap. If neither Landlock nor bubblewrap is available, aide prints a warning and runs without OS isolation.</p>
-        <p style="margin-top:.8em">Under Linux Landlock, a rule cannot block a single file inside an already-writable directory. As a result, project-local <code>.env</code> files, <code>.git/hooks</code>, <code>.aide.yaml</code>, and <code>never-allow</code> paths inside writable folders are enforced on macOS and under bubblewrap, not under Landlock. Modified <code>.aide.yaml</code> files still lose trust until re-approved, and <code>aide sandbox test</code> flags unenforced rules. See <a href="{{ "docs/sandbox/#platform-details" | relURL }}">Platform details</a>.</p></div>
+        <p style="margin-top:.8em">Under Linux Landlock, rules attach only to existing inodes and a rule cannot block a single file inside an already-writable directory. As a result, project-local <code>.env</code> files, <code>.git/hooks</code>, <code>.aide.yaml</code>, and <code>never-allow</code> paths inside writable folders are enforced on macOS and under bubblewrap, not under Landlock; uncreated <code>/**</code> subtrees enforce on creation on macOS via Seatbelt <code>ResolveNearest</code> and warn on Linux. Modified <code>.aide.yaml</code> files still lose trust until re-approved, and <code>aide sandbox test</code> flags unenforced rules. See <a href="{{ "docs/sandbox/#platform-details" | relURL }}">Platform details</a>.</p></div>
     </div>
   </section>
 
@@ -144,7 +147,7 @@
 ├── secrets/           <span class="c">age-encrypted credentials</span>
 ├── provisioning.yaml  <span class="c">plugins, MCP servers, hooks</span>
 └── config.yaml        <span class="c">defaults and preferences</span></pre>
-        <p>Plain YAML that you can review in git. Commands like <code>aide cap enable --global</code> and <code>aide sandbox deny --global</code> update these files directly (without <code>--global</code>, they update the current repo's <code>.aide.yaml</code>).</p></div>
+        <p>Plain YAML that you can review in git. Commands like <code>aide cap enable --global</code>, <code>aide sandbox deny --global</code>, and the <code>aide config</code> SPA update these files atomically with two-phase rollback (<code>WriteConfigWithRollback</code>).</p></div>
       {{ partial "terminal.html" (dict "id" "portWith" "page" . "title" "new machine" "cls" "good" "verdict" "reproducible setup" "rows" "19em") }}
     </div>
     <button class="replay" type="button" hidden>replay</button>
@@ -157,9 +160,27 @@
     </div>
 
     <div class="cards reveal">
-      <div class="card"><h3>Encrypted at rest</h3><p>API keys are encrypted with the <code>age</code> encryption tool via SOPS and decrypted in memory at launch, making the files safe to commit.</p><code>aide secrets create work</code></div>
+      <div class="card"><h3>Encrypted at rest &amp; YubiKey</h3><p>API keys are encrypted with <code>age</code> or hardware YubiKeys (<code>age-plugin-yubikey</code>) via SOPS and decrypted in memory at launch. <code>aide secrets edit</code> uses single-pass <code>EditSession</code>, and YubiKey PIN/touch prompts render in an in-TUI modal across <code>aide config</code>, Quick Menu, <code>aide secrets</code>, <code>aide gateway</code>, <code>aide sync</code>, and launch.</p><code>aide secrets create work</code></div>
       <div class="card"><h3>Team key rotation</h3><p>Add a teammate's public <code>age</code> key so everyone decrypts with their own private key without sharing plaintext tokens.</p><code>aide secrets rotate work --add-key age1…</code></div>
       <div class="card"><h3>CI and containers</h3><p>Ship your config in an image and inject the private key at runtime to apply the same sandbox boundaries to unattended runs.</p><code>aide --agent claude -- -p "run tests"</code></div>
+    </div>
+  </section>
+
+  <section class="feature" id="settings">
+    <div class="reveal"><div class="eyebrow">Settings UI &amp; Quick Menu</div>
+    <h2>Full-screen 9-route SPA and mid-session controls</h2>
+    <p class="lede">Configure profiles, isolation rules, and providers in the standalone terminal SPA (<code>aide config</code>, <code>aide init --ui</code>, or <code>aide setup</code>), or stage live adjustments in the 4-tab Quick Menu.</p></div>
+    <div class="cards two reveal">
+      <div class="card"><h3>9-route SPA settings UI</h3>
+        <p>Jump straight to any route with <code>aide config [overview|general|tools|providers|access|blocked|presets|health|usage|setup]</code>:</p>
+        <p><strong>Profile:</strong> <code>Overview</code>, <code>General &amp; Auto-Switch</code>, <code>Tools &amp; Integrations</code>, <code>AI Providers &amp; Keys</code>, and <code>Access &amp; Isolation</code> (<code>Folders</code> / <code>Environment</code> / <code>Protections</code>).<br>
+        <strong>All Profiles &amp; System:</strong> <code>Always Blocked</code>, <code>Isolation Presets</code>, <code>Health &amp; Sync</code> (<code>Health</code> / <code>Sync</code> / <code>Preferences &amp; Mux</code>), and embedded <code>Usage &amp; Cost</code> (<code>P:scope</code>, <code>[/]</code>, <code>W</code>).</p>
+        <p>Includes the 3-step <code>First-Run Setup</code> modal, <code>p</code> Switch Profile (with <code>D</code> safe delete), <code>:</code> Command Palette, and <code>w</code> Review &amp; Save.</p>
+        <a class="more" href="{{ "docs/configuration/#interactive-spa-dashboard-aide-config" | relURL }}">SPA settings guide →</a></div>
+      <div class="card"><h3>4-tab mid-session Quick Menu</h3>
+        <p>Press <code>Ctrl+B m</code> (or <code>Ctrl+]</code>) to open <code>1 Tools &amp; Folders</code>, <code>2 Agent &amp; Provider</code>, <code>3 Usage</code>, and <code>4 Sessions</code> without exiting your agent.</p>
+        <p>Cycle <code>Scope (s): [this session only] · .aide.yaml · profile</code> directly on Tabs 1, 2, and Confirm; press <code>Tab</code> to quick-stage detected EPERM denials; review and approve <code>.aide.yaml</code> Trust; handle hardware YubiKey PIN/touch prompts inline; or press <code>O</code> to open full settings.</p>
+        <a class="more" href="{{ "docs/sessions/#the-in-session-quick-menu" | relURL }}">Sessions &amp; Quick Menu →</a></div>
     </div>
   </section>
 
@@ -168,7 +189,7 @@
     <div class="cards reveal">
       <div class="card"><h3>Statusline</h3><p>Display active profile, sandbox status, network mode, and enabled capabilities directly in Claude Code's status bar.</p><code>aide statusline claude --install</code></div>
       <div class="card"><h3>Terminal multiplexers</h3><p>Integrate keybindings and menus with tmux, WezTerm, Zellij, kitty, Rex, and herdr while blocking sandboxed agents from controlling other panes.</p><a class="more" href="{{ "docs/multiplexers/" | relURL }}">Multiplexers guide →</a></div>
-      <div class="card"><h3>34 built-in capabilities</h3><p>Predefined bundles for cloud CLIs, Docker, Kubernetes, Terraform, language runtimes, and more, plus custom capability extensions.</p><a class="more" href="{{ "docs/capabilities/" | relURL }}">Capabilities reference →</a></div>
+      <div class="card"><h3>35 built-in capabilities</h3><p>34 active predefined bundles (plus retired <code>git-remote</code>) for cloud CLIs, Docker, Kubernetes, Terraform, language runtimes, and more, plus custom capability extensions.</p><a class="more" href="{{ "docs/capabilities/" | relURL }}">Capabilities reference →</a></div>
       <div class="card"><h3>Doctor</h3><p>Checks your sandbox backend and enforcement level, profile match, and credentials in the current directory and offers step-by-step fixes.</p><code>aide doctor --fix</code></div>
       <div class="card"><h3>Redacted diagnostics</h3><p>Generate a shareable, secret-redacted diagnostic report when an agent fails to launch or behaves unexpectedly.</p><code>aide --diagnose</code></div>
       <div class="card"><h3>Usage and spend</h3><p>Track token usage and cost per profile or across all accounts in an interactive dashboard or as plain text.</p><code>aide usage</code></div>

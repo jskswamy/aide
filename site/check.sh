@@ -59,7 +59,7 @@ check_page_set() {
 		fail check_page_set "pages in docs.yaml (and docs/) but not built, or built but not listed:
 $(printf '%s\n' "$want" "$got" | sort | uniq -u)"
 	fi
-	stray=$(find "$OUT" | grep -E 'superpowers|designs|specs|sandbox-findings|profiles-verification|contexts' || true)
+	stray=$(find "$OUT" | grep -E 'superpowers|designs|specs|sandbox-findings|profiles-verification|contexts|tui-design-system' || true)
 	[ -z "$stray" ] || fail check_page_set "unpublished docs in the build:
 $stray"
 	echo "ok   check_page_set ($(printf '%s\n' "$got" | grep -c .) pages)"

@@ -199,10 +199,10 @@ Use `--no-auto-approve` to override config-based yolo and restore agent permissi
 
 ## Disabling Sandbox
 
-Set `sandbox: false` in your profile config to disable sandboxing entirely for that profile. The agent runs with full filesystem and network access, subject only to OS-level user permissions.
+Set `sandbox: false` in your profile config or `.aide.yaml` to disable sandboxing entirely for that profile or project. The agent runs with full filesystem and network access, subject only to OS-level user permissions. Placing `sandbox: false` in `.aide.yaml` triggers the [Trust Gate](#trust-gate) and displays `sandbox off` in the trust prompt and Quick Menu `Trust` tab before taking effect.
 
 ```yaml
-# ~/.config/aide/profiles/local-dev.yaml
+# ~/.config/aide/profiles/local-dev.yaml (or .aide.yaml)
 sandbox: false
 ```
 

@@ -373,7 +373,7 @@ what it consumes via `SupportedSourceShapes` and optional interfaces
 For `claude`, `DirectoryGranter` updates `permissions.additionalDirectories`
 in `.claude/settings.local.json` (project scope) or the profile's
 `settings.json` (global scope) when granting or revoking paths via
-`aide sandbox allow/deny` or the mid-session modal.
+`aide sandbox allow/deny` or the mid-session Quick Menu.
 
 If a profile declares a shape the driver doesn't support (e.g.
 URL-direct plugins for `claude`), `aide sync --plan` reports a

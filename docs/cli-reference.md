@@ -624,7 +624,7 @@ modal (requires a TTY on stdin and stdout).
 | Flag | Description |
 |------|-------------|
 | `--force` | Overwrite existing config (creates full backup in state directory) |
-| `--ui` | Launch the interactive onboarding wizard TUI |
+| `--ui` | Open the 9-route SPA dashboard directly on the 3-step First-Run Setup modal |
 
 ```
 aide init --force
@@ -644,8 +644,8 @@ commands print a deprecation notice pointing to those commands.
 ### aide setup
 
 On an interactive terminal (TTY on both stdin and stdout), opens the
-Standalone Configuration Dashboard (`aide config`). Otherwise prints the
-deprecation notice.
+9-route SPA Configuration Dashboard (`aide config`) on the 3-step First-Run
+Setup modal. Otherwise prints the deprecation notice.
 
 ### aide use
 
@@ -2014,7 +2014,7 @@ aide session stage [target-flags] [change-flags] [--open-tui]
 Stages permission or runtime changes on the target session without restarting
 the child agent, and emits `OSC 7501` `state=blocked` (rejected with `409
 Conflict` while the session host is restarting or exiting). Pass `--open-tui` to
-open the centered mid-session modal to review and confirm staged changes.
+open the mid-session Quick Menu to review and confirm staged changes.
 
 | Flag | Description |
 |------|-------------|
@@ -2033,7 +2033,7 @@ open the centered mid-session modal to review and confirm staged changes.
 | `--transfer <mode>` | Conversation handling on harness switch: `transfer` (carry scrubbed context) or `fresh` (start blank); requires `--harness` / `--agent`; defaults to `preferences.harness_switch` (`transfer`) |
 | `--auto-approve` | Enable or disable agent auto-approve (`--auto-approve=true\|false`) |
 | `--scope <scope>` | Where changes apply: `session`, `project`, or `profile` |
-| `--open-tui` | Open the in-session centered modal to review staged changes |
+| `--open-tui` | Open the mid-session Quick Menu to review staged changes |
 
 ### aide session apply
 

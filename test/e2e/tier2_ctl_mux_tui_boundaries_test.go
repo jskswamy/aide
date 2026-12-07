@@ -2121,7 +2121,7 @@ func TestTier2_F33_AideConfigWithoutConfigAutoSelectsOnboarding(t *testing.T) {
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[escOff:]))
-		return strings.Contains(plain, "j/k:row") && strings.Contains(plain, "enter:open section")
+		return strings.Contains(plain, "profile summary") && strings.Contains(plain, "quick actions")
 	}) {
 		t.Fatalf("Esc did not dismiss First-Run Setup to SPA:\n%s", stripANSI(sess.Snapshot()))
 	}

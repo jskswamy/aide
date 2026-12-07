@@ -1,10 +1,8 @@
 package dashboard
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -44,7 +42,7 @@ func (s *scrollState) syncCursor(blocks []bodyBlock, visH int) {
 		s.offset = min(max(s.offset, 0), max(total-max(visH, 1), 0))
 		return
 	}
-	s.offset = ensureRangeOffset(s.offset, selStart, selEnd, total, visH)
+	s.offset = ensureRangeOffsetBlocks(blocks, s.offset, selStart, selEnd, total, visH)
 	s.manualScroll = false
 }
 
@@ -77,55 +75,31 @@ func ensureRangeOffset(curOffset, selStart, selEnd, total, visH int) int {
 	return min(max(off, 0), maxOff)
 }
 
+func ensureRangeOffsetBlocks(blocks []bodyBlock, curOffset, selStart, selEnd, total, visH int) int {
+	off := ensureRangeOffset(curOffset, selStart, selEnd, total, visH)
+	visH = max(visH, 1)
+	// Avoid slicing short wrapped item blocks at the top edge (e.g. orphan badge row).
+	pos := 0
+	for _, b := range blocks {
+		bStart := pos
+		bEnd := pos + len(b.lines)
+		pos = bEnd
+		if len(b.lines) > 1 && len(b.lines) <= 3 && bStart < off && off < bEnd && bEnd <= selStart && selEnd-bEnd <= visH {
+			return bEnd
+		}
+		if bStart >= off {
+			break
+		}
+	}
+	return off
+}
+
 func renderHeadingBar(theme tui.Theme, title string, maxW int) []string {
-	w := max(maxW, 1)
-	clean := tui.SanitizeText(title)
-	if clean == "" {
-		clean = " "
-	}
-	wrapped := tui.WrapText(clean, w)
-	out := make([]string, 0, len(wrapped)+1)
-	for _, wl := range wrapped {
-		out = append(out, theme.HeadingBar.Render(wl))
-	}
-	out = append(out, theme.Muted.Render(strings.Repeat("─", w)))
-	return out
+	return tui.RenderHeading(theme, title, maxW)
 }
 
 func renderSubheadingBar(theme tui.Theme, title string, maxW int) []string {
-	w := max(maxW, 1)
-	clean := tui.SanitizeText(title)
-	if clean == "" {
-		return nil
-	}
-	prefix := "▎ "
-	prefixW := lipgloss.Width(prefix)
-	if w <= prefixW+2 {
-		wrapped := tui.WrapText(clean, w)
-		out := make([]string, 0, len(wrapped))
-		for _, wl := range wrapped {
-			out = append(out, theme.SubheadingBar.Render(wl))
-		}
-		return out
-	}
-	if lipgloss.Width(clean)+prefixW <= w {
-		rem := w - prefixW - lipgloss.Width(clean) - 1
-		line := theme.SubheadingBar.Render(prefix + clean)
-		if rem >= 3 {
-			line += " " + theme.Muted.Render(strings.Repeat("─", rem))
-		}
-		return []string{line}
-	}
-	wrapped := tui.WrapText(clean, max(w-prefixW, 1))
-	out := make([]string, 0, len(wrapped))
-	for i, wl := range wrapped {
-		lead := prefix
-		if i > 0 {
-			lead = "  "
-		}
-		out = append(out, theme.SubheadingBar.Render(lead+wl))
-	}
-	return out
+	return tui.RenderSubheading(theme, title, maxW)
 }
 
 func renderSidebarGroupHeader(theme tui.Theme, title string, maxW int) string {
@@ -134,117 +108,8 @@ func renderSidebarGroupHeader(theme tui.Theme, title string, maxW int) string {
 	return theme.SubheadingBar.Render(tui.Truncate(clean, w))
 }
 
-// wrapPathOrText wraps text onto lines fitting within firstW (line 0) and
-// contW (lines 1+), breaking cleanly on whitespace and '/' path boundaries.
 func wrapPathOrText(s string, firstW, contW int) []string {
-	firstW = max(firstW, 1)
-	contW = max(contW, 1)
-	clean := tui.SanitizeText(strings.TrimSpace(s))
-	if clean == "" {
-		return nil
-	}
-
-	// Tokenize preserving whitespace splits and splitting oversized non-space
-	// tokens at '/' boundaries so paths/URLs wrap cleanly without mid-word breaks.
-	var out []string
-	cur := ""
-	curLimit := firstW
-	flush := func() {
-		if cur != "" {
-			out = append(out, cur)
-			cur = ""
-			curLimit = contW
-		}
-	}
-
-	pushSegment := func(seg string, spaceBefore bool) {
-		segW := utf8.RuneCountInString(seg)
-		for segW > curLimit {
-			if cur != "" {
-				flush()
-				spaceBefore = false
-				continue
-			}
-			chunk, rest := splitRunesN(seg, curLimit)
-			out = append(out, chunk)
-			curLimit = contW
-			seg = rest
-			segW = utf8.RuneCountInString(seg)
-			spaceBefore = false
-		}
-		if seg == "" {
-			return
-		}
-		if cur == "" {
-			cur = seg
-			return
-		}
-		prefix := ""
-		if spaceBefore {
-			prefix = " "
-		}
-		if utf8.RuneCountInString(cur)+len(prefix)+segW <= curLimit {
-			cur += prefix + seg
-			return
-		}
-		flush()
-		cur = seg
-	}
-
-	words := strings.Fields(clean)
-	for _, word := range words {
-		wordW := utf8.RuneCountInString(word)
-		if cur == "" && wordW <= curLimit {
-			cur = word
-			continue
-		}
-		if cur != "" && utf8.RuneCountInString(cur)+1+wordW <= curLimit {
-			cur += " " + word
-			continue
-		}
-		if cur != "" && wordW <= contW {
-			flush()
-			cur = word
-			continue
-		}
-		if strings.Contains(word, "/") {
-			segs := splitSlashSegments(word)
-			for i, seg := range segs {
-				pushSegment(seg, i == 0 && cur != "")
-			}
-			continue
-		}
-		pushSegment(word, cur != "")
-	}
-	flush()
-	return out
-}
-
-func splitSlashSegments(s string) []string {
-	var segs []string
-	start := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '/' {
-			// Keep consecutive slashes like "://" attached to previous segment when short.
-			if i+1 < len(s) && s[i+1] == '/' {
-				continue
-			}
-			segs = append(segs, s[start:i+1])
-			start = i + 1
-		}
-	}
-	if start < len(s) {
-		segs = append(segs, s[start:])
-	}
-	return segs
-}
-
-func splitRunesN(s string, n int) (string, string) {
-	runes := []rune(s)
-	if len(runes) <= n {
-		return s, ""
-	}
-	return string(runes[:n]), string(runes[n:])
+	return tui.WrapPathOrText(s, firstW, contW)
 }
 
 // wrapButtons packs pre-styled buttons across one or more lines within maxW
@@ -361,41 +226,12 @@ func renderKeyHintsWrapped(theme tui.Theme, raw string, maxW int) []string {
 	return out
 }
 
-func formatScrollBadge(theme tui.Theme, offset, visH, total int) string {
-	if total <= visH || visH <= 0 {
-		return ""
-	}
-	end := min(offset+visH, total)
-	arrows := "↑↓"
-	if offset == 0 {
-		arrows = "↓"
-	} else if end >= total {
-		arrows = "↑"
-	}
-	if theme.NoColor {
-		arrows = "scroll"
-	}
-	return fmt.Sprintf("%s %d-%d/%d", arrows, offset+1, end, total)
+func formatScrollBadge(_ tui.Theme, offset, visH, total int) string {
+	return tui.FormatScrollBadge(offset, visH, total)
 }
 
 func attachScrollBadge(theme tui.Theme, footerLines []string, offset, visH, total, maxW int) []string {
-	badge := formatScrollBadge(theme, offset, visH, total)
-	if badge == "" {
-		return footerLines
-	}
-	styled := theme.Muted.Render(badge)
-	badgeW := lipgloss.Width(styled)
-	if len(footerLines) == 0 {
-		return []string{tui.Truncate(styled, maxW)}
-	}
-	out := append([]string(nil), footerLines...)
-	lastIdx := len(out) - 1
-	if lipgloss.Width(out[lastIdx])+2+badgeW <= maxW {
-		out[lastIdx] = joinLR(out[lastIdx], styled, maxW)
-		return out
-	}
-	out = append(out, tui.Truncate(styled, maxW))
-	return out
+	return tui.AttachScrollBadge(theme, footerLines, tui.FormatScrollBadge(offset, visH, total), maxW)
 }
 
 // renderScrollableFrame composes sticky top blocks, a vertically scrollable body,
@@ -442,7 +278,7 @@ func renderScrollableFrame(topBlocks []bodyBlock, bodyBlocks []bodyBlock, rawHin
 	total, selStart, selEnd, hasSel := measureBlocks(effectiveBody)
 	offset := min(max(sc.offset, 0), max(total-visH, 0))
 	if !sc.manualScroll && hasSel {
-		offset = ensureRangeOffset(offset, selStart, selEnd, total, visH)
+		offset = ensureRangeOffsetBlocks(effectiveBody, offset, selStart, selEnd, total, visH)
 	}
 
 	// Pre-check if adding a dedicated scroll-badge line shrinks visH by 1.
@@ -451,7 +287,7 @@ func renderScrollableFrame(topBlocks []bodyBlock, bodyBlocks []bodyBlock, rawHin
 		visH = max(h-topLineCount-len(finalFooter), 1)
 		offset = min(max(sc.offset, 0), max(total-visH, 0))
 		if !sc.manualScroll && hasSel {
-			offset = ensureRangeOffset(offset, selStart, selEnd, total, visH)
+			offset = ensureRangeOffsetBlocks(effectiveBody, offset, selStart, selEnd, total, visH)
 		}
 		finalFooter = attachScrollBadge(theme, footerLines, offset, visH, total, w)
 	}
@@ -479,6 +315,9 @@ func renderScrollableFrame(topBlocks []bodyBlock, bodyBlocks []bodyBlock, rawHin
 	visBudget := max(h-len(out)-len(finalFooter), 0)
 	if visBudget > 0 {
 		out = append(out, sliceAndMarkBlocks(effectiveBody, offset, visBudget)...)
+	}
+	for len(out) < h-len(finalFooter) {
+		out = append(out, "")
 	}
 
 	remFooter := max(h-len(out), 0)
@@ -534,7 +373,7 @@ func listBadgeStyle(theme tui.Theme, badge string, locked bool) lipgloss.Style {
 		return theme.Muted
 	case strings.Contains(low, "staged -") || strings.Contains(low, "deny") || strings.Contains(low, "untrusted") || strings.Contains(low, "error") || strings.Contains(low, "high access") || low == "unset" || strings.Contains(low, "blocked"):
 		return theme.StatusErr
-	case strings.Contains(low, "staged") || strings.Contains(low, "override") || strings.Contains(low, "write") || strings.Contains(low, "writable") || low == "rw" || strings.Contains(low, "warn") || low == "env" || strings.Contains(low, "key missing"):
+	case strings.Contains(low, "secret") || strings.Contains(low, "staged") || strings.Contains(low, "override") || strings.Contains(low, "write") || strings.Contains(low, "writable") || low == "rw" || strings.Contains(low, "warn") || low == "env" || strings.Contains(low, "key missing"):
 		return theme.StatusWarn
 	case strings.Contains(low, "active") || strings.Contains(low, "current") || strings.Contains(low, "selected") || strings.Contains(low, "trusted") || strings.Contains(low, "on path") || low == "exposed" || strings.Contains(low, "read-only") || strings.Contains(low, "allowed") || strings.Contains(low, "key saved"):
 		return theme.StatusOK
@@ -572,14 +411,37 @@ func renderWrappedListBlocks(fl tui.FilterList, theme tui.Theme, zonePrefix stri
 		return blocks
 	}
 
+	titles := make([]string, len(items))
+	badges := make([]string, len(items))
+	maxLeadW := lipgloss.Width(tui.CursorGlyph)
+	for i, it := range items {
+		cleanTitle := tui.SanitizeText(it.Title)
+		cleanPrefix := tui.SanitizeText(it.Prefix)
+		if cardMode {
+			cleanPrefix = ""
+		}
+		titles[i] = cleanPrefix + cleanTitle
+		if it.Badge != "" {
+			badges[i] = "[" + tui.SanitizeText(it.Badge) + "]"
+		}
+		lw := lipgloss.Width(tui.CursorGlyph)
+		if !cardMode && it.Checkable {
+			lw += 4
+		}
+		if lw > maxLeadW {
+			maxLeadW = lw
+		}
+	}
+	badgePadW := tui.ComputeBadgePadWidth(titles, badges, maxLeadW, maxW)
+
 	cursor := fl.Cursor()
 	for i, it := range items {
 		isCursor := !fl.HideCursor && !it.NonSelectable && i == cursor
 		var lines []string
 		if cardMode {
-			lines = renderWrappedCardItem(theme, it, isCursor, maxW)
+			lines = renderWrappedCardItem(theme, it, isCursor, maxLeadW, badgePadW, maxW)
 		} else {
-			lines = renderWrappedRowItem(theme, it, isCursor, !fl.HideDescription, maxW)
+			lines = renderWrappedRowItem(theme, it, isCursor, !fl.HideDescription, maxLeadW, badgePadW, maxW)
 		}
 		zID := ""
 		if zonePrefix != "" {
@@ -594,17 +456,95 @@ func renderWrappedListBlocks(fl tui.FilterList, theme tui.Theme, zonePrefix stri
 	return blocks
 }
 
-func renderWrappedRowItem(theme tui.Theme, it tui.ListItem, isCursor, showDesc bool, maxW int) []string {
-	prefixPlain := "  "
-	prefixStyled := "  "
-	if isCursor {
-		prefixPlain = "> "
-		if theme.NoColor {
-			prefixStyled = "> "
+func cursorPrefix(theme tui.Theme, isCursor bool) (plain, styled string) {
+	if !isCursor {
+		return "  ", "  "
+	}
+	if theme.NoColor {
+		return tui.CursorGlyph, tui.CursorGlyph
+	}
+	return tui.CursorGlyph, theme.Cursor.Render(tui.CursorGlyph)
+}
+
+func styledItemBadge(theme tui.Theme, rawBadge string, locked bool) (plain, styled string) {
+	if rawBadge == "" {
+		return "", ""
+	}
+	plain = "[" + tui.SanitizeText(rawBadge) + "]"
+	if theme.NoColor {
+		return plain, plain
+	}
+	return plain, listBadgeStyle(theme, rawBadge, locked).Render(plain)
+}
+
+func renderWrappedTitleAndBadge(
+	theme tui.Theme,
+	leadPlain, leadStyled, cleanPrefix, cleanTitle string,
+	badgePlain, badgeStyled, badgeRaw string,
+	locked bool,
+	titleStyle lipgloss.Style,
+	contIndent string,
+	maxLeadW, badgePadW, maxW int,
+) []string {
+	leadW := lipgloss.Width(leadPlain)
+	firstW := max(maxW-leadW, 4)
+	contW := max(maxW-lipgloss.Width(contIndent), 4)
+	titleColW := lipgloss.Width(cleanPrefix) + lipgloss.Width(cleanTitle)
+	baseLeadW := leadW - lipgloss.Width(cleanPrefix)
+
+	if badgePadW > 0 && badgeStyled != "" && titleColW <= badgePadW && maxLeadW+badgePadW+2+lipgloss.Width(badgePlain) <= maxW {
+		padW := (maxLeadW - baseLeadW) + (badgePadW - titleColW)
+		return []string{leadStyled + titleStyle.Render(cleanTitle) + strings.Repeat(" ", padW) + "  " + badgeStyled}
+	}
+
+	oneLinePlain := leadPlain + cleanTitle
+	if badgePlain != "" {
+		oneLinePlain += "  " + badgePlain
+	}
+	if lipgloss.Width(oneLinePlain) <= maxW {
+		line := leadStyled + titleStyle.Render(cleanTitle)
+		if badgeStyled != "" {
+			line += "  " + badgeStyled
+		}
+		return []string{line}
+	}
+
+	wrappedTitle := wrapPathOrText(cleanTitle, firstW, contW)
+	if len(wrappedTitle) == 0 {
+		wrappedTitle = []string{""}
+	}
+	out := make([]string, 0, len(wrappedTitle)+1)
+	for idx, wt := range wrappedTitle {
+		if idx == 0 {
+			out = append(out, leadStyled+titleStyle.Render(wt))
 		} else {
-			prefixStyled = theme.Cursor.Render("> ")
+			out = append(out, contIndent+titleStyle.Render(wt))
 		}
 	}
+	if badgeStyled != "" {
+		lastW := lipgloss.Width(out[len(out)-1])
+		badgeW := lipgloss.Width(badgePlain)
+		targetCol := maxLeadW + badgePadW + 2
+		switch {
+		case badgePadW > 0 && lastW+2 <= targetCol && targetCol+badgeW <= maxW:
+			out[len(out)-1] += strings.Repeat(" ", targetCol-lastW) + badgeStyled
+		case lastW+2+badgeW <= maxW:
+			out[len(out)-1] += "  " + badgeStyled
+		default:
+			for _, wb := range wrapPathOrText(badgePlain, contW, contW) {
+				if theme.NoColor {
+					out = append(out, contIndent+theme.Muted.Render(wb))
+				} else {
+					out = append(out, contIndent+listBadgeStyle(theme, badgeRaw, locked).Render(wb))
+				}
+			}
+		}
+	}
+	return out
+}
+
+func renderWrappedRowItem(theme tui.Theme, it tui.ListItem, isCursor, showDesc bool, maxLeadW, badgePadW, maxW int) []string {
+	prefixPlain, prefixStyled := cursorPrefix(theme, isCursor)
 
 	checkPlain := ""
 	checkStyled := ""
@@ -640,17 +580,7 @@ func renderWrappedRowItem(theme tui.Theme, it tui.ListItem, isCursor, showDesc b
 		titleStyle = theme.Muted
 	}
 
-	badgePlain := ""
-	badgeStyled := ""
-	if it.Badge != "" {
-		badgePlain = "[" + tui.SanitizeText(it.Badge) + "]"
-		if theme.NoColor {
-			badgeStyled = badgePlain
-		} else {
-			badgeStyled = listBadgeStyle(theme, it.Badge, it.Locked).Render(badgePlain)
-		}
-	}
-
+	badgePlain, badgeStyled := styledItemBadge(theme, it.Badge, it.Locked)
 	cleanTitle := tui.SanitizeText(it.Title)
 	cleanPrefix := tui.SanitizeText(it.Prefix)
 	leadPlain := prefixPlain + checkPlain + cleanPrefix
@@ -664,125 +594,46 @@ func renderWrappedRowItem(theme tui.Theme, it tui.ListItem, isCursor, showDesc b
 	}
 
 	leadW := lipgloss.Width(leadPlain)
-	contIndent := strings.Repeat(" ", min(leadW, 6))
+	contIndent := strings.Repeat(" ", min(max(leadW, 4), 6))
 	if maxW <= 12 {
 		contIndent = "  "
 	}
-	contW := max(maxW-lipgloss.Width(contIndent), 4)
-	firstW := max(maxW-leadW, 4)
 
-	var out []string
-	// Fast path: title + badge fit cleanly on 1 line.
-	oneLinePlain := leadPlain + cleanTitle
-	if badgePlain != "" {
-		oneLinePlain += "  " + badgePlain
-	}
-	if lipgloss.Width(oneLinePlain) <= maxW {
-		line := leadStyled + titleStyle.Render(cleanTitle)
-		if badgeStyled != "" {
-			line += "  " + badgeStyled
-		}
-		out = append(out, line)
-	} else {
-		wrappedTitle := wrapPathOrText(cleanTitle, firstW, contW)
-		if len(wrappedTitle) == 0 {
-			wrappedTitle = []string{""}
-		}
-		for idx, wt := range wrappedTitle {
-			if idx == 0 {
-				out = append(out, leadStyled+titleStyle.Render(wt))
-			} else {
-				out = append(out, contIndent+titleStyle.Render(wt))
-			}
-		}
-		if badgeStyled != "" {
-			lastW := lipgloss.Width(out[len(out)-1])
-			if lastW+2+lipgloss.Width(badgePlain) <= maxW {
-				out[len(out)-1] += "  " + badgeStyled
-			} else {
-				for _, wb := range wrapPathOrText(badgePlain, contW, contW) {
-					if theme.NoColor {
-						out = append(out, contIndent+theme.Muted.Render(wb))
-					} else {
-						out = append(out, contIndent+listBadgeStyle(theme, it.Badge, it.Locked).Render(wb))
-					}
-				}
-			}
-		}
-	}
+	out := renderWrappedTitleAndBadge(
+		theme, leadPlain, leadStyled, cleanPrefix, cleanTitle,
+		badgePlain, badgeStyled, it.Badge, it.Locked,
+		titleStyle, contIndent, maxLeadW, badgePadW, maxW,
+	)
 
 	if showDesc && it.Description != "" {
-		descIndent := contIndent
-		descW := max(maxW-lipgloss.Width(descIndent), 4)
+		descW := max(maxW-lipgloss.Width(contIndent), 4)
 		for _, wd := range wrapPathOrText(it.Description, descW, descW) {
-			out = append(out, descIndent+theme.Muted.Render(wd))
+			out = append(out, contIndent+theme.Muted.Render(wd))
 		}
 	}
 	return out
 }
 
-func renderWrappedCardItem(theme tui.Theme, it tui.ListItem, isCursor bool, maxW int) []string {
-	prefixPlain := "  "
-	prefixStyled := "  "
-	if isCursor {
-		prefixPlain = "> "
-		if theme.NoColor {
-			prefixStyled = "> "
-		} else {
-			prefixStyled = theme.Cursor.Render("> ")
-		}
-	}
+func renderWrappedCardItem(theme tui.Theme, it tui.ListItem, isCursor bool, maxLeadW, badgePadW, maxW int) []string {
+	prefixPlain, prefixStyled := cursorPrefix(theme, isCursor)
 	titleStyle := theme.Title
 	if isCursor {
 		titleStyle = theme.Cursor
 	}
 	cleanTitle := tui.SanitizeText(it.Title)
-	badgePlain := ""
-	badgeStyled := ""
-	if it.Badge != "" {
-		badgePlain = "[" + tui.SanitizeText(it.Badge) + "]"
-		if theme.NoColor {
-			badgeStyled = badgePlain
-		} else {
-			badgeStyled = listBadgeStyle(theme, it.Badge, it.Locked).Render(badgePlain)
-		}
-	}
+	badgePlain, badgeStyled := styledItemBadge(theme, it.Badge, it.Locked)
 
 	contIndent := "    "
 	if maxW <= 14 {
 		contIndent = "  "
 	}
-	firstW := max(maxW-lipgloss.Width(prefixPlain), 4)
 	contW := max(maxW-lipgloss.Width(contIndent), 4)
 
-	var out []string
-	switch {
-	case badgePlain == "" && lipgloss.Width(prefixPlain+cleanTitle) <= maxW:
-		out = append(out, prefixStyled+titleStyle.Render(cleanTitle))
-	case badgePlain != "" && lipgloss.Width(prefixPlain+cleanTitle+"  "+badgePlain) <= maxW:
-		out = append(out, prefixStyled+titleStyle.Render(cleanTitle)+"  "+badgeStyled)
-	default:
-		for idx, wt := range wrapPathOrText(cleanTitle, firstW, contW) {
-			if idx == 0 {
-				out = append(out, prefixStyled+titleStyle.Render(wt))
-			} else {
-				out = append(out, contIndent+titleStyle.Render(wt))
-			}
-		}
-		if badgeStyled != "" {
-			if len(out) > 0 && lipgloss.Width(out[len(out)-1])+2+lipgloss.Width(badgePlain) <= maxW {
-				out[len(out)-1] += "  " + badgeStyled
-			} else {
-				for _, wb := range wrapPathOrText(badgePlain, contW, contW) {
-					if theme.NoColor {
-						out = append(out, contIndent+wb)
-					} else {
-						out = append(out, contIndent+listBadgeStyle(theme, it.Badge, it.Locked).Render(wb))
-					}
-				}
-			}
-		}
-	}
+	out := renderWrappedTitleAndBadge(
+		theme, prefixPlain, prefixStyled, "", cleanTitle,
+		badgePlain, badgeStyled, it.Badge, it.Locked,
+		titleStyle, contIndent, maxLeadW, badgePadW, maxW,
+	)
 
 	if it.Description != "" {
 		for _, wd := range wrapPathOrText(it.Description, contW, contW) {

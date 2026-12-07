@@ -23,6 +23,7 @@ type toolsModel struct {
 	list        tui.FilterList
 	listScroll  scrollState
 	inspScroll  scrollState
+	lastProfile string
 	registry    map[string]capability.Capability
 	errMsg      string
 	infoMsg     string
@@ -88,6 +89,13 @@ func (m *toolsModel) SelectTool(name string) {
 }
 
 func (m *toolsModel) SyncFromState(activeProfile string) {
+	if m.lastProfile != "" && activeProfile != m.lastProfile {
+		m.errMsg = ""
+		m.infoMsg = ""
+		m.listScroll.reset()
+		m.inspScroll.reset()
+	}
+	m.lastProfile = activeProfile
 	cfg := m.state.draftConfig()
 	if cfg == nil {
 		m.registry = capability.Builtins()
@@ -223,9 +231,9 @@ func (m *toolsModel) deleteSelectedCustom(activeProfile string) {
 func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.Cmd) {
 	if mm, ok := msg.(tea.MouseMsg); ok {
 		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && zone.DefaultManager != nil && zone.Get(m.zonePrefix+"insp-box").InBounds(mm) {
-			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth())
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth(activeProfile))
 			total, _, _, _ := measureBlocks(inspBlocks)
-			visH := m.inspectorVisHeight()
+			visH := m.inspectorVisHeight(activeProfile)
 			switch mw.Button {
 			case tea.MouseWheelUp:
 				m.inspScroll.scrollBy(-2, total, visH)
@@ -266,7 +274,7 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 					} else {
 						m.list.SetCursor(idx)
 						m.inspScroll.reset()
-						m.syncListScroll()
+						m.syncListScroll(activeProfile)
 					}
 					return m, nil
 				}
@@ -282,7 +290,7 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 		if m.list.Cursor() != prevIdx {
 			m.inspScroll.reset()
 		}
-		m.syncListScroll()
+		m.syncListScroll(activeProfile)
 		return m, cmd
 	}
 
@@ -291,7 +299,7 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 		if m.list.IsFiltering() {
 			var cmd tea.Cmd
 			m.list, _, cmd = m.list.Update(msg)
-			m.syncListScroll()
+			m.syncListScroll(activeProfile)
 			return m, cmd
 		}
 		return m, nil
@@ -324,27 +332,27 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 			m.deleteSelectedCustom(activeProfile)
 			return m, nil
 		case "J":
-			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth())
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth(activeProfile))
 			total, _, _, _ := measureBlocks(inspBlocks)
-			m.inspScroll.scrollBy(2, total, m.inspectorVisHeight())
+			m.inspScroll.scrollBy(2, total, m.inspectorVisHeight(activeProfile))
 			return m, nil
 		case "K":
-			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth())
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth(activeProfile))
 			total, _, _, _ := measureBlocks(inspBlocks)
-			m.inspScroll.scrollBy(-2, total, m.inspectorVisHeight())
+			m.inspScroll.scrollBy(-2, total, m.inspectorVisHeight(activeProfile))
 			return m, nil
 		case "pgup", "ctrl+u":
-			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth())
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth(activeProfile))
 			total, _, _, _ := measureBlocks(inspBlocks)
-			visH := m.inspectorVisHeight()
+			visH := m.inspectorVisHeight(activeProfile)
 			if total > visH {
 				m.inspScroll.scrollBy(-max(visH/2, 2), total, visH)
 				return m, nil
 			}
 		case "pgdown", "ctrl+d":
-			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth())
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth(activeProfile))
 			total, _, _, _ := measureBlocks(inspBlocks)
-			visH := m.inspectorVisHeight()
+			visH := m.inspectorVisHeight(activeProfile)
 			if total > visH {
 				m.inspScroll.scrollBy(max(visH/2, 2), total, visH)
 				return m, nil
@@ -359,55 +367,25 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 		m.errMsg = ""
 		m.inspScroll.reset()
 	}
-	m.syncListScroll()
+	m.syncListScroll(activeProfile)
 	return m, cmd
 }
 
 const toolsHints = "j/k:move  Space:toggle  Enter/i:folders & env  /:search  [/]:category  c:+new custom  D:delete custom  PgUp/PgDn:scroll details"
 
-func (m toolsModel) inspectorWidth() int {
-	maxW := max(m.width, 16)
-	if maxW >= 82 {
-		leftW := min(max((maxW*2)/5, 30), 38)
-		rightW := max(maxW-leftW-1, 24)
-		return max(rightW-4, 16)
-	}
-	return maxW
+type toolsPaneDims struct {
+	top         []bodyBlock
+	footerLines []string
+	availH      int
+	sideBySide  bool
+	leftW       int
+	rightW      int
+	listVisH    int
+	inspVisH    int
+	selTitle    string
 }
 
-func (m toolsModel) inspectorVisHeight() int {
-	availH := max(m.height-7, 4)
-	if m.width >= 82 {
-		return max(availH-2, 3)
-	}
-	listH := min(max(availH/2, 4), 8)
-	if m.showDetails && availH < 18 {
-		listH = min(4, max(availH/3, 3))
-	}
-	return max(availH-listH-1, 3)
-}
-
-func (m *toolsModel) syncListScroll() {
-	maxW := max(m.width, 16)
-	listW := maxW
-	var visH int
-	if maxW >= 82 && m.height >= 12 {
-		leftW := min(max((maxW*2)/5, 30), 38)
-		listW = max(leftW-4, 16)
-		visH = max(m.height-9, 2)
-	} else {
-		availH := max(m.height-7, 4)
-		visH = min(max(availH/2, 4), 8)
-	}
-	blocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, listW, false)
-	m.listScroll.syncCursor(blocks, visH)
-}
-
-func (m toolsModel) View(width, height int, activeProfile string) string {
-	maxW := max(width, 16)
-	maxH := max(height, 4)
-	cfg := m.state.draftConfig()
-
+func (m toolsModel) topHeaderBlocks(activeProfile string, maxW int) []bodyBlock {
 	var top []bodyBlock
 	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Tools & Integrations › "+activeProfile, maxW)})
 
@@ -442,7 +420,13 @@ func (m toolsModel) View(width, height int, activeProfile string) string {
 		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
 		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
+	return top
+}
 
+func (m toolsModel) computePaneDims(activeProfile string, width, height int) toolsPaneDims {
+	maxW := max(width, 16)
+	maxH := max(height, 4)
+	top := m.topHeaderBlocks(activeProfile, maxW)
 	footerLines := renderKeyHintsWrapped(m.theme, toolsHints, maxW)
 	topH := 0
 	for _, tb := range top {
@@ -450,55 +434,130 @@ func (m toolsModel) View(width, height int, activeProfile string) string {
 	}
 	availH := maxH - topH - len(footerLines)
 
-	// Side-by-side mode on wide canvases.
+	selTitle := "Selected Tool Details"
+	if it, ok := m.list.SelectedItem(); ok {
+		selTitle = "Selected Tool: " + it.ID
+	}
+
+	d := toolsPaneDims{
+		top:         top,
+		footerLines: footerLines,
+		availH:      availH,
+		selTitle:    selTitle,
+	}
 	if maxW >= 82 && availH >= 8 {
-		leftW := min(max((maxW*2)/5, 30), 38)
-		rightW := max(maxW-leftW-1, 24)
-		paneH := max(availH-2, 2)
-		leftInner := max(leftW-4, 16)
-		rightInner := max(rightW-4, 16)
+		d.sideBySide = true
+		d.leftW = min(max((maxW*2)/5, 38), 54)
+		d.rightW = max(maxW-d.leftW-3, 16)
+		paneH := max(availH, 2)
+		d.listVisH = max(paneH-1, 1)
+		d.inspVisH = max(paneH-1, 1)
+		return d
+	}
 
-		listBlocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, leftInner, false)
+	d.leftW = maxW
+	d.rightW = maxW
+	if availH >= 10 {
+		listH := min(max(availH/2, 4), 8)
+		if m.showDetails && availH < 18 {
+			listH = min(4, max(availH/3, 3))
+		}
+		subHdrLen := len(renderSubheadingBar(m.theme, selTitle, maxW))
+		d.listVisH = listH
+		d.inspVisH = max(availH-listH-subHdrLen, 2)
+		return d
+	}
+	d.listVisH = max(availH, 2)
+	d.inspVisH = max(availH, 2)
+	return d
+}
+
+func (m toolsModel) inspectorWidth(activeProfile string) int {
+	return m.computePaneDims(activeProfile, m.width, m.height).rightW
+}
+
+func (m toolsModel) inspectorVisHeight(activeProfile string) int {
+	return m.computePaneDims(activeProfile, m.width, m.height).inspVisH
+}
+
+func (m *toolsModel) syncListScroll(activeProfile string) {
+	d := m.computePaneDims(activeProfile, m.width, m.height)
+	blocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, d.leftW, false)
+	m.listScroll.syncCursor(blocks, d.listVisH)
+}
+
+func (m toolsModel) View(width, height int, activeProfile string) string {
+	maxW := max(width, 16)
+	maxH := max(height, 4)
+	cfg := m.state.draftConfig()
+	d := m.computePaneDims(activeProfile, maxW, maxH)
+
+	// Side-by-side mode on wide canvases using a clean single vertical divider.
+	if d.sideBySide {
+		paneH := max(d.availH, 2)
+
+		listBlocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, d.leftW, false)
 		lTotal, lSelStart, lSelEnd, lHasSel := measureBlocks(listBlocks)
-		lOff := min(max(m.listScroll.offset, 0), max(lTotal-paneH, 0))
+		lHdr := tui.RenderSubheadingWithRight(m.theme, "Tools", "", d.leftW)
+		leftVisH := max(paneH-len(lHdr), 1)
+		lOff := min(max(m.listScroll.offset, 0), max(lTotal-leftVisH, 0))
 		if !m.listScroll.manualScroll && lHasSel {
-			lOff = ensureRangeOffset(lOff, lSelStart, lSelEnd, lTotal, paneH)
+			lOff = ensureRangeOffsetBlocks(listBlocks, lOff, lSelStart, lSelEnd, lTotal, leftVisH)
 		}
-		leftVisH := paneH
-		lBadge := formatScrollBadge(m.theme, lOff, paneH, lTotal)
-		if lBadge != "" && paneH >= 3 {
-			leftVisH = paneH - 1
-			lOff = ensureRangeOffset(lOff, lSelStart, lSelEnd, lTotal, leftVisH)
+		lBadge := formatScrollBadge(m.theme, lOff, leftVisH, lTotal)
+		lHdr = tui.RenderSubheadingWithRight(m.theme, "Tools", lBadge, d.leftW)
+		if newVisH := max(paneH-len(lHdr), 1); newVisH != leftVisH {
+			leftVisH = newVisH
+			lOff = min(max(m.listScroll.offset, 0), max(lTotal-leftVisH, 0))
+			if !m.listScroll.manualScroll && lHasSel {
+				lOff = ensureRangeOffsetBlocks(listBlocks, lOff, lSelStart, lSelEnd, lTotal, leftVisH)
+			}
+			lHdr = tui.RenderSubheadingWithRight(m.theme, "Tools", formatScrollBadge(m.theme, lOff, leftVisH, lTotal), d.leftW)
 		}
-		leftLines := sliceAndMarkBlocks(listBlocks, lOff, leftVisH)
-		if lBadge != "" && paneH >= 3 {
-			leftLines = append(leftLines, m.theme.Muted.Render(formatScrollBadge(m.theme, lOff, leftVisH, lTotal)))
-		}
-		leftBox := m.theme.Panel.Width(leftW).Render(strings.Join(leftLines, "\n"))
+		leftLines := make([]string, 0, paneH)
+		leftLines = append(leftLines, lHdr...)
+		leftLines = append(leftLines, sliceAndMarkBlocks(listBlocks, lOff, leftVisH)...)
 
-		inspBlocks := m.renderInspectorBlocks(cfg, activeProfile, rightInner)
+		rightTitle := "Details"
+		if it, ok := m.list.SelectedItem(); ok {
+			rightTitle = it.ID
+		}
+		inspBlocks := m.renderInspectorBlocks(cfg, activeProfile, d.rightW)
 		rTotal, _, _, _ := measureBlocks(inspBlocks)
-		rVisH := paneH
-		rBadge := formatScrollBadge(m.theme, m.inspScroll.offset, paneH, rTotal)
-		if rBadge != "" && paneH >= 3 {
-			rVisH = paneH - 1
-		}
+		rHdr := tui.RenderSubheadingWithRight(m.theme, rightTitle, "", d.rightW)
+		rVisH := max(paneH-len(rHdr), 1)
 		rOff := min(max(m.inspScroll.offset, 0), max(rTotal-rVisH, 0))
-		rightLines := sliceAndMarkBlocks(inspBlocks, rOff, rVisH)
-		if rBadge != "" && paneH >= 3 {
-			rightLines = append(rightLines, m.theme.Muted.Render(formatScrollBadge(m.theme, rOff, rVisH, rTotal)))
+		rBadge := formatScrollBadge(m.theme, rOff, rVisH, rTotal)
+		rHdr = tui.RenderSubheadingWithRight(m.theme, rightTitle, rBadge, d.rightW)
+		if newVisH := max(paneH-len(rHdr), 1); newVisH != rVisH {
+			rVisH = newVisH
+			rOff = min(max(m.inspScroll.offset, 0), max(rTotal-rVisH, 0))
+			rHdr = tui.RenderSubheadingWithRight(m.theme, rightTitle, formatScrollBadge(m.theme, rOff, rVisH, rTotal), d.rightW)
 		}
-		rightBox := m.theme.Panel.Width(rightW).Render(strings.Join(rightLines, "\n"))
-		if zone.DefaultManager != nil {
-			rightBox = zone.Mark(m.zonePrefix+"insp-box", rightBox)
+		rightLines := make([]string, 0, paneH)
+		rightLines = append(rightLines, rHdr...)
+		rightLines = append(rightLines, sliceAndMarkBlocks(inspBlocks, rOff, rVisH)...)
+		if len(rightLines) > paneH {
+			rightLines = rightLines[:paneH]
+		}
+		for i := range rightLines {
+			if lipgloss.Width(rightLines[i]) > d.rightW {
+				rightLines[i] = tui.Truncate(rightLines[i], d.rightW)
+			}
+		}
+		if zone.DefaultManager != nil && len(rightLines) > 0 {
+			rightLines = strings.Split(zone.Mark(m.zonePrefix+"insp-box", strings.Join(rightLines, "\n")), "\n")
 		}
 
 		var out []string
-		for _, tb := range top {
+		for _, tb := range d.top {
 			out = append(out, markVisibleBlock(tb.zoneID, tb.lines)...)
 		}
-		out = append(out, strings.Split(lipgloss.JoinHorizontal(lipgloss.Top, leftBox, " ", rightBox), "\n")...)
-		out = append(out, footerLines...)
+		out = append(out, tui.RenderSplitPane(m.theme, leftLines, rightLines, d.leftW, d.rightW, paneH)...)
+		for len(out) < maxH-len(d.footerLines) {
+			out = append(out, "")
+		}
+		out = append(out, d.footerLines...)
 		if len(out) > maxH {
 			out = out[:maxH]
 		}
@@ -508,44 +567,40 @@ func (m toolsModel) View(width, height int, activeProfile string) string {
 	// Stacked mode (narrow terminals or sidebar open on medium screens):
 	// ALWAYS render the selected tool's wrapped inspector card below the list!
 	inspBlocks := m.renderInspectorBlocks(cfg, activeProfile, maxW)
-	selTitle := "Selected Tool Details"
-	if it, ok := m.list.SelectedItem(); ok {
-		selTitle = "Selected Tool: " + it.ID
-	}
 
-	if availH >= 10 {
-		listH := min(max(availH/2, 4), 8)
-		if m.showDetails && availH < 18 {
-			listH = min(4, max(availH/3, 3))
-		}
+	if d.availH >= 10 {
 		listBlocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, maxW, false)
 		lTotal, lSelStart, lSelEnd, lHasSel := measureBlocks(listBlocks)
-		lOff := min(max(m.listScroll.offset, 0), max(lTotal-listH, 0))
+		lOff := min(max(m.listScroll.offset, 0), max(lTotal-d.listVisH, 0))
 		if !m.listScroll.manualScroll && lHasSel {
-			lOff = ensureRangeOffset(lOff, lSelStart, lSelEnd, lTotal, listH)
+			lOff = ensureRangeOffsetBlocks(listBlocks, lOff, lSelStart, lSelEnd, lTotal, d.listVisH)
 		}
 
-		subHdr := renderSubheadingBar(m.theme, selTitle, maxW)
-		inspBudget := max(availH-listH-len(subHdr), 2)
+		subHdr := renderSubheadingBar(m.theme, d.selTitle, maxW)
 		iTotal, _, _, _ := measureBlocks(inspBlocks)
+		inspBudget := d.inspVisH
 		iOff := min(max(m.inspScroll.offset, 0), max(iTotal-inspBudget, 0))
+		finalFooter := attachScrollBadge(m.theme, d.footerLines, iOff, inspBudget, iTotal, maxW)
+		if len(finalFooter) > len(d.footerLines) && inspBudget > 2 {
+			inspBudget--
+			iOff = min(max(m.inspScroll.offset, 0), max(iTotal-inspBudget, 0))
+			finalFooter = attachScrollBadge(m.theme, d.footerLines, iOff, inspBudget, iTotal, maxW)
+		}
+
 		inspLines := sliceAndMarkBlocks(inspBlocks, iOff, inspBudget)
-		inspRendered := strings.Join(inspLines, "\n")
 		if zone.DefaultManager != nil && len(inspLines) > 0 {
-			inspRendered = zone.Mark(m.zonePrefix+"insp-box", inspRendered)
-			inspLines = strings.Split(inspRendered, "\n")
+			inspLines = strings.Split(zone.Mark(m.zonePrefix+"insp-box", strings.Join(inspLines, "\n")), "\n")
 		}
 
 		var out []string
-		for _, tb := range top {
+		for _, tb := range d.top {
 			out = append(out, markVisibleBlock(tb.zoneID, tb.lines)...)
 		}
-		out = append(out, sliceAndMarkBlocks(listBlocks, lOff, listH)...)
+		out = append(out, sliceAndMarkBlocks(listBlocks, lOff, d.listVisH)...)
 		out = append(out, subHdr...)
 		out = append(out, inspLines...)
-		finalFooter := attachScrollBadge(m.theme, footerLines, iOff, inspBudget, iTotal, maxW)
-		if len(out)+len(finalFooter) > maxH && len(finalFooter) > len(footerLines) {
-			finalFooter = footerLines
+		for len(out) < maxH-len(finalFooter) {
+			out = append(out, "")
 		}
 		out = append(out, finalFooter...)
 		if len(out) > maxH {
@@ -557,9 +612,9 @@ func (m toolsModel) View(width, height int, activeProfile string) string {
 	// Ultra-compact fallback (e.g. 40x12 / 18x8 test viewports): unified scrollable frame.
 	var body []bodyBlock
 	body = append(body, renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, maxW, false)...)
-	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, selTitle, maxW)})
+	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, d.selTitle, maxW)})
 	body = append(body, inspBlocks...)
-	return renderScrollableFrame(top, body, toolsHints, m.listScroll, maxW, maxH, m.theme)
+	return renderScrollableFrame(d.top, body, toolsHints, m.listScroll, maxW, maxH, m.theme)
 }
 
 func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile string, w int) []bodyBlock {
@@ -621,19 +676,13 @@ func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile stri
 	}
 	blocks = append(blocks, bodyBlock{lines: appendFieldWrapped(nil, m.theme, "Used by: ", usedByVal, w)})
 
-	toggleText := "[Enable on " + activeProfile + "]"
+	toggleText := "[Enable on " + activeProfile + " (Space)]"
 	if it.Selected {
-		toggleText = "[Disable on " + activeProfile + "]"
+		toggleText = "[Disable on " + activeProfile + " (Space)]"
 	}
-	detailsText := "[Show folders & env ▾]"
+	detailsText := "[Show folders & env (Enter)]"
 	if m.showDetails {
-		detailsText = "[Hide folders & env ▴]"
-	}
-	if m.theme.NoColor {
-		detailsText = "[Show folders & env v]"
-		if m.showDetails {
-			detailsText = "[Hide folders & env ^]"
-		}
+		detailsText = "[Hide folders & env (Enter)]"
 	}
 	toggleLbl := m.theme.KeyBadge.Render(toggleText)
 	detailsLbl := m.theme.StatusInfo.Render(detailsText)
@@ -647,7 +696,7 @@ func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile stri
 	}
 	btns := []string{toggleLbl, detailsLbl}
 	if isCustom {
-		delText := "[Delete]"
+		delText := "[Delete (D)]"
 		delLbl := m.theme.StatusErr.Render(delText)
 		if m.theme.NoColor {
 			delLbl = delText

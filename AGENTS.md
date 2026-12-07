@@ -25,6 +25,7 @@ make security/vuln    # Run govulncheck for known CVEs
    - Capability or sandbox guard changes in `internal/capability/` or `internal/sandbox/` must update `docs/capabilities.md` or `docs/sandbox.md`.
    - Provisioning or skillshare changes in `internal/provision/` must update `docs/provisioning.md` or `docs/skillshare.md`.
    - Architecture or `DD-1..DD-33` changes must update `DESIGN.md`.
+   - Any TUI changes in `internal/tui/` must follow `docs/tui-design-system.md` (use shared `internal/tui` primitives, Option B zero-background palette, `▸ ` cursor, aligned badges, bottom-pinned footers, and 3-width visual invariant tests).
 3. **Greptile Review & Rebase-Only Merge**:
    - Open a focused Pull Request against `main` (`gh pr create --fill`) so GitHub Actions CI and Greptile (`.greptile/`) run the 5-Boundary Sandbox Threat-Model Sweep, Ponytail review, refactoring scan, and doc-sync audit.
    - Use `/pr-review` (`.claude/commands/pr-review.md`) and `/ci-status` (`.claude/commands/ci-status.md`) to inspect feedback, fold fixups into atomic commits (`git rebase -i --autosquash origin/main`), and keep the branch rebased onto `main`. Never merge with GitHub's merge buttons; a maintainer merges by commenting `/merge` on the PR (see CONTRIBUTING.md "Pull Requests").

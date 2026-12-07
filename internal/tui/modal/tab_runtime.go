@@ -18,6 +18,7 @@ import (
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/secrets"
+	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
@@ -118,7 +119,11 @@ func NewRuntimeModel(draft *DraftState, deps RuntimeDeps, theme tui.Theme) Runti
 		zonePrefix:   fmt.Sprintf("rt-%d-", atomic.AddUint64(&rtZoneSeq, 1)),
 	}
 	m.gwList.EmptyText = "(no gateways configured)"
+	m.gwList.HideDescription = true
+	m.gwList.AlignBadgesAcrossAll = true
 	m.harnessList.EmptyText = "(no harnesses)"
+	m.harnessList.HideDescription = true
+	m.harnessList.AlignBadgesAcrossAll = true
 	m.trustList.EmptyText = "(no .aide.yaml layers)"
 	m.trustList.HideDescription = true
 	m.envList.EmptyText = "(no session env or secret refs)"
@@ -265,6 +270,11 @@ func (m *RuntimeModel) SetTheme(theme tui.Theme) {
 	m.input.SetTheme(theme)
 }
 
+// ScopeZoneID returns the bubblezone ID used for the clickable scope selector.
+func (m RuntimeModel) ScopeZoneID() string {
+	return m.zonePrefix + "scope-sel"
+}
+
 // CanConsumeEnter reports whether pressing Enter in the current section
 // performs an action/selection rather than opening the confirmation gate.
 func (m RuntimeModel) CanConsumeEnter() bool {
@@ -312,6 +322,7 @@ func (m *RuntimeModel) SelectSection(name string) bool {
 		return false
 	}
 	m.errMsg = ""
+	m.infoMsg = ""
 	return true
 }
 
@@ -447,16 +458,19 @@ func (m RuntimeModel) Update(msg tea.Msg) (RuntimeModel, tea.Cmd) {
 			m.section = (m.section - 1 + rtSecCount) % rtSecCount
 			m.trustCardOffset = 0
 			m.errMsg = ""
+			m.infoMsg = ""
 			return m, nil
 		case "right", "]", "l":
 			m.section = (m.section + 1) % rtSecCount
 			m.trustCardOffset = 0
 			m.errMsg = ""
+			m.infoMsg = ""
+			return m, nil
+		case "s":
+			m.cycleScope()
 			return m, nil
 		case "a":
 			return m.startEnvInput()
-		case "s":
-			return m.startSecretRefInput()
 		}
 	}
 
@@ -536,22 +550,26 @@ func (m RuntimeModel) updateOverview(km tea.KeyPressMsg) (RuntimeModel, tea.Cmd)
 		m.overviewCursor = 1
 		m.section = rtSecGateways
 		m.errMsg = ""
+		m.infoMsg = ""
 		return m, nil
 	case "H":
 		m.overviewCursor = 2
 		m.section = rtSecHarnesses
 		m.errMsg = ""
+		m.infoMsg = ""
 		return m, nil
 	case "t":
 		m.overviewCursor = 3
 		m.section = rtSecTrust
 		m.trustCardOffset = 0
 		m.errMsg = ""
+		m.infoMsg = ""
 		return m, nil
 	case "e":
 		m.overviewCursor = 4
 		m.section = rtSecEnv
 		m.errMsg = ""
+		m.infoMsg = ""
 		return m, nil
 	}
 	return m, nil
@@ -564,15 +582,19 @@ func (m *RuntimeModel) activateOverviewRow(idx int) {
 	case 1:
 		m.section = rtSecGateways
 		m.errMsg = ""
+		m.infoMsg = ""
 	case 2:
 		m.section = rtSecHarnesses
 		m.errMsg = ""
+		m.infoMsg = ""
 	case 3:
 		m.section = rtSecTrust
 		m.errMsg = ""
+		m.infoMsg = ""
 	case 4:
 		m.section = rtSecEnv
 		m.errMsg = ""
+		m.infoMsg = ""
 	}
 }
 
@@ -580,10 +602,15 @@ func (m RuntimeModel) updateMouse(mm tea.MouseMsg) (RuntimeModel, tea.Cmd) {
 	mc, isClick := mm.(tea.MouseClickMsg)
 	if isClick && !m.IsCapturingInput() && mc.Button == tea.MouseLeft &&
 		zone.DefaultManager != nil && m.zonePrefix != "" {
+		if zone.Get(m.ScopeZoneID()).InBounds(mc) {
+			m.cycleScope()
+			return m, nil
+		}
 		for i := range int(rtSecCount) {
 			if zone.Get(m.zonePrefix + "sec-" + strconv.Itoa(i)).InBounds(mc) {
 				m.section = runtimeSection(i)
 				m.errMsg = ""
+				m.infoMsg = ""
 				return m, nil
 			}
 		}
@@ -704,6 +731,20 @@ func (m RuntimeModel) updateMouse(mm tea.MouseMsg) (RuntimeModel, tea.Cmd) {
 	return m, nil
 }
 
+func (m *RuntimeModel) cycleScope() {
+	if m.draft == nil {
+		return
+	}
+	next, info, skipped := cycleDraftScope(m.draft)
+	m.errMsg = ""
+	if skipped {
+		m.infoMsg = info
+	} else {
+		m.infoMsg = "Scope set to " + confirmScopeLabel(next)
+	}
+	m.Refresh()
+}
+
 func (m *RuntimeModel) cycleAutoApprove() {
 	if m.draft == nil {
 		return
@@ -810,10 +851,10 @@ func (m RuntimeModel) updateTrust(km tea.KeyPressMsg) (RuntimeModel, tea.Cmd) {
 				return m, nil
 			}
 		case "pgup", "ctrl+u":
-			m.scrollTrustCard(-3)
+			m.scrollTrustCard(-m.trustCardPageStep())
 			return m, nil
 		case "pgdown", "ctrl+d":
-			m.scrollTrustCard(3)
+			m.scrollTrustCard(m.trustCardPageStep())
 			return m, nil
 		}
 	}
@@ -862,6 +903,8 @@ func (m *RuntimeModel) toggleTrustByPath(path string) {
 func (m RuntimeModel) updateEnv(km tea.KeyPressMsg) (RuntimeModel, tea.Cmd) {
 	if !m.envList.IsFiltering() {
 		switch km.String() {
+		case "k":
+			return m.startSecretRefInput()
 		case "backspace", "delete", "x", "d":
 			m.removeSelectedEnv()
 			return m, nil
@@ -1023,7 +1066,7 @@ func (m RuntimeModel) View(width, height int) string {
 	var errView, infoView string
 	if m.errMsg != "" {
 		errView = tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
-	} else if m.infoMsg != "" && maxH >= 12 {
+	} else if m.infoMsg != "" && maxH >= 10 {
 		wrappedInfo := wrapStringClean(tui.SanitizeText(m.infoMsg), maxW)
 		styledInfo := make([]string, 0, len(wrappedInfo))
 		for _, il := range wrappedInfo {
@@ -1048,10 +1091,31 @@ func (m RuntimeModel) View(width, height int) string {
 		bottomLines = append(bottomLines, strings.Split(infoView, "\n")...)
 	}
 
-	headerChromeRows := 2
-	if maxH >= 14 {
-		headerChromeRows = 3
+	scope := session.ScopeSession
+	if m.draft != nil {
+		scope = m.draft.EffectiveScope()
 	}
+	scopeZone := ""
+	if m.zonePrefix != "" && width >= 24 {
+		scopeZone = m.ScopeZoneID()
+	}
+	scopeBarLines := splitAllLines([]string{renderScopeBar(m.theme, "Scope", scope, scopeZone, maxW)})
+	headTitle := m.sectionHeadingTitle(maxW)
+	subHeadPlainLines := splitAllLines([]string{renderSubheadingBar(m.theme, headTitle, "", maxW)})
+
+	includeTabs := inputView == "" || maxH >= 10
+	includeScope := inputView == ""
+	headerChromeRows := len(subHeadPlainLines)
+	if includeTabs {
+		headerChromeRows++
+	}
+	if !includeScope && 1+headerChromeRows+len(scopeBarLines)+len(bottomLines) <= maxH {
+		includeScope = true
+	}
+	if includeScope {
+		headerChromeRows += len(scopeBarLines)
+	}
+
 	bodyBudget := max(maxH-headerChromeRows-len(bottomLines), 1)
 	if m.lastBodySize != nil {
 		m.lastBodySize.Store(packRenderSize(maxW, bodyBudget))
@@ -1071,7 +1135,7 @@ func (m RuntimeModel) View(width, height int) string {
 		if inputView == "" && maxH >= 10 {
 			detail = m.renderSelectedGatewayDesc(maxW)
 		}
-		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.gwList, bodyBudget, maxW, true, detail)...)
+		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.gwList, bodyBudget, maxW, true, detail, 3)...)
 
 	case rtSecHarnesses:
 		toggleLines := m.renderHarnessToggleLines(maxW, width)
@@ -1081,10 +1145,10 @@ func (m RuntimeModel) View(width, height int) string {
 		if inputView == "" && maxH >= 10 {
 			detail = m.renderSelectedHarnessDesc(maxW)
 		}
-		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.harnessList, remBudget, maxW, true, detail)...)
+		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.harnessList, remBudget, maxW, true, detail, 3)...)
 
 	case rtSecTrust:
-		listRows := min(max(len(m.trustReviews), 1), max(min(bodyBudget/3, 4), 1))
+		listRows := m.trustListRows(maxW, bodyBudget)
 		fl := m.trustList
 		fl.SetSize(maxW, listRows)
 		bodyLines = append(bodyLines, strings.Split(fl.View(), "\n")...)
@@ -1102,25 +1166,24 @@ func (m RuntimeModel) View(width, height int) string {
 		if inputView == "" && maxH >= 10 {
 			detail = m.renderSelectedEnvDesc(maxW)
 		}
-		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.envList, bodyBudget, maxW, true, detail)...)
+		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.envList, bodyBudget, maxW, true, detail, 3)...)
 	default:
 	}
 
-	headTitle := m.sectionHeadingTitle(maxW)
 	if subRight != "" {
-		headPad := m.theme.SubheadingBar.GetHorizontalPadding()
-		if lipgloss.Width(headTitle)+2+lipgloss.Width(subRight) > maxW-headPad {
+		// Ensure right-aligned scroll indicator fits on the same single subheading line.
+		if 2+lipgloss.Width(headTitle)+2+lipgloss.Width(subRight) > maxW {
 			subRight = ""
 		}
 	}
 
 	var headerLines []string
-	headerLines = append(headerLines, splitAllLines([]string{renderSubheadingBar(m.theme, headTitle, subRight, maxW)})...)
-	if inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH {
+	if includeTabs {
 		headerLines = append(headerLines, m.renderSectionTabs(maxW))
 	}
-	if maxH >= 14 && (inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH) {
-		headerLines = append(headerLines, tui.RenderDivider(m.theme, maxW))
+	headerLines = append(headerLines, splitAllLines([]string{renderSubheadingBar(m.theme, headTitle, subRight, maxW)})...)
+	if includeScope {
+		headerLines = append(headerLines, scopeBarLines...)
 	}
 
 	outLines := assembleModalLines(headerLines, bodyLines, bottomLines, maxH)
@@ -1165,46 +1228,76 @@ func (m RuntimeModel) sectionHeadingTitle(maxW int) string {
 func (m RuntimeModel) sectionFooterLines(maxW int) []string {
 	switch m.section {
 	case rtSecOverview:
-		return renderWrappedKeyHints(m.theme, "↑/↓:select  Enter:open  y:yolo  g:gw  H:harness  t:trust  e:env  ←/→:sec", maxW)
+		return renderWrappedKeyHints(m.theme, "↑/↓  Enter:go  y:yolo  g:gw  H:harn  t:trust  e:env  s:scope  ←/→:sec", maxW)
 	case rtSecGateways:
-		return renderWrappedKeyHints(m.theme, "space:select gateway (resumes conversation)  /:filter  ←/→:sec", maxW)
+		return renderWrappedKeyHints(m.theme, "space:select gateway (resumes conversation)  /:filter  s:scope  ←/→:sec", maxW)
 	case rtSecHarnesses:
-		return renderWrappedKeyHints(m.theme, "space:switch harness  t:transfer/fresh  /:filter  ←/→:sec", maxW)
+		return renderWrappedKeyHints(m.theme, "space:switch harness  t:transfer/fresh  /:filter  s:scope  ←/→:sec", maxW)
 	case rtSecTrust:
-		return renderWrappedKeyHints(m.theme, "space/t:approve & trust (writes only on confirm)  pgup/dn:scroll  ←/→:sec", maxW)
+		return renderWrappedKeyHints(m.theme, "space/t:approve & trust  pgup/dn:scroll  s:scope  ←/→:sec", maxW)
 	case rtSecEnv:
-		return renderWrappedKeyHints(m.theme, "space:toggle SOPS  a:add env  s:custom SOPS  x:unset  ←/→:sec", maxW)
+		return renderWrappedKeyHints(m.theme, "space:toggle SOPS  a:add env  k:SOPS ref  x:unset  s:scope  ←/→:sec", maxW)
 	default:
 		return nil
 	}
 }
 
 func (m RuntimeModel) renderHarnessToggleLines(maxW, origWidth int) []string {
-	var raw string
-	style := m.theme.Muted
 	if m.isHarnessSwitchStaged() {
-		if m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh {
-			raw = "Conversation: [○ Transfer] [● Fresh]  (t:toggle)"
-			style = m.theme.StatusWarn
-		} else {
-			raw = "Conversation: [● Transfer] [○ Fresh]  (t:toggle)"
-			style = m.theme.StatusOK
+		fresh := m.draft.EffectiveTransferMode() == config.HarnessSwitchFresh
+		plain := "Conversation: [● Transfer] [○ Fresh]  (t:toggle)"
+		if fresh {
+			plain = "Conversation: [○ Transfer] [● Fresh]  (t:toggle)"
 		}
-	} else {
-		defLabel := "Transfer"
-		if m.draft != nil && m.draft.DefaultTransferMode() == config.HarnessSwitchFresh {
-			defLabel = "Fresh"
+		if m.theme.NoColor {
+			wrapped := wrapStringClean(plain, maxW)
+			out := make([]string, len(wrapped))
+			for i, wl := range wrapped {
+				out[i] = m.theme.Title.Render(wl)
+			}
+			if m.zonePrefix != "" && origWidth >= 24 && len(out) > 0 {
+				out[0] = zone.Mark(m.zonePrefix+"transfer-toggle", out[0])
+			}
+			return out
 		}
-		raw = "Default on switch: " + defLabel + " (select another harness to override)"
+		if lipgloss.Width(plain) <= maxW {
+			transferPill := m.theme.StatusOK.Render("[● Transfer]")
+			freshPill := m.theme.Muted.Render("[○ Fresh]")
+			if fresh {
+				transferPill = m.theme.Muted.Render("[○ Transfer]")
+				freshPill = m.theme.StatusWarn.Render("[● Fresh]")
+			}
+			line := m.theme.Title.Render("Conversation: ") +
+				transferPill + " " + freshPill + "  " +
+				m.theme.Muted.Render("(t:toggle)")
+			if m.zonePrefix != "" && origWidth >= 24 {
+				line = zone.Mark(m.zonePrefix+"transfer-toggle", line)
+			}
+			return []string{line}
+		}
+		wrapped := wrapStringClean(plain, maxW)
+		out := make([]string, len(wrapped))
+		for i, wl := range wrapped {
+			out[i] = m.theme.Text.Render(wl)
+		}
+		if m.zonePrefix != "" && origWidth >= 24 && len(out) > 0 {
+			out[0] = zone.Mark(m.zonePrefix+"transfer-toggle", out[0])
+		}
+		return out
 	}
 
+	defLabel := "Transfer"
+	if m.draft != nil && m.draft.DefaultTransferMode() == config.HarnessSwitchFresh {
+		defLabel = "Fresh"
+	}
+	raw := "Default on switch: " + defLabel + " (select another harness to override)"
 	wrapped := wrapStringClean(raw, maxW)
 	if len(wrapped) == 0 {
 		wrapped = []string{""}
 	}
 	out := make([]string, len(wrapped))
 	for i, wl := range wrapped {
-		out[i] = style.Render(wl)
+		out[i] = m.theme.Muted.Render(wl)
 	}
 	if m.zonePrefix != "" && origWidth >= 24 {
 		out[0] = zone.Mark(m.zonePrefix+"transfer-toggle", out[0])
@@ -1224,19 +1317,43 @@ func (m RuntimeModel) renderSectionTabs(maxW int) string {
 	)
 }
 
+const overviewDetailReservedH = 3
+
+func fitOverviewRowsAndDetail(bodyBudget, totalRows, detailLen int) (ovBudget int, showDetail bool) {
+	slotH := detailLen
+	if detailLen > 0 {
+		slotH = overviewDetailReservedH
+	}
+	return fitListAndDetail(bodyBudget, slotH, totalRows, true)
+}
+
+func clampOrPadDetailLines(lines []string, height int) []string {
+	out := slices.Clone(lines)
+	if len(out) > height {
+		out = out[:height]
+	}
+	for len(out) < height {
+		out = append(out, "")
+	}
+	return out
+}
+
 func (m RuntimeModel) buildOverviewBodyLines(maxW, bodyBudget int) ([]string, string) {
 	allRows, spans := m.renderOverviewRowSpans(maxW)
 	if len(allRows) == 0 {
 		return nil, ""
 	}
 	detail := m.renderOverviewDetail(maxW)
-	ovBudget, showDetail := fitListAndDetail(bodyBudget, len(detail), len(allRows), true)
+	ovBudget, showDetail := fitOverviewRowsAndDetail(bodyBudget, len(allRows), len(detail))
 
 	if len(allRows) <= ovBudget {
 		out := append([]string(nil), allRows...)
 		if showDetail {
+			for len(out) < ovBudget {
+				out = append(out, "")
+			}
 			out = append(out, tui.RenderDivider(m.theme, maxW))
-			out = append(out, detail...)
+			out = append(out, clampOrPadDetailLines(detail, overviewDetailReservedH)...)
 		}
 		return out, ""
 	}
@@ -1246,8 +1363,11 @@ func (m RuntimeModel) buildOverviewBodyLines(maxW, bodyBudget int) ([]string, st
 	ind := scrollIndicatorText(m.theme, offset, end-offset, len(allRows))
 	out := append([]string(nil), allRows[offset:end]...)
 	if showDetail {
+		for len(out) < ovBudget {
+			out = append(out, "")
+		}
 		out = append(out, tui.RenderDivider(m.theme, maxW))
-		out = append(out, detail...)
+		out = append(out, clampOrPadDetailLines(detail, overviewDetailReservedH)...)
 	}
 	return out, ind
 }
@@ -1284,7 +1404,7 @@ func (m *RuntimeModel) ensureOverviewVisible() {
 	w, h := resolveRenderDimensions(m.lastBodySize, true, 76, 15)
 	allRows, spans := m.renderOverviewRowSpans(w)
 	detail := m.renderOverviewDetail(w)
-	ovBudget, _ := fitListAndDetail(h, len(detail), len(allRows), true)
+	ovBudget, _ := fitOverviewRowsAndDetail(h, len(allRows), len(detail))
 	m.overviewOffset = m.computeOverviewOffset(len(allRows), spans, ovBudget)
 }
 
@@ -1295,7 +1415,7 @@ func (m *RuntimeModel) ensureOverviewOffsetBounded() {
 	w, h := resolveRenderDimensions(m.lastBodySize, true, 76, 15)
 	allRows, _ := m.renderOverviewRowSpans(w)
 	detail := m.renderOverviewDetail(w)
-	ovBudget, _ := fitListAndDetail(h, len(detail), len(allRows), true)
+	ovBudget, _ := fitOverviewRowsAndDetail(h, len(allRows), len(detail))
 	maxOff := max(len(allRows)-ovBudget, 0)
 	m.overviewOffset = min(max(m.overviewOffset, 0), maxOff)
 }
@@ -1310,8 +1430,8 @@ func (m RuntimeModel) renderOverviewRowSpans(maxW int) ([]string, []lineSpan) {
 		prefixPlain := "  "
 		prefixStyled := "  "
 		if selected {
-			prefixPlain = "> "
-			prefixStyled = m.theme.Cursor.Render("> ")
+			prefixPlain = tui.CursorGlyph
+			prefixStyled = m.theme.Cursor.Render(tui.CursorGlyph)
 		}
 
 		label, rest, hasColon := strings.Cut(text, ": ")
@@ -1647,24 +1767,47 @@ func (m RuntimeModel) overviewEffectiveSecretRefNames() []string {
 	return slices.Sorted(maps.Keys(refSet))
 }
 
-func (m *RuntimeModel) scrollTrustCard(delta int) {
+func (m RuntimeModel) trustListRows(maxW, bodyBudget int) int {
+	if len(m.trustReviews) == 0 {
+		return 1
+	}
+	contentRows := m.trustList.renderedLineCount(maxW)
+	maxRows := max(min(bodyBudget/3, 5), 1)
+	if bodyBudget >= 7 {
+		maxRows = max(maxRows, 3)
+	}
+	if bodyBudget > 4 {
+		maxRows = min(maxRows, bodyBudget-4)
+	}
+	return min(max(contentRows, 1), maxRows)
+}
+
+func (m RuntimeModel) trustCardViewportStats() (vis, maxOff int) {
 	w, h := resolveRenderDimensions(m.lastBodySize, true, 76, 15)
-	listRows := min(max(len(m.trustReviews), 1), max(min(h/3, 4), 1))
+	listRows := m.trustListRows(w, h)
 	cardH := max(h-listRows, 1)
 	if h >= 6 {
 		cardH = max(cardH-1, 1)
 	}
-	_, _, contentLines, actionLines := m.buildSelectedTrustCardParts(w)
-	maxOff := m.trustCardMaxOffset(cardH, contentLines, actionLines)
-	m.trustCardOffset = min(max(m.trustCardOffset+delta, 0), maxOff)
+	headLines, _, contentLines, actionLines := m.buildSelectedTrustCardParts(w)
+	if len(contentLines) == 0 {
+		return 1, 0
+	}
+	vis = max(cardH-len(headLines)-len(actionLines)-1, 1)
+	return vis, max(len(contentLines)-vis, 0)
 }
 
-func (m RuntimeModel) trustCardMaxOffset(availH int, contentLines, actionLines []string) int {
-	if len(contentLines) == 0 {
-		return 0
+func (m RuntimeModel) trustCardPageStep() int {
+	vis, _ := m.trustCardViewportStats()
+	if vis <= 1 {
+		return 1
 	}
-	vis := max(availH-len(actionLines), 1)
-	return max(len(contentLines)-vis, 0)
+	return min(max(vis-1, 1), 3)
+}
+
+func (m *RuntimeModel) scrollTrustCard(delta int) {
+	_, maxOff := m.trustCardViewportStats()
+	m.trustCardOffset = min(max(m.trustCardOffset+delta, 0), maxOff)
 }
 
 func (m RuntimeModel) renderSelectedTrustCardWithScroll(maxW, availH int) ([]string, string) {
@@ -1739,10 +1882,10 @@ func (m RuntimeModel) buildSelectedTrustCardParts(maxW int) (headLines []string,
 			statusText = "Status: Trusted — overrides in this .aide.yaml are active."
 			statusStyle = m.theme.StatusOK
 		case rev.Status == "denied":
-			statusText = "Why untrusted: Explicitly denied. Untrusted files are ignored until approved."
+			statusText = "Why untrusted: Explicitly denied — ignored until approved."
 			statusStyle = m.theme.StatusErr
 		default:
-			statusText = "Why untrusted: Project .aide.yaml has not been approved yet (or was modified since last approval). Untrusted files are ignored until approved."
+			statusText = "Why untrusted: Not approved yet or modified — ignored until approved."
 		}
 		for _, wl := range wrapStringClean(statusText, textW) {
 			headLines = append(headLines, gutter+statusStyle.Render(wl))
@@ -1780,8 +1923,7 @@ func (m RuntimeModel) buildSelectedTrustCardParts(maxW int) (headLines []string,
 		if len(rawContent) > 0 {
 			titleLine = m.theme.Title.Render("File contents:")
 			for _, raw := range rawContent {
-				sanitized := tui.SanitizeText(raw)
-				for _, cl := range wrapIndentedClean("  ", "    ", sanitized, maxW) {
+				for _, cl := range tui.WrapPreservingIndent("  "+raw, maxW) {
 					contentLines = append(contentLines, m.theme.Muted.Render(cl))
 				}
 			}
@@ -1995,12 +2137,12 @@ func (m RuntimeModel) renderSelectedEnvDesc(maxW int) []string {
 		return nil
 	}
 	line1 := "Session environment variable or SOPS secret reference"
-	line2 := "Keys: a:add KEY=VAL  •  s:custom SOPS  •  x:unset"
+	line2 := "Keys: a:add KEY=VAL  •  k:SOPS ref  •  x:unset"
 	if meta, mok := sel.Meta.(envItemMeta); mok {
 		switch {
 		case meta.isDiscoveredSOPS:
 			line1 = fmt.Sprintf("SOPS secret %s:%s -> injects $%s into session", meta.store, meta.key, meta.envName)
-			line2 = "Keys: Space:toggle SOPS  •  a:add KEY=VAL  •  s:custom SOPS  •  x:unset"
+			line2 = "Keys: Space:toggle SOPS  •  a:add KEY=VAL  •  k:SOPS ref  •  x:unset"
 		case meta.isRef:
 			line1 = fmt.Sprintf("SOPS secret reference injecting $%s into session", meta.name)
 		case meta.staged:

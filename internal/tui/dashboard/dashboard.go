@@ -1424,7 +1424,7 @@ func (m Model) renderTopBar(maxW int) string {
 			btn = "[=]"
 		}
 		if m.drawerOpen && !m.theme.NoColor {
-			btn = m.theme.TabActive.Render("☰")
+			btn = m.theme.TabActive.Padding(0, 0).Render("[☰]")
 		}
 		if zone.DefaultManager != nil {
 			btn = zone.Mark("spa-drawer", btn)

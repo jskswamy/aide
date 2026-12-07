@@ -133,6 +133,7 @@ func TestBuildChangeDiffAndFormatText(t *testing.T) {
 	_ = d.AddCapability("k8s")
 	_ = d.SetVariants("python", []string{"uv"})
 	_ = d.AddPath(modal.PathKindRead, "/tmp/ro")
+	_ = d.AddPath(modal.PathKindRead, "/opt/outside")
 	_ = d.AddPath(modal.PathKindWrite, "/tmp/rw")
 	_ = d.AddPath(modal.PathKindDeny, "/tmp/deny")
 	_ = d.ToggleGuard("multiplexer")
@@ -154,9 +155,10 @@ func TestBuildChangeDiffAndFormatText(t *testing.T) {
 		"+ cap: k8s (High Access, .aide.yaml)",
 		"~ scope: project (persistent save (.aide.yaml))",
 		"~ variants: python=uv (.aide.yaml)",
-		"+ read: /tmp/ro (.aide.yaml)",
-		"+ write: /tmp/rw (.aide.yaml)",
-		"- deny: /tmp/deny (.aide.yaml)",
+		"+ read: ~/ro (.aide.yaml)",
+		"+ read: /opt/outside (.aide.yaml)",
+		"+ write: ~/rw (.aide.yaml)",
+		"- deny: ~/deny (.aide.yaml)",
 		"- guard: multiplexer (unguard, .aide.yaml)",
 		"~ network: none (.aide.yaml)",
 		"+ port: 5432 (.aide.yaml)",
@@ -165,8 +167,8 @@ func TestBuildChangeDiffAndFormatText(t *testing.T) {
 		"~ harness: claude -> codex (transfers conversation via initial catch-up prompt, .aide.yaml)",
 		"+ env: RUST_BACKTRACE=1 (.aide.yaml)",
 		"+ secret: API_TOKEN -> work:api_tok (SOPS ref, this session only)",
-		"! trust: /tmp/proj/.aide.yaml (approve .aide.yaml on apply)",
-		"~ agent-dir: /tmp/rw (grant RW, .aide.yaml)",
+		"! trust: ~/proj/.aide.yaml (approve .aide.yaml on apply)",
+		"~ agent-dir: ~/rw (grant RW, .aide.yaml)",
 	} {
 		if !strings.Contains(diffText, want) {
 			t.Errorf("diff text missing %q\nfull diff:\n%s", want, diffText)

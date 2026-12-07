@@ -980,9 +980,10 @@ func TestModalCtrlOReloadStateRefreshesCapabilitiesAndGateways(t *testing.T) {
 		t.Fatal("expected custom-db to be toggleable after ReloadFromDashboard")
 	}
 
-	// Switch to Tab 2:Runtime > Gateways and verify gw-new appears.
+	// Switch to Tab 2:Runtime > Gateways, scroll/filter to gw-new, and verify gw-new appears.
 	tm, _ = tm.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
 	tm, _ = tm.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: 'G', Text: "G"})
 	if view := mustModel(t, tm).View().Content; !strings.Contains(view, "gw-new") {
 		t.Fatalf("expected gw-new in reloaded gateways view:\n%s", view)
 	}
@@ -1111,16 +1112,16 @@ func TestModalOverhaul_GeometryTitleDividerAndConfirmPolish(t *testing.T) {
 	m := modal.NewModel(req)
 	view := stripModalANSI(m.View().Content)
 
-	// Top-border embedded session title & expanded 160x48 modal card.
-	if !strings.Contains(view, "aide session • claude (default)") {
-		t.Fatalf("expected border-embedded session title:\n%s", view)
+	// Top-border embedded session title & expanded 160x48 modal card, plus canonical heading line.
+	if !strings.Contains(view, "aide · default (claude)") {
+		t.Fatalf("expected canonical heading identity line:\n%s", view)
 	}
 	lines := strings.Split(view, "\n")
 	if len(lines) != 52 {
 		t.Fatalf("expected 52 terminal rows, got %d", len(lines))
 	}
 	// At 180x52, outerH=48 so 2 top + 2 bottom backdrop rows remain; card border starts at row 2.
-	if !strings.Contains(lines[2], "╭─ aide session • claude (default)") {
+	if !strings.Contains(lines[2], "╭─ aide session ─") {
 		t.Fatalf("expected card top border at row 2 (outerH=48), got row 2=%q", lines[2])
 	}
 	start := strings.Index(lines[2], "╭")
@@ -1305,7 +1306,7 @@ func TestModalAlignedQuickMenuHighAccessScopeLabelsAndConfigUpdated(t *testing.T
 
 	m := modal.NewModel(req)
 	initialPlain := stripModalANSI(m.View().Content)
-	for _, want := range []string{"Tools & Folders", "Agent & Provider", "Usage", "Sessions", "O:settings", "Scope: < this session only >"} {
+	for _, want := range []string{"Tools & Folders", "Agent & Provider", "Usage", "Sessions", "O:settings", "Scope (s): [this session only] · .aide.yaml · profile"} {
 		if !strings.Contains(initialPlain, want) {
 			t.Fatalf("aligned Quick Menu missing %q:\n%s", want, initialPlain)
 		}
@@ -1356,8 +1357,8 @@ func TestModalAlignedQuickMenuHighAccessScopeLabelsAndConfigUpdated(t *testing.T
 	if !strings.Contains(confPlain, "Security Notice: staging high-access tool(s): custom-unsafe") {
 		t.Fatalf("confirmation view missing Security Notice banner:\n%s", confPlain)
 	}
-	if !strings.Contains(confPlain, "Apply scope: profile") {
-		t.Fatalf("confirmation view missing Apply scope: profile:\n%s", confPlain)
+	if !strings.Contains(confPlain, "Apply scope (s):") || !strings.Contains(confPlain, "[profile]") {
+		t.Fatalf("confirmation view missing Apply scope (s): ... [profile]:\n%s", confPlain)
 	}
 
 	// ConfigUpdated=true renders restart banner and permits 'A' -> restart even when 0 changes staged.

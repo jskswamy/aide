@@ -96,6 +96,7 @@ func TestSessionsModelSelfAndAllSixMuxPanes(t *testing.T) {
 	}
 
 	view := m.View(120, 30)
+	plainView := stripANSISeqs(view)
 	for _, want := range []string{
 		"PID 101 (this)",
 		"PID 202",
@@ -108,8 +109,8 @@ func TestSessionsModelSelfAndAllSixMuxPanes(t *testing.T) {
 		"kitty_window=kit-6",
 		"peer probe: unavailable",
 	} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("Tab 4 view missing %q:\n%s", want, view)
+		if !strings.Contains(plainView, want) {
+			t.Fatalf("Tab 4 view missing %q:\n%s", want, plainView)
 		}
 	}
 
@@ -209,6 +210,7 @@ func TestSessionsModelScrollingAt60x10And40x12(t *testing.T) {
 	// WindowSizeMsg at 40x12 also scrolls cleanly.
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
 	b40 := m.View(40, 12)
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	a40 := m.View(40, 12)

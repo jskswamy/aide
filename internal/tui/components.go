@@ -1141,10 +1141,23 @@ func (kv *KeyValueInput) SetTheme(theme Theme) {
 // SetWidth configures input display width.
 func (kv *KeyValueInput) SetWidth(w int) {
 	kv.width = w
-	maxW := max(w-12, 12)
-	kv.keyIn.SetWidth(maxW)
-	kv.valIn.SetWidth(maxW)
+	kv.syncInputWidths()
 	kv.dir.SetWidth(w)
+}
+
+func (kv *KeyValueInput) syncInputWidths() {
+	if kv.width <= 0 {
+		return
+	}
+	// Account for active prompt text, optional 2-col dual cursor prefix, and 2-col cursor padding.
+	extra := 4
+	if kv.dual {
+		extra = 6
+	}
+	keyW := max(kv.width-lipgloss.Width(kv.keyIn.Prompt)-extra, 8)
+	valW := max(kv.width-lipgloss.Width(kv.valIn.Prompt)-extra, 8)
+	kv.keyIn.SetWidth(keyW)
+	kv.valIn.SetWidth(valW)
 }
 
 // FocusSingle activates single-line input mode (value returned in KeyValueSubmit.Value).
@@ -1159,6 +1172,7 @@ func (kv *KeyValueInput) FocusSingle(prompt, placeholder string) tea.Cmd {
 	kv.valIn.Prompt = prompt
 	kv.valIn.Placeholder = placeholder
 	kv.valIn.SetValue("")
+	kv.syncInputWidths()
 	kv.keyIn.Blur()
 	return kv.valIn.Focus()
 }
@@ -1176,6 +1190,7 @@ func (kv *KeyValueInput) FocusSecret(prompt, placeholder string) tea.Cmd {
 	kv.valIn.Prompt = prompt
 	kv.valIn.Placeholder = placeholder
 	kv.valIn.SetValue("")
+	kv.syncInputWidths()
 	kv.keyIn.Blur()
 	return kv.valIn.Focus()
 }
@@ -1213,6 +1228,7 @@ func (kv *KeyValueInput) FocusPair(keyPrompt, keyPlaceholder, valPrompt, valPlac
 	kv.valIn.Prompt = valPrompt
 	kv.valIn.Placeholder = valPlaceholder
 	kv.valIn.SetValue("")
+	kv.syncInputWidths()
 	kv.valIn.Blur()
 	return kv.keyIn.Focus()
 }
@@ -1446,8 +1462,19 @@ type DiffView struct {
 	viewport   viewport.Model
 	width      int
 	height     int
+	totalLines int
 	Wrap       bool
 	syncedWrap bool
+}
+
+// ScrollIndicator returns a compact scroll badge ("↓ 1-10/24", etc.) or "".
+func (dv DiffView) ScrollIndicator() string {
+	return FormatScrollBadge(dv.viewport.YOffset(), dv.height, dv.totalLines)
+}
+
+// TotalLines returns the number of rendered lines in the diff viewport.
+func (dv DiffView) TotalLines() int {
+	return dv.totalLines
 }
 
 // NewDiffView creates a DiffView initialized with lines.
@@ -1509,14 +1536,16 @@ func (dv *DiffView) syncContent() {
 	if len(dv.lines) == 0 {
 		empty := "  (no pending changes)"
 		if dv.Wrap {
-			wrapped := WrapText(empty, maxW)
+			wrapped := WrapPathOrText(empty, maxW, maxW)
 			rendered := make([]string, 0, len(wrapped))
 			for _, wl := range wrapped {
 				rendered = append(rendered, dv.theme.DiffUnchanged.Render(wl))
 			}
+			dv.totalLines = len(rendered)
 			dv.viewport.SetContent(strings.Join(rendered, "\n"))
 			return
 		}
+		dv.totalLines = 1
 		dv.viewport.SetContent(dv.theme.DiffUnchanged.Render(Truncate(empty, maxW)))
 		return
 	}
@@ -1554,7 +1583,7 @@ func (dv *DiffView) syncContent() {
 		}
 		if dv.Wrap {
 			if maxW >= 4 {
-				wrapped := WrapText(body, maxW-len(prefix))
+				wrapped := WrapPathOrText(body, maxW-len(prefix), maxW-len(prefix))
 				if len(wrapped) == 0 {
 					rendered = append(rendered, style.Render(prefix))
 					continue
@@ -1567,7 +1596,7 @@ func (dv *DiffView) syncContent() {
 					rendered = append(rendered, style.Render(p+wl))
 				}
 			} else {
-				for _, wl := range WrapText(prefix+body, maxW) {
+				for _, wl := range WrapPathOrText(prefix+body, maxW, maxW) {
 					rendered = append(rendered, style.Render(wl))
 				}
 			}
@@ -1575,6 +1604,7 @@ func (dv *DiffView) syncContent() {
 		}
 		rendered = append(rendered, style.Render(Truncate(prefix+body, maxW)))
 	}
+	dv.totalLines = len(rendered)
 	dv.viewport.SetContent(strings.Join(rendered, "\n"))
 }
 
@@ -1868,7 +1898,9 @@ func RenderKeyHints(theme Theme, raw string, maxW int) string {
 		if tok == "" {
 			continue
 		}
-		if k, v, ok := strings.Cut(tok, ":"); ok && k != "" {
+		if strings.HasPrefix(tok, "::") && len(tok) > 2 {
+			parts = append(parts, theme.KeyBadge.Render(":")+theme.KeyDesc.Render(tok[1:]))
+		} else if k, v, ok := strings.Cut(tok, ":"); ok && k != "" {
 			parts = append(parts, theme.KeyBadge.Render(k)+theme.KeyDesc.Render(":"+v))
 		} else {
 			parts = append(parts, theme.KeyDesc.Render(tok))

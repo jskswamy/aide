@@ -217,15 +217,15 @@ func TestPermissionsModelColorModeSectionTabs(t *testing.T) {
 		out := m.View(dims[0], dims[1])
 		assertBalancedANSI(t, "PermissionsModel", out)
 		lines := strings.Split(out, "\n")
-		if len(lines) < 2 {
+		if len(lines) < 3 {
 			t.Fatalf("unexpected lines at %dx%d: %q", dims[0], dims[1], out)
 		}
-		if w := lipgloss.Width(lines[1]); w > dims[0] {
-			t.Fatalf("section tabs width %d > %d: %q", w, dims[0], lines[1])
+		if w := lipgloss.Width(lines[0]); w > dims[0] {
+			t.Fatalf("section tabs width %d > %d: %q", w, dims[0], lines[0])
 		}
 		for _, tab := range []string{"Caps", "Paths", "Guards", "Network"} {
-			if !strings.Contains(lines[1], tab) {
-				t.Fatalf("color PermissionsModel %dx%d missing tab %q in %q", dims[0], dims[1], tab, lines[1])
+			if !strings.Contains(lines[0], tab) {
+				t.Fatalf("color PermissionsModel %dx%d missing tab %q in %q", dims[0], dims[1], tab, lines[0])
 			}
 		}
 	}
@@ -540,8 +540,8 @@ func TestPermissionsModel_GuardsOrderDescriptionBoxAndNetworkPicker(t *testing.T
 		t.Fatalf("expected unrestricted info line:\n%s", v)
 	}
 
-	// Select Offline (none) via '3' -> shows offline info line.
-	m = sendKeys(m, tea.KeyPressMsg{Code: '3', Text: "3"})
+	// Select Offline (none) via Down+Enter -> shows offline info line.
+	m = sendKeys(m, tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if draft.EffectiveNetworkMode() != "none" {
 		t.Fatalf("expected none mode, got %q", draft.EffectiveNetworkMode())
 	}
@@ -642,25 +642,28 @@ func TestPermissionsModelOverhaul_OneLineHeaderAndCapGrantsLine2(t *testing.T) {
 	m := modal.NewPermissionsModel(draft, reg, thColor)
 	out80 := m.View(80, 24)
 	assertBalancedANSI(t, "PermissionsModel 80x24", out80)
-	lines80 := strings.Split(out80, "\n")
-	if !strings.Contains(lines80[0], "Tools & Folders") || !strings.Contains(lines80[0], "Scope:") {
-		t.Fatalf("expected combined header+scope on row 0 at 80 cols, got %q", lines80[0])
+	lines80 := strings.Split(stripANSISeqs(out80), "\n")
+	if !strings.Contains(lines80[0], "Caps") {
+		t.Fatalf("expected section tabs on row 0 at 80 cols, got %q", lines80[0])
+	}
+	if !strings.Contains(lines80[1], "Tools & Folders") {
+		t.Fatalf("expected subheading on row 1 at 80 cols, got %q", lines80[1])
+	}
+	if !strings.Contains(lines80[2], "Scope (s):") {
+		t.Fatalf("expected explicit Scope (s): bar on row 2 at 80 cols, got %q", lines80[2])
 	}
 	if !strings.Contains(out80, "[High Access]") {
 		t.Fatalf("expected [High Access] indicator on custom writable-outside-project cap:\n%s", out80)
-	}
-	if !strings.Contains(lines80[1], "Caps") {
-		t.Fatalf("expected section tabs on row 1 at 80 cols, got %q", lines80[1])
 	}
 	if !strings.Contains(out80, "rw: ~/rw-dir") || !strings.Contains(out80, "ro: ~/ro-dir") || !strings.Contains(out80, "env: MY_TOKEN") {
 		t.Fatalf("expected capability grants summary on detail line 2:\n%s", out80)
 	}
 
-	// Narrow (<62 cols) keeps separate rows for title, section tabs, and scope.
+	// Narrow (50 cols) keeps clean separate rows for section tabs, subheading, and scope.
 	out50 := m.View(50, 14)
-	lines50 := strings.Split(out50, "\n")
-	if strings.Contains(lines50[0], "Scope:") || !strings.Contains(lines50[2], "Scope:") {
-		t.Fatalf("expected separate scope row at 50 cols:\n%s", out50)
+	lines50 := strings.Split(stripANSISeqs(out50), "\n")
+	if !strings.Contains(lines50[0], "Caps") || !strings.Contains(lines50[1], "Tools & Folders") || !strings.Contains(lines50[2], "Scope (s):") {
+		t.Fatalf("expected Section -> Subheading -> Scope rows at 50 cols:\n%s", out50)
 	}
 }
 

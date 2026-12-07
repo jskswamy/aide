@@ -929,6 +929,14 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 			return m, m.reloadScope(false)
 		}
 		return m, nil
+	case "P":
+		if m.cfg.DisableProfileSwitch {
+			if m.scope.Kind == usage.ScopeAll && m.lastProfile != "" {
+				return m.setScope(usage.Scope{Kind: usage.ScopeProfile, Profile: m.lastProfile})
+			}
+			return m.setScope(usage.Scope{Kind: usage.ScopeAll})
+		}
+		return m, nil
 	case "r":
 		m.infoMsg = ""
 		m.setupErr = ""
@@ -989,7 +997,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 		if m.view == ViewBreakdown {
 			if m.scope.Kind != usage.ScopeAll {
 				if m.cfg.DisableProfileSwitch {
-					m.infoMsg = "By Profile comparison is available in All Profiles scope (click All Profiles)"
+					m.infoMsg = "By Profile comparison is available in All Profiles scope (press P)"
 				} else {
 					m.infoMsg = "By Profile comparison is available in All Profiles scope (press p)"
 				}

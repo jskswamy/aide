@@ -152,7 +152,11 @@ func (m usageModel) Update(msg tea.Msg, activeProfile string) (usageModel, tea.C
 
 func (m usageModel) View(width, height int, activeProfile string) string {
 	maxW := max(width, 16)
-	headerLines := renderHeadingBar(m.theme, "Usage & Cost › "+nonEmpty(activeProfile, "all profiles"), maxW)
+	scopeLabel := nonEmpty(activeProfile, "All Profiles")
+	if m.view.Scope().Kind == usage.ScopeAll {
+		scopeLabel = "All Profiles"
+	}
+	headerLines := renderHeadingBar(m.theme, "Usage & Cost › "+scopeLabel, maxW)
 	hdrH := len(headerLines)
 	lines := append([]string(nil), headerLines...)
 	if m.state != nil && m.state.stage != nil && m.state.stage.Dirty() {

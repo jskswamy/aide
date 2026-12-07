@@ -44,6 +44,13 @@ func HealthTabZoneIDForTest(m Model, idx int) string {
 	return m.health.zonePrefix + "sec-" + strconv.Itoa(idx)
 }
 
+// RenderOnlyActiveCanvasForTest returns only the active route canvas interior
+// (excluding the outer shell chrome and borders) sized to the shell's canvasDims.
+func RenderOnlyActiveCanvasForTest(m Model) string {
+	_, _, contentW, contentH := m.canvasDims()
+	return clampLines(m.renderActiveCanvas(contentW, contentH), contentW, contentH)
+}
+
 // RenderActiveCanvasPreScanForTest renders the active SPA route through the same
 // clamping and truncation pipeline as Model.View, returning the raw output
 // before zone.Scan strips bubblezone markers.

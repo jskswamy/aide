@@ -144,8 +144,8 @@ func TestRuntimeModelGatewaysHarnessTrustEnvAndSecretRefs(t *testing.T) {
 	}
 	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: tea.KeyEsc})
 
-	// Add valid SOPS secret ref via 's'.
-	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 's', Text: "s"})
+	// Enter Env/SOPS (']') and add valid SOPS secret ref via 'k'.
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"}, tea.KeyPressMsg{Code: 'k', Text: "k"})
 	for _, r := range "STAGING_TOK" {
 		m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
@@ -159,8 +159,8 @@ func TestRuntimeModelGatewaysHarnessTrustEnvAndSecretRefs(t *testing.T) {
 		t.Fatalf("expected STAGING_TOK -> work:api_key, got %+v", draft.ChangeSet.SessionSecretRefs)
 	}
 
-	// Return to Overview (']', ']') and switch to Harness section via 'H', then select codex.
-	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"}, tea.KeyPressMsg{Code: ']', Text: "]"})
+	// Return to Overview (']') and switch to Harness section via 'H', then select codex.
+	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: ']', Text: "]"})
 	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 'H', Text: "H"})
 	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: '/', Text: "/"})
 	for _, r := range "codex" {
@@ -276,16 +276,19 @@ func TestRuntimeModelColorModeSectionTabs(t *testing.T) {
 	v40 := m.View(40, 12)
 	assertBalancedANSI(t, "RuntimeModel 40x12", v40)
 	lines40 := strings.Split(v40, "\n")
-	if len(lines40) < 2 {
+	if len(lines40) < 3 {
 		t.Fatalf("unexpected 40x12 lines: %q", v40)
 	}
-	if w := lipgloss.Width(lines40[1]); w > 40 {
-		t.Fatalf("40x12 RuntimeModel section tabs width = %d > 40: %q", w, lines40[1])
+	if w := lipgloss.Width(lines40[0]); w > 40 {
+		t.Fatalf("40x12 RuntimeModel section tabs width = %d > 40: %q", w, lines40[0])
 	}
 	for _, tab := range []string{"Over", "GW", "Harn", "Trust", "Env"} {
-		if !strings.Contains(lines40[1], tab) {
-			t.Fatalf("40x12 color RuntimeModel missing compact tab %q in %q", tab, lines40[1])
+		if !strings.Contains(lines40[0], tab) {
+			t.Fatalf("40x12 color RuntimeModel missing compact tab %q in %q", tab, lines40[0])
 		}
+	}
+	if !strings.Contains(lines40[1], "Agent & Provider") {
+		t.Fatalf("expected subheading on row 1 at 40x12, got %q", lines40[1])
 	}
 }
 
@@ -397,7 +400,7 @@ func TestRuntimeModel_TrustOnTheFlyHash_DefaultGateway_And_SOPSDiscovery(t *test
 	// Gateways with empty Baseline.Gateway shows default [x].
 	m = sendRuntimeKeys(m, tea.KeyPressMsg{Code: 'g', Text: "g"})
 	gwView := stripANSISeqs(m.View(100, 24))
-	if !strings.Contains(gwView, "[x] default [profile]") {
+	if !strings.Contains(gwView, "[x] default") || !strings.Contains(gwView, "[profile]") {
 		t.Fatalf("expected default gateway checked when Baseline.Gateway is empty:\n%s", gwView)
 	}
 	// Quick-jump keys y/g/H/t must NOT hijack when in Gateways ('g' goes to top of FilterList, not switching section).

@@ -97,8 +97,8 @@ func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
 		t.Fatalf("expected unused preset deleted:\n%s", cur.View().Content)
 	}
 
-	// Create new preset 'corp-strict' ('a'), enter right panel ('Enter'), allow folder & env & strict posture.
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	// Create new preset 'corp-strict' ('n'), enter right panel ('Enter'), allow folder & env & strict posture.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'n', Text: "n"})
 	cur = typeAndPump(t, cur, "corp-strict")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !strings.Contains(stripDashboardANSI(cur.View().Content), `Created isolation preset "corp-strict"`) {

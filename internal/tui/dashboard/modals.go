@@ -9,6 +9,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
@@ -1407,18 +1408,63 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(termW, termH)
 		names := m.filteredProfiles()
 		cfg := m.state.draftConfig()
-		var lines []string
-		lines = append(lines, joinLR(m.theme.Title.Render("Switch Profile"), m.theme.KeyBadge.Render("p / Esc"), innerW))
+
+		var topLines []string
+		topLines = append(topLines, joinLR(m.theme.Title.Render("Switch Profile"), m.theme.KeyBadge.Render("p / Esc"), innerW))
 		if m.profFiltering || m.profFilter.Value() != "" {
-			lines = append(lines, tui.Truncate(m.profFilter.View(), innerW))
+			topLines = append(topLines, tui.Truncate(m.profFilter.View(), innerW))
 		}
 		if m.modalErr != "" {
-			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
+			topLines = append(topLines, strings.Split(tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW), "\n")...)
 		}
-		for i, name := range names {
-			if len(lines) >= innerH-2 {
-				break
+
+		btnNew := m.theme.KeyBadge.Render("[+ New (n)]")
+		btnDef := m.theme.KeyBadge.Render("[★ Default (s)]")
+		btnDel := m.theme.StatusErr.Render("[Delete (D)]")
+		if m.theme.NoColor {
+			btnNew = "[+ New (n)]"
+			btnDef = "[* Default (s)]"
+			btnDel = "[Delete (D)]"
+		}
+		if zone.DefaultManager != nil {
+			btnNew = zone.Mark("psw-new", btnNew)
+			btnDef = zone.Mark("psw-def", btnDef)
+			btnDel = zone.Mark("psw-del", btnDel)
+		}
+
+		buildPSWFooter := func(scrollBadge string) []string {
+			if m.profFiltering {
+				hints := renderKeyHintsWrapped(m.theme, "↑/↓:move  Enter:switch  Esc:clear/done", innerW)
+				return tui.AttachScrollBadge(m.theme, hints, scrollBadge, innerW)
 			}
+			hints := renderKeyHintsWrapped(m.theme, "j/k:move  Enter:switch  /:filter", innerW)
+			hints = tui.AttachScrollBadge(m.theme, hints, scrollBadge, innerW)
+			btnRows := wrapButtons([]string{btnNew, btnDef, btnDel}, " ", innerW)
+			return append(btnRows, hints...)
+		}
+
+		baseFooter := buildPSWFooter("")
+		maxListH := max(innerH-len(topLines)-1-len(baseFooter), 1)
+		start, end := windowRangeForCursor(m.profCursor, len(names), maxListH)
+		badge := tui.FormatScrollBadge(start, maxListH, len(names))
+		footerLines := buildPSWFooter(badge)
+		if len(footerLines) != len(baseFooter) {
+			maxListH = max(innerH-len(topLines)-1-len(footerLines), 1)
+			start, end = windowRangeForCursor(m.profCursor, len(names), maxListH)
+			footerLines = buildPSWFooter(tui.FormatScrollBadge(start, maxListH, len(names)))
+		}
+
+		maxNameW := 0
+		for _, n := range names {
+			if w := lipgloss.Width(n); w > maxNameW {
+				maxNameW = w
+			}
+		}
+		maxNameW = min(maxNameW, max(innerW-24, 8))
+
+		lines := slices.Clone(topLines)
+		for i := start; i < end; i++ {
+			name := names[i]
 			var meta string
 			var badges []string
 			if cfg != nil {
@@ -1440,12 +1486,14 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 				badges = append(badges, "active")
 			}
 			prefix := "  "
-			nameRender := m.theme.Text.Render(name)
+			dispName := tui.Truncate(name, maxNameW)
+			namePad := strings.Repeat(" ", max(maxNameW-lipgloss.Width(dispName), 0))
+			nameRender := m.theme.Text.Render(dispName)
 			if i == m.profCursor {
-				prefix = "▸ "
-				nameRender = m.theme.Cursor.Render(name)
+				prefix = tui.CursorGlyph
+				nameRender = m.theme.Cursor.Render(dispName)
 			}
-			left := prefix + nameRender + " " + m.theme.Muted.Render(meta)
+			left := prefix + nameRender + namePad + "  " + m.theme.Muted.Render(meta)
 			right := strings.Join(badges, " ")
 			row := joinLR(left, right, innerW)
 			if zone.DefaultManager != nil {
@@ -1453,17 +1501,12 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 			}
 			lines = append(lines, row)
 		}
-		lines = append(lines, tui.RenderDivider(m.theme, innerW))
-		btnNew := m.theme.KeyBadge.Render("[+ New (n)]")
-		btnDef := m.theme.KeyBadge.Render("[★ Default (s)]")
-		btnDel := m.theme.StatusErr.Render("[Delete (D)]")
-		if zone.DefaultManager != nil {
-			btnNew = zone.Mark("psw-new", btnNew)
-			btnDef = zone.Mark("psw-def", btnDef)
-			btnDel = zone.Mark("psw-del", btnDel)
+		if len(names) == 0 {
+			lines = append(lines, m.theme.Muted.Render("(no matching profiles)"))
 		}
-		lines = append(lines, joinLR(tui.RenderKeyHints(m.theme, "j/k:move Enter:switch /:filter", max(innerW-34, 8)), btnNew+" "+btnDef+" "+btnDel, innerW))
-		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+		lines = append(lines, tui.RenderDivider(m.theme, innerW))
+		lines = append(lines, footerLines...)
+		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalNewProfile:
 		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 60), min(termH, 12))
@@ -1475,7 +1518,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
 		}
 		lines = append(lines, tui.RenderKeyHints(m.theme, "Tab:next field  Enter:create  Esc:cancel", innerW))
-		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalDeleteConfirm:
 		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 56), min(termH, 10))
@@ -1488,7 +1531,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 			}.Render(m.theme, innerW),
 			tui.RenderKeyHints(m.theme, "y:delete profile  n/Esc:cancel", innerW),
 		}
-		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalDeleteDefaultPicker:
 		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 62), min(termH, 16))
@@ -1500,33 +1543,40 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 			marker := "  "
 			style := m.theme.Text
 			if i == m.defaultChoiceCursor {
-				marker = "▸ "
+				marker = tui.CursorGlyph
 				style = m.theme.Cursor
 			}
 			lines = append(lines, style.Render(tui.Truncate(marker+ch, innerW)))
 		}
 		lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:select  Enter:delete & set default  Esc:cancel", innerW))
-		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalCommandPalette:
 		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(termW, termH)
 		items := m.commandPaletteItems()
-		lines := []string{
+		topLines := []string{
 			joinLR(m.theme.Title.Render("Command Palette"), m.theme.KeyBadge.Render(": / Esc"), innerW),
 			tui.Truncate(m.cmdFilter.View(), innerW),
 			tui.RenderDivider(m.theme, innerW),
 		}
-		maxRows := max(innerH-4, 1)
-		start := 0
-		if m.cmdCursor >= maxRows {
-			start = m.cmdCursor - maxRows + 1
+		baseHints := renderKeyHintsWrapped(m.theme, "↑/↓:move  Enter:run  Esc:close", innerW)
+		maxRows := max(innerH-len(topLines)-len(baseHints), 1)
+		start, end := windowRangeForCursor(m.cmdCursor, len(items), maxRows)
+		badge := tui.FormatScrollBadge(start, maxRows, len(items))
+		footerLines := tui.AttachScrollBadge(m.theme, baseHints, badge, innerW)
+		if len(footerLines) != len(baseHints) {
+			maxRows = max(innerH-len(topLines)-len(footerLines), 1)
+			start, end = windowRangeForCursor(m.cmdCursor, len(items), maxRows)
+			footerLines = tui.AttachScrollBadge(m.theme, baseHints, tui.FormatScrollBadge(start, maxRows, len(items)), innerW)
 		}
-		for i := start; i < len(items) && i < start+maxRows; i++ {
+
+		lines := slices.Clone(topLines)
+		for i := start; i < end; i++ {
 			it := items[i]
 			marker := "  "
 			lbl := m.theme.Text.Render(it.label)
 			if i == m.cmdCursor {
-				marker = "▸ "
+				marker = tui.CursorGlyph
 				lbl = m.theme.Cursor.Render(it.label)
 			}
 			row := joinLR(marker+lbl, m.theme.Muted.Render(it.kbd), innerW)
@@ -1538,8 +1588,8 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		if len(items) == 0 {
 			lines = append(lines, m.theme.Muted.Render("(no matching commands or sections)"))
 		}
-		lines = append(lines, tui.RenderKeyHints(m.theme, "↑/↓:move  Enter:run  Esc:close", innerW))
-		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+		lines = append(lines, footerLines...)
+		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalRuleInput:
 		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 74), min(termH, 16))
@@ -1584,7 +1634,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
 		}
 		lines = append(lines, tui.RenderKeyHints(m.theme, "Tab:complete  ↑/↓:suggestions  Enter:add rule  Esc:hide/close", innerW))
-		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalMatchInput:
 		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 70), min(termH, 14))
@@ -1605,13 +1655,13 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
 		}
 		lines = append(lines, tui.RenderKeyHints(m.theme, "Enter:add rule  Esc:cancel", innerW))
-		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalNewTool:
 		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 72), min(termH, 18))
 		focusMark := func(idx int, label string) string {
 			if m.toolForm.focusIdx == idx {
-				return m.theme.Cursor.Render("▸ " + label)
+				return m.theme.Cursor.Render(tui.CursorGlyph + label)
 			}
 			return "  " + m.theme.Muted.Render(label)
 		}
@@ -1651,7 +1701,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.toolForm.errMsg}.Render(m.theme, innerW))
 		}
 		lines = append(lines, joinLR(tui.RenderKeyHints(m.theme, "Tab:next Space:toggle", max(innerW-36, 8)), btnCreate+" "+btnCancel, innerW))
-		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalAddProvider:
 		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 64), min(termH, 16))
@@ -1664,7 +1714,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 			marker := "  "
 			nameRender := m.theme.Text.Render(p.Name)
 			if i == m.provAddCursor {
-				marker = "▸ "
+				marker = tui.CursorGlyph
 				nameRender = m.theme.Cursor.Render(p.Name)
 			}
 			badge := "API key"
@@ -1684,7 +1734,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		customMarker := "  "
 		customName := m.theme.Text.Render("Custom Endpoint")
 		if m.provAddCursor == len(presets) {
-			customMarker = "▸ "
+			customMarker = tui.CursorGlyph
 			customName = m.theme.Cursor.Render("Custom Endpoint")
 		}
 		customRow := joinLR(customMarker+customName, "custom URL", innerW)
@@ -1696,7 +1746,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
 		}
 		lines = append(lines, tui.RenderKeyHints(m.theme, "j/k:select  Enter:add provider  Esc:cancel", innerW))
-		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalTokenInput:
 		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 64), min(termH, 12))
@@ -1716,7 +1766,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
 		}
 		lines = append(lines, joinLR(tui.RenderKeyHints(m.theme, "Cleared on cancel", max(innerW-32, 8)), btnStage+" "+btnCancel, innerW))
-		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalNewPreset:
 		boxW, boxH, innerW, innerH, useBorder, padX := modalFrameDims(min(termW, 60), min(termH, 11))
@@ -1729,9 +1779,36 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW))
 		}
 		lines = append(lines, tui.RenderKeyHints(m.theme, "Enter:create preset  Esc:cancel", innerW))
-		return renderModalBox(clampLines(strings.Join(lines, "\n"), innerW, innerH), boxW, boxH, useBorder, padX, m.theme)
+		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 	}
 	return ""
+}
+
+func windowRangeForCursor(cursor, total, visH int) (start, end int) {
+	if total <= 0 || visH <= 0 {
+		return 0, 0
+	}
+	if total <= visH {
+		return 0, total
+	}
+	if cursor >= visH {
+		start = cursor - visH + 1
+	}
+	start = min(max(start, 0), max(total-visH, 0))
+	end = min(start+visH, total)
+	return start, end
+}
+
+func renderFitModalBox(lines []string, boxW, maxBoxH, innerW, innerH int, useBorder bool, padX int, theme tui.Theme) string {
+	joined := strings.Join(lines, "\n")
+	raw := strings.Split(strings.ReplaceAll(joined, "\r\n", "\n"), "\n")
+	fitH := min(max(len(raw), 1), innerH)
+	borderH := 0
+	if useBorder {
+		borderH = 2
+	}
+	fitBoxH := min(maxBoxH, fitH+borderH)
+	return renderModalBox(clampLines(joined, innerW, fitH), boxW, fitBoxH, useBorder, padX, theme)
 }
 
 func splitCSV(raw string) []string {

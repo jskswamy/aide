@@ -352,8 +352,14 @@ func (m Model) EPERMCapZoneID() string {
 	return m.zonePrefix + "eperm-cap"
 }
 
-// ScopeZoneID returns the bubblezone ID for the clickable scope selector in Tab 1.
+// ScopeZoneID returns the bubblezone ID for the clickable scope selector in the active view.
 func (m Model) ScopeZoneID() string {
+	if m.confirming {
+		return m.zonePrefix + "scope-sel"
+	}
+	if m.tabBar.ActiveIndex() == 1 {
+		return m.rt.ScopeZoneID()
+	}
 	return m.perm.ScopeZoneID()
 }
 
@@ -496,6 +502,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				var cmd tea.Cmd
 				m.ykModal, cmd = m.ykModal.Update(msg, m.applyState.session())
 				return m, cmd
+			}
+			if mc, ok := msg.(tea.MouseClickMsg); ok && !m.applying && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
+				if zone.Get(m.zonePrefix + "scope-sel").InBounds(mc) {
+					m.cycleConfirmScope()
+					return m, nil
+				}
 			}
 			return m, nil
 		}
@@ -743,27 +755,17 @@ func (m *Model) cycleConfirmScope() {
 	if m.draft == nil {
 		return
 	}
-	var next session.Scope
-	switch m.draft.EffectiveScope() {
-	case session.ScopeSession, "":
-		next = session.ScopeProject
-	case session.ScopeProject:
-		next = session.ScopeProfile
-	case session.ScopeProfile:
-		next = session.ScopeSession
-	default:
-		next = session.ScopeSession
-	}
-	if err := m.draft.SetScope(next); err != nil {
-		// Profile scope rejects capability variants; skip to Session so 's' never stalls.
-		_ = m.draft.SetScope(session.ScopeSession)
-		m.confirmErr = err.Error()
+	next, info, skipped := cycleDraftScope(m.draft)
+	m.confirmErr = ""
+	if skipped {
+		m.infoMsg = info
 	} else {
-		m.confirmErr = ""
+		m.infoMsg = "Apply scope set to " + confirmScopeLabel(next)
 	}
 	m.perm.Refresh()
 	m.rt.Refresh()
 	m.diffView.SetLines(m.buildConfirmDiff())
+	m.syncConfirmDiffSize()
 }
 
 func (m Model) canApply() bool {
@@ -1067,10 +1069,17 @@ func (m *Model) syncSubSizes() {
 	m.usage, _ = m.usage.Update(wsMsg)
 	m.sessions, _ = m.sessions.Update(wsMsg)
 
-	diffH := max(innerH-6, 2)
+	m.diffView.Wrap = true
+	m.syncConfirmDiffSize()
+	m.ykModal.SetSize(innerW, max(innerH/2, 6))
+}
+
+func (m *Model) syncConfirmDiffSize() {
+	_, _, innerW, innerH := m.boxGeometry()
+	topLines, bottomLines := m.confirmLinesParts(innerW, innerH)
+	diffH := max(innerH-len(topLines)-len(bottomLines), 1)
 	m.diffView.Wrap = true
 	m.diffView.SetSize(innerW, diffH)
-	m.ykModal.SetSize(innerW, max(innerH/2, 6))
 }
 
 // View renders the centered modal card composited over the dimmed VT backdrop.
@@ -1107,13 +1116,7 @@ func (m Model) View() tea.View {
 	case outerW < 8 || outerH < 4:
 		card = content
 	case outerW >= 48 && outerH >= 6:
-		modalTitle := "aide session"
-		if m.draft != nil {
-			hName := nonEmptyStr(m.draft.EffectiveHarness(), "agent")
-			pName := nonEmptyStr(m.draft.Baseline.Profile, "default")
-			modalTitle = fmt.Sprintf("aide session • %s (%s)", hName, pName)
-		}
-		card = tui.RenderTitledBox(m.theme, modalTitle, content, outerW, innerH, true)
+		card = tui.RenderTitledBox(m.theme, "aide session", content, outerW, innerH, true)
 	default:
 		boxStyle := m.theme.ModalBox.Width(max(outerW, 1)).Height(max(outerH, 1))
 		card = boxStyle.Render(content)
@@ -1175,9 +1178,6 @@ func (m Model) navTabCounts() (permStaged, rtStaged, untrusted int, epermAlert b
 			len(cs.ExtraReadable) + len(cs.ExtraWritable) + len(cs.ExtraDenied) +
 			len(cs.Unguard) + len(cs.Reguard) + len(cs.AllowPorts)
 		if cs.NetworkMode != "" || cs.UnrestrictedNetwork != nil {
-			permStaged++
-		}
-		if cs.Scope != "" && cs.Scope != session.ScopeSession {
 			permStaged++
 		}
 		rtStaged = len(cs.SessionEnv) + len(cs.UnsetSessionEnv) +
@@ -1269,7 +1269,7 @@ func (m Model) renderNavRail(innerW int) []string {
 		if m.theme.NoColor {
 			var plain string
 			if active {
-				plain = "[▸ " + ent.label + badgePlain + "]"
+				plain = "[" + tui.CursorGlyph + ent.label + badgePlain + "]"
 				rendered = m.theme.Title.Render(plain)
 			} else {
 				plain = ent.label + badgePlain
@@ -1283,10 +1283,10 @@ func (m Model) renderNavRail(innerW int) []string {
 
 		var plainW int
 		if active {
-			lead := m.theme.Cursor.Render("▸ ")
-			lbl := m.theme.Title.Underline(true).Render(ent.label)
+			lead := m.theme.Cursor.Render(tui.CursorGlyph)
+			lbl := m.theme.TabActive.Padding(0, 0).Render(ent.label)
 			rendered = lead + lbl + badgePart
-			plainW = lipgloss.Width("▸ " + ent.label + badgePlain)
+			plainW = lipgloss.Width(tui.CursorGlyph + ent.label + badgePlain)
 		} else {
 			rendered = m.theme.Muted.Render(ent.label) + badgePart
 			plainW = lipgloss.Width(ent.label + badgePlain)
@@ -1375,7 +1375,7 @@ func (m Model) renderNavRail(innerW int) []string {
 			flush()
 			prefix := ""
 			if i == activeIdx {
-				prefix = "▸ "
+				prefix = tui.CursorGlyph
 			}
 			raw := prefix + it.entry.label
 			if it.entry.badge != "" {
@@ -1499,7 +1499,7 @@ func (m Model) buildTabLines(innerW, innerH int) []string {
 	return assembleModalLines(topLines, bodyLines, bottomLines, innerH)
 }
 
-func (m Model) buildConfirmLines(innerW, innerH int) []string {
+func (m Model) confirmLinesParts(innerW, innerH int) (topLines, bottomLines []string) {
 	diff := m.buildConfirmDiff()
 	rightBadge := ""
 	if len(diff) > 0 {
@@ -1507,11 +1507,15 @@ func (m Model) buildConfirmLines(innerW, innerH int) []string {
 	}
 	headingLines := strings.Split(renderHeadingBar(m.theme, "Confirm Restart & Apply Changes", rightBadge, "", innerW), "\n")
 
-	var scopeLines []string
-	scopeStr := "Apply scope: " + confirmScopeLabel(m.draft.EffectiveScope())
-	for _, wl := range wrapStringClean(scopeStr, innerW) {
-		scopeLines = append(scopeLines, m.theme.StatusInfo.Render(wl))
+	scope := session.ScopeSession
+	if m.draft != nil {
+		scope = m.draft.EffectiveScope()
 	}
+	scopeZone := ""
+	if zone.DefaultManager != nil && innerW >= 24 && !m.applying {
+		scopeZone = m.zonePrefix + "scope-sel"
+	}
+	scopeLines := splitAllLines([]string{renderScopeBar(m.theme, "Apply scope", scope, scopeZone, innerW)})
 
 	var footerLines []string
 	switch {
@@ -1561,6 +1565,10 @@ func (m Model) buildConfirmLines(innerW, innerH int) []string {
 			Message: m.confirmErr,
 		}.Render(m.theme, innerW)
 		errLines = strings.Split(eb, "\n")
+	} else if !m.applying && m.infoMsg != "" {
+		for _, wl := range wrapStringClean(tui.SanitizeText(m.infoMsg), innerW) {
+			errLines = append(errLines, m.theme.StatusInfo.Render(wl))
+		}
 	}
 
 	var ykLines []string
@@ -1571,17 +1579,17 @@ func (m Model) buildConfirmLines(innerW, innerH int) []string {
 		ykLines = append(ykLines, m.ykModal.ViewLines(innerW, max(innerH/2, 4))...)
 	}
 
-	topLines := make([]string, 0, len(headingLines)+len(scopeLines)+len(warnLines)+2)
+	topLines = make([]string, 0, len(headingLines)+len(scopeLines)+len(warnLines)+2)
 	topLines = append(topLines, headingLines...)
 	topLines = append(topLines, scopeLines...)
 	if innerH >= 12 {
-		topLines = append(topLines, strings.Split(renderSubheadingBar(m.theme, "Staged Changes", "", innerW), "\n")...)
+		topLines = append(topLines, "") // replaced with Staged Changes subheading + scroll indicator
 	} else if innerH >= 10 {
 		topLines = append(topLines, tui.RenderDivider(m.theme, innerW))
 	}
 	topLines = append(topLines, warnLines...)
 
-	bottomLines := make([]string, 0, len(cmdLines)+len(errLines)+len(ykLines)+len(footerLines)+1)
+	bottomLines = make([]string, 0, len(cmdLines)+len(errLines)+len(ykLines)+len(footerLines)+1)
 	bottomLines = append(bottomLines, cmdLines...)
 	bottomLines = append(bottomLines, errLines...)
 	bottomLines = append(bottomLines, ykLines...)
@@ -1589,14 +1597,33 @@ func (m Model) buildConfirmLines(innerW, innerH int) []string {
 		bottomLines = append(bottomLines, tui.RenderDivider(m.theme, innerW))
 	}
 	bottomLines = append(bottomLines, footerLines...)
+	return topLines, bottomLines
+}
 
+func (m Model) buildConfirmLines(innerW, innerH int) []string {
+	topLines, bottomLines := m.confirmLinesParts(innerW, innerH)
 	diffH := max(innerH-len(topLines)-len(bottomLines), 0)
 	var diffLines []string
+	scrollInd := ""
 	if diffH > 0 {
 		dv := m.diffView
 		dv.Wrap = true
 		dv.SetSize(innerW, diffH)
+		scrollInd = dv.ScrollIndicator()
 		diffLines = strings.Split(dv.View(), "\n")
+	}
+	if innerH >= 12 {
+		if scrollInd != "" && 2+lipgloss.Width("Staged Changes")+2+lipgloss.Width(scrollInd) > innerW {
+			scrollInd = ""
+		}
+		subLines := splitAllLines([]string{renderSubheadingBar(m.theme, "Staged Changes", scrollInd, innerW)})
+		for i, l := range topLines {
+			if l == "" {
+				rest := append([]string(nil), topLines[i+1:]...)
+				topLines = append(append(topLines[:i], subLines...), rest...)
+				break
+			}
+		}
 	}
 
 	return assembleModalLines(topLines, diffLines, bottomLines, innerH)

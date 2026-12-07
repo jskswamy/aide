@@ -3,7 +3,9 @@ package modal_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +136,9 @@ func TestSpotlightQuickMenu_HeadingRailSubheadingsAndColors(t *testing.T) {
 			t.Fatalf("%dx%d Tab 2 missing SubheadingBar:\n%s", sz[0], sz[1], vRt)
 		}
 		tm, _ = tm.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+		// Move cursor to gw-long (default -> none -> gw-long) so detail box renders longURL.
+		tm, _ = tm.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+		tm, _ = tm.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 		vGW := stripModalANSI(mustModel(t, tm).View().Content)
 		for _, want := range []string{"Gateways", "/v1/", "anthropic/messages"} {
 			if !strings.Contains(vGW, want) {
@@ -160,19 +165,15 @@ func TestSpotlightQuickMenu_HeadingRailSubheadingsAndColors(t *testing.T) {
 		if strings.Contains(vDiag, "...") {
 			t.Fatalf("%dx%d Tab 3 Diagnostics unexpectedly truncated with '...':\n%s", sz[0], sz[1], vDiag)
 		}
-		if sz[0] < 100 {
-			// On 80x24 with EPERM banner, scrolling reveals remaining wrapped env/SOPS lines.
-			if !strings.Contains(vDiag, "↓ ") {
-				t.Fatalf("80x24 Tab 3 Diagnostics missing downward scroll indicator:\n%s", vDiag)
-			}
+		if sz[0] < 100 && strings.Contains(vDiag, "↓ ") {
 			for range 4 {
 				tm, _ = tm.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 			}
 			vDiag = stripModalANSI(mustModel(t, tm).View().Content)
 		}
-		for _, want := range []string{"TRACE_COLLECTOR_ENDPOINT_SECONDARY", "STAGING_LEDGER_SERVICE_BUCKET"} {
+		for _, want := range []string{"TRACE_COLLECTOR_ENDPOINT_SECONDARY", "STAGING_LEDGER_SERVICE_BUCKET", "STAGING_GATEWAY_TOKEN"} {
 			if !strings.Contains(vDiag, want) {
-				t.Fatalf("%dx%d Tab 3 Diagnostics (scrolled) missing %q:\n%s", sz[0], sz[1], want, vDiag)
+				t.Fatalf("%dx%d Tab 3 Diagnostics missing %q:\n%s", sz[0], sz[1], want, vDiag)
 			}
 		}
 
@@ -221,7 +222,7 @@ func TestSpotlightQuickMenu_NoColorAndNarrowWrapping(t *testing.T) {
 		"aide · work (codex)",
 		"[O] Full Settings",
 		"[▸ 1 Tools & Folders !1]",
-		"Recent Sandbox Denials",
+		"Sandbox Permission Denied",
 		"Also denied:",
 		"very-long-second-denial-folder/data.json",
 	} {
@@ -377,6 +378,28 @@ func TestSpotlightQuickMenu_VerticalScrollIndicatorWhenClipped(t *testing.T) {
 	}
 }
 
+func executeOneBatch(t *testing.T, m *modal.Model, cmd tea.Cmd) {
+	t.Helper()
+	if cmd == nil {
+		return
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, sub := range batch {
+			if sub != nil {
+				executeOneBatch(t, m, sub)
+			}
+		}
+		return
+	}
+	if msg == nil {
+		return
+	}
+	var tm tea.Model = *m
+	next, _ := tm.Update(msg)
+	*m = mustModel(t, next)
+}
+
 func executeBatch(t *testing.T, m *modal.Model, msg tea.Msg) {
 	t.Helper()
 	if batch, ok := msg.(tea.BatchMsg); ok {
@@ -395,5 +418,417 @@ func executeBatch(t *testing.T, m *modal.Model, msg tea.Msg) {
 	*m = mustModel(t, next)
 	if follow != nil {
 		executeBatch(t, m, follow())
+	}
+}
+
+var spotlightSolidBGANSIRegex = regexp.MustCompile(`\x1b\[[0-9;]*(?:4[0-7]|10[0-7]|48;[0-9;]+)m`)
+
+func assertModalVisualInvariants(t *testing.T, label, raw string, expectNoColor bool) {
+	t.Helper()
+	assertBalancedANSI(t, label, raw)
+	assertBalancedZoneMarkers(t, label, raw)
+	if m := spotlightSolidBGANSIRegex.FindString(raw); m != "" {
+		t.Fatalf("%s leaked solid ANSI background fill %q:\n%s", label, m, stripModalANSI(raw))
+	}
+	if expectNoColor && modalSGRColorRE.MatchString(raw) {
+		t.Fatalf("%s leaked ANSI color escape under NO_COLOR=1:\n%s", label, raw)
+	}
+	plain := stripModalANSI(raw)
+	for i, line := range strings.Split(plain, "\n") {
+		if strings.Contains(line, "│ ╭") || strings.Contains(line, "│╰") || strings.Contains(line, "╭─ ⚠") {
+			t.Fatalf("%s rendered nested rounded box on line %d: %q\n%s", label, i, line, plain)
+		}
+	}
+}
+
+func findDividerRowIndex(plain string) int {
+	longRule := strings.Repeat("─", 20)
+	for i, line := range strings.Split(plain, "\n") {
+		trim := strings.TrimSpace(line)
+		// Strip outer modal box border chars when present.
+		trim = strings.TrimPrefix(trim, "│")
+		trim = strings.TrimSuffix(trim, "│")
+		trim = strings.TrimSpace(trim)
+		if trim != "" && strings.HasPrefix(trim, longRule) && strings.Trim(trim, "─") == "" {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestSpotlight3WidthVisualAndScopeInvariants(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	waitZone := func(id string) *zone.ZoneInfo {
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if z := zone.Get(id); !z.IsZero() {
+				return z
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for zone %q", id)
+		return nil
+	}
+
+	buildReq := func(cols, rows int, home, yamlPath string, withEPERM bool) modal.Request {
+		req := testModalRequest(home)
+		req.Cols = cols
+		req.Rows = rows
+		if !withEPERM {
+			req.PlainBackdrop = "normal output\nready\n"
+		}
+		req.CapabilityRegistry = map[string]capability.Capability{
+			"aws":         capability.Builtins()["aws"],
+			"beads":       capability.Builtins()["beads"],
+			"docker":      capability.Builtins()["docker"],
+			"python":      capability.Builtins()["python"],
+			"custom-long": {Name: "custom-long", Description: "Extended custom tool reaching multiple directories for sandbox inspection testing across modal sizes.", Readable: []string{filepath.Join(home, "alpha-readable-dir")}},
+		}
+		req.Deps.Inspect.Effective.AllowPorts = []int{443, 8443}
+		req.Deps.Inspect.Effective.TrustFiles = []sessionctl.TrustSummary{
+			{Path: filepath.Join(home, ".aide.yaml"), Status: "trusted"},
+			{Path: filepath.Join(home, "denied", ".aide.yaml"), Status: "denied"},
+			{Path: yamlPath, Status: "untrusted"},
+		}
+		yamlBytes := []byte("capabilities:\n  - aws\nsandbox:\n  network:\n    mode: outbound\n")
+		req.Deps.Runtime = modal.RuntimeDeps{
+			ListTrustReviews: func(_ context.Context) ([]modal.TrustFileReview, error) {
+				return []modal.TrustFileReview{
+					{Path: filepath.Join(home, ".aide.yaml"), Status: "trusted", Summary: "Requests: capabilities"},
+					{Path: filepath.Join(home, "denied", ".aide.yaml"), Status: "denied", Summary: "Requests: sandbox"},
+					{Path: yamlPath, Status: "untrusted", Summary: "Requests: capabilities, sandbox", RawBytes: yamlBytes},
+				}, nil
+			},
+			ListSecretStores: func() ([]string, error) { return []string{"work"}, nil },
+			ListSecretKeys:   func(_ string) ([]string, error) { return []string{"api_key"}, nil },
+		}
+		req.Deps.Usage = modal.UsageDeps{
+			Now: func() time.Time { return now },
+			LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+				return sampleModalCacheResult(scope, now, usage.Report{
+					TotalCostUSD:    4.56,
+					TotalTokens:     12000,
+					ByAgentIncluded: true,
+					Agents: []usage.AgentEntry{
+						{Agent: "claude", Days: 1, TotalCostUSD: 4.56, TotalTokens: 12000},
+					},
+					Sessions: []usage.Session{
+						{SessionID: "s1", Agent: "claude", Project: filepath.Join(home, "proj"), TotalCostUSD: 4.56, TotalTokens: 12000, LastActivity: "2026-12-03T10:00:00Z"},
+					},
+				})
+			},
+		}
+		req.Deps.Sessions.SelfPID = 4242
+		req.Deps.Sessions.Discover = func(_ string) ([]sessionctl.Meta, error) {
+			return []sessionctl.Meta{{
+				SchemaVersion: 1,
+				PID:           4242,
+				Harness:       "claude",
+				Profile:       "default",
+				CWD:           filepath.Join(home, "proj"),
+			}}, nil
+		}
+		return req
+	}
+
+	modes := []struct {
+		name    string
+		noColor string
+	}{
+		{name: "Color", noColor: ""},
+		{name: "NO_COLOR", noColor: "1"},
+	}
+	sizes := [][2]int{{80, 24}, {120, 34}, {180, 45}}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Setenv("NO_COLOR", mode.noColor)
+			if mode.noColor == "" {
+				t.Setenv("TERM", "xterm-256color")
+			}
+			expectNoColor := mode.noColor != ""
+
+			for _, sz := range sizes {
+				w, h := sz[0], sz[1]
+				t.Run(fmt.Sprintf("%dx%d", w, h), func(t *testing.T) {
+					home := t.TempDir()
+					projDir := filepath.Join(home, "proj")
+					if err := os.MkdirAll(projDir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					yamlPath := filepath.Join(projDir, ".aide.yaml")
+					if err := os.WriteFile(yamlPath, []byte("capabilities:\n  - aws\nsandbox:\n  network:\n    mode: outbound\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+
+					// 1. EPERM banner: zero nested rounded boxes, visible Scope (s):, zero Nav Rail desync.
+					req := buildReq(w, h, home, yamlPath, true)
+					m := modal.NewModel(req)
+					executeOneBatch(t, &m, m.Init())
+					rawTab1 := m.View().Content
+					assertModalVisualInvariants(t, "Tab1-EPERM", rawTab1, expectNoColor)
+					plainTab1 := stripModalANSI(rawTab1)
+					if !strings.Contains(plainTab1, "Scope (s): [this session only] · .aide.yaml · profile") {
+						t.Fatalf("Tab 1 missing explicit Scope (s): bar:\n%s", plainTab1)
+					}
+					if !strings.Contains(plainTab1, "s:scope") {
+						t.Fatalf("Tab 1 Caps footer missing s:scope:\n%s", plainTab1)
+					}
+
+					// Cycle scope via 's' without any other staged changes -> zero Nav Rail ●1 desync!
+					var tm tea.Model = m
+					tm, _ = tm.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+					mAfterScope := mustModel(t, tm)
+					if mAfterScope.Draft().EffectiveScope() != session.ScopeProject {
+						t.Fatalf("Tab 1 's' scope = %q, want project", mAfterScope.Draft().EffectiveScope())
+					}
+					plainAfterScope := stripModalANSI(mAfterScope.View().Content)
+					if !strings.Contains(plainAfterScope, "[.aide.yaml]") || !strings.Contains(plainAfterScope, "0 staged") {
+						t.Fatalf("Tab 1 scope cycle missing [.aide.yaml] or 0 staged:\n%s", plainAfterScope)
+					}
+					if strings.Contains(plainAfterScope, "●1") || strings.Contains(plainAfterScope, "*1") {
+						t.Fatalf("Nav Rail desynced: showed staged dot when only Scope changed:\n%s", plainAfterScope)
+					}
+
+					// Verify Caps divider Y-position stays stable across j/k cursor moves.
+					baseDivY := findDividerRowIndex(plainAfterScope)
+					if baseDivY < 0 {
+						t.Fatalf("expected Caps detail divider:\n%s", plainAfterScope)
+					}
+					for step := range 4 {
+						tm, _ = tm.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+						rawMoved := mustModel(t, tm).View().Content
+						assertModalVisualInvariants(t, fmt.Sprintf("Tab1-Caps-j%d", step), rawMoved, expectNoColor)
+						if gotY := findDividerRowIndex(stripModalANSI(rawMoved)); gotY != baseDivY {
+							t.Fatalf("Caps divider jittered at step %d: Y=%d != %d\n%s", step, gotY, baseDivY, stripModalANSI(rawMoved))
+						}
+					}
+
+					// Check Tab 1 Network with active EPERM banner: ports 443 and 8443 remain visible even at 80x24.
+					tmNet := tm
+					tmNet, _ = tmNet.Update(tea.KeyPressMsg{Code: '[', Text: "["}) // Caps -> Network
+					rawNet := mustModel(t, tmNet).View().Content
+					assertModalVisualInvariants(t, "Tab1-Network", rawNet, expectNoColor)
+					plainNet := stripModalANSI(rawNet)
+					for _, want := range []string{"Allowed Outbound Ports", "443", "8443", "s:scope"} {
+						if !strings.Contains(plainNet, want) {
+							t.Fatalf("Tab 1 Network missing %q:\n%s", want, plainNet)
+						}
+					}
+					// '3' inside Network must switch to Tab 3 (not hijacked by dead network key).
+					tmTab3Check, _ := tmNet.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+					if mustModel(t, tmTab3Check).ActiveTabIndex() != 2 {
+						t.Fatalf("pressing '3' in Network did not switch to Tab 3 (got %d)", mustModel(t, tmTab3Check).ActiveTabIndex())
+					}
+
+					// 2. Switch to Tab 2: shares Scope (.aide.yaml), 's' cycles to profile, does NOT open SOPS ref.
+					tm, _ = tm.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+					rawTab2 := mustModel(t, tm).View().Content
+					assertModalVisualInvariants(t, "Tab2-Overview", rawTab2, expectNoColor)
+					plainTab2 := stripModalANSI(rawTab2)
+					if !strings.Contains(plainTab2, "Scope (s): this session only · [.aide.yaml] · profile") || !strings.Contains(plainTab2, "s:scope") {
+						t.Fatalf("Tab 2 Overview missing shared Scope bar or s:scope hint:\n%s", plainTab2)
+					}
+					tm, _ = tm.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+					mTab2Prof := mustModel(t, tm)
+					if mTab2Prof.Draft().EffectiveScope() != session.ScopeProfile {
+						t.Fatalf("Tab 2 's' scope = %q, want profile", mTab2Prof.Draft().EffectiveScope())
+					}
+					if strings.Contains(stripModalANSI(mTab2Prof.View().Content), "SOPS ref:") {
+						t.Fatalf("Tab 2 's' still hijacked by SOPS ref input")
+					}
+					// Click ScopeZoneID on Tab 2 -> cycles profile -> session.
+					zScope := waitZone(mTab2Prof.ScopeZoneID())
+					tm, _ = tm.Update(tea.MouseClickMsg{X: zScope.StartX + 1, Y: zScope.StartY, Button: tea.MouseLeft})
+					if got := mustModel(t, tm).Draft().EffectiveScope(); got != session.ScopeSession {
+						t.Fatalf("clicking Tab 2 Scope bar got %q, want session", got)
+					}
+
+					// Tab 2 Env/SOPS: 'k' opens SOPS ref prompt.
+					tmEnv := tm
+					tmEnv, _ = tmEnv.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
+					if !strings.Contains(stripModalANSI(mustModel(t, tmEnv).View().Content), "k:SOPS ref") {
+						t.Fatalf("Env/SOPS footer missing k:SOPS ref:\n%s", stripModalANSI(mustModel(t, tmEnv).View().Content))
+					}
+					tmEnv, _ = tmEnv.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+					envCapturing := mustModel(t, tmEnv).View().Content
+					assertModalVisualInvariants(t, "Tab2-Env-SOPSInput", envCapturing, expectNoColor)
+					if !strings.Contains(stripModalANSI(envCapturing), "SOPS ref:") {
+						t.Fatalf("pressing 'k' in Env/SOPS did not open SOPS ref input:\n%s", stripModalANSI(envCapturing))
+					}
+
+					// Tab 2 Harness: [● Transfer] vs [○ Fresh] styled individually in Color mode.
+					tmHarn := tm
+					tmHarn, _ = tmHarn.Update(tea.KeyPressMsg{Code: 'H', Text: "H"})
+					tmHarn, _ = tmHarn.Update(tea.KeyPressMsg{Code: 'j', Text: "j"}) // codex
+					tmHarn, _ = tmHarn.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+					rawHarn := mustModel(t, tmHarn).View().Content
+					assertModalVisualInvariants(t, "Tab2-Harness", rawHarn, expectNoColor)
+					if !expectNoColor {
+						if !strings.Contains(rawHarn, "\x1b[1;38;5;2m[● Transfer]\x1b[m") && !strings.Contains(rawHarn, "\x1b[1;32m[● Transfer]\x1b[m") {
+							t.Fatalf("expected active [● Transfer] green ANSI span:\n%q", rawHarn)
+						}
+						if !strings.Contains(rawHarn, "\x1b[38;5;8m[○ Fresh]\x1b[m") && !strings.Contains(rawHarn, "\x1b[90m[○ Fresh]\x1b[m") {
+							t.Fatalf("expected inactive [○ Fresh] muted ANSI span (not solid green):\n%q", rawHarn)
+						}
+						tmHarn, _ = tmHarn.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+						rawHarnFresh := mustModel(t, tmHarn).View().Content
+						if !strings.Contains(rawHarnFresh, "\x1b[1;38;5;3m[● Fresh]\x1b[m") && !strings.Contains(rawHarnFresh, "\x1b[1;33m[● Fresh]\x1b[m") {
+							t.Fatalf("expected active [● Fresh] yellow ANSI span:\n%q", rawHarnFresh)
+						}
+					}
+
+					// Tab 2 Trust: YAML indentation preserved, [DENIED] red in color mode, [UNTRUSTED] visible at 80x24.
+					tmTrust := tm
+					tmTrust, _ = tmTrust.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+					rawTrust := mustModel(t, tmTrust).View().Content
+					assertModalVisualInvariants(t, "Tab2-Trust", rawTrust, expectNoColor)
+					plainTrust := stripModalANSI(rawTrust)
+					if !strings.Contains(plainTrust, ".aide.yaml") || !strings.Contains(plainTrust, "[UNTRUSTED]") {
+						t.Fatalf("Tab 2 Trust missing visible .aide.yaml [UNTRUSTED] entry:\n%s", plainTrust)
+					}
+					if !expectNoColor {
+						if !strings.Contains(rawTrust, "\x1b[1;38;5;1m[DENIED]\x1b[m") && !strings.Contains(rawTrust, "\x1b[1;31m[DENIED]\x1b[m") {
+							t.Fatalf("expected [DENIED] rendered in red StatusErr:\n%q", rawTrust)
+						}
+					}
+					// Move to untrusted item (3rd row) -> verify preserved nested YAML indent (scrolls with pgdn at 80x24 if card has 1 content line).
+					tmTrust, _ = tmTrust.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+					tmTrust, _ = tmTrust.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+					plainTrustCard := stripModalANSI(mustModel(t, tmTrust).View().Content)
+					if !strings.Contains(plainTrustCard, "File contents:") || !strings.Contains(plainTrustCard, "Approve & Trust") {
+						t.Fatalf("Trust card missing File contents: or Approve action:\n%s", plainTrustCard)
+					}
+					if h <= 24 {
+						for range 4 {
+							tmTrust, _ = tmTrust.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+							plainTrustCard += "\n" + stripModalANSI(mustModel(t, tmTrust).View().Content)
+						}
+					}
+					for _, wantYAML := range []string{"    - aws", "      mode: outbound"} {
+						if !strings.Contains(plainTrustCard, wantYAML) {
+							t.Fatalf("Trust File contents lost YAML indentation %q:\n%s", wantYAML, plainTrustCard)
+						}
+					}
+
+					// 3. Tab 3 Usage: HideHeader=true avoids duplicate "Usage & Spend"; By Agent data visible at 80x24 without EPERM and scrollable with EPERM.
+					tmTab3, cmd3 := tm.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+					m3 := mustModel(t, tmTab3)
+					executeOneBatch(t, &m3, cmd3)
+					rawTab3 := m3.View().Content
+					assertModalVisualInvariants(t, "Tab3-Usage-EPERM", rawTab3, expectNoColor)
+					plainTab3 := stripModalANSI(rawTab3)
+					if strings.Contains(plainTab3, "Usage & Spend") {
+						t.Fatalf("Tab 3 embedded Usage unexpectedly rendered duplicate Usage & Spend header:\n%s", plainTab3)
+					}
+					if !strings.Contains(plainTab3, "By Agent") {
+						t.Fatalf("Tab 3 Usage missing By Agent heading:\n%s", plainTab3)
+					}
+					if h <= 24 && !strings.Contains(plainTab3, "claude") {
+						tmTab3Scroll, _ := m3.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+						plainTab3 = stripModalANSI(mustModel(t, tmTab3Scroll).View().Content)
+					}
+					if !strings.Contains(plainTab3, "claude") {
+						t.Fatalf("Tab 3 Usage missing By Agent claude data row:\n%s", plainTab3)
+					}
+
+					// Clean backdrop (no EPERM) shows By Agent + claude immediately at 80x24/120x34/180x45.
+					m3CleanReq := buildReq(w, h, home, yamlPath, false)
+					m3CleanReq.InitialTab = "usage"
+					m3Clean := modal.NewModel(m3CleanReq)
+					executeOneBatch(t, &m3Clean, m3Clean.Init())
+					rawTab3Clean := m3Clean.View().Content
+					assertModalVisualInvariants(t, "Tab3-Usage-Clean", rawTab3Clean, expectNoColor)
+					plainTab3Clean := stripModalANSI(rawTab3Clean)
+					if strings.Contains(plainTab3Clean, "Usage & Spend") || !strings.Contains(plainTab3Clean, "By Agent") || !strings.Contains(plainTab3Clean, "claude") {
+						t.Fatalf("Tab 3 clean Usage unexpected header or missing By Agent data:\n%s", plainTab3Clean)
+					}
+
+					// 4. Tab 4 Sessions: multi-part styling when staged + pgup/pgdn in footer.
+					m4Req := buildReq(w, h, home, yamlPath, false)
+					m4Req.InitialTab = "sessions"
+					m4Req.Staged = &session.ChangeSet{WithCaps: []string{"aws"}}
+					m4 := modal.NewModel(m4Req)
+					executeOneBatch(t, &m4, m4.Init())
+					rawTab4 := m4.View().Content
+					assertModalVisualInvariants(t, "Tab4-Sessions", rawTab4, expectNoColor)
+					plainTab4 := stripModalANSI(rawTab4)
+					if !strings.Contains(plainTab4, "pgup/pgdn:page") {
+						t.Fatalf("Tab 4 footer missing pgup/pgdn:page:\n%s", plainTab4)
+					}
+					if !expectNoColor {
+						if !strings.Contains(rawTab4, "\x1b[1mPID 4242\x1b[m") || !strings.Contains(rawTab4, "\x1b[1;38;5;2m (this)\x1b[m") {
+							t.Fatalf("Tab 4 staged self row lost multi-part styling:\n%q", rawTab4)
+						}
+					}
+
+					// 5. Confirm Restart: Apply scope (s):, soft variant skip, home tilde collapse, overflowing scroll badge.
+					confReq := buildReq(w, h, home, yamlPath, false)
+					confReq.Staged = &session.ChangeSet{
+						Variants: map[string][]string{"python": {"uv"}},
+						ExtraReadable: []string{
+							filepath.Join(home, "dir-01"), filepath.Join(home, "dir-02"), filepath.Join(home, "dir-03"),
+							filepath.Join(home, "dir-04"), filepath.Join(home, "dir-05"), filepath.Join(home, "dir-06"),
+							filepath.Join(home, "dir-07"), filepath.Join(home, "dir-08"), filepath.Join(home, "dir-09"),
+							filepath.Join(home, "dir-10"), filepath.Join(home, "dir-11"), filepath.Join(home, "dir-12"),
+							filepath.Join(home, "dir-13"), filepath.Join(home, "dir-14"), filepath.Join(home, "dir-15"),
+							filepath.Join(home, "dir-16"),
+						},
+					}
+					mConf := modal.NewModel(confReq)
+					var tc tea.Model = mConf
+					tc, _ = tc.Update(tea.KeyPressMsg{Code: 'A', Text: "A"})
+					rawConf := mustModel(t, tc).View().Content
+					assertModalVisualInvariants(t, "Confirm", rawConf, expectNoColor)
+					plainConf := stripModalANSI(rawConf)
+					if !strings.Contains(plainConf, "Apply scope (s): [this session only] · .aide.yaml · profile") {
+						t.Fatalf("Confirm missing Apply scope (s): bar:\n%s", plainConf)
+					}
+					if !strings.Contains(plainConf, "~/dir-01") || strings.Contains(plainConf, filepath.Join(home, "dir-01")) {
+						t.Fatalf("Confirm diff did not collapse home prefix:\n%s", plainConf)
+					}
+					if h <= 24 && !strings.Contains(plainConf, "Staged Changes") {
+						t.Fatalf("Confirm missing Staged Changes heading:\n%s", plainConf)
+					}
+					if h <= 24 {
+						if !strings.Contains(plainConf, "↓ 1-") {
+							t.Fatalf("Confirm overflowing diff at %dx%d missing scroll badge:\n%s", w, h, plainConf)
+						}
+					}
+					// 's' -> project, then 's' -> skips profile softly with infoMsg (NOT red error banner).
+					tc, _ = tc.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+					if got := mustModel(t, tc).Draft().EffectiveScope(); got != session.ScopeProject {
+						t.Fatalf("Confirm 1st 's' got %q, want project", got)
+					}
+					tc, _ = tc.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+					mSkip := mustModel(t, tc)
+					if mSkip.Draft().EffectiveScope() != session.ScopeSession {
+						t.Fatalf("Confirm 2nd 's' with variants got %q, want skipped to session", mSkip.Draft().EffectiveScope())
+					}
+					plainSkip := stripModalANSI(mSkip.View().Content)
+					if !strings.Contains(plainSkip, "Skipped profile scope (capability variants staged)") || strings.Contains(plainSkip, "! profile scope does not support") {
+						t.Fatalf("expected soft info message (not red error banner) on variant skip:\n%s", plainSkip)
+					}
+
+					// 6. Tab 2 Overview divider Y-position stays stable across j/k cursor moves (clean backdrop).
+					mOv := modal.NewModel(buildReq(w, h, home, yamlPath, false))
+					var tov tea.Model = mOv
+					tov, _ = tov.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+					ovDiv0 := findDividerRowIndex(stripModalANSI(mustModel(t, tov).View().Content))
+					if ovDiv0 < 0 {
+						t.Fatalf("expected Overview detail divider at %dx%d:\n%s", w, h, stripModalANSI(mustModel(t, tov).View().Content))
+					}
+					for step := 1; step <= 4; step++ {
+						tov, _ = tov.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+						rawOv := mustModel(t, tov).View().Content
+						assertModalVisualInvariants(t, fmt.Sprintf("Tab2-Overview-j%d", step), rawOv, expectNoColor)
+						if gotY := findDividerRowIndex(stripModalANSI(rawOv)); gotY != ovDiv0 {
+							t.Fatalf("Overview divider jittered at row %d: Y=%d != %d\n%s", step, gotY, ovDiv0, stripModalANSI(rawOv))
+						}
+					}
+				})
+			}
+		})
 	}
 }

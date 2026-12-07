@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -162,6 +163,17 @@ func setupHeavyLayoutTestConfig(t *testing.T) (home, configDir string, deps dash
 							Period:       now.Format("2006-01-02"),
 							TotalCostUSD: 205.90,
 							TotalTokens:  12_500_000,
+							InputTokens:  2_000_000,
+							CacheCreate:  500_000,
+							CacheRead:    10_000_000,
+							Models:       []string{"claude-opus-4-6"},
+						},
+					},
+					Weeks: []usage.PeriodEntry{
+						{
+							Period:       now.Format("2006-01-02"),
+							TotalCostUSD: 205.90,
+							TotalTokens:  12_500_000,
 							Models:       []string{"claude-opus-4-6"},
 						},
 					},
@@ -170,6 +182,28 @@ func setupHeavyLayoutTestConfig(t *testing.T) (home, configDir string, deps dash
 					},
 					Models: []usage.ModelEntry{
 						{Model: "claude-opus-4-6", Days: 1, TotalCostUSD: 205.90, TotalTokens: 12_500_000},
+					},
+					Sessions: []usage.Session{
+						{
+							SessionID:    "sess-layout-01",
+							Agent:        "claude",
+							Project:      filepath.Join(home, "source", "github.com", "jskswamy", "aide"),
+							Title:        "Migrate dashboard to design system",
+							LastActivity: now.Format(time.RFC3339),
+							TotalCostUSD: 150.40,
+							TotalTokens:  9_000_000,
+							Models:       []string{"claude-opus-4-6"},
+						},
+						{
+							SessionID:    "sess-layout-02",
+							Agent:        "codex",
+							Project:      filepath.Join(home, "source", "github.com", "jskswamy", "capacities-sync-workspace"),
+							Title:        "Review sandbox rules",
+							LastActivity: now.Add(-1 * time.Hour).Format(time.RFC3339),
+							TotalCostUSD: 55.50,
+							TotalTokens:  3_500_000,
+							Models:       []string{"gpt-5.4"},
+						},
 					},
 				},
 			},
@@ -407,7 +441,7 @@ func TestSPAZeroTruncationAndWrappingAt80x24And110x34(t *testing.T) {
 		accPlain := stripDashboardANSI(mAcc.View().Content)
 		for _, want := range []string{
 			"Access & Isolation › default",
-			"[Folders: blocked unless allowed]",
+			"Folders: blocked unless allowed",
 			"[Environment: Normal vars passed (secrets hidden) (e)]",
 			"capacities-sync-workspace",
 			"Esc:sidebar",
@@ -484,7 +518,7 @@ func TestSPAVerticalScrollingAndIndicators(t *testing.T) {
 	cur = runModelCmd(t, cur, cur.Init())
 
 	initial := stripDashboardANSI(cur.View().Content)
-	if !strings.Contains(initial, "scroll ") {
+	if !strings.Contains(initial, "↓ ") {
 		t.Fatalf("expected scroll indicator when Access rules exceed 80x24 height:\n%s", initial)
 	}
 	if strings.Contains(initial, "INTERNAL_RELEASE_SIGNING_TOKEN") {
@@ -524,12 +558,258 @@ func TestSPAVerticalScrollingAndIndicators(t *testing.T) {
 	})
 	ovr = runModelCmd(t, ovr, ovr.Init())
 	ovrInit := stripDashboardANSI(ovr.View().Content)
-	if !strings.Contains(ovrInit, "scroll ") {
+	if !strings.Contains(ovrInit, "↓ ") {
 		t.Fatalf("expected scroll indicator on heavy Overview at 80x24:\n%s", ovrInit)
 	}
 	ovr = pressKey(t, ovr, tea.KeyPressMsg{Code: tea.KeyPgDown})
 	ovrDown := stripDashboardANSI(ovr.View().Content)
 	if !strings.Contains(ovrDown, "Quick Actions") {
 		t.Fatalf("expected Quick Actions revealed after PgDn on Overview at 80x24:\n%s", ovrDown)
+	}
+}
+
+func assertVisualInvariantsForView(t *testing.T, label string, m dashboard.Model, cols, rows int, noColor bool) {
+	t.Helper()
+	rawFull := m.View().Content
+	plainFull := stripDashboardANSI(rawFull)
+	rawCanvas := dashboard.RenderOnlyActiveCanvasForTest(m)
+	plainCanvas := stripDashboardANSI(rawCanvas)
+
+	if noColor {
+		if sgrColorRE.MatchString(rawFull) {
+			t.Fatalf("%s: NO_COLOR=1 emitted SGR color codes:\n%q", label, rawFull)
+		}
+	} else {
+		if strings.Contains(rawFull, "\x1b[48;5;4m") || strings.Contains(rawFull, "\x1b[48;5;0m") ||
+			strings.Contains(rawFull, "48;5;4") || strings.Contains(rawFull, "48;5;0") {
+			t.Fatalf("%s: emitted forbidden solid ANSI background fill:\n%q", label, rawFull)
+		}
+	}
+
+	fullLines := strings.Split(plainFull, "\n")
+	if len(fullLines) > rows {
+		t.Fatalf("%s: height %d > max rows %d", label, len(fullLines), rows)
+	}
+	for i, line := range fullLines {
+		if w := lipgloss.Width(line); w > cols {
+			t.Fatalf("%s: line %d width %d > cols %d: %q", label, i, w, cols, line)
+		}
+		if strings.Contains(line, "│ ╭─") || strings.Contains(line, "│╭─") {
+			t.Fatalf("%s: detected nested rounded border at line %d: %q", label, i, line)
+		}
+	}
+
+	// Inside the canvas interior, zero rounded borders may exist, and at most one
+	// cursor glyph ("▸ ") may be visible.
+	canvasLines := strings.Split(plainCanvas, "\n")
+	cursorCount := 0
+	for i, line := range canvasLines {
+		if strings.Contains(line, "╭─") || strings.Contains(line, "╰─") {
+			t.Fatalf("%s: canvas interior contains nested rounded border at line %d: %q\n%s", label, i, line, plainCanvas)
+		}
+		if strings.Contains(line, "▸ ") {
+			cursorCount++
+		}
+		if strings.Contains(line, "LAST ACT...") {
+			t.Fatalf("%s: truncated Sessions column header %q", label, line)
+		}
+		// Check headings (before rule) and subheadings (▎ ...) never truncate with '...'.
+		if i == 0 || strings.HasPrefix(line, "▎ ") {
+			if strings.Contains(line, "...") {
+				t.Fatalf("%s: truncated heading/subheading line %d: %q", label, i, line)
+			}
+		}
+	}
+	if cursorCount > 1 {
+		t.Fatalf("%s: dual/multiple cursors (%d) inside canvas:\n%s", label, cursorCount, plainCanvas)
+	}
+}
+
+func findSubstrLineIndex(lines []string, substr string, startAt int) int {
+	for i := startAt; i < len(lines); i++ {
+		if strings.Contains(lines[i], substr) {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestSPAVisualInvariantsAcrossThreeWidths(t *testing.T) {
+	home, configDir, deps := setupHeavyLayoutTestConfig(t)
+	widths := [][2]int{{80, 24}, {120, 34}, {180, 45}}
+
+	for _, noColor := range []bool{false, true} {
+		if noColor {
+			t.Setenv("NO_COLOR", "1")
+			t.Setenv("COLORTERM", "")
+		} else {
+			t.Setenv("NO_COLOR", "")
+			t.Setenv("COLORTERM", "truecolor")
+			t.Setenv("TERM", "xterm-256color")
+		}
+
+		for _, sz := range widths {
+			modeLbl := "color"
+			if noColor {
+				modeLbl = "nocolor"
+			}
+
+			// Check all 9 initial routes.
+			for _, route := range dashboard.AllRoutes() {
+				var cur tea.Model = dashboard.NewModel(dashboard.Config{
+					ConfigDir:    configDir,
+					CWD:          home,
+					HomeDir:      home,
+					Cols:         sz[0],
+					Rows:         sz[1],
+					InitialRoute: route,
+					Output:       io.Discard,
+					Deps:         deps,
+				})
+				cur = runModelCmd(t, cur, cur.Init())
+				m := mustDashboardModel(t, cur)
+				lbl := modeLbl + " " + string(route) + " " + strconv.Itoa(sz[0]) + "x" + strconv.Itoa(sz[1])
+				assertVisualInvariantsForView(t, lbl, m, sz[0], sz[1], noColor)
+
+				// Verify bottom-pinned canvas footer on 120x34 and 180x45.
+				if sz[0] >= 120 {
+					cLines := strings.Split(stripDashboardANSI(dashboard.RenderOnlyActiveCanvasForTest(m)), "\n")
+					if len(cLines) == 0 || strings.TrimSpace(cLines[len(cLines)-1]) == "" {
+						t.Fatalf("%s: bottom canvas footer is blank (floating footer):\n%s", lbl, strings.Join(cLines, "\n"))
+					}
+				}
+			}
+
+			// General focus switch: ']' moves cursor from PropertySheet to Rules without dual cursors.
+			var gen tea.Model = dashboard.NewModel(dashboard.Config{
+				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+				InitialRoute: dashboard.RouteProfileGeneral, Output: io.Discard, Deps: deps,
+			})
+			gen = runModelCmd(t, gen, gen.Init())
+			gen = pressKey(t, gen, tea.KeyPressMsg{Code: ']', Text: "]"})
+			assertVisualInvariantsForView(t, modeLbl+" general-rules "+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), mustDashboardModel(t, gen), sz[0], sz[1], noColor)
+
+			// Access mode focus + sub-tabs ('m', ']').
+			var acc tea.Model = dashboard.NewModel(dashboard.Config{
+				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+				InitialRoute: dashboard.RouteProfileAccess, Output: io.Discard, Deps: deps,
+			})
+			acc = runModelCmd(t, acc, acc.Init())
+			acc = pressKey(t, acc, tea.KeyPressMsg{Code: 'm', Text: "m"})
+			assertVisualInvariantsForView(t, modeLbl+" access-mode "+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), mustDashboardModel(t, acc), sz[0], sz[1], noColor)
+			acc = pressKey(t, acc, tea.KeyPressMsg{Code: ']', Text: "]"}) // Env
+			assertVisualInvariantsForView(t, modeLbl+" access-env "+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), mustDashboardModel(t, acc), sz[0], sz[1], noColor)
+			acc = pressKey(t, acc, tea.KeyPressMsg{Code: ']', Text: "]"}) // Protections
+			assertVisualInvariantsForView(t, modeLbl+" access-prot "+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), mustDashboardModel(t, acc), sz[0], sz[1], noColor)
+
+			// Presets focus switch (Enter -> right pane, ']').
+			var prs tea.Model = dashboard.NewModel(dashboard.Config{
+				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+				InitialRoute: dashboard.RouteSharedPresets, Output: io.Discard, Deps: deps,
+			})
+			prs = runModelCmd(t, prs, prs.Init())
+			prs = pressKey(t, prs, tea.KeyPressMsg{Code: tea.KeyEnter})
+			assertVisualInvariantsForView(t, modeLbl+" presets-right "+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), mustDashboardModel(t, prs), sz[0], sz[1], noColor)
+			prs = pressKey(t, prs, tea.KeyPressMsg{Code: ']', Text: "]"}) // Env
+			prs = pressKey(t, prs, tea.KeyPressMsg{Code: ']', Text: "]"}) // Protections
+			assertVisualInvariantsForView(t, modeLbl+" presets-prot "+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), mustDashboardModel(t, prs), sz[0], sz[1], noColor)
+
+			// Usage sub-views: Trends, Breakdown, Sessions (check LAST ACTIVE / LAST ACTIVITY).
+			var usg tea.Model = dashboard.NewModel(dashboard.Config{
+				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+				InitialRoute: dashboard.RouteSystemUsage, Output: io.Discard, Deps: deps,
+			})
+			usg = runModelCmd(t, usg, usg.Init())
+			usg = pressKey(t, usg, tea.KeyPressMsg{Code: ']', Text: "]"}) // Trends
+			assertVisualInvariantsForView(t, modeLbl+" usage-trends "+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), mustDashboardModel(t, usg), sz[0], sz[1], noColor)
+			usg = pressKey(t, usg, tea.KeyPressMsg{Code: ']', Text: "]"}) // Breakdown
+			assertVisualInvariantsForView(t, modeLbl+" usage-breakdown "+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), mustDashboardModel(t, usg), sz[0], sz[1], noColor)
+			usg = pressKey(t, usg, tea.KeyPressMsg{Code: ']', Text: "]"}) // Sessions
+			assertVisualInvariantsForView(t, modeLbl+" usage-sessions "+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), mustDashboardModel(t, usg), sz[0], sz[1], noColor)
+			sessCanvas := stripDashboardANSI(dashboard.RenderOnlyActiveCanvasForTest(mustDashboardModel(t, usg)))
+			if sz[0] < 180 {
+				if !strings.Contains(sessCanvas, "LAST ACTIVE") {
+					t.Fatalf("%s usage-sessions %dx%d missing 'LAST ACTIVE':\n%s", modeLbl, sz[0], sz[1], sessCanvas)
+				}
+			} else if !strings.Contains(sessCanvas, "LAST ACTIVITY") {
+				t.Fatalf("%s usage-sessions %dx%d missing 'LAST ACTIVITY':\n%s", modeLbl, sz[0], sz[1], sessCanvas)
+			}
+
+			// Health & Sync: divider row stays rock-solid on j/k, and Sync/Prefs tabs fit cleanly.
+			var hlth tea.Model = dashboard.NewModel(dashboard.Config{
+				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+				InitialRoute: dashboard.RouteSystemHealth, Output: io.Discard, Deps: deps,
+			})
+			hlth = runModelCmd(t, hlth, hlth.Init())
+			hLines0 := strings.Split(stripDashboardANSI(dashboard.RenderOnlyActiveCanvasForTest(mustDashboardModel(t, hlth))), "\n")
+			div0 := findSubstrLineIndex(hLines0, strings.Repeat("─", 20), 3)
+			sub0 := findSubstrLineIndex(hLines0, "▎ Profile & System Findings", 0)
+			hlth = pressKey(t, hlth, tea.KeyPressMsg{Code: 'j', Text: "j"})
+			hLines1 := strings.Split(stripDashboardANSI(dashboard.RenderOnlyActiveCanvasForTest(mustDashboardModel(t, hlth))), "\n")
+			div1 := findSubstrLineIndex(hLines1, strings.Repeat("─", 20), 3)
+			sub1 := findSubstrLineIndex(hLines1, "▎ Profile & System Findings", 0)
+			if sub0 < 0 || sub0 != sub1 {
+				t.Fatalf("%s health %dx%d sticky Findings subheader shifted (%d -> %d)", modeLbl, sz[0], sz[1], sub0, sub1)
+			}
+			if div0 > 0 && div1 != div0 {
+				t.Fatalf("%s health %dx%d detail divider jittered on j/k (%d -> %d)", modeLbl, sz[0], sz[1], div0, div1)
+			}
+			hlth = pressKey(t, hlth, tea.KeyPressMsg{Code: ']', Text: "]"}) // Sync
+			assertVisualInvariantsForView(t, modeLbl+" health-sync "+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), mustDashboardModel(t, hlth), sz[0], sz[1], noColor)
+			hlth = pressKey(t, hlth, tea.KeyPressMsg{Code: ']', Text: "]"}) // Prefs
+			assertVisualInvariantsForView(t, modeLbl+" health-prefs "+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), mustDashboardModel(t, hlth), sz[0], sz[1], noColor)
+
+			// Overview: Quick Actions Y position stays stable on j/k across rows at wide sizes.
+			if sz[0] >= 120 {
+				var ovr tea.Model = dashboard.NewModel(dashboard.Config{
+					ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+					InitialRoute: dashboard.RouteProfileOverview, Output: io.Discard, Deps: deps,
+				})
+				ovr = runModelCmd(t, ovr, ovr.Init())
+				o0 := strings.Split(stripDashboardANSI(dashboard.RenderOnlyActiveCanvasForTest(mustDashboardModel(t, ovr))), "\n")
+				qa0 := findSubstrLineIndex(o0, "▎ Quick Actions", 0)
+				for step := 1; step <= 5; step++ {
+					ovr = pressKey(t, ovr, tea.KeyPressMsg{Code: 'j', Text: "j"})
+					oN := strings.Split(stripDashboardANSI(dashboard.RenderOnlyActiveCanvasForTest(mustDashboardModel(t, ovr))), "\n")
+					qaN := findSubstrLineIndex(oN, "▎ Quick Actions", 0)
+					if qa0 < 0 || qaN != qa0 {
+						t.Fatalf("%s overview %dx%d Quick Actions shifted at j step %d (%d -> %d)", modeLbl, sz[0], sz[1], step, qa0, qaN)
+					}
+				}
+			}
+
+			// Overlays: Profile Switcher ('p'), Command Palette (':'), and Review ('w') fit cleanly.
+			for _, overlayKey := range []tea.KeyPressMsg{{Code: 'p', Text: "p"}, {Code: ':', Text: ":"}, {Code: 'w', Text: "w"}} {
+				var base tea.Model = dashboard.NewModel(dashboard.Config{
+					ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+					InitialRoute: dashboard.RouteProfileOverview, Output: io.Discard, Deps: deps,
+				})
+				base = runModelCmd(t, base, base.Init())
+				base = pressKey(t, base, overlayKey)
+				rawM := base.View().Content
+				plainM := stripDashboardANSI(rawM)
+				if !noColor && (strings.Contains(rawM, "48;5;4") || strings.Contains(rawM, "48;5;0")) {
+					t.Fatalf("%s overlay %q emitted solid ANSI background:\n%q", modeLbl, overlayKey.String(), rawM)
+				}
+				if noColor && sgrColorRE.MatchString(rawM) {
+					t.Fatalf("%s overlay %q emitted SGR in NO_COLOR:\n%q", modeLbl, overlayKey.String(), rawM)
+				}
+				if overlayKey.String() == ":" && !strings.Contains(plainM, "↓ ") {
+					t.Fatalf("%s Command Palette overflow missing scroll badge:\n%s", modeLbl, plainM)
+				}
+				if overlayKey.String() == "w" && strings.Contains(plainM, "X:Discard All") {
+					t.Fatalf("%s clean Review modal unexpectedly shows X:Discard All:\n%s", modeLbl, plainM)
+				}
+				mLines := strings.Split(plainM, "\n")
+				if len(mLines) > sz[1] {
+					t.Fatalf("%s overlay %q exceeded rows %d (%d)", modeLbl, overlayKey.String(), sz[1], len(mLines))
+				}
+				for li, ml := range mLines {
+					if w := lipgloss.Width(ml); w > sz[0] {
+						t.Fatalf("%s overlay %q line %d exceeded cols %d (%d)", modeLbl, overlayKey.String(), li, sz[0], w)
+					}
+				}
+			}
+		}
 	}
 }

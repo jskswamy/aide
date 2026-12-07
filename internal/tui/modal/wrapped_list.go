@@ -541,6 +541,21 @@ func (wl wrappedList) View() string {
 
 	visible := slices.Clone(allLines[offset:end])
 	visibleOwners := lineOwner[offset:end]
+	if visH == 1 && len(visible) == 1 {
+		if ind := scrollIndicatorText(wl.theme, offset, 1, totalLines); ind != "" && lipgloss.Width(ind)+4 <= maxW {
+			indRendered := wl.theme.Muted.Render(ind)
+			availForRow := maxW - lipgloss.Width(ind) - 2
+			row := visible[0]
+			if lipgloss.Width(row) > availForRow {
+				row = tui.Truncate(row, availForRow)
+			}
+			gap := strings.Repeat(" ", max(maxW-lipgloss.Width(row)-lipgloss.Width(ind), 2))
+			visible[0] = row + gap + indRendered
+		}
+		wl.markVisibleLines(visible, visibleOwners, 0, len(visible), maxW)
+		lines = append(lines, visible...)
+		return strings.Join(lines, "\n")
+	}
 	wl.markVisibleLines(visible, visibleOwners, 0, len(visible), maxW)
 	lines = append(lines, visible...)
 
@@ -594,8 +609,8 @@ func (wl wrappedList) renderItemLines(filteredIdx int, it tui.ListItem, maxW, ti
 	cursorPlain := "  "
 	cursorStyled := "  "
 	if isCursor {
-		cursorPlain = "> "
-		cursorStyled = wl.theme.Cursor.Render("> ")
+		cursorPlain = tui.CursorGlyph
+		cursorStyled = wl.theme.Cursor.Render(tui.CursorGlyph)
 	}
 
 	checkPlain := ""
@@ -950,7 +965,7 @@ func (wl wrappedList) badgeStyle(badge string, locked bool) lipgloss.Style {
 	switch {
 	case locked || strings.Contains(low, "locked") || low == "builtin" || low == "baseline":
 		return wl.theme.Muted
-	case strings.Contains(low, "staged -") || strings.Contains(low, "deny") || strings.Contains(low, "untrusted") || strings.Contains(low, "error") || strings.Contains(low, "high access") || low == "unset":
+	case strings.Contains(low, "staged -") || strings.Contains(low, "deni") || strings.Contains(low, "deny") || strings.Contains(low, "untrusted") || strings.Contains(low, "error") || strings.Contains(low, "high access") || low == "unset":
 		return wl.theme.StatusErr
 	case strings.Contains(low, "staged") || strings.Contains(low, "override") || strings.Contains(low, "write") || strings.Contains(low, "writable") || low == "rw" || strings.Contains(low, "warn") || low == "env":
 		return wl.theme.StatusWarn

@@ -35,14 +35,15 @@ type overviewRow struct {
 }
 
 type overviewModel struct {
-	state      *dashboardState
-	theme      tui.Theme
-	cursor     int
-	scroll     scrollState
-	launchText string
-	zonePrefix string
-	width      int
-	height     int
+	state       *dashboardState
+	theme       tui.Theme
+	cursor      int
+	scroll      scrollState
+	lastProfile string
+	launchText  string
+	zonePrefix  string
+	width       int
+	height      int
 }
 
 func newOverviewModel(state *dashboardState, theme tui.Theme) overviewModel {
@@ -60,7 +61,12 @@ func (m *overviewModel) SetSize(w, h int) {
 	m.height = max(h, 4)
 }
 
-func (m *overviewModel) SyncFromState(_ string) {
+func (m *overviewModel) SyncFromState(activeProfile string) {
+	if m.lastProfile != "" && activeProfile != m.lastProfile {
+		m.launchText = ""
+		m.scroll.reset()
+	}
+	m.lastProfile = activeProfile
 	if m.cursor < 0 {
 		m.cursor = 0
 	}
@@ -182,7 +188,11 @@ func (m overviewModel) buildRows(activeProfile string, docRep *doctor.Report) ([
 	ruleParts := make([]string, 0, len(ctx.Match))
 	for _, r := range ctx.Match {
 		if r.Remote != "" {
-			ruleParts = append(ruleParts, r.Remote)
+			ruleLabel := r.Remote
+			if r.RemoteName != "" && r.RemoteName != "origin" {
+				ruleLabel += " (" + r.RemoteName + ")"
+			}
+			ruleParts = append(ruleParts, ruleLabel)
 		} else {
 			ruleParts = append(ruleParts, homepath.Tilde(r.Path, m.state.homeDir))
 		}
@@ -579,10 +589,10 @@ func (m overviewModel) quickActionButtons() []struct {
 		id    string
 		label string
 	}{
-		{"qa-profile", "[Switch / create profile (p)]"},
-		{"qa-tools", "[Tools & integrations (i)]"},
-		{"qa-access", "[Folders & env access (a)]"},
-		{"qa-save", "[Review & save changes (w)]"},
+		{"qa-profile", "[Profile (p)]"},
+		{"qa-tools", "[Tools (i)]"},
+		{"qa-access", "[Access (a)]"},
+		{"qa-save", "[Save (w)]"},
 	}
 }
 
@@ -602,7 +612,8 @@ func (m overviewModel) layoutParts(activeProfile string, docRep *doctor.Report, 
 	scroll = append(scroll, bodyBlock{lines: renderSubheadingBar(m.theme, "Profile Summary", maxW)})
 	scroll = append(scroll, m.renderSummaryRowBlocks(rows, maxW)...)
 	scroll = append(scroll, bodyBlock{lines: []string{""}})
-	scroll = append(scroll, bodyBlock{lines: renderSubheadingBar(m.theme, "Quick Actions", maxW)})
+	var qaLines []string
+	qaLines = append(qaLines, renderSubheadingBar(m.theme, "Quick Actions", maxW)...)
 	var qaBtns []string
 	for _, qb := range m.quickActionButtons() {
 		btn := m.theme.KeyBadge.Render(qb.label)
@@ -616,9 +627,7 @@ func (m overviewModel) layoutParts(activeProfile string, docRep *doctor.Report, 
 			qaBtns = append(qaBtns, btn)
 		} else {
 			if len(qaBtns) > 0 {
-				for _, bl := range wrapButtons(qaBtns, "  ", maxW) {
-					scroll = append(scroll, bodyBlock{lines: []string{bl}})
-				}
+				qaLines = append(qaLines, wrapButtons(qaBtns, "  ", maxW)...)
 				qaBtns = nil
 			}
 			wrapped := wrapPathOrText(qb.label, maxW, maxW)
@@ -630,11 +639,16 @@ func (m overviewModel) layoutParts(activeProfile string, docRep *doctor.Report, 
 					styled[i] = m.theme.KeyBadge.Render(wl)
 				}
 			}
+			if len(qaLines) > 0 {
+				scroll = append(scroll, bodyBlock{lines: qaLines})
+				qaLines = nil
+			}
 			scroll = append(scroll, bodyBlock{lines: styled, zoneID: m.zonePrefix + qb.id})
 		}
 	}
-	for _, bl := range wrapButtons(qaBtns, "  ", maxW) {
-		scroll = append(scroll, bodyBlock{lines: []string{bl}})
+	qaLines = append(qaLines, wrapButtons(qaBtns, "  ", maxW)...)
+	if len(qaLines) > 0 {
+		scroll = append(scroll, bodyBlock{lines: qaLines})
 	}
 	return top, scroll, availH
 }

@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
+	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -58,81 +59,92 @@ func renderHeadingBar(theme tui.Theme, left, right, rightZoneID string, width in
 	return strings.Join(barLines, "\n")
 }
 
-// renderSubheadingBar renders a section subheader using Theme.SubheadingBar
-// with a left accent bar, subtle trailing hairline, and optional right-aligned
-// status/scroll badge, wrapping cleanly when narrow.
+// renderSubheadingBar delegates section subheader rendering to the shared
+// Design System primitives (tui.RenderSubheading / tui.RenderSubheadingWithRight).
 func renderSubheadingBar(theme tui.Theme, title, right string, width int) string {
-	maxW := max(width, 1)
-	title = tui.SanitizeText(title)
-	right = tui.SanitizeText(right)
-
-	prefix := "▎ "
-	prefixed := prefix + title
-	if right == "" {
-		if lipgloss.Width(prefixed) <= maxW {
-			rem := maxW - lipgloss.Width(prefixed) - 1
-			line := theme.SubheadingBar.Render(prefixed)
-			if rem >= 3 {
-				line += " " + theme.Muted.Render(strings.Repeat("─", rem))
-			}
-			return line
-		}
-		wrapped := wrapStringClean(title, max(maxW-lipgloss.Width(prefix), 1))
-		out := make([]string, 0, len(wrapped))
-		for i, wl := range wrapped {
-			lead := prefix
-			if i > 0 {
-				lead = "  "
-			}
-			out = append(out, theme.SubheadingBar.Render(lead+wl))
-		}
-		return strings.Join(out, "\n")
-	}
-
-	leftW := lipgloss.Width(prefixed)
-	rightW := lipgloss.Width(right)
-	if leftW+2+rightW <= maxW {
-		gapW := maxW - leftW - rightW
-		if gapW >= 5 {
-			return theme.SubheadingBar.Render(prefixed) + " " + theme.Muted.Render(strings.Repeat("─", gapW-2)) + " " + theme.Muted.Render(right)
-		}
-		return theme.SubheadingBar.Render(prefixed) + strings.Repeat(" ", gapW) + theme.Muted.Render(right)
-	}
 	var lines []string
-	for i, wl := range wrapStringClean(title, max(maxW-lipgloss.Width(prefix), 1)) {
-		lead := prefix
-		if i > 0 {
-			lead = "  "
-		}
-		lines = append(lines, theme.SubheadingBar.Render(lead+wl))
-	}
-	for _, wr := range wrapStringClean(right, maxW) {
-		lines = append(lines, theme.Muted.Render(wr))
+	if right == "" {
+		lines = tui.RenderSubheading(theme, title, width)
+	} else {
+		lines = tui.RenderSubheadingWithRight(theme, title, right, width)
 	}
 	return strings.Join(lines, "\n")
 }
 
-// renderSubheadingWithWidget renders a SubheadingBar on the left with a
-// pre-styled clickable widget (such as the Scope selector) aligned on the right
-// when they fit on one line, returning false for inline when they cannot share
-// the line cleanly.
-func renderSubheadingWithWidget(theme tui.Theme, title, widget string, width int) (line string, inline bool) {
+// renderScopeBar renders an explicit, clickable Scope persistence bar:
+// e.g. "Scope (s): [this session only] · .aide.yaml · profile".
+func renderScopeBar(theme tui.Theme, label string, active session.Scope, zoneID string, width int) string {
 	maxW := max(width, 1)
-	title = tui.SanitizeText(title)
-	widgetW := lipgloss.Width(widget)
-	prefixed := "▎ " + title
-	titleW := lipgloss.Width(prefixed)
-
-	if widget == "" || titleW+2+widgetW > maxW {
-		return renderSubheadingBar(theme, title, "", maxW), false
+	if active == "" {
+		active = session.ScopeSession
+	}
+	type scopeOpt struct {
+		scope session.Scope
+		full  string
+		short string
+	}
+	opts := []scopeOpt{
+		{session.ScopeSession, "this session only", "session"},
+		{session.ScopeProject, ".aide.yaml", ".aide.yaml"},
+		{session.ScopeProfile, "profile", "profile"},
 	}
 
-	left := theme.SubheadingBar.Render(prefixed)
-	gapW := maxW - titleW - widgetW
-	if gapW >= 5 {
-		return left + " " + theme.Muted.Render(strings.Repeat("─", gapW-2)) + " " + widget, true
+	renderLine := func(compact bool) string {
+		prefixPlain := label + " (s): "
+		var prefixStyled string
+		if theme.NoColor {
+			prefixStyled = theme.Text.Render(prefixPlain)
+		} else {
+			prefixStyled = theme.Muted.Render(label+" ") + theme.KeyBadge.Render("(s)") + theme.Muted.Render(": ")
+		}
+		sep := theme.Muted.Render(" · ")
+		parts := make([]string, len(opts))
+		for i, o := range opts {
+			name := o.full
+			if compact {
+				name = o.short
+			}
+			if o.scope == active {
+				parts[i] = theme.TabActive.Padding(0, 0).Render("[" + name + "]")
+			} else {
+				parts[i] = theme.Muted.Render(name)
+			}
+		}
+		return prefixStyled + strings.Join(parts, sep)
 	}
-	return left + strings.Repeat(" ", max(gapW, 1)) + widget, true
+
+	markLine := func(line string) string {
+		if zone.DefaultManager != nil && zoneID != "" && maxW >= 24 {
+			return zone.Mark(zoneID, line)
+		}
+		return line
+	}
+
+	if full := renderLine(false); lipgloss.Width(full) <= maxW {
+		return markLine(full)
+	}
+	if compact := renderLine(true); lipgloss.Width(compact) <= maxW {
+		return markLine(compact)
+	}
+
+	plainParts := make([]string, len(opts))
+	for i, o := range opts {
+		if o.scope == active {
+			plainParts[i] = "[" + o.short + "]"
+		} else {
+			plainParts[i] = o.short
+		}
+	}
+	wrapped := wrapStringClean(label+" (s): "+strings.Join(plainParts, " · "), maxW)
+	out := make([]string, 0, len(wrapped))
+	for i, wl := range wrapped {
+		styled := theme.Text.Render(wl)
+		if i == 0 {
+			styled = markLine(styled)
+		}
+		out = append(out, styled)
+	}
+	return strings.Join(out, "\n")
 }
 
 // renderWrappedKeyHints renders "k:desc  k2:desc2" hints cleanly across one or

@@ -348,12 +348,12 @@ func TestEPERM_GrantPathOnCapMatch_SuggestCapabilityName_And_RenderBannerWithZon
 		t.Fatal("expected IsAlreadyStagedWithRegistry=false when staged cap only grants read for write EPERM")
 	}
 
-	// Bordered callout box at >=54 cols vs borderless compact at <54 cols, and green staged banner.
+	// Left-gutter banner without nested rounded callout box at >=54 cols vs borderless compact at <54 cols, and green staged banner.
 	noColor := false
 	thColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
 	boxed := resCap.RenderBannerWithZones(thColor, 80, false, home, "zb-")
-	if !strings.Contains(boxed, "╭") || !strings.Contains(boxed, "Sandbox Permission Denied (read)") {
-		t.Fatalf("expected bordered callout box at width 80:\n%s", boxed)
+	if strings.Contains(boxed, "╭") || !strings.Contains(boxed, "▎") || !strings.Contains(boxed, "Sandbox Permission Denied (read)") {
+		t.Fatalf("expected left-gutter EPERM banner without nested box at width 80:\n%s", boxed)
 	}
 	compact := resCap.RenderBannerWithZones(thColor, 36, false, home, "zc-")
 	if strings.Contains(compact, "╭") {

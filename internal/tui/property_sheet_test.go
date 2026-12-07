@@ -469,7 +469,7 @@ func TestPropertySheetViewScrollAndWidthClamping(t *testing.T) {
 		ps, _ = ps.Update(keyRune('j'))
 	}
 	scrolled := ps.View(40, 12)
-	if !strings.Contains(scrolled, "> ") {
+	if !strings.Contains(scrolled, tui.CursorGlyph) {
 		t.Fatalf("scrolled 40x12 view missing cursor marker: %q", scrolled)
 	}
 	if lines := strings.Split(scrolled, "\n"); len(lines) > 12 {

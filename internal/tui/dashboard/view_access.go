@@ -497,6 +497,12 @@ func removeRuleFromPolicy(pol *config.SandboxPolicy, meta ruleListMeta) error {
 	return nil
 }
 
+func (p *policyPanel) setHideCursor(hide bool) {
+	p.folderList.HideCursor = hide
+	p.envList.HideCursor = hide
+	p.protSheet.HideCursor = hide
+}
+
 func (p policyPanel) counts() (folders, env int) {
 	for _, it := range p.folderList.Items() {
 		if meta, ok := it.Meta.(ruleListMeta); ok && meta.kind != ruleItemLockedFolder {
@@ -517,6 +523,7 @@ type accessModel struct {
 	theme       tui.Theme
 	modeSel     tui.Selector
 	modeFocused bool
+	lastProfile string
 	panel       policyPanel
 	scroll      scrollState
 	errMsg      string
@@ -563,12 +570,22 @@ func (m *accessModel) HandleEsc() bool {
 	}
 	if m.modeFocused {
 		m.modeFocused = false
+		m.panel.setHideCursor(false)
 		return true
 	}
 	return false
 }
 
 func (m *accessModel) SyncFromState(activeProfile string) {
+	if m.lastProfile != "" && activeProfile != m.lastProfile {
+		m.errMsg = ""
+		m.infoMsg = ""
+		m.modeFocused = false
+		m.panel.protSheet.ClearErr()
+		m.scroll.reset()
+	}
+	m.lastProfile = activeProfile
+	m.panel.setHideCursor(m.modeFocused)
 	cfg := m.state.draftConfig()
 	if cfg == nil || activeProfile == "" {
 		m.panel.sync(nil, nil, true, nil)
@@ -691,9 +708,7 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 		prevRev := m.state.stageRevision()
 		var cmd tea.Cmd
 		m.panel.protSheet, cmd = m.panel.protSheet.Update(msg)
-		if m.panel.protSheet.ErrMsg() != "" {
-			m.errMsg = m.panel.protSheet.ErrMsg()
-		} else if m.state.stageRevision() != prevRev {
+		if m.panel.protSheet.ErrMsg() == "" && m.state.stageRevision() != prevRev {
 			m.errMsg = ""
 			m.SyncFromState(activeProfile)
 		}
@@ -810,6 +825,15 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 		switch km.String() {
 		case "j", "down":
 			m.modeFocused = false
+			m.panel.setHideCursor(false)
+			return m, nil
+		case "[":
+			m.panel.tab = (m.panel.tab - 1 + accessTabCount) % accessTabCount
+			m.scroll.reset()
+			return m, nil
+		case "]":
+			m.panel.tab = (m.panel.tab + 1) % accessTabCount
+			m.scroll.reset()
 			return m, nil
 		default:
 			var changed bool
@@ -833,9 +857,12 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 			return m, nil
 		case "m":
 			m.modeFocused = true
+			m.panel.setHideCursor(true)
 			return m, nil
 		case "e":
-			m.toggleCleanEnvPosture(activeProfile)
+			if mode != "Disabled" {
+				m.toggleCleanEnvPosture(activeProfile)
+			}
 			return m, nil
 		case "a":
 			if m.panel.tab != AccessProtections {
@@ -870,6 +897,7 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 	case AccessFolders:
 		if !m.panel.folderList.IsFiltering() && (km.String() == "k" || km.String() == "up") && m.panel.folderList.Cursor() == 0 {
 			m.modeFocused = true
+			m.panel.setHideCursor(true)
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -879,6 +907,7 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 	case AccessEnv:
 		if !m.panel.envList.IsFiltering() && (km.String() == "k" || km.String() == "up") && m.panel.envList.Cursor() == 0 {
 			m.modeFocused = true
+			m.panel.setHideCursor(true)
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -888,14 +917,13 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 	case AccessProtections:
 		if (km.String() == "k" || km.String() == "up") && m.panel.protSheet.Cursor() <= 1 {
 			m.modeFocused = true
+			m.panel.setHideCursor(true)
 			return m, nil
 		}
 		prevRev := m.state.stageRevision()
 		var cmd tea.Cmd
 		m.panel.protSheet, cmd = m.panel.protSheet.Update(km)
-		if m.panel.protSheet.ErrMsg() != "" {
-			m.errMsg = m.panel.protSheet.ErrMsg()
-		} else if m.state.stageRevision() != prevRev {
+		if m.panel.protSheet.ErrMsg() == "" && m.state.stageRevision() != prevRev {
 			m.errMsg = ""
 			m.SyncFromState(activeProfile)
 		}
@@ -981,7 +1009,7 @@ func (m accessModel) renderSelectorBlock(maxW int) bodyBlock {
 	}
 	prefix := "  "
 	if m.modeFocused {
-		prefix = "▸ "
+		prefix = tui.CursorGlyph
 	}
 	mainPlain := prefix + "Isolation Mode: < " + val + " >"
 	var mainStyled string
@@ -1039,27 +1067,36 @@ func (m accessModel) topHeaderBlocks(activeProfile string, maxW int) (top []body
 	top = append(top, m.renderSelectorBlock(maxW))
 
 	cleanStrict = resolvedPol != nil && resolvedPol.CleanEnv != nil && *resolvedPol.CleanEnv
-	envPostureLabel := "Environment: Normal vars passed (secrets hidden)"
-	if cleanStrict {
-		envPostureLabel = "Environment: Blocked by default (strict)"
-	}
-	envBtnText := "[" + envPostureLabel + " (e)]"
-	var envBtn string
-	if m.theme.NoColor {
-		envBtn = envBtnText
+	if mode == "Disabled" {
+		b := tui.Banner{
+			Level:   tui.BannerWarn,
+			Prefix:  "!",
+			Message: "Isolation is Disabled — all host folders and env vars are accessible",
+		}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	} else {
-		envBtn = m.theme.KeyBadge.Render(envBtnText)
-	}
-	if zone.DefaultManager != nil {
-		envBtn = zone.Mark(m.zonePrefix+"env-posture", envBtn)
-	}
-	folderPillText := "[Folders: blocked unless allowed]"
-	folderPill := m.theme.StatusOK.Render(folderPillText)
-	if m.theme.NoColor {
-		folderPill = folderPillText
-	}
-	for _, pl := range wrapButtons([]string{folderPill, envBtn}, "  ", maxW) {
-		top = append(top, bodyBlock{lines: []string{pl}})
+		envPostureLabel := "Environment: Normal vars passed (secrets hidden)"
+		if cleanStrict {
+			envPostureLabel = "Environment: Blocked by default (strict)"
+		}
+		envBtnText := "[" + envPostureLabel + " (e)]"
+		var envBtn string
+		if m.theme.NoColor {
+			envBtn = envBtnText
+		} else {
+			envBtn = m.theme.KeyBadge.Render(envBtnText)
+		}
+		if zone.DefaultManager != nil {
+			envBtn = zone.Mark(m.zonePrefix+"env-posture", envBtn)
+		}
+		folderPillText := "Folders: blocked unless allowed"
+		folderPill := m.theme.StatusOK.Render(folderPillText)
+		if m.theme.NoColor {
+			folderPill = folderPillText
+		}
+		for _, pl := range wrapButtons([]string{folderPill, envBtn}, "  ", maxW) {
+			top = append(top, bodyBlock{lines: []string{pl}})
+		}
 	}
 
 	folderCnt, envCnt := m.panel.counts()
@@ -1129,6 +1166,7 @@ func (m accessModel) topHeaderBlocks(activeProfile string, maxW int) (top []body
 func (m accessModel) listLayoutParts(activeProfile string, width, height int) (top []bodyBlock, body []bodyBlock, visH int) {
 	maxW := max(width, 16)
 	maxH := max(height, 4)
+	m.panel.setHideCursor(m.modeFocused)
 	top, _, _, _, _ = m.topHeaderBlocks(activeProfile, maxW)
 
 	switch m.panel.tab {
@@ -1159,6 +1197,7 @@ func (m accessModel) listLayoutParts(activeProfile string, width, height int) (t
 func (m accessModel) View(width, height int, activeProfile string) string {
 	maxW := max(width, 16)
 	maxH := max(height, 4)
+	m.panel.setHideCursor(m.modeFocused)
 
 	if m.panel.tab == AccessProtections {
 		top, _, _, _, _ := m.topHeaderBlocks(activeProfile, maxW)
@@ -1171,6 +1210,9 @@ func (m accessModel) View(width, height int, activeProfile string) string {
 		sheetOut := m.panel.protSheet.View(maxW, bodyH)
 		if sheetOut != "" {
 			out = append(out, strings.Split(sheetOut, "\n")...)
+		}
+		for len(out) < maxH-len(footerLines) {
+			out = append(out, "")
 		}
 		out = append(out, footerLines...)
 		if len(out) > maxH {

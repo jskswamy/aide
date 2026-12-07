@@ -109,7 +109,7 @@ func TestModel_SPASubTabBracketsOnlyAndDisableProfileSwitch(t *testing.T) {
 	m := newSPATestModel(t, true, true, usage.Scope{Kind: usage.ScopeProfile, Profile: "work"})
 
 	initView := m.View(120, 36)
-	for _, want := range []string{"([/] or click)", "(click All Profiles)", "[/]:view"} {
+	for _, want := range []string{"([/] or click)", "(P:toggle All Profiles)", "P:scope", "[/]:view"} {
 		if !strings.Contains(initView, want) {
 			t.Fatalf("SPA usage view missing %q:\n%s", want, initView)
 		}

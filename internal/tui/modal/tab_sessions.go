@@ -209,7 +209,7 @@ func (m SessionsModel) View(width, height int) string {
 	maxH := max(height, 4)
 
 	title := fmt.Sprintf("Active Sessions (%d)", len(m.entries))
-	footerLines := renderWrappedKeyHints(m.theme, "r:refresh  j/k:scroll  (read-only)", maxW)
+	footerLines := renderWrappedKeyHints(m.theme, "r:refresh  j/k:scroll  pgup/pgdn:page  (read-only)", maxW)
 	rendered := splitRenderedLines(m.buildBodyLines(maxW))
 
 	headerRows := 1
@@ -299,15 +299,15 @@ func (m SessionsModel) buildBodyLines(maxW int) []string {
 		plainHead := fmt.Sprintf("PID %d%s  %s  profile=%s%s", mt.PID, selfMark, harness, profile, stagedBadge)
 		switch {
 		case lipgloss.Width(plainHead) > maxW:
-			st := m.theme.Title
-			if entry.HasStaged {
-				st = m.theme.StatusWarn
-			}
 			for _, hl := range wrapIndentedClean("", "  ", plainHead, maxW) {
-				lines = append(lines, st.Render(hl))
+				if entry.HasStaged && !m.theme.NoColor {
+					if idx := strings.Index(hl, "[staged:"); idx >= 0 {
+						lines = append(lines, m.theme.Title.Render(hl[:idx])+m.theme.StatusWarn.Render(hl[idx:]))
+						continue
+					}
+				}
+				lines = append(lines, m.theme.Title.Render(hl))
 			}
-		case entry.HasStaged:
-			lines = append(lines, m.theme.StatusWarn.Render(plainHead))
 		case !m.theme.NoColor:
 			pidPart := m.theme.Title.Render(fmt.Sprintf("PID %d", mt.PID))
 			selfPart := ""
@@ -316,7 +316,11 @@ func (m SessionsModel) buildBodyLines(maxW int) []string {
 			}
 			harnessPart := m.theme.StatusInfo.Render(harness)
 			profilePart := m.theme.Text.Render("profile=" + profile)
-			lines = append(lines, pidPart+selfPart+"  "+harnessPart+"  "+profilePart)
+			stagedPart := ""
+			if stagedBadge != "" {
+				stagedPart = m.theme.StatusWarn.Render(stagedBadge)
+			}
+			lines = append(lines, pidPart+selfPart+"  "+harnessPart+"  "+profilePart+stagedPart)
 		default:
 			lines = append(lines, m.theme.Title.Render(plainHead))
 		}

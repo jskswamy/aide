@@ -382,8 +382,8 @@ func TestUXPolish_ScrollingFormatUSDNonZeroBarsAndCompactKPIs(t *testing.T) {
 		m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 	}
 	after := m.View(80, 20)
-	if !strings.Contains(after, "> antigravity · sess-22") {
-		t.Fatalf("expected scrolling to keep cursor '> antigravity · sess-22' visible:\n%s", after)
+	if !strings.Contains(after, "▸ antigravity · sess-22") {
+		t.Fatalf("expected scrolling to keep cursor '▸ antigravity · sess-22' visible:\n%s", after)
 	}
 	if strings.Contains(after, "sess-00") {
 		t.Fatalf("expected viewport to have scrolled past sess-00:\n%s", after)
@@ -1128,8 +1128,8 @@ func TestAutoRefreshPreservesScrollAndSessionCursorWhileScopeChangeResets(t *tes
 		t.Fatalf("expected sess-20 selection & detail preserved at shifted index 21, got cursor=%d expanded=%+v", m.sessionCursor, m.expandedSession)
 	}
 	sessView := m.View(80, 18)
-	if !strings.Contains(sessView, "> claude-sonnet-4-5 · sess-20") || !strings.Contains(sessView, "Folder: /repo/proj-20") {
-		t.Fatalf("expected '> claude-sonnet-4-5 · sess-20' and expanded folder still visible after auto-refresh:\n%s", sessView)
+	if !strings.Contains(sessView, "▸ claude-sonnet-4-5 · sess-20") || !strings.Contains(sessView, "Folder: /repo/proj-20") {
+		t.Fatalf("expected '▸ claude-sonnet-4-5 · sess-20' and expanded folder still visible after auto-refresh:\n%s", sessView)
 	}
 
 	// 3. Explicit scope change ('p') resets scrollOffset, sessionCursor, and expandedSession.

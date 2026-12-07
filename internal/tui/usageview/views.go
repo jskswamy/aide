@@ -242,7 +242,7 @@ func (m Model) renderScopePills(maxW int) string {
 	allPill, pills := buildPills(true)
 	hintText := "(p / click)"
 	if m.cfg.DisableProfileSwitch {
-		hintText = "(click All Profiles)"
+		hintText = "(P:toggle All Profiles)"
 	}
 	hint := " " + m.theme.Muted.Render(hintText)
 	line := prefix + strings.Join(pills, " ") + hint
@@ -273,7 +273,9 @@ func (m Model) renderFooterLines(maxW, offset, vpH, totalLines int) []string {
 	default:
 		parts = append(parts, "h/l:view")
 	}
-	if !m.cfg.DisableProfileSwitch {
+	if m.cfg.DisableProfileSwitch {
+		parts = append(parts, "P:scope")
+	} else {
 		parts = append(parts, "p:scope")
 	}
 	parts = append(parts, "r:refresh")
@@ -302,20 +304,7 @@ func (m Model) renderFooterLines(maxW, offset, vpH, totalLines int) []string {
 		parts = append(parts, "q:quit")
 	}
 
-	scrollBadge := ""
-	if totalLines > vpH {
-		end := min(offset+vpH, totalLines)
-		arrows := "↑↓"
-		if offset == 0 {
-			arrows = "↓"
-		} else if end >= totalLines {
-			arrows = "↑"
-		}
-		if m.theme.NoColor {
-			arrows = "scroll"
-		}
-		scrollBadge = fmt.Sprintf("%s %d-%d/%d", arrows, offset+1, end, totalLines)
-	}
+	scrollBadge := tui.FormatScrollBadge(offset, vpH, totalLines)
 
 	// Pack hint tokens cleanly onto lines without mid-token truncation.
 	var rawLines []string
@@ -339,54 +328,69 @@ func (m Model) renderFooterLines(maxW, offset, vpH, totalLines int) []string {
 	}
 
 	out := make([]string, 0, len(rawLines)+1)
-	for i, rl := range rawLines {
-		if i == len(rawLines)-1 && scrollBadge != "" {
-			badgeW := lipgloss.Width(scrollBadge)
-			if lipgloss.Width(rl)+2+badgeW <= maxW {
-				left := tui.RenderKeyHints(m.theme, rl, maxW-badgeW-2)
-				gap := max(maxW-lipgloss.Width(left)-badgeW, 1)
-				out = append(out, tui.Truncate(left+strings.Repeat(" ", gap)+m.theme.Muted.Render(scrollBadge), maxW))
-				continue
-			}
-			out = append(out, tui.RenderKeyHints(m.theme, rl, maxW))
-			out = append(out, m.theme.Muted.Render(tui.Truncate(scrollBadge, maxW)))
-			continue
-		}
+	for _, rl := range rawLines {
 		out = append(out, tui.RenderKeyHints(m.theme, rl, maxW))
 	}
-	return out
+	return tui.AttachScrollBadge(m.theme, out, scrollBadge, maxW)
 }
 
 func (m Model) renderHelp(maxW int) []string {
-	viewHint := "  h / l / [ / ] / ← / →   Switch view (Overview, Trends, Breakdown, Sessions)"
-	granHint := "  d / w / m                Trends: Daily / Weekly / Monthly"
+	type helpRow struct{ keys, desc string }
+	viewKeys, viewDesc := "h / l / [ / ] / ← / →", "Switch view (Overview, Trends, Breakdown, Sessions)"
+	granKeys, granDesc := "d / w / m", "Trends: Daily / Weekly / Monthly"
 	if m.cfg.SubTabBracketsOnly {
-		viewHint = "  [ / ]                    Switch view (Overview, Trends, Breakdown, Sessions)"
-		granHint = "  d / W / m                Trends: Daily / Weekly / Monthly"
+		viewKeys = "[ / ]"
+		granKeys = "d / W / m"
 	}
-	scopeHint := "  p / click                Cycle scope (All Profiles + configured profiles)"
+	scopeKeys, scopeDesc := "p / click", "Cycle scope (All Profiles + configured profiles)"
 	if m.cfg.DisableProfileSwitch {
-		scopeHint = "  click All Profiles       Toggle All Profiles vs active profile"
+		scopeKeys, scopeDesc = "P / click All Profiles", "Toggle All Profiles vs active profile"
 	}
-	rows := []string{
-		m.theme.Title.Render("Usage Dashboard Shortcuts"),
-		viewHint,
-		scopeHint,
-		"  r                        Force refresh active scope (or all on By Profile)",
-		granHint,
-		"  $ / t                    Trends: Toggle Cost (USD) vs Tokens",
-		"  a / m / c                Breakdown: By Agent / By Model / By Profile",
-		"  o / / / Enter            Sessions: Sort / Filter / Expand model detail",
-		"  j / k / PgUp / PgDn      Scroll / navigate rows",
-		"  s                        Configure ccusage Pi named stores",
-		"  ? / Esc                  Close help",
+	rows := []helpRow{
+		{viewKeys, viewDesc},
+		{scopeKeys, scopeDesc},
+		{"r", "Force refresh active scope (or all on By Profile)"},
+		{granKeys, granDesc},
+		{"$ / t", "Trends: Toggle Cost (USD) vs Tokens"},
+		{"a / m / c", "Breakdown: By Agent / By Model / By Profile"},
+		{"o / / / Enter", "Sessions: Sort / Filter / Expand model detail"},
+		{"j / k / PgUp / PgDn", "Scroll / navigate rows"},
+		{"s", "Configure ccusage Pi named stores"},
+		{"? / Esc", "Close help"},
 	}
 	if m.cfg.Mode == ModeStandalone {
-		rows = append(rows, "  1-4 / q                  Jump directly to view / Quit")
+		rows = append(rows, helpRow{"1-4 / q", "Jump directly to view / Quit"})
 	}
-	out := make([]string, 0, len(rows))
+
+	out := []string{m.theme.Title.Render("Usage Dashboard Shortcuts")}
+	const keyColW = 24
+	if maxW >= 44 {
+		descW := max(maxW-2-keyColW-2, 12)
+		contIndent := strings.Repeat(" ", 2+keyColW+2)
+		for _, r := range rows {
+			wrapped := tui.WrapPathOrText(r.desc, descW, descW)
+			keyPad := r.keys + strings.Repeat(" ", max(keyColW-lipgloss.Width(r.keys), 0))
+			if len(wrapped) == 0 {
+				out = append(out, "  "+keyPad)
+				continue
+			}
+			for i, dl := range wrapped {
+				if i == 0 {
+					out = append(out, "  "+keyPad+"  "+dl)
+				} else {
+					out = append(out, contIndent+dl)
+				}
+			}
+		}
+		return out
+	}
 	for _, r := range rows {
-		out = append(out, tui.Truncate(r, maxW))
+		for _, kl := range tui.WrapPathOrText(r.keys, max(maxW-2, 4), max(maxW-2, 4)) {
+			out = append(out, "  "+m.theme.KeyBadge.Render(kl))
+		}
+		for _, dl := range tui.WrapPathOrText(r.desc, max(maxW-4, 4), max(maxW-4, 4)) {
+			out = append(out, "    "+dl)
+		}
 	}
 	return out
 }
@@ -508,6 +512,37 @@ func (m Model) renderOverview(rep usage.Report, maxW int) []string {
 }
 
 func (m Model) renderKPICards(kpis [4]KPIWindow, maxW int) []string {
+	if m.cfg.Mode == ModeEmbedded {
+		renderFlat := func(w KPIWindow, cardW int) []string {
+			sep := " · "
+			if cardW < 19 {
+				sep = "·"
+			}
+			sub := CompactTokens(w.TotalTokens) + sep + FormatCacheHit(w.InputTokens, w.CacheCreate, w.CacheRead, m.theme.NoColor)
+			return []string{
+				m.theme.Title.Render(tui.Truncate(w.Title, cardW)),
+				m.theme.StatusOK.Render(tui.Truncate(FormatUSD(w.CostUSD), cardW)),
+				m.theme.Muted.Render(tui.Truncate(sub, cardW)),
+			}
+		}
+		switch {
+		case maxW >= 68:
+			cardW := max((maxW-9)/4, 12)
+			cols := [][]string{
+				renderFlat(kpis[0], cardW),
+				renderFlat(kpis[1], cardW),
+				renderFlat(kpis[2], cardW),
+				renderFlat(kpis[3], cardW),
+			}
+			return joinFlatKPIRow(m.theme, cols, cardW)
+		case maxW >= 44:
+			cardW := max((maxW-3)/2, 12)
+			row1 := joinFlatKPIRow(m.theme, [][]string{renderFlat(kpis[0], cardW), renderFlat(kpis[1], cardW)}, cardW)
+			row2 := joinFlatKPIRow(m.theme, [][]string{renderFlat(kpis[2], cardW), renderFlat(kpis[3], cardW)}, cardW)
+			return append(append(row1, ""), row2...)
+		}
+	}
+
 	renderCard := func(w KPIWindow, cardW int) string {
 		costLine := m.theme.StatusOK.Render(FormatUSD(w.CostUSD))
 		sep := " · "
@@ -542,6 +577,29 @@ func (m Model) renderKPICards(kpis [4]KPIWindow, maxW int) []string {
 		}
 		return out
 	}
+}
+
+func joinFlatKPIRow(theme tui.Theme, cols [][]string, colW int) []string {
+	sep := " " + theme.Muted.Render("│") + " "
+	out := make([]string, 3)
+	for r := range 3 {
+		parts := make([]string, len(cols))
+		for c, col := range cols {
+			cell := ""
+			if r < len(col) {
+				cell = col[r]
+			}
+			w := lipgloss.Width(cell)
+			if w < colW {
+				cell += strings.Repeat(" ", colW-w)
+			} else if w > colW {
+				cell = tui.Truncate(cell, colW)
+			}
+			parts[c] = cell
+		}
+		out[r] = strings.Join(parts, sep)
+	}
+	return out
 }
 
 func (m Model) renderTopAgentsList(rep usage.Report, maxW int) []string {
@@ -664,11 +722,16 @@ func (m Model) renderTrends(rep usage.Report, maxW int) []string {
 	}
 
 	wideLedger := maxW >= 96
+	tokensColW := 7
 	if wideLedger {
-		lines = append(lines, "", m.theme.Title.Render(tui.Truncate("  PERIOD      COST       TOKENS         CACHE    MODELS", maxW)))
-	} else {
-		lines = append(lines, "", m.theme.Title.Render(tui.Truncate("  PERIOD       COST      TOKENS   CACHE   MODELS", maxW)))
+		tokensColW = 13
 	}
+	cacheColW := 7
+	if m.theme.NoColor {
+		cacheColW = 11
+	}
+	hdr := fmt.Sprintf("  %-10s  %9s  %*s  %-*s  %s", "PERIOD", "COST", tokensColW, "TOKENS", cacheColW, "CACHE", "MODELS")
+	lines = append(lines, "", m.theme.Title.Render(tui.Truncate(hdr, maxW)))
 	if len(entries) == 0 {
 		lines = append(lines, m.theme.Muted.Render("  (no rows for selected period)"))
 		return lines
@@ -677,15 +740,13 @@ func (m Model) renderTrends(rep usage.Report, maxW int) []string {
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
 		cachePct := FormatCacheHit(e.InputTokens, e.CacheCreate, e.CacheRead, m.theme.NoColor)
-		cachePad := strings.Repeat(" ", max(7-lipgloss.Width(cachePct), 1))
-		var row string
+		cacheCol := cachePct + strings.Repeat(" ", max(cacheColW-lipgloss.Width(cachePct), 0))
+		tokStr := CompactTokens(e.TotalTokens)
 		if wideLedger {
-			row = fmt.Sprintf("  %-10s  %9s  %13s  %s%s %s",
-				e.Period, FormatUSD(e.TotalCostUSD), usage.FormatCount(e.TotalTokens), cachePct, cachePad, strings.Join(e.Models, ","))
-		} else {
-			row = fmt.Sprintf("  %-10s  %9s  %7s  %s%s %s",
-				e.Period, FormatUSD(e.TotalCostUSD), CompactTokens(e.TotalTokens), cachePct, cachePad, strings.Join(e.Models, ","))
+			tokStr = usage.FormatCount(e.TotalTokens)
 		}
+		row := fmt.Sprintf("  %-10s  %9s  %*s  %s  %s",
+			e.Period, FormatUSD(e.TotalCostUSD), tokensColW, tokStr, cacheCol, strings.Join(e.Models, ","))
 		lines = append(lines, m.theme.Text.Render(tui.Truncate(row, maxW)))
 	}
 	return lines
@@ -895,13 +956,15 @@ func (m Model) renderSessions(maxW int) []string {
 
 	compactTime := maxW < 84
 	timeW := 16
+	lastHdr := "LAST ACTIVITY"
 	if compactTime {
 		timeW = 11
+		lastHdr = "LAST ACTIVE"
 	}
 	// Fixed width: 4 (indent/cursor) + 2 + 11 (agent) + 2 + 9 (cost) + 2 + 7 (tokens) + 2 + timeW.
 	nameW := max(maxW-(39+timeW), 14)
 
-	lines = append(lines, m.theme.Title.Render(tui.Truncate(fmt.Sprintf("    %-*s  %-11s  %9s  %7s  %s", nameW, "SESSION", "AGENT", "COST", "TOKENS", "LAST ACTIVITY"), maxW)))
+	lines = append(lines, m.theme.Title.Render(tui.Truncate(fmt.Sprintf("    %-*s  %-11s  %9s  %7s  %s", nameW, "SESSION", "AGENT", "COST", "TOKENS", lastHdr), maxW)))
 
 	idx := 0
 	for _, g := range groups {
@@ -909,7 +972,12 @@ func (m Model) renderSessions(maxW int) []string {
 		if len(g.Sessions) == 1 {
 			countLabel = "(1 session)"
 		}
-		right := fmt.Sprintf("%9s  %7s  %s", FormatUSD(g.TotalCost), CompactTokens(g.TotalTokens), countLabel)
+		if lipgloss.Width(countLabel) > timeW {
+			countLabel = fmt.Sprintf("(%d sess)", len(g.Sessions))
+		}
+		countCol := tui.Truncate(countLabel, timeW)
+		countCol += strings.Repeat(" ", max(timeW-lipgloss.Width(countCol), 0))
+		right := fmt.Sprintf("%9s  %7s  %s", FormatUSD(g.TotalCost), CompactTokens(g.TotalTokens), countCol)
 		availPath := max(maxW-lipgloss.Width(right)-2, 12)
 		left := tui.Truncate(g.DisplayPath, availPath)
 		gap := max(maxW-lipgloss.Width(left)-lipgloss.Width(right), 1)
@@ -919,7 +987,7 @@ func (m Model) renderSessions(maxW int) []string {
 		for _, s := range g.Sessions {
 			prefix := "    "
 			if idx == m.sessionCursor {
-				prefix = "  > "
+				prefix = "  " + tui.CursorGlyph
 			}
 			disp := tui.Truncate(sessionDisplayName(s), nameW)
 			dispCol := disp + strings.Repeat(" ", max(nameW-lipgloss.Width(disp), 0))

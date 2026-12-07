@@ -239,6 +239,30 @@ func (d *DraftState) SetScope(scope session.Scope) error {
 	}
 }
 
+// cycleDraftScope advances the persistence scope across Session -> Project -> Profile -> Session.
+// When capability variants are staged and Profile would fail, it skips directly to Session
+// so scope cycling never stalls, returning skipped=true with an explanatory soft message.
+func cycleDraftScope(d *DraftState) (next session.Scope, info string, skipped bool) {
+	if d == nil {
+		return session.ScopeSession, "", false
+	}
+	switch d.EffectiveScope() {
+	case session.ScopeSession, "":
+		next = session.ScopeProject
+	case session.ScopeProject:
+		next = session.ScopeProfile
+	case session.ScopeProfile:
+		next = session.ScopeSession
+	default:
+		next = session.ScopeSession
+	}
+	if err := d.SetScope(next); err != nil {
+		_ = d.SetScope(session.ScopeSession)
+		return session.ScopeSession, "Skipped profile scope (capability variants staged); scope set to this session only", true
+	}
+	return next, "Scope set to " + confirmScopeLabel(next), false
+}
+
 // IsCapabilityActiveBaseline reports whether capName is active in the baseline
 // policy before staged changes are applied.
 func (d *DraftState) IsCapabilityActiveBaseline(capName string) bool {

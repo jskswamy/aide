@@ -97,7 +97,7 @@ func TestPermissionsModel_CapToggleDoesNotReorderList(t *testing.T) {
 	if got := extractCapRowOrder(outAfterSuggest); strings.Join(got, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("order changed after toggling suggested cap: got %v, want %v", got, wantOrder)
 	}
-	if !strings.Contains(outAfterSuggest, "> [x] github") || !strings.Contains(outAfterSuggest, "[staged]") {
+	if !strings.Contains(outAfterSuggest, "▸ [x] github") || !strings.Contains(outAfterSuggest, "[staged]") {
 		t.Fatalf("expected github checked and staged in place:\n%s", outAfterSuggest)
 	}
 
@@ -178,7 +178,7 @@ func TestPermissionsModel_PathTreeHierarchyAlignmentFilterAndDeepCap(t *testing.
 	// All badge columns inside the list body must align to the exact same visual column.
 	badgeCol := -1
 	for _, line := range strings.Split(plain, "\n") {
-		if strings.HasPrefix(line, "Section:") || strings.HasPrefix(line, "Tools & Folders") ||
+		if strings.HasPrefix(line, "Section:") || strings.HasPrefix(line, "Tools & Folders") || strings.HasPrefix(line, "Scope (s):") ||
 			strings.HasPrefix(line, "─") || strings.HasPrefix(line, "▎") || strings.Contains(line, "space:RO/RW") {
 			continue
 		}
@@ -307,14 +307,14 @@ func TestPermissionsModel_PathTreeAddAndToggleKeepsCursorOnPath(t *testing.T) {
 	}
 	m = sendKeys(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	v1 := stripANSISeqs(m.View(80, 22))
-	if !strings.Contains(v1, "> ├─ middle") || !strings.Contains(v1, "[RO staged]") {
+	if !strings.Contains(v1, "▸ ├─ middle") || !strings.Contains(v1, "[RO staged]") {
 		t.Fatalf("expected cursor on newly staged ~/middle [RO staged]:\n%s", v1)
 	}
 
 	// Press Space to upgrade ~/middle from RO -> RW staged: cursor must stay on middle.
 	m = sendKeys(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	v2 := stripANSISeqs(m.View(80, 22))
-	if !strings.Contains(v2, "> ├─ middle") || !strings.Contains(v2, "[RW staged]") {
+	if !strings.Contains(v2, "▸ ├─ middle") || !strings.Contains(v2, "[RW staged]") {
 		t.Fatalf("expected cursor to stay on upgraded ~/middle [RW staged]:\n%s", v2)
 	}
 }

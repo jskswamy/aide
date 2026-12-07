@@ -15,18 +15,19 @@ import (
 )
 
 type providersModel struct {
-	state      *dashboardState
-	theme      tui.Theme
-	list       tui.FilterList
-	scroll     scrollState
-	editing    bool
-	editName   string
-	sheet      tui.PropertySheet
-	errMsg     string
-	infoMsg    string
-	zonePrefix string
-	width      int
-	height     int
+	state       *dashboardState
+	theme       tui.Theme
+	list        tui.FilterList
+	scroll      scrollState
+	lastProfile string
+	editing     bool
+	editName    string
+	sheet       tui.PropertySheet
+	errMsg      string
+	infoMsg     string
+	zonePrefix  string
+	width       int
+	height      int
 }
 
 func newProvidersModel(state *dashboardState, theme tui.Theme) providersModel {
@@ -77,6 +78,15 @@ func (m *providersModel) HandleEsc() bool {
 }
 
 func (m *providersModel) SyncFromState(activeProfile string) {
+	if m.lastProfile != "" && activeProfile != m.lastProfile {
+		m.errMsg = ""
+		m.infoMsg = ""
+		m.editing = false
+		m.editName = ""
+		m.sheet.ClearErr()
+		m.scroll.reset()
+	}
+	m.lastProfile = activeProfile
 	m.sheet.SetPathContext(m.state.homeDir, m.state.cwd)
 	cfg := m.state.draftConfig()
 	if cfg == nil || activeProfile == "" {
@@ -107,9 +117,16 @@ func (m *providersModel) SyncFromState(activeProfile string) {
 			desc = "region: " + nonEmpty(gw.Region, "unset")
 			if sw.Capability != "" {
 				desc += " · uses " + sw.Capability + " tool"
+				if !slices.Contains(ctx.Capabilities, sw.Capability) {
+					desc += fmt.Sprintf("  ! needs the %q tool enabled (press e)", sw.Capability)
+				}
 			}
 		} else if gw.Store != "" && gw.Key != "" {
 			desc = strings.TrimSpace(fmt.Sprintf("%s  (%s:%s)", desc, gw.Store, gw.Key))
+		}
+		title := name
+		if !strings.EqualFold(name, presetLabel) {
+			title = fmt.Sprintf("%s [%s]", name, presetLabel)
 		}
 		var badges []string
 		if ctx.GatewayChoice[h] == name {
@@ -118,7 +135,7 @@ func (m *providersModel) SyncFromState(activeProfile string) {
 		badges = append(badges, keyStatus)
 		items = append(items, tui.ListItem{
 			ID:          name,
-			Title:       fmt.Sprintf("%s [%s]", name, presetLabel),
+			Title:       title,
 			Description: desc,
 			Badge:       strings.Join(badges, " · "),
 		})
@@ -478,9 +495,7 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 		prevRev := m.state.stageRevision()
 		var cmd tea.Cmd
 		m.sheet, cmd = m.sheet.Update(msg)
-		if m.sheet.ErrMsg() != "" {
-			m.errMsg = m.sheet.ErrMsg()
-		} else if m.state.stageRevision() != prevRev {
+		if m.sheet.ErrMsg() == "" && m.state.stageRevision() != prevRev {
 			m.errMsg = ""
 			m.SyncFromState(activeProfile)
 		}
@@ -519,6 +534,18 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 						m.enableRequiredTool(activeProfile, need)
 						return m, nil
 					}
+				}
+				if zone.Get(m.zonePrefix + "edit").InBounds(mm) {
+					if it, ok := m.list.SelectedItem(); ok {
+						m.editing = true
+						m.editName = it.ID
+						m.syncEditSheet(activeProfile)
+					}
+					return m, nil
+				}
+				if zone.Get(m.zonePrefix + "remove").InBounds(mm) {
+					m.removeSelected(activeProfile)
+					return m, nil
 				}
 				if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.list.FilteredItems()), mm); hit {
 					m.list.SetCursor(idx)
@@ -644,46 +671,72 @@ func (m providersModel) layoutParts(activeProfile string, width, height int) (to
 		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
 
-	if need := m.missingToolForSelected(activeProfile); need != "" {
-		enBtn := m.theme.KeyBadge.Render("[Enable " + need + " (e)]")
-		msg := fmt.Sprintf("Selected provider needs the %q tool enabled", need)
-		b := tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: msg}.Render(m.theme, max(maxW-lipgloss.Width(enBtn)-2, 12))
-		bLines := strings.Split(b, "\n")
-		if len(bLines) == 1 && lipgloss.Width(bLines[0])+2+lipgloss.Width(enBtn) <= maxW {
-			if zone.DefaultManager != nil {
-				enBtn = zone.Mark(m.zonePrefix+"enable-tool", enBtn)
-			}
-			top = append(top, bodyBlock{lines: []string{joinLR(bLines[0], enBtn, maxW)}})
-		} else {
-			fullB := tui.Banner{Level: tui.BannerWarn, Prefix: "!", Message: msg}.Render(m.theme, maxW)
-			top = append(top, bodyBlock{lines: strings.Split(fullB, "\n")})
-			top = append(top, bodyBlock{lines: []string{tui.Truncate(enBtn, maxW)}, zoneID: m.zonePrefix + "enable-tool"})
-		}
-	}
-
 	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Configured Providers", maxW)})
 
 	// Quick action bar for selected provider.
 	if it, ok := m.list.SelectedItem(); ok {
-		setAct := m.theme.KeyBadge.Render("[Set Active (Space)]")
+		cfg := m.state.draftConfig()
+		isActive := false
+		var gw config.GatewayConfig
+		var hasGW bool
+		if cfg != nil {
+			if ctx, ok := cfg.Contexts[activeProfile]; ok {
+				h := cfg.HarnessOf(ctx.Agent)
+				isActive = ctx.GatewayChoice[h] == it.ID
+				gw, hasGW = ctx.Gateways[it.ID]
+			}
+		}
+		actLabel := "[Set Active (Space)]"
+		if isActive {
+			actLabel = "[Deactivate (Space)]"
+		}
+		setAct := m.theme.KeyBadge.Render(actLabel)
+		if m.theme.NoColor {
+			setAct = actLabel
+		}
 		if zone.DefaultManager != nil {
 			setAct = zone.Mark(m.zonePrefix+"set-active", setAct)
 		}
 		btns := []string{setAct}
-		cfg := m.state.draftConfig()
-		if cfg != nil {
-			if gw, exists := cfg.Contexts[activeProfile].Gateways[it.ID]; exists && !gw.NoAuth && gw.SwitchSpec() == nil && gw.Store != "" && gw.Key != "" {
-				lbl := "[Set API Key (Enter)]"
-				if providerKeyState(m.state, gw) != keyStateMissing {
-					lbl = "[Update Key (Enter)]"
-				}
-				setKey := m.theme.StatusInfo.Render(lbl)
-				if zone.DefaultManager != nil {
-					setKey = zone.Mark(m.zonePrefix+"set-key", setKey)
-				}
-				btns = append(btns, setKey)
+		if hasGW && !gw.NoAuth && gw.SwitchSpec() == nil && gw.Store != "" && gw.Key != "" {
+			lbl := "[Set API Key (Enter)]"
+			if providerKeyState(m.state, gw) != keyStateMissing {
+				lbl = "[Update Key (Enter)]"
 			}
+			setKey := m.theme.StatusInfo.Render(lbl)
+			if m.theme.NoColor {
+				setKey = lbl
+			}
+			if zone.DefaultManager != nil {
+				setKey = zone.Mark(m.zonePrefix+"set-key", setKey)
+			}
+			btns = append(btns, setKey)
+		} else if need := m.missingToolForSelected(activeProfile); need != "" {
+			enText := "[Enable " + need + " (e)]"
+			enBtn := m.theme.StatusWarn.Render(enText)
+			if m.theme.NoColor {
+				enBtn = enText
+			}
+			if zone.DefaultManager != nil {
+				enBtn = zone.Mark(m.zonePrefix+"enable-tool", enBtn)
+			}
+			btns = append(btns, enBtn)
 		}
+		editLbl := "[Edit (E)]"
+		editBtn := m.theme.KeyBadge.Render(editLbl)
+		if m.theme.NoColor {
+			editBtn = editLbl
+		}
+		rmLbl := "[Remove (d)]"
+		rmBtn := m.theme.StatusErr.Render(rmLbl)
+		if m.theme.NoColor {
+			rmBtn = rmLbl
+		}
+		if zone.DefaultManager != nil {
+			editBtn = zone.Mark(m.zonePrefix+"edit", editBtn)
+			rmBtn = zone.Mark(m.zonePrefix+"remove", rmBtn)
+		}
+		btns = append(btns, editBtn, rmBtn)
 		for _, bl := range wrapButtons(btns, "  ", maxW) {
 			body = append(body, bodyBlock{lines: []string{bl}})
 		}
@@ -719,16 +772,18 @@ func (m providersModel) View(width, height int, activeProfile string) string {
 			top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 		}
 		footerLines := renderKeyHintsWrapped(m.theme, providersEditHints, maxW)
-		topH := 0
-		for _, tb := range top {
-			topH += len(tb.lines)
-		}
-		sheetH := max(maxH-topH-len(footerLines), 4)
 		var out []string
 		for _, tb := range top {
 			out = append(out, tb.lines...)
 		}
-		out = append(out, strings.Split(m.sheet.View(maxW, sheetH), "\n")...)
+		out = append(out, renderSubheadingBar(m.theme, "Provider Settings", maxW)...)
+		sheetH := max(maxH-len(out)-len(footerLines), 4)
+		if sheetOut := m.sheet.View(maxW, sheetH); sheetOut != "" {
+			out = append(out, strings.Split(sheetOut, "\n")...)
+		}
+		for len(out) < maxH-len(footerLines) {
+			out = append(out, "")
+		}
 		out = append(out, footerLines...)
 		if len(out) > maxH {
 			out = out[:maxH]

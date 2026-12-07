@@ -144,6 +144,7 @@ func NewUsageModel(draft *DraftState, deps UsageDeps, theme tui.Theme) UsageMode
 	uv := usageview.New(usageview.Config{
 		Mode:            usageview.ModeEmbedded,
 		Theme:           theme,
+		HideHeader:      true,
 		StateDir:        deps.StateDir,
 		ConfigDir:       deps.ConfigDir,
 		HomeDir:         homeDir,
@@ -533,14 +534,14 @@ func (m UsageModel) buildDiagnosticsLines(maxW int) []string {
 
 	// 1. Diagnose status (zero-restart)
 	if m.diagRunning {
-		for _, dl := range wrapStringClean("Diagnose: writing redacted report (no restart)...", maxW) {
+		for _, dl := range wrapIndentedClean("  ", "    ", "Diagnose: writing redacted report (no restart)...", maxW) {
 			lines = append(lines, m.theme.StatusInfo.Render(dl))
 		}
 	} else if m.lastDiag != nil {
 		if m.lastDiag.Err != nil {
 			lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: "Diagnose failed: " + m.lastDiag.Err.Error()}.Render(m.theme, maxW))
 		} else if m.lastDiag.Path != "" {
-			for _, dl := range wrapIndentedClean("", "  ", "Diagnose wrote (0600, redacted): "+m.lastDiag.Path, maxW) {
+			for _, dl := range wrapIndentedClean("  ", "    ", "Diagnose wrote (0600, redacted): "+m.lastDiag.Path, maxW) {
 				lines = append(lines, m.theme.StatusOK.Render(dl))
 			}
 		}

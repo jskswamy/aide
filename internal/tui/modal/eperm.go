@@ -591,14 +591,23 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 	}
 
 	if maxW >= 54 {
-		innerW := maxW - 4
-		msgWrapped := wrapIndentedClean("", "  ", msgText, innerW)
-		bodyLines := make([]string, 0, len(msgWrapped)+4)
-		if len(r.Suggestions) > 1 {
-			bodyLines = append(bodyLines, renderSubheadingBar(theme, "Recent Sandbox Denials", fmt.Sprintf("%d total", len(r.Suggestions)), innerW))
+		gutter := "▎ "
+		if !theme.NoColor {
+			gutter = alertStyle.Render("▎ ")
 		}
-		for _, line := range msgWrapped {
-			bodyLines = append(bodyLines, alertStyle.Render(line))
+		contentW := max(maxW-2, 1)
+
+		headline := fmt.Sprintf("⚠ Sandbox Permission Denied (%s)", modeLabel)
+		if len(r.Suggestions) > 1 {
+			headline += fmt.Sprintf(" · %d total", len(r.Suggestions))
+		}
+		var outLines []string
+		for _, hl := range wrapStringClean(headline, contentW) {
+			outLines = append(outLines, gutter+alertStyle.Render(hl))
+		}
+
+		for _, line := range wrapIndentedClean("", "  ", msgText, contentW) {
+			outLines = append(outLines, gutter+alertStyle.Render(line))
 		}
 		if len(r.Suggestions) > 1 {
 			var extras []string
@@ -608,8 +617,17 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 				}
 			}
 			if len(extras) > 0 {
-				for _, el := range wrapIndentedClean("  Also denied: ", "  ", strings.Join(extras, ", "), innerW) {
-					bodyLines = append(bodyLines, theme.Muted.Render(el))
+				extraText := strings.Join(extras, ", ")
+				extraLines := wrapIndentedClean("Also denied: ", "  ", extraText, contentW)
+				if len(extraLines) > 1 && len(extras) > 1 {
+					compact := fmt.Sprintf("%s (+%d more)", extras[0], len(extras)-1)
+					extraLines = wrapIndentedClean("Also denied: ", "  ", compact, contentW)
+					if len(extraLines) > 1 {
+						extraLines = extraLines[:1]
+					}
+				}
+				for _, el := range extraLines {
+					outLines = append(outLines, gutter+theme.Muted.Render(el))
 				}
 			}
 		}
@@ -621,38 +639,21 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 				}
 				return s
 			}
+			style := theme.KeyBadge
 			if !theme.NoColor {
-				if lipgloss.Width(label)+2 <= innerW {
-					pillText := " " + label + " "
-					if primary {
-						return []string{mark(theme.PillWarn.Render(pillText))}
-					}
-					return []string{mark(theme.PillAccent.Render(pillText))}
+				if primary {
+					style = theme.PillWarn
+				} else {
+					style = theme.PillAccent
 				}
-				wrapped := wrapStringClean(label, max(innerW-2, 8))
-				out := make([]string, 0, len(wrapped))
-				for i, wl := range wrapped {
-					pillText := " " + wl + " "
-					var rendered string
-					if primary {
-						rendered = theme.PillWarn.Render(pillText)
-					} else {
-						rendered = theme.PillAccent.Render(pillText)
-					}
-					if i == 0 {
-						rendered = mark(rendered)
-					}
-					out = append(out, rendered)
-				}
-				return out
 			}
-			if lipgloss.Width(label) <= innerW {
-				return []string{mark(theme.KeyBadge.Render(label))}
+			if lipgloss.Width(label) <= contentW {
+				return []string{mark(style.Render(label))}
 			}
-			wrapped := wrapStringClean(label, max(innerW, 8))
+			wrapped := wrapStringClean(label, max(contentW, 8))
 			out := make([]string, 0, len(wrapped))
 			for i, wl := range wrapped {
-				rendered := theme.KeyBadge.Render(wl)
+				rendered := style.Render(wl)
 				if i == 0 {
 					rendered = mark(rendered)
 				}
@@ -683,7 +684,7 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 		cur := ""
 		flushCur := func() {
 			if cur != "" {
-				bodyLines = append(bodyLines, cur)
+				outLines = append(outLines, gutter+cur)
 				cur = ""
 			}
 		}
@@ -691,7 +692,9 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 			bLines := markBadgeLines(spec.suffix, spec.label, spec.primary)
 			if len(bLines) > 1 {
 				flushCur()
-				bodyLines = append(bodyLines, bLines...)
+				for _, bl := range bLines {
+					outLines = append(outLines, gutter+bl)
+				}
 				continue
 			}
 			b := bLines[0]
@@ -699,7 +702,7 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 			switch {
 			case cur == "":
 				cur = b
-			case lipgloss.Width(cur)+2+bw <= innerW:
+			case lipgloss.Width(cur)+2+bw <= contentW:
 				cur += "  " + b
 			default:
 				flushCur()
@@ -707,7 +710,7 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 			}
 		}
 		flushCur()
-		return tui.RenderCalloutBox(theme, "⚠ Sandbox Permission Denied ("+modeLabel+")", bodyLines, maxW, alertStyle)
+		return strings.Join(outLines, "\n")
 	}
 
 	msgWrapped := wrapIndentedClean("", "  ", msgText, maxW)

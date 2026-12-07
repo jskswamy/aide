@@ -73,7 +73,6 @@ type PermissionsModel struct {
 	theme    tui.Theme
 
 	section   permSection
-	scopeSel  tui.Selector
 	netPicker tui.NetworkModePicker
 
 	capList       wrappedList
@@ -100,11 +99,6 @@ func NewPermissionsModel(draft *DraftState, registry map[string]capability.Capab
 	if len(registry) == 0 {
 		registry = capability.Builtins()
 	}
-	scopeSel := tui.NewSelector(theme, "Scope", []tui.SelectorOption{
-		{Value: string(session.ScopeSession), Label: "this session only"},
-		{Value: string(session.ScopeProject), Label: ".aide.yaml", Hint: "project"},
-		{Value: string(session.ScopeProfile), Label: "profile", Hint: "global"},
-	})
 	netPicker := tui.NewNetworkModePicker(theme)
 	if draft != nil {
 		netPicker.SelectValue(draft.EffectiveNetworkMode())
@@ -124,7 +118,6 @@ func NewPermissionsModel(draft *DraftState, registry map[string]capability.Capab
 		draft:         draft,
 		registry:      registry,
 		theme:         theme,
-		scopeSel:      scopeSel,
 		netPicker:     netPicker,
 		capList:       newWrappedList(theme, nil),
 		pathList:      newWrappedList(theme, nil),
@@ -237,7 +230,6 @@ func (m *PermissionsModel) StartCreateCapFromEPERM(sugg EPERMSuggestion) tea.Cmd
 // SetTheme updates styles on the model and all child widgets.
 func (m *PermissionsModel) SetTheme(theme tui.Theme) {
 	m.theme = theme
-	m.scopeSel.SetTheme(theme)
 	m.netPicker.SetTheme(theme)
 	m.capList.SetTheme(theme)
 	m.pathList.SetTheme(theme)
@@ -336,7 +328,6 @@ func (m *PermissionsModel) Refresh() {
 	if m.draft == nil {
 		return
 	}
-	m.scopeSel.SelectValue(string(m.draft.EffectiveScope()))
 	effNet := m.draft.EffectiveNetworkMode()
 	m.netPicker.SyncSelected(effNet)
 	if effNet != "outbound" {
@@ -550,15 +541,13 @@ func (m *PermissionsModel) cycleScope() {
 	if m.draft == nil {
 		return
 	}
-	m.scopeSel.Next()
-	target := session.Scope(m.scopeSel.Selected().Value)
-	if err := m.draft.SetScope(target); err != nil {
-		m.errMsg = err.Error()
-		m.scopeSel.SelectValue(string(m.draft.EffectiveScope()))
-		return
-	}
+	next, info, skipped := cycleDraftScope(m.draft)
 	m.errMsg = ""
-	m.infoMsg = "Scope set to " + m.scopeSel.Selected().Label
+	if skipped {
+		m.infoMsg = info
+	} else {
+		m.infoMsg = "Scope set to " + confirmScopeLabel(next)
+	}
 	m.Refresh()
 }
 
@@ -806,7 +795,11 @@ func (m PermissionsModel) updateNetwork(km tea.KeyPressMsg) (PermissionsModel, t
 		case "backspace", "delete":
 			m.removeSelectedPort()
 			return m, nil
-		case "1", "2", "3", "m":
+		case "1", "2", "3":
+			// Reserved at modal level for top-level tab switching.
+			return m, nil
+		case "m":
+			m.netPicker.SetFocused(true)
 			var picked bool
 			var cmd tea.Cmd
 			m.netPicker, picked, cmd = m.netPicker.Update(km)
@@ -1099,28 +1092,24 @@ func (m PermissionsModel) View(width, height int) string {
 		bottomLines = append(bottomLines, strings.Split(infoView, "\n")...)
 	}
 
-	scopeLine := m.scopeSel.View(maxW)
-	if zone.DefaultManager != nil && m.zonePrefix != "" && width >= 24 {
-		scopeLine = zone.Mark(m.zonePrefix+"scope-sel", scopeLine)
+	scope := session.ScopeSession
+	if m.draft != nil {
+		scope = m.draft.EffectiveScope()
 	}
+	scopeZone := ""
+	if m.zonePrefix != "" && width >= 24 {
+		scopeZone = m.ScopeZoneID()
+	}
+	scopeBar := renderScopeBar(m.theme, "Scope", scope, scopeZone, maxW)
 
 	var headerLines []string
-	headLine, scopeInline := renderSubheadingWithWidget(m.theme, m.sectionHeadingTitle(maxW, false), scopeLine, maxW)
-	if !scopeInline && maxW >= 62 {
-		if compactLine, ok := renderSubheadingWithWidget(m.theme, m.sectionHeadingTitle(maxW, true), scopeLine, maxW); ok {
-			headLine = compactLine
-			scopeInline = true
-		}
-	}
-	headerLines = append(headerLines, splitAllLines([]string{headLine})...)
-	if inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH {
+	if inputView == "" || maxH >= 10 {
 		headerLines = append(headerLines, m.renderSectionTabs(maxW))
-		if !scopeInline && (inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH) {
-			headerLines = append(headerLines, scopeLine)
-		}
 	}
-	if maxH >= 14 && (inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH) {
-		headerLines = append(headerLines, tui.RenderDivider(m.theme, maxW))
+	subHead := renderSubheadingBar(m.theme, m.sectionHeadingTitle(maxW, false), "", maxW)
+	headerLines = append(headerLines, splitAllLines([]string{subHead})...)
+	if inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH {
+		headerLines = append(headerLines, splitAllLines([]string{scopeBar})...)
 	}
 
 	bodyBudget := max(maxH-len(headerLines)-len(bottomLines), 1)
@@ -1132,7 +1121,7 @@ func (m PermissionsModel) View(width, height int) string {
 		if inputView == "" && maxH >= 8 {
 			detail = m.renderSelectedCapDetail(maxW)
 		}
-		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.capList, bodyBudget, maxW, maxH >= 10, detail)...)
+		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.capList, bodyBudget, maxW, maxH >= 10, detail, 4)...)
 
 	case permSecPaths:
 		listBudget := bodyBudget
@@ -1155,14 +1144,14 @@ func (m PermissionsModel) View(width, height int) string {
 		if inputView == "" && maxH >= 11 && (maxW >= 40 || listBudget > 10) {
 			detail = m.renderSelectedPathDesc(maxW)
 		}
-		bodyLines = append(bodyLines, renderListWithDetail(m.theme, fl, listBudget, maxW, true, detail)...)
+		bodyLines = append(bodyLines, renderListWithDetail(m.theme, fl, listBudget, maxW, true, detail, 3)...)
 
 	case permSecGuards:
 		var detail []string
 		if inputView == "" && maxH >= 8 {
 			detail = m.renderSelectedGuardDesc(maxW)
 		}
-		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.guardList, bodyBudget, maxW, maxH >= 10, detail)...)
+		bodyLines = append(bodyLines, renderListWithDetail(m.theme, m.guardList, bodyBudget, maxW, maxH >= 10, detail, 3)...)
 
 	case permSecNetwork:
 		pickerView := m.netPicker.View(maxW)
@@ -1204,9 +1193,6 @@ func (m PermissionsModel) View(width, height int) string {
 				)...)
 			}
 		default:
-			if maxH >= 14 {
-				bodyLines = append(bodyLines, tui.RenderDivider(m.theme, maxW))
-			}
 			portTitle := "Allowed Outbound Ports (p:add  d:remove)"
 			if maxW < 42 {
 				portTitle = "Allowed Outbound Ports"
@@ -1226,15 +1212,36 @@ func (m PermissionsModel) View(width, height int) string {
 	return strings.Join(outLines, "\n")
 }
 
-func renderListWithDetail(theme tui.Theme, fl wrappedList, budget, maxW int, withDivider bool, detail []string) []string {
-	listH, showDetail := fitListAndDetail(budget, len(detail), fl.renderedLineCount(maxW), withDivider)
+func renderListWithDetail(theme tui.Theme, fl wrappedList, budget, maxW int, withDivider bool, detail []string, reservedDetailH int) []string {
+	slotH := len(detail)
+	if len(detail) > 0 && reservedDetailH > 0 {
+		slotH = reservedDetailH
+	}
+	listH, showDetail := fitListAndDetail(budget, slotH, fl.renderedLineCount(maxW), withDivider)
 	fl.SetSize(maxW, listH)
 	out := strings.Split(fl.View(), "\n")
 	if showDetail {
+		for len(out) < listH {
+			out = append(out, "")
+		}
+		if len(out) > listH {
+			out = out[:listH]
+		}
 		if withDivider {
 			out = append(out, tui.RenderDivider(theme, maxW))
 		}
-		out = append(out, detail...)
+		if reservedDetailH > 0 {
+			det := detail
+			if len(det) > reservedDetailH {
+				det = det[:reservedDetailH]
+			}
+			for len(det) < reservedDetailH {
+				det = append(det, "")
+			}
+			out = append(out, det...)
+		} else {
+			out = append(out, detail...)
+		}
 	}
 	return out
 }
@@ -1247,10 +1254,7 @@ func fitListAndDetail(budget, detailLen, listContentLines int, withDivider bool)
 	if withDivider {
 		divRows = 1
 	}
-	minList := min(5, max(listContentLines, 2))
-	if detailLen <= 2 && budget >= 7 && minList > 4 {
-		minList = 4
-	}
+	minList := min(3, max(listContentLines, 2))
 	if budget <= minList {
 		return max(budget, 1), false
 	}
@@ -1258,7 +1262,7 @@ func fitListAndDetail(budget, detailLen, listContentLines int, withDivider bool)
 	if budget-need >= minList {
 		return budget - need, true
 	}
-	if !withDivider && detailLen <= 2 && budget-detailLen >= min(4, minList) {
+	if !withDivider && detailLen <= 2 && budget-detailLen >= min(3, minList) {
 		return budget - detailLen, true
 	}
 	return max(budget, 1), false
@@ -1299,9 +1303,9 @@ func (m PermissionsModel) sectionFooterLines(maxW int) []string {
 	case permSecCaps:
 		return renderWrappedKeyHints(m.theme, "space:toggle  v:variants  /:filter  s:scope  ←/→:sec", maxW)
 	case permSecPaths:
-		return renderWrappedKeyHints(m.theme, "space:RO/RW  a:read  w:write  x:deny  d:remove/deny  ←/→:sec", maxW)
+		return renderWrappedKeyHints(m.theme, "space:RO/RW  a:read  w:write  x:deny  d:rm  /:filter  s:scope  ←/→:sec", maxW)
 	case permSecGuards:
-		return renderWrappedKeyHints(m.theme, "space:toggle default/opt-in  [always, locked]  ←/→:sec", maxW)
+		return renderWrappedKeyHints(m.theme, "space:toggle  [always, locked]  /:filter  s:scope  ←/→:sec", maxW)
 	case permSecNetwork:
 		effMode := "outbound"
 		if m.draft != nil {
@@ -1309,11 +1313,11 @@ func (m PermissionsModel) sectionFooterLines(maxW int) []string {
 		}
 		switch effMode {
 		case "unrestricted":
-			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  p:add port  ←/→:sec", maxW)
+			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  p:add port  s:scope  ←/→:sec", maxW)
 		case "none":
-			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  ←/→:sec", maxW)
+			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  s:scope  ←/→:sec", maxW)
 		default:
-			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  p:add port  d:rm port  ←/→:sec", maxW)
+			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  p:add port  d:rm port  s:scope  ←/→:sec", maxW)
 		}
 	default:
 		return nil
@@ -1390,8 +1394,7 @@ func (m PermissionsModel) renderSelectedPathDesc(maxW int) []string {
 			}
 		}
 	}
-	subDetail := "Space:RO/RW • a:read • w:write • x:deny • d:remove"
-	return renderWrappedDetailBox(m.theme, fullTitle, modeDesc, subDetail, maxW)
+	return renderWrappedDetailBox(m.theme, fullTitle, modeDesc, "", maxW)
 }
 
 func (m PermissionsModel) renderNetworkModeDesc(mode, line1, line2 string, maxW int) []string {

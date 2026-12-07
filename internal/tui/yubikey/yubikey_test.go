@@ -538,3 +538,33 @@ func TestRunActionWithIO_PTYEscDuringPromptNoneHonorsDone(t *testing.T) {
 		t.Fatal("RunActionWithIO returned before background hardware wait exited")
 	}
 }
+
+func TestModal_HandlePromptConciseFieldPrompt(t *testing.T) {
+	t.Parallel()
+	m := NewModal(tui.DefaultTheme(), "", "")
+	m.SetSize(80, 24)
+
+	m.HandlePrompt(Prompt{
+		Kind:       PromptRequestValue,
+		PluginName: "yubikey",
+		Prompt:     "Enter your hardware token touch / PIV PIN",
+		Secret:     true,
+	})
+	pinLines := strings.Join(m.ViewLines(70, 12), "\n")
+	if !strings.Contains(pinLines, "Enter your hardware token touch / PIV PIN") {
+		t.Fatalf("expected full prompt wrapped above input:\n%s", pinLines)
+	}
+	if got := m.KVInput().View(70); !strings.Contains(got, "PIN: ") || strings.Contains(got, "Enter your hardware token") {
+		t.Fatalf("expected concise PIN: field prompt inside KVInput, got %q", got)
+	}
+
+	m.HandlePrompt(Prompt{
+		Kind:       PromptRequestValue,
+		PluginName: "custom",
+		Prompt:     "Provide custom hardware response",
+		Secret:     false,
+	})
+	if got := m.KVInput().View(70); !strings.Contains(got, "Value: ") || strings.Contains(got, "Provide custom hardware") {
+		t.Fatalf("expected concise Value: field prompt inside KVInput, got %q", got)
+	}
+}

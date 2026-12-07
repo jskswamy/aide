@@ -212,7 +212,8 @@ func buildReviewDiffLines(entries []DiffEntry, valErrs []ValidationError) []tui.
 
 func (m *reviewModal) resizeDiffView() {
 	_, _, innerW, innerH, _, _ := modalFrameDims(m.width, m.height)
-	overhead := 2 // title + footer
+	footerLines := renderKeyHintsWrapped(m.theme, m.footerText(), innerW)
+	overhead := 1 + len(footerLines) // title + footer
 	if m.hasBanner() {
 		overhead++
 	}
@@ -323,8 +324,9 @@ func (m reviewModal) View(termW, termH int) string {
 	title := m.titleText()
 	banner := m.bannerLine(innerW)
 	footer := m.footerText()
+	footerLines := renderKeyHintsWrapped(m.theme, footer, innerW)
 
-	overhead := 2 // title + footer
+	overhead := 1 + len(footerLines) // title + footer
 	if banner != "" {
 		overhead++
 	}
@@ -333,6 +335,12 @@ func (m reviewModal) View(termW, termH int) string {
 	dv := m.diffView
 	dv.Wrap = true
 	dv.SetSize(max(innerW, 1), diffH)
+	finalFooter := tui.AttachScrollBadge(m.theme, footerLines, dv.ScrollIndicator(), innerW)
+	if len(finalFooter) > len(footerLines) && diffH > 1 {
+		diffH = max(innerH-1-len(finalFooter)-btoi(banner != ""), 1)
+		dv.SetSize(max(innerW, 1), diffH)
+		finalFooter = tui.AttachScrollBadge(m.theme, footerLines, dv.ScrollIndicator(), innerW)
+	}
 
 	var lines []string
 	lines = append(lines, m.theme.Title.Render(tui.Truncate(title, innerW)))
@@ -340,10 +348,17 @@ func (m reviewModal) View(termW, termH int) string {
 		lines = append(lines, banner)
 	}
 	lines = append(lines, clampLines(dv.View(), innerW, diffH))
-	lines = append(lines, tui.RenderKeyHints(m.theme, footer, innerW))
+	lines = append(lines, finalFooter...)
 
 	content := clampLines(strings.Join(lines, "\n"), innerW, innerH)
 	return renderModalBox(content, boxW, boxH, useBorder, padX, m.theme)
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func (m reviewModal) titleText() string {
@@ -406,8 +421,15 @@ func (m reviewModal) footerText() string {
 		}
 		return "Enter:Save & Reload  X:Discard & Reload  Esc:Cancel"
 	default:
+		hasChanges := m.stageDirty || len(m.diffEntries) > 0
 		if len(m.valErrs) > 0 {
+			if !hasChanges {
+				return "Esc:Keep Editing  j/k:scroll"
+			}
 			return "X:Discard All  Esc:Keep Editing  j/k:scroll"
+		}
+		if !hasChanges {
+			return "Enter:Close  Esc:Keep Editing  j/k:scroll"
 		}
 		return "Enter:Save  X:Discard All  Esc:Keep Editing  j/k:scroll"
 	}

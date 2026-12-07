@@ -123,14 +123,9 @@ func (m *Modal) HandlePrompt(p Prompt) tea.Cmd {
 	_, _, innerW, _, _, _ := modalFrameDims(m.width, m.height)
 	m.kvInput.SetWidth(max(innerW, 12))
 	if p.Kind == PromptRequestValue {
-		promptLabel := strings.TrimSpace(p.Prompt)
-		if promptLabel == "" {
-			promptLabel = "PIN"
-		}
-		if !strings.HasSuffix(promptLabel, ":") && !strings.HasSuffix(promptLabel, ": ") {
-			promptLabel += ": "
-		} else if strings.HasSuffix(promptLabel, ":") {
-			promptLabel += " "
+		promptLabel := "Value: "
+		if p.Secret || strings.Contains(strings.ToLower(p.Prompt), "pin") {
+			promptLabel = "PIN: "
 		}
 		if p.Secret {
 			return m.kvInput.FocusSecret(promptLabel, "")

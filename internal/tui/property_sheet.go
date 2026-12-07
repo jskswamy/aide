@@ -63,6 +63,7 @@ type PropertySheet struct {
 	cwd              string
 	Wrap             bool
 	UseSubheadingBar bool
+	HideCursor       bool
 }
 
 // NewPropertySheet constructs an empty PropertySheet using theme.
@@ -573,23 +574,29 @@ func (ps PropertySheet) formatRowBody(row PropertyRow) string {
 func (ps PropertySheet) renderSubheaderLines(label string, maxW int) []string {
 	clean := SanitizeText(label)
 	if ps.UseSubheadingBar {
-		if ps.theme.NoColor {
-			style := ps.theme.SubheadingBar.UnderlineSpaces(true)
-			wrapped := WrapText(clean, maxW)
-			out := make([]string, 0, len(wrapped))
-			for _, wl := range wrapped {
-				out = append(out, style.Render(wl))
-			}
-			return out
-		}
-		padH := ps.theme.SubheadingBar.GetHorizontalPadding()
-		style := ps.theme.SubheadingBar
-		if maxW < padH+2 {
-			style = style.Padding(0, 0)
-		}
-		return strings.Split(style.Width(maxW).Render(clean), "\n")
+		return RenderSubheading(ps.theme, clean, maxW)
 	}
 	return []string{ps.theme.Muted.Render(Truncate(clean, maxW))}
+}
+
+func (ps PropertySheet) badgePadWidth(maxW int) int {
+	titles := make([]string, 0, len(ps.rows))
+	badges := make([]string, 0, len(ps.rows))
+	for _, row := range ps.rows {
+		if row.Kind == RowSubheader {
+			continue
+		}
+		titles = append(titles, ps.formatRowBody(row))
+		var sp []string
+		if row.Badge != "" {
+			sp = append(sp, "["+SanitizeText(row.Badge)+"]")
+		}
+		if row.Removable && !row.ReadOnly {
+			sp = append(sp, "[x:remove]")
+		}
+		badges = append(badges, strings.Join(sp, " "))
+	}
+	return ComputeBadgePadWidth(titles, badges, lipgloss.Width(CursorGlyph), maxW)
 }
 
 func (ps PropertySheet) renderRowWrapped(idx, maxW int) []string {
@@ -598,10 +605,10 @@ func (ps PropertySheet) renderRowWrapped(idx, maxW int) []string {
 		return ps.renderSubheaderLines(row.Label, maxW)
 	}
 
-	selected := idx == ps.cursor
+	selected := !ps.HideCursor && idx == ps.cursor
 	prefix := "  "
 	if selected {
-		prefix = "> "
+		prefix = CursorGlyph
 	}
 	styleRow := func(s string) string {
 		switch {
@@ -622,9 +629,15 @@ func (ps PropertySheet) renderRowWrapped(idx, maxW int) []string {
 	if row.Removable && !row.ReadOnly {
 		suffixParts = append(suffixParts, "[x:remove]")
 	}
+	badgeText := strings.Join(suffixParts, " ")
 	suffix := ""
-	if len(suffixParts) > 0 {
-		suffix = " " + strings.Join(suffixParts, " ")
+	if badgeText != "" {
+		padW := ps.badgePadWidth(maxW)
+		if padW > 0 && lipgloss.Width(body) <= padW {
+			suffix = strings.Repeat(" ", padW-lipgloss.Width(body)+2) + badgeText
+		} else {
+			suffix = "  " + badgeText
+		}
 	}
 
 	var out []string
@@ -789,10 +802,10 @@ func (ps PropertySheet) renderRow(idx, maxW int) string {
 		return ps.theme.Muted.Render(Truncate(label, maxW))
 	}
 
-	selected := idx == ps.cursor
+	selected := !ps.HideCursor && idx == ps.cursor
 	prefix := "  "
 	if selected {
-		prefix = "> "
+		prefix = CursorGlyph
 	}
 
 	body := ps.formatRowBody(row)

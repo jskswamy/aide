@@ -19,6 +19,7 @@
 bin/
 .gobin/
 .cache/
+.zig-cache/
 /aide
 *.exe
 

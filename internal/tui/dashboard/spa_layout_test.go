@@ -820,8 +820,14 @@ func TestSPAVisualInvariantsAcrossThreeWidths(t *testing.T) {
 				if noColor && sgrColorRE.MatchString(rawM) {
 					t.Fatalf("%s overlay %q emitted SGR in NO_COLOR:\n%q", modeLbl, overlayKey.String(), rawM)
 				}
-				if overlayKey.String() == ":" && !strings.Contains(plainM, "↓ ") {
-					t.Fatalf("%s Command Palette overflow missing scroll badge:\n%s", modeLbl, plainM)
+				if overlayKey.String() == ":" {
+					if sz[1] <= 34 {
+						if !strings.Contains(plainM, "↓ ") {
+							t.Fatalf("%s Command Palette overflow missing scroll badge:\n%s", modeLbl, plainM)
+						}
+					} else if !strings.Contains(plainM, "Run First-Run Setup Wizard") {
+						t.Fatalf("%s Command Palette %dx%d missing last item:\n%s", modeLbl, sz[0], sz[1], plainM)
+					}
 				}
 				if overlayKey.String() == "w" && strings.Contains(plainM, "X:Discard All") {
 					t.Fatalf("%s clean Review modal unexpectedly shows X:Discard All:\n%s", modeLbl, plainM)
@@ -864,6 +870,8 @@ func TestBadgeStyleUnifiedSeverityPrecedence(t *testing.T) {
 		{"High Access", false, theme.StatusErr},
 		{"unset", false, theme.StatusErr},
 		{"ALLOWED · secret key", false, theme.StatusWarn},
+		{"ALLOWED · ! not found", false, theme.StatusWarn},
+		{"READ-ONLY · ! not found", false, theme.StatusWarn},
 		{"READ-ONLY", false, theme.StatusWarn},
 		{"staged", false, theme.StatusWarn},
 		{"RW", false, theme.StatusWarn},

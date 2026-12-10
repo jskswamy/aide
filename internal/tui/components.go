@@ -957,7 +957,7 @@ func BadgeStyle(theme Theme, badge string, locked bool) lipgloss.Style {
 		return theme.Muted
 	case strings.Contains(low, "staged -") || strings.Contains(low, "deni") || strings.Contains(low, "deny") || strings.Contains(low, "untrusted") || strings.Contains(low, "error") || strings.Contains(low, "high access") || low == "unset" || strings.Contains(low, "blocked") || strings.Contains(low, "key missing"):
 		return theme.StatusErr
-	case strings.Contains(low, "secret") || strings.Contains(low, "staged") || strings.Contains(low, "override") || strings.Contains(low, "write") || strings.Contains(low, "writable") || low == "rw" || strings.Contains(low, "warn") || low == "env" || strings.Contains(low, "read-only"):
+	case strings.Contains(low, "secret") || strings.Contains(low, "staged") || strings.Contains(low, "override") || strings.Contains(low, "write") || strings.Contains(low, "writable") || low == "rw" || strings.Contains(low, "warn") || strings.Contains(low, "! not found") || low == "env" || strings.Contains(low, "read-only"):
 		return theme.StatusWarn
 	case strings.Contains(low, "active") || strings.Contains(low, "current") || strings.Contains(low, "selected") || strings.Contains(low, "trusted") || strings.Contains(low, "on path") || low == "exposed" || strings.Contains(low, "allowed") || strings.Contains(low, "key saved"):
 		return theme.StatusOK

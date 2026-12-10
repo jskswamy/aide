@@ -11,6 +11,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/output"
+	"github.com/jskswamy/aide/internal/trust"
 )
 
 func boolPtrST(b bool) *bool { return &b }
@@ -493,22 +494,16 @@ func withPipedStdin(t *testing.T, data string) {
 }
 
 func TestRunStatusline_BareCommandAutoDetectsAndRenders(t *testing.T) {
+	isolatedConfigDir(t)
+	t.Setenv("NO_COLOR", "1")
 	t.Setenv("AIDE_SANDBOX", "on")
 	t.Setenv("AIDE_NETWORK_MODE", "outbound")
-	// Override every other AIDE_* var envForRender reads, present-but-empty,
-	// so this test's exact-output assertion doesn't depend on ambient
-	// process env (e.g. when go test itself runs inside an aide-launched
-	// session where these are genuinely set).
 	t.Setenv("AIDE_CAPS", "")
 	t.Setenv("AIDE_TRUST", "")
 	t.Setenv("AIDE_AUTO_APPROVE", "")
 	t.Setenv("AIDE_CONTEXT", "")
 	t.Setenv("AIDE_PROFILE", "")
-	// No --agent flag is passed, so agent resolution falls through to
-	// AIDE_AGENT (2nd priority in resolveStatuslineAgent) before the
-	// stdin-JSON sniff this test is actually exercising gets a turn — pin
-	// it to "claude" so ambient AIDE_AGENT (e.g. a real aide session) can't
-	// make resolution land on an unsupported agent.
+	t.Setenv("AIDE_GATEWAY", "")
 	t.Setenv("AIDE_AGENT", "claude")
 	withPipedStdin(t, `{"session_id":"abc"}`)
 
@@ -521,9 +516,11 @@ func TestRunStatusline_BareCommandAutoDetectsAndRenders(t *testing.T) {
 		t.Fatalf("execute: %v\n%s", err, buf.String())
 	}
 	got := strings.TrimSpace(buf.String())
-	want := "🔒 | 🌐"
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
+	if !strings.HasPrefix(got, "aide │ sandboxed · outbound") {
+		t.Errorf("got %q, want prefix %q", got, "aide │ sandboxed · outbound")
+	}
+	if strings.Contains(got, "\x1b") {
+		t.Errorf("NO_COLOR=1 emitted ANSI escape: %q", got)
 	}
 }
 
@@ -550,17 +547,15 @@ func TestRunStatusline_ModuleFlagRepeatable(t *testing.T) {
 }
 
 func TestRunStatusline_JSONFormat(t *testing.T) {
+	isolatedConfigDir(t)
 	t.Setenv("AIDE_SANDBOX", "on")
 	t.Setenv("AIDE_NETWORK_MODE", "outbound")
-	// Same ambient-env scrub as TestRunStatusline_BareCommandAutoDetectsAndRenders
-	// above — without --module filtering, renderStatusline picks up every
-	// AIDE_* var envForRender reads, including ones set by a real aide-launched
-	// session (like this one, when go test itself runs under aide).
 	t.Setenv("AIDE_CAPS", "")
 	t.Setenv("AIDE_TRUST", "")
 	t.Setenv("AIDE_AUTO_APPROVE", "")
 	t.Setenv("AIDE_CONTEXT", "")
 	t.Setenv("AIDE_PROFILE", "")
+	t.Setenv("AIDE_GATEWAY", "")
 	t.Setenv("AIDE_AGENT", "claude")
 	withPipedStdin(t, `{"session_id":"abc"}`)
 
@@ -578,37 +573,67 @@ func TestRunStatusline_JSONFormat(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal: %v\noutput: %s", err, buf.String())
 	}
-	want := "🔒 | 🌐"
-	if got.Line != want {
-		t.Errorf("Line = %q, want %q", got.Line, want)
+	if !strings.HasPrefix(got.Line, "aide │ sandboxed · outbound") {
+		t.Errorf("Line = %q, want prefix %q", got.Line, "aide │ sandboxed · outbound")
+	}
+	if strings.Contains(got.Line, "\x1b") {
+		t.Errorf("JSON Line emitted ANSI escape: %q", got.Line)
 	}
 }
 
-func TestRunStatusline_UnsupportedAgentErrors(t *testing.T) {
-	withPipedStdin(t, `{"session_id":"abc"}`)
-	cmd := statuslineCmd()
-	var buf bytes.Buffer
-	cmd.SetOut(&buf)
-	cmd.SetErr(&buf)
-	cmd.SetArgs([]string{"--agent", "gemini"})
-	err := cmd.Execute()
-	if err == nil {
-		t.Fatal("expected error for unsupported agent")
-	}
-	if !strings.Contains(err.Error(), "gemini") {
-		t.Errorf("error should mention gemini, got: %v", err)
-	}
-}
-
-func TestRunStatusline_ClaudeSubcommandStillWorksUnmodified(t *testing.T) {
-	t.Setenv("AIDE_SANDBOX", "off")
-	t.Setenv("AIDE_NETWORK_MODE", "unrestricted")
-	// Same ambient-env isolation as above.
+func TestRunStatusline_KnownHarnessesRenderAndUnknownAgentErrors(t *testing.T) {
+	isolatedConfigDir(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("AIDE_SANDBOX", "on")
+	t.Setenv("AIDE_NETWORK_MODE", "outbound")
 	t.Setenv("AIDE_CAPS", "")
 	t.Setenv("AIDE_TRUST", "")
 	t.Setenv("AIDE_AUTO_APPROVE", "")
 	t.Setenv("AIDE_CONTEXT", "")
 	t.Setenv("AIDE_PROFILE", "")
+	t.Setenv("AIDE_GATEWAY", "")
+
+	for _, harnessName := range []string{"gemini", "codex", "opencode"} {
+		withPipedStdin(t, `{}`)
+		cmd := statuslineCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		cmd.SetArgs([]string{"--agent", harnessName})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("expected %s render to succeed, got err: %v", harnessName, err)
+		}
+		if !strings.Contains(buf.String(), "aide │ sandboxed · outbound") {
+			t.Errorf("%s render output = %q", harnessName, buf.String())
+		}
+	}
+
+	withPipedStdin(t, `{}`)
+	cmdBad := statuslineCmd()
+	var bufBad bytes.Buffer
+	cmdBad.SetOut(&bufBad)
+	cmdBad.SetErr(&bufBad)
+	cmdBad.SetArgs([]string{"--agent", "unknown-agent"})
+	err := cmdBad.Execute()
+	if err == nil {
+		t.Fatal("expected error for unknown-agent")
+	}
+	if !strings.Contains(err.Error(), "unknown-agent") {
+		t.Errorf("error should mention unknown-agent, got: %v", err)
+	}
+}
+
+func TestRunStatusline_ClaudeSubcommandStillWorksUnmodified(t *testing.T) {
+	isolatedConfigDir(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("AIDE_SANDBOX", "off")
+	t.Setenv("AIDE_NETWORK_MODE", "unrestricted")
+	t.Setenv("AIDE_CAPS", "")
+	t.Setenv("AIDE_TRUST", "")
+	t.Setenv("AIDE_AUTO_APPROVE", "")
+	t.Setenv("AIDE_CONTEXT", "")
+	t.Setenv("AIDE_PROFILE", "")
+	t.Setenv("AIDE_GATEWAY", "")
 	withPipedStdin(t, `{}`)
 
 	cmd := statuslineAgentCmd("claude")
@@ -620,20 +645,14 @@ func TestRunStatusline_ClaudeSubcommandStillWorksUnmodified(t *testing.T) {
 		t.Fatalf("execute: %v\n%s", err, buf.String())
 	}
 	got := strings.TrimSpace(buf.String())
-	want := "🔓 | 🌍"
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
+	if !strings.HasPrefix(got, "aide │ unsandboxed · unrestricted") {
+		t.Errorf("got %q, want prefix %q", got, "aide │ unsandboxed · unrestricted")
 	}
 }
 
 func TestRunStatusline_TTYRendersPreviewInsteadOfHelpText(t *testing.T) {
-	// No config.yaml written: launcher.PreviewSessionEnv's CWD-context
-	// resolution fails to match anything, so the TTY branch falls back
-	// to envForRender() — deterministic regardless of the real machine's
-	// aide config, matching the isolation this branch already fought to
-	// establish for its other tests.
 	isolatedConfigDir(t)
-
+	t.Setenv("NO_COLOR", "1")
 	t.Setenv("AIDE_SANDBOX", "on")
 	t.Setenv("AIDE_NETWORK_MODE", "outbound")
 	t.Setenv("AIDE_CAPS", "")
@@ -641,11 +660,9 @@ func TestRunStatusline_TTYRendersPreviewInsteadOfHelpText(t *testing.T) {
 	t.Setenv("AIDE_AUTO_APPROVE", "")
 	t.Setenv("AIDE_CONTEXT", "")
 	t.Setenv("AIDE_PROFILE", "")
+	t.Setenv("AIDE_GATEWAY", "")
 	t.Setenv("AIDE_AGENT", "claude")
 
-	// Actually exercises isTTY == true: runStatuslineRenderWithStdin takes
-	// isTTY as a parameter, so no real terminal is needed. stdin is a
-	// no-op reader since the TTY branch never reads it.
 	var buf bytes.Buffer
 	cmd := statuslineAgentCmd("claude")
 	cmd.SetOut(&buf)
@@ -655,14 +672,8 @@ func TestRunStatusline_TTYRendersPreviewInsteadOfHelpText(t *testing.T) {
 		t.Fatalf("execute: %v\n%s", err, buf.String())
 	}
 	got := strings.TrimSpace(buf.String())
-	// Even with no config.yaml, config.Load synthesizes a catch-all
-	// "default" context (internal/config/config.go), which
-	// PreviewSessionEnv resolves and the context module then renders —
-	// this is the TTY preview genuinely simulating a launch, not a
-	// leftover of the old real-env-only behavior.
-	want := "🔒 | 🌐 | 📁 default"
-	if got != want {
-		t.Errorf("got %q, want %q (real rendered statusline output, not just absence of old help text)", got, want)
+	if !strings.HasPrefix(got, "aide default │ sandboxed · outbound") {
+		t.Errorf("got %q, want prefix %q", got, "aide default │ sandboxed · outbound")
 	}
 	if strings.Contains(buf.String(), "Render aide session state as a statusline") {
 		t.Error("old help text should no longer be printed")
@@ -684,19 +695,34 @@ func TestRunStatusline_Help_PrintsFlagUsage(t *testing.T) {
 	}
 }
 
-func TestRunStatusline_UnknownPositionalAgent_Errors(t *testing.T) {
+func TestRunStatusline_PositionalHarnessRendersAndUnknownErrors(t *testing.T) {
+	isolatedConfigDir(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("AIDE_SANDBOX", "on")
+	t.Setenv("AIDE_NETWORK_MODE", "outbound")
+
 	withPipedStdin(t, `{"session_id":"abc"}`)
 	cmd := statuslineCmd()
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
 	cmd.SetErr(&buf)
 	cmd.SetArgs([]string{"gemini"})
-	err := cmd.Execute()
-	if err == nil {
-		t.Fatalf("expected error for unknown positional agent, got success with output: %s", buf.String())
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("expected positional gemini render to succeed, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "gemini") {
-		t.Errorf("error should mention gemini, got: %v", err)
+
+	withPipedStdin(t, `{"session_id":"abc"}`)
+	cmdErr := statuslineCmd()
+	var bufErr bytes.Buffer
+	cmdErr.SetOut(&bufErr)
+	cmdErr.SetErr(&bufErr)
+	cmdErr.SetArgs([]string{"bogus-agent"})
+	err := cmdErr.Execute()
+	if err == nil {
+		t.Fatalf("expected error for unknown positional agent, got output: %s", bufErr.String())
+	}
+	if !strings.Contains(err.Error(), "bogus-agent") {
+		t.Errorf("error should mention bogus-agent, got: %v", err)
 	}
 }
 
@@ -743,6 +769,7 @@ func TestRunStatusline_UnknownModule_Errors(t *testing.T) {
 
 func TestRunStatusline_ExplicitContext_PreviewsSimulatedSession(t *testing.T) {
 	dir := isolatedConfigDir(t)
+	t.Setenv("NO_COLOR", "1")
 	writeStatuslineConfig(t, dir, "work", "claude", "")
 
 	// Real ambient AIDE_* env is deliberately hostile/absent — an
@@ -759,9 +786,8 @@ func TestRunStatusline_ExplicitContext_PreviewsSimulatedSession(t *testing.T) {
 		t.Fatalf("execute: %v\n%s", err, buf.String())
 	}
 	got := strings.TrimSpace(buf.String())
-	want := "🔒 | 🌐 | 📁 work"
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
+	if !strings.HasPrefix(got, "aide work │ sandboxed · outbound") {
+		t.Errorf("got %q, want prefix %q", got, "aide work │ sandboxed · outbound")
 	}
 }
 
@@ -786,6 +812,7 @@ func TestRunStatusline_ExplicitContext_UnknownNameErrors(t *testing.T) {
 
 func TestRunStatusline_ExplicitContext_AgentFromContextWhenNoAgentFlag(t *testing.T) {
 	dir := isolatedConfigDir(t)
+	t.Setenv("NO_COLOR", "1")
 	writeStatuslineConfig(t, dir, "work", "gemini", "")
 	withPipedStdin(t, `{"session_id":"abc"}`)
 
@@ -794,12 +821,11 @@ func TestRunStatusline_ExplicitContext_AgentFromContextWhenNoAgentFlag(t *testin
 	cmd.SetOut(&buf)
 	cmd.SetErr(&buf)
 	cmd.SetArgs([]string{"--profile", "work"})
-	err := cmd.Execute()
-	if err == nil {
-		t.Fatalf("expected unsupported-agent error (context's agent is gemini), got success with output: %s", buf.String())
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("expected gemini profile statusline render to succeed, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "gemini") {
-		t.Errorf("error should mention gemini (from context, not a flag), got: %v", err)
+	if !strings.Contains(buf.String(), "aide work │ sandboxed · outbound") {
+		t.Errorf("got %q", buf.String())
 	}
 }
 
@@ -931,5 +957,157 @@ contexts:
 	}
 	if _, err := os.Stat(filepath.Join(dir, "xdg", "aide", "preferences.json")); !os.IsNotExist(err) {
 		t.Errorf("expected no preferences.json written by passive statusline fallback, stat err = %v", err)
+	}
+}
+
+func TestRunStatusline_EnabledFalseAndProjectRenderOnly(t *testing.T) {
+	dir := isolatedConfigDir(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("AIDE_SANDBOX", "on")
+	t.Setenv("AIDE_NETWORK_MODE", "outbound")
+	t.Setenv("AIDE_AGENT", "claude")
+
+	// 1. Global statusline.enabled: false renders empty ("" / {"line":""}).
+	cfgPath := filepath.Join(dir, "xdg", "aide", "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("statusline:\n  enabled: false\ncontexts:\n  default:\n    agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withPipedStdin(t, `{}`)
+	cmd := statuslineCmd()
+	output.RegisterFlag(cmd)
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"--format", "json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute global enabled=false: %v", err)
+	}
+	var res statuslineResult
+	if err := json.Unmarshal(buf.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if res.Line != "" {
+		t.Fatalf("global enabled=false Line = %q, want empty", res.Line)
+	}
+
+	// 2. Global enabled=true + trusted .aide.yaml enabled=false: mutes render WITHOUT touching ~/.claude/settings.json.
+	if err := os.WriteFile(cfgPath, []byte("statusline:\n  enabled: true\ncontexts:\n  default:\n    agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeSettings := filepath.Join(dir, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(claudeSettings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claudeSettings, []byte(`{"statusLine":{"type":"command","command":"aide statusline claude"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repoDir := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(repoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	projFile := filepath.Join(repoDir, ".aide.yaml")
+	if err := os.WriteFile(projFile, []byte("statusline:\n  enabled: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repoDir)
+
+	// Approve .aide.yaml in trust store.
+	store := trust.DefaultStore()
+	fc, err := store.CheckFile(projFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Trust(fc.Path, fc.Contents); err != nil {
+		t.Fatalf("trust store.Trust: %v", err)
+	}
+
+	withPipedStdin(t, `{}`)
+	cmdProj := statuslineCmd()
+	var bufProj bytes.Buffer
+	cmdProj.SetOut(&bufProj)
+	cmdProj.SetArgs([]string{})
+	if err := cmdProj.Execute(); err != nil {
+		t.Fatalf("execute trusted project enabled=false: %v", err)
+	}
+	if strings.TrimSpace(bufProj.String()) != "" {
+		t.Fatalf("trusted .aide.yaml enabled=false output = %q, want empty", bufProj.String())
+	}
+	afterSettings, _ := os.ReadFile(claudeSettings)
+	if !strings.Contains(string(afterSettings), "aide statusline claude") {
+		t.Fatalf("trusted .aide.yaml unexpectedly modified ~/.claude/settings.json: %s", string(afterSettings))
+	}
+}
+
+func TestRunStatusline_IssuesModuleAndTUIGrammarWithCustomFallback(t *testing.T) {
+	dir := isolatedConfigDir(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("AIDE_SANDBOX", "on")
+	t.Setenv("AIDE_NETWORK_MODE", "outbound")
+	t.Setenv("AIDE_CAPS", "go,git")
+	t.Setenv("AIDE_GATEWAY", "corp")
+	t.Setenv("AIDE_PROFILE", "work")
+	t.Setenv("AIDE_CONTEXT", "")
+	t.Setenv("AIDE_TRUST", "")
+	t.Setenv("AIDE_AUTO_APPROVE", "")
+	t.Setenv("AIDE_AGENT", "claude")
+
+	// Untrusted .aide.yaml in repo triggers a doctor warning so issueCount > 0.
+	repoDir := filepath.Join(dir, "repo-issues")
+	if err := os.MkdirAll(repoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, ".aide.yaml"), []byte("capabilities: [docker]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repoDir)
+
+	cfgPath := filepath.Join(dir, "xdg", "aide", "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("contexts:\n  work:\n    agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default TUI grammar includes profile, sandbox/net, provider, caps, and ! <N> issues (Ctrl+]).
+	withPipedStdin(t, `{}`)
+	cmd := statuslineCmd()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute default TUI grammar: %v", err)
+	}
+	got := strings.TrimSpace(buf.String())
+	for _, want := range []string{"aide work", "sandboxed · outbound", "corp", "go,git", "issues (Ctrl+])"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("default TUI grammar %q missing %q", got, want)
+		}
+	}
+
+	// --module issues renders "! <N> issues" cleanly.
+	withPipedStdin(t, `{}`)
+	cmdMod := statuslineCmd()
+	var bufMod bytes.Buffer
+	cmdMod.SetOut(&bufMod)
+	cmdMod.SetArgs([]string{"--module", "issues"})
+	if err := cmdMod.Execute(); err != nil {
+		t.Fatalf("execute --module issues: %v", err)
+	}
+	if !strings.Contains(bufMod.String(), "issues") || !strings.HasPrefix(strings.TrimSpace(bufMod.String()), "! ") {
+		t.Errorf("--module issues output = %q, want '! <N> issues'", bufMod.String())
+	}
+
+	// Custom statusline.order falls back to legacy module composer.
+	if err := os.WriteFile(cfgPath, []byte("statusline:\n  order: [sandbox, network]\ncontexts:\n  work:\n    agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withPipedStdin(t, `{}`)
+	cmdLegacy := statuslineCmd()
+	var bufLegacy bytes.Buffer
+	cmdLegacy.SetOut(&bufLegacy)
+	cmdLegacy.SetArgs([]string{})
+	if err := cmdLegacy.Execute(); err != nil {
+		t.Fatalf("execute legacy custom order: %v", err)
+	}
+	if gotLegacy, wantLegacy := strings.TrimSpace(bufLegacy.String()), "🔒 | 🌐"; gotLegacy != wantLegacy {
+		t.Errorf("legacy custom order = %q, want %q", gotLegacy, wantLegacy)
 	}
 }

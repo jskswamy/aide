@@ -1872,6 +1872,10 @@ func (h *Host) OpenModal() bool {
 }
 
 func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
+	return h.openModalWithTarget(ctx, action, "", "")
+}
+
+func (h *Host) openModalWithTarget(ctx context.Context, action HotkeyAction, initialTab, initialSection string) bool {
 	if ctx == nil || ctx.Err() != nil {
 		return false
 	}
@@ -1965,6 +1969,8 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 		Cols:            int(cols),
 		Rows:            int(rows),
 		Hotkey:          tuiKey,
+		InitialTab:      initialTab,
+		InitialSection:  initialSection,
 		SessionState:    st,
 		Staged:          staged,
 		Inspect:         inspectPtr,

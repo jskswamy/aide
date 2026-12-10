@@ -272,6 +272,28 @@ func resolveLaunchHUDTimeout() time.Duration {
 	return 3 * time.Second
 }
 
+// StatuslineHotkeyLabel returns the mux-aware hotkey label used by
+// statusline issue hints.
+func StatuslineHotkeyLabel(cfg *config.Config) string {
+	var gp, pp *config.Preferences
+	if cfg != nil {
+		gp = cfg.Preferences
+		if cfg.ProjectOverride != nil {
+			pp = cfg.ProjectOverride.Preferences
+		}
+	}
+	prefs := config.ResolvePreferences(gp, pp)
+	tuiKey, _ := resolveSessionKeys(prefs)
+	pc := resolvePrefixConfig(cfg, prefs)
+	if tuiKey != 0 {
+		return formatTUIKeyLabel(tuiKey, prefs.TUIKey)
+	}
+	if pc.Enabled && pc.PrefixKey != 0 {
+		return formatTUIKeyLabel(pc.PrefixKey, prefs.Prefix) + " i"
+	}
+	return "Ctrl+]"
+}
+
 func formatTUIKeyLabel(tuiKey byte, rawPref string) string {
 	if trimmed := strings.TrimSpace(rawPref); trimmed != "" {
 		lower := strings.ToLower(trimmed)

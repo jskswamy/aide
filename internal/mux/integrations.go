@@ -264,6 +264,7 @@ var muxActionOrder = []string{
 	"gateway",
 	"harness",
 	"diagnostics",
+	"info",
 	"reload",
 	"menu",
 	"config",
@@ -290,6 +291,7 @@ func ResolveMuxKeyBindings(muxName string, cfg *config.MuxIntegrationConfig) (ma
 		{"gateway", cfg.Keys.Gateway},
 		{"harness", cfg.Keys.Harness},
 		{"diagnostics", cfg.Keys.Diagnostics},
+		{"info", cfg.Keys.Info},
 		{"reload", cfg.Keys.Reload},
 		{"menu", cfg.Keys.Menu},
 		{"config", cfg.Keys.Config},
@@ -1226,15 +1228,19 @@ func muxActionShellCommand(action, paneExpr string) string {
 	case "config":
 		return "aide config"
 	case "capabilities":
-		return fmt.Sprintf("aide session inspect --pane %s || aide config capabilities", paneExpr)
+		return fmt.Sprintf("aide session open --pane %s --tab permissions --section capabilities || aide config capabilities", paneExpr)
 	case "sandbox":
-		return fmt.Sprintf("aide session inspect --pane %s || aide config sandbox", paneExpr)
+		return fmt.Sprintf("aide session open --pane %s --tab permissions --section paths || aide config sandbox", paneExpr)
 	case "gateway":
-		return fmt.Sprintf("aide session inspect --pane %s || aide config gateways", paneExpr)
+		return fmt.Sprintf("aide session open --pane %s --tab runtime --section gateways || aide config gateways", paneExpr)
+	case "harness":
+		return fmt.Sprintf("aide session open --pane %s --tab runtime --section harnesses || aide config agents", paneExpr)
 	case "diagnostics":
-		return fmt.Sprintf("aide session inspect --pane %s || aide config doctor", paneExpr)
+		return fmt.Sprintf("aide session open --pane %s --tab status --section health || aide config doctor", paneExpr)
+	case "info":
+		return fmt.Sprintf("aide session open --pane %s --tab status || aide status", paneExpr)
 	default:
-		return fmt.Sprintf("aide session inspect --pane %s || aide config", paneExpr)
+		return fmt.Sprintf("aide session open --pane %s --tab permissions || aide config", paneExpr)
 	}
 }
 
@@ -1245,15 +1251,19 @@ func weztermActionLuaExpr(action string) string {
 	case "config":
 		return `"aide config"`
 	case "capabilities":
-		return `string.format("WEZTERM_PANE=%q aide session inspect --pane %q || aide config capabilities", pane_id, pane_id)`
+		return `string.format("WEZTERM_PANE=%q aide session open --pane %q --tab permissions --section capabilities || aide config capabilities", pane_id, pane_id)`
 	case "sandbox":
-		return `string.format("WEZTERM_PANE=%q aide session inspect --pane %q || aide config sandbox", pane_id, pane_id)`
+		return `string.format("WEZTERM_PANE=%q aide session open --pane %q --tab permissions --section paths || aide config sandbox", pane_id, pane_id)`
 	case "gateway":
-		return `string.format("WEZTERM_PANE=%q aide session inspect --pane %q || aide config gateways", pane_id, pane_id)`
+		return `string.format("WEZTERM_PANE=%q aide session open --pane %q --tab runtime --section gateways || aide config gateways", pane_id, pane_id)`
+	case "harness":
+		return `string.format("WEZTERM_PANE=%q aide session open --pane %q --tab runtime --section harnesses || aide config agents", pane_id, pane_id)`
 	case "diagnostics":
-		return `string.format("WEZTERM_PANE=%q aide session inspect --pane %q || aide config doctor", pane_id, pane_id)`
+		return `string.format("WEZTERM_PANE=%q aide session open --pane %q --tab status --section health || aide config doctor", pane_id, pane_id)`
+	case "info":
+		return `string.format("WEZTERM_PANE=%q aide session open --pane %q --tab status || aide status", pane_id, pane_id)`
 	default:
-		return `string.format("WEZTERM_PANE=%q aide session inspect --pane %q || aide config", pane_id, pane_id)`
+		return `string.format("WEZTERM_PANE=%q aide session open --pane %q --tab permissions || aide config", pane_id, pane_id)`
 	}
 }
 

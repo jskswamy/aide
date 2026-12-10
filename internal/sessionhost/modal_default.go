@@ -34,6 +34,8 @@ type ModalRequest struct {
 	Cols            int
 	Rows            int
 	Hotkey          byte
+	InitialTab      string
+	InitialSection  string
 	SessionState    session.State
 	Staged          *session.ChangeSet
 	Inspect         *sessionctl.InspectResponse

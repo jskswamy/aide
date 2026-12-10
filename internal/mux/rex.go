@@ -44,7 +44,9 @@ func renderRexDefaultKeys(bindings map[string]string) string {
 		{"gateway", "aide_gateway"},
 		{"harness", "aide_harness"},
 		{"diagnostics", "aide_diagnostics"},
+		{"info", "aide_status"},
 		{"reload", "aide_reload"},
+		{"menu", "aide_menu"},
 	}
 	var lines []string
 	for _, item := range order {
@@ -708,6 +710,50 @@ const rexAideLuaActionsBlock = `
     apply_session(target_args, {})
   end)
 
+  local function open_modal_in_pane(ctx, tab, section)
+    local aide_bin = find_aide_bin()
+    local target_args, block_id = resolve_target_args(ctx)
+    local function build_open_argv(base_args)
+      local argv = { aide_bin, "session", "open" }
+      for _, a in ipairs(base_args) do
+        table.insert(argv, a)
+      end
+      if tab and tab ~= "" then
+        table.insert(argv, "--tab")
+        table.insert(argv, tab)
+      end
+      if section and section ~= "" then
+        table.insert(argv, "--section")
+        table.insert(argv, section)
+      end
+      return argv
+    end
+    local _, err = exec_command(build_open_argv(target_args))
+    if err and block_id ~= "" and rex.block and rex.block.call then
+      local ok, proc = pcall(rex.block.call, "com.superlogical.terminal", "process", { block_id = block_id })
+      if ok and type(proc) == "table" then
+        local pid, cwd = extract_proc_pid_and_cwd(proc)
+        if pid then
+          _, err = exec_command(build_open_argv({ "--pid", tostring(pid) }))
+        end
+        if err and cwd and cwd ~= "" then
+          _, err = exec_command(build_open_argv({ "--cwd", tostring(cwd) }))
+        end
+      end
+    end
+    if err and rex.log then
+      rex.log("error", "aide session open failed: " .. tostring(err))
+    end
+  end
+
+  register_action("aide_menu", nil, "Aide: Session Menu...", function(ctx)
+    open_modal_in_pane(ctx, "permissions", "")
+  end)
+
+  register_action("aide_status", nil, "Aide: Session Status & Health...", function(ctx)
+    open_modal_in_pane(ctx, "status", "")
+  end)
+
   if opts.keys ~= false and rex.bind then
 `
 
@@ -717,7 +763,9 @@ const rexAideLuaBindLoop = `    local action_order = {
       "aide_gateway",
       "aide_harness",
       "aide_diagnostics",
+      "aide_status",
       "aide_reload",
+      "aide_menu",
       "aide_permissions",
       "aide_allow_path",
       "aide_runtime",

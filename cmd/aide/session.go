@@ -24,6 +24,7 @@ func sessionCmd() *cobra.Command {
 	cmd.AddCommand(sessionStageCmd())
 	cmd.AddCommand(sessionApplyCmd())
 	cmd.AddCommand(sessionDiscardCmd())
+	cmd.AddCommand(sessionOpenCmd())
 	return cmd
 }
 
@@ -107,6 +108,54 @@ func sessionInspectCmd() *cobra.Command {
 		},
 	}
 	tf.register(cmd)
+	return cmd
+}
+
+func sessionOpenCmd() *cobra.Command {
+	var tf sessionTargetFlags
+	var tab string
+	var section string
+	cmd := &cobra.Command{
+		Use:          "open",
+		Short:        "Open the in-session interactive modal on a target tab or section",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			format, err := output.FromCmd(cmd)
+			if err != nil {
+				return err
+			}
+			normTab, normSec, err := sessionctl.NormalizeModalTarget(tab, section)
+			if err != nil {
+				return err
+			}
+			meta, _, err := tf.resolve(cmd)
+			if err != nil {
+				return err
+			}
+			client := sessionctl.NewClient(meta.Socket)
+			ctx, cancel := context.WithTimeout(cmdContext(cmd), controlInspectTimeout)
+			defer cancel()
+			resp, err := client.OpenModal(ctx, sessionctl.OpenModalRequest{
+				Tab:     normTab,
+				Section: normSec,
+			})
+			if err != nil {
+				return err
+			}
+			return output.Emit(cmd.OutOrStdout(), format, resp, func(w io.Writer) error {
+				if resp.Opened {
+					fmt.Fprintf(w, "Opened in-session modal for PID %d\n", resp.PID)
+				} else {
+					fmt.Fprintf(w, "In-session modal unavailable for PID %d (state %s)\n", resp.PID, resp.State)
+				}
+				return nil
+			})
+		},
+	}
+	tf.register(cmd)
+	cmd.Flags().StringVar(&tab, "tab", "", "Modal tab to open (permissions, runtime, usage, sessions, status)")
+	cmd.Flags().StringVar(&section, "section", "", "Modal sub-section to select within the target tab")
 	return cmd
 }
 

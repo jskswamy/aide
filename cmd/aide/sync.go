@@ -14,6 +14,7 @@ import (
 	"filippo.io/age/plugin"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/provision"
+	claudeprov "github.com/jskswamy/aide/internal/provision/agents/claude"
 	"github.com/spf13/cobra"
 )
 
@@ -145,6 +146,12 @@ func runSync(cmd *cobra.Command, out io.Writer, in io.Reader, contextName string
 	// first sync.
 	if err := updateStateAfterSync(env, desired, plan); err != nil {
 		return fmt.Errorf("saving state: %w", err)
+	}
+
+	if env.cfg != nil && env.cfg.Statusline != nil && env.cfg.Statusline.Enabled != nil {
+		if err := claudeprov.ReconcileClaudeStatusline(env.cfg, env.provCtx.HomeDir); err != nil {
+			return fmt.Errorf("reconciling statusline: %w", err)
+		}
 	}
 
 	if plan.HasMutations() {

@@ -34,6 +34,12 @@ type Controller interface {
 	Discard(ctx context.Context) (DiscardResponse, error)
 }
 
+// ModalOpener is an optional extension to Controller for opening the in-pane
+// interactive modal targeting a specific tab and sub-section.
+type ModalOpener interface {
+	OpenModal(ctx context.Context, req OpenModalRequest) (OpenModalResponse, error)
+}
+
 // ServerConfig configures a per-instance sessionctl Unix HTTP server.
 type ServerConfig struct {
 	StateDir    string
@@ -347,6 +353,14 @@ func (s *Server) routes() http.Handler {
 			}
 			s.handleDiscard(w, r)
 
+		case "/v1/open-modal":
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", http.MethodPost)
+				writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+				return
+			}
+			s.handleOpenModal(w, r)
+
 		default:
 			writeJSONError(w, http.StatusNotFound, "not_found", "unknown endpoint")
 		}
@@ -499,6 +513,41 @@ func (s *Server) handleDiscard(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.ctrl.Discard(r.Context())
 	if err != nil {
 		writeControllerError(w, err)
+		return
+	}
+	resp.SchemaVersion = SchemaVersion
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleOpenModal(w http.ResponseWriter, r *http.Request) {
+	raw, err := readBoundedBody(w, r)
+	if err != nil {
+		writeBodyReadError(w, err)
+		return
+	}
+	var req OpenModalRequest
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := decodeStrictJSON(raw, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+	}
+	normTab, normSec, nerr := NormalizeModalTarget(req.Tab, req.Section)
+	if nerr != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_target", nerr.Error())
+		return
+	}
+	req.Tab = normTab
+	req.Section = normSec
+
+	opener, ok := s.ctrl.(ModalOpener)
+	if !ok {
+		writeJSONError(w, http.StatusNotImplemented, "not_implemented", "open-modal is not supported by this controller")
+		return
+	}
+	resp, cerr := opener.OpenModal(r.Context(), req)
+	if cerr != nil {
+		writeControllerError(w, cerr)
 		return
 	}
 	resp.SchemaVersion = SchemaVersion

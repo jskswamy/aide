@@ -1186,3 +1186,79 @@ func TestSPAHealthDoctorMouseRowSelection(t *testing.T) {
 		t.Fatalf("expected click on hlth-item-1 to select Docker permission wide:\n%s", plainHlt)
 	}
 }
+
+func TestSPAPrefs_StatuslineEnabledToggleReconcilesClaudeSettings(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+
+	// Pre-seed a third-party statusLine in default (~/.claude) so toggling off later restores it.
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := filepath.Join(claudeDir, "settings.json")
+	if err := os.WriteFile(settingsPath, []byte(`{"statusLine":{"type":"command","command":"my-custom-status"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: dashboard.RouteSystemHealth,
+		Deps:         testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Sync
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Preferences & Mux
+
+	for range 12 {
+		if viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "Enable Native Statusline") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	}
+	if !viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "Enable Native Statusline") {
+		t.Fatalf("failed to navigate to Enable Native Statusline row:\n%s", cur.View().Content)
+	}
+
+	// Toggle true -> false, save, verify config.yaml has enabled: false and custom command remains untouched.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeySpace})
+	cur = commitViaReviewModal(t, cur)
+
+	reloaded, err := config.LoadQuiet(configDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Statusline == nil || reloaded.Statusline.Enabled == nil || *reloaded.Statusline.Enabled {
+		t.Fatalf("expected Statusline.Enabled=false after toggle save, got %+v", reloaded.Statusline)
+	}
+
+	// Toggle false -> true, save, verify wrapper installed in ~/.claude/settings.json.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeySpace})
+	cur = commitViaReviewModal(t, cur)
+	rawSettings, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawSettings), "aide-statusline-wrapper.sh") {
+		t.Fatalf("expected wrapper installed in ~/.claude/settings.json after enabling statusline:\n%s", string(rawSettings))
+	}
+
+	// Toggle true -> false again, save, verify custom command restored!
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeySpace})
+	_ = commitViaReviewModal(t, cur)
+	restoredSettings, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(restoredSettings), "my-custom-status") {
+		t.Fatalf("expected my-custom-status restored in ~/.claude/settings.json after disabling statusline:\n%s", string(restoredSettings))
+	}
+}

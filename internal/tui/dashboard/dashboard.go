@@ -12,6 +12,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/doctor"
+	claudeprov "github.com/jskswamy/aide/internal/provision/agents/claude"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/usageview"
 	"github.com/jskswamy/aide/internal/tui/yubikey"
@@ -1183,8 +1184,22 @@ func (m Model) handleCommitDone(msg commitDoneMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	var savedCfg *config.Config
+	var homeDir string
+	if m.state != nil {
+		homeDir = m.state.homeDir
+		if m.state.stage != nil && m.state.stage.Draft() != nil {
+			savedCfg = m.state.stage.Draft().Clone()
+		}
+	}
+
 	m.zeroPendingSecrets()
 	cmd := m.reloadAll("Saved configuration ✓")
+	if savedCfg != nil && savedCfg.Statusline != nil && savedCfg.Statusline.Enabled != nil {
+		if rerr := claudeprov.ReconcileClaudeStatusline(savedCfg, homeDir); rerr != nil {
+			m.setToastErr(fmt.Sprintf("Saved, but statusline reconcile failed: %v", rerr))
+		}
+	}
 	m.review.Close()
 
 	switch after {

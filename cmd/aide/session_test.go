@@ -29,6 +29,9 @@ type mockCtlController struct {
 	stageErr     error
 	applyCalls   []applyCallRecord
 	applyErr     error
+	openCalls    []sessionctl.OpenModalRequest
+	openErr      error
+	openResp     *sessionctl.OpenModalResponse
 	discardCount int
 	discardResp  bool
 	discardErr   error
@@ -738,5 +741,59 @@ func TestSessionApply_QuietPreservesStagedChangeSetAndHashes(t *testing.T) {
 	}
 	if got.ExpectedStagedHash != staged.Hash() {
 		t.Fatalf("apply --quiet ExpectedStagedHash = %q, want %q", got.ExpectedStagedHash, staged.Hash())
+	}
+}
+
+func (m *mockCtlController) OpenModal(_ context.Context, req sessionctl.OpenModalRequest) (sessionctl.OpenModalResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.openErr != nil {
+		return sessionctl.OpenModalResponse{}, m.openErr
+	}
+	m.openCalls = append(m.openCalls, req)
+	if m.openResp != nil {
+		return *m.openResp, nil
+	}
+	return sessionctl.OpenModalResponse{
+		SchemaVersion: sessionctl.SchemaVersion,
+		PID:           m.inspectResp.Meta.PID,
+		Opened:        true,
+		State:         "modal_open",
+		Tab:           req.Tab,
+		Section:       req.Section,
+	}, nil
+}
+
+func TestSessionOpenCmd_TargetsByPaneAndTabSection(t *testing.T) {
+	_, stateDir, repoDir := setupIsolatedSessionCtlEnv(t)
+	panes := sessionctl.Panes{TmuxPane: "%99"}
+	srv, ctrl, _ := startMockSessionServer(t, stateDir, repoDir, "", panes)
+
+	root := buildRootCmd(nil)
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetArgs([]string{"session", "open", "--pane", "%99", "--tab", "status", "--section", "health", "--format", "json"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("session open failed: %v", err)
+	}
+
+	var resp sessionctl.OpenModalResponse
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("decode session open JSON: %v\n%s", err, out.String())
+	}
+	if !resp.Opened || resp.PID != srv.Meta().PID || resp.Tab != "status" || resp.Section != "health" {
+		t.Fatalf("session open resp = %+v, want opened=true pid=%d status/health", resp, srv.Meta().PID)
+	}
+	ctrl.mu.Lock()
+	defer ctrl.mu.Unlock()
+	if len(ctrl.openCalls) != 1 || ctrl.openCalls[0].Tab != "status" || ctrl.openCalls[0].Section != "health" {
+		t.Fatalf("openCalls = %+v", ctrl.openCalls)
+	}
+
+	// Non-matching pane must return non-zero error so mux fallback triggers.
+	rootMiss := buildRootCmd(nil)
+	rootMiss.SetArgs([]string{"session", "open", "--pane", "%does-not-exist", "--tab", "status"})
+	if err := rootMiss.Execute(); err == nil {
+		t.Fatal("expected error when no session owns target pane")
 	}
 }

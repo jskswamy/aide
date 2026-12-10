@@ -290,6 +290,10 @@ func (m *healthModel) syncPrefsSheet() {
 	if cfg.Statusline != nil && len(cfg.Statusline.Order) > 0 {
 		slOrder = strings.Join(cfg.Statusline.Order, ", ")
 	}
+	slEnabled := true
+	if cfg.Statusline != nil && cfg.Statusline.Enabled != nil {
+		slEnabled = *cfg.Statusline.Enabled
+	}
 
 	validatePrefChange := func(mutateFn func(*config.Preferences)) error {
 		return m.state.mutateStage(func(draft *config.Config) error {
@@ -417,6 +421,23 @@ func (m *healthModel) syncPrefsSheet() {
 			OnCycle: func(val string) error {
 				return validatePrefChange(func(p *config.Preferences) {
 					p.ShowInfo = config.ShowInfoModePtr(config.ShowInfoMode(val))
+				})
+			},
+		},
+		{
+			ID:       "hl-sl-enabled",
+			Kind:     tui.RowToggle,
+			Label:    "Enable Native Statusline",
+			BoolVal:  slEnabled,
+			ReadOnly: ro,
+			OnToggle: func(val bool) error {
+				return m.state.mutateStage(func(draft *config.Config) error {
+					if draft.Statusline == nil {
+						draft.Statusline = &config.StatuslineConfig{}
+					}
+					v := val
+					draft.Statusline.Enabled = &v
+					return nil
 				})
 			},
 		},

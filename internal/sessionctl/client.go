@@ -119,6 +119,19 @@ func (c *Client) Discard(ctx context.Context) (DiscardResponse, error) {
 	return out, nil
 }
 
+// OpenModal calls POST /v1/open-modal.
+func (c *Client) OpenModal(ctx context.Context, req OpenModalRequest) (OpenModalResponse, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return OpenModalResponse{}, fmt.Errorf("sessionctl: encoding open-modal request: %w", err)
+	}
+	var out OpenModalResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/open-modal", body, nil, &out); err != nil {
+		return OpenModalResponse{}, err
+	}
+	return out, nil
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, headers map[string]string, dst any) error {
 	if err := ValidateSocketPath(c.sockPath); err != nil {
 		return err

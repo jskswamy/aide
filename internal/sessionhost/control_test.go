@@ -1863,3 +1863,173 @@ func TestHost_QuietRestartAndInPaneReloadKey(t *testing.T) {
 		t.Fatal("timeout waiting for Host.Run exit")
 	}
 }
+
+func TestHost_Control_OpenModalTargetAndConflict(t *testing.T) {
+	t.Parallel()
+
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open: %v", err)
+	}
+	_ = pty.Setsize(ptmx, &pty.Winsize{Rows: 24, Cols: 80})
+
+	var outBuf syncBuffer
+	genReady := make(chan struct{})
+	var genOnce sync.Once
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		tmp := make([]byte, 4096)
+		for {
+			n, rerr := ptmx.Read(tmp)
+			if n > 0 {
+				_, _ = outBuf.Write(tmp[:n])
+				if strings.Contains(outBuf.String(), "OPEN_MODAL_READY") {
+					genOnce.Do(func() { close(genReady) })
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	var (
+		hostRef     atomic.Pointer[Host]
+		onReadyOnce sync.Once
+		onReadyCh   = make(chan struct{})
+		modalMu     sync.Mutex
+		modalReqs   []ModalRequest
+		modalGate   chan struct{}
+	)
+
+	h, err := NewHost(Config{
+		OuterStdin:   tty,
+		OuterStdout:  tty,
+		Stderr:       io.Discard,
+		HomeDir:      t.TempDir(),
+		GraceTimeout: 500 * time.Millisecond,
+		OnReady: func(h *Host) {
+			hostRef.Store(h)
+			onReadyOnce.Do(func() { close(onReadyCh) })
+		},
+		ModalRunner: &fakeModalRunner{
+			run: func(ctx context.Context, req ModalRequest) (ModalResult, error) {
+				modalMu.Lock()
+				modalReqs = append(modalReqs, req)
+				gate := modalGate
+				modalMu.Unlock()
+				if gate != nil {
+					select {
+					case <-gate:
+					case <-ctx.Done():
+					}
+				}
+				return ModalResult{Outcome: ModalOutcomeClose}, nil
+			},
+		},
+		Initial: &GenerationSpec{
+			Binary: "/bin/sh",
+			Args:   []string{"/bin/sh", "-c", "printf 'OPEN_MODAL_READY\\n'; IFS= read -r _; exit 0"},
+			Env:    []string{"PATH=" + os.Getenv("PATH"), "TERM=xterm-256color"},
+			State: session.State{
+				Version:       1,
+				AideSessionID: "550e8400-e29b-41d4-a716-446655440099",
+				Harness:       "claude",
+			},
+			TUIKey: 0x1D,
+		},
+	})
+	if err != nil {
+		closeTestPTY(ptmx, tty, drainDone)
+		t.Fatalf("NewHost: %v", err)
+	}
+
+	runCtx, runCancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	var exited bool
+	go func() { errCh <- h.Run(runCtx) }()
+	defer func() {
+		runCancel()
+		if !exited {
+			if rerr := <-errCh; rerr != nil && !errors.Is(rerr, context.Canceled) {
+				t.Errorf("Host.Run cleanup err: %v", rerr)
+			}
+		}
+		closeTestPTY(ptmx, tty, drainDone)
+	}()
+
+	select {
+	case <-genReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for OPEN_MODAL_READY")
+	}
+	<-onReadyCh
+	gotHost := hostRef.Load()
+
+	// Invalid tab fails with 400 Bad Request.
+	_, badErr := gotHost.OpenModalControl(context.Background(), sessionctl.OpenModalRequest{Tab: "invalid_tab"})
+	var apiErr *sessionctl.APIError
+	if !errors.As(badErr, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("OpenModalControl(invalid_tab) = %v, want 400 APIError", badErr)
+	}
+
+	// Open modal targeting status/health without any staged ChangeSet.
+	gate1 := make(chan struct{})
+	modalMu.Lock()
+	modalGate = gate1
+	modalMu.Unlock()
+
+	resp, err := gotHost.OpenModalControl(context.Background(), sessionctl.OpenModalRequest{
+		Tab:     "doctor",
+		Section: "",
+	})
+	if err != nil {
+		t.Fatalf("OpenModalControl(doctor): %v", err)
+	}
+	if !resp.Opened || resp.State != "modal_open" || resp.Tab != "status" || resp.Section != "health" {
+		t.Fatalf("OpenModalControl resp = %+v", resp)
+	}
+
+	// While already StateModalOpen, a second OpenModalControl returns Opened=false cleanly.
+	resp2, err := gotHost.OpenModalControl(context.Background(), sessionctl.OpenModalRequest{Tab: "runtime"})
+	if err != nil {
+		t.Fatalf("OpenModalControl while open: %v", err)
+	}
+	if resp2.Opened || resp2.State != "modal_open" {
+		t.Fatalf("second OpenModalControl = %+v, want Opened=false State=modal_open", resp2)
+	}
+
+	close(gate1)
+
+	// Wait until host returns to StatePassThrough.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if HostState(gotHost.state.Load()) == StatePassThrough {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if HostState(gotHost.state.Load()) != StatePassThrough {
+		t.Fatalf("host did not return to StatePassThrough")
+	}
+
+	// Verify captured ModalRequest received InitialTab/InitialSection.
+	modalMu.Lock()
+	if len(modalReqs) != 1 || modalReqs[0].InitialTab != "status" || modalReqs[0].InitialSection != "health" {
+		modalMu.Unlock()
+		t.Fatalf("modalReqs = %+v, want 1 req with InitialTab=status InitialSection=health", modalReqs)
+	}
+	modalMu.Unlock()
+
+	_, _ = ptmx.Write([]byte("QUIT\n"))
+	select {
+	case rerr := <-errCh:
+		exited = true
+		if rerr != nil {
+			t.Fatalf("Host.Run err: %v", rerr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for Host.Run exit")
+	}
+}

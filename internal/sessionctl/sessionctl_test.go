@@ -990,3 +990,106 @@ func TestDiscover_PublicEntry(t *testing.T) {
 		t.Errorf("expected deadDir %q pruned by Discover", deadDir)
 	}
 }
+
+func TestServer_OpenModalEndpoint(t *testing.T) {
+	stateDir := shortStateDir(t)
+	aidePID := os.Getpid()
+
+	var openCalls []OpenModalRequest
+	ctrl := &openModalMockController{
+		mockController: mockController{
+			inspectResp: InspectResponse{
+				SchemaVersion: SchemaVersion,
+				Meta: Meta{
+					PID:           aidePID,
+					AideSessionID: "550e8400-e29b-41d4-a716-446655440001",
+					Harness:       "claude",
+				},
+				Generation: 1,
+				HostState:  "passthrough",
+			},
+		},
+		onOpen: func(req OpenModalRequest) (OpenModalResponse, error) {
+			openCalls = append(openCalls, req)
+			return OpenModalResponse{
+				SchemaVersion: SchemaVersion,
+				PID:           aidePID,
+				Opened:        true,
+				State:         "modal_open",
+				Tab:           req.Tab,
+				Section:       req.Section,
+			}, nil
+		},
+	}
+
+	srv, err := NewServer(ServerConfig{
+		StateDir:    stateDir,
+		PID:         aidePID,
+		InitialMeta: ctrl.inspectResp.Meta,
+		Controller:  ctrl,
+		ParentPID: func(int) (int, error) {
+			return 0, nil
+		},
+		CredFromConn: func(net.Conn) (PeerCred, error) {
+			return PeerCred{PID: aidePID + 100000, UID: os.Getuid()}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	cli := NewClient(srv.SocketPath())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Valid explicit tab + section.
+	resp, err := cli.OpenModal(ctx, OpenModalRequest{Tab: "status", Section: "health"})
+	if err != nil {
+		t.Fatalf("OpenModal(status, health): %v", err)
+	}
+	if !resp.Opened || resp.State != "modal_open" || resp.Tab != "status" || resp.Section != "health" {
+		t.Fatalf("OpenModal resp = %+v", resp)
+	}
+
+	// Friendly alias "doctor" -> tab="status", section="health".
+	respDoc, err := cli.OpenModal(ctx, OpenModalRequest{Tab: "doctor"})
+	if err != nil {
+		t.Fatalf("OpenModal(doctor): %v", err)
+	}
+	if respDoc.Tab != "status" || respDoc.Section != "health" {
+		t.Fatalf("OpenModal(doctor) normalized = (%q, %q), want (status, health)", respDoc.Tab, respDoc.Section)
+	}
+
+	// Friendly alias "tools" -> tab="permissions".
+	respTools, err := cli.OpenModal(ctx, OpenModalRequest{Tab: "tools"})
+	if err != nil {
+		t.Fatalf("OpenModal(tools): %v", err)
+	}
+	if respTools.Tab != "permissions" {
+		t.Fatalf("OpenModal(tools) normalized = %q, want permissions", respTools.Tab)
+	}
+
+	// Unrecognized tab -> 400 Bad Request.
+	_, err = cli.OpenModal(ctx, OpenModalRequest{Tab: "bogus"})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("OpenModal(bogus) err = %v, want 400 APIError", err)
+	}
+
+	if len(openCalls) != 3 {
+		t.Fatalf("openCalls = %d, want 3", len(openCalls))
+	}
+}
+
+type openModalMockController struct {
+	mockController
+	onOpen func(req OpenModalRequest) (OpenModalResponse, error)
+}
+
+func (m *openModalMockController) OpenModal(_ context.Context, req OpenModalRequest) (OpenModalResponse, error) {
+	return m.onOpen(req)
+}

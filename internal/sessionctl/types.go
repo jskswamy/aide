@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jskswamy/aide/internal/sandbox"
@@ -280,6 +281,117 @@ type DiscardResponse struct {
 	SchemaVersion int  `json:"schema_version"`
 	PID           int  `json:"pid"`
 	Discarded     bool `json:"discarded"`
+}
+
+// OpenModalRequest is accepted by POST /v1/open-modal to open the in-pane
+// modal targeting a specific tab and optional sub-section.
+type OpenModalRequest struct {
+	Tab     string `json:"tab,omitempty"`
+	Section string `json:"section,omitempty"`
+}
+
+// OpenModalResponse is returned by POST /v1/open-modal.
+type OpenModalResponse struct {
+	SchemaVersion int    `json:"schema_version"`
+	PID           int    `json:"pid"`
+	Opened        bool   `json:"opened"`
+	State         string `json:"state,omitempty"`
+	Tab           string `json:"tab,omitempty"`
+	Section       string `json:"section,omitempty"`
+}
+
+// NormalizeModalTarget validates and canonicalizes modal tab and section names,
+// resolving friendly aliases (e.g. "tools"->"permissions", "agent"->"runtime",
+// "doctor"/"health"->tab="status", section="health").
+func NormalizeModalTarget(tab, section string) (string, string, error) {
+	rawTab := strings.ToLower(strings.TrimSpace(tab))
+	rawSec := strings.ToLower(strings.TrimSpace(section))
+
+	var normTab string
+	switch rawTab {
+	case "":
+		normTab = ""
+	case "permissions", "perm", "tools", "tool", "folders", "caps", "capabilities", "sandbox":
+		normTab = "permissions"
+	case "runtime", "rt", "agent", "provider", "providers", "gateway", "gateways":
+		normTab = "runtime"
+	case "usage", "cost":
+		normTab = "usage"
+	case "sessions", "session":
+		normTab = "sessions"
+	case "status", "posture":
+		normTab = "status"
+	case "doctor", "health":
+		normTab = "status"
+		if rawSec == "" {
+			rawSec = "health"
+		}
+	default:
+		return "", "", fmt.Errorf("unknown modal tab %q (valid: permissions, runtime, usage, sessions, status)", tab)
+	}
+
+	if rawSec == "" {
+		return normTab, "", nil
+	}
+
+	if normTab == "" {
+		switch rawSec {
+		case "capabilities", "caps", "paths", "sandbox", "guards", "network":
+			normTab = "permissions"
+		case "overview", "gateways", "gateway", "harnesses", "harness", "trust", "env", "sops":
+			normTab = "runtime"
+		case "posture", "health", "doctor", "diagnostics", "diag":
+			normTab = "status"
+		default:
+			return "", "", fmt.Errorf("unknown modal section %q", section)
+		}
+	}
+
+	var normSec string
+	switch normTab {
+	case "permissions":
+		switch rawSec {
+		case "capabilities", "caps":
+			normSec = "capabilities"
+		case "paths", "sandbox":
+			normSec = "paths"
+		case "guards":
+			normSec = "guards"
+		case "network":
+			normSec = "network"
+		default:
+			return "", "", fmt.Errorf("unknown section %q for tab %q", section, normTab)
+		}
+	case "runtime":
+		switch rawSec {
+		case "overview":
+			normSec = "overview"
+		case "gateways", "gateway":
+			normSec = "gateways"
+		case "harnesses", "harness":
+			normSec = "harnesses"
+		case "trust":
+			normSec = "trust"
+		case "env", "sops":
+			normSec = "env"
+		default:
+			return "", "", fmt.Errorf("unknown section %q for tab %q", section, normTab)
+		}
+	case "status":
+		switch rawSec {
+		case "posture":
+			normSec = "posture"
+		case "health", "doctor":
+			normSec = "health"
+		case "diagnostics", "diag":
+			normSec = "diagnostics"
+		default:
+			return "", "", fmt.Errorf("unknown section %q for tab %q", section, normTab)
+		}
+	default:
+		return "", "", fmt.Errorf("tab %q does not support sub-section %q", normTab, section)
+	}
+	return normTab, normSec, nil
 }
 
 // ErrorResponse is the JSON error payload returned by the control server.

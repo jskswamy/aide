@@ -256,6 +256,12 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 	}
 
 	initialTab, initialSection := modalTargetForAction(action)
+	if req.InitialTab != "" {
+		initialTab = req.InitialTab
+		initialSection = req.InitialSection
+	} else if req.InitialSection != "" {
+		initialSection = req.InitialSection
+	}
 	mReq := modal.Request{
 		PlainBackdrop:      req.PlainBackdrop,
 		ObservedEPERMs:     observedEPERMs,

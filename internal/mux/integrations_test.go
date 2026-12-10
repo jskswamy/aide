@@ -424,7 +424,7 @@ func TestMux_LiveToolsCheckIfInstalled(t *testing.T) {
 			if err != nil {
 				t.Fatalf("tmux list-keys failed: %v\n%s", err, keys)
 			}
-			if !strings.Contains(string(keys), "aide session inspect") {
+			if !strings.Contains(string(keys), "aide session open") {
 				t.Errorf("tmux prefix keymap missing aide binding:\n%s", string(keys))
 			}
 		})
@@ -1309,6 +1309,107 @@ func TestMux_WeztermSafeInstructions(t *testing.T) {
 					t.Fatalf("wezterm loader lua check failed: %v\n%s", err, out)
 				}
 			})
+		}
+	})
+}
+
+func TestMux_ActionBindingsTrySessionOpenWithConfigFallback(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.MuxIntegrationConfig{
+		Prefix: "ctrl+a>a",
+		Keys: config.KeyBindings{
+			Capabilities: "c",
+			Sandbox:      "s",
+			Gateway:      "g",
+			Diagnostics:  "d",
+			Menu:         "m",
+			Info:         "i",
+		},
+	}
+	bindings, err := ResolveMuxKeyBindings(MuxTmux, cfg)
+	if err != nil {
+		t.Fatalf("ResolveMuxKeyBindings(tmux): %v", err)
+	}
+	if bindings["info"] != "ctrl+a>a>i" || bindings["menu"] != "ctrl+a>a>m" {
+		t.Fatalf("ResolveMuxKeyBindings missing info/menu: %+v", bindings)
+	}
+
+	opts, env := isolatedOpts(t)
+	opts.MuxConfig = cfg
+	for _, name := range []string{MuxTmux, MuxHerdr, MuxKitty} {
+		if _, err := Install(name, opts); err != nil {
+			t.Fatalf("Install(%s): %v", name, err)
+		}
+	}
+	// Zellij only accepts single-key bindings (no '>').
+	zOpts := opts
+	zOpts.MuxConfig = &config.MuxIntegrationConfig{
+		Keys: config.KeyBindings{
+			Capabilities: "alt+c",
+			Info:         "alt+i",
+			Menu:         "alt+m",
+		},
+	}
+	if _, err := Install(MuxZellij, zOpts); err != nil {
+		t.Fatalf("Install(zellij): %v", err)
+	}
+	if _, err := Install(MuxWezterm, opts); err != nil {
+		t.Fatalf("Install(wezterm): %v", err)
+	}
+
+	tmuxRaw, _ := os.ReadFile(filepath.Join(opts.ConfigHome, "tmux", "aide.conf"))
+	herdrRaw, _ := os.ReadFile(env["HERDR_CONFIG_PATH"])
+	kittyRaw, _ := os.ReadFile(filepath.Join(env["KITTY_CONFIG_DIRECTORY"], "aide.conf"))
+	zellijRaw, _ := os.ReadFile(filepath.Join(env["ZELLIJ_CONFIG_DIR"], "config.kdl"))
+	wezRaw, _ := os.ReadFile(filepath.Join(env["WEZTERM_CONFIG_DIR"], "aide.lua"))
+
+	for name, content := range map[string]string{
+		MuxTmux:   string(tmuxRaw),
+		MuxHerdr:  string(herdrRaw),
+		MuxKitty:  string(kittyRaw),
+		MuxZellij: string(zellijRaw),
+	} {
+		for _, want := range []string{
+			"aide session open --pane",
+			"--tab permissions --section capabilities || aide config capabilities",
+			"--tab status || aide status",
+			"--tab permissions || aide config",
+		} {
+			if !strings.Contains(content, want) {
+				t.Errorf("%s config missing %q:\n%s", name, want, content)
+			}
+		}
+	}
+
+	for _, want := range []string{
+		"aide session open --pane",
+		"--tab permissions --section capabilities || aide config capabilities",
+		"--tab status || aide status",
+		"--tab permissions || aide config",
+	} {
+		if !strings.Contains(string(wezRaw), want) {
+			t.Errorf("wezterm aide.lua missing %q:\n%s", want, string(wezRaw))
+		}
+	}
+
+	t.Run("harness_action", func(t *testing.T) {
+		for muxName, paneExpr := range map[string]string{
+			MuxTmux:   `'#{pane_id}'`,
+			MuxHerdr:  `"${HERDR_PANE_ID:-$HERDR_PANE}"`,
+			MuxZellij: `"$ZELLIJ_PANE_ID"`,
+			MuxKitty:  `"$KITTY_WINDOW_ID"`,
+		} {
+			got := muxActionShellCommand("harness", paneExpr)
+			want := "aide session open --pane " + paneExpr + " --tab runtime --section harnesses || aide config agents"
+			if got != want {
+				t.Errorf("%s muxActionShellCommand(harness) = %q, want %q", muxName, got, want)
+			}
+		}
+		gotWez := weztermActionLuaExpr("harness")
+		wantWez := `string.format("WEZTERM_PANE=%q aide session open --pane %q --tab runtime --section harnesses || aide config agents", pane_id, pane_id)`
+		if gotWez != wantWez {
+			t.Errorf("weztermActionLuaExpr(harness) = %q, want %q", gotWez, wantWez)
 		}
 	})
 }

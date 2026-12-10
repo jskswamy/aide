@@ -5,14 +5,19 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/provision"
 	claudeprov "github.com/jskswamy/aide/internal/provision/agents/claude"
+	"github.com/jskswamy/aide/internal/statedir"
+	"github.com/jskswamy/aide/internal/tui"
 	"github.com/spf13/cobra"
 )
 
@@ -100,7 +105,41 @@ func runStatuslineInstallRemove(cmd *cobra.Command, agent string, install, _ boo
 // validStatuslineModules are the module names renderStatuslineModules
 // understands. Kept in cfg.Order's canonical rendering order for use in
 // error messages.
-var validStatuslineModules = []string{"sandbox", "network", "caps", "trust", "context", "gateway", "auto_approve"}
+var validStatuslineModules = []string{"sandbox", "network", "caps", "trust", "context", "gateway", "auto_approve", "issues"}
+
+var statuslineANSIRE = regexp.MustCompile(`\x1b\[[0-9;]*(?:[A-Za-z]|z)`)
+
+func isSupportedStatuslineRenderAgent(cfg *config.Config, agent string) bool {
+	if _, ok := harness.Lookup(agent); ok {
+		return true
+	}
+	if cfg != nil {
+		if _, ok := cfg.Agents[agent]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCustomStatuslineOverrides(global, project *config.StatuslineConfig) bool {
+	for _, s := range []*config.StatuslineConfig{global, project} {
+		if s == nil {
+			continue
+		}
+		if s.Order != nil ||
+			s.Sandbox != nil ||
+			s.Network != nil ||
+			s.Caps != nil ||
+			s.Trust != nil ||
+			s.Context != nil ||
+			s.AutoApprove != nil ||
+			s.Agent != nil ||
+			s.Gateway != nil {
+			return true
+		}
+	}
+	return false
+}
 
 // validateStatuslineModules returns an error naming the first unrecognized
 // module in modules, so a typo'd --module value (the primary use case is a
@@ -204,8 +243,8 @@ func runStatuslineRenderWithStdin(cmd *cobra.Command, explicitAgent string, modu
 		env = envForRender()
 	}
 
-	if agent != "claude" {
-		return fmt.Errorf("statusline rendering not yet supported for agent %q (only claude is supported)", agent)
+	if !isSupportedStatuslineRenderAgent(cfg, agent) {
+		return fmt.Errorf("statusline rendering not supported for unknown agent %q", agent)
 	}
 
 	var global, project *config.StatuslineConfig
@@ -217,12 +256,27 @@ func runStatuslineRenderWithStdin(cmd *cobra.Command, explicitAgent string, modu
 	}
 	resolved := config.ResolveStatusline(global, project)
 
+	format, ferr := output.FromCmd(cmd)
+	if ferr != nil {
+		return ferr
+	}
+
+	if resolved.Enabled != nil && !*resolved.Enabled {
+		result := statuslineResult{Line: ""}
+		return output.Emit(cmd.OutOrStdout(), format, result, func(_ io.Writer) error {
+			return nil
+		})
+	}
+
+	useDefaultTUI := len(modules) == 0 && !hasCustomStatuslineOverrides(global, project)
+
 	// In piped mode, when AIDE_GATEWAY is absent from the process environment
 	// (e.g. a session started outside aide or by an older binary) and the
 	// gateway module is active, passively resolve the gateway choice from
 	// config and repository preferences without decrypting or writing files.
 	if !isTTY && contextName == "" && cfgErr == nil {
-		if _, hasGW := env["AIDE_GATEWAY"]; !hasGW && (!isModuleDisabled(resolved.Gateway) || slices.Contains(modules, "gateway")) {
+		needGW := useDefaultTUI || !isModuleDisabled(resolved.Gateway) || slices.Contains(modules, "gateway")
+		if _, hasGW := env["AIDE_GATEWAY"]; !hasGW && needGW {
 			homeDir, _ := os.UserHomeDir()
 			fallbackCWD := statuslineInputCWD(stdinData, cwd)
 			profile := cmp.Or(env["AIDE_PROFILE"], env["AIDE_CONTEXT"])
@@ -233,12 +287,30 @@ func runStatuslineRenderWithStdin(cmd *cobra.Command, explicitAgent string, modu
 		}
 	}
 
-	result := statuslineResult{Line: renderStatuslineModules(resolved, env, modules)}
-
-	format, ferr := output.FromCmd(cmd)
-	if ferr != nil {
-		return ferr
+	issueCount := 0
+	if cfgErr == nil && (useDefaultTUI || slices.Contains(modules, "issues") || slices.Contains(resolved.Order, "issues")) {
+		profileHint := cmp.Or(contextName, env["AIDE_PROFILE"], env["AIDE_CONTEXT"])
+		issueCount = evaluateStatuslineIssues(cfg, cwd, profileHint, agent)
 	}
+
+	var line string
+	if useDefaultTUI {
+		var theme tui.Theme
+		if format == output.JSON {
+			noColor := true
+			theme = tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+		} else {
+			theme = tui.DefaultTheme()
+		}
+		line = renderDefaultStatusline(env, issueCount, launcher.StatuslineHotkeyLabel(cfg), theme)
+		if theme.NoColor {
+			line = statuslineANSIRE.ReplaceAllString(line, "")
+		}
+	} else {
+		line = renderStatuslineModulesWithIssues(resolved, env, modules, issueCount)
+	}
+
+	result := statuslineResult{Line: line}
 	return output.Emit(cmd.OutOrStdout(), format, result, func(w io.Writer) error {
 		if result.Line != "" {
 			fmt.Fprintln(w, result.Line)
@@ -267,13 +339,10 @@ func installStatusline(cmd *cobra.Command, ctx provision.Context, homeDir, agent
 	case target:
 		fmt.Fprintln(cmd.OutOrStdout(), "Already installed.")
 	default:
-		wrapperPath, err := claudeprov.WriteWrapper(homeDir, existing)
-		if err != nil {
+		if err := claudeprov.EnsureStatusLine(ctx, homeDir, target); err != nil {
 			return err
 		}
-		if err := claudeprov.WriteStatusLine(ctx, wrapperPath); err != nil {
-			return err
-		}
+		wrapperPath := claudeprov.AgentWrapperScriptPath(ctx)
 		fmt.Fprintf(cmd.OutOrStdout(), "Generated wrapper at %s\nstatusLine.command → %s\n", wrapperPath, wrapperPath)
 	}
 	return nil
@@ -318,8 +387,12 @@ func renderStatusline(cfg config.StatuslineConfig, env map[string]string) string
 // (not the order modules were requested in), joined by " | ". Empty
 // modules renders the full combined output, identical to renderStatusline.
 func renderStatuslineModules(cfg config.StatuslineConfig, env map[string]string, modules []string) string {
+	return renderStatuslineModulesWithIssues(cfg, env, modules, 0)
+}
+
+func renderStatuslineModulesWithIssues(cfg config.StatuslineConfig, env map[string]string, modules []string, issueCount int) string {
 	if len(modules) == 0 {
-		return renderStatusline(cfg, env)
+		return renderStatuslineWithIssues(cfg, env, issueCount)
 	}
 	want := make(map[string]bool, len(modules))
 	for _, m := range modules {
@@ -338,6 +411,9 @@ func renderStatuslineModules(cfg config.StatuslineConfig, env map[string]string,
 			cfg.Order = append(slices.Clone(cfg.Order), "gateway")
 		}
 	}
+	if want["issues"] && !slices.Contains(cfg.Order, "issues") {
+		cfg.Order = append(slices.Clone(cfg.Order), "issues")
+	}
 	var parts []string
 	if want["auto_approve"] && env["AIDE_AUTO_APPROVE"] == "1" && cfg.AutoApprove != nil {
 		v := cfg.AutoApprove.Value
@@ -350,7 +426,24 @@ func renderStatuslineModules(cfg config.StatuslineConfig, env map[string]string,
 		if !want[mod] {
 			continue
 		}
-		if s := renderModule(mod, cfg, env); s != "" {
+		if s := renderModuleWithIssues(mod, cfg, env, issueCount); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, " | ")
+}
+
+func renderStatuslineWithIssues(cfg config.StatuslineConfig, env map[string]string, issueCount int) string {
+	var parts []string
+	if env["AIDE_AUTO_APPROVE"] == "1" && cfg.AutoApprove != nil {
+		v := cfg.AutoApprove.Value
+		if v == "" {
+			v = "🚨"
+		}
+		parts = append(parts, v)
+	}
+	for _, mod := range cfg.Order {
+		if s := renderModuleWithIssues(mod, cfg, env, issueCount); s != "" {
 			parts = append(parts, s)
 		}
 	}
@@ -362,6 +455,10 @@ func isModuleDisabled(m *config.ModuleConfig) bool {
 }
 
 func renderModule(name string, cfg config.StatuslineConfig, env map[string]string) string {
+	return renderModuleWithIssues(name, cfg, env, 0)
+}
+
+func renderModuleWithIssues(name string, cfg config.StatuslineConfig, env map[string]string, issueCount int) string {
 	switch name {
 	case "sandbox":
 		if isModuleDisabled(cfg.Sandbox) || cfg.Sandbox == nil {
@@ -454,8 +551,125 @@ func renderModule(name string, cfg config.StatuslineConfig, env map[string]strin
 
 	case "auto_approve":
 		return "" // always prepended separately; ignored in order loop
+
+	case "issues":
+		if issueCount <= 0 {
+			return ""
+		}
+		return fmt.Sprintf("! %d issues", issueCount)
 	}
 	return ""
+}
+
+func evaluateStatuslineIssues(cfg *config.Config, cwd, profile, agent string) int {
+	if cfg == nil {
+		return 0
+	}
+	homeDir, _ := os.UserHomeDir()
+	rep := launcher.EvaluateDoctor(launcher.DoctorOptions{
+		Version:   version,
+		CWD:       cwd,
+		HomeDir:   homeDir,
+		ConfigDir: config.Dir(),
+		StateDir:  statedir.Dir(homeDir),
+		Profile:   profile,
+		Config:    cfg.Clone(),
+		Inputs:    launcher.SelectionInputs{Agent: agent},
+	})
+	return rep.Counts.Errors + rep.Counts.Warnings
+}
+
+func renderDefaultStatusline(env map[string]string, issueCount int, hotkeyLabel string, theme tui.Theme) string {
+	var segs []string
+
+	if env["AIDE_AUTO_APPROVE"] == "1" {
+		segs = append(segs, renderSLStyle(theme, theme.StatusErr, "AUTO-APPROVE"))
+	}
+
+	profile := cmp.Or(env["AIDE_PROFILE"], env["AIDE_CONTEXT"])
+	headerText := "aide"
+	if profile != "" {
+		headerText = "aide " + profile
+	}
+	segs = append(segs, renderSLStyle(theme, theme.Header, headerText))
+
+	if sbSeg := renderDefaultSandboxSegment(env, theme); sbSeg != "" {
+		segs = append(segs, sbSeg)
+	}
+
+	if gw := env["AIDE_GATEWAY"]; gw != "" {
+		gwText := gw
+		gwStyle := theme.Text
+		switch gw {
+		case "none":
+			gwText = "login"
+		case "unset", "?":
+			gwText = "?"
+			gwStyle = theme.StatusWarn
+		}
+		segs = append(segs, renderSLStyle(theme, gwStyle, gwText))
+	}
+
+	if caps := strings.TrimSpace(env["AIDE_CAPS"]); caps != "" {
+		segs = append(segs, renderSLStyle(theme, theme.StatusInfo, caps))
+	}
+
+	if issueCount > 0 {
+		hint := hotkeyLabel
+		if hint == "" {
+			hint = "Ctrl+]"
+		}
+		issueText := fmt.Sprintf("! %d issues (%s)", issueCount, hint)
+		segs = append(segs, renderSLStyle(theme, theme.StatusWarn, issueText))
+	}
+
+	sep := " │ "
+	if !theme.NoColor {
+		sep = " " + theme.Muted.Render("│") + " "
+	}
+	return strings.Join(segs, sep)
+}
+
+func renderDefaultSandboxSegment(env map[string]string, theme tui.Theme) string {
+	sbVal, hasSB := env["AIDE_SANDBOX"]
+	netVal, hasNet := env["AIDE_NETWORK_MODE"]
+	trust := env["AIDE_TRUST"]
+
+	var parts []string
+	switch {
+	case !hasSB && !hasNet:
+		parts = append(parts, renderSLStyle(theme, theme.StatusWarn, "unmanaged"))
+	default:
+		switch {
+		case !hasSB:
+			parts = append(parts, renderSLStyle(theme, theme.StatusWarn, "unmanaged"))
+		case sbVal == "off":
+			parts = append(parts, renderSLStyle(theme, theme.StatusErr, "unsandboxed"))
+		default:
+			parts = append(parts, renderSLStyle(theme, theme.StatusOK, "sandboxed"))
+		}
+		if hasNet {
+			switch netVal {
+			case "unrestricted":
+				parts = append(parts, renderSLStyle(theme, theme.StatusWarn, "unrestricted"))
+			case "":
+				// omit empty network
+			default:
+				parts = append(parts, renderSLStyle(theme, theme.Text, netVal))
+			}
+		}
+	}
+	if trust == "untrusted" {
+		parts = append(parts, renderSLStyle(theme, theme.StatusWarn, "untrusted"))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func renderSLStyle(theme tui.Theme, style lipgloss.Style, text string) string {
+	if theme.NoColor {
+		return text
+	}
+	return style.Render(text)
 }
 
 // envForRender extracts AIDE_* vars from the process environment for the

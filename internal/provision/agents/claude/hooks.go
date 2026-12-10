@@ -4,10 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
+	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/fsutil"
+	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/provision"
 )
 
@@ -238,10 +243,43 @@ func WriteStatusLine(ctx provision.Context, command string) error {
 	return fsutil.AtomicWrite(path, data)
 }
 
-// RemoveStatusLine deletes the statusLine key from settings.json.
-// Returns the previous command (empty string if not set) so the caller
-// can inform the user about wrapper cleanup.
+// AgentDir returns the resolved Claude configuration directory for ctx.
+func AgentDir(ctx provision.Context) string {
+	return provision.EnvOrHomePath(ctx, "CLAUDE_CONFIG_DIR", ".claude")
+}
+
+// StatusLineBackupPath returns the per-agentDir path where a pre-existing
+// non-aide statusLine.command is backed up before wrapping.
+func StatusLineBackupPath(ctx provision.Context) string {
+	return filepath.Join(AgentDir(ctx), ".aide-statusline-prev")
+}
+
+// AgentWrapperScriptPath returns the per-agentDir path to the aide-managed
+// statusline wrapper script.
+func AgentWrapperScriptPath(ctx provision.Context) string {
+	return filepath.Join(AgentDir(ctx), "aide-statusline-wrapper.sh")
+}
+
+// RemoveStatusLine deletes the statusLine key from settings.json, or restores
+// any prior third-party command recorded in StatusLineBackupPath(ctx).
+// Returns the previous command (empty string if not set).
 func RemoveStatusLine(ctx provision.Context) (string, error) {
+	backupPath := StatusLineBackupPath(ctx)
+	if rawBackup, err := os.ReadFile(backupPath); err == nil {
+		prevCmd, _ := ReadStatusLine(ctx)
+		restored := strings.TrimSpace(string(rawBackup))
+		if restored != "" {
+			if err := WriteStatusLine(ctx, restored); err != nil {
+				return "", err
+			}
+		}
+		_ = os.Remove(backupPath)
+		_ = os.Remove(AgentWrapperScriptPath(ctx))
+		return prevCmd, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("claude statusline: read backup %s: %w", backupPath, err)
+	}
+
 	path := settingsPath(ctx)
 	raw, err := readSettings(ctx)
 	if err != nil {
@@ -266,17 +304,185 @@ func WrapperScriptPath(homeDir string) string {
 // statusline command and aide statusline claude. Returns the script path.
 // Uses AtomicWriteExecutable so the file is immediately runnable.
 func WriteWrapper(homeDir, existingCmd string) (string, error) {
-	path := WrapperScriptPath(homeDir)
+	return writeWrapperFile(WrapperScriptPath(homeDir), existingCmd, "aide statusline claude")
+}
+
+// WriteAgentWrapper generates a per-agentDir wrapper script piping stdin to
+// both existingCmd and aideCmd.
+func WriteAgentWrapper(ctx provision.Context, existingCmd, aideCmd string) (string, error) {
+	if aideCmd == "" {
+		aideCmd = "aide statusline claude"
+	}
+	return writeWrapperFile(AgentWrapperScriptPath(ctx), existingCmd, aideCmd)
+}
+
+func writeWrapperFile(path, existingCmd, aideCmd string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return "", fmt.Errorf("claude statusline: mkdir: %w", err)
 	}
 	content := "#!/bin/bash\n" +
-		"# Managed by aide statusline --install. Do not edit manually.\n" +
+		"# Managed by aide statusline. Do not edit manually.\n" +
 		"input=$(cat)\n" +
 		"echo \"$input\" | " + existingCmd + "\n" +
-		"echo \"$input\" | aide statusline claude\n"
+		"echo \"$input\" | " + aideCmd + "\n"
 	if err := fsutil.AtomicWriteExecutable(path, []byte(content)); err != nil {
 		return "", fmt.Errorf("claude statusline: write wrapper: %w", err)
 	}
 	return path, nil
+}
+
+func isAideStatuslineCommand(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false
+	}
+	if trimmed == "aide statusline" || strings.HasPrefix(trimmed, "aide statusline ") {
+		return true
+	}
+	base := filepath.Base(trimmed)
+	return base == "statusline-wrapper.sh" || base == "aide-statusline-wrapper.sh"
+}
+
+// EnsureStatusLine configures statusLine.command for ctx. If a non-aide
+// statusLine.command is already configured, it backs up the prior command to
+// StatusLineBackupPath(ctx) and installs a per-agentDir wrapper script.
+func EnsureStatusLine(ctx provision.Context, homeDir, targetCmd string) error {
+	if targetCmd == "" {
+		targetCmd = "aide statusline claude"
+	}
+	existing, err := ReadStatusLine(ctx)
+	if err != nil {
+		return err
+	}
+	existing = strings.TrimSpace(existing)
+	switch {
+	case existing == "":
+		return WriteStatusLine(ctx, targetCmd)
+	case existing == targetCmd:
+		return nil
+	case isAideStatuslineCommand(existing):
+		if existing == AgentWrapperScriptPath(ctx) || (homeDir != "" && existing == WrapperScriptPath(homeDir)) {
+			return nil
+		}
+		return WriteStatusLine(ctx, targetCmd)
+	default:
+		dir := AgentDir(ctx)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("claude statusline: mkdir %s: %w", dir, err)
+		}
+		if err := fsutil.AtomicWrite(StatusLineBackupPath(ctx), []byte(existing+"\n")); err != nil {
+			return fmt.Errorf("claude statusline: write backup: %w", err)
+		}
+		wrapperPath, err := WriteAgentWrapper(ctx, existing, targetCmd)
+		if err != nil {
+			return err
+		}
+		return WriteStatusLine(ctx, wrapperPath)
+	}
+}
+
+// DisableStatusLine removes aide's statusline for ctx, restoring any backed-up
+// prior command from StatusLineBackupPath(ctx). Leaves third-party commands
+// untouched when aide did not install them. Returns the restored command if any.
+func DisableStatusLine(ctx provision.Context, homeDir string) (string, error) {
+	backupPath := StatusLineBackupPath(ctx)
+	if rawBackup, err := os.ReadFile(backupPath); err == nil {
+		restored := strings.TrimSpace(string(rawBackup))
+		if restored != "" {
+			if err := WriteStatusLine(ctx, restored); err != nil {
+				return "", err
+			}
+		}
+		_ = os.Remove(backupPath)
+		_ = os.Remove(AgentWrapperScriptPath(ctx))
+		return restored, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("claude statusline: read backup %s: %w", backupPath, err)
+	}
+
+	existing, err := ReadStatusLine(ctx)
+	if err != nil {
+		return "", err
+	}
+	existing = strings.TrimSpace(existing)
+	if existing == "" || !isAideStatuslineCommand(existing) {
+		return "", nil
+	}
+	if _, err := RemoveStatusLine(ctx); err != nil {
+		return "", err
+	}
+	if existing == AgentWrapperScriptPath(ctx) {
+		_ = os.Remove(existing)
+	}
+	if homeDir != "" && existing == WrapperScriptPath(homeDir) {
+		_ = os.Remove(existing)
+	}
+	return "", nil
+}
+
+// ReconcileClaudeStatusline applies the global cfg.Statusline.Enabled setting
+// across all configured Claude profiles (ignoring project overrides). When
+// Enabled is true, aide's statusline is installed or wrapped per agentDir;
+// when Enabled is false, aide's statusline is removed and any backed-up command
+// is restored.
+func ReconcileClaudeStatusline(cfg *config.Config, homeDir string) error {
+	if cfg == nil || cfg.Statusline == nil || cfg.Statusline.Enabled == nil {
+		return nil
+	}
+	if homeDir == "" {
+		var err error
+		homeDir, err = os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("claude statusline reconcile: home dir: %w", err)
+		}
+	}
+	enable := *cfg.Statusline.Enabled
+	seenDirs := make(map[string]bool)
+	var errs []error
+
+	for _, profileName := range slices.Sorted(maps.Keys(cfg.Contexts)) {
+		ctxCfg := cfg.Contexts[profileName]
+		if cfg.HarnessOf(ctxCfg.Agent) != "claude" {
+			continue
+		}
+		var envMap map[string]string
+		if len(ctxCfg.Env) > 0 {
+			envMap = make(map[string]string, len(ctxCfg.Env))
+			for k, v := range ctxCfg.Env {
+				if strings.Contains(v, "{{") {
+					continue
+				}
+				envMap[k] = homepath.Expand(v, homeDir)
+			}
+		}
+		pCtx, err := provision.ResolveContext(profileName, "claude", ctxCfg, homeDir, "", envMap)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("profile %s: %w", profileName, err))
+			continue
+		}
+		if dir := ctxCfg.LaunchConfigDir("claude", homeDir, nil); dir != "" && (pCtx.Env == nil || pCtx.Env["CLAUDE_CONFIG_DIR"] == "") {
+			cloned := maps.Clone(pCtx.Env)
+			if cloned == nil {
+				cloned = map[string]string{}
+			}
+			cloned["CLAUDE_CONFIG_DIR"] = dir
+			pCtx.Env = cloned
+		}
+		dirKey := filepath.Clean(AgentDir(pCtx))
+		if seenDirs[dirKey] {
+			continue
+		}
+		seenDirs[dirKey] = true
+
+		if enable {
+			if err := EnsureStatusLine(pCtx, homeDir, "aide statusline claude"); err != nil {
+				errs = append(errs, fmt.Errorf("profile %s: %w", profileName, err))
+			}
+		} else {
+			if _, err := DisableStatusLine(pCtx, homeDir); err != nil {
+				errs = append(errs, fmt.Errorf("profile %s: %w", profileName, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }

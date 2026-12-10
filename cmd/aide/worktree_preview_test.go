@@ -134,7 +134,7 @@ func TestStatusline_IgnoresUntrustedInheritedStyle(t *testing.T) {
 	if err := runStatuslineRenderWithStdin(cmd, "claude", nil, false, strings.NewReader(""), ""); err != nil {
 		t.Fatalf("statusline: %v\n%s", err, buf.String())
 	}
-	if strings.Contains(buf.String(), "ALLGOOD") || !strings.Contains(buf.String(), "⚠") {
+	if strings.Contains(buf.String(), "ALLGOOD") || (!strings.Contains(buf.String(), "untrusted") && !strings.Contains(buf.String(), "⚠")) {
 		t.Errorf("untrusted inherited statusline style applied: %q", buf.String())
 	}
 }

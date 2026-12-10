@@ -36,6 +36,10 @@ func (c *hostController) Discard(ctx context.Context) (sessionctl.DiscardRespons
 	return c.host.DiscardControl(ctx)
 }
 
+func (c *hostController) OpenModal(ctx context.Context, req sessionctl.OpenModalRequest) (sessionctl.OpenModalResponse, error) {
+	return c.host.OpenModalControl(ctx, req)
+}
+
 func (h *Host) startControlServer() error {
 	if h.cfg.StateDir == "" {
 		return nil
@@ -501,4 +505,80 @@ func (h *Host) DiscardControl(_ context.Context) (sessionctl.DiscardResponse, er
 		PID:           h.hostPID,
 		Discarded:     wasStaged,
 	}, nil
+}
+
+// OpenModalControl validates req and triggers opening the in-pane modal at the
+// requested tab/section without requiring a staged ChangeSet.
+func (h *Host) OpenModalControl(_ context.Context, req sessionctl.OpenModalRequest) (sessionctl.OpenModalResponse, error) {
+	normTab, normSec, err := sessionctl.NormalizeModalTarget(req.Tab, req.Section)
+	if err != nil {
+		return sessionctl.OpenModalResponse{}, &sessionctl.APIError{
+			StatusCode: http.StatusBadRequest,
+			Code:       "invalid_target",
+			Message:    err.Error(),
+		}
+	}
+
+	h.stateMu.Lock()
+	exiting := h.hostExiting
+	restarting := h.isRestartInFlightLocked()
+	h.stateMu.Unlock()
+	if exiting {
+		return sessionctl.OpenModalResponse{}, &sessionctl.APIError{
+			StatusCode: http.StatusConflict,
+			Code:       "host_exiting",
+			Message:    errHostExiting.Error(),
+		}
+	}
+	curState := HostState(h.state.Load())
+	if restarting || curState == StateRestarting {
+		return sessionctl.OpenModalResponse{}, &sessionctl.APIError{
+			StatusCode: http.StatusConflict,
+			Code:       "restarting",
+			Message:    errHostRestarting.Error(),
+		}
+	}
+	if curState == StateModalOpen {
+		return sessionctl.OpenModalResponse{
+			SchemaVersion: sessionctl.SchemaVersion,
+			PID:           h.hostPID,
+			Opened:        false,
+			State:         hostStateName(curState),
+			Tab:           normTab,
+			Section:       normSec,
+		}, nil
+	}
+
+	opened := h.openModalWithTarget(h.hostContext(), actionForModalTarget(normTab, normSec), normTab, normSec)
+	return sessionctl.OpenModalResponse{
+		SchemaVersion: sessionctl.SchemaVersion,
+		PID:           h.hostPID,
+		Opened:        opened,
+		State:         hostStateName(HostState(h.state.Load())),
+		Tab:           normTab,
+		Section:       normSec,
+	}, nil
+}
+
+func actionForModalTarget(tab, section string) HotkeyAction {
+	switch tab {
+	case "status":
+		if section == "health" {
+			return HotkeyDiagnostics
+		}
+		return HotkeyStatus
+	case "permissions":
+		switch section {
+		case "capabilities":
+			return HotkeyCapabilities
+		case "paths":
+			return HotkeySandbox
+		}
+	case "runtime":
+		if section == "harnesses" {
+			return HotkeyHarness
+		}
+		return HotkeyGateway
+	}
+	return HotkeyModal
 }

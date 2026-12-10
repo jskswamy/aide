@@ -1544,10 +1544,11 @@ func (e toolEditorModel) Update(msg tea.Msg, activeProfile string) (next toolEdi
 	}
 
 	if e.tab == toolTabAdvanced && e.advSheet.IsEditing() {
-		prevRev := e.state.stageRevision()
-		e.advSheet, cmd = e.advSheet.Update(km)
-		if e.advSheet.ErrMsg() == "" && e.state.stageRevision() != prevRev {
-			e.syncLists()
+		var closed bool
+		var delName string
+		e, closed, delName, cmd = e.updateAdvSheet(km)
+		if closed {
+			return e, true, delName, cmd
 		}
 		return e, false, "", cmd
 	}
@@ -1636,10 +1637,25 @@ func (e toolEditorModel) Update(msg tea.Msg, activeProfile string) (next toolEdi
 				return e, false, "", nil
 			}
 		case toolTabAdvanced:
-			prevRev := e.state.stageRevision()
-			e.advSheet, cmd = e.advSheet.Update(km)
-			if e.advSheet.ErrMsg() == "" && e.state.stageRevision() != prevRev {
-				e.syncLists()
+			if k := km.String(); k == " " || k == "space" || k == "enter" {
+				if sel, ok := e.advSheet.SelectedRow(); ok && sel.Kind == tui.RowAction {
+					switch sel.ID {
+					case "te-adv-reset":
+						e.resetBuiltinOverrides()
+						return e, false, "", nil
+					case "te-adv-delete":
+						if del := e.deleteCustomTool(); del != "" {
+							return e, true, del, nil
+						}
+						return e, false, "", nil
+					}
+				}
+			}
+			var closed bool
+			var delName string
+			e, closed, delName, cmd = e.updateAdvSheet(km)
+			if closed {
+				return e, true, delName, cmd
 			}
 			return e, false, "", cmd
 		case toolTabCount:
@@ -1718,7 +1734,12 @@ func (e toolEditorModel) updateNonKeyMsg(msg tea.Msg) (toolEditorModel, bool, st
 		}
 	case toolTabAdvanced:
 		if e.advSheet.IsEditing() {
-			e.advSheet, cmd = e.advSheet.Update(msg)
+			var closed bool
+			var delName string
+			e, closed, delName, cmd = e.updateAdvSheet(msg)
+			if closed {
+				return e, true, delName, cmd
+			}
 		}
 	case toolTabCount:
 	}
@@ -1751,9 +1772,7 @@ func (e toolEditorModel) updateMouse(mm tea.MouseMsg) (toolEditorModel, bool, st
 			}
 			return e, false, "", nil
 		case toolTabAdvanced:
-			var cmd tea.Cmd
-			e.advSheet, cmd = e.advSheet.Update(mm)
-			return e, false, "", cmd
+			return e.updateAdvSheet(mm)
 		case toolTabCount:
 			return e, false, "", nil
 		}
@@ -1808,18 +1827,44 @@ func (e toolEditorModel) updateMouse(mm tea.MouseMsg) (toolEditorModel, bool, st
 
 	switch e.tab {
 	case toolTabFolders:
-		if idx, hit := clickedListBlockIndex(e.zonePrefix+"fld-item-", len(e.folderList.FilteredItems()), mm); hit {
+		if idx, hit := clickedListBlockIndex(e.zonePrefix+"fld-", len(e.folderList.FilteredItems()), mm); hit {
 			e.folderList.SetCursor(idx)
 			e.syncFolderScroll()
 		}
 	case toolTabEnv:
-		if idx, hit := clickedListBlockIndex(e.zonePrefix+"env-item-", len(e.envList.FilteredItems()), mm); hit {
+		if idx, hit := clickedListBlockIndex(e.zonePrefix+"env-", len(e.envList.FilteredItems()), mm); hit {
 			e.envList.SetCursor(idx)
 			e.syncEnvScroll()
 		}
 	case toolTabAdvanced, toolTabCount:
 	}
 	return e, false, "", nil
+}
+
+func (e toolEditorModel) updateAdvSheet(msg tea.Msg) (toolEditorModel, bool, string, tea.Cmd) {
+	prevRev := e.state.stageRevision()
+	var cmd tea.Cmd
+	e.advSheet, cmd = e.advSheet.Update(msg)
+	if e.advSheet.ErrMsg() == "" && e.state.stageRevision() != prevRev {
+		cfg := e.state.draftConfig()
+		if !e.isBuiltin && e.origName != "" {
+			exists := false
+			if cfg != nil {
+				_, exists = cfg.Capabilities[e.toolName]
+			}
+			if !exists {
+				deleted := e.toolName
+				e.closeEditor()
+				return e, true, deleted, cmd
+			}
+		}
+		if desc := e.state.undoDescription(); desc != "" {
+			e.errMsg, e.warnMsg = "", ""
+			e.infoMsg = desc
+		}
+		e.syncLists()
+	}
+	return e, false, "", cmd
 }
 
 const (

@@ -14,6 +14,7 @@ import (
 	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 func setupTwoProfileTestConfig(t *testing.T, configDir, extraCfg, extraDefault, extraWork string) {
@@ -1055,5 +1056,85 @@ func TestToolEditor_FullCanvasLifecycleBuiltInGuardAnd3Widths(t *testing.T) {
 			lblOpen := modeLbl + " tool-editor-composer " + strconv.Itoa(sz[0]) + "x" + strconv.Itoa(sz[1])
 			assertVisualInvariantsForView(t, lblOpen, mustDashboardModel(t, ed), sz[0], sz[1], noColor)
 		}
+	}
+}
+
+func TestToolEditor_MouseRowSelectAndAdvancedDeleteRowAction(t *testing.T) {
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	sandboxYAML := strings.Join([]string{
+		"capabilities:",
+		"  mouse-tool:",
+		"    description: Mouse test tool",
+		"    readable:",
+		"      - ~/first-dir",
+		"      - ~/second-dir",
+		"    env_allow:",
+		"      - FIRST_VAR",
+		"      - SECOND_VAR",
+		"",
+	}, "\n")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+	if err := os.WriteFile(filepath.Join(configDir, "sandbox.yaml"), []byte(sandboxYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		ProfileHint:  "work",
+		InitialRoute: dashboard.RouteProfileTools,
+		Output:       io.Discard,
+		Deps:         testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	// Open mouse-tool from Custom category ('[', 'e').
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	_ = cur.View().Content
+	dashboard.WaitZoneForTest(t, "te-fld-item-1")
+	zFld := zone.Get("te-fld-item-1")
+	cur, _ = cur.Update(tea.MouseClickMsg{X: zFld.StartX, Y: zFld.StartY, Button: tea.MouseLeft})
+	if plain := stripDashboardANSI(cur.View().Content); !viewHasCursorOnLine(plain, "~/second-dir") {
+		t.Fatalf("expected mouse click on te-fld-item-1 to select ~/second-dir:\n%s", plain)
+	}
+
+	// Switch to Env Vars (']') and mouse-click second env row.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	_ = cur.View().Content
+	dashboard.WaitZoneForTest(t, "te-env-item-1")
+	zEnv := zone.Get("te-env-item-1")
+	cur, _ = cur.Update(tea.MouseClickMsg{X: zEnv.StartX, Y: zEnv.StartY, Button: tea.MouseLeft})
+	if plain := stripDashboardANSI(cur.View().Content); !viewHasCursorOnLine(plain, "SECOND_VAR") {
+		t.Fatalf("expected mouse click on te-env-item-1 to select SECOND_VAR:\n%s", plain)
+	}
+
+	// Switch to Advanced (']'), navigate to [Delete Custom Tool (D)] RowAction, and press Enter on unused mouse-tool.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	for range 5 {
+		if strings.Contains(stripDashboardANSI(cur.View().Content), "▸ [Delete Custom Tool (D)]") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	}
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "▸ [Delete Custom Tool (D)]") {
+		t.Fatalf("expected cursor on [Delete Custom Tool (D)] RowAction:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	// Screen 1 must sync immediately: show deletion banner and remove mouse-tool from catalog list.
+	plain := stripDashboardANSI(cur.View().Content)
+	if strings.Contains(plain, "Edit Tool: mouse-tool") {
+		t.Fatalf("expected return to Screen 1 Catalog Mode after RowAction delete:\n%s", plain)
+	}
+	if !strings.Contains(plain, `Deleted custom tool "mouse-tool"`) {
+		t.Fatalf("expected deletion banner on Screen 1:\n%s", plain)
+	}
+	if strings.Contains(plain, "mouse-tool  ") || strings.Contains(plain, "[ ] mouse-tool") {
+		t.Fatalf("expected mouse-tool removed immediately from Screen 1 catalog list:\n%s", plain)
 	}
 }

@@ -61,6 +61,10 @@ type Descriptor struct {
 	// start a session (login, help, version), so no gateway choice is
 	// delivered to them.
 	ManagementArgs []string
+	// NonSessionArgs are the first arguments of one-shot non-interactive
+	// invocations (e.g. codex exec, opencode run) that bypass sessionhost
+	// and launch overlays while still receiving gateway choice.
+	NonSessionArgs []string
 	// ChoiceArgs returns the startup flags that select provider entry
 	// for model ("" when the gateway has none). Nil means the harness
 	// takes no startup flags.
@@ -122,6 +126,15 @@ var claudeManagementArgs = append(slices.Clone(commonManagementArgs),
 // userChoiceFlags are the flags with which a user picks a model or
 // provider; a launch that carries one keeps it over aide's choice.
 var userChoiceFlags = []string{"--model", "-m", "--provider"}
+
+// IsManagementInvocation reports whether args[0] is a management or
+// non-interactive one-shot subcommand that never starts an interactive session.
+func (d Descriptor) IsManagementInvocation(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	return slices.Contains(d.ManagementArgs, args[0]) || slices.Contains(d.NonSessionArgs, args[0])
+}
 
 // ApplyChoice returns args with the startup flags that select entry
 // (and model) prepended, the env to add to the launch, and a one-line
@@ -412,6 +425,7 @@ var descriptors = []Descriptor{
 		Icon:             "📝",
 		Reach:            ReachSlot,
 		ManagementArgs:   commonManagementArgs,
+		NonSessionArgs:   []string{"exec"},
 		ChoiceArgs: func(entry, model string) []string {
 			args := []string{"-c", "model_provider=" + entry}
 			if model != "" {
@@ -561,9 +575,12 @@ var descriptors = []Descriptor{
 		YoloSupported:    true,
 		YoloFlag:         "--auto",
 		Icon:             "🔷",
-		Reach:            ReachMulti,
-		ManagementArgs:   commonManagementArgs,
-		ChoiceEnv:        opencodeChoiceEnv,
+		Reach: ReachMulti,
+		ManagementArgs: append(slices.Clone(commonManagementArgs),
+			"models", "stats", "session", "db", "export", "debug", "pr",
+		),
+		NonSessionArgs: []string{"run"},
+		ChoiceEnv:      opencodeChoiceEnv,
 		Resume: ResumeSpec{
 			CaptureMode:             CaptureHookScan,
 			extraConflictValueFlags: map[string]bool{"-s": true},
@@ -637,6 +654,7 @@ func (d Descriptor) clone() Descriptor {
 	d.Aliases = slices.Clone(d.Aliases)
 	d.ConfigEnvKeys = slices.Clone(d.ConfigEnvKeys)
 	d.ManagementArgs = slices.Clone(d.ManagementArgs)
+	d.NonSessionArgs = slices.Clone(d.NonSessionArgs)
 	return d
 }
 

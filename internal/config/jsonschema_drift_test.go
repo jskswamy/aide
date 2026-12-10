@@ -226,7 +226,7 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 		dir := t.TempDir()
 		cfgPath := filepath.Join(dir, "config.yaml")
 		yolo := false
-		showInfo := true
+		showInfo := ShowInfoAlways
 		enabled := true
 		cfg := &Config{
 			ProfileSchema:  true,
@@ -363,6 +363,16 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 			name: "config usage refresh_interval off valid",
 			kind: schemas.KindConfig,
 			yaml: "usage:\n  refresh_interval: off\n",
+		},
+		{
+			name: "config show_info warnings bindings info and statusline enabled valid",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  show_info: warnings\n  bindings:\n    info: i\nstatusline:\n  enabled: false\n",
+		},
+		{
+			name: "project show_info warnings bindings info and statusline enabled valid",
+			kind: schemas.KindProject,
+			yaml: "preferences:\n  show_info: warnings\n  bindings:\n    info: i\nstatusline:\n  enabled: false\n",
 		},
 	}
 	for _, tc := range positiveCases {

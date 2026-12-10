@@ -403,3 +403,34 @@ func TestReach(t *testing.T) {
 		}
 	}
 }
+
+func TestIsManagementInvocation(t *testing.T) {
+	cases := []struct {
+		harness string
+		args    []string
+		want    bool
+	}{
+		{"opencode", []string{"run", "fix"}, true},
+		{"opencode", []string{"models"}, true},
+		{"opencode", []string{"stats"}, true},
+		{"opencode", []string{"session", "list"}, true},
+		{"opencode", []string{"db"}, true},
+		{"opencode", []string{"export"}, true},
+		{"opencode", []string{"debug", "paths"}, true},
+		{"opencode", []string{"pr"}, true},
+		{"opencode", nil, false},
+		{"opencode", []string{"/tmp/project"}, false},
+		{"codex", []string{"exec", "fix"}, true},
+		{"codex", nil, false},
+		{"codex", []string{"fix something"}, false},
+	}
+	for _, tc := range cases {
+		d, ok := harness.Lookup(tc.harness)
+		if !ok {
+			t.Fatalf("Lookup(%q) failed", tc.harness)
+		}
+		if got := d.IsManagementInvocation(tc.args); got != tc.want {
+			t.Errorf("%s.IsManagementInvocation(%v) = %v, want %v", tc.harness, tc.args, got, tc.want)
+		}
+	}
+}

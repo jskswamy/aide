@@ -355,8 +355,8 @@ preferences:
 	if cfg.Preferences == nil {
 		t.Fatal("Preferences is nil")
 	}
-	if cfg.Preferences.ShowInfo == nil || !*cfg.Preferences.ShowInfo {
-		t.Errorf("ShowInfo = %v, want true", cfg.Preferences.ShowInfo)
+	if cfg.Preferences.ShowInfo == nil || *cfg.Preferences.ShowInfo != config.ShowInfoAlways {
+		t.Errorf("ShowInfo = %v, want %q", cfg.Preferences.ShowInfo, config.ShowInfoAlways)
 	}
 	if cfg.Preferences.InfoStyle != "boxed" {
 		t.Errorf("InfoStyle = %q, want %q", cfg.Preferences.InfoStyle, "boxed")
@@ -368,8 +368,8 @@ preferences:
 
 func TestPreferences_Defaults(t *testing.T) {
 	result := config.ResolvePreferences(nil, nil)
-	if result.ShowInfo == nil || !*result.ShowInfo {
-		t.Errorf("ShowInfo = %v, want true", result.ShowInfo)
+	if result.ShowInfo == nil || *result.ShowInfo != config.ShowInfoAlways {
+		t.Errorf("ShowInfo = %v, want %q", result.ShowInfo, config.ShowInfoAlways)
 	}
 	if result.InfoStyle != "compact" {
 		t.Errorf("InfoStyle = %q, want %q", result.InfoStyle, "compact")
@@ -397,12 +397,11 @@ func TestPreferences_ProjectOverride(t *testing.T) {
 }
 
 func TestPreferences_PartialProjectOverride(t *testing.T) {
-	f := false
 	global := &config.Preferences{InfoStyle: "boxed", InfoDetail: "verbose"}
-	project := &config.Preferences{ShowInfo: &f}
+	project := &config.Preferences{ShowInfo: config.ShowInfoBool(false)}
 	result := config.ResolvePreferences(global, project)
-	if result.ShowInfo == nil || *result.ShowInfo {
-		t.Errorf("ShowInfo = %v, want false", result.ShowInfo)
+	if result.ShowInfo == nil || *result.ShowInfo != config.ShowInfoOff {
+		t.Errorf("ShowInfo = %v, want %q", result.ShowInfo, config.ShowInfoOff)
 	}
 	if result.InfoStyle != "boxed" {
 		t.Errorf("InfoStyle = %q, want %q", result.InfoStyle, "boxed")
@@ -942,13 +941,11 @@ func TestSandboxRef_UnmarshalYAML_InlinePolicy(t *testing.T) {
 // --- ResolvePreferences project override edge cases ---
 
 func TestResolvePreferences_ProjectOverridesShowInfo(t *testing.T) {
-	tr := true
-	f := false
-	global := &config.Preferences{ShowInfo: &tr, InfoStyle: "boxed", InfoDetail: "verbose"}
-	project := &config.Preferences{ShowInfo: &f}
+	global := &config.Preferences{ShowInfo: config.ShowInfoBool(true), InfoStyle: "boxed", InfoDetail: "verbose"}
+	project := &config.Preferences{ShowInfo: config.ShowInfoBool(false)}
 	result := config.ResolvePreferences(global, project)
-	if result.ShowInfo == nil || *result.ShowInfo {
-		t.Errorf("ShowInfo = %v, want false (project override)", result.ShowInfo)
+	if result.ShowInfo == nil || *result.ShowInfo != config.ShowInfoOff {
+		t.Errorf("ShowInfo = %v, want %q (project override)", result.ShowInfo, config.ShowInfoOff)
 	}
 	// Global style/detail should still apply
 	if result.InfoStyle != "boxed" {
@@ -969,12 +966,11 @@ func TestResolvePreferences_ProjectOverridesInfoDetail(t *testing.T) {
 }
 
 func TestResolvePreferences_ProjectOnlyNoGlobal(t *testing.T) {
-	f := false
 	tr := true
-	project := &config.Preferences{ShowInfo: &f, InfoStyle: "clean", InfoDetail: "minimal", PromptGateway: &tr}
+	project := &config.Preferences{ShowInfo: config.ShowInfoBool(false), InfoStyle: "clean", InfoDetail: "minimal", PromptGateway: &tr}
 	result := config.ResolvePreferences(nil, project)
-	if result.ShowInfo == nil || *result.ShowInfo {
-		t.Errorf("ShowInfo = %v, want false", result.ShowInfo)
+	if result.ShowInfo == nil || *result.ShowInfo != config.ShowInfoOff {
+		t.Errorf("ShowInfo = %v, want %q", result.ShowInfo, config.ShowInfoOff)
 	}
 	if result.InfoStyle != "clean" {
 		t.Errorf("InfoStyle = %q, want %q", result.InfoStyle, "clean")
@@ -1433,8 +1429,7 @@ func TestResolvePreferences_TUIKey(t *testing.T) {
 	}
 
 	// Partial project override without tui_key preserves global tui_key.
-	f := false
-	if got := config.ResolvePreferences(global, &config.Preferences{ShowInfo: &f}); got.TUIKey != "ctrl+k" {
+	if got := config.ResolvePreferences(global, &config.Preferences{ShowInfo: config.ShowInfoBool(false)}); got.TUIKey != "ctrl+k" {
 		t.Errorf("partial project override TUIKey = %q, want %q", got.TUIKey, "ctrl+k")
 	}
 
@@ -1638,8 +1633,7 @@ func TestResolvePreferences_ReloadKey(t *testing.T) {
 	}
 
 	// Partial project override preserves global reload_key.
-	f := false
-	if got := config.ResolvePreferences(global, &config.Preferences{ShowInfo: &f}); got.ReloadKey != "ctrl+]>r" {
+	if got := config.ResolvePreferences(global, &config.Preferences{ShowInfo: config.ShowInfoBool(false)}); got.ReloadKey != "ctrl+]>r" {
 		t.Errorf("partial project override ReloadKey = %q, want ctrl+]>r", got.ReloadKey)
 	}
 
@@ -1720,5 +1714,88 @@ func TestUsageConfig_UnmarshalAndValidate(t *testing.T) {
 				t.Errorf("ValidateUsage(%q) = nil, want error", tc.raw)
 			}
 		})
+	}
+}
+
+func TestShowInfoMode_BoolAndStringCompat(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		yaml string
+		want config.ShowInfoMode
+	}{
+		{"bool true", "preferences:\n  show_info: true\n", config.ShowInfoAlways},
+		{"bool false", "preferences:\n  show_info: false\n", config.ShowInfoOff},
+		{"string always", "preferences:\n  show_info: always\n", config.ShowInfoAlways},
+		{"string warnings", "preferences:\n  show_info: warnings\n", config.ShowInfoWarnings},
+		{"string off", "preferences:\n  show_info: off\n", config.ShowInfoOff},
+		{"case-insensitive trimmed", "preferences:\n  show_info: \" WaRnInGs \"\n", config.ShowInfoWarnings},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var cfg config.Config
+			if err := yaml.Unmarshal([]byte(tc.yaml), &cfg); err != nil {
+				t.Fatalf("yaml.Unmarshal: %v", err)
+			}
+			if cfg.Preferences == nil || cfg.Preferences.ShowInfo == nil {
+				t.Fatal("expected Preferences.ShowInfo to be non-nil")
+			}
+			if got := *cfg.Preferences.ShowInfo; got != tc.want {
+				t.Errorf("ShowInfo = %q, want %q", got, tc.want)
+			}
+			if got := cfg.Preferences.ShowInfo.EffectiveMode(); got != tc.want {
+				t.Errorf("EffectiveMode() = %q, want %q", got, tc.want)
+			}
+			if got, wantEnabled := cfg.Preferences.ShowInfo.Enabled(), tc.want != config.ShowInfoOff; got != wantEnabled {
+				t.Errorf("Enabled() = %v, want %v", got, wantEnabled)
+			}
+		})
+	}
+
+	var bogus config.Config
+	if err := yaml.Unmarshal([]byte("preferences:\n  show_info: bogus\n"), &bogus); err == nil {
+		t.Error("expected yaml.Unmarshal error for show_info: bogus")
+	}
+
+	// Project layer override "warnings" over global true.
+	global := &config.Preferences{ShowInfo: config.ShowInfoBool(true)}
+	project := &config.Preferences{ShowInfo: config.ShowInfoModePtr(config.ShowInfoWarnings)}
+	resolved := config.ResolvePreferences(global, project)
+	if resolved.ShowInfo.EffectiveMode() != config.ShowInfoWarnings {
+		t.Errorf("ResolvePreferences ShowInfo = %q, want %q", resolved.ShowInfo.EffectiveMode(), config.ShowInfoWarnings)
+	}
+}
+
+func TestDefaultKeyBindings_IncludesInfo(t *testing.T) {
+	t.Parallel()
+
+	if got := config.DefaultKeyBindings().Info; got != "i" {
+		t.Errorf("DefaultKeyBindings().Info = %q, want %q", got, "i")
+	}
+	def := config.ResolvePreferences(nil, nil)
+	if def.Bindings == nil || def.Bindings.Info != "i" {
+		t.Errorf("ResolvePreferences default Bindings.Info = %v, want %q", def.Bindings, "i")
+	}
+	if err := (&config.Preferences{Bindings: &config.KeyBindings{Info: "bad key"}}).Validate(); err == nil {
+		t.Error("expected Validate() error for invalid bindings.info")
+	}
+}
+
+func TestResolveStatusline_EnabledOverride(t *testing.T) {
+	t.Parallel()
+
+	if def := config.ResolveStatusline(nil, nil); !def.IsEnabled() {
+		t.Error("expected default StatuslineConfig.IsEnabled() == true")
+	}
+	tr, fl := true, false
+	got := config.ResolveStatusline(&config.StatuslineConfig{Enabled: &tr}, &config.StatuslineConfig{Enabled: &fl})
+	if got.IsEnabled() {
+		t.Error("expected project enabled=false to override global enabled=true")
+	}
+	reEnabled := config.ResolveStatusline(&config.StatuslineConfig{Enabled: &fl}, &config.StatuslineConfig{Enabled: &tr})
+	if !reEnabled.IsEnabled() {
+		t.Error("expected project enabled=true to override global enabled=false")
 	}
 }

@@ -193,8 +193,11 @@
       "additionalProperties": false,
       "properties": {
         "show_info": {
-          "type": "boolean",
-          "description": "Show the startup info banner before launching an agent."
+          "description": "When to show the startup info summary before launching an agent ('always', 'warnings', or 'off'; booleans true/false are accepted for compatibility).",
+          "anyOf": [
+            { "type": "boolean" },
+            { "enum": ["always", "warnings", "off"] }
+          ]
         },
         "info_style": {
           "description": "Visual style of the startup info banner.",
@@ -281,6 +284,11 @@
           "description": "Key to open session diagnostics.",
           "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
         },
+        "info": {
+          "type": "string",
+          "description": "Key to open the session info & status tab.",
+          "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
+        },
         "reload": {
           "type": "string",
           "description": "Key to trigger a silent hot-reload from disk.",
@@ -298,6 +306,10 @@
       "description": "Project-level statusline module ordering and customization.",
       "additionalProperties": false,
       "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable or disable the statusline for this project."
+        },
         "order": {
           "type": "array",
           "description": "Ordered list of statusline modules to render.",

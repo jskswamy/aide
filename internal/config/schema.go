@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -882,6 +883,7 @@ type KeyBindings struct {
 	Gateway      string `yaml:"gateway,omitempty" json:"gateway,omitempty"`
 	Harness      string `yaml:"harness,omitempty" json:"harness,omitempty"`
 	Diagnostics  string `yaml:"diagnostics,omitempty" json:"diagnostics,omitempty"`
+	Info         string `yaml:"info,omitempty" json:"info,omitempty"`
 	Reload       string `yaml:"reload,omitempty" json:"reload,omitempty"`
 	Config       string `yaml:"config,omitempty" json:"config,omitempty"`
 }
@@ -895,6 +897,7 @@ func DefaultKeyBindings() KeyBindings {
 		Gateway:      "g",
 		Harness:      "h",
 		Diagnostics:  "d",
+		Info:         "i",
 		Reload:       "r",
 		Config:       "u",
 	}
@@ -923,18 +926,145 @@ const (
 	HarnessSwitchFresh    = "fresh"
 )
 
+// ShowInfoMode controls when the launch summary HUD/banner is displayed.
+type ShowInfoMode string
+
+const (
+	ShowInfoAlways   ShowInfoMode = "always"
+	ShowInfoWarnings ShowInfoMode = "warnings"
+	ShowInfoOff      ShowInfoMode = "off"
+)
+
+// ShowInfoModePtr returns a pointer to m.
+func ShowInfoModePtr(m ShowInfoMode) *ShowInfoMode { return &m }
+
+// ShowInfoBool converts a legacy bool show_info setting to *ShowInfoMode.
+func ShowInfoBool(b bool) *ShowInfoMode {
+	if b {
+		return ShowInfoModePtr(ShowInfoAlways)
+	}
+	return ShowInfoModePtr(ShowInfoOff)
+}
+
+func parseShowInfoMode(raw string) (ShowInfoMode, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(ShowInfoAlways):
+		return ShowInfoAlways, nil
+	case string(ShowInfoWarnings):
+		return ShowInfoWarnings, nil
+	case string(ShowInfoOff):
+		return ShowInfoOff, nil
+	default:
+		return "", fmt.Errorf("invalid preferences.show_info %q (expected boolean or \"always\", \"warnings\", or \"off\")", raw)
+	}
+}
+
+// EffectiveMode resolves nil or empty ShowInfoMode to ShowInfoAlways.
+func (m *ShowInfoMode) EffectiveMode() ShowInfoMode {
+	if m == nil {
+		return ShowInfoAlways
+	}
+	s := strings.ToLower(strings.TrimSpace(string(*m)))
+	if s == "" {
+		return ShowInfoAlways
+	}
+	if parsed, err := parseShowInfoMode(s); err == nil {
+		return parsed
+	}
+	return *m
+}
+
+// Enabled reports whether startup info display is not off.
+func (m *ShowInfoMode) Enabled() bool {
+	return m.EffectiveMode() != ShowInfoOff
+}
+
+// UnmarshalYAML accepts boolean true/false or string "always"|"warnings"|"off".
+func (m *ShowInfoMode) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode {
+		return fmt.Errorf("invalid preferences.show_info: expected boolean or \"always\", \"warnings\", or \"off\"")
+	}
+	if node.Tag == "!!null" {
+		*m = ""
+		return nil
+	}
+	if node.Tag == "!!bool" {
+		var b bool
+		if err := node.Decode(&b); err != nil {
+			return err
+		}
+		if b {
+			*m = ShowInfoAlways
+		} else {
+			*m = ShowInfoOff
+		}
+		return nil
+	}
+	if node.Tag != "" && node.Tag != "!!str" {
+		return fmt.Errorf("invalid preferences.show_info %q: expected boolean or \"always\", \"warnings\", or \"off\"", node.Value)
+	}
+	var s string
+	if err := node.Decode(&s); err != nil {
+		return err
+	}
+	parsed, err := parseShowInfoMode(s)
+	if err != nil {
+		return err
+	}
+	*m = parsed
+	return nil
+}
+
+// MarshalYAML serializes ShowInfoMode as a canonical YAML string.
+func (m ShowInfoMode) MarshalYAML() (any, error) {
+	return string(m), nil
+}
+
+// UnmarshalJSON accepts JSON true/false or string "always"|"warnings"|"off".
+func (m *ShowInfoMode) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "null" {
+		*m = ""
+		return nil
+	}
+	var b bool
+	if err := json.Unmarshal(data, &b); err == nil {
+		if b {
+			*m = ShowInfoAlways
+		} else {
+			*m = ShowInfoOff
+		}
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		parsed, err := parseShowInfoMode(s)
+		if err != nil {
+			return err
+		}
+		*m = parsed
+		return nil
+	}
+	return fmt.Errorf("invalid preferences.show_info %s: expected boolean or \"always\", \"warnings\", or \"off\"", trimmed)
+}
+
+// MarshalJSON serializes ShowInfoMode as a JSON string.
+func (m ShowInfoMode) MarshalJSON() ([]byte, error) {
+	return json.Marshal(string(m))
+}
+
 // Preferences holds global display/behavior settings.
 type Preferences struct {
-	ShowInfo      *bool        `yaml:"show_info,omitempty"`
-	InfoStyle     string       `yaml:"info_style,omitempty"`
-	InfoDetail    string       `yaml:"info_detail,omitempty"`
-	Yolo          *bool        `yaml:"yolo,omitempty"`
-	PromptGateway *bool        `yaml:"prompt_gateway,omitempty"`
-	Prefix        string       `yaml:"prefix,omitempty"`
-	Bindings      *KeyBindings `yaml:"bindings,omitempty"`
-	TUIKey        string       `yaml:"tui_key,omitempty"`
-	ReloadKey     string       `yaml:"reload_key,omitempty"`
-	HarnessSwitch string       `yaml:"harness_switch,omitempty"`
+	ShowInfo      *ShowInfoMode `yaml:"show_info,omitempty"`
+	InfoStyle     string        `yaml:"info_style,omitempty"`
+	InfoDetail    string        `yaml:"info_detail,omitempty"`
+	Yolo          *bool         `yaml:"yolo,omitempty"`
+	PromptGateway *bool         `yaml:"prompt_gateway,omitempty"`
+	Prefix        string        `yaml:"prefix,omitempty"`
+	Bindings      *KeyBindings  `yaml:"bindings,omitempty"`
+	TUIKey        string        `yaml:"tui_key,omitempty"`
+	ReloadKey     string        `yaml:"reload_key,omitempty"`
+	HarnessSwitch string        `yaml:"harness_switch,omitempty"`
 }
 
 // ParsePrefixKey parses a leader prefix specification (e.g. "ctrl+b").
@@ -1071,6 +1201,11 @@ func (p *Preferences) Validate() error {
 	if p == nil {
 		return nil
 	}
+	if p.ShowInfo != nil && *p.ShowInfo != "" {
+		if _, err := parseShowInfoMode(string(*p.ShowInfo)); err != nil {
+			return err
+		}
+	}
 	var prefixByte byte
 	var hasPrefix bool
 	if p.Prefix != "" {
@@ -1092,6 +1227,7 @@ func (p *Preferences) Validate() error {
 			{"gateway", p.Bindings.Gateway},
 			{"harness", p.Bindings.Harness},
 			{"diagnostics", p.Bindings.Diagnostics},
+			{"info", p.Bindings.Info},
 			{"reload", p.Bindings.Reload},
 			{"config", p.Bindings.Config},
 		}
@@ -1242,6 +1378,7 @@ func mergeKeyBindings(base, top *KeyBindings) *KeyBindings {
 		out.Gateway = firstNonEmpty(src.Gateway, out.Gateway)
 		out.Harness = firstNonEmpty(src.Harness, out.Harness)
 		out.Diagnostics = firstNonEmpty(src.Diagnostics, out.Diagnostics)
+		out.Info = firstNonEmpty(src.Info, out.Info)
 		out.Reload = firstNonEmpty(src.Reload, out.Reload)
 		out.Config = firstNonEmpty(src.Config, out.Config)
 	}
@@ -1251,10 +1388,9 @@ func mergeKeyBindings(base, top *KeyBindings) *KeyBindings {
 // ResolvePreferences merges global and project preferences,
 // applying defaults for unset fields.
 func ResolvePreferences(global, project *Preferences) Preferences {
-	t := true
 	defaultBindings := DefaultKeyBindings()
 	result := Preferences{
-		ShowInfo:      &t,
+		ShowInfo:      ShowInfoModePtr(ShowInfoAlways),
 		InfoStyle:     "compact",
 		InfoDetail:    "normal",
 		Prefix:        DefaultPrefixKey,
@@ -1268,7 +1404,8 @@ func ResolvePreferences(global, project *Preferences) Preferences {
 			continue
 		}
 		if p.ShowInfo != nil {
-			result.ShowInfo = p.ShowInfo
+			v := *p.ShowInfo
+			result.ShowInfo = &v
 		}
 		if p.InfoStyle != "" {
 			result.InfoStyle = p.InfoStyle
@@ -1327,6 +1464,7 @@ func ResolveYolo(preferences, context, project *bool) bool {
 // and .aide.yaml. Merge: order replaced wholesale; module fields merged
 // field-by-field (project wins over global, global wins over built-in default).
 type StatuslineConfig struct {
+	Enabled     *bool         `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Order       []string      `yaml:"order,omitempty"`
 	Sandbox     *ModuleConfig `yaml:"sandbox,omitempty"`
 	Network     *ModuleConfig `yaml:"network,omitempty"`
@@ -1336,6 +1474,11 @@ type StatuslineConfig struct {
 	AutoApprove *ModuleConfig `yaml:"auto_approve,omitempty"`
 	Agent       *ModuleConfig `yaml:"agent,omitempty"`
 	Gateway     *ModuleConfig `yaml:"gateway,omitempty"`
+}
+
+// IsEnabled reports whether statusline rendering is enabled (defaults to true when unset).
+func (c StatuslineConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
 }
 
 // ModuleConfig holds per-module statusline display configuration.
@@ -1386,6 +1529,10 @@ func ResolveStatusline(global, project *StatuslineConfig) StatuslineConfig {
 }
 
 func applyStatuslineOverride(dst *StatuslineConfig, src *StatuslineConfig) {
+	if src.Enabled != nil {
+		v := *src.Enabled
+		dst.Enabled = &v
+	}
 	if src.Order != nil { // nil = unset; []string{} = explicitly empty
 		dst.Order = make([]string, len(src.Order))
 		copy(dst.Order, src.Order)

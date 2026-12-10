@@ -236,7 +236,9 @@ func mergePreferences(base, top *Preferences) *Preferences {
 		if p == nil {
 			continue
 		}
-		out.ShowInfo = firstNonNil(p.ShowInfo, out.ShowInfo)
+		if p.ShowInfo != nil {
+			out.ShowInfo = cloneShowInfoModePtr(p.ShowInfo)
+		}
 		out.Yolo = firstNonNil(p.Yolo, out.Yolo)
 		out.PromptGateway = firstNonNil(p.PromptGateway, out.PromptGateway)
 		out.InfoStyle = firstNonEmpty(p.InfoStyle, out.InfoStyle)

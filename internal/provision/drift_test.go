@@ -162,15 +162,27 @@ func TestDriftShortfallWhenHookNotSynced(t *testing.T) {
 	}
 }
 
-func TestDriftMissingStateMeansNeverSynced(t *testing.T) {
+func TestDriftMissingStateEmptyDesiredMeansNone(t *testing.T) {
 	dir := t.TempDir()
 	cfg, cfgPath := driftTestConfig(t, dir, "alpha", nil)
 	got, err := provision.DriftStatus(cfg, cfgPath, filepath.Join(dir, "absent.json"), "alpha", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got != provision.DriftNone {
+		t.Errorf("expected DriftNone when desired set is empty, got %v", got)
+	}
+}
+
+func TestDriftMissingStateWithDesiredMeansNeverSynced(t *testing.T) {
+	dir := t.TempDir()
+	cfg, cfgPath := driftTestConfig(t, dir, "alpha", []string{"foo/marketplace-a"})
+	got, err := provision.DriftStatus(cfg, cfgPath, filepath.Join(dir, "absent.json"), "alpha", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got != provision.DriftNeverSynced {
-		t.Errorf("expected DriftNeverSynced, got %v", got)
+		t.Errorf("expected DriftNeverSynced when desired items exist, got %v", got)
 	}
 }
 

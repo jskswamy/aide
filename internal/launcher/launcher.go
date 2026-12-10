@@ -980,11 +980,10 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	// 13. Render startup banner
 	prefs := rc.Preferences
 	if resolve {
-		t := true
-		prefs.ShowInfo = &t
+		prefs.ShowInfo = config.ShowInfoModePtr(config.ShowInfoAlways)
 		prefs.InfoDetail = "detailed"
 	}
-	if prefs.ShowInfo != nil && *prefs.ShowInfo {
+	if prefs.ShowInfo.Enabled() {
 		bannerData := l.buildBannerData(rc, agentName, agentBinary, resolvedEnv, pathWarnings, sbDisabled, sandboxCfg, projectRoot, rtDir.Path(), homeDir, cwd, &prefs, resolvedCapSet, capOverrides, capProvenance, contextCapSet, withoutCaps, cfg, configWritableExtra, configReadableExtra, configDeniedExtra, gate)
 		bannerData.Yolo = effectiveYolo
 		SetBannerCredentials(bannerData, credPlan)
@@ -1841,7 +1840,7 @@ func isCandidateNonSessionLaunch(cfg *config.Config, profile, agentOverride stri
 }
 
 func isNonSessionLaunch(d harness.Descriptor, hasDesc bool, extraArgs []string) bool {
-	if hasDesc && len(extraArgs) > 0 && slices.Contains(d.ManagementArgs, extraArgs[0]) {
+	if hasDesc && d.IsManagementInvocation(extraArgs) {
 		return true
 	}
 	return hasNonSessionFlag(extraArgs)

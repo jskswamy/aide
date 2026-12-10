@@ -804,8 +804,8 @@ func TestResolve_PreferencesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if rc.Preferences.ShowInfo == nil || !*rc.Preferences.ShowInfo {
-		t.Errorf("expected ShowInfo=true by default, got %v", rc.Preferences.ShowInfo)
+	if rc.Preferences.ShowInfo == nil || *rc.Preferences.ShowInfo != config.ShowInfoAlways {
+		t.Errorf("expected ShowInfo=%q by default, got %v", config.ShowInfoAlways, rc.Preferences.ShowInfo)
 	}
 	if rc.Preferences.InfoStyle != "compact" {
 		t.Errorf("expected InfoStyle %q by default, got %q", "compact", rc.Preferences.InfoStyle)

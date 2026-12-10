@@ -281,10 +281,7 @@ func (m *healthModel) syncPrefsSheet() {
 	if cfg.Preferences != nil {
 		pref = *cfg.Preferences
 	}
-	showInfo := true
-	if pref.ShowInfo != nil {
-		showInfo = *pref.ShowInfo
-	}
+	showInfo := string(pref.ShowInfo.EffectiveMode())
 	promptGW := pref.PromptGateway != nil && *pref.PromptGateway
 
 	var slOrder string
@@ -410,14 +407,14 @@ func (m *healthModel) syncPrefsSheet() {
 		},
 		{
 			ID:       "hl-showinfo",
-			Kind:     tui.RowToggle,
+			Kind:     tui.RowCycle,
 			Label:    "Show Startup Summary",
-			BoolVal:  showInfo,
+			Value:    showInfo,
+			Options:  []string{string(config.ShowInfoAlways), string(config.ShowInfoWarnings), string(config.ShowInfoOff)},
 			ReadOnly: ro,
-			OnToggle: func(val bool) error {
+			OnCycle: func(val string) error {
 				return validatePrefChange(func(p *config.Preferences) {
-					b := val
-					p.ShowInfo = &b
+					p.ShowInfo = config.ShowInfoModePtr(config.ShowInfoMode(val))
 				})
 			},
 		},
@@ -538,7 +535,7 @@ func (m *healthModel) mutateMuxEntry(muxName string, fn func(*config.MuxIntegrat
 
 func isZeroKeyBindings(k config.KeyBindings) bool {
 	return k.Menu == "" && k.Capabilities == "" && k.Sandbox == "" && k.Gateway == "" &&
-		k.Harness == "" && k.Diagnostics == "" && k.Reload == "" && k.Config == ""
+		k.Harness == "" && k.Diagnostics == "" && k.Info == "" && k.Reload == "" && k.Config == ""
 }
 
 func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea.Cmd) {

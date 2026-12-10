@@ -220,7 +220,7 @@ func TestMergeProjectOverrides_PreferencesAndStatusline(t *testing.T) {
 	yes, no := boolPtr(true), boolPtr(false)
 	base := &ProjectOverride{
 		Preferences: &Preferences{
-			ShowInfo:      yes,
+			ShowInfo:      ShowInfoBool(true),
 			InfoStyle:     "compact",
 			Yolo:          yes,
 			PromptGateway: yes,
@@ -233,7 +233,7 @@ func TestMergeProjectOverrides_PreferencesAndStatusline(t *testing.T) {
 	}
 	top := &ProjectOverride{
 		Preferences: &Preferences{
-			ShowInfo:      no,
+			ShowInfo:      ShowInfoBool(false),
 			InfoDetail:    "full",
 			PromptGateway: no,
 			Prefix:        "ctrl+g",
@@ -245,14 +245,14 @@ func TestMergeProjectOverrides_PreferencesAndStatusline(t *testing.T) {
 	}
 	got := MergeProjectOverrides(base, top)
 	p := got.Preferences
-	if p.ShowInfo == nil || *p.ShowInfo || p.InfoStyle != "compact" || p.InfoDetail != "full" || p.Yolo == nil || !*p.Yolo || p.PromptGateway == nil || *p.PromptGateway || p.Prefix != "ctrl+g" || p.TUIKey != "ctrl+\\" || p.ReloadKey != "ctrl+a>ctrl+r" {
+	if p.ShowInfo == nil || *p.ShowInfo != ShowInfoOff || p.InfoStyle != "compact" || p.InfoDetail != "full" || p.Yolo == nil || !*p.Yolo || p.PromptGateway == nil || *p.PromptGateway || p.Prefix != "ctrl+g" || p.TUIKey != "ctrl+\\" || p.ReloadKey != "ctrl+a>ctrl+r" {
 		t.Errorf("Preferences = %+v", p)
 	}
 	if p.Bindings == nil || p.Bindings.Menu != "m" || p.Bindings.Capabilities != "k" || p.Bindings.Sandbox != "x" || p.Bindings.Reload != "ctrl+r" {
 		t.Errorf("Preferences.Bindings = %+v", p.Bindings)
 	}
 	// When top omits prefix/bindings/tui_key/reload_key, inherited values are kept.
-	kept := MergeProjectOverrides(base, &ProjectOverride{Preferences: &Preferences{ShowInfo: no}})
+	kept := MergeProjectOverrides(base, &ProjectOverride{Preferences: &Preferences{ShowInfo: ShowInfoBool(false)}})
 	if kept.Preferences.Prefix != "ctrl+a" || kept.Preferences.Bindings == nil || kept.Preferences.Bindings.Menu != "p" || kept.Preferences.TUIKey != "ctrl+k" || kept.Preferences.ReloadKey != "ctrl+]>r" {
 		t.Errorf("kept Preferences = %+v", kept.Preferences)
 	}

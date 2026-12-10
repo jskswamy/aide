@@ -38,6 +38,15 @@ func DriftStatus(cfg *config.Config, cfgPath, statePath, contextName, agentDir, 
 	}
 	cs := st.Contexts[contextName]
 	if cs == nil {
+		if cfg != nil {
+			desired, derr := ResolveDesired(cfg, contextName, agentDir, homeDir)
+			if derr != nil {
+				return DriftNone, nil
+			}
+			if len(desired.Marketplaces) == 0 && len(desired.Plugins) == 0 && len(desired.MCPServers) == 0 && len(desired.Hooks) == 0 {
+				return DriftNone, nil
+			}
+		}
 		return DriftNeverSynced, nil
 	}
 

@@ -174,8 +174,5 @@
         "reason": "$HOME/.config/aide/secrets not found"
       }
     ]
-  },
-  "warnings": [
-    "⚠ profile \"work\": never synced — run `aide sync` to install declared plugins/MCP servers"
-  ]
+  }
 }

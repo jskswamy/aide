@@ -319,12 +319,20 @@ func cloneGateways(m map[string]GatewayConfig) map[string]GatewayConfig {
 	return out
 }
 
+func cloneShowInfoModePtr(p *ShowInfoMode) *ShowInfoMode {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
 func clonePreferences(p *Preferences) *Preferences {
 	if p == nil {
 		return nil
 	}
 	out := *p
-	out.ShowInfo = cloneBoolPtr(p.ShowInfo)
+	out.ShowInfo = cloneShowInfoModePtr(p.ShowInfo)
 	out.Yolo = cloneBoolPtr(p.Yolo)
 	out.PromptGateway = cloneBoolPtr(p.PromptGateway)
 	if p.Bindings != nil {
@@ -362,6 +370,7 @@ func cloneStatusline(s *StatuslineConfig) *StatuslineConfig {
 		return nil
 	}
 	return &StatuslineConfig{
+		Enabled:     cloneBoolPtr(s.Enabled),
 		Order:       slices.Clone(s.Order),
 		Sandbox:     cloneModuleConfig(s.Sandbox),
 		Network:     cloneModuleConfig(s.Network),

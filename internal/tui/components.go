@@ -959,7 +959,7 @@ func BadgeStyle(theme Theme, badge string, locked bool) lipgloss.Style {
 		return theme.StatusErr
 	case strings.Contains(low, "secret") || strings.Contains(low, "staged") || strings.Contains(low, "override") || strings.Contains(low, "write") || strings.Contains(low, "writable") || low == "rw" || strings.Contains(low, "warn") || strings.Contains(low, "! not found") || low == "env" || strings.Contains(low, "read-only"):
 		return theme.StatusWarn
-	case strings.Contains(low, "active") || strings.Contains(low, "current") || strings.Contains(low, "selected") || strings.Contains(low, "trusted") || strings.Contains(low, "on path") || low == "exposed" || strings.Contains(low, "allowed") || strings.Contains(low, "key saved"):
+	case strings.Contains(low, "active") || strings.Contains(low, "current") || strings.Contains(low, "selected") || strings.Contains(low, "trusted") || strings.Contains(low, "on path") || low == "exposed" || strings.Contains(low, "allowed") || strings.Contains(low, "key saved") || strings.Contains(low, "✓ exists") || strings.Contains(low, "✓ file") || strings.Contains(low, "✓ base exists") || strings.Contains(low, "✓ set"):
 		return theme.StatusOK
 	default:
 		return theme.StatusInfo

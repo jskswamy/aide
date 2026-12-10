@@ -878,6 +878,12 @@ func TestBadgeStyleUnifiedSeverityPrecedence(t *testing.T) {
 		{"ALLOWED", false, theme.StatusOK},
 		{"active · key saved", false, theme.StatusOK},
 		{"trusted", false, theme.StatusOK},
+		{"✓ exists", false, theme.StatusOK},
+		{"✓ file", false, theme.StatusOK},
+		{"✓ base exists", false, theme.StatusOK},
+		{"✓ set", false, theme.StatusOK},
+		{"READ-ONLY · ✓ exists", false, theme.StatusWarn},
+		{"BLOCKED · ✓ exists", false, theme.StatusErr},
 		{"custom", false, theme.StatusInfo},
 	}
 

@@ -277,7 +277,6 @@ type Model struct {
 	matchIsGit          bool
 	matchEditIdx        int
 	presetRenameTarget  string
-	toolForm            newToolForm
 	provAddCursor       int
 	tokenProfile        string
 	tokenGW             string
@@ -338,7 +337,6 @@ func NewModel(cfg Config) Model {
 		ruleInput:     ruleIn,
 		kvInput:       kvIn,
 		matchEditIdx:  -1,
-		toolForm:      newToolFormModal(theme),
 	}
 	if openSetup {
 		m.pushModal(modalFirstRunSetup)
@@ -826,9 +824,6 @@ func (m *Model) handleModalOpenMsg(msg tea.Msg) bool {
 	case openMatchModalMsg:
 		m.openMatchModal(req)
 		return true
-	case openNewToolModalMsg:
-		m.openNewToolModal(req)
-		return true
 	case openDeleteToolConfirmMsg:
 		m.openDeleteToolConfirmModal(req)
 		return true
@@ -853,6 +848,7 @@ func (m *Model) clearTransientBanners() {
 	m.toastIsErr = false
 	m.general.infoMsg, m.general.errMsg = "", ""
 	m.tools.infoMsg, m.tools.errMsg = "", ""
+	m.tools.editor.infoMsg, m.tools.editor.warnMsg, m.tools.editor.errMsg = "", "", ""
 	m.providers.infoMsg, m.providers.errMsg = "", ""
 	m.access.infoMsg, m.access.errMsg = "", ""
 	m.blocked.infoMsg, m.blocked.errMsg = "", ""
@@ -984,6 +980,7 @@ func (m *Model) reloadAll(status string) tea.Cmd {
 	m.state.errMsg = ""
 	m.general.infoMsg, m.general.errMsg = "", ""
 	m.tools.infoMsg, m.tools.errMsg = "", ""
+	m.tools.editor.infoMsg, m.tools.editor.warnMsg, m.tools.editor.errMsg = "", "", ""
 	m.providers.infoMsg, m.providers.errMsg = "", ""
 	m.access.infoMsg, m.access.errMsg = "", ""
 	m.blocked.infoMsg, m.blocked.errMsg = "", ""
@@ -1207,7 +1204,6 @@ func (m *Model) propagateSize() {
 	m.cmdFilter.SetWidth(min(max(m.width-14, 16), 60))
 	m.ruleInput.SetWidth(min(max(m.width-8, 24), 68))
 	m.kvInput.SetWidth(min(max(m.width-8, 24), 66))
-	m.toolForm.setWidth(min(max(m.width-8, 24), 68))
 }
 
 func (m Model) bannerLines(maxW int) []string {
@@ -1295,7 +1291,9 @@ func (m Model) activeRouteConsumesHorizontal() bool {
 		return m.presets.focusRight
 	case RouteSystemHealth:
 		return m.health.tab == HealthTabPrefs && isSheetCycleRow(m.health.prefsSheet)
-	case RouteProfileOverview, RouteProfileTools, RouteSharedBlocked, RouteSystemUsage:
+	case RouteProfileTools:
+		return m.tools.ConsumesHorizontal()
+	case RouteProfileOverview, RouteSharedBlocked, RouteSystemUsage:
 		return false
 	default:
 		return false
@@ -1304,9 +1302,11 @@ func (m Model) activeRouteConsumesHorizontal() bool {
 
 func (m Model) routeHasInlineFilter() bool {
 	switch m.route {
-	case RouteProfileGeneral, RouteProfileTools, RouteProfileProviders,
+	case RouteProfileGeneral, RouteProfileProviders,
 		RouteSharedBlocked, RouteSharedPresets:
 		return true
+	case RouteProfileTools:
+		return !m.tools.editor.active || m.tools.editor.tab != toolTabAdvanced
 	case RouteProfileAccess:
 		return m.access.panel.tab != AccessProtections
 	case RouteSystemHealth:
@@ -1790,7 +1790,7 @@ func (m Model) renderActiveCanvas(contentW, contentH int) string {
 		m.overview.hideCursor = true
 		m.general.sheet.HideCursor = true
 		m.general.ruleList.HideCursor = true
-		m.tools.list.HideCursor = true
+		m.tools.setHideCursor(true)
 		m.providers.list.HideCursor = true
 		m.providers.sheet.HideCursor = true
 		m.access.hideAllCursors = true

@@ -77,7 +77,7 @@ func TestUXOverhaul_AllPopupsZeroEllipsisAndScrollAtThreeWidths(t *testing.T) {
 		for _, sz := range widths {
 			tag := mode + "-" + strconv.Itoa(sz[0]) + "x" + strconv.Itoa(sz[1])
 
-			// 1. New Custom Tool ('c') and Customize Built-In Tool ('e' on aws).
+			// 1. New Custom Tool ('c') and Customize Built-In Tool ('e' on aws) in full-canvas editor.
 			var mTools tea.Model = dashboard.NewModel(dashboard.Config{
 				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
 				InitialRoute: dashboard.RouteProfileTools, Output: io.Discard, Deps: deps,
@@ -85,17 +85,25 @@ func TestUXOverhaul_AllPopupsZeroEllipsisAndScrollAtThreeWidths(t *testing.T) {
 			mTools = runModelCmd(t, mTools, mTools.Init())
 			mTools = pressKey(t, mTools, tea.KeyPressMsg{Code: 'c', Text: "c"})
 			pNewTool := assertPopupCleanAtSize(t, tag+"-new-tool", mTools.View().Content, sz[0], sz[1], noColor)
-			for _, want := range []string{"New Custom Tool Integration", "Read-Only:", "Writable:", "Blocked:"} {
+			for _, want := range []string{"Tools & Integrations › New Custom Tool", "Name:", "Description:"} {
 				if !strings.Contains(pNewTool, want) {
 					t.Fatalf("%s new-tool missing %q:\n%s", tag, want, pNewTool)
 				}
 			}
+			assertVisualInvariantsForView(t, tag+"-new-tool-inv", mustDashboardModel(t, mTools), sz[0], sz[1], noColor)
 			mTools = pressKey(t, mTools, tea.KeyPressMsg{Code: tea.KeyEsc})
 			mTools = pressKey(t, mTools, tea.KeyPressMsg{Code: 'e', Text: "e"})
 			pCustBuiltin := assertPopupCleanAtSize(t, tag+"-customize-builtin", mTools.View().Content, sz[0], sz[1], noColor)
-			if !strings.Contains(pCustBuiltin, "Customize Built-In Tool ›") {
+			if !strings.Contains(pCustBuiltin, "Customize Built-In:") {
 				t.Fatalf("%s customize-builtin missing title:\n%s", tag, pCustBuiltin)
 			}
+			assertVisualInvariantsForView(t, tag+"-customize-builtin-inv", mustDashboardModel(t, mTools), sz[0], sz[1], noColor)
+			mTools = pressKey(t, mTools, tea.KeyPressMsg{Code: 'a', Text: "a"})
+			pComposer := assertPopupCleanAtSize(t, tag+"-customize-composer", mTools.View().Content, sz[0], sz[1], noColor)
+			if !strings.Contains(pComposer, "+ Add Folder") {
+				t.Fatalf("%s customize-composer missing + Add Folder:\n%s", tag, pComposer)
+			}
+			assertVisualInvariantsForView(t, tag+"-customize-composer-inv", mustDashboardModel(t, mTools), sz[0], sz[1], noColor)
 
 			// 2. Add AI Provider ('a') scrolled all the way down to Custom Endpoint, plus Set API Key ('k').
 			var mProv tea.Model = dashboard.NewModel(dashboard.Config{
@@ -205,34 +213,38 @@ func TestUXOverhaul_UniversalEditCapabilitiesAndRules(t *testing.T) {
 	// Switch to Custom category ('[') where corp-tool is selected, press 'e' to edit & rename to corp-sdk with extra Writable folder.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Edit Custom Tool › corp-tool") {
-		t.Fatalf("expected Edit Custom Tool modal:\n%s", cur.View().Content)
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Edit Tool: corp-tool") {
+		t.Fatalf("expected Edit Tool: corp-tool full-canvas editor:\n%s", cur.View().Content)
 	}
-	// Focus starts on Description (1); Shift+Tab back to Name (0) to rename corp-tool -> corp-sdk.
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	// Press 'm' to edit Name & Description, rename corp-tool -> corp-sdk and press Enter.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'm', Text: "m"})
 	cur = clearTextAndType(t, cur, 12, "corp-sdk")
-	// Tab -> Description (1) -> Read-Only (2) -> Writable (3), add ~/.cache/corp-sdk, Ctrl+S to save.
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
-	cur = typeAndPump(t, cur, "~/.cache/corp-sdk")
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), `Renamed & updated custom tool "corp-tool" -> "corp-sdk"`) {
-		t.Fatalf("expected custom tool rename confirmation:\n%s", cur.View().Content)
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Edit Tool: corp-sdk") {
+		t.Fatalf("expected custom tool renamed to corp-sdk:\n%s", cur.View().Content)
 	}
+	// Press 'A' to open + Add Folder in Read & Write mode, add ~/.cache/corp-sdk, close composer, Esc back to Catalog Mode.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'A', Text: "A"})
+	cur = typeAndPump(t, cur, "~/.cache/corp-sdk")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // close composer
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // back to Catalog Mode
 
-	// Filter for built-in "ssh" ("SSH keys"), press 'e' to add custom SSH port 2222, verify Customized badge, then reset with 'R'.
+	// Filter for built-in "ssh" ("SSH keys"), press 'e' to add custom SSH port 2222 on Advanced tab, verify Customized badge, then reset with 'R'.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '/', Text: "/"})
 	cur = typeAndPump(t, cur, "SSH keys")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Customize Built-In Tool › ssh") {
-		t.Fatalf("expected Customize Built-In Tool › ssh:\n%s", cur.View().Content)
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Customize Built-In: ssh") {
+		t.Fatalf("expected Customize Built-In: ssh:\n%s", cur.View().Content)
 	}
-	// Navigate to SSH Ports (field 6: Shift+Tab from field 1 wraps directly to field 6!).
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // SSH Ports
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur = typeAndPump(t, cur, "22, 2222")
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // back to Catalog Mode
 	plain := stripDashboardANSI(cur.View().Content)
 	if !strings.Contains(plain, "System · Customized") {
 		t.Fatalf("expected System · Customized badge on ssh:\n%s", plain)

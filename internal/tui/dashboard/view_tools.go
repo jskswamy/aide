@@ -26,6 +26,7 @@ type toolsModel struct {
 	inspScroll      scrollState
 	lastProfile     string
 	registry        map[string]capability.Capability
+	editor          toolEditorModel
 	errMsg          string
 	infoMsg         string
 	zonePrefix      string
@@ -41,6 +42,7 @@ func newToolsModel(state *dashboardState, theme tui.Theme) toolsModel {
 		state:      state,
 		theme:      theme,
 		list:       fl,
+		editor:     newToolEditorModel(state, theme),
 		zonePrefix: "tools-",
 		width:      76,
 		height:     18,
@@ -51,13 +53,39 @@ func (m *toolsModel) SetSize(w, h int) {
 	m.width = max(w, 16)
 	m.height = max(h, 4)
 	m.list.SetSize(m.width, max(m.height-8, 3))
+	m.editor.SetSize(m.width, m.height)
+}
+
+func (m *toolsModel) setHideCursor(hide bool) {
+	m.list.HideCursor = hide
+	m.editor.setHideCursor(hide)
+}
+
+func (m toolsModel) ConsumesHorizontal() bool {
+	return m.editor.ConsumesHorizontal()
 }
 
 func (m toolsModel) IsCapturingInput() bool {
+	if m.editor.active {
+		return m.editor.IsCapturingInput()
+	}
 	return m.list.IsFiltering()
 }
 
 func (m *toolsModel) HandleEsc() bool {
+	if m.editor.active {
+		if m.editor.HandleEsc() {
+			if !m.editor.active {
+				lastTool := m.editor.toolName
+				m.SyncFromState(m.lastProfile)
+				if lastTool != "" {
+					m.SelectTool(lastTool)
+				}
+			}
+			return true
+		}
+		return false
+	}
 	if m.list.IsFiltering() || m.list.FilterValue() != "" {
 		m.list.ClearFilter()
 		m.updateEmptyText()
@@ -237,6 +265,7 @@ func (m *toolsModel) SyncFromState(activeProfile string) {
 	}
 	m.list.SetItems(items)
 	m.updateEmptyText()
+	m.editor.SyncFromState(activeProfile)
 }
 
 func (m *toolsModel) toggleSelected(activeProfile string) {
@@ -273,7 +302,17 @@ func (m *toolsModel) toggleSelected(activeProfile string) {
 	m.SyncFromState(activeProfile)
 }
 
-func (m *toolsModel) editSelectedTool() {
+func (m *toolsModel) OpenNewCustomEditor(activeProfile string) {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return
+	}
+	m.errMsg = ""
+	m.infoMsg = ""
+	m.editor.OpenNewCustom(activeProfile)
+}
+
+func (m *toolsModel) openEditToolEditor(activeProfile string) {
 	if m.state.isReadOnly() {
 		m.errMsg = m.state.stage.ReadOnlyReason()
 		return
@@ -284,10 +323,8 @@ func (m *toolsModel) editSelectedTool() {
 	}
 	_, isBuiltin := capability.Builtins()[it.ID]
 	m.errMsg = ""
-	m.state.requestModal(openNewToolModalMsg{
-		editName:  it.ID,
-		isBuiltin: isBuiltin,
-	})
+	m.infoMsg = ""
+	m.editor.OpenEdit(it.ID, isBuiltin, activeProfile)
 }
 
 func (m *toolsModel) resetSelectedBuiltinOverrides(activeProfile string) {
@@ -388,6 +425,23 @@ func (m *toolsModel) toggleDetailsForCurrentLayout(activeProfile string) {
 }
 
 func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.Cmd) {
+	if m.editor.active {
+		var closed bool
+		var deletedName string
+		var cmd tea.Cmd
+		m.editor, closed, deletedName, cmd = m.editor.Update(msg, activeProfile)
+		if closed {
+			lastTool := m.editor.toolName
+			m.SyncFromState(activeProfile)
+			if deletedName != "" {
+				m.infoMsg = fmt.Sprintf("Deleted custom tool %q", deletedName)
+			} else if lastTool != "" {
+				m.SelectTool(lastTool)
+			}
+		}
+		return m, cmd
+	}
+
 	if mm, ok := msg.(tea.MouseMsg); ok {
 		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && zone.DefaultManager != nil && zone.Get(m.zonePrefix+"insp-box").InBounds(mm) {
 			d := m.computePaneDims(activeProfile, m.width, m.height)
@@ -413,11 +467,11 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 			}
 			if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
 				if zone.Get(m.zonePrefix + "new-custom").InBounds(mm) {
-					m.state.requestModal(openNewToolModalMsg{})
+					m.OpenNewCustomEditor(activeProfile)
 					return m, nil
 				}
 				if zone.Get(m.zonePrefix + "edit-tool").InBounds(mm) {
-					m.editSelectedTool()
+					m.openEditToolEditor(activeProfile)
 					return m, nil
 				}
 				if zone.Get(m.zonePrefix + "reset-tool").InBounds(mm) {
@@ -489,10 +543,10 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 			m.SyncFromState(activeProfile)
 			return m, nil
 		case "c", "n", "+":
-			m.state.requestModal(openNewToolModalMsg{})
+			m.OpenNewCustomEditor(activeProfile)
 			return m, nil
 		case "e":
-			m.editSelectedTool()
+			m.openEditToolEditor(activeProfile)
 			return m, nil
 		case "R":
 			m.resetSelectedBuiltinOverrides(activeProfile)
@@ -680,6 +734,9 @@ func (m *toolsModel) syncListScroll(activeProfile string) {
 }
 
 func (m toolsModel) View(width, height int, activeProfile string) string {
+	if m.editor.active {
+		return m.editor.View(width, height, activeProfile)
+	}
 	maxW := max(width, 16)
 	maxH := max(height, 4)
 	cfg := m.state.draftConfig()

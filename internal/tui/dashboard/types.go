@@ -328,11 +328,6 @@ type openMatchModalMsg struct {
 	initial string
 }
 
-type openNewToolModalMsg struct {
-	editName  string
-	isBuiltin bool
-}
-
 type openDeleteToolConfirmMsg struct {
 	toolName string
 	profiles []string

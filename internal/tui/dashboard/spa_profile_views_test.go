@@ -1,8 +1,10 @@
 package dashboard_test
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -244,20 +246,30 @@ func TestSPAProfileToolsUnifiedCatalogAndCustomLifecycle(t *testing.T) {
 	}
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
 
-	// Create '+ New Custom' tool ('c'): name "dev-tool", folder "~/dev-cache", env "DEV_TOOL_PORT", auto-enabled on work.
+	// Create '+ New Custom' tool ('c'): name "dev-tool", desc "Local dev cache tool", folder "~/dev-cache" (RW), env "DEV_TOOL_PORT", auto-enabled on work.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'c', Text: "c"})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Tools & Integrations › New Custom Tool") {
+		t.Fatalf("expected full-canvas New Custom Tool editor:\n%s", cur.View().Content)
+	}
 	cur = typeAndPump(t, cur, "dev-tool")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
 	cur = typeAndPump(t, cur, "Local dev cache tool")
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl}) // Read & Write
 	cur = typeAndPump(t, cur, "~/dev-cache")
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ' ', Text: " "}) // Read & Write
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "READ & WRITE") {
+		t.Fatalf("expected ~/dev-cache READ & WRITE row in editor:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})     // close rapid-add composer
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Env Vars tab
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = typeAndPump(t, cur, "DEV_TOOL_PORT")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), `Created custom tool "dev-tool"`) {
-		t.Fatalf("expected new custom tool created:\n%s", cur.View().Content)
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // close composer
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // back to Catalog Mode
+	if !viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "dev-tool") {
+		t.Fatalf("expected dev-tool selected on Catalog Mode return:\n%s", cur.View().Content)
 	}
 
 	cur = commitViaReviewModal(t, cur)
@@ -276,6 +288,9 @@ func TestSPAProfileToolsUnifiedCatalogAndCustomLifecycle(t *testing.T) {
 	}
 	if len(reloaded.Capabilities["dev-tool"].Writable) != 1 || reloaded.Capabilities["dev-tool"].Writable[0] != "~/dev-cache" {
 		t.Fatalf("dev-tool Writable = %v, want [~/dev-cache]", reloaded.Capabilities["dev-tool"].Writable)
+	}
+	if len(reloaded.Capabilities["dev-tool"].EnvAllow) != 1 || reloaded.Capabilities["dev-tool"].EnvAllow[0] != "DEV_TOOL_PORT" {
+		t.Fatalf("dev-tool EnvAllow = %v, want [DEV_TOOL_PORT]", reloaded.Capabilities["dev-tool"].EnvAllow)
 	}
 }
 
@@ -620,34 +635,52 @@ func TestSPAProfileToolsCustomValidationNeverAllowAndDoubleStar(t *testing.T) {
 	cur = runModelCmd(t, cur, cur.Init())
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
 
-	// Open '+ New Custom' tool ('c'), enter name "bad-tool", folder "~/.corp-vault/keys" -> blocked by never_allow!
+	// Open '+ New Custom' tool ('c'), enter name "bad-tool", submit to open inline '+ Add Folder' composer.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'c', Text: "c"})
 	cur = typeAndPump(t, cur, "bad-tool")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
 	cur = typeAndPump(t, cur, "Blocked tool")
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	// Folder "~/.corp-vault/keys" -> blocked by never_allow!
 	cur = typeAndPump(t, cur, "~/.corp-vault/keys")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !strings.Contains(stripDashboardANSI(cur.View().Content), "never_allow") {
-		t.Fatalf("expected never_allow error in new tool modal:\n%s", cur.View().Content)
+		t.Fatalf("expected never_allow error in inline folder composer:\n%s", cur.View().Content)
+	}
+
+	// Control-plane secret vault path "~/.config/aide/secrets" -> blocked by aide-control in Read-Only!
+	cur = clearTextAndType(t, cur, len("~/.corp-vault/keys"), "~/.config/aide/secrets")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "aide-control") {
+		t.Fatalf("expected aide-control error in inline folder composer:\n%s", cur.View().Content)
 	}
 
 	// Replace folder with mid-path '**' glob ("~/cache/**/tmp") -> rejected!
-	cur = clearTextAndType(t, cur, len("~/.corp-vault/keys"), "~/cache/**/tmp")
+	cur = clearTextAndType(t, cur, len("~/.config/aide/secrets"), "~/cache/**/tmp")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), "mid-path ** glob") {
-		t.Fatalf("expected mid-path ** glob error in new tool modal:\n%s", cur.View().Content)
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "mid-path '**'") {
+		t.Fatalf("expected mid-path '**' error in inline folder composer:\n%s", cur.View().Content)
 	}
 
 	// Replace folder with valid trailing '/**' ("~/cache/**") -> succeeds and commits cleanly!
 	cur = clearTextAndType(t, cur, len("~/cache/**/tmp"), "~/cache/**")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), `Created custom tool "bad-tool"`) {
-		t.Fatalf("expected custom tool created with valid trailing /**:\n%s", cur.View().Content)
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "~/cache/**") {
+		t.Fatalf("expected ~/cache/** added to tool folders:\n%s", cur.View().Content)
 	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // close composer
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // return to Catalog Mode
 	cur = commitViaReviewModal(t, cur)
 	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Saved") {
 		t.Fatalf("expected Saved status after custom tool commit:\n%s", cur.View().Content)
+	}
+	reloaded, err := config.LoadQuiet(configDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Capabilities["bad-tool"].Readable) != 1 || reloaded.Capabilities["bad-tool"].Readable[0] != "~/cache/**" {
+		t.Fatalf("bad-tool Readable = %v, want [~/cache/**]", reloaded.Capabilities["bad-tool"].Readable)
 	}
 }
 
@@ -788,4 +821,239 @@ func containsString(haystack []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+func TestToolEditor_FullCanvasLifecycleBuiltInGuardAnd3Widths(t *testing.T) {
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "capabilities:\n  - k8s\n")
+	for _, dir := range []string{
+		filepath.Join(home, "existing-alpha"),
+		filepath.Join(home, "existing-beta"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		ProfileHint:  "work",
+		InitialRoute: dashboard.RouteProfileTools,
+		Output:       io.Discard,
+		Deps:         testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	// 1. 'c' opens New Custom Tool; immediate 'Esc' cancels cleanly with !Dirty and zero empty capability keys.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'c', Text: "c"})
+	if plain := stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "Tools & Integrations › New Custom Tool") {
+		t.Fatalf("expected full-canvas New Custom Tool header:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if plain := stripDashboardANSI(cur.View().Content); strings.Contains(plain, "Tools & Integrations › New Custom Tool") || !strings.Contains(plain, "Tools & Integrations › work") {
+		t.Fatalf("expected Esc to cancel New Custom Tool back to Catalog Mode:\n%s", plain)
+	}
+	if plain := stripDashboardANSI(cur.View().Content); strings.Contains(plain, "unsaved") || !strings.Contains(plain, "Saved") {
+		t.Fatalf("expected clean stage in top bar after cancelling uncommitted New Custom Tool:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'w', Text: "w"})
+	if plain := stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "no pending changes") {
+		t.Fatalf("expected clean stage (no pending changes) after cancelling uncommitted New Custom Tool:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// 2. Built-in collision guard: entering "aws" shows inline error without clobbering aws.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'c', Text: "c"})
+	cur = typeAndPump(t, cur, "aws")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if plain := stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "cannot overwrite built-in tool") {
+		t.Fatalf("expected built-in collision error for aws:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// 3. Create "dev-tool", auto-open '+ Add Folder' composer, rapid-add RW missing path, Space cycle, Env Vars add/delete/undo, Esc back with dev-tool selected.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'c', Text: "c"})
+	cur = typeAndPump(t, cur, "dev-tool")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
+	cur = typeAndPump(t, cur, "Local dev cache tool")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if plain := stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "+ Add Folder") {
+		t.Fatalf("expected auto-opened + Add Folder composer after creating dev-tool:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl}) // Read & Write
+	cur = typeAndPump(t, cur, "~/dev-cache")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	plain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "READ & WRITE · ! not found") {
+		t.Fatalf("expected [READ & WRITE · ! not found] badge:\n%s", plain)
+	}
+	if !strings.Contains(plain, "+ Add Folder") {
+		t.Fatalf("expected composer to remain open for rapid-add:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // close composer
+
+	// Space cycles folder row permission: READ & WRITE -> BLOCKED -> READ-ONLY -> READ & WRITE.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ' ', Text: " "})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "BLOCKED · ! not found") {
+		t.Fatalf("expected Space to cycle READ & WRITE -> BLOCKED:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ' ', Text: " "})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "READ-ONLY · ! not found") {
+		t.Fatalf("expected Space to cycle BLOCKED -> READ-ONLY:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ' ', Text: " "})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "READ & WRITE · ! not found") {
+		t.Fatalf("expected Space to cycle READ-ONLY -> READ & WRITE:\n%s", cur.View().Content)
+	}
+
+	// ']' switches to Env Vars, 'a' + "DEV_TOOL_PORT" + Enter adds env var; Esc closes composer; 'd' deletes and 'u' restores.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	cur = typeAndPump(t, cur, "DEV_TOOL_PORT")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "DEV_TOOL_PORT") {
+		t.Fatalf("expected DEV_TOOL_PORT in Env Vars:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // close env composer
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Env Vars (0)") {
+		t.Fatalf("expected Env Vars (0) after 'd' delete:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'u', Text: "u"})
+	if plain = stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "Env Vars (1)") || !strings.Contains(plain, "DEV_TOOL_PORT") {
+		t.Fatalf("expected 'u' undo to restore DEV_TOOL_PORT:\n%s", plain)
+	}
+
+	// Esc returns to Screen 1 with dev-tool selected.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if plain = stripDashboardANSI(cur.View().Content); !viewHasCursorOnLine(plain, "dev-tool") {
+		t.Fatalf("expected Screen 1 cursor preserved on dev-tool:\n%s", plain)
+	}
+
+	// 4. Built-in guard on 'ssh': open 'e', built-in ~/.ssh refuses 'd' and 'Space', ']]' -> Advanced -> SSH Ports "22, 2222", 'R' resets & prunes.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '/', Text: "/"})
+	cur = typeAndPump(t, cur, "SSH keys")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "Customize Built-In: ssh") || !strings.Contains(plain, "built-in") {
+		t.Fatalf("expected Customize Built-In: ssh with built-in row:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "press x to block a sub-path") {
+		t.Fatalf("expected built-in d refusal hint:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ' ', Text: " "})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "press x to block a sub-path") {
+		t.Fatalf("expected built-in Space refusal hint:\n%s", cur.View().Content)
+	}
+
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // SSH Ports row
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = typeAndPump(t, cur, "22, 2222")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "22, 2222") {
+		t.Fatalf("expected SSH Ports 22, 2222 on Advanced tab:\n%s", cur.View().Content)
+	}
+
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'R', Text: "R"})
+	if plain = stripDashboardANSI(cur.View().Content); strings.Contains(plain, "22, 2222") {
+		t.Fatalf("expected R to reset SSH overrides:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // return to Screen 1
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // clear filter
+
+	// Also verify Command Palette 'New Custom Tool Integration' enters full-canvas editor and Advanced Extends/Combines/Delete work.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ':', Text: ":"})
+	cur = typeAndPump(t, cur, "New Custom Tool Integration")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Tools & Integrations › New Custom Tool") {
+		t.Fatalf("expected Command Palette New Custom Tool Integration to open full-canvas editor:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // cancel back to Catalog Mode
+
+	// Re-open dev-tool via 'e', verify Extends + Combines mutual exclusion, then delete via 'D' -> confirm 'y'.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '/', Text: "/"})
+	cur = typeAndPump(t, cur, "dev-tool")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // Extends cycle row
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyRight})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // Combines text row
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = typeAndPump(t, cur, "docker")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "mutually exclusive") {
+		t.Fatalf("expected Extends + Combines mutual exclusion error:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'D', Text: "D"}) // in-use delete prompt
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Delete Custom Tool In Use?") {
+		t.Fatalf("expected Delete Custom Tool In Use modal from Screen 2:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'n', Text: "n"}) // keep dev-tool
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})     // back to Screen 1
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})     // clear filter
+
+	cur = commitViaReviewModal(t, cur)
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Saved") {
+		t.Fatalf("expected Saved status after commit:\n%s", cur.View().Content)
+	}
+	reloaded, err := config.LoadQuiet(configDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, hasEmpty := reloaded.Capabilities[""]; hasEmpty {
+		t.Fatalf("unexpected empty capability key in saved config: %+v", reloaded.Capabilities)
+	}
+	if _, hasSSH := reloaded.Capabilities["ssh"]; hasSSH {
+		t.Fatalf("expected Capabilities[\"ssh\"] pruned after R reset, got %+v", reloaded.Capabilities["ssh"])
+	}
+
+	// 5. Visual invariants on Screen 2 across 80x24, 120x34, and 180x45 (Color and NO_COLOR=1), composer closed & open with path suggestions.
+	widths := [][2]int{{80, 24}, {120, 34}, {180, 45}}
+	for _, noColor := range []bool{false, true} {
+		if noColor {
+			t.Setenv("NO_COLOR", "1")
+			t.Setenv("COLORTERM", "")
+		} else {
+			t.Setenv("NO_COLOR", "")
+			t.Setenv("COLORTERM", "truecolor")
+			t.Setenv("TERM", "xterm-256color")
+		}
+		modeLbl := "color"
+		if noColor {
+			modeLbl = "nocolor"
+		}
+		for _, sz := range widths {
+			var ed tea.Model = dashboard.NewModel(dashboard.Config{
+				ConfigDir:    configDir,
+				CWD:          home,
+				HomeDir:      home,
+				Cols:         sz[0],
+				Rows:         sz[1],
+				ProfileHint:  "work",
+				InitialRoute: dashboard.RouteProfileTools,
+				Output:       io.Discard,
+				Deps:         testStubDeps(),
+			})
+			ed = runModelCmd(t, ed, ed.Init())
+			ed = pressKey(t, ed, tea.KeyPressMsg{Code: 'e', Text: "e"}) // Edit/Customize first tool (aws)
+			lblBase := modeLbl + " tool-editor-closed " + strconv.Itoa(sz[0]) + "x" + strconv.Itoa(sz[1])
+			assertVisualInvariantsForView(t, lblBase, mustDashboardModel(t, ed), sz[0], sz[1], noColor)
+
+			ed = pressKey(t, ed, tea.KeyPressMsg{Code: 'a', Text: "a"})
+			ed = typeAndPump(t, ed, "~/")
+			lblOpen := modeLbl + " tool-editor-composer " + strconv.Itoa(sz[0]) + "x" + strconv.Itoa(sz[1])
+			assertVisualInvariantsForView(t, lblOpen, mustDashboardModel(t, ed), sz[0], sz[1], noColor)
+		}
+	}
 }

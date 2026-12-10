@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,14 +17,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"filippo.io/age/plugin"
-	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/consent"
-	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
-	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
@@ -281,6 +278,14 @@ func terminalWidth(w io.Writer) int {
 }
 
 func buildStatusSnapshotForCmd(cmd *cobra.Command, sf *selectionFlags, resolveSecrets bool) (*status.Snapshot, error) {
+	return buildStatusSnapshot(cmd, sf, resolveSecrets, nil, true)
+}
+
+func buildStatusSnapshotWithUI(cmd *cobra.Command, sf *selectionFlags, clientUI *plugin.ClientUI) (*status.Snapshot, error) {
+	return buildStatusSnapshot(cmd, sf, true, clientUI, false)
+}
+
+func buildStatusSnapshot(cmd *cobra.Command, sf *selectionFlags, resolveSecrets bool, clientUI *plugin.ClientUI, wrapLoadErr bool) (*status.Snapshot, error) {
 	env, loadErr := cmdEnv(cmd)
 	inputs, err := sf.inputs(cmd)
 	if err != nil {
@@ -302,70 +307,37 @@ func buildStatusSnapshotForCmd(cmd *cobra.Command, sf *selectionFlags, resolveSe
 
 	snap, err := launcher.BuildStatusSnapshot(opts)
 	if err != nil {
-		if loadErr != nil {
+		if wrapLoadErr && loadErr != nil {
 			return nil, fmt.Errorf("loading config: %w", loadErr)
 		}
 		return nil, err
 	}
+	if !resolveSecrets || snap.SecretStore == "" || snap.DegradedFromEnv {
+		return snap, nil
+	}
 
-	if resolveSecrets && snap.SecretStore != "" && !snap.DegradedFromEnv {
-		filePath := config.ResolveSecretPath(snap.SecretStore)
-		var raw map[string][]byte
-		decErr := runSecretActionWithCmd(cmd, "Unlocking Secrets", func(ui *plugin.ClientUI) error {
+	filePath := config.ResolveSecretPath(snap.SecretStore)
+	var raw map[string][]byte
+	var decErr error
+	if clientUI != nil {
+		raw, decErr = secrets.DecryptSecretsWithUI(filePath, clientUI)
+	} else {
+		decErr = runSecretActionWithCmd(cmd, "Unlocking Secrets", func(ui *plugin.ClientUI) error {
 			var lerr error
 			raw, lerr = secrets.DecryptSecretsWithUI(filePath, ui)
 			return lerr
 		})
-		if decErr == nil && len(raw) > 0 {
-			defer secrets.ClearMapValues(raw)
-			tmp := make(map[string]string, len(raw))
-			defer clear(tmp)
-			for k, v := range raw {
-				tmp[k] = string(v)
-			}
-			opts.ResolvedSecrets = tmp
-			if resolvedSnap, rerr := launcher.BuildStatusSnapshot(opts); rerr == nil {
-				snap = resolvedSnap
-			}
+	}
+	if decErr != nil {
+		if clientUI != nil {
+			return nil, decErr
 		}
-	}
-
-	return snap, nil
-}
-
-func buildStatusSnapshotWithUI(cmd *cobra.Command, sf *selectionFlags, clientUI *plugin.ClientUI) (*status.Snapshot, error) {
-	env, loadErr := cmdEnv(cmd)
-	inputs, err := sf.inputs(cmd)
-	if err != nil {
-		return nil, err
-	}
-	homeDir, _ := os.UserHomeDir()
-	opts := launcher.SnapshotOptions{
-		ConfigErr: loadErr,
-		CWD:       env.CWD(),
-		HomeDir:   homeDir,
-		ConfigDir: config.Dir(),
-		StateDir:  statedir.Dir(homeDir),
-		Profile:   sf.profile,
-		Inputs:    inputs,
-	}
-	if loadErr == nil {
-		opts.Config = env.Config()
-	}
-
-	snap, err := launcher.BuildStatusSnapshot(opts)
-	if err != nil {
-		return nil, err
-	}
-	if snap.SecretStore == "" || snap.DegradedFromEnv {
 		return snap, nil
 	}
-
-	raw, decErr := secrets.DecryptSecretsWithUI(config.ResolveSecretPath(snap.SecretStore), clientUI)
-	if decErr != nil {
-		return nil, decErr
-	}
 	defer secrets.ClearMapValues(raw)
+	if len(raw) == 0 {
+		return snap, nil
+	}
 
 	tmp := make(map[string]string, len(raw))
 	defer clear(tmp)
@@ -373,7 +345,14 @@ func buildStatusSnapshotWithUI(cmd *cobra.Command, sf *selectionFlags, clientUI 
 		tmp[k] = string(v)
 	}
 	opts.ResolvedSecrets = tmp
-	return launcher.BuildStatusSnapshot(opts)
+	resolvedSnap, rerr := launcher.BuildStatusSnapshot(opts)
+	if rerr != nil {
+		if clientUI != nil {
+			return nil, rerr
+		}
+		return snap, nil
+	}
+	return resolvedSnap, nil
 }
 
 func whichCmd() *cobra.Command {
@@ -684,11 +663,11 @@ func statusCmd() *cobra.Command {
 			}
 
 			if format == output.JSON {
-				result, err := buildStatusResult(cmd, &sf)
+				snap, err := buildStatusSnapshotForCmd(cmd, &sf, false)
 				if err != nil {
 					return err
 				}
-				return output.Emit(out, format, result, nil)
+				return output.Emit(out, format, statusResultFromSnapshot(snap), nil)
 			}
 
 			snap, err := buildStatusSnapshotForCmd(cmd, &sf, resolve)
@@ -715,11 +694,12 @@ func statusCmd() *cobra.Command {
 	return cmd
 }
 
-func defaultRunStatusTUI(cmd *cobra.Command, sf *selectionFlags, snap *status.Snapshot, _ bool) error {
+func defaultRunStatusTUI(cmd *cobra.Command, sf *selectionFlags, snap *status.Snapshot, resolve bool) error {
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	wantResolve := resolve
 	for {
 		var (
 			pendingAction  int // 0=quit, 1=section, 2=doctor
@@ -742,7 +722,11 @@ func defaultRunStatusTUI(cmd *cobra.Command, sf *selectionFlags, snap *status.Sn
 					return tea.Quit
 				},
 				OnResolveSecrets: func(_ context.Context, clientUI *plugin.ClientUI) (*status.Snapshot, error) {
-					return buildStatusSnapshotWithUI(cmd, sf, clientUI)
+					resolved, err := buildStatusSnapshotWithUI(cmd, sf, clientUI)
+					if err == nil && resolved != nil {
+						wantResolve = true
+					}
+					return resolved, err
 				},
 			},
 		}
@@ -751,7 +735,7 @@ func defaultRunStatusTUI(cmd *cobra.Command, sf *selectionFlags, snap *status.Sn
 		}
 		switch pendingAction {
 		case 1:
-			route := dashboardRouteForSection(pendingSection)
+			route := dashboard.RouteForStatusSection(pendingSection)
 			if err := runStandaloneDashboard(cmd, route, false, false, snap.Profile); err != nil {
 				return err
 			}
@@ -763,212 +747,95 @@ func defaultRunStatusTUI(cmd *cobra.Command, sf *selectionFlags, snap *status.Sn
 		default:
 			return nil
 		}
-		refreshed, err := buildStatusSnapshotForCmd(cmd, sf, false)
+		refreshed, err := buildStatusSnapshotForCmd(cmd, sf, wantResolve)
 		if err == nil && refreshed != nil {
 			snap = refreshed
 		}
 	}
 }
 
-func dashboardRouteForSection(sec statusview.TargetSection) dashboard.Route {
-	switch sec {
-	case statusview.SectionGeneral:
-		return dashboard.RouteProfileGeneral
-	case statusview.SectionProviders:
-		return dashboard.RouteProfileProviders
-	case statusview.SectionAccess:
-		return dashboard.RouteProfileAccess
-	case statusview.SectionTools:
-		return dashboard.RouteProfileTools
-	case statusview.SectionHealth:
-		return dashboard.RouteSystemHealth
-	default:
-		return dashboard.RouteProfileOverview
+func statusResultFromSnapshot(snap *status.Snapshot) statusResult {
+	if snap == nil {
+		return statusResult{}
 	}
-}
-
-func buildStatusResult(cmd *cobra.Command, sf *selectionFlags) (statusResult, error) {
-	env, err := cmdEnv(cmd)
-	if err != nil {
-		return statusResult{}, fmt.Errorf("loading config: %w", err)
+	agentPath := "(not found)"
+	if snap.AgentFound {
+		agentPath = snap.AgentBinaryPath
 	}
-	cwd := env.CWD()
-	cfg := env.Config()
 
-	homeDir, _ := os.UserHomeDir()
-	preview, err := previewSelection(cmd, cfg, cwd, homeDir, sf)
-	if err != nil {
-		return statusResult{}, err
-	}
-	resolved, inputs, sel, notices := preview.RC, preview.Inputs, preview.Sel, preview.Notices
-
-			var credData ui.BannerData
-			credCtx, credPlan, credErr := launcher.PlanProfileCredentials(cfg, resolved, inputs, &sel)
-			resolved.Context = credCtx
-			launcher.SetBannerCredentials(&credData, credPlan)
-			launcher.SetBannerSelection(&credData, sel)
-			homeDirForGateways, _ := os.UserHomeDir()
-			launcher.EnrichBannerHarnessesAndGateways(&credData, cfg, resolved, resolved.Context.Agent, homeDirForGateways, nil, sel.Choices)
-			credError := ""
-			if credErr != nil {
-				credError = credErr.Error()
-			}
-
-			// Resolve agent path
-			agentName := resolved.Context.Agent
-			agentPath, lookErr := exec.LookPath(agentName)
-			if lookErr != nil {
-				agentPath = "(not found)"
-			}
-
-			// Resolve secret key count
-			secretName := resolved.Context.Secret
-			var secretKeyCount int
-			if secretName != "" {
-				// Key names are in clear in a sops store: count without decrypting.
-				names, _ := secrets.KeyNames(config.ResolveSecretPath(secretName))
-				secretKeyCount = len(names)
-			}
-
-			// The capabilities and sandbox launch would apply, without asking.
-			projectRoot := aidectx.ProjectRoot(cwd)
-			// Like which, status still reports when the sandbox does not
-			// resolve; the problem shows in sandbox_tier.
-			sbRes, sbErr := launcher.ResolveSandbox(cfg, resolved, launcher.SandboxInputs{
-				ProjectRoot: projectRoot, HomeDir: homeDir,
-				Getenv:   launcher.PreviewGetenv(resolved.Context.Env, homeDir),
-				Variants: sandbox.VariantSelectionOptions{Consent: consent.DefaultStore(), EnvLookup: launcher.PreviewGetenv(resolved.Context.Env, homeDir)},
+	var capEntries []statusCapEntry
+	if len(snap.Capabilities) > 0 {
+		capEntries = make([]statusCapEntry, 0, len(snap.Capabilities))
+		for _, c := range snap.Capabilities {
+			capEntries = append(capEntries, statusCapEntry{
+				Name:     c.Name,
+				Extends:  slices.Clone(c.Extends),
+				Readable: slices.Clone(c.ReadablePaths),
+				Writable: slices.Clone(c.WritablePaths),
+				Deny:     slices.Clone(c.DeniedPaths),
+				EnvAllow: slices.Clone(c.EnvVars),
 			})
-			capSet := sbRes.Caps
-			sandboxPolicy, sandboxDisabled := sbRes.Config, sbRes.Disabled
-			previewPaths := sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: aidectx.MainWorktree(cwd), RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: os.TempDir(), Env: previewPolicyEnv(resolved.Context.Env, homeDir)}
-			var guardCount int
-			if !sandboxDisabled {
-				pol, _, _ := sandbox.PolicyFromConfig(sandboxPolicy, previewPaths)
-				if pol != nil {
-					guardCount = len(pol.Guards)
-				}
-			}
+		}
+	}
 
-			// Determine network mode
-			networkMode := "outbound only (all ports)"
-			if sandboxPolicy != nil && sandboxPolicy.Network != nil {
-				mode := sandboxPolicy.Network.Mode
-				switch mode {
-				case "none":
-					networkMode = "none"
-				case "unrestricted":
-					networkMode = "unrestricted"
-				default:
-					networkMode = "outbound only"
-				}
-				if len(sandboxPolicy.Network.AllowPorts) > 0 {
-					ports := make([]string, len(sandboxPolicy.Network.AllowPorts))
-					for i, p := range sandboxPolicy.Network.AllowPorts {
-						ports[i] = strconv.Itoa(p)
-					}
-					networkMode += " (ports " + strings.Join(ports, ", ") + ")"
-				} else if mode == "" || mode == "outbound" {
-					networkMode += " (all ports)"
-				}
-			}
+	var networkMode string
+	switch snap.NetworkMode {
+	case "none":
+		networkMode = "none"
+	case "unrestricted":
+		networkMode = "unrestricted"
+	default:
+		networkMode = "outbound only"
+	}
+	if len(snap.AllowPorts) > 0 {
+		ports := make([]string, len(snap.AllowPorts))
+		for i, p := range snap.AllowPorts {
+			ports[i] = strconv.Itoa(p)
+		}
+		networkMode += " (ports " + strings.Join(ports, ", ") + ")"
+	} else if snap.NetworkMode == "" || snap.NetworkMode == "outbound" {
+		networkMode += " (all ports)"
+	}
 
-			// Determine auto-approve
-			autoApprove := resolved.Context.Yolo != nil && *resolved.Context.Yolo
-
-			var capEntries []statusCapEntry
-			if capSet != nil {
-				capEntries = make([]statusCapEntry, 0, len(capSet.Capabilities))
-				for _, cap := range capSet.Capabilities {
-					entry := statusCapEntry{
-						Name:     cap.Name,
-						Readable: cap.Readable,
-						Writable: cap.Writable,
-						Deny:     cap.Deny,
-						EnvAllow: cap.EnvAllow,
-					}
-					if len(cap.Sources) > 1 {
-						entry.Extends = cap.Sources[1:]
-					}
-					capEntries = append(capEntries, entry)
-				}
-			}
-
-			neverAllow := cfg.NeverAllow
-			if capSet != nil {
-				neverAllow = capSet.NeverAllow
-			}
-
-			var credWarnings, compWarnings []string
-			if capSet != nil && len(capSet.Capabilities) > 0 {
-				var allEnvAllow []string
-				for _, cap := range capSet.Capabilities {
-					allEnvAllow = append(allEnvAllow, cap.EnvAllow...)
-				}
-				credWarnings = capability.CredentialWarnings(allEnvAllow)
-				compWarnings = capability.CompositionWarnings(capSet.Capabilities)
-			}
-
-			var sandboxTierLine string
-			pol, _, polErr := sandbox.PolicyFromConfig(sandboxPolicy, previewPaths)
-			switch {
-			case sbErr != nil:
-				sandboxTierLine = fmt.Sprintf("does not resolve: %v", sbErr)
-			case sandboxDisabled:
-				sandboxTierLine = "disabled"
-			case polErr != nil:
-				sandboxTierLine = fmt.Sprintf("policy load failed: %v", polErr)
-			case pol == nil:
-				sandboxTierLine = "policy unavailable"
-			default:
-				sandboxTierLine = formatIsolationTierStatus(sandbox.PlatformIsolationTier(*pol))
-			}
+	var sandboxTierLine string
+	switch {
+	case snap.PolicyLoadErr != "":
+		sandboxTierLine = fmt.Sprintf("policy load failed: %s", snap.PolicyLoadErr)
+	case snap.SandboxResolveErr != "":
+		sandboxTierLine = fmt.Sprintf("does not resolve: %s", snap.SandboxResolveErr)
+	case snap.SandboxDisabled:
+		sandboxTierLine = "disabled"
+	case snap.IsolationTier == nil:
+		sandboxTierLine = "policy unavailable"
+	default:
+		sandboxTierLine = statusview.FormatIsolationTier(*snap.IsolationTier)
+	}
 
 	return statusResult{
-		Context:             resolved.Name,
-		Agent:               agentName,
+		Context:             snap.Profile,
+		Agent:               snap.Agent,
 		AgentPath:           agentPath,
-		Matched:             resolved.MatchReason,
-		Secret:              secretName,
-		SecretKeyCount:      secretKeyCount,
+		Matched:             snap.MatchReason,
+		Secret:              snap.SecretStore,
+		SecretKeyCount:      snap.SecretKeyCount,
 		Capabilities:        capEntries,
-		NeverAllow:          neverAllow,
-		CredentialWarnings:  credWarnings,
-		CompositionWarnings: compWarnings,
+		NeverAllow:          slices.Clone(snap.NeverAllowPaths),
+		CredentialWarnings:  slices.Clone(snap.CredentialWarnings),
+		CompositionWarnings: slices.Clone(snap.CompositionWarnings),
 		Network:             networkMode,
 		SandboxTier:         sandboxTierLine,
-		SandboxGuardCount:   guardCount,
-		AutoApprove:         autoApprove,
-		Credentials:         credData.Credentials,
-		GatewayChoices:      credData.GatewayChoices,
-		AuthMode:            credData.AuthMode,
-		CredentialError:     credError,
-		ProfileSource:       credData.ProfileSource,
-		HarnessSource:       credData.HarnessSource,
-		CredentialSource:    credData.CredentialSource,
-		CredentialSelection: credData.CredentialSelection,
-		Notices:             notices,
-		ProjectTrust:        preview.Gate.Files,
-		InheritedGrants:     preview.Gate.InheritedGrants,
-	}, nil
-}
-
-func formatIsolationTierStatus(tier sandbox.IsolationTier) string {
-	switch tier.Tier {
-	case sandbox.TierPrimary:
-		switch tier.Backend {
-		case sandbox.BackendLandlock:
-			return fmt.Sprintf("primary (Landlock ABI %d)", tier.KernelABI)
-		case sandbox.BackendSeatbelt:
-			return "primary (Seatbelt)"
-		default:
-			return fmt.Sprintf("primary (%s)", tier.Backend)
-		}
-	case sandbox.TierDegraded:
-		return fmt.Sprintf("degraded (%s)", tier.Backend)
-	case sandbox.TierUnavailable:
-		return "unavailable"
-	default:
-		return tier.Tier
+		SandboxGuardCount:   len(snap.ActiveGuards) + len(snap.SkippedGuards),
+		AutoApprove:         snap.AutoApprove,
+		Credentials:         slices.Clone(snap.Credentials),
+		GatewayChoices:      slices.Clone(snap.GatewayChoices),
+		AuthMode:            snap.AuthMode,
+		CredentialError:     snap.CredentialError,
+		ProfileSource:       snap.ProfileSource,
+		HarnessSource:       snap.HarnessSource,
+		CredentialSource:    snap.CredentialSource,
+		CredentialSelection: slices.Clone(snap.CredentialSelection),
+		Notices:             slices.Clone(snap.PreLaunchNotices),
+		ProjectTrust:        slices.Clone(snap.ProjectLayers),
+		InheritedGrants:     slices.Clone(snap.InheritedGrants),
 	}
 }

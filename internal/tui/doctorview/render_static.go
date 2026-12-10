@@ -5,7 +5,6 @@ package doctorview
 import (
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -13,29 +12,6 @@ import (
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui"
 )
-
-var ansiEscapeRE = regexp.MustCompile(`\x1b\[[0-9;]*(?:[A-Za-z]|z)`)
-
-func resolveTheme(t tui.Theme) tui.Theme {
-	if t.IsZero() {
-		return tui.DefaultTheme()
-	}
-	return t
-}
-
-func resolveWidth(w int) int {
-	if w <= 0 {
-		return 80
-	}
-	return max(w, 20)
-}
-
-func stripANSIIfNoColor(theme tui.Theme, s string) string {
-	if theme.NoColor {
-		return ansiEscapeRE.ReplaceAllString(s, "")
-	}
-	return s
-}
 
 var severityMarks = map[doctor.Severity]string{
 	doctor.SeverityError:   "✗",
@@ -47,8 +23,8 @@ var severityMarks = map[doctor.Severity]string{
 // human-readable counts, directory context, section headings, findings, and
 // fix commands/steps compatible with CLI expectations.
 func RenderStatic(w io.Writer, rep doctor.Report, recent *status.DiagnoseSummary, theme tui.Theme, width int) error {
-	theme = resolveTheme(theme)
-	maxW := resolveWidth(width)
+	theme = tui.ResolveViewTheme(theme)
+	maxW := tui.ResolveRenderWidth(width)
 
 	title := "Doctor"
 	if rep.Directory != nil && rep.Directory.CWD != "" {
@@ -59,9 +35,9 @@ func RenderStatic(w io.Writer, rep doctor.Report, recent *status.DiagnoseSummary
 	lines = append(lines, tui.RenderHeading(theme, title, maxW)...)
 
 	countsText := fmt.Sprintf("%s, %s, %s",
-		plural(rep.Counts.Errors, "error"),
-		plural(rep.Counts.Warnings, "warning"),
-		plural(rep.Counts.Tips, "tip"),
+		tui.Plural(rep.Counts.Errors, "error"),
+		tui.Plural(rep.Counts.Warnings, "warning"),
+		tui.Plural(rep.Counts.Tips, "tip"),
 	)
 	countsStyle := theme.StatusOK
 	if rep.Counts.Errors > 0 {
@@ -72,7 +48,7 @@ func RenderStatic(w io.Writer, rep doctor.Report, recent *status.DiagnoseSummary
 	lines = append(lines, countsStyle.Render(countsText))
 
 	if rep.InsideSandbox {
-		lines = append(lines, renderWrappedWithPrefix(
+		lines = append(lines, tui.RenderWrappedPrefix(
 			theme.StatusWarn,
 			"⚠ ",
 			"Run inside an aide sandbox: fixes are not applied here; run aide doctor in a separate terminal.",
@@ -98,15 +74,15 @@ func RenderStatic(w io.Writer, rep doctor.Report, recent *status.DiagnoseSummary
 				}
 			}
 		}
-		addRow("Profile", d.Profile+paren(d.MatchReason))
+		addRow("Profile", d.Profile+tui.Paren(d.MatchReason))
 		addRow("Agent", d.Agent)
 		addRow("Secrets", d.SecretStore)
 		var caps []string
 		for _, c := range d.Capabilities {
-			caps = append(caps, c.Name+paren(strings.Join(c.Variants, ", ")))
+			caps = append(caps, c.Name+tui.Paren(strings.Join(c.Variants, ", ")))
 		}
 		addRow("Caps", strings.Join(caps, ", "))
-		addRow("Sandbox", plural(len(d.Guards), "guard")+", network "+d.Network)
+		addRow("Sandbox", tui.Plural(len(d.Guards), "guard")+", network "+d.Network)
 		for _, p := range d.ProjectConfig {
 			addRow("Project", fmt.Sprintf("%s (%s) %s", p.Path, p.Layer, p.State))
 		}
@@ -115,24 +91,7 @@ func RenderStatic(w io.Writer, rep doctor.Report, recent *status.DiagnoseSummary
 
 	if recent != nil {
 		lines = append(lines, "")
-		lines = append(lines, tui.RenderSubheading(theme, "Recent Crash", maxW)...)
-		if !recent.Timestamp.IsZero() {
-			lines = append(lines, renderWrappedWithPrefix(theme.Muted, "  Recorded: ", recent.Timestamp.Local().Format("2006-01-02 15:04"), maxW)...)
-		}
-		if recent.Classification != "" {
-			lines = append(lines, renderWrappedWithPrefix(theme.StatusWarn, "  Class: ", recent.Classification, maxW)...)
-		}
-		if recent.Summary != "" {
-			lines = append(lines, renderWrappedWithPrefix(theme.Text, "  Summary: ", recent.Summary, maxW)...)
-		}
-		if recent.Path != "" {
-			lines = append(lines, renderWrappedWithPrefix(theme.Muted, "  Report: ", recent.Path, maxW)...)
-		}
-		if recent.Excerpt != "" {
-			for _, el := range strings.Split(recent.Excerpt, "\n") {
-				lines = append(lines, renderWrappedWithPrefix(theme.Muted, "    ", el, maxW)...)
-			}
-		}
+		lines = append(lines, renderRecentDiagnoseLines(theme, recent, "Recent Crash", "  Report: ", false, maxW)...)
 	}
 
 	section := ""
@@ -158,22 +117,22 @@ func RenderStatic(w io.Writer, rep doctor.Report, recent *status.DiagnoseSummary
 		if f.ScopeTag != "" {
 			msg += " [" + f.ScopeTag + "]"
 		}
-		lines = append(lines, renderWrappedWithPrefix(msgStyle, "  "+mark+" ", msg, maxW)...)
+		lines = append(lines, tui.RenderWrappedPrefix(msgStyle, "  "+mark+" ", msg, maxW)...)
 		if f.EditorFile != "" {
 			loc := f.EditorFile
 			if f.EditorLine > 0 {
 				loc = fmt.Sprintf("%s:%d", loc, f.EditorLine)
 			}
-			lines = append(lines, renderWrappedWithPrefix(theme.StatusInfo, "      edit: ", loc, maxW)...)
+			lines = append(lines, tui.RenderWrappedPrefix(theme.StatusInfo, "      edit: ", loc, maxW)...)
 		}
 		if len(f.Fix.Argv) > 0 {
-			lines = append(lines, renderWrappedWithPrefix(theme.KeyBadge, "      fix: ", doctor.ShellJoin(f.Fix.Argv), maxW)...)
+			lines = append(lines, tui.RenderWrappedPrefix(theme.KeyBadge, "      fix: ", doctor.ShellJoin(f.Fix.Argv), maxW)...)
 		}
 		for _, se := range f.Fix.SideEffects {
-			lines = append(lines, renderWrappedWithPrefix(theme.Muted, "      also: ", se, maxW)...)
+			lines = append(lines, tui.RenderWrappedPrefix(theme.Muted, "      also: ", se, maxW)...)
 		}
 		for _, s := range f.Fix.Steps {
-			lines = append(lines, renderWrappedWithPrefix(theme.Muted, "      → ", s, maxW)...)
+			lines = append(lines, tui.RenderWrappedPrefix(theme.Muted, "      → ", s, maxW)...)
 		}
 	}
 
@@ -185,31 +144,41 @@ func RenderStatic(w io.Writer, rep doctor.Report, recent *status.DiagnoseSummary
 			if fr.Status == "failed" {
 				style = theme.StatusErr
 			}
-			lines = append(lines, renderWrappedWithPrefix(style, "  ", fmt.Sprintf("%s %s: %s%s", fr.ID, fr.Subject, fr.Status, paren(fr.Reason)), maxW)...)
+			lines = append(lines, tui.RenderWrappedPrefix(style, "  ", fmt.Sprintf("%s %s: %s%s", fr.ID, fr.Subject, fr.Status, tui.Paren(fr.Reason)), maxW)...)
 		}
 	}
 
 	out := strings.Join(lines, "\n") + "\n"
-	_, err := io.WriteString(w, stripANSIIfNoColor(theme, out))
+	_, err := io.WriteString(w, tui.StripANSIIfNoColor(theme, out))
 	return err
 }
 
-func renderWrappedWithPrefix(style lipgloss.Style, prefix, text string, maxW int) []string {
-	pw := lipgloss.Width(prefix)
-	cont := strings.Repeat(" ", pw)
-	wrapped := tui.WrapPathOrText(text, max(maxW-pw, 8), max(maxW-pw, 8))
-	if len(wrapped) == 0 {
+func renderRecentDiagnoseLines(theme tui.Theme, d *status.DiagnoseSummary, heading, pathLabel string, showExcerptHeading bool, maxW int) []string {
+	if d == nil {
 		return nil
 	}
-	out := make([]string, 0, len(wrapped))
-	for i, wl := range wrapped {
-		if i == 0 {
-			out = append(out, style.Render(prefix+wl))
-		} else {
-			out = append(out, style.Render(cont+wl))
+	lines := append([]string(nil), tui.RenderSubheading(theme, heading, maxW)...)
+	if !d.Timestamp.IsZero() {
+		lines = append(lines, tui.RenderWrappedPrefix(theme.Muted, "  Recorded: ", d.Timestamp.Local().Format("2006-01-02 15:04"), maxW)...)
+	}
+	if d.Classification != "" {
+		lines = append(lines, tui.RenderWrappedPrefix(theme.StatusWarn, "  Class: ", d.Classification, maxW)...)
+	}
+	if d.Summary != "" {
+		lines = append(lines, tui.RenderWrappedPrefix(theme.Text, "  Summary: ", d.Summary, maxW)...)
+	}
+	if d.Path != "" {
+		lines = append(lines, tui.RenderWrappedPrefix(theme.Muted, pathLabel, d.Path, maxW)...)
+	}
+	if d.Excerpt != "" {
+		if showExcerptHeading {
+			lines = append(lines, theme.Muted.Render("  Excerpt:"))
+		}
+		for _, el := range strings.Split(d.Excerpt, "\n") {
+			lines = append(lines, tui.RenderWrappedPrefix(theme.Muted, "    ", el, maxW)...)
 		}
 	}
-	return out
+	return lines
 }
 
 func severityStyle(theme tui.Theme, sev doctor.Severity) lipgloss.Style {
@@ -221,18 +190,4 @@ func severityStyle(theme tui.Theme, sev doctor.Severity) lipgloss.Style {
 	default:
 		return theme.StatusInfo
 	}
-}
-
-func plural(n int, word string) string {
-	if n == 1 {
-		return "1 " + word
-	}
-	return fmt.Sprintf("%d %ss", n, word)
-}
-
-func paren(s string) string {
-	if s == "" {
-		return ""
-	}
-	return " (" + s + ")"
 }

@@ -278,6 +278,9 @@ func ResolveMuxKeyBindings(muxName string, cfg *config.MuxIntegrationConfig) (ma
 	if cfg == nil {
 		return out, nil
 	}
+	if err := config.ValidateMuxKeyToken(fmt.Sprintf("mux.%s.prefix", muxName), cfg.Prefix); err != nil {
+		return nil, err
+	}
 	prefix := strings.TrimSpace(cfg.Prefix)
 	if strings.EqualFold(prefix, "none") {
 		prefix = ""
@@ -298,6 +301,9 @@ func ResolveMuxKeyBindings(muxName string, cfg *config.MuxIntegrationConfig) (ma
 	}
 	seen := make(map[string]string)
 	for _, entry := range entries {
+		if err := config.ValidateMuxKeyToken(fmt.Sprintf("mux.%s.keys.%s", muxName, entry.action), entry.val); err != nil {
+			return nil, err
+		}
 		key := strings.TrimSpace(entry.val)
 		if key == "" {
 			continue

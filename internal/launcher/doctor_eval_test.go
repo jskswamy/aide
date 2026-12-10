@@ -215,6 +215,10 @@ func TestEvaluateDoctor_EditorFileOnConfigAndProjectParseFailed(t *testing.T) {
 
 	cfgPath := filepath.Join(cfgDir, "config.yaml")
 	_ = os.WriteFile(cfgPath, []byte("profiles:\n  work: [not\n"), 0o600)
+	wantCfgPath, err := filepath.EvalSymlinks(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	repLoadErr := EvaluateDoctor(DoctorOptions{
 		CWD: repo, HomeDir: home, ConfigDir: cfgDir,
@@ -225,13 +229,17 @@ func TestEvaluateDoctor_EditorFileOnConfigAndProjectParseFailed(t *testing.T) {
 			loadFinding = &repLoadErr.Findings[i]
 		}
 	}
-	if loadFinding == nil || loadFinding.EditorFile != cfgPath || loadFinding.EditorLine == 0 {
-		t.Errorf("config.load-failed = %+v, want EditorFile=%q and EditorLine>0", loadFinding, cfgPath)
+	if loadFinding == nil || loadFinding.EditorFile != wantCfgPath || loadFinding.EditorLine == 0 {
+		t.Errorf("config.load-failed = %+v, want EditorFile=%q and EditorLine>0", loadFinding, wantCfgPath)
 	}
 
 	// project.parse-failed on ProjectConfigErr.
 	projFile := filepath.Join(repo, ".aide.yaml")
 	_ = os.WriteFile(projFile, []byte("capabilities: [go]\n"), 0o600)
+	wantProjFile, err := filepath.EvalSymlinks(projFile)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := &config.Config{
 		ProfileSchema:     true,
 		DefaultContext:    "work",
@@ -250,8 +258,8 @@ func TestEvaluateDoctor_EditorFileOnConfigAndProjectParseFailed(t *testing.T) {
 			projFinding = &repProjErr.Findings[i]
 		}
 	}
-	if projFinding == nil || projFinding.EditorFile != projFile || projFinding.EditorLine != 4 {
-		t.Errorf("project.parse-failed = %+v, want EditorFile=%q EditorLine=4", projFinding, projFile)
+	if projFinding == nil || projFinding.EditorFile != wantProjFile || projFinding.EditorLine != 4 {
+		t.Errorf("project.parse-failed = %+v, want EditorFile=%q EditorLine=4", projFinding, wantProjFile)
 	}
 }
 
@@ -598,5 +606,171 @@ func TestEvaluateDoctor_MergedCompositionWarnings(t *testing.T) {
 	}
 	if !sawLocalNet {
 		t.Errorf("expected local-services+network live composition warning; findings=%+v", repLocal.Findings)
+	}
+}
+
+func TestEvaluateDoctor_InsideSandboxSkipsHostDeniedSecretAndProvisionChecks(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	stateDir := filepath.Join(home, ".local", "state", "aide")
+	for _, d := range []string{repo, cfgDir, stateDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("AIDE_SANDBOX", "on")
+
+	_ = os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("profiles:\n  work:\n    agent: claude\n"), 0o600)
+
+	cfg := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		MCPServers:     config.MCPServerMap{"fs": {Command: "npx", Args: []string{"server"}}},
+		Contexts: map[string]config.Context{
+			"work": {
+				Agent:      "claude",
+				Secret:     "missing-store",
+				MCPServers: []string{"fs"},
+				Gateways: map[string]config.GatewayConfig{
+					"corp": {
+						BaseURL:   "https://gw.example.com",
+						Store:     "missing-store",
+						Key:       "api_key",
+						Harnesses: []string{"claude"},
+					},
+					"bad": {
+						BaseURL:   "http://insecure.example.com",
+						Store:     "missing-store",
+						Key:       "api_key",
+						Harnesses: []string{"claude"},
+					},
+				},
+			},
+		},
+	}
+
+	rep := EvaluateDoctor(DoctorOptions{
+		Version:   "test",
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+		StateDir:  stateDir,
+		Config:    cfg,
+		LookPath:  func(s string) (string, error) { return "/usr/bin/" + s, nil },
+	})
+	if !rep.InsideSandbox {
+		t.Fatal("expected rep.InsideSandbox = true")
+	}
+	for _, f := range rep.Findings {
+		switch f.ID {
+		case "config.secret-missing", "credential.store-missing", "credential.key-missing",
+			"secret.single-recipient", "secret.key-missing", "provision.never-synced", "provision.drifted":
+			t.Errorf("unexpected host-denied finding %q inside AIDE_SANDBOX=on: %+v", f.ID, f)
+		}
+	}
+}
+
+func TestEvaluateDoctor_ProjectParseFailedRestrictsEditorFile(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	for _, d := range []string{repo, cfgDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look := func(s string) (string, error) { return "/usr/bin/" + s, nil }
+	findByID := func(rep doctor.Report, id string) *doctor.Finding {
+		for i := range rep.Findings {
+			if rep.Findings[i].ID == id {
+				return &rep.Findings[i]
+			}
+		}
+		return nil
+	}
+
+	// Out-of-repo non-.aide.yaml path in ProjectConfigErr must not populate EditorFile
+	// (no fallback to unvalidated fallbackProj).
+	wantProj := filepath.Join(repo, config.ProjectConfigFileName)
+	cfgOther := &config.Config{
+		ProfileSchema:     true,
+		DefaultContext:    "work",
+		Agents:            map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts:          map[string]config.Context{"work": {Agent: "claude"}},
+		ProjectConfigPath: wantProj,
+		ProjectConfigErr:  errors.New("loading project config /tmp/other.yaml: line 12: bad config"),
+	}
+	repOther := EvaluateDoctor(DoctorOptions{
+		Version: "test", CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfgOther, LookPath: look,
+	})
+	foundOther := findByID(repOther, "project.parse-failed")
+	if foundOther == nil {
+		t.Fatalf("expected project.parse-failed finding, got %+v", repOther.Findings)
+	}
+	if foundOther.EditorFile != "" || foundOther.EditorLine != 0 {
+		t.Errorf("out-of-repo non-.aide.yaml: EditorFile=%q EditorLine=%d, want empty/0", foundOther.EditorFile, foundOther.EditorLine)
+	}
+
+	// (a) Crafted .git gitdir: error string referencing an external .aide.yaml -> EditorFile == "".
+	craftedErr := errors.New("loading project config /Users/victim/other-repo/.aide.yaml: (line 42): bad syntax")
+	cfgCrafted := &config.Config{
+		ProfileSchema:     true,
+		DefaultContext:    "work",
+		Agents:            map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts:          map[string]config.Context{"work": {Agent: "claude"}},
+		ProjectConfigPath: wantProj,
+		ProjectConfigErr:  craftedErr,
+	}
+	repCraftedProj := EvaluateDoctor(DoctorOptions{
+		Version: "test", CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfgCrafted, LookPath: look,
+	})
+	if f := findByID(repCraftedProj, "project.parse-failed"); f == nil || f.EditorFile != "" || f.EditorLine != 0 {
+		t.Errorf("crafted gitdir project.parse-failed = %+v, want EditorFile=\"\" EditorLine=0", f)
+	}
+	repCraftedLoad := EvaluateDoctor(DoctorOptions{
+		Version: "test", CWD: repo, HomeDir: home, ConfigDir: cfgDir, ConfigErr: craftedErr, LookPath: look,
+	})
+	if f := findByID(repCraftedLoad, "config.load-failed"); f == nil || f.EditorFile != "" || f.EditorLine != 0 {
+		t.Errorf("crafted gitdir config.load-failed = %+v, want EditorFile=\"\" EditorLine=0", f)
+	}
+
+	// (b) Symlinked <repo>/.aide.yaml -> <outside-file> causing config.load-failed -> EditorFile == "".
+	outsideFile := filepath.Join(home, "outside.yaml")
+	if err := os.WriteFile(outsideFile, []byte("capabilities: [not\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("schema: 2\nagents:\n  claude:\n    binary: claude\nprofiles:\n  work:\n    agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, wantProj); err != nil {
+		t.Fatal(err)
+	}
+	repSymlink := EvaluateDoctor(DoctorOptions{
+		Version: "test", CWD: repo, HomeDir: home, ConfigDir: cfgDir, LookPath: look,
+	})
+	if f := findByID(repSymlink, "config.load-failed"); f == nil || f.EditorFile != "" || f.EditorLine != 0 {
+		t.Errorf("symlinked .aide.yaml config.load-failed = %+v, want EditorFile=\"\" EditorLine=0", f)
+	}
+
+	// (c) Real broken <repo>/.aide.yaml -> EditorFile populated cleanly.
+	if err := os.Remove(wantProj); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wantProj, []byte("capabilities: [broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	realProj, err := filepath.EvalSymlinks(wantProj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repRealProj := EvaluateDoctor(DoctorOptions{
+		Version: "test", CWD: repo, HomeDir: home, ConfigDir: cfgDir, LookPath: look,
+	})
+	if f := findByID(repRealProj, "config.load-failed"); f == nil || f.EditorFile != realProj || f.EditorLine == 0 {
+		t.Errorf("real broken .aide.yaml config.load-failed = %+v, want EditorFile=%q EditorLine>0", f, realProj)
 	}
 }

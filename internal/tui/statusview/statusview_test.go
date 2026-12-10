@@ -184,7 +184,7 @@ func TestStatusView_RenderCompactAndStaticParity(t *testing.T) {
 		t.Fatalf("RenderStatic with NoColor emitted ANSI escape: %q", staticOut)
 	}
 	for _, want := range []string{
-		"PostureAlerts",
+		"Posture Alerts",
 		"Routing & Identity",
 		"Project & Worktree",
 		"Isolation & Guards",

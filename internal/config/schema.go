@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -1279,8 +1280,20 @@ func (p *Preferences) Validate() error {
 
 var knownMuxNames = []string{"rex", "herdr", "tmux", "wezterm", "zellij", "kitty"}
 
+// ValidateMuxKeyToken rejects mux prefix or key values that contain control
+// characters, whitespace, quotes, '#', or ';'.
+func ValidateMuxKeyToken(field, val string) error {
+	for _, r := range val {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) || r == '"' || r == '\'' || r == '#' || r == ';' {
+			return fmt.Errorf("invalid %s %q: contains forbidden character %q", field, val, r)
+		}
+	}
+	return nil
+}
+
 // ValidateMux checks that top-level mux entries use known multiplexer names
-// and that configured prefixes do not contain surrounding whitespace.
+// and that configured prefixes and key tokens do not contain surrounding
+// whitespace or forbidden syntax characters.
 func (c *Config) ValidateMux() error {
 	for _, name := range slices.Sorted(maps.Keys(c.Mux)) {
 		if !slices.Contains(knownMuxNames, name) {
@@ -1289,6 +1302,27 @@ func (c *Config) ValidateMux() error {
 		m := c.Mux[name]
 		if m.Prefix != strings.TrimSpace(m.Prefix) {
 			return fmt.Errorf("invalid mux.%s.prefix %q: must not have surrounding whitespace", name, m.Prefix)
+		}
+		if err := ValidateMuxKeyToken("mux."+name+".prefix", m.Prefix); err != nil {
+			return err
+		}
+		for _, kv := range []struct {
+			field string
+			val   string
+		}{
+			{"menu", m.Keys.Menu},
+			{"capabilities", m.Keys.Capabilities},
+			{"sandbox", m.Keys.Sandbox},
+			{"gateway", m.Keys.Gateway},
+			{"harness", m.Keys.Harness},
+			{"diagnostics", m.Keys.Diagnostics},
+			{"info", m.Keys.Info},
+			{"reload", m.Keys.Reload},
+			{"config", m.Keys.Config},
+		} {
+			if err := ValidateMuxKeyToken("mux."+name+".keys."+kv.field, kv.val); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

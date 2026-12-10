@@ -19,7 +19,6 @@ import (
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
-	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -993,8 +992,6 @@ func (m RuntimeModel) startEnvInput() (RuntimeModel, tea.Cmd) {
 		if m.draft == nil {
 			return fmt.Errorf("draft unavailable")
 		}
-		probe := m.draft.ChangeSet
-		_ = probe
 		if strings.TrimSpace(key) == "" {
 			return fmt.Errorf("env variable name cannot be empty")
 		}
@@ -2339,7 +2336,3 @@ func (m RuntimeModel) buildEnvItems() []tui.ListItem {
 func defaultSecretEnvName(key string) string {
 	return strings.ToUpper(strings.ReplaceAll(key, "-", "_"))
 }
-
-// Verify that config.ValidNetworkModes is referenced cleanly when needed.
-var _ = config.ValidNetworkModes
-var _ = sessionctl.SchemaVersion

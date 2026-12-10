@@ -33,6 +33,7 @@ import (
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/statedir"
 )
 
 // HostState represents the session host supervisor state machine.
@@ -174,10 +175,11 @@ type Host struct {
 	origTermState *term.State
 	rawActive     bool
 
-	restartMu     sync.Mutex
-	restarting    atomic.Bool
-	restartDoneCh chan restartHandoff
-	waitLoopDone  chan struct{}
+	restartMu         sync.Mutex
+	restarting        atomic.Bool
+	restartDoneCh     chan restartHandoff
+	waitLoopDone      chan struct{}
+	beforeRestartLock atomic.Pointer[func()]
 
 	stateMu          sync.Mutex
 	runCtx           context.Context
@@ -655,6 +657,10 @@ func (h *Host) requestRestart(
 	if h.cfg.PrepareGeneration == nil {
 		releaseClaim()
 		return false, errors.New("sessionhost: PrepareGeneration callback not configured")
+	}
+
+	if fnPtr := h.beforeRestartLock.Load(); fnPtr != nil && *fnPtr != nil {
+		(*fnPtr)()
 	}
 
 	h.restartMu.Lock()
@@ -2508,7 +2514,7 @@ func (h *Host) writeDiagnoseReport(finalGen *genHandle) {
 	}
 
 	body := diag.Markdown(report)
-	w := &diag.Writer{CacheDir: diagCacheDir(h.cfg.HomeDir)}
+	w := &diag.Writer{CacheDir: statedir.DiagnoseDir(h.cfg.HomeDir)}
 	path, werr := w.Write(body, h.stderr)
 
 	fmt.Fprint(h.stderr, diag.Summary(report))
@@ -2586,16 +2592,6 @@ func hasAltScreenEnter(b []byte) bool {
 	return bytes.Contains(b, []byte("\x1b[?1049h")) ||
 		bytes.Contains(b, []byte("\x1b[?1047h")) ||
 		bytes.Contains(b, []byte("\x1b[?47h"))
-}
-
-func diagCacheDir(homeDir string) string {
-	if base := os.Getenv("XDG_CACHE_HOME"); base != "" {
-		return filepath.Join(base, "aide", "diagnose")
-	}
-	if homeDir == "" {
-		homeDir, _ = os.UserHomeDir()
-	}
-	return filepath.Join(homeDir, ".cache", "aide", "diagnose")
 }
 
 func envIntDefault(name string, def int) int {

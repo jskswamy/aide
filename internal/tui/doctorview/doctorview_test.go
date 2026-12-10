@@ -642,3 +642,34 @@ func TestDoctorView_NarrowDetailScrollPersistedScrollAndPinnedOverlays(t *testin
 		}
 	}
 }
+
+func TestDoctorView_SanitizesWideHeaderAndRecentCrash(t *testing.T) {
+	theme := tui.DefaultTheme()
+	theme.NoColor = true
+
+	rep := sampleReport(false)
+	rep.Directory.CWD = "/tmp/evil\x1b]0;INJECTED\x07\x1b[2Jpath"
+	recent := &status.DiagnoseSummary{
+		Classification: "panic\x1b[2J",
+		Summary:        "boom\x1b]0;INJECTED\x07",
+		Path:           "/tmp/diag.txt",
+	}
+
+	m := doctorview.New(doctorview.Config{
+		Mode:           doctorview.ModeStandalone,
+		Theme:          theme,
+		Report:         rep,
+		RecentDiagnose: recent,
+	})
+	m.SetSize(120, 30)
+	out := m.View(120, 30)
+	if strings.Contains(out, "\x1b]0;INJECTED") {
+		t.Fatalf("raw OSC escape leaked into doctorview output:\n%q", out)
+	}
+	if strings.Contains(out, "\x1b[2J") {
+		t.Fatalf("raw CSI clear escape leaked into doctorview output:\n%q", out)
+	}
+	if !strings.Contains(out, "/tmp/evil") {
+		t.Fatalf("expected sanitized CWD in wide header:\n%s", out)
+	}
+}

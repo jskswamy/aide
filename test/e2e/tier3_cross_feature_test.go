@@ -2270,7 +2270,17 @@ default_credentials: [api]
 		t.Fatalf("modal did not open")
 	}
 	_ = sess.WriteBytes([]byte("3"))
-	time.Sleep(100 * time.Millisecond)
+	if !waitForCondition(5*time.Second, func() bool {
+		snap := sess.Snapshot()
+		idxAlt := strings.LastIndex(snap, "\x1b[?1049h")
+		if idxAlt < 0 {
+			return false
+		}
+		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
+		return strings.Contains(plain, "usage") && strings.Contains(plain, "diagnostics")
+	}) {
+		t.Fatalf("Tab 3 Usage did not render:\n%s", stripANSI(sess.Snapshot()))
+	}
 	_ = sess.WriteBytes([]byte("D"))
 	if !waitForCondition(5*time.Second, func() bool {
 		snap := sess.Snapshot()

@@ -786,12 +786,12 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 			})
 		}
 
-		activeSet := make(map[string]bool)
+		var activeNames []string
 		var activeCaps []sessionctl.CapabilitySummary
 		var allEnvAllow []string
 		if sbRes.Caps != nil {
 			for _, rcap := range sbRes.Caps.Capabilities {
-				activeSet[rcap.Name] = true
+				activeNames = append(activeNames, rcap.Name)
 				source := "--with"
 				if sbRes.ContextCaps[rcap.Name] {
 					source = "context config"
@@ -810,23 +810,21 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 			}
 		}
 
+		disabledNames := slices.Clone(st.WithoutCaps)
+		if cfg != nil && cfg.ProjectOverride != nil {
+			disabledNames = append(disabledNames, cfg.ProjectOverride.DisabledCapabilities...)
+		}
+
 		var suggestedCaps []sessionctl.CapabilitySummary
-		if projectRoot != "" {
-			fsys := os.DirFS(projectRoot)
-			for _, name := range capability.DetectProject(fsys) {
-				if activeSet[name] {
-					continue
-				}
-				def := registry[name]
-				suggestedCaps = append(suggestedCaps, sessionctl.CapabilitySummary{
-					Name:          name,
-					Description:   def.Description,
-					Source:        "detected",
-					ReadablePaths: slices.Clone(def.Readable),
-					WritablePaths: slices.Clone(def.Writable),
-					DetectionHint: capability.WhyDetected(fsys, name),
-				})
-			}
+		for _, match := range detectSuggestedCapabilities(projectRoot, cfg.Capabilities, activeNames, disabledNames) {
+			suggestedCaps = append(suggestedCaps, sessionctl.CapabilitySummary{
+				Name:          match.Name,
+				Description:   match.Cap.Description,
+				Source:        "detected",
+				ReadablePaths: slices.Clone(match.Cap.Readable),
+				WritablePaths: slices.Clone(match.Cap.Writable),
+				DetectionHint: match.Hint,
+			})
 		}
 
 		netMode := "outbound"
@@ -950,28 +948,16 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 		}
 
 		var provDrift, provDriftMsg string
-		if homeDir != "" {
-			cfgPath := filepath.Join(l2.configDir(), "config.yaml")
-			statePath := provision.DefaultStatePath(homeDir)
-			if stateDir := sessionctl.DefaultStateDir(homeDir); stateDir != "" {
-				statePath = filepath.Join(stateDir, "managed.json")
+		if d, dmsg, derr := resolveProvisionDrift(cfg, l2.configDir(), sessionctl.DefaultStateDir(homeDir), homeDir, rc.Name, rc.Context.Agent, rc.Context.Env, ""); derr == nil && d != provision.DriftNone {
+			switch d {
+			case provision.DriftNone:
+				// handled by outer condition
+			case provision.DriftConfigChanged:
+				provDrift = "config_changed"
+			case provision.DriftNeverSynced:
+				provDrift = "never_synced"
 			}
-			driftAgentDir := ""
-			if prov, ok := provision.ProvisionerFor(rc.Context.Agent); ok {
-				pCtx := provision.Context{HomeDir: homeDir, Env: rc.Context.Env}
-				driftAgentDir = provision.ResolveAgentDir(prov, pCtx)
-			}
-			if d, derr := provision.DriftStatus(cfg, cfgPath, statePath, rc.Name, driftAgentDir, homeDir); derr == nil && d != provision.DriftNone {
-				switch d {
-				case provision.DriftNone:
-					// handled by outer condition
-				case provision.DriftConfigChanged:
-					provDrift = "config_changed"
-				case provision.DriftNeverSynced:
-					provDrift = "never_synced"
-				}
-				provDriftMsg = provision.DriftMessage(d, rc.Name)
-			}
+			provDriftMsg = dmsg
 		}
 
 		startTime := sessionctl.TimeFromStartTimestamp(meta.StartTime)

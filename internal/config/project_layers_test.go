@@ -2,9 +2,12 @@ package config
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/jskswamy/aide/internal/trust"
 )
 
 func boolPtr(b bool) *bool { return &b }
@@ -307,5 +310,53 @@ func TestMergeProjectOverrides_SandboxEnvLocksAndDeepClone(t *testing.T) {
 	got.Network.AllowPorts[0] = 80
 	if top.Sandbox.Network.AllowPorts[0] != 443 {
 		t.Errorf("mutating merged AllowPorts mutated input slice")
+	}
+}
+
+func TestGateProjectOverride_DropsUntrustedAndKeepsTrusted(t *testing.T) {
+	// Nil config should be a safe no-op.
+	var nilCfg *Config
+	nilCfg.GateProjectOverride(nil)
+
+	dir := t.TempDir()
+	projFile := filepath.Join(dir, ".aide.yaml")
+	raw := []byte("preferences:\n  show_info: off\n  prefix: ctrl+x\n")
+	if err := os.WriteFile(projFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store := trust.NewStore(t.TempDir())
+	c := &Config{
+		ProjectConfigPath: projFile,
+		ProjectOverride: &ProjectOverride{
+			Preferences: &Preferences{ShowInfo: ShowInfoModePtr(ShowInfoOff), Prefix: "ctrl+x"},
+		},
+	}
+	c.GateProjectOverride(store)
+	if c.ProjectOverride != nil {
+		t.Fatalf("expected untrusted ProjectOverride to be gated out, got %+v", c.ProjectOverride)
+	}
+	if len(c.ProjectLayers) != 1 || !c.ProjectLayers[0].Rejected {
+		t.Fatalf("expected single rejected layer, got %+v", c.ProjectLayers)
+	}
+
+	// Once trusted, re-gating restores ProjectOverride from trusted layers.
+	canonical, err := trust.CanonicalPath(projFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Trust(canonical, raw); err != nil {
+		t.Fatal(err)
+	}
+	c.GateProjectOverride(store)
+	if c.ProjectOverride == nil || c.ProjectOverride.Preferences == nil || c.ProjectOverride.Preferences.Prefix != "ctrl+x" {
+		t.Fatalf("expected trusted ProjectOverride to apply, got %+v", c.ProjectOverride)
+	}
+
+	// Parse error drops project config completely.
+	c.ProjectConfigErr = errors.New("bad yaml")
+	c.GateProjectOverride(store)
+	if c.ProjectOverride != nil || c.ProjectLayers != nil || c.ProjectConfigErr != nil {
+		t.Fatalf("expected broken ProjectConfigErr to drop project config, got %+v", c)
 	}
 }

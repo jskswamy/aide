@@ -1616,11 +1616,20 @@ func TestHost_Control_StaleExpectedGenDoesNotClearActiveRestartPreparing(t *test
 	staleDone := make(chan struct{})
 	var staleFlag bool
 	var staleErr error
+	reachedLock1 := make(chan struct{})
+	var once1 sync.Once
+	hook1 := func() { once1.Do(func() { close(reachedLock1) }) }
+	gotHost.beforeRestartLock.Store(&hook1)
 	go func() {
 		defer close(staleDone)
 		staleFlag, staleErr = gotHost.requestRestart(context.Background(), &session.ChangeSet{WithCaps: []string{"docker"}}, 1, nil, false)
 	}()
-	time.Sleep(15 * time.Millisecond)
+	select {
+	case <-reachedLock1:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for stale requestRestart to reach restartMu")
+	}
+	gotHost.beforeRestartLock.Store(nil)
 	gotHost.restartMu.Unlock()
 	<-staleDone
 	if !staleFlag || staleErr != nil {
@@ -1667,11 +1676,20 @@ func TestHost_Control_StaleExpectedGenDoesNotClearActiveRestartPreparing(t *test
 	}
 
 	stale2Ch := make(chan reqOut, 1)
+	reachedLock2 := make(chan struct{})
+	var once2 sync.Once
+	hook2 := func() { once2.Do(func() { close(reachedLock2) }) }
+	gotHost.beforeRestartLock.Store(&hook2)
 	go func() {
 		s, rerr := gotHost.requestRestart(context.Background(), &session.ChangeSet{WithCaps: []string{"docker"}}, 1, nil, false)
 		stale2Ch <- reqOut{stale: s, err: rerr}
 	}()
-	time.Sleep(15 * time.Millisecond)
+	select {
+	case <-reachedLock2:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for stale2 requestRestart to reach restartMu")
+	}
+	gotHost.beforeRestartLock.Store(nil)
 
 	gotHost.stateMu.Lock()
 	prepWhilePaused := gotHost.restartPreparing

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -106,8 +105,6 @@ func runStatuslineInstallRemove(cmd *cobra.Command, agent string, install, _ boo
 // understands. Kept in cfg.Order's canonical rendering order for use in
 // error messages.
 var validStatuslineModules = []string{"sandbox", "network", "caps", "trust", "context", "gateway", "auto_approve", "issues"}
-
-var statuslineANSIRE = regexp.MustCompile(`\x1b\[[0-9;]*(?:[A-Za-z]|z)`)
 
 func isSupportedStatuslineRenderAgent(cfg *config.Config, agent string) bool {
 	if _, ok := harness.Lookup(agent); ok {
@@ -316,9 +313,7 @@ func runStatuslineRenderWithStdin(cmd *cobra.Command, explicitAgent string, modu
 			theme = tui.DefaultTheme()
 		}
 		line = renderDefaultStatusline(env, issueCount, launcher.StatuslineHotkeyLabel(cfg), theme)
-		if theme.NoColor {
-			line = statuslineANSIRE.ReplaceAllString(line, "")
-		}
+		line = tui.StripANSIIfNoColor(theme, line)
 	} else {
 		line = renderStatuslineModulesWithIssues(resolved, env, modules, issueCount)
 	}
@@ -380,20 +375,7 @@ func removeStatusline(cmd *cobra.Command, ctx provision.Context, homeDir string)
 // renderStatusline renders active aide modules joined by " | ".
 // auto_approve is always prepended first when active, regardless of order.
 func renderStatusline(cfg config.StatuslineConfig, env map[string]string) string {
-	var parts []string
-	if env["AIDE_AUTO_APPROVE"] == "1" && cfg.AutoApprove != nil {
-		v := cfg.AutoApprove.Value
-		if v == "" {
-			v = "🚨"
-		}
-		parts = append(parts, v)
-	}
-	for _, mod := range cfg.Order {
-		if s := renderModule(mod, cfg, env); s != "" {
-			parts = append(parts, s)
-		}
-	}
-	return strings.Join(parts, " | ")
+	return renderStatuslineWithIssues(cfg, env, 0)
 }
 
 // renderStatuslineModules renders only the requested modules, in cfg.Order
@@ -505,7 +487,7 @@ func renderModuleWithIssues(name string, cfg config.StatuslineConfig, env map[st
 		if isModuleDisabled(cfg.Caps) || cfg.Caps == nil {
 			return ""
 		}
-		caps := env["AIDE_CAPS"]
+		caps := tui.SanitizeText(env["AIDE_CAPS"])
 		if caps == "" {
 			return ""
 		}
@@ -530,9 +512,9 @@ func renderModuleWithIssues(name string, cfg config.StatuslineConfig, env map[st
 		}
 		// AIDE_CONTEXT covers sessions launched by releases that
 		// predate AIDE_PROFILE.
-		ctx := env["AIDE_PROFILE"]
+		ctx := tui.SanitizeText(env["AIDE_PROFILE"])
 		if ctx == "" {
-			ctx = env["AIDE_CONTEXT"]
+			ctx = tui.SanitizeText(env["AIDE_CONTEXT"])
 		}
 		if ctx == "" {
 			return ""
@@ -547,7 +529,7 @@ func renderModuleWithIssues(name string, cfg config.StatuslineConfig, env map[st
 		if isModuleDisabled(cfg.Gateway) || cfg.Gateway == nil {
 			return ""
 		}
-		gw := env["AIDE_GATEWAY"]
+		gw := tui.SanitizeText(env["AIDE_GATEWAY"])
 		switch gw {
 		case "":
 			return ""
@@ -599,7 +581,7 @@ func renderDefaultStatusline(env map[string]string, issueCount int, hotkeyLabel 
 		segs = append(segs, renderSLStyle(theme, theme.StatusErr, "AUTO-APPROVE"))
 	}
 
-	profile := cmp.Or(env["AIDE_PROFILE"], env["AIDE_CONTEXT"])
+	profile := tui.SanitizeText(cmp.Or(env["AIDE_PROFILE"], env["AIDE_CONTEXT"]))
 	headerText := "aide"
 	if profile != "" {
 		headerText = "aide " + profile
@@ -610,7 +592,7 @@ func renderDefaultStatusline(env map[string]string, issueCount int, hotkeyLabel 
 		segs = append(segs, sbSeg)
 	}
 
-	if gw := env["AIDE_GATEWAY"]; gw != "" {
+	if gw := tui.SanitizeText(env["AIDE_GATEWAY"]); gw != "" {
 		gwText := gw
 		gwStyle := theme.Text
 		switch gw {
@@ -623,12 +605,12 @@ func renderDefaultStatusline(env map[string]string, issueCount int, hotkeyLabel 
 		segs = append(segs, renderSLStyle(theme, gwStyle, gwText))
 	}
 
-	if caps := strings.TrimSpace(env["AIDE_CAPS"]); caps != "" {
+	if caps := strings.TrimSpace(tui.SanitizeText(env["AIDE_CAPS"])); caps != "" {
 		segs = append(segs, renderSLStyle(theme, theme.StatusInfo, caps))
 	}
 
 	if issueCount > 0 {
-		hint := hotkeyLabel
+		hint := tui.SanitizeText(hotkeyLabel)
 		if hint == "" {
 			hint = "Ctrl+]"
 		}
@@ -662,7 +644,7 @@ func renderDefaultSandboxSegment(env map[string]string, theme tui.Theme) string 
 			parts = append(parts, renderSLStyle(theme, theme.StatusOK, "sandboxed"))
 		}
 		if hasNet {
-			switch netVal {
+			switch netVal = tui.SanitizeText(netVal); netVal {
 			case "unrestricted":
 				parts = append(parts, renderSLStyle(theme, theme.StatusWarn, "unrestricted"))
 			case "":

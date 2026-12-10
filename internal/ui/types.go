@@ -12,6 +12,8 @@ type CapabilityDisplay struct {
 	Name          string   `json:"name"`
 	WritablePaths []string `json:"writable_paths,omitempty"` // always shown in full (security-critical)
 	ReadablePaths []string `json:"readable_paths,omitempty"` // may be truncated (informational, lower risk)
+	DeniedPaths   []string `json:"-"`                        // capability deny paths (used by aide status JSON, excluded from which goldens)
+	Extends       []string `json:"-"`                        // capability inheritance chain (used by aide status JSON, excluded from which goldens)
 	EnvVars       []string `json:"env_vars,omitempty"`       // env vars passed through
 	Source        string   `json:"source,omitempty"`         // "context config", "--with", "--without"
 	Disabled      bool     `json:"disabled,omitempty"`       // true if --without excluded this

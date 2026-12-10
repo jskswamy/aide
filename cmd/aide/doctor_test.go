@@ -213,3 +213,29 @@ func TestDoctor_MockedTUIRunnerExitCode(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatFixPrompt_SanitizesTerminalControls(t *testing.T) {
+	f := doctor.Finding{
+		Message:      "bad\t\x1b[31mmsg\x1b[0m\nspoof\x1b]52;c;evil\x07",
+		Source:       "src\u009f.yaml",
+		Layer:        "layer\u009b31m\r",
+		WidensAccess: true,
+		Fix: doctor.Fix{
+			Argv:        []string{"aide", "trust", "/tmp/a\x1b[2Jb"},
+			SideEffects: []string{"side\x1bP1$r\x1b\\effect\x7f"},
+		},
+	}
+	var buf bytes.Buffer
+	formatFixPrompt(&buf, f)
+	got := buf.String()
+	for _, seq := range []string{"\x1b", "\x07", "\r", "\x7f", "\u009f", "\u009b"} {
+		if strings.Contains(got, seq) {
+			t.Errorf("formatFixPrompt leaked control %q in output:\n%q", seq, got)
+		}
+	}
+	for _, want := range []string{"bad [31mmsg[0mspoof", "src.yaml", "layer31m", "aide trust", "sideP1$r\\effect", "Apply? [y/N] "} {
+		if !strings.Contains(got, want) {
+			t.Errorf("formatFixPrompt missing %q in output:\n%q", want, got)
+		}
+	}
+}

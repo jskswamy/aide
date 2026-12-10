@@ -514,12 +514,13 @@ Some capabilities expose environment variables that contain credentials -
 `AWS_SECRET_ACCESS_KEY`, `VAULT_TOKEN`, `DIGITALOCEAN_ACCESS_TOKEN`. aide cannot
 block these variables without breaking the capability (the tool is useless
 without its credentials). Instead, aide marks them wherever it lists them. In
-the launch banner's `Env` list, each known credential variable carries a
-`⚠ credential` marker:
+`aide status --no-ui` and `aide which -v` (`Environment & Secrets`), each known
+credential variable carries a `⚠ credential` marker:
 
 ```
-Env       🔧 AWS_SECRET_ACCESS_KEY  ← aws  ⚠ credential
-          🔧 AWS_SESSION_TOKEN      ← aws  ⚠ credential
+▎ Environment & Secrets ────────────────────────────────────────────────────
+  • AWS_SECRET_ACCESS_KEY ← aws ⚠ credential
+  • AWS_SESSION_TOKEN ← aws ⚠ credential
 ```
 
 `aide cap check` lists the same variables under `Warnings:`:
@@ -598,49 +599,64 @@ Mid-session in the Quick Menu (`Ctrl+]` or `Ctrl+B m`, tab **`Tools & Folders`**
 
 ## Banner
 
-When capabilities are active, the session banner shows what the agent can
-access. The banner is capability-centric - it shows what's granted, not what's
-blocked.
+When capabilities are active, the Launch HUD (`aide`) and static status output (`aide status --no-ui` or `aide which -v`) show what the agent can access. The status view is capability-centric: it shows what is granted, what is overridden, and what is blocked.
 
 ### Symbols
 
 | Symbol | Meaning |
 |--------|---------|
-| `✓` (green) | Capability active |
-| `✗` (red) | Path denied (never-allow) |
-| `⊕` (yellow) | Extra writable or readable paths from `writable_extra` / `readable_extra` |
-| `⊘` (red) | Extra denied paths from `denied_extra` |
-| `○` (dim) | Capability disabled this session via `--without`, or detected in the project but not enabled (hint: `aide --with <name>`) |
-| `⚠` (yellow) | Warning - multiplexer or other composition risk |
-| `⚡` (red bold) | Auto-approve mode active - always the last line |
+| `✓` (green) | Active capability or active guard |
+| `○` (dim) | Capability disabled this session via `--without`, or skipped guard |
+| `+` (info) | Capability detected in the project but not enabled (hint: `aide --with <name>`) |
+| `⚠` (yellow) | Posture alert, composition warning, or credential env var (`⚠ credential`) |
+| `⊘` (red) | Environment variable blocked by `never_allow_env` |
+| `✗` (red) | Error posture alert |
 
-### Example banner
+### Example status output
 
-```
-aide · infra (claude)
-   github.com/acme/infra
-   sandbox: primary (Seatbelt), network outbound
-      ✓ k8s-dev   ~/.kube/dev-config, ~/.kube/staging-config
-      ✓ aws       ~/.aws/ (AWS_PROFILE=staging)
-      ✓ docker    ~/.docker/config.json
-      ⊕ writable:  ~/scratch
-      ✗ denied    ~/.kube/prod-config (never-allow)
-```
-
-With mixed sources (`aide --with vault --without docker --auto-approve`):
+Compact Launch HUD (`aide` or `aide which`):
 
 ```
-aide · infra (claude)
-   github.com/acme/infra
-   sandbox: primary (Seatbelt), network outbound
-      ✓ k8s-dev   ~/.kube/dev-config, ~/.kube/staging-config
-      ✓ aws       ~/.aws/ (AWS_PROFILE=staging)
-      ✓ vault     ~/.vault-token (VAULT_ADDR)            ← --with
-      ○ docker    disabled for this session               ← --without
-      ✗ denied    ~/.kube/prod-config (never-allow)
-
-   ⚡ AUTO-APPROVE - all agent actions execute without confirmation
+aide · infra (claude → /usr/local/bin/claude · ~/.claude-infra)
+────────────────────────────────────────────────────────────────────────────
+Matched   remote match: github.com/acme/infra
+Provider  native login (no API keys)
+Sandbox   primary (Seatbelt), network outbound only
+Tools     k8s-dev, aws, docker
 ```
 
-The `← --with` and `← --without` annotations appear only for session-scoped
-overrides, so you can tell at a glance what came from config versus CLI flags.
+Detailed report with mixed sources (`aide which -v --with vault --without docker --auto-approve`, or `aide status --no-ui` inside the session):
+
+```
+Status › infra
+────────────────────────────────────────────────────────────────────────────
+▎ Posture Alerts
+  ⚠ AUTO-APPROVE (--yolo) is enabled - agent executes without confirmation
+    → Pass --no-yolo or set yolo: false
+
+▎ Routing & Identity
+  Profile        infra [match]
+  Match          remote match: github.com/acme/infra
+  Agent          claude → /usr/local/bin/claude
+  Harness        claude (~/.claude-infra)
+  Auto-Approve   ON (--yolo)
+
+▎ Isolation & Guards
+  Tier           primary (Seatbelt)
+  Network        outbound only
+  Extra RW       ~/scratch
+  Never Allow    ~/.kube/prod-config
+
+▎ Tools & Capabilities
+  ✓ k8s-dev
+      ro: ~/.kube/dev-config, ~/.kube/staging-config
+  ✓ aws
+      ro: ~/.aws/
+      env: AWS_PROFILE
+  ✓ vault ← --with
+      ro: ~/.vault-token
+      env: VAULT_ADDR
+  ○ docker (disabled via --without)
+```
+
+The `← --with` and `(disabled via --without)` annotations appear only for session-scoped overrides, so you can tell at a glance what came from config versus CLI flags.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"github.com/jskswamy/aide/internal/tui/launchhud"
 	"github.com/jskswamy/aide/internal/ui"
 	"go.mitchellh.com/libghostty"
+	"golang.org/x/sys/unix"
 )
 
 type notifyBuffer struct {
@@ -646,8 +648,25 @@ func TestLaunchHUD_InitialBufferedAndPTYPreservation(t *testing.T) {
 		if _, err := ptmx.Write([]byte("world\n")); err != nil {
 			t.Fatalf("ptmx.Write: %v", err)
 		}
-		// Give PTY kernel line buffer a brief moment to make "world\n" readable.
-		time.Sleep(15 * time.Millisecond)
+		// Wait deterministically for the PTY kernel buffer to deliver "world\n" to tty.
+		fd := tty.Fd()
+		if fd > math.MaxInt32 {
+			t.Fatalf("tty fd %d overflows int32", fd)
+		}
+		pollFds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		for {
+			n, perr := unix.Poll(pollFds, 1000)
+			if perr == unix.EINTR {
+				continue
+			}
+			if perr != nil {
+				t.Fatalf("unix.Poll: %v", perr)
+			}
+			if n == 0 || pollFds[0].Revents&unix.POLLIN == 0 {
+				t.Fatal("timed out waiting for PTY input readiness")
+			}
+			break
+		}
 
 		res, err := launchhud.Run(context.Background(), launchhud.Request{
 			Snapshot:        sampleSnapshot(false),
@@ -914,6 +933,7 @@ func TestLaunchHUD_SplitEscapeSequencesAcrossChunks(t *testing.T) {
 				Cols:     80,
 				Rows:     24,
 				Timeout:  2 * time.Second,
+				EscWait:  300 * time.Millisecond,
 				Input:    inR,
 				Output:   out,
 			})
@@ -925,7 +945,6 @@ func TestLaunchHUD_SplitEscapeSequencesAcrossChunks(t *testing.T) {
 			t.Fatal("timed out waiting for HUD")
 		}
 		_, _ = inW.Write([]byte("\x1b["))
-		time.Sleep(3 * time.Millisecond)
 		_, _ = inW.Write([]byte("200~pasted\x1b[201~"))
 
 		if err := <-errCh; err != nil {
@@ -952,6 +971,7 @@ func TestLaunchHUD_SplitEscapeSequencesAcrossChunks(t *testing.T) {
 				Cols:     80,
 				Rows:     24,
 				Timeout:  2 * time.Second,
+				EscWait:  300 * time.Millisecond,
 				Input:    inR,
 				Output:   out,
 			})
@@ -963,9 +983,7 @@ func TestLaunchHUD_SplitEscapeSequencesAcrossChunks(t *testing.T) {
 			t.Fatal("timed out waiting for HUD")
 		}
 		_, _ = inW.Write([]byte("\x1b"))
-		time.Sleep(2 * time.Millisecond)
 		_, _ = inW.Write([]byte("["))
-		time.Sleep(2 * time.Millisecond)
 		_, _ = inW.Write([]byte("B"))
 
 		if _, ok := out.waitFor(2*time.Second, func(s string) bool { return strings.Contains(s, "[paused]") }); !ok {

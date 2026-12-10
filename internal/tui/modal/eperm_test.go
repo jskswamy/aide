@@ -409,3 +409,18 @@ func TestEPERMRenderBannerWithZones_SanitizesControlChars(t *testing.T) {
 		}
 	}
 }
+
+func TestScanEPERM_RejectsRootAndDoubleSlashPaths(t *testing.T) {
+	t.Parallel()
+	reg := capability.Builtins()
+	home := t.TempDir()
+	vt := strings.Join([]string{
+		"open '/': operation not permitted",
+		"EPERM: //server/share/foo",
+		"write /tmp/../: read-only file system",
+	}, "\n")
+	res := modal.ScanEPERM(vt, 60, reg, nil, nil, home)
+	if res.Primary != nil || len(res.Suggestions) != 0 {
+		t.Fatalf("expected no EPERM suggestions for root or // paths, got %+v", res)
+	}
+}

@@ -797,3 +797,87 @@ func TestSessionOpenCmd_TargetsByPaneAndTabSection(t *testing.T) {
 		t.Fatal("expected error when no session owns target pane")
 	}
 }
+
+func TestSessionListAndInspect_SanitizesControlSequences(t *testing.T) {
+	oscTitle := "\x1b]0;pwned\x07"
+	sgrRed := "\x1b[31m"
+	sgrReset := "\x1b[0m"
+
+	t.Run("printInspectHuman strips escape sequences", func(t *testing.T) {
+		var buf bytes.Buffer
+		resp := sessionctl.InspectResponse{
+			Meta: sessionctl.Meta{
+				PID:              1234,
+				AideSessionID:    "sess" + oscTitle,
+				HarnessSessionID: "hsess" + sgrRed,
+				CWD:              "/tmp/" + oscTitle + "evil" + sgrRed,
+			},
+			ChildPID:   5678,
+			Generation: 2,
+			HostState: "running" + oscTitle,
+			Effective: sessionctl.InspectPolicy{
+				Harness:      "claude" + sgrRed,
+				Profile:      "work" + oscTitle,
+				Gateway:      "corp" + sgrRed,
+				NetworkMode:  "outbound" + sgrReset,
+				ActiveCaps:   []sessionctl.CapabilitySummary{{Name: "go" + oscTitle}},
+				ActiveGuards: []string{"base" + sgrRed},
+			},
+			Staged:     &session.ChangeSet{WithCaps: []string{"docker" + oscTitle}},
+			StagedHash: "hash" + sgrRed,
+		}
+
+		printInspectHuman(&buf, resp)
+		got := buf.String()
+		if strings.ContainsAny(got, "\x1b\x07\r") {
+			t.Fatalf("printInspectHuman output contains raw control bytes: %q", got)
+		}
+		for _, want := range []string{"/tmp/]0;pwnedevil[31m", "claude[31m", "work]0;pwned", "go]0;pwned", "base[31m", "corp[31m", "outbound[0m", "docker]0;pwned"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("printInspectHuman output missing %q:\n%s", want, got)
+			}
+		}
+	})
+
+	t.Run("session list strips escape sequences from metadata", func(t *testing.T) {
+		_, stateDir, repoDir := setupIsolatedSessionCtlEnv(t)
+		srv, ctrl, _ := startMockSessionServer(t, stateDir, repoDir, "", sessionctl.Panes{
+			TmuxPane: "%55" + oscTitle,
+		})
+		_ = ctrl
+
+		// Rewrite the session metadata file on disk with control sequences in
+		// ProjectRoot, Harness, Profile, and Panes, preserving socket/PID.
+		meta := srv.Meta()
+		meta.Harness = "claude" + sgrRed
+		meta.Profile = "work" + oscTitle
+		meta.ProjectRoot = "/tmp/proj" + oscTitle + sgrRed
+		meta.CWD = "/tmp/cwd" + oscTitle
+		meta.Panes.TmuxPane = "%55" + sgrRed
+		raw, err := json.Marshal(meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		metaPath := sessionctl.MetaPath(stateDir, meta.PID)
+		if err := os.WriteFile(metaPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		root := buildRootCmd(nil)
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetArgs([]string{"session", "list"})
+		if err := root.Execute(); err != nil {
+			t.Fatalf("session list failed: %v", err)
+		}
+		got := out.String()
+		if strings.ContainsAny(got, "\x1b\x07\r") {
+			t.Fatalf("session list output contains raw control bytes: %q", got)
+		}
+		for _, want := range []string{"claude[31m", "work]0;pwned", "/tmp/proj]0;pwned[31m", "%55[31m"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("session list output missing %q:\n%s", want, got)
+			}
+		}
+	})
+}

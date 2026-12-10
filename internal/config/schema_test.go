@@ -1799,3 +1799,44 @@ func TestResolveStatusline_EnabledOverride(t *testing.T) {
 		t.Error("expected project enabled=true to override global enabled=false")
 	}
 }
+
+func TestValidateMux_RejectsForbiddenCharacters(t *testing.T) {
+	t.Parallel()
+
+	badValues := []struct {
+		name string
+		val  string
+	}{
+		{"control_char", "ctrl+a\x00"},
+		{"del_char", "a\x7fb"},
+		{"newline", "a\nb"},
+		{"internal_space", "ctrl+a b"},
+		{"double_quote", `a"b`},
+		{"single_quote", `a'b`},
+		{"hash", "a#b"},
+		{"semicolon", "a;b"},
+	}
+
+	for _, tc := range badValues {
+		t.Run("prefix_"+tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				Mux: map[string]config.MuxIntegrationConfig{
+					"tmux": {Prefix: tc.val},
+				},
+			}
+			if err := cfg.ValidateMux(); err == nil {
+				t.Fatalf("expected ValidateMux error for prefix %q", tc.val)
+			}
+		})
+		t.Run("key_"+tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				Mux: map[string]config.MuxIntegrationConfig{
+					"tmux": {Prefix: "ctrl+a", Keys: config.KeyBindings{Menu: tc.val}},
+				},
+			}
+			if err := cfg.ValidateMux(); err == nil {
+				t.Fatalf("expected ValidateMux error for keys.menu %q", tc.val)
+			}
+		})
+	}
+}

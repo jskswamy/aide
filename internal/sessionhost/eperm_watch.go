@@ -2,13 +2,11 @@ package sessionhost
 
 import (
 	"fmt"
-	"path/filepath"
-	"regexp"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
+	"github.com/jskswamy/aide/internal/epermparse"
 	"github.com/jskswamy/aide/internal/homepath"
 )
 
@@ -23,16 +21,6 @@ type EPERMRecord struct {
 	Write bool
 	Line  string
 }
-
-var (
-	oscSeqRE     = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-	csiSeqRE     = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-	epermLineRE  = regexp.MustCompile(`(?i)\b(eperm|eacces|erofs)\b|operation not permitted|permission denied|read-only file system|access denied|sandbox:.*deny`)
-	quotedPathRE = regexp.MustCompile(`['"](~?/[^'"]+)['"]`)
-	verbPathRE   = regexp.MustCompile(`(?i)\b(?:open|write|stat|read|mkdir|unlink|chmod|access)\s+(~?/[^\s:'",;)]+)`)
-	colonPathRE  = regexp.MustCompile(`:\s*(~?/[^\s:'",;)]+)`)
-	spacePathRE  = regexp.MustCompile(`\s+(~?/[^\s:'",;)]+)`)
-)
 
 // epermWatcher incrementally scans PTY output chunks for sandbox permission
 // denial lines and deduplicates normalized denied paths within a generation.
@@ -98,24 +86,18 @@ func (w *epermWatcher) Feed(chunk []byte, homeDir string) (deniedPath string, wr
 }
 
 func (w *epermWatcher) inspectLineLocked(rawLine, homeDir string) (string, bool, bool) {
-	stripped := oscSeqRE.ReplaceAllString(rawLine, "")
-	stripped = csiSeqRE.ReplaceAllString(stripped, "")
-	line := strings.TrimSpace(stripped)
-	if line == "" || !epermLineRE.MatchString(line) {
+	line := epermparse.StripANSILine(rawLine)
+	if !epermparse.IsEPERMLine(line) {
 		return "", false, false
 	}
 
-	rawPath := extractEPERMPath(line)
+	rawPath := epermparse.ExtractEPERMPath(line)
 	if rawPath == "" {
 		return "", false, false
 	}
 
-	expanded := homepath.Expand(rawPath, homeDir)
-	if expanded == "" {
-		return "", false, false
-	}
-	cleanPath := filepath.Clean(expanded)
-	if cleanPath == "" || cleanPath == "/" {
+	cleanPath := epermparse.CleanValidPath(homepath.Expand(rawPath, homeDir))
+	if cleanPath == "" {
 		return "", false, false
 	}
 
@@ -123,7 +105,7 @@ func (w *epermWatcher) inspectLineLocked(rawLine, homeDir string) (string, bool,
 		return "", false, false
 	}
 	w.notified[cleanPath] = true
-	write := isWriteDeniedLine(line)
+	write := epermparse.IsWriteDeniedLine(line)
 	if len(w.records) < maxEPERMRecordsPerGen {
 		w.records = append(w.records, EPERMRecord{
 			Path:  cleanPath,
@@ -133,45 +115,6 @@ func (w *epermWatcher) inspectLineLocked(rawLine, homeDir string) (string, bool,
 	}
 	w.active.Store(true)
 	return cleanPath, write, true
-}
-
-func extractEPERMPath(line string) string {
-	for _, re := range []*regexp.Regexp{quotedPathRE, verbPathRE, colonPathRE, spacePathRE} {
-		if m := re.FindStringSubmatch(line); len(m) > 1 {
-			p := strings.TrimRight(m[1], ":,.'\")")
-			if isValidEPERMPath(p) {
-				return p
-			}
-		}
-	}
-	return ""
-}
-
-func isValidEPERMPath(p string) bool {
-	if len(p) <= 1 || strings.HasPrefix(p, "//") {
-		return false
-	}
-	return strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~/")
-}
-
-func isWriteDeniedLine(line string) bool {
-	low := strings.ToLower(line)
-	for _, kw := range []string{
-		"write ",
-		"read-only file system",
-		"erofs",
-		"mkdir",
-		"unlink",
-		"create",
-		"chmod",
-		"o_wronly",
-		"o_rdwr",
-	} {
-		if strings.Contains(low, kw) {
-			return true
-		}
-	}
-	return false
 }
 
 func (h *Host) hotkeyHintLabel() string {

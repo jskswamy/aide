@@ -35,6 +35,32 @@ func Path(homeDir, name string) string {
 	return legacy
 }
 
+// CacheRoot returns aide's base cache directory for homeDir ($XDG_CACHE_HOME
+// when XDG_CACHE_HOME is an absolute path, else ~/.cache).
+func CacheRoot(homeDir string) string {
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
+	}
+	if homeDir == "" {
+		if xdg := os.Getenv("XDG_CACHE_HOME"); filepath.IsAbs(xdg) {
+			return xdg
+		}
+		return ""
+	}
+	return homepath.XDG(os.Getenv("XDG_CACHE_HOME"), homeDir, ".cache")
+}
+
+// DiagnoseDir returns aide's diagnostic report directory
+// ($XDG_CACHE_HOME/aide/diagnose when XDG_CACHE_HOME is an absolute path, else
+// ~/.cache/aide/diagnose).
+func DiagnoseDir(homeDir string) string {
+	root := CacheRoot(homeDir)
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, appName, "diagnose")
+}
+
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return !errors.Is(err, os.ErrNotExist)

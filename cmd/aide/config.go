@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
+	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 )
 
@@ -180,7 +180,7 @@ func cmdDashboardDeps(profileHint string) dashboard.Deps {
 		RunDoctorFix: doctor.RunFixCommand,
 		LoadRecentDiagnose: func(_, _ string) *status.DiagnoseSummary {
 			home, _ := os.UserHomeDir()
-			return launcher.ScanRecentDiagnose(defaultDoctorCacheDir(home), time.Now())
+			return launcher.ScanRecentDiagnose(statedir.CacheRoot(home), time.Now())
 		},
 	}
 }
@@ -256,20 +256,18 @@ func configEditCmd() *cobra.Command {
 		Short:        "Open the config file in your editor",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if os.Getenv("AIDE_SANDBOX") == "on" {
+				return fmt.Errorf("cannot launch editor inside an aide sandbox (AIDE_SANDBOX=on); run 'aide config edit' in a separate terminal")
+			}
 			configPath := config.FilePath()
 			if _, err := os.Stat(configPath); os.IsNotExist(err) {
 				return fmt.Errorf("no config file found. Run `aide init` to create one")
 			}
 
-			editor := os.Getenv("EDITOR")
-			if editor == "" {
-				editor = os.Getenv("VISUAL")
+			editorCmd := tui.BuildEditorCommand(configPath, 0)
+			if editorCmd == nil {
+				return fmt.Errorf("cannot launch editor for %q", configPath)
 			}
-			if editor == "" {
-				editor = "vi"
-			}
-
-			editorCmd := exec.Command(editor, configPath)
 			editorCmd.Stdin = os.Stdin
 			editorCmd.Stdout = os.Stdout
 			editorCmd.Stderr = os.Stderr

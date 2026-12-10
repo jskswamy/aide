@@ -5,10 +5,10 @@ package launcher
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/jskswamy/aide/internal/diag"
+	"github.com/jskswamy/aide/internal/statedir"
 )
 
 // diagExecerFactory builds the runner. Tests override.
@@ -53,7 +53,7 @@ func (l *Launcher) runDiagnose(binary string, args, env []string, extraFiles []*
 	}
 
 	body := diag.Markdown(report)
-	w := &diag.Writer{CacheDir: diagCacheDir()}
+	w := &diag.Writer{CacheDir: statedir.DiagnoseDir("")}
 	path, werr := w.Write(body, l.stderr())
 
 	fmt.Fprint(l.stderr(), diag.Summary(report))
@@ -66,14 +66,6 @@ func (l *Launcher) runDiagnose(binary string, args, env []string, extraFiles []*
 		return &exitError{code: res.ExitCode}
 	}
 	return nil
-}
-
-func diagCacheDir() string {
-	if base := os.Getenv("XDG_CACHE_HOME"); base != "" {
-		return filepath.Join(base, "aide", "diagnose")
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".cache", "aide", "diagnose")
 }
 
 // buildDiagPreInput constructs the PreInput passed to diag.Pre. Pulls

@@ -1,6 +1,6 @@
 {
   "agent": "claude",
-  "agent_path": "$HOME/bin/claude",
+  "agent_path": "$HOME/bin/golden-claude",
   "agent_source": "profile",
   "auth_mode": "api",
   "auto_approve": false,

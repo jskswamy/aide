@@ -481,8 +481,9 @@ When no profile match rules apply and `default_profile` is unset, aide falls bac
 - **Multiple matches:** Most specific wins per the rules above.
 - **Multiple git remotes:** Check `origin` by default. Configurable via
   `match[].remote_name` if needed.
-- **`aide which`:** Shows what matched AND what else could have matched, so
-  users can debug profile resolution without guessing.
+- **`aide which`:** Shows the resolved profile, match reasoning, sandbox and
+  capability posture, and available harnesses and gateways, so users can verify
+  profile resolution without guessing.
 
 ## Config Layout
 
@@ -822,7 +823,7 @@ aide --profile work     # Override profile (deprecated alias: --context)
 aide --resolve          # Verbose: show resolution steps before launching
 aide -v                 # Print version, commit, and build timestamp and exit
 aide --clean-env        # Launch agent with clean environment (only aide-injected vars)
-aide which              # Show resolved profile, match reasoning, and alternatives
+aide which              # Show resolved profile, match reasoning, sandbox/capability posture, and available harnesses/gateways
 aide validate           # Validate config without launching
 aide init               # Create ~/.config/aide/config.yaml (add --ui for wizard)
 aide config             # Open 9-route interactive SPA settings dashboard (aide setup opens it on TTY)
@@ -902,8 +903,8 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
   passes a literal prefix key through to the child) or `preferences.tui_key`
   (default `Ctrl+]`). Switches to alternate screen (`\x1b[?1049h`),
   keeps draining child PTY output into `vt`, scans recent output for
-  `EPERM` denials (`Tab` quick-stage), displays 4 tabs (`Tools & Folders`,
-  `Agent & Provider`, `Usage`, `Sessions`) with canonical
+  `EPERM` denials (`Tab` quick-stage), displays 5 tabs (`Tools & Folders`,
+  `Agent & Provider`, `Usage`, `Sessions`, `Status & Health`) with canonical
   `capability.IsHighAccess(c, isCustom)` `[High Access]` risk badges,
   confirmation `Security Notice` warnings, explicit per-grant scope labels
   (`this session only`, `.aide.yaml`, `profile`), and an embedded
@@ -999,10 +1000,13 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
 cmd/
   aide/
     main.go               # Entry point, cobra root command (--resume, --no-session-host)
-    session.go            # aide session {list|inspect|stage|apply|discard}
+    session.go            # aide session {list|inspect|stage|apply|discard|open}
     restart.go            # aide restart + --restart confirmation helpers
     mux.go                # aide mux native multiplexer integrations
     config.go             # aide config (9-route interactive SPA + show/edit/migrate/schema)
+    status.go             # aide status & aide which (canonical status.Snapshot output)
+    doctor.go             # aide doctor (canonical EvaluateDoctor CLI/TUI & --fix)
+    statusline.go         # aide statusline (per-agent statusline renderer & --install/--remove)
     usage.go              # aide usage (standalone 4-view TUI, --refresh-cache worker, ccusage passthrough)
 internal/
   capability/
@@ -1032,6 +1036,9 @@ internal/
   launcher/
     launcher.go           # Full launch flow (sessionhost vs direct exec, sandbox, scrub)
     sandbox_resolve.go    # Capability + sandbox step shared by launch, which, status and doctor
+    status_snapshot.go    # Secret-free status.Snapshot builder (status, which, Launch HUD, modal)
+    doctor_eval.go        # Canonical EvaluateDoctor engine (doctor, config Health & Sync, modal)
+    launch_hud.go         # Inline pre-spawn Launch HUD runner before Generation 1
     sessionhost_prepare.go # Per-generation policy/env/ExtraFiles preparation for restarts
     dashboard_runner.go   # Bridges modal 'O' / HotkeyConfig to 9-route SPA dashboard
     modal_runner.go       # Quick Menu request wiring, disk config snapshot diffing, trust rollback
@@ -1056,11 +1063,15 @@ internal/
   session/                # SessionState (sessions/<uuid>.json), GC, --resume, ChangeSet
   sessionctl/             # ctl/<pid>/{meta.json,api.sock}, peer-PID ancestry, ui-bridge.key HMAC
   sessionhost/            # Pass-through PTY + shadow libghostty-vt supervisor
+  status/                 # Secret-free status.Snapshot types shared across CLI, HUD, and modal
   trust/
     trust.go              # Content-addressed trust store (canonical parent path)
   tui/                    # Shared BubbleTea v2 primitives, DirInput SuggestionSource, Theme
     modal/                # Mid-session Quick Menu (Ctrl+] / Ctrl+B m, 'O' for settings)
     dashboard/            # 9-route SPA settings & First-Run Setup dashboard (aide config)
+    statusview/           # Shared status summary & Posture & Live view renderer
+    doctorview/           # Shared Health & Doctor findings list & fix view
+    launchhud/            # Inline (AltScreen = false) pre-spawn Launch HUD model
     usageview/            # Shared 4-view usage dashboard & pure-Go chart renderers
     yubikey/              # Shared in-TUI YubiKey / age-plugin PIN & touch modal/runner
   ui/

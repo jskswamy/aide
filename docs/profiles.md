@@ -334,20 +334,16 @@ aide profile set-default personal
 
 ## Inspecting
 
-`aide which` prints the launch banner without starting the agent. It shows the matched profile, the reason for the match, the agent, the sandbox tier, and the gateway choices:
+`aide which` prints the compact status card without starting the agent. It shows the matched profile, the reason for the match, the agent, the provider summary, the sandbox tier, and active tools:
 
 ```
 $ aide which
-🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))
-   📁 path glob match: ~/work/*
-
-   🛡 sandbox: primary (Seatbelt), network outbound only, code-only
-Gateways (profile work)
-  claude    —    no gateways marked
-  codex     —    no gateways marked
-  omp       —    no gateways marked
-  opencode  —    no gateways marked
-  pi        —    no gateways marked
+aide · work (claude → /usr/local/bin/claude · ~/.claude-work)
+────────────────────────────────────────────────────────────────────────────
+Matched   path glob match: ~/work/*
+Provider  none configured
+Sandbox   primary (Seatbelt), network outbound only, 13 active guards
+Tools     none
 ```
 
-`aide which --resolve` adds resolved details, such as the secret keys and environment variable values (redacted).
+`aide which -v` (`--verbose`) or `aide which --resolve` prints the full static status report (`Status › work`), including gateway choices per harness, active/skipped guards, capabilities, and (with `--resolve`) resolved secret keys and redacted environment variable values.

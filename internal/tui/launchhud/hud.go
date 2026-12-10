@@ -11,7 +11,6 @@ import (
 	"math"
 	"os"
 	"os/signal"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,8 +36,6 @@ const (
 	escDisambiguateWait     = 25 * time.Millisecond
 )
 
-var sgrSeqRE = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-
 // Outcome describes how the Pre-Spawn Launch HUD exited.
 type Outcome int
 
@@ -58,6 +55,7 @@ type Request struct {
 	Cols            int
 	Rows            int
 	Timeout         time.Duration
+	EscWait         time.Duration
 	Input           io.Reader
 	InitialBuffered []byte
 	Output          io.Writer
@@ -120,6 +118,10 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
+	escWait := req.EscWait
+	if escWait <= 0 {
+		escWait = escDisambiguateWait
+	}
 	input := req.Input
 	if input == nil {
 		input = os.Stdin
@@ -153,7 +155,13 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{Outcome: OutcomeLaunch, Mode: mode}, err
 	}
-	defer func() { _ = cr.Close() }()
+	var closeCROnce sync.Once
+	closeCR := func() {
+		closeCROnce.Do(func() {
+			_ = cr.Close()
+		})
+	}
+	defer closeCR()
 
 	stopCh := make(chan struct{})
 	var stopOnce sync.Once
@@ -198,6 +206,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 				<-readerDone
 				return nil
 			}
+			closeCR()
 			select {
 			case <-readerDone:
 			case <-time.After(10 * time.Millisecond):
@@ -256,6 +265,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 				collected = append(collected, drainAvailableFileBytes(input)...)
 				return collected
 			case <-fallback.C:
+				closeCR()
 				closeStop()
 				select {
 				case <-readerDone:
@@ -334,8 +344,8 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			case b == escByte:
 				rest := buf[i:]
 				if isIncompleteEscapeSeq(rest) && !inputClosed {
-					escDeadline := time.Now().Add(escDisambiguateWait)
-					waitTimer := time.NewTimer(escDisambiguateWait)
+					escDeadline := time.Now().Add(escWait)
+					waitTimer := time.NewTimer(escWait)
 					for isIncompleteEscapeSeq(rest) && !inputClosed {
 						timedOut := false
 						select {
@@ -757,10 +767,8 @@ func renderHUDLines(
 	if len(out) > maxLines {
 		out = out[:maxLines]
 	}
-	if theme.NoColor {
-		for i := range out {
-			out[i] = sgrSeqRE.ReplaceAllString(out[i], "")
-		}
+	for i := range out {
+		out[i] = tui.StripANSIIfNoColor(theme, out[i])
 	}
 	return out, maxScroll
 }
@@ -844,7 +852,7 @@ func renderFooterLines(theme tui.Theme, mode config.ShowInfoMode, tuiKey byte, h
 }
 
 func stripANSIForWidth(s string) string {
-	clean := sgrSeqRE.ReplaceAllString(s, "")
+	clean := tui.StripANSI(s)
 	if !utf8.ValidString(clean) {
 		return strings.ToValidUTF8(clean, "")
 	}

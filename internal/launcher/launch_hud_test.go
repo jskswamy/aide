@@ -462,3 +462,48 @@ preferences:
 		}
 	})
 }
+
+func TestLauncher_LaunchHUD_DefaultOutboundNetworkMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	configDir := t.TempDir()
+	cwd := t.TempDir()
+	writeMinimalConfig(t, configDir, `
+agents:
+  claude:
+    binary: /usr/local/bin/claude
+profiles:
+  work:
+    agent: claude
+default_profile: work
+`)
+
+	var gotReq launchhud.Request
+	l := &Launcher{
+		Interactive: true,
+		ConfigDir:   configDir,
+		LaunchHUDRunner: func(_ context.Context, req launchhud.Request) (launchhud.Result, error) {
+			gotReq = req
+			return launchhud.Result{Outcome: launchhud.OutcomeLaunch, Mode: req.Mode}, nil
+		},
+		SessionHostRunner: func(cfg sessionhost.Config) error {
+			if cfg.Initial != nil {
+				_ = cfg.Initial.ApplyRes.Close()
+			}
+			return nil
+		},
+	}
+
+	if err := l.Launch(cwd, "", nil, false, false, nil, nil); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if gotReq.Snapshot == nil {
+		t.Fatal("expected non-nil Snapshot")
+	}
+	if gotReq.Snapshot.NetworkMode != "outbound" {
+		t.Fatalf("Snapshot.NetworkMode = %q, want %q (not display label)", gotReq.Snapshot.NetworkMode, "outbound")
+	}
+	if len(gotReq.Snapshot.ActiveGuards) == 0 {
+		t.Fatalf("expected ActiveGuards populated for default sandbox policy")
+	}
+}

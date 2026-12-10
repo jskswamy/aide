@@ -806,6 +806,21 @@ func TestMux_ResolveMuxKeyBindingsAndSubTablePrefix(t *testing.T) {
 	}); err == nil {
 		t.Error("expected error for unsupported mux.tmux.keys.harness")
 	}
+
+	for _, bad := range []string{"ctrl+a\n", "ctrl+a b", `a"b`, `a'b`, "a#b", "a;b", "a\x7fb"} {
+		if _, err := ResolveMuxKeyBindings(MuxTmux, &config.MuxIntegrationConfig{
+			Prefix: bad,
+			Keys:   config.KeyBindings{Menu: "m"},
+		}); err == nil {
+			t.Errorf("expected error for forbidden prefix %q", bad)
+		}
+		if _, err := ResolveMuxKeyBindings(MuxTmux, &config.MuxIntegrationConfig{
+			Prefix: "ctrl+a",
+			Keys:   config.KeyBindings{Menu: bad},
+		}); err == nil {
+			t.Errorf("expected error for forbidden key %q", bad)
+		}
+	}
 }
 
 func TestMux_RexKeyConflictDetection(t *testing.T) {

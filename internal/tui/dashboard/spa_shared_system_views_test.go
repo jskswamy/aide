@@ -14,6 +14,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/provision"
+	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/yubikey"
 	"github.com/jskswamy/aide/internal/usage"
@@ -1300,5 +1301,260 @@ func TestSPAPrefs_StatuslineEnabledToggleReconcilesClaudeSettings(t *testing.T) 
 	}
 	if !strings.Contains(string(restoredSettings), "my-custom-status") {
 		t.Fatalf("expected my-custom-status restored in ~/.claude/settings.json after disabling statusline:\n%s", string(restoredSettings))
+	}
+}
+
+func TestSPADashboard_UntrustedProjectOverrideGatedAndEmbeddedDisablesExecEditor(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	projDir := filepath.Join(home, "proj")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setupTwoProfileTestConfig(t, configDir, "preferences:\n  show_info: always\n  prefix: ctrl+a\n", "", "")
+
+	// Untrusted .aide.yaml attempts to hijack active profile and preferences.
+	untrustedYAML := filepath.Join(projDir, ".aide.yaml")
+	if err := os.WriteFile(untrustedYAML, []byte("profile: work\npreferences:\n  show_info: off\n  prefix: ctrl+x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ts := trust.NewStore(t.TempDir())
+	deps := testStubDeps()
+	deps.TrustStore = ts
+	deps.OpenEditor = nil // verify Embedded:true suppresses tea.ExecProcess fallback
+	deps.LoadDoctor = func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
+		return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, []doctor.Finding{
+			{
+				ID:         "project.parse-failed",
+				Profile:    "default",
+				Severity:   doctor.SeverityError,
+				Subject:    ".aide.yaml",
+				EditorFile: untrustedYAML,
+				EditorLine: 3,
+				Message:    "Broken project YAML",
+			},
+		}), nil
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          projDir,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		Embedded:     true,
+		InitialRoute: dashboard.RouteProfileOverview,
+		Deps:         deps,
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	if got := mustDashboardModel(t, cur).ActiveProfile(); got != "default" {
+		t.Fatalf("ActiveProfile = %q, want default (untrusted .aide.yaml profile: work must not apply)", got)
+	}
+
+	// Test launch ('t') must not auto-match via untrusted .aide.yaml.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 't', Text: "t"})
+	if strings.Contains(stripDashboardANSI(cur.View().Content), `auto-matches "work"`) {
+		t.Fatalf("untrusted .aide.yaml matched profile work in overview test launch:\n%s", stripDashboardANSI(cur.View().Content))
+	}
+
+	// Navigate to Health & Sync Doctor tab and press Enter on EditorFile finding.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ':', Text: ":"})
+	cur = typeAndPump(t, cur, "health")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	next, cmd := cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected info message cmd when Embedded:true blocks editor spawn")
+	}
+	msg := cmd()
+	cur, follow := next.Update(msg)
+	if follow != nil {
+		t.Fatalf("expected no ExecProcess follow-up cmd when Embedded:true, got %v", follow)
+	}
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "then press r to recheck") {
+		t.Fatalf("expected embedded editor guidance banner, got:\n%s", stripDashboardANSI(cur.View().Content))
+	}
+}
+
+func TestSPADashboard_DoctorReloadRepairsReadOnlyAndSyncsOverviewAndBadge(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+	// Corrupt config.yaml so the dashboard starts in [Read-Only] with loadErr != "".
+	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(":::broken_yaml\n\t["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu        sync.Mutex
+		loadCalls int
+	)
+	deps := testStubDeps()
+	deps.LoadDoctor = func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
+		mu.Lock()
+		loadCalls++
+		n := loadCalls
+		mu.Unlock()
+		if n == 1 {
+			return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, []doctor.Finding{
+				{
+					ID:       "provision.drifted",
+					Profile:  "default",
+					Severity: doctor.SeverityWarning,
+					Subject:  "claude",
+					Message:  "Initial broken issue",
+				},
+			}), nil
+		}
+		if n == 2 {
+			return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, []doctor.Finding{
+				{
+					ID:       "provision.drifted",
+					Profile:  "default",
+					Severity: doctor.SeverityWarning,
+					Subject:  "claude",
+					Message:  "Post-repair drift",
+				},
+			}), nil
+		}
+		return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, nil), nil
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: dashboard.RouteSystemHealth,
+		Deps:         deps,
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	initialPlain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(initialPlain, "[Read-Only]") {
+		t.Fatalf("expected [Read-Only] banner/pill on broken config:\n%s", initialPlain)
+	}
+
+	// Repair disk config.yaml (simulating $EDITOR completion), then press 'r' in doctorview to reload.
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'r', Text: "r"})
+
+	reloadedPlain := stripDashboardANSI(cur.View().Content)
+	if strings.Contains(reloadedPlain, "[Read-Only]") {
+		t.Fatalf("expected [Read-Only] cleared after repairing config and reloading doctorview:\n%s", reloadedPlain)
+	}
+	if !strings.Contains(reloadedPlain, "[✓ Saved w]") {
+		t.Fatalf("expected [✓ Saved w] after config reload cleared loadErr:\n%s", reloadedPlain)
+	}
+	if !strings.Contains(reloadedPlain, "!1") {
+		t.Fatalf("expected sidebar Health & Sync badge !1 from reloaded doctor.Report:\n%s", reloadedPlain)
+	}
+
+	// Reload once more with a clean report and verify sidebar badge clears to ✓ and Overview updates.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'r', Text: "r"})
+	cleanPlain := stripDashboardANSI(cur.View().Content)
+	if strings.Contains(cleanPlain, "!1") {
+		t.Fatalf("expected sidebar Health & Sync badge !1 cleared after clean doctor reload:\n%s", cleanPlain)
+	}
+
+	// Navigate to Overview and verify resolved drift issues are absent.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ':', Text: ":"})
+	cur = typeAndPump(t, cur, "overview")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	ovrPlain := stripDashboardANSI(cur.View().Content)
+	if strings.Contains(ovrPlain, "Post-repair drift") || strings.Contains(ovrPlain, "Initial broken issue") {
+		t.Fatalf("expected Overview to drop resolved drift issues after doctor reload:\n%s", ovrPlain)
+	}
+}
+
+func TestSPADashboard_DoctorReloadWhileDirtyPreservesEditsAndSyncsOverviewBadge(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+
+	var (
+		mu        sync.Mutex
+		loadCalls int
+	)
+	deps := testStubDeps()
+	deps.LoadDoctor = func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
+		mu.Lock()
+		loadCalls++
+		n := loadCalls
+		mu.Unlock()
+		if n == 1 {
+			return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, nil), nil
+		}
+		return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, []doctor.Finding{
+			{
+				ID:       "provision.drifted",
+				Profile:  "default",
+				Severity: doctor.SeverityWarning,
+				Subject:  "claude",
+				Message:  "Drifted after dirty edit",
+			},
+		}), nil
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: dashboard.RouteSystemHealth,
+		Deps:         deps,
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	// Make a staged edit in Health & Sync -> Preferences & Mux (keeps stage dirty).
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Sync
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Preferences & Mux
+	for range 12 {
+		if viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "Enable Native Statusline") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	}
+	if !viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "Enable Native Statusline") {
+		t.Fatalf("failed to navigate to Enable Native Statusline row:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeySpace})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "1 unsaved") {
+		t.Fatalf("expected 1 unsaved staged change after toggling statusline:\n%s", cur.View().Content)
+	}
+
+	// Switch back to Doctor tab and press 'r' while stage is dirty.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'r', Text: "r"})
+
+	afterReload := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(afterReload, "1 unsaved") {
+		t.Fatalf("expected staged edit to be preserved after dirty doctor reload:\n%s", afterReload)
+	}
+	if !strings.Contains(afterReload, "!1") {
+		t.Fatalf("expected sidebar Health & Sync badge !1 to update after dirty doctor reload:\n%s", afterReload)
+	}
+
+	// Navigate to Overview and verify the new doctor finding is reflected there too.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ':', Text: ":"})
+	cur = typeAndPump(t, cur, "overview")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	ovrPlain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(ovrPlain, "Drifted after dirty edit") {
+		t.Fatalf("expected Overview cachedIssues to reflect new doctor report while dirty:\n%s", ovrPlain)
 	}
 }

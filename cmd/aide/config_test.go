@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jskswamy/aide/internal/output"
@@ -96,5 +97,34 @@ func TestConfigShow_SplitLayout(t *testing.T) {
 		if !bytes.Contains(buf.Bytes(), []byte(want)) {
 			t.Errorf("show output missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestConfigEdit_RefusesInsideSandbox(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("AIDE_SANDBOX", "on")
+	t.Setenv("VISUAL", "true")
+	t.Setenv("EDITOR", "true")
+
+	cfgDir := filepath.Join(xdg, "aide")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := configCmd()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	cmd.SetArgs([]string{"edit"})
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected config edit to fail inside AIDE_SANDBOX=on")
+	}
+	if !strings.Contains(err.Error(), "AIDE_SANDBOX=on") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }

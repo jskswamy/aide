@@ -200,14 +200,14 @@
           ]
         },
         "info_style": {
-          "description": "Visual style of the startup info banner.",
+          "description": "Legacy/deprecated compatibility field; interactive launches use the inline Launch HUD (preferences.show_info) and static output uses statusview.",
           "anyOf": [
             { "enum": ["compact", "boxed", "clean"] },
             { "type": "string" }
           ]
         },
         "info_detail": {
-          "description": "Verbosity level of the startup info banner.",
+          "description": "Verbosity level of static non-session status output (normal renders compact summary; detailed renders full static report).",
           "anyOf": [
             { "enum": ["normal", "detailed"] },
             { "type": "string" }
@@ -219,7 +219,7 @@
         },
         "prompt_gateway": {
           "type": "boolean",
-          "description": "Prompt interactively to pick a gateway on launch."
+          "description": "Include the active gateway indicator segment in aide prompt shell output."
         },
         "prefix": {
           "type": "string",
@@ -315,7 +315,7 @@
           "description": "Ordered list of statusline modules to render.",
           "items": {
             "anyOf": [
-              { "enum": ["sandbox", "network", "caps", "trust", "context", "auto_approve", "agent", "gateway"] },
+              { "enum": ["sandbox", "network", "caps", "trust", "context", "auto_approve", "agent", "gateway", "issues"] },
               { "type": "string" }
             ]
           }

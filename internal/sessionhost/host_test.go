@@ -30,6 +30,7 @@ import (
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/tui"
 )
 
 type syncBuffer struct {
@@ -726,9 +727,25 @@ exit 0
 		defer cleanup()
 
 		<-tapSent
-		time.Sleep(80 * time.Millisecond)
+		waitCond := func(desc string, fn func() bool) {
+			t.Helper()
+			deadline := time.Now().Add(2 * time.Second)
+			for !fn() {
+				if time.Now().After(deadline) {
+					t.Fatalf("timed out waiting for %s", desc)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		waitCond("tap store update and initial outer frames", func() bool {
+			loaded, lerr := store.Load(st.AideSessionID)
+			return lerr == nil && loaded.HarnessSessionID == "child-id-99" &&
+				strings.Count(outBuf.String(), "\x1b]7577;") >= 2
+		})
 		sigCh <- syscall.SIGCONT
-		time.Sleep(80 * time.Millisecond)
+		waitCond("SIGCONT outer OSC 7577 frame", func() bool {
+			return strings.Count(outBuf.String(), "\x1b]7577;") >= 3
+		})
 		_, _ = ptmx.Write([]byte("DONE\n"))
 
 		if err := <-errCh; err != nil {
@@ -1169,8 +1186,6 @@ func TestHost_TUIKeyEsc_PassThroughAndModalCloseRace(t *testing.T) {
 		prevAltExit := strings.Count(outBuf.String(), "\x1b[?1049l")
 
 		_, _ = ptmx.Write([]byte{0x1b})
-		time.Sleep(40 * time.Millisecond)
-		_, _ = ptmx.Write([]byte{'x'})
 
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
@@ -1182,6 +1197,8 @@ func TestHost_TUIKeyEsc_PassThroughAndModalCloseRace(t *testing.T) {
 		if strings.Count(outBuf.String(), "\x1b[?1049h") <= prevAltEnter {
 			t.Fatalf("iter %d: 0x1b did not open modal; out=%q", iter, outBuf.String())
 		}
+
+		_, _ = ptmx.Write([]byte{'x'})
 
 		// Esc inside ModalOpen must NOT be swallowed; it must reach BubbleTea and close modal.
 		_, _ = ptmx.Write([]byte{0x1b})
@@ -1781,8 +1798,8 @@ func TestHost_RapidRestarts_GOMAXPROCS1_NoPrematureExit(t *testing.T) {
 func TestHost_DefaultModalModel_CtrlBracketEscCancelsConfirmAndCloses(t *testing.T) {
 	t.Parallel()
 
-	if matchesControlByte(tea.KeyPressMsg{Code: tea.KeyUp}, 0xff) {
-		t.Errorf("matchesControlByte must reject non-control keys and out-of-range bytes")
+	if tui.MatchesControlByte(tea.KeyPressMsg{Code: tea.KeyUp}, 0xff) {
+		t.Errorf("tui.MatchesControlByte must reject non-control keys and out-of-range bytes")
 	}
 
 	req := ModalRequest{
@@ -1859,8 +1876,8 @@ func TestMatchesControlByte(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := matchesControlByte(tc.km, tc.b); got != tc.want {
-				t.Errorf("matchesControlByte(%+v, 0x%02x) = %v, want %v", tc.km, tc.b, got, tc.want)
+			if got := tui.MatchesControlByte(tc.km, tc.b); got != tc.want {
+				t.Errorf("tui.MatchesControlByte(%+v, 0x%02x) = %v, want %v", tc.km, tc.b, got, tc.want)
 			}
 		})
 	}
@@ -3073,7 +3090,7 @@ func TestHost_InitialInput_Gen1DeliveredAndNotReplayedOnGen2(t *testing.T) {
 	makeSpec := func(logPath string, initialInput []byte) *GenerationSpec {
 		return &GenerationSpec{
 			Binary:       "/bin/sh",
-			Args:         []string{"/bin/sh", "-c", "printf 'READY\\n'; IFS= read -r line; printf 'GOT:%s\\n' \"$line\" > '" + logPath + "'; sleep 5"},
+			Args:         []string{"/bin/sh", "-c", "printf 'STARTED\\n' > '" + logPath + "'; printf 'READY\\n'; IFS= read -r line; printf 'GOT:%s\\n' \"$line\" >> '" + logPath + "'; sleep 5"},
 			Env:          []string{"PATH=" + os.Getenv("PATH"), "TERM=xterm-256color"},
 			State:        testSessionState(t),
 			InitialInput: initialInput,
@@ -3110,8 +3127,33 @@ func TestHost_InitialInput_Gen1DeliveredAndNotReplayedOnGen2(t *testing.T) {
 	if err := h.RequestRestart(context.Background(), &session.ChangeSet{Quiet: true}); err != nil {
 		t.Fatalf("RequestRestart: %v", err)
 	}
-	time.Sleep(150 * time.Millisecond)
-	if raw2, rerr := os.ReadFile(gen2Log); rerr == nil && strings.Contains(string(raw2), "GOT:") {
+	deadline = time.Now().Add(3 * time.Second)
+	gen2Started := false
+	for time.Now().Before(deadline) {
+		raw2, rerr := os.ReadFile(gen2Log)
+		if rerr == nil && strings.Contains(string(raw2), "STARTED") && HostState(h.state.Load()) == StatePassThrough {
+			gen2Started = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !gen2Started {
+		raw2, _ := os.ReadFile(gen2Log)
+		t.Fatalf("Gen 2 did not enter StatePassThrough with STARTED log: raw=%q state=%v", string(raw2), HostState(h.state.Load()))
+	}
+	_, _ = ptmx.Write([]byte("probe2\n"))
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw2, rerr := os.ReadFile(gen2Log); rerr == nil && strings.Contains(string(raw2), "GOT:probe2") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	raw2, rerr := os.ReadFile(gen2Log)
+	if rerr != nil || !strings.Contains(string(raw2), "GOT:probe2") {
+		t.Fatalf("Gen 2 did not receive probe2: raw=%q err=%v", string(raw2), rerr)
+	}
+	if strings.Contains(string(raw2), "GOT:hello") {
 		t.Fatalf("Gen 2 replayed InitialInput unexpectedly: %q", string(raw2))
 	}
 

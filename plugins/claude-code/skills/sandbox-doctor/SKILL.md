@@ -27,7 +27,7 @@ You are the aide sandbox diagnostic assistant. You may have been invoked proacti
 ## Diagnostic Flow
 
 1. **Gather sandbox state:**
-   - Run `aide which 2>&1` (or `aide status --no-ui 2>&1`) - identify current profile, posture alerts, and full sandbox/env breakdown (inside the sandbox `aide status` and `aide doctor` automatically emit static output; interactive `--ui` requires a separate terminal)
+   - Run `aide which 2>&1` (or `aide status --no-ui 2>&1`) - identify current profile, posture alerts, and full sandbox/env breakdown (inside `AIDE_SANDBOX=on`, `aide status` and `aide doctor` default to static output; `aide doctor --ui` opens a read-only TUI with fixes disabled, while changes and fixes require a separate host terminal)
    - Run `aide doctor --no-ui 2>&1` (or `aide doctor --format json 2>/dev/null`) - diagnose config, trust, and sandbox issues
    - Run `aide sandbox show 2>&1` - current policy
    - Run `aide sandbox test 2>&1` - generate the full sandbox profile

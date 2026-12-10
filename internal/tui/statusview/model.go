@@ -92,7 +92,7 @@ type Model struct {
 // New constructs a statusview Model.
 func New(cfg Config) Model {
 	tui.EnsureZoneManager()
-	cfg.Theme = resolveTheme(cfg.Theme)
+	cfg.Theme = tui.ResolveViewTheme(cfg.Theme)
 	snap := cfg.Snapshot
 	if snap == nil {
 		snap = &status.Snapshot{}
@@ -435,7 +435,7 @@ func (m Model) layoutDims(width, height int) (maxW, maxH int, top, footerLines [
 			top = append(top, strings.Split(b, "\n")...)
 		}
 	}
-	footerLines = wrapHintsForWidth(m.theme, m.footerHints(maxW), maxW)
+	footerLines = tui.WrapHintsForWidth(m.theme, m.footerHints(maxW), maxW)
 	availH = max(maxH-len(top)-len(footerLines), 2)
 	return maxW, maxH, top, footerLines, availH
 }
@@ -445,7 +445,7 @@ func (m *Model) syncScroll() {
 	switch {
 	case maxW >= 96:
 		leftW := max(min(maxW*44/100, maxW-28), 24)
-		_, off, _, _ := sliceBlocksForCursor(m.renderListBlocks(leftW), m.listScroll, availH, true)
+		_, off, _, _ := tui.SliceBlocksForCursor(m.renderListBlocks(leftW), m.listScroll, availH, true)
 		m.listScroll = off
 	case maxW >= 64:
 		detailH := min(max(availH/2, 4), 7)
@@ -453,11 +453,11 @@ func (m *Model) syncScroll() {
 			detailH = max(availH-3, 2)
 		}
 		listH := max(availH-detailH-1, 2)
-		_, off, _, _ := sliceBlocksForCursor(m.renderListBlocks(maxW), m.listScroll, listH, true)
+		_, off, _, _ := tui.SliceBlocksForCursor(m.renderListBlocks(maxW), m.listScroll, listH, true)
 		m.listScroll = off
 	default:
 		allBlocks := m.compactBlocks(maxW)
-		_, off, _, _ := sliceBlocksForCursor(allBlocks, m.listScroll, availH, !m.manualScroll)
+		_, off, _, _ := tui.SliceBlocksForCursor(allBlocks, m.listScroll, availH, !m.manualScroll)
 		m.listScroll = off
 	}
 }
@@ -479,18 +479,18 @@ func (m *Model) scrollBodyBy(delta int) {
 		m.detailScroll = min(max(m.detailScroll+delta, 0), max(total-detailH, 0))
 	default:
 		allBlocks := m.compactBlocks(maxW)
-		_, _, total, _ := sliceBlocksForCursor(allBlocks, m.listScroll, availH, false)
+		_, _, total, _ := tui.SliceBlocksForCursor(allBlocks, m.listScroll, availH, false)
 		m.listScroll = min(max(m.listScroll+delta, 0), max(total-availH, 0))
 		m.manualScroll = true
 	}
 }
 
-func (m Model) compactBlocks(maxW int) []listBlock {
+func (m Model) compactBlocks(maxW int) []tui.ListBlock {
 	allBlocks := m.renderListBlocks(maxW)
 	detLines := m.renderDetailLines(maxW)
 	if len(detLines) > 0 {
-		allBlocks = append(allBlocks, listBlock{lines: []string{tui.RenderDivider(m.theme, maxW)}})
-		allBlocks = append(allBlocks, listBlock{lines: detLines})
+		allBlocks = append(allBlocks, tui.ListBlock{Lines: []string{tui.RenderDivider(m.theme, maxW)}})
+		allBlocks = append(allBlocks, tui.ListBlock{Lines: detLines})
 	}
 	return allBlocks
 }
@@ -520,7 +520,7 @@ func (m Model) View(width, height int) string {
 		leftW := max(min(maxW*44/100, maxW-28), 24)
 		rightW := max(maxW-leftW-3, 1)
 		leftBlocks := m.renderListBlocks(leftW)
-		leftLines, _, _, _ := sliceBlocksForCursor(leftBlocks, m.listScroll, availH, true)
+		leftLines, _, _, _ := tui.SliceBlocksForCursor(leftBlocks, m.listScroll, availH, true)
 		rightAll := m.renderDetailLines(rightW)
 		rTotal := len(rightAll)
 		rOff := min(max(m.detailScroll, 0), max(rTotal-availH, 0))
@@ -535,7 +535,7 @@ func (m Model) View(width, height int) string {
 		}
 		listH := max(availH-detailH-1, 2)
 		listBlocks := m.renderListBlocks(maxW)
-		listLines, lOff, lTotal, _ := sliceBlocksForCursor(listBlocks, m.listScroll, listH, true)
+		listLines, lOff, lTotal, _ := tui.SliceBlocksForCursor(listBlocks, m.listScroll, listH, true)
 		for len(listLines) < listH {
 			listLines = append(listLines, "")
 		}
@@ -553,7 +553,7 @@ func (m Model) View(width, height int) string {
 
 	default:
 		allBlocks := m.compactBlocks(maxW)
-		visLines, off, total, _ := sliceBlocksForCursor(allBlocks, m.listScroll, availH, !m.manualScroll)
+		visLines, off, total, _ := tui.SliceBlocksForCursor(allBlocks, m.listScroll, availH, !m.manualScroll)
 		scrollBadge = tui.FormatScrollBadge(off, availH, total)
 		for len(visLines) < availH {
 			visLines = append(visLines, "")
@@ -631,29 +631,23 @@ func (m Model) renderDetailLines(maxW int) []string {
 	return out
 }
 
-type listBlock struct {
-	lines    []string
-	zoneID   string
-	selected bool
-}
-
-func (m Model) renderListBlocks(maxW int) []listBlock {
-	var blocks []listBlock
+func (m Model) renderListBlocks(maxW int) []tui.ListBlock {
+	var blocks []tui.ListBlock
 	if m.list.IsFiltering() {
 		flCopy := m.list
 		flCopy.SetSize(maxW, 4)
 		firstLine := strings.Split(flCopy.View(), "\n")[0]
-		blocks = append(blocks, listBlock{lines: []string{tui.Truncate(firstLine, maxW)}})
+		blocks = append(blocks, tui.ListBlock{Lines: []string{tui.Truncate(firstLine, maxW)}})
 	} else if q := m.list.FilterValue(); q != "" {
 		for _, wl := range tui.WrapPathOrText("filter: "+q+" (Esc clear)", maxW, maxW) {
-			blocks = append(blocks, listBlock{lines: []string{m.theme.Muted.Render(wl)}})
+			blocks = append(blocks, tui.ListBlock{Lines: []string{m.theme.Muted.Render(wl)}})
 		}
 	}
 
 	items := m.list.FilteredItems()
 	if len(items) == 0 {
 		for _, wl := range tui.WrapPathOrText(m.list.EmptyText, maxW, maxW) {
-			blocks = append(blocks, listBlock{lines: []string{m.theme.Muted.Render(wl)}})
+			blocks = append(blocks, tui.ListBlock{Lines: []string{m.theme.Muted.Render(wl)}})
 		}
 		return blocks
 	}
@@ -672,179 +666,19 @@ func (m Model) renderListBlocks(maxW int) []listBlock {
 	cur := m.list.Cursor()
 	for i, it := range items {
 		isCur := i == cur && !it.NonSelectable
-		lines := renderAlignedItemRow(m.theme, it.Title, it.Badge, isCur, padW, maxW)
+		bStyle := tui.BadgeStyle(m.theme, it.Badge, false)
+		lines := tui.RenderAlignedRow(m.theme, it.Title, it.Badge, bStyle, isCur, padW, maxW)
 		zID := ""
 		if m.zonePrefix != "" {
 			zID = m.zonePrefix + "item-" + strconv.Itoa(i)
 		}
-		blocks = append(blocks, listBlock{
-			lines:    lines,
-			zoneID:   zID,
-			selected: isCur,
+		blocks = append(blocks, tui.ListBlock{
+			Lines:    lines,
+			ZoneID:   zID,
+			Selected: isCur,
 		})
 	}
 	return blocks
-}
-
-func renderAlignedItemRow(theme tui.Theme, title, rawBadge string, isCur bool, padW, maxW int) []string {
-	cleanTitle := tui.SanitizeText(title)
-	leadPlain := "  "
-	leadStyled := "  "
-	titleStyle := theme.Title
-	if isCur {
-		leadPlain = tui.CursorGlyph
-		if theme.NoColor {
-			leadStyled = tui.CursorGlyph
-		} else {
-			leadStyled = theme.Cursor.Render(tui.CursorGlyph)
-		}
-		titleStyle = theme.Cursor
-	}
-	badgePlain := ""
-	badgeStyled := ""
-	if rawBadge != "" {
-		badgePlain = "[" + tui.SanitizeText(rawBadge) + "]"
-		if theme.NoColor {
-			badgeStyled = badgePlain
-		} else {
-			badgeStyled = tui.BadgeStyle(theme, rawBadge, false).Render(badgePlain)
-		}
-	}
-
-	leadW := lipgloss.Width(leadPlain)
-	titleW := lipgloss.Width(cleanTitle)
-	badgeW := lipgloss.Width(badgePlain)
-
-	if padW > 0 && badgeStyled != "" && titleW <= padW && leadW+padW+2+badgeW <= maxW {
-		gap := padW - titleW + 2
-		return []string{leadStyled + titleStyle.Render(cleanTitle) + strings.Repeat(" ", gap) + badgeStyled}
-	}
-	oneLineW := leadW + titleW
-	if badgeW > 0 {
-		oneLineW += 2 + badgeW
-	}
-	if oneLineW <= maxW {
-		line := leadStyled + titleStyle.Render(cleanTitle)
-		if badgeStyled != "" {
-			line += "  " + badgeStyled
-		}
-		return []string{line}
-	}
-
-	firstW := max(maxW-leadW, 4)
-	contIndent := strings.Repeat(" ", leadW)
-	wrapped := tui.WrapPathOrText(cleanTitle, firstW, firstW)
-	if len(wrapped) == 0 {
-		wrapped = []string{""}
-	}
-	out := make([]string, 0, len(wrapped)+1)
-	for idx, wl := range wrapped {
-		if idx == 0 {
-			out = append(out, leadStyled+titleStyle.Render(wl))
-		} else {
-			out = append(out, contIndent+titleStyle.Render(wl))
-		}
-	}
-	if badgeStyled != "" {
-		lastW := lipgloss.Width(out[len(out)-1])
-		if lastW+2+badgeW <= maxW {
-			out[len(out)-1] += "  " + badgeStyled
-		} else {
-			for _, wb := range tui.WrapPathOrText(badgePlain, firstW, firstW) {
-				if theme.NoColor {
-					out = append(out, contIndent+wb)
-				} else {
-					out = append(out, contIndent+tui.BadgeStyle(theme, rawBadge, false).Render(wb))
-				}
-			}
-		}
-	}
-	return out
-}
-
-func sliceBlocksForCursor(blocks []listBlock, curOff, visH int, followCursor bool) (lines []string, off, total int, hasSel bool) {
-	visH = max(visH, 1)
-	selStart, selEnd := 0, 0
-	for _, b := range blocks {
-		start := total
-		total += len(b.lines)
-		if b.selected && !hasSel {
-			selStart = start
-			selEnd = total
-			hasSel = true
-		}
-	}
-	maxOff := max(total-visH, 0)
-	off = min(max(curOff, 0), maxOff)
-	if followCursor && hasSel {
-		if selStart < off {
-			off = selStart
-		}
-		if selEnd-selStart > visH {
-			off = selStart
-		} else if selEnd > off+visH {
-			off = selEnd - visH
-		}
-		off = min(max(off, 0), maxOff)
-	}
-	end := off + visH
-	pos := 0
-	for _, b := range blocks {
-		bStart := pos
-		bEnd := pos + len(b.lines)
-		pos = bEnd
-		if bEnd <= off || bStart >= end {
-			continue
-		}
-		from := max(off-bStart, 0)
-		to := min(end-bStart, len(b.lines))
-		sl := b.lines[from:to]
-		if zone.DefaultManager != nil && b.zoneID != "" && len(sl) > 0 {
-			joined := zone.Mark(b.zoneID, strings.Join(sl, "\n"))
-			sl = strings.Split(joined, "\n")
-		}
-		lines = append(lines, sl...)
-	}
-	return lines, off, total, hasSel
-}
-
-func wrapHintsForWidth(theme tui.Theme, raw string, maxW int) []string {
-	if raw == "" {
-		return nil
-	}
-	w := max(maxW, 1)
-	// Leave room on the final hint line at >=64 cols so AttachScrollBadge stays 1 line.
-	lastLineBudget := w
-	if w >= 64 {
-		lastLineBudget = max(w-14, 24)
-	}
-	tokens := strings.Split(raw, "  ")
-	var rawLines []string
-	cur := ""
-	for _, tok := range tokens {
-		tok = strings.TrimSpace(tok)
-		if tok == "" {
-			continue
-		}
-		if cur == "" {
-			cur = tok
-			continue
-		}
-		if lipgloss.Width(cur)+2+lipgloss.Width(tok) <= lastLineBudget {
-			cur += "  " + tok
-			continue
-		}
-		rawLines = append(rawLines, cur)
-		cur = tok
-	}
-	if cur != "" {
-		rawLines = append(rawLines, cur)
-	}
-	out := make([]string, 0, len(rawLines))
-	for _, rl := range rawLines {
-		out = append(out, tui.RenderKeyHints(theme, rl, w))
-	}
-	return out
 }
 
 // Run launches standalone `aide status` as a full-screen alt-screen BubbleTea program.
@@ -861,7 +695,7 @@ func Run(ctx context.Context, cfg RunConfig) error {
 		out = os.Stdout
 	}
 	tui.EnsureZoneManager()
-	cfg.Config.Theme = resolveTheme(cfg.Config.Theme)
+	cfg.Config.Theme = tui.ResolveViewTheme(cfg.Config.Theme)
 	prof := tui.EnvColorProfile()
 	if cfg.Config.Theme.NoColor {
 		prof = colorprofile.Ascii

@@ -636,7 +636,7 @@ func (wl wrappedList) renderItemLines(filteredIdx int, it tui.ListItem, maxW, ti
 		checkStyled = checkPlain
 	}
 
-	itemPrefixPlain := it.Prefix
+	itemPrefixPlain := tui.SanitizeText(it.Prefix)
 	itemPrefixStyled := itemPrefixPlain
 	if !wl.theme.NoColor && itemPrefixPlain != "" {
 		itemPrefixStyled = wl.theme.Muted.Render(itemPrefixPlain)
@@ -652,9 +652,12 @@ func (wl wrappedList) renderItemLines(filteredIdx int, it tui.ListItem, maxW, ti
 	availW := max(maxW-leadW, 8)
 	titleStyle := wl.titleStyle(isCursor, it.Locked, it.NonSelectable)
 
+	titleText := tui.SanitizeText(it.Title)
+	badgeText := tui.SanitizeText(it.Badge)
+
 	badgePlain := ""
-	if it.Badge != "" {
-		badgePlain = "[" + it.Badge + "]"
+	if badgeText != "" {
+		badgePlain = "[" + badgeText + "]"
 	}
 	badgeW := lipgloss.Width(badgePlain)
 
@@ -696,22 +699,22 @@ func (wl wrappedList) renderItemLines(filteredIdx int, it tui.ListItem, maxW, ti
 	}
 
 	// Fast single-line layout when title + padding + badge fit cleanly within maxW.
-	titleW := lipgloss.Width(it.Title)
+	titleW := lipgloss.Width(titleText)
 	if badgePlain == "" && titleW <= availW {
-		row := wl.styleLine(isCursor, it, cursorStyled, cursorPlain, checkStyled, checkPlain, itemPrefixStyled, itemPrefixPlain, titleStyle, it.Title, "", "")
+		row := wl.styleLine(isCursor, it, cursorStyled, cursorPlain, checkStyled, checkPlain, itemPrefixStyled, itemPrefixPlain, titleStyle, titleText, "", "")
 		return appendInlineAndWrappedDesc(row, leadW+titleW)
 	}
 
 	if badgePlain != "" && titleW+wl.minBadgeGap()+badgeW <= availW {
-		padW := wl.computeBadgePad(it.Title, itemPrefixPlain, titlePadW, leadW, badgeW, maxW)
+		padW := wl.computeBadgePad(titleText, itemPrefixPlain, titlePadW, leadW, badgeW, maxW)
 		pad := strings.Repeat(" ", padW)
-		badgeStyled := wl.renderBadge(it.Badge, it.Locked, isCursor)
-		row := wl.styleLine(isCursor, it, cursorStyled, cursorPlain, checkStyled, checkPlain, itemPrefixStyled, itemPrefixPlain, titleStyle, it.Title, pad, badgeStyled)
+		badgeStyled := wl.renderBadge(badgeText, it.Locked, isCursor)
+		row := wl.styleLine(isCursor, it, cursorStyled, cursorPlain, checkStyled, checkPlain, itemPrefixStyled, itemPrefixPlain, titleStyle, titleText, pad, badgeStyled)
 		return appendInlineAndWrappedDesc(row, leadW+titleW+padW+badgeW)
 	}
 
 	// Multi-line wrapped title (and badge) without ellipsis truncation.
-	wrappedTitle := wrapStringClean(it.Title, availW)
+	wrappedTitle := wrapStringClean(titleText, availW)
 	if len(wrappedTitle) == 0 {
 		wrappedTitle = []string{""}
 	}
@@ -725,7 +728,7 @@ func (wl wrappedList) renderItemLines(filteredIdx int, it tui.ListItem, maxW, ti
 			if isLast && badgePlain != "" && lipgloss.Width(seg)+wl.minBadgeGap()+badgeW <= availW {
 				padW := wl.computeBadgePad(seg, itemPrefixPlain, titlePadW, leadW, badgeW, maxW)
 				pad := strings.Repeat(" ", padW)
-				badgeStyled := wl.renderBadge(it.Badge, it.Locked, isCursor)
+				badgeStyled := wl.renderBadge(badgeText, it.Locked, isCursor)
 				lines = append(lines, wl.styleLine(isCursor, it, cursorStyled, cursorPlain, checkStyled, checkPlain, itemPrefixStyled, itemPrefixPlain, titleStyle, seg, pad, badgeStyled))
 				lastRowPlainW = leadW + lipgloss.Width(seg) + padW + badgeW
 				badgePlain = ""
@@ -749,7 +752,7 @@ func (wl wrappedList) renderItemLines(filteredIdx int, it tui.ListItem, maxW, ti
 				}
 			}
 			pad := strings.Repeat(" ", padW)
-			badgeStyled := wl.renderBadge(it.Badge, it.Locked, isCursor)
+			badgeStyled := wl.renderBadge(badgeText, it.Locked, isCursor)
 			lines = append(lines, wl.styleContLine(isCursor, it, contStyled, contPlain, titleStyle, seg, pad, badgeStyled))
 			lastRowPlainW = lipgloss.Width(contPlain) + lipgloss.Width(seg) + padW + badgeW
 			badgePlain = ""
@@ -764,11 +767,11 @@ func (wl wrappedList) renderItemLines(filteredIdx int, it tui.ListItem, maxW, ti
 		badgeIndent := contPlain + "  "
 		badgeIndentStyled := contStyled + "  "
 		if lipgloss.Width(badgeIndent)+badgeW <= maxW {
-			lines = append(lines, badgeIndentStyled+wl.renderBadge(it.Badge, it.Locked, isCursor))
+			lines = append(lines, badgeIndentStyled+wl.renderBadge(badgeText, it.Locked, isCursor))
 			lastRowPlainW = lipgloss.Width(badgeIndent) + badgeW
 			badgePlacedInline = true
 		} else {
-			lines = append(lines, wl.renderWrappedBadgeLines(it.Badge, it.Locked, isCursor, badgeIndentStyled, badgeIndent, maxW)...)
+			lines = append(lines, wl.renderWrappedBadgeLines(badgeText, it.Locked, isCursor, badgeIndentStyled, badgeIndent, maxW)...)
 			lastRowPlainW = maxW
 		}
 	}
@@ -976,9 +979,9 @@ func (wl wrappedList) computePadWidths(maxW int) (titlePadW, checkPadW int) {
 		hasNonCheckable := false
 		for _, idx := range wl.filtered {
 			it := wl.items[idx]
-			if it.Badge != "" {
+			if badgeText := tui.SanitizeText(it.Badge); badgeText != "" {
 				hasBadge = true
-				if bw := lipgloss.Width("[" + it.Badge + "]"); bw > maxBadgeW {
+				if bw := lipgloss.Width("[" + badgeText + "]"); bw > maxBadgeW {
 					maxBadgeW = bw
 				}
 			}
@@ -987,7 +990,7 @@ func (wl wrappedList) computePadWidths(maxW int) (titlePadW, checkPadW int) {
 			} else {
 				hasNonCheckable = true
 			}
-			if lw := lipgloss.Width(it.Prefix) + lipgloss.Width(it.Title); lw > maxLabelW && lw <= maxW/2 {
+			if lw := lipgloss.Width(tui.SanitizeText(it.Prefix)) + lipgloss.Width(tui.SanitizeText(it.Title)); lw > maxLabelW && lw <= maxW/2 {
 				maxLabelW = lw
 			}
 		}
@@ -1010,13 +1013,14 @@ func (wl wrappedList) computePadWidths(maxW int) (titlePadW, checkPadW int) {
 	hasCheckable := false
 	hasNonCheckable := false
 	for _, it := range wl.items {
-		if it.Badge == "" {
+		badgeText := tui.SanitizeText(it.Badge)
+		if badgeText == "" {
 			continue
 		}
-		if bw := lipgloss.Width(" [" + it.Badge + "]"); bw > maxBadgeW {
+		if bw := lipgloss.Width(" [" + badgeText + "]"); bw > maxBadgeW {
 			maxBadgeW = bw
 		}
-		if lw := lipgloss.Width(it.Prefix) + lipgloss.Width(it.Title); lw > maxLabelW {
+		if lw := lipgloss.Width(tui.SanitizeText(it.Prefix)) + lipgloss.Width(tui.SanitizeText(it.Title)); lw > maxLabelW {
 			maxLabelW = lw
 		}
 		if it.Checkable {

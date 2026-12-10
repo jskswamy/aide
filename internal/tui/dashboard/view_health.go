@@ -21,6 +21,7 @@ import (
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/status"
+	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/doctorview"
 	"github.com/jskswamy/aide/internal/tui/yubikey"
@@ -74,22 +75,44 @@ type healthModel struct {
 	height        int
 }
 
-func newHealthModel(state *dashboardState, deps Deps, theme tui.Theme) healthModel {
+type editorDisabledMsg struct {
+	file string
+	line int
+}
+
+type doctorReloadedMsg struct {
+	report doctor.Report
+}
+
+func newHealthModel(state *dashboardState, deps Deps, theme tui.Theme, embedded bool) healthModel {
 	tui.EnsureZoneManager()
+	ts := deps.TrustStore
 	if deps.LoadProvisionPlanWithUI == nil {
-		deps.LoadProvisionPlanWithUI = defaultLoadProvisionPlanWithUI
+		deps.LoadProvisionPlanWithUI = func(ctx context.Context, cwd, configDir, homeDir, profile string, forceSecrets bool, ui *plugin.ClientUI) (ProvisionSnapshot, error) {
+			return defaultLoadProvisionPlanWithUITrust(ctx, cwd, configDir, homeDir, profile, forceSecrets, ui, ts)
+		}
 	}
 	if deps.ApplyProvision == nil {
 		deps.ApplyProvision = defaultApplyProvision
 	}
 	if deps.LoadDoctor == nil {
-		deps.LoadDoctor = defaultLoadDoctor
+		deps.LoadDoctor = func(ctx context.Context, cwd, configDir, homeDir string) (doctor.Report, error) {
+			return defaultLoadDoctorWithTrust(ctx, cwd, configDir, homeDir, ts)
+		}
 	}
 	if deps.RunDoctorFix == nil {
 		deps.RunDoctorFix = defaultRunDoctorFix
 	}
 	if deps.OpenEditor == nil {
-		deps.OpenEditor = defaultOpenDoctorEditor
+		if embedded {
+			deps.OpenEditor = func(file string, line int) tea.Cmd {
+				return func() tea.Msg {
+					return editorDisabledMsg{file: file, line: line}
+				}
+			}
+		} else {
+			deps.OpenEditor = tui.OpenEditorCmd
+		}
 	}
 
 	dv := tui.NewDiffView(theme, nil)
@@ -102,6 +125,7 @@ func newHealthModel(state *dashboardState, deps Deps, theme tui.Theme) healthMod
 	docView := doctorview.New(doctorview.Config{
 		Mode:       doctorview.ModeEmbeddedDashboard,
 		Theme:      theme,
+		ZonePrefix: "hlth-",
 		HideHeader: true,
 		CanRunDiskFix: func() error {
 			if state != nil && state.stage != nil && state.stage.Dirty() {
@@ -137,6 +161,11 @@ func newHealthModel(state *dashboardState, deps Deps, theme tui.Theme) healthMod
 					report:  rep,
 					hasRep:  hasRep,
 				}
+			}
+		},
+		OnReload: func(rep doctor.Report) tea.Cmd {
+			return func() tea.Msg {
+				return doctorReloadedMsg{report: rep}
 			}
 		},
 	})
@@ -604,6 +633,15 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 		m.infoMsg = fmt.Sprintf("Sync applied to %s: %d performed, %d skipped", activeProfile, msg.res.Performed, msg.res.Skipped)
 		return m, m.loadPlanCmd(activeProfile)
 
+	case editorDisabledMsg:
+		loc := tui.SanitizeText(msg.file)
+		if msg.line > 0 {
+			loc = fmt.Sprintf("%s:%d", loc, msg.line)
+		}
+		m.errMsg = ""
+		m.infoMsg = fmt.Sprintf("Edit %s outside the active session, then press r to recheck", loc)
+		return m, nil
+
 	case doctorLoadedMsg:
 		m.docLoaded = true
 		m.docLoading = false
@@ -631,6 +669,14 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 		if msg.hasRep {
 			m.report = msg.report
 		}
+		return m, nil
+
+	case doctorReloadedMsg:
+		m.docLoaded = true
+		m.docLoading = false
+		m.docView.SetLoading(false)
+		m.errMsg = ""
+		m.report = msg.report
 		return m, nil
 	}
 
@@ -1148,11 +1194,16 @@ func (m healthModel) renderPinnedConfirm(topLines []string, maxW, maxH int) []st
 	return topLines
 }
 
-func defaultLoadProvisionPlanWithUI(_ context.Context, cwd, configDir, homeDir, profile string, forceSecrets bool, ui *plugin.ClientUI) (ProvisionSnapshot, error) {
+func defaultLoadProvisionPlanWithUI(ctx context.Context, cwd, configDir, homeDir, profile string, forceSecrets bool, ui *plugin.ClientUI) (ProvisionSnapshot, error) {
+	return defaultLoadProvisionPlanWithUITrust(ctx, cwd, configDir, homeDir, profile, forceSecrets, ui, nil)
+}
+
+func defaultLoadProvisionPlanWithUITrust(_ context.Context, cwd, configDir, homeDir, profile string, forceSecrets bool, ui *plugin.ClientUI, trustStore *trust.Store) (ProvisionSnapshot, error) {
 	cfg, err := config.Load(configDir, cwd)
 	if err != nil {
 		return ProvisionSnapshot{}, err
 	}
+	cfg.GateProjectOverride(trustStore)
 	if profile == "" {
 		if rc, rerr := aidectx.Resolve(cfg, cwd, aidectx.GitRemotes(cwd)); rerr == nil && rc != nil {
 			profile = rc.Name
@@ -1268,7 +1319,7 @@ func defaultApplyProvision(_ context.Context, snap ProvisionSnapshot) (provision
 	)
 }
 
-func defaultLoadDoctor(_ context.Context, cwd, configDir, _ string) (doctor.Report, error) {
+func defaultLoadDoctorWithTrust(_ context.Context, cwd, configDir, _ string, trustStore *trust.Store) (doctor.Report, error) {
 	insideSandbox := os.Getenv("AIDE_SANDBOX") == "on"
 	cfg, err := config.LoadQuiet(configDir, cwd)
 	if err != nil {
@@ -1282,6 +1333,7 @@ func defaultLoadDoctor(_ context.Context, cwd, configDir, _ string) (doctor.Repo
 		r.InsideSandbox = insideSandbox
 		return r, nil
 	}
+	cfg.GateProjectOverride(trustStore)
 	dir := &doctor.Directory{CWD: cwd, Capabilities: []doctor.DirCapability{}, Guards: []string{}, ProjectConfig: []doctor.ProjectFile{}}
 	r := doctor.NewReport("", dir, doctor.ConfigChecks(cfg, exec.LookPath))
 	r.LegacyLayout = cfg.LegacyMonolithic
@@ -1292,34 +1344,4 @@ func defaultLoadDoctor(_ context.Context, cwd, configDir, _ string) (doctor.Repo
 
 func defaultRunDoctorFix(ctx context.Context, argv []string) (string, int, error) {
 	return doctor.RunFixCommand(ctx, argv)
-}
-
-func defaultOpenDoctorEditor(file string, line int) tea.Cmd {
-	raw := strings.TrimSpace(os.Getenv("EDITOR"))
-	if raw == "" {
-		raw = strings.TrimSpace(os.Getenv("VISUAL"))
-	}
-	if raw == "" {
-		raw = "vi"
-	}
-	parts := strings.Fields(raw)
-	bin := parts[0]
-	args := append([]string(nil), parts[1:]...)
-	base := filepath.Base(bin)
-	if line > 0 {
-		switch base {
-		case "vi", "vim", "nvim", "nano", "emacs", "emacsclient":
-			args = append(args, fmt.Sprintf("+%d", line), file)
-		case "code", "codium", "cursor":
-			args = append(args, "--goto", fmt.Sprintf("%s:%d", file, line))
-		default:
-			args = append(args, file)
-		}
-	} else {
-		args = append(args, file)
-	}
-	edCmd := exec.Command(bin, args...) // #nosec G204 -- user-configured EDITOR/VISUAL
-	return tea.ExecProcess(edCmd, func(error) tea.Msg {
-		return tea.KeyPressMsg{Code: 'r', Text: "r"}
-	})
 }

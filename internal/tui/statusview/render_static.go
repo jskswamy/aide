@@ -5,7 +5,6 @@ package statusview
 import (
 	"fmt"
 	"io"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -19,37 +18,14 @@ import (
 	"github.com/jskswamy/aide/internal/ui"
 )
 
-var ansiEscapeRE = regexp.MustCompile(`\x1b\[[0-9;]*(?:[A-Za-z]|z)`)
-
-func resolveTheme(t tui.Theme) tui.Theme {
-	if t.IsZero() {
-		return tui.DefaultTheme()
-	}
-	return t
-}
-
-func resolveWidth(w int) int {
-	if w <= 0 {
-		return 80
-	}
-	return max(w, 20)
-}
-
-func stripANSIIfNoColor(theme tui.Theme, s string) string {
-	if theme.NoColor {
-		return ansiEscapeRE.ReplaceAllString(s, "")
-	}
-	return s
-}
-
 // RenderCompact writes a concise 6–9 line status card suitable for `aide which`,
 // `aide status --compact`, and non-session pre-spawn summaries.
 func RenderCompact(w io.Writer, snap *status.Snapshot, theme tui.Theme, width int) error {
 	if snap == nil {
 		snap = &status.Snapshot{}
 	}
-	theme = resolveTheme(theme)
-	maxW := resolveWidth(width)
+	theme = tui.ResolveViewTheme(theme)
+	maxW := tui.ResolveRenderWidth(width)
 
 	var lines []string
 	lines = append(lines, tui.RenderHeading(theme, CompactHeading(snap), maxW)...)
@@ -57,7 +33,7 @@ func RenderCompact(w io.Writer, snap *status.Snapshot, theme tui.Theme, width in
 	lines = append(lines, CompactAlertLines(snap, theme, maxW)...)
 
 	out := strings.Join(lines, "\n") + "\n"
-	_, err := io.WriteString(w, stripANSIIfNoColor(theme, out))
+	_, err := io.WriteString(w, tui.StripANSIIfNoColor(theme, out))
 	return err
 }
 
@@ -99,8 +75,8 @@ func CompactPostureLines(snap *status.Snapshot, theme tui.Theme, maxW int) []str
 	if snap == nil {
 		snap = &status.Snapshot{}
 	}
-	theme = resolveTheme(theme)
-	maxW = resolveWidth(maxW)
+	theme = tui.ResolveViewTheme(theme)
+	maxW = tui.ResolveRenderWidth(maxW)
 
 	var lines []string
 	addKV := func(label, val string, valStyle lipgloss.Style) {
@@ -145,8 +121,8 @@ func CompactAlertLines(snap *status.Snapshot, theme tui.Theme, maxW int) []strin
 	if snap == nil {
 		return nil
 	}
-	theme = resolveTheme(theme)
-	maxW = resolveWidth(maxW)
+	theme = tui.ResolveViewTheme(theme)
+	maxW = tui.ResolveRenderWidth(maxW)
 
 	var lines []string
 	seenMsg := make(map[string]bool, len(snap.PostureAlerts))
@@ -196,8 +172,8 @@ func RenderStatic(w io.Writer, snap *status.Snapshot, theme tui.Theme, width int
 	if snap == nil {
 		snap = &status.Snapshot{}
 	}
-	theme = resolveTheme(theme)
-	maxW := resolveWidth(width)
+	theme = tui.ResolveViewTheme(theme)
+	maxW := tui.ResolveRenderWidth(width)
 
 	title := "Status"
 	if snap.Profile != "" {
@@ -216,7 +192,7 @@ func RenderStatic(w io.Writer, snap *status.Snapshot, theme tui.Theme, width int
 	}
 
 	out := strings.Join(lines, "\n") + "\n"
-	_, err := io.WriteString(w, stripANSIIfNoColor(theme, out))
+	_, err := io.WriteString(w, tui.StripANSIIfNoColor(theme, out))
 	return err
 }
 
@@ -304,10 +280,8 @@ func toolsCompactSummary(snap *status.Snapshot) string {
 	return summary
 }
 
-func isolationTierDisplay(tier *sandbox.IsolationTier) string {
-	if tier == nil {
-		return "unknown"
-	}
+// FormatIsolationTier formats a resolved sandbox isolation tier for display.
+func FormatIsolationTier(tier sandbox.IsolationTier) string {
 	switch tier.Tier {
 	case sandbox.TierPrimary:
 		switch tier.Backend {
@@ -331,6 +305,13 @@ func isolationTierDisplay(tier *sandbox.IsolationTier) string {
 	default:
 		return tier.Tier
 	}
+}
+
+func isolationTierDisplay(tier *sandbox.IsolationTier) string {
+	if tier == nil {
+		return "unknown"
+	}
+	return FormatIsolationTier(*tier)
 }
 
 func joinPorts(ports []int) string {
@@ -433,7 +414,7 @@ func buildStatusSections(snap *status.Snapshot) []statusSectionSpec {
 		{
 			id:             "alerts",
 			title:          "Posture Alerts",
-			staticHeading:  "PostureAlerts",
+			staticHeading:  "Posture Alerts",
 			badge:          alertBadge,
 			target:         SectionHealth,
 			onlyIfNonEmpty: true,
@@ -544,21 +525,6 @@ func renderKVLines(theme tui.Theme, label, val string, style lipgloss.Style, max
 	return out
 }
 
-func renderWrappedBullet(style lipgloss.Style, prefix, text string, maxW int) []string {
-	pw := lipgloss.Width(prefix)
-	cont := strings.Repeat(" ", pw)
-	wrapped := tui.WrapPathOrText(text, max(maxW-pw, 8), max(maxW-pw, 8))
-	out := make([]string, 0, len(wrapped))
-	for i, wl := range wrapped {
-		if i == 0 {
-			out = append(out, style.Render(prefix+wl))
-		} else {
-			out = append(out, style.Render(cont+wl))
-		}
-	}
-	return out
-}
-
 func renderAlertsSection(snap *status.Snapshot, theme tui.Theme, maxW int) []string {
 	var out []string
 	seen := make(map[string]bool)
@@ -570,19 +536,19 @@ func renderAlertsSection(snap *status.Snapshot, theme tui.Theme, maxW int) []str
 			style = theme.StatusErr
 			mark = "  ✗ "
 		}
-		out = append(out, renderWrappedBullet(style, mark, a.Message, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(style, mark, a.Message, maxW)...)
 		if a.NextStep != "" {
-			out = append(out, renderWrappedBullet(theme.KeyBadge, "    → ", a.NextStep, maxW)...)
+			out = append(out, tui.RenderWrappedPrefix(theme.KeyBadge, "    → ", a.NextStep, maxW)...)
 		}
 	}
 	for _, n := range snap.PreLaunchNotices {
 		if seen[n] {
 			continue
 		}
-		out = append(out, renderWrappedBullet(theme.StatusWarn, "  ⚠ ", n, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.StatusWarn, "  ⚠ ", n, maxW)...)
 	}
 	if snap.ProvisionDrift != provision.DriftNone && snap.ProvisionDriftMsg != "" && !seen[snap.ProvisionDriftMsg] {
-		out = append(out, renderWrappedBullet(theme.StatusWarn, "  ⚠ ", snap.ProvisionDriftMsg, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.StatusWarn, "  ⚠ ", snap.ProvisionDriftMsg, maxW)...)
 	}
 	if len(out) == 0 {
 		out = append(out, theme.StatusOK.Render("  ✓ No posture alerts"))
@@ -648,7 +614,7 @@ func renderRoutingSection(snap *status.Snapshot, theme tui.Theme, maxW int) []st
 		out = append(out, renderKVLines(theme, "Environment", "inside aide sandbox", theme.StatusInfo, maxW)...)
 	}
 	for _, gl := range ui.GatewaySummary(snap.Profile, snap.GatewayChoices) {
-		out = append(out, renderWrappedBullet(theme.Text, "  ", gl, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.Text, "  ", gl, maxW)...)
 	}
 	return out
 }
@@ -697,7 +663,7 @@ func renderProjectSection(snap *status.Snapshot, theme tui.Theme, maxW int) []st
 		}
 	}
 	if len(snap.InheritedGrants) > 0 {
-		out = append(out, renderWrappedBullet(theme.Muted, "  ", "Inherited from main checkout:", maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.Muted, "  ", "Inherited from main checkout:", maxW)...)
 		for _, g := range snap.InheritedGrants {
 			val := fmt.Sprintf("%s: %s ← %s", g.Kind, g.Value, g.Source)
 			out = append(out, renderKVLines(theme, "Inherited", val, theme.StatusInfo, maxW)...)
@@ -743,13 +709,13 @@ func renderIsolationSection(snap *status.Snapshot, theme tui.Theme, maxW int) []
 		if len(details) > 0 {
 			line += " — " + strings.Join(details, "; ")
 		}
-		out = append(out, renderWrappedBullet(theme.StatusOK, "  ✓ ", line, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.StatusOK, "  ✓ ", line, maxW)...)
 		for _, ov := range g.Overrides {
-			out = append(out, renderWrappedBullet(theme.Muted, "      redirect ", ov.EnvVar+" → "+ov.Value, maxW)...)
+			out = append(out, tui.RenderWrappedPrefix(theme.Muted, "      redirect ", ov.EnvVar+" → "+ov.Value, maxW)...)
 		}
 	}
 	for _, g := range snap.SkippedGuards {
-		out = append(out, renderWrappedBullet(theme.Muted, "  ○ ", g.Name+" (skipped: "+g.Reason+")", maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.Muted, "  ○ ", g.Name+" (skipped: "+g.Reason+")", maxW)...)
 	}
 	if len(snap.OptInGuardsOff) > 0 {
 		out = append(out, renderKVLines(theme, "Opt-in Off", strings.Join(snap.OptInGuardsOff, ", "), theme.Muted, maxW)...)
@@ -767,7 +733,7 @@ func renderIsolationSection(snap *status.Snapshot, theme tui.Theme, maxW int) []
 		out = append(out, renderKVLines(theme, "Never Allow", strings.Join(snap.NeverAllowPaths, ", "), theme.StatusErr, maxW)...)
 	}
 	for _, h := range snap.GuardHints {
-		out = append(out, renderWrappedBullet(theme.StatusInfo, "  i ", h, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.StatusInfo, "  i ", h, maxW)...)
 	}
 	return out
 }
@@ -788,19 +754,19 @@ func renderToolsSection(snap *status.Snapshot, theme tui.Theme, maxW int) []stri
 		if c.FreshGrant {
 			lbl += " [fresh grant]"
 		}
-		out = append(out, renderWrappedBullet(theme.StatusOK, "  ✓ ", lbl, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.StatusOK, "  ✓ ", lbl, maxW)...)
 		if len(c.WritablePaths) > 0 {
-			out = append(out, renderWrappedBullet(theme.Muted, "      rw: ", strings.Join(c.WritablePaths, ", "), maxW)...)
+			out = append(out, tui.RenderWrappedPrefix(theme.Muted, "      rw: ", strings.Join(c.WritablePaths, ", "), maxW)...)
 		}
 		if len(c.ReadablePaths) > 0 {
-			out = append(out, renderWrappedBullet(theme.Muted, "      ro: ", strings.Join(c.ReadablePaths, ", "), maxW)...)
+			out = append(out, tui.RenderWrappedPrefix(theme.Muted, "      ro: ", strings.Join(c.ReadablePaths, ", "), maxW)...)
 		}
 		if len(c.EnvVars) > 0 {
-			out = append(out, renderWrappedBullet(theme.Muted, "      env: ", strings.Join(c.EnvVars, ", "), maxW)...)
+			out = append(out, tui.RenderWrappedPrefix(theme.Muted, "      env: ", strings.Join(c.EnvVars, ", "), maxW)...)
 		}
 	}
 	for _, d := range snap.DisabledCaps {
-		out = append(out, renderWrappedBullet(theme.Muted, "  ○ ", d.Name+" (disabled via "+d.Source+")", maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.Muted, "  ○ ", d.Name+" (disabled via "+d.Source+")", maxW)...)
 	}
 	for _, s := range snap.SuggestedCaps {
 		line := s.Name + " (detected"
@@ -808,13 +774,13 @@ func renderToolsSection(snap *status.Snapshot, theme tui.Theme, maxW int) []stri
 			line += ": " + s.DetectionHint
 		}
 		line += " — aide --with " + s.Name + ")"
-		out = append(out, renderWrappedBullet(theme.StatusInfo, "  + ", line, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.StatusInfo, "  + ", line, maxW)...)
 	}
 	for _, w := range snap.CompositionWarnings {
-		out = append(out, renderWrappedBullet(theme.StatusWarn, "  ⚠ ", w, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.StatusWarn, "  ⚠ ", w, maxW)...)
 	}
 	if snap.ProvisionDrift != provision.DriftNone && snap.ProvisionDriftMsg != "" {
-		out = append(out, renderWrappedBullet(theme.StatusWarn, "  ⚠ ", snap.ProvisionDriftMsg, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.StatusWarn, "  ⚠ ", snap.ProvisionDriftMsg, maxW)...)
 	}
 	return out
 }
@@ -832,7 +798,7 @@ func renderEnvSecretsSection(snap *status.Snapshot, theme tui.Theme, maxW int) [
 	}
 	for _, item := range snap.EnvItems {
 		if item.Blocked {
-			out = append(out, renderWrappedBullet(theme.StatusErr, "  ⊘ ", item.Key+" ("+item.Annotation+")", maxW)...)
+			out = append(out, tui.RenderWrappedPrefix(theme.StatusErr, "  ⊘ ", item.Key+" ("+item.Annotation+")", maxW)...)
 			continue
 		}
 		line := item.Key
@@ -847,10 +813,10 @@ func renderEnvSecretsSection(snap *status.Snapshot, theme tui.Theme, maxW int) [
 			line += " ⚠ credential"
 			style = theme.StatusWarn
 		}
-		out = append(out, renderWrappedBullet(style, "  • ", line, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(style, "  • ", line, maxW)...)
 	}
 	for _, cw := range snap.CredentialWarnings {
-		out = append(out, renderWrappedBullet(theme.StatusWarn, "  ⚠ ", cw, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(theme.StatusWarn, "  ⚠ ", cw, maxW)...)
 	}
 	return out
 }
@@ -890,7 +856,7 @@ func renderSessionsSection(snap *status.Snapshot, theme tui.Theme, maxW int) []s
 		if ls.CWD != "" {
 			line += " — " + ls.CWD
 		}
-		out = append(out, renderWrappedBullet(style, prefix, line, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(style, prefix, line, maxW)...)
 	}
 	return out
 }
@@ -909,7 +875,7 @@ func renderRecentCrashSection(snap *status.Snapshot, theme tui.Theme, maxW int) 
 	out = append(out, renderKVLines(theme, "Report", d.Path, theme.Muted, maxW)...)
 	if d.Excerpt != "" {
 		for _, el := range strings.Split(d.Excerpt, "\n") {
-			out = append(out, renderWrappedBullet(theme.Muted, "    ", el, maxW)...)
+			out = append(out, tui.RenderWrappedPrefix(theme.Muted, "    ", el, maxW)...)
 		}
 	}
 	return out

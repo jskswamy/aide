@@ -43,10 +43,14 @@ aide    # agent launches sandboxed automatically
 ```
 
 ```
-🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))
-   📁 remote match: github.com/acme/*
-
-   🛡 sandbox: primary (Seatbelt), network outbound only, code-only
+aide · work (claude → /usr/local/bin/claude · ~/.claude-work)
+────────────────────────────────────────────────────────────────────────────
+Matched   remote match: github.com/acme/*
+Provider  native login (no API keys)
+Sandbox   primary (Seatbelt), network outbound only, 13 active guards
+Tools     none
+────────────────────────────────────────────────────────────────────────────
+Launching in 3s…  Startup HUD: always · Enter/Esc launch · Ctrl+] config · Ctrl+W HUD · type to send
 ```
 
 On Linux the tier reads `primary (Landlock ABI N)`.
@@ -61,22 +65,41 @@ aide --with docker,k8s      # deploy to your cluster
 aide --with docker,k8s,gcp  # debug cloud infra too
 ```
 
+Inspect the resolved posture with `aide which -v --with docker,k8s,gcp` (or `aide status --no-ui` inside the session):
+
 ```
-🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))
-   📁 remote match: github.com/acme/*
+Status › work
+────────────────────────────────────────────────────────────────────────────
+▎ Routing & Identity
+  Profile        work [match]
+  Match          remote match: github.com/acme/*
+  Agent          claude → /usr/local/bin/claude
+  Harness        claude (~/.claude-work)
 
-   📦 env: 🔧 CLOUDSDK_CONFIG                ← gcp
-           🔧 DOCKER_CONFIG                  ← docker
-           🔧 DOCKER_HOST                    ← docker
-           🔧 GCLOUD_PROJECT                 ← gcp
-           🔧 GOOGLE_APPLICATION_CREDENTIALS ← gcp  ⚠ credential
-           🔧 GOOGLE_CLOUD_PROJECT           ← gcp
-           🔧 KUBECONFIG                     ← k8s
+▎ Isolation & Guards
+  Tier           primary (Seatbelt)
+  Network        outbound only
 
-   🛡 sandbox: primary (Seatbelt), network outbound only
-     ✓ docker     ~/.docker  ← --with
-     ✓ k8s        ~/.kube  ← --with
-     ✓ gcp        ~/.config/gcloud  ← --with
+▎ Tools & Capabilities
+  ✓ docker ← --with
+      rw: ~/.docker
+      env: DOCKER_CONFIG, DOCKER_HOST
+  ✓ k8s ← --with
+      ro: ~/.kube
+      env: KUBECONFIG
+  ✓ gcp ← --with
+      ro: ~/.config/gcloud
+      env: CLOUDSDK_CONFIG, GCLOUD_PROJECT, GOOGLE_APPLICATION_CREDENTIALS,
+           GOOGLE_CLOUD_PROJECT
+
+▎ Environment & Secrets
+  • CLOUDSDK_CONFIG ← gcp
+  • DOCKER_CONFIG ← docker
+  • DOCKER_HOST ← docker
+  • GCLOUD_PROJECT ← gcp
+  • GOOGLE_APPLICATION_CREDENTIALS ← gcp ⚠ credential
+  • GOOGLE_CLOUD_PROJECT ← gcp
+  • KUBECONFIG ← k8s
 ```
 
 Each capability grants only the paths and environment variables that tool needs (for example, Docker registry credentials, Kubernetes kubeconfig, or gcloud auth), while everything else stays blocked. Some capabilities also have to expose a credential as an environment variable rather than a scoped file path - aide flags those explicitly (see the ⚠ above) so you know what the agent can see.
@@ -91,12 +114,21 @@ aide cap never-allow --env PRODUCTION_DB_PASSWORD
 Now no capability (not even `k8s`) can read your production kubeconfig. Because `never-allow` paths are added to the OS sandbox deny list, broader capabilities cannot override them. (On Linux, this holds under bubblewrap; Landlock cannot block a single file inside an already-writable directory - see [docs/capabilities.md](docs/capabilities.md#never_allow-the-hard-ceiling) for the platform-specific workaround.) The agent can access dev and staging clusters while production remains blocked:
 
 ```
-🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))
-   📁 remote match: github.com/acme/*
+Status › work
+────────────────────────────────────────────────────────────────────────────
+▎ Isolation & Guards
+  Tier           primary (Seatbelt)
+  Network        outbound only
+  Never Allow    /Users/you/.kube/prod-config
 
-   🛡 sandbox: primary (Seatbelt), network outbound only
-     ✓ k8s        ~/.kube  ← --with
-     ✗ denied    /Users/you/.kube/prod-config (never-allow)
+▎ Tools & Capabilities
+  ✓ k8s ← --with
+      ro: ~/.kube
+      env: KUBECONFIG
+
+▎ Environment & Secrets
+  • KUBECONFIG ← k8s
+  ⊘ PRODUCTION_DB_PASSWORD (never-allow)
 ```
 
 **Make it permanent for a project:**
@@ -147,8 +179,8 @@ Same command everywhere. aide resolves the right agent, credentials, and sandbox
 
 ### Session visibility - Launch HUD, `aide status` / `aide which` / `aide doctor`, and `aide statusline`
 
-- **Pre-Spawn Launch HUD:** On interactive launches, `aide` renders a compact inline startup card (`preferences.show_info: always | warnings | off`, `Ctrl+W` to cycle) showing your profile, provider, sandbox posture, and any alerts—and forwards printable or pasted type-ahead straight to the agent without dropping a character.
-- **Unified inspection & diagnostics:** Run `aide status` for the interactive split-pane status TUI (`--no-ui` or `--compact` for static output), `aide which` (`-v/--verbose` for full detail) for a fast compact profile summary, and `aide doctor` for the interactive diagnostic fixer (`--no-ui` or `--fix` for scripts; `AIDE_SANDBOX=on` always returns non-blocking static output).
+- **Pre-Spawn Launch HUD:** On interactive launches, `aide` renders a compact inline startup card (`preferences.show_info: always | warnings | off`, `Ctrl+W` to cycle) showing your profile, provider, sandbox posture, and any alerts, and forwards printable or pasted type-ahead straight to the agent without dropping a character.
+- **Unified inspection & diagnostics:** Run `aide status` for the interactive split-pane status TUI (`--no-ui` or `--compact` for static output), `aide which` (`-v/--verbose` for full detail) for a fast compact profile summary, and `aide doctor` for the interactive diagnostic fixer (`--no-ui` or `--fix` for scripts; under `AIDE_SANDBOX=on`, defaults to non-blocking static output unless `-i`/`--ui` or `--format json` is passed).
 - **Live terminal statusline (`aide statusline`):** Renders across all supported harnesses (with first-class `statusline.enabled` toggle in Preferences & `.aide.yaml`, plus `--module issues` for active doctor issue counts):
 
 ```bash
@@ -169,7 +201,7 @@ aide work │ sandboxed · outbound │ bedrock │ k8s,docker │ ! 1 issues (C
 
 On interactive terminals, `aide` runs a lightweight supervisor around the agent (pass `--no-session-host` to disable):
 
-- **Press `Ctrl+]`** (or `Ctrl+B m` outside `$TMUX`; `Ctrl+B i` opens `5:Status` directly) to open the responsive 5-tab Quick Menu (`1:Tools & Folders`, `2:Agent & Provider`, `3:Usage`, `4:Sessions`, `5:Status` — `Status & Health`) with `[High Access]` risk badges, explicit per-grant scope labels, embedded `Posture & Live` / `Health & Doctor` / `Diagnostics` sections, and `O` handoff to full settings. Inside `$TMUX`, `aide` automatically disables its implicit `Ctrl+B` prefix unless explicitly configured so `Ctrl+B d` never detaches tmux.
+- **Press `Ctrl+]`** (or `Ctrl+B m` outside `$TMUX`; `Ctrl+B i` opens `5:Status` directly) to open the responsive 5-tab Quick Menu (`1:Tools & Folders`, `2:Agent & Provider`, `3:Usage`, `4:Sessions`, `5:Status` (`Status & Health`)) with `[High Access]` risk badges, explicit per-grant scope labels, embedded `Posture & Live` / `Health & Doctor` / `Diagnostics` sections, and `O` handoff to full settings. Inside `$TMUX`, `aide` automatically disables its implicit `Ctrl+B` prefix unless explicitly configured so `Ctrl+B d` never detaches tmux.
 - **Quick-stage denied paths**: `aide` tracks permission denials across the entire generation and lets you press `Tab` to stage the matching capability or path grant.
 - **Human-confirmed restart**: Running sandboxes are never weakened in place. Applying staged changes validates the policy (routing any YubiKey PIN/touch prompt inline inside the modal), asks for keyboard confirmation, and restarts the agent into a fresh sandbox via `aide --resume` across all 12 supported agents (`libghostty-vt` terminal shadow restores child output cleanly).
 

@@ -26,7 +26,7 @@ func ConfigChecks(cfg *config.Config, lookPath func(string) (string, error)) []F
 					fmt.Sprintf("Add agent %q under agents:, or change the profile's agent", ctx.Agent))
 			}
 		}
-		if ctx.Secret != "" {
+		if ctx.Secret != "" && os.Getenv("AIDE_SANDBOX") != "on" {
 			if _, err := os.Stat(config.ResolveSecretPath(ctx.Secret)); os.IsNotExist(err) {
 				add("config.secret-missing", name, name, SeverityError,
 					fmt.Sprintf("profile %q references secret %q which does not exist", name, ctx.Secret),

@@ -1,9 +1,10 @@
 package doctor
 
 import (
-	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/jskswamy/aide/internal/config"
 )
 
 func TestNewReport_CountsOrdersAndExitCode(t *testing.T) {
@@ -33,39 +34,23 @@ func TestNewReport_CountsOrdersAndExitCode(t *testing.T) {
 	}
 }
 
-func TestReport_RenderText(t *testing.T) {
-	dir := &Directory{Profile: "work", MatchReason: "path ~/src", Agent: "claude", Network: "outbound",
-		Capabilities: []DirCapability{{Name: "python", Variants: []string{"uv"}}, {Name: "go"}},
-		Guards:       []string{"base", "network"},
-	}
-	r := NewReport("dev", dir, []Finding{
-		{ID: "config.unknown-agent", Subject: "work", Profile: "work", Severity: SeverityError, Message: "unknown agent", Fix: Fix{Steps: []string{"Add the agent"}}},
-		{ID: "config.no-match-rules", Subject: "old", Profile: "old", Severity: SeverityWarning, Message: "old never activates"},
-	})
-	var b bytes.Buffer
-	if err := r.RenderText(&b); err != nil {
-		t.Fatal(err)
-	}
-	out := b.String()
-	for _, want := range []string{
-		"1 error, 1 warning, 0 tips",
-		"work (path ~/src)", "claude", "python (uv), go", "2 guards", "outbound",
-		"This directory", "✗ unknown agent", "Add the agent",
-		"Other profiles", "⚠ old never activates",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("text output missing %q:\n%s", want, out)
-		}
-	}
-}
+func TestConfigChecks_SkipsSecretMissingInsideSandbox(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("AIDE_SANDBOX", "on")
 
-func TestReport_RenderTextWithoutDirectory(t *testing.T) {
-	r := NewReport("dev", nil, []Finding{{ID: "config.load-failed", Severity: SeverityError, Message: "config.yaml: bad"}})
-	var b bytes.Buffer
-	if err := r.RenderText(&b); err != nil {
-		t.Fatal(err)
+	cfg := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts: map[string]config.Context{
+			"work": {Agent: "claude", Secret: "missing-store"},
+		},
 	}
-	if !strings.Contains(b.String(), "config.yaml: bad") || strings.Contains(b.String(), "Profile") {
-		t.Errorf("unexpected output:\n%s", b.String())
+
+	findings := ConfigChecks(cfg, func(s string) (string, error) { return "/usr/bin/" + s, nil })
+	for _, f := range findings {
+		if f.ID == "config.secret-missing" {
+			t.Fatalf("unexpected config.secret-missing inside AIDE_SANDBOX=on: %+v", f)
+		}
 	}
 }

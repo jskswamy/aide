@@ -10,6 +10,7 @@ import (
 func noBinaries(string) (string, error) { return "", errors.New("not found") }
 
 func TestConfigChecks_ReportsEachProblemOnce(t *testing.T) {
+	t.Setenv("AIDE_SANDBOX", "")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // secret stores resolve under it; none exist
 	cfg := &config.Config{
 		DefaultContext: "work",

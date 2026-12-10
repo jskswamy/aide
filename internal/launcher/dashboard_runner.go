@@ -7,6 +7,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/sessionhost"
+	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/modal"
@@ -46,10 +47,11 @@ func (r *launcherModalRunner) runDefaultDashboard(ctx context.Context, req sessi
 		ResizeCh:     req.ResizeCh,
 		ProfileHint:  req.SessionState.Profile,
 		Deps: dashboard.Deps{
+			TrustStore:   r.launcher.trustStore(),
 			LoadDoctor:   r.loadDoctorForDashboard,
 			RunDoctorFix: doctor.RunFixCommand,
 			LoadRecentDiagnose: func(_, _ string) *status.DiagnoseSummary {
-				return ScanRecentDiagnose(defaultCacheRoot(home), time.Now())
+				return ScanRecentDiagnose(statedir.CacheRoot(home), time.Now())
 			},
 		},
 	})

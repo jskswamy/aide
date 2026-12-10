@@ -51,6 +51,7 @@ const (
 type Config struct {
 	Mode            Mode
 	Theme           tui.Theme
+	ZonePrefix      string
 	Report          doctor.Report
 	RecentDiagnose  *status.DiagnoseSummary
 	ActiveProfile   string
@@ -62,6 +63,7 @@ type Config struct {
 	OnOpenRoute     func(f doctor.Finding) tea.Cmd
 	OnOpenEditor    func(file string, line int) tea.Cmd
 	OnFixApplied    func(results []doctor.FixResult, report doctor.Report, hasReport bool) tea.Cmd
+	OnReload        func(report doctor.Report) tea.Cmd
 }
 
 // RunConfig configures the standalone alt-screen runner.
@@ -114,19 +116,31 @@ type Model struct {
 	fixQueue     []doctor.Finding
 	skippedWiden int
 	showDiagnose bool
+	hideCursor   bool
 	loading      bool
 	errMsg       string
 	infoMsg      string
 }
 
+// SetHideCursor suppresses rendering the list cursor glyph when an outer container
+// (such as the dashboard sidebar) holds keyboard focus.
+func (m *Model) SetHideCursor(hide bool) {
+	m.hideCursor = hide
+}
+
 // New constructs a doctorview Model.
 func New(cfg Config) Model {
 	tui.EnsureZoneManager()
-	cfg.Theme = resolveTheme(cfg.Theme)
+	cfg.Theme = tui.ResolveViewTheme(cfg.Theme)
 	fl := tui.NewFilterList(cfg.Theme, nil)
 	fl.EmptyText = "(no findings in this scope)"
 	fl.HideDescription = true
 	fl.AlignBadgesAcrossAll = true
+
+	zp := cfg.ZonePrefix
+	if zp == "" {
+		zp = fmt.Sprintf("dv-%d-", atomic.AddUint64(&doctorViewZoneSeq, 1))
+	}
 
 	m := Model{
 		cfg:           cfg,
@@ -136,7 +150,7 @@ func New(cfg Config) Model {
 		activeProfile: cfg.ActiveProfile,
 		scope:         ScopeHere,
 		list:          fl,
-		zonePrefix:    fmt.Sprintf("dv-%d-", atomic.AddUint64(&doctorViewZoneSeq, 1)),
+		zonePrefix:    zp,
 		width:         80,
 		height:        24,
 	}
@@ -370,6 +384,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		m.errMsg = ""
 		m.SetReport(msg.report)
+		if m.cfg.OnReload != nil {
+			return m, m.cfg.OnReload(m.report)
+		}
 		return m, nil
 
 	case fixDoneMsg:
@@ -799,11 +816,18 @@ func (m Model) runFixesCmd(queue []doctor.Finding) tea.Cmd {
 	}
 }
 
+func (m Model) scopePillPrefix() string {
+	if m.cfg.ZonePrefix != "" {
+		return m.zonePrefix + "scope-"
+	}
+	return m.zonePrefix
+}
+
 func (m Model) handleMouse(mm tea.MouseMsg) (Model, tea.Cmd) {
 	if m.confirm != confirmNone || m.showDiagnose {
 		return m, nil
 	}
-	if idx, clicked := tui.ClickedSectionPill(m.zonePrefix, int(scopeCount), mm); clicked {
+	if idx, clicked := tui.ClickedSectionPill(m.scopePillPrefix(), int(scopeCount), mm); clicked {
 		m.setScope(Scope(idx))
 		return m, nil
 	}
@@ -850,8 +874,9 @@ func (m Model) baseTopLines(maxW int) []string {
 		top = append(top, m.theme.StatusWarn.Render(tui.Truncate("! "+msg, maxW)))
 	}
 	if m.recent != nil {
-		cls := nonEmpty(m.recent.Classification, "crash")
-		banner := fmt.Sprintf("Recent %s: %s (v:preview)", cls, nonEmpty(m.recent.Summary, m.recent.Path))
+		cls := tui.SanitizeText(nonEmpty(m.recent.Classification, "crash"))
+		summary := tui.SanitizeText(nonEmpty(m.recent.Summary, m.recent.Path))
+		banner := fmt.Sprintf("Recent %s: %s (v:preview)", cls, summary)
 		top = append(top, m.theme.StatusWarn.Render(tui.Truncate("! "+banner, maxW)))
 	}
 	if m.errMsg != "" {
@@ -872,7 +897,7 @@ func (m Model) layoutDims(width, height int) (maxW, maxH int, top, footerLines [
 	maxW = max(width, 20)
 	maxH = max(height, m.minHeight())
 	top = append(m.baseTopLines(maxW), m.renderScopePills(maxW))
-	footerLines = wrapHintsForWidth(m.theme, m.footerHints(maxW), maxW)
+	footerLines = tui.WrapHintsForWidth(m.theme, m.footerHints(maxW), maxW)
 	availH = max(maxH-len(top)-len(footerLines), 2)
 	return maxW, maxH, top, footerLines, availH
 }
@@ -882,7 +907,7 @@ func (m *Model) syncScroll() {
 	switch {
 	case maxW >= 96:
 		leftW := max(min(maxW*44/100, maxW-28), 24)
-		_, off, _, _ := sliceBlocksForCursor(m.renderListBlocks(leftW), m.listScroll, availH, true)
+		_, off, _, _ := tui.SliceBlocksForCursor(m.renderListBlocks(leftW), m.listScroll, availH, true)
 		m.listScroll = off
 	case maxW >= 64:
 		detailH := min(max(availH/2, 4), 6)
@@ -890,11 +915,11 @@ func (m *Model) syncScroll() {
 			detailH = max(availH-3, 2)
 		}
 		listH := max(availH-detailH-1, 2)
-		_, off, _, _ := sliceBlocksForCursor(m.renderListBlocks(maxW), m.listScroll, listH, true)
+		_, off, _, _ := tui.SliceBlocksForCursor(m.renderListBlocks(maxW), m.listScroll, listH, true)
 		m.listScroll = off
 	default:
 		allBlocks := m.compactBlocks(maxW)
-		_, off, _, _ := sliceBlocksForCursor(allBlocks, m.listScroll, availH, !m.manualScroll)
+		_, off, _, _ := tui.SliceBlocksForCursor(allBlocks, m.listScroll, availH, !m.manualScroll)
 		m.listScroll = off
 	}
 }
@@ -916,18 +941,18 @@ func (m *Model) scrollBodyBy(delta int) {
 		m.detailScroll = min(max(m.detailScroll+delta, 0), max(total-detailH, 0))
 	default:
 		allBlocks := m.compactBlocks(maxW)
-		_, _, total, _ := sliceBlocksForCursor(allBlocks, m.listScroll, availH, false)
+		_, _, total, _ := tui.SliceBlocksForCursor(allBlocks, m.listScroll, availH, false)
 		m.listScroll = min(max(m.listScroll+delta, 0), max(total-availH, 0))
 		m.manualScroll = true
 	}
 }
 
-func (m Model) compactBlocks(maxW int) []listBlock {
+func (m Model) compactBlocks(maxW int) []tui.ListBlock {
 	allBlocks := m.renderListBlocks(maxW)
 	detLines := m.renderDetailLines(maxW)
 	if len(detLines) > 0 {
-		allBlocks = append(allBlocks, listBlock{lines: []string{tui.RenderDivider(m.theme, maxW)}})
-		allBlocks = append(allBlocks, listBlock{lines: detLines})
+		allBlocks = append(allBlocks, tui.ListBlock{Lines: []string{tui.RenderDivider(m.theme, maxW)}})
+		allBlocks = append(allBlocks, tui.ListBlock{Lines: detLines})
 	}
 	return allBlocks
 }
@@ -1021,7 +1046,7 @@ func (m Model) View(width, height int) string {
 		leftW := max(min(maxW*44/100, maxW-28), 24)
 		rightW := max(maxW-leftW-3, 1)
 		leftBlocks := m.renderListBlocks(leftW)
-		leftLines, _, _, _ := sliceBlocksForCursor(leftBlocks, m.listScroll, availH, true)
+		leftLines, _, _, _ := tui.SliceBlocksForCursor(leftBlocks, m.listScroll, availH, true)
 		rightAll := m.renderDetailLines(rightW)
 		rTotal := len(rightAll)
 		rOff := min(max(m.detailScroll, 0), max(rTotal-availH, 0))
@@ -1036,7 +1061,7 @@ func (m Model) View(width, height int) string {
 		}
 		listH := max(availH-detailH-1, 2)
 		listBlocks := m.renderListBlocks(maxW)
-		listLines, lOff, lTotal, _ := sliceBlocksForCursor(listBlocks, m.listScroll, listH, true)
+		listLines, lOff, lTotal, _ := tui.SliceBlocksForCursor(listBlocks, m.listScroll, listH, true)
 		for len(listLines) < listH {
 			listLines = append(listLines, "")
 		}
@@ -1054,7 +1079,7 @@ func (m Model) View(width, height int) string {
 
 	default:
 		allBlocks := m.compactBlocks(maxW)
-		visLines, off, total, _ := sliceBlocksForCursor(allBlocks, m.listScroll, availH, !m.manualScroll)
+		visLines, off, total, _ := tui.SliceBlocksForCursor(allBlocks, m.listScroll, availH, !m.manualScroll)
 		scrollBadge = tui.FormatScrollBadge(off, availH, total)
 		for len(visLines) < availH {
 			visLines = append(visLines, "")
@@ -1094,6 +1119,7 @@ func (m Model) renderHeaderLines(maxW int) []string {
 	if m.report.Directory != nil && m.report.Directory.CWD != "" {
 		title += " › " + m.report.Directory.CWD
 	}
+	title = tui.SanitizeText(title)
 	counts := fmt.Sprintf("%d err · %d warn · %d tip", m.report.Counts.Errors, m.report.Counts.Warnings, m.report.Counts.Tips)
 	countsStyled := m.theme.StatusOK.Render(counts)
 	if m.report.Counts.Errors > 0 {
@@ -1117,7 +1143,7 @@ func (m Model) renderScopePills(maxW int) string {
 		hints = []string{"([/] or ←/→)"}
 	}
 	return tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
-		ZonePrefix: m.zonePrefix,
+		ZonePrefix: m.scopePillPrefix(),
 		Names: []string{
 			fmt.Sprintf("This Directory (%d)", hereN),
 			fmt.Sprintf("Other Profiles (%d)", otherN),
@@ -1177,7 +1203,7 @@ func (m Model) renderDetailLines(maxW int) []string {
 	var out []string
 	subj := nonEmpty(f.Subject, "system")
 	out = append(out, tui.RenderSubheading(m.theme, subj, maxW)...)
-	out = append(out, renderWrappedWithPrefix(severityStyle(m.theme, f.Severity), "  ", f.Message, maxW)...)
+	out = append(out, tui.RenderWrappedPrefix(severityStyle(m.theme, f.Severity), "  ", f.Message, maxW)...)
 
 	var meta []string
 	if f.ID != "" {
@@ -1193,27 +1219,27 @@ func (m Model) renderDetailLines(maxW int) []string {
 		meta = append(meta, f.ScopeTag)
 	}
 	if len(meta) > 0 {
-		out = append(out, renderWrappedWithPrefix(m.theme.Muted, "  Meta: ", strings.Join(meta, " · "), maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(m.theme.Muted, "  Meta: ", strings.Join(meta, " · "), maxW)...)
 	}
 
 	if f.WidensAccess {
-		out = append(out, renderWrappedWithPrefix(m.theme.StatusErr, "  ! WIDENS ACCESS: ", "This fix widens what the sandboxed agent can access.", maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(m.theme.StatusErr, "  ! WIDENS ACCESS: ", "This fix widens what the sandboxed agent can access.", maxW)...)
 	}
 	if f.EditorFile != "" {
 		loc := f.EditorFile
 		if f.EditorLine > 0 {
 			loc = fmt.Sprintf("%s:%d", loc, f.EditorLine)
 		}
-		out = append(out, renderWrappedWithPrefix(m.theme.StatusInfo, "  Edit (Enter): ", loc, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(m.theme.StatusInfo, "  Edit (Enter): ", loc, maxW)...)
 	}
 	if len(f.Fix.Argv) > 0 {
-		out = append(out, renderWrappedWithPrefix(m.theme.KeyBadge, "  Auto-Fix (f): ", doctor.ShellJoin(f.Fix.Argv), maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(m.theme.KeyBadge, "  Auto-Fix (f): ", doctor.ShellJoin(f.Fix.Argv), maxW)...)
 	}
 	for _, se := range f.Fix.SideEffects {
-		out = append(out, renderWrappedWithPrefix(m.theme.Muted, "  Side Effect: ", se, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(m.theme.Muted, "  Side Effect: ", se, maxW)...)
 	}
 	for _, s := range f.Fix.Steps {
-		out = append(out, renderWrappedWithPrefix(m.theme.Muted, "  Step: ", s, maxW)...)
+		out = append(out, tui.RenderWrappedPrefix(m.theme.Muted, "  Step: ", s, maxW)...)
 	}
 	return out
 }
@@ -1226,84 +1252,59 @@ func (m Model) renderConfirmParts(maxW int) (body, prompt []string) {
 		}
 		f := m.fixQueue[0]
 		body = append(body, tui.RenderSubheading(m.theme, "Confirm Auto-Fix", maxW)...)
-		body = append(body, renderWrappedWithPrefix(m.theme.Text, "  ", f.Message, maxW)...)
-		body = append(body, renderWrappedWithPrefix(m.theme.KeyBadge, "  Command: ", doctor.ShellJoin(f.Fix.Argv), maxW)...)
+		body = append(body, tui.RenderWrappedPrefix(m.theme.Text, "  ", f.Message, maxW)...)
+		body = append(body, tui.RenderWrappedPrefix(m.theme.KeyBadge, "  Command: ", doctor.ShellJoin(f.Fix.Argv), maxW)...)
 		for _, se := range f.Fix.SideEffects {
-			body = append(body, renderWrappedWithPrefix(m.theme.Muted, "  Also: ", se, maxW)...)
+			body = append(body, tui.RenderWrappedPrefix(m.theme.Muted, "  Also: ", se, maxW)...)
 		}
 		if f.WidensAccess {
-			body = append(body, renderWrappedWithPrefix(m.theme.StatusErr, "  ! WIDENS ACCESS: ", "This fix widens what the sandboxed agent can access.", maxW)...)
+			body = append(body, tui.RenderWrappedPrefix(m.theme.StatusErr, "  ! WIDENS ACCESS: ", "This fix widens what the sandboxed agent can access.", maxW)...)
 		}
-		prompt = renderWrappedWithPrefix(m.theme.KeyBadge, "  ", "Apply fix? [y/n] (Esc cancels)", maxW)
+		prompt = tui.RenderWrappedPrefix(m.theme.KeyBadge, "  ", "Apply fix? [y/n] (Esc cancels)", maxW)
 
 	case confirmAllFixes:
 		body = append(body, tui.RenderSubheading(m.theme, fmt.Sprintf("Confirm %d Safe Fix(es)", len(m.fixQueue)), maxW)...)
 		if m.skippedWiden > 0 {
-			body = append(body, renderWrappedWithPrefix(m.theme.StatusWarn, "  Note: ", fmt.Sprintf("skipping %d access-widening fix(es)", m.skippedWiden), maxW)...)
+			body = append(body, tui.RenderWrappedPrefix(m.theme.StatusWarn, "  Note: ", fmt.Sprintf("skipping %d access-widening fix(es)", m.skippedWiden), maxW)...)
 		}
 		for _, f := range m.fixQueue {
-			body = append(body, renderWrappedWithPrefix(m.theme.KeyBadge, "  • ", doctor.ShellJoin(f.Fix.Argv), maxW)...)
+			body = append(body, tui.RenderWrappedPrefix(m.theme.KeyBadge, "  • ", doctor.ShellJoin(f.Fix.Argv), maxW)...)
 			for _, se := range f.Fix.SideEffects {
-				body = append(body, renderWrappedWithPrefix(m.theme.Muted, "      also: ", se, maxW)...)
+				body = append(body, tui.RenderWrappedPrefix(m.theme.Muted, "      also: ", se, maxW)...)
 			}
 		}
-		prompt = renderWrappedWithPrefix(m.theme.KeyBadge, "  ", "Apply all safe fixes? [y/n] (Esc cancels)", maxW)
+		prompt = tui.RenderWrappedPrefix(m.theme.KeyBadge, "  ", "Apply all safe fixes? [y/n] (Esc cancels)", maxW)
 	case confirmNone:
 	}
 	return body, prompt
 }
 
 func (m Model) renderDiagnoseParts(maxW int) (body, prompt []string) {
-	d := m.recent
-	if d == nil {
+	if m.recent == nil {
 		return nil, nil
 	}
-	body = append(body, tui.RenderSubheading(m.theme, "Recent Crash Report", maxW)...)
-	if !d.Timestamp.IsZero() {
-		body = append(body, renderWrappedWithPrefix(m.theme.Muted, "  Recorded: ", d.Timestamp.Local().Format("2006-01-02 15:04"), maxW)...)
-	}
-	if d.Classification != "" {
-		body = append(body, renderWrappedWithPrefix(m.theme.StatusWarn, "  Class: ", d.Classification, maxW)...)
-	}
-	if d.Summary != "" {
-		body = append(body, renderWrappedWithPrefix(m.theme.Text, "  Summary: ", d.Summary, maxW)...)
-	}
-	if d.Path != "" {
-		body = append(body, renderWrappedWithPrefix(m.theme.Muted, "  File: ", d.Path, maxW)...)
-	}
-	if d.Excerpt != "" {
-		body = append(body, m.theme.Muted.Render("  Excerpt:"))
-		for _, el := range strings.Split(d.Excerpt, "\n") {
-			body = append(body, renderWrappedWithPrefix(m.theme.Muted, "    ", el, maxW)...)
-		}
-	}
-	prompt = renderWrappedWithPrefix(m.theme.KeyBadge, "  ", "Press Esc or v to close preview", maxW)
+	body = renderRecentDiagnoseLines(m.theme, m.recent, "Recent Crash Report", "  File: ", true, maxW)
+	prompt = tui.RenderWrappedPrefix(m.theme.KeyBadge, "  ", "Press Esc or v to close preview", maxW)
 	return body, prompt
 }
 
-type listBlock struct {
-	lines    []string
-	zoneID   string
-	selected bool
-}
-
-func (m Model) renderListBlocks(maxW int) []listBlock {
-	var blocks []listBlock
+func (m Model) renderListBlocks(maxW int) []tui.ListBlock {
+	var blocks []tui.ListBlock
 	if m.list.IsFiltering() {
 		flCopy := m.list
 		flCopy.SetSize(maxW, 4)
 		firstLine := strings.Split(flCopy.View(), "\n")[0]
-		blocks = append(blocks, listBlock{lines: []string{tui.Truncate(firstLine, maxW)}})
+		blocks = append(blocks, tui.ListBlock{Lines: []string{tui.Truncate(firstLine, maxW)}})
 	} else if q := m.list.FilterValue(); q != "" {
 		for _, wl := range tui.WrapPathOrText("filter: "+q+" (Esc clear)", maxW, maxW) {
-			blocks = append(blocks, listBlock{lines: []string{m.theme.Muted.Render(wl)}})
+			blocks = append(blocks, tui.ListBlock{Lines: []string{m.theme.Muted.Render(wl)}})
 		}
 	}
 
 	items := m.list.FilteredItems()
 	if len(items) == 0 {
 		for _, wl := range tui.WrapPathOrText(m.list.EmptyText, maxW, maxW) {
-			blocks = append(blocks, listBlock{lines: []string{m.theme.Muted.Render(wl)}})
+			blocks = append(blocks, tui.ListBlock{Lines: []string{m.theme.Muted.Render(wl)}})
 		}
 		return blocks
 	}
@@ -1322,6 +1323,7 @@ func (m Model) renderListBlocks(maxW int) []listBlock {
 	cur := m.list.Cursor()
 	for i, it := range items {
 		isCur := i == cur && !it.NonSelectable
+		showCur := !m.hideCursor && isCur
 		idx, _ := strconv.Atoi(it.ID)
 		var bStyle lipgloss.Style
 		if idx >= 0 && idx < len(m.scoped) {
@@ -1329,178 +1331,18 @@ func (m Model) renderListBlocks(maxW int) []listBlock {
 		} else {
 			bStyle = tui.BadgeStyle(m.theme, it.Badge, false)
 		}
-		lines := renderAlignedFindingRow(m.theme, it.Title, it.Badge, bStyle, isCur, padW, maxW)
+		lines := tui.RenderAlignedRow(m.theme, it.Title, it.Badge, bStyle, showCur, padW, maxW)
 		zID := ""
 		if m.zonePrefix != "" {
 			zID = m.zonePrefix + "item-" + strconv.Itoa(i)
 		}
-		blocks = append(blocks, listBlock{
-			lines:    lines,
-			zoneID:   zID,
-			selected: isCur,
+		blocks = append(blocks, tui.ListBlock{
+			Lines:    lines,
+			ZoneID:   zID,
+			Selected: isCur,
 		})
 	}
 	return blocks
-}
-
-func renderAlignedFindingRow(theme tui.Theme, title, rawBadge string, badgeStyle lipgloss.Style, isCur bool, padW, maxW int) []string {
-	cleanTitle := tui.SanitizeText(title)
-	leadPlain := "  "
-	leadStyled := "  "
-	titleStyle := theme.Title
-	if isCur {
-		leadPlain = tui.CursorGlyph
-		if theme.NoColor {
-			leadStyled = tui.CursorGlyph
-		} else {
-			leadStyled = theme.Cursor.Render(tui.CursorGlyph)
-		}
-		titleStyle = theme.Cursor
-	}
-	badgePlain := ""
-	badgeStyled := ""
-	if rawBadge != "" {
-		badgePlain = "[" + tui.SanitizeText(rawBadge) + "]"
-		if theme.NoColor {
-			badgeStyled = badgePlain
-		} else {
-			badgeStyled = badgeStyle.Render(badgePlain)
-		}
-	}
-
-	leadW := lipgloss.Width(leadPlain)
-	titleW := lipgloss.Width(cleanTitle)
-	badgeW := lipgloss.Width(badgePlain)
-
-	if padW > 0 && badgeStyled != "" && titleW <= padW && leadW+padW+2+badgeW <= maxW {
-		gap := padW - titleW + 2
-		return []string{leadStyled + titleStyle.Render(cleanTitle) + strings.Repeat(" ", gap) + badgeStyled}
-	}
-	oneLineW := leadW + titleW
-	if badgeW > 0 {
-		oneLineW += 2 + badgeW
-	}
-	if oneLineW <= maxW {
-		line := leadStyled + titleStyle.Render(cleanTitle)
-		if badgeStyled != "" {
-			line += "  " + badgeStyled
-		}
-		return []string{line}
-	}
-
-	firstW := max(maxW-leadW, 4)
-	contIndent := strings.Repeat(" ", leadW)
-	wrapped := tui.WrapPathOrText(cleanTitle, firstW, firstW)
-	if len(wrapped) == 0 {
-		wrapped = []string{""}
-	}
-	out := make([]string, 0, len(wrapped)+1)
-	for idx, wl := range wrapped {
-		if idx == 0 {
-			out = append(out, leadStyled+titleStyle.Render(wl))
-		} else {
-			out = append(out, contIndent+titleStyle.Render(wl))
-		}
-	}
-	if badgeStyled != "" {
-		lastW := lipgloss.Width(out[len(out)-1])
-		if lastW+2+badgeW <= maxW {
-			out[len(out)-1] += "  " + badgeStyled
-		} else {
-			for _, wb := range tui.WrapPathOrText(badgePlain, firstW, firstW) {
-				if theme.NoColor {
-					out = append(out, contIndent+wb)
-				} else {
-					out = append(out, contIndent+badgeStyle.Render(wb))
-				}
-			}
-		}
-	}
-	return out
-}
-
-func sliceBlocksForCursor(blocks []listBlock, curOff, visH int, followCursor bool) (lines []string, off, total int, hasSel bool) {
-	visH = max(visH, 1)
-	selStart, selEnd := 0, 0
-	for _, b := range blocks {
-		start := total
-		total += len(b.lines)
-		if b.selected && !hasSel {
-			selStart = start
-			selEnd = total
-			hasSel = true
-		}
-	}
-	maxOff := max(total-visH, 0)
-	off = min(max(curOff, 0), maxOff)
-	if followCursor && hasSel {
-		if selStart < off {
-			off = selStart
-		}
-		if selEnd-selStart > visH {
-			off = selStart
-		} else if selEnd > off+visH {
-			off = selEnd - visH
-		}
-		off = min(max(off, 0), maxOff)
-	}
-	end := off + visH
-	pos := 0
-	for _, b := range blocks {
-		bStart := pos
-		bEnd := pos + len(b.lines)
-		pos = bEnd
-		if bEnd <= off || bStart >= end {
-			continue
-		}
-		from := max(off-bStart, 0)
-		to := min(end-bStart, len(b.lines))
-		sl := b.lines[from:to]
-		if zone.DefaultManager != nil && b.zoneID != "" && len(sl) > 0 {
-			joined := zone.Mark(b.zoneID, strings.Join(sl, "\n"))
-			sl = strings.Split(joined, "\n")
-		}
-		lines = append(lines, sl...)
-	}
-	return lines, off, total, hasSel
-}
-
-func wrapHintsForWidth(theme tui.Theme, raw string, maxW int) []string {
-	if raw == "" {
-		return nil
-	}
-	w := max(maxW, 1)
-	lastLineBudget := w
-	if w >= 64 {
-		lastLineBudget = max(w-14, 24)
-	}
-	tokens := strings.Split(raw, "  ")
-	var rawLines []string
-	cur := ""
-	for _, tok := range tokens {
-		tok = strings.TrimSpace(tok)
-		if tok == "" {
-			continue
-		}
-		if cur == "" {
-			cur = tok
-			continue
-		}
-		if lipgloss.Width(cur)+2+lipgloss.Width(tok) <= lastLineBudget {
-			cur += "  " + tok
-			continue
-		}
-		rawLines = append(rawLines, cur)
-		cur = tok
-	}
-	if cur != "" {
-		rawLines = append(rawLines, cur)
-	}
-	out := make([]string, 0, len(rawLines))
-	for _, rl := range rawLines {
-		out = append(out, tui.RenderKeyHints(theme, rl, w))
-	}
-	return out
 }
 
 func nonEmpty(v, fallback string) string {
@@ -1525,7 +1367,7 @@ func Run(ctx context.Context, cfg RunConfig) (doctor.Report, error) {
 		out = os.Stdout
 	}
 	tui.EnsureZoneManager()
-	cfg.Config.Theme = resolveTheme(cfg.Config.Theme)
+	cfg.Config.Theme = tui.ResolveViewTheme(cfg.Config.Theme)
 	prof := tui.EnvColorProfile()
 	if cfg.Config.Theme.NoColor {
 		prof = colorprofile.Ascii

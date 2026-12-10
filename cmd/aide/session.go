@@ -11,6 +11,7 @@ import (
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/tui"
 	"github.com/spf13/cobra"
 )
 
@@ -70,7 +71,14 @@ func sessionListCmd() *cobra.Command {
 					if root == "" {
 						root = m.CWD
 					}
-					fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", m.PID, m.Harness, prof, root, tty, panes)
+					fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n",
+						m.PID,
+						tui.SanitizeText(m.Harness),
+						tui.SanitizeText(prof),
+						tui.SanitizeText(root),
+						tui.SanitizeText(tty),
+						tui.SanitizeText(panes),
+					)
 				}
 				return tw.Flush()
 			})
@@ -364,34 +372,38 @@ func sessionDiscardCmd() *cobra.Command {
 }
 
 func printInspectHuman(w io.Writer, resp sessionctl.InspectResponse) {
-	fmt.Fprintf(w, "PID:           %d (child %d, gen %d, state %s)\n", resp.Meta.PID, resp.ChildPID, resp.Generation, resp.HostState)
-	fmt.Fprintf(w, "Session ID:    %s\n", resp.Meta.AideSessionID)
-	fmt.Fprintf(w, "Harness:       %s", resp.Effective.Harness)
+	fmt.Fprintf(w, "PID:           %d (child %d, gen %d, state %s)\n", resp.Meta.PID, resp.ChildPID, resp.Generation, tui.SanitizeText(string(resp.HostState)))
+	fmt.Fprintf(w, "Session ID:    %s\n", tui.SanitizeText(resp.Meta.AideSessionID))
+	fmt.Fprintf(w, "Harness:       %s", tui.SanitizeText(resp.Effective.Harness))
 	if resp.Meta.HarnessSessionID != "" {
-		fmt.Fprintf(w, " (%s)", resp.Meta.HarnessSessionID)
+		fmt.Fprintf(w, " (%s)", tui.SanitizeText(resp.Meta.HarnessSessionID))
 	}
 	fmt.Fprintln(w)
 	if resp.Effective.Profile != "" {
-		fmt.Fprintf(w, "Profile:       %s\n", resp.Effective.Profile)
+		fmt.Fprintf(w, "Profile:       %s\n", tui.SanitizeText(resp.Effective.Profile))
 	}
-	fmt.Fprintf(w, "CWD:           %s\n", resp.Meta.CWD)
+	fmt.Fprintf(w, "CWD:           %s\n", tui.SanitizeText(resp.Meta.CWD))
 	if resp.Effective.Gateway != "" {
-		fmt.Fprintf(w, "Gateway:       %s\n", resp.Effective.Gateway)
+		fmt.Fprintf(w, "Gateway:       %s\n", tui.SanitizeText(resp.Effective.Gateway))
 	}
-	fmt.Fprintf(w, "Network:       %s\n", resp.Effective.NetworkMode)
+	fmt.Fprintf(w, "Network:       %s\n", tui.SanitizeText(resp.Effective.NetworkMode))
 	fmt.Fprintf(w, "Auto-approve:  %t\n", resp.Effective.AutoApprove)
 	if len(resp.Effective.ActiveCaps) > 0 {
 		names := make([]string, len(resp.Effective.ActiveCaps))
 		for i, c := range resp.Effective.ActiveCaps {
-			names[i] = c.Name
+			names[i] = tui.SanitizeText(c.Name)
 		}
 		fmt.Fprintf(w, "Capabilities:  %s\n", strings.Join(names, ", "))
 	}
 	if len(resp.Effective.ActiveGuards) > 0 {
-		fmt.Fprintf(w, "Guards:        %s\n", strings.Join(resp.Effective.ActiveGuards, ", "))
+		guards := make([]string, len(resp.Effective.ActiveGuards))
+		for i, g := range resp.Effective.ActiveGuards {
+			guards[i] = tui.SanitizeText(g)
+		}
+		fmt.Fprintf(w, "Guards:        %s\n", strings.Join(guards, ", "))
 	}
 	if resp.Staged != nil {
-		fmt.Fprintf(w, "Staged:        %s (hash %s)\n", formatChangeSetSummary(resp.Staged, resp.Meta.Harness, resp.Available.DefaultHarnessSwitch, ""), resp.StagedHash)
+		fmt.Fprintf(w, "Staged:        %s (hash %s)\n", tui.SanitizeText(formatChangeSetSummary(resp.Staged, resp.Meta.Harness, resp.Available.DefaultHarnessSwitch, "")), tui.SanitizeText(resp.StagedHash))
 	}
 }
 

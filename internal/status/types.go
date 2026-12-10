@@ -68,6 +68,7 @@ type Snapshot struct {
 	Agent                string                 `json:"agent,omitempty"`
 	AgentIcon            string                 `json:"agent_icon,omitempty"`
 	AgentBinaryPath      string                 `json:"agent_binary_path,omitempty"`
+	AgentFound           bool                   `json:"agent_found,omitempty"`
 	Harness              string                 `json:"harness,omitempty"`
 	HarnessSource        string                 `json:"harness_source,omitempty"`
 	HarnessConfigDir     string                 `json:"harness_config_dir,omitempty"`
@@ -87,6 +88,7 @@ type Snapshot struct {
 	InheritedGrants      []ui.InheritedGrant    `json:"inherited_grants,omitempty"`
 	SandboxDisabled      bool                   `json:"sandbox_disabled,omitempty"`
 	SandboxResolveErr    string                 `json:"sandbox_resolve_err,omitempty"`
+	PolicyLoadErr        string                 `json:"policy_load_err,omitempty"`
 	IsolationTier        *sandbox.IsolationTier `json:"isolation_tier,omitempty"`
 	NetworkMode          string                 `json:"network_mode,omitempty"`
 	AllowPorts           []int                  `json:"allow_ports,omitempty"`

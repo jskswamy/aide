@@ -82,7 +82,7 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 	}
 	cacheDir := opts.CacheDir
 	if cacheDir == "" {
-		cacheDir = defaultCacheRoot(homeDir)
+		cacheDir = statedir.CacheRoot(homeDir)
 	}
 
 	cfg := opts.Config
@@ -174,7 +174,7 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 	EnrichBannerHarnessesAndGateways(&credBanner, cfg, rc, rc.Context.Agent, homeDir, lookPath, selRes.Sel.Choices)
 
 	agentName := rc.Context.Agent
-	agentBinaryPath := resolveSnapshotAgentBinaryPath(cfg, agentName, lookPath)
+	agentBinaryPath, agentFound := resolveSnapshotAgentBinaryPath(cfg, agentName, lookPath)
 	agentIcon := ResolveAgentIcon(agentName, nil)
 	if agentDef, ok := cfg.Agents[agentName]; ok {
 		agentIcon = ResolveAgentIcon(agentName, &agentDef)
@@ -186,7 +186,7 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 	if len(opts.ResolvedSecrets) > 0 {
 		secretKeys = slices.Sorted(maps.Keys(opts.ResolvedSecrets))
 		secretKeyCount = len(secretKeys)
-	} else if secretStore != "" {
+	} else if secretStore != "" && !insideSandbox {
 		names, _ := secrets.KeyNames(config.ResolveSecretPath(secretStore))
 		secretKeyCount = len(names)
 	}
@@ -234,6 +234,7 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 		Agent:               agentName,
 		AgentIcon:           agentIcon,
 		AgentBinaryPath:     agentBinaryPath,
+		AgentFound:          agentFound,
 		Harness:             credBanner.Harness,
 		HarnessSource:       credBanner.HarnessSource,
 		HarnessConfigDir:    credBanner.HarnessConfigDir,
@@ -260,46 +261,8 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 	snap.ProjectLayerStatuses = buildProjectLayerStatuses(cfg, selRes.Gate, homeDir)
 
 	// Populate capabilities, warnings, disabled and suggested caps.
-	if sbRes.Caps != nil && len(sbRes.Caps.Capabilities) > 0 {
-		var allEnvAllow []string
-		for _, capItem := range sbRes.Caps.Capabilities {
-			source := "--with"
-			if sbRes.ContextCaps[capItem.Name] {
-				source = "context config"
-			}
-			prov := sbRes.Provenance[capItem.Name]
-			snap.Capabilities = append(snap.Capabilities, ui.CapabilityDisplay{
-				Name:            capItem.Name,
-				ReadablePaths:   capItem.Readable,
-				WritablePaths:   capItem.Writable,
-				EnvVars:         capItem.EnvAllow,
-				Source:          source,
-				Variants:        prov.Variants,
-				ProvenanceTag:   ui.ProvenanceTag(prov.Reason),
-				FreshGrant:      prov.Reason == "consent:granted",
-				EvidenceSummary: prov.EvidenceSummary,
-			})
-			allEnvAllow = append(allEnvAllow, capItem.EnvAllow...)
-		}
-		snap.CredentialWarnings = capability.CredentialWarnings(allEnvAllow)
-		snap.CompositionWarnings = capability.CompositionWarnings(sbRes.Caps.Capabilities)
-	}
-	for _, name := range withoutCaps {
-		snap.DisabledCaps = append(snap.DisabledCaps, ui.CapabilityDisplay{
-			Name:     name,
-			Source:   "--without",
-			Disabled: true,
-		})
-	}
-	populateSuggestedCaps(snap, projectRoot)
+	populateSnapshotCapabilities(snap, sbRes.Caps, sbRes.Provenance, sbRes.ContextCaps, withoutCaps, projectRoot, cfg)
 
-	// Env items always include cfg.NeverAllowEnv even when 0 capabilities are active.
-	neverAllowEnv := slices.Clone(cfg.NeverAllowEnv)
-	var resolvedCaps []capability.ResolvedCapability
-	if sbRes.Caps != nil {
-		neverAllowEnv = sliceutil.Dedup(append(neverAllowEnv, sbRes.Caps.NeverAllowEnv...))
-		resolvedCaps = sbRes.Caps.Capabilities
-	}
 	var resolvedValues map[string]string
 	if len(opts.ResolvedSecrets) > 0 && len(rc.Context.Env) > 0 {
 		resolvedValues = make(map[string]string, len(rc.Context.Env))
@@ -308,14 +271,9 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 			resolvedValues[k] = display.ResolveEnvDisplay(v, "", secretKey, opts.ResolvedSecrets)
 		}
 	}
-	snap.EnvItems = BuildEnvItems(rc.Context.Env, resolvedCaps, neverAllowEnv, resolvedValues)
+	neverAllowEnv := populateSnapshotEnvItems(snap, cfg, rc, sbRes.Caps, resolvedValues)
 	if opts.LiveSession != nil && len(opts.LiveSession.SessionSecretRefs) > 0 {
 		snap.EnvItems = mergeSessionSecretRefEnvItems(snap.EnvItems, opts.LiveSession.SessionSecretRefs, neverAllowEnv)
-	}
-
-	snap.NeverAllowPaths = slices.Clone(cfg.NeverAllow)
-	if sbRes.Caps != nil && len(sbRes.Caps.NeverAllow) > 0 {
-		snap.NeverAllowPaths = slices.Clone(sbRes.Caps.NeverAllow)
 	}
 
 	snap.ExtraWritable = stringSetDiff(sbRes.ConfigWritable, sbRes.Overrides.WritableExtra)
@@ -363,59 +321,19 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 				Env:          previewPolicyEnvSlice(rc.Context.Env, homeDir),
 			})
 			if polErr != nil {
+				snap.PolicyLoadErr = polErr.Error()
 				snap.SandboxResolveErr = polErr.Error()
 			} else if pol != nil {
-				tier := sandbox.PlatformIsolationTier(*pol)
-				snap.IsolationTier = &tier
-				snap.NetworkMode = string(pol.Network)
-				snap.AllowPorts = slices.Clone(pol.AllowPorts)
-				guardResults := sandbox.EvaluateGuards(pol)
-				snap.OptInGuardsOff = sandbox.AvailableGuardNames(pol.Guards)
-				for _, g := range guardResults {
-					snap.GuardHints = append(snap.GuardHints, g.Hints...)
-					if len(g.Rules) > 0 {
-						gd := ui.GuardDisplay{
-							Name:      g.Name,
-							Protected: g.Protected,
-							Allowed:   g.Allowed,
-							Readable:  g.Readable,
-						}
-						for _, o := range g.Overrides {
-							gd.Overrides = append(gd.Overrides, ui.GuardOverride{
-								EnvVar:      o.EnvVar,
-								Value:       o.Value,
-								DefaultPath: o.DefaultPath,
-							})
-						}
-						snap.ActiveGuards = append(snap.ActiveGuards, gd)
-					} else if len(g.Skipped) > 0 {
-						snap.SkippedGuards = append(snap.SkippedGuards, ui.GuardDisplay{
-							Name:   g.Name,
-							Reason: strings.Join(g.Skipped, "; "),
-						})
-					}
-				}
+				populateSnapshotFromPolicy(snap, pol)
 				snap.PreLaunchNotices = append(snap.PreLaunchNotices, pathWarnings...)
 			}
 		}
 	}
 
 	// Provisioning drift (best-effort).
-	if homeDir != "" {
-		cfgPath := filepath.Join(configDir, "config.yaml")
-		statePath := provision.DefaultStatePath(homeDir)
-		if stateDir != "" {
-			statePath = filepath.Join(stateDir, "managed.json")
-		}
-		driftAgentDir := ""
-		if prov, ok := provision.ProvisionerFor(rc.Context.Agent); ok {
-			pCtx := provision.Context{HomeDir: homeDir, Env: rc.Context.Env}
-			driftAgentDir = provision.ResolveAgentDir(prov, pCtx)
-		}
-		if d, derr := provision.DriftStatus(cfg, cfgPath, statePath, rc.Name, driftAgentDir, homeDir); derr == nil {
-			snap.ProvisionDrift = d
-			snap.ProvisionDriftMsg = provision.DriftMessage(d, rc.Name)
-		}
+	if d, dmsg, derr := resolveProvisionDrift(cfg, configDir, stateDir, homeDir, rc.Name, rc.Context.Agent, rc.Context.Env, ""); derr == nil {
+		snap.ProvisionDrift = d
+		snap.ProvisionDriftMsg = dmsg
 	}
 
 	snap.LiveSessions = discoverLiveSessions(stateDir, opts.LiveSession)
@@ -425,9 +343,128 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 	return snap, nil
 }
 
-func resolveSnapshotAgentBinaryPath(cfg *config.Config, agentName string, lookPath LookPathFunc) string {
+func populateSnapshotCapabilities(
+	snap *status.Snapshot,
+	resolvedCapSet *capability.Set,
+	provenance map[string]capability.Provenance,
+	contextCapSet map[string]bool,
+	withoutCaps []string,
+	projectRoot string,
+	cfg *config.Config,
+) {
+	if resolvedCapSet != nil && len(resolvedCapSet.Capabilities) > 0 {
+		var allEnvAllow []string
+		for _, capItem := range resolvedCapSet.Capabilities {
+			source := "--with"
+			if contextCapSet[capItem.Name] {
+				source = "context config"
+			}
+			prov := provenance[capItem.Name]
+			var extends []string
+			if len(capItem.Sources) > 1 {
+				extends = slices.Clone(capItem.Sources[1:])
+			}
+			snap.Capabilities = append(snap.Capabilities, ui.CapabilityDisplay{
+				Name:            capItem.Name,
+				ReadablePaths:   capItem.Readable,
+				WritablePaths:   capItem.Writable,
+				DeniedPaths:     capItem.Deny,
+				Extends:         extends,
+				EnvVars:         capItem.EnvAllow,
+				Source:          source,
+				Variants:        prov.Variants,
+				ProvenanceTag:   ui.ProvenanceTag(prov.Reason),
+				FreshGrant:      prov.Reason == "consent:granted",
+				EvidenceSummary: prov.EvidenceSummary,
+			})
+			allEnvAllow = append(allEnvAllow, capItem.EnvAllow...)
+		}
+		snap.CredentialWarnings = capability.CredentialWarnings(allEnvAllow)
+		snap.CompositionWarnings = capability.CompositionWarnings(resolvedCapSet.Capabilities)
+	}
+	for _, name := range withoutCaps {
+		snap.DisabledCaps = append(snap.DisabledCaps, ui.CapabilityDisplay{
+			Name:     name,
+			Source:   "--without",
+			Disabled: true,
+		})
+	}
+	disabledCaps := slices.Clone(withoutCaps)
+	var customCaps map[string]config.CapabilityDef
+	if cfg != nil {
+		customCaps = cfg.Capabilities
+		if cfg.ProjectOverride != nil {
+			disabledCaps = append(disabledCaps, cfg.ProjectOverride.DisabledCapabilities...)
+		}
+	}
+	populateSuggestedCaps(snap, projectRoot, customCaps, disabledCaps)
+}
+
+func populateSnapshotEnvItems(
+	snap *status.Snapshot,
+	cfg *config.Config,
+	rc *aidectx.ResolvedContext,
+	resolvedCapSet *capability.Set,
+	resolvedValues map[string]string,
+) []string {
+	var neverAllowEnv []string
+	if cfg != nil {
+		neverAllowEnv = slices.Clone(cfg.NeverAllowEnv)
+		snap.NeverAllowPaths = slices.Clone(cfg.NeverAllow)
+	}
+	var resolvedCaps []capability.ResolvedCapability
+	if resolvedCapSet != nil {
+		neverAllowEnv = sliceutil.Dedup(append(neverAllowEnv, resolvedCapSet.NeverAllowEnv...))
+		resolvedCaps = resolvedCapSet.Capabilities
+		snap.NeverAllowPaths = slices.Clone(resolvedCapSet.NeverAllow)
+	}
+	var ctxEnv map[string]string
+	if rc != nil {
+		ctxEnv = rc.Context.Env
+	}
+	snap.EnvItems = BuildEnvItems(ctxEnv, resolvedCaps, neverAllowEnv, resolvedValues)
+	return neverAllowEnv
+}
+
+func populateSnapshotFromPolicy(snap *status.Snapshot, pol *sandbox.Policy) {
+	if pol == nil {
+		return
+	}
+	tier := sandbox.PlatformIsolationTier(*pol)
+	snap.IsolationTier = &tier
+	snap.NetworkMode = string(pol.Network)
+	snap.AllowPorts = slices.Clone(pol.AllowPorts)
+	guardResults := sandbox.EvaluateGuards(pol)
+	snap.OptInGuardsOff = sandbox.AvailableGuardNames(pol.Guards)
+	for _, g := range guardResults {
+		snap.GuardHints = append(snap.GuardHints, g.Hints...)
+		if len(g.Rules) > 0 {
+			gd := ui.GuardDisplay{
+				Name:      g.Name,
+				Protected: g.Protected,
+				Allowed:   g.Allowed,
+				Readable:  g.Readable,
+			}
+			for _, o := range g.Overrides {
+				gd.Overrides = append(gd.Overrides, ui.GuardOverride{
+					EnvVar:      o.EnvVar,
+					Value:       o.Value,
+					DefaultPath: o.DefaultPath,
+				})
+			}
+			snap.ActiveGuards = append(snap.ActiveGuards, gd)
+		} else if len(g.Skipped) > 0 {
+			snap.SkippedGuards = append(snap.SkippedGuards, ui.GuardDisplay{
+				Name:   g.Name,
+				Reason: strings.Join(g.Skipped, "; "),
+			})
+		}
+	}
+}
+
+func resolveSnapshotAgentBinaryPath(cfg *config.Config, agentName string, lookPath LookPathFunc) (string, bool) {
 	if agentName == "" {
-		return ""
+		return "", false
 	}
 	agentBinary := agentName
 	if cfg != nil {
@@ -437,13 +474,10 @@ func resolveSnapshotAgentBinaryPath(cfg *config.Config, agentName string, lookPa
 			agentBinary = d.Binary
 		}
 	}
-	if filepath.IsAbs(agentBinary) {
-		return agentBinary
-	}
 	if p, err := lookPath(agentBinary); err == nil {
-		return p
+		return p, true
 	}
-	return ""
+	return "", false
 }
 
 func buildProjectLayerStatuses(cfg *config.Config, gate ProjectGate, homeDir string) []status.ProjectLayerStatus {
@@ -475,33 +509,72 @@ func buildProjectLayerStatuses(cfg *config.Config, gate ProjectGate, homeDir str
 	return out
 }
 
-func populateSuggestedCaps(snap *status.Snapshot, projectRoot string) {
+type suggestedCapMatch struct {
+	Name string
+	Hint string
+	Cap  capability.Capability
+}
+
+func detectSuggestedCapabilities(
+	projectRoot string,
+	customCaps map[string]config.CapabilityDef,
+	enabledNames, disabledNames []string,
+) []suggestedCapMatch {
 	if projectRoot == "" {
-		return
+		return nil
 	}
-	suggestions := capability.DetectProject(os.DirFS(projectRoot))
-	if len(suggestions) == 0 {
-		return
+	projectFS := os.DirFS(projectRoot)
+	detected := capability.DetectProject(projectFS)
+	if !slices.Contains(detected, "gpu") && capability.AnyMarkerMatches(projectFS, doctorGPULibraryMarkers) {
+		detected = append(detected, "gpu")
 	}
-	enabled := make(map[string]bool, len(snap.Capabilities))
-	for _, c := range snap.Capabilities {
-		enabled[c.Name] = true
+	if len(detected) == 0 {
+		return nil
 	}
-	registry := capability.MergedRegistry(nil)
-	for _, name := range suggestions {
-		if enabled[name] {
+	excluded := make(map[string]bool, len(enabledNames)+len(disabledNames))
+	for _, name := range enabledNames {
+		excluded[name] = true
+	}
+	for _, name := range disabledNames {
+		excluded[name] = true
+	}
+	registry := capability.MergedRegistry(capability.FromConfigDefs(customCaps))
+	var out []suggestedCapMatch
+	for _, name := range detected {
+		if excluded[name] {
 			continue
 		}
-		if capDef, ok := registry[name]; ok {
-			snap.SuggestedCaps = append(snap.SuggestedCaps, ui.CapabilityDisplay{
-				Name:          name,
-				ReadablePaths: capDef.Readable,
-				WritablePaths: capDef.Writable,
-				Suggested:     true,
-				Source:        "detected",
-				DetectionHint: capability.WhyDetected(os.DirFS(projectRoot), name),
-			})
+		capDef, ok := registry[name]
+		if !ok {
+			continue
 		}
+		hint := capability.MatchedReason(projectFS, capDef.Markers)
+		if name == "gpu" && hint == "" {
+			hint = capability.MatchedReason(projectFS, doctorGPULibraryMarkers)
+		}
+		out = append(out, suggestedCapMatch{
+			Name: name,
+			Hint: hint,
+			Cap:  capDef,
+		})
+	}
+	return out
+}
+
+func populateSuggestedCaps(snap *status.Snapshot, projectRoot string, customCaps map[string]config.CapabilityDef, disabledCaps []string) {
+	enabled := make([]string, 0, len(snap.Capabilities))
+	for _, c := range snap.Capabilities {
+		enabled = append(enabled, c.Name)
+	}
+	for _, match := range detectSuggestedCapabilities(projectRoot, customCaps, enabled, disabledCaps) {
+		snap.SuggestedCaps = append(snap.SuggestedCaps, ui.CapabilityDisplay{
+			Name:          match.Name,
+			ReadablePaths: match.Cap.Readable,
+			WritablePaths: match.Cap.Writable,
+			Suggested:     true,
+			Source:        "detected",
+			DetectionHint: match.Hint,
+		})
 	}
 }
 
@@ -767,16 +840,6 @@ func parseDiagnoseMarkdown(body string) (classification, summary, excerpt string
 		excerpt = excerpt[:240]
 	}
 	return classification, summary, excerpt
-}
-
-func defaultCacheRoot(homeDir string) string {
-	if base := os.Getenv("XDG_CACHE_HOME"); base != "" {
-		return base
-	}
-	if homeDir != "" {
-		return filepath.Join(homeDir, ".cache")
-	}
-	return ""
 }
 
 func previewPolicyEnvSlice(ctxEnv map[string]string, homeDir string) []string {

@@ -649,6 +649,9 @@ default_profile: work
 	}
 
 	// 2. Action-targeted modal launches render the expected initial tab/section.
+	if tab, sec := modalTargetForAction(sessionhost.HotkeyGateway); tab != "runtime" || sec != "gateways" {
+		t.Fatalf("modalTargetForAction(HotkeyGateway) = (%q, %q), want (%q, %q)", tab, sec, "runtime", "gateways")
+	}
 	cases := []struct {
 		name   string
 		action sessionhost.HotkeyAction
@@ -656,7 +659,7 @@ default_profile: work
 	}{
 		{"capabilities", sessionhost.HotkeyCapabilities, "space:toggle"},
 		{"sandbox", sessionhost.HotkeySandbox, "a:read  w:write"},
-		{"gateway", sessionhost.HotkeyGateway, "Auto-approve"},
+		{"gateway", sessionhost.HotkeyGateway, "Gateways & Providers"},
 		{"harness", sessionhost.HotkeyHarness, "Default on switch:"},
 		{"diagnostics", sessionhost.HotkeyDiagnostics, "Health & Doctor"},
 		{"status", sessionhost.HotkeyStatus, "Posture & Live"},
@@ -944,11 +947,11 @@ func TestSnapshotModalDiskConfig_DetectsProjectTrustAndProvisionState(t *testing
 	if err := os.WriteFile(aideFile, []byte("capabilities: [go]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	provDir := filepath.Join(home, "state", "aide", "provision")
+	provDir := filepath.Join(home, "state", "aide")
 	if err := os.MkdirAll(provDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	provState := filepath.Join(provDir, "state.json")
+	provState := filepath.Join(provDir, "managed.json")
 	if err := os.WriteFile(provState, []byte(`{"v":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -977,13 +980,13 @@ func TestSnapshotModalDiskConfig_DetectsProjectTrustAndProvisionState(t *testing
 		t.Fatal("expected snapshotModalDiskConfig to detect trust change")
 	}
 
-	// Edit provisioning state.json -> fingerprint map must change.
+	// Edit provisioning managed.json -> fingerprint map must change.
 	if err := os.WriteFile(provState, []byte(`{"v":2}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	snap4 := snapshotModalDiskConfig(configDir, cwd, home, ts)
 	if maps.Equal(snap3, snap4) {
-		t.Fatal("expected snapshotModalDiskConfig to detect provisioning state.json change")
+		t.Fatal("expected snapshotModalDiskConfig to detect provisioning managed.json change")
 	}
 }
 
@@ -1331,4 +1334,88 @@ default_profile: work
 	if res := <-done; res.Outcome != sessionhost.ModalOutcomeClose {
 		t.Fatalf("Outcome = %v, want ModalOutcomeClose", res.Outcome)
 	}
+}
+
+func TestLauncherModalRunner_UntrustedProjectPreferencesGated(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configDir := t.TempDir()
+	projDir := t.TempDir()
+
+	writeMinimalConfig(t, configDir, `
+preferences:
+  show_info: always
+  prefix: ctrl+a
+profiles:
+  work:
+    agent: claude
+    sandbox: false
+default_profile: work
+`)
+
+	untrustedYAML := filepath.Join(projDir, ".aide.yaml")
+	if err := os.WriteFile(untrustedYAML, []byte("preferences:\n  show_info: off\n  prefix: ctrl+x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ts := trust.NewStore(t.TempDir())
+	l := &Launcher{
+		ConfigDir:  configDir,
+		TrustStore: ts,
+	}
+	runner, ok := l.newModalRunner(projDir, home, projDir).(*launcherModalRunner)
+	if !ok {
+		t.Fatal("expected *launcherModalRunner")
+	}
+
+	req := sessionhost.ModalRequest{
+		Cols:         100,
+		Rows:         28,
+		HomeDir:      home,
+		SessionState: session.State{Profile: "work", Agent: "claude", Harness: "claude"},
+		Inspect: &sessionctl.InspectResponse{
+			Effective: sessionctl.InspectPolicy{Profile: "work", Harness: "claude", ShowInfo: "always"},
+		},
+	}
+
+	_, insp := runner.reloadState(req)
+	if insp == nil {
+		t.Fatal("expected non-nil inspect response from reloadState")
+	}
+	if insp.Effective.ShowInfo != "always" {
+		t.Fatalf("reloadState Effective.ShowInfo = %q, want always (untrusted .aide.yaml must not apply show_info: off)", insp.Effective.ShowInfo)
+	}
+
+	// Verify RunWithAction also gates untrusted show_info: off on the status tab.
+	inR, inW := io.Pipe()
+	defer func() { _ = inW.Close(); _ = inR.Close() }()
+	out := newNotifyWriter()
+
+	runReq := req
+	runReq.Input = inR
+	runReq.Output = out
+	runReq.Hotkey = 0x1D
+
+	done := make(chan sessionhost.ModalResult, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, err := runner.RunWithAction(context.Background(), runReq, sessionhost.HotkeyStatus)
+		errCh <- err
+		done <- res
+	}()
+
+	if _, ok := out.waitFor(3*time.Second, func(s string) bool {
+		return strings.Contains(stripLauncherANSI(s), "Esc:close")
+	}); !ok {
+		t.Fatalf("timed out waiting for modal render:\n%s", stripLauncherANSI(out.String()))
+	}
+	if strings.Contains(stripLauncherANSI(out.String()), "Info Mode: off") {
+		t.Fatalf("untrusted .aide.yaml show_info: off leaked into modal:\n%s", stripLauncherANSI(out.String()))
+	}
+
+	_, _ = inW.Write([]byte{0x1B})
+	if err := <-errCh; err != nil {
+		t.Fatalf("RunWithAction error: %v", err)
+	}
+	<-done
 }

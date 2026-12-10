@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,7 +24,6 @@ import (
 	"github.com/jskswamy/aide/internal/consent"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/diag"
-	"github.com/jskswamy/aide/internal/display"
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/gatewaymigrate"
@@ -62,17 +60,6 @@ type SyscallExecer struct{}
 // Exec calls syscall.Exec, replacing the current process.
 func (s *SyscallExecer) Exec(binary string, args []string, env []string) error {
 	return syscall.Exec(binary, args, env)
-}
-
-// isStdoutTTY reports whether os.Stdout is a character device (TTY).
-// Used by banner-style resolution so CI/redirected runs force compact
-// mode regardless of the user's configured preference.
-func isStdoutTTY() bool {
-	fi, err := os.Stdout.Stat()
-	if err != nil {
-		return false
-	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
 }
 
 func xdgConfigDir(homeDir string) string {
@@ -891,13 +878,15 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	var applyRes sandbox.ApplyResult
 	var runtimeDirDenied bool
 	defer func() { _ = applyRes.Close() }()
+	var policy *sandbox.Policy
 	if sbDisabled {
 		diagSandbox.Disabled = true
 	}
 	if !sbDisabled {
 		tempDir := os.TempDir()
 		mainWorktree := aidectx.MainWorktree(cwd)
-		policy, pw, err := sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: mainWorktree, RuntimeDir: rtDir.Path(), HomeDir: homeDir, TempDir: tempDir})
+		var pw []string
+		policy, pw, err = sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: mainWorktree, RuntimeDir: rtDir.Path(), HomeDir: homeDir, TempDir: tempDir})
 		pathWarnings = pw
 		if err != nil {
 			cleanup()
@@ -1006,11 +995,11 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		IncludeAllNotices:   useSessionHost,
 		SandboxDisabled:     sbDisabled,
 		SandboxCfg:          sandboxCfg,
+		Policy:              policy,
 		ProjectRoot:         projectRoot,
 		RuntimeDirPath:      rtDir.Path(),
 		HomeDir:             homeDir,
 		CWD:                 cwd,
-		Prefs:               &prefs,
 		ResolvedCapSet:      resolvedCapSet,
 		CapOverrides:        capOverrides,
 		CapProvenance:       capProvenance,
@@ -1548,191 +1537,6 @@ func applyAgentEnv(env []string, policy *sandbox.Policy) []string {
 		}
 	}
 	return mergeEnv(env, overrides)
-}
-
-// buildBannerData constructs a BannerData from the resolved context and launch state.
-func (l *Launcher) buildBannerData(
-	rc *aidectx.ResolvedContext,
-	agentName, binary string,
-	resolvedEnv map[string]string,
-	pathWarnings []string,
-	sbDisabled bool,
-	sandboxCfg *config.SandboxPolicy,
-	projectRoot, rtDirPath, homeDir, cwd string,
-	prefs *config.Preferences,
-	resolvedCapSet *capability.Set,
-	capOverrides capability.SandboxOverrides,
-	capProvenance map[string]capability.Provenance,
-	contextCapSet map[string]bool,
-	withoutCaps []string,
-	cfg *config.Config,
-	configWritableExtra, configReadableExtra, configDeniedExtra []string,
-	gate ProjectGate,
-) *ui.BannerData {
-	data := &ui.BannerData{
-		ContextName: rc.Name,
-		MatchReason: rc.MatchReason,
-		AgentName:   agentName,
-		AgentPath:   binary,
-		SecretName:  rc.Context.Secret,
-		Warnings:    pathWarnings,
-	}
-	gate.SetBanner(data)
-
-	// Populate icons
-	data.ContextIcon = rc.Context.Icon
-	if agentDef, ok := cfg.Agents[agentName]; ok {
-		data.AgentIcon = ResolveAgentIcon(agentName, &agentDef)
-	} else {
-		data.AgentIcon = ResolveAgentIcon(agentName, nil)
-	}
-
-	// Build unified env items: context env + capability env_allow + never-allow markers.
-	var detailedEnv map[string]string
-	if prefs.InfoDetail == "detailed" {
-		detailedEnv = resolvedEnv
-	}
-	var neverAllowEnv []string
-	if resolvedCapSet != nil {
-		neverAllowEnv = resolvedCapSet.NeverAllowEnv
-	}
-	var resolvedCaps []capability.ResolvedCapability
-	if resolvedCapSet != nil {
-		resolvedCaps = resolvedCapSet.Capabilities
-	}
-	data.EnvItems = BuildEnvItems(BannerContextEnv(rc.Context), resolvedCaps, neverAllowEnv, detailedEnv)
-
-	// Populate capability display data
-	if resolvedCapSet != nil && len(resolvedCapSet.Capabilities) > 0 {
-		effectiveStyle := ui.EffectiveBannerStyle(prefs.InfoStyle, isStdoutTTY(), os.Getenv("AIDE_INFO_STYLE"))
-		for _, rc := range resolvedCapSet.Capabilities {
-			source := "--with"
-			if contextCapSet[rc.Name] {
-				source = "context config"
-			}
-			prov := capProvenance[rc.Name]
-			disp := ui.CapabilityDisplay{
-				Name:            rc.Name,
-				ReadablePaths:   rc.Readable,
-				WritablePaths:   rc.Writable,
-				EnvVars:         rc.EnvAllow,
-				Source:          source,
-				Variants:        prov.Variants,
-				ProvenanceTag:   ui.ProvenanceTag(prov.Reason),
-				FreshGrant:      prov.Reason == "consent:granted",
-				EvidenceSummary: prov.EvidenceSummary,
-			}
-			// Tier 3: ConfirmedAt — only look up when boxed style is in effect.
-			if effectiveStyle == "boxed" && len(prov.Variants) > 0 && l.ConsentStore != nil {
-				grants, gerr := l.ConsentStore.List(cwd)
-				if gerr == nil {
-					for _, g := range grants {
-						if g.Capability == rc.Name {
-							disp.ConfirmedAt = g.ConfirmedAt
-							break
-						}
-					}
-				}
-			}
-			data.Capabilities = append(data.Capabilities, disp)
-		}
-		data.NeverAllow = cfg.NeverAllow
-		data.CompWarnings = capability.CompositionWarnings(resolvedCapSet.Capabilities)
-	}
-
-	// Build disabled caps from --without
-	for _, name := range withoutCaps {
-		data.DisabledCaps = append(data.DisabledCaps, ui.CapabilityDisplay{
-			Name:     name,
-			Source:   "--without",
-			Disabled: true,
-		})
-	}
-
-	// Project detection: always detect and show missing capabilities
-	if suggestions := capability.DetectProject(os.DirFS(projectRoot)); len(suggestions) > 0 {
-		// Build set of already-enabled capability names
-		enabled := make(map[string]bool, len(data.Capabilities))
-		for _, c := range data.Capabilities {
-			enabled[c.Name] = true
-		}
-		// Show only capabilities that are detected but not yet enabled
-		registry := capability.MergedRegistry(nil)
-		for _, name := range suggestions {
-			if enabled[name] {
-				continue
-			}
-			if capDef, ok := registry[name]; ok {
-				data.SuggestedCaps = append(data.SuggestedCaps, ui.CapabilityDisplay{
-					Name:          name,
-					ReadablePaths: capDef.Readable,
-					WritablePaths: capDef.Writable,
-					Suggested:     true,
-					Source:        "detected",
-					DetectionHint: capability.WhyDetected(os.DirFS(projectRoot), name),
-				})
-			}
-		}
-	}
-
-	// Build sandbox info
-	if sbDisabled {
-		data.Sandbox = &ui.SandboxInfo{Disabled: true}
-	} else {
-		tempDir := os.TempDir()
-		policy, _, _ := sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: aidectx.MainWorktree(cwd), RuntimeDir: rtDirPath, HomeDir: homeDir, TempDir: tempDir, Env: mergeEnv(os.Environ(), resolvedEnv)})
-		if policy != nil {
-			tier := sandbox.PlatformIsolationTier(*policy)
-			data.IsolationTier = &tier
-			guardResults := sandbox.EvaluateGuards(policy)
-			availableNames := sandbox.AvailableGuardNames(policy.Guards)
-			si := &ui.SandboxInfo{
-				Network: display.NetworkDisplayName(string(policy.Network)),
-			}
-			if len(policy.AllowPorts) > 0 {
-				portStrs := make([]string, len(policy.AllowPorts))
-				for i, p := range policy.AllowPorts {
-					portStrs[i] = strconv.Itoa(p)
-				}
-				si.Ports = strings.Join(portStrs, ", ")
-			}
-			for _, g := range guardResults {
-				if len(g.Hints) > 0 {
-					si.Hints = append(si.Hints, g.Hints...)
-				}
-				if len(g.Rules) > 0 {
-					display := ui.GuardDisplay{
-						Name:      g.Name,
-						Protected: g.Protected,
-						Allowed:   g.Allowed,
-						Readable:  g.Readable,
-					}
-					for _, o := range g.Overrides {
-						display.Overrides = append(display.Overrides, ui.GuardOverride{
-							EnvVar:      o.EnvVar,
-							Value:       o.Value,
-							DefaultPath: o.DefaultPath,
-						})
-					}
-					si.Active = append(si.Active, display)
-				} else if len(g.Skipped) > 0 {
-					si.Skipped = append(si.Skipped, ui.GuardDisplay{
-						Name:   g.Name,
-						Reason: strings.Join(g.Skipped, "; "),
-					})
-				}
-			}
-			si.Available = availableNames
-			data.Sandbox = si
-		}
-	}
-
-	// Populate extra paths that are from config (not capabilities)
-	data.ExtraWritable = stringSetDiff(configWritableExtra, capOverrides.WritableExtra)
-	data.ExtraReadable = stringSetDiff(configReadableExtra, capOverrides.ReadableExtra)
-	data.ExtraDenied = stringSetDiff(configDeniedExtra, capOverrides.DeniedExtra)
-
-	return data
 }
 
 // resolveEffectiveYolo computes the effective yolo state considering CLI flags

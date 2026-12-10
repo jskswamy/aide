@@ -261,25 +261,36 @@ func AgentWrapperScriptPath(ctx provision.Context) string {
 }
 
 // RemoveStatusLine deletes the statusLine key from settings.json, or restores
-// any prior third-party command recorded in StatusLineBackupPath(ctx).
-// Returns the previous command (empty string if not set).
+// any prior third-party command recorded in StatusLineBackupPath(ctx) when the
+// current statusLine.command is aide-managed. Leaves user-owned or cleared
+// statusLine entries untouched and cleans up stale backup/wrapper artifacts.
+// Returns the previous aide-managed command (empty string if not set or user-owned).
 func RemoveStatusLine(ctx provision.Context) (string, error) {
+	existing, err := ReadStatusLine(ctx)
+	if err != nil {
+		return "", err
+	}
+	existing = strings.TrimSpace(existing)
 	backupPath := StatusLineBackupPath(ctx)
-	emptyBackup := false
-	if rawBackup, err := os.ReadFile(backupPath); err == nil {
-		prevCmd, _ := ReadStatusLine(ctx)
-		restored := strings.TrimSpace(string(rawBackup))
+	if existing == "" || !isAideStatuslineCommand(existing) {
 		_ = os.Remove(backupPath)
 		_ = os.Remove(AgentWrapperScriptPath(ctx))
-		if restored != "" {
+		return "", nil
+	}
+
+	rawBackup, err := os.ReadFile(backupPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("claude statusline: read backup %s: %w", backupPath, err)
+	}
+	if err == nil {
+		if restored := strings.TrimSpace(string(rawBackup)); restored != "" {
 			if err := WriteStatusLine(ctx, restored); err != nil {
 				return "", err
 			}
-			return prevCmd, nil
+			_ = os.Remove(backupPath)
+			_ = os.Remove(AgentWrapperScriptPath(ctx))
+			return existing, nil
 		}
-		emptyBackup = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("claude statusline: read backup %s: %w", backupPath, err)
 	}
 
 	path := settingsPath(ctx)
@@ -287,29 +298,30 @@ func RemoveStatusLine(ctx provision.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sl, _ := raw["statusLine"].(map[string]interface{})
-	prev := strVal(sl, "command")
-	if emptyBackup && prev != "" && !isAideStatuslineCommand(prev) {
+	rawSL, hasStatusLine := raw["statusLine"]
+	if !hasStatusLine {
+		_ = os.Remove(backupPath)
+		_ = os.Remove(AgentWrapperScriptPath(ctx))
 		return "", nil
 	}
+	sl, _ := rawSL.(map[string]interface{})
+	prev := strVal(sl, "command")
 	delete(raw, "statusLine")
 	data, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("claude statusline: marshal: %w", err)
 	}
-	return prev, fsutil.AtomicWrite(path, data)
+	if err := fsutil.AtomicWrite(path, data); err != nil {
+		return "", err
+	}
+	_ = os.Remove(backupPath)
+	_ = os.Remove(AgentWrapperScriptPath(ctx))
+	return prev, nil
 }
 
 // WrapperScriptPath returns the path to the aide-generated statusline wrapper.
 func WrapperScriptPath(homeDir string) string {
 	return filepath.Join(homeDir, ".config", "aide", "statusline-wrapper.sh")
-}
-
-// WriteWrapper generates a wrapper script that pipes stdin to both the existing
-// statusline command and aide statusline claude. Returns the script path.
-// Uses AtomicWriteExecutable so the file is immediately runnable.
-func WriteWrapper(homeDir, existingCmd string) (string, error) {
-	return writeWrapperFile(WrapperScriptPath(homeDir), existingCmd, "aide statusline claude")
 }
 
 // WriteAgentWrapper generates a per-agentDir wrapper script piping stdin to
@@ -390,34 +402,38 @@ func EnsureStatusLine(ctx provision.Context, homeDir, targetCmd string) error {
 // prior command from StatusLineBackupPath(ctx). Leaves third-party commands
 // untouched when aide did not install them. Returns the restored command if any.
 func DisableStatusLine(ctx provision.Context, homeDir string) (string, error) {
-	backupPath := StatusLineBackupPath(ctx)
-	if rawBackup, err := os.ReadFile(backupPath); err == nil {
-		restored := strings.TrimSpace(string(rawBackup))
-		_ = os.Remove(backupPath)
-		_ = os.Remove(AgentWrapperScriptPath(ctx))
-		if restored != "" {
-			if err := WriteStatusLine(ctx, restored); err != nil {
-				return "", err
-			}
-			return restored, nil
-		}
-		// Empty backup: fall through so any aide-managed statusLine is removed
-		// from settings.json while leaving user-owned commands untouched.
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("claude statusline: read backup %s: %w", backupPath, err)
-	}
-
 	existing, err := ReadStatusLine(ctx)
 	if err != nil {
 		return "", err
 	}
 	existing = strings.TrimSpace(existing)
+	backupPath := StatusLineBackupPath(ctx)
 	if existing == "" || !isAideStatuslineCommand(existing) {
+		_ = os.Remove(backupPath)
+		_ = os.Remove(AgentWrapperScriptPath(ctx))
 		return "", nil
 	}
+
+	rawBackup, err := os.ReadFile(backupPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("claude statusline: read backup %s: %w", backupPath, err)
+	}
+	if err == nil {
+		if restored := strings.TrimSpace(string(rawBackup)); restored != "" {
+			if err := WriteStatusLine(ctx, restored); err != nil {
+				return "", err
+			}
+			_ = os.Remove(backupPath)
+			_ = os.Remove(AgentWrapperScriptPath(ctx))
+			return restored, nil
+		}
+	}
+
 	if _, err := RemoveStatusLine(ctx); err != nil {
 		return "", err
 	}
+	_ = os.Remove(backupPath)
+	_ = os.Remove(AgentWrapperScriptPath(ctx))
 	if existing == AgentWrapperScriptPath(ctx) {
 		_ = os.Remove(existing)
 	}

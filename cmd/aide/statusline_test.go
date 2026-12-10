@@ -12,6 +12,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/trust"
+	"github.com/jskswamy/aide/internal/tui"
 )
 
 func boolPtrST(b bool) *bool { return &b }
@@ -486,8 +487,14 @@ func withPipedStdin(t *testing.T, data string) {
 	}
 	orig := os.Stdin
 	os.Stdin = r
-	t.Cleanup(func() { os.Stdin = orig })
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		os.Stdin = orig
+		_ = r.Close()
+		<-done
+	})
 	go func() {
+		defer close(done)
 		_, _ = w.WriteString(data)
 		_ = w.Close()
 	}()
@@ -1146,5 +1153,38 @@ func TestRunStatusline_PipedCWDEvaluatesIssuesForJSONDir(t *testing.T) {
 	}
 	if got := strings.TrimSpace(buf.String()); !strings.Contains(got, "issues") {
 		t.Errorf("expected piped JSON cwd %q to trigger issues module, got %q", repoDir, got)
+	}
+}
+
+func TestStatusline_SanitizesEnvControlSequences(t *testing.T) {
+	osc := "\x1b]0;pwned\x07"
+	sgr := "\x1b[31m"
+	env := map[string]string{
+		"AIDE_SANDBOX":      "on",
+		"AIDE_NETWORK_MODE": "outbound" + osc,
+		"AIDE_PROFILE":      "work" + osc,
+		"AIDE_GATEWAY":      "corp" + sgr,
+		"AIDE_CAPS":         "go,docker" + osc,
+	}
+
+	theme := tui.NewTheme(tui.ThemeOptions{NoColor: boolPtrST(true)})
+	gotDefault := renderDefaultStatusline(env, 2, "Ctrl+]"+osc, theme)
+	if strings.ContainsAny(gotDefault, "\x1b\x07\r") {
+		t.Fatalf("renderDefaultStatusline output contains raw control bytes: %q", gotDefault)
+	}
+	for _, want := range []string{"aide work]0;pwned", "sandboxed · outbound]0;pwned", "corp[31m", "go,docker]0;pwned", "! 2 issues (Ctrl+]]0;pwned)"} {
+		if !strings.Contains(gotDefault, want) {
+			t.Errorf("renderDefaultStatusline output missing %q: %q", want, gotDefault)
+		}
+	}
+
+	cfg := config.ResolveStatusline(&config.StatuslineConfig{
+		Gateway: &config.ModuleConfig{Disabled: boolPtrST(false)},
+	}, nil)
+	for _, mod := range []string{"caps", "context", "gateway"} {
+		gotMod := renderModuleWithIssues(mod, cfg, env, 0)
+		if strings.ContainsAny(gotMod, "\x1b\x07\r") {
+			t.Fatalf("renderModuleWithIssues(%q) contains raw control bytes: %q", mod, gotMod)
+		}
 	}
 }

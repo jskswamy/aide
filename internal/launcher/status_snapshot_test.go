@@ -15,7 +15,9 @@ import (
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
+	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/ui"
 )
 
@@ -517,5 +519,289 @@ func TestBuildStatusSnapshot_LiveSessionOverridesPathsAndSecretRefs(t *testing.T
 	}
 	if blk := envByKey["BLOCKED_SECRET"]; !blk.Blocked || blk.Annotation != "never-allow" {
 		t.Errorf("BLOCKED_SECRET EnvItem = %+v, want Blocked=true never-allow", blk)
+	}
+}
+
+func TestResolveProvisionDrift_LegacyStateFallback(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	emptyXDGState := filepath.Join(home, "xdg-state")
+	for _, d := range []string{repo, cfgDir, emptyXDGState} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", emptyXDGState)
+
+	// Seed legacy managed.json at ~/.local/state/aide/managed.json while XDG_STATE_HOME is empty.
+	legacyStatePath := filepath.Join(home, ".local", "state", "aide", "managed.json")
+	if err := provision.SaveState(legacyStatePath, &provision.ManagedState{
+		Contexts: map[string]*provision.ContextState{
+			"work": {
+				ConfigHash: "stale-hash",
+				SyncedAt:   time.Now().UTC(),
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgYAML := `
+mcp_servers:
+  demo:
+    command: echo
+profiles:
+  work:
+    agent: claude
+    mcp_servers:
+      - demo
+default_profile: work
+`
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.LoadQuiet(cfgDir, repo)
+	if err != nil {
+		t.Fatalf("config.LoadQuiet: %v", err)
+	}
+
+	look := func(s string) (string, error) { return "/usr/bin/" + s, nil }
+	cliStateDir := statedir.Dir(home)
+
+	snap, err := BuildStatusSnapshot(SnapshotOptions{
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+		StateDir:  cliStateDir,
+		Config:    cfg,
+		LookPath:  look,
+	})
+	if err != nil {
+		t.Fatalf("BuildStatusSnapshot: %v", err)
+	}
+	if snap.ProvisionDrift != provision.DriftConfigChanged {
+		t.Fatalf("BuildStatusSnapshot ProvisionDrift = %v, want %v (must honor legacy ~/.local/state/aide/managed.json)",
+			snap.ProvisionDrift, provision.DriftConfigChanged)
+	}
+
+	rep := EvaluateDoctor(DoctorOptions{
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+		StateDir:  cliStateDir,
+		Config:    cfg,
+		LookPath:  look,
+	})
+	var sawDrifted, sawNeverSynced bool
+	for _, f := range rep.Findings {
+		if f.ID == "provision.drifted" {
+			sawDrifted = true
+		}
+		if f.ID == "provision.never-synced" {
+			sawNeverSynced = true
+		}
+	}
+	if !sawDrifted || sawNeverSynced {
+		t.Fatalf("EvaluateDoctor findings mismatch: sawDrifted=%v sawNeverSynced=%v findings=%+v",
+			sawDrifted, sawNeverSynced, rep.Findings)
+	}
+}
+
+func TestBuildStatusSnapshot_SuggestedCapsExcludesDisabled(t *testing.T) {
+	makeEnv := func(t *testing.T, projectYAML string, trusted bool) (*status.Snapshot, error) {
+		t.Helper()
+		home := t.TempDir()
+		repo := filepath.Join(home, "repo")
+		cfgDir := filepath.Join(home, ".config", "aide")
+		for _, d := range []string{repo, cfgDir} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Marker files so go and docker are detected by capability.DetectProject.
+		if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/test\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM scratch\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: work\nprofiles:\n  work:\n    agent: claude\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		ts := trust.NewStore(filepath.Join(home, ".local", "state", "aide"))
+		if projectYAML != "" {
+			projPath := filepath.Join(repo, ".aide.yaml")
+			raw := []byte(projectYAML)
+			if err := os.WriteFile(projPath, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if trusted {
+				canon, _ := trust.CanonicalPath(projPath)
+				if err := ts.Trust(canon, raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
+		return BuildStatusSnapshot(SnapshotOptions{
+			CWD:         repo,
+			HomeDir:     home,
+			ConfigDir:   cfgDir,
+			TrustStore:  ts,
+			WithoutCaps: []string{"go"},
+			LookPath:    func(s string) (string, error) { return "/usr/bin/" + s, nil },
+		})
+	}
+
+	hasSuggested := func(snap *status.Snapshot, name string) bool {
+		for _, c := range snap.SuggestedCaps {
+			if c.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("WithoutCaps and trusted disabled_capabilities omit suggestions", func(t *testing.T) {
+		snap, err := makeEnv(t, "disabled_capabilities:\n  - docker\n", true)
+		if err != nil {
+			t.Fatalf("BuildStatusSnapshot() error = %v", err)
+		}
+		if hasSuggested(snap, "go") {
+			t.Errorf("go should be excluded from SuggestedCaps when in WithoutCaps; got %+v", snap.SuggestedCaps)
+		}
+		if hasSuggested(snap, "docker") {
+			t.Errorf("docker should be excluded from SuggestedCaps when in trusted disabled_capabilities; got %+v", snap.SuggestedCaps)
+		}
+	})
+
+	t.Run("untrusted disabled_capabilities does not suppress suggestions", func(t *testing.T) {
+		snap, err := makeEnv(t, "disabled_capabilities:\n  - docker\n", false)
+		if err != nil {
+			t.Fatalf("BuildStatusSnapshot() error = %v", err)
+		}
+		if hasSuggested(snap, "go") {
+			t.Errorf("go should still be excluded from SuggestedCaps via WithoutCaps; got %+v", snap.SuggestedCaps)
+		}
+		if !hasSuggested(snap, "docker") {
+			t.Errorf("docker should still be suggested when .aide.yaml is untrusted; got %+v", snap.SuggestedCaps)
+		}
+	})
+}
+
+func TestBuildStatusSnapshot_InsideSandboxSkipsSecretStoreAndProvisionDrift(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	stateDir := filepath.Join(home, ".local", "state", "aide")
+	for _, d := range []string{repo, cfgDir, stateDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("AIDE_SANDBOX", "on")
+
+	_ = os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("profiles:\n  work:\n    agent: claude\n"), 0o600)
+
+	cfg := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		MCPServers:     config.MCPServerMap{"fs": {Command: "npx", Args: []string{"server"}}},
+		Contexts: map[string]config.Context{
+			"work": {
+				Agent:      "claude",
+				Secret:     "missing-store",
+				MCPServers: []string{"fs"},
+			},
+		},
+	}
+
+	snap, err := BuildStatusSnapshot(SnapshotOptions{
+		Config:    cfg,
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+		StateDir:  stateDir,
+		LookPath:  func(s string) (string, error) { return "/usr/bin/" + s, nil },
+	})
+	if err != nil {
+		t.Fatalf("BuildStatusSnapshot() error = %v", err)
+	}
+	if !snap.InsideSandbox {
+		t.Fatal("expected InsideSandbox = true")
+	}
+	if snap.SecretKeyCount != 0 {
+		t.Errorf("SecretKeyCount = %d, want 0 inside AIDE_SANDBOX=on", snap.SecretKeyCount)
+	}
+	if snap.ProvisionDrift != provision.DriftNone {
+		t.Errorf("ProvisionDrift = %v, want DriftNone inside AIDE_SANDBOX=on", snap.ProvisionDrift)
+	}
+	for _, a := range snap.PostureAlerts {
+		if a.Code == "provision.drift" {
+			t.Errorf("unexpected provision.drift alert inside AIDE_SANDBOX=on: %+v", a)
+		}
+	}
+}
+
+func TestBuildStatusSnapshot_VerifiesAbsoluteAgentBinaryViaLookPath(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	for _, d := range []string{repo, cfgDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	missingBin := filepath.Join(home, "no-such-claude")
+	cfg := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents: map[string]config.AgentDef{
+			"claude": {Binary: missingBin},
+		},
+		Contexts: map[string]config.Context{
+			"work": {Agent: "claude"},
+		},
+	}
+
+	snapMissing, err := BuildStatusSnapshot(SnapshotOptions{
+		Config:    cfg,
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+	})
+	if err != nil {
+		t.Fatalf("BuildStatusSnapshot(missing abs) error = %v", err)
+	}
+	if snapMissing.AgentFound || snapMissing.AgentBinaryPath != "" {
+		t.Errorf("missing abs binary: AgentFound=%v AgentBinaryPath=%q, want false and empty",
+			snapMissing.AgentFound, snapMissing.AgentBinaryPath)
+	}
+
+	realBin := filepath.Join(home, "real-claude")
+	if err := os.WriteFile(realBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agents["claude"] = config.AgentDef{Binary: realBin}
+	snapFound, err := BuildStatusSnapshot(SnapshotOptions{
+		Config:    cfg,
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+	})
+	if err != nil {
+		t.Fatalf("BuildStatusSnapshot(existing abs) error = %v", err)
+	}
+	if !snapFound.AgentFound || snapFound.AgentBinaryPath != realBin {
+		t.Errorf("existing abs binary: AgentFound=%v AgentBinaryPath=%q, want true and %q",
+			snapFound.AgentFound, snapFound.AgentBinaryPath, realBin)
 	}
 }

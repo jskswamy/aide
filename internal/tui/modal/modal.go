@@ -662,7 +662,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// Never treat Esc (0x1b) as a forwarded hotkey when tui_key is "ctrl+[".
-	if m.req.Hotkey != 0 && m.req.Hotkey != 0x1b && matchesControlByte(km, m.req.Hotkey) {
+	if m.req.Hotkey != 0 && m.req.Hotkey != 0x1b && tui.MatchesControlByte(km, m.req.Hotkey) {
 		m.cancelApplyAndDrain()
 		m.result = Result{
 			Outcome:      OutcomeForwardHotkey,
@@ -2075,27 +2075,4 @@ func slicePlainCols(s string, startCol, endCol int) string {
 		b.WriteString(strings.Repeat(" ", targetW-written))
 	}
 	return b.String()
-}
-
-func matchesControlByte(km tea.KeyPressMsg, b byte) bool {
-	if b < 0x01 || b > 0x1f || b == 0x1b {
-		return false
-	}
-	mod := km.Mod &^ (tea.ModCapsLock | tea.ModNumLock)
-	switch b {
-	case 0x09:
-		return (mod == tea.ModCtrl && km.Code == 'i') || (mod == 0 && km.Code == tea.KeyTab)
-	case 0x0d:
-		return (mod == tea.ModCtrl && km.Code == 'm') || (mod == 0 && km.Code == tea.KeyEnter)
-	case 0x1c:
-		return mod == tea.ModCtrl && km.Code == '\\'
-	case 0x1d:
-		return mod == tea.ModCtrl && km.Code == ']'
-	case 0x1e:
-		return (mod == tea.ModCtrl || mod == tea.ModCtrl|tea.ModShift) && (km.Code == '^' || km.Code == '6')
-	case 0x1f:
-		return (mod == tea.ModCtrl || mod == tea.ModCtrl|tea.ModShift) && (km.Code == '_' || km.Code == '-')
-	default:
-		return mod == tea.ModCtrl && km.Code == rune('a'+(b-1))
-	}
 }

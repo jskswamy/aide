@@ -1032,8 +1032,20 @@ func TestTier2_F27_CleanOutputHasNoEPERMBanner(t *testing.T) {
 	}
 
 	_ = sess.WriteBytes([]byte{0x1D})
-	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	time.Sleep(200 * time.Millisecond)
+	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
+		t.Fatalf("modal did not open")
+	}
+	if !waitForCondition(5*time.Second, func() bool {
+		snap := sess.Snapshot()
+		idxAlt := strings.LastIndex(snap, "\x1b[?1049h")
+		if idxAlt < 0 {
+			return false
+		}
+		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
+		return strings.Contains(plain, "tools & folders") || strings.Contains(plain, "scope:")
+	}) {
+		t.Fatalf("modal content did not render:\n%s", stripANSI(sess.Snapshot()))
+	}
 
 	idxAlt := strings.LastIndex(sess.Snapshot(), "\x1b[?1049h")
 	modalText := strings.ToLower(stripANSI(sess.Snapshot()[idxAlt:]))
@@ -1924,11 +1936,25 @@ func TestTier2_F32_EnterWithZeroStagedChangesDoesNotRestart(t *testing.T) {
 	}
 
 	_ = sess.WriteBytes([]byte{0x1D})
-	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
+	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
+		t.Fatalf("modal did not open")
+	}
+	if !waitForCondition(5*time.Second, func() bool {
+		snap := sess.Snapshot()
+		idxAlt := strings.LastIndex(snap, "\x1b[?1049h")
+		if idxAlt < 0 {
+			return false
+		}
+		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
+		return strings.Contains(plain, "tools & folders") || strings.Contains(plain, "scope:")
+	}) {
+		t.Fatalf("modal content did not render:\n%s", stripANSI(sess.Snapshot()))
+	}
 	_ = sess.WriteBytes([]byte("\r"))
-	time.Sleep(200 * time.Millisecond)
 	_ = sess.WriteBytes([]byte{0x1B})
-	_, _ = sess.WaitForOutput("\x1b[?1049l", 5*time.Second)
+	if _, ok := sess.WaitForOutput("\x1b[?1049l", 5*time.Second); !ok {
+		t.Fatalf("modal did not close")
+	}
 	_ = sess.WriteBytes([]byte("QUIT\n"))
 	_, _ = sess.WaitExit(10 * time.Second)
 
@@ -2023,8 +2049,10 @@ func TestTier2_F32_BracketedPasteWithCtrlRightBracketDoesNotOpenModal(t *testing
 	}
 
 	_ = sess.SendBracketedPaste([]byte("hello\x1dworld"))
-	_ = sess.WriteBytes([]byte("\n"))
-	time.Sleep(250 * time.Millisecond)
+	_ = sess.WriteBytes([]byte("AFTER_PASTE\n"))
+	if _, ok := sess.WaitForOutput("AFTER_PASTE", 5*time.Second); !ok {
+		t.Fatalf("paste echo did not arrive")
+	}
 
 	if strings.Contains(sess.Snapshot(), "\x1b[?1049h") {
 		t.Errorf("bracketed paste containing 0x1D falsely opened modal")

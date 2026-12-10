@@ -305,3 +305,42 @@ func TestStatusCmd_MockedTUIRunner(t *testing.T) {
 		t.Fatalf("status --ui --compact err = %v, want conflict error", err)
 	}
 }
+
+func TestStatusCmd_JSONPreferencesYoloAndAgentBinary(t *testing.T) {
+	selectionEnv(t, `
+preferences:
+  yolo: true
+agents:
+  claude:
+    binary: custom-claude-bin
+profiles:
+  work:
+    agent: claude
+default_profile: work
+`)
+	home, _ := os.UserHomeDir()
+	fakeAgentBin(t, home, "custom-claude-bin")
+
+	cmd := statusCmd()
+	output.RegisterFlag(cmd)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--format", "json"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute: %v\noutput: %s", err, out.String())
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		t.Fatalf("unmarshal: %v\noutput: %s", err, out.String())
+	}
+	if got, _ := raw["auto_approve"].(bool); !got {
+		t.Errorf("auto_approve = %v, want true from preferences.yolo", raw["auto_approve"])
+	}
+	wantPath := filepath.Join(home, "bin", "custom-claude-bin")
+	if got, _ := raw["agent_path"].(string); got != wantPath {
+		t.Errorf("agent_path = %q, want %q", got, wantPath)
+	}
+}

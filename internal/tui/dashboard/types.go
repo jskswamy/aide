@@ -15,7 +15,9 @@ import (
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/status"
+	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/statusview"
 	"github.com/jskswamy/aide/internal/tui/usageview"
 	"github.com/jskswamy/aide/internal/usage"
 )
@@ -198,6 +200,24 @@ func RouteForDoctorFinding(id string) (Route, bool) {
 	}
 }
 
+// RouteForStatusSection maps a statusview.TargetSection jump target to its SPA Route.
+func RouteForStatusSection(sec statusview.TargetSection) Route {
+	switch sec {
+	case statusview.SectionGeneral:
+		return RouteProfileGeneral
+	case statusview.SectionProviders:
+		return RouteProfileProviders
+	case statusview.SectionAccess:
+		return RouteProfileAccess
+	case statusview.SectionTools:
+		return RouteProfileTools
+	case statusview.SectionHealth:
+		return RouteSystemHealth
+	default:
+		return RouteProfileOverview
+	}
+}
+
 // ProvisionSnapshot holds a computed provisioning sync plan and metadata.
 type ProvisionSnapshot struct {
 	ProfileName  string
@@ -244,6 +264,9 @@ type Config struct {
 // Deps provides injectable backend callbacks for testing and host integration.
 // Nil fields fall back to genuine built-in backend implementations.
 type Deps struct {
+	// TrustStore overrides the trust store used to gate project .aide.yaml layers.
+	TrustStore *trust.Store
+
 	// First-Run Setup / Secrets / AI Providers
 	DiscoverAgeKey     func() (*secrets.AgeIdentity, error)
 	DiscoverRecipients func() ([]secrets.AgeRecipient, error)

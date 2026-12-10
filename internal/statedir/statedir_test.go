@@ -89,3 +89,28 @@ func TestDirHonorsXDGStateHomeWithoutLegacyFallback(t *testing.T) {
 		t.Fatalf("Dir (unset XDG) = %q, want %q", got, legacyDir)
 	}
 }
+
+func TestCacheRootAndDiagnoseDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", "")
+	if got, want := CacheRoot(home), filepath.Join(home, ".cache"); got != want {
+		t.Fatalf("CacheRoot = %q, want %q", got, want)
+	}
+	if got, want := DiagnoseDir(home), filepath.Join(home, ".cache", "aide", "diagnose"); got != want {
+		t.Fatalf("DiagnoseDir = %q, want %q", got, want)
+	}
+
+	t.Setenv("XDG_CACHE_HOME", "relative/cache")
+	if got, want := CacheRoot(home), filepath.Join(home, ".cache"); got != want {
+		t.Fatalf("CacheRoot (relative XDG) = %q, want %q", got, want)
+	}
+
+	xdg := filepath.Join(t.TempDir(), "cache")
+	t.Setenv("XDG_CACHE_HOME", xdg)
+	if got := CacheRoot(home); got != xdg {
+		t.Fatalf("CacheRoot (XDG) = %q, want %q", got, xdg)
+	}
+	if got, want := DiagnoseDir(home), filepath.Join(xdg, "aide", "diagnose"); got != want {
+		t.Fatalf("DiagnoseDir (XDG) = %q, want %q", got, want)
+	}
+}

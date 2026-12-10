@@ -108,7 +108,7 @@ func TestRemoveStatusLine_ReturnsPrevAndClearsKey(t *testing.T) {
 }
 
 func TestRemoveStatusLine_EmptyWhenNeverSet(t *testing.T) {
-	ctx, _ := tempClaudeCtx(t)
+	ctx, dir := tempClaudeCtx(t)
 	prev, err := claude.RemoveStatusLine(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -116,11 +116,14 @@ func TestRemoveStatusLine_EmptyWhenNeverSet(t *testing.T) {
 	if prev != "" {
 		t.Errorf("prev = %q, want empty", prev)
 	}
+	if _, statErr := os.Stat(filepath.Join(dir, "settings.json")); !os.IsNotExist(statErr) {
+		t.Errorf("settings.json should not be created when statusLine was absent, stat err = %v", statErr)
+	}
 }
 
-func TestWriteWrapper_ContainsBothCommands(t *testing.T) {
-	dir := t.TempDir()
-	path, err := claude.WriteWrapper(dir, "npx ccstatusline")
+func TestWriteAgentWrapper_ContainsBothCommands(t *testing.T) {
+	ctx, _ := tempClaudeCtx(t)
+	path, err := claude.WriteAgentWrapper(ctx, "npx ccstatusline", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,9 +137,9 @@ func TestWriteWrapper_ContainsBothCommands(t *testing.T) {
 	}
 }
 
-func TestWriteWrapper_IsExecutable(t *testing.T) {
-	dir := t.TempDir()
-	path, err := claude.WriteWrapper(dir, "npx ccstatusline")
+func TestWriteAgentWrapper_IsExecutable(t *testing.T) {
+	ctx, _ := tempClaudeCtx(t)
+	path, err := claude.WriteAgentWrapper(ctx, "npx ccstatusline", "")
 	if err != nil {
 		t.Fatal(err)
 	}

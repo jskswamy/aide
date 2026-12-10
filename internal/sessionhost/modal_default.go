@@ -168,7 +168,7 @@ func (m defaultModalModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyPressMsg:
-		if m.req.Hotkey != 0 && m.req.Hotkey != 0x1b && matchesControlByte(msg, m.req.Hotkey) {
+		if m.req.Hotkey != 0 && m.req.Hotkey != 0x1b && tui.MatchesControlByte(msg, m.req.Hotkey) {
 			m.result = ModalResult{
 				Outcome:      ModalOutcomeForwardHotkey,
 				ForwardBytes: []byte{m.req.Hotkey},
@@ -221,35 +221,6 @@ func (m defaultModalModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
-}
-
-func matchesControlByte(km tea.KeyPressMsg, b byte) bool {
-	if b < 0x01 || b > 0x1f || b == 0x1b {
-		return false
-	}
-	mod := km.Mod &^ (tea.ModCapsLock | tea.ModNumLock)
-	switch {
-	case b == 0x09:
-		return (mod == tea.ModCtrl && km.Code == 'i') || (mod == 0 && km.Code == tea.KeyTab)
-	case b == 0x0d:
-		return (mod == tea.ModCtrl && km.Code == 'm') || (mod == 0 && km.Code == tea.KeyEnter)
-	case b <= 0x1a:
-		return mod == tea.ModCtrl && km.Code == rune(b+0x60)
-	case b == 0x1c, b == 0x1d:
-		return mod == tea.ModCtrl && km.Code == rune(b+0x40)
-	case b == 0x1e:
-		if mod != tea.ModCtrl && mod != (tea.ModCtrl|tea.ModShift) {
-			return false
-		}
-		return km.Code == '^' || km.Code == '6'
-	case b == 0x1f:
-		if mod != tea.ModCtrl && mod != (tea.ModCtrl|tea.ModShift) {
-			return false
-		}
-		return km.Code == '_' || km.Code == '-'
-	default:
-		return false
-	}
 }
 
 func (m defaultModalModel) View() tea.View {

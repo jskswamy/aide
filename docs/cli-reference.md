@@ -128,7 +128,7 @@ and returns immediately without blocking).
 | `--no-ui` | Print static status report without launching the interactive TUI |
 | `-i`, `--ui` | Force the interactive status TUI (requires TTY stdin and stdout) |
 | `--compact` | Render the compact single-card summary in static output |
-| `--resolve` | Decrypt secrets and display redacted resolved env values |
+| `--resolve` | Decrypt secrets and display redacted resolved env values in human static and initial TUI output (`--format json` ignores `--resolve` and emits `secret_key_count` only; use `aide which --format json --resolve` for `env_items` and `secret_keys`) |
 | `--profile <name>` | Inspect this profile instead of the directory-matched profile |
 | `--agent <name>` | Report as if launched with `--agent` (agent and profile directory) |
 | `--gateway <name\|none>` | Preview with this gateway choice (or `none` for harness login) |
@@ -612,7 +612,7 @@ interactive `doctorview` TUI with scope pills (`This Directory`, `Other Profiles
 `All`), a recent crash banner (`~/.cache/aide/diagnose/*.md`, press `v` to
 preview), `/` filtering, `f` single-finding fix confirmation, `F` safe batch
 fix (excluding `[WIDENS ACCESS]` fixes), and `Enter` to jump to the owning
-`aide config` route or `$EDITOR` for YAML parse errors.
+`aide config` route or `$VISUAL` / `$EDITOR` for YAML parse errors.
 
 | Flag | Description |
 |------|-------------|
@@ -627,8 +627,9 @@ fix (excluding `[WIDENS ACCESS]` fixes), and `Enter` to jump to the owning
 It changes nothing until you confirm a fix, and never decrypts secrets. It
 exits non-zero (`exit 1`) whenever unfixed error findings remain at exit
 (including when quitting the interactive TUI with unresolved errors), as
-`aide validate` does. Inside an aide session (`AIDE_SANDBOX=on`), `aide doctor`
-never enters the interactive TUI and emits a non-blocking static report instead.
+`aide validate` does. By default inside an aide session (`AIDE_SANDBOX=on`), `aide doctor`
+skips the interactive TUI and emits a non-blocking static report (passing `-i`/`--ui`
+on a TTY opens the read-only TUI with fixes disabled, and `--format json` emits JSON).
 
 `--fix` offers each finding's command one at a time, shows what it changes
 and its side effects (and whether it widens what the agent can reach), and
@@ -1827,7 +1828,8 @@ aide config show
 aide config edit
 ```
 
-Opens `config.yaml` in `$EDITOR` (falls back to `$VISUAL`, then `vi`).
+Opens `config.yaml` in `$VISUAL` (falls back to `$EDITOR`, then `vi`).
+Refuses to launch inside an aide sandbox (`AIDE_SANDBOX=on`); run in a separate terminal.
 Validates the config after saving.
 
 ```
@@ -1977,7 +1979,7 @@ agent, otherwise `claude`.
 |-------------------------------|--------|
 | Not set | Set to `"aide statusline claude"` |
 | `"aide statusline claude"` | No-op; prints confirmation |
-| Anything else | Generate `~/.config/aide/statusline-wrapper.sh` that pipes stdin to both the existing command and aide; update settings to point to wrapper |
+| Anything else | Generate `<claude_config_dir>/aide-statusline-wrapper.sh` (e.g. `~/.claude/aide-statusline-wrapper.sh` or `$CLAUDE_CONFIG_DIR/aide-statusline-wrapper.sh`) that pipes stdin to both the existing command and aide, back up the prior command in `<claude_config_dir>/.aide-statusline-prev`, and update settings to point to the wrapper (`--remove` and `statusline.enabled: false` restore the backed-up command) |
 
 **Sample output:**
 ```
@@ -2031,7 +2033,7 @@ aide completion fish | source
 Inspect and control running interactive `aide` PTY session hosts via their
 daemonless per-instance Unix socket (`$XDG_STATE_HOME/aide/ctl/<pid>/api.sock`).
 
-**Target resolution precedence** (shared across `inspect`, `stage`, `apply`,
+**Target resolution precedence** (shared across `inspect`, `open`, `stage`, `apply`,
 `discard`, `aide restart`, and `--restart`):
 `--pid` > `--rex-block` > `--pane` (`REX_BLOCK`, `HERDR_PANE_ID`,
 `TMUX_PANE`, `WEZTERM_PANE`, `ZELLIJ_PANE_ID`, `KITTY_WINDOW_ID`) > `--cwd`
@@ -2160,7 +2162,9 @@ multiplexer under top-level `mux.<name>` (`enabled`, `resume`, `actions`, `prefi
 - `install [--wire] [--force]`: Installs the multiplexer's native integration
   snippet/plugin.
   - For `rex`, initializes `ui-bridge.key`, writes `~/.config/rex/aide.lua`
-    (`resume.trust.aide` plus Command Palette actions `aide_capabilities`,
+    (`resume.trust.aide` plus Command Palette actions `aide_menu`
+    (`Aide: Session Menu...`), `aide_status`
+    (`Aide: Session Status & Health...`), `aide_capabilities`,
     `aide_sandbox`, `aide_gateway`, `aide_harness`, `aide_diagnostics`, and
     `aide_reload`, along with aliases `aide_permissions`, `aide_allow_path`,
     `aide_runtime`, and `aide_restart`), and with `--wire` adds a guarded

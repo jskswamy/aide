@@ -127,7 +127,7 @@ func (m StatusModel) buildStatusView(snap *status.Snapshot) statusview.Model {
 			if sec == statusview.SectionHealth {
 				return func() tea.Msg { return switchStatusSectionMsg{sec: statusSecDoctor} }
 			}
-			route := routeForTargetSection(sec)
+			route := string(dashboard.RouteForStatusSection(sec))
 			if route == "" {
 				return nil
 			}
@@ -317,29 +317,9 @@ func isTrustApprovalStaged(approvals map[string]TrustApproval, rawPath, homeDir 
 	return false
 }
 
-func routeForTargetSection(sec statusview.TargetSection) string {
-	switch sec {
-	case statusview.SectionGeneral:
-		return string(dashboard.RouteProfileGeneral)
-	case statusview.SectionProviders:
-		return string(dashboard.RouteProfileProviders)
-	case statusview.SectionAccess:
-		return string(dashboard.RouteProfileAccess)
-	case statusview.SectionTools:
-		return string(dashboard.RouteProfileTools)
-	case statusview.SectionHealth:
-		return string(dashboard.RouteSystemHealth)
-	default:
-		return string(dashboard.RouteProfileOverview)
-	}
-}
-
 func routeForDoctorFinding(f doctor.Finding) string {
 	if route, ok := dashboard.RouteForDoctorFinding(f.ID); ok && route != "" {
 		return string(route)
-	}
-	if strings.HasPrefix(f.ID, "config.") {
-		return string(dashboard.RouteSystemHealth)
 	}
 	return string(dashboard.RouteSystemHealth)
 }
@@ -601,16 +581,6 @@ func (m *StatusModel) SetShowInfoMode(mode config.ShowInfoMode) {
 		return
 	}
 	m.showInfo = mode.EffectiveMode()
-}
-
-// SetEPERMCount updates the observed generation EPERM count.
-func (m *StatusModel) SetEPERMCount(n int) {
-	m.epermCount = n
-}
-
-// SetTheme updates theme styles across Tab 5 and embedded views.
-func (m *StatusModel) SetTheme(theme tui.Theme) {
-	m.theme = theme
 }
 
 // activeSection returns the active sub-section inside Tab 5.
@@ -1159,17 +1129,7 @@ func (m StatusModel) buildDiagnosticsLines(maxW int) []string {
 			harnessDir = eff.HarnessConfigDir
 			sbDisabled = eff.SandboxDisabled
 			if eff.IsolationTier != nil {
-				tierLine = eff.IsolationTier.Tier
-				if eff.IsolationTier.Backend != "" {
-					tierLine += " (" + eff.IsolationTier.Backend
-					if eff.IsolationTier.KernelABI > 0 {
-						tierLine += fmt.Sprintf(", abi v%d", eff.IsolationTier.KernelABI)
-					}
-					tierLine += ")"
-				}
-				if eff.IsolationTier.Reason != "" {
-					tierLine += " — " + eff.IsolationTier.Reason
-				}
+				tierLine = statusview.FormatIsolationTier(*eff.IsolationTier)
 			}
 			activeGuards = eff.ActiveGuards
 			skippedGuards = eff.SkippedGuards
@@ -1191,8 +1151,8 @@ func (m StatusModel) buildDiagnosticsLines(maxW int) []string {
 	appendField("Session: ", nonEmptyStr(sessionID, "ephemeral"), m.theme.Text)
 	appendField("PIDs: ", fmt.Sprintf("host=%d  child=%d", hostPID, childPID), m.theme.Text)
 	appendField("Generation: ", fmt.Sprintf("#%d  (uptime %s)", max(gen, 1), uptime), m.theme.Text)
-	appendField("Profile: ", nonEmptyStr(profile, "default")+formatMatchSuffix(matchReason), m.theme.Text)
-	appendField("Harness: ", nonEmptyStr(harnessName, "unknown")+formatParenSuffix(harnessDir), m.theme.Text)
+	appendField("Profile: ", nonEmptyStr(profile, "default")+tui.Paren(matchReason), m.theme.Text)
+	appendField("Harness: ", nonEmptyStr(harnessName, "unknown")+tui.Paren(harnessDir), m.theme.Text)
 	appendField("Startup HUD: ", string(m.showInfo.EffectiveMode())+"  (w on Posture to cycle)", m.theme.Muted)
 
 	if sbDisabled {
@@ -1232,18 +1192,4 @@ func (m StatusModel) buildDiagnosticsLines(maxW int) []string {
 		appendField("Secret Refs (redacted): ", strings.Join(secretRefs, ", "), m.theme.Muted)
 	}
 	return lines
-}
-
-func formatMatchSuffix(reason string) string {
-	if reason == "" {
-		return ""
-	}
-	return " (" + reason + ")"
-}
-
-func formatParenSuffix(s string) string {
-	if s == "" {
-		return ""
-	}
-	return " (" + s + ")"
 }

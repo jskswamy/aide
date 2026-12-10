@@ -29,8 +29,8 @@ close it. You can also jump directly with `Ctrl+B` then `i` (`5:Status & Health 
 - **`Sessions`** lists the aide sessions running on this machine. It is
   read-only; press `r` to refresh.
 - **`Status & Health`** (`5:Status & Health`) has three sections (`[`/`]` or click to switch):
-  - `Posture & Live`: live snapshot of profile routing, sandbox tier/guards, tools, environment, and active sessions.
-  - `Health & Doctor`: canonical doctor findings for the session; `Enter` opens the relevant `aide config` page (or editor, or stages a fix if no settings page applies), `f` stages an individual session/project/profile fix (or opens `aide config`), `F` batch-stages safe non-widening fixes with `s:scope`, and `A` applies & restarts.
+  - `Posture & Live`: live snapshot of profile routing, sandbox tier/guards, tools, environment, and active sessions; press `/` to filter, `Enter` to open the owning `aide config` route, `d` to switch to `Health & Doctor`, and `w` to cycle Startup HUD mode (`always` / `warnings` / `off`; secret `r:resolve` is standalone `aide status`-only).
+  - `Health & Doctor`: canonical doctor findings for the session; `Enter` opens `aide config` on the owning settings page (falling back to `Health & Sync`), `f` stages an individual session/project/profile fix (or opens `aide config` when the fix is disk-only), `F` batch-stages safe non-widening fixes with `s:scope`, and `A` applies & restarts (`$EDITOR` jumps apply in standalone `aide doctor` / `aide config`).
   - `Diagnostics`: runtime policy, guard overrides, inherited grants, redacted env/SOPS inventory, and non-restarting `d:diagnose` bundle capture.
 
 Press uppercase `O` (when not typing in an input or confirming) to open the full interactive `aide config` settings UI directly from the Quick Menu. When returning from `O` after saving changes on disk, the Quick Menu surfaces a `"Config updated"` restart banner and `[ A: Restart ]` action so you can apply disk edits immediately even with zero session-staged changes.

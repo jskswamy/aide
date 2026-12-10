@@ -638,3 +638,45 @@ func TestCheckControlPlanePath_RootAndAncestorGrants(t *testing.T) {
 		}
 	}
 }
+
+func TestChangeSetValidateAndApply_RejectsControlChars(t *testing.T) {
+	base := validTestState(t)
+	ctrlSamples := []struct {
+		name string
+		seq  string
+	}{
+		{"nul", "\x00"},
+		{"bel", "\x07"},
+		{"tab", "\t"},
+		{"lf", "\n"},
+		{"cr", "\r"},
+		{"esc", "\x1b"},
+		{"del", "\x7f"},
+		{"c1_raw", "\x9b"},
+		{"c1_utf8", "\u009b"},
+	}
+
+	for _, sample := range ctrlSamples {
+		t.Run(sample.name, func(t *testing.T) {
+			cases := []struct {
+				field string
+				cs    ChangeSet
+			}{
+				{"SessionEnv", ChangeSet{SessionEnv: map[string]string{"SAFE_VAR": "val" + sample.seq + "x"}}},
+				{"ExtraReadable", ChangeSet{ExtraReadable: []string{"~/docs/" + sample.seq + "a"}}},
+				{"ExtraWritable", ChangeSet{ExtraWritable: []string{"~/out/" + sample.seq + "a"}}},
+				{"ExtraDenied", ChangeSet{ExtraDenied: []string{"~/.ssh/" + sample.seq + "a"}}},
+				{"SessionSecretRefs.Store", ChangeSet{SessionSecretRefs: map[string]SecretRef{"TOK": {Store: "work" + sample.seq, Key: "k"}}}},
+				{"SessionSecretRefs.Key", ChangeSet{SessionSecretRefs: map[string]SecretRef{"TOK": {Store: "work", Key: "k" + sample.seq}}}},
+			}
+			for _, tc := range cases {
+				if err := tc.cs.Validate(); err == nil {
+					t.Errorf("%s (%s): Validate() = nil, want error", tc.field, sample.name)
+				}
+				if _, err := tc.cs.Apply(base); err == nil {
+					t.Errorf("%s (%s): Apply() = nil, want error", tc.field, sample.name)
+				}
+			}
+		})
+	}
+}

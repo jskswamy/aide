@@ -2,12 +2,14 @@ package config
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/sliceutil"
+	"github.com/jskswamy/aide/internal/trust"
 )
 
 // Project layer sources.
@@ -64,6 +66,40 @@ func (c *Config) DropProjectConfig() {
 	c.ProjectLayers = nil
 	c.ProjectConfigErr = nil
 	c.ProjectConfigWarnings = nil
+}
+
+// GateProjectOverride trust-checks each .aide.yaml layer in c against store
+// (defaulting to trust.DefaultStore() when nil), marks untrusted or denied
+// layers as Rejected, and recomputes ProjectOverride from trusted layers only.
+func (c *Config) GateProjectOverride(store *trust.Store) {
+	if c == nil {
+		return
+	}
+	if c.ProjectConfigErr != nil {
+		c.DropProjectConfig()
+		return
+	}
+	if store == nil {
+		store = trust.DefaultStore()
+	}
+	if len(c.ProjectLayers) == 0 && c.ProjectOverride != nil && c.ProjectConfigPath != "" {
+		contents, err := os.ReadFile(c.ProjectConfigPath)
+		if err != nil {
+			c.DropProjectConfig()
+			return
+		}
+		c.ProjectLayers = []ProjectLayer{{
+			Source:   LayerLocal,
+			Path:     c.ProjectConfigPath,
+			Contents: contents,
+			Override: c.ProjectOverride,
+		}}
+	}
+	for i := range c.ProjectLayers {
+		layer := &c.ProjectLayers[i]
+		layer.Rejected = store.CheckContents(layer.Path, layer.Contents).Status != trust.Trusted
+	}
+	c.ProjectOverride = MergeProjectLayers(c.ProjectLayers)
 }
 
 // ProjectFileSetting names the .aide.yaml whose setting applies: the

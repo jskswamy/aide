@@ -104,6 +104,7 @@ func (s *dashboardState) reload() {
 		s.cfg = s.stage.Draft()
 		return
 	}
+	loaded.GateProjectOverride(s.deps.TrustStore)
 	s.loadErr = ""
 	if s.stage == nil {
 		s.stage = newConfigStage(loaded, s.configDir)
@@ -333,7 +334,7 @@ func NewModel(cfg Config) Model {
 		access:        newAccessModel(state, theme),
 		blocked:       newBlockedModel(state, theme),
 		presets:       newPresetsModel(state, theme),
-		health:        newHealthModel(state, cfg.Deps, theme),
+		health:        newHealthModel(state, cfg.Deps, theme, cfg.Embedded),
 		usage:         newUsageModel(state, cfg.Deps, theme, activeProf),
 		review:        newReviewModal(theme),
 		yubikey:       newYubiKeyModal(theme),
@@ -525,7 +526,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.health, cmd = m.health.Update(msg, m.activeProfile)
 		switch msg.(type) {
-		case doctorLoadedMsg, doctorFixDoneMsg, provisionAppliedMsg:
+		case doctorLoadedMsg, provisionAppliedMsg:
 			m.overview.SyncWithDoctor(m.activeProfile, m.doctorReportPtr())
 			m.providers.SyncFromState(m.activeProfile)
 		}
@@ -541,6 +542,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			syncCmd := m.syncAllViews()
 			return m, batchCmds(cmd, syncCmd)
 		}
+		m.overview.SyncWithDoctor(m.activeProfile, m.doctorReportPtr())
+		m.providers.SyncFromState(m.activeProfile)
+		return m, cmd
+
+	case doctorReloadedMsg:
+		var cmd tea.Cmd
+		m.health, cmd = m.health.Update(msg, m.activeProfile)
+		if !m.saving && !m.isStageDirty() {
+			m.state.reload()
+			m.health.syncLoaded = false
+			m.ensureValidActiveProfile("")
+			syncCmd := m.syncAllViews()
+			return m, batchCmds(cmd, syncCmd)
+		}
+		m.overview.SyncWithDoctor(m.activeProfile, m.doctorReportPtr())
+		m.providers.SyncFromState(m.activeProfile)
 		return m, cmd
 
 	case yubikey.PromptMsg, yubikey.EventMsg, yubikey.DoneMsg:
@@ -1838,7 +1855,7 @@ func (m Model) renderActiveCanvas(contentW, contentH int) string {
 		m.presets.hideAllCursors = true
 		m.presets.list.HideCursor = true
 		m.presets.panel.setHideCursor(true)
-		m.health.findingList.HideCursor = true
+		m.health.docView.SetHideCursor(true)
 		m.health.prefsSheet.HideCursor = true
 	}
 	switch m.route {

@@ -1629,3 +1629,28 @@ func TestModalRun_ResizeHandoffAcrossOpenDashboard(t *testing.T) {
 		t.Fatalf("Outcome = %v, want OutcomeClose", res.Outcome)
 	}
 }
+
+func TestPermissionsListSanitizesEscapeAndControlSequences(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	st := session.State{
+		AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
+		Harness:       "claude",
+		CWD:           home,
+		ExtraReadable: []string{
+			"/tmp/evil-\x1b]52;c;aGVsbG8=\x07-\x1b[31m-\x9b31m-\u009b31m",
+		},
+	}
+	insp := modal.NewInspectFromSessionState(st)
+	draft := modal.NewDraftState(st, &insp, nil, home)
+	m := modal.NewPermissionsModel(draft, capability.Builtins(), tui.Theme{NoColor: true})
+	m, _ = m.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
+
+	zoneMarkerRE := regexp.MustCompile(`\x1b\[[0-9]+z`)
+	out := zoneMarkerRE.ReplaceAllString(m.View(100, 24), "")
+	for _, bad := range []string{"\x1b", "\x07", "\x9b", "\u009b"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("PermissionsModel Paths view contains %q:\n%q", bad, out)
+		}
+	}
+}

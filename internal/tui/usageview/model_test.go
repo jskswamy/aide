@@ -203,6 +203,7 @@ func TestModel_SPASubTabBracketsOnlyAndDisableProfileSwitch(t *testing.T) {
 	if strings.Contains(scopeLine, "personal") || strings.Contains(scopeLine, "default") {
 		t.Fatalf("DisableProfileSwitch Scope bar should not render unselectable profiles: %q", scopeLine)
 	}
+	zone.Clear(m.zonePrefix + "scope-active")
 	_ = zone.Scan(scopeView)
 	activeProfZone := waitZoneBounds(t, m.zonePrefix+"scope-active")
 	m, clickCmd = m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: activeProfZone.StartX, Y: activeProfZone.StartY})
@@ -212,6 +213,7 @@ func TestModel_SPASubTabBracketsOnlyAndDisableProfileSwitch(t *testing.T) {
 	m, _ = m.Update(clickCmd())
 
 	// Clicking All Profiles pill again toggles back to All Profiles.
+	zone.Clear(m.zonePrefix + "scope-all")
 	_ = zone.Scan(m.View(120, 36))
 	allZone = waitZoneBounds(t, m.zonePrefix+"scope-all")
 	m, clickCmd = m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: allZone.StartX, Y: allZone.StartY})
@@ -220,6 +222,7 @@ func TestModel_SPASubTabBracketsOnlyAndDisableProfileSwitch(t *testing.T) {
 	}
 	m, _ = m.Update(clickCmd())
 	// Clicking All Profiles once more toggles back to last profile ("work").
+	zone.Clear(m.zonePrefix + "scope-all")
 	_ = zone.Scan(m.View(120, 36))
 	allZone = waitZoneBounds(t, m.zonePrefix+"scope-all")
 	m, clickCmd = m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: allZone.StartX, Y: allZone.StartY})

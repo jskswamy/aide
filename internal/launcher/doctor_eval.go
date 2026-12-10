@@ -27,6 +27,7 @@ import (
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -90,8 +91,7 @@ func EvaluateDoctor(opts DoctorOptions) doctor.Report {
 			ProjectConfig: []doctor.ProjectFile{},
 			Detected:      append([]string{}, capability.DetectProject(os.DirFS(aidectx.ProjectRoot(cwd)))...),
 		}
-		fallbackFile := filepath.Join(configDir, "config.yaml")
-		r := doctor.NewReport(opts.Version, dir, []doctor.Finding{doctorLoadFailure(loadErr, inside, fallbackFile)})
+		r := doctor.NewReport(opts.Version, dir, []doctor.Finding{doctorLoadFailure(loadErr, inside, configDir, cwd)})
 		r.InsideSandbox = inside
 		return r
 	}
@@ -145,7 +145,7 @@ func EvaluateDoctor(opts DoctorOptions) doctor.Report {
 		}
 	}
 
-	dir, here, selErr := evaluateDoctorDirectory(opts, cfg, pristine, cwd, home, configDir, lookPath)
+	dir, here, selErr := evaluateDoctorDirectory(opts, cfg, pristine, cwd, home, configDir, inside, lookPath)
 	findings := append(ownedByHere(configFindings, dir, here), here...)
 	if selErr != nil {
 		findings = append(findings, doctor.Finding{
@@ -161,7 +161,7 @@ func EvaluateDoctor(opts DoctorOptions) doctor.Report {
 	return r
 }
 
-func doctorLoadFailure(err error, inside bool, fallbackFile string) doctor.Finding {
+func doctorLoadFailure(err error, inside bool, configDir, cwd string) doctor.Finding {
 	if inside && errors.Is(err, fs.ErrPermission) {
 		return doctor.Finding{
 			ID:       "doctor.config-unreadable",
@@ -170,7 +170,11 @@ func doctorLoadFailure(err error, inside bool, fallbackFile string) doctor.Findi
 			Fix:      doctor.Fix{Steps: []string{"Run aide doctor in a separate terminal, outside the agent session"}},
 		}
 	}
+	fallbackFile := filepath.Join(configDir, "config.yaml")
+	projectRoot := aidectx.ProjectRoot(cwd)
+	mainWT := aidectx.MainWorktree(cwd)
 	edFile, edLine := extractEditorLocation(err, fallbackFile)
+	edFile, edLine = sanitizeDoctorEditorTarget(edFile, edLine, []string{configDir, projectRoot, mainWT}, false)
 	return doctor.Finding{
 		ID:         "config.load-failed",
 		Severity:   doctor.SeverityError,
@@ -179,6 +183,62 @@ func doctorLoadFailure(err error, inside bool, fallbackFile string) doctor.Findi
 		Message:    fmt.Sprintf("the config does not load: %v", err),
 		Fix:        doctor.Fix{Steps: []string{"Fix the file and line named above, then run aide validate"}},
 	}
+}
+
+func sanitizeDoctorEditorTarget(edFile string, edLine int, allowedRoots []string, projectOnly bool) (string, int) {
+	edFile = strings.TrimSpace(edFile)
+	if edFile == "" {
+		return "", 0
+	}
+	absFile, err := filepath.Abs(edFile)
+	if err != nil {
+		return "", 0
+	}
+	isProjectFile := filepath.Base(absFile) == config.ProjectConfigFileName
+	if projectOnly && !isProjectFile {
+		return "", 0
+	}
+	if projectOnly || isProjectFile {
+		fi, lerr := os.Lstat(absFile)
+		if lerr != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return "", 0
+		}
+	}
+	realFile, err := filepath.EvalSymlinks(absFile)
+	if err != nil {
+		if projectOnly || isProjectFile || !os.IsNotExist(err) {
+			return "", 0
+		}
+		if _, lerr := os.Lstat(absFile); !os.IsNotExist(lerr) {
+			return "", 0
+		}
+		parentReal, perr := filepath.EvalSymlinks(filepath.Dir(absFile))
+		if perr != nil {
+			return "", 0
+		}
+		realFile = filepath.Join(parentReal, filepath.Base(absFile))
+	}
+	for _, root := range allowedRoots {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		absRoot, rerr := filepath.Abs(root)
+		if rerr != nil {
+			continue
+		}
+		realRoot := absRoot
+		if rr, rerr := filepath.EvalSymlinks(absRoot); rerr == nil {
+			realRoot = rr
+		}
+		realRoot = filepath.Clean(realRoot)
+		if realFile == realRoot ||
+			(realRoot == string(filepath.Separator) && strings.HasPrefix(realFile, realRoot)) ||
+			strings.HasPrefix(realFile, realRoot+string(filepath.Separator)) {
+			return realFile, edLine
+		}
+	}
+	return "", 0
 }
 
 func extractEditorLocation(err error, fallbackFile string) (string, int) {
@@ -247,6 +307,7 @@ func evaluateDoctorDirectory(
 	opts DoctorOptions,
 	cfg, pristine *config.Config,
 	cwd, home, configDir string,
+	inside bool,
 	lookPath func(string) (string, error),
 ) (*doctor.Directory, []doctor.Finding, error) {
 	projConfigErr := cfg.ProjectConfigErr
@@ -303,9 +364,10 @@ func evaluateDoctorDirectory(
 	if projConfigErr != nil {
 		fallbackProj := projConfigPath
 		if fallbackProj == "" {
-			fallbackProj = filepath.Join(projectRoot, ".aide.yaml")
+			fallbackProj = filepath.Join(projectRoot, config.ProjectConfigFileName)
 		}
 		edFile, edLine := extractEditorLocation(projConfigErr, fallbackProj)
+		edFile, edLine = sanitizeDoctorEditorTarget(edFile, edLine, []string{projectRoot, aidectx.MainWorktree(cwd)}, true)
 		here = append(here, doctor.Finding{
 			ID:         "project.parse-failed",
 			Subject:    ".aide.yaml",
@@ -344,7 +406,7 @@ func evaluateDoctorDirectory(
 				add("gateway.target-refused", b.Name, doctor.SeverityError, fmt.Sprintf("%v; launch would fail", err))
 			}
 		}
-		if b.Store == "" || b.Optional {
+		if inside || b.Store == "" || b.Optional {
 			continue
 		}
 		secPath := config.ResolveSecretPath(b.Store)
@@ -373,19 +435,21 @@ func evaluateDoctorDirectory(
 		}
 	}
 
-	if store := rc.Context.Secret; store != "" {
-		if keys, err := secrets.ListRecipients(config.ResolveSecretPath(store)); err == nil && len(keys) == 1 {
-			add("secret.single-recipient", store, doctor.SeverityTip,
-				fmt.Sprintf("secret store %q is encrypted for one key only; losing it loses the secrets", store),
-				fmt.Sprintf("Add a second key, such as a teammate's or a backup: aide secrets rotate %s --add-key <age-public-key>", store))
-		}
-		if keys, known := secrets.KeyNames(config.ResolveSecretPath(store)); known {
-			for name, val := range rc.Context.Env {
-				for _, m := range doctorSecretRef.FindAllStringSubmatch(strings.Join(doctorTemplateAction.FindAllString(val, -1), " "), -1) {
-					if !slices.Contains(keys, m[1]) {
-						add("secret.key-missing", rc.Name+"."+name, doctor.SeverityError,
-							fmt.Sprintf("env var %s uses secret key %q, which store %q does not have; launch would fail", name, m[1], store),
-							fmt.Sprintf("Add %s to the store with: aide secrets edit %s", m[1], store))
+	if !inside {
+		if store := rc.Context.Secret; store != "" {
+			if keys, err := secrets.ListRecipients(config.ResolveSecretPath(store)); err == nil && len(keys) == 1 {
+				add("secret.single-recipient", store, doctor.SeverityTip,
+					fmt.Sprintf("secret store %q is encrypted for one key only; losing it loses the secrets", store),
+					fmt.Sprintf("Add a second key, such as a teammate's or a backup: aide secrets rotate %s --add-key <age-public-key>", store))
+			}
+			if keys, known := secrets.KeyNames(config.ResolveSecretPath(store)); known {
+				for name, val := range rc.Context.Env {
+					for _, m := range doctorSecretRef.FindAllStringSubmatch(strings.Join(doctorTemplateAction.FindAllString(val, -1), " "), -1) {
+						if !slices.Contains(keys, m[1]) {
+							add("secret.key-missing", rc.Name+"."+name, doctor.SeverityError,
+								fmt.Sprintf("env var %s uses secret key %q, which store %q does not have; launch would fail", name, m[1], store),
+								fmt.Sprintf("Add %s to the store with: aide secrets edit %s", m[1], store))
+						}
 					}
 				}
 			}
@@ -503,24 +567,9 @@ func evaluateDoctorDirectory(
 			local = &dir.ProjectConfig[i]
 		}
 	}
-	projectFS := os.DirFS(projectRoot)
-	detected := capability.DetectProject(projectFS)
-	if capability.AnyMarkerMatches(projectFS, doctorGPULibraryMarkers) {
-		detected = append(detected, "gpu")
-	}
-	markersOf := func(name string) []capability.Marker {
-		if name == "gpu" {
-			return doctorGPULibraryMarkers
-		}
-		return capability.Builtins()[name].Markers
-	}
-	for _, name := range detected {
-		if slices.Contains(active, name) || slices.Contains(disabled, name) {
-			continue
-		}
-		dir.Detected = append(dir.Detected, name)
-		c := capability.Builtins()[name]
-		here = append(here, doctor.SuggestedCapability(name, capability.MatchedReason(projectFS, markersOf(name)), append(slices.Clone(c.Readable), c.Writable...), rc.Name, local))
+	for _, match := range detectSuggestedCapabilities(projectRoot, cfg.Capabilities, active, disabled) {
+		dir.Detected = append(dir.Detected, match.Name)
+		here = append(here, doctor.SuggestedCapability(match.Name, match.Hint, append(slices.Clone(match.Cap.Readable), match.Cap.Writable...), rc.Name, local))
 	}
 
 	// Provisioning drift & unsupported capability checks.
@@ -580,27 +629,61 @@ func evaluateDoctorProvision(cfg *config.Config, rc *aidectx.ResolvedContext, co
 		}
 	}
 
-	if home != "" || stateDir != "" {
-		cfgPath := filepath.Join(configDir, "config.yaml")
-		statePath := provision.DefaultStatePath(home)
-		if stateDir != "" {
-			statePath = filepath.Join(stateDir, "managed.json")
-		}
-		if d, derr := provision.DriftStatus(cfg, cfgPath, statePath, rc.Name, agentDir, home); derr == nil {
-			switch d {
-			case provision.DriftNeverSynced:
-				add("provision.never-synced", rc.Name, doctor.SeverityWarning,
-					fmt.Sprintf("profile %q has declared plugins/MCP servers/hooks that have never been synced", rc.Name),
-					"Run: aide sync --profile "+rc.Name)
-			case provision.DriftConfigChanged:
-				add("provision.drifted", rc.Name, doctor.SeverityWarning,
-					fmt.Sprintf("profile %q provisioning config changed since last sync", rc.Name),
-					"Run: aide sync --profile "+rc.Name)
-			case provision.DriftNone:
-			}
+	if d, _, derr := resolveProvisionDrift(cfg, configDir, stateDir, home, rc.Name, rc.Context.Agent, rc.Context.Env, agentDir); derr == nil {
+		switch d {
+		case provision.DriftNeverSynced:
+			add("provision.never-synced", rc.Name, doctor.SeverityWarning,
+				fmt.Sprintf("profile %q has declared plugins/MCP servers/hooks that have never been synced", rc.Name),
+				"Run: aide sync --profile "+rc.Name)
+		case provision.DriftConfigChanged:
+			add("provision.drifted", rc.Name, doctor.SeverityWarning,
+				fmt.Sprintf("profile %q provisioning config changed since last sync", rc.Name),
+				"Run: aide sync --profile "+rc.Name)
+		case provision.DriftNone:
 		}
 	}
 	return out
+}
+
+func resolveProvisionStatePath(stateDir, homeDir string) string {
+	var statePath string
+	if homeDir != "" {
+		statePath = provision.DefaultStatePath(homeDir)
+	}
+	if stateDir != "" && (homeDir == "" || filepath.Clean(stateDir) != filepath.Clean(statedir.Dir(homeDir))) {
+		statePath = filepath.Join(stateDir, "managed.json")
+	}
+	return statePath
+}
+
+func resolveProvisionDrift(
+	cfg *config.Config,
+	configDir, stateDir, homeDir, profileName, agentName string,
+	env map[string]string,
+	agentDir string,
+) (provision.DriftKind, string, error) {
+	if os.Getenv("AIDE_SANDBOX") == "on" {
+		return provision.DriftNone, "", nil
+	}
+	if homeDir == "" && stateDir == "" {
+		return provision.DriftNone, "", nil
+	}
+	statePath := resolveProvisionStatePath(stateDir, homeDir)
+	if statePath == "" {
+		return provision.DriftNone, "", nil
+	}
+	if agentDir == "" && homeDir != "" {
+		if prov, ok := provision.ProvisionerFor(agentName); ok {
+			pCtx := provision.Context{HomeDir: homeDir, Env: env}
+			agentDir = provision.ResolveAgentDir(prov, pCtx)
+		}
+	}
+	cfgPath := filepath.Join(configDir, "config.yaml")
+	d, err := provision.DriftStatus(cfg, cfgPath, statePath, profileName, agentDir, homeDir)
+	if err != nil {
+		return provision.DriftNone, "", err
+	}
+	return d, provision.DriftMessage(d, profileName), nil
 }
 
 type overrideAudit struct {
@@ -935,18 +1018,10 @@ func evaluateStateOverrides(
 }
 
 func doctorProjectFiles(cfg *config.Config, gate ProjectGate, home string) []doctor.ProjectFile {
-	files := []doctor.ProjectFile{}
-	for _, l := range cfg.ProjectLayers {
-		state := "trusted"
-		if l.Rejected {
-			state = "untrusted"
-			for _, f := range gate.Files {
-				if f.Source == l.Source && f.Status != "" {
-					state = f.Status
-				}
-			}
-		}
-		files = append(files, doctor.ProjectFile{Layer: l.Source, Path: homepath.Tilde(l.Path, home), State: state})
+	statuses := buildProjectLayerStatuses(cfg, gate, home)
+	files := make([]doctor.ProjectFile, 0, len(statuses))
+	for _, s := range statuses {
+		files = append(files, doctor.ProjectFile{Layer: s.Layer, Path: s.Path, State: s.State})
 	}
 	return files
 }

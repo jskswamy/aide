@@ -15,7 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/jskswamy/aide/internal/approvalstore"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
@@ -27,6 +26,7 @@ import (
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/sessionhost"
+	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
@@ -160,6 +160,7 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 	reg := capability.Builtins()
 	initialShowInfo := config.ShowInfoAlways
 	if cfg, err := config.Load(r.launcher.configDir(), r.cwd); err == nil && cfg != nil {
+		cfg.GateProjectOverride(r.launcher.trustStore())
 		reg = capability.MergedRegistry(capability.FromConfigDefs(cfg.Capabilities))
 		var projPrefs *config.Preferences
 		if cfg.ProjectOverride != nil {
@@ -184,7 +185,7 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 			StateDir:    req.StateDir,
 			ConfigDir:   r.launcher.configDir(),
 			LoadUsage:   modal.DefaultUsageLoader(req.StateDir, r.launcher.configDir(), home),
-			RunDiagnose: modal.DefaultDiagnoseWriter(diagCacheDirFor(home), req.BuildDiagnose),
+			RunDiagnose: modal.DefaultDiagnoseWriter(statedir.DiagnoseDir(home), req.BuildDiagnose),
 		},
 		Sessions: modal.SessionsDeps{
 			SelfPID:  req.HostPID,
@@ -265,7 +266,7 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 				return next, nil
 			},
 			RunDiagnose: func(dctx context.Context) (string, error) {
-				dr, derr := modal.DefaultDiagnoseWriter(diagCacheDirFor(home), req.BuildDiagnose)(dctx)
+				dr, derr := modal.DefaultDiagnoseWriter(statedir.DiagnoseDir(home), req.BuildDiagnose)(dctx)
 				if derr != nil {
 					return "", derr
 				}
@@ -397,6 +398,7 @@ func (r *launcherModalRunner) reloadState(req sessionhost.ModalRequest) (map[str
 	if err != nil || cfg == nil {
 		return nil, nil
 	}
+	cfg.GateProjectOverride(r.launcher.trustStore())
 	reg := capability.MergedRegistry(capability.FromConfigDefs(cfg.Capabilities))
 	if req.Inspect == nil {
 		return reg, nil
@@ -477,7 +479,7 @@ func modalTargetForAction(action sessionhost.HotkeyAction) (tab, section string)
 	case sessionhost.HotkeySandbox:
 		return "permissions", "paths"
 	case sessionhost.HotkeyGateway:
-		return "runtime", ""
+		return "runtime", "gateways"
 	case sessionhost.HotkeyHarness:
 		return "runtime", "harness"
 	case sessionhost.HotkeyStatus:
@@ -612,7 +614,7 @@ func (r *launcherModalRunner) applyDirectoryGrants(
 	if len(grants) == 0 || cs == nil || cs.Scope == "" || cs.Scope == session.ScopeSession {
 		return nil
 	}
-	cfg, err := config.Load(r.launcher.configDir(), r.cwd)
+	cfg, err := config.Load(r.launcher.configDir(), "")
 	if err != nil {
 		return fmt.Errorf("loading config for directory grants: %w", err)
 	}
@@ -764,7 +766,7 @@ func (r *launcherModalRunner) createCustomCapability(home, runtimeDir string, sp
 		return capability.Capability{}, fmt.Errorf("invalid path %q", spec.Path)
 	}
 
-	cfg, err := config.Load(r.launcher.configDir(), r.cwd)
+	cfg, err := config.Load(r.launcher.configDir(), "")
 	if err != nil {
 		return capability.Capability{}, fmt.Errorf("loading config for custom capability: %w", err)
 	}
@@ -851,42 +853,15 @@ func snapshotModalDiskConfig(configDir, cwd, homeDir string, ts *trust.Store) ma
 		}
 	}
 
-	trustCandidates := []string{
-		filepath.Join(approvalstore.DefaultRoot(), "trust.json"),
-	}
-	if configDir != "" {
-		trustCandidates = append(trustCandidates, filepath.Join(configDir, "trust.json"))
-	}
-	if homeDir != "" {
-		trustCandidates = append(trustCandidates,
-			filepath.Join(homepath.XDG(os.Getenv("XDG_DATA_HOME"), homeDir, ".local/share"), "aide", "trust.json"),
-			filepath.Join(homepath.XDG(os.Getenv("XDG_CONFIG_HOME"), homeDir, ".config"), "aide", "trust.json"),
-		)
-	}
-	for _, p := range trustCandidates {
-		if data, rerr := os.ReadFile(p); rerr == nil { // #nosec G304 -- bounded trust store metadata path
-			out["trustfile:"+p] = sha256.Sum256(data)
+	managedPath := resolveProvisionStatePath("", homeDir)
+	if managedPath == "" {
+		if xdgState := os.Getenv("XDG_STATE_HOME"); xdgState != "" {
+			managedPath = filepath.Join(xdgState, "aide", "managed.json")
 		}
 	}
-
-	var provCandidates []string
-	if homeDir != "" {
-		provCandidates = append(provCandidates,
-			provision.DefaultStatePath(homeDir),
-			filepath.Join(homepath.XDG(os.Getenv("XDG_STATE_HOME"), homeDir, ".local/state"), "aide", "provision", "state.json"),
-		)
-		if stateDir := sessionctl.DefaultStateDir(homeDir); stateDir != "" {
-			provCandidates = append(provCandidates, filepath.Join(stateDir, "managed.json"))
-		}
-	} else if xdgState := os.Getenv("XDG_STATE_HOME"); xdgState != "" {
-		provCandidates = append(provCandidates, filepath.Join(xdgState, "aide", "provision", "state.json"))
-	}
-	for _, p := range provCandidates {
-		if p == "" {
-			continue
-		}
-		if data, rerr := os.ReadFile(p); rerr == nil { // #nosec G304 -- bounded provisioning state path
-			out["provision:"+p] = sha256.Sum256(data)
+	if managedPath != "" {
+		if data, rerr := os.ReadFile(managedPath); rerr == nil { // #nosec G304 -- bounded provisioning state path
+			out["provision:"+managedPath] = sha256.Sum256(data)
 		}
 	}
 	return out
@@ -904,11 +879,4 @@ func pushLatestResize(ch chan [2]int, sz [2]int) {
 			}
 		}
 	}
-}
-
-func diagCacheDirFor(homeDir string) string {
-	if homeDir == "" {
-		homeDir, _ = os.UserHomeDir()
-	}
-	return filepath.Join(homepath.XDG(os.Getenv("XDG_CACHE_HOME"), homeDir, ".cache"), "aide", "diagnose")
 }

@@ -440,3 +440,132 @@ func TestStatusLine_EmptyBackupDeletesAideKeyAndPreservesUserCommands(t *testing
 		})
 	}
 }
+
+func TestStatusLine_PreservesBackupAndWrapperOnMalformedSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		backupBody string
+		useDisable bool
+	}{
+		{name: "RemoveStatusLine_restored", backupBody: "npx ccstatusline\n", useDisable: false},
+		{name: "RemoveStatusLine_empty", backupBody: "", useDisable: false},
+		{name: "DisableStatusLine_restored", backupBody: "npx ccstatusline\n", useDisable: true},
+		{name: "DisableStatusLine_empty", backupBody: "", useDisable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			dir := filepath.Join(home, ".claude-work")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ctx := provision.Context{
+				HomeDir: home,
+				Env:     map[string]string{"CLAUDE_CONFIG_DIR": dir},
+			}
+			wrapperPath := claude.AgentWrapperScriptPath(ctx)
+			if err := os.WriteFile(wrapperPath, []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			backupPath := claude.StatusLineBackupPath(ctx)
+			if err := os.WriteFile(backupPath, []byte(tc.backupBody), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{malformed json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var err error
+			if tc.useDisable {
+				_, err = claude.DisableStatusLine(ctx, home)
+			} else {
+				_, err = claude.RemoveStatusLine(ctx)
+			}
+			if err == nil {
+				t.Fatal("expected error for malformed settings.json, got nil")
+			}
+			if _, statErr := os.Stat(backupPath); statErr != nil {
+				t.Errorf("backup file must survive settings.json failure: %v", statErr)
+			}
+			if _, statErr := os.Stat(wrapperPath); statErr != nil {
+				t.Errorf("wrapper script must survive settings.json failure: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestStatusLine_DoesNotOverwriteUserOwnedOrClearedWithStaleBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		initialCmd   string // "" means statusLine key absent/deleted
+		useDisable   bool
+		wantSettings string
+	}{
+		{name: "RemoveStatusLine_user_edited", initialCmd: "my-custom-statusline", useDisable: false},
+		{name: "DisableStatusLine_user_edited", initialCmd: "my-custom-statusline", useDisable: true},
+		{name: "RemoveStatusLine_cleared", initialCmd: "", useDisable: false},
+		{name: "DisableStatusLine_cleared", initialCmd: "", useDisable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			dir := filepath.Join(home, ".claude-work")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ctx := provision.Context{
+				HomeDir: home,
+				Env:     map[string]string{"CLAUDE_CONFIG_DIR": dir},
+			}
+			wrapperPath := claude.AgentWrapperScriptPath(ctx)
+			if err := os.WriteFile(wrapperPath, []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			backupPath := claude.StatusLineBackupPath(ctx)
+			if err := os.WriteFile(backupPath, []byte("npx old-tool\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			settings := map[string]interface{}{
+				"model": "claude-sonnet-4-6",
+			}
+			if tc.initialCmd != "" {
+				settings["statusLine"] = map[string]interface{}{
+					"type":    "command",
+					"command": tc.initialCmd,
+				}
+			}
+			beforeData, _ := json.MarshalIndent(settings, "", "  ")
+			settingsFile := filepath.Join(dir, "settings.json")
+			if err := os.WriteFile(settingsFile, beforeData, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var got string
+			var err error
+			if tc.useDisable {
+				got, err = claude.DisableStatusLine(ctx, home)
+			} else {
+				got, err = claude.RemoveStatusLine(ctx)
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != "" {
+				t.Fatalf("got %q, want empty", got)
+			}
+
+			afterData, err := os.ReadFile(settingsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(afterData) != string(beforeData) {
+				t.Fatalf("settings.json was modified!\nbefore:\n%s\nafter:\n%s", beforeData, afterData)
+			}
+			if _, err := os.Stat(backupPath); !os.IsNotExist(err) {
+				t.Errorf("stale backup file still exists: %v", err)
+			}
+			if _, err := os.Stat(wrapperPath); !os.IsNotExist(err) {
+				t.Errorf("stale wrapper script still exists: %v", err)
+			}
+		})
+	}
+}

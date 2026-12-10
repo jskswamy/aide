@@ -11,6 +11,7 @@ import (
 // themselves get an empty one, so a launch never writes into the
 // developer's real home (rtk's per-profile dir, for one).
 func TestMain(m *testing.M) {
+	_ = os.Unsetenv("AIDE_SANDBOX")
 	_ = os.Unsetenv("XDG_STATE_HOME")
 	home, err := os.MkdirTemp("", "aide-launcher-home-")
 	if err != nil {

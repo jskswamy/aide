@@ -59,8 +59,8 @@ agents:
     binary: aider
 
 preferences:
-  show_info: true
-  info_style: compact
+  show_info: always
+  info_style: compact    # legacy/deprecated compatibility field
   info_detail: normal
   prefix: "ctrl+b"
   bindings:
@@ -68,7 +68,9 @@ preferences:
     capabilities: "c"
     sandbox: "s"
     gateway: "g"
+    harness: "h"
     diagnostics: "d"
+    info: "i"
     reload: "r"
     config: "u"
   tui_key: "ctrl+]"
@@ -210,7 +212,7 @@ statusline:
     value: "🚨"       # always shown when active; disabled: true has no effect
 ```
 
-Setting any state value to `""` hides that state silently (e.g. `sandbox.off: ""` hides the module when sandbox is disabled). Each module also accepts `disabled: true` to remove it from output. The `gateway` module is disabled by default and is enabled when `statusline.gateway.disabled: false`, when `"gateway"` is listed in `statusline.order`, or when requested via `aide statusline --module gateway`. The `agent` key is accepted but ignored by the renderer (reserved for a future module).
+Setting any state value to `""` hides that state silently (e.g. `sandbox.off: ""` hides the module when sandbox is disabled). Each module also accepts `disabled: true` to remove it from output. `aide statusline --module` supports `sandbox`, `network`, `caps`, `trust`, `context`, `gateway`, `auto_approve`, and `issues` (`issues` renders `! <N> issues` when active Doctor errors plus warnings > 0), whereas `statusline.order` orders `sandbox`, `network`, `caps`, `trust`, `context`, `gateway`, and `issues` (ignoring `auto_approve` because active auto-approve is always prepended first). The `gateway` module is disabled by default and is enabled when `statusline.gateway.disabled: false`, when `"gateway"` is listed in `statusline.order`, or when requested via `aide statusline --module gateway`. The `agent` key is accepted but ignored by the renderer (reserved for a future module).
 
 The `sandbox`/`network` modules also accept an `unmanaged:` value, rendered
 when the corresponding `AIDE_SANDBOX`/`AIDE_NETWORK_MODE` env var is absent
@@ -806,7 +808,8 @@ all of this.
 Alongside `AIDE_SANDBOX` and `AIDE_NETWORK_MODE` (runtime state aide exports to the agent), aide
 also honors:
 
-- `AIDE_INFO_STYLE` - Overrides the startup banner style for one launch. Values: `compact`, `boxed`, `clean`. It wins over `preferences.info_style`. When stdout is not a terminal and the override is unset, aide uses `compact` regardless of the preference.
+- `AIDE_INFO_STYLE` - Legacy/deprecated compatibility variable retained for backward compatibility with `preferences.info_style` (`compact`, `boxed`, `clean`). Interactive launches use the inline Launch HUD controlled by `preferences.show_info`, and static non-session output uses `statusview` controlled by `preferences.info_detail`.
+- `AIDE_LAUNCH_HUD_TIMEOUT` - Positive Go duration string (for example `5s` or `1500ms`) overriding the default `3s` inline Launch HUD auto-launch countdown. Invalid or non-positive values fall back to `3s`.
 - `AIDE_PROFILE` and `AIDE_CONTEXT` (set by aide; read only by
   `aide statusline`) - The name of
   the resolved profile, exported to the agent and its child processes.
@@ -877,8 +880,8 @@ The top-level `preferences:` block controls the startup display and mid-session 
   - `"always"` (default): show the Launch HUD on every interactive session launch (auto-launches after `3s` unless paused with `↑`/`↓`/`Tab`, dismissed with `Enter`/`Esc`, or immediately forwarded on printable/paste type-ahead).
   - `"warnings"`: show the Launch HUD only when posture alerts, pre-launch notices, or fresh capability grants are active.
   - `"off"`: skip the Launch HUD at startup (recall anytime mid-session via `Ctrl+]` Tab `5:Status` or `bindings.info`).
-- `info_style:` (`compact` | `boxed` | `clean`, default `compact`). Non-session banner style.
-- `info_detail:` (`normal` | `detailed`, default `normal`). Non-session banner verbosity.
+- `info_style:` (`compact` | `boxed` | `clean`, default `compact`). Legacy/deprecated compatibility field retained for config backward compatibility; interactive launches use the inline Launch HUD controlled by `preferences.show_info`, and static non-session output uses `statusview` controlled by `preferences.info_detail`.
+- `info_detail:` (`normal` | `detailed`, default `normal`). Static non-session `statusview` verbosity.
 - `yolo:` (bool, optional). Global default for yolo mode. Profile-level and project-level `yolo:` override this.
 - `prompt_gateway:` (bool, default `false`). Include the active harness's gateway choice (`⇄<gw>`, `⇄login`, or `⇄?` when unset; omitted on harnesses without gateway support) in `aide prompt`. Computed passively from config and repository preferences without decrypting secret stores or writing to disk.
 - `prefix:` (string, default `"ctrl+b"`). Leader prefix key for mid-session actions during interactive `sessionhost` launches. Accepts `ctrl+<key>` (matching `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$`) or `"none"` / `""` to disable prefix mode. Pressing the prefix twice in a row passes a single literal prefix key through to the child agent (for example, `Ctrl+B Ctrl+B` forwards `Ctrl+B`). **tmux collision guard:** when `$TMUX` is set and `preferences.prefix` is not explicitly configured in `config.yaml` or `.aide.yaml`, `aide` automatically disables the implicit `ctrl+b` prefix (keeping `tui_key` `Ctrl+]` active) so `Ctrl+B d` never detaches `tmux` and single `Ctrl+B` readline navigation stays intact.
@@ -939,7 +942,7 @@ mux:
 - `resume:` (bool, optional, default `true`). Registers `OSC 7577` auto-resume trust rules for the multiplexer.
 - `actions:` (bool, optional, default `true`). Registers Command Palette / menu actions for the multiplexer.
 - `prefix:` (string, optional). Multiplexer prefix or 2-level sub-table sequence (for example `"ctrl+a>a"`, or `"none"` / `""` for no prefix). Joined with each non-empty `keys.*` entry as `<prefix>><key>` unless that key already contains `>` or an `alt+`/`cmd+`/`super+` modifier. When `prefix` is empty or `"none"`, `keys.*` entries must already be chords or use a modifier (`ctrl+`, `alt+`, etc.).
-- `keys:` (map, optional). Binds `menu` (`aide_menu`), `info` (`aide_status`), `capabilities`, `sandbox`, `gateway`, `harness` (`rex` only; for other multiplexers use `preferences.bindings.harness`), `diagnostics`, `reload`, and/or `config` in the generated multiplexer config. **Zero keybindings are bound by default** so `aide` never collides with existing multiplexer shortcuts; Command Palette actions (`aide_menu`, `aide_status`, etc.) and `OSC 7577` resume trust still work out of the box. For Rex, configured bindings are checked pre-flight against Rex's built-in `ctrl+a` bindings and `~/.config/rex/init.lua` `rex.bind(...)` calls (pass `--force` to override). For `tmux` and other popup/tab multiplexers, keybindings first invoke `aide session open` (`POST /v1/open-modal`) inside active `aide` panes and fall back to opening `aide config` when no `aide` session owns the pane.
+- `keys:` (map, optional). Binds `menu` (`aide_menu`), `info` (`aide_status`), `capabilities`, `sandbox`, `gateway`, `harness` (`rex` only; for other multiplexers use `preferences.bindings.harness`), `diagnostics`, `reload`, and/or `config` (`herdr`, `tmux`, `wezterm`, `zellij`, and `kitty` only; not `rex`) in the generated multiplexer config. **Zero keybindings are bound by default** so `aide` never collides with existing multiplexer shortcuts; Command Palette actions (`aide_menu`, `aide_status`, etc.) and `OSC 7577` resume trust still work out of the box. For Rex, configured bindings are checked pre-flight against Rex's built-in `ctrl+a` bindings and `~/.config/rex/init.lua` `rex.bind(...)` calls (pass `--force` to override). For `tmux` and other popup/tab multiplexers, keybindings first invoke `aide session open` (`POST /v1/open-modal`) inside active `aide` panes and fall back to opening `aide config` when no `aide` session owns the pane.
 
 ---
 
@@ -1131,7 +1134,7 @@ aide sync                                               # write to agent config
 ```
 aide config                           # open interactive settings UI
 aide config show                      # print all global config files (with YAML syntax highlighting on TTY)
-aide config edit                      # open $EDITOR on config.yaml, validate after save
+aide config edit                      # open $VISUAL / $EDITOR on config.yaml, validate after save (refuses inside AIDE_SANDBOX=on)
 aide config migrate [--write]         # split a single-file config.yaml into modular files
 aide config schema show <kind>        # print an embedded JSON Schema to stdout
 aide config schema export [--dir]     # export all JSON Schemas locally

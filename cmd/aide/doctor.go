@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -98,7 +96,7 @@ To explain a run that already failed, use aide --diagnose.`,
 
 			if err := output.Emit(cmd.OutOrStdout(), format, r, func(w io.Writer) error {
 				home, _ := os.UserHomeDir()
-				recent := launcher.ScanRecentDiagnose(defaultDoctorCacheDir(home), time.Now())
+				recent := launcher.ScanRecentDiagnose(statedir.CacheRoot(home), time.Now())
 				return doctorview.RenderStatic(w, r, recent, staticThemeForWriter(w), terminalWidth(w))
 			}); err != nil {
 				return err
@@ -126,7 +124,7 @@ func defaultRunDoctorTUI(cmd *cobra.Command, sf *selectionFlags, initial doctor.
 	}
 	rep := initial
 	home, _ := os.UserHomeDir()
-	cacheDir := defaultDoctorCacheDir(home)
+	cacheDir := statedir.CacheRoot(home)
 	activeProfile := ""
 	if sf != nil {
 		activeProfile = sf.profile
@@ -162,12 +160,7 @@ func defaultRunDoctorTUI(cmd *cobra.Command, sf *selectionFlags, initial doctor.
 					pendingProfile = f.Profile
 					return tea.Quit
 				},
-				OnOpenEditor: func(file string, line int) tea.Cmd {
-					edCmd := buildDoctorEditorCmd(file, line)
-					return tea.ExecProcess(edCmd, func(error) tea.Msg {
-						return tea.KeyPressMsg{Code: 'r', Text: "r"}
-					})
-				},
+				OnOpenEditor: tui.OpenEditorCmd,
 			},
 		})
 		if err != nil {
@@ -183,61 +176,29 @@ func defaultRunDoctorTUI(cmd *cobra.Command, sf *selectionFlags, initial doctor.
 	}
 }
 
-func defaultDoctorCacheDir(homeDir string) string {
-	if base := os.Getenv("XDG_CACHE_HOME"); base != "" {
-		return base
-	}
-	if homeDir != "" {
-		return filepath.Join(homeDir, ".cache")
-	}
-	return ""
-}
-
-func buildDoctorEditorCmd(file string, line int) *exec.Cmd {
-	raw := strings.TrimSpace(os.Getenv("EDITOR"))
-	if raw == "" {
-		raw = strings.TrimSpace(os.Getenv("VISUAL"))
-	}
-	if raw == "" {
-		raw = "vi"
-	}
-	parts := strings.Fields(raw)
-	bin := parts[0]
-	args := append([]string(nil), parts[1:]...)
-	base := filepath.Base(bin)
-	if line > 0 {
-		switch base {
-		case "vi", "vim", "nvim", "nano", "emacs", "emacsclient":
-			args = append(args, fmt.Sprintf("+%d", line), file)
-		case "code", "codium", "cursor":
-			args = append(args, "--goto", fmt.Sprintf("%s:%d", file, line))
-		default:
-			args = append(args, file)
-		}
-	} else {
-		args = append(args, file)
-	}
-	return exec.Command(bin, args...) // #nosec G204 -- user-configured EDITOR/VISUAL
-}
-
 // fixRefusal says why --fix must not run at all.
 func fixRefusal(r doctor.Report) error {
 	return doctor.FixRefusal(r)
 }
 
-// askFix shows one fix and asks for a yes on the terminal.
-func askFix(f doctor.Finding) bool {
-	fmt.Fprintf(os.Stderr, "\n%s\n  run: %s\n", f.Message, doctor.ShellJoin(f.Fix.Argv))
+// formatFixPrompt writes one fix confirmation prompt to w with terminal-safe text.
+func formatFixPrompt(w io.Writer, f doctor.Finding) {
+	fmt.Fprintf(w, "\n%s\n  run: %s\n", tui.SanitizeText(f.Message), tui.SanitizeText(doctor.ShellJoin(f.Fix.Argv)))
 	if f.Source != "" {
-		fmt.Fprintf(os.Stderr, "  changes: %s (%s)\n", f.Source, f.Layer)
+		fmt.Fprintf(w, "  changes: %s (%s)\n", tui.SanitizeText(f.Source), tui.SanitizeText(f.Layer))
 	}
 	for _, s := range f.Fix.SideEffects {
-		fmt.Fprintf(os.Stderr, "  also: %s\n", s)
+		fmt.Fprintf(w, "  also: %s\n", tui.SanitizeText(s))
 	}
 	if f.WidensAccess {
-		fmt.Fprintln(os.Stderr, "  this widens what the agent can reach")
+		fmt.Fprintln(w, "  this widens what the agent can reach")
 	}
-	fmt.Fprint(os.Stderr, "Apply? [y/N] ")
+	fmt.Fprint(w, "Apply? [y/N] ")
+}
+
+// askFix shows one fix and asks for a yes on the terminal.
+func askFix(f doctor.Finding) bool {
+	formatFixPrompt(os.Stderr, f)
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	return strings.EqualFold(strings.TrimSpace(line), "y")
 }

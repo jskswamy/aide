@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -16,12 +15,13 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/provision"
+	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/internal/sliceutil"
+	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
+	"github.com/jskswamy/aide/internal/ui"
 	"golang.org/x/term"
 )
 
@@ -40,11 +40,11 @@ type launchSnapshotInput struct {
 	IncludeAllNotices   bool
 	SandboxDisabled     bool
 	SandboxCfg          *config.SandboxPolicy
+	Policy              *sandbox.Policy
 	ProjectRoot         string
 	RuntimeDirPath      string
 	HomeDir             string
 	CWD                 string
-	Prefs               *config.Preferences
 	ResolvedCapSet      *capability.Set
 	CapOverrides        capability.SandboxOverrides
 	CapProvenance       map[string]capability.Provenance
@@ -58,64 +58,26 @@ type launchSnapshotInput struct {
 }
 
 func (l *Launcher) buildLaunchSnapshot(in launchSnapshotInput) *status.Snapshot {
-	var detailedEnv map[string]string
-	if in.IncludeResolvedEnv {
-		detailedEnv = in.ResolvedEnv
-	}
-	bannerData := l.buildBannerData(
-		in.RC,
-		in.AgentName,
-		in.AgentBinary,
-		detailedEnv,
-		in.PathWarnings,
-		in.SandboxDisabled,
-		in.SandboxCfg,
-		in.ProjectRoot,
-		in.RuntimeDirPath,
-		in.HomeDir,
-		in.CWD,
-		in.Prefs,
-		in.ResolvedCapSet,
-		in.CapOverrides,
-		in.CapProvenance,
-		in.ContextCapSet,
-		in.WithoutCaps,
-		in.Config,
-		in.ConfigWritableExtra,
-		in.ConfigReadableExtra,
-		in.ConfigDeniedExtra,
-		in.Gate,
-	)
-	bannerData.Yolo = in.EffectiveYolo
-	bannerData.AutoApprove = in.EffectiveYolo
-	SetBannerCredentials(bannerData, in.CredPlan)
-	SetBannerSelection(bannerData, in.Selection)
-	EnrichBannerHarnessesAndGateways(bannerData, in.Config, in.RC, in.AgentName, in.HomeDir, l.lookPath(), in.Selection.Choices)
-	for i := range bannerData.GatewayChoices {
-		if g := &bannerData.GatewayChoices[i]; g.Harness == bannerData.Harness {
+	var header ui.BannerData
+	SetBannerCredentials(&header, in.CredPlan)
+	SetBannerSelection(&header, in.Selection)
+	EnrichBannerHarnessesAndGateways(&header, in.Config, in.RC, in.AgentName, in.HomeDir, l.lookPath(), in.Selection.Choices)
+	for i := range header.GatewayChoices {
+		if g := &header.GatewayChoices[i]; g.Harness == header.Harness {
 			g.Warnings = append(g.Warnings, in.WithheldNotes...)
 		}
 	}
 
-	neverAllowEnv := slices.Clone(in.Config.NeverAllowEnv)
-	var resolvedCaps []capability.ResolvedCapability
-	var allEnvAllow []string
-	if in.ResolvedCapSet != nil {
-		neverAllowEnv = sliceutil.Dedup(append(neverAllowEnv, in.ResolvedCapSet.NeverAllowEnv...))
-		resolvedCaps = in.ResolvedCapSet.Capabilities
-		for _, c := range resolvedCaps {
-			allEnvAllow = append(allEnvAllow, c.EnvAllow...)
+	agentIcon := ResolveAgentIcon(in.AgentName, nil)
+	if in.Config != nil {
+		if agentDef, ok := in.Config.Agents[in.AgentName]; ok {
+			agentIcon = ResolveAgentIcon(in.AgentName, &agentDef)
 		}
 	}
+
 	var resolvedValues map[string]string
 	if in.IncludeResolvedEnv {
 		resolvedValues = in.ResolvedEnv
-	}
-	envItems := BuildEnvItems(BannerContextEnv(in.RC.Context), resolvedCaps, neverAllowEnv, resolvedValues)
-
-	neverAllowPaths := slices.Clone(in.Config.NeverAllow)
-	if in.ResolvedCapSet != nil && len(in.ResolvedCapSet.NeverAllow) > 0 {
-		neverAllowPaths = slices.Clone(in.ResolvedCapSet.NeverAllow)
 	}
 
 	var secretKeyCount int
@@ -132,83 +94,66 @@ func (l *Launcher) buildLaunchSnapshot(in launchSnapshotInput) *status.Snapshot 
 	snap := &status.Snapshot{
 		CWD:                  in.CWD,
 		ProjectRoot:          in.ProjectRoot,
-		Profile:              bannerData.ContextName,
-		ProfileIcon:          bannerData.ContextIcon,
-		MatchReason:          bannerData.MatchReason,
-		ProfileSource:        bannerData.ProfileSource,
-		Agent:                bannerData.AgentName,
-		AgentIcon:            bannerData.AgentIcon,
+		Profile:              in.RC.Name,
+		ProfileIcon:          in.RC.Context.Icon,
+		MatchReason:          in.RC.MatchReason,
+		ProfileSource:        header.ProfileSource,
+		Agent:                in.AgentName,
+		AgentIcon:            agentIcon,
 		AgentBinaryPath:      in.AgentBinary,
-		Harness:              bannerData.Harness,
-		HarnessSource:        bannerData.HarnessSource,
-		HarnessConfigDir:     bannerData.HarnessConfigDir,
-		AvailableHarnesses:   bannerData.AvailableHarnesses,
-		AuthMode:             bannerData.AuthMode,
-		CredentialSource:     bannerData.CredentialSource,
-		CredentialSelection:  bannerData.CredentialSelection,
-		Credentials:          bannerData.Credentials,
-		GatewayChoices:       bannerData.GatewayChoices,
-		AvailableGateways:    bannerData.AvailableGateways,
-		SecretStore:          bannerData.SecretName,
+		AgentFound:           in.AgentBinary != "",
+		Harness:              header.Harness,
+		HarnessSource:        header.HarnessSource,
+		HarnessConfigDir:     header.HarnessConfigDir,
+		AvailableHarnesses:   header.AvailableHarnesses,
+		AuthMode:             header.AuthMode,
+		CredentialSource:     header.CredentialSource,
+		CredentialSelection:  header.CredentialSelection,
+		Credentials:          header.Credentials,
+		GatewayChoices:       header.GatewayChoices,
+		AvailableGateways:    header.AvailableGateways,
+		SecretStore:          in.RC.Context.Secret,
 		SecretKeyCount:       secretKeyCount,
 		ProjectLayers:        slices.Clone(in.Gate.Files),
 		ProjectLayerStatuses: buildProjectLayerStatuses(in.Config, in.Gate, in.HomeDir),
-		InheritedGrants:      slices.Clone(bannerData.InheritedGrants),
+		InheritedGrants:      slices.Clone(in.Gate.InheritedGrants),
 		SandboxDisabled:      in.SandboxDisabled,
-		IsolationTier:        bannerData.IsolationTier,
-		Capabilities:         bannerData.Capabilities,
-		DisabledCaps:         bannerData.DisabledCaps,
-		SuggestedCaps:        bannerData.SuggestedCaps,
-		EnvItems:             envItems,
-		CredentialWarnings:   capability.CredentialWarnings(allEnvAllow),
-		CompositionWarnings:  bannerData.CompWarnings,
-		ExtraWritable:        bannerData.ExtraWritable,
-		ExtraReadable:        bannerData.ExtraReadable,
-		ExtraDenied:          bannerData.ExtraDenied,
-		NeverAllowPaths:      neverAllowPaths,
+		ExtraWritable:        stringSetDiff(in.ConfigWritableExtra, in.CapOverrides.WritableExtra),
+		ExtraReadable:        stringSetDiff(in.ConfigReadableExtra, in.CapOverrides.ReadableExtra),
+		ExtraDenied:          stringSetDiff(in.ConfigDeniedExtra, in.CapOverrides.DeniedExtra),
 		AutoApprove:          in.EffectiveYolo,
 		PreLaunchNotices:     notices,
 	}
 
-	if bannerData.Sandbox != nil && !in.SandboxDisabled {
-		if in.SandboxCfg != nil && in.SandboxCfg.Network != nil {
-			snap.NetworkMode = in.SandboxCfg.Network.Mode
-			snap.AllowPorts = slices.Clone(in.SandboxCfg.Network.AllowPorts)
-		}
-		if snap.NetworkMode == "" {
-			snap.NetworkMode = strings.ToLower(bannerData.Sandbox.Network)
-		}
-		if len(snap.AllowPorts) == 0 && bannerData.Sandbox.Ports != "" {
-			for _, part := range strings.Split(bannerData.Sandbox.Ports, ",") {
-				if p, perr := strconv.Atoi(strings.TrimSpace(part)); perr == nil && p > 0 {
-					snap.AllowPorts = append(snap.AllowPorts, p)
-				}
+	populateSnapshotCapabilities(snap, in.ResolvedCapSet, in.CapProvenance, in.ContextCapSet, in.WithoutCaps, in.ProjectRoot, in.Config)
+	populateSnapshotEnvItems(snap, in.Config, in.RC, in.ResolvedCapSet, resolvedValues)
+
+	if !in.SandboxDisabled {
+		pol := in.Policy
+		if pol == nil {
+			pol, _, _ = sandbox.PolicyFromConfig(in.SandboxCfg, sandbox.Paths{
+				ProjectRoot:  in.ProjectRoot,
+				MainWorktree: aidectx.MainWorktree(in.CWD),
+				RuntimeDir:   in.RuntimeDirPath,
+				HomeDir:      in.HomeDir,
+				TempDir:      os.TempDir(),
+				Env:          mergeEnv(os.Environ(), in.ResolvedEnv),
+			})
+			if pol != nil && in.Config != nil {
+				applyNeverAllowToPolicy(pol, in.Config.NeverAllow, in.HomeDir, in.ProjectRoot, in.RuntimeDirPath)
 			}
 		}
-		snap.ActiveGuards = bannerData.Sandbox.Active
-		snap.SkippedGuards = bannerData.Sandbox.Skipped
-		snap.OptInGuardsOff = bannerData.Sandbox.Available
-		snap.GuardHints = bannerData.Sandbox.Hints
+		populateSnapshotFromPolicy(snap, pol)
 	}
 
-	if in.HomeDir != "" {
-		cfgDir := l.configDir()
-		cfgPath := filepath.Join(cfgDir, "config.yaml")
-		statePath := provision.DefaultStatePath(in.HomeDir)
-		if stateDir := sessionctl.DefaultStateDir(in.HomeDir); stateDir != "" {
-			statePath = filepath.Join(stateDir, "managed.json")
-		}
-		driftAgentDir := ""
-		if prov, ok := provision.ProvisionerFor(in.RC.Context.Agent); ok {
-			pCtx := provision.Context{HomeDir: in.HomeDir, Env: in.RC.Context.Env}
-			driftAgentDir = provision.ResolveAgentDir(prov, pCtx)
-		}
-		if d, derr := provision.DriftStatus(in.Config, cfgPath, statePath, in.RC.Name, driftAgentDir, in.HomeDir); derr == nil {
-			snap.ProvisionDrift = d
-			snap.ProvisionDriftMsg = provision.DriftMessage(d, in.RC.Name)
-		}
+	stateDir := sessionctl.DefaultStateDir(in.HomeDir)
+	if d, dmsg, derr := resolveProvisionDrift(in.Config, l.configDir(), stateDir, in.HomeDir, in.RC.Name, in.RC.Context.Agent, in.RC.Context.Env, ""); derr == nil {
+		snap.ProvisionDrift = d
+		snap.ProvisionDriftMsg = dmsg
 	}
 
+	snap.LiveSessions = discoverLiveSessions(stateDir, nil)
+	snap.RecentDiagnose = scanRecentDiagnose(statedir.CacheRoot(in.HomeDir), time.Now())
 	snap.PostureAlerts = buildPostureAlerts(snap)
 	return snap
 }
@@ -380,12 +325,13 @@ func (l *Launcher) buildPreLaunchDashboardConfig(cwd, projectRoot, homeDir, prof
 		Output:       l.hudOutputWriter(),
 		ProfileHint:  profileHint,
 		Deps: dashboard.Deps{
+			TrustStore: l.trustStore(),
 			LoadDoctor: func(_ context.Context, dcwd, dConfigDir, dHomeDir string) (doctor.Report, error) {
 				return l.LoadDoctorReport(dcwd, dConfigDir, dHomeDir)
 			},
 			RunDoctorFix: doctor.RunFixCommand,
 			LoadRecentDiagnose: func(_, _ string) *status.DiagnoseSummary {
-				return ScanRecentDiagnose(defaultCacheRoot(homeDir), time.Now())
+				return ScanRecentDiagnose(statedir.CacheRoot(homeDir), time.Now())
 			},
 		},
 	}

@@ -11,10 +11,14 @@ by default; use `aide gateway` or `aide config` to store and inject API keys).
 
 ```
 $ aide
-🔧 aide · default (🤖 claude → /usr/local/bin/claude (dir: ~/.claude))
-   📁 default_context (default)
-
-   🛡 sandbox: primary (Seatbelt), network outbound only, code-only
+aide · default (claude → /usr/local/bin/claude · ~/.claude)
+────────────────────────────────────────────────────────────────────────────
+Matched   default
+Provider  native login (no API keys)
+Sandbox   primary (Seatbelt), network outbound only, 13 active guards
+Tools     none
+────────────────────────────────────────────────────────────────────────────
+Launching in 3s…  Startup HUD: always · Enter/Esc launch · Ctrl+] config · Ctrl+W HUD · type to send
 ```
 
 The launch uses the built-in `default` profile, which aide creates on first
@@ -124,10 +128,14 @@ config directory (`~/.claude`, `~/.codex` and so on).
 
 ```
 $ aide
-🔧 aide · default (🤖 claude → /usr/local/bin/claude (dir: ~/.claude))
-   📁 default_context (default)
-
-   🛡 sandbox: primary (Seatbelt), network outbound only, code-only
+aide · default (claude → /usr/local/bin/claude · ~/.claude)
+────────────────────────────────────────────────────────────────────────────
+Matched   default
+Provider  native login (no API keys)
+Sandbox   primary (Seatbelt), network outbound only, 13 active guards
+Tools     none
+────────────────────────────────────────────────────────────────────────────
+Launching in 3s…  Startup HUD: always · Enter/Esc launch · Ctrl+] config · Ctrl+W HUD · type to send
 ```
 
 To make this folder resolve to a profile you already have (say `work`), bind it:
@@ -279,32 +287,34 @@ $ aide gateway use bedrock --agent claude --profile work
 
 ## Verifying
 
-`aide which` prints the launch banner without starting the agent. It shows which profile matched and why:
+`aide which` prints a compact status card without starting the agent (pass `-v` / `--verbose` or `--resolve` for the full breakdown including gateways and guards). It shows which profile matched and why:
 
 ```
 $ cd ~/work/myproject
 $ aide which
-🔧 aide · work (🤖 claude → /usr/local/bin/claude (dir: ~/.claude-work))
-   📁 path glob match: ~/work/*
-
-   🛡 sandbox: primary (Seatbelt), network outbound only, code-only
-Gateways (profile work)
-  claude    —    no gateways marked
-  codex     —    no gateways marked
-  omp       —    no gateways marked
-  opencode  —    no gateways marked
-  pi        —    no gateways marked
+aide · work (claude → /usr/local/bin/claude · ~/.claude-work)
+────────────────────────────────────────────────────────────────────────────
+Matched   path glob match: ~/work/*
+Provider  none configured
+Sandbox   primary (Seatbelt), network outbound only, 13 active guards
+Tools     none
 ```
 
-`aide doctor` reports what launch would use here and every problem it finds, each with a fix command or steps (`aide doctor --fix` applies them, asking first):
+On an interactive terminal, `aide doctor` opens the interactive diagnostic TUI (`--no-ui` prints the static report shown below). It reports what launch would use here and every problem it finds, each with a fix command or steps (`aide doctor --fix` applies them, asking first):
 
 ```
-$ aide doctor
+$ aide doctor --no-ui
+Doctor › /Users/you/work/myproject
+────────────────────────────────────────────────────────────────────────────
 0 errors, 1 warning, 2 tips
 
-Profile   work (path glob match: ~/work/*)
-Agent     claude
-...
+▎ Directory ────────────────────────────────────────────────────────────────
+  Profile   work (path glob match: ~/work/*)
+  Agent     claude
+  Sandbox   13 guards, network outbound
+
+▎ This directory ───────────────────────────────────────────────────────────
+  ⚠ ...
 ```
 
 `aide validate` checks only the config file for errors:

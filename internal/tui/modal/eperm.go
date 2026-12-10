@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/epermparse"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
@@ -58,14 +58,6 @@ type ObservedEPERM struct {
 	Write bool
 	Line  string
 }
-
-var (
-	epermLineRE = regexp.MustCompile(`(?i)\b(eperm|eacces|erofs)\b|operation not permitted|permission denied|read-only file system|access denied|sandbox:.*deny`)
-	quotedRE    = regexp.MustCompile(`['"](~?/[^'"]+)['"]`)
-	verbPathRE  = regexp.MustCompile(`(?i)\b(?:open|write|stat|read|mkdir|unlink|chmod|access)\s+(~?/[^\s:'",;)]+)`)
-	colonPathRE = regexp.MustCompile(`:\s*(~?/[^\s:'",;)]+)`)
-	spacePathRE = regexp.MustCompile(`\s+(~?/[^\s:'",;)]+)`)
-)
 
 // ScanEPERM scans at most maxLines (default 60) trailing lines of plainVT for
 // permission-denied errors, extracts paths, maps them via capability.SuggestForPath
@@ -120,10 +112,10 @@ func ScanEPERMWithVars(
 	// Scan bottom-up so the most recent error becomes Primary.
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
-		if line == "" || !epermLineRE.MatchString(line) {
+		if !epermparse.IsEPERMLine(line) {
 			continue
 		}
-		rawPath := extractEPERMPath(line)
+		rawPath := epermparse.ExtractEPERMPath(line)
 		if rawPath == "" {
 			continue
 		}
@@ -133,7 +125,7 @@ func ScanEPERMWithVars(
 		}
 		seen[cleanPath] = true
 
-		sugg := buildEPERMSuggestion(cleanPath, isWriteDeniedLine(line), line, registry, activeCaps, neverAllow, vars)
+		sugg := buildEPERMSuggestion(cleanPath, epermparse.IsWriteDeniedLine(line), line, registry, activeCaps, neverAllow, vars)
 		out.Suggestions = append(out.Suggestions, sugg)
 		if out.Primary == nil && sugg.BlockedBy == "" {
 			cp := sugg
@@ -185,7 +177,7 @@ func MergeObservedEPERMs(
 		if line == "" {
 			line = cleanPath
 		}
-		sugg := buildEPERMSuggestion(cleanPath, rec.Write || isWriteDeniedLine(line), line, registry, activeCaps, neverAllow, vars)
+		sugg := buildEPERMSuggestion(cleanPath, rec.Write || epermparse.IsWriteDeniedLine(line), line, registry, activeCaps, neverAllow, vars)
 		base.Suggestions = append(base.Suggestions, sugg)
 		if base.Primary == nil && sugg.BlockedBy == "" {
 			cp := sugg
@@ -238,44 +230,8 @@ func buildEPERMSuggestion(
 	return sugg
 }
 
-func extractEPERMPath(line string) string {
-	for _, re := range []*regexp.Regexp{quotedRE, verbPathRE, colonPathRE, spacePathRE} {
-		if m := re.FindStringSubmatch(line); len(m) > 1 {
-			p := strings.TrimRight(m[1], ":,.'\")")
-			if p != "" {
-				return p
-			}
-		}
-	}
-	return ""
-}
-
 func normalizeEPERMPath(raw, homeDir string) string {
-	expanded := homepath.Expand(raw, homeDir)
-	if expanded == "" {
-		return ""
-	}
-	return filepath.Clean(expanded)
-}
-
-func isWriteDeniedLine(line string) bool {
-	low := strings.ToLower(line)
-	for _, kw := range []string{
-		"write ",
-		"read-only file system",
-		"erofs",
-		"mkdir",
-		"unlink",
-		"create",
-		"chmod",
-		"o_wronly",
-		"o_rdwr",
-	} {
-		if strings.Contains(low, kw) {
-			return true
-		}
-	}
-	return false
+	return epermparse.CleanValidPath(homepath.Expand(raw, homeDir))
 }
 
 func inferGrantPath(cleanPath string) string {

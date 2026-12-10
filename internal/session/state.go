@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -253,7 +254,17 @@ func validateUserArgs(args []string) error {
 }
 
 func hasControlOrNUL(s string) bool {
-	return strings.ContainsAny(s, "\x00\r\n")
+	for i := 0; i < len(s); {
+		if b := s[i]; b >= 0x80 && b <= 0x9f {
+			return true
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return true
+		}
+		i += size
+	}
+	return false
 }
 
 func validateUnguardNames(names []string) error {
@@ -284,8 +295,8 @@ func validateSessionEnv(env map[string]string) error {
 		if !envNameRE.MatchString(k) {
 			return fmt.Errorf("session: invalid env variable name %q", k)
 		}
-		if strings.ContainsRune(v, '\x00') {
-			return fmt.Errorf("session: env variable %q contains NUL byte", k)
+		if hasControlOrNUL(v) {
+			return fmt.Errorf("session: env variable %q contains control or NUL character", k)
 		}
 		if strings.Contains(v, "AGE-SECRET-KEY-") {
 			return fmt.Errorf("%w: env variable %q contains age secret key material", ErrPlaintextSecret, k)

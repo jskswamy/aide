@@ -69,7 +69,7 @@ Copy the `age1...` value - you will pass it to `aide secrets create`.
 aide which --resolve
 ```
 
-`aide which --resolve` decrypts the matched profile's secret and lists its keys, which proves aide found a working age key. `aide status` does not prove this: it counts key names without decrypting. aide does not print which source (env var, key file, YubiKey) it used or the file path. If decryption fails, see [Finding Your Existing Age
+`aide which --resolve` (or `aide status --resolve`, or pressing `r` in the interactive `aide status` TUI) decrypts the matched profile's secret and lists its key names and redacted env values, which proves aide found a working age key. Bare `aide status` (and `aide status --format json`) does not prove this: it counts key names without decrypting. aide does not print which source (env var, key file, YubiKey) it used or the file path. If decryption fails, see [Finding Your Existing Age
 Key](#finding-your-existing-age-key).
 
 ## Quick Start: LLM API Keys and Profile Secrets
@@ -198,8 +198,8 @@ value into `GITHUB_TOKEN` for the agent process only.
 (`<name>_token` by default) and creates a default age identity first when
 none exists and you are on a terminal (`--generate-age-key` elsewhere).
 The key reaches a harness as `AIDE_GW_<NAME>_KEY`, never in a harness
-config file. `aide status` counts keys by reading key names from the
-store without decrypting, so it does not need your age key. See
+config file. Bare `aide status` (and `aide status --format json`) counts keys by reading key names from the
+store without decrypting, so it does not need your age key; pass `--resolve` (or press `r` in the interactive `aide status` TUI) to decrypt and list key names / redacted env values. See
 [Gateways](configuration.md#gateways).
 
 ## Age Key Discovery
@@ -239,7 +239,7 @@ To confirm aide can decrypt with whichever key it picked up, run:
 aide which --resolve
 ```
 
-This lists the secret's keys if decryption succeeded - it does not report which source was used. `aide status` shows a key count but does not decrypt, so it cannot confirm this.
+This lists the secret's keys if decryption succeeded - it does not report which source was used. Bare `aide status` (and `aide status --format json`) shows a key count without decrypting, so it cannot confirm this; pass `aide status --resolve` (or press `r` in the interactive `aide status` TUI) to decrypt and list key names and redacted env values.
 
 ## Creating Secrets
 

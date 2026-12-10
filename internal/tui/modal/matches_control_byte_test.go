@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/jskswamy/aide/internal/tui"
 )
 
 func TestMatchesControlByte(t *testing.T) {
@@ -65,8 +66,8 @@ func TestMatchesControlByte(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := matchesControlByte(tc.km, tc.b); got != tc.want {
-				t.Fatalf("matchesControlByte(%+v, 0x%02x) = %v, want %v", tc.km, tc.b, got, tc.want)
+			if got := tui.MatchesControlByte(tc.km, tc.b); got != tc.want {
+				t.Fatalf("tui.MatchesControlByte(%+v, 0x%02x) = %v, want %v", tc.km, tc.b, got, tc.want)
 			}
 		})
 	}

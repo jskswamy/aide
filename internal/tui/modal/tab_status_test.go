@@ -237,7 +237,7 @@ func TestStatusTab_SectionsShowInfoScopeAndDoctorStaging(t *testing.T) {
 	// ']' from Section 1 switches to Section 2: Diagnostics
 	tm, _ = tm.Update(tea.KeyPressMsg{Code: ']', Text: "]"})
 	vDiag := stripModalANSI(mustModel(t, tm).View().Content)
-	for _, want := range []string{"Generation", "seatbelt", "ssh: disabled", "NPM_CONFIG_CACHE", "Observed EPERMs: 2"} {
+	for _, want := range []string{"Generation", "primary (Seatbelt)", "ssh: disabled", "NPM_CONFIG_CACHE", "Observed EPERMs: 2"} {
 		if !strings.Contains(vDiag, want) {
 			t.Fatalf("Tab 5 Section 2 Diagnostics missing %q:\n%s", want, vDiag)
 		}
@@ -523,14 +523,14 @@ func TestStatusTab_ReloadFromDashboardAndCycleConfirmScopeRefresh(t *testing.T) 
 		ActiveGuards:      []string{"ssh", "gpg"},
 		IsolationTier: &sandbox.IsolationTier{
 			Tier:      sandbox.TierPrimary,
-			Backend:   "seatbelt",
+			Backend:   sandbox.BackendLandlock,
 			KernelABI: 4,
 		},
 	}
 	m.ReloadFromDashboard(regUpdated, &inspUpdated)
 
 	vAfter := stripModalANSI(m.View().Content)
-	for _, want := range []string{"Startup HUD: off", "ssh, gpg", "abi v4"} {
+	for _, want := range []string{"Startup HUD: off", "ssh, gpg", "primary (Landlock ABI 4)"} {
 		if !strings.Contains(vAfter, want) {
 			t.Fatalf("expected %q in Diagnostics after ReloadFromDashboard:\n%s", want, vAfter)
 		}

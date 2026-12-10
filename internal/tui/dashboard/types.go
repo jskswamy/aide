@@ -166,6 +166,8 @@ func (r Route) IsValid() bool {
 // plain-English SPA route where the finding can be resolved.
 func RouteForDoctorFinding(id string) (Route, bool) {
 	switch {
+	case id == "project.parse-failed":
+		return "", false
 	case strings.HasPrefix(id, "credential."),
 		strings.HasPrefix(id, "gateway."),
 		strings.HasPrefix(id, "secret."),
@@ -178,9 +180,13 @@ func RouteForDoctorFinding(id string) (Route, bool) {
 	case strings.HasPrefix(id, "capability."),
 		strings.HasPrefix(id, "cap."):
 		return RouteProfileTools, true
+	case strings.HasPrefix(id, "provision."),
+		strings.HasPrefix(id, "skillshare."):
+		return RouteSystemHealth, true
 	case id == "config.unknown-agent",
 		id == "config.no-match-rules",
 		id == "config.agent-not-on-path",
+		id == "agent.not-found",
 		strings.HasPrefix(id, "profile."),
 		strings.HasPrefix(id, "project."),
 		strings.HasPrefix(id, "selection."):

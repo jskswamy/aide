@@ -258,7 +258,12 @@ func TestSPAHealthDoctorJumpsFixesAndRefusal(t *testing.T) {
 		{"cap.deprecated", dashboard.RouteProfileTools, true},
 		{"config.unknown-agent", dashboard.RouteProfileGeneral, true},
 		{"config.no-match-rules", dashboard.RouteProfileGeneral, true},
+		{"agent.not-found", dashboard.RouteProfileGeneral, true},
 		{"profile.bad-dir", dashboard.RouteProfileGeneral, true},
+		{"project.untrusted", dashboard.RouteProfileGeneral, true},
+		{"project.parse-failed", "", false},
+		{"provision.drifted", dashboard.RouteSystemHealth, true},
+		{"skillshare.targets-drifted", dashboard.RouteSystemHealth, true},
 		{"other.unmapped", "", false},
 	}
 	for _, tc := range jumpCases {

@@ -98,6 +98,10 @@ func NewReport(version string, dir *Directory, findings []Finding) Report {
 // validate does: errors only; warnings and tips never.
 func (r Report) HasErrors() bool { return r.Counts.Errors > 0 }
 
+// IsHere reports whether f concerns the current directory: its profile or
+// agent, or nothing more specific (such as a config that failed to load).
+func (r Report) IsHere(f Finding) bool { return r.here(f) }
+
 // here reports whether f concerns the current directory: its profile
 // or agent, or nothing more specific (such as a config that failed to
 // load).

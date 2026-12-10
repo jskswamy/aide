@@ -486,50 +486,109 @@ func TestSPAProfileAccessForkPostureFoldersEnvAndProtections(t *testing.T) {
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'h', Text: "h"}) // back to Standard
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})    // unfocus Selector
 
-	// 2. [Folders]: Add Read & Write folder (F2 toggles RW), verify control-plane refusal, then fork Standard -> Custom.
+	// 2. [Folders]: Inline rapid-add composer + existence badges + A (+Allow RW) + d/u undo.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyF2})
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), "[Read & Write]") {
-		t.Fatalf("expected F2 to toggle Read & Write:\n%s", cur.View().Content)
+	plain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "+ Add Folder") || !strings.Contains(plain, "[Read & Write]") || strings.Contains(plain, "Allow Folder ›") {
+		t.Fatalf("expected inline + Add Folder composer with [Read & Write]:\n%s", plain)
 	}
 	cur = typeAndPump(t, cur, "~/.config/aide")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), "blocked") {
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "! ") || !strings.Contains(stripDashboardANSI(cur.View().Content), "blocked") {
 		t.Fatalf("expected control-plane ~/.config/aide allow blocked:\n%s", cur.View().Content)
 	}
-	cur = closeModalViaEsc(t, cur, "Allow Folder ›")
+	// Two-step Esc after typing: 1st Esc dismisses suggestions while keeping composer open, 2nd Esc closes composer.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "▎ + Add Folder") {
+		t.Fatalf("expected 1st Esc to dismiss suggestions while keeping composer open:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if strings.Contains(stripDashboardANSI(cur.View().Content), "▎ + Add Folder") {
+		t.Fatalf("expected 2nd Esc to close inline composer:\n%s", cur.View().Content)
+	}
+
+	// Open with 'a', toggle RW (F2), add existing ~/workspace/shared -> forks Standard -> Custom, shows [READ & WRITE · ✓ exists], stays open for rapid-add!
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyF2})
 	cur = typeAndPump(t, cur, "~/workspace/shared")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
-	plain := stripDashboardANSI(cur.View().Content)
-	if !strings.Contains(plain, "Switched default to Custom isolation (forked from Standard)") || !strings.Contains(plain, "READ & WRITE") {
-		t.Fatalf("expected Standard -> Custom fork with READ & WRITE ~/workspace/shared:\n%s", cur.View().Content)
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "Switched default to Custom isolation (forked from Standard)") || !strings.Contains(plain, "READ & WRITE · ✓ exists") {
+		t.Fatalf("expected Standard -> Custom fork with [READ & WRITE · ✓ exists] ~/workspace/shared:\n%s", plain)
+	}
+	if !strings.Contains(plain, "+ Add Folder") || !strings.Contains(plain, "▎ Folder Rules") {
+		t.Fatalf("expected inline composer to stay open with Folder Rules list visible below:\n%s", plain)
 	}
 
-	// Block Folder ('x'): aide-control already always blocked, custom ~/private-notes succeeds.
+	// Rapid-add second folder without reopening 'a': toggle Ctrl+T twice (RW -> Blocked -> Read-Only), add ~/missing-rapid-dir -> [READ-ONLY · ! not found], blank Enter closes!
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	cur = typeAndPump(t, cur, "~/missing-rapid-dir")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "~/workspace/shared") || !strings.Contains(plain, "READ-ONLY · ! not found") {
+		t.Fatalf("expected both rapid-added rules visible with [READ-ONLY · ! not found]:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter}) // blank Enter closes composer
+	if strings.Contains(stripDashboardANSI(cur.View().Content), "▎ + Add Folder") {
+		t.Fatalf("expected blank Enter to close inline composer:\n%s", cur.View().Content)
+	}
+
+	// Verify 'd' removes selected ~/missing-rapid-dir and 'u' immediately restores it, then navigate to ~/missing-rapid-dir and remove it cleanly.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if strings.Contains(stripDashboardANSI(cur.View().Content), "~/missing-rapid-dir ") || !strings.Contains(stripDashboardANSI(cur.View().Content), "Folders (1)") {
+		t.Fatalf("expected ~/missing-rapid-dir removed after 'd':\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'u', Text: "u"})
+	if plain = stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "~/missing-rapid-dir") || !strings.Contains(plain, "READ-ONLY · ! not found") || !strings.Contains(plain, "Undid:") {
+		t.Fatalf("expected 'u' undo to restore ~/missing-rapid-dir:\n%s", plain)
+	}
+	for range 5 {
+		if viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "~/missing-rapid-dir") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"})
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
+
+	// Verify 'A' shortcut opens composer pre-set to [Read & Write], Esc closes.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'A', Text: "A"})
+	if plain = stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "+ Add Folder") || !strings.Contains(plain, "[Read & Write]") {
+		t.Fatalf("expected 'A' shortcut to open composer in [Read & Write] mode:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// Block Folder ('x'): aide-control already always blocked, custom ~/private-notes succeeds with [! not found].
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'x', Text: "x"})
 	cur = typeAndPump(t, cur, "~/.config/aide/secrets")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !strings.Contains(stripDashboardANSI(cur.View().Content), "already always blocked") {
 		t.Fatalf("expected always blocked guard message:\n%s", cur.View().Content)
 	}
-	cur = closeModalViaEsc(t, cur, "Block Folder ›")
+	cur = closeModalViaEsc(t, cur, "▎ + Add Folder")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'x', Text: "x"})
 	cur = typeAndPump(t, cur, "~/private-notes")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), "~/private-notes") {
-		t.Fatalf("expected ~/private-notes blocked rule added:\n%s", cur.View().Content)
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "~/private-notes") || !strings.Contains(plain, "BLOCKED · ! not found") {
+		t.Fatalf("expected ~/private-notes blocked rule with [! not found]:\n%s", plain)
 	}
+	cur = closeModalViaEsc(t, cur, "▎ + Add Folder")
 
-	// Verify locked ~/.corp-vault refuses removal with All Profiles > Always Blocked hint.
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	// Navigate to locked ~/.corp-vault and verify removal refusal with All Profiles > Always Blocked hint.
+	for range 5 {
+		if viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "~/.corp-vault") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"})
+	}
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
 	if !strings.Contains(stripDashboardANSI(cur.View().Content), "All Profiles > Always Blocked") {
 		t.Fatalf("expected locked rule removal hint:\n%s", cur.View().Content)
 	}
 
-	// 3. [Environment]: key-only host env autocomplete never exposes values, allows non-secret & secret key, blocks Always Blocked & pinned.
+	// 3. [Environment]: key-only host env autocomplete never exposes values, rapid-adds non-secret (✓ set) & secret key, blocks pinned, and closes via Esc.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = typeAndPump(t, cur, "AIDE_TEST_")
@@ -541,22 +600,24 @@ func TestSPAProfileAccessForkPostureFoldersEnvAndProtections(t *testing.T) {
 	if strings.Contains(cur.View().Content, hostSecretEnvVal) {
 		t.Fatalf("host env value leaked after adding key!")
 	}
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	if plain = stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "ALLOWED · secret key · ✓ set") || !strings.Contains(plain, "▎ + Add Variable") {
+		t.Fatalf("expected [ALLOWED · secret key · ✓ set] badge and rapid-add composer still open:\n%s", plain)
+	}
 	cur = typeAndPump(t, cur, "MY_SECRET_TOKEN")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !strings.Contains(stripDashboardANSI(cur.View().Content), "ALLOWED · secret key") {
 		t.Fatalf("expected secret key badge on MY_SECRET_TOKEN:\n%s", cur.View().Content)
 	}
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = typeAndPump(t, cur, "ANTHROPIC_API_KEY")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !strings.Contains(stripDashboardANSI(cur.View().Content), "protected aide/provider credential key") {
 		t.Fatalf("expected pinned key block:\n%s", cur.View().Content)
 	}
-	cur = closeModalViaEsc(t, cur, "Allow Environment Variable ›")
+	cur = closeModalViaEsc(t, cur, "▎ + Add Variable")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'x', Text: "x"})
 	cur = typeAndPump(t, cur, "EXTRA_BLOCKED_VAR")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = closeModalViaEsc(t, cur, "▎ + Add Variable")
 
 	// 4. [Protections]: plain-English labels & SSH keys & agent toggle.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})

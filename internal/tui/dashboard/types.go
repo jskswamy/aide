@@ -301,14 +301,6 @@ type navigateRouteMsg struct {
 	focus FocusPane
 }
 
-type ruleTargetKind int
-
-const (
-	ruleTargetProfile ruleTargetKind = iota
-	ruleTargetPreset
-	ruleTargetGlobalBlocked
-)
-
 type ruleDomain int
 
 const (
@@ -337,16 +329,6 @@ type openAddProviderModalMsg struct{}
 
 type openTokenModalMsg struct {
 	gwName string
-}
-
-type openRuleModalMsg struct {
-	target      ruleTargetKind
-	presetName  string
-	domain      ruleDomain
-	polarity    RulePolarity
-	isEdit      bool
-	origMeta    ruleListMeta
-	origBlocked blockedEntryMeta
 }
 
 type openNewPresetModalMsg struct {

@@ -3,7 +3,6 @@ package dashboard
 import (
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -12,12 +11,9 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
-	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/homepath"
-	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
-	"github.com/jskswamy/aide/pkg/seatbelt"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
 
@@ -31,7 +27,6 @@ const (
 	modalDeleteDefaultPicker
 	modalDeleteToolConfirm
 	modalCommandPalette
-	modalRuleInput
 	modalMatchInput
 	modalAddProvider
 	modalTokenInput
@@ -171,270 +166,6 @@ func (m *Model) openDeleteToolConfirmModal(req openDeleteToolConfirmMsg) {
 	m.deleteToolProfiles = slices.Clone(req.profiles)
 	m.modalErr = ""
 	m.pushModal(modalDeleteToolConfirm)
-}
-
-func (m *Model) openRuleModal(req openRuleModalMsg) {
-	if m.state.isReadOnly() {
-		m.setToastErr(m.state.stage.ReadOnlyReason())
-		return
-	}
-	m.ruleReq = req
-	m.ruleWrite = req.isEdit && req.target != ruleTargetGlobalBlocked &&
-		(req.origMeta.kind == ruleItemWritableExtra || req.origMeta.kind == ruleItemWritableLegacy)
-	m.modalErr = ""
-	m.ruleInput = tui.NewDirInput(m.theme, m.state.homeDir, m.state.cwd)
-	m.ruleInput.HideHints = true
-	m.ruleInput.SetWidth(min(max(m.width-8, 28), 70))
-	m.configureRuleInputSource()
-	prompt := "Allow Folder: "
-	placeholder := "~/work/certs/ or ~/scratch/**"
-	if req.domain == ruleDomainFolder && req.polarity == PolarityBlock {
-		prompt = "Block Folder: "
-		placeholder = "~/.aws or ~/private/"
-	} else if req.domain == ruleDomainEnv {
-		if req.polarity == PolarityAllow {
-			prompt = "Allow Env Key: "
-			placeholder = "HTTPS_PROXY or AWS_*"
-		} else {
-			prompt = "Block Env Key: "
-			placeholder = "STRIPE_LIVE_KEY or CORP_*"
-		}
-	}
-	m.pushModal(modalRuleInput)
-	_ = m.ruleInput.Focus(prompt, placeholder)
-	if req.isEdit {
-		var initial string
-		if req.target == ruleTargetGlobalBlocked {
-			initial = req.origBlocked.value
-			if req.domain == ruleDomainFolder {
-				initial = homepath.Tilde(initial, m.state.homeDir)
-			}
-		} else {
-			initial = req.origMeta.value
-			if req.domain == ruleDomainFolder {
-				initial = homepath.Tilde(initial, m.state.homeDir)
-			}
-		}
-		if strings.TrimSpace(initial) != "" {
-			m.ruleInput.SetValue(initial)
-		}
-	}
-}
-
-func (m *Model) configureRuleInputSource() {
-	cfg := m.state.draftConfig()
-	var neverAllow, neverAllowEnv, scrubEnv []string
-	if cfg != nil {
-		neverAllow = slices.Clone(cfg.NeverAllow)
-		neverAllowEnv = slices.Clone(cfg.NeverAllowEnv)
-		scrubEnv = cfg.ScrubEnv
-	}
-	if m.ruleReq.isEdit && m.ruleReq.target == ruleTargetGlobalBlocked {
-		orig := m.ruleReq.origBlocked.value
-		if m.ruleReq.domain == ruleDomainFolder {
-			neverAllow = slices.DeleteFunc(neverAllow, func(s string) bool { return s == orig })
-		} else {
-			neverAllowEnv = slices.DeleteFunc(neverAllowEnv, func(s string) bool { return s == orig })
-		}
-	}
-	vars := session.PathVars{
-		Home:        m.state.homeDir,
-		ConfigDir:   m.state.configDir,
-		ProjectRoot: m.state.projectRoot,
-	}
-
-	if m.ruleReq.domain == ruleDomainFolder {
-		m.ruleInput.IncludeFiles = true
-		src := PathSegmentSource{
-			Polarity:     m.ruleReq.polarity,
-			Write:        m.ruleWrite,
-			HomeDir:      m.state.homeDir,
-			CWD:          m.state.cwd,
-			ConfigDir:    m.state.configDir,
-			ProjectRoot:  m.state.projectRoot,
-			NeverAllow:   neverAllow,
-			IncludeFiles: true,
-		}
-		m.ruleInput.SetSuggestionSource(src)
-		m.ruleInput.SetStatusBadgeFunc(src.StatusBadge)
-		m.ruleInput.Validate = func(raw string) error {
-			trimmed := strings.TrimSpace(raw)
-			if trimmed == "" {
-				return fmt.Errorf("folder or file path cannot be empty")
-			}
-			if hasUnsupportedMidGlob(trimmed) {
-				return fmt.Errorf("unsupported mid-path '**'; use trailing '/**' for subtrees")
-			}
-			item := src.classifyPath(trimmed)
-			if m.ruleReq.polarity == PolarityAllow && item.Blocked {
-				return fmt.Errorf("%s", item.BlockReason)
-			}
-			if m.ruleReq.polarity == PolarityBlock {
-				checkTarget := trimmed
-				if base, ok := seatbelt.SplitSubtreePath(checkTarget); ok {
-					checkTarget = base
-				}
-				exp := homepath.Expand(checkTarget, m.state.homeDir)
-				if exp != "" && !filepath.IsAbs(exp) {
-					exp = filepath.Join(m.state.cwd, exp)
-				}
-				res := seatbelt.ResolveNearest(exp)
-				if session.CheckControlPlanePath(checkTarget, false, vars) != nil ||
-					session.CheckControlPlanePath(checkTarget, true, vars) != nil ||
-					(res != "" && (session.CheckControlPlanePath(res, false, vars) != nil || session.CheckControlPlanePath(res, true, vars) != nil)) {
-					return fmt.Errorf("already always blocked by aide settings & vault protection")
-				}
-			}
-			return nil
-		}
-		return
-	}
-
-	m.ruleInput.IncludeFiles = false
-	src := HostEnvKeySource{
-		Polarity:      m.ruleReq.polarity,
-		NeverAllowEnv: neverAllowEnv,
-		ScrubEnv:      scrubEnv,
-	}
-	m.ruleInput.SetSuggestionSource(src)
-	m.ruleInput.SetStatusBadgeFunc(nil)
-	m.ruleInput.Validate = func(raw string) error {
-		trimmed := strings.TrimSpace(raw)
-		if !envscrub.IsValidEnvPattern(trimmed) {
-			return fmt.Errorf("invalid variable pattern %q (expected NAME or PREFIX_*)", trimmed)
-		}
-		if m.ruleReq.polarity == PolarityAllow {
-			if envscrub.MatchesPinnedPattern(trimmed) {
-				return fmt.Errorf("%q is a protected aide/provider credential key (configure via AI Providers & Keys)", trimmed)
-			}
-			for _, np := range neverAllowEnv {
-				if envscrub.PatternsOverlap(trimmed, np) {
-					return fmt.Errorf("%q conflicts with Always Blocked variable %q", trimmed, np)
-				}
-			}
-			if envscrub.MatchAnyEnvPattern(scrubEnv, trimmed) {
-				return fmt.Errorf("%q is always scrubbed by policy", trimmed)
-			}
-		}
-		return nil
-	}
-}
-
-func hasUnsupportedMidGlob(raw string) bool {
-	s := strings.TrimSpace(raw)
-	if base, ok := seatbelt.SplitSubtreePath(s); ok {
-		return strings.Contains(base, "**")
-	}
-	return strings.Contains(s, "**")
-}
-
-func (m *Model) applySubmittedRule(val string) error {
-	val = strings.TrimSpace(val)
-	if val == "" {
-		return nil
-	}
-	switch m.ruleReq.target {
-	case ruleTargetGlobalBlocked:
-		return m.state.mutateStage(func(draft *config.Config) error {
-			if m.ruleReq.isEdit {
-				orig := m.ruleReq.origBlocked.value
-				if m.ruleReq.domain == ruleDomainFolder {
-					next := slices.Clone(draft.NeverAllow)
-					replaced := false
-					for i, s := range next {
-						if s == orig {
-							next[i] = val
-							replaced = true
-							break
-						}
-					}
-					if !replaced && !slices.Contains(next, val) {
-						next = append(next, val)
-					}
-					draft.NeverAllow = dedupKeepOrder(next)
-				} else {
-					next := slices.Clone(draft.NeverAllowEnv)
-					replaced := false
-					for i, s := range next {
-						if s == orig {
-							next[i] = val
-							replaced = true
-							break
-						}
-					}
-					if !replaced && !slices.Contains(next, val) {
-						next = append(next, val)
-					}
-					draft.NeverAllowEnv = dedupKeepOrder(next)
-				}
-				return nil
-			}
-			if m.ruleReq.domain == ruleDomainFolder {
-				if !slices.Contains(draft.NeverAllow, val) {
-					draft.NeverAllow = append(slices.Clone(draft.NeverAllow), val)
-				}
-			} else {
-				if !slices.Contains(draft.NeverAllowEnv, val) {
-					draft.NeverAllowEnv = append(slices.Clone(draft.NeverAllowEnv), val)
-				}
-			}
-			return nil
-		})
-	case ruleTargetPreset:
-		presetName := m.ruleReq.presetName
-		return m.presets.mutatePreset(presetName, func(sp *config.SandboxPolicy) error {
-			if m.ruleReq.isEdit {
-				return replaceRuleOnPolicy(sp, m.ruleReq.origMeta, m.ruleReq.domain, m.ruleReq.polarity, m.ruleWrite, val)
-			}
-			return applyRuleToPolicy(sp, m.ruleReq.domain, m.ruleReq.polarity, m.ruleWrite, val)
-		})
-	case ruleTargetProfile:
-		return m.access.mutateWithFork(m.activeProfile, func(sp *config.SandboxPolicy) error {
-			if m.ruleReq.isEdit {
-				return replaceRuleOnPolicy(sp, m.ruleReq.origMeta, m.ruleReq.domain, m.ruleReq.polarity, m.ruleWrite, val)
-			}
-			return applyRuleToPolicy(sp, m.ruleReq.domain, m.ruleReq.polarity, m.ruleWrite, val)
-		})
-	}
-	return nil
-}
-
-func dedupKeepOrder(in []string) []string {
-	var out []string
-	for _, s := range in {
-		if !slices.Contains(out, s) {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-func applyRuleToPolicy(sp *config.SandboxPolicy, domain ruleDomain, polarity RulePolarity, write bool, val string) error {
-	if domain == ruleDomainFolder {
-		switch {
-		case polarity == PolarityAllow && write:
-			if !slices.Contains(sp.WritableExtra, val) {
-				sp.WritableExtra = append(slices.Clone(sp.WritableExtra), val)
-			}
-		case polarity == PolarityAllow && !write:
-			if !slices.Contains(sp.ReadableExtra, val) {
-				sp.ReadableExtra = append(slices.Clone(sp.ReadableExtra), val)
-			}
-		default:
-			if !slices.Contains(sp.DeniedExtra, val) {
-				sp.DeniedExtra = append(slices.Clone(sp.DeniedExtra), val)
-			}
-		}
-		return nil
-	}
-	if polarity == PolarityAllow {
-		if !slices.Contains(sp.EnvAllow, val) {
-			sp.EnvAllow = append(slices.Clone(sp.EnvAllow), val)
-		}
-	} else if !slices.Contains(sp.EnvDeny, val) {
-		sp.EnvDeny = append(slices.Clone(sp.EnvDeny), val)
-	}
-	return nil
 }
 
 func (m *Model) openMatchModal(req openMatchModalMsg) {
@@ -762,9 +493,6 @@ func (m Model) updateTopModal(msg tea.Msg, kind spaModalKind) (tea.Model, tea.Cm
 	case modalCommandPalette:
 		return m.updateCommandPaletteModal(msg)
 
-	case modalRuleInput:
-		return m.updateRuleInputModal(msg)
-
 	case modalMatchInput:
 		editIdx := m.matchEditIdx
 		if m.matchIsGit {
@@ -905,58 +633,6 @@ func (m Model) updateTopModal(msg tea.Msg, kind spaModalKind) (tea.Model, tea.Cm
 		return m, cmd
 	}
 	return m, nil
-}
-
-func (m Model) updateRuleInputModal(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if m.ruleReq.domain == ruleDomainFolder && m.ruleReq.polarity == PolarityAllow {
-		if mm, ok := msg.(tea.MouseMsg); ok {
-			if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
-				if zone.Get("rm-ro").InBounds(mm) {
-					m.ruleWrite = false
-					m.configureRuleInputSource()
-					return m, nil
-				}
-				if zone.Get("rm-rw").InBounds(mm) {
-					m.ruleWrite = true
-					m.configureRuleInputSource()
-					return m, nil
-				}
-			}
-			return m, nil
-		}
-		if km, ok := msg.(tea.KeyPressMsg); ok {
-			switch km.String() {
-			case "ctrl+t", "f2", "alt+m":
-				m.ruleWrite = !m.ruleWrite
-				m.configureRuleInputSource()
-				return m, nil
-			}
-		}
-	}
-	var sub tui.KeyValueSubmit
-	var cmd tea.Cmd
-	m.ruleInput, sub, cmd = m.ruleInput.Update(msg)
-	if sub.Cancelled {
-		m.clearTransientModalInputs()
-		m.popModal()
-		return m, cmd
-	}
-	if sub.Submitted {
-		wasEdit := m.ruleReq.isEdit
-		if err := m.applySubmittedRule(sub.Value); err != nil {
-			m.modalErr = err.Error()
-			return m, nil
-		}
-		m.clearTransientModalInputs()
-		m.popModal()
-		if wasEdit {
-			m.setToast("Updated rule: " + strings.TrimSpace(sub.Value))
-		} else {
-			m.setToast("Added rule: " + strings.TrimSpace(sub.Value))
-		}
-		return m, batchCmds(cmd, m.syncAllViews())
-	}
-	return m, cmd
 }
 
 func (m Model) updateProfileSwitcherModal(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -1181,27 +857,32 @@ func (m Model) runPaletteItem(it paletteCmd) (tea.Model, tea.Cmd) {
 	case "act:allow-env":
 		m.access.panel.tab = AccessEnv
 		cmd := m.activateRoute(RouteProfileAccess, true)
-		m.openRuleModal(openRuleModalMsg{target: ruleTargetProfile, domain: ruleDomainEnv, polarity: PolarityAllow})
-		return m, cmd
+		var openCmd tea.Cmd
+		m.access, openCmd = m.access.openAddComposerForActive(m.activeProfile, PolarityAllow)
+		return m, batchCmds(cmd, openCmd)
 	case "act:block-env":
 		m.access.panel.tab = AccessEnv
 		cmd := m.activateRoute(RouteProfileAccess, true)
-		m.openRuleModal(openRuleModalMsg{target: ruleTargetProfile, domain: ruleDomainEnv, polarity: PolarityBlock})
-		return m, cmd
+		var openCmd tea.Cmd
+		m.access, openCmd = m.access.openAddComposerForActive(m.activeProfile, PolarityBlock)
+		return m, batchCmds(cmd, openCmd)
 	case "act:allow-folder":
 		m.access.panel.tab = AccessFolders
 		cmd := m.activateRoute(RouteProfileAccess, true)
-		m.openRuleModal(openRuleModalMsg{target: ruleTargetProfile, domain: ruleDomainFolder, polarity: PolarityAllow})
-		return m, cmd
+		var openCmd tea.Cmd
+		m.access, openCmd = m.access.openAddComposerForActive(m.activeProfile, PolarityAllow)
+		return m, batchCmds(cmd, openCmd)
 	case "act:block-folder":
 		m.access.panel.tab = AccessFolders
 		cmd := m.activateRoute(RouteProfileAccess, true)
-		m.openRuleModal(openRuleModalMsg{target: ruleTargetProfile, domain: ruleDomainFolder, polarity: PolarityBlock})
-		return m, cmd
+		var openCmd tea.Cmd
+		m.access, openCmd = m.access.openAddComposerForActive(m.activeProfile, PolarityBlock)
+		return m, batchCmds(cmd, openCmd)
 	case "act:block-global":
 		cmd := m.activateRoute(RouteSharedBlocked, true)
-		m.openRuleModal(openRuleModalMsg{target: ruleTargetGlobalBlocked, domain: ruleDomainFolder, polarity: PolarityBlock})
-		return m, cmd
+		var openCmd tea.Cmd
+		m.blocked, openCmd = m.blocked.openAdd(ruleDomainFolder)
+		return m, batchCmds(cmd, openCmd)
 	case "act:new-preset":
 		cmd := m.activateRoute(RouteSharedPresets, true)
 		m.openNewPresetModal(openNewPresetModalMsg{})
@@ -1704,66 +1385,6 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 		}
 		lines = append(lines, tui.RenderDivider(m.theme, innerW))
 		lines = append(lines, footerLines...)
-		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
-
-	case modalRuleInput:
-		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(min(termW, 76), min(termH, 18))
-		actionWord := "Allow"
-		if m.ruleReq.polarity == PolarityBlock {
-			actionWord = "Block"
-		}
-		if m.ruleReq.isEdit {
-			actionWord = "Edit " + actionWord
-		}
-		domainWord := "Folder"
-		if m.ruleReq.domain == ruleDomainEnv {
-			domainWord = "Environment Variable"
-		}
-		scopeWord := m.activeProfile
-		switch m.ruleReq.target {
-		case ruleTargetGlobalBlocked:
-			scopeWord = "All Profiles"
-		case ruleTargetPreset:
-			scopeWord = "preset:" + m.ruleReq.presetName
-		case ruleTargetProfile:
-		}
-		var lines []string
-		lines = append(lines, joinLR(m.theme.Title.Render(fmt.Sprintf("%s %s › %s", actionWord, domainWord, scopeWord)), m.theme.KeyBadge.Render("Esc"), innerW))
-		if m.ruleReq.domain == ruleDomainFolder && m.ruleReq.polarity == PolarityAllow {
-			var roLbl, rwLbl string
-			if !m.ruleWrite {
-				roLbl = m.theme.TabActive.Render("[Read-Only]")
-				rwLbl = m.theme.TabInactive.Render("Read & Write")
-			} else {
-				roLbl = m.theme.TabInactive.Render("Read-Only")
-				rwLbl = m.theme.TabActive.Render("[Read & Write]")
-			}
-			if zone.DefaultManager != nil {
-				roLbl = zone.Mark("rm-ro", roLbl)
-				rwLbl = zone.Mark("rm-rw", rwLbl)
-			}
-			lines = append(lines, tui.Truncate("Permission: "+roLbl+" "+rwLbl+"  "+m.theme.Muted.Render("(Ctrl+T or F2 switches)"), innerW))
-		} else if m.ruleReq.domain == ruleDomainEnv {
-			lines = appendWrappedMuted(lines, m.theme, "Key names only — variable values are never read or shown.", innerW)
-		}
-		lines = append(lines, tui.RenderDivider(m.theme, innerW))
-		riCopy := m.ruleInput
-		riCopy.HideHints = true
-		riCopy.SetWidth(innerW)
-		lines = append(lines, strings.Split(riCopy.View(innerW), "\n")...)
-		if m.modalErr != "" {
-			lines = append(lines, strings.Split(tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.modalErr}.Render(m.theme, innerW), "\n")...)
-		}
-		lines = append(lines, tui.RenderDivider(m.theme, innerW))
-		submitVerb := "Enter:add rule"
-		if m.ruleReq.isEdit {
-			submitVerb = "Enter:save rule"
-		}
-		hintText := "Tab:complete  ↑/↓:suggestions  " + submitVerb + "  Esc:cancel"
-		if m.ruleReq.domain == ruleDomainFolder && m.ruleReq.polarity == PolarityAllow {
-			hintText = "Tab:complete  Ctrl+T:RO/RW  " + submitVerb + "  Esc:cancel"
-		}
-		lines = append(lines, renderKeyHintsWrapped(m.theme, hintText, innerW)...)
 		return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 
 	case modalMatchInput:

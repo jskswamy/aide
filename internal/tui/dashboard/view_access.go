@@ -97,6 +97,9 @@ type policyPanel struct {
 	state      *dashboardState
 	theme      tui.Theme
 	tab        AccessTab
+	composer   inlineRuleComposer
+	editOrig   *ruleListMeta
+	hostKeys   map[string]bool
 	folderList tui.FilterList
 	envList    tui.FilterList
 	protSheet  tui.PropertySheet
@@ -108,7 +111,7 @@ type policyPanel struct {
 func newPolicyPanel(state *dashboardState, theme tui.Theme, zonePrefix string) policyPanel {
 	fl := tui.NewFilterList(theme, nil)
 	fl.HideDescription = true
-	fl.EmptyText = "(no extra folder rules; press a to allow or x to block)"
+	fl.EmptyText = "(no extra folder rules; press a to allow, A for RW, or x to block)"
 
 	el := tui.NewFilterList(theme, nil)
 	el.HideDescription = true
@@ -121,6 +124,7 @@ func newPolicyPanel(state *dashboardState, theme tui.Theme, zonePrefix string) p
 	return policyPanel{
 		state:      state,
 		theme:      theme,
+		composer:   newInlineRuleComposer(theme),
 		folderList: fl,
 		envList:    el,
 		protSheet:  ps,
@@ -139,6 +143,9 @@ func (p *policyPanel) SetSize(w, h int) {
 }
 
 func (p policyPanel) IsCapturingInput() bool {
+	if p.composer.Active() {
+		return true
+	}
 	switch p.tab {
 	case AccessFolders:
 		return p.folderList.IsFiltering()
@@ -154,6 +161,14 @@ func (p policyPanel) IsCapturingInput() bool {
 }
 
 func (p *policyPanel) HandleEsc() bool {
+	if p.composer.Active() {
+		if p.composer.HandleEsc() {
+			if !p.composer.Active() {
+				p.editOrig = nil
+			}
+			return true
+		}
+	}
 	if p.tab == AccessFolders && (p.folderList.IsFiltering() || p.folderList.FilterValue() != "") {
 		p.folderList.ClearFilter()
 		return true
@@ -172,6 +187,7 @@ func (p *policyPanel) HandleEsc() bool {
 }
 
 func (p *policyPanel) sync(cfg *config.Config, pol *config.SandboxPolicy, ro bool, onMutate func(func(*config.SandboxPolicy) error) error) {
+	p.hostKeys = snapshotHostEnvKeySet(nil)
 	p.protSheet.SetPathContext(p.state.homeDir, p.state.cwd)
 	p.syncFolders(cfg, pol)
 	p.syncEnv(cfg, pol)
@@ -196,54 +212,43 @@ func (p *policyPanel) syncFolders(cfg *config.Config, pol *config.SandboxPolicy)
 			})
 		}
 	}
+	pathCache := make(map[string]cachedPathStatus)
+	appendEditable := func(idPrefix string, kind ruleItemKind, baseBadge, rawPath string) {
+		badge := baseBadge
+		st, ok := pathCache[rawPath]
+		if !ok {
+			lbl, missing := pathExistenceBadge(rawPath, p.state.homeDir, p.state.cwd)
+			st = cachedPathStatus{label: lbl, missing: missing}
+			pathCache[rawPath] = st
+		}
+		if st.label != "" {
+			badge += " · " + st.label
+		}
+		items = append(items, tui.ListItem{
+			ID:    idPrefix + rawPath,
+			Title: homepath.Tilde(rawPath, p.state.homeDir),
+			Badge: badge,
+			Meta:  ruleListMeta{kind: kind, value: rawPath},
+		})
+	}
 	if pol != nil {
 		for _, rp := range pol.Readable {
-			items = append(items, tui.ListItem{
-				ID:    "ro-leg:" + rp,
-				Title: homepath.Tilde(rp, p.state.homeDir),
-				Badge: "READ-ONLY",
-				Meta:  ruleListMeta{kind: ruleItemReadableLegacy, value: rp},
-			})
+			appendEditable("ro-leg:", ruleItemReadableLegacy, "READ-ONLY", rp)
 		}
 		for _, rp := range pol.ReadableExtra {
-			items = append(items, tui.ListItem{
-				ID:    "ro:" + rp,
-				Title: homepath.Tilde(rp, p.state.homeDir),
-				Badge: "READ-ONLY",
-				Meta:  ruleListMeta{kind: ruleItemReadableExtra, value: rp},
-			})
+			appendEditable("ro:", ruleItemReadableExtra, "READ-ONLY", rp)
 		}
 		for _, wp := range pol.Writable {
-			items = append(items, tui.ListItem{
-				ID:    "rw-leg:" + wp,
-				Title: homepath.Tilde(wp, p.state.homeDir),
-				Badge: "READ & WRITE",
-				Meta:  ruleListMeta{kind: ruleItemWritableLegacy, value: wp},
-			})
+			appendEditable("rw-leg:", ruleItemWritableLegacy, "READ & WRITE", wp)
 		}
 		for _, wp := range pol.WritableExtra {
-			items = append(items, tui.ListItem{
-				ID:    "rw:" + wp,
-				Title: homepath.Tilde(wp, p.state.homeDir),
-				Badge: "READ & WRITE",
-				Meta:  ruleListMeta{kind: ruleItemWritableExtra, value: wp},
-			})
+			appendEditable("rw:", ruleItemWritableExtra, "READ & WRITE", wp)
 		}
 		for _, dp := range pol.Denied {
-			items = append(items, tui.ListItem{
-				ID:    "deny-leg:" + dp,
-				Title: homepath.Tilde(dp, p.state.homeDir),
-				Badge: "BLOCKED",
-				Meta:  ruleListMeta{kind: ruleItemDenied, value: dp},
-			})
+			appendEditable("deny-leg:", ruleItemDenied, "BLOCKED", dp)
 		}
 		for _, dp := range pol.DeniedExtra {
-			items = append(items, tui.ListItem{
-				ID:    "deny:" + dp,
-				Title: homepath.Tilde(dp, p.state.homeDir),
-				Badge: "BLOCKED",
-				Meta:  ruleListMeta{kind: ruleItemDeniedExtra, value: dp},
-			})
+			appendEditable("deny:", ruleItemDeniedExtra, "BLOCKED", dp)
 		}
 	}
 	p.folderList.SetItems(items)
@@ -267,6 +272,9 @@ func (p *policyPanel) syncEnv(cfg *config.Config, pol *config.SandboxPolicy) {
 			if secretEnvKeyRE.MatchString(ev) {
 				badge = "ALLOWED · secret key"
 			}
+			if pres := envKeyPresenceBadge(ev, p.hostKeys); pres != "" {
+				badge += " · " + pres
+			}
 			items = append(items, tui.ListItem{
 				ID:    "envallow:" + ev,
 				Title: ev,
@@ -287,10 +295,11 @@ func (p *policyPanel) syncEnv(cfg *config.Config, pol *config.SandboxPolicy) {
 }
 
 func (p *policyPanel) syncProtections(pol *config.SandboxPolicy, ro bool, onMutate func(func(*config.SandboxPolicy) error) error) {
-	mutate := func(fn func(*config.SandboxPolicy) error) error {
+	mutate := func(desc string, fn func(*config.SandboxPolicy) error) error {
 		if ro || onMutate == nil {
 			return nil
 		}
+		p.state.recordUndo(desc)
 		return onMutate(fn)
 	}
 
@@ -326,7 +335,7 @@ func (p *policyPanel) syncProtections(pol *config.SandboxPolicy, ro bool, onMuta
 				case "Unrestricted (all ports/inbound)":
 					mode = "unrestricted"
 				}
-				return mutate(func(sp *config.SandboxPolicy) error {
+				return mutate("Changed Network Access to "+val, func(sp *config.SandboxPolicy) error {
 					if sp.Network == nil {
 						sp.Network = &config.NetworkPolicy{}
 					}
@@ -347,7 +356,7 @@ func (p *policyPanel) syncProtections(pol *config.SandboxPolicy, ro bool, onMuta
 				if err != nil {
 					return err
 				}
-				return mutate(func(sp *config.SandboxPolicy) error {
+				return mutate("Updated Allowed Ports", func(sp *config.SandboxPolicy) error {
 					if len(ports) == 0 {
 						if sp.Network != nil {
 							sp.Network.AllowPorts = nil
@@ -370,7 +379,7 @@ func (p *policyPanel) syncProtections(pol *config.SandboxPolicy, ro bool, onMuta
 			Hint:     "Permit spawning child helper processes",
 			ReadOnly: ro,
 			OnToggle: func(val bool) error {
-				return mutate(func(sp *config.SandboxPolicy) error {
+				return mutate("Toggled Allow Subprocesses", func(sp *config.SandboxPolicy) error {
 					b := val
 					sp.AllowSubprocess = &b
 					return nil
@@ -392,7 +401,7 @@ func (p *policyPanel) syncProtections(pol *config.SandboxPolicy, ro bool, onMuta
 			badge = "off"
 		}
 		toggleFn := func(enable bool) error {
-			return mutate(func(sp *config.SandboxPolicy) error {
+			return mutate("Toggled "+guardPlainLabel(gName), func(sp *config.SandboxPolicy) error {
 				toggleGuardOnPolicy(sp, gName, enable, defaultGuards)
 				return nil
 			})
@@ -408,7 +417,7 @@ func (p *policyPanel) syncProtections(pol *config.SandboxPolicy, ro bool, onMuta
 				badge = "unprotected (SSH allowed)"
 			}
 			toggleFn = func(protect bool) error {
-				return mutate(func(sp *config.SandboxPolicy) error {
+				return mutate("Toggled "+guardPlainLabel("ssh"), func(sp *config.SandboxPolicy) error {
 					toggleGuardOnPolicy(sp, "ssh", !protect, defaultGuards)
 					return nil
 				})
@@ -510,9 +519,290 @@ func removeRuleFromPolicy(pol *config.SandboxPolicy, meta ruleListMeta) error {
 }
 
 func (p *policyPanel) setHideCursor(hide bool) {
-	p.folderList.HideCursor = hide
-	p.envList.HideCursor = hide
-	p.protSheet.HideCursor = hide
+	hideLists := hide || p.composer.Active()
+	p.folderList.HideCursor = hideLists
+	p.envList.HideCursor = hideLists
+	p.protSheet.HideCursor = hideLists
+}
+
+func permToPolarityAndWrite(perm folderRulePerm) (RulePolarity, bool) {
+	switch perm {
+	case permReadWrite:
+		return PolarityAllow, true
+	case permBlocked:
+		return PolarityBlock, false
+	case permReadOnly:
+		return PolarityAllow, false
+	default:
+		return PolarityAllow, false
+	}
+}
+
+func ruleMetaFolderPerm(kind ruleItemKind) folderRulePerm {
+	switch kind {
+	case ruleItemWritableExtra, ruleItemWritableLegacy:
+		return permReadWrite
+	case ruleItemDenied, ruleItemDeniedExtra:
+		return permBlocked
+	case ruleItemLockedFolder, ruleItemLockedEnv, ruleItemReadableExtra, ruleItemReadableLegacy, ruleItemEnvAllow, ruleItemEnvDeny:
+		return permReadOnly
+	default:
+		return permReadOnly
+	}
+}
+
+func (p *policyPanel) openAddComposer(pol RulePolarity, writable bool) {
+	p.editOrig = nil
+	if p.tab == AccessFolders {
+		perm := permReadOnly
+		if pol == PolarityBlock {
+			perm = permBlocked
+		} else if writable {
+			perm = permReadWrite
+		}
+		p.openFolderComposer(perm, nil)
+		return
+	}
+	p.openEnvComposer(pol, nil)
+}
+
+func (p *policyPanel) openFolderComposer(perm folderRulePerm, orig *ruleListMeta) {
+	spec := ruleComposerSpec{
+		ZonePrefix:         p.zonePrefix + "rc-",
+		Domain:             ruleDomainFolder,
+		AllowedFolderPerms: []folderRulePerm{permReadOnly, permReadWrite, permBlocked},
+		InitialFolderPerm:  perm,
+	}
+	if orig != nil {
+		cp := *orig
+		p.editOrig = &cp
+		spec.IsEdit = true
+		spec.InitialValue = homepath.Tilde(orig.value, p.state.homeDir)
+	} else {
+		p.editOrig = nil
+	}
+	p.composer.Open(p.state, spec)
+}
+
+func (p *policyPanel) openEnvComposer(pol RulePolarity, orig *ruleListMeta) {
+	spec := ruleComposerSpec{
+		ZonePrefix:           p.zonePrefix + "rc-",
+		Domain:               ruleDomainEnv,
+		AllowedEnvPolarities: []RulePolarity{PolarityAllow, PolarityBlock},
+		InitialEnvPolarity:   pol,
+	}
+	if orig != nil {
+		cp := *orig
+		p.editOrig = &cp
+		spec.IsEdit = true
+		spec.InitialValue = orig.value
+	} else {
+		p.editOrig = nil
+	}
+	p.composer.Open(p.state, spec)
+}
+
+func (p policyPanel) selectedRuleMeta() (ruleListMeta, ruleDomain, bool, string) {
+	var fl tui.FilterList
+	domain := ruleDomainFolder
+	switch p.tab {
+	case AccessFolders:
+		fl = p.folderList
+	case AccessEnv:
+		fl = p.envList
+		domain = ruleDomainEnv
+	case AccessProtections, accessTabCount:
+		return ruleListMeta{}, domain, false, ""
+	}
+	it, ok := fl.SelectedItem()
+	if !ok {
+		return ruleListMeta{}, domain, false, ""
+	}
+	meta, ok := it.Meta.(ruleListMeta)
+	if !ok {
+		return ruleListMeta{}, domain, false, ""
+	}
+	if meta.kind == ruleItemLockedFolder || meta.kind == ruleItemLockedEnv {
+		return ruleListMeta{}, domain, false, "blocked across all profiles — edit in All Profiles > Always Blocked"
+	}
+	return meta, domain, true, ""
+}
+
+func (p *policyPanel) openEditComposer() string {
+	meta, domain, ok, errStr := p.selectedRuleMeta()
+	if errStr != "" {
+		return errStr
+	}
+	if !ok {
+		return ""
+	}
+	if domain == ruleDomainFolder {
+		p.openFolderComposer(ruleMetaFolderPerm(meta.kind), &meta)
+		return ""
+	}
+	pol := PolarityAllow
+	if meta.kind == ruleItemEnvDeny {
+		pol = PolarityBlock
+	}
+	p.openEnvComposer(pol, &meta)
+	return ""
+}
+
+func (p *policyPanel) applyComposerResult(
+	res ruleComposerResult,
+	scopeName string,
+	mutate func(func(*config.SandboxPolicy) error) error,
+) (infoMsg, warnMsg, errMsg string, pol RulePolarity, write bool) {
+	val := strings.TrimSpace(res.Value)
+	if val == "" {
+		return "", "", "", PolarityAllow, false
+	}
+	var action string
+	if res.IsEdit && p.editOrig != nil {
+		action = fmt.Sprintf("Updated rule %s on %s", val, scopeName)
+	} else {
+		action = fmt.Sprintf("Added rule %s to %s", val, scopeName)
+	}
+	p.state.recordUndo(action)
+
+	orig := p.editOrig
+	if res.Closed {
+		p.editOrig = nil
+	}
+	if res.Domain == ruleDomainFolder {
+		pol, write = permToPolarityAndWrite(res.FolderPerm)
+	} else {
+		pol = res.EnvPolarity
+	}
+	if err := mutate(func(sp *config.SandboxPolicy) error {
+		if orig != nil {
+			return replaceRuleOnPolicy(sp, *orig, res.Domain, pol, write, val)
+		}
+		return applyRuleToPolicy(sp, res.Domain, pol, write, val)
+	}); err != nil {
+		return "", "", err.Error(), pol, write
+	}
+
+	if res.Domain == ruleDomainFolder {
+		permLbl := folderPermTitleLabel(res.FolderPerm)
+		switch {
+		case res.IsEdit:
+			infoMsg = fmt.Sprintf("Updated folder -> %s (%s)", val, permLbl)
+		case res.MissingOnDisk && res.FolderPerm != permBlocked:
+			warnMsg = fmt.Sprintf("Added %s (%s · ! path not found on disk — press u to undo if mistyped)", val, permLbl)
+		case res.MissingOnDisk:
+			infoMsg = fmt.Sprintf("Added %s (%s · ! not found)", val, permLbl)
+		default:
+			infoMsg = fmt.Sprintf("Added %s (%s · ✓ exists)", val, permLbl)
+		}
+		return infoMsg, warnMsg, "", pol, write
+	}
+
+	if pol == PolarityBlock {
+		if res.IsEdit {
+			infoMsg = fmt.Sprintf("Updated blocked env var -> %s", val)
+		} else {
+			infoMsg = fmt.Sprintf("Blocked env var %s", val)
+		}
+		return infoMsg, "", "", pol, write
+	}
+	pres := envKeyPresenceBadge(val, p.hostKeys)
+	if pres != "" {
+		pres = " (" + pres + ")"
+	}
+	if res.IsEdit {
+		infoMsg = fmt.Sprintf("Updated env var -> %s%s", val, pres)
+	} else {
+		infoMsg = fmt.Sprintf("Added env var %s%s", val, pres)
+	}
+	return infoMsg, "", "", pol, write
+}
+
+func (p *policyPanel) selectRuleByValue(domain ruleDomain, pol RulePolarity, write bool, val string) {
+	if val == "" {
+		return
+	}
+	if domain == ruleDomainEnv {
+		if pol == PolarityBlock {
+			_ = p.envList.SelectByID("envdeny:" + val)
+		} else {
+			_ = p.envList.SelectByID("envallow:" + val)
+		}
+		return
+	}
+	var ids []string
+	switch {
+	case pol == PolarityBlock:
+		ids = []string{"deny:" + val, "deny-leg:" + val}
+	case write:
+		ids = []string{"rw:" + val, "rw-leg:" + val}
+	default:
+		ids = []string{"ro:" + val, "ro-leg:" + val}
+	}
+	for _, id := range ids {
+		if p.folderList.SelectByID(id) {
+			return
+		}
+	}
+}
+
+func (p *policyPanel) toggleSelectedFolder(mutate func(func(*config.SandboxPolicy) error) error) (newLabel, val string, nowWrite bool, errMsg string) {
+	if p.state.isReadOnly() {
+		return "", "", false, p.state.stage.ReadOnlyReason()
+	}
+	it, ok := p.folderList.SelectedItem()
+	if !ok {
+		return "", "", false, ""
+	}
+	meta, ok := it.Meta.(ruleListMeta)
+	if !ok {
+		return "", "", false, ""
+	}
+	switch meta.kind {
+	case ruleItemLockedFolder, ruleItemLockedEnv:
+		return "", "", false, "blocked across all profiles — edit in All Profiles > Always Blocked"
+	case ruleItemDenied, ruleItemDeniedExtra:
+		return "", "", false, "blocked folder rule cannot be toggled with Space (press e to edit or d to remove)"
+	case ruleItemReadableExtra, ruleItemReadableLegacy:
+		nowWrite = true
+	case ruleItemWritableExtra, ruleItemWritableLegacy:
+		nowWrite = false
+	case ruleItemEnvAllow, ruleItemEnvDeny:
+		return "", "", false, ""
+	}
+	targetLbl := "READ-ONLY"
+	if nowWrite {
+		targetLbl = "READ & WRITE"
+	}
+	p.state.recordUndo(fmt.Sprintf("Changed %s to %s", meta.value, targetLbl))
+	if err := mutate(func(sp *config.SandboxPolicy) error {
+		var err error
+		newLabel, err = toggleFolderRulePermission(sp, meta)
+		return err
+	}); err != nil {
+		return "", "", false, err.Error()
+	}
+	return newLabel, meta.value, nowWrite, ""
+}
+
+func (p *policyPanel) removeSelected(scopeName string, mutate func(func(*config.SandboxPolicy) error) error) (infoMsg, errMsg string) {
+	if p.state.isReadOnly() {
+		return "", p.state.stage.ReadOnlyReason()
+	}
+	meta, _, ok, errStr := p.selectedRuleMeta()
+	if errStr != "" {
+		return "", errStr
+	}
+	if !ok {
+		return "", ""
+	}
+	p.state.recordUndo(fmt.Sprintf("Removed rule %s from %s", meta.value, scopeName))
+	if err := mutate(func(sp *config.SandboxPolicy) error {
+		return removeRuleFromPolicy(sp, meta)
+	}); err != nil {
+		return "", err.Error()
+	}
+	return fmt.Sprintf("Removed rule %q", meta.value), ""
 }
 
 func (p policyPanel) counts() (folders, env int) {
@@ -568,6 +858,34 @@ func toggleFolderRulePermission(pol *config.SandboxPolicy, meta ruleListMeta) (s
 	return "", nil
 }
 
+func applyRuleToPolicy(sp *config.SandboxPolicy, domain ruleDomain, polarity RulePolarity, write bool, val string) error {
+	if domain == ruleDomainFolder {
+		switch {
+		case polarity == PolarityAllow && write:
+			if !slices.Contains(sp.WritableExtra, val) {
+				sp.WritableExtra = append(slices.Clone(sp.WritableExtra), val)
+			}
+		case polarity == PolarityAllow && !write:
+			if !slices.Contains(sp.ReadableExtra, val) {
+				sp.ReadableExtra = append(slices.Clone(sp.ReadableExtra), val)
+			}
+		default:
+			if !slices.Contains(sp.DeniedExtra, val) {
+				sp.DeniedExtra = append(slices.Clone(sp.DeniedExtra), val)
+			}
+		}
+		return nil
+	}
+	if polarity == PolarityAllow {
+		if !slices.Contains(sp.EnvAllow, val) {
+			sp.EnvAllow = append(slices.Clone(sp.EnvAllow), val)
+		}
+	} else if !slices.Contains(sp.EnvDeny, val) {
+		sp.EnvDeny = append(slices.Clone(sp.EnvDeny), val)
+	}
+	return nil
+}
+
 func replaceRuleOnPolicy(pol *config.SandboxPolicy, orig ruleListMeta, domain ruleDomain, polarity RulePolarity, write bool, newVal string) error {
 	if err := removeRuleFromPolicy(pol, orig); err != nil {
 		return err
@@ -586,6 +904,7 @@ type accessModel struct {
 	panel          policyPanel
 	scroll         scrollState
 	errMsg         string
+	warnMsg        string
 	infoMsg        string
 	zonePrefix     string
 	width          int
@@ -625,11 +944,12 @@ func (m accessModel) SelectorFocused() bool {
 
 func (m *accessModel) HandleEsc() bool {
 	if m.panel.HandleEsc() {
+		m.panel.setHideCursor(m.modeFocused || m.hideAllCursors)
 		return true
 	}
 	if m.modeFocused {
 		m.modeFocused = false
-		m.panel.setHideCursor(false)
+		m.panel.setHideCursor(m.hideAllCursors)
 		return true
 	}
 	return false
@@ -648,13 +968,16 @@ func (m *accessModel) SyncFromState(activeProfile string) {
 	profileChanged := m.lastProfile == "" || activeProfile != m.lastProfile
 	if m.lastProfile != "" && activeProfile != m.lastProfile {
 		m.errMsg = ""
+		m.warnMsg = ""
 		m.infoMsg = ""
 		m.modeFocused = false
+		m.panel.composer.Close()
+		m.panel.editOrig = nil
 		m.panel.protSheet.ClearErr()
 		m.scroll.reset()
 	}
 	m.lastProfile = activeProfile
-	m.panel.setHideCursor(m.modeFocused)
+	m.panel.setHideCursor(m.modeFocused || m.hideAllCursors)
 	cfg := m.state.draftConfig()
 	if cfg == nil || activeProfile == "" {
 		m.panel.sync(nil, nil, true, nil)
@@ -689,7 +1012,7 @@ func (m *accessModel) SyncFromState(activeProfile string) {
 		return m.mutateWithFork(activeProfile, fn)
 	}
 	m.panel.sync(cfg, resolvedPol, ro, onMutate)
-	if profileChanged {
+	if profileChanged && !m.panel.composer.Active() {
 		snapToFirstEditableRule(&m.panel.folderList)
 		snapToFirstEditableRule(&m.panel.envList)
 	}
@@ -729,6 +1052,7 @@ func (m *accessModel) applySelectedMode(activeProfile string) {
 		return
 	}
 	val := m.modeSel.Selected().Value
+	m.state.recordUndo(fmt.Sprintf("Changed %s isolation mode to %s", activeProfile, val))
 	if err := m.state.mutateProfile(activeProfile, func(c *config.Context) error {
 		switch {
 		case val == "Standard":
@@ -752,12 +1076,14 @@ func (m *accessModel) applySelectedMode(activeProfile string) {
 		m.errMsg = err.Error()
 		return
 	}
-	m.errMsg = ""
+	m.errMsg, m.warnMsg = "", ""
 	m.infoMsg = fmt.Sprintf("Set %s isolation mode -> %s", activeProfile, val)
 	m.SyncFromState(activeProfile)
 }
 
 func (m *accessModel) toggleCleanEnvPosture(activeProfile string) {
+	m.state.recordUndo("Toggled clean environment posture on " + activeProfile)
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
 	if err := m.mutateWithFork(activeProfile, func(sp *config.SandboxPolicy) error {
 		strict := sp.CleanEnv != nil && *sp.CleanEnv
 		if strict {
@@ -776,25 +1102,43 @@ func (m *accessModel) toggleCleanEnvPosture(activeProfile string) {
 	m.SyncFromState(activeProfile)
 }
 
+func (m accessModel) currentMode(activeProfile string) string {
+	cfg := m.state.draftConfig()
+	if cfg != nil {
+		if ctx, ok := cfg.Contexts[activeProfile]; ok {
+			mode, _ := resolvedProfilePolicy(cfg, ctx)
+			return mode
+		}
+	}
+	return ""
+}
+
 func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea.Cmd) {
+	if m.panel.composer.Active() {
+		var res ruleComposerResult
+		var cmd tea.Cmd
+		m.panel.composer, res, cmd = m.panel.composer.Update(msg, m.state)
+		if res.Submitted {
+			m.applyComposerResult(activeProfile, res)
+		} else if res.Closed {
+			m.panel.editOrig = nil
+		}
+		m.panel.setHideCursor(m.modeFocused || m.hideAllCursors)
+		return m, cmd
+	}
+
 	if m.panel.tab == AccessProtections && m.panel.protSheet.IsEditing() {
 		prevRev := m.state.stageRevision()
 		var cmd tea.Cmd
 		m.panel.protSheet, cmd = m.panel.protSheet.Update(msg)
 		if m.panel.protSheet.ErrMsg() == "" && m.state.stageRevision() != prevRev {
-			m.errMsg = ""
+			m.errMsg, m.warnMsg = "", ""
 			m.SyncFromState(activeProfile)
 		}
 		return m, cmd
 	}
 
-	cfg := m.state.draftConfig()
-	var mode string
-	if cfg != nil {
-		if ctx, ok := cfg.Contexts[activeProfile]; ok {
-			mode, _ = resolvedProfilePolicy(cfg, ctx)
-		}
-	}
+	mode := m.currentMode(activeProfile)
 
 	if mm, ok := msg.(tea.MouseMsg); ok {
 		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && !m.panel.IsCapturingInput() && m.panel.tab != AccessProtections {
@@ -826,20 +1170,24 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 					return m, nil
 				}
 				if zone.Get(m.zonePrefix + "allow-rule").InBounds(mm) {
-					return m.openRuleModal(mode, PolarityAllow)
+					return m.openAddComposer(mode, PolarityAllow, false)
 				}
 				if zone.Get(m.zonePrefix + "block-rule").InBounds(mm) {
-					return m.openRuleModal(mode, PolarityBlock)
+					return m.openAddComposer(mode, PolarityBlock, false)
+				}
+				if zone.Get(m.zonePrefix + "undo").InBounds(mm) {
+					m.performUndo(activeProfile)
+					return m, nil
 				}
 				switch m.panel.tab {
 				case AccessFolders:
-					if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.panel.folderList.FilteredItems()), mm); hit {
+					if idx, hit := clickedListBlockIndex(m.zonePrefix, len(m.panel.folderList.FilteredItems()), mm); hit {
 						m.panel.folderList.SetCursor(idx)
 						m.syncAccessListScroll(activeProfile)
 						return m, nil
 					}
 				case AccessEnv:
-					if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.panel.envList.FilteredItems()), mm); hit {
+					if idx, hit := clickedListBlockIndex(m.zonePrefix, len(m.panel.envList.FilteredItems()), mm); hit {
 						m.panel.envList.SetCursor(idx)
 						m.syncAccessListScroll(activeProfile)
 						return m, nil
@@ -898,7 +1246,7 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 		switch km.String() {
 		case "j", "down":
 			m.modeFocused = false
-			m.panel.setHideCursor(false)
+			m.panel.setHideCursor(m.hideAllCursors)
 			return m, nil
 		case "[":
 			m.panel.tab = (m.panel.tab - 1 + accessTabCount) % accessTabCount
@@ -937,21 +1285,28 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 				m.toggleCleanEnvPosture(activeProfile)
 			}
 			return m, nil
+		case "u":
+			m.performUndo(activeProfile)
+			return m, nil
 		case " ", "space":
 			if m.panel.tab == AccessFolders {
 				return m.toggleSelectedFolderPerm(activeProfile), nil
 			}
 		case "e", "enter":
 			if m.panel.tab != AccessProtections {
-				return m.editSelectedRule(mode)
+				return m.openEditComposer(mode)
 			}
 		case "a":
 			if m.panel.tab != AccessProtections {
-				return m.openRuleModal(mode, PolarityAllow)
+				return m.openAddComposer(mode, PolarityAllow, false)
+			}
+		case "A":
+			if m.panel.tab == AccessFolders {
+				return m.openAddComposer(mode, PolarityAllow, true)
 			}
 		case "x":
 			if m.panel.tab != AccessProtections {
-				return m.openRuleModal(mode, PolarityBlock)
+				return m.openAddComposer(mode, PolarityBlock, false)
 			}
 		case "d", "backspace", "delete":
 			if m.panel.tab != AccessProtections {
@@ -1005,7 +1360,7 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 		var cmd tea.Cmd
 		m.panel.protSheet, cmd = m.panel.protSheet.Update(km)
 		if m.panel.protSheet.ErrMsg() == "" && m.state.stageRevision() != prevRev {
-			m.errMsg = ""
+			m.errMsg, m.warnMsg = "", ""
 			m.SyncFromState(activeProfile)
 		}
 		return m, cmd
@@ -1014,7 +1369,11 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 	return m, nil
 }
 
-func (m accessModel) openRuleModal(mode string, polarity RulePolarity) (accessModel, tea.Cmd) {
+func (m accessModel) openAddComposerForActive(activeProfile string, polarity RulePolarity) (accessModel, tea.Cmd) {
+	return m.openAddComposer(m.currentMode(activeProfile), polarity, false)
+}
+
+func (m accessModel) openAddComposer(mode string, polarity RulePolarity, writable bool) (accessModel, tea.Cmd) {
 	if m.state.isReadOnly() {
 		m.errMsg = m.state.stage.ReadOnlyReason()
 		return m, nil
@@ -1023,20 +1382,17 @@ func (m accessModel) openRuleModal(mode string, polarity RulePolarity) (accessMo
 		m.errMsg = "Isolation is Disabled on this profile — switch Mode to Standard or Custom first"
 		return m, nil
 	}
-	domain := ruleDomainFolder
-	if m.panel.tab == AccessEnv {
-		domain = ruleDomainEnv
+	if m.panel.tab == AccessProtections {
+		m.panel.tab = AccessFolders
 	}
-	m.errMsg = ""
-	m.state.requestModal(openRuleModalMsg{
-		target:   ruleTargetProfile,
-		domain:   domain,
-		polarity: polarity,
-	})
+	m.modeFocused = false
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
+	m.panel.openAddComposer(polarity, writable)
+	m.panel.setHideCursor(m.hideAllCursors)
 	return m, nil
 }
 
-func (m accessModel) editSelectedRule(mode string) (accessModel, tea.Cmd) {
+func (m accessModel) openEditComposer(mode string) (accessModel, tea.Cmd) {
 	if m.state.isReadOnly() {
 		m.errMsg = m.state.stage.ReadOnlyReason()
 		return m, nil
@@ -1045,112 +1401,110 @@ func (m accessModel) editSelectedRule(mode string) (accessModel, tea.Cmd) {
 		m.errMsg = "Isolation is Disabled on this profile — switch Mode to Standard or Custom first"
 		return m, nil
 	}
-	var fl tui.FilterList
-	domain := ruleDomainFolder
-	switch m.panel.tab {
-	case AccessFolders:
-		fl = m.panel.folderList
-	case AccessEnv:
-		fl = m.panel.envList
-		domain = ruleDomainEnv
-	case AccessProtections, accessTabCount:
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
+	if errStr := m.panel.openEditComposer(); errStr != "" {
+		m.errMsg = errStr
 		return m, nil
 	}
-	it, ok := fl.SelectedItem()
-	if !ok {
-		return m, nil
-	}
-	meta, ok := it.Meta.(ruleListMeta)
-	if !ok {
-		return m, nil
-	}
-	if meta.kind == ruleItemLockedFolder || meta.kind == ruleItemLockedEnv {
-		m.errMsg = "blocked across all profiles — edit in All Profiles > Always Blocked"
-		return m, nil
-	}
-	pol := PolarityAllow
-	if meta.kind == ruleItemDenied || meta.kind == ruleItemDeniedExtra || meta.kind == ruleItemEnvDeny {
-		pol = PolarityBlock
-	}
-	m.errMsg = ""
-	m.state.requestModal(openRuleModalMsg{
-		target:   ruleTargetProfile,
-		domain:   domain,
-		polarity: pol,
-		isEdit:   true,
-		origMeta: meta,
-	})
+	m.panel.setHideCursor(m.modeFocused || m.hideAllCursors)
 	return m, nil
+}
+
+func (m *accessModel) applyComposerResult(activeProfile string, res ruleComposerResult) {
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
+	info, warn, errStr, pol, write := m.panel.applyComposerResult(res, activeProfile, func(fn func(*config.SandboxPolicy) error) error {
+		return m.mutateWithFork(activeProfile, fn)
+	})
+	if errStr != "" {
+		m.errMsg = errStr
+		return
+	}
+	forkMsg := m.infoMsg
+	switch {
+	case forkMsg != "" && warn != "":
+		m.warnMsg = forkMsg + " · " + warn
+		m.infoMsg = ""
+	case forkMsg != "" && info != "":
+		m.infoMsg = forkMsg + " · " + info
+	case warn != "":
+		m.warnMsg = warn
+	default:
+		m.infoMsg = info
+	}
+	m.SyncFromState(activeProfile)
+	m.panel.selectRuleByValue(res.Domain, pol, write, strings.TrimSpace(res.Value))
+	m.syncAccessListScroll(activeProfile)
 }
 
 func (m accessModel) toggleSelectedFolderPerm(activeProfile string) accessModel {
-	if m.state.isReadOnly() {
-		m.errMsg = m.state.stage.ReadOnlyReason()
-		return m
-	}
-	it, ok := m.panel.folderList.SelectedItem()
-	if !ok {
-		return m
-	}
-	meta, ok := it.Meta.(ruleListMeta)
-	if !ok {
-		return m
-	}
-	var newLabel string
-	if err := m.mutateWithFork(activeProfile, func(sp *config.SandboxPolicy) error {
-		var err error
-		newLabel, err = toggleFolderRulePermission(sp, meta)
-		return err
-	}); err != nil {
-		m.errMsg = err.Error()
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
+	newLabel, val, nowWrite, errStr := m.panel.toggleSelectedFolder(func(fn func(*config.SandboxPolicy) error) error {
+		return m.mutateWithFork(activeProfile, fn)
+	})
+	if errStr != "" {
+		m.errMsg = errStr
 		return m
 	}
 	if newLabel != "" {
-		m.errMsg = ""
-		m.infoMsg = fmt.Sprintf("Updated %q -> %s", homepath.Tilde(meta.value, m.state.homeDir), newLabel)
+		forkMsg := m.infoMsg
+		upd := fmt.Sprintf("Updated %q -> %s", homepath.Tilde(val, m.state.homeDir), newLabel)
+		if forkMsg != "" {
+			m.infoMsg = forkMsg + " · " + upd
+		} else {
+			m.infoMsg = upd
+		}
 		m.SyncFromState(activeProfile)
+		m.panel.selectRuleByValue(ruleDomainFolder, PolarityAllow, nowWrite, val)
+		m.syncAccessListScroll(activeProfile)
 	}
 	return m
 }
 
 func (m accessModel) removeSelectedRule(activeProfile string) accessModel {
-	if m.state.isReadOnly() {
-		m.errMsg = m.state.stage.ReadOnlyReason()
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
+	info, errStr := m.panel.removeSelected(activeProfile, func(fn func(*config.SandboxPolicy) error) error {
+		return m.mutateWithFork(activeProfile, fn)
+	})
+	if errStr != "" {
+		m.errMsg = errStr
 		return m
 	}
-	var fl tui.FilterList
-	switch m.panel.tab {
-	case AccessFolders:
-		fl = m.panel.folderList
-	case AccessEnv:
-		fl = m.panel.envList
-	case AccessProtections, accessTabCount:
-		return m
+	if info != "" {
+		forkMsg := m.infoMsg
+		if forkMsg != "" {
+			m.infoMsg = forkMsg + " · " + info
+		} else {
+			m.infoMsg = info + " (press u to undo)"
+		}
+		m.SyncFromState(activeProfile)
+		m.syncAccessListScroll(activeProfile)
 	}
-	it, ok := fl.SelectedItem()
-	if !ok {
-		return m
-	}
-	meta, ok := it.Meta.(ruleListMeta)
-	if !ok {
-		return m
-	}
-	if err := m.mutateWithFork(activeProfile, func(sp *config.SandboxPolicy) error {
-		return removeRuleFromPolicy(sp, meta)
-	}); err != nil {
-		m.errMsg = err.Error()
-		return m
-	}
-	m.errMsg = ""
-	m.infoMsg = fmt.Sprintf("Removed rule %q", meta.value)
-	m.SyncFromState(activeProfile)
 	return m
 }
 
+func (m *accessModel) performUndo(activeProfile string) {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return
+	}
+	desc, err := m.state.popUndo()
+	if err != nil {
+		m.errMsg = err.Error()
+		return
+	}
+	if desc == "" {
+		return
+	}
+	m.errMsg, m.warnMsg = "", ""
+	m.infoMsg = "Undid: " + desc
+	m.SyncFromState(activeProfile)
+	m.syncAccessListScroll(activeProfile)
+}
+
 const (
-	accessFoldersHints     = "a:+allow  x:+block  e:edit  Space:RO/RW  d:remove  C:clean-env  m:mode  [/]:sub-tab  PgUp/PgDn:scroll  Esc:sidebar"
-	accessEnvHints         = "a:+allow  x:+block  e:edit  d:remove  C:clean-env  m:mode  [/]:sub-tab  PgUp/PgDn:scroll  Esc:sidebar"
-	accessProtectionsHints = "Space:toggle  ←/→:cycle  e/Enter:edit  m:mode  [/]:sub-tab  Esc:sidebar"
+	accessFoldersHints     = "a:+allow  A:+write  x:+block  e:edit  Space:RO/RW  d:remove  u:undo  C:clean-env  m:mode  [/]:sub-tab  Esc:sidebar"
+	accessEnvHints         = "a:+allow  x:+block  e:edit  d:remove  u:undo  C:clean-env  m:mode  [/]:sub-tab  Esc:sidebar"
+	accessProtectionsHints = "Space:toggle  ←/→:cycle  e/Enter:edit  u:undo  m:mode  [/]:sub-tab  Esc:sidebar"
 )
 
 func (m *accessModel) syncAccessListScroll(activeProfile string) {
@@ -1205,6 +1559,42 @@ func (m accessModel) renderSelectorBlock(maxW int) bodyBlock {
 		}
 	}
 	return bodyBlock{lines: lines, zoneID: m.zonePrefix + "mode"}
+}
+
+func renderStatusBannerBlocks(theme tui.Theme, errMsg, warnMsg, infoMsg string, maxW int) []bodyBlock {
+	var msg string
+	var lvl tui.BannerLevel
+	var pfx string
+	switch {
+	case errMsg != "":
+		msg, lvl, pfx = errMsg, tui.BannerError, "!"
+	case warnMsg != "":
+		msg, lvl, pfx = warnMsg, tui.BannerWarn, "!"
+	case infoMsg != "":
+		msg, lvl, pfx = infoMsg, tui.BannerInfo, "i"
+	default:
+		return nil
+	}
+	b := tui.Banner{Level: lvl, Prefix: pfx, Message: msg}.Render(theme, maxW)
+	if b == "" {
+		return nil
+	}
+	return []bodyBlock{{lines: strings.Split(b, "\n")}}
+}
+
+func renderUndoButton(theme tui.Theme, zonePrefix, undoDesc string) string {
+	if undoDesc == "" {
+		return ""
+	}
+	undoLbl := "[Undo (u)]"
+	ub := theme.StatusInfo.Render(undoLbl)
+	if theme.NoColor {
+		ub = undoLbl
+	}
+	if zone.DefaultManager != nil {
+		ub = zone.Mark(zonePrefix+"undo", ub)
+	}
+	return ub
 }
 
 func (m accessModel) topHeaderBlocks(activeProfile string, maxW, maxH int) (top []bodyBlock, mode string, resolvedPol *config.SandboxPolicy, ctx config.Context, cleanStrict bool) {
@@ -1267,6 +1657,7 @@ func (m accessModel) topHeaderBlocks(activeProfile string, maxW, maxH int) (top 
 		Hints:        []string{"([/])"},
 	}, maxW)
 
+	var btns []string
 	if m.panel.tab != AccessProtections && mode != "Disabled" {
 		var allowLabel, blockLabel string
 		if m.panel.tab == AccessFolders {
@@ -1286,12 +1677,18 @@ func (m accessModel) topHeaderBlocks(activeProfile string, maxW, maxH int) (top 
 			b1 = zone.Mark(m.zonePrefix+"allow-rule", b1)
 			b2 = zone.Mark(m.zonePrefix+"block-rule", b2)
 		}
-		btnGroup := b1 + "  " + b2
+		btns = append(btns, b1, b2)
+	}
+	if ub := renderUndoButton(m.theme, m.zonePrefix, m.state.undoDescription()); ub != "" {
+		btns = append(btns, ub)
+	}
+	if len(btns) > 0 {
+		btnGroup := strings.Join(btns, "  ")
 		if lipgloss.Width(pills)+2+lipgloss.Width(btnGroup) <= maxW {
 			top = append(top, bodyBlock{lines: []string{joinLR(pills, btnGroup, maxW)}})
 		} else {
 			top = append(top, bodyBlock{lines: []string{pills}})
-			for _, bl := range wrapButtons([]string{b1, b2}, "  ", maxW) {
+			for _, bl := range wrapButtons(btns, "  ", maxW) {
 				top = append(top, bodyBlock{lines: []string{bl}})
 			}
 		}
@@ -1299,13 +1696,7 @@ func (m accessModel) topHeaderBlocks(activeProfile string, maxW, maxH int) (top 
 		top = append(top, bodyBlock{lines: []string{pills}})
 	}
 
-	if m.errMsg != "" {
-		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
-		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
-	} else if m.infoMsg != "" {
-		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
-		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
-	}
+	top = append(top, renderStatusBannerBlocks(m.theme, m.errMsg, m.warnMsg, m.infoMsg, maxW)...)
 
 	if m.panel.tab == AccessFolders && runtime.GOOS == "linux" && mode != "Disabled" {
 		if overlaps := computeUnenforcedLandlockDenies(cfg, ctx, resolvedPol, m.state.homeDir, m.state.projectRoot); len(overlaps) > 0 {
@@ -1329,25 +1720,32 @@ func (m accessModel) listLayoutParts(activeProfile string, width, height int) (t
 	m.panel.setHideCursor(m.modeFocused || m.hideAllCursors)
 	top, _, _, _, _ = m.topHeaderBlocks(activeProfile, maxW, maxH)
 
+	appendComposer := func(hints string) int {
+		footerH := len(renderKeyHintsWrapped(m.theme, hints, maxW))
+		topH := 0
+		for _, tb := range top {
+			topH += len(tb.lines)
+		}
+		if m.panel.composer.Active() {
+			maxSuggest := composerMaxSuggestRows(m.panel.composer, m.theme, maxW, maxH, topH, footerH, 4)
+			compBlocks := m.panel.composer.RenderBlocks(m.theme, maxW, maxSuggest)
+			top = append(top, compBlocks...)
+			for _, cb := range compBlocks {
+				topH += len(cb.lines)
+			}
+		}
+		return max(maxH-topH-footerH, 3)
+	}
+
 	switch m.panel.tab {
 	case AccessFolders:
+		visH = appendComposer(accessFoldersHints)
 		body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Folder Rules", maxW)})
 		body = append(body, renderWrappedListBlocks(m.panel.folderList, m.theme, m.zonePrefix, maxW, false)...)
-		footerH := len(renderKeyHintsWrapped(m.theme, accessFoldersHints, maxW))
-		topH := 0
-		for _, tb := range top {
-			topH += len(tb.lines)
-		}
-		visH = max(maxH-topH-footerH, 3)
 	case AccessEnv:
+		visH = appendComposer(accessEnvHints)
 		body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Environment Variable Rules", maxW)})
 		body = append(body, renderWrappedListBlocks(m.panel.envList, m.theme, m.zonePrefix, maxW, false)...)
-		footerH := len(renderKeyHintsWrapped(m.theme, accessEnvHints, maxW))
-		topH := 0
-		for _, tb := range top {
-			topH += len(tb.lines)
-		}
-		visH = max(maxH-topH-footerH, 3)
 	case AccessProtections, accessTabCount:
 		visH = max(maxH-8, 3)
 	}

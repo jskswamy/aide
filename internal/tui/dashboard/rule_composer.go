@@ -842,3 +842,38 @@ func (c inlineRuleComposer) renderSuggestionLine(theme tui.Theme, item tui.Sugge
 	}
 	return left + "  " + styledBadge
 }
+
+func hasUnsupportedMidGlob(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if base, ok := seatbelt.SplitSubtreePath(s); ok {
+		return strings.Contains(base, "**")
+	}
+	return strings.Contains(s, "**")
+}
+
+func dedupKeepOrder(in []string) []string {
+	var out []string
+	for _, s := range in {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func composerMaxSuggestRows(composer inlineRuleComposer, theme tui.Theme, maxW, maxH, topLineCount, footerH, minBodyRows int) int {
+	if !composer.Active() {
+		return 0
+	}
+	baseComposer := composer.RenderBlocks(theme, maxW, 0)
+	baseCompLines := 0
+	for _, cb := range baseComposer {
+		baseCompLines += len(cb.lines)
+	}
+	remForSuggest := maxH - topLineCount - footerH - baseCompLines - minBodyRows
+	maxSuggest := min(5, max(remForSuggest, 0))
+	if maxH < 26 {
+		maxSuggest = min(3, max(remForSuggest, 0))
+	}
+	return maxSuggest
+}

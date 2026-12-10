@@ -24,6 +24,14 @@ func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
 
 	home := t.TempDir()
 	configDir := filepath.Join(home, ".config", "aide")
+	for _, dir := range []string{
+		filepath.Join(home, ".existing-secret"),
+		filepath.Join(home, "corp-ro"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	sandboxYAML := strings.Join([]string{
 		"never_allow:",
 		"  - ~/.initial-block",
@@ -59,21 +67,53 @@ func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
 		t.Fatalf("expected locked vault removal error:\n%s", cur.View().Content)
 	}
 
-	// Add Always Blocked folder ('a') and env var ('v').
+	// Rapid-add two Always Blocked folders back-to-back without reopening 'a', verifying [✓ exists] & [! not found], then blank Enter closes.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	cur = typeAndPump(t, cur, "~/.existing-secret")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	plain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "Folder · blocked · ✓ exists") || !strings.Contains(plain, "+ Block Folder") || !strings.Contains(plain, "▎ Global Always-Blocked Rules") {
+		t.Fatalf("expected [Folder · blocked · ✓ exists] with rapid-add composer open and list visible below:\n%s", plain)
+	}
 	cur = typeAndPump(t, cur, "~/.company-keys")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Folder · blocked · ! not found") {
+		t.Fatalf("expected [Folder · blocked · ! not found] for ~/.company-keys:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter}) // blank Enter closes composer
+	if strings.Contains(stripDashboardANSI(cur.View().Content), "▎ + Block Folder") {
+		t.Fatalf("expected blank Enter to close Always Blocked folder composer:\n%s", cur.View().Content)
+	}
+
+	// Add Always Blocked env var ('v') and close inline composer with Esc.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'v', Text: "v"})
 	cur = typeAndPump(t, cur, "COMPANY_MASTER_KEY")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
 
-	// Delete ~/.initial-block (row index 1 right below locked vault).
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
-	plain := stripDashboardANSI(cur.View().Content)
-	if !strings.Contains(plain, "~/.company-keys") || !strings.Contains(plain, "COMPANY_MASTER_KEY") || strings.Contains(plain, "~/.initial-block [") {
-		t.Fatalf("Always Blocked list state unexpected:\n%s", cur.View().Content)
+	// Navigate to ~/.initial-block, delete ('d'), verify 'u' undo restores it, then delete again cleanly.
+	for range 6 {
+		if viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "~/.initial-block") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"})
 	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "~/.company-keys") || !strings.Contains(plain, "COMPANY_MASTER_KEY") || strings.Contains(plain, "~/.initial-block ") {
+		t.Fatalf("Always Blocked list state unexpected after delete:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'u', Text: "u"})
+	if plain = stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "~/.initial-block ") || !strings.Contains(plain, "Undid:") {
+		t.Fatalf("expected 'u' undo to restore ~/.initial-block:\n%s", plain)
+	}
+	for range 6 {
+		if viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "~/.initial-block") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"})
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
 
 	// Switch to Isolation Presets via sidebar (Esc -> j -> Enter).
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
@@ -96,7 +136,7 @@ func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
 		t.Fatalf("expected unused preset deleted:\n%s", cur.View().Content)
 	}
 
-	// Create new preset 'corp-strict' ('n'), enter right panel ('Enter'), allow folder & env & strict posture.
+	// Create new preset 'corp-strict' ('n'), enter right panel ('Enter'), rapid-add folders with existence badges, test 'd'/'u', then env & protections.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'n', Text: "n"})
 	cur = typeAndPump(t, cur, "corp-strict")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -107,11 +147,46 @@ func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = typeAndPump(t, cur, "~/corp-ro")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "READ-ONLY · ✓ exists") || !strings.Contains(plain, "+ Add Folder") {
+		t.Fatalf("expected [READ-ONLY · ✓ exists] with inline composer staying open on Isolation Presets:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl}) // Read & Write
+	cur = typeAndPump(t, cur, "~/corp-missing-rw")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "READ & WRITE · ! not found") {
+		t.Fatalf("expected [READ & WRITE · ! not found] in Isolation Presets:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // close composer
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	plain = stripDashboardANSI(cur.View().Content)
+	if strings.Contains(plain, "~/corp-missing-rw ") || !strings.Contains(plain, "Folders (1)") {
+		t.Fatalf("expected ~/corp-missing-rw removed after 'd':\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'u', Text: "u"})
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "~/corp-missing-rw ") || !strings.Contains(plain, "Folders (2)") || !strings.Contains(plain, "Undid:") {
+		t.Fatalf("expected 'u' undo to restore ~/corp-missing-rw in Isolation Presets:\n%s", plain)
+	}
+	for range 5 {
+		if viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "~/corp-missing-rw") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	// Verify 'A' (+ Allow RW) pre-selects [Read & Write] on Isolation Presets and Esc closes cleanly.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'A', Text: "A"})
+	if plain = stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "▎ + Add Folder") || !strings.Contains(plain, "[Read & Write]") {
+		t.Fatalf("expected 'A' shortcut on Isolation Presets to open [Read & Write] composer:\n%s", plain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Env tab
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'C', Text: "C"}) // Strict CleanEnv
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = typeAndPump(t, cur, "CORP_TOOL_FLAG")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})     // close env composer
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Protections tab (cursor starts on Network Access row)
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyRight})
 

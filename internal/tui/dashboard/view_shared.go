@@ -28,15 +28,19 @@ type blockedEntryMeta struct {
 
 // blockedModel drives the Always Blocked route (`shared/blocked`).
 type blockedModel struct {
-	state      *dashboardState
-	theme      tui.Theme
-	list       tui.FilterList
-	scroll     scrollState
-	errMsg     string
-	infoMsg    string
-	zonePrefix string
-	width      int
-	height     int
+	state          *dashboardState
+	theme          tui.Theme
+	composer       inlineRuleComposer
+	editOrig       *blockedEntryMeta
+	hideAllCursors bool
+	list           tui.FilterList
+	scroll         scrollState
+	errMsg         string
+	warnMsg        string
+	infoMsg        string
+	zonePrefix     string
+	width          int
+	height         int
 }
 
 func newBlockedModel(state *dashboardState, theme tui.Theme) blockedModel {
@@ -46,6 +50,7 @@ func newBlockedModel(state *dashboardState, theme tui.Theme) blockedModel {
 	return blockedModel{
 		state:      state,
 		theme:      theme,
+		composer:   newInlineRuleComposer(theme),
 		list:       fl,
 		zonePrefix: "blk-",
 		width:      76,
@@ -59,11 +64,24 @@ func (m *blockedModel) SetSize(w, h int) {
 	m.list.SetSize(m.width, max(m.height-7, 3))
 }
 
+func (m *blockedModel) syncHideCursors() {
+	m.list.HideCursor = m.hideAllCursors || m.composer.Active()
+}
+
 func (m blockedModel) IsCapturingInput() bool {
-	return m.list.IsFiltering()
+	return m.composer.Active() || m.list.IsFiltering()
 }
 
 func (m *blockedModel) HandleEsc() bool {
+	if m.composer.Active() {
+		if m.composer.HandleEsc() {
+			if !m.composer.Active() {
+				m.editOrig = nil
+			}
+			m.syncHideCursors()
+			return true
+		}
+	}
 	if m.list.IsFiltering() || m.list.FilterValue() != "" {
 		m.list.ClearFilter()
 		return true
@@ -81,12 +99,23 @@ func (m *blockedModel) SyncFromState() {
 			Meta:  blockedEntryMeta{kind: blockedEntryLocked, value: "~/.config/aide/secrets"},
 		},
 	}
+	pathCache := make(map[string]cachedPathStatus)
 	if cfg != nil {
 		for _, np := range cfg.NeverAllow {
+			st, ok := pathCache[np]
+			if !ok {
+				lbl, missing := pathExistenceBadge(np, m.state.homeDir, m.state.cwd)
+				st = cachedPathStatus{label: lbl, missing: missing}
+				pathCache[np] = st
+			}
+			badge := "Folder · blocked"
+			if st.label != "" {
+				badge += " · " + st.label
+			}
 			items = append(items, tui.ListItem{
 				ID:    "folder:" + np,
 				Title: homepath.Tilde(np, m.state.homeDir),
-				Badge: "Folder · blocked",
+				Badge: badge,
 				Meta:  blockedEntryMeta{kind: blockedEntryFolder, value: np},
 			})
 		}
@@ -100,6 +129,12 @@ func (m *blockedModel) SyncFromState() {
 		}
 	}
 	m.list.SetItems(items)
+	m.syncHideCursors()
+}
+
+func (m *blockedModel) syncListScroll() {
+	_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
+	m.scroll.syncCursor(bodyBlocks, visH)
 }
 
 func (m *blockedModel) removeSelected() {
@@ -116,9 +151,11 @@ func (m *blockedModel) removeSelected() {
 		return
 	}
 	if meta.kind == blockedEntryLocked {
+		m.warnMsg, m.infoMsg = "", ""
 		m.errMsg = "aide secret vault protection cannot be removed"
 		return
 	}
+	m.state.recordUndo("Removed " + meta.value + " from Always Blocked")
 	if err := m.state.mutateStage(func(draft *config.Config) error {
 		switch meta.kind {
 		case blockedEntryFolder:
@@ -138,12 +175,45 @@ func (m *blockedModel) removeSelected() {
 		m.errMsg = err.Error()
 		return
 	}
-	m.errMsg = ""
-	m.infoMsg = fmt.Sprintf("Removed %q from Always Blocked", meta.value)
+	m.errMsg, m.warnMsg = "", ""
+	m.infoMsg = fmt.Sprintf("Removed %q from Always Blocked (press u to undo)", meta.value)
 	m.SyncFromState()
+	m.syncListScroll()
+}
+
+func (m *blockedModel) performUndo() {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return
+	}
+	desc, err := m.state.popUndo()
+	if err != nil {
+		m.errMsg = err.Error()
+		return
+	}
+	if desc == "" {
+		return
+	}
+	m.errMsg, m.warnMsg = "", ""
+	m.infoMsg = "Undid: " + desc
+	m.SyncFromState()
+	m.syncListScroll()
 }
 
 func (m blockedModel) Update(msg tea.Msg) (blockedModel, tea.Cmd) {
+	if m.composer.Active() {
+		var res ruleComposerResult
+		var cmd tea.Cmd
+		m.composer, res, cmd = m.composer.Update(msg, m.state)
+		if res.Submitted {
+			m.applyComposerResult(res)
+		} else if res.Closed {
+			m.editOrig = nil
+		}
+		m.syncHideCursors()
+		return m, cmd
+	}
+
 	if mm, ok := msg.(tea.MouseMsg); ok {
 		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && !m.list.IsFiltering() {
 			_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
@@ -165,18 +235,20 @@ func (m blockedModel) Update(msg tea.Msg) (blockedModel, tea.Cmd) {
 				if zone.Get(m.zonePrefix + "add-env").InBounds(mm) {
 					return m.openAdd(ruleDomainEnv)
 				}
-				if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.list.FilteredItems()), mm); hit {
+				if zone.Get(m.zonePrefix + "undo").InBounds(mm) {
+					m.performUndo()
+					return m, nil
+				}
+				if idx, hit := clickedListBlockIndex(m.zonePrefix, len(m.list.FilteredItems()), mm); hit {
 					m.list.SetCursor(idx)
-					_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
-					m.scroll.syncCursor(bodyBlocks, visH)
+					m.syncListScroll()
 					return m, nil
 				}
 			}
 		}
 		var cmd tea.Cmd
 		m.list, _, cmd = m.list.Update(mm)
-		_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
-		m.scroll.syncCursor(bodyBlocks, visH)
+		m.syncListScroll()
 		return m, cmd
 	}
 
@@ -185,8 +257,7 @@ func (m blockedModel) Update(msg tea.Msg) (blockedModel, tea.Cmd) {
 		if m.list.IsFiltering() {
 			var cmd tea.Cmd
 			m.list, _, cmd = m.list.Update(msg)
-			_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
-			m.scroll.syncCursor(bodyBlocks, visH)
+			m.syncListScroll()
 			return m, cmd
 		}
 		return m, nil
@@ -203,6 +274,9 @@ func (m blockedModel) Update(msg tea.Msg) (blockedModel, tea.Cmd) {
 		case "d", "backspace", "delete":
 			m.removeSelected()
 			return m, nil
+		case "u":
+			m.performUndo()
+			return m, nil
 		case "pgup", "ctrl+u":
 			_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
 			total, _, _, _ := measureBlocks(bodyBlocks)
@@ -218,8 +292,7 @@ func (m blockedModel) Update(msg tea.Msg) (blockedModel, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.list, _, cmd = m.list.Update(km)
-	_, bodyBlocks, visH := m.layoutParts(m.width, m.height)
-	m.scroll.syncCursor(bodyBlocks, visH)
+	m.syncListScroll()
 	return m, cmd
 }
 
@@ -228,12 +301,21 @@ func (m blockedModel) openAdd(domain ruleDomain) (blockedModel, tea.Cmd) {
 		m.errMsg = m.state.stage.ReadOnlyReason()
 		return m, nil
 	}
-	m.errMsg = ""
-	m.state.requestModal(openRuleModalMsg{
-		target:   ruleTargetGlobalBlocked,
-		domain:   domain,
-		polarity: PolarityBlock,
-	})
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
+	m.editOrig = nil
+	spec := ruleComposerSpec{
+		ZonePrefix: m.zonePrefix + "rc-",
+		Domain:     domain,
+	}
+	if domain == ruleDomainFolder {
+		spec.AllowedFolderPerms = []folderRulePerm{permBlocked}
+		spec.InitialFolderPerm = permBlocked
+	} else {
+		spec.AllowedEnvPolarities = []RulePolarity{PolarityBlock}
+		spec.InitialEnvPolarity = PolarityBlock
+	}
+	m.composer.Open(m.state, spec)
+	m.syncHideCursors()
 	return m, nil
 }
 
@@ -251,29 +333,123 @@ func (m blockedModel) openEditSelected() (blockedModel, tea.Cmd) {
 		return m, nil
 	}
 	if meta.kind == blockedEntryLocked {
+		m.warnMsg, m.infoMsg = "", ""
 		m.errMsg = "aide secret vault protection is built-in and cannot be edited"
 		return m, nil
 	}
-	domain := ruleDomainFolder
-	if meta.kind == blockedEntryEnv {
-		domain = ruleDomainEnv
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
+	cp := meta
+	m.editOrig = &cp
+	spec := ruleComposerSpec{
+		ZonePrefix:  m.zonePrefix + "rc-",
+		IsEdit:      true,
+		ExcludeSelf: meta.value,
 	}
-	m.errMsg = ""
-	m.state.requestModal(openRuleModalMsg{
-		target:      ruleTargetGlobalBlocked,
-		domain:      domain,
-		polarity:    PolarityBlock,
-		isEdit:      true,
-		origBlocked: meta,
-	})
+	if meta.kind == blockedEntryEnv {
+		spec.Domain = ruleDomainEnv
+		spec.AllowedEnvPolarities = []RulePolarity{PolarityBlock}
+		spec.InitialEnvPolarity = PolarityBlock
+		spec.InitialValue = meta.value
+	} else {
+		spec.Domain = ruleDomainFolder
+		spec.AllowedFolderPerms = []folderRulePerm{permBlocked}
+		spec.InitialFolderPerm = permBlocked
+		spec.InitialValue = homepath.Tilde(meta.value, m.state.homeDir)
+	}
+	m.composer.Open(m.state, spec)
+	m.syncHideCursors()
 	return m, nil
 }
 
-const blockedHints = "a:+block folder  v:+block variable  e:edit  d:remove  /:search  PgUp/PgDn:scroll"
+func (m *blockedModel) applyComposerResult(res ruleComposerResult) {
+	val := strings.TrimSpace(res.Value)
+	if val == "" {
+		return
+	}
+	action := fmt.Sprintf("Added %s to Always Blocked", val)
+	if res.IsEdit && m.editOrig != nil {
+		action = fmt.Sprintf("Updated Always Blocked rule %s -> %s", m.editOrig.value, val)
+	}
+	m.state.recordUndo(action)
+
+	orig := m.editOrig
+	if res.Closed {
+		m.editOrig = nil
+	}
+	if err := m.state.mutateStage(func(draft *config.Config) error {
+		if orig != nil {
+			if res.Domain == ruleDomainFolder {
+				next := slices.Clone(draft.NeverAllow)
+				replaced := false
+				for i, s := range next {
+					if s == orig.value {
+						next[i] = val
+						replaced = true
+						break
+					}
+				}
+				if !replaced && !slices.Contains(next, val) {
+					next = append(next, val)
+				}
+				draft.NeverAllow = dedupKeepOrder(next)
+			} else {
+				next := slices.Clone(draft.NeverAllowEnv)
+				replaced := false
+				for i, s := range next {
+					if s == orig.value {
+						next[i] = val
+						replaced = true
+						break
+					}
+				}
+				if !replaced && !slices.Contains(next, val) {
+					next = append(next, val)
+				}
+				draft.NeverAllowEnv = dedupKeepOrder(next)
+			}
+			return nil
+		}
+		if res.Domain == ruleDomainFolder {
+			if !slices.Contains(draft.NeverAllow, val) {
+				draft.NeverAllow = append(slices.Clone(draft.NeverAllow), val)
+			}
+		} else {
+			if !slices.Contains(draft.NeverAllowEnv, val) {
+				draft.NeverAllowEnv = append(slices.Clone(draft.NeverAllowEnv), val)
+			}
+		}
+		return nil
+	}); err != nil {
+		m.errMsg = err.Error()
+		return
+	}
+
+	m.errMsg, m.warnMsg = "", ""
+	switch {
+	case res.IsEdit:
+		m.infoMsg = fmt.Sprintf("Updated Always Blocked -> %s", val)
+	case res.Domain == ruleDomainFolder && res.MissingOnDisk:
+		m.infoMsg = fmt.Sprintf("Blocked %s across all profiles (! not found)", val)
+	case res.Domain == ruleDomainFolder:
+		m.infoMsg = fmt.Sprintf("Blocked %s across all profiles (✓ exists)", val)
+	default:
+		m.infoMsg = fmt.Sprintf("Blocked env var %s across all profiles", val)
+	}
+	m.SyncFromState()
+	if res.Domain == ruleDomainFolder {
+		_ = m.list.SelectByID("folder:" + val)
+	} else {
+		_ = m.list.SelectByID("env:" + val)
+	}
+	m.syncListScroll()
+}
+
+const blockedHints = "a:+block folder  v:+block variable  e:edit  d:remove  u:undo  /:search  PgUp/PgDn:scroll"
 
 func (m blockedModel) layoutParts(width, height int) (top []bodyBlock, body []bodyBlock, visH int) {
 	maxW := max(width, 16)
 	maxH := max(height, 4)
+	m.syncHideCursors()
 
 	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Always Blocked › All Profiles", maxW)})
 	for _, sl := range wrapPathOrText("Folders and environment variables that AI agents can never access on any profile.", maxW, maxW) {
@@ -290,19 +466,31 @@ func (m blockedModel) layoutParts(width, height int) (top []bodyBlock, body []bo
 		bFolder = zone.Mark(m.zonePrefix+"add-folder", bFolder)
 		bEnv = zone.Mark(m.zonePrefix+"add-env", bEnv)
 	}
-	for _, bl := range wrapButtons([]string{bFolder, bEnv}, "  ", maxW) {
+	btns := []string{bFolder, bEnv}
+	if ub := renderUndoButton(m.theme, m.zonePrefix, m.state.undoDescription()); ub != "" {
+		btns = append(btns, ub)
+	}
+	for _, bl := range wrapButtons(btns, "  ", maxW) {
 		top = append(top, bodyBlock{lines: []string{bl}})
 	}
 
-	if m.errMsg != "" {
-		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
-		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
-	} else if m.infoMsg != "" {
-		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
-		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
-	}
+	top = append(top, renderStatusBannerBlocks(m.theme, m.errMsg, m.warnMsg, m.infoMsg, maxW)...)
 	if maxH >= 26 {
 		top = append(top, bodyBlock{lines: []string{""}})
+	}
+
+	footerH := len(renderKeyHintsWrapped(m.theme, blockedHints, maxW))
+	topH := 0
+	for _, tb := range top {
+		topH += len(tb.lines)
+	}
+	if m.composer.Active() {
+		maxSuggest := composerMaxSuggestRows(m.composer, m.theme, maxW, maxH, topH, footerH, 4)
+		compBlocks := m.composer.RenderBlocks(m.theme, maxW, maxSuggest)
+		top = append(top, compBlocks...)
+		for _, cb := range compBlocks {
+			topH += len(cb.lines)
+		}
 	}
 
 	userCnt := 0
@@ -316,11 +504,6 @@ func (m blockedModel) layoutParts(width, height int) (top []bodyBlock, body []bo
 	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, subTitle, maxW)})
 	body = append(body, renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, maxW, false)...)
 
-	topH := 0
-	for _, tb := range top {
-		topH += len(tb.lines)
-	}
-	footerH := len(renderKeyHintsWrapped(m.theme, blockedHints, maxW))
 	visH = max(maxH-topH-footerH, 3)
 	return top, body, visH
 }
@@ -328,15 +511,16 @@ func (m blockedModel) layoutParts(width, height int) (top []bodyBlock, body []bo
 func (m blockedModel) View(width, height int) string {
 	maxW := max(width, 16)
 	maxH := max(height, 4)
+	m.syncHideCursors()
 	top, body, _ := m.layoutParts(maxW, maxH)
 	return renderScrollableFrame(top, body, blockedHints, m.scroll, maxW, maxH, m.theme)
 }
 
 // presetsModel drives the Isolation Presets route (`shared/presets`).
 type presetsModel struct {
-	state       *dashboardState
-	theme       tui.Theme
-	list        tui.FilterList
+	state          *dashboardState
+	theme          tui.Theme
+	list           tui.FilterList
 	listScroll     scrollState
 	rightScroll    scrollState
 	panel          policyPanel
@@ -344,6 +528,7 @@ type presetsModel struct {
 	hideAllCursors bool
 	selected       string
 	errMsg         string
+	warnMsg        string
 	infoMsg        string
 	zonePrefix     string
 	width          int
@@ -405,6 +590,7 @@ func (m presetsModel) SelectorFocused() bool {
 
 func (m *presetsModel) HandleEsc() bool {
 	if m.panel.HandleEsc() {
+		m.syncHideCursors()
 		return true
 	}
 	if m.list.IsFiltering() || m.list.FilterValue() != "" {
@@ -434,6 +620,10 @@ func sandboxPresetUsers(cfg *config.Config, presetName string) []string {
 }
 
 func (m *presetsModel) SelectPreset(name string) {
+	if name != m.selected {
+		m.panel.composer.Close()
+		m.panel.editOrig = nil
+	}
 	m.selected = name
 	for i, it := range m.list.Items() {
 		if it.ID == name {
@@ -445,10 +635,13 @@ func (m *presetsModel) SelectPreset(name string) {
 }
 
 func (m *presetsModel) SyncFromState() {
+	prevSelected := m.selected
 	cfg := m.state.draftConfig()
 	if cfg == nil {
 		m.selected = ""
 		m.list.SetItems(nil)
+		m.panel.composer.Close()
+		m.panel.editOrig = nil
 		m.panel.sync(nil, nil, true, nil)
 		return
 	}
@@ -475,6 +668,10 @@ func (m *presetsModel) SyncFromState() {
 			m.selected = ""
 			m.focusRight = false
 		}
+	}
+	if m.selected != prevSelected {
+		m.panel.composer.Close()
+		m.panel.editOrig = nil
 	}
 	for i, it := range m.list.Items() {
 		if it.ID == m.selected {
@@ -539,10 +736,12 @@ func (m *presetsModel) deleteSelectedPreset() {
 		return
 	}
 	if users := sandboxPresetUsers(cfg, m.selected); len(users) > 0 {
+		m.warnMsg, m.infoMsg = "", ""
 		m.errMsg = fmt.Sprintf("cannot delete preset %q: used by %s", m.selected, strings.Join(users, ", "))
 		return
 	}
 	target := m.selected
+	m.state.recordUndo("Deleted isolation preset " + target)
 	if err := m.state.mutateStage(func(draft *config.Config) error {
 		delete(draft.Sandboxes, target)
 		if len(draft.Sandboxes) == 0 {
@@ -555,8 +754,8 @@ func (m *presetsModel) deleteSelectedPreset() {
 	}
 	m.selected = ""
 	m.focusRight = false
-	m.errMsg = ""
-	m.infoMsg = fmt.Sprintf("Deleted isolation preset %q", target)
+	m.errMsg, m.warnMsg = "", ""
+	m.infoMsg = fmt.Sprintf("Deleted isolation preset %q (press u to undo)", target)
 	m.SyncFromState()
 }
 
@@ -564,6 +763,11 @@ func (m *presetsModel) toggleCleanEnvPosture() {
 	if m.selected == "" {
 		return
 	}
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return
+	}
+	m.state.recordUndo("Toggled clean environment posture on " + m.selected)
 	if err := m.mutatePreset(m.selected, func(sp *config.SandboxPolicy) error {
 		strict := sp.CleanEnv != nil && *sp.CleanEnv
 		if strict {
@@ -577,7 +781,7 @@ func (m *presetsModel) toggleCleanEnvPosture() {
 		m.errMsg = err.Error()
 		return
 	}
-	m.errMsg = ""
+	m.errMsg, m.warnMsg = "", ""
 	m.SyncFromState()
 }
 
@@ -585,35 +789,22 @@ func (m *presetsModel) removeSelectedRule() {
 	if m.selected == "" {
 		return
 	}
-	var fl tui.FilterList
-	switch m.panel.tab {
-	case AccessFolders:
-		fl = m.panel.folderList
-	case AccessEnv:
-		fl = m.panel.envList
-	case AccessProtections, accessTabCount:
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
+	info, errStr := m.panel.removeSelected("preset:"+m.selected, func(fn func(*config.SandboxPolicy) error) error {
+		return m.mutatePreset(m.selected, fn)
+	})
+	if errStr != "" {
+		m.errMsg = errStr
 		return
 	}
-	it, ok := fl.SelectedItem()
-	if !ok {
-		return
+	if info != "" {
+		m.infoMsg = fmt.Sprintf("%s from %s (press u to undo)", info, m.selected)
+		m.SyncFromState()
+		m.syncPresetRightScroll()
 	}
-	meta, ok := it.Meta.(ruleListMeta)
-	if !ok {
-		return
-	}
-	if err := m.mutatePreset(m.selected, func(sp *config.SandboxPolicy) error {
-		return removeRuleFromPolicy(sp, meta)
-	}); err != nil {
-		m.errMsg = err.Error()
-		return
-	}
-	m.errMsg = ""
-	m.infoMsg = fmt.Sprintf("Removed rule %q from %s", meta.value, m.selected)
-	m.SyncFromState()
 }
 
-func (m presetsModel) openRuleModal(polarity RulePolarity) (presetsModel, tea.Cmd) {
+func (m presetsModel) openAddComposer(polarity RulePolarity, writable bool) (presetsModel, tea.Cmd) {
 	if m.state.isReadOnly() {
 		m.errMsg = m.state.stage.ReadOnlyReason()
 		return m, nil
@@ -622,22 +813,17 @@ func (m presetsModel) openRuleModal(polarity RulePolarity) (presetsModel, tea.Cm
 		m.errMsg = "create or select an isolation preset first"
 		return m, nil
 	}
-	domain := ruleDomainFolder
-	if m.panel.tab == AccessEnv {
-		domain = ruleDomainEnv
+	if m.panel.tab == AccessProtections {
+		m.panel.tab = AccessFolders
 	}
-	presetName := m.selected
-	m.errMsg = ""
-	m.state.requestModal(openRuleModalMsg{
-		target:     ruleTargetPreset,
-		presetName: presetName,
-		domain:     domain,
-		polarity:   polarity,
-	})
+	m.focusRight = true
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
+	m.panel.openAddComposer(polarity, writable)
+	m.syncHideCursors()
 	return m, nil
 }
 
-func (m presetsModel) editSelectedRule() (presetsModel, tea.Cmd) {
+func (m presetsModel) openEditComposer() (presetsModel, tea.Cmd) {
 	if m.state.isReadOnly() {
 		m.errMsg = m.state.stage.ReadOnlyReason()
 		return m, nil
@@ -645,84 +831,95 @@ func (m presetsModel) editSelectedRule() (presetsModel, tea.Cmd) {
 	if m.selected == "" {
 		return m, nil
 	}
-	var fl tui.FilterList
-	domain := ruleDomainFolder
-	switch m.panel.tab {
-	case AccessFolders:
-		fl = m.panel.folderList
-	case AccessEnv:
-		fl = m.panel.envList
-		domain = ruleDomainEnv
-	case AccessProtections, accessTabCount:
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
+	if errStr := m.panel.openEditComposer(); errStr != "" {
+		m.errMsg = errStr
 		return m, nil
 	}
-	it, ok := fl.SelectedItem()
-	if !ok {
-		return m, nil
-	}
-	meta, ok := it.Meta.(ruleListMeta)
-	if !ok {
-		return m, nil
-	}
-	if meta.kind == ruleItemLockedFolder || meta.kind == ruleItemLockedEnv {
-		m.errMsg = "blocked across all profiles — edit in All Profiles > Always Blocked"
-		return m, nil
-	}
-	pol := PolarityAllow
-	if meta.kind == ruleItemDenied || meta.kind == ruleItemDeniedExtra || meta.kind == ruleItemEnvDeny {
-		pol = PolarityBlock
-	}
-	m.errMsg = ""
-	m.state.requestModal(openRuleModalMsg{
-		target:     ruleTargetPreset,
-		presetName: m.selected,
-		domain:     domain,
-		polarity:   pol,
-		isEdit:     true,
-		origMeta:   meta,
-	})
+	m.focusRight = true
+	m.syncHideCursors()
 	return m, nil
+}
+
+func (m *presetsModel) applyComposerResult(res ruleComposerResult) {
+	if m.selected == "" {
+		return
+	}
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
+	info, warn, errStr, pol, write := m.panel.applyComposerResult(res, "preset:"+m.selected, func(fn func(*config.SandboxPolicy) error) error {
+		return m.mutatePreset(m.selected, fn)
+	})
+	if errStr != "" {
+		m.errMsg = errStr
+		return
+	}
+	m.warnMsg = warn
+	m.infoMsg = info
+	m.SyncFromState()
+	m.panel.selectRuleByValue(res.Domain, pol, write, strings.TrimSpace(res.Value))
+	m.syncPresetRightScroll()
 }
 
 func (m *presetsModel) toggleSelectedFolderPerm() {
+	if m.selected == "" {
+		return
+	}
+	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
+	newLabel, val, nowWrite, errStr := m.panel.toggleSelectedFolder(func(fn func(*config.SandboxPolicy) error) error {
+		return m.mutatePreset(m.selected, fn)
+	})
+	if errStr != "" {
+		m.errMsg = errStr
+		return
+	}
+	if newLabel != "" {
+		m.infoMsg = fmt.Sprintf("Updated %q -> %s", homepath.Tilde(val, m.state.homeDir), newLabel)
+		m.SyncFromState()
+		m.panel.selectRuleByValue(ruleDomainFolder, PolarityAllow, nowWrite, val)
+		m.syncPresetRightScroll()
+	}
+}
+
+func (m *presetsModel) performUndo() {
 	if m.state.isReadOnly() {
 		m.errMsg = m.state.stage.ReadOnlyReason()
 		return
 	}
-	if m.selected == "" {
-		return
-	}
-	it, ok := m.panel.folderList.SelectedItem()
-	if !ok {
-		return
-	}
-	meta, ok := it.Meta.(ruleListMeta)
-	if !ok {
-		return
-	}
-	var newLabel string
-	if err := m.mutatePreset(m.selected, func(sp *config.SandboxPolicy) error {
-		var err error
-		newLabel, err = toggleFolderRulePermission(sp, meta)
-		return err
-	}); err != nil {
+	desc, err := m.state.popUndo()
+	if err != nil {
 		m.errMsg = err.Error()
 		return
 	}
-	if newLabel != "" {
-		m.errMsg = ""
-		m.infoMsg = fmt.Sprintf("Updated %q -> %s", homepath.Tilde(meta.value, m.state.homeDir), newLabel)
-		m.SyncFromState()
+	if desc == "" {
+		return
 	}
+	m.errMsg, m.warnMsg = "", ""
+	m.infoMsg = "Undid: " + desc
+	m.SyncFromState()
+	m.syncPresetLeftScroll()
+	m.syncPresetRightScroll()
 }
 
 func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
+	if m.focusRight && m.panel.composer.Active() {
+		var res ruleComposerResult
+		var cmd tea.Cmd
+		m.panel.composer, res, cmd = m.panel.composer.Update(msg, m.state)
+		if res.Submitted {
+			m.applyComposerResult(res)
+		} else if res.Closed {
+			m.panel.editOrig = nil
+		}
+		m.syncHideCursors()
+		return m, cmd
+	}
+
 	if m.focusRight && m.panel.tab == AccessProtections && m.panel.protSheet.IsEditing() {
 		prevRev := m.state.stageRevision()
 		var cmd tea.Cmd
 		m.panel.protSheet, cmd = m.panel.protSheet.Update(msg)
 		if m.panel.protSheet.ErrMsg() == "" && m.state.stageRevision() != prevRev {
-			m.errMsg = ""
+			m.errMsg, m.warnMsg = "", ""
 			m.SyncFromState()
 		}
 		return m, cmd
@@ -762,12 +959,16 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 					return m, nil
 				}
 				if zone.Get(m.zonePrefix + "allow-rule").InBounds(mm) {
-					return m.openRuleModal(PolarityAllow)
+					return m.openAddComposer(PolarityAllow, false)
 				}
 				if zone.Get(m.zonePrefix + "block-rule").InBounds(mm) {
-					return m.openRuleModal(PolarityBlock)
+					return m.openAddComposer(PolarityBlock, false)
 				}
-				if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.list.FilteredItems()), mm); hit {
+				if zone.Get(m.zonePrefix + "undo").InBounds(mm) {
+					m.performUndo()
+					return m, nil
+				}
+				if idx, hit := clickedListBlockIndex(m.zonePrefix, len(m.list.FilteredItems()), mm); hit {
 					m.focusRight = false
 					m.syncHideCursors()
 					m.list.SetCursor(idx)
@@ -776,7 +977,7 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 				}
 				switch m.panel.tab {
 				case AccessFolders:
-					if idx, hit := clickedListBlockIndex(m.panel.zonePrefix+"item-", len(m.panel.folderList.FilteredItems()), mm); hit {
+					if idx, hit := clickedListBlockIndex(m.panel.zonePrefix, len(m.panel.folderList.FilteredItems()), mm); hit {
 						m.focusRight = true
 						m.syncHideCursors()
 						m.panel.folderList.SetCursor(idx)
@@ -784,7 +985,7 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 						return m, nil
 					}
 				case AccessEnv:
-					if idx, hit := clickedListBlockIndex(m.panel.zonePrefix+"item-", len(m.panel.envList.FilteredItems()), mm); hit {
+					if idx, hit := clickedListBlockIndex(m.panel.zonePrefix, len(m.panel.envList.FilteredItems()), mm); hit {
 						m.focusRight = true
 						m.syncHideCursors()
 						m.panel.envList.SetCursor(idx)
@@ -881,6 +1082,9 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 			case "D":
 				m.deleteSelectedPreset()
 				return m, nil
+			case "u":
+				m.performUndo()
+				return m, nil
 			case "[":
 				m.panel.tab = (m.panel.tab - 1 + accessTabCount) % accessTabCount
 				m.rightScroll.reset()
@@ -917,6 +1121,9 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 		case "C":
 			m.toggleCleanEnvPosture()
 			return m, nil
+		case "u":
+			m.performUndo()
+			return m, nil
 		case " ", "space":
 			if m.panel.tab == AccessFolders {
 				m.toggleSelectedFolderPerm()
@@ -924,15 +1131,19 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 			}
 		case "e", "enter":
 			if m.panel.tab != AccessProtections {
-				return m.editSelectedRule()
+				return m.openEditComposer()
 			}
 		case "a":
 			if m.panel.tab != AccessProtections {
-				return m.openRuleModal(PolarityAllow)
+				return m.openAddComposer(PolarityAllow, false)
+			}
+		case "A":
+			if m.panel.tab == AccessFolders {
+				return m.openAddComposer(PolarityAllow, true)
 			}
 		case "x":
 			if m.panel.tab != AccessProtections {
-				return m.openRuleModal(PolarityBlock)
+				return m.openAddComposer(PolarityBlock, false)
 			}
 		case "d", "backspace", "delete":
 			if m.panel.tab != AccessProtections {
@@ -974,7 +1185,7 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 		var cmd tea.Cmd
 		m.panel.protSheet, cmd = m.panel.protSheet.Update(km)
 		if m.panel.protSheet.ErrMsg() == "" && m.state.stageRevision() != prevRev {
-			m.errMsg = ""
+			m.errMsg, m.warnMsg = "", ""
 			m.SyncFromState()
 		}
 		return m, cmd
@@ -984,9 +1195,9 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 }
 
 const (
-	presetsLeftHints        = "Enter/l:edit rules  e/r:rename  n:+new preset  D:delete  /:search"
-	presetsRightHints       = "a:+allow  x:+block  e:edit  Space:RO/RW  d:remove  C:clean-env  [/]:sub-tab  h/Esc:presets list"
-	presetsProtectionsHints = "Space:toggle  ←/→:cycle  e/Enter:edit  [/]:sub-tab  h/Esc:presets list"
+	presetsLeftHints        = "Enter/l:edit rules  e/r:rename  n:+new preset  D:delete  u:undo  /:search"
+	presetsRightHints       = "a:+allow  A:+write  x:+block  e:edit  Space:RO/RW  d:remove  u:undo  C:clean-env  [/]:sub-tab  h/Esc:presets list"
+	presetsProtectionsHints = "Space:toggle  ←/→:cycle  e/Enter:edit  u:undo  [/]:sub-tab  h/Esc:presets list"
 )
 
 func (m presetsModel) footerHints() string {
@@ -1063,13 +1274,7 @@ func (m presetsModel) View(width, height int) string {
 		top = append(top, bodyBlock{lines: []string{tui.Truncate(newBtn, maxW)}, zoneID: m.zonePrefix + "new"})
 	}
 
-	if m.errMsg != "" {
-		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
-		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
-	} else if m.infoMsg != "" {
-		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
-		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
-	}
+	top = append(top, renderStatusBannerBlocks(m.theme, m.errMsg, m.warnMsg, m.infoMsg, maxW)...)
 	if maxH >= 26 {
 		top = append(top, bodyBlock{lines: []string{""}})
 	}
@@ -1133,6 +1338,7 @@ func (m presetsModel) View(width, height int) string {
 			Active:       int(m.panel.tab),
 			Hints:        []string{"([/])"},
 		}, rw))
+		var btns []string
 		if m.panel.tab != AccessProtections {
 			var allowTxt, blockTxt string
 			if m.panel.tab == AccessFolders {
@@ -1151,7 +1357,13 @@ func (m presetsModel) View(width, height int) string {
 				b1 = zone.Mark(m.zonePrefix+"allow-rule", b1)
 				b2 = zone.Mark(m.zonePrefix+"block-rule", b2)
 			}
-			rLines = append(rLines, wrapButtons([]string{b1, b2}, " ", rw)...)
+			btns = append(btns, b1, b2)
+		}
+		if ub := renderUndoButton(m.theme, m.zonePrefix, m.state.undoDescription()); ub != "" {
+			btns = append(btns, ub)
+		}
+		if len(btns) > 0 {
+			rLines = append(rLines, wrapButtons(btns, " ", rw)...)
 		}
 		return rLines, true
 	}
@@ -1176,8 +1388,8 @@ func (m presetsModel) View(width, height int) string {
 			lines = append(lines, rHdr[:bodyBudget]...)
 			return lines
 		}
-		listH := max(bodyBudget-len(rHdr), 2)
 		if m.panel.tab == AccessProtections {
+			listH := max(bodyBudget-len(rHdr), 2)
 			sheetLines := strings.Split(m.panel.protSheet.View(rw, listH), "\n")
 			lines := make([]string, 0, len(rSubHdr)+len(rHdr)+len(sheetLines))
 			lines = append(lines, rSubHdr...)
@@ -1188,6 +1400,14 @@ func (m presetsModel) View(width, height int) string {
 			}
 			return lines
 		}
+		var compLines []string
+		if m.focusRight && m.panel.composer.Active() {
+			maxSuggest := composerMaxSuggestRows(m.panel.composer, m.theme, rw, paneH, len(rSubHdr)+len(rHdr), 0, 3)
+			for _, cb := range m.panel.composer.RenderBlocks(m.theme, rw, maxSuggest) {
+				compLines = append(compLines, markVisibleBlock(cb.zoneID, cb.lines)...)
+			}
+		}
+		listH := max(bodyBudget-len(rHdr)-len(compLines), 2)
 		blocks := m.renderRightListBlocks(rw)
 		total, selStart, selEnd, hasSel := measureBlocks(blocks)
 		off := min(max(m.rightScroll.offset, 0), max(total-listH, 0))
@@ -1196,7 +1416,7 @@ func (m presetsModel) View(width, height int) string {
 		}
 		rBadge := formatScrollBadge(m.theme, off, listH, total)
 		rSubHdr = tui.RenderSubheadingWithRight(m.theme, rightTitle, rBadge, rw)
-		listH = max(paneH-len(rSubHdr)-len(rHdr), 2)
+		listH = max(paneH-len(rSubHdr)-len(rHdr)-len(compLines), 2)
 		off = min(max(m.rightScroll.offset, 0), max(total-listH, 0))
 		if !m.rightScroll.manualScroll && hasSel {
 			off = ensureRangeOffsetBlocks(blocks, off, selStart, selEnd, total, listH)
@@ -1205,6 +1425,7 @@ func (m presetsModel) View(width, height int) string {
 		lines := make([]string, 0, paneH)
 		lines = append(lines, rSubHdr...)
 		lines = append(lines, rHdr...)
+		lines = append(lines, compLines...)
 		lines = append(lines, sliceAndMarkBlocks(blocks, off, listH)...)
 		if len(lines) > paneH {
 			lines = lines[:paneH]
@@ -1319,6 +1540,14 @@ func (m presetsModel) View(width, height int) string {
 				out = out[:maxH]
 			}
 			return strings.Join(out, "\n")
+		}
+		if m.panel.composer.Active() {
+			combinedTopH := 0
+			for _, tb := range top {
+				combinedTopH += len(tb.lines)
+			}
+			maxSuggest := composerMaxSuggestRows(m.panel.composer, m.theme, maxW, maxH, combinedTopH, len(footerLines), 4)
+			top = append(top, m.panel.composer.RenderBlocks(m.theme, maxW, maxSuggest)...)
 		}
 		body = append(body, m.renderRightListBlocks(maxW)...)
 		return renderScrollableFrame(top, body, rawHints, m.rightScroll, maxW, maxH, m.theme)

@@ -48,6 +48,11 @@ func assertPopupCleanAtSize(t *testing.T, label, raw string, cols, rows int, noC
 
 func TestUXOverhaul_AllPopupsZeroEllipsisAndScrollAtThreeWidths(t *testing.T) {
 	home, configDir, deps := setupHeavyLayoutTestConfig(t)
+	for _, sub := range []string{"alpha-dir", "beta-dir", "gamma-dir", "delta-dir"} {
+		if err := os.MkdirAll(filepath.Join(home, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Add a static-key provider so Set API Key ('k') opens modalTokenInput cleanly.
 	profPath := filepath.Join(configDir, "profiles", "default.yaml")
 	rawProf, err := os.ReadFile(profPath)
@@ -129,7 +134,7 @@ func TestUXOverhaul_AllPopupsZeroEllipsisAndScrollAtThreeWidths(t *testing.T) {
 				t.Fatalf("%s set-api-key missing title:\n%s", tag, pTok)
 			}
 
-			// 3. Allow Folder ('a') — verify Ctrl+T switches Read-Only <-> Read & Write and single Esc closes when untouched.
+			// 3. Access & Isolation inline folder composer ('a'): Ctrl+T switches Read-Only <-> Read & Write, active directory suggestions stay clean & bounded across 3 widths, single Esc closes when untouched.
 			var mAcc tea.Model = dashboard.NewModel(dashboard.Config{
 				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
 				InitialRoute: dashboard.RouteProfileAccess, Output: io.Discard, Deps: deps,
@@ -137,17 +142,53 @@ func TestUXOverhaul_AllPopupsZeroEllipsisAndScrollAtThreeWidths(t *testing.T) {
 			mAcc = runModelCmd(t, mAcc, mAcc.Init())
 			mAcc = pressKey(t, mAcc, tea.KeyPressMsg{Code: 'a', Text: "a"})
 			pAllow := assertPopupCleanAtSize(t, tag+"-allow-folder", mAcc.View().Content, sz[0], sz[1], noColor)
-			if !strings.Contains(pAllow, "[Read-Only]") {
-				t.Fatalf("%s allow-folder missing [Read-Only]:\n%s", tag, pAllow)
+			if !strings.Contains(pAllow, "+ Add Folder") || !strings.Contains(pAllow, "[Read-Only]") {
+				t.Fatalf("%s allow-folder composer missing + Add Folder or [Read-Only]:\n%s", tag, pAllow)
 			}
 			mAcc = pressKey(t, mAcc, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
 			if !strings.Contains(stripDashboardANSI(mAcc.View().Content), "[Read & Write]") {
 				t.Fatalf("%s Ctrl+T did not toggle to [Read & Write]:\n%s", tag, stripDashboardANSI(mAcc.View().Content))
 			}
-			mAcc = pressKey(t, mAcc, tea.KeyPressMsg{Code: tea.KeyEsc})
-			if strings.Contains(stripDashboardANSI(mAcc.View().Content), "Allow Folder ›") {
-				t.Fatalf("%s untouched Allow Folder popup should close on first Esc:\n%s", tag, stripDashboardANSI(mAcc.View().Content))
+			mAccSuggest := typeAndPump(t, mAcc, "~/")
+			pAccSuggest := assertPopupCleanAtSize(t, tag+"-access-composer-suggest", mAccSuggest.View().Content, sz[0], sz[1], noColor)
+			if !strings.Contains(pAccSuggest, "alpha-dir") || !strings.Contains(pAccSuggest, "▎ Folder Rules") {
+				t.Fatalf("%s access composer with suggestions should show alpha-dir and keep Folder Rules list visible:\n%s", tag, pAccSuggest)
 			}
+			assertVisualInvariantsForView(t, tag+"-access-composer-inv", mustDashboardModel(t, mAccSuggest), sz[0], sz[1], noColor)
+
+			mAcc = pressKey(t, mAcc, tea.KeyPressMsg{Code: tea.KeyEsc})
+			if strings.Contains(stripDashboardANSI(mAcc.View().Content), "+ Add Folder") {
+				t.Fatalf("%s untouched inline folder composer should close on first Esc:\n%s", tag, stripDashboardANSI(mAcc.View().Content))
+			}
+
+			// 3b. Always Blocked inline folder composer ('a') with active directory suggestions across 3 widths (Color + NO_COLOR).
+			var mBlk tea.Model = dashboard.NewModel(dashboard.Config{
+				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+				InitialRoute: dashboard.RouteSharedBlocked, Output: io.Discard, Deps: deps,
+			})
+			mBlk = runModelCmd(t, mBlk, mBlk.Init())
+			mBlk = pressKey(t, mBlk, tea.KeyPressMsg{Code: 'a', Text: "a"})
+			mBlk = typeAndPump(t, mBlk, "~/")
+			pBlkSuggest := assertPopupCleanAtSize(t, tag+"-blocked-composer-suggest", mBlk.View().Content, sz[0], sz[1], noColor)
+			if !strings.Contains(pBlkSuggest, "+ Block Folder") || !strings.Contains(pBlkSuggest, "alpha-dir") || !strings.Contains(pBlkSuggest, "▎ Global Always-Blocked Rules") {
+				t.Fatalf("%s blocked composer with suggestions missing expected parts:\n%s", tag, pBlkSuggest)
+			}
+			assertVisualInvariantsForView(t, tag+"-blocked-composer-inv", mustDashboardModel(t, mBlk), sz[0], sz[1], noColor)
+
+			// 3c. Isolation Presets right-pane inline folder composer ('Enter' -> 'a' + "~/") across 3 widths (both narrow stacked and wide split-pane).
+			var mPrs tea.Model = dashboard.NewModel(dashboard.Config{
+				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+				InitialRoute: dashboard.RouteSharedPresets, Output: io.Discard, Deps: deps,
+			})
+			mPrs = runModelCmd(t, mPrs, mPrs.Init())
+			mPrs = pressKey(t, mPrs, tea.KeyPressMsg{Code: tea.KeyEnter}) // focus right pane
+			mPrs = pressKey(t, mPrs, tea.KeyPressMsg{Code: 'a', Text: "a"})
+			mPrs = typeAndPump(t, mPrs, "~/")
+			pPrsSuggest := assertPopupCleanAtSize(t, tag+"-presets-composer-suggest", mPrs.View().Content, sz[0], sz[1], noColor)
+			if !strings.Contains(pPrsSuggest, "+ Add Folder") || !strings.Contains(pPrsSuggest, "alpha-dir") {
+				t.Fatalf("%s presets composer with suggestions missing expected parts:\n%s", tag, pPrsSuggest)
+			}
+			assertVisualInvariantsForView(t, tag+"-presets-composer-inv", mustDashboardModel(t, mPrs), sz[0], sz[1], noColor)
 
 			// 4. Switch Profile ('p') -> Create New Profile ('n') -> cycle Agent via Right arrow.
 			mProf := pressKey(t, mAcc, tea.KeyPressMsg{Code: 'p', Text: "p"})
@@ -378,5 +419,50 @@ func TestUXOverhaul_SingleGlobalCursorAndInPlaceSheetEditor(t *testing.T) {
 	if editLine < 0 || muxHeaderLine < 0 || editLine >= muxHeaderLine {
 		t.Fatalf("expected inline editor for Prefix Shortcut (%d) rendered in-place above Terminal Multiplexer Integrations (%d):\n%s",
 			editLine, muxHeaderLine, strings.Join(canvasLines, "\n"))
+	}
+}
+
+func TestUXOverhaul_CommandPaletteRuleActionsOpenInlineComposer(t *testing.T) {
+	t.Parallel()
+
+	home, configDir, deps := setupHeavyLayoutTestConfig(t)
+	cases := []struct {
+		query     string
+		wantRoute dashboard.Route
+		wantSub   []string
+	}{
+		{"Allow Folder (path suggestions)", dashboard.RouteProfileAccess, []string{"+ Add Folder", "[Read-Only]"}},
+		{"Block Folder on Active Profile", dashboard.RouteProfileAccess, []string{"+ Add Folder", "[Blocked]"}},
+		{"Allow Environment Variable (key-only suggestions)", dashboard.RouteProfileAccess, []string{"+ Add Variable", "[Allow]"}},
+		{"Block Environment Variable on Active Profile", dashboard.RouteProfileAccess, []string{"+ Add Variable", "[Block]"}},
+		{"Block Folder Globally (All Profiles)", dashboard.RouteSharedBlocked, []string{"+ Block Folder", "Always Blocked › All Profiles"}},
+	}
+
+	for _, tc := range cases {
+		var cur tea.Model = dashboard.NewModel(dashboard.Config{
+			ConfigDir:    configDir,
+			CWD:          home,
+			HomeDir:      home,
+			Cols:         120,
+			Rows:         34,
+			InitialRoute: dashboard.RouteProfileOverview,
+			Output:       io.Discard,
+			Deps:         deps,
+		})
+		cur = runModelCmd(t, cur, cur.Init())
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: ':', Text: ":"})
+		cur = typeAndPump(t, cur, tc.query)
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+		dm := mustDashboardModel(t, cur)
+		if dm.ActiveRoute() != tc.wantRoute || dm.ActiveFocus() != dashboard.FocusCanvas {
+			t.Fatalf("%q: route=%s focus=%v, want %s FocusCanvas", tc.query, dm.ActiveRoute(), dm.ActiveFocus(), tc.wantRoute)
+		}
+		plain := stripDashboardANSI(cur.View().Content)
+		for _, w := range tc.wantSub {
+			if !strings.Contains(plain, w) {
+				t.Fatalf("%q: expected %q in inline composer view:\n%s", tc.query, w, plain)
+			}
+		}
 	}
 }

@@ -270,8 +270,6 @@ type Model struct {
 	defaultChoices      []string
 	defaultChoiceCursor int
 	newProfileAgentIdx  int
-	ruleReq             openRuleModalMsg
-	ruleWrite           bool
 	ruleInput           tui.DirInput
 	kvInput             tui.KeyValueInput
 	matchIsGit          bool
@@ -833,9 +831,6 @@ func (m *Model) handleModalOpenMsg(msg tea.Msg) bool {
 	case openTokenModalMsg:
 		m.openTokenModal(req.gwName)
 		return true
-	case openRuleModalMsg:
-		m.openRuleModal(req)
-		return true
 	case openNewPresetModalMsg:
 		m.openNewPresetModal(req)
 		return true
@@ -850,9 +845,9 @@ func (m *Model) clearTransientBanners() {
 	m.tools.infoMsg, m.tools.errMsg = "", ""
 	m.tools.editor.infoMsg, m.tools.editor.warnMsg, m.tools.editor.errMsg = "", "", ""
 	m.providers.infoMsg, m.providers.errMsg = "", ""
-	m.access.infoMsg, m.access.errMsg = "", ""
-	m.blocked.infoMsg, m.blocked.errMsg = "", ""
-	m.presets.infoMsg, m.presets.errMsg = "", ""
+	m.access.infoMsg, m.access.warnMsg, m.access.errMsg = "", "", ""
+	m.blocked.infoMsg, m.blocked.warnMsg, m.blocked.errMsg = "", "", ""
+	m.presets.infoMsg, m.presets.warnMsg, m.presets.errMsg = "", "", ""
 	m.health.infoMsg, m.health.errMsg = "", ""
 }
 
@@ -1794,6 +1789,7 @@ func (m Model) renderActiveCanvas(contentW, contentH int) string {
 		m.providers.list.HideCursor = true
 		m.providers.sheet.HideCursor = true
 		m.access.hideAllCursors = true
+		m.blocked.hideAllCursors = true
 		m.blocked.list.HideCursor = true
 		m.presets.hideAllCursors = true
 		m.presets.list.HideCursor = true

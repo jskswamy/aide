@@ -41,6 +41,8 @@ type dashboardState struct {
 	loadErr        string
 	statusMsg      string
 	errMsg         string
+	undoCfg        *config.Config
+	undoDesc       string
 }
 
 func (s *dashboardState) requestModal(msg tea.Msg) {
@@ -85,6 +87,7 @@ func newDashboardState(cfg Config) *dashboardState {
 }
 
 func (s *dashboardState) reload() {
+	s.clearUndo()
 	s.configExists = config.HasConfigFiles(s.configDir)
 
 	loaded, err := config.Load(s.configDir, s.cwd)
@@ -175,6 +178,53 @@ func (s *dashboardState) mutateProfile(name string, fn func(ctx *config.Context)
 		draft.Contexts[name] = ctx
 		return nil
 	})
+}
+
+func (s *dashboardState) recordUndo(desc string) {
+	if s == nil {
+		return
+	}
+	draft := s.draftConfig()
+	if draft == nil {
+		s.clearUndo()
+		return
+	}
+	s.undoCfg = draft.Clone()
+	s.undoDesc = desc
+}
+
+func (s *dashboardState) popUndo() (string, error) {
+	if s == nil || s.undoCfg == nil {
+		return "", nil
+	}
+	snap := s.undoCfg
+	desc := s.undoDesc
+	if err := s.mutateStage(func(draft *config.Config) error {
+		if draft == nil {
+			return fmt.Errorf("draft configuration is nil")
+		}
+		*draft = *snap.Clone()
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	s.clearUndo()
+	return desc, nil
+}
+
+func (s *dashboardState) clearUndo() {
+	if s == nil {
+		return
+	}
+	s.undoCfg = nil
+	s.undoDesc = ""
+}
+
+func (s *dashboardState) undoDescription() string {
+	if s == nil {
+		return ""
+	}
+	return s.undoDesc
 }
 
 // Model is the top-level BubbleTea model for aide's 9-route SPA dashboard.
@@ -818,6 +868,7 @@ func (m *Model) activateRoute(r Route, focusCanvas bool) tea.Cmd {
 	m.route = r
 	if prevRoute != r {
 		m.clearTransientBanners()
+		m.state.clearUndo()
 	}
 	if focusCanvas {
 		m.focus = FocusCanvas
@@ -869,6 +920,7 @@ func (m *Model) switchActiveProfile(target, toast string) tea.Cmd {
 	}
 	m.activeProfile = target
 	m.ensureValidActiveProfile(target)
+	m.state.clearUndo()
 	if toast != "" {
 		m.setToast(toast)
 	}
@@ -1055,6 +1107,7 @@ func (m Model) handleReviewAction(act reviewAction, prevCmd tea.Cmd) (tea.Model,
 		if m.state.stage != nil {
 			m.state.stage.DiscardAll()
 			m.state.syncCfgFromStage()
+			m.state.clearUndo()
 		}
 		m.review.Close()
 		m.ensureValidActiveProfile("")
@@ -1077,6 +1130,7 @@ func (m Model) handleReviewAction(act reviewAction, prevCmd tea.Cmd) (tea.Model,
 		if m.state.stage != nil {
 			m.state.stage.DiscardAll()
 			m.state.syncCfgFromStage()
+			m.state.clearUndo()
 		}
 		m.review.Close()
 		m.ensureValidActiveProfile("")

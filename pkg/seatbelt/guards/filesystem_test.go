@@ -690,6 +690,8 @@ func TestIsValidExtraAllowOp(t *testing.T) {
 		"ipc-posix-shm*",
 		"ipc-posix-shm-read*",
 		"ipc-posix-sem*",
+		"ipc-sysv-sem",
+		"ipc-sysv-shm",
 		"ipc-sysv-shm*",
 		"iokit-open",
 		`iokit-open (iokit-user-client-class "IOHIDLibUserClient")`,

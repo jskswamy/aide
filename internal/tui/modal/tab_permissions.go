@@ -1334,7 +1334,18 @@ func (m PermissionsModel) renderSelectedCapDetail(maxW int) []string {
 			homeDir = m.draft.HomeDir
 		}
 		capDef, isCustom := resolveCapForRisk(sel.ID, m.registry, insp)
-		subDetail = formatCapGrantsSummary(capDef, homeDir)
+		summaryCap := capDef
+		if resolved, err := capability.ResolveOne(sel.ID, m.registry); err == nil && resolved != nil {
+			summaryCap = capability.Capability{
+				Name:     resolved.Name,
+				Readable: resolved.Readable,
+				Writable: resolved.Writable,
+				Deny:     resolved.Deny,
+				EnvAllow: resolved.EnvAllow,
+				Allow:    resolved.Allow,
+			}
+		}
+		subDetail = formatCapGrantsSummary(summaryCap, homeDir)
 		if capability.IsHighAccess(capDef, isCustom) {
 			if subDetail != "" {
 				subDetail += "  •  [High Access]"
@@ -1401,34 +1412,22 @@ func (m PermissionsModel) renderNetworkModeDesc(mode, line1, line2 string, maxW 
 	return renderWrappedDetailBox(m.theme, mode, line1, line2, maxW)
 }
 
-func tildeCapPaths(paths []string, homeDir string) []string {
-	if len(paths) == 0 {
-		return nil
-	}
-	out := make([]string, len(paths))
-	for i, p := range paths {
-		if homeDir != "" {
-			out[i] = homepath.Tilde(p, homeDir)
-		} else {
-			out[i] = p
-		}
-	}
-	return out
-}
-
 func formatCapGrantsSummary(c capability.Capability, homeDir string) string {
 	var parts []string
 	if len(c.Writable) > 0 {
-		parts = append(parts, "rw: "+strings.Join(tildeCapPaths(c.Writable, homeDir), ", "))
+		parts = append(parts, "rw: "+strings.Join(homepath.TildeSlice(c.Writable, homeDir), ", "))
 	}
 	if len(c.Readable) > 0 {
-		parts = append(parts, "ro: "+strings.Join(tildeCapPaths(c.Readable, homeDir), ", "))
+		parts = append(parts, "ro: "+strings.Join(homepath.TildeSlice(c.Readable, homeDir), ", "))
 	}
 	if len(c.Deny) > 0 {
-		parts = append(parts, "deny: "+strings.Join(tildeCapPaths(c.Deny, homeDir), ", "))
+		parts = append(parts, "deny: "+strings.Join(homepath.TildeSlice(c.Deny, homeDir), ", "))
 	}
 	if len(c.EnvAllow) > 0 {
 		parts = append(parts, "env: "+strings.Join(c.EnvAllow, ", "))
+	}
+	if len(c.Allow) > 0 {
+		parts = append(parts, "allow: "+strings.Join(c.Allow, ", "))
 	}
 	return strings.Join(parts, "  •  ")
 }

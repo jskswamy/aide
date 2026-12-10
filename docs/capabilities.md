@@ -28,7 +28,7 @@ The sandbox remains deny-default. Capabilities punch precise holes in it.
 
 ## Built-in Capabilities
 
-aide ships with 35 built-in capabilities (34 active plus the retired `git-remote`) covering cloud providers, containers,
+aide ships with 36 built-in capabilities (35 active plus the retired `git-remote`) covering cloud providers, containers,
 orchestration, infrastructure tools, language runtimes, developer tools,
 terminal multiplexers, and network access.
 
@@ -82,6 +82,7 @@ one warns that this grants the whole capability.
 | `gpg` | GPG keys and signing | `~/.gnupg/` | `GNUPGHOME` |
 | `clipboard` | Read/write access to the system clipboard (macOS only) | - | - |
 | `gpu` | GPU compute and offscreen rendering (Metal, OpenGL, CUDA, ROCm, Vulkan); see [GPU](#gpu) | Linux only: GPU sysfs, driver registries, `/opt/rocm*` | Linux only: `CUDA_VISIBLE_DEVICES`, `NVIDIA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` |
+| `local-services` | SysV/POSIX shared memory, semaphores, and temp Unix-socket bind (`/private/tmp`, `/private/var/folders`) for local services such as PostgreSQL, devbox, or Redis (macOS only; explicit opt-in) | - | - |
 | `ccstatusline` | Read access to ccstatusline's settings, for `aide statusline` invoked from a ccstatusline Custom Command widget | `~/.config/ccstatusline/settings.json` | - |
 | `bivouac` | Read-only access to bivouac config and read/write access to bivouac/herdr state (`ssh` stays behind `--with ssh`) | `~/.config/bivouac` (read), `~/.local/state/bivouac`, `~/.local/state/.bivouac-state.json.lock`, `~/.local/state/herdr/client` | - |
 | `ponytail` | Read/write access to ponytail's band task ledger | `~/.config/ponytail/band` | - |
@@ -119,6 +120,18 @@ validates env-derived overrides against sensitive and system directories
 runtime, and interop directories. On Linux `bwrap` with `network: none`
 (`--unshare-net`), filesystem-backed Unix sockets work via bind mounts, whereas
 abstract Unix sockets cannot cross the network namespace.
+
+`local-services` is **explicit opt-in** (`aide --with local-services` or
+`capabilities: [local-services]`): on macOS it grants SysV and POSIX shared
+memory and semaphores (`ipc-sysv-shm`, `ipc-sysv-sem`, `ipc-posix-shm*`,
+`ipc-posix-sem*`) plus Unix-socket `network-bind` under `/private/tmp` and
+`/private/var/folders` (multiplexer and `aide-control` socket denies still take
+precedence). Because SysV/POSIX shared memory is UID-scoped on macOS, `aide`
+never enables it automatically; projects with `postgresql` in `devbox.json`
+surface a dim `○ local-services` hint in the launch banner. If a local service
+also needs to listen on a TCP port (such as `localhost:5432`), combine it with
+`--with network`. On Linux, Landlock does not restrict SysV/POSIX IPC or temp
+Unix-socket binds, so these rules are inert.
 
 `skillshare` grants read access only, to the symlink-resolved paths (and
 the literal path when it differs), and skips dirs that do not exist. It
@@ -520,7 +533,8 @@ The known set is `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `VAULT_TOKEN`,
 `GOOGLE_APPLICATION_CREDENTIALS`. To strip one, add it to `never_allow_env`.
 
 Multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`)
-emit out-of-sandbox execution warnings, and `bivouac` emits a
+emit out-of-sandbox execution warnings, `local-services` emits a macOS same-UID
+host IPC warning (elevated when combined with `network`), and `bivouac` emits a
 reconciliation notice explaining whether `herdr` multiplexer control is blocked
 or active. These composition warnings appear in the banner as `⚠` lines, in
 `aide cap audit`, in `aide cap check` and in `aide doctor`.
@@ -579,7 +593,7 @@ In `aide config`, profile-scoped tool toggles and global security ceilings live 
 
 All edits accumulate in a staged session draft and commit together via `w` (Review & Save modal with pinned privilege-widening warnings).
 
-Mid-session in the Quick Menu (`Ctrl+]` or `Ctrl+B m`, tab **`Tools & Folders`**), elevated-risk tools carry a red `[High Access]` badge (triggered for built-in high-risk tools `aws`, `gcp`, `azure`, `docker`, `k8s`, `ssh`, `vault`, `gpg`, and `network`, `network: unrestricted`, or custom capabilities extending/combining them or declaring `writable` paths outside project and cache directories). Staging a high-access tool pins a **Security Notice** banner on confirmation before restarting.
+Mid-session in the Quick Menu (`Ctrl+]` or `Ctrl+B m`, tab **`Tools & Folders`**), elevated-risk tools carry a red `[High Access]` badge (triggered for built-in high-risk tools `aws`, `gcp`, `azure`, `docker`, `k8s`, `ssh`, `vault`, `gpg`, `network`, and `local-services`, `network: unrestricted`, or custom capabilities extending/combining them or declaring `writable` paths outside project and cache directories). Staging a high-access tool pins a **Security Notice** banner on confirmation before restarting.
 
 ## Banner
 

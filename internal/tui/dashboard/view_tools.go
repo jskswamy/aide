@@ -71,7 +71,7 @@ func classifyToolCategory(name string, isCustom bool) string {
 	switch name {
 	case "aws", "gcp", "azure", "digitalocean", "oci", "k8s", "helm", "terraform", "vault":
 		return "Cloud"
-	case "docker", "ssh", "gpg", "clipboard", "gpu", "network", "rex", "herdr", "tmux", "wezterm", "zellij", "kitty", "terminal-browser", "rtk", "skillshare":
+	case "docker", "ssh", "gpg", "clipboard", "gpu", "local-services", "network", "rex", "herdr", "tmux", "wezterm", "zellij", "kitty", "terminal-browser", "rtk", "skillshare":
 		return "System"
 	default:
 		return "Dev"
@@ -720,10 +720,10 @@ func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile stri
 			blocks = append(blocks, bodyBlock{lines: warnLines})
 		}
 		var detLines []string
-		detLines = appendFieldWrapped(detLines, m.theme, "Read-only folders: ", nonEmpty(strings.Join(tildeSlice(res.Readable, m.state.homeDir), ", "), "(none)"), w)
-		detLines = appendFieldWrapped(detLines, m.theme, "Writable folders:  ", nonEmpty(strings.Join(tildeSlice(res.Writable, m.state.homeDir), ", "), "(none)"), w)
+		detLines = appendFieldWrapped(detLines, m.theme, "Read-only folders: ", nonEmpty(strings.Join(homepath.TildeSlice(res.Readable, m.state.homeDir), ", "), "(none)"), w)
+		detLines = appendFieldWrapped(detLines, m.theme, "Writable folders:  ", nonEmpty(strings.Join(homepath.TildeSlice(res.Writable, m.state.homeDir), ", "), "(none)"), w)
 		if len(res.Deny) > 0 {
-			detLines = appendFieldWrapped(detLines, m.theme, "Blocked folders:   ", strings.Join(tildeSlice(res.Deny, m.state.homeDir), ", "), w)
+			detLines = appendFieldWrapped(detLines, m.theme, "Blocked folders:   ", strings.Join(homepath.TildeSlice(res.Deny, m.state.homeDir), ", "), w)
 		}
 		detLines = appendFieldWrapped(detLines, m.theme, "Allowed env vars:  ", nonEmpty(strings.Join(res.EnvAllow, ", "), "(none)"), w)
 		if len(res.EnableGuard) > 0 {
@@ -735,6 +735,9 @@ func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile stri
 		}
 		if res.NetworkMode != "" {
 			detLines = appendFieldWrapped(detLines, m.theme, "Network:           ", res.NetworkMode, w)
+		}
+		if len(res.Allow) > 0 {
+			detLines = appendFieldWrapped(detLines, m.theme, "Sandbox allow:     ", strings.Join(res.Allow, ", "), w)
 		}
 		blocks = append(blocks, bodyBlock{lines: detLines})
 	}
@@ -800,15 +803,4 @@ func customCapReferrers(cfg *config.Config, capName string) []string {
 		}
 	}
 	return refs
-}
-
-func tildeSlice(paths []string, home string) []string {
-	if len(paths) == 0 || home == "" {
-		return paths
-	}
-	out := make([]string, len(paths))
-	for i, p := range paths {
-		out[i] = homepath.Tilde(p, home)
-	}
-	return out
 }

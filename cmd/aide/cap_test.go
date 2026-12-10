@@ -604,6 +604,31 @@ func TestCapCheck_JSONFormat(t *testing.T) {
 	}
 }
 
+func TestCapCheck_LocalServices_HumanAndJSON(t *testing.T) {
+	humanOut := runCapCmdFormat(t, "check", "local-services")
+	if !strings.Contains(humanOut, "Allow:") || !strings.Contains(humanOut, "ipc-sysv-shm") {
+		t.Errorf("human output missing Allow section:\n%s", humanOut)
+	}
+	if strings.Contains(humanOut, "(none)") {
+		t.Errorf("human output must not print (none) when Allow rules are present:\n%s", humanOut)
+	}
+	if !strings.Contains(humanOut, "[composition]") {
+		t.Errorf("human output missing composition warning:\n%s", humanOut)
+	}
+
+	jsonOut := runCapCmdFormat(t, "check", "local-services", "--format", "json")
+	var got capReportResult
+	if err := json.Unmarshal([]byte(jsonOut), &got); err != nil {
+		t.Fatalf("unmarshal: %v\noutput: %s", err, jsonOut)
+	}
+	if len(got.Allow) != 6 || got.Allow[0] != "ipc-sysv-shm" {
+		t.Errorf("Allow = %v, want 6 local-services rules", got.Allow)
+	}
+	if len(got.CompositionWarnings) == 0 {
+		t.Errorf("CompositionWarnings empty, want local-services warning")
+	}
+}
+
 func TestCapSuggestForPath_JSONFormat(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)

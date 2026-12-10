@@ -71,7 +71,7 @@
             "aws", "gcp", "azure", "digitalocean", "oci",
             "docker", "k8s", "helm", "terraform", "vault", "ssh",
             "npm", "go", "rust", "python", "ruby", "java",
-            "github", "git-remote", "gpg", "gpu", "clipboard", "terminal-browser",
+            "github", "git-remote", "gpg", "gpu", "clipboard", "local-services", "terminal-browser",
             "ccstatusline", "bivouac", "ponytail", "rtk", "skillshare", "network",
             "rex", "herdr", "tmux", "wezterm", "zellij", "kitty"
           ]

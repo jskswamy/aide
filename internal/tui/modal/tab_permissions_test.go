@@ -667,6 +667,38 @@ func TestPermissionsModelOverhaul_OneLineHeaderAndCapGrantsLine2(t *testing.T) {
 	}
 }
 
+func TestPermissionsModel_InheritedLocalServicesAllowSummary(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	st := session.State{
+		AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
+		Harness:       "claude",
+		CWD:           home,
+	}
+	reg := capability.MergedRegistry(map[string]capability.Capability{
+		"a-my-pg": {
+			Name:        "a-my-pg",
+			Description: "Local Postgres dev",
+			Extends:     "local-services",
+			EnvAllow:    []string{"PGHOST"},
+		},
+	})
+	insp := modal.NewInspectFromSessionState(st)
+	insp.Available.Capabilities = nil
+	draft := modal.NewDraftState(st, &insp, nil, home)
+
+	noColor := false
+	thColor := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+	m := modal.NewPermissionsModel(draft, reg, thColor)
+	out := stripANSISeqs(m.View(120, 28))
+	if !strings.Contains(out, "allow: ipc-sysv-shm") {
+		t.Errorf("expected inherited allow rules in Quick Menu detail:\n%s", out)
+	}
+	if !strings.Contains(out, "env: PGHOST") || !strings.Contains(out, "[High Access]") {
+		t.Errorf("expected env and [High Access] in Quick Menu detail:\n%s", out)
+	}
+}
+
 func TestPermissionsModel_PasteRoutesToActiveFilterBar(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()

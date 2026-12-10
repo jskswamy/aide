@@ -278,6 +278,41 @@ func TestSPAProfileToolsUnifiedCatalogAndCustomLifecycle(t *testing.T) {
 	}
 }
 
+func TestToolsModel_LocalServicesSystemCategoryAndAllowInspector(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		ProfileHint:  "work",
+		InitialRoute: dashboard.RouteProfileTools,
+		Deps:         testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	// Cycle All -> Custom -> System, then filter to local-services and expand details.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '/', Text: "/"})
+	cur = typeAndPump(t, cur, "local-services")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	view := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(view, "[High Access]") {
+		t.Errorf("expected [High Access] badge for local-services in System category:\n%s", view)
+	}
+	if !strings.Contains(view, "Sandbox allow:") || !strings.Contains(view, "ipc-sysv-shm") {
+		t.Errorf("expected Sandbox allow: rules in inspector:\n%s", view)
+	}
+}
+
 func TestSPAProfileProvidersAndMaskedKeyLifecycle(t *testing.T) {
 	home := t.TempDir()
 	xdgConfig := filepath.Join(home, ".config")

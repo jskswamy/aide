@@ -1218,6 +1218,7 @@ type capReportResult struct {
 	Writable            []string         `json:"writable,omitempty"`
 	Denied              []string         `json:"denied,omitempty"`
 	EnvAllow            []string         `json:"env_allow,omitempty"`
+	Allow               []string         `json:"allow,omitempty"`
 	CredentialWarnings  []string         `json:"credential_warnings,omitempty"`
 	CompositionWarnings []string         `json:"composition_warnings,omitempty"`
 }
@@ -1242,6 +1243,7 @@ func buildCapReportResult(set *capability.Set, context string) capReportResult {
 		Writable:            overrides.WritableExtra,
 		Denied:              overrides.DeniedExtra,
 		EnvAllow:            overrides.EnvAllow,
+		Allow:               overrides.Allow,
 		CredentialWarnings:  capability.CredentialWarnings(overrides.EnvAllow),
 		CompositionWarnings: capability.CompositionWarnings(set.Capabilities),
 	}
@@ -1267,9 +1269,11 @@ func renderCapReportHuman(out io.Writer, r capReportResult) {
 	capReportSection(out, "Writable", r.Writable)
 	capReportSection(out, "Denied", r.Denied)
 	capReportSection(out, "EnvAllow", r.EnvAllow)
+	capReportSection(out, "Allow", r.Allow)
 
 	if len(r.Unguard) == 0 && len(r.Readable) == 0 &&
-		len(r.Writable) == 0 && len(r.Denied) == 0 && len(r.EnvAllow) == 0 {
+		len(r.Writable) == 0 && len(r.Denied) == 0 &&
+		len(r.EnvAllow) == 0 && len(r.Allow) == 0 {
 		fmt.Fprintln(out, "  (none)")
 	}
 

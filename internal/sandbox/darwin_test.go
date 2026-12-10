@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 	"github.com/jskswamy/aide/pkg/seatbelt/modules"
@@ -787,13 +789,79 @@ func TestSeatbeltProfile_AideControlAndMultiplexerCompilesSBPL(t *testing.T) {
 		t.Errorf("profile must not grant write to .local/share/aide")
 	}
 
-	// Verify SBPL syntax compiles cleanly via sandbox-exec (exit 65 = compile error).
+	assertSBPLCompiles(t, profile)
+}
+
+func assertSBPLCompiles(t *testing.T, profile string) {
+	t.Helper()
 	cmd := exec.Command("/usr/bin/sandbox-exec", "-p", profile, "/usr/bin/true")
 	if out, runErr := cmd.CombinedOutput(); runErr != nil {
 		if strings.Contains(string(out), "unbound variable") || strings.Contains(string(out), "Backtrace") || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 65) {
 			t.Fatalf("SBPL compile error: %v\n%s", runErr, out)
 		}
 	}
+}
+
+func TestSeatbeltProfile_LocalServicesAllowsBeforeMultiplexerAndAideControlDenies(t *testing.T) {
+	set, err := capability.ResolveAll([]string{"local-services"}, capability.Builtins(), nil, nil)
+	if err != nil {
+		t.Fatalf("ResolveAll(local-services): %v", err)
+	}
+	sbCfg := &config.SandboxPolicy{}
+	ApplyOverrides(&sbCfg, set.ToSandboxOverrides())
+	if res := ValidateSandboxConfigDetailed(sbCfg); len(res.Errors) > 0 {
+		t.Fatalf("ValidateSandboxConfigDetailed errors: %v", res.Errors)
+	}
+	home := t.TempDir()
+	policy, _, err := PolicyFromConfig(sbCfg, Paths{
+		ProjectRoot:  t.TempDir(),
+		MainWorktree: t.TempDir(),
+		RuntimeDir:   t.TempDir(),
+		TempDir:      "/tmp",
+		HomeDir:      home,
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig: %v", err)
+	}
+	profile, err := generateSeatbeltProfile(*policy)
+	if err != nil {
+		t.Fatalf("generateSeatbeltProfile: %v", err)
+	}
+
+	wantAllows := []string{
+		"(allow ipc-sysv-shm)",
+		"(allow ipc-sysv-sem)",
+		"(allow ipc-posix-shm*)",
+		"(allow ipc-posix-sem*)",
+		`(allow network-bind (local unix-socket (subpath "/private/tmp")))`,
+		`(allow network-bind (local unix-socket (subpath "/private/var/folders")))`,
+	}
+	maxAllowIdx := -1
+	for _, rule := range wantAllows {
+		idx := strings.Index(profile, rule)
+		if idx < 0 {
+			t.Fatalf("profile missing %s:\n%s", rule, profile)
+		}
+		if idx > maxAllowIdx {
+			maxAllowIdx = idx
+		}
+	}
+
+	wantDeniesAfter := []string{
+		`(deny network-bind (local unix-socket (subpath "` + filepath.Join(home, ".local/state/aide") + `")))`,
+		`(deny network-bind (local unix-socket (prefix "/private/tmp/kitty")))`,
+	}
+	for _, rule := range wantDeniesAfter {
+		idx := strings.Index(profile, rule)
+		if idx < 0 {
+			t.Fatalf("profile missing deny rule %s:\n%s", rule, profile)
+		}
+		if idx <= maxAllowIdx {
+			t.Errorf("deny rule %s (idx=%d) must appear after local-services allow rules (maxAllowIdx=%d)", rule, idx, maxAllowIdx)
+		}
+	}
+
+	assertSBPLCompiles(t, profile)
 }
 
 func TestDarwinSandbox_Apply_EnvDenyWithoutCleanEnv(t *testing.T) {
@@ -862,12 +930,7 @@ func TestSeatbeltProfile_SubtreeGlobMissingTargetCompiles(t *testing.T) {
 		t.Errorf("missing ResolveNearest subpath for %s:\n%s", resolvedRo, profile)
 	}
 
-	cmd := exec.Command("/usr/bin/sandbox-exec", "-p", profile, "/usr/bin/true")
-	if out, runErr := cmd.CombinedOutput(); runErr != nil {
-		if strings.Contains(string(out), "unbound variable") || strings.Contains(string(out), "Backtrace") || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 65) {
-			t.Fatalf("SBPL compile error: %v\n%s", runErr, out)
-		}
-	}
+	assertSBPLCompiles(t, profile)
 }
 
 func TestGenerateSeatbeltProfile_FailsClosedOnUnquotableDenyTargets(t *testing.T) {

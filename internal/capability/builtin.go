@@ -283,6 +283,25 @@ func init() {
 		// GPU: never auto-detected (no Markers). See gpuCapability.
 		"gpu": gpuCapability(runtime.GOOS),
 
+		// Local services (macOS only — Allow rules are inert on Linux where
+		// Landlock does not restrict SysV/POSIX IPC or temp Unix socket binds).
+		// Explicit opt-in only: SysV/POSIX shared memory is UID-scoped on macOS.
+		"local-services": {
+			Name:        "local-services",
+			Description: "SysV/POSIX shared memory, semaphores, and temp Unix-socket bind for local services (PostgreSQL, devbox, Redis) on macOS (explicit opt-in)",
+			Markers: []Marker{
+				{Contains: ContainsSpec{File: "devbox.json", Pattern: "postgresql"}},
+			},
+			Allow: []string{
+				"ipc-sysv-shm",
+				"ipc-sysv-sem",
+				"ipc-posix-shm*",
+				"ipc-posix-sem*",
+				`network-bind (local unix-socket (subpath "/private/tmp"))`,
+				`network-bind (local unix-socket (subpath "/private/var/folders"))`,
+			},
+		},
+
 		// CLI Tools
 		"ccstatusline": {
 			Name:        "ccstatusline",

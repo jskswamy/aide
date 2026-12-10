@@ -813,8 +813,10 @@ aide cap check <capability>[,capability...]
 ```
 
 Previews the composed result of one or more capabilities without modifying
-config. Shows the merged readable, writable, denied paths and env allowlist.
-Capabilities are comma-separated, not space-separated.
+config. Shows the merged sandbox overrides (readable, writable, and denied
+paths, env allowlists, unguard rules, and non-filesystem `allow` rules) along
+with credential and composition warnings. Capabilities are comma-separated, not
+space-separated.
 
 ```
 aide cap check k8s,docker
@@ -826,8 +828,10 @@ aide cap check k8s,docker
 aide cap audit [flags]
 ```
 
-Shows the current profile's resolved capabilities -- the effective set of
-paths and environment allowlists after composing all enabled capabilities.
+Shows the current profile's resolved capabilities -- the effective sandbox
+overrides (paths, env allowlists, unguard rules, and non-filesystem `allow`
+rules) plus credential and composition warnings after composing all enabled
+capabilities.
 
 | Flag | Description |
 |------|-------------|

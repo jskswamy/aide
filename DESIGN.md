@@ -132,7 +132,7 @@ exactly the right environment variables, and denies everything
 else. See [docs/capabilities.md](docs/capabilities.md) for the
 full reference.
 
-aide ships with 35 built-in capabilities (34 active plus retired `git-remote`):
+aide ships with 36 built-in capabilities (35 active plus retired `git-remote`):
 
 | Category | Capabilities |
 |----------|-------------|
@@ -140,7 +140,7 @@ aide ships with 35 built-in capabilities (34 active plus retired `git-remote`):
 | Containers & orchestration | `docker`, `k8s`, `helm` |
 | Infrastructure & access | `terraform`, `vault`, `ssh`, `npm` |
 | Language runtimes | `go`, `rust`, `python`, `ruby`, `java` |
-| Developer & CLI tools | `github`, `gpg`, `clipboard`, `gpu`, `ccstatusline`, `bivouac`, `ponytail`, `rtk`, `skillshare`, `terminal-browser`, `git-remote` (retired) |
+| Developer & CLI tools | `github`, `gpg`, `clipboard`, `gpu`, `local-services`, `ccstatusline`, `bivouac`, `ponytail`, `rtk`, `skillshare`, `terminal-browser`, `git-remote` (retired) |
 | Terminal multiplexers (opt-in) | `rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty` |
 | Network | `network` |
 
@@ -1002,7 +1002,7 @@ cmd/
 internal/
   capability/
     capability.go         # Capability types, resolution, inheritance
-    builtin.go            # 35 built-in capability definitions (34 active + retired git-remote)
+    builtin.go            # 36 built-in capability definitions (35 active + retired git-remote)
     detect.go             # Project marker detection
     config.go             # Capability config management
     audit.go              # Composition & bivouac/mux warnings

@@ -1,11 +1,15 @@
 package capability
 
 import (
+	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/jskswamy/aide/schemas"
 )
 
 func TestBuiltins_AllPresent(t *testing.T) {
@@ -24,8 +28,8 @@ func TestBuiltins_AllPresent(t *testing.T) {
 }
 
 func TestBuiltins_Count(t *testing.T) {
-	if len(Builtins()) != 35 {
-		t.Errorf("expected 35 built-in capabilities, got %d", len(Builtins()))
+	if len(Builtins()) != 36 {
+		t.Errorf("expected 36 built-in capabilities, got %d", len(Builtins()))
 	}
 }
 
@@ -244,7 +248,7 @@ func TestBuiltin_SSH_HasNoMarker(t *testing.T) {
 func TestBuiltin_SSH_DescriptionMentionsGitOverSSH(t *testing.T) {
 	ssh := Builtins()["ssh"]
 	want := "git over SSH"
-	if !contains(ssh.Description, want) {
+	if !strings.Contains(ssh.Description, want) {
 		t.Errorf("ssh capability description should mention %q for discoverability; got %q",
 			want, ssh.Description)
 	}
@@ -266,22 +270,9 @@ func TestBuiltin_GitRemote_IsRetired(t *testing.T) {
 	if len(gr.Markers) != 0 || len(gr.EnableGuard) != 0 || len(gr.Readable)+len(gr.Writable)+len(gr.EnvAllow) != 0 || gr.NetworkMode != "" {
 		t.Errorf("retired git-remote must grant and detect nothing: %+v", gr)
 	}
-	if !contains(gr.Description, "Retired") {
+	if !strings.Contains(gr.Description, "Retired") {
 		t.Errorf("description = %q, want it to say the capability is retired", gr.Description)
 	}
-}
-
-func contains(haystack, needle string) bool {
-	return len(haystack) >= len(needle) && (haystack == needle || stringIndex(haystack, needle) >= 0)
-}
-
-func stringIndex(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }
 
 func TestMergedRegistry_UserDefMergesIntoBuiltin(t *testing.T) {
@@ -371,14 +362,7 @@ func TestBuiltin_Clipboard_AllowsAllThreeGlobalNames(t *testing.T) {
 		`mach-lookup (global-name "com.apple.lsd.modifydb")`,
 	}
 	for _, w := range want {
-		found := false
-		for _, got := range clip.Allow {
-			if got == w {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.Contains(clip.Allow, w) {
 			t.Errorf("expected Allow to contain %q, got %v", w, clip.Allow)
 		}
 	}
@@ -571,5 +555,125 @@ func TestGPUCapability_LinuxOnlyPathsAndEnv(t *testing.T) {
 		if !reflect.DeepEqual(c.Allow, gpuAllow) || len(c.Markers) != 0 {
 			t.Errorf("Allow = %v, Markers = %v; want both rules and no markers", c.Allow, c.Markers)
 		}
+	}
+}
+
+func TestBuiltin_LocalServices(t *testing.T) {
+	ls, ok := Builtins()["local-services"]
+	if !ok {
+		t.Fatal("missing built-in capability 'local-services'")
+	}
+	wantAllow := []string{
+		"ipc-sysv-shm",
+		"ipc-sysv-sem",
+		"ipc-posix-shm*",
+		"ipc-posix-sem*",
+		`network-bind (local unix-socket (subpath "/private/tmp"))`,
+		`network-bind (local unix-socket (subpath "/private/var/folders"))`,
+	}
+	if !reflect.DeepEqual(ls.Allow, wantAllow) {
+		t.Errorf("local-services Allow = %v, want %v", ls.Allow, wantAllow)
+	}
+	if ls.Description == "" {
+		t.Error("expected non-empty description")
+	}
+	if len(ls.Readable) != 0 || len(ls.Writable) != 0 || len(ls.EnvAllow) != 0 {
+		t.Errorf("local-services should not grant paths or env vars, got R=%v W=%v E=%v", ls.Readable, ls.Writable, ls.EnvAllow)
+	}
+
+	if !IsHighAccess(ls, false) {
+		t.Error("local-services must be classified as high-access")
+	}
+	if !IsHighAccess(Capability{Name: "local-services", EnvAllow: []string{"PGHOST"}}, true) {
+		t.Error("augmented local-services in sandbox.yaml must remain high-access")
+	}
+
+	set, err := ResolveAll([]string{"local-services"}, Builtins(), nil, nil)
+	if err != nil {
+		t.Fatalf("ResolveAll(local-services): %v", err)
+	}
+	if got := set.ToSandboxOverrides().Allow; !reflect.DeepEqual(got, wantAllow) {
+		t.Errorf("ToSandboxOverrides().Allow = %v, want %v", got, wantAllow)
+	}
+
+	warnings := CompositionWarnings(set.Capabilities)
+	if len(warnings) == 0 || !strings.Contains(warnings[0], "local-services") {
+		t.Errorf("CompositionWarnings(local-services) = %v, want host-IPC warning", warnings)
+	}
+
+	netSet, err := ResolveAll([]string{"local-services", "network"}, Builtins(), nil, nil)
+	if err != nil {
+		t.Fatalf("ResolveAll(local-services, network): %v", err)
+	}
+	netWarnings := CompositionWarnings(netSet.Capabilities)
+	if len(netWarnings) == 0 || !strings.Contains(netWarnings[0], "unrestricted network") {
+		t.Errorf("CompositionWarnings(local-services+network) = %v, want combined network warning", netWarnings)
+	}
+
+	reg := MergedRegistry(map[string]Capability{
+		"local-services": {Name: "local-services", EnvAllow: []string{"PGHOST"}},
+		"my-pg":          {Name: "my-pg", Extends: "local-services"},
+	})
+	for _, name := range []string{"local-services", "my-pg"} {
+		s, err := ResolveAll([]string{name}, reg, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := s.ToSandboxOverrides().Allow; !reflect.DeepEqual(got, wantAllow) {
+			t.Errorf("%s: Allow = %v, want %v", name, got, wantAllow)
+		}
+	}
+
+	if got := AutoInclude(nil, nil, t.TempDir(), noEnv); slices.Contains(got, "local-services") {
+		t.Errorf("AutoInclude must never auto-include local-services, got %v", got)
+	}
+}
+
+func TestBuiltins_SchemaCapabilityNameParity(t *testing.T) {
+	want := slices.Sorted(maps.Keys(Builtins()))
+	for _, kind := range []schemas.Kind{schemas.KindProfile, schemas.KindProject} {
+		data, err := schemas.Bytes(kind)
+		if err != nil {
+			t.Fatalf("schemas.Bytes(%q): %v", kind, err)
+		}
+		var doc struct {
+			Defs struct {
+				CapabilityName struct {
+					AnyOf []struct {
+						Enum []string `json:"enum"`
+					} `json:"anyOf"`
+				} `json:"CapabilityName"`
+			} `json:"$defs"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("unmarshal %s schema: %v", kind, err)
+		}
+		var got []string
+		for _, branch := range doc.Defs.CapabilityName.AnyOf {
+			if len(branch.Enum) > 0 {
+				got = slices.Clone(branch.Enum)
+				break
+			}
+		}
+		slices.Sort(got)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s schema $defs.CapabilityName.enum = %v, want %v", kind, got, want)
+		}
+	}
+}
+
+func TestBuiltin_LocalServices_DetectProject(t *testing.T) {
+	withPG := fstest.MapFS{
+		"devbox.json": {Data: []byte(`{"packages":{"postgresql":"18.6"}}`)},
+	}
+	if got := DetectProject(withPG); !slices.Contains(got, "local-services") {
+		t.Errorf("DetectProject(devbox+postgresql) = %v, want local-services", got)
+	}
+
+	withoutPG := fstest.MapFS{
+		"devbox.json": {Data: []byte(`{"packages":{"go":"1.27.0"}}`)},
+	}
+	if got := DetectProject(withoutPG); slices.Contains(got, "local-services") {
+		t.Errorf("DetectProject(devbox without postgresql) = %v, should not include local-services", got)
 	}
 }

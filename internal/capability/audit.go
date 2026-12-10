@@ -65,6 +65,8 @@ func CompositionWarnings(caps []ResolvedCapability) []string {
 
 	activeMux := make(map[string]bool)
 	hasBivouac := false
+	hasLocalServices := false
+	hasUnrestrictedNet := false
 	for _, cap := range caps {
 		for _, mux := range multiplexerCapabilities {
 			if slices.Contains(cap.Sources, mux) && !activeMux[mux] {
@@ -75,6 +77,22 @@ func CompositionWarnings(caps []ResolvedCapability) []string {
 		}
 		if slices.Contains(cap.Sources, "bivouac") {
 			hasBivouac = true
+		}
+		if slices.Contains(cap.Sources, "local-services") {
+			hasLocalServices = true
+		}
+		if cap.NetworkMode == "unrestricted" || slices.Contains(cap.Sources, "network") {
+			hasUnrestrictedNet = true
+		}
+	}
+
+	if hasLocalServices {
+		if hasUnrestrictedNet {
+			warnings = append(warnings,
+				"local-services grants macOS same-UID SysV/POSIX shared memory, semaphores, and temp Unix-socket bind alongside unrestricted network access — sandboxed processes can reach same-UID host IPC objects and bind arbitrary TCP ports")
+		} else {
+			warnings = append(warnings,
+				"local-services grants macOS same-UID SysV/POSIX shared memory, semaphores, and temp Unix-socket bind — sandboxed processes can reach shared memory and semaphores owned by other processes running under your user")
 		}
 	}
 

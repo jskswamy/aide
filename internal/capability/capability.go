@@ -53,19 +53,20 @@ func (c Capability) IsRetired() bool {
 }
 
 var highAccessBuiltins = map[string]bool{
-	"aws":     true,
-	"gcp":     true,
-	"azure":   true,
-	"docker":  true,
-	"k8s":     true,
-	"ssh":     true,
-	"vault":   true,
-	"gpg":     true,
-	"network": true,
+	"aws":            true,
+	"gcp":            true,
+	"azure":          true,
+	"docker":         true,
+	"k8s":            true,
+	"ssh":            true,
+	"vault":          true,
+	"gpg":            true,
+	"network":        true,
+	"local-services": true,
 }
 
 // IsHighAccess reports whether c grants elevated access:
-//   - built-in high-risk capabilities (aws, gcp, azure, docker, k8s, ssh, vault, gpg, network)
+//   - built-in high-risk capabilities (aws, gcp, azure, docker, k8s, ssh, vault, gpg, network, local-services)
 //   - unrestricted network access (NetworkMode == "unrestricted")
 //   - custom capabilities extending/combining high-risk built-ins or declaring
 //     Writable paths outside project and cache directories.
@@ -73,7 +74,7 @@ func IsHighAccess(c Capability, isCustom bool) bool {
 	if c.NetworkMode == "unrestricted" {
 		return true
 	}
-	if !isCustom && highAccessBuiltins[c.Name] {
+	if highAccessBuiltins[c.Name] {
 		return true
 	}
 	if !isCustom {

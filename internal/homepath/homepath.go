@@ -42,6 +42,18 @@ func Tilde(path, home string) string {
 	return path
 }
 
+// TildeSlice applies Tilde to each path in paths, returning a new slice.
+func TildeSlice(paths []string, home string) []string {
+	if len(paths) == 0 {
+		return paths
+	}
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = Tilde(p, home)
+	}
+	return out
+}
+
 // XDG is an XDG base dir: value (the variable's setting) when it is
 // absolute, else home/def. The XDG spec says relative values are
 // ignored.

@@ -157,6 +157,14 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			} else {
 				m.infoMsg = "Standalone dashboard unavailable in modal (run: aide config)"
 			}
+			if req.CurrentSize != nil {
+				if w, h := req.CurrentSize(); w > 0 && h > 0 && (w != m.width || h != m.height) {
+					updated, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+					if fm, ok := updated.(Model); ok {
+						m = fm
+					}
+				}
+			}
 			m.result = Result{Outcome: OutcomeClose}
 			continue
 		}

@@ -1501,3 +1501,131 @@ func TestModalAlignedQuickMenu_CustomizedBuiltinHighAccess(t *testing.T) {
 		t.Fatalf("confirmation gate missing Security Notice for customized github:\n%s", confPlain)
 	}
 }
+
+func TestModalRun_ResizeHandoffAcrossOpenDashboard(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	inR, inW := io.Pipe()
+	defer func() {
+		_ = inW.Close()
+		_ = inR.Close()
+	}()
+	var outBuf syncBuffer
+	resizeCh := make(chan [2]int, 4)
+	defer close(resizeCh)
+
+	var (
+		sizeMu  sync.Mutex
+		curCols = 80
+		curRows = 24
+	)
+	getSize := func() (int, int) {
+		sizeMu.Lock()
+		defer sizeMu.Unlock()
+		return curCols, curRows
+	}
+	sendResize := func(w, h int) {
+		sizeMu.Lock()
+		curCols, curRows = w, h
+		sizeMu.Unlock()
+		resizeCh <- [2]int{w, h}
+	}
+
+	dashSawSize := make(chan [2]int, 1)
+	dashDoneOff := make(chan int, 1)
+
+	req := testModalRequest(home)
+	req.Cols = 80
+	req.Rows = 24
+	req.Input = inR
+	req.Output = &outBuf
+	req.ResizeCh = resizeCh
+	req.CurrentSize = getSize
+	req.Deps.OpenDashboard = func(_ context.Context) error {
+		w, h := getSize()
+		dashSawSize <- [2]int{w, h}
+		// Simulate terminal resize while inside OpenDashboard (and consume ResizeCh as dashboard does).
+		sendResize(68, 20)
+		select {
+		case <-resizeCh:
+		case <-time.After(time.Second):
+		}
+		dashDoneOff <- len(outBuf.String())
+		return nil
+	}
+
+	done := make(chan modal.Result, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, err := modal.Run(context.Background(), req)
+		errCh <- err
+		done <- res
+	}()
+
+	if snap, ok := outBuf.waitFor(3*time.Second, func(s string) bool {
+		return strings.Contains(stripModalANSI(s), "Esc:close")
+	}); !ok {
+		t.Fatalf("timed out waiting for initial 80x24 modal render:\n%s", stripModalANSI(snap))
+	}
+
+	// Resize to 120x34 while modal is open, wait for 120x34 layout, then open dashboard via 'O'.
+	offWide := len(outBuf.String())
+	sendResize(120, 34)
+	if snap, ok := outBuf.waitFor(3*time.Second, func(s string) bool {
+		if len(s) <= offWide {
+			return false
+		}
+		plain := stripModalANSI(s[offWide:])
+		for _, line := range strings.Split(plain, "\n") {
+			if lipgloss.Width(strings.TrimRight(line, "\r")) >= 100 {
+				return true
+			}
+		}
+		return false
+	}); !ok {
+		t.Fatalf("timed out waiting for 120x34 modal redraw:\n%s", stripModalANSI(snap[offWide:]))
+	}
+
+	_, _ = inW.Write([]byte{'O'})
+	var gotDashSize [2]int
+	select {
+	case gotDashSize = <-dashSawSize:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OpenDashboard")
+	}
+	if gotDashSize != [2]int{120, 34} {
+		t.Fatalf("OpenDashboard observed size = %v, want [120 34]", gotDashSize)
+	}
+
+	var reenterOff int
+	select {
+	case reenterOff = <-dashDoneOff:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OpenDashboard completion")
+	}
+
+	// Resumed modal must immediately render at 68x20 (box outerW = 64, never >= 70).
+	snap, ok := outBuf.waitFor(3*time.Second, func(s string) bool {
+		if len(s) <= reenterOff {
+			return false
+		}
+		return strings.Contains(stripModalANSI(s[reenterOff:]), "Esc:close")
+	})
+	if !ok {
+		t.Fatalf("timed out waiting for resumed modal render:\n%s", stripModalANSI(snap[reenterOff:]))
+	}
+	resumedPlain := stripModalANSI(snap[reenterOff:])
+	for _, line := range strings.Split(resumedPlain, "\n") {
+		if w := lipgloss.Width(strings.TrimRight(line, "\r")); w > 68 {
+			t.Fatalf("resumed modal rendered line width %d > 68 (expected 68x20 reflow):\n%s", w, resumedPlain)
+		}
+	}
+
+	_, _ = inW.Write([]byte{0x1B})
+	if err := <-errCh; err != nil {
+		t.Fatalf("modal.Run error: %v", err)
+	}
+	if res := <-done; res.Outcome != modal.OutcomeClose {
+		t.Fatalf("Outcome = %v, want OutcomeClose", res.Outcome)
+	}
+}

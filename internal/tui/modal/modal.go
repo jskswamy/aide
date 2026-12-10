@@ -60,6 +60,9 @@ type Request struct {
 	InputBridge        *tui.PipeInputBridge
 	Output             io.Writer
 	ResizeCh           <-chan [2]int
+	// CurrentSize optionally returns the latest terminal dimensions so re-entering
+	// the modal after OpenDashboard reflects resizes consumed while dashboard ran.
+	CurrentSize        func() (cols, rows int)
 	CapabilityRegistry map[string]capability.Capability
 	Deps               Deps
 	// ValidateApply optionally overrides default restart pre-flight validation

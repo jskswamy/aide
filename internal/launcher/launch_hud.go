@@ -384,6 +384,9 @@ func (l *Launcher) buildPreLaunchDashboardConfig(cwd, projectRoot, homeDir, prof
 				return l.LoadDoctorReport(dcwd, dConfigDir, dHomeDir)
 			},
 			RunDoctorFix: doctor.RunFixCommand,
+			LoadRecentDiagnose: func(_, _ string) *status.DiagnoseSummary {
+				return ScanRecentDiagnose(defaultCacheRoot(homeDir), time.Now())
+			},
 		},
 	}
 }

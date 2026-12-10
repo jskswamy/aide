@@ -10,9 +10,11 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/signal"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -59,6 +61,7 @@ type Request struct {
 	Input           io.Reader
 	InitialBuffered []byte
 	Output          io.Writer
+	ResizeCh        <-chan [2]int
 	OnCycleMode     func(next config.ShowInfoMode) error
 }
 
@@ -126,8 +129,16 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		output = os.Stderr
 	}
 
-	cols, rows := resolveSize(req.Cols, req.Rows, output)
+	cols, rows := resolveSize(req.Cols, req.Rows, output, input)
 	theme := tui.DefaultTheme()
+
+	var winchCh chan os.Signal
+	if req.ResizeCh == nil {
+		winchCh = make(chan os.Signal, 1)
+		signal.Notify(winchCh, syscall.SIGWINCH)
+		defer signal.Stop(winchCh)
+	}
+	activeResizeCh := req.ResizeCh
 
 	if f, ok := input.(*os.File); ok {
 		fd := f.Fd()
@@ -256,19 +267,15 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 
-	var prevLines int
+	var prevLineWidths []int
 	eraseHUD := func() {
-		if prevLines <= 0 {
+		if len(prevLineWidths) == 0 {
 			return
 		}
 		var b strings.Builder
-		b.WriteByte('\r')
-		if prevLines > 1 {
-			fmt.Fprintf(&b, "\x1b[%dA", prevLines-1)
-		}
-		b.WriteString("\x1b[J")
+		appendEraseHUD(&b, prevLineWidths, cols, rows)
 		_, _ = io.WriteString(output, b.String())
-		prevLines = 0
+		prevLineWidths = nil
 	}
 
 	paused := false
@@ -283,16 +290,14 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			scrollOffset = maxScroll
 		}
 		var b strings.Builder
-		if prevLines > 0 {
-			b.WriteByte('\r')
-			if prevLines > 1 {
-				fmt.Fprintf(&b, "\x1b[%dA", prevLines-1)
-			}
-			b.WriteString("\x1b[J")
-		}
+		appendEraseHUD(&b, prevLineWidths, cols, rows)
 		b.WriteString(strings.Join(lines, "\r\n"))
 		_, _ = io.WriteString(output, b.String())
-		prevLines = len(lines)
+		widths := make([]int, len(lines))
+		for i, line := range lines {
+			widths[i] = lipgloss.Width(line)
+		}
+		prevLineWidths = widths
 	}
 
 	redraw()
@@ -475,6 +480,23 @@ func Run(ctx context.Context, req Request) (Result, error) {
 				redraw()
 			}
 
+		case <-winchCh:
+			newCols, newRows := queryLiveSize(output, input, cols, rows)
+			if newCols != cols || newRows != rows {
+				cols, rows = newCols, newRows
+				redraw()
+			}
+
+		case sz, ok := <-activeResizeCh:
+			if !ok {
+				activeResizeCh = nil
+				continue
+			}
+			if sz[0] > 0 && sz[1] > 0 && (sz[0] != cols || sz[1] != rows) {
+				cols, rows = sz[0], sz[1]
+				redraw()
+			}
+
 		case c := <-activeChunkCh:
 			if c.err != nil && len(c.data) == 0 {
 				inputClosed = true
@@ -583,20 +605,48 @@ func nextShowInfoMode(m config.ShowInfoMode) config.ShowInfoMode {
 	}
 }
 
-func resolveSize(cols, rows int, output io.Writer) (int, int) {
+func ttySize(f *os.File) (int, int, bool) {
+	if f == nil {
+		return 0, 0, false
+	}
+	fd := f.Fd()
+	if fd > math.MaxInt || !term.IsTerminal(int(fd)) {
+		return 0, 0, false
+	}
+	w, h, err := term.GetSize(int(fd))
+	if err != nil || w <= 0 || h <= 0 {
+		return 0, 0, false
+	}
+	return w, h, true
+}
+
+func queryLiveSize(output io.Writer, input io.Reader, curCols, curRows int) (int, int) {
+	if f, ok := output.(*os.File); ok {
+		if w, h, ok := ttySize(f); ok {
+			return w, h
+		}
+	}
+	if f, ok := input.(*os.File); ok {
+		if w, h, ok := ttySize(f); ok {
+			return w, h
+		}
+	}
+	for _, f := range []*os.File{os.Stdout, os.Stderr} {
+		if w, h, ok := ttySize(f); ok {
+			return w, h
+		}
+	}
+	return curCols, curRows
+}
+
+func resolveSize(cols, rows int, output io.Writer, input io.Reader) (int, int) {
 	if cols <= 0 || rows <= 0 {
-		if f, ok := output.(*os.File); ok {
-			fd := f.Fd()
-			if fd <= math.MaxInt && term.IsTerminal(int(fd)) {
-				if w, h, err := term.GetSize(int(fd)); err == nil {
-					if cols <= 0 && w > 0 {
-						cols = w
-					}
-					if rows <= 0 && h > 0 {
-						rows = h
-					}
-				}
-			}
+		w, h := queryLiveSize(output, input, 0, 0)
+		if cols <= 0 && w > 0 {
+			cols = w
+		}
+		if rows <= 0 && h > 0 {
+			rows = h
 		}
 	}
 	if cols <= 0 {
@@ -606,6 +656,41 @@ func resolveSize(cols, rows int, output io.Writer) (int, int) {
 		rows = 24
 	}
 	return cols, rows
+}
+
+func computeUpRows(widths []int, curCols, curRows int) int {
+	if len(widths) == 0 {
+		return -1
+	}
+	curCols = max(curCols, 1)
+	upRows := 0
+	for _, w := range widths[:len(widths)-1] {
+		if w <= 0 {
+			upRows++
+			continue
+		}
+		upRows += max(1, (w+curCols-1)/curCols)
+	}
+	last := widths[len(widths)-1]
+	if last > 0 {
+		upRows += max(0, (last-1)/curCols)
+	}
+	if curRows > 1 && upRows > curRows-1 {
+		upRows = curRows - 1
+	}
+	return upRows
+}
+
+func appendEraseHUD(b *strings.Builder, widths []int, curCols, curRows int) {
+	upRows := computeUpRows(widths, curCols, curRows)
+	if upRows < 0 {
+		return
+	}
+	b.WriteByte('\r')
+	if upRows > 0 {
+		fmt.Fprintf(b, "\x1b[%dA", upRows)
+	}
+	b.WriteString("\x1b[J")
 }
 
 func renderHUDLines(

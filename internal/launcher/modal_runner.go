@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jskswamy/aide/internal/approvalstore"
@@ -69,8 +70,53 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 		}
 	}
 
+	var (
+		sizeMu      sync.Mutex
+		curCols     = req.Cols
+		curRows     = req.Rows
+		muxResizeCh chan [2]int
+	)
+	getLatestSize := func() (int, int) {
+		sizeMu.Lock()
+		defer sizeMu.Unlock()
+		return curCols, curRows
+	}
+	if req.ResizeCh != nil {
+		muxResizeCh = make(chan [2]int, 1)
+		pumpDone := make(chan struct{})
+		pumpCtx, pumpCancel := context.WithCancel(ctx)
+		defer func() {
+			pumpCancel()
+			<-pumpDone
+		}()
+		go func() {
+			defer close(pumpDone)
+			defer close(muxResizeCh)
+			for {
+				select {
+				case <-pumpCtx.Done():
+					return
+				case sz, ok := <-req.ResizeCh:
+					if !ok {
+						return
+					}
+					if sz[0] > 0 && sz[1] > 0 {
+						sizeMu.Lock()
+						curCols, curRows = sz[0], sz[1]
+						sizeMu.Unlock()
+					}
+					pushLatestResize(muxResizeCh, sz)
+				}
+			}
+		}()
+	}
+
 	openDashboard := func(dctx context.Context) error {
 		dashReq := req
+		dashReq.Cols, dashReq.Rows = getLatestSize()
+		if muxResizeCh != nil {
+			dashReq.ResizeCh = muxResizeCh
+		}
 		if bridged := tui.BridgedInputFromContext(dctx); bridged != nil {
 			dashReq.Input = bridged
 		}
@@ -262,11 +308,16 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 	} else if req.InitialSection != "" {
 		initialSection = req.InitialSection
 	}
+	curW, curH := getLatestSize()
+	var modalResizeCh <-chan [2]int
+	if muxResizeCh != nil {
+		modalResizeCh = muxResizeCh
+	}
 	mReq := modal.Request{
 		PlainBackdrop:      req.PlainBackdrop,
 		ObservedEPERMs:     observedEPERMs,
-		Cols:               req.Cols,
-		Rows:               req.Rows,
+		Cols:               curW,
+		Rows:               curH,
 		Hotkey:             req.Hotkey,
 		InitialTab:         initialTab,
 		InitialSection:     initialSection,
@@ -275,7 +326,8 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 		Input:              req.Input,
 		InputBridge:        sharedBridge,
 		Output:             req.Output,
-		ResizeCh:           req.ResizeCh,
+		ResizeCh:           modalResizeCh,
+		CurrentSize:        getLatestSize,
 		CapabilityRegistry: reg,
 		ConfigUpdated:      configChanged.Load(),
 		ConfigChanged:      configChanged.Load,
@@ -838,6 +890,20 @@ func snapshotModalDiskConfig(configDir, cwd, homeDir string, ts *trust.Store) ma
 		}
 	}
 	return out
+}
+
+func pushLatestResize(ch chan [2]int, sz [2]int) {
+	for range 2 {
+		select {
+		case ch <- sz:
+			return
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+		}
+	}
 }
 
 func diagCacheDirFor(homeDir string) string {

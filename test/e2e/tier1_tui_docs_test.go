@@ -2107,3 +2107,121 @@ func TestTier1_UnifiedStatus_StatuslineRenderModuleAndProjectToggle(t *testing.T
 		t.Errorf("project statusline.enabled=false modified %s: got %q, want %q", settingsPath, string(gotSettings), sentinel)
 	}
 }
+
+func TestTier1_UnifiedStatus_LivePTYWindowResizeReflow(t *testing.T) {
+	t.Parallel()
+
+	t.Run("LaunchHUD_LiveResize", func(t *testing.T) {
+		t.Parallel()
+		env := newE2EEnv(t)
+		env.installStub(t, stubSpec{Name: "claude", EmitStdout: "RESIZE_HUD_READY", KeepAlive: true, EchoStdin: true})
+		env.writeGlobalConfig(t, "default_profile: default\npreferences:\n  show_info: always\nagents:\n  claude:\n    binary: claude\n")
+		env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+
+		sess := startPTY(t, aideBin, env.envSlice(), env.Root, 20, 68, "--agent", "claude")
+		if _, ok := sess.WaitForOutput("Startup HUD:", 5*time.Second); !ok {
+			t.Fatalf("Launch HUD did not render at 68x20:\n%s", stripANSI(sess.Snapshot()))
+		}
+		if strings.Contains(stripANSI(sess.Snapshot()), "Alerts & Notices") {
+			t.Fatalf("68x20 Launch HUD (< 96) should not render split-pane 'Alerts & Notices':\n%s", stripANSI(sess.Snapshot()))
+		}
+
+		offset := sess.SnapshotLen()
+		if err := sess.Resize(30, 120); err != nil {
+			t.Fatalf("pty.Setsize(30, 120): %v", err)
+		}
+		if !waitForCondition(5*time.Second, func() bool {
+			snap := sess.Snapshot()
+			if len(snap) <= offset {
+				return false
+			}
+			delta := stripANSI(snap[offset:])
+			return strings.Contains(delta, "Alerts & Notices") && strings.Contains(delta, "│")
+		}) {
+			t.Fatalf("Launch HUD did not redraw split-pane layout on live PTY SIGWINCH to 120x30:\n%s", stripANSI(sess.Snapshot()[offset:]))
+		}
+
+		if err := sess.WriteBytes([]byte{'\r'}); err != nil {
+			t.Fatalf("write Enter: %v", err)
+		}
+		if _, ok := sess.WaitForOutput("RESIZE_HUD_READY", 8*time.Second); !ok {
+			t.Fatalf("claude did not launch after Enter:\n%s", stripANSI(sess.Snapshot()))
+		}
+		if err := sess.WriteBytes([]byte("QUIT\n")); err != nil {
+			t.Fatalf("write QUIT: %v", err)
+		}
+		if code, err := sess.WaitExit(10 * time.Second); err != nil || code != 0 {
+			t.Fatalf("LaunchHUD_LiveResize exit = (%d, %v), want (0, nil)", code, err)
+		}
+	})
+
+	t.Run("Modal_LiveResize", func(t *testing.T) {
+		t.Parallel()
+		env := newE2EEnv(t)
+		env.installStub(t, stubSpec{Name: "claude", EmitStdout: "RESIZE_MODAL_READY", KeepAlive: true, EchoStdin: true})
+		env.writeGlobalConfig(t, "default_profile: default\npreferences:\n  show_info: off\nagents:\n  claude:\n    binary: claude\n")
+		env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+
+		sess := startPTY(t, aideBin, env.envSlice(), env.Root, 24, 68, "--agent", "claude")
+		if _, ok := sess.WaitForOutput("RESIZE_MODAL_READY", 10*time.Second); !ok {
+			t.Fatalf("claude did not start")
+		}
+		waitForCtlMeta(t, env, sess.cmd.Process.Pid, 5*time.Second)
+
+		if err := sess.WriteBytes([]byte{0x1D}); err != nil {
+			t.Fatalf("write Ctrl+]: %v", err)
+		}
+		if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
+			t.Fatalf("modal did not open on Ctrl+]")
+		}
+
+		tab5Off := sess.SnapshotLen()
+		if err := sess.WriteBytes([]byte("5")); err != nil {
+			t.Fatalf("write '5': %v", err)
+		}
+		if !waitForCondition(5*time.Second, func() bool {
+			snap := sess.Snapshot()
+			if len(snap) <= tab5Off {
+				return false
+			}
+			plain := strings.ToLower(stripANSI(snap[tab5Off:]))
+			return strings.Contains(plain, "posture") || strings.Contains(plain, "status")
+		}) {
+			t.Fatalf("Tab 5 did not render at 68x24:\n%s", stripANSI(sess.Snapshot()[tab5Off:]))
+		}
+
+		leaveBeforeResize := strings.Count(sess.Snapshot(), "\x1b[?1049l")
+		resizeOff := sess.SnapshotLen()
+		if err := sess.Resize(34, 130); err != nil {
+			t.Fatalf("pty.Setsize(34, 130): %v", err)
+		}
+		if !waitForCondition(5*time.Second, func() bool {
+			snap := sess.Snapshot()
+			if len(snap) <= resizeOff {
+				return false
+			}
+			delta := stripANSI(snap[resizeOff:])
+			return strings.Contains(delta, "│") && strings.Contains(delta, "Status & Health")
+		}) {
+			t.Fatalf("modal Tab 5 did not redraw split-pane layout on live PTY SIGWINCH to 130x34:\n%s", stripANSI(sess.Snapshot()[resizeOff:]))
+		}
+		if gotLeaves := strings.Count(sess.Snapshot(), "\x1b[?1049l"); gotLeaves != leaveBeforeResize {
+			t.Fatalf("modal exited alt-screen during live resize (leave count %d -> %d)", leaveBeforeResize, gotLeaves)
+		}
+
+		if err := sess.WriteBytes([]byte{0x1B}); err != nil {
+			t.Fatalf("write Esc: %v", err)
+		}
+		if !waitForCondition(5*time.Second, func() bool {
+			return strings.Count(sess.Snapshot(), "\x1b[?1049l") > leaveBeforeResize
+		}) {
+			t.Fatalf("Esc did not close modal")
+		}
+		if err := sess.WriteBytes([]byte("QUIT\n")); err != nil {
+			t.Fatalf("write QUIT: %v", err)
+		}
+		if code, err := sess.WaitExit(10 * time.Second); err != nil || code != 0 {
+			t.Fatalf("Modal_LiveResize exit = (%d, %v), want (0, nil)", code, err)
+		}
+	})
+}

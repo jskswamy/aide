@@ -1073,6 +1073,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 				return hudErr
 			}
 			if hudRes.Outcome == launchhud.OutcomeOpenConfig {
+				cols, rows = terminalDimensions(outW)
 				dashCfg := l.buildPreLaunchDashboardConfig(cwd, projectRoot, homeDir, rc.Name, cols, rows)
 				if derr := l.runPreLaunchDashboard(context.Background(), dashCfg); derr != nil {
 					cleanup()

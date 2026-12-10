@@ -2386,9 +2386,17 @@ func (h *Host) handleWinch() {
 	ms := h.activeModal
 	h.modalMu.Unlock()
 	if ms != nil {
-		select {
-		case ms.resizeCh <- [2]int{int(ws.Cols), int(ws.Rows)}:
-		default:
+		sz := [2]int{int(ws.Cols), int(ws.Rows)}
+		for range 2 {
+			select {
+			case ms.resizeCh <- sz:
+				return
+			default:
+				select {
+				case <-ms.resizeCh:
+				default:
+				}
+			}
 		}
 	}
 }

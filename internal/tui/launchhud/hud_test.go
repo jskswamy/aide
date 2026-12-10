@@ -1105,3 +1105,85 @@ func TestLaunchHUD_CtrlWExtendsTimerBrieflyAndAutoLaunches(t *testing.T) {
 		}
 	})
 }
+
+func TestLaunchHUD_LiveResizeReflowsNarrowAndWide(t *testing.T) {
+	t.Parallel()
+
+	inR, inW := io.Pipe()
+	defer func() { _ = inW.Close(); _ = inR.Close() }()
+	out := newNotifyBuffer()
+	resizeCh := make(chan [2]int, 4)
+	defer close(resizeCh)
+
+	resCh := make(chan launchhud.Result, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, err := launchhud.Run(context.Background(), launchhud.Request{
+			Snapshot:    sampleSnapshot(true),
+			Mode:        config.ShowInfoAlways,
+			TUIKey:      0x1D,
+			HotkeyLabel: "Ctrl+]",
+			Cols:        68,
+			Rows:        20,
+			Timeout:     5 * time.Second,
+			Input:       inR,
+			Output:      out,
+			ResizeCh:    resizeCh,
+		})
+		resCh <- res
+		errCh <- err
+	}()
+
+	rendered, ok := out.waitFor(2*time.Second, func(s string) bool {
+		return strings.Contains(s, "Startup HUD:")
+	})
+	if !ok {
+		t.Fatalf("timed out waiting for initial 68x20 HUD render; got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "Alerts & Notices") {
+		t.Fatalf("68x20 layout (< 96) should be single-column without 'Alerts & Notices':\n%s", rendered)
+	}
+
+	// Widen live to 120x30 -> must switch to split-pane layout with "Alerts & Notices" + "│".
+	off1 := len(out.String())
+	resizeCh <- [2]int{120, 30}
+	wideOut, ok := out.waitFor(2*time.Second, func(s string) bool {
+		if len(s) <= off1 {
+			return false
+		}
+		delta := s[off1:]
+		return strings.Contains(delta, "Alerts & Notices") && strings.Contains(delta, "│")
+	})
+	if !ok {
+		t.Fatalf("timed out waiting for 120x30 split-pane redraw; delta:\n%s", wideOut[off1:])
+	}
+
+	// Narrow live to 52x16 -> must switch to < 64 compact hints ("cfg").
+	off2 := len(out.String())
+	resizeCh <- [2]int{52, 16}
+	narrowOut, ok := out.waitFor(2*time.Second, func(s string) bool {
+		if len(s) <= off2 {
+			return false
+		}
+		delta := s[off2:]
+		return strings.Contains(delta, "cfg") && !strings.Contains(delta, "Alerts & Notices")
+	})
+	if !ok {
+		t.Fatalf("timed out waiting for 52x16 compact redraw; delta:\n%s", narrowOut[off2:])
+	}
+
+	// Verify reflowed erase upRows (> line count - 1) was emitted when narrowing from 120 -> 52.
+	narrowDelta := narrowOut[off2:]
+	if !strings.Contains(narrowDelta, "\x1b[J") {
+		t.Fatalf("expected inline erase sequence on resize redraw, got %q", narrowDelta)
+	}
+
+	_, _ = inW.Write([]byte{'\r'})
+	if err := <-errCh; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	res := <-resCh
+	if res.Outcome != launchhud.OutcomeLaunch || len(res.TypeAhead) != 0 {
+		t.Fatalf("Enter result = %+v, want OutcomeLaunch with empty TypeAhead", res)
+	}
+}

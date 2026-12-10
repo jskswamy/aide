@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -1192,5 +1193,142 @@ default_profile: work
 	}
 	if len(insp.Effective.ActiveGuards) == 0 {
 		t.Fatal("expected refreshed Effective.ActiveGuards from disk config")
+	}
+}
+
+func TestLauncherModalRunner_ResizeHandoffBetweenModalAndDashboard(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	configDir := t.TempDir()
+	projectDir := t.TempDir()
+
+	writeMinimalConfig(t, configDir, `
+profiles:
+  work:
+    agent: claude
+    sandbox: false
+default_profile: work
+`)
+
+	inR, inW := io.Pipe()
+	defer func() {
+		_ = inW.Close()
+		_ = inR.Close()
+	}()
+	out := newNotifyWriter()
+	rawResizeCh := make(chan [2]int, 4)
+	defer close(rawResizeCh)
+
+	dashSawSize := make(chan [2]int, 1)
+	dashReenterOff := make(chan int, 1)
+
+	l := &Launcher{
+		ConfigDir: configDir,
+		DashboardRunner: func(ctx context.Context, dashReq sessionhost.ModalRequest) error {
+			dashSawSize <- [2]int{dashReq.Cols, dashReq.Rows}
+			if dashReq.ResizeCh == nil {
+				return errors.New("expected non-nil dashReq.ResizeCh")
+			}
+			// Simulate user resizing while inside embedded dashboard and dashboard consuming ResizeCh.
+			rawResizeCh <- [2]int{68, 20}
+			select {
+			case sz := <-dashReq.ResizeCh:
+				if sz != [2]int{68, 20} {
+					return fmt.Errorf("dashboard saw resize %v, want [68 20]", sz)
+				}
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(2 * time.Second):
+				return errors.New("timed out waiting for ResizeCh inside dashboard")
+			}
+			dashReenterOff <- len(out.String())
+			return nil
+		},
+	}
+
+	runner, ok := l.newModalRunner(projectDir, home, projectDir).(*launcherModalRunner)
+	if !ok {
+		t.Fatal("expected *launcherModalRunner")
+	}
+
+	done := make(chan sessionhost.ModalResult, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, err := runner.RunWithAction(context.Background(), sessionhost.ModalRequest{
+			Cols:         80,
+			Rows:         24,
+			Hotkey:       0x1D,
+			SessionState: session.State{Profile: "work", Agent: "claude", Harness: "claude"},
+			Input:        inR,
+			Output:       out,
+			ResizeCh:     rawResizeCh,
+			HomeDir:      home,
+		}, sessionhost.HotkeyModal)
+		errCh <- err
+		done <- res
+	}()
+
+	if _, ok := out.waitFor(3*time.Second, func(s string) bool {
+		return strings.Contains(stripLauncherANSI(s), "Esc:close")
+	}); !ok {
+		t.Fatalf("timed out waiting for initial modal render:\n%s", stripLauncherANSI(out.String()))
+	}
+
+	// Resize while modal is open -> wait for pump + modal to ingest 120x34 -> press 'O'.
+	offWide := len(out.String())
+	rawResizeCh <- [2]int{120, 34}
+	if _, ok := out.waitFor(3*time.Second, func(s string) bool {
+		if len(s) <= offWide {
+			return false
+		}
+		for _, line := range strings.Split(stripLauncherANSI(s[offWide:]), "\n") {
+			if len(strings.TrimRight(line, "\r")) >= 100 {
+				return true
+			}
+		}
+		return false
+	}); !ok {
+		t.Fatalf("timed out waiting for 120x34 modal redraw:\n%s", stripLauncherANSI(out.String()[offWide:]))
+	}
+
+	_, _ = inW.Write([]byte{'O'})
+	var gotDashSize [2]int
+	select {
+	case gotDashSize = <-dashSawSize:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for DashboardRunner")
+	}
+	if gotDashSize != [2]int{120, 34} {
+		t.Fatalf("DashboardRunner observed size = %v, want [120 34]", gotDashSize)
+	}
+
+	var reenterOff int
+	select {
+	case reenterOff = <-dashReenterOff:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for DashboardRunner completion")
+	}
+
+	snap, ok := out.waitFor(3*time.Second, func(s string) bool {
+		return len(s) > reenterOff && strings.Contains(stripLauncherANSI(s[reenterOff:]), "Esc:close")
+	})
+	if !ok {
+		t.Fatalf("timed out waiting for resumed modal render:\n%s", stripLauncherANSI(snap[reenterOff:]))
+	}
+	resumedPlain := stripLauncherANSI(snap[reenterOff:])
+	for _, line := range strings.Split(resumedPlain, "\n") {
+		if len([]rune(strings.TrimRight(line, "\r"))) > 68 {
+			t.Fatalf("resumed modal line wider than 68 cols after dashboard resize:\n%s", resumedPlain)
+		}
+	}
+
+	_, _ = inW.Write([]byte{0x1B})
+	if err := <-errCh; err != nil {
+		t.Fatalf("RunWithAction error: %v", err)
+	}
+	if res := <-done; res.Outcome != sessionhost.ModalOutcomeClose {
+		t.Fatalf("Outcome = %v, want ModalOutcomeClose", res.Outcome)
 	}
 }

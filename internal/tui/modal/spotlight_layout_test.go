@@ -832,3 +832,73 @@ func TestSpotlight3WidthVisualAndScopeInvariants(t *testing.T) {
 		})
 	}
 }
+
+func TestSpotlightFiveTabResponsiveBreakpointsAndDynamicHeights(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+
+	home := t.TempDir()
+	sizes := []struct {
+		cols          int
+		rows          int
+		wantTab5Label string
+		wantMinOuterW int
+	}{
+		{40, 12, "5:Status", 36},
+		{64, 20, "5 Status", 60},
+		{80, 24, "5 Status", 76},
+		{120, 34, "5 Status & Health", 114},
+		{180, 45, "5 Status & Health", 150},
+	}
+
+	for _, tc := range sizes {
+		t.Run(fmt.Sprintf("%dx%d", tc.cols, tc.rows), func(t *testing.T) {
+			req := testModalRequest(home)
+			req.Cols = tc.cols
+			req.Rows = tc.rows
+			m := modal.NewModel(req)
+			var tm tea.Model = m
+			tm, _ = tm.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
+			m5 := mustModel(t, tm)
+			if m5.ActiveTabIndex() != 4 {
+				t.Fatalf("key '5' ActiveTabIndex = %d, want 4", m5.ActiveTabIndex())
+			}
+
+			raw := m5.View().Content
+			assertModalVisualInvariants(t, fmt.Sprintf("5Tab-%dx%d", tc.cols, tc.rows), raw, false)
+			plain := stripModalANSI(raw)
+			lines := strings.Split(plain, "\n")
+			if len(lines) > tc.rows {
+				t.Fatalf("rows=%d > %d:\n%s", len(lines), tc.rows, plain)
+			}
+			for i, l := range lines {
+				if lipgloss.Width(l) > tc.cols {
+					t.Fatalf("row %d width=%d > %d: %q", i, lipgloss.Width(l), tc.cols, l)
+				}
+			}
+			if !strings.Contains(plain, tc.wantTab5Label) {
+				t.Fatalf("missing Tab 5 label %q:\n%s", tc.wantTab5Label, plain)
+			}
+			if !strings.Contains(plain, "Esc:close") {
+				t.Fatalf("footer pushed off card (missing Esc:close):\n%s", plain)
+			}
+			if strings.Contains(plain, "...") {
+				t.Fatalf("unexpected '...' truncation:\n%s", plain)
+			}
+			// Check outer box width scales responsively.
+			for _, l := range lines {
+				if strings.Contains(l, "╭") && strings.Contains(l, "╮") {
+					start := strings.Index(l, "╭")
+					end := strings.LastIndex(l, "╮")
+					if start >= 0 && end > start {
+						boxW := lipgloss.Width(l[start : end+len("╮")])
+						if boxW < tc.wantMinOuterW {
+							t.Fatalf("boxW = %d < wantMinOuterW %d:\n%s", boxW, tc.wantMinOuterW, plain)
+						}
+					}
+					break
+				}
+			}
+		})
+	}
+}

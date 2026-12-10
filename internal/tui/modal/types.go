@@ -9,8 +9,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/usage"
 )
 
@@ -125,6 +128,16 @@ type SessionsDeps struct {
 	InspectPeer func(ctx context.Context, sockPath string) (sessionctl.InspectResponse, error)
 }
 
+// StatusDeps provides injectable posture snapshot, live doctor, show_info, and
+// diagnose callbacks for Tab 5 (Status & Health).
+type StatusDeps struct {
+	ShowInfoMode  config.ShowInfoMode
+	BuildSnapshot func(ctx context.Context, draft *DraftState) *status.Snapshot
+	LoadDoctor    func(ctx context.Context, draft *DraftState) (doctor.Report, error)
+	CycleShowInfo func(ctx context.Context) (config.ShowInfoMode, error)
+	RunDiagnose   func(ctx context.Context) (string, error)
+}
+
 // CustomCapabilitySpec describes a new custom capability created from an EPERM path in the modal.
 type CustomCapabilitySpec struct {
 	Name        string
@@ -145,6 +158,7 @@ type Deps struct {
 	Runtime                RuntimeDeps
 	Usage                  UsageDeps
 	Sessions               SessionsDeps
+	Status                 StatusDeps
 	ApproveTrust           func(ctx context.Context, approvals []TrustApproval) error
 	ApplyDirectoryGrants   func(ctx context.Context, grants []DirectoryGrantIntent) error
 	CreateCustomCapability func(ctx context.Context, spec CustomCapabilitySpec) (capability.Capability, error)

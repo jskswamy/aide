@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
@@ -150,6 +151,10 @@ func (h *Host) InspectControl(ctx context.Context) (sessionctl.InspectResponse, 
 	}
 	gen := h.genNum
 	childPID := h.genPID
+	var genStarted time.Time
+	if h.curGen != nil {
+		genStarted = h.curGen.started
+	}
 	meta := h.buildMetaLocked()
 	srv := h.ctlSrv
 	h.stateMu.Unlock()
@@ -169,11 +174,32 @@ func (h *Host) InspectControl(ctx context.Context) (sessionctl.InspectResponse, 
 		}
 		if resp != nil {
 			resp.SchemaVersion = sessionctl.SchemaVersion
+			if resp.Effective.Generation == 0 {
+				resp.Effective.Generation = gen
+			}
+			if resp.Effective.StartTime.IsZero() {
+				if !genStarted.IsZero() {
+					resp.Effective.StartTime = genStarted.UTC()
+				} else if meta.StartTime > 0 {
+					resp.Effective.StartTime = time.Unix(meta.StartTime, 0).UTC()
+				}
+			}
 			return *resp, nil
 		}
 	}
 
-	return sessionctl.BuildFallbackInspect(st, staged, stagedHash, gen, childPID, hostState, meta, false), nil
+	fb := sessionctl.BuildFallbackInspect(st, staged, stagedHash, gen, childPID, hostState, meta, false)
+	if fb.Effective.Generation == 0 {
+		fb.Effective.Generation = gen
+	}
+	if fb.Effective.StartTime.IsZero() {
+		if !genStarted.IsZero() {
+			fb.Effective.StartTime = genStarted.UTC()
+		} else if meta.StartTime > 0 {
+			fb.Effective.StartTime = time.Unix(meta.StartTime, 0).UTC()
+		}
+	}
+	return fb, nil
 }
 
 // StageControl validates and stages req.ChangeSet without restarting the child,

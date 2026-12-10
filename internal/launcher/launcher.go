@@ -1240,7 +1240,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	return execErr
 }
 
-func resolvePrefixConfig(_ *config.Config, prefs config.Preferences) sessionhost.PrefixConfig {
+func resolvePrefixConfig(cfg *config.Config, prefs config.Preferences) sessionhost.PrefixConfig {
 	tuiKey, reloadKey := resolveSessionKeys(prefs)
 	// Fall back to legacy pasteFilter path when tui_key is Esc (0x1b) or a 2-byte reload_key is configured without explicit prefix/bindings.
 	if tuiKey == 0x1b {
@@ -1249,6 +1249,12 @@ func resolvePrefixConfig(_ *config.Config, prefs config.Preferences) sessionhost
 	prefixKey, enabled, err := config.ParsePrefixKey(prefs.Prefix)
 	if err != nil {
 		return sessionhost.PrefixConfig{}
+	}
+	explicitPrefix := (cfg != nil && cfg.Preferences != nil && strings.TrimSpace(cfg.Preferences.Prefix) != "") ||
+		(cfg != nil && cfg.ProjectOverride != nil && cfg.ProjectOverride.Preferences != nil && strings.TrimSpace(cfg.ProjectOverride.Preferences.Prefix) != "")
+	if os.Getenv("TMUX") != "" && !explicitPrefix && prefixKey == 0x02 {
+		// Never hijack tmux's implicit Ctrl+B prefix unless the user explicitly configured preferences.prefix.
+		enabled = false
 	}
 	if enabled && tuiKey == prefixKey {
 		enabled = false
@@ -1265,6 +1271,7 @@ func resolvePrefixConfig(_ *config.Config, prefs config.Preferences) sessionhost
 			{prefs.Bindings.Gateway, sessionhost.HotkeyGateway},
 			{prefs.Bindings.Harness, sessionhost.HotkeyHarness},
 			{prefs.Bindings.Diagnostics, sessionhost.HotkeyDiagnostics},
+			{prefs.Bindings.Info, sessionhost.HotkeyStatus},
 			{prefs.Bindings.Reload, sessionhost.HotkeyReload},
 			{prefs.Bindings.Config, sessionhost.HotkeyConfig},
 		}

@@ -450,6 +450,7 @@ func defaultTestPrefixConfig() PrefixConfig {
 			{Action: HotkeyGateway, Key: 'g'},
 			{Action: HotkeyHarness, Key: 'h'},
 			{Action: HotkeyDiagnostics, Key: 'd'},
+			{Action: HotkeyStatus, Key: 'i'},
 			{Action: HotkeyReload, Key: 'r'},
 			{Action: HotkeyConfig, Key: 'u'},
 		},
@@ -470,6 +471,7 @@ func TestPasteFilter_PrefixBindings_RawAndKittyCSIu(t *testing.T) {
 		{'g', "103", HotkeyGateway},
 		{'h', "104", HotkeyHarness},
 		{'d', "100", HotkeyDiagnostics},
+		{'i', "105", HotkeyStatus},
 		{'r', "114", HotkeyReload},
 		{'u', "117", HotkeyConfig},
 	}

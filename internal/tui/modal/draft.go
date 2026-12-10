@@ -1145,18 +1145,27 @@ func cloneInspectResponse(resp sessionctl.InspectResponse) sessionctl.InspectRes
 		cp := cloneChangeSet(*resp.Staged)
 		out.Staged = &cp
 	}
+	if resp.Effective.IsolationTier != nil {
+		tier := *resp.Effective.IsolationTier
+		out.Effective.IsolationTier = &tier
+	}
 	out.Effective.AllowPorts = slices.Clone(resp.Effective.AllowPorts)
 	out.Effective.ActiveCaps = slices.Clone(resp.Effective.ActiveCaps)
 	out.Effective.DisabledCaps = slices.Clone(resp.Effective.DisabledCaps)
 	out.Effective.SuggestedCaps = slices.Clone(resp.Effective.SuggestedCaps)
 	out.Effective.ActiveGuards = slices.Clone(resp.Effective.ActiveGuards)
+	out.Effective.SkippedGuards = slices.Clone(resp.Effective.SkippedGuards)
+	out.Effective.GuardOverrides = slices.Clone(resp.Effective.GuardOverrides)
 	out.Effective.Unguarded = slices.Clone(resp.Effective.Unguarded)
 	out.Effective.AvailableGuards = slices.Clone(resp.Effective.AvailableGuards)
+	out.Effective.InheritedGrants = slices.Clone(resp.Effective.InheritedGrants)
 	out.Effective.ReadablePaths = slices.Clone(resp.Effective.ReadablePaths)
 	out.Effective.WritablePaths = slices.Clone(resp.Effective.WritablePaths)
 	out.Effective.DeniedPaths = slices.Clone(resp.Effective.DeniedPaths)
 	out.Effective.NeverAllow = slices.Clone(resp.Effective.NeverAllow)
 	out.Effective.EnvNames = slices.Clone(resp.Effective.EnvNames)
+	out.Effective.BlockedEnvVars = slices.Clone(resp.Effective.BlockedEnvVars)
+	out.Effective.CredWarnings = slices.Clone(resp.Effective.CredWarnings)
 	out.Effective.SecretRefNames = slices.Clone(resp.Effective.SecretRefNames)
 	out.Effective.TrustFiles = slices.Clone(resp.Effective.TrustFiles)
 	out.Available.Capabilities = slices.Clone(resp.Available.Capabilities)

@@ -5,21 +5,26 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/doctor"
 	_ "github.com/jskswamy/aide/internal/provision/agents/claude"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/sessionhost"
 	"github.com/jskswamy/aide/internal/trust"
+	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/modal"
 )
 
@@ -652,7 +657,8 @@ default_profile: work
 		{"sandbox", sessionhost.HotkeySandbox, "a:read  w:write"},
 		{"gateway", sessionhost.HotkeyGateway, "Auto-approve"},
 		{"harness", sessionhost.HotkeyHarness, "Default on switch:"},
-		{"diagnostics", sessionhost.HotkeyDiagnostics, "Usage"},
+		{"diagnostics", sessionhost.HotkeyDiagnostics, "Health & Doctor"},
+		{"status", sessionhost.HotkeyStatus, "Posture & Live"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -861,5 +867,330 @@ default_profile: other
 	}
 	if inspDeleted.Available.Gateways != nil {
 		t.Fatalf("Available.Gateways = %+v, want nil when profile deleted", inspDeleted.Available.Gateways)
+	}
+}
+
+func TestResolvePrefixConfig_TMUXCollisionGuardAndInfoBinding(t *testing.T) {
+	defaults := config.ResolvePreferences(nil, nil)
+	b := config.DefaultKeyBindings()
+	defaults.Bindings = &b
+
+	// 1. Inside tmux with implicit prefix (cfg.Preferences.Prefix == ""): disables prefix leader, keeps ctrl+] direct chord.
+	t.Setenv("TMUX", "/tmp/tmux-1000/default,123,0")
+	implicitCfg := &config.Config{
+		Preferences: &config.Preferences{},
+	}
+	pcImplicit := resolvePrefixConfig(implicitCfg, defaults)
+	if pcImplicit.Enabled {
+		t.Fatalf("expected prefix leader disabled inside $TMUX when prefix is implicit, got %+v", pcImplicit)
+	}
+	hasDirectModal := false
+	for _, spec := range pcImplicit.Bindings {
+		if spec.IsDirectChord && spec.Action == sessionhost.HotkeyModal && spec.Key == 0x1D {
+			hasDirectModal = true
+		}
+	}
+	if !hasDirectModal {
+		t.Fatalf("expected Ctrl+] direct chord kept active when prefix disabled under $TMUX: %+v", pcImplicit.Bindings)
+	}
+
+	// 2. Inside tmux with explicit preferences.prefix: ctrl+b -> honored.
+	explicitB := &config.Config{
+		Preferences: &config.Preferences{Prefix: "ctrl+b"},
+	}
+	pcExplicitB := resolvePrefixConfig(explicitB, defaults)
+	if !pcExplicitB.Enabled || pcExplicitB.PrefixKey != 0x02 {
+		t.Fatalf("expected explicit prefix: ctrl+b honored inside $TMUX, got %+v", pcExplicitB)
+	}
+
+	// 3. Inside tmux with explicit project override prefix: ctrl+a -> honored + HotkeyStatus wired.
+	projExplicit := &config.Config{
+		ProjectOverride: &config.ProjectOverride{
+			Preferences: &config.Preferences{Prefix: "ctrl+a"},
+		},
+	}
+	prefsA := defaults
+	prefsA.Prefix = "ctrl+a"
+	pcProjA := resolvePrefixConfig(projExplicit, prefsA)
+	if !pcProjA.Enabled || pcProjA.PrefixKey != 0x01 {
+		t.Fatalf("expected explicit project prefix: ctrl+a honored inside $TMUX, got %+v", pcProjA)
+	}
+	hasStatus := false
+	for _, spec := range pcProjA.Bindings {
+		if spec.Action == sessionhost.HotkeyStatus && spec.Key == 'i' {
+			hasStatus = true
+		}
+	}
+	if !hasStatus {
+		t.Fatalf("expected HotkeyStatus ('i') wired in PrefixConfig.Bindings: %+v", pcProjA.Bindings)
+	}
+
+	// 4. Outside tmux with implicit prefix -> enabled on ctrl+b.
+	t.Setenv("TMUX", "")
+	pcOutside := resolvePrefixConfig(implicitCfg, defaults)
+	if !pcOutside.Enabled || pcOutside.PrefixKey != 0x02 {
+		t.Fatalf("expected prefix enabled outside $TMUX, got %+v", pcOutside)
+	}
+}
+
+func TestSnapshotModalDiskConfig_DetectsProjectTrustAndProvisionState(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	configDir := t.TempDir()
+	cwd := t.TempDir()
+	aideFile := filepath.Join(cwd, ".aide.yaml")
+	if err := os.WriteFile(aideFile, []byte("capabilities: [go]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	provDir := filepath.Join(home, "state", "aide", "provision")
+	if err := os.MkdirAll(provDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	provState := filepath.Join(provDir, "state.json")
+	if err := os.WriteFile(provState, []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts := trust.NewStore(t.TempDir())
+
+	snap1 := snapshotModalDiskConfig(configDir, cwd, home, ts)
+	// Edit .aide.yaml -> fingerprint map must change.
+	if err := os.WriteFile(aideFile, []byte("capabilities: [rust]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap2 := snapshotModalDiskConfig(configDir, cwd, home, ts)
+	if maps.Equal(snap1, snap2) {
+		t.Fatal("expected snapshotModalDiskConfig to detect .aide.yaml change")
+	}
+
+	// Approve trust -> fingerprint map must change.
+	canonicalAideFile, cerr := trust.CanonicalPath(aideFile)
+	if cerr != nil {
+		t.Fatal(cerr)
+	}
+	if err := ts.Trust(canonicalAideFile, []byte("capabilities: [rust]\n")); err != nil {
+		t.Fatal(err)
+	}
+	snap3 := snapshotModalDiskConfig(configDir, cwd, home, ts)
+	if maps.Equal(snap2, snap3) {
+		t.Fatal("expected snapshotModalDiskConfig to detect trust change")
+	}
+
+	// Edit provisioning state.json -> fingerprint map must change.
+	if err := os.WriteFile(provState, []byte(`{"v":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap4 := snapshotModalDiskConfig(configDir, cwd, home, ts)
+	if maps.Equal(snap3, snap4) {
+		t.Fatal("expected snapshotModalDiskConfig to detect provisioning state.json change")
+	}
+}
+
+func TestMakeBuildInspect_EnrichedPolicyFieldsAndDashboardRoute(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configDir := t.TempDir()
+	projDir := t.TempDir()
+	rtDir := t.TempDir()
+
+	writeMinimalConfig(t, configDir, `
+profiles:
+  work:
+    agent: claude
+    capabilities: [aws]
+    match:
+      - path: "`+projDir+`"
+default_profile: work
+`)
+
+	if _, cerr := config.Load(configDir, projDir); cerr != nil {
+		t.Fatalf("config.Load: %v", cerr)
+	}
+
+	l := &Launcher{
+		ConfigDir: configDir,
+		LookPath: func(bin string) (string, error) {
+			return "/usr/local/bin/" + bin, nil
+		},
+	}
+	buildFn := l.makeBuildInspect(projDir, home, projDir, rtDir)
+	now := time.Now().UTC().Truncate(time.Second)
+	resp, err := buildFn(context.Background(), session.State{
+		AideSessionID: "sid-1",
+		Profile:       "work",
+		Agent:         "claude",
+		Harness:       "claude",
+		CWD:           projDir,
+		ProjectRoot:   projDir,
+	}, nil, 4, 9999, "passthrough", sessionctl.Meta{StartTime: now.Unix()})
+	if err != nil {
+		t.Fatalf("BuildInspect: %v", err)
+	}
+	eff := resp.Effective
+	if eff.Generation != 4 || eff.MatchReason == "" || eff.IsolationTier == nil || eff.ShowInfo == "" {
+		t.Fatalf("missing enriched InspectPolicy fields: %+v", eff)
+	}
+	if !slices.Contains(eff.CredWarnings, "AWS_SECRET_ACCESS_KEY") && len(eff.CredWarnings) == 0 {
+		// aws capability exposes AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY warning.
+		t.Fatalf("expected CredWarnings populated for aws capability, got %+v", eff.CredWarnings)
+	}
+
+	// Verify DashboardRouteFromContext is propagated into runDefaultDashboard / DashboardRunner.
+	ctxWithRoute := modal.WithDashboardRoute(context.Background(), string(dashboard.RouteProfileAccess))
+	if got := modal.DashboardRouteFromContext(ctxWithRoute); got != string(dashboard.RouteProfileAccess) {
+		t.Fatalf("DashboardRouteFromContext = %q, want %q", got, dashboard.RouteProfileAccess)
+	}
+}
+
+func TestLauncherModalRunner_SymlinkTrustReviewPassesApproveWithRollback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configDir := t.TempDir()
+	root := t.TempDir()
+	realProj := filepath.Join(root, "real-proj")
+	if err := os.MkdirAll(realProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	aliasProj := filepath.Join(root, "alias-proj")
+	if err := os.Symlink(realProj, aliasProj); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	writeMinimalConfig(t, configDir, `
+profiles:
+  work:
+    agent: claude
+    sandbox: false
+default_profile: work
+`)
+
+	realYAML := filepath.Join(realProj, ".aide.yaml")
+	rawBytes := []byte("capabilities:\n  - docker\n")
+	if err := os.WriteFile(realYAML, rawBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aliasYAML := filepath.Join(aliasProj, ".aide.yaml")
+	canonicalYAML, err := trust.CanonicalPath(realYAML)
+	if err != nil {
+		t.Fatalf("CanonicalPath: %v", err)
+	}
+
+	ts := trust.NewStore(t.TempDir())
+	l := &Launcher{
+		ConfigDir:  configDir,
+		TrustStore: ts,
+	}
+	runner, ok := l.newModalRunner(aliasProj, home, aliasProj).(*launcherModalRunner)
+	if !ok {
+		t.Fatal("expected *launcherModalRunner")
+	}
+
+	// Simulate Tab 5 staging project.untrusted with an uncanonicalized symlink path (no ListTrustReviews cache).
+	req := modal.Request{
+		Cols:           100,
+		Rows:           28,
+		InitialTab:     "status",
+		InitialSection: "health",
+		SessionState:   session.State{Profile: "work", Harness: "claude", CWD: aliasProj, ProjectRoot: aliasProj},
+		Deps: modal.Deps{
+			HomeDir: home,
+			Status: modal.StatusDeps{
+				LoadDoctor: func(_ context.Context, _ *modal.DraftState) (doctor.Report, error) {
+					return doctor.NewReport("test", &doctor.Directory{CWD: aliasProj, Profile: "work"}, []doctor.Finding{
+						{
+							ID:       "project.untrusted",
+							Subject:  aliasYAML,
+							Profile:  "work",
+							Severity: doctor.SeverityWarning,
+							Message:  aliasYAML + " is untrusted",
+						},
+					}), nil
+				},
+			},
+		},
+	}
+	m := modal.NewModel(req)
+	tm, fCmd := m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	if fCmd != nil {
+		if msg := fCmd(); msg != nil {
+			tm, _ = tm.Update(msg)
+		}
+	}
+	mAfter, ok := tm.(modal.Model)
+	if !ok {
+		t.Fatalf("expected modal.Model, got %T", tm)
+	}
+	appr, hasCanonical := mAfter.Draft().TrustApprovals[canonicalYAML]
+	if !hasCanonical {
+		t.Fatalf("expected TrustApprovals[%q], got %+v", canonicalYAML, mAfter.Draft().TrustApprovals)
+	}
+
+	rb, err := runner.approveTrustWithRollback([]modal.TrustApproval{appr})
+	if err != nil {
+		t.Fatalf("approveTrustWithRollback failed on symlinked project.untrusted: %v", err)
+	}
+	defer rb()
+	if ts.Check(canonicalYAML, rawBytes) != trust.Trusted {
+		t.Fatal("expected canonical .aide.yaml trusted after approveTrustWithRollback")
+	}
+}
+
+func TestLauncherModalRunner_ReloadStateRefreshesEffectivePostureAndShowInfo(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configDir := t.TempDir()
+	projDir := t.TempDir()
+
+	writeMinimalConfig(t, configDir, `
+preferences:
+  show_info: always
+profiles:
+  work:
+    agent: claude
+    sandbox: false
+default_profile: work
+`)
+
+	l := &Launcher{ConfigDir: configDir}
+	runner, ok := l.newModalRunner(projDir, home, projDir).(*launcherModalRunner)
+	if !ok {
+		t.Fatal("expected *launcherModalRunner")
+	}
+
+	req := sessionhost.ModalRequest{
+		SessionState: session.State{Profile: "work", Agent: "claude", Harness: "claude", CWD: projDir, ProjectRoot: projDir},
+		Inspect: &sessionctl.InspectResponse{
+			Effective: sessionctl.InspectPolicy{
+				Profile:           "work",
+				Harness:           "claude",
+				ShowInfo:          "always",
+				ProvisionDrift:    "never_synced",
+				ProvisionDriftMsg: "stale drift",
+			},
+		},
+	}
+
+	// Update config on disk (e.g. from embedded dashboard): show_info -> off, enable sandbox guards.
+	writeMinimalConfig(t, configDir, `
+preferences:
+  show_info: off
+profiles:
+  work:
+    agent: claude
+default_profile: work
+`)
+
+	_, insp := runner.reloadState(req)
+	if insp == nil {
+		t.Fatal("expected non-nil InspectResponse")
+	}
+	if insp.Effective.ShowInfo != string(config.ShowInfoOff) {
+		t.Fatalf("Effective.ShowInfo = %q, want %q", insp.Effective.ShowInfo, config.ShowInfoOff)
+	}
+	if insp.Effective.IsolationTier == nil {
+		t.Fatal("expected refreshed Effective.IsolationTier when sandbox re-enabled in config")
+	}
+	if len(insp.Effective.ActiveGuards) == 0 {
+		t.Fatal("expected refreshed Effective.ActiveGuards from disk config")
 	}
 }

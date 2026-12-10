@@ -171,12 +171,12 @@ func TestModalNoColorStripsAllSGRColors(t *testing.T) {
 	if modalSGRColorRE.MatchString(view) {
 		t.Fatalf("NO_COLOR=1 modal emitted SGR color codes:\n%q", view)
 	}
-	if !strings.Contains(view, "Tools & Folders") || !strings.Contains(view, "Agent & Provider") || !strings.Contains(view, "0 staged") {
+	if !strings.Contains(view, "Tools & Folders") || !strings.Contains(view, "Agent") || !strings.Contains(view, "Status") || !strings.Contains(view, "0 staged") {
 		t.Fatalf("unexpected NO_COLOR view:\n%s", view)
 	}
 
 	var tm tea.Model = m
-	for _, key := range []rune{'2', '3', '4'} {
+	for _, key := range []rune{'2', '3', '4', '5'} {
 		tm, _ = tm.Update(tea.KeyPressMsg{Code: key, Text: string(key)})
 		tabView := mustModel(t, tm).View().Content
 		if modalSGRColorRE.MatchString(tabView) {
@@ -549,14 +549,14 @@ func TestModal_PrevTab_And_ConfirmKeyPaths(t *testing.T) {
 	req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
 	m := modal.NewModel(req)
 
-	// Shift+Tab from tab 0 wraps to tab 3 (Sessions); Left arrow moves back to tab 2 (Usage).
+	// Shift+Tab from tab 0 wraps to tab 4 (Status); Left arrow moves back to tab 3 (Sessions).
 	m1, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
-	if mustModel(t, m1).ActiveTabIndex() != 3 {
-		t.Fatalf("ShiftTab active tab = %d, want 3", mustModel(t, m1).ActiveTabIndex())
+	if mustModel(t, m1).ActiveTabIndex() != 4 {
+		t.Fatalf("ShiftTab active tab = %d, want 4", mustModel(t, m1).ActiveTabIndex())
 	}
 	m2, _ := m1.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
-	if mustModel(t, m2).ActiveTabIndex() != 2 {
-		t.Fatalf("Left active tab = %d, want 2", mustModel(t, m2).ActiveTabIndex())
+	if mustModel(t, m2).ActiveTabIndex() != 3 {
+		t.Fatalf("Left active tab = %d, want 3", mustModel(t, m2).ActiveTabIndex())
 	}
 
 	// Enter confirmation screen, scroll with j/k/Up/Down, paste ignored, 'n' cancels, Ctrl+C closes.

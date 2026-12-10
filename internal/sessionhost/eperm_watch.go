@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,7 +12,17 @@ import (
 	"github.com/jskswamy/aide/internal/homepath"
 )
 
-const maxEPERMLineBytes = 4096
+const (
+	maxEPERMLineBytes     = 4096
+	maxEPERMRecordsPerGen = 64
+)
+
+// EPERMRecord records an observed permission denial during a child generation.
+type EPERMRecord struct {
+	Path  string
+	Write bool
+	Line  string
+}
 
 var (
 	oscSeqRE     = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
@@ -29,6 +40,7 @@ type epermWatcher struct {
 	mu       sync.Mutex
 	lineBuf  []byte
 	notified map[string]bool
+	records  []EPERMRecord
 	active   atomic.Bool
 }
 
@@ -41,6 +53,16 @@ func newEPERMWatcher() *epermWatcher {
 // ClearActive atomically clears and returns the prior active state.
 func (w *epermWatcher) ClearActive() bool {
 	return w.active.Swap(false)
+}
+
+// Records returns a snapshot of all unique permission denials observed in this generation.
+func (w *epermWatcher) Records() []EPERMRecord {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.records)
 }
 
 // Feed processes a raw PTY chunk, splitting on CR/LF and scanning completed lines
@@ -59,12 +81,10 @@ func (w *epermWatcher) Feed(chunk []byte, homeDir string) (deniedPath string, wr
 			if len(w.lineBuf) > 0 {
 				rawLine := string(w.lineBuf)
 				w.lineBuf = w.lineBuf[:0]
-				if !matched {
-					if path, write, ok := w.inspectLineLocked(rawLine, homeDir); ok {
-						deniedPath = path
-						writeDenied = write
-						matched = true
-					}
+				if path, write, ok := w.inspectLineLocked(rawLine, homeDir); ok && !matched {
+					deniedPath = path
+					writeDenied = write
+					matched = true
 				}
 			}
 			continue
@@ -103,8 +123,16 @@ func (w *epermWatcher) inspectLineLocked(rawLine, homeDir string) (string, bool,
 		return "", false, false
 	}
 	w.notified[cleanPath] = true
+	write := isWriteDeniedLine(line)
+	if len(w.records) < maxEPERMRecordsPerGen {
+		w.records = append(w.records, EPERMRecord{
+			Path:  cleanPath,
+			Write: write,
+			Line:  line,
+		})
+	}
 	w.active.Store(true)
-	return cleanPath, isWriteDeniedLine(line), true
+	return cleanPath, write, true
 }
 
 func extractEPERMPath(line string) string {

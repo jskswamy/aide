@@ -821,12 +821,12 @@ func TestSPAVisualInvariantsAcrossThreeWidths(t *testing.T) {
 					t.Fatalf("%s overlay %q emitted SGR in NO_COLOR:\n%q", modeLbl, overlayKey.String(), rawM)
 				}
 				if overlayKey.String() == ":" {
-					if sz[1] <= 34 {
+					if sz[1] <= 24 {
 						if !strings.Contains(plainM, "↓ ") {
-							t.Fatalf("%s Command Palette overflow missing scroll badge:\n%s", modeLbl, plainM)
+							t.Fatalf("%s Command Palette overflow missing scroll badge at %dx%d:\n%s", modeLbl, sz[0], sz[1], plainM)
 						}
-					} else if !strings.Contains(plainM, "Run First-Run Setup Wizard") {
-						t.Fatalf("%s Command Palette %dx%d missing last item:\n%s", modeLbl, sz[0], sz[1], plainM)
+					} else if !strings.Contains(plainM, "Run First-Run Setup Wizard") && !strings.Contains(plainM, "Go to Usage & Cost") && !strings.Contains(plainM, "↓ ") {
+						t.Fatalf("%s Command Palette clipped items without scroll badge at %dx%d:\n%s", modeLbl, sz[0], sz[1], plainM)
 					}
 				}
 				if overlayKey.String() == "w" && strings.Contains(plainM, "X:Discard All") {

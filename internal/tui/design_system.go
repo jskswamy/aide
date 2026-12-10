@@ -388,8 +388,19 @@ func ModalFrameDims(termW, termH int) (boxW, boxH, innerW, innerH int, useBorder
 
 	switch {
 	case termW >= 28 && termH >= 10:
-		boxW = min(termW-4, max(76, min((termW*3)/4, 104)))
-		boxH = min(termH-2, max(20, min((termH*3)/4, 32)))
+		switch {
+		case termW >= 140:
+			boxW = min(termW-8, 160)
+		case termW >= 96:
+			boxW = termW - 6
+		default:
+			boxW = min(termW-4, 90)
+		}
+		if termH >= 24 {
+			boxH = min(termH-2, 42)
+		} else {
+			boxH = min(termH-2, max(20, min((termH*3)/4, 32)))
+		}
 		useBorder = true
 		padX = 1
 		innerW = max(boxW-4, 1)

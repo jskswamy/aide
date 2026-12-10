@@ -321,7 +321,15 @@ func evaluateDoctorDirectory(
 		if f.Status == "denied" {
 			add("project.denied", f.Path, doctor.SeverityTip, fmt.Sprintf("%s is denied, so it does not apply", f.Path), "To be asked again, run: aide untrust "+f.Path)
 		} else {
-			add("project.untrusted", f.Path, doctor.SeverityWarning, fmt.Sprintf("%s is not trusted, so it does not apply", f.Path), "Review "+f.Path, "Run: aide trust "+doctor.ShellQuote(doctorLayerPath(cfg, f.Source, f.Path)))
+			here = append(here, doctor.Finding{
+				ID:           "project.untrusted",
+				Subject:      f.Path,
+				Profile:      rc.Name,
+				Severity:     doctor.SeverityWarning,
+				WidensAccess: true,
+				Message:      fmt.Sprintf("%s is not trusted, so it does not apply", f.Path),
+				Fix:          doctor.Fix{Steps: []string{"Review " + f.Path, "Run: aide trust " + doctor.ShellQuote(doctorLayerPath(cfg, f.Source, f.Path))}},
+			})
 		}
 	}
 

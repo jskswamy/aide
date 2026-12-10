@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/jskswamy/aide/internal/handoff"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
@@ -781,11 +783,13 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 				RuntimeDir:   rtDirPath,
 				HomeDir:      homeDir,
 				TempDir:      os.TempDir(),
+				Env:          previewPolicyEnvSlice(rc.Context.Env, homeDir),
 			})
 		}
 
 		activeSet := make(map[string]bool)
 		var activeCaps []sessionctl.CapabilitySummary
+		var allEnvAllow []string
 		if sbRes.Caps != nil {
 			for _, rcap := range sbRes.Caps.Capabilities {
 				activeSet[rcap.Name] = true
@@ -803,6 +807,7 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 					ReadablePaths: slices.Clone(rcap.Readable),
 					WritablePaths: slices.Clone(rcap.Writable),
 				})
+				allEnvAllow = append(allEnvAllow, rcap.EnvAllow...)
 			}
 		}
 
@@ -827,14 +832,25 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 
 		netMode := "outbound"
 		var allowPorts []int
-		var activeGuards, availGuardNames, readable, writable, denied []string
+		var activeGuards, skippedGuards, guardOverrides, availGuardNames, readable, writable, denied []string
+		var isolationTier *sandbox.IsolationTier
 		if policy != nil {
 			if policy.Network != "" {
 				netMode = string(policy.Network)
 			}
+			tier := sandbox.PlatformIsolationTier(*policy)
+			isolationTier = &tier
 			allowPorts = slices.Clone(policy.AllowPorts)
 			activeGuards = slices.Clone(policy.Guards)
 			availGuardNames = sandbox.AvailableGuardNames(policy.Guards)
+			for _, gr := range sandbox.EvaluateGuards(policy) {
+				if len(gr.Rules) == 0 && len(gr.Skipped) > 0 {
+					skippedGuards = append(skippedGuards, gr.Name+": "+strings.Join(gr.Skipped, "; "))
+				}
+				for _, o := range gr.Overrides {
+					guardOverrides = append(guardOverrides, fmt.Sprintf("%s=%s (overrides %s)", o.EnvVar, o.Value, o.DefaultPath))
+				}
+			}
 			readable = slices.Clone(policy.ExtraReadable)
 			writable = slices.Clone(policy.ExtraWritable)
 			denied = slices.Clone(policy.ExtraDenied)
@@ -904,6 +920,66 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 			})
 		}
 
+		harnessName := cfg.HarnessOf(rc.Context.Agent)
+		if harnessName == "" {
+			harnessName = st.Harness
+		}
+		harnessConfigDir := ""
+		if dir := launchConfigDir(harnessName, rc.Context, homeDir, os.Getenv); dir != "" {
+			harnessConfigDir = homepath.Tilde(dir, homeDir)
+		}
+
+		var inheritedGrants []string
+		for _, ig := range res.Gate.InheritedGrants {
+			inheritedGrants = append(inheritedGrants, fmt.Sprintf("%s: %s (%s)", ig.Kind, ig.Value, ig.Source))
+		}
+
+		neverAllowEnvSet := make(map[string]bool)
+		for _, k := range cfg.NeverAllowEnv {
+			neverAllowEnvSet[k] = true
+		}
+		if sbRes.Caps != nil {
+			for _, k := range sbRes.Caps.NeverAllowEnv {
+				neverAllowEnvSet[k] = true
+			}
+		}
+		var blockedEnvVars []string
+		for _, k := range envNames {
+			if neverAllowEnvSet[k] {
+				blockedEnvVars = append(blockedEnvVars, k)
+			}
+		}
+
+		var provDrift, provDriftMsg string
+		if homeDir != "" {
+			cfgPath := filepath.Join(l2.configDir(), "config.yaml")
+			statePath := provision.DefaultStatePath(homeDir)
+			if stateDir := sessionctl.DefaultStateDir(homeDir); stateDir != "" {
+				statePath = filepath.Join(stateDir, "managed.json")
+			}
+			driftAgentDir := ""
+			if prov, ok := provision.ProvisionerFor(rc.Context.Agent); ok {
+				pCtx := provision.Context{HomeDir: homeDir, Env: rc.Context.Env}
+				driftAgentDir = provision.ResolveAgentDir(prov, pCtx)
+			}
+			if d, derr := provision.DriftStatus(cfg, cfgPath, statePath, rc.Name, driftAgentDir, homeDir); derr == nil && d != provision.DriftNone {
+				switch d {
+				case provision.DriftNone:
+					// handled by outer condition
+				case provision.DriftConfigChanged:
+					provDrift = "config_changed"
+				case provision.DriftNeverSynced:
+					provDrift = "never_synced"
+				}
+				provDriftMsg = provision.DriftMessage(d, rc.Name)
+			}
+		}
+
+		var startTime time.Time
+		if meta.StartTime > 0 {
+			startTime = time.Unix(meta.StartTime, 0).UTC()
+		}
+
 		return &sessionctl.InspectResponse{
 			SchemaVersion: sessionctl.SchemaVersion,
 			Meta:          meta,
@@ -914,26 +990,39 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 			Staged:        staged,
 			StagedHash:    stagedHash,
 			Effective: sessionctl.InspectPolicy{
-				Profile:         st.Profile,
-				Harness:         st.Harness,
-				Gateway:         st.Gateway,
-				AutoApprove:     effectiveYolo,
-				SandboxDisabled: sbDisabled,
-				NetworkMode:     netMode,
-				AllowPorts:      allowPorts,
-				ActiveCaps:      activeCaps,
-				DisabledCaps:    slices.Clone(st.WithoutCaps),
-				SuggestedCaps:   suggestedCaps,
-				ActiveGuards:    activeGuards,
-				Unguarded:       unguarded,
-				AvailableGuards: availGuardNames,
-				ReadablePaths:   readable,
-				WritablePaths:   writable,
-				DeniedPaths:     denied,
-				NeverAllow:      slices.Clone(cfg.NeverAllow),
-				EnvNames:        envNames,
-				SecretRefNames:  secretRefNames,
-				TrustFiles:      trustFiles,
+				Profile:           st.Profile,
+				MatchReason:       rc.MatchReason,
+				Harness:           st.Harness,
+				HarnessConfigDir:  harnessConfigDir,
+				Gateway:           st.Gateway,
+				AutoApprove:       effectiveYolo,
+				SandboxDisabled:   sbDisabled,
+				IsolationTier:     isolationTier,
+				NetworkMode:       netMode,
+				AllowPorts:        allowPorts,
+				ActiveCaps:        activeCaps,
+				DisabledCaps:      slices.Clone(st.WithoutCaps),
+				SuggestedCaps:     suggestedCaps,
+				ActiveGuards:      activeGuards,
+				SkippedGuards:     skippedGuards,
+				GuardOverrides:    guardOverrides,
+				Unguarded:         unguarded,
+				AvailableGuards:   availGuardNames,
+				InheritedGrants:   inheritedGrants,
+				ReadablePaths:     readable,
+				WritablePaths:     writable,
+				DeniedPaths:       denied,
+				NeverAllow:        slices.Clone(cfg.NeverAllow),
+				EnvNames:          envNames,
+				BlockedEnvVars:    blockedEnvVars,
+				CredWarnings:      capability.CredentialWarnings(allEnvAllow),
+				SecretRefNames:    secretRefNames,
+				TrustFiles:        trustFiles,
+				ProvisionDrift:    provDrift,
+				ProvisionDriftMsg: provDriftMsg,
+				Generation:        gen,
+				StartTime:         startTime,
+				ShowInfo:          string(rc.Preferences.ShowInfo.EffectiveMode()),
 			},
 			Available: sessionctl.InspectAvailable{
 				Capabilities:         availCaps,

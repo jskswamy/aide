@@ -7,6 +7,7 @@ import (
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/sessionhost"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
+	"github.com/jskswamy/aide/internal/tui/modal"
 )
 
 func (r *launcherModalRunner) runDefaultDashboard(ctx context.Context, req sessionhost.ModalRequest) error {
@@ -18,6 +19,13 @@ func (r *launcherModalRunner) runDefaultDashboard(ctx context.Context, req sessi
 		home, _ = os.UserHomeDir()
 	}
 
+	initialRoute := dashboard.RouteProfileOverview
+	if target := modal.DashboardRouteFromContext(ctx); target != "" {
+		if route := dashboard.Route(target); route.IsValid() {
+			initialRoute = route
+		}
+	}
+
 	return dashboard.Run(ctx, dashboard.Config{
 		ConfigDir:    r.launcher.configDir(),
 		StateDir:     req.StateDir,
@@ -27,7 +35,7 @@ func (r *launcherModalRunner) runDefaultDashboard(ctx context.Context, req sessi
 		Version:      r.launcher.Version,
 		Cols:           req.Cols,
 		Rows:           req.Rows,
-		InitialRoute:   dashboard.RouteProfileOverview,
+		InitialRoute:   initialRoute,
 		OpenSetupModal: false,
 		Embedded:       true,
 		UseAltScreen:   false,
@@ -36,7 +44,8 @@ func (r *launcherModalRunner) runDefaultDashboard(ctx context.Context, req sessi
 		ResizeCh:     req.ResizeCh,
 		ProfileHint:  req.SessionState.Profile,
 		Deps: dashboard.Deps{
-			LoadDoctor: r.loadDoctorForDashboard,
+			LoadDoctor:   r.loadDoctorForDashboard,
+			RunDoctorFix: doctor.RunFixCommand,
 		},
 	})
 }

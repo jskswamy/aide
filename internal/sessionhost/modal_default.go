@@ -48,11 +48,13 @@ type ModalRequest struct {
 	OnDiscard       func() error
 	BuildDiagnose   func(ctx context.Context) (string, error)
 	ValidateRestart func(ctx context.Context, cs *session.ChangeSet) error
+	ObservedEPERMs  []EPERMRecord
 }
 
 // ModalResult captures the user's decision when the modal closes.
 type ModalResult struct {
 	Outcome       ModalOutcome
+	TargetSection string
 	ChangeSet     *session.ChangeSet
 	ForwardBytes  []byte
 	BeforeRestart func(ctx context.Context) (rollback func(), err error)

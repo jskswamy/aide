@@ -1164,8 +1164,8 @@ func (h *Host) forwardChildOutput(gen *genHandle, clean []byte) {
 		_, _ = h.writeStdoutLocked(clean)
 	}
 	h.stdoutMu.Unlock()
-	if gen.eperm != nil && shouldEmit {
-		if deniedPath, writeDenied, ok := gen.eperm.Feed(clean, h.cfg.HomeDir); ok {
+	if gen.eperm != nil {
+		if deniedPath, writeDenied, ok := gen.eperm.Feed(clean, h.cfg.HomeDir); ok && shouldEmit {
 			h.EmitEPERMBlocked(deniedPath, writeDenied)
 		}
 	}
@@ -1905,6 +1905,7 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 	}
 	openGen := h.genNum
 	genPID := h.genPID
+	curGen := h.curGen
 	tuiKey := h.tuiKey
 	st := h.sessionState.Clone()
 	var staged *session.ChangeSet
@@ -1930,6 +1931,13 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 	h.modalMu.Unlock()
 	h.stateMu.Unlock()
 
+	var observedEPERMs []EPERMRecord
+	var genStarted time.Time
+	if curGen != nil {
+		observedEPERMs = curGen.eperm.Records()
+		genStarted = curGen.started
+	}
+
 	var inspectPtr *sessionctl.InspectResponse
 	if ierr == nil {
 		inspCopy := insp
@@ -1941,6 +1949,12 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 			inspCopy.StagedHash = staged.Hash()
 		} else {
 			inspCopy.StagedHash = ""
+		}
+		if inspCopy.Effective.Generation == 0 {
+			inspCopy.Effective.Generation = openGen
+		}
+		if inspCopy.Effective.StartTime.IsZero() && !genStarted.IsZero() {
+			inspCopy.Effective.StartTime = genStarted.UTC()
 		}
 		inspectPtr = &inspCopy
 	}
@@ -1965,6 +1979,7 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 		OnDiscard:       h.Discard,
 		BuildDiagnose:   h.buildLiveDiagnoseMarkdown,
 		ValidateRestart: h.ValidateRestart,
+		ObservedEPERMs:  observedEPERMs,
 	}
 
 	go func() {

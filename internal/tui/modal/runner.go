@@ -11,6 +11,26 @@ import (
 	"github.com/jskswamy/aide/internal/tui"
 )
 
+type dashboardRouteCtxKey struct{}
+
+// WithDashboardRoute attaches a target dashboard route onto ctx so OpenDashboard
+// callbacks can land directly on the owning route (e.g. from Tab 5 Doctor).
+func WithDashboardRoute(ctx context.Context, route string) context.Context {
+	if route == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, dashboardRouteCtxKey{}, route)
+}
+
+// DashboardRouteFromContext returns the target dashboard route attached to ctx, or "".
+func DashboardRouteFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(dashboardRouteCtxKey{}).(string)
+	return v
+}
+
 // Run executes the interactive mid-session modal BubbleTea program inside the
 // caller-managed alternate screen and returns the user's decision.
 //
@@ -110,6 +130,9 @@ func Run(ctx context.Context, req Request) (Result, error) {
 					dashCancel()
 					m.infoMsg = "Dashboard error: " + berr.Error()
 				} else {
+					if res.TargetRoute != "" {
+						dashCtx = WithDashboardRoute(dashCtx, res.TargetRoute)
+					}
 					if req.Output != nil {
 						_, _ = io.WriteString(req.Output, "\x1b[0m\x1b[r\x1b[H\x1b[2J")
 					}

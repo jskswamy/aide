@@ -191,3 +191,32 @@ func TestEPERM_EmitBlockedAndClear(t *testing.T) {
 		}
 	})
 }
+
+func TestEPERMWatcher_FullGenerationHistoryAndModalSuppression(t *testing.T) {
+	t.Parallel()
+	home := filepath.Join("/tmp", "aide-hist-home")
+	w := newEPERMWatcher()
+
+	// Feed > 64 lines of noise plus multiple EPERM denials (even in a single chunk).
+	var chunk strings.Builder
+	chunk.WriteString("EPERM: open '" + filepath.Join(home, ".ssh", "id_ed25519") + "': operation not permitted\n")
+	chunk.WriteString("write " + filepath.Join(home, ".aws", "credentials") + ": Read-only file system\n")
+	for i := 0; i < 80; i++ {
+		chunk.WriteString("normal build output line\n")
+	}
+	_, _, ok := w.Feed([]byte(chunk.String()), home)
+	if !ok {
+		t.Fatal("expected Feed to match EPERM")
+	}
+
+	recs := w.Records()
+	if len(recs) != 2 {
+		t.Fatalf("Records() len = %d, want 2: %+v", len(recs), recs)
+	}
+	if recs[0].Path != filepath.Join(home, ".ssh", "id_ed25519") || recs[0].Write {
+		t.Fatalf("recs[0] = %+v", recs[0])
+	}
+	if recs[1].Path != filepath.Join(home, ".aws", "credentials") || !recs[1].Write {
+		t.Fatalf("recs[1] = %+v", recs[1])
+	}
+}

@@ -614,3 +614,44 @@ func TestRuntimeModel_TrustCardSanitizesUntrustedAideYAML(t *testing.T) {
 		t.Fatalf("expected sanitized content to remain visible in trust card:\n%s", view)
 	}
 }
+
+func TestRuntimeModel_AutoApproveOnNeverUsesStatusOKGreen(t *testing.T) {
+	t.Parallel()
+	noColor := false
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	st := session.State{
+		Harness: "claude",
+		Profile: "work",
+	}
+	insp := modal.NewInspectFromSessionState(st)
+	insp.Effective.AutoApprove = true
+	draft := modal.NewDraftState(st, &insp, nil, t.TempDir())
+	m := modal.NewRuntimeModel(draft, modal.RuntimeDeps{}, th)
+
+	// Move cursor off row 0 so labelStyle & valStyle both render row 0 cleanly,
+	// AND check with cursor on row 0 as well.
+	for _, cursorDown := range []bool{false, true} {
+		cur := m
+		if cursorDown {
+			cur = sendRuntimeKeys(cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+		}
+		raw := cur.View(100, 26)
+		var yoloLine string
+		for _, line := range strings.Split(raw, "\n") {
+			if strings.Contains(stripANSISeqs(line), "Auto-approve (--yolo):") {
+				yoloLine = line
+				break
+			}
+		}
+		if yoloLine == "" {
+			t.Fatalf("missing Auto-approve (--yolo) line:\n%s", raw)
+		}
+		if strings.Contains(yoloLine, "\x1b[38;5;2m") || strings.Contains(yoloLine, "\x1b[1;38;5;2m") || strings.Contains(yoloLine, "\x1b[32m") {
+			t.Fatalf("Auto-approve (--yolo): on must NOT render with StatusOK green (cursorDown=%v):\n%q", cursorDown, yoloLine)
+		}
+		if !strings.Contains(yoloLine, "\x1b[38;5;3m") && !strings.Contains(yoloLine, "\x1b[1;38;5;3m") && !strings.Contains(yoloLine, "\x1b[33m") {
+			t.Fatalf("Auto-approve (--yolo): on should render with StatusWarn amber/yellow (cursorDown=%v):\n%q", cursorDown, yoloLine)
+		}
+	}
+}

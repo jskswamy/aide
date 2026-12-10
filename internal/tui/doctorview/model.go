@@ -192,6 +192,11 @@ func (m Model) Scope() Scope {
 	return m.scope
 }
 
+// ScopedFindings returns a copy of the findings in the current active scope.
+func (m Model) ScopedFindings() []doctor.Finding {
+	return slices.Clone(m.scoped)
+}
+
 // SelectedFinding returns the currently highlighted finding, if any.
 func (m Model) SelectedFinding() (doctor.Finding, bool) {
 	it, ok := m.list.SelectedItem()

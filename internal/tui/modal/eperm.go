@@ -52,6 +52,13 @@ type EPERMScanResult struct {
 	Primary     *EPERMSuggestion
 }
 
+// ObservedEPERM carries a generation-wide permission denial recorded by sessionhost.
+type ObservedEPERM struct {
+	Path  string
+	Write bool
+	Line  string
+}
+
 var (
 	epermLineRE = regexp.MustCompile(`(?i)\b(eperm|eacces|erofs)\b|operation not permitted|permission denied|read-only file system|access denied|sandbox:.*deny`)
 	quotedRE    = regexp.MustCompile(`['"](~?/[^'"]+)['"]`)
@@ -126,38 +133,7 @@ func ScanEPERMWithVars(
 		}
 		seen[cleanPath] = true
 
-		sugg := EPERMSuggestion{
-			RawLine:   line,
-			Path:      cleanPath,
-			GrantPath: inferGrantPath(cleanPath),
-			Write:     isWriteDeniedLine(line),
-		}
-
-		matchedCaps := matchCapabilitiesForPath(cleanPath, registry, activeCaps, homeDir)
-		if len(matchedCaps) > 0 {
-			sugg.Kind = EPERMKindCapability
-			sugg.Capabilities = matchedCaps
-			sugg.PrimaryCap = matchedCaps[0]
-		} else {
-			sugg.Kind = EPERMKindPath
-		}
-
-		checkPath := cleanPath
-		if sugg.GrantPath != "" {
-			checkPath = sugg.GrantPath
-		}
-		if session.MatchesNeverAllowWithVars(cleanPath, neverAllow, vars) ||
-			session.MatchesNeverAllowWithVars(checkPath, neverAllow, vars) {
-			sugg.BlockedBy = "never_allow"
-		} else if session.CheckControlPlanePath(cleanPath, true, vars) != nil ||
-			session.CheckControlPlanePath(checkPath, true, vars) != nil {
-			// Check with write=true: control-plane paths that are read-allowed by
-			// default (e.g. ~/.config/aide/config.yaml) still fail EPERM on write
-			// even when the log line ("open ...: operation not permitted") lacks
-			// an explicit write keyword.
-			sugg.BlockedBy = "aide-control (immutable guard)"
-		}
-
+		sugg := buildEPERMSuggestion(cleanPath, isWriteDeniedLine(line), line, registry, activeCaps, neverAllow, vars)
 		out.Suggestions = append(out.Suggestions, sugg)
 		if out.Primary == nil && sugg.BlockedBy == "" {
 			cp := sugg
@@ -166,6 +142,100 @@ func ScanEPERMWithVars(
 	}
 
 	return out
+}
+
+// MergeObservedEPERMs merges generation-wide EPERM records captured by
+// sessionhost into an existing VT backdrop scan result, deduplicating paths so
+// denials that scrolled past the last 60 VT lines remain actionable.
+func MergeObservedEPERMs(
+	base EPERMScanResult,
+	observed []ObservedEPERM,
+	registry map[string]capability.Capability,
+	activeCaps map[string]bool,
+	neverAllow []string,
+	vars session.PathVars,
+) EPERMScanResult {
+	if len(observed) == 0 {
+		return base
+	}
+	if vars.Home == "" {
+		vars.Home, _ = os.UserHomeDir()
+	}
+	if len(registry) == 0 {
+		registry = capability.Builtins()
+	}
+
+	seen := make(map[string]bool, len(base.Suggestions)+len(observed))
+	for _, s := range base.Suggestions {
+		if s.Path != "" {
+			seen[s.Path] = true
+		}
+	}
+
+	// Iterate newest-first so the most recent observed denial becomes Primary
+	// when no actionable denial remained in the visible VT tail.
+	for i := len(observed) - 1; i >= 0; i-- {
+		rec := observed[i]
+		cleanPath := normalizeEPERMPath(rec.Path, vars.Home)
+		if cleanPath == "" || seen[cleanPath] {
+			continue
+		}
+		seen[cleanPath] = true
+		line := rec.Line
+		if line == "" {
+			line = cleanPath
+		}
+		sugg := buildEPERMSuggestion(cleanPath, rec.Write || isWriteDeniedLine(line), line, registry, activeCaps, neverAllow, vars)
+		base.Suggestions = append(base.Suggestions, sugg)
+		if base.Primary == nil && sugg.BlockedBy == "" {
+			cp := sugg
+			base.Primary = &cp
+		}
+	}
+	return base
+}
+
+func buildEPERMSuggestion(
+	cleanPath string,
+	write bool,
+	line string,
+	registry map[string]capability.Capability,
+	activeCaps map[string]bool,
+	neverAllow []string,
+	vars session.PathVars,
+) EPERMSuggestion {
+	sugg := EPERMSuggestion{
+		RawLine:   line,
+		Path:      cleanPath,
+		GrantPath: inferGrantPath(cleanPath),
+		Write:     write,
+	}
+
+	matchedCaps := matchCapabilitiesForPath(cleanPath, registry, activeCaps, vars.Home)
+	if len(matchedCaps) > 0 {
+		sugg.Kind = EPERMKindCapability
+		sugg.Capabilities = matchedCaps
+		sugg.PrimaryCap = matchedCaps[0]
+	} else {
+		sugg.Kind = EPERMKindPath
+	}
+
+	checkPath := cleanPath
+	if sugg.GrantPath != "" {
+		checkPath = sugg.GrantPath
+	}
+	if session.MatchesNeverAllowWithVars(cleanPath, neverAllow, vars) ||
+		session.MatchesNeverAllowWithVars(checkPath, neverAllow, vars) {
+		sugg.BlockedBy = "never_allow"
+	} else if session.CheckControlPlanePath(cleanPath, true, vars) != nil ||
+		session.CheckControlPlanePath(checkPath, true, vars) != nil {
+		// Check with write=true: control-plane paths that are read-allowed by
+		// default (e.g. ~/.config/aide/config.yaml) still fail EPERM on write
+		// even when the log line ("open ...: operation not permitted") lacks
+		// an explicit write keyword.
+		sugg.BlockedBy = "aide-control (immutable guard)"
+	}
+	return sugg
 }
 
 func extractEPERMPath(line string) string {

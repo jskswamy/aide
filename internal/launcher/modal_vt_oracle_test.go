@@ -29,11 +29,99 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 		cols int
 		rows int
 	}{
-		{"80x24", 80, 24},
 		{"40x12", 40, 12},
+		{"80x24", 80, 24},
+		{"120x34", 120, 34},
+		{"180x45", 180, 45},
 	}
 
 	for _, sz := range sizes {
+		t.Run("modal_status_"+sz.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			configDir := t.TempDir()
+			projectDir := t.TempDir()
+			writeMinimalConfig(t, configDir, "profiles:\n  work:\n    agent: claude\n    sandbox: false\ndefault_profile: work\n")
+
+			l := &Launcher{ConfigDir: configDir, Version: "test"}
+			runner, ok := l.newModalRunner(projectDir, home, projectDir).(*launcherModalRunner)
+			if !ok {
+				t.Fatal("expected *launcherModalRunner")
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			inR, inW := io.Pipe()
+			out := newNotifyWriter()
+
+			errCh := make(chan error, 1)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, err := runner.RunWithAction(ctx, sessionhost.ModalRequest{
+					Cols:         sz.cols,
+					Rows:         sz.rows,
+					Hotkey:       0x1D,
+					SessionState: session.State{Profile: "work", Harness: "claude"},
+					Input:        inR,
+					Output:       out,
+					HomeDir:      home,
+				}, sessionhost.HotkeyStatus)
+				errCh <- err
+			}()
+			defer func() {
+				cancel()
+				_ = inW.Close()
+				_ = inR.Close()
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
+				}
+			}()
+
+			rawBeforeClose, rendered := out.waitFor(3*time.Second, func(s string) bool {
+				plain := stripLauncherANSI(s)
+				return strings.Contains(s, "╭") && strings.Contains(s, "╰") && strings.Contains(plain, "Posture")
+			})
+			if !rendered {
+				t.Fatalf("timed out waiting for Tab 5 Status modal frame (%s); got:\n%q", sz.name, out.String())
+			}
+			_, _ = inW.Write([]byte{0x1B})
+
+			select {
+			case err := <-errCh:
+				if err != nil {
+					t.Fatalf("modal runner error: %v", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for modal exit")
+			}
+
+			if strings.Contains(out.String(), "\x1b[?1049l") {
+				t.Fatalf("embedded modal emitted \\x1b[?1049l: %q", out.String())
+			}
+			screen := formatVTOracleScreen(t, sz.cols, sz.rows, rawBeforeClose)
+			lines := strings.Split(screen, "\n")
+			topRow := -1
+			bottomRow := -1
+			for i, l := range lines {
+				if topRow < 0 && strings.Contains(l, "╭") {
+					topRow = i
+				}
+				if strings.Contains(l, "╰") {
+					bottomRow = i
+				}
+			}
+			if len(lines) > sz.rows || topRow < 0 || topRow > 1 || bottomRow < 0 || bottomRow >= sz.rows {
+				t.Fatalf("Tab 5 %s exceeded bounds or scrolled: rows=%d topRow=%d bottomRow=%d\n%s",
+					sz.name, len(lines), topRow, bottomRow, screen)
+			}
+			if strings.Contains(screen, "...") {
+				t.Fatalf("Tab 5 %s unexpectedly truncated with '...':\n%s", sz.name, screen)
+			}
+		})
+
+		if sz.cols > 80 {
+			continue
+		}
 		t.Run("modal_"+sz.name, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
+	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
 )
 
@@ -122,27 +124,40 @@ type TrustSummary struct {
 
 // InspectPolicy summarizes the effective, secret-free runtime policy.
 type InspectPolicy struct {
-	Profile         string              `json:"profile,omitempty"`
-	Harness         string              `json:"harness"`
-	Gateway         string              `json:"gateway,omitempty"`
-	AutoApprove     bool                `json:"auto_approve"`
-	SandboxDisabled bool                `json:"sandbox_disabled,omitempty"`
-	NetworkMode     string              `json:"network_mode"`
-	AllowPorts      []int               `json:"allow_ports,omitempty"`
-	ActiveCaps      []CapabilitySummary `json:"active_caps,omitempty"`
-	DisabledCaps    []string            `json:"disabled_caps,omitempty"`
-	SuggestedCaps   []CapabilitySummary `json:"suggested_caps,omitempty"`
-	ActiveGuards    []string            `json:"active_guards,omitempty"`
-	Unguarded       []string            `json:"unguarded,omitempty"`
-	AvailableGuards []string            `json:"available_guards,omitempty"`
-	ReadablePaths   []string            `json:"readable_paths,omitempty"`
-	WritablePaths   []string            `json:"writable_paths,omitempty"`
-	DeniedPaths     []string            `json:"denied_paths,omitempty"`
-	NeverAllow      []string            `json:"never_allow,omitempty"`
-	EnvNames        []string            `json:"env_names,omitempty"`
-	SecretRefNames  []string            `json:"secret_ref_names,omitempty"`
-	TrustFiles      []TrustSummary      `json:"trust_files,omitempty"`
-	ConfigDrift     bool                `json:"config_drift,omitempty"`
+	Profile           string                 `json:"profile,omitempty"`
+	MatchReason       string                 `json:"match_reason,omitempty"`
+	Harness           string                 `json:"harness"`
+	HarnessConfigDir  string                 `json:"harness_config_dir,omitempty"`
+	Gateway           string                 `json:"gateway,omitempty"`
+	AutoApprove       bool                   `json:"auto_approve"`
+	SandboxDisabled   bool                   `json:"sandbox_disabled,omitempty"`
+	IsolationTier     *sandbox.IsolationTier `json:"isolation_tier,omitempty"`
+	NetworkMode       string                 `json:"network_mode"`
+	AllowPorts        []int                  `json:"allow_ports,omitempty"`
+	ActiveCaps        []CapabilitySummary    `json:"active_caps,omitempty"`
+	DisabledCaps      []string               `json:"disabled_caps,omitempty"`
+	SuggestedCaps     []CapabilitySummary    `json:"suggested_caps,omitempty"`
+	ActiveGuards      []string               `json:"active_guards,omitempty"`
+	SkippedGuards     []string               `json:"skipped_guards,omitempty"`
+	GuardOverrides    []string               `json:"guard_overrides,omitempty"`
+	Unguarded         []string               `json:"unguarded,omitempty"`
+	AvailableGuards   []string               `json:"available_guards,omitempty"`
+	InheritedGrants   []string               `json:"inherited_grants,omitempty"`
+	ReadablePaths     []string               `json:"readable_paths,omitempty"`
+	WritablePaths     []string               `json:"writable_paths,omitempty"`
+	DeniedPaths       []string               `json:"denied_paths,omitempty"`
+	NeverAllow        []string               `json:"never_allow,omitempty"`
+	EnvNames          []string               `json:"env_names,omitempty"`
+	BlockedEnvVars    []string               `json:"blocked_env_vars,omitempty"`
+	CredWarnings      []string               `json:"cred_warnings,omitempty"`
+	SecretRefNames    []string               `json:"secret_ref_names,omitempty"`
+	TrustFiles        []TrustSummary         `json:"trust_files,omitempty"`
+	ProvisionDrift    string                 `json:"provision_drift,omitempty"`
+	ProvisionDriftMsg string                 `json:"provision_drift_msg,omitempty"`
+	Generation        int                    `json:"generation,omitempty"`
+	StartTime         time.Time              `json:"start_time,omitempty"`
+	ShowInfo          string                 `json:"show_info,omitempty"`
+	ConfigDrift       bool                   `json:"config_drift,omitempty"`
 }
 
 // InspectAvailable lists all available capabilities, gateways, harnesses, guards, and network modes.

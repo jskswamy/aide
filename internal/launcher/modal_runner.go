@@ -14,8 +14,10 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/jskswamy/aide/internal/approvalstore"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/provision"
@@ -24,6 +26,7 @@ import (
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/sessionhost"
+	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
@@ -51,7 +54,11 @@ func (r *launcherModalRunner) Run(ctx context.Context, req sessionhost.ModalRequ
 }
 
 func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost.ModalRequest, action sessionhost.HotkeyAction) (sessionhost.ModalResult, error) {
-	baselineSnap := snapshotModalDiskConfig(r.launcher.configDir())
+	home := req.HomeDir
+	if home == "" {
+		home = r.homeDir
+	}
+	baselineSnap := snapshotModalDiskConfig(r.launcher.configDir(), r.cwd, home, r.launcher.trustStore())
 	var configChanged atomic.Bool
 
 	var sharedBridge *tui.PipeInputBridge
@@ -74,7 +81,7 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 			err = r.runDefaultDashboard(dctx, dashReq)
 		}
 		if err == nil {
-			afterSnap := snapshotModalDiskConfig(r.launcher.configDir())
+			afterSnap := snapshotModalDiskConfig(r.launcher.configDir(), r.cwd, home, r.launcher.trustStore())
 			configChanged.Store(!maps.Equal(baselineSnap, afterSnap))
 		}
 		return err
@@ -104,14 +111,15 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 		}
 	}
 
-	home := req.HomeDir
-	if home == "" {
-		home = r.homeDir
-	}
-
 	reg := capability.Builtins()
+	initialShowInfo := config.ShowInfoAlways
 	if cfg, err := config.Load(r.launcher.configDir(), r.cwd); err == nil && cfg != nil {
 		reg = capability.MergedRegistry(capability.FromConfigDefs(cfg.Capabilities))
+		var projPrefs *config.Preferences
+		if cfg.ProjectOverride != nil {
+			projPrefs = cfg.ProjectOverride.Preferences
+		}
+		initialShowInfo = config.ResolvePreferences(cfg.Preferences, projPrefs).ShowInfo.EffectiveMode()
 	}
 
 	deps := modal.Deps{
@@ -140,6 +148,84 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 				return sessionctl.NewClient(sockPath).Inspect(pctx)
 			},
 		},
+		Status: modal.StatusDeps{
+			ShowInfoMode: initialShowInfo,
+			BuildSnapshot: func(_ context.Context, draft *modal.DraftState) *status.Snapshot {
+				live := req.SessionState
+				if draft != nil {
+					live = draft.Baseline
+					if cs := draft.ChangeSetPtr(); cs != nil {
+						if next, aerr := cs.Apply(live); aerr == nil {
+							live = next
+						}
+					}
+				}
+				snap, berr := BuildStatusSnapshot(SnapshotOptions{
+					CWD:          r.cwd,
+					HomeDir:      home,
+					ConfigDir:    r.launcher.configDir(),
+					StateDir:     req.StateDir,
+					Profile:      live.Profile,
+					LiveSession:  &live,
+					LookPath:     r.launcher.LookPath,
+					TrustStore:   r.launcher.trustStore(),
+					ConsentStore: r.launcher.ConsentStore,
+				})
+				if berr != nil {
+					return nil
+				}
+				return snap
+			},
+			LoadDoctor: func(_ context.Context, draft *modal.DraftState) (doctor.Report, error) {
+				live := req.SessionState
+				var staged *session.ChangeSet
+				if draft != nil {
+					live = draft.Baseline
+					staged = draft.ChangeSetPtr()
+				}
+				return EvaluateDoctor(DoctorOptions{
+					CWD:        r.cwd,
+					HomeDir:    home,
+					ConfigDir:  r.launcher.configDir(),
+					StateDir:   req.StateDir,
+					Profile:    live.Profile,
+					LookPath:   r.launcher.LookPath,
+					TrustStore: r.launcher.trustStore(),
+					LiveState:  &live,
+					Staged:     staged,
+				}), nil
+			},
+			CycleShowInfo: func(_ context.Context) (config.ShowInfoMode, error) {
+				globalCfg, cerr := config.LoadQuiet(r.launcher.configDir(), "")
+				if cerr != nil {
+					return "", cerr
+				}
+				cur := config.ShowInfoAlways
+				if globalCfg.Preferences != nil {
+					cur = globalCfg.Preferences.ShowInfo.EffectiveMode()
+				}
+				var next config.ShowInfoMode
+				switch cur {
+				case config.ShowInfoAlways:
+					next = config.ShowInfoWarnings
+				case config.ShowInfoWarnings:
+					next = config.ShowInfoOff
+				default:
+					next = config.ShowInfoAlways
+				}
+				if serr := saveGlobalShowInfo(r.launcher.configDir(), next); serr != nil {
+					return "", serr
+				}
+				return next, nil
+			},
+			RunDiagnose: func(dctx context.Context) (string, error) {
+				dr, derr := modal.DefaultDiagnoseWriter(diagCacheDirFor(home), req.BuildDiagnose)(dctx)
+				if derr != nil {
+					return "", derr
+				}
+				return dr.Path, dr.Err
+			},
+		},
 		ApproveTrust: func(_ context.Context, approvals []modal.TrustApproval) error {
 			_, err := r.approveTrustWithRollback(approvals)
 			return err
@@ -157,9 +243,22 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 		},
 	}
 
+	var observedEPERMs []modal.ObservedEPERM
+	if len(req.ObservedEPERMs) > 0 {
+		observedEPERMs = make([]modal.ObservedEPERM, len(req.ObservedEPERMs))
+		for i, rec := range req.ObservedEPERMs {
+			observedEPERMs[i] = modal.ObservedEPERM{
+				Path:  rec.Path,
+				Write: rec.Write,
+				Line:  rec.Line,
+			}
+		}
+	}
+
 	initialTab, initialSection := modalTargetForAction(action)
 	mReq := modal.Request{
 		PlainBackdrop:      req.PlainBackdrop,
+		ObservedEPERMs:     observedEPERMs,
 		Cols:               req.Cols,
 		Rows:               req.Rows,
 		Hotkey:             req.Hotkey,
@@ -204,8 +303,9 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 	}
 
 	out := sessionhost.ModalResult{
-		ChangeSet:    res.ChangeSet,
-		ForwardBytes: res.ForwardBytes,
+		ChangeSet:     res.ChangeSet,
+		ForwardBytes:  res.ForwardBytes,
+		TargetSection: res.TargetRoute,
 	}
 	switch res.Outcome {
 	case modal.OutcomeForwardHotkey:
@@ -254,6 +354,61 @@ func (r *launcherModalRunner) reloadState(req sessionhost.ModalRequest) (map[str
 	} else {
 		inspCopy.Available.Gateways = nil
 	}
+
+	home := req.HomeDir
+	if home == "" {
+		home = r.homeDir
+	}
+	var projPrefs *config.Preferences
+	if cfg.ProjectOverride != nil {
+		projPrefs = cfg.ProjectOverride.Preferences
+	}
+	showInfo := string(config.ResolvePreferences(cfg.Preferences, projPrefs).ShowInfo.EffectiveMode())
+	inspCopy.Effective.ShowInfo = showInfo
+
+	buildFn := r.launcher.makeBuildInspect(r.cwd, home, r.projectRoot, req.RuntimeDir)
+	if fresh, berr := buildFn(context.Background(), req.SessionState, req.Staged, req.Inspect.Generation, req.Inspect.ChildPID, req.Inspect.HostState, req.Inspect.Meta); berr == nil && fresh != nil && !fresh.Effective.ConfigDrift {
+		gen := inspCopy.Effective.Generation
+		start := inspCopy.Effective.StartTime
+		inspCopy.Effective = fresh.Effective
+		if inspCopy.Effective.Generation == 0 {
+			inspCopy.Effective.Generation = gen
+		}
+		if inspCopy.Effective.StartTime.IsZero() {
+			inspCopy.Effective.StartTime = start
+		}
+		if inspCopy.Effective.ShowInfo == "" {
+			inspCopy.Effective.ShowInfo = showInfo
+		}
+		if len(fresh.Available.Harnesses) > 0 {
+			inspCopy.Available.Harnesses = fresh.Available.Harnesses
+		}
+		if len(fresh.Available.Guards) > 0 {
+			inspCopy.Available.Guards = fresh.Available.Guards
+		}
+		if len(fresh.Available.NetworkModes) > 0 {
+			inspCopy.Available.NetworkModes = fresh.Available.NetworkModes
+		}
+	} else {
+		r.launcher.ensureProjectLayers(cfg)
+		ts := r.launcher.trustStore()
+		var trustFiles []sessionctl.TrustSummary
+		for _, layer := range cfg.ProjectLayers {
+			status := "trusted"
+			if layer.Rejected {
+				status = "untrusted"
+				if ts != nil && ts.Check(layer.Path, layer.Contents) == trust.Denied {
+					status = "denied"
+				}
+			}
+			trustFiles = append(trustFiles, sessionctl.TrustSummary{
+				Status: status,
+				Path:   layer.Path,
+			})
+		}
+		inspCopy.Effective.TrustFiles = trustFiles
+		inspCopy.Effective.ConfigDrift = true
+	}
 	return reg, &inspCopy
 }
 
@@ -267,8 +422,10 @@ func modalTargetForAction(action sessionhost.HotkeyAction) (tab, section string)
 		return "runtime", ""
 	case sessionhost.HotkeyHarness:
 		return "runtime", "harness"
+	case sessionhost.HotkeyStatus:
+		return "status", "posture"
 	case sessionhost.HotkeyDiagnostics:
-		return "usage", ""
+		return "status", "health"
 	case sessionhost.HotkeyModal, sessionhost.HotkeyNone, sessionhost.HotkeyReload, sessionhost.HotkeyConfig:
 		return "permissions", ""
 	default:
@@ -599,22 +756,79 @@ func (r *launcherModalRunner) createCustomCapability(home, runtimeDir string, sp
 	return capability.FromConfigDefs(cfg.Capabilities)[name], nil
 }
 
-func snapshotModalDiskConfig(configDir string) map[string][32]byte {
+func snapshotModalDiskConfig(configDir, cwd, homeDir string, ts *trust.Store) map[string][32]byte {
 	out := dashboard.SnapshotConfigFingerprints(configDir)
-	if configDir == "" {
-		return out
+	if out == nil {
+		out = make(map[string][32]byte)
 	}
-	matches, err := filepath.Glob(filepath.Join(configDir, "secrets", "*.enc.yaml"))
-	if err != nil {
-		return out
+	if configDir != "" {
+		if matches, err := filepath.Glob(filepath.Join(configDir, "secrets", "*.enc.yaml")); err == nil {
+			for _, p := range matches {
+				data, rerr := os.ReadFile(p) // #nosec G304 -- configDir is trusted aide config root
+				if rerr != nil {
+					continue
+				}
+				if rel, rerr := filepath.Rel(configDir, p); rerr == nil {
+					out[filepath.ToSlash(rel)] = sha256.Sum256(data)
+				}
+			}
+		}
 	}
-	for _, p := range matches {
-		data, rerr := os.ReadFile(p) // #nosec G304 -- configDir is trusted aide config root
-		if rerr != nil {
+
+	if cwd != "" {
+		disc := config.DiscoverProject(cwd)
+		for _, p := range []string{disc.MainPath, disc.LocalPath} {
+			if p == "" {
+				continue
+			}
+			data, rerr := os.ReadFile(p) // #nosec G304 -- discovered .aide.yaml project config path
+			if rerr != nil {
+				continue
+			}
+			out["project:"+p] = sha256.Sum256(data)
+			if ts != nil {
+				fc := ts.CheckContents(p, data)
+				out["trust:"+p] = sha256.Sum256([]byte(fc.Status.String() + ":" + fc.Path))
+			}
+		}
+	}
+
+	trustCandidates := []string{
+		filepath.Join(approvalstore.DefaultRoot(), "trust.json"),
+	}
+	if configDir != "" {
+		trustCandidates = append(trustCandidates, filepath.Join(configDir, "trust.json"))
+	}
+	if homeDir != "" {
+		trustCandidates = append(trustCandidates,
+			filepath.Join(homepath.XDG(os.Getenv("XDG_DATA_HOME"), homeDir, ".local/share"), "aide", "trust.json"),
+			filepath.Join(homepath.XDG(os.Getenv("XDG_CONFIG_HOME"), homeDir, ".config"), "aide", "trust.json"),
+		)
+	}
+	for _, p := range trustCandidates {
+		if data, rerr := os.ReadFile(p); rerr == nil { // #nosec G304 -- bounded trust store metadata path
+			out["trustfile:"+p] = sha256.Sum256(data)
+		}
+	}
+
+	var provCandidates []string
+	if homeDir != "" {
+		provCandidates = append(provCandidates,
+			provision.DefaultStatePath(homeDir),
+			filepath.Join(homepath.XDG(os.Getenv("XDG_STATE_HOME"), homeDir, ".local/state"), "aide", "provision", "state.json"),
+		)
+		if stateDir := sessionctl.DefaultStateDir(homeDir); stateDir != "" {
+			provCandidates = append(provCandidates, filepath.Join(stateDir, "managed.json"))
+		}
+	} else if xdgState := os.Getenv("XDG_STATE_HOME"); xdgState != "" {
+		provCandidates = append(provCandidates, filepath.Join(xdgState, "aide", "provision", "state.json"))
+	}
+	for _, p := range provCandidates {
+		if p == "" {
 			continue
 		}
-		if rel, rerr := filepath.Rel(configDir, p); rerr == nil {
-			out[filepath.ToSlash(rel)] = sha256.Sum256(data)
+		if data, rerr := os.ReadFile(p); rerr == nil { // #nosec G304 -- bounded provisioning state path
+			out["provision:"+p] = sha256.Sum256(data)
 		}
 	}
 	return out

@@ -1533,7 +1533,7 @@ func (m RuntimeModel) renderOverviewRowSpans(maxW int) ([]string, []lineSpan) {
 	// 1. Auto-approve
 	effHarness := m.draft.EffectiveHarness()
 	yoloStr, yoloDetail := m.overviewAutoApproveState(effHarness)
-	appendRow(0, "Auto-approve (--yolo): "+yoloStr+yoloDetail+"  [Enter/y: toggle]", false)
+	appendRow(0, "Auto-approve (--yolo): "+yoloStr+yoloDetail+"  [Enter/y: toggle]", strings.HasPrefix(yoloStr, "on"))
 
 	// 2. Gateway + all available gateways
 	effGW := nonEmptyStr(m.draft.EffectiveGateway(), "default")

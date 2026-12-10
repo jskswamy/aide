@@ -207,6 +207,104 @@ default_context: work
 	}
 }
 
+func TestLauncher_CapabilityEnvAllowReadmitsExactProviderSecret(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	setShellCredentials(t)
+	t.Setenv("GEMINI_API_KEY", "gem-secret-val")
+
+	// Exact name in user capability env_allow passes through (including under clean_env: true),
+	// while unrelated provider secrets stay scrubbed and wildcards cannot re-admit them.
+	for _, cleanEnv := range []string{"false", "true"} {
+		t.Run("clean_env="+cleanEnv, func(t *testing.T) {
+			env, _ := launchCapturingEnvAndStderr(t, `
+agents:
+  claude:
+    binary: claude
+capabilities:
+  gemini:
+    env_allow: [GEMINI_API_KEY, ANTHROPIC_*]
+contexts:
+  work:
+    agent: claude
+    capabilities: [gemini]
+    sandbox:
+      clean_env: `+cleanEnv+`
+default_context: work
+`, "")
+
+			if v, _ := envValue(env, "GEMINI_API_KEY"); v != "gem-secret-val" {
+				t.Errorf("GEMINI_API_KEY = %q, want gem-secret-val", v)
+			}
+			if v, ok := envValue(env, "ANTHROPIC_API_KEY"); ok {
+				t.Errorf("ANTHROPIC_API_KEY should not be re-admitted by wildcard ANTHROPIC_*: %q", v)
+			}
+		})
+	}
+
+	// scrub_env still beats an exact capability env_allow.
+	env, _ := launchCapturingEnvAndStderr(t, `
+agents:
+  claude:
+    binary: claude
+scrub_env: [GEMINI_API_KEY]
+capabilities:
+  gemini:
+    env_allow: [GEMINI_API_KEY]
+contexts:
+  work:
+    agent: claude
+    capabilities: [gemini]
+default_context: work
+`, "")
+	if v, ok := envValue(env, "GEMINI_API_KEY"); ok {
+		t.Errorf("GEMINI_API_KEY re-admitted despite scrub_env: %q", v)
+	}
+}
+
+func TestLauncher_SandboxEnvAllowSuppressesFalseAmbientScrubNotice(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-permitted")
+
+	env, stderr := launchCapturingEnvAndStderr(t, `
+agents:
+  claude:
+    binary: claude
+contexts:
+  work:
+    agent: claude
+    sandbox:
+      env_allow: [ANTHROPIC_API_KEY]
+default_context: work
+`, "")
+
+	if v, _ := envValue(env, "ANTHROPIC_API_KEY"); v != "sk-ant-permitted" {
+		t.Errorf("ANTHROPIC_API_KEY = %q, want sk-ant-permitted", v)
+	}
+	if strings.Contains(stderr, "scrubbed ambient ANTHROPIC_API_KEY") {
+		t.Errorf("unexpected false scrub notice on stderr: %s", stderr)
+	}
+
+	// Wildcard env_allow or scrub_env override still scrubs ANTHROPIC_API_KEY AND emits the notice.
+	envScrub, stderrScrub := launchCapturingEnvAndStderr(t, `
+agents:
+  claude:
+    binary: claude
+scrub_env: [ANTHROPIC_API_KEY]
+contexts:
+  work:
+    agent: claude
+    sandbox:
+      env_allow: [ANTHROPIC_API_KEY]
+default_context: work
+`, "")
+	if v, ok := envValue(envScrub, "ANTHROPIC_API_KEY"); ok {
+		t.Errorf("ANTHROPIC_API_KEY should be scrubbed by scrub_env, got %q", v)
+	}
+	if !strings.Contains(stderrScrub, "scrubbed ambient ANTHROPIC_API_KEY") {
+		t.Errorf("expected scrub notice when scrub_env overrides env_allow, got stderr: %s", stderrScrub)
+	}
+}
+
 func TestLauncher_ScrubEnvBeatsCapabilityEnvAllow(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	setShellCredentials(t)

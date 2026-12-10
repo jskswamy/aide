@@ -666,12 +666,16 @@ as `ollama`, or keyless `credentials:` bindings. Non-provider `env:` values
 without `{{ }}` template syntax pass through as literals.
 
 Shell provider API keys, endpoints, and switches (`ANTHROPIC_API_KEY`,
-`OPENAI_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`, and so on) are scrubbed from the
-inherited environment by `internal/envscrub` (never passed through from the
-shell), and setting them in `env:` is refused. Configure LLM endpoints and keys
-via `gateways:` (`aide gateway add`), and use `credentials:` for plain
-environment-variable secrets or env-only harnesses (`aider`, `goose`, `amp`,
-`gemini`).
+`OPENAI_API_KEY`, `GEMINI_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`, and so on) are
+scrubbed from the inherited environment by `internal/envscrub` by default, and
+setting them in `env:` is refused. Provider endpoints and switches remain
+pinned; exact-named provider secrets may be explicitly re-admitted from the
+shell only via user-level `sandbox.env_allow` or a user capability's
+`env_allow` (wildcards never re-admit provider secrets, and `.aide.yaml`
+`sandbox.env_allow` cannot re-admit cloud, multiplexer, or provider
+credentials). Configure LLM endpoints and keys via `gateways:` (`aide gateway
+add`), and use `credentials:` for encrypted secret-store bindings or env-only
+harnesses (`aider`, `goose`, `amp`, `gemini`).
 
 ```yaml
 # No secret needed - AWS_REGION is a non-provider literal
@@ -1495,7 +1499,7 @@ Complete context names, agent names, secrets file names.
 **Why:** Delivers `<5ms` Usage TUI startup across `aide usage`, `aide config`, and `Ctrl+]` Tab 3 without introducing a persistent background daemon, leaking lock FDs into child processes, or holding raw terminal mode open on session exit.
 
 ### DD-43: Three-Tier Sandbox Env Precedence, `env_allow`/`env_deny`, and `/**` Subtrees
-**Decision:** Extend `SandboxPolicy` with `env_allow` and `env_deny` (`PREFIX_*` wildcard matching via `envscrub.MatchEnvPattern`) and trailing `/**` directory subtree syntax (`seatbelt.ResolveNearest` on macOS, non-fatal `sandbox.paths-missing` / `landlockUnenforcedDenies` startup warnings on Linux Landlock), enforced across three precedence tiers: Tier 1 ceilings (`never_allow`, `never_allow_env`, `aide-control`, `envscrub` pinned keys/redirects/`scrub_env`) > Tier 2 profile/preset policy (`denied`, `env_deny`, explicit `network`, `guards`, with monotonic `env_deny` union and `clean_env: true` lock in `.aide.yaml`) > Tier 3 capabilities (Deny beats Allow within a tier).
+**Decision:** Extend `SandboxPolicy` with `env_allow` and `env_deny` (`PREFIX_*` wildcard matching via `envscrub.MatchEnvPattern`) and trailing `/**` directory subtree syntax (`seatbelt.ResolveNearest` on macOS, non-fatal `sandbox.paths-missing` / `landlockUnenforcedDenies` startup warnings on Linux Landlock), enforced across three precedence tiers: Tier 1 ceilings (`never_allow`, `never_allow_env`, `aide-control`, `envscrub` pinned secret material/protocol tokens/gateway keys/provider endpoints & selectors/config-dir redirects/`scrub_env`) > Tier 2 profile/preset policy (`denied`, `env_deny`, explicit `network`, `guards`, with monotonic `env_deny` union, `clean_env: true` lock, and `.aide.yaml` `env_allow` prohibition on pinned/cloud/multiplexer/provider credentials) > Tier 3 capabilities (Deny beats Allow within a tier; user-level `sandbox.env_allow` and capability `env_allow` may re-admit scrubbed provider secrets by exact variable name only, never via wildcards).
 **Why:** Lets users manage per-profile and shared env/folder exceptions directly in `Access & Isolation` (`[Folders | Environment | Protections]`) without relaxing `aide`'s credential-scrubbing invariants or cross-project security boundaries.
 
 ### DD-44: Unified `status.Snapshot` + `EvaluateDoctor`, Inline Pre-Spawn Launch HUD, `open-modal` RPC, & `$TMUX` Prefix Guard

@@ -635,9 +635,6 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		filepath.Join(l.configDir(), "secrets"),
 		secretCache.Loader(context.Background(), interactiveSecrets, l.stdinReaderOrFile(), l.stdoutWriterOrFile()),
 	))
-	if len(credPlan.Bindings) == 0 && credPlan.Auth != AuthLogin && !l.CredentialsSet {
-		l.noteAmbientProviderKeys(cfg, rc, nil)
-	}
 	var withheldNotes []string
 	credEnv, withheld, err := resolveCredentialEnv(credPlan, loadStore)
 	if err != nil {
@@ -848,6 +845,15 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		return err
 	}
 	env, blockedVars := envRes.Env, envRes.BlockedVars
+	if len(credPlan.Bindings) == 0 && credPlan.Auth != AuthLogin && !l.CredentialsSet {
+		var effectivePermitted []string
+		for _, p := range envRes.EnvAllow {
+			if !envscrub.MatchAnyEnvPattern(blockedVars, p) && !envscrub.MatchAnyEnvPattern(scrubNames, p) {
+				effectivePermitted = append(effectivePermitted, p)
+			}
+		}
+		l.noteAmbientProviderKeys(cfg, rc, effectivePermitted)
+	}
 
 	// An OpenCode profile with a config dir keeps its accounts in its own
 	// database there. The path is read from OPENCODE_CONFIG_DIR before the
@@ -1473,18 +1479,6 @@ func profileLabel(cfg *config.Config, name string) string {
 		return fmt.Sprintf("profile %q", name)
 	}
 	return fmt.Sprintf("profile (context) %q", name)
-}
-
-// filterEssentialEnv keeps only essential environment variables plus
-// non-credential keys from extraAllowed (e.g. capability EnvAllow).
-// Credential names from envscrub.Credentials() are always stripped under
-// clean_env, matching sandbox.filterEnv so --no-sandbox --clean-env cannot
-// leak ambient credentials from other active capabilities.
-func filterEssentialEnv(env, extraAllowed []string) []string {
-	return sandbox.FilterEnv(env, sandbox.Policy{
-		CleanEnv: true,
-		EnvAllow: extraAllowed,
-	})
 }
 
 // mergeEnv adds resolved env vars on top of base env, replacing any

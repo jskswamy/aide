@@ -61,6 +61,13 @@ func TestDetectAmbientProviderKeys(t *testing.T) {
 		t.Errorf("detectAmbientProviderKeys(requireHarnessMatch=true, claude) = %v, want %v", gotClaude, wantClaude)
 	}
 
+	// Wildcard permitted patterns (e.g. AWS_*, ANTHROPIC_*) must NOT suppress provider secret notices.
+	gotWild := detectAmbientProviderKeys(environ, ctx, []string{"AWS_*", "ANTHROPIC_*"}, "claude", false)
+	wantWild := []string{"ANTHROPIC_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "OPENAI_API_KEY"}
+	if !slices.Equal(gotWild, wantWild) {
+		t.Errorf("detectAmbientProviderKeys(wildcard permitted) = %v, want %v", gotWild, wantWild)
+	}
+
 	// If ANTHROPIC_API_KEY is already bound in ctx.Credentials, it is excluded.
 	ctx.Credentials["anthropic"] = config.CredentialBinding{Backend: "age", Store: "work", Key: "anthropic_api_key"}
 	if got := detectAmbientProviderKeys(environ, ctx, []string{"AWS_BEARER_TOKEN_BEDROCK"}, "claude", true); len(got) != 0 {

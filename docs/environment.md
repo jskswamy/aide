@@ -116,13 +116,22 @@ aide env remove AWS_REGION --profile work --global
 
 ## Gateway Keys, Protocol Tokens, and Multiplexer Vars
 
-aide removes provider keys (`ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`,
-and every key a gateway preset knows) and any inherited `AIDE_GW_*`
-variable from the environment the agent inherits. A key exported in your
-shell therefore reaches a harness only through a gateway you chose, which
-injects it as `AIDE_GW_<NAME>_KEY`. Provider endpoints and cloud
-switches (`ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`) belong in a
-[gateway](configuration.md#gateways), not in `env:`.
+aide scrubs ambient provider API keys (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
+`OPENROUTER_API_KEY`, and every key a gateway preset knows) and any inherited
+`AIDE_GW_*` variable from the environment the agent inherits. A provider key
+exported in your shell therefore reaches the agent only when you explicitly opt
+in via:
+
+- a [gateway](configuration.md#gateways) or `credentials:` binding on the profile, or
+- an **exact** variable name in user-level `sandbox.env_allow` (e.g.
+  `aide sandbox allow --env GEMINI_API_KEY --global`) or a user capability's
+  `env_allow` (e.g. `aide cap create gemini --env-allow GEMINI_API_KEY`).
+
+Wildcards (such as `AWS_*` or `GEMINI_*`) never re-admit provider secrets, and
+repository `.aide.yaml` files cannot permit cloud, multiplexer, or provider
+credentials. Provider endpoints and cloud switches (`ANTHROPIC_BASE_URL`,
+`CLAUDE_CODE_USE_BEDROCK`) stay pinned and belong in a
+[gateway](configuration.md#gateways), not in `env:` or `env_allow`.
 
 In addition, every launch scrubs:
 
@@ -145,19 +154,28 @@ all other inherited shell environment.
 
 To allow or strip specific inherited host variables, configure `sandbox.env_allow`
 and `sandbox.env_deny` using exact names (`NAME`) or trailing prefix wildcards
-(`PREFIX_*`):
+(`PREFIX_*`) — either in YAML or via the CLI (`aide sandbox allow --env`,
+`aide sandbox deny --env`, or `aide sandbox edit --add-env-allow/--add-env-deny`):
 
 ```yaml
 # ~/.config/aide/profiles/work.yaml
 agent: claude
 sandbox:
   clean_env: true
-  env_allow: ["MY_TOOL_*", "GOPATH"]
+  env_allow: ["MY_TOOL_*", "GOPATH", "GEMINI_API_KEY"]
   env_deny: ["MY_TOOL_SECRET", "AWS_*"]
 ```
 
-- `sandbox.env_allow` permits matching host variables when `clean_env: true` is active
-  (it cannot admit `never_allow_env`, `scrub_env`, or pinned provider/protocol keys).
+```sh
+aide sandbox allow --env GEMINI_API_KEY --global
+aide sandbox deny --env 'MY_TOOL_SECRET' --global
+```
+
+- `sandbox.env_allow` (and capability `env_allow`) permits matching host variables
+  when `clean_env: true` is active and re-admits cloud/multiplexer variables or
+  exact-named provider secrets (it cannot admit `never_allow_env`, `scrub_env`, or
+  pinned secret material, protocol tokens, gateway keys, provider endpoints, or
+  config-dir redirects).
 - `sandbox.env_deny` strips matching inherited host variables even when `clean_env` is
   `false`, and overrides `env_allow`. Explicit profile `env:`, `credentials:`, and
   `gateways:` bindings remain exempt unless blocked by `never_allow_env`.

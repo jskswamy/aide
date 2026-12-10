@@ -618,7 +618,7 @@ func TestSPAProfileAccessForkPostureFoldersEnvAndProtections(t *testing.T) {
 	if !strings.Contains(stripDashboardANSI(cur.View().Content), "ALLOWED · secret key") {
 		t.Fatalf("expected secret key badge on MY_SECRET_TOKEN:\n%s", cur.View().Content)
 	}
-	cur = typeAndPump(t, cur, "ANTHROPIC_API_KEY")
+	cur = typeAndPump(t, cur, "ANTHROPIC_BASE_URL")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !strings.Contains(stripDashboardANSI(cur.View().Content), "protected aide/provider credential key") {
 		t.Fatalf("expected pinned key block:\n%s", cur.View().Content)

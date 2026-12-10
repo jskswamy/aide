@@ -54,7 +54,7 @@ func detectAmbientProviderKeys(
 		if !ok || v == "" {
 			continue
 		}
-		if !envscrub.IsProviderSecretName(k) || isExcludedAmbientKey(k, excluded, permitted) {
+		if !envscrub.IsProviderSecretName(k) || isExcludedAmbientKey(k, excluded) {
 			continue
 		}
 		if requireHarnessMatch && activeHarness != "" {
@@ -69,16 +69,8 @@ func detectAmbientProviderKeys(
 	return slices.Compact(keys)
 }
 
-func isExcludedAmbientKey(k string, excluded map[string]bool, permitted []string) bool {
-	if excluded[k] {
-		return true
-	}
-	for _, p := range permitted {
-		if prefix, ok := strings.CutSuffix(p, "*"); ok && prefix != "" && strings.HasPrefix(k, prefix) {
-			return true
-		}
-	}
-	return false
+func isExcludedAmbientKey(k string, excluded map[string]bool) bool {
+	return excluded[k]
 }
 
 func loadStoreFromWith(secretsDir string, load StoreLoader) StoreLoader {

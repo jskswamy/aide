@@ -258,13 +258,8 @@ func profileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext) (config
 		}
 		if po.Sandbox != nil {
 			for _, p := range po.Sandbox.EnvAllow {
-				switch {
-				case !envscrub.IsValidEnvPattern(p):
-					return config.Context{}, fmt.Errorf("%s sets invalid sandbox.env_allow pattern %q", layer.Path, p)
-				case envscrub.MatchesPinnedPattern(p):
-					return config.Context{}, fmt.Errorf("%s sets sandbox.env_allow pattern %q; repository config cannot allow pinned secret, gateway, or config-dir variables", layer.Path, p)
-				case envscrub.MatchesPermittablePattern(p):
-					return config.Context{}, fmt.Errorf("%s sets sandbox.env_allow pattern %q; repository config cannot re-admit cloud or multiplexer credentials via env_allow (use capabilities)", layer.Path, p)
+				if err := envscrub.ValidateEnvAllowPattern(p, true); err != nil {
+					return config.Context{}, fmt.Errorf("%s sets invalid sandbox.env_allow: %w", layer.Path, err)
 				}
 			}
 		}

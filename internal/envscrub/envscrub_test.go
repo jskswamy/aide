@@ -86,14 +86,17 @@ func TestWithAddsNamesWithoutMutatingReceiver(t *testing.T) {
 	}
 }
 
-func TestPermitExemptsOnlyCloudNames(t *testing.T) {
-	reg := envscrub.Credentials().Permit("AWS_PROFILE", "GOOGLE_APPLICATION_CREDENTIALS", "ANTHROPIC_API_KEY", "SOPS_AGE_KEY")
+func TestPermitExemptsCloudAndExactProviderSecrets(t *testing.T) {
+	reg := envscrub.Credentials().Permit("AWS_PROFILE", "GOOGLE_APPLICATION_CREDENTIALS", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "SOPS_AGE_KEY", "ANTHROPIC_BASE_URL")
 	for name, want := range map[string]bool{
 		"AWS_PROFILE":                    false,
 		"GOOGLE_APPLICATION_CREDENTIALS": false,
-		"AWS_SECRET_ACCESS_KEY":          true, // not permitted
-		"ANTHROPIC_API_KEY":              true, // provider keys cannot be permitted
-		"SOPS_AGE_KEY":                   true, // secret material cannot be permitted
+		"AWS_SECRET_ACCESS_KEY":          true,  // not permitted
+		"ANTHROPIC_API_KEY":              false, // explicitly permitted by exact name
+		"GEMINI_API_KEY":                 false, // explicitly permitted by exact name
+		"OPENAI_API_KEY":                 true,  // not permitted
+		"SOPS_AGE_KEY":                   true,  // secret material cannot be permitted
+		"ANTHROPIC_BASE_URL":             true,  // provider endpoints stay pinned
 	} {
 		if got := reg.Matches(name); got != want {
 			t.Errorf("Matches(%s) = %v, want %v", name, got, want)
@@ -123,16 +126,22 @@ func TestScrubDoesNotAliasInput(t *testing.T) {
 	}
 }
 
-func TestPermitNeverReadmitsProviderNamesInCloudNamespace(t *testing.T) {
-	reg := envscrub.Credentials().Permit("AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE")
-	if !reg.Matches("AWS_BEARER_TOKEN_BEDROCK") {
-		t.Error("AWS_BEARER_TOKEN_BEDROCK (a provider key) was re-admitted")
+func TestPermitWildcardNeverReadmitsProviderNamesInCloudNamespace(t *testing.T) {
+	// Wildcard AWS_* must NOT re-admit AWS_BEARER_TOKEN_BEDROCK (a provider secret).
+	regWild := envscrub.Credentials().Permit("AWS_*")
+	if !regWild.Matches("AWS_BEARER_TOKEN_BEDROCK") {
+		t.Error("AWS_BEARER_TOKEN_BEDROCK (a provider key) was re-admitted by wildcard AWS_*")
 	}
-	if reg.Matches("AWS_PROFILE") {
-		t.Error("AWS_PROFILE should be re-admitted")
+	if regWild.Matches("AWS_PROFILE") {
+		t.Error("AWS_PROFILE should be re-admitted by AWS_*")
 	}
 	if !envscrub.Credentials().Matches("AWS_BEARER_TOKEN_BEDROCK") {
-		t.Error("AWS_BEARER_TOKEN_BEDROCK not scrubbed")
+		t.Error("AWS_BEARER_TOKEN_BEDROCK not scrubbed by default")
+	}
+	// Exact name Permit DOES re-admit AWS_BEARER_TOKEN_BEDROCK.
+	regExact := envscrub.Credentials().Permit("AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE")
+	if regExact.Matches("AWS_BEARER_TOKEN_BEDROCK") {
+		t.Error("AWS_BEARER_TOKEN_BEDROCK should be re-admitted when explicitly named")
 	}
 }
 
@@ -167,7 +176,7 @@ func TestIsProviderSecretName(t *testing.T) {
 }
 
 func TestProviderSelectorsStayScrubbedAndPinned(t *testing.T) {
-	reg := envscrub.Credentials().Permit("CLAUDE_CODE_USE_BEDROCK", "OPENAI_BASE_URL", "AWS_BEARER_TOKEN_BEDROCK")
+	reg := envscrub.Credentials().Permit("CLAUDE_CODE_USE_BEDROCK", "OPENAI_BASE_URL", "AWS_*")
 	for _, n := range []string{"CLAUDE_CODE_USE_BEDROCK", "OPENAI_BASE_URL", "AWS_BEARER_TOKEN_BEDROCK"} {
 		if !reg.Matches(n) {
 			t.Errorf("%s is no longer scrubbed from the inherited env", n)
@@ -237,8 +246,11 @@ func TestClaudeCodeAuthNamesClassified(t *testing.T) {
 		if !envscrub.IsProviderSecretName(n) || envscrub.IsProviderSelectorName(n) {
 			t.Errorf("%s should be a secret-bearing provider name", n)
 		}
-		if !reg.Permit(n).Matches(n) {
-			t.Errorf("%s is not pinned in the scrub registry", n)
+		if !reg.Matches(n) {
+			t.Errorf("%s is not scrubbed by default", n)
+		}
+		if reg.Permit(n).Matches(n) {
+			t.Errorf("%s should be re-admittable by exact-name Permit", n)
 		}
 	}
 	for _, n := range selectors {
@@ -291,8 +303,11 @@ func TestPiProviderNamesClassified(t *testing.T) {
 		if !envscrub.IsProviderSecretName(n) || envscrub.IsProviderSelectorName(n) {
 			t.Errorf("%s should be a secret-bearing provider name", n)
 		}
-		if !reg.Permit(n).Matches(n) {
-			t.Errorf("%s is not pinned in the scrub registry", n)
+		if !reg.Matches(n) {
+			t.Errorf("%s is not scrubbed by default", n)
+		}
+		if reg.Permit(n).Matches(n) {
+			t.Errorf("%s should be re-admittable by exact-name Permit", n)
 		}
 	}
 	for _, n := range piSelectorNames {
@@ -319,8 +334,8 @@ func TestPiProviderNamesClassified(t *testing.T) {
 func TestCodexNamesClassified(t *testing.T) {
 	reg := envscrub.Credentials()
 	for _, n := range []string{"CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY"} {
-		if !envscrub.IsProviderSecretName(n) || !reg.Permit(n).Matches(n) {
-			t.Errorf("%s should be a pinned secret-bearing provider name", n)
+		if !envscrub.IsProviderSecretName(n) || !reg.Matches(n) || reg.Permit(n).Matches(n) {
+			t.Errorf("%s should be a scrubbed, exact-permittable provider secret name", n)
 		}
 	}
 	if !envscrub.IsProviderSelectorName("OPENAI_BASE_URL") || !reg.Permit("OPENAI_BASE_URL").Matches("OPENAI_BASE_URL") {
@@ -446,7 +461,7 @@ func TestEnvPatternValidationAndMatching(t *testing.T) {
 
 func TestPinnedHelpersAndWildcardPermit(t *testing.T) {
 	for _, key := range []string{
-		"ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "OPENAI_BASE_URL",
+		"CLAUDE_CODE_USE_BEDROCK", "OPENAI_BASE_URL",
 		"SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE", "SOPS_AGE_KEY_EXTRA",
 		"OSC7577_TOKEN", "AIDE_GW_TEST_KEY", "CLAUDE_CONFIG_DIR",
 	} {
@@ -454,23 +469,23 @@ func TestPinnedHelpersAndWildcardPermit(t *testing.T) {
 			t.Errorf("IsPinnedEnvKey(%q) = false, want true", key)
 		}
 	}
-	for _, key := range []string{"AWS_PROFILE", "HERDR_PANE_ID", "PATH", "MY_APP_VAR"} {
+	for _, key := range []string{"AWS_PROFILE", "HERDR_PANE_ID", "PATH", "MY_APP_VAR", "GEMINI_API_KEY", "ANTHROPIC_API_KEY"} {
 		if envscrub.IsPinnedEnvKey(key) {
 			t.Errorf("IsPinnedEnvKey(%q) = true, want false", key)
 		}
 	}
 
-	for _, pat := range []string{"*", "SOPS_*", "SOPS_AGE_KEY_CUSTOM", "ANTHROPIC_*", "AIDE_GW_*", "AIDE_*", "OSC*", "CLAUDE_*", "AWS_*"} {
+	for _, pat := range []string{"*", "SOPS_*", "SOPS_AGE_KEY_CUSTOM", "ANTHROPIC_*", "AIDE_GW_*", "AIDE_*", "OSC*", "CLAUDE_*"} {
 		if !envscrub.MatchesPinnedPattern(pat) {
 			t.Errorf("MatchesPinnedPattern(%q) = false, want true", pat)
 		}
 	}
-	for _, pat := range []string{"MY_APP_*", "GOPATH", "HERDR_*"} {
+	for _, pat := range []string{"MY_APP_*", "GOPATH", "HERDR_*", "AWS_*", "GEMINI_API_KEY"} {
 		if envscrub.MatchesPinnedPattern(pat) {
 			t.Errorf("MatchesPinnedPattern(%q) = true, want false", pat)
 		}
 	}
-	if !envscrub.MatchesPermittablePattern("AWS_*") || !envscrub.MatchesPermittablePattern("HERDR_PANE_ID") || envscrub.MatchesPermittablePattern("MY_APP_*") {
+	if !envscrub.MatchesPermittablePattern("AWS_*") || !envscrub.MatchesPermittablePattern("HERDR_PANE_ID") || !envscrub.MatchesPermittablePattern("GEMINI_API_KEY") || !envscrub.MatchesPermittablePattern("GEMINI_*") || envscrub.MatchesPermittablePattern("MY_APP_*") {
 		t.Error("MatchesPermittablePattern misclassified")
 	}
 

@@ -134,8 +134,8 @@ sandbox:
 
 When resolving filesystem and environment policies across launches and hot restarts:
 
-1. **Tier 1 (hard ceilings):** `never_allow`, `never_allow_env` (`NAME` / `PREFIX_*`), non-unguardable `aide-control`, `envscrub` pinned provider secrets/redirects/`OSC7577_TOKEN`, and top-level `scrub_env:` always block.
-2. **Tier 2 (profile / preset / project policy):** Profile or named-preset `denied`/`denied_extra`, `env_deny` (`NAME` / `PREFIX_*`), `clean_env`, explicit `network`, and active guards override lower-tier grants. Within a tier, Deny beats Allow. In trusted `.aide.yaml` files, `env_deny` merges additively (union), `clean_env: true` cannot be downgraded back to `false`, and `sandbox.env_allow` cannot admit pinned, cloud, or multiplexer credentials.
+1. **Tier 1 (hard ceilings):** `never_allow`, `never_allow_env` (`NAME` / `PREFIX_*`), non-unguardable `aide-control`, `envscrub` pinned keys (`SOPS_AGE_KEY*`, `OSC7577_TOKEN`, `AIDE_GW_*`, provider endpoints/selectors, harness config-dir redirects), and top-level `scrub_env:` always block.
+2. **Tier 2 (profile / preset / project policy):** Profile or named-preset `denied`/`denied_extra`, `env_deny` (`NAME` / `PREFIX_*`), `clean_env`, explicit `network`, and active guards override lower-tier grants. Within a tier, Deny beats Allow. In user-level `env_allow`, exact variable names may also re-admit scrubbed provider secrets (e.g. `GEMINI_API_KEY`; wildcards never re-admit provider secrets). In trusted `.aide.yaml` files, `env_deny` merges additively (union), `clean_env: true` cannot be downgraded back to `false`, and `sandbox.env_allow` cannot admit pinned, cloud, multiplexer, or provider credentials.
 3. **Tier 3 (capabilities):** Active capabilities add path grants and `env_allow` entries subject to Tier 1 and Tier 2 denials. Explicit profile `env:` and `credentials:`/`gateways:` bindings remain exempt from `env_deny` and `clean_env`, while Tier 1 (`never_allow_env`) still strips them.
 
 **Trailing `/**` subtree paths (`PREFIX_*` vs `/**`)**

@@ -855,23 +855,8 @@ func AvailableGuardNames(activeNames []string) []string {
 	return available
 }
 
-// filterEnv reduces env to the essential vars an agent needs to function
-// in a CleanEnv sandbox. The base allow-list covers shell + locale + XDG
-// runtime essentials; on top of that, any env key declared by the policy's
-// AgentModule via the seatbelt.EnvProvider interface is preserved too.
-//
-// Without the EnvProvider passthrough, applyAgentEnv in the launcher would
-// inject e.g. CLAUDE_CONFIG_DIR pointing at aide's redirect path, and then
-// CleanEnv would immediately strip it back out — Claude would fall back to
-// $HOME/.claude*, which Landlock denies, and the agent would crash.
-//
-// The probe context has Env cleared so EnvProvider implementations that
-// "respect user overrides by returning nil" still surface their managed
-// key set. We only use the returned map's KEYS — the values in env have
-// already been chosen by applyAgentEnv (user value or module default).
-//
-// Credential names from the scrub registry (internal/envscrub) never
-// survive, even when a module declares them.
+// normalizeGrantedPath strips any trailing /** subtree suffix so path
+// comparisons operate on the underlying base directory.
 func normalizeGrantedPath(p string) string {
 	if base, ok := seatbelt.SplitSubtreePath(p); ok {
 		return base
@@ -892,10 +877,11 @@ func filterEnv(env []string, policy Policy) []string {
 //     protocol secrets like OSC7577_TOKEN).
 //   - AgentModule env keys survive CleanEnv and EnvDeny unless matched by
 //     envscrub.Credentials().
-//   - Under CleanEnv=true, inherited vars survive only if essential or matched
-//     by Policy.EnvAllow (supporting PREFIX_*), provided they are not matched
-//     by Policy.EnvDeny or envscrub.Credentials(). Within the same tier,
-//     EnvDeny beats EnvAllow.
+//   - Under CleanEnv=true, inherited vars survive only if essential (and not
+//     matched by envscrub.Credentials()) or matched by Policy.EnvAllow
+//     (supporting PREFIX_*), provided they are not matched by Policy.EnvDeny
+//     or envscrub.Credentials().Permit(Policy.EnvAllow...). Within the same
+//     tier, EnvDeny beats EnvAllow.
 //   - Under CleanEnv=false, inherited vars matching Policy.EnvDeny are still
 //     stripped while other vars remain untouched.
 func FilterEnv(env []string, policy Policy) []string {
@@ -915,6 +901,7 @@ func FilterEnv(env []string, policy Policy) []string {
 		}
 	}
 	credentials := envscrub.Credentials()
+	permittedCredentials := credentials.Pin(envscrub.ConfigDirRedirects()...).Permit(policy.EnvAllow...)
 	filtered := make([]string, 0, len(env))
 	for _, e := range env {
 		k := strings.SplitN(e, "=", 2)[0]
@@ -937,7 +924,8 @@ func FilterEnv(env []string, policy Policy) []string {
 			}
 			continue
 		}
-		if (essential[k] || envscrub.MatchAnyEnvPattern(policy.EnvAllow, k)) && !credentials.Matches(k) {
+		if (essential[k] && !credentials.Matches(k)) ||
+			(envscrub.MatchAnyEnvPattern(policy.EnvAllow, k) && !permittedCredentials.Matches(k)) {
 			filtered = append(filtered, e)
 		}
 	}

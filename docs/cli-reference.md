@@ -826,14 +826,15 @@ aide cap disable docker,k8s --restart
 ### aide cap never-allow
 
 ```
-aide cap never-allow <path> [flags]
+aide cap never-allow <path|pattern> [flags]
 ```
 
-Adds a global deny path that applies across all capabilities and profiles.
+Adds a global deny path (or, with `--env`, an environment variable name or
+`PREFIX_*` pattern) that applies across all capabilities and profiles.
 
 | Flag | Description |
 |------|-------------|
-| `--env` | Treat argument as an environment variable name instead of a path |
+| `--env` | Treat argument as an environment variable pattern (`NAME` or `PREFIX_*`) instead of a path |
 | `--list` | List current global deny entries |
 | `--remove` | Remove the entry instead of adding it |
 
@@ -1289,8 +1290,9 @@ aide untrust
 aide sandbox show [--profile name] [--with <caps>] [--without <caps>]
 ```
 
-Shows the effective sandbox policy (writable, readable, denied paths; network
-mode) for the current or named profile.
+Shows the effective sandbox policy (isolation tier, backend, port filtering,
+active guards, writable/readable/denied paths, effective merged `env_allow` and
+`env_deny` patterns, and network mode) for the current or named profile.
 
 | Flag | Description |
 |------|-------------|
@@ -1359,8 +1361,8 @@ aide sandbox create strict --from default
 aide sandbox edit <name> [flags]
 ```
 
-Edits an existing named sandbox profile by adding or removing paths and setting
-network mode. Cannot edit built-in profiles.
+Edits an existing named sandbox profile by adding or removing paths, environment
+variable rules, and network mode. Cannot edit built-in profiles.
 
 | Flag | Description |
 |------|-------------|
@@ -1370,10 +1372,15 @@ network mode. Cannot edit built-in profiles.
 | `--remove-writable <path>` | Remove a writable path (repeatable) |
 | `--remove-readable <path>` | Remove a readable path (repeatable) |
 | `--remove-denied <path>` | Remove a denied path (repeatable) |
+| `--add-env-allow <pattern>` | Add an allowed environment variable pattern (`NAME` or `PREFIX_*`, repeatable) |
+| `--remove-env-allow <pattern>` | Remove an allowed environment variable pattern (repeatable) |
+| `--add-env-deny <pattern>` | Add a denied environment variable pattern (`NAME` or `PREFIX_*`, repeatable) |
+| `--remove-env-deny <pattern>` | Remove a denied environment variable pattern (repeatable) |
 | `--network <mode>` | Set network mode (outbound, none, unrestricted) |
 
 ```
 aide sandbox edit strict --add-denied ~/Downloads --network none
+aide sandbox edit strict --add-env-allow GEMINI_API_KEY --add-env-deny SECRET_*
 ```
 
 ### aide sandbox remove
@@ -1391,19 +1398,23 @@ aide sandbox remove strict
 ### aide sandbox allow
 
 ```
-aide sandbox allow <path> [--write] [--remove] [--profile name] [flags]
+aide sandbox allow <path|pattern> [--write | --env] [--remove] [--profile name] [flags]
 ```
 
-Adds a path to `readable_extra` (default) or `writable_extra` for a profile's
-inline sandbox policy (project-level by default; `--global` applies to user
-config). When the profile's agent supports it (currently Claude), the path is
-also granted in the agent's own permission store; pass `--no-agent-grant` to
-skip this.
+Adds a path to `readable_extra` (default) or `writable_extra` (`--write`), or an
+environment variable pattern (`NAME` or `PREFIX_*`) to `env_allow` (`--env`),
+for a profile's inline sandbox policy (project-level by default; `--global`
+applies to user config). Allowing cloud, multiplexer, or provider credential
+variables (such as `GEMINI_API_KEY`) requires `--global` (or a user capability).
+When adding a path and the profile's agent supports it (currently Claude), the
+path is also granted in the agent's own permission store; pass `--no-agent-grant`
+to skip this.
 
 | Flag | Description |
 |------|-------------|
-| `--write` | Add to writable_extra instead of readable_extra |
-| `--remove` | Remove the exact path from readable_extra (or writable_extra with `--write`) instead of adding it. Changes config only; the agent's permission store keeps the path. A profile using a named sandbox is left alone: use `aide sandbox edit <name> --remove-readable` or `--remove-writable` |
+| `--write` | Add to `writable_extra` instead of `readable_extra` (paths only) |
+| `--env` | Allow an environment variable pattern (`NAME` or `PREFIX_*`) in `env_allow` instead of a path |
+| `--remove` | Remove the exact entry from `readable_extra` (`writable_extra` with `--write`, `env_allow` with `--env`) instead of adding it. Changes config only; the agent's permission store keeps paths. A profile using a named sandbox is left alone: use `aide sandbox edit <name> --remove-readable\|--remove-writable\|--remove-env-allow` |
 | `--global` | Apply to user-level config instead of project |
 | `--profile <name>` | Target profile (requires `--global`) |
 | `--no-agent-grant` | Skip granting/revoking this path in the agent's own permission store (e.g. Claude's additionalDirectories) |
@@ -1417,20 +1428,26 @@ skip this.
 ```
 aide sandbox allow ~/shared-docs --write
 aide sandbox allow ~/shared-docs --write --restart
+aide sandbox allow --env GEMINI_API_KEY --global
+aide sandbox allow --env --remove GEMINI_API_KEY --global
 ```
 
 ### aide sandbox deny
 
 ```
-aide sandbox deny <path> [--profile name] [flags]
+aide sandbox deny <path|pattern> [--env] [--remove] [--profile name] [flags]
 ```
 
-Adds a path to `denied_extra` for a profile's inline sandbox policy. When the
-profile's agent supports it (currently Claude), the path is also revoked from
-the agent's own permission store; pass `--no-agent-grant` to skip this.
+Adds a path to `denied_extra` (default) or an environment variable pattern
+(`NAME` or `PREFIX_*`) to `env_deny` (`--env`) for a profile's inline sandbox
+policy. When denying a path and the profile's agent supports it (currently
+Claude), the path is also revoked from the agent's own permission store; pass
+`--no-agent-grant` to skip this.
 
 | Flag | Description |
 |------|-------------|
+| `--env` | Deny an environment variable pattern (`NAME` or `PREFIX_*`) in `env_deny` instead of a path |
+| `--remove` | Remove the exact entry from `denied_extra` (or `env_deny` with `--env`) instead of adding it |
 | `--global` | Apply to user-level config instead of project |
 | `--profile <name>` | Target profile (requires `--global`) |
 | `--no-agent-grant` | Skip granting/revoking this path in the agent's own permission store (e.g. Claude's additionalDirectories) |
@@ -1443,6 +1460,8 @@ the agent's own permission store; pass `--no-agent-grant` to skip this.
 
 ```
 aide sandbox deny ~/private
+aide sandbox deny --env SECRET_* --global
+aide sandbox deny --env --remove SECRET_* --global
 ```
 
 ### aide sandbox network

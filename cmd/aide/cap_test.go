@@ -745,3 +745,52 @@ func TestCapShow_GPUPerOS(t *testing.T) {
 		t.Errorf("cap show gpu on %s: Linux paths/env shown = %v; got:\n%s", runtime.GOOS, hasLinux, out)
 	}
 }
+
+func TestCapCreateEditAndNeverAllow_EnvValidation(t *testing.T) {
+	dir := isolatedConfigDir(t)
+	writeClaudeAgentConfig(t, dir, "claude")
+
+	runCap := func(args ...string) (string, error) {
+		var buf bytes.Buffer
+		cmd := capCmd()
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return buf.String(), err
+	}
+
+	if _, err := runCap("create", "bad-star", "--env-allow", "*"); err == nil {
+		t.Error("expected cap create --env-allow '*' to fail")
+	}
+	if _, err := runCap("create", "bad-pin", "--env-allow", "SOPS_AGE_KEY"); err == nil {
+		t.Error("expected cap create --env-allow SOPS_AGE_KEY to fail")
+	}
+	if out, err := runCap("create", "mygem", "--env-allow", "GEMINI_API_KEY"); err != nil {
+		t.Fatalf("cap create mygem: %v\n%s", err, out)
+	}
+
+	if _, err := runCap("edit", "mygem", "--add-env-allow", "OSC7577_TOKEN"); err == nil {
+		t.Error("expected cap edit --add-env-allow OSC7577_TOKEN to fail")
+	}
+	if out, err := runCap("edit", "mygem", "--add-env-allow", "MY_APP_*", "--add-env-allow", "GEMINI_API_KEY"); err != nil {
+		t.Fatalf("cap edit add: %v\n%s", err, out)
+	}
+	if out, err := runCap("edit", "mygem", "--remove-env-allow", "MY_APP_*"); err != nil {
+		t.Fatalf("cap edit remove: %v\n%s", err, out)
+	}
+
+	if _, err := runCap("never-allow", "--env", "*"); err == nil {
+		t.Error("expected cap never-allow --env '*' to fail")
+	}
+	if out, err := runCap("never-allow", "--env", "PROD_SECRET_*"); err != nil {
+		t.Fatalf("cap never-allow --env PROD_SECRET_*: %v\n%s", err, out)
+	}
+	listOut, err := runCap("never-allow", "--list")
+	if err != nil || !strings.Contains(listOut, "PROD_SECRET_*") {
+		t.Fatalf("cap never-allow --list = (%q, %v), want PROD_SECRET_*", listOut, err)
+	}
+	if out, err := runCap("never-allow", "--env", "--remove", "PROD_SECRET_*"); err != nil {
+		t.Fatalf("cap never-allow --env --remove: %v\n%s", err, out)
+	}
+}

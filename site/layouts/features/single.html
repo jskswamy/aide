@@ -40,6 +40,7 @@
       <div>Apply changes from another pane</div><div><code>aide restart --with docker</code></div>
       <div>Persist a tool for a project</div><div><code>aide cap enable docker</code> / <code>aide cap disable docker</code></div>
       <div>Allow an extra folder (supports <code>/**</code> subtrees)</div><div><code>aide sandbox allow ~/datasets</code> (add <code>--write</code> for write access)</div>
+      <div>Allow or deny an env var (supports <code>PREFIX_*</code>)</div><div><code>aide sandbox allow --env GEMINI_API_KEY --global</code> / <code>aide sandbox deny --env 'SECRET_*'</code></div>
       <div>Deny a specific path</div><div><code>aide sandbox deny ~/notes</code></div>
       <div>Disable all network access</div><div><code>aide sandbox network none</code></div>
       <div>Block a path even when a capability is on</div><div><code>aide cap never-allow ~/.kube/prod-config</code></div>

@@ -511,11 +511,16 @@ aide cap never-allow --remove "~/.kube/prod-config" # remove a path
 ## Credential Warnings
 
 Some capabilities expose environment variables that contain credentials -
-`AWS_SECRET_ACCESS_KEY`, `VAULT_TOKEN`, `DIGITALOCEAN_ACCESS_TOKEN`. aide cannot
-block these variables without breaking the capability (the tool is useless
-without its credentials). Instead, aide marks them wherever it lists them. In
-`aide status --no-ui` and `aide which -v` (`Environment & Secrets`), each known
-credential variable carries a `⚠ credential` marker:
+`AWS_SECRET_ACCESS_KEY`, `VAULT_TOKEN`, `DIGITALOCEAN_ACCESS_TOKEN`, or a
+custom capability that explicitly names a provider API key such as
+`GEMINI_API_KEY` (`aide cap create gemini --env-allow GEMINI_API_KEY`). Exact
+variable names in a user capability's `env_allow` re-admit scrubbed provider
+secrets (wildcards such as `GEMINI_*` or `AWS_*` never do, and `scrub_env:` /
+`never_allow_env:` always win). aide cannot block these variables without
+breaking the capability (the tool is useless without its credentials). Instead,
+aide marks them wherever it lists them. In `aide status --no-ui` and
+`aide which -v` (`Environment & Secrets`), each known credential variable
+carries a `⚠ credential` marker:
 
 ```
 ▎ Environment & Secrets ────────────────────────────────────────────────────
@@ -588,7 +593,7 @@ All capability management lives under `aide cap`.
 
 In `aide config`, profile-scoped tool/isolation editors and global security ceilings live in separate sidebar groups, using an inline rapid-add rule composer, non-blocking existence/presence badges, and single-step `u` undo across mutations:
 
-- **`Tools & Integrations`** (under `PROFILE (<active>)`): Search and toggle built-in or custom capabilities for the active profile, switch categories with `[` / `]`, press `c` (`+ New Custom`) to open the Full-Canvas Capability Drill-Down Editor (with `[Folders]`, `[Env Vars]`, and `[Advanced]` tabs), or press `e` to edit custom capabilities in place (including `m` inline identity/description editing and cross-profile renames) or layer custom folder/env/SSH-port overrides onto any built-in capability (`R` resets and prunes empty built-in override stubs). Inside `[Folders]` and `[Env Vars]`, `a` (`+ Allow`), `A` (`+ Allow RW`), `x` (`+ Block`), and `e` (edit) open the inline rapid-add composer (`Enter` adds & stays open; `Esc` or blank `Enter` closes), `Space` cycles folder permissions, `d` removes, and `u` undoes.
+- **`Tools & Integrations`** (under `PROFILE (<active>)`): Search and toggle built-in or custom capabilities for the active profile, switch categories with `[` / `]`, press `c` (`+ New Custom`) to open the Full-Canvas Capability Drill-Down Editor (with `[Folders]`, `[Env Vars]`, and `[Advanced]` tabs), or press `e` to edit custom capabilities in place (including `m` inline identity/description editing and cross-profile renames) or layer custom folder/env/SSH-port overrides onto any built-in capability (`R` resets and prunes empty built-in override stubs). Inside `[Folders]`, `a` (`+ Allow`), `A` (`+ Allow RW`), `x` (`+ Block`), `e` (edit), and `Space` (cycle folder permissions) manage path rules, while `[Env Vars]` uses `a` (`+ Allow Var`) and `e` (edit) (both support the inline rapid-add composer — `Enter` adds & stays open, `Esc` or blank `Enter` closes — plus `d` remove and `u` undo).
 - **`Access & Isolation`** (under `PROFILE (<active>)`): Configure profile isolation mode (`m`) and manage per-profile `[Folders]`, `[Environment]`, and `[Protections]` rules. Editable folder rows show non-blocking disk badges (`[READ-ONLY · ✓ exists]`, `[READ & WRITE · ! not found]`, `[BLOCKED · ✓ exists]`) and allowed env rows show key-only shell presence badges (`[✓ set]`, `[unset in shell]`, `[pattern]`) without reading variable values; `a` (`+ Allow`), `A` (`+ Allow RW`), `x` (`+ Block`), and `e` drive the inline rapid-add composer, `Space` flips `RO ↔ RW`, `d` removes, and `u` undoes.
 - **`Always Blocked`** (under `ALL PROFILES`): Manage global `never_allow` folder rules (`a`, with `[Folder · blocked · ✓ exists]` / `[! not found]` status badges) and `never_allow_env` variable/prefix rules (`v`) enforced across every profile, edit inline with `e`, remove with `d`, and undo with `u`.
 - **`Isolation Presets`** (under `ALL PROFILES`): Create (`n`), rename (`e`/`r`), delete (`D`), and edit reusable named `sandboxes:` shared across profiles using the same inline rapid-add rule composer (`a` `+ Allow`, `A` `+ Allow RW`, `x` `+ Block`, `e` inline edit, `Space` `RO ↔ RW`, `d` remove, `u` undo, and `C` to toggle strict `clean_env`).

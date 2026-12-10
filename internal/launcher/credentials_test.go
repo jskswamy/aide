@@ -801,8 +801,9 @@ func TestProfileCredentials_RejectsProjectEnvAllowPinnedAndPermittable(t *testin
 		"pinned SOPS_*":          {envAllow: []string{"SOPS_*"}, wantSub: "pinned"},
 		"pinned ANTHROPIC_*":     {envAllow: []string{"ANTHROPIC_*"}, wantSub: "pinned"},
 		"pinned config redirect": {envAllow: []string{"CLAUDE_CONFIG_DIR"}, wantSub: "pinned"},
-		"cloud AWS_PROFILE":      {envAllow: []string{"AWS_PROFILE"}, wantSub: "cloud or multiplexer"},
-		"mux HERDR_*":            {envAllow: []string{"HERDR_*"}, wantSub: "cloud or multiplexer"},
+		"cloud AWS_PROFILE":      {envAllow: []string{"AWS_PROFILE"}, wantSub: "cloud, multiplexer, or provider credential"},
+		"mux HERDR_*":            {envAllow: []string{"HERDR_*"}, wantSub: "cloud, multiplexer, or provider credential"},
+		"provider GEMINI_API_KEY": {envAllow: []string{"GEMINI_API_KEY"}, wantSub: "cloud, multiplexer, or provider credential"},
 		"pinned po.Env SOPS":     {poEnv: map[string]string{"SOPS_AGE_KEY": "x"}, wantSub: "pinned"},
 	} {
 		t.Run(name, func(t *testing.T) {

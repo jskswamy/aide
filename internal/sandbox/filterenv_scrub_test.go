@@ -77,14 +77,18 @@ func TestFilterEnv_PreservesProfileAgentConfigDirKeys(t *testing.T) {
 	}
 }
 
-func TestFilterEnv_PreservesNonCredentialPolicyEnvAllow(t *testing.T) {
+func TestFilterEnv_PreservesPermittedPolicyEnvAllowAndDropsPinned(t *testing.T) {
 	env := []string{
 		"PATH=/usr/bin",
 		"XDG_DATA_HOME=/home/user/.custom-share",
 		"XDG_STATE_HOME=/home/user/.custom-state",
 		"TERMINAL_BROWSER_INTEROP_DIR=/home/user/.tb-interop",
-		"AWS_SECRET_ACCESS_KEY=secret-should-drop",
-		"ANTHROPIC_API_KEY=sk-ant-should-drop",
+		"AWS_SECRET_ACCESS_KEY=secret-allowed",
+		"GEMINI_API_KEY=gem-allowed",
+		"ANTHROPIC_API_KEY=sk-ant-wildcard-must-drop",
+		"SOPS_AGE_KEY=age-pinned-must-drop",
+		"OSC7577_TOKEN=osc-pinned-must-drop",
+		"CODEX_HOME=/home/user/.codex-redirect-must-drop",
 		"UNRELATED_VAR=drop-me",
 	}
 	filtered := filterEnv(env, Policy{
@@ -93,7 +97,11 @@ func TestFilterEnv_PreservesNonCredentialPolicyEnvAllow(t *testing.T) {
 			"XDG_STATE_HOME",
 			"TERMINAL_BROWSER_INTEROP_DIR",
 			"AWS_SECRET_ACCESS_KEY",
-			"ANTHROPIC_API_KEY",
+			"GEMINI_API_KEY",
+			"ANTHROPIC_*",
+			"SOPS_AGE_KEY",
+			"OSC7577_TOKEN",
+			"CODEX_HOME",
 		},
 	})
 	got := map[string]string{}
@@ -101,12 +109,12 @@ func TestFilterEnv_PreservesNonCredentialPolicyEnvAllow(t *testing.T) {
 		k, v, _ := strings.Cut(e, "=")
 		got[k] = v
 	}
-	for _, keep := range []string{"PATH", "XDG_DATA_HOME", "XDG_STATE_HOME", "TERMINAL_BROWSER_INTEROP_DIR"} {
+	for _, keep := range []string{"PATH", "XDG_DATA_HOME", "XDG_STATE_HOME", "TERMINAL_BROWSER_INTEROP_DIR", "AWS_SECRET_ACCESS_KEY", "GEMINI_API_KEY"} {
 		if got[keep] == "" {
 			t.Errorf("expected %s to survive CleanEnv, got %v", keep, filtered)
 		}
 	}
-	for _, drop := range []string{"AWS_SECRET_ACCESS_KEY", "ANTHROPIC_API_KEY", "UNRELATED_VAR"} {
+	for _, drop := range []string{"ANTHROPIC_API_KEY", "SOPS_AGE_KEY", "OSC7577_TOKEN", "CODEX_HOME", "UNRELATED_VAR"} {
 		if _, ok := got[drop]; ok {
 			t.Errorf("expected %s to be stripped under CleanEnv, got %v", drop, filtered)
 		}

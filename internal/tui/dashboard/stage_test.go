@@ -813,7 +813,7 @@ func TestConfigStage_DiffAndValidateEnvPathHighAccessRules(t *testing.T) {
 	badStage := newConfigStage(sampleStageConfig(), cfgDir)
 	if err := badStage.Mutate(func(d *config.Config) error {
 		sb := d.Sandboxes["strict"]
-		sb.EnvAllow = []string{"PROD_*", "ANTHROPIC_API_KEY"}
+		sb.EnvAllow = []string{"PROD_*", "ANTHROPIC_BASE_URL"}
 		d.Sandboxes["strict"] = sb
 
 		ctx := d.Contexts["default"]
@@ -841,7 +841,7 @@ func TestConfigStage_DiffAndValidateEnvPathHighAccessRules(t *testing.T) {
 	for _, want := range []string{
 		"PROD_*",
 		"PROD_MASTER_KEY",
-		"ANTHROPIC_API_KEY",
+		"ANTHROPIC_BASE_URL",
 	} {
 		if !strings.Contains(errStr, want) {
 			t.Errorf("Validate() missing expected EnvAllow conflict %q in:\n%s", want, errStr)

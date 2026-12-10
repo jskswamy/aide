@@ -90,7 +90,6 @@ func TestHostEnvKeySource_ValueFreeSanitizeAndClassification(t *testing.T) {
 
 	// Verify pinned, config-dir redirects, never_allow_env, and scrub_env are Blocked on Allow.
 	wantBlockedAllow := []string{
-		"ANTHROPIC_API_KEY",
 		"ANTHROPIC_BASE_URL",
 		"CLAUDE_CONFIG_DIR",
 		"SOPS_AGE_KEY_FILE",

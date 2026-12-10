@@ -77,8 +77,9 @@ Key](#finding-your-existing-age-key).
 Use `aide gateway` for LLM API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and
 so on) and `aide env set` for non-provider secrets such as `GITHUB_TOKEN` or
 `AWS_PROFILE`. `aide env set` and `env:` reject LLM provider keys, endpoints,
-and switches so provider authentication always goes through explicit gateway
-choices.
+and switches so provider authentication requires an explicit opt-in (a gateway
+choice, a profile `credentials:` binding, the agent's own login, or an exact
+variable name in user `sandbox.env_allow` or capability `env_allow`).
 
 ### LLM API Keys (via Gateways)
 

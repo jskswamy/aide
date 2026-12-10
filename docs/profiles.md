@@ -85,7 +85,7 @@ sandbox:
     - /tmp/build
 ```
 
-Env variables merge additively; the project override wins on key conflicts. All other fields (including `yolo`) replace the matched value when set. `.aide.yaml` cannot set `secret:`: the secret store belongs to the profile.
+Env variables merge additively; the project override wins on key conflicts. Sandbox `_extra` lists, `unguard`, `env_deny`, and sanitized `env_allow` also merge additively (`.aide.yaml` `sandbox.env_allow` cannot admit pinned, cloud, multiplexer, or provider credentials, and `sandbox.clean_env: true` cannot be downgraded to `false`). All other fields (including `yolo`) replace the matched value when set. `.aide.yaml` cannot set `secret:`: the secret store belongs to the profile.
 
 ## Capabilities
 

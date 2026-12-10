@@ -158,8 +158,6 @@ func classifyEnvKey(
 		case isPinned:
 			item.Blocked = true
 			switch {
-			case envscrub.IsProviderSecretName(key):
-				item.BlockReason = "pinned provider credential (configure via AI Providers & Keys)"
 			case envscrub.IsSecretMaterialName(key) || envscrub.IsProtocolSecretName(key) || strings.HasPrefix(key, "AIDE_GW_"):
 				item.BlockReason = "pinned aide internal secret (always scrubbed)"
 			default:

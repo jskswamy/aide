@@ -332,11 +332,15 @@ agent:
   configuration there. Other
   scrubbed names (cloud variables, `scrub_env:` names) are passed on
   with a warning naming the variable (never its value).
-- cloud variables a capability grants through `env_allow` (the
-  built-in `aws`, `gcp` and `azure` capabilities re-admit their variables).
-  Provider keys (including those in a cloud namespace, such as
-  `AWS_BEARER_TOKEN_BEDROCK`), secret material and `scrub_env:` names
-  are never re-admitted this way.
+- cloud, multiplexer, and exact-named provider secret variables granted through
+  user-level `sandbox.env_allow` or a capability's `env_allow` (e.g. `aws`, `gcp`,
+  `azure`, or a custom capability listing `GEMINI_API_KEY`). Provider secrets
+  require an **exact** variable name — wildcards like `AWS_*` or `GEMINI_*` never
+  re-admit provider secrets (including `AWS_BEARER_TOKEN_BEDROCK`). Repository
+  `.aide.yaml` files cannot re-admit cloud, multiplexer, or provider credentials.
+  Pinned keys (secret material `SOPS_AGE_KEY*`, `OSC7577_TOKEN`, `AIDE_GW_*`,
+  provider endpoints/selectors, harness config-dir redirects) and `scrub_env:`
+  names are never re-admitted this way.
 
 Limits: aide matches names. A credential exported under a name the
 registry does not know passes through unless you add it to
@@ -953,7 +957,7 @@ mux:
 - `env:` merges additively; project values win on key conflicts.
 - `capabilities` add to the profile's list, and `disabled_capabilities` remove entries from the merged result.
 - `preferences` merge per field: only the fields you set override the profile's.
-- `sandbox` fields replace the profile value only when set; the `_extra` lists (`writable_extra`, `readable_extra`, `denied_extra`, `guards_extra`) and `unguard` add to it.
+- `sandbox` fields replace the profile value only when set; the `_extra` lists (`writable_extra`, `readable_extra`, `denied_extra`, `guards_extra`), `unguard`, `env_deny`, and sanitized `env_allow` add to it. `.aide.yaml` `sandbox.env_allow` cannot re-admit pinned, cloud, multiplexer, or provider credentials, and `sandbox.clean_env: true` cannot be downgraded to `false`.
 - `agent`, `yolo`, `statusline`, `mcp_servers`, and `capability_variants` replace the profile value.
 - In a linked git worktree, the main checkout's `.aide.yaml` applies
   first; see [Linked git worktrees](#linked-git-worktrees).
@@ -998,7 +1002,7 @@ not by looking in parent directories, so the worktree can live anywhere.
 
 When both files apply, the worktree's file wins:
 
-- Scalars (`agent`, `secret`, `yolo`, `profile`, sandbox `network`,
+- Scalars (`agent`, `yolo`, `profile`, sandbox `network`,
   `writable`, `readable`, `denied`, `guards`, ...): the worktree's value
   replaces the inherited one.
 - `capabilities`: a stable union, without duplicates. The worktree's
@@ -1006,7 +1010,7 @@ When both files apply, the worktree's file wins:
   worktree capability re-enables one the main checkout disabled.
 - `env`: merged key by key, the worktree's key wins. Provider
   credentials, selectors and endpoints stay forbidden in both files.
-- Sandbox `_extra` lists, `unguard`: combined.
+- Sandbox `_extra` lists, `unguard`, `env_deny`, and sanitized `env_allow`: combined (`sandbox.env_allow` cannot admit pinned, cloud, multiplexer, or provider credentials, and `sandbox.clean_env: true` cannot be downgraded to `false`).
 - `capability_variants`: merged per capability, the worktree wins.
 
 Each file is trusted separately. An untrusted or denied file contributes

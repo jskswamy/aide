@@ -202,9 +202,7 @@ func without(a, b []string) []string {
 func SanitizeProjectEnvAllow(patterns []string) []string {
 	var out []string
 	for _, p := range patterns {
-		if !envscrub.IsValidEnvPattern(p) ||
-			envscrub.MatchesPinnedPattern(p) ||
-			envscrub.MatchesPermittablePattern(p) {
+		if envscrub.ValidateEnvAllowPattern(p, true) != nil {
 			continue
 		}
 		out = append(out, p)

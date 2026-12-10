@@ -473,3 +473,62 @@ func TestCapAndSandboxRestart_IncludesStagedSummaryInPrompt(t *testing.T) {
 		t.Errorf("prompt missing staged summary or command summary:\n%s", gotErr)
 	}
 }
+
+func TestSandboxEnvRestart_TrustAndRollback(t *testing.T) {
+	dataHome := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	_, _, stateDir, repoDir := setupMutateRestartFixture(t)
+	srv, ctrl, validKey := startMockSessionServer(t, stateDir, repoDir, "", sessionctl.Panes{})
+	pidStr := strconv.Itoa(srv.Meta().PID)
+	projFile := filepath.Join(repoDir, ".aide.yaml")
+	wrongKey := strings.Repeat("0", 64)
+
+	run := func(key string, args ...string) (string, error) {
+		root := buildRootCmd(nil)
+		var out, errBuf bytes.Buffer
+		root.SetIn(strings.NewReader(key))
+		root.SetOut(&out)
+		root.SetErr(&errBuf)
+		root.SetArgs(args)
+		err := root.Execute()
+		return out.String() + errBuf.String(), err
+	}
+
+	// 1. Failed --env --restart on a clean repo must roll back .aide.yaml and leave no trust entry.
+	if _, err := run(wrongKey, "sandbox", "allow", "--env", "APP_ENV", "--restart", "--pid", pidStr, "--ui-bridge-stdin"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 on wrong key, got: %v", err)
+	}
+	if _, err := os.Stat(projFile); !os.IsNotExist(err) {
+		t.Fatalf("expected .aide.yaml removed after failed --env --restart")
+	}
+
+	// 2. Successful --env --restart on a clean repo trusts .aide.yaml before restart.
+	if out, err := run(string(validKey), "sandbox", "allow", "--env", "APP_ENV", "--restart", "--pid", pidStr, "--ui-bridge-stdin"); err != nil {
+		t.Fatalf("sandbox allow --env --restart failed: %v\n%s", err, out)
+	}
+	fc, err := trust.DefaultStore().CheckFile(projFile)
+	if err != nil || fc.Status != trust.Trusted {
+		t.Fatalf("expected newly created .aide.yaml to be trusted, got status=%v err=%v", fc.Status, err)
+	}
+	if len(ctrl.applyCalls) != 1 {
+		t.Fatalf("expected 1 Apply call, got %d", len(ctrl.applyCalls))
+	}
+
+	// 3. Modify .aide.yaml externally so it becomes untrusted; both --env --restart and
+	// --env --remove --restart must refuse and roll back without calling Apply.
+	origUntrusted := "sandbox:\n  env_allow:\n    - APP_ENV\n"
+	if err := os.WriteFile(projFile, []byte(origUntrusted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = trust.DefaultStore().Untrust(fc.Path, fc.Contents)
+
+	if _, err := run(string(validKey), "sandbox", "deny", "--env", "SECRET_*", "--restart", "--pid", pidStr, "--ui-bridge-stdin"); err == nil || !strings.Contains(err.Error(), "untrusted") {
+		t.Fatalf("expected untrusted error for deny --env --restart, got: %v", err)
+	}
+	if _, err := run(string(validKey), "sandbox", "allow", "--env", "--remove", "APP_ENV", "--restart", "--pid", pidStr, "--ui-bridge-stdin"); err == nil || !strings.Contains(err.Error(), "untrusted") {
+		t.Fatalf("expected untrusted error for allow --env --remove --restart, got: %v", err)
+	}
+	if len(ctrl.applyCalls) != 1 {
+		t.Fatalf("expected no additional Apply calls on untrusted .aide.yaml, got %d", len(ctrl.applyCalls))
+	}
+}

@@ -16,6 +16,7 @@
 package envscrub
 
 import (
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -474,47 +475,61 @@ func (n nameSet) matchesPattern(pattern string) bool {
 	return n.matches(pattern)
 }
 
-func pinnedNameSet() nameSet {
-	return nameSet{}.
+var (
+	staticPinnedNames              nameSet
+	staticPermittableNames         nameSet
+	staticWildcardPermittableNames nameSet
+)
+
+func init() {
+	staticPinnedNames = nameSet{}.
 		with(secretMaterialNames...).
 		with(protocolSecretNames...).
 		with(gatewayKeyNames...).
-		with(providerSecretNames...).
 		with(providerSelectorNames...).
 		with(providerEndpointNames...).
 		with(ConfigDirRedirects()...)
-}
-
-func permittableNameSet() nameSet {
-	return nameSet{}.with(cloudNames...).with(multiplexerNames...)
+	staticPermittableNames = nameSet{}.with(cloudNames...).with(multiplexerNames...).with(providerSecretNames...)
+	staticWildcardPermittableNames = nameSet{}.with(cloudNames...).with(multiplexerNames...)
 }
 
 // IsPinnedEnvKey reports whether key belongs to any inviolable pinned category
-// (provider secrets/selectors/endpoints, SOPS_AGE_KEY*, OSC7577_TOKEN,
+// (provider selectors/endpoints, SOPS_AGE_KEY*, OSC7577_TOKEN,
 // AIDE_GW_*, or harness ConfigDirRedirects).
 func IsPinnedEnvKey(key string) bool {
 	if key == "" {
 		return false
 	}
-	return pinnedNameSet().matches(key)
+	return staticPinnedNames.matches(key)
 }
 
 // MatchesPinnedPattern reports whether pattern ("*" or exact/PREFIX_* pattern)
 // matches any pinned variable in IsPinnedEnvKey.
 func MatchesPinnedPattern(pattern string) bool {
-	if pattern == "*" {
-		return true
-	}
-	return pinnedNameSet().matchesPattern(pattern)
+	return staticPinnedNames.matchesPattern(pattern)
 }
 
 // MatchesPermittablePattern reports whether pattern ("*" or exact/PREFIX_*
-// pattern) matches any ambient cloudNames or multiplexerNames entry.
+// pattern) matches any ambient cloudNames, multiplexerNames, or
+// providerSecretNames entry.
 func MatchesPermittablePattern(pattern string) bool {
-	if pattern == "*" {
-		return true
+	return staticPermittableNames.matchesPattern(pattern)
+}
+
+// ValidateEnvAllowPattern validates an env_allow pattern (`NAME` or `PREFIX_*`).
+// When projectScoped is true (repository `.aide.yaml`), cloud, multiplexer, and
+// provider credential patterns are also rejected.
+func ValidateEnvAllowPattern(pattern string, projectScoped bool) error {
+	if !IsValidEnvPattern(pattern) {
+		return fmt.Errorf("invalid env pattern %q (expected NAME or PREFIX_*)", pattern)
 	}
-	return permittableNameSet().matchesPattern(pattern)
+	if MatchesPinnedPattern(pattern) {
+		return fmt.Errorf("pattern %q cannot override pinned secret, gateway, provider endpoint/selector, or config-dir variables", pattern)
+	}
+	if projectScoped && MatchesPermittablePattern(pattern) {
+		return fmt.Errorf("pattern %q cannot re-admit cloud, multiplexer, or provider credential variables in project config (.aide.yaml); use --global or a user capability", pattern)
+	}
+	return nil
 }
 
 // Registry is a set of variable names (exact, or prefix when ending in
@@ -532,10 +547,12 @@ func New(names ...string) Registry { return Registry{}.With(names...) }
 
 // Credentials returns the registry for a configured launch: provider
 // keys and tokens, federation and cloud selectors, protocol secrets, and
-// secret material. Only the cloud names (and multiplexer names when
-// layered with With(MultiplexerNames()...)) can be exempted with Permit.
+// secret material. Cloud names (and multiplexer names when layered with
+// With(MultiplexerNames()...)) can be exempted with Permit via exact names
+// or PREFIX_* wildcards; providerSecretNames can be exempted with Permit
+// via exact variable names only.
 func Credentials() Registry {
-	return Registry{}.Pin(secretMaterialNames...).Pin(protocolSecretNames...).Pin(gatewayKeyNames...).Pin(providerSecretNames...).Pin(providerSelectorNames...).Pin(providerEndpointNames...).With(cloudNames...)
+	return Registry{}.Pin(secretMaterialNames...).Pin(protocolSecretNames...).Pin(gatewayKeyNames...).Pin(providerSelectorNames...).Pin(providerEndpointNames...).With(providerSecretNames...).With(cloudNames...)
 }
 
 // ConfigDirRedirects returns, sorted, every harness config-dir redirect
@@ -567,11 +584,17 @@ func (r Registry) Pin(names ...string) Registry {
 }
 
 // Permit returns a copy of r that no longer matches those of names that
-// are ambient cloud or multiplexer variables, supporting PREFIX_* wildcards
-// intersected strictly against cloudNames and multiplexerNames. Pinned names
-// stay matched whenever they were pinned.
+// are permitted:
+//   - ambient cloud and multiplexer variables support both exact names and
+//     PREFIX_* wildcards (intersected strictly against cloudNames and
+//     multiplexerNames);
+//   - providerSecretNames (e.g. GEMINI_API_KEY) support exact variable names
+//     only — wildcards like AWS_* or GEMINI_* never re-admit provider secrets.
+//
+// Pinned names (SOPS_AGE_KEY*, OSC7577_TOKEN, AIDE_GW_*, provider selectors
+// and endpoints, ConfigDirRedirects, and user scrub_env) stay matched
+// whenever they were pinned.
 func (r Registry) Permit(patterns ...string) Registry {
-	permittable := permittableNameSet()
 	permitted := r.permitted
 	for _, p := range patterns {
 		if !IsValidEnvPattern(p) {
@@ -579,13 +602,14 @@ func (r Registry) Permit(patterns ...string) Registry {
 		}
 		if prefix, isWild := strings.CutSuffix(p, "*"); isWild {
 			// Intersect p exclusively against cloudNames and multiplexerNames so a
-			// broad prefix never exempts pinned keys or arbitrary non-cloud names.
-			for k := range permittable.exact {
+			// broad prefix never exempts pinned keys, provider secrets (such as
+			// AWS_BEARER_TOKEN_BEDROCK), or arbitrary non-cloud names.
+			for k := range staticWildcardPermittableNames.exact {
 				if strings.HasPrefix(k, prefix) {
 					permitted = permitted.with(k)
 				}
 			}
-			for _, np := range permittable.prefixes {
+			for _, np := range staticWildcardPermittableNames.prefixes {
 				switch {
 				case strings.HasPrefix(prefix, np):
 					permitted = permitted.with(p)
@@ -595,7 +619,7 @@ func (r Registry) Permit(patterns ...string) Registry {
 			}
 			continue
 		}
-		if permittable.matches(p) {
+		if staticPermittableNames.matches(p) {
 			permitted = permitted.with(p)
 		}
 	}
@@ -607,6 +631,9 @@ func (r Registry) Permit(patterns ...string) Registry {
 func (r Registry) Matches(name string) bool {
 	if r.pinned.matches(name) {
 		return true
+	}
+	if IsProviderSecretName(name) {
+		return !r.permitted.exact[name] && r.names.matches(name)
 	}
 	return !r.permitted.matches(name) && r.names.matches(name)
 }

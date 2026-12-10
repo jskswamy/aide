@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/trust"
 )
 
@@ -38,7 +39,7 @@ func TestFilterEssentialEnv(t *testing.T) {
 		"RANDOM_VAR=value",
 		"TERM=xterm",
 	}
-	got := filterEssentialEnv(env, nil)
+	got := sandbox.FilterEnv(env, sandbox.Policy{CleanEnv: true})
 	want := map[string]bool{
 		"PATH=/usr/bin":   true,
 		"HOME=/home/user": true,
@@ -46,7 +47,7 @@ func TestFilterEssentialEnv(t *testing.T) {
 		"TERM=xterm":      true,
 	}
 	if len(got) != len(want) {
-		t.Errorf("filterEssentialEnv() returned %d entries, want %d", len(got), len(want))
+		t.Errorf("FilterEnv() returned %d entries, want %d", len(got), len(want))
 	}
 	for _, e := range got {
 		if !want[e] {
@@ -56,9 +57,9 @@ func TestFilterEssentialEnv(t *testing.T) {
 }
 
 func TestFilterEssentialEnv_Empty(t *testing.T) {
-	got := filterEssentialEnv(nil, nil)
+	got := sandbox.FilterEnv(nil, sandbox.Policy{CleanEnv: true})
 	if len(got) != 0 {
-		t.Errorf("filterEssentialEnv(nil, nil) = %v, want empty", got)
+		t.Errorf("FilterEnv(nil) = %v, want empty", got)
 	}
 }
 

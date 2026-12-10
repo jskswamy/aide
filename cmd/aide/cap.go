@@ -17,6 +17,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/consent"
 	"github.com/jskswamy/aide/internal/display"
+	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/output"
@@ -569,6 +570,12 @@ func capCreateCmd() *cobra.Command {
 				}
 			}
 
+			for _, pat := range envAllow {
+				if err := envscrub.ValidateEnvAllowPattern(pat, false); err != nil {
+					return fmt.Errorf("--env-allow: %w", err)
+				}
+			}
+
 			capDef := config.CapabilityDef{
 				Extends:     extends,
 				Combines:    combines,
@@ -576,7 +583,7 @@ func capCreateCmd() *cobra.Command {
 				Readable:    readable,
 				Writable:    writable,
 				Deny:        deny,
-				EnvAllow:    envAllow,
+				EnvAllow:    sliceutil.Dedup(envAllow),
 			}
 
 			cfg.Capabilities[name] = capDef
@@ -640,11 +647,17 @@ func capEditCmd() *cobra.Command {
 				capDef.Description = description
 			}
 
+			for _, pat := range addEnvAllow {
+				if err := envscrub.ValidateEnvAllowPattern(pat, false); err != nil {
+					return fmt.Errorf("--add-env-allow: %w", err)
+				}
+			}
+
 			// Apply additive changes
 			capDef.Readable = append(capDef.Readable, addReadable...)
 			capDef.Writable = append(capDef.Writable, addWritable...)
 			capDef.Deny = append(capDef.Deny, addDeny...)
-			capDef.EnvAllow = append(capDef.EnvAllow, addEnvAllow...)
+			capDef.EnvAllow = sliceutil.Dedup(append(capDef.EnvAllow, addEnvAllow...))
 
 			// Apply removals
 			for _, r := range removeDeny {
@@ -1031,6 +1044,9 @@ Examples:
 
 			// Add mode (default)
 			if envMode {
+				if !envscrub.IsValidEnvPattern(entry) {
+					return fmt.Errorf("invalid env pattern %q (expected NAME or PREFIX_*)", entry)
+				}
 				if slices.Contains(cfg.NeverAllowEnv, entry) {
 					return fmt.Errorf("env var %q is already in never_allow_env", entry)
 				}

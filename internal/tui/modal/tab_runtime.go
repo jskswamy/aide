@@ -143,6 +143,47 @@ func NewRuntimeModel(draft *DraftState, deps RuntimeDeps, theme tui.Theme) Runti
 	return m
 }
 
+// ReloadTrustReviews invalidates cached trust reviews and reloads them from
+// RuntimeDeps.ListTrustReviews (or from Draft.Inspect.Effective.TrustFiles).
+func (m *RuntimeModel) ReloadTrustReviews() {
+	m.trustReviews = nil
+	if m.draft == nil {
+		return
+	}
+	if m.deps.ListTrustReviews != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		reviews, err := m.deps.ListTrustReviews(ctx)
+		cancel()
+		if err == nil {
+			for i := range reviews {
+				enrichTrustReview(&reviews[i], m.draft.HomeDir)
+			}
+			m.trustReviews = reviews
+			for _, rev := range m.trustReviews {
+				if rev.Status == "trusted" {
+					m.draft.UnstageTrustApproval(rev.Path)
+				}
+			}
+			return
+		}
+	}
+	if m.draft.Inspect != nil {
+		for _, tf := range m.draft.Inspect.Effective.TrustFiles {
+			rev := TrustFileReview{
+				Path:   tf.Path,
+				Status: tf.Status,
+			}
+			enrichTrustReview(&rev, m.draft.HomeDir)
+			m.trustReviews = append(m.trustReviews, rev)
+		}
+		for _, rev := range m.trustReviews {
+			if rev.Status == "trusted" {
+				m.draft.UnstageTrustApproval(rev.Path)
+			}
+		}
+	}
+}
+
 func enrichTrustReview(rev *TrustFileReview, homeDir string) {
 	if rev == nil || rev.Path == "" {
 		return
@@ -1719,7 +1760,7 @@ func (m RuntimeModel) overviewAvailableHarnesses() []string {
 func (m RuntimeModel) overviewUntrustedSummary() (names []string, firstSummary string) {
 	for _, rev := range m.trustReviews {
 		if rev.Status != "trusted" {
-			if _, staged := m.draft.TrustApprovals[rev.Path]; !staged {
+			if !isTrustApprovalStaged(m.draft.TrustApprovals, rev.Path, m.draft.HomeDir) {
 				names = append(names, tui.SanitizeText(homepath.Tilde(rev.Path, m.draft.HomeDir)))
 				if firstSummary == "" && rev.Summary != "" {
 					firstSummary = tui.SanitizeText(rev.Summary)
@@ -1865,7 +1906,7 @@ func (m RuntimeModel) buildSelectedTrustCardParts(maxW int) (headLines []string,
 		}
 		approved := false
 		if m.draft != nil {
-			_, approved = m.draft.TrustApprovals[rev.Path]
+			approved = isTrustApprovalStaged(m.draft.TrustApprovals, rev.Path, m.draft.HomeDir)
 		}
 
 		gutter := ""
@@ -2166,7 +2207,7 @@ func (m RuntimeModel) buildTrustItems() []tui.ListItem {
 	for _, rev := range m.trustReviews {
 		approved := false
 		if m.draft != nil {
-			_, approved = m.draft.TrustApprovals[rev.Path]
+			approved = isTrustApprovalStaged(m.draft.TrustApprovals, rev.Path, m.draft.HomeDir)
 		}
 		badge := "UNTRUSTED"
 		switch {

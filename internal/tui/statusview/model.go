@@ -121,10 +121,17 @@ func (m Model) Init() tea.Cmd {
 	return nil
 }
 
+func (m Model) minHeight() int {
+	if m.cfg.Mode != ModeStandalone {
+		return 2
+	}
+	return 6
+}
+
 // SetSize updates the viewport width and height.
 func (m *Model) SetSize(w, h int) {
 	m.width = max(w, 20)
-	m.height = max(h, 6)
+	m.height = max(h, m.minHeight())
 	m.list.SetSize(m.width, max(m.height-4, 2))
 	m.ykModal.SetSize(m.width, m.height)
 	m.syncScroll()
@@ -409,7 +416,7 @@ func (m Model) handleMouse(mm tea.MouseMsg) (Model, tea.Cmd) {
 
 func (m Model) layoutDims(width, height int) (maxW, maxH int, top, footerLines []string, availH int) {
 	maxW = max(width, 20)
-	maxH = max(height, 6)
+	maxH = max(height, m.minHeight())
 	if !m.cfg.HideHeader {
 		title := "Status"
 		if m.snap != nil && m.snap.Profile != "" {
@@ -560,6 +567,12 @@ func (m Model) View(width, height int) string {
 		if len(body) > shrink {
 			body = body[:len(body)-shrink]
 		}
+	}
+	if len(finalFooter) >= maxH {
+		return strings.Join(finalFooter[len(finalFooter)-maxH:], "\n")
+	}
+	if availBody := max(maxH-len(top)-len(finalFooter), 0); len(body) > availBody {
+		body = body[:availBody]
 	}
 
 	out := make([]string, 0, maxH)

@@ -394,6 +394,10 @@ both profiles use `agent: claude`.
 
 See [Profiles](profiles.md) for the `config_dir_name` field details.
 
+### Claude statusline reconciliation and empty profiles
+
+`statusline.enabled` in global `config.yaml` reconciles Claude Code's `statusLine.command` across configured Claude profiles during `aide sync` and global config saves, backing up and restoring any pre-existing non-aide `statusLine.command`. Profiles with zero configured skills, MCP servers, or hooks report no provisioning drift.
+
 ## Trust boundary
 
 Provisioning operates on the global `~/.config/aide/` configuration (`provisioning.yaml` and `profiles/<name>.yaml`). The

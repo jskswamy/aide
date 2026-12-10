@@ -2270,8 +2270,15 @@ default_credentials: [api]
 		t.Fatalf("modal did not open")
 	}
 	_ = sess.WriteBytes([]byte("3"))
+	time.Sleep(100 * time.Millisecond)
+	_ = sess.WriteBytes([]byte("D"))
 	if !waitForCondition(5*time.Second, func() bool {
-		plain := strings.ToLower(stripANSI(sess.Snapshot()))
+		snap := sess.Snapshot()
+		idxAlt := strings.LastIndex(snap, "\x1b[?1049h")
+		if idxAlt < 0 {
+			return false
+		}
+		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
 		return strings.Contains(plain, "k8s") && strings.Contains(plain, "e2e_exposed_var")
 	}) {
 		t.Errorf("Tab 3 inspector missing k8s / E2E_EXPOSED_VAR:\n%s", stripANSI(sess.Snapshot()))

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -19,7 +20,9 @@ import (
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/provision"
+	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/doctorview"
 	"github.com/jskswamy/aide/internal/tui/yubikey"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -35,9 +38,6 @@ type healthConfirmKind int
 const (
 	healthConfirmNone healthConfirmKind = iota
 	healthConfirmApplySync
-	healthConfirmSingleFix
-	healthConfirmAllFixes
-	healthConfirmAllSafeFixes
 )
 
 var knownMuxOrder = []string{"rex", "herdr", "tmux", "wezterm", "zellij", "kitty"}
@@ -61,14 +61,8 @@ type healthModel struct {
 	snap          ProvisionSnapshot
 	diffView      tui.DiffView
 	report        doctor.Report
-	filteredDoc   []doctor.Finding
-	findingList   tui.FilterList
-	docScroll     scrollState
-	fixQueue      []doctor.Finding
-	fixResults    []doctor.FixResult
+	docView       doctorview.Model
 	confirmKind   healthConfirmKind
-	confirmIdx    int
-	skippedWiden  int
 	prefsSheet    tui.PropertySheet
 	ykVisible     bool
 	ykModal       yubikey.Modal
@@ -94,9 +88,9 @@ func newHealthModel(state *dashboardState, deps Deps, theme tui.Theme) healthMod
 	if deps.RunDoctorFix == nil {
 		deps.RunDoctorFix = defaultRunDoctorFix
 	}
-
-	fl := tui.NewFilterList(theme, nil)
-	fl.EmptyText = "(no health issues for this profile)"
+	if deps.OpenEditor == nil {
+		deps.OpenEditor = defaultOpenDoctorEditor
+	}
 
 	dv := tui.NewDiffView(theme, nil)
 	dv.Wrap = true
@@ -105,17 +99,59 @@ func newHealthModel(state *dashboardState, deps Deps, theme tui.Theme) healthMod
 	ps.Wrap = true
 	ps.UseSubheadingBar = true
 
+	docView := doctorview.New(doctorview.Config{
+		Mode:       doctorview.ModeEmbeddedDashboard,
+		Theme:      theme,
+		HideHeader: true,
+		CanRunDiskFix: func() error {
+			if state != nil && state.stage != nil && state.stage.Dirty() {
+				return fmt.Errorf("unsaved staged edits (%d): save (w) or discard before running disk fixes", len(state.stage.Diff()))
+			}
+			return nil
+		},
+		RunFix: func(ctx context.Context, f doctor.Finding) (string, int, error) {
+			return deps.RunDoctorFix(ctx, f.Fix.Argv)
+		},
+		Reload: func(ctx context.Context) (doctor.Report, error) {
+			return deps.LoadDoctor(ctx, state.cwd, state.configDir, state.homeDir)
+		},
+		OnOpenEditor: deps.OpenEditor,
+		OnOpenRoute: func(f doctor.Finding) tea.Cmd {
+			route, ok := RouteForDoctorFinding(f.ID)
+			if !ok {
+				return nil
+			}
+			targetProf := f.Profile
+			return func() tea.Msg {
+				return navigateRouteMsg{
+					route:   route,
+					focus:   FocusCanvas,
+					profile: targetProf,
+				}
+			}
+		},
+		OnFixApplied: func(results []doctor.FixResult, rep doctor.Report, hasRep bool) tea.Cmd {
+			return func() tea.Msg {
+				return doctorFixDoneMsg{
+					results: results,
+					report:  rep,
+					hasRep:  hasRep,
+				}
+			}
+		},
+	})
+
 	return healthModel{
-		state:       state,
-		deps:        deps,
-		theme:       theme,
-		diffView:    dv,
-		findingList: fl,
-		prefsSheet:  ps,
-		ykModal:     yubikey.NewModal(theme, "Unlocking Secrets for Sync", "Touch your YubiKey or wait..."),
-		zonePrefix:  "hlth-",
-		width:       76,
-		height:      18,
+		state:      state,
+		deps:       deps,
+		theme:      theme,
+		diffView:   dv,
+		docView:    docView,
+		prefsSheet: ps,
+		ykModal:    yubikey.NewModal(theme, "Unlocking Secrets for Sync", "Touch your YubiKey or wait..."),
+		zonePrefix: "hlth-",
+		width:      76,
+		height:     18,
 	}
 }
 
@@ -141,9 +177,9 @@ func (m *healthModel) SyncFromState(activeProfile string) tea.Cmd {
 	if m.activeProfile != "" && activeProfile != m.activeProfile {
 		m.errMsg = ""
 		m.infoMsg = ""
-		m.docScroll.reset()
 	}
 	m.activeProfile = activeProfile
+	m.docView.SetActiveProfile(activeProfile)
 	m.resolvedPref = config.DefaultPrefixKey
 	cfg := m.state.baselineConfig()
 	if cfg != nil {
@@ -154,7 +190,6 @@ func (m *healthModel) SyncFromState(activeProfile string) tea.Cmd {
 			m.resolvedPref = nonEmpty(pref.Prefix, config.DefaultPrefixKey)
 		}
 	}
-	m.syncFindingsList(activeProfile)
 	m.syncPrefsSheet()
 	if activeProfile != "" && activeProfile != m.syncProfile && (m.tab == HealthTabSync || m.syncLoaded) {
 		return m.loadPlanCmd(activeProfile)
@@ -167,7 +202,7 @@ func (m *healthModel) SetSize(w, h int) {
 	m.height = max(h, 4)
 	bodyH := max(m.height-9, 3)
 	m.diffView.SetSize(m.width, bodyH)
-	m.findingList.SetSize(m.width, max(bodyH-4, 2))
+	m.docView.SetSize(m.width, max(m.height-5, 2))
 	m.ykModal.SetSize(m.width, m.height)
 }
 
@@ -177,7 +212,7 @@ func (m healthModel) IsCapturingInput() bool {
 	}
 	switch m.tab {
 	case HealthTabDoctor:
-		return m.findingList.IsFiltering()
+		return m.docView.IsCapturingInput()
 	case HealthTabPrefs:
 		return m.prefsSheet.IsEditing()
 	case HealthTabSync, healthTabCount:
@@ -190,12 +225,9 @@ func (m healthModel) IsCapturingInput() bool {
 func (m *healthModel) HandleEsc() bool {
 	if m.confirmKind != healthConfirmNone {
 		m.confirmKind = healthConfirmNone
-		m.fixQueue = nil
-		m.confirmIdx = 0
 		return true
 	}
-	if m.tab == HealthTabDoctor && (m.findingList.IsFiltering() || m.findingList.FilterValue() != "") {
-		m.findingList.ClearFilter()
+	if m.tab == HealthTabDoctor && m.docView.HandleEsc() {
 		return true
 	}
 	if m.tab == HealthTabPrefs && m.prefsSheet.IsEditing() {
@@ -205,69 +237,6 @@ func (m *healthModel) HandleEsc() bool {
 		return true
 	}
 	return false
-}
-
-func (m *healthModel) syncFindingsList(activeProfile string) {
-	m.filteredDoc = m.filteredDoc[:0]
-	var items []tui.ListItem
-	for _, f := range m.report.Findings {
-		if f.Profile != "" && activeProfile != "" && f.Profile != activeProfile {
-			continue
-		}
-		idx := len(m.filteredDoc)
-		m.filteredDoc = append(m.filteredDoc, f)
-		var badges []string
-		badges = append(badges, string(f.Severity))
-		if len(f.Fix.Argv) > 0 {
-			badges = append(badges, "auto-fix")
-		}
-		if _, canJump := RouteForDoctorFinding(f.ID); canJump {
-			badges = append(badges, "open")
-		}
-		desc := ""
-		if f.Subject != "" && f.Subject != activeProfile && !strings.EqualFold(f.Subject, f.Message) && !strings.Contains(f.Message, f.Subject) {
-			desc = f.Subject
-		}
-		items = append(items, tui.ListItem{
-			ID:          fmt.Sprintf("%d", idx),
-			Title:       f.Message,
-			Description: desc,
-			Badge:       strings.Join(badges, " · "),
-		})
-	}
-	m.findingList.SetItems(items)
-}
-
-func (m healthModel) selectedFinding() (doctor.Finding, bool) {
-	it, ok := m.findingList.SelectedItem()
-	if !ok {
-		return doctor.Finding{}, false
-	}
-	var idx int
-	if _, err := fmt.Sscanf(it.ID, "%d", &idx); err != nil {
-		return doctor.Finding{}, false
-	}
-	if idx < 0 || idx >= len(m.filteredDoc) {
-		return doctor.Finding{}, false
-	}
-	return m.filteredDoc[idx], true
-}
-
-func (m healthModel) scopedIssueCounts(activeProfile string) (errs, warns, tips int) {
-	for _, f := range m.report.Findings {
-		if f.Profile != "" && activeProfile != "" && f.Profile != activeProfile {
-			continue
-		}
-		switch f.Severity {
-		case doctor.SeverityError:
-			errs++
-		case doctor.SeverityWarning:
-			warns++
-		case doctor.SeverityTip:
-			tips++
-		}
-	}
-	return errs, warns, tips
 }
 
 func (m *healthModel) syncPrefsSheet() {
@@ -562,7 +531,19 @@ func isZeroKeyBindings(k config.KeyBindings) bool {
 }
 
 func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea.Cmd) {
-	m.activeProfile = activeProfile
+	if m.activeProfile != activeProfile {
+		m.activeProfile = activeProfile
+		m.docView.SetActiveProfile(activeProfile)
+	}
+
+	if doctorview.IsDoctorMsg(msg) {
+		var cmd tea.Cmd
+		m.docView, cmd = m.docView.Update(msg)
+		m.report = m.docView.Report()
+		m.docLoaded = true
+		m.docLoading = false
+		return m, cmd
+	}
 
 	switch msg := msg.(type) {
 	case yubikey.PromptMsg:
@@ -626,74 +607,29 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 	case doctorLoadedMsg:
 		m.docLoaded = true
 		m.docLoading = false
+		m.docView.SetLoading(false)
 		if msg.err != nil {
 			m.errMsg = msg.err.Error()
-			return m, nil
-		}
-		m.report = msg.report
-		m.syncFindingsList(activeProfile)
-		return m, nil
-
-	case doctorFixDoneMsg:
-		m.docLoading = false
-		if msg.confirmKind == healthConfirmAllFixes && msg.idx > 0 {
-			m.fixResults = append(m.fixResults, msg.results...)
-		} else {
-			m.fixResults = msg.results
-		}
-		if msg.err != nil {
-			m.errMsg = msg.err.Error()
-			m.confirmKind = healthConfirmNone
-			m.fixQueue = nil
-			m.confirmIdx = 0
-			m.skippedWiden = 0
 			return m, nil
 		}
 		m.errMsg = ""
 		m.report = msg.report
-		m.syncFindingsList(activeProfile)
-		ran, failed := 0, 0
-		for _, r := range m.fixResults {
-			if r.Status == "failed" {
-				failed++
-			} else {
-				ran++
-			}
+		m.docView.SetReport(msg.report)
+		if msg.recent != nil {
+			m.docView.SetRecentDiagnose(msg.recent)
 		}
-		switch msg.confirmKind {
-		case healthConfirmAllFixes:
-			if rerr := doctor.FixRefusal(m.report); rerr != nil {
-				m.errMsg = rerr.Error()
-				m.confirmKind = healthConfirmNone
-				m.fixQueue = nil
-				m.confirmIdx = 0
-				m.skippedWiden = 0
-				return m, nil
-			}
-			for nextIdx := msg.idx + 1; nextIdx < len(msg.queue); nextIdx++ {
-				if findingStillApplicable(m.report.Findings, msg.queue[nextIdx]) {
-					m.fixQueue = msg.queue
-					m.confirmIdx = nextIdx
-					m.confirmKind = healthConfirmAllFixes
-					return m, nil
-				}
-			}
-			m.confirmKind = healthConfirmNone
-			m.fixQueue = nil
-			m.confirmIdx = 0
-			m.skippedWiden = 0
-			m.infoMsg = fmt.Sprintf("Health fix-all complete (%d fix(es) run)", len(m.fixResults))
-		case healthConfirmAllSafeFixes, healthConfirmSingleFix:
-			m.confirmKind = healthConfirmNone
-			m.fixQueue = nil
-			m.confirmIdx = 0
-			m.skippedWiden = 0
-			if failed > 0 {
-				m.errMsg = fmt.Sprintf("%d fix(es) ran, %d failed", ran, failed)
-			} else if ran > 0 {
-				m.infoMsg = fmt.Sprintf("Applied %d fix(es)", ran)
-			}
-		default:
+		return m, nil
+
+	case doctorFixDoneMsg:
+		m.docLoading = false
+		m.docView.SetLoading(false)
+		if msg.err != nil {
+			m.errMsg = msg.err.Error()
+			return m, nil
+		}
+		m.errMsg = ""
+		if msg.hasRep {
+			m.report = msg.report
 		}
 		return m, nil
 	}
@@ -719,60 +655,37 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 		if m.confirmKind != healthConfirmNone {
 			return m, nil
 		}
-		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && m.tab == HealthTabDoctor && !m.findingList.IsFiltering() {
-			blocks := renderWrappedListBlocks(m.findingList, m.theme, m.zonePrefix, max(m.width, 16), false)
-			total, _, _, _ := measureBlocks(blocks)
-			visH := m.doctorListVisH(activeProfile)
-			switch mw.Button {
-			case tea.MouseWheelUp:
-				m.docScroll.scrollBy(-2, total, visH)
-			case tea.MouseWheelDown:
-				m.docScroll.scrollBy(2, total, visH)
-			default:
-			}
-			return m, nil
+		if m.tab == HealthTabDoctor && m.docView.IsConfirming() {
+			var cmd tea.Cmd
+			m.docView, cmd = m.docView.Update(mm)
+			m.report = m.docView.Report()
+			return m, cmd
 		}
 		if idx, clicked := tui.ClickedSectionPill(m.zonePrefix, int(healthTabCount), mm); clicked {
 			m.tab = HealthTab(idx)
-			m.docScroll.reset()
 			if m.tab == HealthTabSync && (!m.syncLoaded || m.syncProfile != activeProfile) && !m.syncLoading {
 				return m, m.loadPlanCmd(activeProfile)
 			}
 			return m, nil
 		}
-		if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
-			if m.tab == HealthTabDoctor && zone.Get(m.zonePrefix+"jump").InBounds(mm) {
-				if cmd := m.jumpToSelectedFinding(); cmd != nil {
-					return m, cmd
-				}
+		if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil && m.tab == HealthTabSync {
+			if zone.Get(m.zonePrefix + "sync-secrets").InBounds(mm) {
+				m.forceSecrets = !m.forceSecrets
+				return m, m.loadPlanCmd(activeProfile)
+			}
+			if zone.Get(m.zonePrefix + "sync-refresh").InBounds(mm) {
+				return m, m.loadPlanCmd(activeProfile)
+			}
+			if zone.Get(m.zonePrefix + "sync-apply").InBounds(mm) {
+				m.beginApplySync()
 				return m, nil
-			}
-			if m.tab == HealthTabDoctor {
-				if idx, hit := clickedListBlockIndex(m.zonePrefix, len(m.findingList.FilteredItems()), mm); hit {
-					m.findingList.SetCursor(idx)
-					m.syncDocScroll()
-					return m, nil
-				}
-			}
-			if m.tab == HealthTabSync {
-				if zone.Get(m.zonePrefix + "sync-secrets").InBounds(mm) {
-					m.forceSecrets = !m.forceSecrets
-					return m, m.loadPlanCmd(activeProfile)
-				}
-				if zone.Get(m.zonePrefix + "sync-refresh").InBounds(mm) {
-					return m, m.loadPlanCmd(activeProfile)
-				}
-				if zone.Get(m.zonePrefix + "sync-apply").InBounds(mm) {
-					m.beginApplySync()
-					return m, nil
-				}
 			}
 		}
 		switch m.tab {
 		case HealthTabDoctor:
 			var cmd tea.Cmd
-			m.findingList, _, cmd = m.findingList.Update(mm)
-			m.syncDocScroll()
+			m.docView, cmd = m.docView.Update(mm)
+			m.report = m.docView.Report()
 			return m, cmd
 		case HealthTabSync:
 			var cmd tea.Cmd
@@ -793,10 +706,10 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 
 	km, ok := msg.(tea.KeyPressMsg)
 	if !ok {
-		if m.tab == HealthTabDoctor && m.findingList.IsFiltering() {
+		if m.tab == HealthTabDoctor {
 			var cmd tea.Cmd
-			m.findingList, _, cmd = m.findingList.Update(msg)
-			m.syncDocScroll()
+			m.docView, cmd = m.docView.Update(msg)
+			m.report = m.docView.Report()
 			return m, cmd
 		}
 		return m, nil
@@ -810,53 +723,19 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 		switch km.String() {
 		case "[":
 			m.tab = (m.tab - 1 + healthTabCount) % healthTabCount
-			m.docScroll.reset()
 			if m.tab == HealthTabSync && (!m.syncLoaded || m.syncProfile != activeProfile) && !m.syncLoading {
 				return m, m.loadPlanCmd(activeProfile)
 			}
 			return m, nil
 		case "]":
 			m.tab = (m.tab + 1) % healthTabCount
-			m.docScroll.reset()
 			if m.tab == HealthTabSync && (!m.syncLoaded || m.syncProfile != activeProfile) && !m.syncLoading {
 				return m, m.loadPlanCmd(activeProfile)
 			}
 			return m, nil
 		}
 
-		switch m.tab {
-		case HealthTabDoctor:
-			switch km.String() {
-			case "r", "R":
-				return m, m.loadDoctorCmd()
-			case "enter", "g":
-				if cmd := m.jumpToSelectedFinding(); cmd != nil {
-					return m, cmd
-				}
-				if km.String() == "enter" {
-					return m.promptSingleFix()
-				}
-				return m, nil
-			case "x", "f":
-				return m.promptSingleFix()
-			case "F":
-				return m.promptAllSafeFixes(activeProfile)
-			case "X":
-				return m.promptAllFixes(activeProfile)
-			case "pgup", "ctrl+u":
-				blocks := renderWrappedListBlocks(m.findingList, m.theme, m.zonePrefix, max(m.width, 16), false)
-				total, _, _, _ := measureBlocks(blocks)
-				visH := m.doctorListVisH(activeProfile)
-				m.docScroll.scrollBy(-max(visH/2, 2), total, visH)
-				return m, nil
-			case "pgdown", "ctrl+d":
-				blocks := renderWrappedListBlocks(m.findingList, m.theme, m.zonePrefix, max(m.width, 16), false)
-				total, _, _, _ := measureBlocks(blocks)
-				visH := m.doctorListVisH(activeProfile)
-				m.docScroll.scrollBy(max(visH/2, 2), total, visH)
-				return m, nil
-			}
-		case HealthTabSync:
+		if m.tab == HealthTabSync {
 			switch km.String() {
 			case "R", "r":
 				return m, m.loadPlanCmd(activeProfile)
@@ -871,15 +750,14 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 				m.beginApplySync()
 				return m, nil
 			}
-		case HealthTabPrefs, healthTabCount:
 		}
 	}
 
 	switch m.tab {
 	case HealthTabDoctor:
 		var cmd tea.Cmd
-		m.findingList, _, cmd = m.findingList.Update(km)
-		m.syncDocScroll()
+		m.docView, cmd = m.docView.Update(km)
+		m.report = m.docView.Report()
 		return m, cmd
 	case HealthTabSync:
 		var cmd tea.Cmd
@@ -899,19 +777,6 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 	return m, nil
 }
 
-func (m healthModel) jumpToSelectedFinding() tea.Cmd {
-	f, ok := m.selectedFinding()
-	if !ok {
-		return nil
-	}
-	if route, canJump := RouteForDoctorFinding(f.ID); canJump {
-		return func() tea.Msg {
-			return navigateRouteMsg{route: route, focus: FocusCanvas}
-		}
-	}
-	return nil
-}
-
 func (m *healthModel) beginApplySync() {
 	if len(m.snap.Plan.Ops) == 0 || !m.snap.Plan.HasMutations() {
 		m.infoMsg = "No mutating sync operations to apply"
@@ -925,106 +790,10 @@ func (m *healthModel) beginApplySync() {
 	m.confirmKind = healthConfirmApplySync
 }
 
-func (m healthModel) canRunDiskFix() error {
-	if m.state != nil && m.state.stage != nil && m.state.stage.Dirty() {
-		return fmt.Errorf("unsaved staged edits (%d): save (w) or discard before running disk fixes", len(m.state.stage.Diff()))
-	}
-	return doctor.FixRefusal(m.report)
-}
-
-func (m healthModel) promptSingleFix() (healthModel, tea.Cmd) {
-	if err := m.canRunDiskFix(); err != nil {
-		m.errMsg = err.Error()
-		return m, nil
-	}
-	f, ok := m.selectedFinding()
-	if !ok {
-		return m, nil
-	}
-	if len(f.Fix.Argv) == 0 {
-		m.errMsg = "selected check has manual steps only (press Enter or g to open its settings page)"
-		return m, nil
-	}
-	m.errMsg = ""
-	m.fixResults = nil
-	m.fixQueue = []doctor.Finding{f}
-	m.confirmIdx = 0
-	m.skippedWiden = 0
-	m.confirmKind = healthConfirmSingleFix
-	return m, nil
-}
-
-func (m healthModel) promptAllSafeFixes(activeProfile string) (healthModel, tea.Cmd) {
-	if err := m.canRunDiskFix(); err != nil {
-		m.errMsg = err.Error()
-		return m, nil
-	}
-	var queue []doctor.Finding
-	skipped := 0
-	for _, f := range m.report.Findings {
-		if f.Profile != "" && activeProfile != "" && f.Profile != activeProfile {
-			continue
-		}
-		if len(f.Fix.Argv) == 0 {
-			continue
-		}
-		if f.WidensAccess {
-			skipped++
-			continue
-		}
-		queue = append(queue, f)
-	}
-	if len(queue) == 0 {
-		if skipped > 0 {
-			m.infoMsg = fmt.Sprintf("No safe auto-fixes (%d access-widening fix(es) skipped; use f to review individually)", skipped)
-		} else {
-			m.infoMsg = "No findings for this profile have safe automated fix commands"
-		}
-		return m, nil
-	}
-	m.errMsg = ""
-	m.fixResults = nil
-	m.fixQueue = queue
-	m.confirmIdx = 0
-	m.skippedWiden = skipped
-	m.confirmKind = healthConfirmAllSafeFixes
-	return m, nil
-}
-
-func (m healthModel) promptAllFixes(activeProfile string) (healthModel, tea.Cmd) {
-	if err := m.canRunDiskFix(); err != nil {
-		m.errMsg = err.Error()
-		return m, nil
-	}
-	var queue []doctor.Finding
-	for _, f := range m.report.Findings {
-		if f.Profile != "" && activeProfile != "" && f.Profile != activeProfile {
-			continue
-		}
-		if len(f.Fix.Argv) > 0 {
-			queue = append(queue, f)
-		}
-	}
-	if len(queue) == 0 {
-		m.infoMsg = "No findings for this profile have automated fix commands"
-		return m, nil
-	}
-	m.errMsg = ""
-	m.fixResults = nil
-	m.fixQueue = queue
-	m.confirmIdx = 0
-	m.skippedWiden = 0
-	m.confirmKind = healthConfirmAllFixes
-	return m, nil
-}
-
 func (m healthModel) updateConfirm(km tea.KeyPressMsg, _ string) (healthModel, tea.Cmd) {
 	switch ks := km.String(); ks {
 	case "esc":
 		m.confirmKind = healthConfirmNone
-		m.fixQueue = nil
-		m.confirmIdx = 0
-		m.skippedWiden = 0
 		return m, nil
 	case "up", "down", "pgup", "pgdown":
 		if m.confirmKind == healthConfirmApplySync {
@@ -1043,8 +812,7 @@ func (m healthModel) updateConfirm(km tea.KeyPressMsg, _ string) (healthModel, t
 			m.diffView, cmd = m.diffView.Update(tea.KeyPressMsg{Code: code})
 			return m, cmd
 		}
-		switch m.confirmKind {
-		case healthConfirmApplySync:
+		if m.confirmKind == healthConfirmApplySync {
 			if len([]rune(ks)) != 1 {
 				return m, nil
 			}
@@ -1062,109 +830,6 @@ func (m healthModel) updateConfirm(km tea.KeyPressMsg, _ string) (healthModel, t
 			}
 			m.infoMsg = "Sync apply cancelled"
 			return m, nil
-
-		case healthConfirmSingleFix, healthConfirmAllFixes:
-			if ans == "y" {
-				f := m.fixQueue[m.confirmIdx]
-				kind := m.confirmKind
-				queue := slices.Clone(m.fixQueue)
-				idx := m.confirmIdx
-				m.confirmKind = healthConfirmNone
-				m.docLoading = true
-				runFix := m.deps.RunDoctorFix
-				loadDoc := m.deps.LoadDoctor
-				cwd, cfgDir, home := m.state.cwd, m.state.configDir, m.state.homeDir
-				return m, func() tea.Msg {
-					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					defer cancel()
-					out, code, err := runFix(ctx, f.Fix.Argv)
-					fr := doctor.FixResult{
-						ID:       f.ID,
-						Subject:  f.Subject,
-						Output:   out,
-						ExitCode: code,
-						Status:   "ran",
-					}
-					if err != nil || code != 0 {
-						fr.Status = "failed"
-						if err != nil {
-							fr.Reason = err.Error()
-						}
-					}
-					rep, rerr := loadDoc(ctx, cwd, cfgDir, home)
-					return doctorFixDoneMsg{
-						results:     []doctor.FixResult{fr},
-						report:      rep,
-						confirmKind: kind,
-						queue:       queue,
-						idx:         idx,
-						err:         rerr,
-					}
-				}
-			}
-			if ans == "n" {
-				if m.confirmKind == healthConfirmAllFixes && m.confirmIdx+1 < len(m.fixQueue) {
-					m.confirmIdx++
-					return m, nil
-				}
-				m.confirmKind = healthConfirmNone
-				m.fixQueue = nil
-				m.confirmIdx = 0
-				m.skippedWiden = 0
-				m.infoMsg = "Check fix skipped"
-				return m, nil
-			}
-
-		case healthConfirmAllSafeFixes:
-			if ans == "y" {
-				queue := slices.Clone(m.fixQueue)
-				m.confirmKind = healthConfirmNone
-				m.fixQueue = nil
-				m.confirmIdx = 0
-				m.skippedWiden = 0
-				m.docLoading = true
-				runFix := m.deps.RunDoctorFix
-				loadDoc := m.deps.LoadDoctor
-				cwd, cfgDir, home := m.state.cwd, m.state.configDir, m.state.homeDir
-				return m, func() tea.Msg {
-					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-					defer cancel()
-					results := make([]doctor.FixResult, 0, len(queue))
-					for _, f := range queue {
-						out, code, err := runFix(ctx, f.Fix.Argv)
-						fr := doctor.FixResult{
-							ID:       f.ID,
-							Subject:  f.Subject,
-							Output:   out,
-							ExitCode: code,
-							Status:   "ran",
-						}
-						if err != nil || code != 0 {
-							fr.Status = "failed"
-							if err != nil {
-								fr.Reason = err.Error()
-							}
-						}
-						results = append(results, fr)
-					}
-					rep, rerr := loadDoc(ctx, cwd, cfgDir, home)
-					return doctorFixDoneMsg{
-						results:     results,
-						report:      rep,
-						confirmKind: healthConfirmAllSafeFixes,
-						err:         rerr,
-					}
-				}
-			}
-			if ans == "n" {
-				m.confirmKind = healthConfirmNone
-				m.fixQueue = nil
-				m.confirmIdx = 0
-				m.skippedWiden = 0
-				m.infoMsg = "Fix cancelled"
-				return m, nil
-			}
-		case healthConfirmNone:
 		}
 	}
 	return m, nil
@@ -1214,23 +879,20 @@ func (m *healthModel) loadPlanCmd(activeProfile string) tea.Cmd {
 
 func (m *healthModel) loadDoctorCmd() tea.Cmd {
 	m.docLoading = true
+	m.docView.SetLoading(true)
 	fn := m.deps.LoadDoctor
-	cwd, cfgDir, home := m.state.cwd, m.state.configDir, m.state.homeDir
+	diagFn := m.deps.LoadRecentDiagnose
+	cwd, cfgDir, home, stateDir := m.state.cwd, m.state.configDir, m.state.homeDir, m.state.stateDir
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		rep, err := fn(ctx, cwd, cfgDir, home)
-		return doctorLoadedMsg{report: rep, err: err}
-	}
-}
-
-func findingStillApplicable(findings []doctor.Finding, target doctor.Finding) bool {
-	for _, f := range findings {
-		if f.ID == target.ID && f.Subject == target.Subject && f.Profile == target.Profile && slices.Equal(f.Fix.Argv, target.Fix.Argv) {
-			return true
+		var rec *status.DiagnoseSummary
+		if diagFn != nil {
+			rec = diagFn(cwd, stateDir)
 		}
+		return doctorLoadedMsg{report: rep, recent: rec, err: err}
 	}
-	return false
 }
 
 const (
@@ -1278,21 +940,22 @@ func (m *healthModel) refreshSyncDiffLines() {
 }
 
 const (
-	healthDoctorHints = "Enter/g:jump to fix  r:recheck  f:fix  F:fix safe  /:filter  [/]:tab  PgUp/PgDn:scroll"
-	healthSyncHints   = "R:refresh plan  i:toggle ignored  S:force decrypt secrets  a:apply sync  [/]:tab  PgUp/PgDn:scroll"
-	healthPrefsHints  = "←/→:cycle  Space:toggle  e/Enter:edit  w:save  [/]:tab"
+	healthSyncHints  = "R:refresh plan  i:toggle ignored  S:force decrypt secrets  a:apply sync  [/]:tab  PgUp/PgDn:scroll"
+	healthPrefsHints = "←/→:cycle  Space:toggle  e/Enter:edit  w:save  [/]:tab"
 )
 
-const healthDoctorDetailH = 4
-
-func (m healthModel) doctorTopBlocks(maxW int, activeProfile string) []bodyBlock {
+func (m healthModel) doctorTopBlocks(maxW, maxH int, activeProfile string) []bodyBlock {
 	var top []bodyBlock
-	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Health & Sync › "+nonEmpty(activeProfile, "system"), maxW)})
-	for _, sl := range wrapPathOrText("Verify keys & setup health, sync agent skills/MCP tools, and edit global shortcuts.", maxW, maxW) {
-		top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(sl)}})
+	if maxH <= 12 {
+		top = append(top, bodyBlock{lines: []string{tui.Truncate(m.theme.HeadingBar.Render("Health & Sync › "+nonEmpty(activeProfile, "system")), maxW)}})
+	} else {
+		top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Health & Sync › "+nonEmpty(activeProfile, "system"), maxW)})
+		for _, sl := range wrapPathOrText("Verify keys & setup health, sync agent skills/MCP tools, and edit global shortcuts.", maxW, maxW) {
+			top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(sl)}})
+		}
 	}
 
-	if m.state != nil && m.state.stage != nil && m.state.stage.Dirty() {
+	if m.state != nil && m.state.stage != nil && m.state.stage.Dirty() && m.tab == HealthTabSync {
 		n := len(m.state.stage.Diff())
 		b := tui.Banner{
 			Level:   tui.BannerWarn,
@@ -1311,83 +974,28 @@ func (m healthModel) doctorTopBlocks(maxW int, activeProfile string) []bodyBlock
 	return top
 }
 
-func (m healthModel) doctorStatusBlock(maxW int, activeProfile string) bodyBlock {
-	errs, warns, tips := m.scopedIssueCounts(activeProfile)
-	statusStr := m.theme.StatusOK.Render("Healthy ✓")
-	if m.theme.NoColor {
-		statusStr = "Healthy"
-	}
-	if errs > 0 || warns > 0 || tips > 0 {
-		msg := fmt.Sprintf("%d error(s), %d warning(s), %d tip(s)", errs, warns, tips)
-		switch {
-		case errs > 0 && !m.theme.NoColor:
-			statusStr = m.theme.StatusErr.Render(msg)
-		case !m.theme.NoColor:
-			statusStr = m.theme.StatusWarn.Render(msg)
-		default:
-			statusStr = msg
-		}
-	}
-	statusLine := "Status: " + statusStr
-	if f, ok := m.selectedFinding(); ok {
-		if _, canJump := RouteForDoctorFinding(f.ID); canJump {
-			jumpLbl := "[Open Section to Fix → (Enter)]"
-			if m.theme.NoColor {
-				jumpLbl = "[Open Section to Fix -> (Enter)]"
-			}
-			jumpBtn := m.theme.KeyBadge.Render(jumpLbl)
-			if m.theme.NoColor {
-				jumpBtn = jumpLbl
-			}
-			if lipgloss.Width(statusLine)+2+lipgloss.Width(jumpBtn) <= maxW {
-				if zone.DefaultManager != nil {
-					jumpBtn = zone.Mark(m.zonePrefix+"jump", jumpBtn)
-				}
-				return bodyBlock{lines: []string{joinLR(statusLine, jumpBtn, maxW)}}
-			}
-			return bodyBlock{lines: []string{tui.Truncate(statusLine, maxW), tui.Truncate(jumpBtn, maxW)}, zoneID: m.zonePrefix + "jump"}
-		}
-	}
-	return bodyBlock{lines: []string{tui.Truncate(statusLine, maxW)}}
-}
-
-func (m healthModel) doctorListVisH(activeProfile string) int {
-	maxW := max(m.width, 16)
-	maxH := max(m.height, 4)
-	top := m.doctorTopBlocks(maxW, activeProfile)
-	pills := tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
-		ZonePrefix:   m.zonePrefix,
-		Names:        []string{"Health", "Sync", "Preferences & Mux"},
-		CompactNames: []string{"Health", "Sync", "Prefs & Mux"},
-		TightNames:   []string{"Hlth", "Sync", "Pref"},
-		Active:       int(m.tab),
-		Hints:        []string{"([/])"},
-	}, maxW)
-	top = append(top, bodyBlock{lines: []string{pills}}, m.doctorStatusBlock(maxW, activeProfile))
-	top = append(top, bodyBlock{lines: renderSubheadingBar(m.theme, "Profile & System Findings", maxW)})
-	topH := 0
-	for _, tb := range top {
-		topH += len(tb.lines)
-	}
-	footerH := len(renderKeyHintsWrapped(m.theme, healthDoctorHints, maxW))
-	availH := maxH - topH - footerH
-	if _, hasSel := m.selectedFinding(); hasSel && availH >= healthDoctorDetailH+5 {
-		return max(availH-healthDoctorDetailH-1, 3)
-	}
-	return max(availH, 3)
-}
-
-func (m *healthModel) syncDocScroll() {
-	maxW := max(m.width, 16)
-	blocks := renderWrappedListBlocks(m.findingList, m.theme, m.zonePrefix, maxW, false)
-	m.docScroll.syncCursor(blocks, m.doctorListVisH(m.activeProfile))
-}
-
 func (m healthModel) View(width, height int, activeProfile string) string {
 	maxW := max(width, 16)
 	maxH := max(height, 4)
 
-	top := m.doctorTopBlocks(maxW, activeProfile)
+	if m.tab == HealthTabDoctor && m.docView.IsConfirming() {
+		var topLines []string
+		if maxH <= 12 {
+			topLines = append(topLines, tui.Truncate(m.theme.HeadingBar.Render("Health & Sync › "+nonEmpty(activeProfile, "system")), maxW))
+		} else {
+			topLines = append(topLines, renderHeadingBar(m.theme, "Health & Sync › "+nonEmpty(activeProfile, "system"), maxW)...)
+		}
+		docH := max(maxH-len(topLines), 2)
+		docOut := m.docView.View(maxW, docH)
+		out := slices.Clone(topLines)
+		out = append(out, strings.Split(docOut, "\n")...)
+		if len(out) > maxH {
+			out = out[:maxH]
+		}
+		return strings.Join(out, "\n")
+	}
+
+	top := m.doctorTopBlocks(maxW, maxH, activeProfile)
 
 	if m.confirmKind != healthConfirmNone {
 		var topLines []string
@@ -1409,75 +1017,19 @@ func (m healthModel) View(width, height int, activeProfile string) string {
 
 	switch m.tab {
 	case HealthTabDoctor:
-		top = append(top, m.doctorStatusBlock(maxW, activeProfile))
-		top = append(top, bodyBlock{lines: renderSubheadingBar(m.theme, "Profile & System Findings", maxW)})
-
-		if m.docLoading {
-			var body []bodyBlock
-			body = append(body, bodyBlock{lines: []string{m.theme.Muted.Render("  checking profile health...")}})
-			return renderScrollableFrame(top, body, healthDoctorHints, m.docScroll, maxW, maxH, m.theme)
-		}
-
-		detailLines := m.renderFindingDetail(maxW)
-		footerLines := renderKeyHintsWrapped(m.theme, healthDoctorHints, maxW)
-		topH := 0
+		var out []string
 		for _, tb := range top {
-			topH += len(tb.lines)
+			out = append(out, markVisibleBlock(tb.zoneID, tb.lines)...)
 		}
-		availH := maxH - topH - len(footerLines)
-
-		body := renderWrappedListBlocks(m.findingList, m.theme, m.zonePrefix, maxW, false)
-
-		if len(detailLines) > 0 && availH >= healthDoctorDetailH+5 {
-			listH := max(availH-healthDoctorDetailH-1, 3)
-			total, selStart, selEnd, hasSel := measureBlocks(body)
-			off := min(max(m.docScroll.offset, 0), max(total-listH, 0))
-			if !m.docScroll.manualScroll && hasSel {
-				off = ensureRangeOffsetBlocks(body, off, selStart, selEnd, total, listH)
-			}
-			finalFooter := attachScrollBadge(m.theme, footerLines, off, listH, total, maxW)
-			if len(finalFooter) > len(footerLines) && listH > 3 {
-				listH = max(maxH-topH-len(finalFooter)-healthDoctorDetailH-1, 3)
-				off = min(max(m.docScroll.offset, 0), max(total-listH, 0))
-				if !m.docScroll.manualScroll && hasSel {
-					off = ensureRangeOffsetBlocks(body, off, selStart, selEnd, total, listH)
-				}
-				finalFooter = attachScrollBadge(m.theme, footerLines, off, listH, total, maxW)
-			}
-
-			var out []string
-			for _, tb := range top {
-				out = append(out, markVisibleBlock(tb.zoneID, tb.lines)...)
-			}
-			listLines := sliceAndMarkBlocks(body, off, listH)
-			for len(listLines) < listH {
-				listLines = append(listLines, "")
-			}
-			out = append(out, listLines...)
-			out = append(out, tui.RenderDivider(m.theme, maxW))
-			det := detailLines
-			if len(det) > healthDoctorDetailH {
-				det = det[:healthDoctorDetailH]
-			}
-			for len(det) < healthDoctorDetailH {
-				det = append(det, "")
-			}
-			out = append(out, det...)
-			for len(out) < maxH-len(finalFooter) {
-				out = append(out, "")
-			}
-			out = append(out, finalFooter...)
-			if len(out) > maxH {
-				out = out[:maxH]
-			}
-			return strings.Join(out, "\n")
+		docH := max(maxH-len(out), 2)
+		docOut := m.docView.View(maxW, docH)
+		if docOut != "" {
+			out = append(out, strings.Split(docOut, "\n")...)
 		}
-
-		if len(detailLines) > 0 {
-			body = append(body, bodyBlock{lines: []string{tui.RenderDivider(m.theme, maxW)}})
-			body = append(body, bodyBlock{lines: detailLines})
+		if len(out) > maxH {
+			out = out[:maxH]
 		}
-		return renderScrollableFrame(top, body, healthDoctorHints, m.docScroll, maxW, maxH, m.theme)
+		return strings.Join(out, "\n")
 
 	case HealthTabSync:
 		secText := "[Decrypt secrets: auto (S)]"
@@ -1568,58 +1120,7 @@ func (m healthModel) View(width, height int, activeProfile string) string {
 	case healthTabCount:
 	}
 
-	return renderScrollableFrame(top, nil, healthDoctorHints, m.docScroll, maxW, maxH, m.theme)
-}
-
-func (m healthModel) renderFindingDetail(maxW int) []string {
-	var out []string
-	f, ok := m.selectedFinding()
-	if !ok {
-		return out
-	}
-	subj := nonEmpty(f.Subject, "system")
-	hdr := "Detail: " + subj
-	if f.ID != "" && f.ID != subj {
-		hdr += " (" + f.ID + ")"
-	}
-	if f.Profile != "" && f.Profile != subj {
-		hdr += " · profile " + f.Profile
-	}
-	for _, w := range wrapPathOrText(hdr, maxW, max(maxW-2, 4)) {
-		out = append(out, m.theme.Text.Render(w))
-	}
-	if len(f.Fix.Argv) > 0 {
-		for i, w := range wrapPathOrText("Auto-Fix (f): "+strings.Join(f.Fix.Argv, " "), maxW, max(maxW-2, 4)) {
-			if i == 0 {
-				out = append(out, m.theme.StatusInfo.Render(w))
-			} else {
-				out = append(out, "  "+m.theme.StatusInfo.Render(w))
-			}
-		}
-	} else if f.EditorFile != "" {
-		loc := f.EditorFile
-		if f.EditorLine > 0 {
-			loc = fmt.Sprintf("%s:%d", loc, f.EditorLine)
-		}
-		for i, w := range wrapPathOrText("Edit: "+loc, maxW, max(maxW-2, 4)) {
-			if i == 0 {
-				out = append(out, m.theme.StatusInfo.Render(w))
-			} else {
-				out = append(out, "  "+m.theme.StatusInfo.Render(w))
-			}
-		}
-	} else if len(f.Fix.Steps) > 0 {
-		for i, w := range wrapPathOrText("Step: "+strings.Join(f.Fix.Steps, "; "), maxW, max(maxW-2, 4)) {
-			if i == 0 {
-				out = append(out, m.theme.Muted.Render(w))
-			} else {
-				out = append(out, "  "+m.theme.Muted.Render(w))
-			}
-		}
-	} else if _, canJump := RouteForDoctorFinding(f.ID); canJump {
-		out = append(out, m.theme.Muted.Render(tui.Truncate("Press Enter or g to open the corresponding settings section.", maxW)))
-	}
-	return out
+	return renderScrollableFrame(top, nil, healthSyncHints, scrollState{}, maxW, maxH, m.theme)
 }
 
 func (m healthModel) renderPinnedConfirm(topLines []string, maxW, maxH int) []string {
@@ -1644,99 +1145,7 @@ func (m healthModel) renderPinnedConfirm(topLines []string, maxW, maxH int) []st
 		}
 		return head
 	}
-
-	var head, body, foot []string
-	switch m.confirmKind {
-	case healthConfirmSingleFix, healthConfirmAllFixes:
-		if m.confirmIdx >= 0 && m.confirmIdx < len(m.fixQueue) {
-			f := m.fixQueue[m.confirmIdx]
-			for _, tl := range wrapPathOrText("Confirm Auto-Fix: "+f.Message, maxW, maxW) {
-				head = append(head, m.theme.Title.Render(tl))
-			}
-			head = append(head, tui.RenderDivider(m.theme, maxW))
-			for _, cl := range wrapPathOrText("  Command: "+doctor.ShellJoin(f.Fix.Argv), maxW, max(maxW-4, 4)) {
-				body = append(body, m.theme.Text.Render(cl))
-			}
-			for _, se := range f.Fix.SideEffects {
-				for _, sl := range wrapPathOrText("  Also: "+se, maxW, max(maxW-4, 4)) {
-					body = append(body, m.theme.Muted.Render(sl))
-				}
-			}
-			if f.WidensAccess {
-				b := tui.Banner{
-					Level:   tui.BannerWarn,
-					Prefix:  "!",
-					Message: "This fix widens what the sandboxed agent can access.",
-				}.Render(m.theme, maxW)
-				foot = append(foot, strings.Split(b, "\n")...)
-			}
-			for _, pl := range wrapPathOrText("Apply fix? [y/n] (Esc cancels)", maxW, maxW) {
-				foot = append(foot, m.theme.KeyBadge.Render(pl))
-			}
-		}
-	case healthConfirmAllSafeFixes:
-		title := fmt.Sprintf("Confirm %d Safe Auto-Fix(es)", len(m.fixQueue))
-		for _, tl := range wrapPathOrText(title, maxW, maxW) {
-			head = append(head, m.theme.Title.Render(tl))
-		}
-		head = append(head, tui.RenderDivider(m.theme, maxW))
-		for _, f := range m.fixQueue {
-			for _, cl := range wrapPathOrText("  • "+doctor.ShellJoin(f.Fix.Argv), maxW, max(maxW-4, 4)) {
-				body = append(body, m.theme.Text.Render(cl))
-			}
-		}
-		if m.skippedWiden > 0 {
-			b := tui.Banner{
-				Level:   tui.BannerWarn,
-				Prefix:  "!",
-				Message: fmt.Sprintf("Skipping %d access-widening fix(es); use f to review individually.", m.skippedWiden),
-			}.Render(m.theme, maxW)
-			foot = append(foot, strings.Split(b, "\n")...)
-		}
-		for _, pl := range wrapPathOrText("Apply all safe fixes? [y/n] (Esc cancels)", maxW, maxW) {
-			foot = append(foot, m.theme.KeyBadge.Render(pl))
-		}
-	case healthConfirmApplySync, healthConfirmNone:
-	}
-
-	if len(topLines)+len(head)+len(body)+len(foot) <= maxH {
-		out := make([]string, 0, len(topLines)+len(head)+len(body)+len(foot))
-		out = append(out, topLines...)
-		out = append(out, head...)
-		out = append(out, body...)
-		out = append(out, foot...)
-		return out
-	}
-
-	if len(foot) >= maxH {
-		return foot[len(foot)-maxH:]
-	}
-	rem := maxH - len(foot)
-	var out []string
-	keepTop := max(rem-len(head), 0)
-	if keepTop > len(topLines) {
-		keepTop = len(topLines)
-	}
-	out = append(out, topLines[:keepTop]...)
-	if len(head) <= rem-len(out) {
-		out = append(out, head...)
-	} else {
-		out = append(out, head[:rem-len(out)]...)
-	}
-	bodyBudget := rem - len(out)
-	if bodyBudget > 0 && len(body) > 0 {
-		switch {
-		case len(body) <= bodyBudget:
-			out = append(out, body...)
-		case bodyBudget >= 2:
-			out = append(out, body[:bodyBudget-1]...)
-			out = append(out, m.theme.Muted.Render(tui.Truncate(fmt.Sprintf("  ... (+%d more)", len(body)-(bodyBudget-1)), maxW)))
-		default:
-			out = append(out, m.theme.Muted.Render(tui.Truncate(fmt.Sprintf("  ... (%d fix(es) queued)", len(m.fixQueue)), maxW)))
-		}
-	}
-	out = append(out, foot...)
-	return out
+	return topLines
 }
 
 func defaultLoadProvisionPlanWithUI(_ context.Context, cwd, configDir, homeDir, profile string, forceSecrets bool, ui *plugin.ClientUI) (ProvisionSnapshot, error) {
@@ -1860,23 +1269,57 @@ func defaultApplyProvision(_ context.Context, snap ProvisionSnapshot) (provision
 }
 
 func defaultLoadDoctor(_ context.Context, cwd, configDir, _ string) (doctor.Report, error) {
+	insideSandbox := os.Getenv("AIDE_SANDBOX") == "on"
 	cfg, err := config.LoadQuiet(configDir, cwd)
 	if err != nil {
 		dir := &doctor.Directory{CWD: cwd, Capabilities: []doctor.DirCapability{}, Guards: []string{}, ProjectConfig: []doctor.ProjectFile{}}
-		return doctor.NewReport("", dir, []doctor.Finding{{
+		r := doctor.NewReport("", dir, []doctor.Finding{{
 			ID:       "config.load-failed",
 			Severity: doctor.SeverityError,
 			Message:  fmt.Sprintf("the config does not load: %v", err),
 			Fix:      doctor.Fix{Steps: []string{"Run aide validate or open Onboarding (1) to initialize"}},
-		}}), nil
+		}})
+		r.InsideSandbox = insideSandbox
+		return r, nil
 	}
 	dir := &doctor.Directory{CWD: cwd, Capabilities: []doctor.DirCapability{}, Guards: []string{}, ProjectConfig: []doctor.ProjectFile{}}
 	r := doctor.NewReport("", dir, doctor.ConfigChecks(cfg, exec.LookPath))
 	r.LegacyLayout = cfg.LegacyMonolithic
 	r.GatewayMigration = cfg.NeedsGatewayMigration
+	r.InsideSandbox = insideSandbox
 	return r, nil
 }
 
 func defaultRunDoctorFix(ctx context.Context, argv []string) (string, int, error) {
 	return doctor.RunFixCommand(ctx, argv)
+}
+
+func defaultOpenDoctorEditor(file string, line int) tea.Cmd {
+	raw := strings.TrimSpace(os.Getenv("EDITOR"))
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("VISUAL"))
+	}
+	if raw == "" {
+		raw = "vi"
+	}
+	parts := strings.Fields(raw)
+	bin := parts[0]
+	args := append([]string(nil), parts[1:]...)
+	base := filepath.Base(bin)
+	if line > 0 {
+		switch base {
+		case "vi", "vim", "nvim", "nano", "emacs", "emacsclient":
+			args = append(args, fmt.Sprintf("+%d", line), file)
+		case "code", "codium", "cursor":
+			args = append(args, "--goto", fmt.Sprintf("%s:%d", file, line))
+		default:
+			args = append(args, file)
+		}
+	} else {
+		args = append(args, file)
+	}
+	edCmd := exec.Command(bin, args...) // #nosec G204 -- user-configured EDITOR/VISUAL
+	return tea.ExecProcess(edCmd, func(error) tea.Msg {
+		return tea.KeyPressMsg{Code: 'r', Text: "r"}
+	})
 }

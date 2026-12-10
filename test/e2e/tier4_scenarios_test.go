@@ -1153,11 +1153,29 @@ default_credentials: [api]
 	}
 	_ = sess.WriteBytes([]byte("3"))
 	if !waitForCondition(5*time.Second, func() bool {
-		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return (strings.Contains(plain, "7.42") || strings.Contains(plain, "3500") || strings.Contains(plain, "3,500")) &&
-			strings.Contains(plain, "k8s") && strings.Contains(plain, "visible_var")
+		snap := sess.Snapshot()
+		idxAlt := strings.LastIndex(snap, "\x1b[?1049h")
+		if idxAlt < 0 {
+			return false
+		}
+		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
+		return strings.Contains(plain, "7.42") || strings.Contains(plain, "3500") || strings.Contains(plain, "3,500")
 	}) {
-		t.Fatalf("Tab 3 missing ccusage / policy / visible_var:\n%s", stripANSI(sess.Snapshot()))
+		t.Fatalf("Tab 3 Usage missing ccusage spend:\n%s", stripANSI(sess.Snapshot()))
+	}
+
+	// Switch to Diagnostics sub-mode ('D') to verify live effective policy & env inspector.
+	_ = sess.WriteBytes([]byte("D"))
+	if !waitForCondition(5*time.Second, func() bool {
+		snap := sess.Snapshot()
+		idxAlt := strings.LastIndex(snap, "\x1b[?1049h")
+		if idxAlt < 0 {
+			return false
+		}
+		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
+		return strings.Contains(plain, "k8s") && strings.Contains(plain, "visible_var")
+	}) {
+		t.Fatalf("Tab 3 Diagnostics missing k8s / visible_var:\n%s", stripANSI(sess.Snapshot()))
 	}
 
 	_ = sess.WriteBytes([]byte("d"))

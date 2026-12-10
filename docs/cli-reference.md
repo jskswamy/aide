@@ -77,14 +77,21 @@ TTY without `--ui-bridge-stdin`. Other failures exit `1`.
 ## aide which
 
 ```
-aide which
+aide which [--verbose | -v] [--resolve] [--profile <name>] [--agent <name>] [--gateway <name|none>] [--format human|json]
 ```
 
-Shows which profile matches the current directory. Accepts the persistent
-`--resolve` flag from the root command to also decrypt and display secret keys
+Fast, non-interactive profile summary for the current directory. Prints a
+concise 6–9 line card (`statusview.RenderCompact`) showing the matched profile and
+match rule, agent binary and config directory, provider/gateway status, sandbox
+summary, active/detected tools, and any high-salience posture alerts.
+
+Pass `-v` / `--verbose` or `--resolve` to print the full static status breakdown
+instead of the compact card. `--resolve` also decrypts and displays secret keys
 and expanded env values.
 
 ```
+aide which
+aide which --verbose
 aide which --resolve
 ```
 
@@ -96,26 +103,44 @@ that agent, and the profile directory it gets when the profile sets
 aide which --agent pi
 ```
 
+`--format json` continues to emit `ui.BannerData` (`context_name`, `agent_name`,
+`profile_source`, `agent_source`, `credential_source`, `credential_selection`).
+
 ---
 
 ## aide status
 
 ```
-aide status
+aide status [--no-ui | -i/--ui] [--compact] [--resolve] [--profile <name>] [--agent <name>] [--gateway <name|none>] [--format human|json]
 ```
 
-Shows current profile, active capabilities, sandbox state, and auto-approve
-status for the working directory.
+Shows the current profile, identity/match provenance, active capabilities,
+environment provenance, sandbox tier and evaluated guards, project trust layers,
+live sessions, and posture alerts for the working directory.
 
-```
-aide status
-```
+On an outer interactive TTY, `aide status` opens a responsive split-pane TUI
+(`statusview`) unless `--no-ui`, `--compact`, `--format json`, `CI`, `TERM=dumb`,
+or `AIDE_SANDBOX=on` is set (in which case it emits a TUI-styled static report
+and returns immediately without blocking).
 
-`--agent <name>` works as for `aide which`.
+| Flag | Description |
+|------|-------------|
+| `--no-ui` | Print static status report without launching the interactive TUI |
+| `-i`, `--ui` | Force the interactive status TUI (requires TTY stdin and stdout) |
+| `--compact` | Render the compact single-card summary in static output |
+| `--resolve` | Decrypt secrets and display redacted resolved env values |
+| `--profile <name>` | Inspect this profile instead of the directory-matched profile |
+| `--agent <name>` | Report as if launched with `--agent` (agent and profile directory) |
+| `--gateway <name\|none>` | Preview with this gateway choice (or `none` for harness login) |
+| `--auth <mode>` | Deprecated: use `--gateway none` instead of `--auth login` |
 
-`aide which` and `aide status` also accept `--profile`, `--gateway`
-and `--auth`, and report where each choice came from
-(`profile_source`, `agent_source`, `credential_source` and
+Inside the interactive `aide status` TUI:
+- `j`/`k` navigate sections (`Posture Alerts`, `Routing & Identity`, `Project & Worktree`, `Isolation & Guards`, `Tools & Capabilities`, `Environment & Secrets`, `Live Sessions`, `Recent Crash`).
+- `/` filters tools, paths, and env vars; `Enter` opens `aide config` directly on the owning route.
+- `d` opens interactive `aide doctor`; `r` unlocks and redacts secret-backed env values inline via `yubikey.Modal` (zeroing byte slices on exit); `q`/`Esc` quits.
+
+`aide which` and `aide status` also report selection provenance
+(`profile_source`, `agent_source`, `credential_source`, and
 `credential_selection` in `--format json`).
 
 ---
@@ -570,28 +595,40 @@ aide explain --format json
 ## aide doctor
 
 ```
-aide doctor [--profile <name>] [--agent <name>] [--gateway <name|none>] [--fix] [--format human|json]
+aide doctor [--profile <name>] [--agent <name>] [--gateway <name|none>] [--fix] [--no-ui | -i/--ui] [--format human|json]
 ```
 
-Reports what launch would use in the current directory (profile and why it
-matched, agent, secret store, capabilities with their variants, sandbox guards
-and network, the trust state of each `.aide.yaml`, and capabilities whose
-project markers are present), then every problem found here and in the rest
-of the config. Each finding has a severity (error, warning or tip) and either
-an `aide` command that fixes it or written steps.
+Evaluates the unified diagnostic suite (`EvaluateDoctor`) for what launch would
+use in the current directory (profile and why it matched, agent, secret store,
+capabilities with their variants, sandbox guards and network, trust state of
+each `.aide.yaml`, provisioning and skillshare drift, and capabilities whose
+project markers are present), then reports every finding here and across the
+rest of the config. Each finding has a severity (error, warning, or tip) and
+either an `aide` fix command or written steps.
+
+On an outer interactive TTY (when `--fix`, `--no-ui`, `--format json`, `CI`,
+`TERM=dumb`, and `AIDE_SANDBOX=on` are not active), `aide doctor` opens the
+interactive `doctorview` TUI with scope pills (`This Directory`, `Other Profiles`,
+`All`), a recent crash banner (`~/.cache/aide/diagnose/*.md`, press `v` to
+preview), `/` filtering, `f` single-finding fix confirmation, `F` safe batch
+fix (excluding `[WIDENS ACCESS]` fixes), and `Enter` to jump to the owning
+`aide config` route or `$EDITOR` for YAML parse errors.
 
 | Flag | Description |
 |------|-------------|
 | `--profile <name>` | Use this profile instead of the one matched for this directory |
 | `--agent <name>` | Report as if launched with `--agent` (agent and profile directory) |
 | `--gateway <name\|none>` | Use this gateway (or `none` for the harness's own login) for this run; replaces the saved and default choice |
-| `--fix` | Run each finding's fix command, asking before each one |
+| `--fix` | Run each finding's fix command, asking before each one (static CLI mode) |
+| `--no-ui` | Print static diagnostic report without launching the interactive TUI |
+| `-i`, `--ui` | Force the interactive doctor TUI (requires TTY stdin and stdout; cannot combine with `--fix`) |
 | `--auth <mode>` | Deprecated: use `--gateway none` instead of `--auth login` |
 
-It changes nothing, never prompts and never decrypts secrets. It exits
-non-zero only when it finds an error, as `aide validate` does. Inside an aide
-session (`AIDE_SANDBOX=on`) the report says so; on Linux the sandbox hides the
-config, and the report asks you to run `aide doctor` in a separate terminal.
+It changes nothing until you confirm a fix, and never decrypts secrets. It
+exits non-zero (`exit 1`) whenever unfixed error findings remain at exit
+(including when quitting the interactive TUI with unresolved errors), as
+`aide validate` does. Inside an aide session (`AIDE_SANDBOX=on`), `aide doctor`
+never enters the interactive TUI and emits a non-blocking static report instead.
 
 `--fix` offers each finding's command one at a time, shows what it changes
 and its side effects (and whether it widens what the agent can reach), and
@@ -1876,19 +1913,30 @@ aide statusline claude [flags]
 ```
 
 Renders the current aide session state as a compact statusline string for use
-with a coding agent's statusline feature (e.g. Claude Code's `statusLine`
-setting). Reads session state from `AIDE_*` environment variables injected by
-aide before exec. `claude` is currently the only agent with rendering
-support; any other resolved agent name (explicit `--agent`, positional
-argument, or `AIDE_AGENT`) returns an error instead of silently rendering.
+with coding agents, multiplexer bars (`rex`, `tmux`), or shell prompts. Reads
+session state from `AIDE_*` environment variables injected by aide before exec.
+Rendering works across all registered harnesses (`claude`, `opencode`, `pi`,
+`codex`, etc.); `--install` and `--remove` currently target Claude Code
+(`claude`).
+
+When `statusline.enabled` resolves to `false` (either globally in `config.yaml`
+or as a render-only override in a trusted `.aide.yaml`), `aide statusline`
+emits an empty string (`""`). When no custom per-module `statusline:` overrides
+or `--module` flags are supplied, it renders the refreshed TUI-grammar line:
+
+```
+aide <profile> │ <sandbox/net> │ <provider> │ <tools> │ ! <N> issues (<hotkey>)
+```
+
+The trailing issues segment is omitted when 0 doctor errors/warnings exist, and
+`NO_COLOR` / `--format json` strip ANSI color escapes cleanly.
 
 **Piped mode** (when stdin is a pipe: a coding agent's invocation path):
 
 1. Reads all of stdin (JSON from the invoking agent).
 2. Reads `AIDE_*` env vars for session state.
 3. Loads merged config (`~/.config/aide/config.yaml` → `.aide.yaml`).
-4. Walks the configured module order, renders each active module to a string.
-5. Joins with ` | ` and writes to stdout.
+4. Renders the refreshed TUI-grammar line by default, or walks custom configured modules joined with ` | ` when custom `statusline:` module fields / `--module` flags are present.
 
 **TTY mode** (when stdin is a terminal: a human previewing the statusline
 directly): stdin is not read at all in this mode. Since there's no
@@ -1918,7 +1966,7 @@ agent, otherwise `claude`.
 | Flag | Description |
 |------|-------------|
 | `--agent <name>` | Coding agent to render for (default: auto-detected) |
-| `--module <name>` | Render only this module; repeatable (`--module sandbox --module network`). Valid names: `sandbox`, `network`, `caps`, `trust`, `context` (the profile name), `gateway` (opt-in gateway choice `⇄<gw>`, `⇄login`, `⇄?`), `auto_approve`. An unrecognized name is an error, not a silently blank widget. |
+| `--module <name>` | Render only this module; repeatable (`--module sandbox --module issues`). Valid names: `sandbox`, `network`, `caps`, `trust`, `context` (the profile name), `gateway` (`⇄<gw>`, `⇄login`, `⇄?`), `auto_approve`, `issues` (`! <N> issues`). An unrecognized name is an error, not a silently blank widget. |
 | `--install` | Patch the target profile's `settings.json` to set `statusLine.command` |
 | `--remove` | Clear the `statusLine` key from the target profile's `settings.json` |
 | `--profile <name>` | For `--install`/`--remove`: target a specific aide profile (default: matched by CWD), resolving the correct `CLAUDE_CONFIG_DIR` for profiles with their own config dir automatically. For render mode: preview that profile's simulated session instead of the CWD-matched one, in both TTY and piped mode. |
@@ -1933,9 +1981,8 @@ agent, otherwise `claude`.
 
 **Sample output:**
 ```
-🔒 | 🌐 | ⚡ k8s,docker          # sandbox on, outbound, caps active
-🔒 | 🌐 | ⚡ none | ⚠️           # untrusted .aide.yaml
-🚨 | 🔓 | 🌍 | ⚡ none           # auto-approve on, sandbox off, unrestricted
+aide work │ sandboxed · outbound │ bedrock │ k8s,docker │ ! 1 issues (Ctrl+])
+aide personal │ unsandboxed · unrestricted │ login
 ```
 
 ```bash
@@ -2062,6 +2109,26 @@ aide session discard [target-flags]
 
 Clears any staged changes on the target session and emits `OSC 7501`
 `state=clear`.
+
+### aide session open
+
+```
+aide session open [target-flags] [--tab <tab>] [--section <section>] [--format human|json]
+```
+
+Opens the target session's in-pane 5-tab modal directly on a specific tab and
+optional sub-section via `POST /v1/open-modal` on the host-only `sessionctl`
+Unix socket (returns `opened: false` cleanly if the modal is already open or
+restarting).
+
+| Flag | Description |
+|------|-------------|
+| `--tab <tab>` | Modal tab to open: `permissions` (`tools`, `caps`, `sandbox`), `runtime` (`agent`, `provider`, `gateway`), `usage`, `sessions`, `status` (`posture`), or `doctor` (`health`, which opens `status` on `health`) |
+| `--section <section>` | Sub-section within the target tab (e.g. `capabilities`, `paths`, `guards`, `network`, `harness`, `posture`, `health`, `diagnostics`) |
+
+Used by multiplexer integrations (`aide mux <name>`) and external scripts to
+jump directly to `5:Status › Posture & Live` or `5:Status › Health & Doctor`
+inside an active `aide` pane.
 
 ---
 

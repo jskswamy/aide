@@ -801,10 +801,9 @@ var (
 	liveSandboxOK   bool
 )
 
-// requireLiveSandbox skips tests that spawn an OS-sandboxed child when the
-// test runner itself executes inside a nested Seatbelt sandbox on macOS.
-func requireLiveSandbox(t *testing.T) {
-	t.Helper()
+// canRunLiveSandbox probes whether an OS-sandboxed child can run in the current
+// environment (always true on Linux; checks nested sandbox-exec support on macOS).
+func canRunLiveSandbox() bool {
 	liveSandboxOnce.Do(func() {
 		if runtime.GOOS != "darwin" {
 			liveSandboxOK = true
@@ -813,7 +812,14 @@ func requireLiveSandbox(t *testing.T) {
 		cmd := exec.Command("sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true")
 		liveSandboxOK = cmd.Run() == nil
 	})
-	if !liveSandboxOK {
+	return liveSandboxOK
+}
+
+// requireLiveSandbox skips tests that spawn an OS-sandboxed child when the
+// test runner itself executes inside a nested Seatbelt sandbox on macOS.
+func requireLiveSandbox(t *testing.T) {
+	t.Helper()
+	if !canRunLiveSandbox() {
 		t.Skip("OS sandbox-exec cannot nest inside an already-sandboxed test runner")
 	}
 }

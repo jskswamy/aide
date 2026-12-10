@@ -16,6 +16,7 @@ import (
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/provision"
+	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
@@ -257,6 +258,9 @@ func (m StatusModel) resolveTrustReviewForPath(rawPath string) (TrustFileReview,
 		if rev.Path == rawPath || rev.Path == absTarget || rev.Path == canonicalTarget ||
 			(canonicalTarget != "" && revCanonical == canonicalTarget) ||
 			homepath.Tilde(rev.Path, homeDir) == rawPath {
+			if rev.SHA256 == "" || len(rev.RawBytes) == 0 {
+				enrichTrustReview(&rev, homeDir)
+			}
 			if canonicalTarget != "" && rev.Path != canonicalTarget && len(rev.RawBytes) > 0 {
 				rev.Path = canonicalTarget
 				rev.SHA256 = trust.FileHash(canonicalTarget, rev.RawBytes)
@@ -1148,7 +1152,7 @@ func (m StatusModel) buildDiagnosticsLines(maxW int) []string {
 			}
 			startTime = eff.StartTime
 			if startTime.IsZero() && insp.Meta.StartTime > 0 {
-				startTime = time.Unix(insp.Meta.StartTime, 0).UTC()
+				startTime = sessionctl.TimeFromStartTimestamp(insp.Meta.StartTime)
 			}
 			profile = nonEmptyStr(eff.Profile, profile)
 			matchReason = eff.MatchReason

@@ -28,6 +28,11 @@ machines where `aide.lua` is absent without mutating `package.path`. Without
 Rex then has these Command Palette actions, each acting on the session in
 the current pane:
 
+- **Aide: Session Menu...** (`aide_menu`) opens the in-session Quick Menu modal
+  (`1:Tools & Folders`) inside the active session pane via `aide session open`.
+- **Aide: Session Status & Health...** (`aide_status`) opens the in-session
+  modal directly on `5:Status & Health` (`Posture & Live`) inside the active
+  session pane via `aide session open`.
 - **Aide: Manage Capabilities...** turns capabilities on and off.
 - **Aide: Sandbox & Allow Directory...** grants read or write access to a
   path.
@@ -36,7 +41,8 @@ the current pane:
 - **Aide: Switch Harness...** switches the active agent harness (transfer or
   fresh conversation).
 - **Aide: Session Diagnostics...** shows the agent, profile, gateway,
-  capabilities, network mode and recent denials.
+  capabilities, network mode and recent denials via Rex's Command Palette
+  picker.
 - **Aide: Reload Config & Restart** reloads the config and restarts the
   agent immediately.
 
@@ -73,11 +79,19 @@ mux:
       menu: "alt+a"
 ```
 
-`menu` shows the aide session of the current pane, or opens `aide config`
-when the pane has no session. `menu` and `config` apply to `herdr`, `tmux`,
-`wezterm`, `zellij`, and `kitty` (Rex uses Command Palette actions instead).
-The other actions are `capabilities`, `sandbox`, `gateway`, `harness` (`rex`
-only), `diagnostics`, and `reload`. With `prefix: "none"` each key must carry
+`menu` opens the in-session Quick Menu modal on `1:Tools & Folders`, and `info`
+opens `5:Status & Health › Posture & Live`. On `herdr`, `tmux`, `wezterm`,
+`zellij`, and `kitty`, bindings for `menu`, `info`, `diagnostics`
+(`5:Status & Health › Health & Doctor`), `capabilities`, `sandbox`, and
+`gateway` try `aide session open` first to open the in-pane modal at the
+matching tab/section, falling back to `aide config` (or `aide status` for
+`info`) in a popup/tab when no active aide session owns the pane. `config`
+always opens `aide config`, `reload` triggers `aide restart`, and `harness` is
+available for `rex` (`aide_harness`; for other multiplexers, use in-session
+`preferences.bindings.harness`). On Rex, Command Palette actions (`aide_menu`,
+`aide_status`, `aide_capabilities`, `aide_sandbox`, `aide_gateway`,
+`aide_harness`, `aide_diagnostics`, `aide_reload`) are registered even when no
+keys are bound. With `prefix: "none"` each key must carry
 its own modifier, such as `alt+a`. Zellij takes single keys only, so it needs
 `prefix: "none"`. The fields are under
 [Multiplexer Integrations](configuration.md#multiplexer-integrations-mux).

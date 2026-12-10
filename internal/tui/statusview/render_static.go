@@ -8,12 +8,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/display"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/sandbox"
+	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/ui"
@@ -881,7 +881,7 @@ func renderSessionsSection(snap *status.Snapshot, theme tui.Theme, maxW int) []s
 			meta = append(meta, fmt.Sprintf("gen %d", ls.Generation))
 		}
 		if ls.StartTime > 0 {
-			meta = append(meta, time.Unix(ls.StartTime, 0).Format("15:04"))
+			meta = append(meta, sessionctl.TimeFromStartTimestamp(ls.StartTime).Local().Format("15:04"))
 		}
 		line := ls.AideSessionID
 		if len(meta) > 0 {

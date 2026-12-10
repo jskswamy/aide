@@ -265,17 +265,19 @@ func AgentWrapperScriptPath(ctx provision.Context) string {
 // Returns the previous command (empty string if not set).
 func RemoveStatusLine(ctx provision.Context) (string, error) {
 	backupPath := StatusLineBackupPath(ctx)
+	emptyBackup := false
 	if rawBackup, err := os.ReadFile(backupPath); err == nil {
 		prevCmd, _ := ReadStatusLine(ctx)
 		restored := strings.TrimSpace(string(rawBackup))
+		_ = os.Remove(backupPath)
+		_ = os.Remove(AgentWrapperScriptPath(ctx))
 		if restored != "" {
 			if err := WriteStatusLine(ctx, restored); err != nil {
 				return "", err
 			}
+			return prevCmd, nil
 		}
-		_ = os.Remove(backupPath)
-		_ = os.Remove(AgentWrapperScriptPath(ctx))
-		return prevCmd, nil
+		emptyBackup = true
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("claude statusline: read backup %s: %w", backupPath, err)
 	}
@@ -287,6 +289,9 @@ func RemoveStatusLine(ctx provision.Context) (string, error) {
 	}
 	sl, _ := raw["statusLine"].(map[string]interface{})
 	prev := strVal(sl, "command")
+	if emptyBackup && prev != "" && !isAideStatuslineCommand(prev) {
+		return "", nil
+	}
 	delete(raw, "statusLine")
 	data, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
@@ -388,14 +393,16 @@ func DisableStatusLine(ctx provision.Context, homeDir string) (string, error) {
 	backupPath := StatusLineBackupPath(ctx)
 	if rawBackup, err := os.ReadFile(backupPath); err == nil {
 		restored := strings.TrimSpace(string(rawBackup))
+		_ = os.Remove(backupPath)
+		_ = os.Remove(AgentWrapperScriptPath(ctx))
 		if restored != "" {
 			if err := WriteStatusLine(ctx, restored); err != nil {
 				return "", err
 			}
+			return restored, nil
 		}
-		_ = os.Remove(backupPath)
-		_ = os.Remove(AgentWrapperScriptPath(ctx))
-		return restored, nil
+		// Empty backup: fall through so any aide-managed statusLine is removed
+		// from settings.json while leaving user-owned commands untouched.
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("claude statusline: read backup %s: %w", backupPath, err)
 	}

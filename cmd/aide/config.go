@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/statedir"
+	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 )
 
@@ -176,6 +178,10 @@ func cmdDashboardDeps(profileHint string) dashboard.Deps {
 			}), nil
 		},
 		RunDoctorFix: doctor.RunFixCommand,
+		LoadRecentDiagnose: func(_, _ string) *status.DiagnoseSummary {
+			home, _ := os.UserHomeDir()
+			return launcher.ScanRecentDiagnose(defaultDoctorCacheDir(home), time.Now())
+		},
 	}
 }
 

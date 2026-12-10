@@ -185,7 +185,7 @@ func (h *Host) InspectControl(ctx context.Context) (sessionctl.InspectResponse, 
 				if !genStarted.IsZero() {
 					resp.Effective.StartTime = genStarted.UTC()
 				} else if meta.StartTime > 0 {
-					resp.Effective.StartTime = time.Unix(meta.StartTime, 0).UTC()
+					resp.Effective.StartTime = sessionctl.TimeFromStartTimestamp(meta.StartTime)
 				}
 			}
 			return *resp, nil
@@ -200,7 +200,7 @@ func (h *Host) InspectControl(ctx context.Context) (sessionctl.InspectResponse, 
 		if !genStarted.IsZero() {
 			fb.Effective.StartTime = genStarted.UTC()
 		} else if meta.StartTime > 0 {
-			fb.Effective.StartTime = time.Unix(meta.StartTime, 0).UTC()
+			fb.Effective.StartTime = sessionctl.TimeFromStartTimestamp(meta.StartTime)
 		}
 	}
 	return fb, nil

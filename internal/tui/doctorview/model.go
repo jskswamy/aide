@@ -61,6 +61,7 @@ type Config struct {
 	OnStageModalFix func(f doctor.Finding) (staged bool, cmd tea.Cmd)
 	OnOpenRoute     func(f doctor.Finding) tea.Cmd
 	OnOpenEditor    func(file string, line int) tea.Cmd
+	OnFixApplied    func(results []doctor.FixResult, report doctor.Report, hasReport bool) tea.Cmd
 }
 
 // RunConfig configures the standalone alt-screen runner.
@@ -148,12 +149,34 @@ func (m Model) Init() tea.Cmd {
 	return nil
 }
 
+// IsDoctorMsg reports whether msg is an internal async message owned by doctorview.
+func IsDoctorMsg(msg tea.Msg) bool {
+	switch msg.(type) {
+	case reloadDoneMsg, fixDoneMsg:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m Model) minHeight() int {
+	if m.cfg.Mode != ModeStandalone {
+		return 2
+	}
+	return 6
+}
+
 // SetSize updates the viewport width and height.
 func (m *Model) SetSize(w, h int) {
 	m.width = max(w, 20)
-	m.height = max(h, 6)
+	m.height = max(h, m.minHeight())
 	m.list.SetSize(m.width, max(m.height-6, 2))
 	m.syncScroll()
+}
+
+// SetLoading sets whether doctor checks are currently loading.
+func (m *Model) SetLoading(v bool) {
+	m.loading = v
 }
 
 // SetReport replaces the active doctor.Report and refreshes the finding list.
@@ -208,6 +231,11 @@ func (m Model) SelectedFinding() (doctor.Finding, bool) {
 		return doctor.Finding{}, false
 	}
 	return m.scoped[idx], true
+}
+
+// IsConfirming reports whether a confirmation prompt or crash preview overlay is active.
+func (m Model) IsConfirming() bool {
+	return m.confirm != confirmNone || m.showDiagnose
 }
 
 // IsCapturingInput reports whether filter input, confirmation, or crash preview is active.
@@ -370,6 +398,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		} else {
 			m.infoMsg = fmt.Sprintf("Applied %d fix(es)", ran)
 		}
+		if m.cfg.OnFixApplied != nil {
+			return m, m.cfg.OnFixApplied(slices.Clone(msg.results), m.report, msg.hasRep)
+		}
 		return m, nil
 	}
 
@@ -498,8 +529,18 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case "enter":
 		return m.handleEnter()
 
+	case "g":
+		if m.cfg.Mode == ModeEmbeddedDashboard {
+			return m.handleJumpOnly()
+		}
+
 	case "f":
 		return m.handleSingleFix()
+
+	case "x":
+		if m.cfg.Mode == ModeEmbeddedDashboard {
+			return m.handleSingleFix()
+		}
 
 	case "F":
 		return m.handleAllSafeFixes()
@@ -539,9 +580,14 @@ func (m *Model) setScope(next Scope) {
 	m.syncScroll()
 }
 
+const (
+	insideSandboxEditErr = "Inside sandbox: running inside an aide sandbox, fixes and edits are disabled here; run aide doctor outside the sandbox."
+	insideSandboxFixErr  = "Inside sandbox: running inside an aide sandbox, fixes are disabled here; run aide doctor outside the sandbox."
+)
+
 func (m Model) handleEnter() (Model, tea.Cmd) {
 	if m.report.InsideSandbox {
-		m.errMsg = "Inside sandbox: fixes and edits are disabled here; run aide doctor outside the sandbox."
+		m.errMsg = insideSandboxEditErr
 		return m, nil
 	}
 	f, ok := m.SelectedFinding()
@@ -562,9 +608,29 @@ func (m Model) handleEnter() (Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) handleJumpOnly() (Model, tea.Cmd) {
+	if m.report.InsideSandbox {
+		m.errMsg = insideSandboxEditErr
+		return m, nil
+	}
+	f, ok := m.SelectedFinding()
+	if !ok {
+		return m, nil
+	}
+	if f.EditorFile != "" && m.cfg.OnOpenEditor != nil {
+		return m, m.cfg.OnOpenEditor(f.EditorFile, f.EditorLine)
+	}
+	if m.cfg.OnOpenRoute != nil {
+		if cmd := m.cfg.OnOpenRoute(f); cmd != nil {
+			return m, cmd
+		}
+	}
+	return m, nil
+}
+
 func (m Model) handleSingleFix() (Model, tea.Cmd) {
 	if m.report.InsideSandbox {
-		m.errMsg = "Inside sandbox: fixes are disabled here; run aide doctor outside the sandbox."
+		m.errMsg = insideSandboxFixErr
 		return m, nil
 	}
 	f, ok := m.SelectedFinding()
@@ -615,7 +681,7 @@ func (m Model) promptSingleFix(f doctor.Finding) (Model, tea.Cmd) {
 
 func (m Model) handleAllSafeFixes() (Model, tea.Cmd) {
 	if m.report.InsideSandbox {
-		m.errMsg = "Inside sandbox: fixes are disabled here; run aide doctor outside the sandbox."
+		m.errMsg = insideSandboxFixErr
 		return m, nil
 	}
 	if m.cfg.CanRunDiskFix != nil {
@@ -804,7 +870,7 @@ func (m Model) baseTopLines(maxW int) []string {
 
 func (m Model) layoutDims(width, height int) (maxW, maxH int, top, footerLines []string, availH int) {
 	maxW = max(width, 20)
-	maxH = max(height, 6)
+	maxH = max(height, m.minHeight())
 	top = append(m.baseTopLines(maxW), m.renderScopePills(maxW))
 	footerLines = wrapHintsForWidth(m.theme, m.footerHints(maxW), maxW)
 	availH = max(maxH-len(top)-len(footerLines), 2)
@@ -868,7 +934,7 @@ func (m Model) compactBlocks(maxW int) []listBlock {
 
 func (m Model) clampConfirmScroll(next int) int {
 	maxW := max(m.width, 20)
-	maxH := max(m.height, 6)
+	maxH := max(m.height, m.minHeight())
 	top := m.baseTopLines(maxW)
 	body, prompt := m.renderConfirmParts(maxW)
 	bodyH := max(maxH-min(len(top), max(maxH-len(prompt)-1, 0))-len(prompt), 1)
@@ -877,7 +943,7 @@ func (m Model) clampConfirmScroll(next int) int {
 
 func (m Model) clampDiagnoseScroll(next int) int {
 	maxW := max(m.width, 20)
-	maxH := max(m.height, 6)
+	maxH := max(m.height, m.minHeight())
 	top := m.baseTopLines(maxW)
 	body, prompt := m.renderDiagnoseParts(maxW)
 	bodyH := max(maxH-min(len(top), max(maxH-len(prompt)-1, 0))-len(prompt), 1)
@@ -899,7 +965,21 @@ func (m Model) renderPinnedOverlay(top, body, prompt []string, scroll, maxW, max
 		badge = tui.FormatScrollBadge(off, bodyH, len(body))
 		finalPrompt = tui.AttachScrollBadge(m.theme, prompt, badge, maxW)
 	}
-	visBody := body[off:min(off+bodyH, len(body))]
+	if len(finalPrompt) >= maxH {
+		return strings.Join(finalPrompt[len(finalPrompt)-maxH:], "\n")
+	}
+	availBody := max(maxH-len(finalPrompt)-len(top), 0)
+	if availBody == 0 && len(top) > 0 && len(body) > 0 {
+		// Reclaim top chrome before dropping body/prompt at ultra-short heights.
+		reclaim := min(len(top), 1)
+		top = top[:len(top)-reclaim]
+		availBody = max(maxH-len(finalPrompt)-len(top), 0)
+	}
+	if availBody > 0 && bodyH > availBody {
+		bodyH = availBody
+		off = min(max(scroll, 0), max(len(body)-bodyH, 0))
+	}
+	visBody := body[off:min(off+min(bodyH, availBody), len(body))]
 	out := make([]string, 0, maxH)
 	out = append(out, top...)
 	out = append(out, visBody...)
@@ -916,7 +996,7 @@ func (m Model) renderPinnedOverlay(top, body, prompt []string, scroll, maxW, max
 // View renders doctorview safely within width x height.
 func (m Model) View(width, height int) string {
 	maxW := max(width, 20)
-	maxH := max(height, 6)
+	maxH := max(height, m.minHeight())
 	baseTop := m.baseTopLines(maxW)
 
 	if m.confirm != confirmNone {
@@ -988,6 +1068,12 @@ func (m Model) View(width, height int) string {
 		if len(body) > shrink {
 			body = body[:len(body)-shrink]
 		}
+	}
+	if len(finalFooter) >= maxH {
+		return strings.Join(finalFooter[len(finalFooter)-maxH:], "\n")
+	}
+	if availBody := max(maxH-len(top)-len(finalFooter), 0); len(body) > availBody {
+		body = body[:availBody]
 	}
 
 	out := make([]string, 0, maxH)

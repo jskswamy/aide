@@ -88,7 +88,10 @@ default_profile: work
 	if !gotReq.Snapshot.AutoApprove || len(gotReq.Snapshot.PostureAlerts) == 0 {
 		t.Fatalf("expected AutoApprove + PostureAlerts in snapshot, got AutoApprove=%v alerts=%v", gotReq.Snapshot.AutoApprove, gotReq.Snapshot.PostureAlerts)
 	}
-	if gotSpec == nil || string(gotSpec.InitialInput) != "fix the status check\n" {
+	if gotSpec == nil {
+		t.Fatal("expected non-nil GenerationSpec")
+	}
+	if string(gotSpec.InitialInput) != "fix the status check\n" {
 		t.Fatalf("GenerationSpec.InitialInput = %q, want %q", gotSpec.InitialInput, "fix the status check\n")
 	}
 }
@@ -159,8 +162,11 @@ default_profile: work
 	if dashCalls != 1 {
 		t.Fatalf("PreLaunchDashboardRunner calls = %d, want 1", dashCalls)
 	}
-	if gotSpec == nil || !strings.Contains(strings.Join(gotSpec.Args, " "), "--dangerously-skip-permissions") {
-		t.Fatalf("expected reloaded yolo flag in Gen 1 args after dashboard edit, got %v", gotSpec)
+	if gotSpec == nil {
+		t.Fatal("expected non-nil GenerationSpec after dashboard edit")
+	}
+	if !strings.Contains(strings.Join(gotSpec.Args, " "), "--dangerously-skip-permissions") {
+		t.Fatalf("expected reloaded yolo flag in Gen 1 args after dashboard edit, got %v", gotSpec.Args)
 	}
 
 	rawCfg, err := os.ReadFile(filepath.Join(configDir, "config.yaml"))
@@ -448,7 +454,10 @@ preferences:
 		if err := l.Launch(cwd, "", nil, false, false, nil, nil); err != nil {
 			t.Fatalf("Launch: %v", err)
 		}
-		if gotSpec == nil || string(gotSpec.InitialInput) != "after_prompt\n" {
+		if gotSpec == nil {
+			t.Fatal("expected non-nil GenerationSpec")
+		}
+		if string(gotSpec.InitialInput) != "after_prompt\n" {
 			t.Fatalf("GenerationSpec.InitialInput = %q, want %q", gotSpec.InitialInput, "after_prompt\n")
 		}
 	})

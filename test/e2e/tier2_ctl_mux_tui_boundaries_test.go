@@ -973,7 +973,7 @@ func TestTier2_F26_WeztermZellijKittyLiveBinaryChecksIfPresent(t *testing.T) {
 // F27 Tier 2: Modal backdrop & EPERM scanner boundaries
 // ============================================================================
 
-func TestTier2_F27_EPERMPushedPast60LineScrollbackNotFlagged(t *testing.T) {
+func TestTier2_F27_EPERMPushedPast60LineScrollbackStillFlagged(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
 	sshPath := filepath.Join(env.Home, ".ssh", "id_ed25519")
@@ -1002,17 +1002,15 @@ func TestTier2_F27_EPERMPushedPast60LineScrollbackNotFlagged(t *testing.T) {
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
-		return strings.Contains(plain, "tools & folders") || strings.Contains(plain, "scope:")
+		return strings.Contains(plain, "tools & folders") || strings.Contains(plain, "scope")
 	}) {
 		t.Fatalf("modal did not render:\n%s", stripANSI(sess.Snapshot()))
 	}
 
 	idxAlt := strings.LastIndex(sess.Snapshot(), "\x1b[?1049h")
 	modalText := strings.ToLower(stripANSI(sess.Snapshot()[idxAlt:]))
-	if strings.Contains(modalText, "id_ed25519") ||
-		strings.Contains(modalText, "quick-stage") ||
-		strings.Contains(modalText, "ssh") {
-		t.Errorf("stale EPERM >60 lines back triggered banner:\n%s", modalText)
+	if !strings.Contains(modalText, "id_ed25519") || !strings.Contains(modalText, "ssh") {
+		t.Errorf("expected full-generation EPERM >60 lines back to remain flagged in banner:\n%s", modalText)
 	}
 
 	_ = sess.WriteBytes([]byte{0x1B})

@@ -17,6 +17,22 @@ import (
 // SchemaVersion is the schema version for sessionctl metadata and API payloads.
 const SchemaVersion = 1
 
+// TimeFromStartTimestamp converts a Meta.StartTime value (microseconds since
+// epoch from ProcessStartTime/UnixMicro, or seconds in synthetic records) into
+// a UTC time.Time safe for JSON marshaling.
+func TimeFromStartTimestamp(ts int64) time.Time {
+	if ts <= 0 {
+		return time.Time{}
+	}
+	if ts >= 1_000_000_000_000_000_000 {
+		return time.Unix(0, ts).UTC()
+	}
+	if ts >= 1_000_000_000_000 {
+		return time.UnixMicro(ts).UTC()
+	}
+	return time.Unix(ts, 0).UTC()
+}
+
 // Panes records multiplexer pane/block identifiers captured from the outer
 // environment prior to envscrub. All 6 JSON keys are always emitted (no omitempty).
 type Panes struct {

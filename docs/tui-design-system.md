@@ -1,6 +1,6 @@
 # aide TUI Design System
 
-Every TUI view in `aide` (`internal/tui/dashboard`, `internal/tui/modal`, `internal/tui/usageview`, `internal/tui/yubikey`) MUST use these shared primitives and visual rules so screens stay consistent at `80×24`, `120×34`, and `180×45`.
+Every TUI view in `aide` (`internal/tui/dashboard`, `internal/tui/modal`, `internal/tui/statusview`, `internal/tui/doctorview`, `internal/tui/launchhud`, `internal/tui/usageview`, `internal/tui/yubikey`) MUST use these shared primitives and visual rules so screens stay consistent across `40×12`, `80×24`, `120×34`, and `180×45`.
 
 ## 1. Color & Surface Palette (Zero Loud Backgrounds)
 
@@ -34,13 +34,19 @@ Render every view in this fixed top-to-bottom order:
 - **Prompt-aware inputs & single modal footer:** Size `bubbles/v2/textinput` widgets via `tui.FitTextInputWidth` (accounting for prompt width and cursor cell) so inputs and placeholders never emit spurious trailing `...`. Set `HideHints = true` on `KeyValueInput` and `DirInput` when hosted inside a modal or inline composer that renders its own footer hints.
 - **Inline rapid-add composer & non-blocking existence badges:** Folder and environment-variable rule editors (`Access & Isolation`, `Always Blocked`, `Isolation Presets`, and `Tools & Integrations`) embed the shared inline `inlineRuleComposer` drawer right above the rule list instead of blocking list context with a popup modal. `Enter` commits and stays open for back-to-back additions (`Ctrl+T` / `F2` cycles permission/polarity), blank `Enter` or `Esc` closes (using a two-step `Esc` when suggestions were interacted with `↑`/`↓`/`Tab`), and `maxSuggestRows` bounds suggestion rows dynamically so the existing rule list and bottom footer stay visible at `80×24`. Editable rows memoize disk/environment status badges (`[✓ exists]`, `[✓ file]`, `[✓ base exists]`, `[! not found]`, `[template]`, `[✓ set]`, `[unset in shell]`, `[pattern]`) inside `SyncFromState` (never during `View()`) and pair them with single-step `u:undo` recovery (`[Undo (u)]`), cleared on route or profile switches.
 - **Full-canvas drill-down editor:** Complex multi-section editors (`Tools & Integrations` Screen 2) drill into the full canvas with breadcrumb heading + `[← Back to Tools (Esc)]`, `[Folders]` / `[Env Vars]` / `[Advanced]` section tabs, inline `m` identity/description editing, and the shared inline composer rather than stacking nested modals.
-- **Overlay modals & responsive `ModalFrameDims`:** Frame remaining pickers/confirmations (`Command Palette`, `Switch Profile`, `Add AI Provider`, `Review & Save`) with header and footer `───` hairlines. `tui.ModalFrameDims` preserves `76×20` at `80×24` and scales gently on desktop viewports (`boxW = min(termW-4, max(76, min(termW*3/4, 104)))`, `boxH = min(termH-2, max(20, min(termH*3/4, 32)))`) while `renderFitModalBox` shrinks content-fit overlays tightly to content height (zero dead blank rows).
+- **Responsive breakpoints & live `SIGWINCH` reflow:** `internal/tui/modal` (including Tab `5:Status`, `Status & Health`), `statusview`, `doctorview`, and `launchhud` adapt dynamically across four width tiers without a fixed narrow ceiling:
+  - **Wide (`w >= 140`, e.g. `180×45`):** `outerW = min(w - 8, 160)` with full tab labels and 2-column `tui.RenderSplitPane` (`│`).
+  - **Medium (`96 <= w < 140`, e.g. `120×34`):** `outerW = w - 6` with full tab labels and 2-column `tui.RenderSplitPane` (`│`).
+  - **Narrow (`64 <= w < 96`, e.g. `80×24`):** `outerW = w - 4` with a 1-line compact 5-tab rail fitting `<= 72` inner cols without `...` truncation, 1-column list + fixed-height detail strip, and path-aware wrapping on `/`.
+  - **Ultra-Compact (`w < 64`, e.g. `40×12`):** `outerW = w - 4` (or `w - 2` / `w` below 32 cols) with numeric compact tab rail (`1 2 3 4 ▸ 5:Status`), scrollable single-column rows, and `tui.AttachScrollBadge`.
+- **Overlay modals & responsive `ModalFrameDims`:** Frame remaining pickers/confirmations (`Command Palette`, `Switch Profile`, `Add AI Provider`, `Review & Save`) with header and footer `───` hairlines. `tui.ModalFrameDims` preserves `76×20` at `80×24` (`boxW = min(termW-4, 90)` below 96 cols, `termW-6` at `96..139`, `min(termW-8, 160)` at `>= 140`; `boxH = min(termH-2, 42)` at `>= 24` rows) while `renderFitModalBox` shrinks content-fit overlays tightly to content height (zero dead blank rows).
+- **Inline Pre-Spawn Launch HUD (`internal/tui/launchhud`):** Renders inline (`AltScreen = false`, zero `\x1b[?1049h`/`\x1b[?1049l` sequences) before Generation 1 spawns, clamps height to content (`min(contentH + frameH, rows - 2)`), reflows live on `SIGWINCH`, erases its own lines cleanly on exit, and immediately forwards printable/paste type-ahead bytes to `GenerationSpec.InitialInput`.
 
 ## 4. Required Visual Invariant Checks
 
-Every new or modified route/modal must be tested at **`80×24`**, **`120×34`**, and **`180×45`** (and `NO_COLOR=1`) for:
+Every new or modified route/modal must be tested at **`40×12`**, **`80×24`**, **`120×34`**, and **`180×45`** (and `NO_COLOR=1`) via the `libghostty-vt` oracle where applicable for:
 - Zero solid ANSI background fills (`48;5;4`, `48;5;0`).
 - Zero nested rounded borders (`│ ╭─`).
 - At most one active cursor (`▸ `) inside the focused canvas pane.
-- Zero unexpected `...` truncation on headings, inputs, badges, or table column headers.
+- Zero unexpected `...` truncation on headings, tab rails, inputs, badges, or table column headers.
 - Stable divider/footer Y-positions across `j`/`k` cursor movement.

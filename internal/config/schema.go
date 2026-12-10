@@ -929,6 +929,7 @@ const (
 // ShowInfoMode controls when the launch summary HUD/banner is displayed.
 type ShowInfoMode string
 
+// Valid ShowInfoMode values controlling pre-spawn launch HUD visibility.
 const (
 	ShowInfoAlways   ShowInfoMode = "always"
 	ShowInfoWarnings ShowInfoMode = "warnings"

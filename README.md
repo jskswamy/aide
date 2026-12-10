@@ -145,54 +145,43 @@ cd ~/scratch && aide         # auto-detects agent on PATH, zero config
 
 Same command everywhere. aide resolves the right agent, credentials, and sandbox from your project directory.
 
-### Session visibility - live status in your terminal
+### Session visibility - Launch HUD, `aide status` / `aide which` / `aide doctor`, and `aide statusline`
 
-When aide hands off to the agent, the terminal switches to the agent's full-screen TUI. Any info aide printed before the handoff disappears. One command pins it back:
+- **Pre-Spawn Launch HUD:** On interactive launches, `aide` renders a compact inline startup card (`preferences.show_info: always | warnings | off`, `Ctrl+W` to cycle) showing your profile, provider, sandbox posture, and any alerts—and forwards printable or pasted type-ahead straight to the agent without dropping a character.
+- **Unified inspection & diagnostics:** Run `aide status` for the interactive split-pane status TUI (`--no-ui` or `--compact` for static output), `aide which` (`-v/--verbose` for full detail) for a fast compact profile summary, and `aide doctor` for the interactive diagnostic fixer (`--no-ui` or `--fix` for scripts; `AIDE_SANDBOX=on` always returns non-blocking static output).
+- **Live terminal statusline (`aide statusline`):** Renders across all supported harnesses (with first-class `statusline.enabled` toggle in Preferences & `.aide.yaml`, plus `--module issues` for active doctor issue counts):
 
 ```bash
-aide statusline claude --install
+aide statusline claude --install    # wire into Claude Code (or toggle in aide config)
 ```
 
-From that point, a compact status bar appears at the bottom of Claude Code on every update:
+Default TUI-grammar output:
 
 ```
-🔒 | 🌐 | ⚡ k8s,docker
+aide work │ sandboxed · outbound │ bedrock │ k8s,docker │ ! 1 issues (Ctrl+])
 ```
 
-Each indicator reflects live session state - sandbox mode, network mode, active capabilities, trust status, and matched profile - passed via environment variables at launch.
-
-**What it shows by default:**
-
-| Module | State |
-|--------|-------|
-| `🔒` / `🔓` | Sandbox on / off |
-| `🌐` / `🌍` | Network outbound only / unrestricted (hidden or `🚫` when `none`) |
-| `⚡ k8s,docker` | Active capabilities (hidden when none) |
-| `⚠️` | Untrusted `.aide.yaml` (hidden when trusted) |
-| `📁 work` | Matched profile name (hidden when none) |
-| `🚨` | Auto-approve active (always shown when set) |
-
-**If you already have a statusline configured**, `--install` wraps it instead of replacing it - your existing tool keeps running and aide's output appears alongside it.
+**If you already have a statusline configured**, `--install` (or toggling `statusline.enabled: true` globally) wraps it instead of replacing it - your existing tool keeps running and aide's output appears alongside it. Setting `statusline.enabled: false` in a trusted `.aide.yaml` mutes output for that repo only without touching `~/.claude*/settings.json`.
 
 **Configurable:** reorder modules, swap icons, or silence individual states in `~/.config/aide/config.yaml` or `.aide.yaml`. See [CLI Reference](docs/cli-reference.md#aide-statusline) and [Configuration](docs/configuration.md).
 
-### Mid-session permission controls (`Ctrl+B m` / `Ctrl+]`) and `--resume`
+### Mid-session permission controls (`Ctrl+]` / `Ctrl+B m`) and `--resume`
 
 On interactive terminals, `aide` runs a lightweight supervisor around the agent (pass `--no-session-host` to disable):
 
-- **Press `Ctrl+B m`** (works in any terminal, no tmux required; use `Ctrl+]` if tmux uses `Ctrl+B`) to open the 4-tab Quick Menu (`Tools & Folders`, `Agent & Provider`, `Usage`, `Sessions`) with `[High Access]` risk badges, explicit per-grant scope labels, and `O` handoff to full settings. Press `Ctrl+B` twice to send a literal `Ctrl+B` to the agent.
-- **Quick-stage denied paths**: `aide` detects permission denials in recent output and lets you press `Tab` to stage the matching capability or path grant.
+- **Press `Ctrl+]`** (or `Ctrl+B m` outside `$TMUX`; `Ctrl+B i` opens `5:Status` directly) to open the responsive 5-tab Quick Menu (`1:Tools & Folders`, `2:Agent & Provider`, `3:Usage`, `4:Sessions`, `5:Status` — `Status & Health`) with `[High Access]` risk badges, explicit per-grant scope labels, embedded `Posture & Live` / `Health & Doctor` / `Diagnostics` sections, and `O` handoff to full settings. Inside `$TMUX`, `aide` automatically disables its implicit `Ctrl+B` prefix unless explicitly configured so `Ctrl+B d` never detaches tmux.
+- **Quick-stage denied paths**: `aide` tracks permission denials across the entire generation and lets you press `Tab` to stage the matching capability or path grant.
 - **Human-confirmed restart**: Running sandboxes are never weakened in place. Applying staged changes validates the policy (routing any YubiKey PIN/touch prompt inline inside the modal), asks for keyboard confirmation, and restarts the agent into a fresh sandbox via `aide --resume` across all 12 supported agents (`libghostty-vt` terminal shadow restores child output cleanly).
 
 ### Interactive settings (`aide config`, `aide init --ui`) and `aide usage`
 
-Run `aide config` (or `aide init --ui`, or `aide setup` on an interactive terminal, or press `O` inside the Quick Menu) to open the interactive settings UI and guided 3-step First-Run Setup covering profiles, match rules, tools, AI providers, folder/env/protection isolation, Always Blocked rules, isolation presets, health/sync/mux preferences, and cross-profile usage reporting.
+Run `aide config` (or `aide init --ui`, or `aide setup` on an interactive terminal, or press `O` inside the Quick Menu) to open the interactive settings UI and guided 3-step First-Run Setup covering profiles, match rules, tools, AI providers, folder/env/protection isolation, Always Blocked rules, isolation presets, health/sync/mux preferences (including `show_info` and `statusline.enabled`), and cross-profile usage reporting.
 
 Run bare `aide usage` on an interactive terminal to open the 4-view usage dashboard (overview KPIs, trend charts and calendar heatmap, agent/model/profile breakdown, and searchable sessions). Pass `--raw`, pipe output, or pass explicit subcommands like `aide usage daily` for plain-text output.
 
 ### Multiplexer control and integrations (`aide session`, `aide restart`, `aide mux`)
 
-Inspect, stage, apply, or restart a running session from another pane with `aide session` and `aide restart`. Install native keybindings for Rex, herdr, tmux, WezTerm, Zellij, or kitty with `aide mux <tool> install`. Control sockets are isolated from the sandboxed agent and its subprocesses, and applying permission changes always requires human confirmation. See [docs/multiplexers.md](docs/multiplexers.md) and [DESIGN.md](DESIGN.md) for protocol and security details.
+Inspect, stage, apply, open tabs (`aide session open --tab status --section health`), or restart a running session from another pane with `aide session` and `aide restart`. Install native keybindings for Rex, herdr, tmux, WezTerm, Zellij, or kitty with `aide mux <tool> install`. Control sockets are isolated from the sandboxed agent and its subprocesses, and applying permission changes always requires human confirmation. See [docs/multiplexers.md](docs/multiplexers.md) and [DESIGN.md](DESIGN.md) for protocol and security details.
 
 ### Reproducibility - secrets that don't leak
 

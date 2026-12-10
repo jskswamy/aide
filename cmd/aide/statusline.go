@@ -243,6 +243,20 @@ func runStatuslineRenderWithStdin(cmd *cobra.Command, explicitAgent string, modu
 		env = envForRender()
 	}
 
+	effectiveCWD := cwd
+	if !isTTY && contextName == "" {
+		if fb := statuslineInputCWD(stdinData, ""); fb != "" && fb != cwd {
+			if info, err := os.Stat(fb); err == nil && info.IsDir() {
+				effectiveCWD = fb
+				if pipedCfg, perr := config.Load(config.Dir(), effectiveCWD); perr == nil {
+					_, _ = launcher.GateProjectConfig(pipedCfg)
+					cfg = pipedCfg
+					cfgErr = nil
+				}
+			}
+		}
+	}
+
 	if !isSupportedStatuslineRenderAgent(cfg, agent) {
 		return fmt.Errorf("statusline rendering not supported for unknown agent %q", agent)
 	}
@@ -278,9 +292,8 @@ func runStatuslineRenderWithStdin(cmd *cobra.Command, explicitAgent string, modu
 		needGW := useDefaultTUI || !isModuleDisabled(resolved.Gateway) || slices.Contains(modules, "gateway")
 		if _, hasGW := env["AIDE_GATEWAY"]; !hasGW && needGW {
 			homeDir, _ := os.UserHomeDir()
-			fallbackCWD := statuslineInputCWD(stdinData, cwd)
 			profile := cmp.Or(env["AIDE_PROFILE"], env["AIDE_CONTEXT"])
-			res, err := (&launcher.Launcher{Profile: profile}).ResolveSelection(cfg, fallbackCWD, homeDir, launcher.SelectionInputs{Agent: agent})
+			res, err := (&launcher.Launcher{Profile: profile}).ResolveSelection(cfg, effectiveCWD, homeDir, launcher.SelectionInputs{Agent: agent})
 			if err == nil && res.RC != nil {
 				env["AIDE_GATEWAY"] = res.PassiveChoice().Segment()
 			}
@@ -290,7 +303,7 @@ func runStatuslineRenderWithStdin(cmd *cobra.Command, explicitAgent string, modu
 	issueCount := 0
 	if cfgErr == nil && (useDefaultTUI || slices.Contains(modules, "issues") || slices.Contains(resolved.Order, "issues")) {
 		profileHint := cmp.Or(contextName, env["AIDE_PROFILE"], env["AIDE_CONTEXT"])
-		issueCount = evaluateStatuslineIssues(cfg, cwd, profileHint, agent)
+		issueCount = evaluateStatuslineIssues(cfg, effectiveCWD, profileHint, agent)
 	}
 
 	var line string

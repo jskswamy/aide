@@ -1,8 +1,10 @@
 package e2e_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1445,6 +1447,9 @@ func TestTier1_F35_CLIReferenceCoversAllNewCommandsAndFlags(t *testing.T) {
 		"stage",
 		"apply",
 		"discard",
+		"aide session open",
+		"--tab",
+		"--section",
 		"--open-tui",
 		"--ui-bridge-stdin",
 		"aide restart",
@@ -1453,6 +1458,13 @@ func TestTier1_F35_CLIReferenceCoversAllNewCommandsAndFlags(t *testing.T) {
 		"aide config",
 		"aide setup",
 		"--ui",
+		"--no-ui",
+		"--compact",
+		"--verbose",
+		"aide statusline",
+		"--module",
+		"issues",
+		"statusline.enabled",
 	}
 	for _, tok := range required {
 		if !strings.Contains(doc, tok) {
@@ -1465,9 +1477,41 @@ func TestTier1_F35_ConfigurationDocsCoverTUIKeyAndDefaults(t *testing.T) {
 	t.Parallel()
 	doc := mustReadFile(t, filepath.Join(repoRoot, "docs", "configuration.md"))
 	lower := strings.ToLower(doc)
-	for _, tok := range []string{"tui_key", "ctrl+]", "preferences"} {
+	for _, tok := range []string{
+		"tui_key",
+		"ctrl+]",
+		"preferences",
+		"show_info",
+		"always",
+		"warnings",
+		"off",
+		"bindings.info",
+		"statusline.enabled",
+	} {
 		if !strings.Contains(lower, tok) {
 			t.Errorf("docs/configuration.md missing %q", tok)
+		}
+	}
+}
+
+func TestTier1_F35_TUIDesignSystemCoversResponsiveAndLaunchHUD(t *testing.T) {
+	t.Parallel()
+	doc := mustReadFile(t, filepath.Join(repoRoot, "docs", "tui-design-system.md"))
+	lower := strings.ToLower(doc)
+	for _, tok := range []string{
+		"statusview",
+		"doctorview",
+		"launchhud",
+		"5:status",
+		"altscreen",
+	} {
+		if !strings.Contains(lower, tok) {
+			t.Errorf("docs/tui-design-system.md missing %q", tok)
+		}
+	}
+	for _, dims := range [][2]string{{"40×12", "40x12"}, {"80×24", "80x24"}, {"120×34", "120x34"}, {"180×45", "180x45"}} {
+		if !strings.Contains(lower, dims[0]) && !strings.Contains(lower, dims[1]) {
+			t.Errorf("docs/tui-design-system.md missing responsive breakpoint %s", dims[0])
 		}
 	}
 }
@@ -1518,7 +1562,20 @@ func TestTier1_F35_DesignAndReadmeSyncedWithArchitectureAndCurrentCounts(t *test
 	design := mustReadFile(t, filepath.Join(repoRoot, "DESIGN.md"))
 
 	readmeLower := strings.ToLower(readme)
-	for _, tok := range []string{"ctrl+]", "--resume", "aide config", "aide session", "aide mux", "libghostty"} {
+	for _, tok := range []string{
+		"ctrl+]",
+		"--resume",
+		"aide config",
+		"aide session",
+		"aide mux",
+		"libghostty",
+		"aide status",
+		"aide which",
+		"aide doctor",
+		"aide statusline",
+		"show_info",
+		"5:status",
+	} {
 		if !strings.Contains(readmeLower, tok) {
 			t.Errorf("README.md missing %q", tok)
 		}
@@ -1538,6 +1595,12 @@ func TestTier1_F35_DesignAndReadmeSyncedWithArchitectureAndCurrentCounts(t *test
 		"multiplexer",
 		"7577",
 		"7501",
+		"status.snapshot",
+		"evaluatedoctor",
+		"launchhud",
+		"open-modal",
+		"initialinput",
+		"$tmux",
 	} {
 		if !strings.Contains(designLower, tok) {
 			t.Errorf("DESIGN.md missing %q", tok)
@@ -1548,5 +1611,499 @@ func TestTier1_F35_DesignAndReadmeSyncedWithArchitectureAndCurrentCounts(t *test
 		return strings.Contains(line, "landlock") && strings.Contains(line, "planned")
 	}) {
 		t.Errorf("DESIGN.md still marks Linux Landlock as Planned")
+	}
+}
+
+// ============================================================================
+// Unified status/which, doctor, Launch HUD, 5:Status, session open, statusline
+// ============================================================================
+
+func TestTier1_UnifiedStatus_SandboxOnPTYNonBlockingAndDoctorExitCodes(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	env.installStub(t, stubSpec{Name: "claude"})
+	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+	env.ExtraEnv["AIDE_SANDBOX"] = "on"
+
+	for _, tc := range []struct {
+		args  []string
+		wants []string
+	}{
+		{[]string{"status"}, []string{"default", "Routing & Identity", "Isolation & Guards"}},
+		{[]string{"which"}, []string{"default", "claude", "Sandbox"}},
+		{[]string{"doctor"}, []string{"Doctor", "0 errors", "default"}},
+	} {
+		sess := startPTY(t, aideBin, env.envSlice(), env.Root, 24, 90, tc.args...)
+		code, err := sess.WaitExit(8 * time.Second)
+		plain := stripANSI(sess.Snapshot())
+		if err != nil || code != 0 {
+			t.Fatalf("aide %v inside AIDE_SANDBOX=on PTY exited %d (err=%v)\nout:\n%s", tc.args, code, err, plain)
+		}
+		if strings.Contains(sess.Snapshot(), "\x1b[?1049h") {
+			t.Errorf("aide %v inside AIDE_SANDBOX=on must not enter alt-screen", tc.args)
+		}
+		for _, want := range tc.wants {
+			if !strings.Contains(plain, want) {
+				t.Errorf("aide %v inside AIDE_SANDBOX=on missing %q:\n%s", tc.args, want, plain)
+			}
+		}
+	}
+
+	// Clean doctor check passes; introducing an unknown agent returns exit 1 inside PTY too.
+	env.writeProfile(t, "default", "agent: unknown-agent-xyz\nsandbox: false\n")
+	badSess := startPTY(t, aideBin, env.envSlice(), env.Root, 24, 90, "doctor")
+	badCode, _ := badSess.WaitExit(8 * time.Second)
+	badPlain := stripANSI(badSess.Snapshot())
+	if badCode != 1 {
+		t.Errorf("aide doctor with unknown agent inside AIDE_SANDBOX=on PTY exited %d, want 1\nout:\n%s", badCode, badPlain)
+	}
+	if !strings.Contains(badPlain, "unknown-agent-xyz") {
+		t.Errorf("aide doctor failure output missing %q:\n%s", "unknown-agent-xyz", badPlain)
+	}
+	if strings.Contains(badSess.Snapshot(), "\x1b[?1049h") {
+		t.Errorf("aide doctor with error inside AIDE_SANDBOX=on must not enter alt-screen")
+	}
+
+	// Outside AIDE_SANDBOX=on, --no-ui and --compact on a real PTY also render static output without alt-screen.
+	outerEnv := newE2EEnv(t)
+	outerEnv.installStub(t, stubSpec{Name: "claude"})
+	outerEnv.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	outerEnv.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+
+	for _, tc := range []struct {
+		args  []string
+		wants []string
+	}{
+		{[]string{"status", "--no-ui"}, []string{"default", "Routing & Identity", "Isolation & Guards"}},
+		{[]string{"status", "--compact"}, []string{"aide · default", "claude", "Sandbox"}},
+	} {
+		sess := startPTY(t, aideBin, outerEnv.envSlice(), outerEnv.Root, 24, 90, tc.args...)
+		code, err := sess.WaitExit(8 * time.Second)
+		plain := stripANSI(sess.Snapshot())
+		if err != nil || code != 0 {
+			t.Fatalf("aide %v in outer PTY exited %d (err=%v)\nout:\n%s", tc.args, code, err, plain)
+		}
+		if strings.Contains(sess.Snapshot(), "\x1b[?1049h") {
+			t.Errorf("aide %v must not enter alt-screen", tc.args)
+		}
+		for _, want := range tc.wants {
+			if !strings.Contains(plain, want) {
+				t.Errorf("aide %v missing %q:\n%s", tc.args, want, plain)
+			}
+		}
+	}
+}
+
+func TestTier1_UnifiedStatus_ModalTab5StatusAndSessionOpen(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	env.installStub(t, stubSpec{Name: "claude", EmitStdout: "STATUS_TAB_READY", KeepAlive: true, EchoStdin: true})
+	env.writeGlobalConfig(t, "default_profile: default\npreferences:\n  show_info: off\nagents:\n  claude:\n    binary: claude\n")
+	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+
+	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 30, 100, "--agent", "claude")
+	if _, ok := sess.WaitForOutput("STATUS_TAB_READY", 10*time.Second); !ok {
+		t.Fatalf("claude did not start")
+	}
+	waitForCtlMeta(t, env, sess.cmd.Process.Pid, 5*time.Second)
+
+	// Ctrl+] opens modal; keys 2, 3, 4, 1 switch between Tabs 1..4 body content, and key 5 opens Tab 5:Status.
+	if err := sess.WriteBytes([]byte{0x1D}); err != nil {
+		t.Fatalf("write Ctrl+]: %v", err)
+	}
+	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
+		t.Fatalf("modal did not open on Ctrl+]")
+	}
+
+	for _, tc := range []struct {
+		key   string
+		wants []string
+	}{
+		{"2", []string{"overview", "gateways"}},
+		{"3", []string{"all profiles", "breakdown", "diagnostics"}},
+		{"4", []string{"active sessions", "(this)", "(read-only)"}},
+		{"1", []string{"caps", "network", "active tools"}},
+		{"5", []string{"posture & live", "health & doctor", "diagnostics", "default", "disabled"}},
+	} {
+		offset := len(sess.Snapshot())
+		if err := sess.WriteBytes([]byte(tc.key)); err != nil {
+			t.Fatalf("write key %q: %v", tc.key, err)
+		}
+		if !waitForCondition(5*time.Second, func() bool {
+			snap := sess.Snapshot()
+			if len(snap) <= offset {
+				return false
+			}
+			delta := strings.ToLower(stripANSI(snap[offset:]))
+			for _, w := range tc.wants {
+				if !strings.Contains(delta, w) {
+					return false
+				}
+			}
+			return true
+		}) {
+			t.Fatalf("key %q did not render %v in tab delta:\n%s", tc.key, tc.wants, stripANSI(sess.Snapshot()[offset:]))
+		}
+	}
+
+	prevLeaveCount := strings.Count(sess.Snapshot(), "\x1b[?1049l")
+	if err := sess.WriteBytes([]byte{0x1B}); err != nil {
+		t.Fatalf("write Esc: %v", err)
+	}
+	if !waitForCondition(5*time.Second, func() bool {
+		return strings.Count(sess.Snapshot(), "\x1b[?1049l") > prevLeaveCount
+	}) {
+		t.Fatalf("Esc did not close modal")
+	}
+
+	// Ctrl+B i outside $TMUX opens Tab 5:Status directly.
+	prevAltCount := strings.Count(sess.Snapshot(), "\x1b[?1049h")
+	prevLeaveCount = strings.Count(sess.Snapshot(), "\x1b[?1049l")
+	if err := sess.WriteBytes([]byte{0x02, 'i'}); err != nil {
+		t.Fatalf("write Ctrl+B i: %v", err)
+	}
+	if !waitForCondition(5*time.Second, func() bool {
+		snap := sess.Snapshot()
+		if strings.Count(snap, "\x1b[?1049h") <= prevAltCount {
+			return false
+		}
+		idxAlt := strings.LastIndex(snap, "\x1b[?1049h")
+		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
+		return strings.Contains(plain, "posture & live") && strings.Contains(plain, "default")
+	}) {
+		t.Fatalf("Ctrl+B i outside $TMUX did not open Tab 5 Posture & Live:\n%s", stripANSI(sess.Snapshot()))
+	}
+	if err := sess.WriteBytes([]byte{0x1B}); err != nil {
+		t.Fatalf("write Esc after Ctrl+B i: %v", err)
+	}
+	if !waitForCondition(5*time.Second, func() bool {
+		return strings.Count(sess.Snapshot(), "\x1b[?1049l") > prevLeaveCount
+	}) {
+		t.Fatalf("Esc did not close Ctrl+B i modal")
+	}
+
+	// Poll aide session open --pid <pid> --tab status --section health until sessionhost exits StateModalOpen.
+	prevAltCount = strings.Count(sess.Snapshot(), "\x1b[?1049h")
+	var openOut, serr string
+	var scode int
+	if !waitForCondition(5*time.Second, func() bool {
+		openOut, serr, scode = env.runAide(t, env.Root,
+			"session", "open", "--pid", fmt.Sprintf("%d", sess.cmd.Process.Pid), "--tab", "status", "--section", "health")
+		return scode == 0 && strings.Contains(openOut, "Opened in-session modal")
+	}) {
+		t.Fatalf("aide session open failed (%d): stdout=%q stderr=%q", scode, openOut, serr)
+	}
+	if !waitForCondition(5*time.Second, func() bool {
+		snap := sess.Snapshot()
+		if strings.Count(snap, "\x1b[?1049h") <= prevAltCount {
+			return false
+		}
+		idxAlt := strings.LastIndex(snap, "\x1b[?1049h")
+		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
+		return strings.Contains(plain, "health & doctor") &&
+			(strings.Contains(plain, "this directory") || strings.Contains(plain, "no findings") || strings.Contains(plain, "doctor"))
+	}) {
+		t.Fatalf("aide session open --tab status --section health did not render Health & Doctor:\n%s", stripANSI(sess.Snapshot()))
+	}
+
+	prevLeaveCount = strings.Count(sess.Snapshot(), "\x1b[?1049l")
+	if err := sess.WriteBytes([]byte{0x1B}); err != nil {
+		t.Fatalf("write Esc after session open: %v", err)
+	}
+	if !waitForCondition(5*time.Second, func() bool {
+		return strings.Count(sess.Snapshot(), "\x1b[?1049l") > prevLeaveCount
+	}) {
+		t.Fatalf("Esc did not close session-open modal")
+	}
+	if err := sess.WriteBytes([]byte("QUIT\n")); err != nil {
+		t.Fatalf("write QUIT: %v", err)
+	}
+	if code, err := sess.WaitExit(10 * time.Second); err != nil || code != 0 {
+		t.Fatalf("session exit = (%d, %v), want (0, nil)", code, err)
+	}
+}
+
+func TestTier1_UnifiedStatus_ResponsiveModalWidths(t *testing.T) {
+	t.Parallel()
+	for _, sz := range []struct {
+		name string
+		rows uint16
+		cols uint16
+	}{
+		{"40x12", 12, 40},
+		{"80x24", 24, 80},
+		{"120x34", 34, 120},
+		{"180x45", 45, 180},
+	} {
+		t.Run(sz.name, func(t *testing.T) {
+			t.Parallel()
+			env := newE2EEnv(t)
+			env.installStub(t, stubSpec{Name: "claude", EmitStdout: "RESP_READY", KeepAlive: true, EchoStdin: true})
+			env.writeGlobalConfig(t, "default_profile: default\npreferences:\n  show_info: off\nagents:\n  claude:\n    binary: claude\n")
+			env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+
+			sess := startPTY(t, aideBin, env.envSlice(), env.Root, sz.rows, sz.cols, "--agent", "claude")
+			if _, ok := sess.WaitForOutput("RESP_READY", 10*time.Second); !ok {
+				t.Fatalf("claude did not start at %s", sz.name)
+			}
+			waitForCtlMeta(t, env, sess.cmd.Process.Pid, 5*time.Second)
+
+			if err := sess.WriteBytes([]byte{0x1D}); err != nil {
+				t.Fatalf("write Ctrl+]: %v", err)
+			}
+			if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
+				t.Fatalf("modal did not open at %s", sz.name)
+			}
+
+			offset := len(sess.Snapshot())
+			if err := sess.WriteBytes([]byte("5")); err != nil {
+				t.Fatalf("write key '5' at %s: %v", sz.name, err)
+			}
+			if !waitForCondition(5*time.Second, func() bool {
+				snap := sess.Snapshot()
+				if len(snap) <= offset {
+					return false
+				}
+				plain := strings.ToLower(stripANSI(snap[offset:]))
+				if sz.cols == 80 {
+					for _, tab := range []string{"1 tools", "2 agent", "3 usage", "4 sessions", "5 status"} {
+						if !strings.Contains(plain, tab) {
+							return false
+						}
+					}
+					for _, line := range strings.Split(plain, "\n") {
+						if strings.Contains(line, "1 tools") && strings.Contains(line, "5 status") && strings.Contains(line, "...") {
+							return false
+						}
+					}
+					return strings.Contains(plain, "posture & live")
+				}
+				return strings.Contains(plain, "status") && (strings.Contains(plain, "posture") || strings.Contains(plain, "post"))
+			}) {
+				t.Fatalf("Tab 5 did not render cleanly at %s:\n%s", sz.name, stripANSI(sess.Snapshot()[offset:]))
+			}
+
+			prevLeaveCount := strings.Count(sess.Snapshot(), "\x1b[?1049l")
+			if err := sess.WriteBytes([]byte{0x1B}); err != nil {
+				t.Fatalf("write Esc at %s: %v", sz.name, err)
+			}
+			if !waitForCondition(5*time.Second, func() bool {
+				return strings.Count(sess.Snapshot(), "\x1b[?1049l") > prevLeaveCount
+			}) {
+				t.Fatalf("Esc did not close modal at %s", sz.name)
+			}
+			if err := sess.WriteBytes([]byte("QUIT\n")); err != nil {
+				t.Fatalf("write QUIT at %s: %v", sz.name, err)
+			}
+			if code, err := sess.WaitExit(10 * time.Second); err != nil || code != 0 {
+				t.Fatalf("exit at %s = (%d, %v), want (0, nil)", sz.name, code, err)
+			}
+		})
+	}
+}
+
+func TestTier1_UnifiedStatus_PreSpawnLaunchHUDAndTypeAhead(t *testing.T) {
+	t.Parallel()
+
+	// 1. show_info: off skips HUD immediately with zero alt-screen sequences.
+	t.Run("show_info_off_skips_hud", func(t *testing.T) {
+		t.Parallel()
+		env := newE2EEnv(t)
+		env.installStub(t, stubSpec{Name: "claude", EmitStdout: "OFF_READY", KeepAlive: true, EchoStdin: true})
+		env.writeGlobalConfig(t, "default_profile: default\npreferences:\n  show_info: off\nagents:\n  claude:\n    binary: claude\n")
+		env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+
+		sess := startPTY(t, aideBin, env.envSlice(), env.Root, 28, 100, "--agent", "claude")
+		if _, ok := sess.WaitForOutput("OFF_READY", 5*time.Second); !ok {
+			t.Fatalf("claude did not start quickly with show_info: off")
+		}
+		snap := sess.Snapshot()
+		if strings.Contains(snap, "Startup HUD:") || strings.Contains(snap, "Launching in") {
+			t.Errorf("show_info: off unexpectedly rendered Launch HUD:\n%s", stripANSI(snap))
+		}
+		if strings.Contains(snap, "\x1b[?1049h") {
+			t.Errorf("show_info: off emitted alt-screen enter sequence")
+		}
+		if err := sess.WriteBytes([]byte("QUIT\n")); err != nil {
+			t.Fatalf("write QUIT: %v", err)
+		}
+		if code, err := sess.WaitExit(10 * time.Second); err != nil || code != 0 {
+			t.Fatalf("show_info_off exit = (%d, %v), want (0, nil)", code, err)
+		}
+	})
+
+	// 2. show_info: warnings displays HUD when a posture alert (such as SandboxDisabled) is active.
+	t.Run("show_info_warnings_shows_on_alert", func(t *testing.T) {
+		t.Parallel()
+		env := newE2EEnv(t)
+		env.installStub(t, stubSpec{Name: "claude", EmitStdout: "WARN_ALERT_READY", KeepAlive: true, EchoStdin: true})
+		env.writeGlobalConfig(t, "default_profile: default\npreferences:\n  show_info: warnings\nagents:\n  claude:\n    binary: claude\n")
+		env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+
+		sess := startPTY(t, aideBin, env.envSlice(), env.Root, 28, 100, "--agent", "claude")
+		if _, ok := sess.WaitForOutput("Startup HUD:", 5*time.Second); !ok {
+			t.Fatalf("show_info: warnings did not show HUD when SandboxDisabled alert was active:\n%s", stripANSI(sess.Snapshot()))
+		}
+		if _, ok := sess.WaitForOutput("WARN_ALERT_READY", 8*time.Second); !ok {
+			t.Fatalf("claude did not launch after HUD countdown")
+		}
+		if err := sess.WriteBytes([]byte("QUIT\n")); err != nil {
+			t.Fatalf("write QUIT: %v", err)
+		}
+		if code, err := sess.WaitExit(10 * time.Second); err != nil || code != 0 {
+			t.Fatalf("show_info_warnings_shows_on_alert exit = (%d, %v), want (0, nil)", code, err)
+		}
+	})
+
+	// 3. show_info: warnings skips HUD when the sandboxed profile has zero alerts/warnings/fresh grants.
+	t.Run("show_info_warnings_skips_clean", func(t *testing.T) {
+		t.Parallel()
+		env := newE2EEnv(t)
+		env.installStub(t, stubSpec{Name: "claude", EmitStdout: "WARN_CLEAN_READY", KeepAlive: true, EchoStdin: true})
+		env.writeGlobalConfig(t, "default_profile: default\npreferences:\n  show_info: warnings\nagents:\n  claude:\n    binary: claude\n")
+		env.writeProfile(t, "default", "agent: claude\n")
+
+		sess := startPTY(t, aideBin, env.envSlice(), env.Root, 28, 100, "--agent", "claude")
+		if canRunLiveSandbox() {
+			if _, ok := sess.WaitForOutput("WARN_CLEAN_READY", 8*time.Second); !ok {
+				t.Fatalf("claude did not launch cleanly with show_info: warnings:\n%s", stripANSI(sess.Snapshot()))
+			}
+			snap := sess.Snapshot()
+			if strings.Contains(snap, "Startup HUD:") || strings.Contains(snap, "Launching in") || strings.Contains(snap, "\x1b[?1049h") {
+				t.Fatalf("show_info: warnings rendered HUD or alt-screen on clean sandboxed profile:\n%s", stripANSI(snap))
+			}
+			if err := sess.WriteBytes([]byte("QUIT\n")); err != nil {
+				t.Fatalf("write QUIT: %v", err)
+			}
+			if code, err := sess.WaitExit(10 * time.Second); err != nil || code != 0 {
+				t.Fatalf("show_info_warnings_skips_clean exit = (%d, %v), want (0, nil)", code, err)
+			}
+			return
+		}
+
+		// Nested macOS Seatbelt test runner blocks sandbox-exec child spawn, but launchhud
+		// decides pre-spawn before sandbox-exec runs; verify HUD was skipped and Gen 1 reached sandbox-exec.
+		if code, err := sess.WaitExit(8 * time.Second); code == -1 {
+			t.Fatalf("show_info_warnings_skips_clean WaitExit timed out: %v", err)
+		} else if err != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("show_info_warnings_skips_clean WaitExit error = %v", err)
+			}
+		}
+		snap := sess.Snapshot()
+		if strings.Contains(snap, "Startup HUD:") || strings.Contains(snap, "Launching in") || strings.Contains(snap, "\x1b[?1049h") {
+			t.Fatalf("show_info: warnings rendered HUD or alt-screen on clean sandboxed profile:\n%s", stripANSI(snap))
+		}
+		if !strings.Contains(strings.ToLower(stripANSI(snap)), "sandbox-exec") {
+			t.Fatalf("expected direct spawn into sandbox-exec after skipping clean HUD:\n%s", stripANSI(snap))
+		}
+	})
+
+	// 4. show_info: always (default) renders inline HUD without alt-screen and forwards printable type-ahead intact.
+	t.Run("show_info_always_forwards_typeahead", func(t *testing.T) {
+		t.Parallel()
+		env := newE2EEnv(t)
+		logFile := filepath.Join(env.Root, "claude.log")
+		env.installStub(t, stubSpec{
+			Name:       "claude",
+			LogFile:    logFile,
+			EmitStdout: "HUD_TYPEAHEAD_READY",
+			KeepAlive:  true,
+			EchoStdin:  true,
+		})
+		env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+		env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+
+		sess := startPTY(t, aideBin, env.envSlice(), env.Root, 28, 100, "--agent", "claude")
+		if _, ok := sess.WaitForOutput("Startup HUD:", 5*time.Second); !ok {
+			t.Fatalf("inline Launch HUD did not render:\n%s", stripANSI(sess.Snapshot()))
+		}
+		if strings.Contains(sess.Snapshot(), "\x1b[?1049h") {
+			t.Fatalf("Launch HUD must stay inline (AltScreen=false), saw alt-screen sequence")
+		}
+
+		// Send early printable type-ahead while HUD is visible -> dismisses HUD & reaches child stdin intact.
+		if err := sess.WriteBytes([]byte("EARLY_PROMPT_LINE\n")); err != nil {
+			t.Fatalf("write type-ahead: %v", err)
+		}
+		if _, ok := sess.WaitForOutput("ECHO:EARLY_PROMPT_LINE", 8*time.Second); !ok {
+			t.Fatalf("type-ahead line was not delivered intact to spawned agent:\n%s", stripANSI(sess.Snapshot()))
+		}
+		if strings.Contains(sess.Snapshot(), "\x1b[?1049h") {
+			t.Errorf("startup + Launch HUD dismissal unexpectedly emitted alt-screen enter")
+		}
+
+		if err := sess.WriteBytes([]byte("QUIT\n")); err != nil {
+			t.Fatalf("write QUIT: %v", err)
+		}
+		if code, err := sess.WaitExit(10 * time.Second); err != nil || code != 0 {
+			t.Fatalf("show_info_always exit = (%d, %v), want (0, nil)", code, err)
+		}
+
+		logBytes, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatalf("read stub log: %v", err)
+		}
+		if !strings.Contains(string(logBytes), "STDIN:EARLY_PROMPT_LINE") {
+			t.Errorf("stub log missing STDIN:EARLY_PROMPT_LINE:\n%s", string(logBytes))
+		}
+	})
+}
+
+func TestTier1_UnifiedStatus_StatuslineRenderModuleAndProjectToggle(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	env.installStub(t, stubSpec{Name: "claude"})
+	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+
+	claudeDir := filepath.Join(env.Home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatalf("mkdir %q: %v", claudeDir, err)
+	}
+	settingsPath := filepath.Join(claudeDir, "settings.json")
+	sentinel := `{"customKey":"preserve-me"}`
+	if err := os.WriteFile(settingsPath, []byte(sentinel), 0o600); err != nil {
+		t.Fatalf("write settings.json: %v", err)
+	}
+
+	// Default TUI-grammar render across harnesses.
+	out, stderr, code := env.runAide(t, env.Root, "statusline", "--agent", "claude")
+	if code != 0 {
+		t.Fatalf("aide statusline failed (%d): %s", code, stderr)
+	}
+	if !strings.Contains(out, "aide default") || !strings.Contains(out, "│") {
+		t.Errorf("unexpected default statusline render: %q", out)
+	}
+
+	// --module issues emits issues count when doctor has findings.
+	env.writeProfile(t, "default", "agent: unknown-agent-xyz\nsandbox: false\n")
+	outIssues, stderrIssues, codeIssues := env.runAide(t, env.Root, "statusline", "--agent", "claude", "--module", "issues")
+	if codeIssues != 0 {
+		t.Fatalf("aide statusline --module issues failed (%d): %s", codeIssues, stderrIssues)
+	}
+	if !strings.Contains(outIssues, "issues") {
+		t.Errorf("expected issues segment with unknown agent, got %q", outIssues)
+	}
+
+	// Trusted .aide.yaml statusline.enabled: false mutes output without touching ~/.claude/settings.json.
+	env.writeProjectConfig(t, env.Root, "statusline:\n  enabled: false\n")
+	env.trustProject(t, env.Root)
+
+	mutedOut, mutedErr, mutedCode := env.runAide(t, env.Root, "statusline", "--agent", "claude")
+	if mutedCode != 0 {
+		t.Fatalf("aide statusline muted failed (%d): %s", mutedCode, mutedErr)
+	}
+	if strings.TrimSpace(mutedOut) != "" {
+		t.Errorf("expected empty output when project statusline.enabled is false, got %q", mutedOut)
+	}
+	gotSettings, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatalf("read settings.json: %v", err)
+	}
+	if string(gotSettings) != sentinel {
+		t.Errorf("project statusline.enabled=false modified %s: got %q, want %q", settingsPath, string(gotSettings), sentinel)
 	}
 }

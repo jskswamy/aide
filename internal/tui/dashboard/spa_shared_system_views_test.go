@@ -280,9 +280,18 @@ func TestSPAHealthDoctorJumpsFixesAndRefusal(t *testing.T) {
 	var (
 		mu         sync.Mutex
 		ranFixes   []string
+		openedFile string
+		openedLine int
 		insideSbx  bool
 	)
 	deps := testStubDeps()
+	deps.OpenEditor = func(file string, line int) tea.Cmd {
+		mu.Lock()
+		openedFile = file
+		openedLine = line
+		mu.Unlock()
+		return nil
+	}
 	deps.LoadDoctor = func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
 		mu.Lock()
 		inSbx := insideSbx
@@ -311,6 +320,15 @@ func TestSPAHealthDoctorJumpsFixesAndRefusal(t *testing.T) {
 				Message:      "Docker permission wide",
 				WidensAccess: true,
 				Fix:          doctor.Fix{Argv: []string{"aide", "fix-docker"}},
+			},
+			{
+				ID:         "config.yaml-note",
+				Profile:    "default",
+				Severity:   doctor.SeverityTip,
+				Subject:    "config.yaml",
+				Message:    "Review config.yaml line",
+				EditorFile: "/tmp/test-config.yaml",
+				EditorLine: 7,
 			},
 			{
 				ID:       "profile.other-only",
@@ -361,38 +379,60 @@ func TestSPAHealthDoctorJumpsFixesAndRefusal(t *testing.T) {
 	cur = typeAndPump(t, cur, "health")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // capability.missing (sorted alphabetically within Warning)
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // sandbox.overlap
 
-	// Single fix ('x' -> confirm -> 'y').
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'x', Text: "x"})
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), "aide fix-sbx") {
-		t.Fatalf("expected single-fix confirm modal:\n%s", cur.View().Content)
-	}
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'y', Text: "y"})
-
-	// Fix-all ('X') warns on WidensAccess.
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'X', Text: "X"})
+	// 'f' on WidensAccess finding warns and 'n' cancels.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'f', Text: "f"})
 	if !strings.Contains(stripDashboardANSI(cur.View().Content), "widens what the sandboxed agent can access") {
 		t.Fatalf("expected WidensAccess warning on fix-docker:\n%s", cur.View().Content)
 	}
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'n', Text: "n"}) // skip fix-docker
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'n', Text: "n"}) // skip fix-sbx (already in static stub)
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'n', Text: "n"})
+
+	// 'F' queues only non-widening safe fixes ('aide fix-sbx', skipping 'aide fix-docker').
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'F', Text: "F"})
+	batchView := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(batchView, "aide fix-sbx") || strings.Contains(batchView, "aide fix-docker") {
+		t.Fatalf("expected 'F' to queue only non-widening safe fixes:\n%s", batchView)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'y', Text: "y"})
 
 	mu.Lock()
-	gotRuns := len(ranFixes)
+	gotRuns := append([]string(nil), ranFixes...)
 	mu.Unlock()
-	if gotRuns != 1 || ranFixes[0] != "aide fix-sbx" {
-		t.Fatalf("ranFixes = %v, want [aide fix-sbx]", ranFixes)
+	if len(gotRuns) != 1 || gotRuns[0] != "aide fix-sbx" {
+		t.Fatalf("ranFixes = %v, want [aide fix-sbx]", gotRuns)
 	}
 
-	// InsideSandbox refusal on 'x' / 'X'.
+	// '→' switches scope from This Directory (ScopeHere) to Other Profiles (ScopeOther), revealing work finding.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyRight})
+	otherPlain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(otherPlain, "Other profile issue should be hidden on default") {
+		t.Fatalf("expected Other Profiles scope to reveal work profile finding:\n%s", otherPlain)
+	}
+
+	// '←' returns to This Directory (ScopeHere); Enter on EditorFile finding invokes Deps.OpenEditor.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyLeft})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // capability.missing
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // sandbox.overlap
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // config.yaml-note (EditorFile)
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	mu.Lock()
+	gotFile, gotLine := openedFile, openedLine
+	mu.Unlock()
+	if gotFile != "/tmp/test-config.yaml" || gotLine != 7 {
+		t.Fatalf("OpenEditor = (%q, %d), want (/tmp/test-config.yaml, 7)", gotFile, gotLine)
+	}
+
+	// InsideSandbox refusal on 'f' / 'F'.
 	mu.Lock()
 	insideSbx = true
 	mu.Unlock()
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'r', Text: "r"})
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'X', Text: "X"})
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), "inside an aide sandbox") {
-		t.Fatalf("expected InsideSandbox refusal banner:\n%s", cur.View().Content)
+	for _, k := range []tea.KeyPressMsg{{Code: 'f', Text: "f"}, {Code: 'F', Text: "F"}} {
+		cur = pressKey(t, cur, k)
+		if !strings.Contains(stripDashboardANSI(cur.View().Content), "inside an aide sandbox") {
+			t.Fatalf("expected InsideSandbox refusal banner on %q:\n%s", k.String(), cur.View().Content)
+		}
 	}
 }
 

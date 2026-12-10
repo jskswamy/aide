@@ -15,8 +15,8 @@ To run the agent directly, without the session host, pass
 ## The in-session Quick Menu
 
 Press `Ctrl+B` then `m`, or `Ctrl+]`, while the agent is running. A Quick Menu
-opens over the dimmed terminal. Press `1` to `4` to switch tabs and `Esc` to
-close it.
+opens over the dimmed terminal. Press `1` to `5` to switch tabs and `Esc` to
+close it. You can also jump directly with `Ctrl+B` then `i` (`5:Status & Health › Posture & Live`) or `Ctrl+B` then `d` (`5:Status & Health › Health & Doctor`). When `$TMUX` is set, the implicit `Ctrl+B` leader is automatically left to tmux unless `preferences.prefix` is explicitly configured; `Ctrl+]` always works.
 
 - **`Tools & Folders`** has four sections (`←`/`→` to switch): capabilities (with red `[High Access]` risk badges on elevated built-in and custom tools), paths, guards and network. Press `s` (`s:scope`) directly on this tab (or on Confirm) to cycle where staged grants apply (`this session only`, `.aide.yaml`, or `profile`).
 - **`Agent & Provider`** has five sections (`←`/`→` or `[`/`]` to switch) and shares `s:scope` directly on the tab (and on Confirm):
@@ -28,6 +28,10 @@ close it.
 - **`Usage`** shows spend for the profile (`All Profiles` toggle included) and the effective policy and environment (`D` toggles Diagnostics). Press `d` to write a redacted diagnostics report without restarting.
 - **`Sessions`** lists the aide sessions running on this machine. It is
   read-only; press `r` to refresh.
+- **`Status & Health`** (`5:Status & Health`) has three sections (`[`/`]` or click to switch):
+  - `Posture & Live`: live snapshot of profile routing, sandbox tier/guards, tools, environment, and active sessions.
+  - `Health & Doctor`: canonical doctor findings for the session; `Enter` opens the relevant `aide config` page (or editor, or stages a fix if no settings page applies), `f` stages an individual session/project/profile fix (or opens `aide config`), `F` batch-stages safe non-widening fixes with `s:scope`, and `A` applies & restarts.
+  - `Diagnostics`: runtime policy, guard overrides, inherited grants, redacted env/SOPS inventory, and non-restarting `d:diagnose` bundle capture.
 
 Press uppercase `O` (when not typing in an input or confirming) to open the full interactive `aide config` settings UI directly from the Quick Menu. When returning from `O` after saving changes on disk, the Quick Menu surfaces a `"Config updated"` restart banner and `[ A: Restart ]` action so you can apply disk edits immediately even with zero session-staged changes.
 
@@ -92,13 +96,17 @@ pass `--pid`, `--rex-block`, `--pane` or `--cwd`; the order they apply in
 To prepare a change and review it before the restart:
 
 ```bash
-aide session stage --with docker --open-tui   # stage it and open the modal on the session
-aide session apply                            # or confirm and restart from here
-aide session discard                          # or drop the staged change
+aide session open --tab status --section health  # open in-pane modal on the running session
+aide session stage --with docker --open-tui      # stage a change and open the modal
+aide session apply                               # or confirm and restart from here
+aide session discard                             # or drop the staged change
 ```
 
+`aide session open` opens the in-session modal on a running session from
+another pane or multiplexer keybinding (supporting `--tab` and `--section`).
 `stage` takes the same kinds of change as the modal: capabilities, paths,
 network, guards, gateway, agent and scope. The flags are listed under
+[aide session open](cli-reference.md#aide-session-open) and
 [aide session stage](cli-reference.md#aide-session-stage).
 
 A restart always needs a person. `aide restart` and `aide session apply`

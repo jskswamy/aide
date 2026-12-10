@@ -910,6 +910,7 @@ func (d *DraftState) StageTrustApproval(review TrustFileReview) error {
 	if sha == "" {
 		return fmt.Errorf("missing content hash for %q", review.Path)
 	}
+	d.UnstageTrustApproval(review.Path)
 	if d.TrustApprovals == nil {
 		d.TrustApprovals = make(map[string]TrustApproval)
 	}
@@ -921,16 +922,25 @@ func (d *DraftState) StageTrustApproval(review TrustFileReview) error {
 	return nil
 }
 
-// UnstageTrustApproval removes a staged trust approval intent.
+// UnstageTrustApproval removes a staged trust approval intent, matching both
+// the raw path and its canonical target.
 func (d *DraftState) UnstageTrustApproval(path string) bool {
-	if d == nil || d.TrustApprovals == nil {
+	if d == nil || len(d.TrustApprovals) == 0 || path == "" {
 		return false
 	}
-	if _, ok := d.TrustApprovals[path]; !ok {
-		return false
+	removed := false
+	if _, ok := d.TrustApprovals[path]; ok {
+		delete(d.TrustApprovals, path)
+		removed = true
 	}
-	delete(d.TrustApprovals, path)
-	return true
+	targetCanon := canonicalTrustPath(homepath.Expand(path, d.HomeDir))
+	for k := range d.TrustApprovals {
+		if k == path || (targetCanon != "" && canonicalTrustPath(homepath.Expand(k, d.HomeDir)) == targetCanon) {
+			delete(d.TrustApprovals, k)
+			removed = true
+		}
+	}
+	return removed
 }
 
 // SetSessionEnv validates and stages a non-secret environment variable.

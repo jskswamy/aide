@@ -3,9 +3,11 @@ package launcher
 import (
 	"context"
 	"os"
+	"time"
 
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/sessionhost"
+	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/modal"
 )
@@ -46,6 +48,9 @@ func (r *launcherModalRunner) runDefaultDashboard(ctx context.Context, req sessi
 		Deps: dashboard.Deps{
 			LoadDoctor:   r.loadDoctorForDashboard,
 			RunDoctorFix: doctor.RunFixCommand,
+			LoadRecentDiagnose: func(_, _ string) *status.DiagnoseSummary {
+				return ScanRecentDiagnose(defaultCacheRoot(home), time.Now())
+			},
 		},
 	})
 }

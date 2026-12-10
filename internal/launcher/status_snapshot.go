@@ -309,6 +309,9 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 		}
 	}
 	snap.EnvItems = BuildEnvItems(rc.Context.Env, resolvedCaps, neverAllowEnv, resolvedValues)
+	if opts.LiveSession != nil && len(opts.LiveSession.SessionSecretRefs) > 0 {
+		snap.EnvItems = mergeSessionSecretRefEnvItems(snap.EnvItems, opts.LiveSession.SessionSecretRefs, neverAllowEnv)
+	}
 
 	snap.NeverAllowPaths = slices.Clone(cfg.NeverAllow)
 	if sbRes.Caps != nil && len(sbRes.Caps.NeverAllow) > 0 {
@@ -318,6 +321,23 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 	snap.ExtraWritable = stringSetDiff(sbRes.ConfigWritable, sbRes.Overrides.WritableExtra)
 	snap.ExtraReadable = stringSetDiff(sbRes.ConfigReadable, sbRes.Overrides.ReadableExtra)
 	snap.ExtraDenied = stringSetDiff(sbRes.ConfigDenied, sbRes.Overrides.DeniedExtra)
+	if opts.LiveSession != nil {
+		vars := session.PathVars{
+			Home:        homeDir,
+			ConfigDir:   configDir,
+			ProjectRoot: projectRoot,
+			RuntimeDir:  "/tmp/aide-preview",
+		}
+		liveReadable := session.FilterNeverAllowPathsWithVars(opts.LiveSession.ExtraReadable, snap.NeverAllowPaths, vars)
+		liveWritable := session.FilterNeverAllowPathsWithVars(opts.LiveSession.ExtraWritable, snap.NeverAllowPaths, vars)
+		snap.ExtraWritable = mergeNormalizedPaths(snap.ExtraWritable, liveWritable, homeDir)
+		snap.ExtraReadable = mergeNormalizedPaths(snap.ExtraReadable, liveReadable, homeDir)
+		snap.ExtraDenied = mergeNormalizedPaths(snap.ExtraDenied, opts.LiveSession.ExtraDenied, homeDir)
+		if len(snap.ExtraDenied) > 0 {
+			snap.ExtraWritable = subtractNormalizedPaths(snap.ExtraWritable, snap.ExtraDenied, homeDir)
+			snap.ExtraReadable = subtractNormalizedPaths(snap.ExtraReadable, snap.ExtraDenied, homeDir)
+		}
+	}
 
 	// Sandbox & guards.
 	if sbErr != nil {
@@ -784,6 +804,95 @@ func previewPolicyEnvSlice(ctxEnv map[string]string, homeDir string) []string {
 	out := make([]string, 0, len(order))
 	for _, k := range order {
 		out = append(out, k+"="+envMap[k])
+	}
+	return out
+}
+
+func mergeSessionSecretRefEnvItems(items []ui.EnvItem, refs map[string]session.SecretRef, neverAllowEnv []string) []ui.EnvItem {
+	if len(refs) == 0 {
+		return items
+	}
+	neverSet := make(map[string]bool, len(neverAllowEnv))
+	for _, k := range neverAllowEnv {
+		neverSet[k] = true
+	}
+	indexByKey := make(map[string]int, len(items))
+	for i, it := range items {
+		indexByKey[it.Key] = i
+	}
+	out := slices.Clone(items)
+	for _, k := range slices.Sorted(maps.Keys(refs)) {
+		ref := refs[k]
+		item := ui.EnvItem{
+			Key:        k,
+			Badge:      "🔐",
+			Annotation: fmt.Sprintf("← sops %s:%s (session)", ref.Store, ref.Key),
+		}
+		if neverSet[k] {
+			item.Blocked = true
+			item.Badge = "⊘"
+			item.Annotation = "never-allow"
+		}
+		if idx, exists := indexByKey[k]; exists {
+			item.CredWarning = out[idx].CredWarning
+			out[idx] = item
+		} else {
+			indexByKey[k] = len(out)
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func normalizeSnapshotExtraPath(raw, homeDir string) (displayPath, normKey string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", ""
+	}
+	expanded := trimmed
+	if homeDir != "" {
+		expanded = homepath.Expand(trimmed, homeDir)
+	}
+	cleaned := filepath.Clean(expanded)
+	displayPath = cleaned
+	if homeDir != "" {
+		displayPath = homepath.Tilde(cleaned, homeDir)
+	}
+	return displayPath, cleaned
+}
+
+func mergeNormalizedPaths(base, extra []string, homeDir string) []string {
+	if len(base) == 0 && len(extra) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	for _, raw := range append(slices.Clone(base), extra...) {
+		disp, key := normalizeSnapshotExtraPath(raw, homeDir)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, disp)
+	}
+	return out
+}
+
+func subtractNormalizedPaths(paths, denied []string, homeDir string) []string {
+	if len(paths) == 0 || len(denied) == 0 {
+		return paths
+	}
+	deniedSet := make(map[string]bool, len(denied))
+	for _, d := range denied {
+		if _, key := normalizeSnapshotExtraPath(d, homeDir); key != "" {
+			deniedSet[key] = true
+		}
+	}
+	var out []string
+	for _, p := range paths {
+		if _, key := normalizeSnapshotExtraPath(p, homeDir); !deniedSet[key] {
+			out = append(out, p)
+		}
 	}
 	return out
 }

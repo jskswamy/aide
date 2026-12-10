@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"golang.org/x/term"
 
@@ -975,10 +974,7 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 			}
 		}
 
-		var startTime time.Time
-		if meta.StartTime > 0 {
-			startTime = time.Unix(meta.StartTime, 0).UTC()
-		}
+		startTime := sessionctl.TimeFromStartTimestamp(meta.StartTime)
 
 		return &sessionctl.InspectResponse{
 			SchemaVersion: sessionctl.SchemaVersion,

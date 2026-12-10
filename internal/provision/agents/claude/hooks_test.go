@@ -336,3 +336,107 @@ func TestClaudeWriteHooksPreservesUserHooks(t *testing.T) {
 		t.Errorf("aide hook should be in settings.json: %s", raw)
 	}
 }
+
+func TestStatusLine_EmptyBackupDeletesAideKeyAndPreservesUserCommands(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		backupBody string
+		useDisable bool
+	}{
+		{name: "RemoveStatusLine_empty", backupBody: "", useDisable: false},
+		{name: "RemoveStatusLine_whitespace", backupBody: "   \n\t", useDisable: false},
+		{name: "DisableStatusLine_empty", backupBody: "", useDisable: true},
+		{name: "DisableStatusLine_whitespace", backupBody: "  \n", useDisable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			dir := filepath.Join(home, ".claude-work")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ctx := provision.Context{
+				HomeDir: home,
+				Env:     map[string]string{"CLAUDE_CONFIG_DIR": dir},
+			}
+			wrapperPath := claude.AgentWrapperScriptPath(ctx)
+			if err := os.WriteFile(wrapperPath, []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(claude.StatusLineBackupPath(ctx), []byte(tc.backupBody), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			settings := map[string]interface{}{
+				"model":      "claude-sonnet-4-6",
+				"statusLine": map[string]interface{}{"type": "command", "command": wrapperPath},
+			}
+			rawJSON, _ := json.MarshalIndent(settings, "", "  ")
+			if err := os.WriteFile(filepath.Join(dir, "settings.json"), rawJSON, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.useDisable {
+				restored, err := claude.DisableStatusLine(ctx, home)
+				if err != nil {
+					t.Fatalf("DisableStatusLine: %v", err)
+				}
+				if restored != "" {
+					t.Fatalf("DisableStatusLine restored = %q, want empty", restored)
+				}
+			} else {
+				prev, err := claude.RemoveStatusLine(ctx)
+				if err != nil {
+					t.Fatalf("RemoveStatusLine: %v", err)
+				}
+				if prev != wrapperPath {
+					t.Fatalf("RemoveStatusLine prev = %q, want %q", prev, wrapperPath)
+				}
+			}
+
+			if _, err := os.Stat(claude.StatusLineBackupPath(ctx)); !os.IsNotExist(err) {
+				t.Errorf("backup file still exists")
+			}
+			if _, err := os.Stat(wrapperPath); !os.IsNotExist(err) {
+				t.Errorf("wrapper script still exists")
+			}
+
+			afterData, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var after map[string]interface{}
+			if err := json.Unmarshal(afterData, &after); err != nil {
+				t.Fatal(err)
+			}
+			if _, hasSL := after["statusLine"]; hasSL {
+				t.Fatalf("dangling statusLine key still present in settings.json: %s", afterData)
+			}
+			if after["model"] != "claude-sonnet-4-6" {
+				t.Fatalf("sibling model key lost: %s", afterData)
+			}
+
+			// User-owned non-aide statusLine must stay untouched even if an empty backup existed.
+			if err := os.WriteFile(claude.StatusLineBackupPath(ctx), []byte(tc.backupBody), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := claude.WriteStatusLine(ctx, "npx ccstatusline"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.useDisable {
+				if _, err := claude.DisableStatusLine(ctx, home); err != nil {
+					t.Fatalf("DisableStatusLine(user): %v", err)
+				}
+			} else {
+				if _, err := claude.RemoveStatusLine(ctx); err != nil {
+					t.Fatalf("RemoveStatusLine(user): %v", err)
+				}
+			}
+			gotCmd, err := claude.ReadStatusLine(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotCmd != "npx ccstatusline" {
+				t.Fatalf("user-owned statusLine = %q, want npx ccstatusline", gotCmd)
+			}
+		})
+	}
+}

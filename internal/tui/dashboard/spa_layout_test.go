@@ -469,7 +469,7 @@ func TestSPAZeroTruncationAndWrappingAt80x24And110x34(t *testing.T) {
 			t.Fatalf("Access %dx%d missing %q:\n%s", sz[0], sz[1], "capacities-sync-workspace", accCheck)
 		}
 
-		// 6. Health & Sync: unclipped [Open Section to Fix -> (Enter)] button & wrapped finding.
+		// 6. Health & Sync: unclipped doctorview scope pills, wrapped finding, and Enter:open hint.
 		var mHealth tea.Model = dashboard.NewModel(dashboard.Config{
 			ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
 			InitialRoute: dashboard.RouteSystemHealth, Output: io.Discard, Deps: deps,
@@ -478,7 +478,8 @@ func TestSPAZeroTruncationAndWrappingAt80x24And110x34(t *testing.T) {
 		healthPlain := stripDashboardANSI(mHealth.View().Content)
 		for _, want := range []string{
 			"Health & Sync › default",
-			"[Open Section to Fix -> (Enter)]",
+			"This Dir",
+			"Enter:open",
 			"anthropic-production-gateway",
 		} {
 			if !strings.Contains(healthPlain, want) {
@@ -769,13 +770,13 @@ func TestSPAVisualInvariantsAcrossThreeWidths(t *testing.T) {
 			hlth = runModelCmd(t, hlth, hlth.Init())
 			hLines0 := strings.Split(stripDashboardANSI(dashboard.RenderOnlyActiveCanvasForTest(mustDashboardModel(t, hlth))), "\n")
 			div0 := findSubstrLineIndex(hLines0, strings.Repeat("─", 20), 3)
-			sub0 := findSubstrLineIndex(hLines0, "▎ Profile & System Findings", 0)
+			sub0 := findSubstrLineIndex(hLines0, "This Dir", 0)
 			hlth = pressKey(t, hlth, tea.KeyPressMsg{Code: 'j', Text: "j"})
 			hLines1 := strings.Split(stripDashboardANSI(dashboard.RenderOnlyActiveCanvasForTest(mustDashboardModel(t, hlth))), "\n")
 			div1 := findSubstrLineIndex(hLines1, strings.Repeat("─", 20), 3)
-			sub1 := findSubstrLineIndex(hLines1, "▎ Profile & System Findings", 0)
+			sub1 := findSubstrLineIndex(hLines1, "This Dir", 0)
 			if sub0 < 0 || sub0 != sub1 {
-				t.Fatalf("%s health %dx%d sticky Findings subheader shifted (%d -> %d)", modeLbl, sz[0], sz[1], sub0, sub1)
+				t.Fatalf("%s health %dx%d sticky scope bar shifted (%d -> %d)", modeLbl, sz[0], sz[1], sub0, sub1)
 			}
 			if div0 > 0 && div1 != div0 {
 				t.Fatalf("%s health %dx%d detail divider jittered on j/k (%d -> %d)", modeLbl, sz[0], sz[1], div0, div1)

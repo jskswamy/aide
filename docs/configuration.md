@@ -181,11 +181,13 @@ The `icon` field (optional) sets a Unicode symbol displayed alongside the agent 
 - `preferences:` (map) - Startup banner display, mid-session prefix/hotkey bindings, and launch preferences (see [Preferences](#preferences)).
 - `usage:` (map) - Background usage cache refresh cadence for `aide usage`, `aide config`, and the mid-session Quick Menu (see [Usage Cache](#usage-cache-usage)).
 - `mux:` (map) - Terminal multiplexer integration settings keyed by multiplexer name (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`) (see [Multiplexer Integrations](#multiplexer-integrations-mux)).
-- `statusline:` (map) - Configures the `aide statusline claude` renderer. Controls module order, per-module icons, state strings, and disabled state. Field-by-field merge with the project override; `order` is replaced wholesale when set in the project.
+- `statusline:` (map) - Configures the `aide statusline` renderer across harnesses. Supports `enabled: true | false` (default `true`), module order, per-module icons, state strings, and disabled state. Field-by-field merge with the project override; `order` is replaced wholesale when set in the project. When no custom module fields (`order` or per-module overrides) are configured, `aide statusline` renders the TUI-grammar summary (`aide <profile> │ <sandbox/net> │ <provider> │ <tools> │ ! <N> issues (<hotkey>)`).
+  - **Global vs. `.aide.yaml` scope:** Setting `statusline.enabled` in global `config.yaml` (or toggling `Statusline` in `aide config` `Health & Sync` → `Preferences & Mux`) reconciles Claude Code `statusLine.command` across all configured Claude profile directories (`~/.claude`, `~/.claude-<profile>`) on save and during `aide sync`, recording per-profile wrapper backup metadata so toggling `false` cleanly restores each profile's previous `statusLine.command`. Setting `statusline.enabled: false` in a trusted `.aide.yaml` is strictly a **render-time override** for that repository (emitting `""` without modifying `~/.claude*/settings.json` on disk).
 
 ```yaml
 # ~/.config/aide/config.yaml
 statusline:
+  enabled: true
   order: [sandbox, network, caps, trust, context]
   sandbox:
     on: "🔒"
@@ -871,19 +873,23 @@ See [Sandbox](sandbox.md) for the three-tier precedence model, `PREFIX_*` env ma
 
 The top-level `preferences:` block controls the startup display and mid-session keybindings.
 
-- `show_info:` (bool, default `true`). Show the startup banner before launching the agent.
-- `info_style:` (`compact` | `boxed` | `clean`, default `compact`). Banner style.
-- `info_detail:` (`normal` | `detailed`, default `normal`). Banner verbosity.
+- `show_info:` (`"always"` | `"warnings"` | `"off"`, default `"always"`; also accepts legacy YAML/JSON booleans `true` → `"always"`, `false` → `"off"`). Controls when the inline pre-spawn Launch HUD (`launchhud`) is displayed before launching an interactive `sessionhost` session (`Ctrl+W` cycles modes live inside the HUD, and `w` cycles inside modal `5:Status`):
+  - `"always"` (default): show the Launch HUD on every interactive session launch (auto-launches after `3s` unless paused with `↑`/`↓`/`Tab`, dismissed with `Enter`/`Esc`, or immediately forwarded on printable/paste type-ahead).
+  - `"warnings"`: show the Launch HUD only when posture alerts, pre-launch notices, or fresh capability grants are active.
+  - `"off"`: skip the Launch HUD at startup (recall anytime mid-session via `Ctrl+]` Tab `5:Status` or `bindings.info`).
+- `info_style:` (`compact` | `boxed` | `clean`, default `compact`). Non-session banner style.
+- `info_detail:` (`normal` | `detailed`, default `normal`). Non-session banner verbosity.
 - `yolo:` (bool, optional). Global default for yolo mode. Profile-level and project-level `yolo:` override this.
 - `prompt_gateway:` (bool, default `false`). Include the active harness's gateway choice (`⇄<gw>`, `⇄login`, or `⇄?` when unset; omitted on harnesses without gateway support) in `aide prompt`. Computed passively from config and repository preferences without decrypting secret stores or writing to disk.
-- `prefix:` (string, default `"ctrl+b"`). Leader prefix key for mid-session actions during interactive `sessionhost` launches. Accepts `ctrl+<key>` (matching `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$`) or `"none"` / `""` to disable prefix mode. Pressing the prefix twice in a row passes a single literal prefix key through to the child agent (for example, `Ctrl+B Ctrl+B` forwards `Ctrl+B`).
+- `prefix:` (string, default `"ctrl+b"`). Leader prefix key for mid-session actions during interactive `sessionhost` launches. Accepts `ctrl+<key>` (matching `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$`) or `"none"` / `""` to disable prefix mode. Pressing the prefix twice in a row passes a single literal prefix key through to the child agent (for example, `Ctrl+B Ctrl+B` forwards `Ctrl+B`). **tmux collision guard:** when `$TMUX` is set and `preferences.prefix` is not explicitly configured in `config.yaml` or `.aide.yaml`, `aide` automatically disables the implicit `ctrl+b` prefix (keeping `tui_key` `Ctrl+]` active) so `Ctrl+B d` never detaches `tmux` and single `Ctrl+B` readline navigation stays intact.
 - `bindings:` (map). Maps mid-session actions to either a single printable ASCII key (combined with `prefix`) or a direct `ctrl+<key>` chord. Defaults:
-  - `menu:` `"m"` - open the mid-session Quick Menu
+  - `menu:` `"m"` - open the mid-session Quick Menu (`1:Tools & Folders`)
   - `capabilities:` `"c"` - open `Tools & Folders` on capabilities
   - `sandbox:` `"s"` - open `Tools & Folders` on paths & `EPERM` repair
   - `gateway:` `"g"` - open `Agent & Provider` gateway switcher
   - `harness:` `"h"` - open the harness switcher directly (`Agent & Provider` -> Harness)
-  - `diagnostics:` `"d"` - open Usage (Diagnostics sub-mode)
+  - `diagnostics:` `"d"` - open `5:Status` (`Health & Doctor` section)
+  - `info:` `"i"` - open `5:Status` (`Posture & Live` section; `bindings.info`)
   - `reload:` `"r"` - trigger a silent hot-reload from disk
   - `config:` `"u"` - open the interactive `aide config` settings UI directly (also reachable via uppercase `O` inside the Quick Menu)
 - `tui_key:` (string, default `"ctrl+]"`). Direct single-key hotkey that opens the mid-session Quick Menu during interactive `sessionhost` launches. Must match `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$` with no surrounding whitespace (for example `"ctrl+]"`, `"ctrl+k"`, `"ctrl+a"`..`"ctrl+z"`, `"ctrl+["`, `"ctrl+\\"`, `"ctrl+^"`, `"ctrl+_"`), validated at config load/save.
@@ -933,7 +939,7 @@ mux:
 - `resume:` (bool, optional, default `true`). Registers `OSC 7577` auto-resume trust rules for the multiplexer.
 - `actions:` (bool, optional, default `true`). Registers Command Palette / menu actions for the multiplexer.
 - `prefix:` (string, optional). Multiplexer prefix or 2-level sub-table sequence (for example `"ctrl+a>a"`, or `"none"` / `""` for no prefix). Joined with each non-empty `keys.*` entry as `<prefix>><key>` unless that key already contains `>` or an `alt+`/`cmd+`/`super+` modifier. When `prefix` is empty or `"none"`, `keys.*` entries must already be chords or use a modifier (`ctrl+`, `alt+`, etc.).
-- `keys:` (map, optional). Binds `menu`, `capabilities`, `sandbox`, `gateway`, `harness` (`rex` only; for other multiplexers use `preferences.bindings.harness`), `diagnostics`, `reload`, and/or `config` in the generated multiplexer config. **Zero keybindings are bound by default** so `aide` never collides with existing multiplexer shortcuts; Command Palette actions and `OSC 7577` resume trust still work out of the box. For Rex, configured bindings are checked pre-flight against Rex's built-in `ctrl+a` bindings and `~/.config/rex/init.lua` `rex.bind(...)` calls (pass `--force` to override).
+- `keys:` (map, optional). Binds `menu` (`aide_menu`), `info` (`aide_status`), `capabilities`, `sandbox`, `gateway`, `harness` (`rex` only; for other multiplexers use `preferences.bindings.harness`), `diagnostics`, `reload`, and/or `config` in the generated multiplexer config. **Zero keybindings are bound by default** so `aide` never collides with existing multiplexer shortcuts; Command Palette actions (`aide_menu`, `aide_status`, etc.) and `OSC 7577` resume trust still work out of the box. For Rex, configured bindings are checked pre-flight against Rex's built-in `ctrl+a` bindings and `~/.config/rex/init.lua` `rex.bind(...)` calls (pass `--force` to override). For `tmux` and other popup/tab multiplexers, keybindings first invoke `aide session open` (`POST /v1/open-modal`) inside active `aide` panes and fall back to opening `aide config` when no `aide` session owns the pane.
 
 ---
 

@@ -1083,6 +1083,52 @@ func TestServer_OpenModalEndpoint(t *testing.T) {
 	if len(openCalls) != 3 {
 		t.Fatalf("openCalls = %d, want 3", len(openCalls))
 	}
+
+	// Descendant caller PID -> 403 Forbidden and zero controller invocations.
+	t.Run("descendant_pid_forbidden_403", func(t *testing.T) {
+		descStateDir := shortStateDir(t)
+		descCalls := 0
+		descCtrl := &openModalMockController{
+			mockController: mockController{inspectResp: ctrl.inspectResp},
+			onOpen: func(_ OpenModalRequest) (OpenModalResponse, error) {
+				descCalls++
+				return OpenModalResponse{}, nil
+			},
+		}
+		descPID := aidePID + 200000
+		descSrv, err := NewServer(ServerConfig{
+			StateDir:    descStateDir,
+			PID:         aidePID,
+			InitialMeta: ctrl.inspectResp.Meta,
+			Controller:  descCtrl,
+			ParentPID: func(pid int) (int, error) {
+				if pid == descPID {
+					return aidePID, nil
+				}
+				return 0, nil
+			},
+			CredFromConn: func(net.Conn) (PeerCred, error) {
+				return PeerCred{PID: descPID, UID: os.Getuid()}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewServer(descendant): %v", err)
+		}
+		if err := descSrv.Start(); err != nil {
+			t.Fatalf("descSrv.Start: %v", err)
+		}
+		defer func() { _ = descSrv.Close() }()
+
+		descCli := NewClient(descSrv.SocketPath())
+		_, err = descCli.OpenModal(ctx, OpenModalRequest{Tab: "status", Section: "health"})
+		var descErr *APIError
+		if !errors.As(err, &descErr) || descErr.StatusCode != http.StatusForbidden {
+			t.Fatalf("OpenModal from descendant PID err = %v, want 403 APIError", err)
+		}
+		if descCalls != 0 {
+			t.Fatalf("expected 0 OpenModal calls for denied descendant PID, got %d", descCalls)
+		}
+	})
 }
 
 type openModalMockController struct {
@@ -1092,4 +1138,29 @@ type openModalMockController struct {
 
 func (m *openModalMockController) OpenModal(_ context.Context, req OpenModalRequest) (OpenModalResponse, error) {
 	return m.onOpen(req)
+}
+
+func TestTimeFromStartTimestamp_MicrosSecondsAndJSONMarshal(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	if got := TimeFromStartTimestamp(now.UnixMicro()); !got.Equal(now) {
+		t.Fatalf("TimeFromStartTimestamp(UnixMicro) = %v, want %v", got, now)
+	}
+	if got := TimeFromStartTimestamp(now.Unix()); !got.Equal(now) {
+		t.Fatalf("TimeFromStartTimestamp(Unix) = %v, want %v", got, now)
+	}
+	if got := TimeFromStartTimestamp(0); !got.IsZero() {
+		t.Fatalf("TimeFromStartTimestamp(0) = %v, want zero", got)
+	}
+
+	resp := InspectResponse{
+		SchemaVersion: SchemaVersion,
+		Effective: InspectPolicy{
+			StartTime: TimeFromStartTimestamp(now.UnixMicro()),
+		},
+	}
+	if _, err := json.Marshal(resp); err != nil {
+		t.Fatalf("json.Marshal(InspectResponse) failed: %v", err)
+	}
 }

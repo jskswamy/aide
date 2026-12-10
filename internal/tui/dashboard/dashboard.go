@@ -14,6 +14,7 @@ import (
 	"github.com/jskswamy/aide/internal/doctor"
 	claudeprov "github.com/jskswamy/aide/internal/provision/agents/claude"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/doctorview"
 	"github.com/jskswamy/aide/internal/tui/usageview"
 	"github.com/jskswamy/aide/internal/tui/yubikey"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -440,6 +441,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.usage, cmd = m.usage.Update(msg, m.activeProfile)
 		return m, cmd
 	}
+	if doctorview.IsDoctorMsg(msg) {
+		var cmd tea.Cmd
+		m.health, cmd = m.health.Update(msg, m.activeProfile)
+		return m, cmd
+	}
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -576,8 +582,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// Sub-model navigation and modal open requests (gated by !m.saving above).
 	if nav, ok := msg.(navigateRouteMsg); ok {
+		var cmds []tea.Cmd
+		if nav.profile != "" && nav.profile != m.activeProfile {
+			if c := m.switchActiveProfile(nav.profile, ""); c != nil {
+				cmds = append(cmds, c)
+			}
+		}
 		focusCanvas := nav.focus == FocusCanvas
-		return m, m.activateRoute(nav.route, focusCanvas)
+		cmds = append(cmds, m.activateRoute(nav.route, focusCanvas))
+		return m, batchCmds(cmds...)
 	}
 	if m.handleModalOpenMsg(msg) {
 		return m, nil

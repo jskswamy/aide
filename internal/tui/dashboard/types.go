@@ -8,11 +8,13 @@ import (
 	"io"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"filippo.io/age/plugin"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/secrets"
+	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/usageview"
 	"github.com/jskswamy/aide/internal/usage"
@@ -257,6 +259,8 @@ type Deps struct {
 	ApplyProvision          func(ctx context.Context, snap ProvisionSnapshot) (provision.ApplyResult, error)
 	LoadDoctor              func(ctx context.Context, cwd, configDir, homeDir string) (doctor.Report, error)
 	RunDoctorFix            func(ctx context.Context, argv []string) (string, int, error)
+	OpenEditor              func(file string, line int) tea.Cmd
+	LoadRecentDiagnose      func(cwd, stateDir string) *status.DiagnoseSummary
 
 	// Usage & Cost
 	LoadUsage         usage.LoadUsageFunc
@@ -291,21 +295,21 @@ type provisionAppliedMsg struct {
 
 type doctorLoadedMsg struct {
 	report doctor.Report
+	recent *status.DiagnoseSummary
 	err    error
 }
 
 type doctorFixDoneMsg struct {
-	results     []doctor.FixResult
-	report      doctor.Report
-	confirmKind healthConfirmKind
-	queue       []doctor.Finding
-	idx         int
-	err         error
+	results []doctor.FixResult
+	report  doctor.Report
+	hasRep  bool
+	err     error
 }
 
 type navigateRouteMsg struct {
-	route Route
-	focus FocusPane
+	route   Route
+	focus   FocusPane
+	profile string
 }
 
 type ruleDomain int

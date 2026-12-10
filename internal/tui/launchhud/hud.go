@@ -22,6 +22,7 @@ import (
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/statusview"
 	"github.com/muesli/cancelreader"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -217,6 +218,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 				case <-readerDone:
 					drainRemaining()
 					closeStop()
+					collected = append(collected, drainAvailableFileBytes(input)...)
 					return collected
 				}
 			}
@@ -240,6 +242,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			case <-readerDone:
 				drainRemaining()
 				closeStop()
+				collected = append(collected, drainAvailableFileBytes(input)...)
 				return collected
 			case <-fallback.C:
 				closeStop()
@@ -487,6 +490,40 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			}
 		}
 	}
+}
+
+func drainAvailableFileBytes(r io.Reader) []byte {
+	f, ok := r.(*os.File)
+	if !ok || f == nil {
+		return nil
+	}
+	fd := f.Fd()
+	if fd > math.MaxInt32 {
+		return nil
+	}
+	var out []byte
+	buf := make([]byte, 4096)
+	for len(out) < 64*1024 {
+		pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		n, err := unix.Poll(pfd, 0)
+		if err != nil {
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			break
+		}
+		if n <= 0 || pfd[0].Revents&unix.POLLIN == 0 {
+			break
+		}
+		nr, rerr := f.Read(buf)
+		if nr > 0 {
+			out = append(out, buf[:nr]...)
+		}
+		if rerr != nil || nr == 0 {
+			break
+		}
+	}
+	return out
 }
 
 func isPrintableOrUTF8Lead(b byte) bool {

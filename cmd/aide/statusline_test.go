@@ -1111,3 +1111,40 @@ func TestRunStatusline_IssuesModuleAndTUIGrammarWithCustomFallback(t *testing.T)
 		t.Errorf("legacy custom order = %q, want %q", gotLegacy, wantLegacy)
 	}
 }
+
+func TestRunStatusline_PipedCWDEvaluatesIssuesForJSONDir(t *testing.T) {
+	dir := isolatedConfigDir(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("AIDE_SANDBOX", "on")
+	t.Setenv("AIDE_NETWORK_MODE", "outbound")
+	t.Setenv("AIDE_PROFILE", "work")
+
+	cleanDir := filepath.Join(dir, "clean")
+	repoDir := filepath.Join(dir, "repo-untrusted")
+	if err := os.MkdirAll(cleanDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, ".aide.yaml"), []byte("capabilities: [go]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "xdg", "aide", "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("agents:\n  claude:\n    binary: sh\ncontexts:\n  work:\n    agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(cleanDir)
+	withPipedStdin(t, `{"cwd":"`+repoDir+`"}`)
+	cmd := statuslineCmd()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"--module", "issues"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute --module issues with piped cwd: %v", err)
+	}
+	if got := strings.TrimSpace(buf.String()); !strings.Contains(got, "issues") {
+		t.Errorf("expected piped JSON cwd %q to trigger issues module, got %q", repoDir, got)
+	}
+}

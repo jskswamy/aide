@@ -424,7 +424,8 @@ func (m *Model) ReloadFromDashboard(reg map[string]capability.Capability, insp *
 			m.status.SetShowInfoMode(config.ShowInfoMode(cp.Effective.ShowInfo))
 		}
 	}
-	m.status.SetTrustReviews(nil)
+	m.rt.ReloadTrustReviews()
+	m.status.SetTrustReviews(m.rt.trustReviews)
 	m.perm.Refresh()
 	m.rt.Refresh()
 	m.status.Refresh()
@@ -1302,7 +1303,7 @@ func (m Model) navTabCounts() (permStaged, rtStaged, untrusted int, epermAlert b
 		}
 		for _, rev := range m.rt.trustReviews {
 			if rev.Status != "trusted" {
-				if _, approved := m.draft.TrustApprovals[rev.Path]; !approved {
+				if !isTrustApprovalStaged(m.draft.TrustApprovals, rev.Path, m.draft.HomeDir) {
 					untrusted++
 				}
 			}

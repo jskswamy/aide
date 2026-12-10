@@ -555,3 +555,140 @@ func TestStatusTab_ReloadFromDashboardAndCycleConfirmScopeRefresh(t *testing.T) 
 		t.Fatalf("expected cycleConfirmScope to refresh StatusModel (BuildSnapshot calls before=%d after=%d)", beforeScopeCalls, buildCalls.Load())
 	}
 }
+
+func TestCrossTab_TrustApprovalCanonicalSymlinkAndReloadFromDashboard(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	aliasDir := filepath.Join(root, "alias")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, aliasDir); err != nil {
+		t.Fatal(err)
+	}
+	realYAML := filepath.Join(realDir, ".aide.yaml")
+	aliasYAML := filepath.Join(aliasDir, ".aide.yaml")
+	if err := os.WriteFile(realYAML, []byte("capabilities: [go]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	req := testModalRequest(root)
+	req.Cols = 110
+	req.Rows = 32
+	req.InitialTab = "status"
+	req.InitialSection = "health"
+	req.SessionState.Profile = "work"
+	req.SessionState.CWD = aliasDir
+	req.SessionState.ProjectRoot = aliasDir
+	req.Deps.Inspect.Effective.Profile = "work"
+	req.Deps.Inspect.Effective.TrustFiles = []sessionctl.TrustSummary{
+		{Path: aliasYAML, Status: "untrusted"},
+	}
+
+	var diskTrusted atomic.Bool
+	req.Deps.Runtime = modal.RuntimeDeps{
+		ListTrustReviews: func(_ context.Context) ([]modal.TrustFileReview, error) {
+			st := "untrusted"
+			if diskTrusted.Load() {
+				st = "trusted"
+			}
+			return []modal.TrustFileReview{{Path: aliasYAML, Status: st}}, nil
+		},
+	}
+	req.Deps.Status = modal.StatusDeps{
+		LoadDoctor: func(_ context.Context, _ *modal.DraftState) (doctor.Report, error) {
+			if diskTrusted.Load() {
+				return doctor.NewReport("test", &doctor.Directory{CWD: aliasDir, Profile: "work"}, nil), nil
+			}
+			return doctor.NewReport("test", &doctor.Directory{CWD: aliasDir, Profile: "work"}, []doctor.Finding{
+				{
+					ID:       "project.untrusted",
+					Subject:  aliasYAML,
+					Profile:  "work",
+					Severity: doctor.SeverityWarning,
+					Message:  aliasYAML + " is untrusted",
+				},
+			}), nil
+		},
+	}
+
+	m := modal.NewModel(req)
+	var tm tea.Model = m
+	var pumpCmd func(tea.Cmd)
+	pumpCmd = func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		msg := cmd()
+		if msg == nil {
+			return
+		}
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				pumpCmd(sub)
+			}
+			return
+		}
+		var next tea.Cmd
+		tm, next = tm.Update(msg)
+		pumpCmd(next)
+	}
+	pumpCmd(tm.Init())
+
+	// Before staging: Tab 2 nav rail shows !1 (untrusted).
+	beforeNav := stripModalANSI(tm.View().Content)
+	if !strings.Contains(beforeNav, "2 Agent & Provider") || !strings.Contains(beforeNav, "!1") {
+		t.Fatalf("expected !1 untrusted count on Tab 2 before approval:\n%s", beforeNav)
+	}
+
+	// Stage trust approval from Tab 5 on symlinked aliasYAML (stored under canonical key).
+	tm, fCmd := tm.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	if fCmd != nil {
+		if msg := fCmd(); msg != nil {
+			tm, _ = tm.Update(msg)
+		}
+	}
+	if len(mustModel(t, tm).Draft().TrustApprovals) != 1 {
+		t.Fatalf("expected 1 staged TrustApproval, got %+v", mustModel(t, tm).Draft().TrustApprovals)
+	}
+
+	// Cross-tab nav rail must clear !1 on Tab 2 and show ●1 staged!
+	afterStageView := stripModalANSI(tm.View().Content)
+	if !strings.Contains(afterStageView, "2 Agent & Provider ●1") {
+		t.Fatalf("expected Tab 2 ●1 staged badge (without !1) after canonical Tab 5 trust approval:\n%s", afterStageView)
+	}
+
+	// Switch to Tab 2 -> Trust section ('t') and unstage via Space.
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	rtTrustView := stripModalANSI(tm.View().Content)
+	if !strings.Contains(rtTrustView, "APPROVED (staged)") {
+		t.Fatalf("expected Tab 2 Trust row to reflect canonical Tab 5 staged approval:\n%s", rtTrustView)
+	}
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if len(mustModel(t, tm).Draft().TrustApprovals) != 0 {
+		t.Fatalf("expected Tab 2 unstage to clear canonical TrustApprovals, got %+v", mustModel(t, tm).Draft().TrustApprovals)
+	}
+	if vUnstaged := stripModalANSI(tm.View().Content); !strings.Contains(vUnstaged, "2 Agent & Provider !1") {
+		t.Fatalf("expected !1 untrusted badge restored on Tab 2 after unstaging in Tab 2:\n%s", vUnstaged)
+	}
+
+	// Simulate trusting on disk in `aide config` and returning via ReloadFromDashboard.
+	diskTrusted.Store(true)
+	regUpdated := make(map[string]capability.Capability, len(req.CapabilityRegistry))
+	maps.Copy(regUpdated, req.CapabilityRegistry)
+	inspUpdated := *req.Deps.Inspect
+	inspUpdated.Effective.TrustFiles = []sessionctl.TrustSummary{{Path: aliasYAML, Status: "trusted"}}
+
+	gotM := mustModel(t, tm)
+	gotM.ReloadFromDashboard(regUpdated, &inspUpdated)
+
+	reloadedView := stripModalANSI(gotM.View().Content)
+	if strings.Contains(reloadedView, "2 Agent & Provider !1") {
+		t.Fatalf("expected ReloadFromDashboard to refresh Tab 2 trustReviews and clear !1:\n%s", reloadedView)
+	}
+	if strings.Contains(reloadedView, "[UNTRUSTED]") || !strings.Contains(reloadedView, "[TRUSTED]") {
+		t.Fatalf("expected ReloadFromDashboard to update Tab 2 trust row from UNTRUSTED to TRUSTED:\n%s", reloadedView)
+	}
+}

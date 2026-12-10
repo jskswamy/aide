@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -430,5 +431,91 @@ func TestSnapshot_ToBannerDataRoundTrip(t *testing.T) {
 	}
 	if len(b.Warnings) != 2 { // PreLaunchNotices + ProvisionDriftMsg
 		t.Errorf("Warnings = %v, want [notice, drift]", b.Warnings)
+	}
+}
+
+func TestBuildStatusSnapshot_LiveSessionOverridesPathsAndSecretRefs(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	_ = os.MkdirAll(repo, 0o755)
+	_ = os.MkdirAll(cfgDir, 0o755)
+
+	cfg := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		NeverAllow:     []string{"~/.ssh"},
+		NeverAllowEnv:  []string{"BLOCKED_SECRET"},
+		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Sandboxes: map[string]config.SandboxPolicy{
+			"base": {
+				WritableExtra: []string{"~/cfg-rw", "~/shared-demoted"},
+				ReadableExtra: []string{"~/cfg-ro"},
+				DeniedExtra:   []string{"~/cfg-deny"},
+			},
+		},
+		Contexts: map[string]config.Context{
+			"work": {
+				Agent:   "claude",
+				Sandbox: &config.SandboxRef{ProfileName: "base"},
+				Env:     map[string]string{"STATIC_VAR": "hello"},
+			},
+		},
+	}
+
+	live := &session.State{
+		AideSessionID: "550e8400-e29b-41d4-a716-446655440099",
+		Profile:       "work",
+		ExtraWritable: []string{"~/live-rw/", filepath.Join(home, "cfg-rw"), "~/.ssh/id_ed25519"},
+		ExtraReadable: []string{"~/live-ro", filepath.Join(home, "cfg-ro") + "/"},
+		ExtraDenied:   []string{"~/live-deny", "~/shared-demoted"},
+		SessionEnv:    map[string]string{"LIVE_ENV": "val"},
+		SessionSecretRefs: map[string]session.SecretRef{
+			"Z_TOKEN":        {Store: "work", Key: "z_key"},
+			"A_TOKEN":        {Store: "default", Key: "a_key"},
+			"BLOCKED_SECRET": {Store: "work", Key: "blocked_key"},
+		},
+	}
+
+	snap, err := BuildStatusSnapshot(SnapshotOptions{
+		Config:      cfg,
+		CWD:         repo,
+		HomeDir:     home,
+		ConfigDir:   cfgDir,
+		LiveSession: live,
+		LookPath:    func(s string) (string, error) { return "/usr/bin/" + s, nil },
+	})
+	if err != nil {
+		t.Fatalf("BuildStatusSnapshot() error = %v", err)
+	}
+
+	// ExtraWritable: ~/cfg-rw (deduped) + ~/live-rw; ~/shared-demoted removed because ExtraDenied wins; ~/.ssh/id_ed25519 filtered by never_allow.
+	if !slices.Equal(snap.ExtraWritable, []string{"~/cfg-rw", "~/live-rw"}) {
+		t.Errorf("ExtraWritable = %v, want [~/cfg-rw ~/live-rw]", snap.ExtraWritable)
+	}
+	if !slices.Equal(snap.ExtraReadable, []string{"~/cfg-ro", "~/live-ro"}) {
+		t.Errorf("ExtraReadable = %v, want [~/cfg-ro ~/live-ro]", snap.ExtraReadable)
+	}
+	if !slices.Equal(snap.ExtraDenied, []string{"~/cfg-deny", "~/live-deny", "~/shared-demoted"}) {
+		t.Errorf("ExtraDenied = %v, want [~/cfg-deny ~/live-deny ~/shared-demoted]", snap.ExtraDenied)
+	}
+
+	envByKey := make(map[string]ui.EnvItem, len(snap.EnvItems))
+	for _, it := range snap.EnvItems {
+		envByKey[it.Key] = it
+	}
+	for _, wantKey := range []string{"STATIC_VAR", "LIVE_ENV", "A_TOKEN", "Z_TOKEN", "BLOCKED_SECRET"} {
+		if _, ok := envByKey[wantKey]; !ok {
+			t.Fatalf("EnvItems missing %q; got %+v", wantKey, snap.EnvItems)
+		}
+	}
+	if aTok := envByKey["A_TOKEN"]; aTok.Badge != "🔐" || !strings.Contains(aTok.Annotation, "default:a_key") || aTok.ResolvedValue != "" {
+		t.Errorf("A_TOKEN EnvItem = %+v, want SOPS ref badge/annotation and empty ResolvedValue", aTok)
+	}
+	if zTok := envByKey["Z_TOKEN"]; zTok.Badge != "🔐" || !strings.Contains(zTok.Annotation, "work:z_key") {
+		t.Errorf("Z_TOKEN EnvItem = %+v, want SOPS ref badge/annotation", zTok)
+	}
+	if blk := envByKey["BLOCKED_SECRET"]; !blk.Blocked || blk.Annotation != "never-allow" {
+		t.Errorf("BLOCKED_SECRET EnvItem = %+v, want Blocked=true never-allow", blk)
 	}
 }

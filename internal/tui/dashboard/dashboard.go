@@ -193,6 +193,24 @@ func (s *dashboardState) recordUndo(desc string) {
 	s.undoDesc = desc
 }
 
+func (s *dashboardState) withUndo(desc string, fn func() error) error {
+	if s == nil {
+		return fn()
+	}
+	var snap *config.Config
+	if draft := s.draftConfig(); draft != nil {
+		snap = draft.Clone()
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	if snap != nil {
+		s.undoCfg = snap
+		s.undoDesc = desc
+	}
+	return nil
+}
+
 func (s *dashboardState) popUndo() (string, error) {
 	if s == nil || s.undoCfg == nil {
 		return "", nil
@@ -973,14 +991,7 @@ func (m *Model) reloadAll(status string) tea.Cmd {
 	m.state.reload()
 	m.state.statusMsg = status
 	m.state.errMsg = ""
-	m.general.infoMsg, m.general.errMsg = "", ""
-	m.tools.infoMsg, m.tools.errMsg = "", ""
-	m.tools.editor.infoMsg, m.tools.editor.warnMsg, m.tools.editor.errMsg = "", "", ""
-	m.providers.infoMsg, m.providers.errMsg = "", ""
-	m.access.infoMsg, m.access.errMsg = "", ""
-	m.blocked.infoMsg, m.blocked.errMsg = "", ""
-	m.presets.infoMsg, m.presets.errMsg = "", ""
-	m.health.infoMsg, m.health.errMsg = "", ""
+	m.clearTransientBanners()
 	m.health.syncLoaded = false
 	m.health.docLoaded = false
 	m.setToast(status)

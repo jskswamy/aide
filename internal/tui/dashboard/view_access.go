@@ -299,8 +299,9 @@ func (p *policyPanel) syncProtections(pol *config.SandboxPolicy, ro bool, onMuta
 		if ro || onMutate == nil {
 			return nil
 		}
-		p.state.recordUndo(desc)
-		return onMutate(fn)
+		return p.state.withUndo(desc, func() error {
+			return onMutate(fn)
+		})
 	}
 
 	netLabel := "Restricted (outbound only)"
@@ -663,7 +664,6 @@ func (p *policyPanel) applyComposerResult(
 	} else {
 		action = fmt.Sprintf("Added rule %s to %s", val, scopeName)
 	}
-	p.state.recordUndo(action)
 
 	orig := p.editOrig
 	if res.Closed {
@@ -674,11 +674,13 @@ func (p *policyPanel) applyComposerResult(
 	} else {
 		pol = res.EnvPolarity
 	}
-	if err := mutate(func(sp *config.SandboxPolicy) error {
-		if orig != nil {
-			return replaceRuleOnPolicy(sp, *orig, res.Domain, pol, write, val)
-		}
-		return applyRuleToPolicy(sp, res.Domain, pol, write, val)
+	if err := p.state.withUndo(action, func() error {
+		return mutate(func(sp *config.SandboxPolicy) error {
+			if orig != nil {
+				return replaceRuleOnPolicy(sp, *orig, res.Domain, pol, write, val)
+			}
+			return applyRuleToPolicy(sp, res.Domain, pol, write, val)
+		})
 	}); err != nil {
 		return "", "", err.Error(), pol, write
 	}
@@ -774,11 +776,12 @@ func (p *policyPanel) toggleSelectedFolder(mutate func(func(*config.SandboxPolic
 	if nowWrite {
 		targetLbl = "READ & WRITE"
 	}
-	p.state.recordUndo(fmt.Sprintf("Changed %s to %s", meta.value, targetLbl))
-	if err := mutate(func(sp *config.SandboxPolicy) error {
-		var err error
-		newLabel, err = toggleFolderRulePermission(sp, meta)
-		return err
+	if err := p.state.withUndo(fmt.Sprintf("Changed %s to %s", meta.value, targetLbl), func() error {
+		return mutate(func(sp *config.SandboxPolicy) error {
+			var err error
+			newLabel, err = toggleFolderRulePermission(sp, meta)
+			return err
+		})
 	}); err != nil {
 		return "", "", false, err.Error()
 	}
@@ -796,9 +799,10 @@ func (p *policyPanel) removeSelected(scopeName string, mutate func(func(*config.
 	if !ok {
 		return "", ""
 	}
-	p.state.recordUndo(fmt.Sprintf("Removed rule %s from %s", meta.value, scopeName))
-	if err := mutate(func(sp *config.SandboxPolicy) error {
-		return removeRuleFromPolicy(sp, meta)
+	if err := p.state.withUndo(fmt.Sprintf("Removed rule %s from %s", meta.value, scopeName), func() error {
+		return mutate(func(sp *config.SandboxPolicy) error {
+			return removeRuleFromPolicy(sp, meta)
+		})
 	}); err != nil {
 		return "", err.Error()
 	}
@@ -1052,26 +1056,27 @@ func (m *accessModel) applySelectedMode(activeProfile string) {
 		return
 	}
 	val := m.modeSel.Selected().Value
-	m.state.recordUndo(fmt.Sprintf("Changed %s isolation mode to %s", activeProfile, val))
-	if err := m.state.mutateProfile(activeProfile, func(c *config.Context) error {
-		switch {
-		case val == "Standard":
-			c.Sandbox = nil
-		case val == "Disabled":
-			c.Sandbox = &config.SandboxRef{Disabled: true}
-		case val == "Custom":
-			if c.Sandbox == nil || c.Sandbox.Inline == nil {
-				_, base := resolvedProfilePolicy(m.state.draftConfig(), *c)
-				var sp config.SandboxPolicy
-				if base != nil {
-					sp = base.Clone()
+	if err := m.state.withUndo(fmt.Sprintf("Changed %s isolation mode to %s", activeProfile, val), func() error {
+		return m.state.mutateProfile(activeProfile, func(c *config.Context) error {
+			switch {
+			case val == "Standard":
+				c.Sandbox = nil
+			case val == "Disabled":
+				c.Sandbox = &config.SandboxRef{Disabled: true}
+			case val == "Custom":
+				if c.Sandbox == nil || c.Sandbox.Inline == nil {
+					_, base := resolvedProfilePolicy(m.state.draftConfig(), *c)
+					var sp config.SandboxPolicy
+					if base != nil {
+						sp = base.Clone()
+					}
+					c.Sandbox = &config.SandboxRef{Inline: &sp}
 				}
-				c.Sandbox = &config.SandboxRef{Inline: &sp}
+			case strings.HasPrefix(val, "preset:"):
+				c.Sandbox = &config.SandboxRef{ProfileName: strings.TrimPrefix(val, "preset:")}
 			}
-		case strings.HasPrefix(val, "preset:"):
-			c.Sandbox = &config.SandboxRef{ProfileName: strings.TrimPrefix(val, "preset:")}
-		}
-		return nil
+			return nil
+		})
 	}); err != nil {
 		m.errMsg = err.Error()
 		return
@@ -1082,18 +1087,23 @@ func (m *accessModel) applySelectedMode(activeProfile string) {
 }
 
 func (m *accessModel) toggleCleanEnvPosture(activeProfile string) {
-	m.state.recordUndo("Toggled clean environment posture on " + activeProfile)
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return
+	}
 	m.errMsg, m.warnMsg, m.infoMsg = "", "", ""
-	if err := m.mutateWithFork(activeProfile, func(sp *config.SandboxPolicy) error {
-		strict := sp.CleanEnv != nil && *sp.CleanEnv
-		if strict {
-			// Clear pointer so YAML stays clean via omitempty.
-			sp.CleanEnv = nil
-		} else {
-			t := true
-			sp.CleanEnv = &t
-		}
-		return nil
+	if err := m.state.withUndo("Toggled clean environment posture on "+activeProfile, func() error {
+		return m.mutateWithFork(activeProfile, func(sp *config.SandboxPolicy) error {
+			strict := sp.CleanEnv != nil && *sp.CleanEnv
+			if strict {
+				// Clear pointer so YAML stays clean via omitempty.
+				sp.CleanEnv = nil
+			} else {
+				t := true
+				sp.CleanEnv = &t
+			}
+			return nil
+		})
 	}); err != nil {
 		m.errMsg = err.Error()
 		return

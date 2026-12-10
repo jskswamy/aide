@@ -155,22 +155,23 @@ func (m *blockedModel) removeSelected() {
 		m.errMsg = "aide secret vault protection cannot be removed"
 		return
 	}
-	m.state.recordUndo("Removed " + meta.value + " from Always Blocked")
-	if err := m.state.mutateStage(func(draft *config.Config) error {
-		switch meta.kind {
-		case blockedEntryFolder:
-			draft.NeverAllow = slices.DeleteFunc(slices.Clone(draft.NeverAllow), func(s string) bool { return s == meta.value })
-			if len(draft.NeverAllow) == 0 {
-				draft.NeverAllow = nil
+	if err := m.state.withUndo("Removed "+meta.value+" from Always Blocked", func() error {
+		return m.state.mutateStage(func(draft *config.Config) error {
+			switch meta.kind {
+			case blockedEntryFolder:
+				draft.NeverAllow = slices.DeleteFunc(slices.Clone(draft.NeverAllow), func(s string) bool { return s == meta.value })
+				if len(draft.NeverAllow) == 0 {
+					draft.NeverAllow = nil
+				}
+			case blockedEntryEnv:
+				draft.NeverAllowEnv = slices.DeleteFunc(slices.Clone(draft.NeverAllowEnv), func(s string) bool { return s == meta.value })
+				if len(draft.NeverAllowEnv) == 0 {
+					draft.NeverAllowEnv = nil
+				}
+			case blockedEntryLocked:
 			}
-		case blockedEntryEnv:
-			draft.NeverAllowEnv = slices.DeleteFunc(slices.Clone(draft.NeverAllowEnv), func(s string) bool { return s == meta.value })
-			if len(draft.NeverAllowEnv) == 0 {
-				draft.NeverAllowEnv = nil
-			}
-		case blockedEntryLocked:
-		}
-		return nil
+			return nil
+		})
 	}); err != nil {
 		m.errMsg = err.Error()
 		return
@@ -370,55 +371,55 @@ func (m *blockedModel) applyComposerResult(res ruleComposerResult) {
 	if res.IsEdit && m.editOrig != nil {
 		action = fmt.Sprintf("Updated Always Blocked rule %s -> %s", m.editOrig.value, val)
 	}
-	m.state.recordUndo(action)
-
 	orig := m.editOrig
 	if res.Closed {
 		m.editOrig = nil
 	}
-	if err := m.state.mutateStage(func(draft *config.Config) error {
-		if orig != nil {
+	if err := m.state.withUndo(action, func() error {
+		return m.state.mutateStage(func(draft *config.Config) error {
+			if orig != nil {
+				if res.Domain == ruleDomainFolder {
+					next := slices.Clone(draft.NeverAllow)
+					replaced := false
+					for i, s := range next {
+						if s == orig.value {
+							next[i] = val
+							replaced = true
+							break
+						}
+					}
+					if !replaced && !slices.Contains(next, val) {
+						next = append(next, val)
+					}
+					draft.NeverAllow = dedupKeepOrder(next)
+				} else {
+					next := slices.Clone(draft.NeverAllowEnv)
+					replaced := false
+					for i, s := range next {
+						if s == orig.value {
+							next[i] = val
+							replaced = true
+							break
+						}
+					}
+					if !replaced && !slices.Contains(next, val) {
+						next = append(next, val)
+					}
+					draft.NeverAllowEnv = dedupKeepOrder(next)
+				}
+				return nil
+			}
 			if res.Domain == ruleDomainFolder {
-				next := slices.Clone(draft.NeverAllow)
-				replaced := false
-				for i, s := range next {
-					if s == orig.value {
-						next[i] = val
-						replaced = true
-						break
-					}
+				if !slices.Contains(draft.NeverAllow, val) {
+					draft.NeverAllow = append(slices.Clone(draft.NeverAllow), val)
 				}
-				if !replaced && !slices.Contains(next, val) {
-					next = append(next, val)
-				}
-				draft.NeverAllow = dedupKeepOrder(next)
 			} else {
-				next := slices.Clone(draft.NeverAllowEnv)
-				replaced := false
-				for i, s := range next {
-					if s == orig.value {
-						next[i] = val
-						replaced = true
-						break
-					}
+				if !slices.Contains(draft.NeverAllowEnv, val) {
+					draft.NeverAllowEnv = append(slices.Clone(draft.NeverAllowEnv), val)
 				}
-				if !replaced && !slices.Contains(next, val) {
-					next = append(next, val)
-				}
-				draft.NeverAllowEnv = dedupKeepOrder(next)
 			}
 			return nil
-		}
-		if res.Domain == ruleDomainFolder {
-			if !slices.Contains(draft.NeverAllow, val) {
-				draft.NeverAllow = append(slices.Clone(draft.NeverAllow), val)
-			}
-		} else {
-			if !slices.Contains(draft.NeverAllowEnv, val) {
-				draft.NeverAllowEnv = append(slices.Clone(draft.NeverAllowEnv), val)
-			}
-		}
-		return nil
+		})
 	}); err != nil {
 		m.errMsg = err.Error()
 		return
@@ -741,13 +742,14 @@ func (m *presetsModel) deleteSelectedPreset() {
 		return
 	}
 	target := m.selected
-	m.state.recordUndo("Deleted isolation preset " + target)
-	if err := m.state.mutateStage(func(draft *config.Config) error {
-		delete(draft.Sandboxes, target)
-		if len(draft.Sandboxes) == 0 {
-			draft.Sandboxes = nil
-		}
-		return nil
+	if err := m.state.withUndo("Deleted isolation preset "+target, func() error {
+		return m.state.mutateStage(func(draft *config.Config) error {
+			delete(draft.Sandboxes, target)
+			if len(draft.Sandboxes) == 0 {
+				draft.Sandboxes = nil
+			}
+			return nil
+		})
 	}); err != nil {
 		m.errMsg = err.Error()
 		return
@@ -767,16 +769,17 @@ func (m *presetsModel) toggleCleanEnvPosture() {
 		m.errMsg = m.state.stage.ReadOnlyReason()
 		return
 	}
-	m.state.recordUndo("Toggled clean environment posture on " + m.selected)
-	if err := m.mutatePreset(m.selected, func(sp *config.SandboxPolicy) error {
-		strict := sp.CleanEnv != nil && *sp.CleanEnv
-		if strict {
-			sp.CleanEnv = nil
-		} else {
-			t := true
-			sp.CleanEnv = &t
-		}
-		return nil
+	if err := m.state.withUndo("Toggled clean environment posture on "+m.selected, func() error {
+		return m.mutatePreset(m.selected, func(sp *config.SandboxPolicy) error {
+			strict := sp.CleanEnv != nil && *sp.CleanEnv
+			if strict {
+				sp.CleanEnv = nil
+			} else {
+				t := true
+				sp.CleanEnv = &t
+			}
+			return nil
+		})
 	}); err != nil {
 		m.errMsg = err.Error()
 		return

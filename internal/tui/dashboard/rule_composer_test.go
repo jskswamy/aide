@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -484,5 +485,140 @@ func TestInlineRuleComposer_EnvMouseModeSwitchAndExcludeSelf(t *testing.T) {
 	c, res, _ = c.Update(tea.KeyPressMsg{Code: tea.KeyEnter}, state)
 	if !res.Submitted || !res.Closed || res.Value != "CORP_SECRET_*" {
 		t.Fatalf("ExcludeSelf edit submit = %+v, want Submitted=true Closed=true", res)
+	}
+}
+
+func TestAccessUndo_PreservedOnReadOnlyAndFailedMutation(t *testing.T) {
+	t.Parallel()
+
+	home, configDir, deps := setupRuleComposerTestConfig(t)
+
+	// 1. Pressing 'C' on Access & Isolation in read-only mode must not populate undoDescription or show [Undo (u)].
+	roModel := NewModel(Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: RouteProfileAccess,
+		Deps:         deps,
+	})
+	roCfg := roModel.state.draftConfig().Clone()
+	roCfg.LegacyMonolithic = true
+	roModel.state.stage = newConfigStage(roCfg, configDir)
+	roModel.state.syncCfgFromStage()
+	_ = roModel.syncAllViews()
+
+	next, _ := roModel.Update(tea.KeyPressMsg{Code: 'C', Text: "C"})
+	roAfter, ok := next.(Model)
+	if !ok {
+		t.Fatalf("unexpected model type %T", next)
+	}
+	if got := roAfter.state.undoDescription(); got != "" {
+		t.Fatalf("read-only C toggle populated undoDescription = %q, want empty", got)
+	}
+	if roAfter.access.errMsg == "" {
+		t.Fatalf("expected read-only error message on C toggle")
+	}
+	if strings.Contains(roAfter.View().Content, "[Undo (u)]") {
+		t.Fatalf("unexpected [Undo (u)] rendered after refused read-only C toggle")
+	}
+
+	// 2. When a valid undo entry already exists, failed mutations must not overwrite undoDescription or undoCfg.
+	m := NewModel(Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: RouteProfileAccess,
+		Deps:         deps,
+	})
+	m.access.applyComposerResult("default", ruleComposerResult{
+		Submitted:  true,
+		Closed:     true,
+		Value:      "~/existing-before-failure",
+		Domain:     ruleDomainFolder,
+		FolderPerm: permReadOnly,
+	})
+	wantUndo := m.state.undoDescription()
+	if wantUndo == "" {
+		t.Fatalf("expected valid undo entry after adding rule")
+	}
+
+	// Simulate in-flight save lock so mutateStage returns an error across Access/Blocked/Presets & withUndo.
+	m.state.activeCommit = &commitSession{}
+	m.access.toggleCleanEnvPosture("default")
+	if m.access.errMsg == "" {
+		t.Fatalf("expected error from toggleCleanEnvPosture while save is locked")
+	}
+	if got := m.state.undoDescription(); got != wantUndo {
+		t.Fatalf("failed toggleCleanEnvPosture overwrote undoDescription: got %q, want %q", got, wantUndo)
+	}
+	_, _, errMsg, _, _ := m.access.panel.applyComposerResult(ruleComposerResult{
+		Submitted:  true,
+		Closed:     true,
+		Value:      "~/should-not-overwrite",
+		Domain:     ruleDomainFolder,
+		FolderPerm: permReadOnly,
+	}, "default", func(func(*config.SandboxPolicy) error) error {
+		return errors.New("simulated mutate failure")
+	})
+	if errMsg == "" {
+		t.Fatalf("expected simulated mutate failure error")
+	}
+	if got := m.state.undoDescription(); got != wantUndo {
+		t.Fatalf("failed applyComposerResult overwrote undoDescription: got %q, want %q", got, wantUndo)
+	}
+	m.state.activeCommit = nil
+
+	// Popping the preserved valid undo must still cleanly revert the earlier rule.
+	if desc, err := m.state.popUndo(); err != nil || desc != wantUndo {
+		t.Fatalf("popUndo() = (%q, %v), want (%q, nil)", desc, err, wantUndo)
+	}
+	if ctx := m.state.draftConfig().Contexts["default"]; ctx.Sandbox != nil && ctx.Sandbox.Inline != nil && len(ctx.Sandbox.Inline.ReadableExtra) > 0 {
+		t.Fatalf("expected popUndo to revert earlier rule cleanly, got %+v", ctx.Sandbox.Inline.ReadableExtra)
+	}
+}
+
+func TestReloadAll_ClearsWarnMsgAcrossViews(t *testing.T) {
+	t.Parallel()
+
+	home, configDir, deps := setupRuleComposerTestConfig(t)
+	m := NewModel(Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: RouteProfileAccess,
+		Deps:         deps,
+	})
+
+	// Add a non-existent folder to populate access.warnMsg with "press u to undo if mistyped".
+	m.access.applyComposerResult("default", ruleComposerResult{
+		Submitted:     true,
+		Closed:        true,
+		Value:         "~/missing-warn-path",
+		Domain:        ruleDomainFolder,
+		FolderPerm:    permReadOnly,
+		MissingOnDisk: true,
+	})
+	if !strings.Contains(m.access.warnMsg, "press u to undo") {
+		t.Fatalf("expected access.warnMsg to contain undo hint, got %q", m.access.warnMsg)
+	}
+	m.blocked.warnMsg = "stale blocked warning"
+	m.presets.warnMsg = "stale presets warning"
+
+	_ = m.reloadAll("Saved configuration ✓")
+	if m.access.warnMsg != "" || m.blocked.warnMsg != "" || m.presets.warnMsg != "" || m.tools.editor.warnMsg != "" {
+		t.Fatalf("reloadAll left non-empty warnMsg: access=%q blocked=%q presets=%q editor=%q",
+			m.access.warnMsg, m.blocked.warnMsg, m.presets.warnMsg, m.tools.editor.warnMsg)
+	}
+	if got := m.state.undoDescription(); got != "" {
+		t.Fatalf("expected reloadAll to clear undoDescription, got %q", got)
+	}
+	if strings.Contains(m.View().Content, "press u to undo") {
+		t.Fatalf("stale warn banner remained visible after reloadAll:\n%s", m.View().Content)
 	}
 }

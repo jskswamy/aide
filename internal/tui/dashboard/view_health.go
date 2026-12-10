@@ -37,6 +37,7 @@ const (
 	healthConfirmApplySync
 	healthConfirmSingleFix
 	healthConfirmAllFixes
+	healthConfirmAllSafeFixes
 )
 
 var knownMuxOrder = []string{"rex", "herdr", "tmux", "wezterm", "zellij", "kitty"}
@@ -67,6 +68,7 @@ type healthModel struct {
 	fixResults    []doctor.FixResult
 	confirmKind   healthConfirmKind
 	confirmIdx    int
+	skippedWiden  int
 	prefsSheet    tui.PropertySheet
 	ykVisible     bool
 	ykModal       yubikey.Modal
@@ -623,17 +625,28 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 			m.confirmKind = healthConfirmNone
 			m.fixQueue = nil
 			m.confirmIdx = 0
+			m.skippedWiden = 0
 			return m, nil
 		}
 		m.errMsg = ""
 		m.report = msg.report
 		m.syncFindingsList(activeProfile)
-		if msg.confirmKind == healthConfirmAllFixes {
+		ran, failed := 0, 0
+		for _, r := range m.fixResults {
+			if r.Status == "failed" {
+				failed++
+			} else {
+				ran++
+			}
+		}
+		switch msg.confirmKind {
+		case healthConfirmAllFixes:
 			if rerr := doctor.FixRefusal(m.report); rerr != nil {
 				m.errMsg = rerr.Error()
 				m.confirmKind = healthConfirmNone
 				m.fixQueue = nil
 				m.confirmIdx = 0
+				m.skippedWiden = 0
 				return m, nil
 			}
 			for nextIdx := msg.idx + 1; nextIdx < len(msg.queue); nextIdx++ {
@@ -647,7 +660,19 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 			m.confirmKind = healthConfirmNone
 			m.fixQueue = nil
 			m.confirmIdx = 0
+			m.skippedWiden = 0
 			m.infoMsg = fmt.Sprintf("Health fix-all complete (%d fix(es) run)", len(m.fixResults))
+		case healthConfirmAllSafeFixes, healthConfirmSingleFix:
+			m.confirmKind = healthConfirmNone
+			m.fixQueue = nil
+			m.confirmIdx = 0
+			m.skippedWiden = 0
+			if failed > 0 {
+				m.errMsg = fmt.Sprintf("%d fix(es) ran, %d failed", ran, failed)
+			} else if ran > 0 {
+				m.infoMsg = fmt.Sprintf("Applied %d fix(es)", ran)
+			}
+		default:
 		}
 		return m, nil
 	}
@@ -791,8 +816,10 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 					return m.promptSingleFix()
 				}
 				return m, nil
-			case "x":
+			case "x", "f":
 				return m.promptSingleFix()
+			case "F":
+				return m.promptAllSafeFixes(activeProfile)
 			case "X":
 				return m.promptAllFixes(activeProfile)
 			case "pgup", "ctrl+u":
@@ -812,7 +839,7 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 			switch km.String() {
 			case "R", "r":
 				return m, m.loadPlanCmd(activeProfile)
-			case "f":
+			case "S":
 				m.forceSecrets = !m.forceSecrets
 				return m, m.loadPlanCmd(activeProfile)
 			case "i":
@@ -877,8 +904,15 @@ func (m *healthModel) beginApplySync() {
 	m.confirmKind = healthConfirmApplySync
 }
 
+func (m healthModel) canRunDiskFix() error {
+	if m.state != nil && m.state.stage != nil && m.state.stage.Dirty() {
+		return fmt.Errorf("unsaved staged edits (%d): save (w) or discard before running disk fixes", len(m.state.stage.Diff()))
+	}
+	return doctor.FixRefusal(m.report)
+}
+
 func (m healthModel) promptSingleFix() (healthModel, tea.Cmd) {
-	if err := doctor.FixRefusal(m.report); err != nil {
+	if err := m.canRunDiskFix(); err != nil {
 		m.errMsg = err.Error()
 		return m, nil
 	}
@@ -894,12 +928,50 @@ func (m healthModel) promptSingleFix() (healthModel, tea.Cmd) {
 	m.fixResults = nil
 	m.fixQueue = []doctor.Finding{f}
 	m.confirmIdx = 0
+	m.skippedWiden = 0
 	m.confirmKind = healthConfirmSingleFix
 	return m, nil
 }
 
+func (m healthModel) promptAllSafeFixes(activeProfile string) (healthModel, tea.Cmd) {
+	if err := m.canRunDiskFix(); err != nil {
+		m.errMsg = err.Error()
+		return m, nil
+	}
+	var queue []doctor.Finding
+	skipped := 0
+	for _, f := range m.report.Findings {
+		if f.Profile != "" && activeProfile != "" && f.Profile != activeProfile {
+			continue
+		}
+		if len(f.Fix.Argv) == 0 {
+			continue
+		}
+		if f.WidensAccess {
+			skipped++
+			continue
+		}
+		queue = append(queue, f)
+	}
+	if len(queue) == 0 {
+		if skipped > 0 {
+			m.infoMsg = fmt.Sprintf("No safe auto-fixes (%d access-widening fix(es) skipped; use f to review individually)", skipped)
+		} else {
+			m.infoMsg = "No findings for this profile have safe automated fix commands"
+		}
+		return m, nil
+	}
+	m.errMsg = ""
+	m.fixResults = nil
+	m.fixQueue = queue
+	m.confirmIdx = 0
+	m.skippedWiden = skipped
+	m.confirmKind = healthConfirmAllSafeFixes
+	return m, nil
+}
+
 func (m healthModel) promptAllFixes(activeProfile string) (healthModel, tea.Cmd) {
-	if err := doctor.FixRefusal(m.report); err != nil {
+	if err := m.canRunDiskFix(); err != nil {
 		m.errMsg = err.Error()
 		return m, nil
 	}
@@ -920,6 +992,7 @@ func (m healthModel) promptAllFixes(activeProfile string) (healthModel, tea.Cmd)
 	m.fixResults = nil
 	m.fixQueue = queue
 	m.confirmIdx = 0
+	m.skippedWiden = 0
 	m.confirmKind = healthConfirmAllFixes
 	return m, nil
 }
@@ -930,6 +1003,7 @@ func (m healthModel) updateConfirm(km tea.KeyPressMsg, _ string) (healthModel, t
 		m.confirmKind = healthConfirmNone
 		m.fixQueue = nil
 		m.confirmIdx = 0
+		m.skippedWiden = 0
 		return m, nil
 	case "up", "down", "pgup", "pgdown":
 		if m.confirmKind == healthConfirmApplySync {
@@ -1015,7 +1089,58 @@ func (m healthModel) updateConfirm(km tea.KeyPressMsg, _ string) (healthModel, t
 				m.confirmKind = healthConfirmNone
 				m.fixQueue = nil
 				m.confirmIdx = 0
+				m.skippedWiden = 0
 				m.infoMsg = "Check fix skipped"
+				return m, nil
+			}
+
+		case healthConfirmAllSafeFixes:
+			if ans == "y" {
+				queue := slices.Clone(m.fixQueue)
+				m.confirmKind = healthConfirmNone
+				m.fixQueue = nil
+				m.confirmIdx = 0
+				m.skippedWiden = 0
+				m.docLoading = true
+				runFix := m.deps.RunDoctorFix
+				loadDoc := m.deps.LoadDoctor
+				cwd, cfgDir, home := m.state.cwd, m.state.configDir, m.state.homeDir
+				return m, func() tea.Msg {
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					results := make([]doctor.FixResult, 0, len(queue))
+					for _, f := range queue {
+						out, code, err := runFix(ctx, f.Fix.Argv)
+						fr := doctor.FixResult{
+							ID:       f.ID,
+							Subject:  f.Subject,
+							Output:   out,
+							ExitCode: code,
+							Status:   "ran",
+						}
+						if err != nil || code != 0 {
+							fr.Status = "failed"
+							if err != nil {
+								fr.Reason = err.Error()
+							}
+						}
+						results = append(results, fr)
+					}
+					rep, rerr := loadDoc(ctx, cwd, cfgDir, home)
+					return doctorFixDoneMsg{
+						results:     results,
+						report:      rep,
+						confirmKind: healthConfirmAllSafeFixes,
+						err:         rerr,
+					}
+				}
+			}
+			if ans == "n" {
+				m.confirmKind = healthConfirmNone
+				m.fixQueue = nil
+				m.confirmIdx = 0
+				m.skippedWiden = 0
+				m.infoMsg = "Fix cancelled"
 				return m, nil
 			}
 		case healthConfirmNone:
@@ -1132,8 +1257,8 @@ func (m *healthModel) refreshSyncDiffLines() {
 }
 
 const (
-	healthDoctorHints = "Enter/g:jump to fix  r:recheck  x:auto-fix  X:fix all  /:filter  [/]:tab  PgUp/PgDn:scroll"
-	healthSyncHints   = "R:refresh plan  i:toggle ignored  f:force decrypt secrets  a:apply sync  [/]:tab  PgUp/PgDn:scroll"
+	healthDoctorHints = "Enter/g:jump to fix  r:recheck  f:fix  F:fix safe  /:filter  [/]:tab  PgUp/PgDn:scroll"
+	healthSyncHints   = "R:refresh plan  i:toggle ignored  S:force decrypt secrets  a:apply sync  [/]:tab  PgUp/PgDn:scroll"
 	healthPrefsHints  = "←/→:cycle  Space:toggle  e/Enter:edit  w:save  [/]:tab"
 )
 
@@ -1244,15 +1369,11 @@ func (m healthModel) View(width, height int, activeProfile string) string {
 	top := m.doctorTopBlocks(maxW, activeProfile)
 
 	if m.confirmKind != healthConfirmNone {
-		var out []string
+		var topLines []string
 		for _, tb := range top {
-			out = append(out, tb.lines...)
+			topLines = append(topLines, tb.lines...)
 		}
-		out = append(out, m.renderConfirm(maxW)...)
-		if len(out) > maxH {
-			out = out[:maxH]
-		}
-		return strings.Join(out, "\n")
+		return strings.Join(m.renderPinnedConfirm(topLines, maxW, maxH), "\n")
 	}
 
 	pills := tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
@@ -1338,9 +1459,9 @@ func (m healthModel) View(width, height int, activeProfile string) string {
 		return renderScrollableFrame(top, body, healthDoctorHints, m.docScroll, maxW, maxH, m.theme)
 
 	case HealthTabSync:
-		secText := "[Decrypt secrets: auto (f)]"
+		secText := "[Decrypt secrets: auto (S)]"
 		if m.forceSecrets {
-			secText = "[Decrypt secrets: forced (f)]"
+			secText = "[Decrypt secrets: forced (S)]"
 		}
 		refText := "[Refresh Plan (R)]"
 		applyText := "[Apply Sync (a)]"
@@ -1447,7 +1568,19 @@ func (m healthModel) renderFindingDetail(maxW int) []string {
 		out = append(out, m.theme.Text.Render(w))
 	}
 	if len(f.Fix.Argv) > 0 {
-		for i, w := range wrapPathOrText("Auto-Fix (x): "+strings.Join(f.Fix.Argv, " "), maxW, max(maxW-2, 4)) {
+		for i, w := range wrapPathOrText("Auto-Fix (f): "+strings.Join(f.Fix.Argv, " "), maxW, max(maxW-2, 4)) {
+			if i == 0 {
+				out = append(out, m.theme.StatusInfo.Render(w))
+			} else {
+				out = append(out, "  "+m.theme.StatusInfo.Render(w))
+			}
+		}
+	} else if f.EditorFile != "" {
+		loc := f.EditorFile
+		if f.EditorLine > 0 {
+			loc = fmt.Sprintf("%s:%d", loc, f.EditorLine)
+		}
+		for i, w := range wrapPathOrText("Edit: "+loc, maxW, max(maxW-2, 4)) {
 			if i == 0 {
 				out = append(out, m.theme.StatusInfo.Render(w))
 			} else {
@@ -1468,49 +1601,120 @@ func (m healthModel) renderFindingDetail(maxW int) []string {
 	return out
 }
 
-func (m healthModel) renderConfirm(maxW int) []string {
-	var out []string
-	switch m.confirmKind {
-	case healthConfirmApplySync:
-		out = append(out, tui.Banner{
+func (m healthModel) renderPinnedConfirm(topLines []string, maxW, maxH int) []string {
+	if m.confirmKind == healthConfirmApplySync {
+		banner := tui.Banner{
 			Level:   tui.BannerAction,
 			Prefix:  "?",
 			Message: fmt.Sprintf("Apply sync plan for profile %q (%d ops)?", m.snap.ProfileName, len(m.snap.Plan.Ops)),
 			Hint:    "y:confirm  n/Esc:cancel",
-		}.Render(m.theme, maxW))
-		out = append(out, tui.RenderDivider(m.theme, maxW))
+		}.Render(m.theme, maxW)
+		bannerLines := strings.Split(banner, "\n")
+		head := append([]string(nil), topLines...)
+		head = append(head, bannerLines...)
+		head = append(head, tui.RenderDivider(m.theme, maxW))
+		availDiff := max(maxH-len(head), 2)
 		dv := m.diffView
 		dv.Wrap = true
-		dv.SetSize(maxW, max(m.height-10, 4))
-		out = append(out, strings.Split(dv.View(), "\n")...)
+		dv.SetSize(maxW, availDiff)
+		head = append(head, strings.Split(dv.View(), "\n")...)
+		if len(head) > maxH {
+			return head[:maxH]
+		}
+		return head
+	}
+
+	var head, body, foot []string
+	switch m.confirmKind {
 	case healthConfirmSingleFix, healthConfirmAllFixes:
 		if m.confirmIdx >= 0 && m.confirmIdx < len(m.fixQueue) {
 			f := m.fixQueue[m.confirmIdx]
 			for _, tl := range wrapPathOrText("Confirm Auto-Fix: "+f.Message, maxW, maxW) {
-				out = append(out, m.theme.Title.Render(tl))
+				head = append(head, m.theme.Title.Render(tl))
 			}
-			out = append(out, tui.RenderDivider(m.theme, maxW))
+			head = append(head, tui.RenderDivider(m.theme, maxW))
 			for _, cl := range wrapPathOrText("  Command: "+doctor.ShellJoin(f.Fix.Argv), maxW, max(maxW-4, 4)) {
-				out = append(out, m.theme.Text.Render(cl))
+				body = append(body, m.theme.Text.Render(cl))
 			}
 			for _, se := range f.Fix.SideEffects {
 				for _, sl := range wrapPathOrText("  Also: "+se, maxW, max(maxW-4, 4)) {
-					out = append(out, m.theme.Muted.Render(sl))
+					body = append(body, m.theme.Muted.Render(sl))
 				}
 			}
 			if f.WidensAccess {
-				out = append(out, tui.Banner{
+				b := tui.Banner{
 					Level:   tui.BannerWarn,
 					Prefix:  "!",
 					Message: "This fix widens what the sandboxed agent can access.",
-				}.Render(m.theme, maxW))
+				}.Render(m.theme, maxW)
+				foot = append(foot, strings.Split(b, "\n")...)
 			}
 			for _, pl := range wrapPathOrText("Apply fix? [y/n] (Esc cancels)", maxW, maxW) {
-				out = append(out, m.theme.KeyBadge.Render(pl))
+				foot = append(foot, m.theme.KeyBadge.Render(pl))
 			}
 		}
-	case healthConfirmNone:
+	case healthConfirmAllSafeFixes:
+		title := fmt.Sprintf("Confirm %d Safe Auto-Fix(es)", len(m.fixQueue))
+		for _, tl := range wrapPathOrText(title, maxW, maxW) {
+			head = append(head, m.theme.Title.Render(tl))
+		}
+		head = append(head, tui.RenderDivider(m.theme, maxW))
+		for _, f := range m.fixQueue {
+			for _, cl := range wrapPathOrText("  • "+doctor.ShellJoin(f.Fix.Argv), maxW, max(maxW-4, 4)) {
+				body = append(body, m.theme.Text.Render(cl))
+			}
+		}
+		if m.skippedWiden > 0 {
+			b := tui.Banner{
+				Level:   tui.BannerWarn,
+				Prefix:  "!",
+				Message: fmt.Sprintf("Skipping %d access-widening fix(es); use f to review individually.", m.skippedWiden),
+			}.Render(m.theme, maxW)
+			foot = append(foot, strings.Split(b, "\n")...)
+		}
+		for _, pl := range wrapPathOrText("Apply all safe fixes? [y/n] (Esc cancels)", maxW, maxW) {
+			foot = append(foot, m.theme.KeyBadge.Render(pl))
+		}
+	case healthConfirmApplySync, healthConfirmNone:
 	}
+
+	if len(topLines)+len(head)+len(body)+len(foot) <= maxH {
+		out := make([]string, 0, len(topLines)+len(head)+len(body)+len(foot))
+		out = append(out, topLines...)
+		out = append(out, head...)
+		out = append(out, body...)
+		out = append(out, foot...)
+		return out
+	}
+
+	if len(foot) >= maxH {
+		return foot[len(foot)-maxH:]
+	}
+	rem := maxH - len(foot)
+	var out []string
+	keepTop := max(rem-len(head), 0)
+	if keepTop > len(topLines) {
+		keepTop = len(topLines)
+	}
+	out = append(out, topLines[:keepTop]...)
+	if len(head) <= rem-len(out) {
+		out = append(out, head...)
+	} else {
+		out = append(out, head[:rem-len(out)]...)
+	}
+	bodyBudget := rem - len(out)
+	if bodyBudget > 0 && len(body) > 0 {
+		switch {
+		case len(body) <= bodyBudget:
+			out = append(out, body...)
+		case bodyBudget >= 2:
+			out = append(out, body[:bodyBudget-1]...)
+			out = append(out, m.theme.Muted.Render(tui.Truncate(fmt.Sprintf("  ... (+%d more)", len(body)-(bodyBudget-1)), maxW)))
+		default:
+			out = append(out, m.theme.Muted.Render(tui.Truncate(fmt.Sprintf("  ... (%d fix(es) queued)", len(m.fixQueue)), maxW)))
+		}
+	}
+	out = append(out, foot...)
 	return out
 }
 

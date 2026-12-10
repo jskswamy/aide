@@ -3,34 +3,36 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"filippo.io/age/plugin"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/consent"
 	aidectx "github.com/jskswamy/aide/internal/context"
-	"github.com/jskswamy/aide/internal/display"
 	"github.com/jskswamy/aide/internal/doctor"
-	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
-	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/statedir"
+	"github.com/jskswamy/aide/internal/status"
+	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
+	"github.com/jskswamy/aide/internal/tui/statusview"
 	"github.com/jskswamy/aide/internal/ui"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 func initCmd() *cobra.Command {
@@ -222,280 +224,190 @@ func initCmd() *cobra.Command {
 	return cmd
 }
 
+// Test seams for interactive TTY detection and TUI dispatch.
+var (
+	isReaderFileTTY = func(r io.Reader) bool {
+		f, ok := r.(*os.File)
+		return ok && isInteractiveTerminal(f)
+	}
+	isWriterFileTTY = func(w io.Writer) bool {
+		f, ok := w.(*os.File)
+		return ok && isInteractiveTerminal(f)
+	}
+	runStatusTUI = defaultRunStatusTUI
+)
+
+// shouldRunInteractiveTUI reports whether a command should launch its
+// interactive TUI given explicit --ui / --no-ui flags, output format, TTY
+// availability, and environment suppressors (AIDE_SANDBOX, CI, TERM=dumb).
+func shouldRunInteractiveTUI(cmd *cobra.Command, forceUI, noUI bool, format output.Format) (bool, error) {
+	if forceUI && noUI {
+		return false, fmt.Errorf("--ui and --no-ui are mutually exclusive")
+	}
+	if format != output.Human {
+		if forceUI {
+			return false, fmt.Errorf("--ui cannot be combined with --format %s", format)
+		}
+		return false, nil
+	}
+	ttyOK := isReaderFileTTY(cmd.InOrStdin()) && isWriterFileTTY(cmd.OutOrStdout())
+	if forceUI {
+		if !ttyOK {
+			return false, fmt.Errorf("%s --ui requires an interactive terminal (TTY)", cmd.CommandPath())
+		}
+		return true, nil
+	}
+	if noUI || !ttyOK || os.Getenv("AIDE_SANDBOX") == "on" || os.Getenv("CI") != "" || os.Getenv("TERM") == "dumb" {
+		return false, nil
+	}
+	return true, nil
+}
+
+func staticThemeForWriter(w io.Writer) tui.Theme {
+	if os.Getenv("NO_COLOR") != "" || (!isWriterFileTTY(w) && os.Getenv("CLICOLOR_FORCE") == "") {
+		noColor := true
+		return tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+	}
+	return tui.DefaultTheme()
+}
+
+func terminalWidth(w io.Writer) int {
+	if f, ok := w.(*os.File); ok {
+		if width, _, err := term.GetSize(int(f.Fd())); err == nil && width > 0 {
+			return width
+		}
+	}
+	return 80
+}
+
+func buildStatusSnapshotForCmd(cmd *cobra.Command, sf *selectionFlags, resolveSecrets bool) (*status.Snapshot, error) {
+	env, loadErr := cmdEnv(cmd)
+	inputs, err := sf.inputs(cmd)
+	if err != nil {
+		return nil, err
+	}
+	homeDir, _ := os.UserHomeDir()
+	opts := launcher.SnapshotOptions{
+		ConfigErr: loadErr,
+		CWD:       env.CWD(),
+		HomeDir:   homeDir,
+		ConfigDir: config.Dir(),
+		StateDir:  statedir.Dir(homeDir),
+		Profile:   sf.profile,
+		Inputs:    inputs,
+	}
+	if loadErr == nil {
+		opts.Config = env.Config()
+	}
+
+	snap, err := launcher.BuildStatusSnapshot(opts)
+	if err != nil {
+		if loadErr != nil {
+			return nil, fmt.Errorf("loading config: %w", loadErr)
+		}
+		return nil, err
+	}
+
+	if resolveSecrets && snap.SecretStore != "" && !snap.DegradedFromEnv {
+		filePath := config.ResolveSecretPath(snap.SecretStore)
+		var raw map[string][]byte
+		decErr := runSecretActionWithCmd(cmd, "Unlocking Secrets", func(ui *plugin.ClientUI) error {
+			var lerr error
+			raw, lerr = secrets.DecryptSecretsWithUI(filePath, ui)
+			return lerr
+		})
+		if decErr == nil && len(raw) > 0 {
+			defer secrets.ClearMapValues(raw)
+			tmp := make(map[string]string, len(raw))
+			defer clear(tmp)
+			for k, v := range raw {
+				tmp[k] = string(v)
+			}
+			opts.ResolvedSecrets = tmp
+			if resolvedSnap, rerr := launcher.BuildStatusSnapshot(opts); rerr == nil {
+				snap = resolvedSnap
+			}
+		}
+	}
+
+	return snap, nil
+}
+
+func buildStatusSnapshotWithUI(cmd *cobra.Command, sf *selectionFlags, clientUI *plugin.ClientUI) (*status.Snapshot, error) {
+	env, loadErr := cmdEnv(cmd)
+	inputs, err := sf.inputs(cmd)
+	if err != nil {
+		return nil, err
+	}
+	homeDir, _ := os.UserHomeDir()
+	opts := launcher.SnapshotOptions{
+		ConfigErr: loadErr,
+		CWD:       env.CWD(),
+		HomeDir:   homeDir,
+		ConfigDir: config.Dir(),
+		StateDir:  statedir.Dir(homeDir),
+		Profile:   sf.profile,
+		Inputs:    inputs,
+	}
+	if loadErr == nil {
+		opts.Config = env.Config()
+	}
+
+	snap, err := launcher.BuildStatusSnapshot(opts)
+	if err != nil {
+		return nil, err
+	}
+	if snap.SecretStore == "" || snap.DegradedFromEnv {
+		return snap, nil
+	}
+
+	raw, decErr := secrets.DecryptSecretsWithUI(config.ResolveSecretPath(snap.SecretStore), clientUI)
+	if decErr != nil {
+		return nil, decErr
+	}
+	defer secrets.ClearMapValues(raw)
+
+	tmp := make(map[string]string, len(raw))
+	defer clear(tmp)
+	for k, v := range raw {
+		tmp[k] = string(v)
+	}
+	opts.ResolvedSecrets = tmp
+	return launcher.BuildStatusSnapshot(opts)
+}
+
 func whichCmd() *cobra.Command {
 	var sf selectionFlags
+	var verbose bool
 	cmd := &cobra.Command{
 		Use:          "which",
 		Short:        "Show which profile matches the current directory",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			resolve, _ := cmd.Flags().GetBool("resolve")
-
-			env, err := cmdEnv(cmd)
-			if err != nil {
-				return fmt.Errorf("loading config: %w", err)
-			}
-			cwd := env.CWD()
-			cfg := env.Config()
-
-			homeDir, _ := os.UserHomeDir()
-			preview, err := previewSelection(cmd, cfg, cwd, homeDir, &sf)
-			if err != nil {
-				return err
-			}
-			resolved, inputs, sel, notices := preview.RC, preview.Inputs, preview.Sel, preview.Notices
-
 			out := cmd.OutOrStdout()
 			format, ferr := output.FromCmd(cmd)
 			if ferr != nil {
 				return ferr
 			}
-			prefs := resolved.Preferences
 
-			// Credentials by binding and env var name; what became a
-			// gateway leaves the env listing.
-			credCtx, credPlan, credErr := launcher.PlanProfileCredentials(cfg, resolved, inputs, &sel)
-			resolved.Context = credCtx
-
-			// Build BannerData
-			agentName := resolved.Context.Agent
-			agentBinary := agentName
-			if agentDef, ok := cfg.Agents[agentName]; ok && agentDef.Binary != "" {
-				agentBinary = agentDef.Binary
-			} else if d, ok := harness.Lookup(agentName); ok && d.Binary != "" {
-				agentBinary = d.Binary
+			snap, err := buildStatusSnapshotForCmd(cmd, &sf, resolve)
+			if err != nil {
+				return err
 			}
-			agentPath := agentBinary
-			if !filepath.IsAbs(agentPath) {
-				if p, lookErr := exec.LookPath(agentBinary); lookErr == nil {
-					agentPath = p
-				} else {
-					agentPath = ""
+
+			return output.Emit(out, format, snap.ToBannerData(), func(w io.Writer) error {
+				theme := staticThemeForWriter(w)
+				width := terminalWidth(w)
+				if resolve || verbose {
+					return statusview.RenderStatic(w, snap, theme, width)
 				}
-			}
-
-			data := &ui.BannerData{
-				ContextName: resolved.Name,
-				MatchReason: resolved.MatchReason,
-				AgentName:   agentName,
-				AgentPath:   agentPath,
-				SecretName:  resolved.Context.Secret,
-			}
-
-			launcher.SetBannerCredentials(data, credPlan)
-			launcher.SetBannerSelection(data, sel)
-			launcher.EnrichBannerHarnessesAndGateways(data, cfg, resolved, agentName, homeDir, exec.LookPath, sel.Choices)
-			preview.Gate.SetBanner(data)
-			data.Warnings = append(data.Warnings, notices...)
-			if credErr != nil {
-				data.Warnings = append(data.Warnings, credErr.Error())
-			}
-
-			// Add context and agent icons
-			data.ContextIcon = resolved.Context.Icon
-			if agentDef, ok := cfg.Agents[agentName]; ok {
-				data.AgentIcon = launcher.ResolveAgentIcon(agentName, &agentDef)
-			} else {
-				data.AgentIcon = launcher.ResolveAgentIcon(agentName, nil)
-			}
-
-			// In resolve mode, populate detailed fields
-			var secretMap map[string]string
-			if resolve {
-				// Resolve secret keys
-				if resolved.Context.Secret != "" {
-					filePath := config.ResolveSecretPath(resolved.Context.Secret)
-					var decrypted map[string]string
-					decErr := runSecretActionWithCmd(cmd, "Unlocking Secrets", func(ui *plugin.ClientUI) error {
-						var lerr error
-						decrypted, lerr = secrets.LoadSecretsMapWithUI(filePath, ui)
-						return lerr
-					})
-					if decErr == nil {
-						secretMap = decrypted
-						data.SecretKeys = make([]string, 0, len(decrypted))
-						for k := range decrypted {
-							data.SecretKeys = append(data.SecretKeys, k)
-						}
-						sort.Strings(data.SecretKeys)
-					}
-				}
-			}
-
-			// Resolve capabilities & merge into sandbox policy (non-interactive preview)
-			projectRoot := aidectx.ProjectRoot(cwd)
-			// What launch would use without asking: saved variant
-			// choices apply, pending ones fall back to the default.
-			sbRes, _ := launcher.ResolveSandbox(cfg, resolved, launcher.SandboxInputs{
-				ProjectRoot: projectRoot, HomeDir: homeDir,
-				Getenv:   launcher.PreviewGetenv(resolved.Context.Env, homeDir),
-				Variants: sandbox.VariantSelectionOptions{Consent: consent.DefaultStore(), EnvLookup: launcher.PreviewGetenv(resolved.Context.Env, homeDir)},
-			})
-			resolvedSandbox, sbDisabled := sbRes.Config, sbRes.Disabled
-			resolvedCapSet, capOverrides, capProvenance := sbRes.Caps, sbRes.Overrides, sbRes.Provenance
-			contextCapSet := sbRes.ContextCaps
-			configWritableExtra, configReadableExtra, configDeniedExtra := sbRes.ConfigWritable, sbRes.ConfigReadable, sbRes.ConfigDenied
-
-			// Build unified env items
-			var resolvedValues map[string]string
-			if resolve && len(resolved.Context.Env) > 0 {
-				resolvedValues = make(map[string]string, len(resolved.Context.Env))
-				for k, v := range resolved.Context.Env {
-					_, secretKey := display.ClassifyEnvSource(v)
-					resolvedValues[k] = display.ResolveEnvDisplay(v, "", secretKey, secretMap)
-				}
-			}
-			var neverAllowEnv []string
-			var resolvedCaps []capability.ResolvedCapability
-			if resolvedCapSet != nil {
-				neverAllowEnv = resolvedCapSet.NeverAllowEnv
-				resolvedCaps = resolvedCapSet.Capabilities
-			}
-			data.EnvItems = launcher.BuildEnvItems(resolved.Context.Env, resolvedCaps, neverAllowEnv, resolvedValues)
-
-			// Populate capability display data
-			if resolvedCapSet != nil && len(resolvedCapSet.Capabilities) > 0 {
-				for _, rc := range resolvedCapSet.Capabilities {
-					source := "--with"
-					if contextCapSet[rc.Name] {
-						source = "context config"
-					}
-					prov := capProvenance[rc.Name]
-					data.Capabilities = append(data.Capabilities, ui.CapabilityDisplay{
-						Name:            rc.Name,
-						ReadablePaths:   rc.Readable,
-						WritablePaths:   rc.Writable,
-						EnvVars:         rc.EnvAllow,
-						Source:          source,
-						Variants:        prov.Variants,
-						ProvenanceTag:   ui.ProvenanceTag(prov.Reason),
-						FreshGrant:      prov.Reason == "consent:granted",
-						EvidenceSummary: prov.EvidenceSummary,
-					})
-				}
-				data.NeverAllow = cfg.NeverAllow
-				data.CompWarnings = capability.CompositionWarnings(resolvedCapSet.Capabilities)
-			}
-
-			// Project detection: show suggested capabilities not yet enabled
-			if suggestions := capability.DetectProject(os.DirFS(projectRoot)); len(suggestions) > 0 {
-				enabled := make(map[string]bool, len(data.Capabilities))
-				for _, c := range data.Capabilities {
-					enabled[c.Name] = true
-				}
-				registry := capability.MergedRegistry(nil)
-				for _, name := range suggestions {
-					if enabled[name] {
-						continue
-					}
-					if capDef, ok := registry[name]; ok {
-						data.SuggestedCaps = append(data.SuggestedCaps, ui.CapabilityDisplay{
-							Name:          name,
-							ReadablePaths: capDef.Readable,
-							WritablePaths: capDef.Writable,
-							Suggested:     true,
-							Source:        "detected",
-							DetectionHint: capability.WhyDetected(os.DirFS(projectRoot), name),
-						})
-					}
-				}
-			}
-
-			// Build sandbox info
-			if sbDisabled {
-				data.Sandbox = &ui.SandboxInfo{Disabled: true}
-			} else {
-				tempDir := os.TempDir()
-				policy, pathWarnings, policyErr := sandbox.PolicyFromConfig(resolvedSandbox, sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: aidectx.MainWorktree(cwd), RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: tempDir, Env: previewPolicyEnv(resolved.Context.Env, homeDir)})
-				if policyErr == nil && policy != nil {
-					tier := sandbox.PlatformIsolationTier(*policy)
-					data.IsolationTier = &tier
-					guardResults := sandbox.EvaluateGuards(policy)
-					availableNames := sandbox.AvailableGuardNames(policy.Guards)
-					si := &ui.SandboxInfo{
-						Network: display.NetworkDisplayName(string(policy.Network)),
-					}
-					if len(policy.AllowPorts) > 0 {
-						portStrs := make([]string, len(policy.AllowPorts))
-						for i, p := range policy.AllowPorts {
-							portStrs[i] = strconv.Itoa(p)
-						}
-						si.Ports = strings.Join(portStrs, ", ")
-					}
-					for _, g := range guardResults {
-						si.Hints = append(si.Hints, g.Hints...)
-						if len(g.Rules) > 0 {
-							display := ui.GuardDisplay{
-								Name:      g.Name,
-								Protected: g.Protected,
-								Allowed:   g.Allowed,
-								Readable:  g.Readable,
-							}
-							for _, o := range g.Overrides {
-								display.Overrides = append(display.Overrides, ui.GuardOverride{
-									EnvVar:      o.EnvVar,
-									Value:       o.Value,
-									DefaultPath: o.DefaultPath,
-								})
-							}
-							si.Active = append(si.Active, display)
-						} else if len(g.Skipped) > 0 {
-							si.Skipped = append(si.Skipped, ui.GuardDisplay{
-								Name:   g.Name,
-								Reason: strings.Join(g.Skipped, "; "),
-							})
-						}
-					}
-					si.Available = availableNames
-					data.Sandbox = si
-					data.Warnings = append(data.Warnings, pathWarnings...)
-				}
-			}
-
-			// Populate extra paths that are from config (not capabilities)
-			data.ExtraWritable = slices.DeleteFunc(configWritableExtra, func(s string) bool {
-				return slices.Contains(capOverrides.WritableExtra, s)
-			})
-			data.ExtraReadable = slices.DeleteFunc(configReadableExtra, func(s string) bool {
-				return slices.Contains(capOverrides.ReadableExtra, s)
-			})
-			data.ExtraDenied = slices.DeleteFunc(configDeniedExtra, func(s string) bool {
-				return slices.Contains(capOverrides.DeniedExtra, s)
-			})
-
-			// Provisioning drift hint: compare config hash against
-			// last-sync state. Errors here are best-effort — never
-			// fail launch over a drift check.
-			if homeDir != "" {
-				cfgPath := config.FilePath()
-				statePath := provision.DefaultStatePath(homeDir)
-				// Resolve agentDir for hook template expansion in DriftStatus.
-				driftAgentDir := ""
-				if prov, ok := provision.ProvisionerFor(resolved.Context.Agent); ok {
-					pCtx := provision.Context{HomeDir: homeDir, Env: resolved.Context.Env}
-					driftAgentDir = provision.ResolveAgentDir(prov, pCtx)
-				}
-				if d, err := provision.DriftStatus(cfg, cfgPath, statePath, resolved.Name, driftAgentDir, homeDir); err == nil {
-					if msg := provision.DriftMessage(d, resolved.Name); msg != "" {
-						data.Warnings = append(data.Warnings, msg)
-					}
-				}
-			}
-
-			// aide which always renders regardless of show_info
-			style := effectiveBannerStyle(prefs.InfoStyle, isInteractiveTerminal(os.Stdout), os.Getenv("AIDE_INFO_STYLE"))
-			return output.Emit(out, format, data, func(w io.Writer) error {
-				if err := ui.RenderBanner(w, style, data); err != nil {
-					return fmt.Errorf("rendering banner: %w", err)
-				}
-				for _, l := range ui.GatewaySummary(resolved.Name, data.GatewayChoices) {
-					fmt.Fprintln(w, l)
-				}
-				return nil
+				return statusview.RenderCompact(w, snap, theme, width)
 			})
 		},
 	}
 	sf.register(cmd, agentFlagUsage)
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show detailed status breakdown")
 	return cmd
 }
 
@@ -749,25 +661,146 @@ type statusResult struct {
 
 func statusCmd() *cobra.Command {
 	var sf selectionFlags
+	var noUI bool
+	var forceUI bool
+	var compact bool
 	cmd := &cobra.Command{
 		Use:          "status",
 		Short:        "Show detailed view of current profile and capabilities",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			resolve, _ := cmd.Flags().GetBool("resolve")
 			out := cmd.OutOrStdout()
-			env, err := cmdEnv(cmd)
-			if err != nil {
-				return fmt.Errorf("loading config: %w", err)
+			format, ferr := output.FromCmd(cmd)
+			if ferr != nil {
+				return ferr
 			}
-			cwd := env.CWD()
-			cfg := env.Config()
-
-			homeDir, _ := os.UserHomeDir()
-			preview, err := previewSelection(cmd, cfg, cwd, homeDir, &sf)
+			if forceUI && compact {
+				return fmt.Errorf("--ui cannot be combined with --compact")
+			}
+			interactive, err := shouldRunInteractiveTUI(cmd, forceUI, noUI || compact, format)
 			if err != nil {
 				return err
 			}
-			resolved, inputs, sel, notices := preview.RC, preview.Inputs, preview.Sel, preview.Notices
+
+			if format == output.JSON {
+				result, err := buildStatusResult(cmd, &sf)
+				if err != nil {
+					return err
+				}
+				return output.Emit(out, format, result, nil)
+			}
+
+			snap, err := buildStatusSnapshotForCmd(cmd, &sf, resolve)
+			if err != nil {
+				return err
+			}
+
+			if interactive {
+				return runStatusTUI(cmd, &sf, snap, resolve)
+			}
+
+			theme := staticThemeForWriter(out)
+			width := terminalWidth(out)
+			if compact {
+				return statusview.RenderCompact(out, snap, theme, width)
+			}
+			return statusview.RenderStatic(out, snap, theme, width)
+		},
+	}
+	sf.register(cmd, agentFlagUsage)
+	cmd.Flags().BoolVar(&noUI, "no-ui", false, "Print static status without launching interactive TUI")
+	cmd.Flags().BoolVarP(&forceUI, "ui", "i", false, "Force interactive status TUI (requires TTY)")
+	cmd.Flags().BoolVar(&compact, "compact", false, "Render compact single-card summary in static output")
+	return cmd
+}
+
+func defaultRunStatusTUI(cmd *cobra.Command, sf *selectionFlags, snap *status.Snapshot, _ bool) error {
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		var (
+			pendingAction  int // 0=quit, 1=section, 2=doctor
+			pendingSection statusview.TargetSection
+		)
+		cfg := statusview.RunConfig{
+			Input:  cmd.InOrStdin(),
+			Output: cmd.OutOrStdout(),
+			Config: statusview.Config{
+				Mode:     statusview.ModeStandalone,
+				Theme:    tui.DefaultTheme(),
+				Snapshot: snap,
+				OnOpenSection: func(sec statusview.TargetSection) tea.Cmd {
+					pendingAction = 1
+					pendingSection = sec
+					return tea.Quit
+				},
+				OnOpenDoctor: func() tea.Cmd {
+					pendingAction = 2
+					return tea.Quit
+				},
+				OnResolveSecrets: func(_ context.Context, clientUI *plugin.ClientUI) (*status.Snapshot, error) {
+					return buildStatusSnapshotWithUI(cmd, sf, clientUI)
+				},
+			},
+		}
+		if err := statusview.Run(ctx, cfg); err != nil {
+			return err
+		}
+		switch pendingAction {
+		case 1:
+			route := dashboardRouteForSection(pendingSection)
+			if err := runStandaloneDashboard(cmd, route, false, false, snap.Profile); err != nil {
+				return err
+			}
+		case 2:
+			rep := runDoctor(cmd, sf)
+			if _, err := runDoctorTUI(cmd, sf, rep); err != nil {
+				return err
+			}
+		default:
+			return nil
+		}
+		refreshed, err := buildStatusSnapshotForCmd(cmd, sf, false)
+		if err == nil && refreshed != nil {
+			snap = refreshed
+		}
+	}
+}
+
+func dashboardRouteForSection(sec statusview.TargetSection) dashboard.Route {
+	switch sec {
+	case statusview.SectionGeneral:
+		return dashboard.RouteProfileGeneral
+	case statusview.SectionProviders:
+		return dashboard.RouteProfileProviders
+	case statusview.SectionAccess:
+		return dashboard.RouteProfileAccess
+	case statusview.SectionTools:
+		return dashboard.RouteProfileTools
+	case statusview.SectionHealth:
+		return dashboard.RouteSystemHealth
+	default:
+		return dashboard.RouteProfileOverview
+	}
+}
+
+func buildStatusResult(cmd *cobra.Command, sf *selectionFlags) (statusResult, error) {
+	env, err := cmdEnv(cmd)
+	if err != nil {
+		return statusResult{}, fmt.Errorf("loading config: %w", err)
+	}
+	cwd := env.CWD()
+	cfg := env.Config()
+
+	homeDir, _ := os.UserHomeDir()
+	preview, err := previewSelection(cmd, cfg, cwd, homeDir, sf)
+	if err != nil {
+		return statusResult{}, err
+	}
+	resolved, inputs, sel, notices := preview.RC, preview.Inputs, preview.Sel, preview.Notices
 
 			var credData ui.BannerData
 			credCtx, credPlan, credErr := launcher.PlanProfileCredentials(cfg, resolved, inputs, &sel)
@@ -891,166 +924,33 @@ func statusCmd() *cobra.Command {
 				sandboxTierLine = formatIsolationTierStatus(sandbox.PlatformIsolationTier(*pol))
 			}
 
-			result := statusResult{
-				Context:             resolved.Name,
-				Agent:               agentName,
-				AgentPath:           agentPath,
-				Matched:             resolved.MatchReason,
-				Secret:              secretName,
-				SecretKeyCount:      secretKeyCount,
-				Capabilities:        capEntries,
-				NeverAllow:          neverAllow,
-				CredentialWarnings:  credWarnings,
-				CompositionWarnings: compWarnings,
-				Network:             networkMode,
-				SandboxTier:         sandboxTierLine,
-				SandboxGuardCount:   guardCount,
-				AutoApprove:         autoApprove,
-				Credentials:         credData.Credentials,
-				GatewayChoices:      credData.GatewayChoices,
-				AuthMode:            credData.AuthMode,
-				CredentialError:     credError,
-				ProfileSource:       credData.ProfileSource,
-				HarnessSource:       credData.HarnessSource,
-				CredentialSource:    credData.CredentialSource,
-				CredentialSelection: credData.CredentialSelection,
-				Notices:             notices,
-				ProjectTrust:        preview.Gate.Files,
-				InheritedGrants:     preview.Gate.InheritedGrants,
-			}
-
-			format, ferr := output.FromCmd(cmd)
-			if ferr != nil {
-				return ferr
-			}
-			return output.Emit(out, format, result, func(w io.Writer) error {
-				line := strings.Repeat("\u2500", 40)
-				fmt.Fprintln(w, line)
-
-				fmt.Fprintf(w, "Profile:      %s\n", result.Context)
-				fmt.Fprintf(w, "Agent:        %s \u2192 %s\n", result.Agent, result.AgentPath)
-				fmt.Fprintf(w, "Matched:      %s\n", result.Matched)
-				if line := statusSelectionLine(result); line != "" {
-					fmt.Fprintf(w, "Selected by:  %s\n", line)
-				}
-				for _, n := range result.Notices {
-					fmt.Fprintf(w, "Note:         %s\n", n)
-				}
-
-				if result.Secret != "" {
-					if result.SecretKeyCount > 0 {
-						fmt.Fprintf(w, "Secret:       %s (%d keys)\n", result.Secret, result.SecretKeyCount)
-					} else {
-						fmt.Fprintf(w, "Secret:       %s\n", result.Secret)
-					}
-				}
-
-				if line := statusCredentialLine(result); line != "" {
-					fmt.Fprintf(w, "Keys:         %s\n", line)
-				}
-				for _, l := range ui.GatewaySummary(result.Context, result.GatewayChoices) {
-					fmt.Fprintln(w, l)
-				}
-
-				if len(result.Capabilities) > 0 {
-					fmt.Fprintln(w)
-					fmt.Fprintln(w, "Capabilities:")
-					for _, cap := range result.Capabilities {
-						label := cap.Name
-						if len(cap.Extends) > 0 {
-							label += " (extends " + strings.Join(cap.Extends, ", ") + ")"
-						}
-						fmt.Fprintf(w, "  %s\n", label)
-						if len(cap.Readable) > 0 {
-							fmt.Fprintf(w, "    readable:  %s\n", strings.Join(cap.Readable, ", "))
-						}
-						if len(cap.Writable) > 0 {
-							fmt.Fprintf(w, "    writable:  %s\n", strings.Join(cap.Writable, ", "))
-						}
-						if len(cap.Deny) > 0 {
-							fmt.Fprintf(w, "    deny:      %s\n", strings.Join(cap.Deny, ", "))
-						}
-						if len(cap.EnvAllow) > 0 {
-							fmt.Fprintf(w, "    env:       %s\n", strings.Join(cap.EnvAllow, ", "))
-						}
-						fmt.Fprintf(w, "    source:    profile config\n")
-						fmt.Fprintln(w)
-					}
-				}
-
-				if len(result.NeverAllow) > 0 {
-					fmt.Fprintln(w, "Never-allow:")
-					for _, path := range result.NeverAllow {
-						fmt.Fprintf(w, "  %s\n", path)
-					}
-				}
-
-				if len(result.CredentialWarnings) > 0 {
-					fmt.Fprintln(w)
-					fmt.Fprintln(w, "Credentials exposed:")
-					for _, warn := range result.CredentialWarnings {
-						fmt.Fprintf(w, "  \u26a0 %s\n", warn)
-					}
-				}
-				if len(result.CompositionWarnings) > 0 {
-					fmt.Fprintln(w)
-					for _, warn := range result.CompositionWarnings {
-						fmt.Fprintf(w, "\u26a0 %s\n", warn)
-					}
-				}
-
-				writeStatusProjectTrust(w, result)
-
-				fmt.Fprintln(w)
-				fmt.Fprintf(w, "Network: %s\n", result.Network)
-				fmt.Fprintf(w, "Sandbox: %s (%d guards)\n", result.SandboxTier, result.SandboxGuardCount)
-				if result.AutoApprove {
-					fmt.Fprintln(w, "Auto-approve: yes")
-				} else {
-					fmt.Fprintln(w, "Auto-approve: no")
-				}
-				fmt.Fprintln(w, line)
-				return nil
-			})
-		},
-	}
-	sf.register(cmd, agentFlagUsage)
-	return cmd
-}
-
-// writeStatusProjectTrust prints each untrusted or denied .aide.yaml
-// and the grants inherited from a main checkout, labeled by file.
-func writeStatusProjectTrust(w io.Writer, r statusResult) {
-	for _, f := range r.ProjectTrust {
-		origin := ""
-		if f.Source == config.LayerInherited {
-			origin = " (inherited from main checkout)"
-		}
-		fmt.Fprintf(w, "\nProject file: %s %s%s, not applied\n", f.Path, f.Status, origin)
-	}
-	if len(r.InheritedGrants) > 0 {
-		fmt.Fprintln(w)
-		fmt.Fprintln(w, "Inherited from main checkout:")
-		for _, g := range r.InheritedGrants {
-			fmt.Fprintf(w, "  %-12s %s  \u2190 %s\n", g.Kind, g.Value, g.Source)
-		}
-	}
-}
-
-// statusSelectionLine says where the profile, harness and credential
-// selection came from.
-func statusSelectionLine(r statusResult) string {
-	var parts []string
-	for _, p := range []struct{ what, source string }{
-		{"profile", r.ProfileSource},
-		{"agent", r.HarnessSource},
-		{"credentials", r.CredentialSource},
-	} {
-		if p.source != "" {
-			parts = append(parts, p.what+" from "+p.source)
-		}
-	}
-	return strings.Join(parts, ", ")
+	return statusResult{
+		Context:             resolved.Name,
+		Agent:               agentName,
+		AgentPath:           agentPath,
+		Matched:             resolved.MatchReason,
+		Secret:              secretName,
+		SecretKeyCount:      secretKeyCount,
+		Capabilities:        capEntries,
+		NeverAllow:          neverAllow,
+		CredentialWarnings:  credWarnings,
+		CompositionWarnings: compWarnings,
+		Network:             networkMode,
+		SandboxTier:         sandboxTierLine,
+		SandboxGuardCount:   guardCount,
+		AutoApprove:         autoApprove,
+		Credentials:         credData.Credentials,
+		GatewayChoices:      credData.GatewayChoices,
+		AuthMode:            credData.AuthMode,
+		CredentialError:     credError,
+		ProfileSource:       credData.ProfileSource,
+		HarnessSource:       credData.HarnessSource,
+		CredentialSource:    credData.CredentialSource,
+		CredentialSelection: credData.CredentialSelection,
+		Notices:             notices,
+		ProjectTrust:        preview.Gate.Files,
+		InheritedGrants:     preview.Gate.InheritedGrants,
+	}, nil
 }
 
 func formatIsolationTierStatus(tier sandbox.IsolationTier) string {
@@ -1071,13 +971,4 @@ func formatIsolationTierStatus(tier sandbox.IsolationTier) string {
 	default:
 		return tier.Tier
 	}
-}
-
-// statusCredentialLine renders the credential bindings for aide status,
-// by name and env var name only.
-func statusCredentialLine(r statusResult) string {
-	if r.CredentialError != "" {
-		return "error: " + r.CredentialError
-	}
-	return ui.CredentialSummary(r.Credentials, r.AuthMode)
 }

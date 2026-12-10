@@ -396,6 +396,269 @@ func TestSPAHealthDoctorJumpsFixesAndRefusal(t *testing.T) {
 	}
 }
 
+func TestSPAHealthDoctor_DirtyGuardFKeysSyncSAndReload(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+
+	var (
+		mu        sync.Mutex
+		ranFixes  []string
+		forceSync []bool
+		syncCalls int
+	)
+	deps := testStubDeps()
+	deps.LoadProvisionPlan = nil
+	deps.LoadProvisionPlanWithUI = func(_ context.Context, _, _, _, profile string, forceSecrets bool, _ *plugin.ClientUI) (dashboard.ProvisionSnapshot, error) {
+		mu.Lock()
+		syncCalls++
+		forceSync = append(forceSync, forceSecrets)
+		mu.Unlock()
+		return dashboard.ProvisionSnapshot{ProfileName: profile, AgentName: "claude"}, nil
+	}
+	deps.LoadDoctor = func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
+		return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, []doctor.Finding{
+			{
+				ID:       "sandbox.redundant-allow",
+				Profile:  "default",
+				Severity: doctor.SeverityWarning,
+				Subject:  "~/sub",
+				Message:  "Redundant rule ~/sub",
+				Fix:      doctor.Fix{Argv: []string{"aide", "fix-safe"}},
+			},
+			{
+				ID:           "capability.suggested",
+				Profile:      "default",
+				Severity:     doctor.SeverityTip,
+				Subject:      "docker",
+				Message:      "Docker suggestion",
+				WidensAccess: true,
+				Fix:          doctor.Fix{Argv: []string{"aide", "fix-widen"}},
+			},
+		}), nil
+	}
+	deps.RunDoctorFix = func(_ context.Context, argv []string) (string, int, error) {
+		mu.Lock()
+		ranFixes = append(ranFixes, strings.Join(argv, " "))
+		mu.Unlock()
+		// Simulate disk config mutation performed by the fix command.
+		profPath := filepath.Join(configDir, "profiles", "work.yaml")
+		if err := os.WriteFile(profPath, []byte("agent: codex\n"), 0o600); err != nil {
+			return err.Error(), 1, err
+		}
+		return "ok", 0, nil
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: dashboard.RouteSystemHealth,
+		Deps:         deps,
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+
+	// Visit Sync tab once so syncLoaded=true for 'default', then return to Doctor tab.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["})
+	mu.Lock()
+	syncBeforeFix := syncCalls
+	mu.Unlock()
+
+	// 1. Safe fix-all ('F') skips WidensAccess, runs fix-safe, reloads dashboardState, and invalidates syncLoaded!
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'F', Text: "F"})
+	confPlain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(confPlain, "aide fix-safe") || strings.Contains(confPlain, "aide fix-widen") {
+		t.Fatalf("'F' should queue only non-widening safe fixes:\n%s", confPlain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'y', Text: "y"})
+	mu.Lock()
+	gotRuns := append([]string(nil), ranFixes...)
+	mu.Unlock()
+	if len(gotRuns) != 1 || gotRuns[0] != "aide fix-safe" {
+		t.Fatalf("ranFixes = %v, want [aide fix-safe]", gotRuns)
+	}
+
+	// Switching to Sync tab on the same 'default' profile must reload because doctorFixDoneMsg cleared syncLoaded.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	mu.Lock()
+	syncAfterSwitch := syncCalls
+	mu.Unlock()
+	if syncAfterSwitch <= syncBeforeFix {
+		t.Fatalf("expected HealthTabSync reload after doctorFixDoneMsg (before=%d after=%d)", syncBeforeFix, syncAfterSwitch)
+	}
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "(S)") {
+		t.Fatalf("expected Sync tab shortcut (S):\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'S', Text: "S"})
+	mu.Lock()
+	gotForce := append([]bool(nil), forceSync...)
+	mu.Unlock()
+	if len(gotForce) == 0 || !gotForce[len(gotForce)-1] {
+		t.Fatalf("expected 'S' on Sync tab to toggle forceSecrets=true, got %v", gotForce)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["}) // back to Doctor
+
+	// Verify dashboardState reloaded work.yaml -> codex by switching to work profile and checking Overview.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'p', Text: "p"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // default -> work
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	for range 7 {
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"}) // back to Overview
+	}
+	if ovr := stripDashboardANSI(cur.View().Content); !strings.Contains(ovr, "codex") {
+		t.Fatalf("expected dashboardState reload after doctor fix to show updated agent codex:\n%s", ovr)
+	}
+
+	// Switch back to default and Health & Sync.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'p', Text: "p"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"}) // work -> default
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ':', Text: ":"})
+	cur = typeAndPump(t, cur, "health")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+
+	// 2. Stage a preference edit -> dirty stage blocks 'f' and 'F' on HealthTabDoctor!
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Sync
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Prefs
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = typeAndPump(t, cur, "ctrl+g")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["}) // Sync
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["}) // Doctor
+
+	for _, key := range []tea.KeyPressMsg{{Code: 'f', Text: "f"}, {Code: 'F', Text: "F"}} {
+		cur = pressKey(t, cur, key)
+		plain := stripDashboardANSI(cur.View().Content)
+		if !strings.Contains(plain, "save (w) or discard") {
+			t.Fatalf("expected dirty stage to block %q with save/discard prompt:\n%s", key.String(), plain)
+		}
+	}
+}
+
+func TestSPAHealthDoctor_BatchConfirmPromptPinnedAtShortHeights(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+
+	var findings []doctor.Finding
+	for i := range 20 {
+		findings = append(findings, doctor.Finding{
+			ID:       "sandbox.redundant-allow",
+			Profile:  "default",
+			Severity: doctor.SeverityWarning,
+			Subject:  filepath.Join("~/pkg", string(rune('a'+i))),
+			Message:  "Redundant allow #" + string(rune('A'+i)),
+			Fix:      doctor.Fix{Argv: []string{"aide", "sandbox", "allow", "--rm", "pkg-" + string(rune('a'+i))}},
+		})
+	}
+	findings = append(findings, doctor.Finding{
+		ID:           "capability.suggested",
+		Profile:      "default",
+		Severity:     doctor.SeverityTip,
+		Subject:      "docker",
+		Message:      "Docker suggestion",
+		WidensAccess: true,
+		Fix:          doctor.Fix{Argv: []string{"aide", "cap", "enable", "docker"}},
+	})
+
+	deps := testStubDeps()
+	deps.LoadDoctor = func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
+		return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, findings), nil
+	}
+
+	for _, sz := range [][2]int{{80, 24}, {40, 12}} {
+		var cur tea.Model = dashboard.NewModel(dashboard.Config{
+			ConfigDir:    configDir,
+			CWD:          home,
+			HomeDir:      home,
+			Cols:         sz[0],
+			Rows:         sz[1],
+			InitialRoute: dashboard.RouteSystemHealth,
+			Deps:         deps,
+		})
+		cur = runModelCmd(t, cur, cur.Init())
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'F', Text: "F"})
+
+		plain := stripDashboardANSI(cur.View().Content)
+		lines := strings.Split(plain, "\n")
+		if len(lines) > sz[1] {
+			t.Fatalf("%dx%d confirm exceeded height %d (%d lines):\n%s", sz[0], sz[1], sz[1], len(lines), plain)
+		}
+		if !strings.Contains(plain, "Apply all safe fixes? [y/n]") {
+			t.Fatalf("%dx%d batch confirm clipped [y/n] prompt:\n%s", sz[0], sz[1], plain)
+		}
+	}
+}
+
+func TestSPAOverview_UnrelatedAgentNotOnPathDoesNotSuppressAgentError(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	cfgYAML := "default_profile: default\nagents:\n  claude:\n    binary: claude\n  ghost:\n    binary: aide-nonexistent-ghost\n"
+	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Profile 'default' references unknown agent 'bogus-agent', while unrelated 'ghost' is missing on PATH.
+	if err := os.WriteFile(filepath.Join(configDir, "profiles", "default.yaml"), []byte("agent: bogus-agent\nmatch:\n  - path: ~/proj\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := testStubDeps()
+	deps.LoadDoctor = func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
+		return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "bogus-agent"}, []doctor.Finding{
+			{
+				ID:       "config.agent-not-on-path",
+				Profile:  "",
+				Subject:  "ghost",
+				Severity: doctor.SeverityWarning,
+				Message:  `agent "ghost" binary "aide-nonexistent-ghost" not found on PATH`,
+			},
+		}), nil
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: dashboard.RouteSystemHealth,
+		Deps:         deps,
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	// Switch to Overview via sidebar so Health report is loaded and Overview computes profile health.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	for range 7 {
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"})
+	}
+	plain := stripDashboardANSI(cur.View().Content)
+	if strings.Contains(plain, "Everything looks good") {
+		t.Fatalf("unrelated ghost agent-not-on-path suppressed default profile's unknown agent error:\n%s", plain)
+	}
+	if strings.Contains(plain, "aide-nonexistent-ghost") {
+		t.Fatalf("unrelated ghost agent-not-on-path attached to default profile Overview:\n%s", plain)
+	}
+	if !strings.Contains(plain, "bogus-agent") {
+		t.Fatalf("expected Overview health alert for bogus-agent:\n%s", plain)
+	}
+}
+
 func TestSPASyncScopedToProfileWithYubiKeyAndApply(t *testing.T) {
 	t.Parallel()
 

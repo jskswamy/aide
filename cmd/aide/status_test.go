@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"github.com/jskswamy/aide/internal/testutil"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/provision"
+	"github.com/jskswamy/aide/internal/status"
+	"github.com/jskswamy/aide/internal/testutil"
+	"github.com/spf13/cobra"
 )
 
 func TestStatusCmd_JSONFormat(t *testing.T) {
@@ -137,4 +141,167 @@ func TestStatusCmd_ShowsSkillshareReadPaths(t *testing.T) {
 		}
 	}
 	t.Errorf("status capabilities %v lack skillshare", got.Capabilities)
+}
+
+func TestShouldRunInteractiveTUI(t *testing.T) {
+	t.Setenv("AIDE_SANDBOX", "")
+	t.Setenv("CI", "")
+	t.Setenv("TERM", "xterm-256color")
+
+	newCmd := func() *cobra.Command {
+		c := &cobra.Command{Use: "aide status"}
+		c.SetIn(strings.NewReader(""))
+		c.SetOut(&bytes.Buffer{})
+		return c
+	}
+
+	// Non-TTY buffers return false without error.
+	if run, err := shouldRunInteractiveTUI(newCmd(), false, false, output.Human); err != nil || run {
+		t.Fatalf("non-TTY = (%v, %v), want (false, nil)", run, err)
+	}
+	// --ui on non-TTY errors.
+	if _, err := shouldRunInteractiveTUI(newCmd(), true, false, output.Human); err == nil || !strings.Contains(err.Error(), "requires an interactive terminal (TTY)") {
+		t.Fatalf("--ui non-TTY err = %v, want TTY error", err)
+	}
+	// --ui + --no-ui errors.
+	if _, err := shouldRunInteractiveTUI(newCmd(), true, true, output.Human); err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("--ui --no-ui err = %v, want mutually exclusive", err)
+	}
+	// --ui + --format json errors.
+	if _, err := shouldRunInteractiveTUI(newCmd(), true, false, output.JSON); err == nil || !strings.Contains(err.Error(), "cannot be combined with --format json") {
+		t.Fatalf("--ui --format json err = %v, want format conflict", err)
+	}
+	// --format json without --ui returns false, nil.
+	if run, err := shouldRunInteractiveTUI(newCmd(), false, false, output.JSON); err != nil || run {
+		t.Fatalf("--format json = (%v, %v), want (false, nil)", run, err)
+	}
+
+	// Simulate real TTY reader and writer.
+	origR, origW := isReaderFileTTY, isWriterFileTTY
+	t.Cleanup(func() {
+		isReaderFileTTY = origR
+		isWriterFileTTY = origW
+	})
+	isReaderFileTTY = func(io.Reader) bool { return true }
+	isWriterFileTTY = func(io.Writer) bool { return true }
+
+	if run, err := shouldRunInteractiveTUI(newCmd(), false, false, output.Human); err != nil || !run {
+		t.Fatalf("clean TTY = (%v, %v), want (true, nil)", run, err)
+	}
+	if run, err := shouldRunInteractiveTUI(newCmd(), false, true, output.Human); err != nil || run {
+		t.Fatalf("--no-ui TTY = (%v, %v), want (false, nil)", run, err)
+	}
+
+	for _, envCase := range []struct {
+		k, v string
+	}{
+		{"AIDE_SANDBOX", "on"},
+		{"CI", "true"},
+		{"TERM", "dumb"},
+	} {
+		t.Run(envCase.k+"="+envCase.v, func(t *testing.T) {
+			t.Setenv(envCase.k, envCase.v)
+			if run, err := shouldRunInteractiveTUI(newCmd(), false, false, output.Human); err != nil || run {
+				t.Fatalf("%s=%s = (%v, %v), want (false, nil)", envCase.k, envCase.v, run, err)
+			}
+			// Explicit --ui overrides environment suppressors when TTY is available.
+			if run, err := shouldRunInteractiveTUI(newCmd(), true, false, output.Human); err != nil || !run {
+				t.Fatalf("%s=%s with --ui = (%v, %v), want (true, nil)", envCase.k, envCase.v, run, err)
+			}
+		})
+	}
+}
+
+func TestStatusCmd_NoUIAndCompactNoColor(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	selectionEnv(t, "agents:\n  claude: {binary: claude}\nprofiles:\n  work: {agent: claude}\ndefault_profile: work\n")
+
+	for _, args := range [][]string{{"--no-ui"}, {"--no-ui", "--compact"}} {
+		cmd := statusCmd()
+		output.RegisterFlag(cmd)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("status %v: %v\n%s", args, err, out.String())
+		}
+		text := out.String()
+		if strings.Contains(text, "\x1b[") {
+			t.Fatalf("status %v with NO_COLOR=1 emitted ANSI escape:\n%q", args, text)
+		}
+		if !strings.Contains(text, "work") {
+			t.Fatalf("status %v missing profile name:\n%s", args, text)
+		}
+	}
+}
+
+func TestStatusCmd_MockedTUIRunner(t *testing.T) {
+	t.Setenv("AIDE_SANDBOX", "")
+	t.Setenv("CI", "")
+	t.Setenv("TERM", "xterm-256color")
+	selectionEnv(t, "agents:\n  claude: {binary: claude}\nprofiles:\n  work: {agent: claude}\ndefault_profile: work\n")
+
+	origR, origW, origRun := isReaderFileTTY, isWriterFileTTY, runStatusTUI
+	t.Cleanup(func() {
+		isReaderFileTTY = origR
+		isWriterFileTTY = origW
+		runStatusTUI = origRun
+	})
+	isReaderFileTTY = func(io.Reader) bool { return true }
+	isWriterFileTTY = func(io.Writer) bool { return true }
+
+	var called bool
+	var gotProfile string
+	runStatusTUI = func(_ *cobra.Command, _ *selectionFlags, snap *status.Snapshot, _ bool) error {
+		called = true
+		gotProfile = snap.Profile
+		return nil
+	}
+
+	cmd := statusCmd()
+	output.RegisterFlag(cmd)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("status TTY: %v", err)
+	}
+	if !called || gotProfile != "work" {
+		t.Fatalf("runStatusTUI called=%v profile=%q, want true, work", called, gotProfile)
+	}
+
+	// --compact on an interactive TTY must suppress TUI launch and render compact static output.
+	t.Setenv("NO_COLOR", "1")
+	called = false
+	runStatusTUI = func(_ *cobra.Command, _ *selectionFlags, _ *status.Snapshot, _ bool) error {
+		called = true
+		return errors.New("runStatusTUI should not be called with --compact")
+	}
+	cCmd := statusCmd()
+	output.RegisterFlag(cCmd)
+	var compactOut bytes.Buffer
+	cCmd.SetOut(&compactOut)
+	cCmd.SetErr(&compactOut)
+	cCmd.SetArgs([]string{"--compact"})
+	if err := cCmd.Execute(); err != nil {
+		t.Fatalf("status --compact on TTY: %v\n%s", err, compactOut.String())
+	}
+	if called {
+		t.Fatal("status --compact on TTY invoked runStatusTUI, want compact static output")
+	}
+	if !strings.Contains(compactOut.String(), "aide · work") {
+		t.Fatalf("status --compact missing compact header:\n%s", compactOut.String())
+	}
+
+	// --ui --compact must return a clear flag conflict error.
+	uCmd := statusCmd()
+	output.RegisterFlag(uCmd)
+	uCmd.SetOut(&bytes.Buffer{})
+	uCmd.SetErr(&bytes.Buffer{})
+	uCmd.SetArgs([]string{"--ui", "--compact"})
+	if err := uCmd.Execute(); err == nil || !strings.Contains(err.Error(), "--ui cannot be combined with --compact") {
+		t.Fatalf("status --ui --compact err = %v, want conflict error", err)
+	}
 }

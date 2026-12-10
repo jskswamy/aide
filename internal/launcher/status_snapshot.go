@@ -644,6 +644,12 @@ func discoverLiveSessions(stateDir string, live *session.State) []status.LiveSes
 	return out
 }
 
+// ScanRecentDiagnose returns the most recent post-mortem summary from cacheDir
+// within the last 24 hours, or nil if none exists.
+func ScanRecentDiagnose(cacheDir string, now time.Time) *status.DiagnoseSummary {
+	return scanRecentDiagnose(cacheDir, now)
+}
+
 func scanRecentDiagnose(cacheDir string, now time.Time) *status.DiagnoseSummary {
 	if cacheDir == "" {
 		return nil

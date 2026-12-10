@@ -514,13 +514,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setup, cmd = m.setup.applyOnboarding()
 		return m, cmd
 
-	case provisionLoadedMsg, provisionAppliedMsg, doctorLoadedMsg, doctorFixDoneMsg:
+	case provisionLoadedMsg, provisionAppliedMsg, doctorLoadedMsg:
 		var cmd tea.Cmd
 		m.health, cmd = m.health.Update(msg, m.activeProfile)
 		switch msg.(type) {
 		case doctorLoadedMsg, doctorFixDoneMsg, provisionAppliedMsg:
 			m.overview.SyncWithDoctor(m.activeProfile, m.doctorReportPtr())
 			m.providers.SyncFromState(m.activeProfile)
+		}
+		return m, cmd
+
+	case doctorFixDoneMsg:
+		var cmd tea.Cmd
+		m.health, cmd = m.health.Update(msg, m.activeProfile)
+		if msg.err == nil && !m.saving && !m.isStageDirty() {
+			m.state.reload()
+			m.health.syncLoaded = false
+			m.ensureValidActiveProfile("")
+			syncCmd := m.syncAllViews()
+			return m, batchCmds(cmd, syncCmd)
 		}
 		return m, cmd
 

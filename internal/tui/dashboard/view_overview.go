@@ -115,10 +115,48 @@ func computeProfileHealth(state *dashboardState, profName string, docRep *doctor
 		return nil
 	}
 
+	seen := make(map[string]bool)
+	addUnique := func(issue profileHealthIssue) {
+		key := string(issue.fixRoute) + "|" + issue.target + "|" + strings.ToLower(strings.TrimSpace(issue.msg))
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		issues = append(issues, issue)
+	}
+
+	// When Doctor already evaluated the clean disk config, reuse its findings
+	// for agent/sandbox/credential checks instead of emitting duplicate issues.
+	useDocBaseline := docRep != nil && (state == nil || state.stage == nil || !state.stage.Dirty())
+	docHasAgent := false
+	docHasSandbox := false
+	docHasCred := make(map[string]bool)
+	if useDocBaseline {
+		for _, f := range docRep.Findings {
+			if f.Profile != "" && f.Profile != profName {
+				continue
+			}
+			switch f.ID {
+			case "config.unknown-agent", "agent.not-found":
+				docHasAgent = true
+			case "config.agent-not-on-path":
+				if ctx.Agent != "" && f.Subject == ctx.Agent {
+					docHasAgent = true
+				}
+			case "config.sandbox-ref-invalid", "sandbox.resolve-failed":
+				docHasSandbox = true
+			case "credential.key-missing", "credential.store-missing":
+				if f.Subject != "" {
+					docHasCred[f.Subject] = true
+				}
+			}
+		}
+	}
+
 	// 1. Unknown or missing agent binary.
-	if ctx.Agent != "" && len(cfg.Agents) > 0 {
+	if !docHasAgent && ctx.Agent != "" && len(cfg.Agents) > 0 {
 		if def, exists := cfg.Agents[ctx.Agent]; !exists {
-			issues = append(issues, profileHealthIssue{
+			addUnique(profileHealthIssue{
 				msg:      fmt.Sprintf("Profile %q references unknown agent %q", profName, ctx.Agent),
 				fixRoute: RouteProfileGeneral,
 			})
@@ -129,7 +167,7 @@ func computeProfileHealth(state *dashboardState, profName string, docRep *doctor
 				lookPath = state.deps.LookPath
 			}
 			if _, err := lookPath(bin); err != nil {
-				issues = append(issues, profileHealthIssue{
+				addUnique(profileHealthIssue{
 					msg:      fmt.Sprintf("Agent %q binary %q not found on PATH", ctx.Agent, bin),
 					fixRoute: RouteProfileGeneral,
 				})
@@ -142,7 +180,7 @@ func computeProfileHealth(state *dashboardState, profName string, docRep *doctor
 		gw := ctx.Gateways[gwName]
 		if sw := gw.SwitchSpec(); sw != nil && sw.Capability != "" {
 			if !slices.Contains(ctx.Capabilities, sw.Capability) {
-				issues = append(issues, profileHealthIssue{
+				addUnique(profileHealthIssue{
 					msg:      fmt.Sprintf("%q requires the %q tool enabled", gwName, sw.Capability),
 					fixRoute: RouteProfileProviders,
 					target:   gwName,
@@ -150,9 +188,9 @@ func computeProfileHealth(state *dashboardState, profName string, docRep *doctor
 			}
 			continue
 		}
-		if !gw.NoAuth && gw.Store != "" && gw.Key != "" {
+		if !docHasCred[gwName] && !gw.NoAuth && gw.Store != "" && gw.Key != "" {
 			if st := providerKeyState(state, gw); st == keyStateMissing {
-				issues = append(issues, profileHealthIssue{
+				addUnique(profileHealthIssue{
 					msg:      fmt.Sprintf("API key missing for %q (%s:%s)", gwName, gw.Store, gw.Key),
 					fixRoute: RouteProfileProviders,
 					target:   gwName,
@@ -162,9 +200,9 @@ func computeProfileHealth(state *dashboardState, profName string, docRep *doctor
 	}
 
 	// 3. Sandbox preset exists if referenced.
-	if ctx.Sandbox != nil && ctx.Sandbox.ProfileName != "" && ctx.Sandbox.ProfileName != "default" && ctx.Sandbox.ProfileName != "none" {
+	if !docHasSandbox && ctx.Sandbox != nil && ctx.Sandbox.ProfileName != "" && ctx.Sandbox.ProfileName != "default" && ctx.Sandbox.ProfileName != "none" {
 		if _, exists := cfg.Sandboxes[ctx.Sandbox.ProfileName]; !exists {
-			issues = append(issues, profileHealthIssue{
+			addUnique(profileHealthIssue{
 				msg:      fmt.Sprintf("Isolation preset %q is not defined", ctx.Sandbox.ProfileName),
 				fixRoute: RouteProfileAccess,
 			})
@@ -193,7 +231,16 @@ func computeProfileHealth(state *dashboardState, profName string, docRep *doctor
 			if skipDuplicateProfileValidationError(ve, profileEntity, valErrs) {
 				continue
 			}
-			issues = append(issues, profileHealthIssue{
+			if docHasAgent && (ve.Field == "agent" || strings.Contains(ve.Message, "unknown agent")) {
+				continue
+			}
+			if docHasSandbox && (ve.Field == "sandbox" || strings.HasPrefix(ve.Entity, "sandboxes.")) {
+				continue
+			}
+			if len(docHasCred) > 0 && strings.HasPrefix(ve.Entity, "secrets.") {
+				continue
+			}
+			addUnique(profileHealthIssue{
 				msg:      ve.Error(),
 				fixRoute: routeForValidationError(ve),
 			})
@@ -206,8 +253,11 @@ func computeProfileHealth(state *dashboardState, profName string, docRep *doctor
 			if f.Profile != "" && f.Profile != profName {
 				continue
 			}
+			if f.ID == "config.agent-not-on-path" && (ctx.Agent == "" || f.Subject != ctx.Agent) {
+				continue
+			}
 			if r, has := RouteForDoctorFinding(f.ID); has {
-				issues = append(issues, profileHealthIssue{
+				addUnique(profileHealthIssue{
 					msg:      f.Message,
 					fixRoute: r,
 					target:   f.Subject,

@@ -148,9 +148,24 @@ func TestWhich_HumanShowsGatewayBlockAndSummary(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("execute: %v\n%s", err, out.String())
 	}
-	for _, w := range []string{"gateway: corp → https://llm.corp   (profile work)", "Gateways (profile work)", "claude    corp  profile work        work/corp → ANTHROPIC_AUTH_TOKEN", "pi        corp  profile work        work/corp → AIDE_GW_CORP_KEY  +1 in /model"} {
+	for _, w := range []string{"aide · work", "corp (ANTHROPIC_AUTH_TOKEN)", "corp (AIDE_GW_CORP_KEY)"} {
 		if !strings.Contains(out.String(), w) {
-			t.Errorf("which output lacks %q:\n%s", w, out.String())
+			t.Errorf("which compact output lacks %q:\n%s", w, out.String())
+		}
+	}
+
+	vCmd := whichCmd()
+	output.RegisterFlag(vCmd)
+	var vOut bytes.Buffer
+	vCmd.SetOut(&vOut)
+	vCmd.SetErr(&vOut)
+	vCmd.SetArgs([]string{"-v"})
+	if err := vCmd.Execute(); err != nil {
+		t.Fatalf("execute -v: %v\n%s", err, vOut.String())
+	}
+	for _, w := range []string{"Gateways (profile work)", "claude    corp  profile work        work/corp → ANTHROPIC_AUTH_TOKEN", "pi        corp  profile work        work/corp → AIDE_GW_CORP_KEY  +1 in /model"} {
+		if !strings.Contains(vOut.String(), w) {
+			t.Errorf("which -v output lacks %q:\n%s", w, vOut.String())
 		}
 	}
 }

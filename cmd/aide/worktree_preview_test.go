@@ -72,8 +72,9 @@ func TestStatus_WorktreeShowsInheritedGrants(t *testing.T) {
 		t.Fatalf("status: %v\n%s", err, out.String())
 	}
 	text := out.String()
+	unwrapped := strings.ReplaceAll(strings.Join(strings.Fields(text), " "), "/ ", "/")
 	for _, want := range []string{"Inherited from main checkout:", filepath.Join(mainDir, "build"), "untrusted, not applied"} {
-		if !strings.Contains(text, want) {
+		if !strings.Contains(unwrapped, want) {
 			t.Errorf("status output missing %q:\n%s", want, text)
 		}
 	}

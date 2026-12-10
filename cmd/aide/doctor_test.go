@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/testutil"
+	"github.com/spf13/cobra"
 )
 
 func execDoctor(t *testing.T, args ...string) (map[string]any, error) {
@@ -44,7 +48,23 @@ func findingIDs(r map[string]any) map[string]bool {
 
 func TestDoctor_GoldenReport(t *testing.T) {
 	t.Setenv("AIDE_SANDBOX", "")
-	selectionEnv(t, goldenCapabilitiesConfig)
+	selectionEnv(t, "agents:\n  claude: {binary: golden-claude}\ndefault_profile: work\n")
+	cfgDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "aide")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	workYAML := `agent: claude
+capabilities: [go]
+sandbox:
+  readable_extra: ["~/data"]
+  writable_extra: ["~/out"]
+  network:
+    mode: outbound
+    allow_ports: [443]
+`
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte(workYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	home, _ := os.UserHomeDir()
 	fakeAgentBin(t, home, "golden-claude", "claude")
 	for _, d := range []string{"data", "out", "go"} {
@@ -113,4 +133,83 @@ func TestDoctor_InsideSandbox(t *testing.T) {
 			t.Errorf("AIDE_SANDBOX=%s: inside_sandbox = %v, want %v", value, got["inside_sandbox"], want)
 		}
 	}
+}
+
+func TestDoctor_StaticFallbackNonTTYAndSandbox(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("AIDE_SANDBOX", "on")
+	selectionEnv(t, `
+profiles:
+  work: {agent: nobody}
+agents:
+  claude: {binary: claude}
+default_profile: work
+`)
+
+	cmd := doctorCmd()
+	output.RegisterFlag(cmd)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--no-ui"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "doctor found 1 error(s)") {
+		t.Fatalf("doctor static err = %v, want error count", err)
+	}
+	text := out.String()
+	if strings.Contains(text, "\x1b[") {
+		t.Fatalf("doctor static with NO_COLOR=1 emitted ANSI escape:\n%q", text)
+	}
+	for _, want := range []string{"Doctor", "1 error", "This directory", "nobody"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("doctor static output missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestDoctor_MockedTUIRunnerExitCode(t *testing.T) {
+	t.Setenv("AIDE_SANDBOX", "")
+	t.Setenv("CI", "")
+	t.Setenv("TERM", "xterm-256color")
+	selectionEnv(t, "agents:\n  claude: {binary: claude}\nprofiles:\n  work: {agent: claude}\ndefault_profile: work\n")
+
+	origR, origW, origRun := isReaderFileTTY, isWriterFileTTY, runDoctorTUI
+	t.Cleanup(func() {
+		isReaderFileTTY = origR
+		isWriterFileTTY = origW
+		runDoctorTUI = origRun
+	})
+	isReaderFileTTY = func(io.Reader) bool { return true }
+	isWriterFileTTY = func(io.Writer) bool { return true }
+
+	t.Run("exits non-zero when final report has errors", func(t *testing.T) {
+		runDoctorTUI = func(_ *cobra.Command, _ *selectionFlags, _ doctor.Report) (doctor.Report, error) {
+			return doctor.NewReport("dev", nil, []doctor.Finding{{
+				ID: "config.unknown-agent", Severity: doctor.SeverityError, Message: "bad agent",
+			}}), nil
+		}
+		cmd := doctorCmd()
+		output.RegisterFlag(cmd)
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{})
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "doctor found 1 error(s)") {
+			t.Fatalf("err = %v, want doctor found 1 error(s)", err)
+		}
+	})
+
+	t.Run("exits zero when TUI fixed all errors", func(t *testing.T) {
+		runDoctorTUI = func(_ *cobra.Command, _ *selectionFlags, _ doctor.Report) (doctor.Report, error) {
+			return doctor.NewReport("dev", nil, nil), nil
+		}
+		cmd := doctorCmd()
+		output.RegisterFlag(cmd)
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("unexpected err after TUI fix: %v", err)
+		}
+	})
 }

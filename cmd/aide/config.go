@@ -15,6 +15,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/display"
 	"github.com/jskswamy/aide/internal/doctor"
+	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
@@ -152,15 +153,27 @@ func runStandaloneDashboard(cmd *cobra.Command, initialRoute dashboard.Route, op
 		Input:          inFile,
 		Output:         outFile,
 		ProfileHint:    profileHint,
-		Deps:           cmdDashboardDeps(cmd, profileHint),
+		Deps:           cmdDashboardDeps(profileHint),
 	})
 }
 
-func cmdDashboardDeps(cmd *cobra.Command, profileHint string) dashboard.Deps {
+func cmdDashboardDeps(profileHint string) dashboard.Deps {
 	return dashboard.Deps{
-		LoadDoctor: func(_ context.Context, _, _, _ string) (doctor.Report, error) {
-			sf := &selectionFlags{profile: profileHint}
-			return runDoctor(cmd, sf), nil
+		LoadDoctor: func(_ context.Context, cwd, configDir, homeDir string) (doctor.Report, error) {
+			if configDir == "" {
+				configDir = config.Dir()
+			}
+			if homeDir == "" {
+				homeDir, _ = os.UserHomeDir()
+			}
+			return launcher.EvaluateDoctor(launcher.DoctorOptions{
+				Version:   version,
+				CWD:       cwd,
+				HomeDir:   homeDir,
+				ConfigDir: configDir,
+				StateDir:  statedir.Dir(homeDir),
+				Profile:   profileHint,
+			}), nil
 		},
 		RunDoctorFix: doctor.RunFixCommand,
 	}

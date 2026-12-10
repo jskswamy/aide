@@ -146,3 +146,46 @@ contexts:
 		t.Errorf("agent_name = %v, want pi", got["agent_name"])
 	}
 }
+
+func TestWhichCmd_HumanCompactAndVerboseNoColor(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	selectionEnv(t, "agents:\n  claude: {binary: claude}\nprofiles:\n  work: {agent: claude}\ndefault_profile: work\n")
+
+	// Default human output is compact card.
+	cmd := whichCmd()
+	output.RegisterFlag(cmd)
+	var compactOut bytes.Buffer
+	cmd.SetOut(&compactOut)
+	cmd.SetErr(&compactOut)
+	cmd.SetArgs([]string{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("which: %v\n%s", err, compactOut.String())
+	}
+	if strings.Contains(compactOut.String(), "\x1b[") {
+		t.Fatalf("which with NO_COLOR=1 emitted ANSI escape:\n%q", compactOut.String())
+	}
+	for _, want := range []string{"aide · work", "Matched", "Provider", "Sandbox", "Tools"} {
+		if !strings.Contains(compactOut.String(), want) {
+			t.Errorf("which compact missing %q:\n%s", want, compactOut.String())
+		}
+	}
+
+	// -v / --verbose emits full static status report.
+	vCmd := whichCmd()
+	output.RegisterFlag(vCmd)
+	var verbOut bytes.Buffer
+	vCmd.SetOut(&verbOut)
+	vCmd.SetErr(&verbOut)
+	vCmd.SetArgs([]string{"-v"})
+	if err := vCmd.Execute(); err != nil {
+		t.Fatalf("which -v: %v\n%s", err, verbOut.String())
+	}
+	if strings.Contains(verbOut.String(), "\x1b[") {
+		t.Fatalf("which -v with NO_COLOR=1 emitted ANSI escape:\n%q", verbOut.String())
+	}
+	for _, want := range []string{"Status › work", "Routing & Identity", "Isolation & Guards"} {
+		if !strings.Contains(verbOut.String(), want) {
+			t.Errorf("which -v missing %q:\n%s", want, verbOut.String())
+		}
+	}
+}

@@ -562,6 +562,9 @@ func renderRoutingSection(snap *status.Snapshot, theme tui.Theme, maxW int) []st
 	}
 	out = append(out, renderKVLines(theme, "Profile", profileVal, theme.Text, maxW)...)
 	out = append(out, renderKVLines(theme, "Match", snap.MatchReason, theme.Text, maxW)...)
+	if selLine := statusSelectionSummary(snap); selLine != "" {
+		out = append(out, renderKVLines(theme, "Selection", selLine, theme.Muted, maxW)...)
+	}
 
 	agentVal := snap.Agent
 	if snap.AgentBinaryPath != "" && snap.AgentBinaryPath != snap.Agent {
@@ -605,7 +608,24 @@ func renderRoutingSection(snap *status.Snapshot, theme tui.Theme, maxW int) []st
 	if snap.InsideSandbox {
 		out = append(out, renderKVLines(theme, "Environment", "inside aide sandbox", theme.StatusInfo, maxW)...)
 	}
+	for _, gl := range ui.GatewaySummary(snap.Profile, snap.GatewayChoices) {
+		out = append(out, renderWrappedBullet(theme.Text, "  ", gl, maxW)...)
+	}
 	return out
+}
+
+func statusSelectionSummary(snap *status.Snapshot) string {
+	var parts []string
+	for _, p := range []struct{ what, source string }{
+		{"profile", snap.ProfileSource},
+		{"agent", snap.HarnessSource},
+		{"credentials", snap.CredentialSource},
+	} {
+		if p.source != "" {
+			parts = append(parts, p.what+" from "+p.source)
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func renderProjectSection(snap *status.Snapshot, theme tui.Theme, maxW int) []string {
@@ -616,10 +636,12 @@ func renderProjectSection(snap *status.Snapshot, theme tui.Theme, maxW int) []st
 	}
 	for _, l := range snap.ProjectLayerStatuses {
 		style := theme.StatusOK
+		stateText := l.State
 		if l.State != "trusted" {
 			style = theme.StatusErr
+			stateText += ", not applied"
 		}
-		val := fmt.Sprintf("%s (%s) %s", l.Path, l.Layer, l.State)
+		val := fmt.Sprintf("%s (%s) %s", l.Path, l.Layer, stateText)
 		if l.Target != "" {
 			val += " → " + l.Target
 		}
@@ -627,13 +649,20 @@ func renderProjectSection(snap *status.Snapshot, theme tui.Theme, maxW int) []st
 	}
 	if len(snap.ProjectLayerStatuses) == 0 {
 		for _, tf := range snap.ProjectLayers {
-			val := fmt.Sprintf("%s (%s)", tf.Path, tf.Status)
+			stateText := tf.Status
+			if stateText != "trusted" {
+				stateText += ", not applied"
+			}
+			val := fmt.Sprintf("%s (%s)", tf.Path, stateText)
 			out = append(out, renderKVLines(theme, "Project File", val, theme.StatusWarn, maxW)...)
 		}
 	}
-	for _, g := range snap.InheritedGrants {
-		val := fmt.Sprintf("%s: %s ← %s", g.Kind, g.Value, g.Source)
-		out = append(out, renderKVLines(theme, "Inherited", val, theme.StatusInfo, maxW)...)
+	if len(snap.InheritedGrants) > 0 {
+		out = append(out, renderWrappedBullet(theme.Muted, "  ", "Inherited from main checkout:", maxW)...)
+		for _, g := range snap.InheritedGrants {
+			val := fmt.Sprintf("%s: %s ← %s", g.Kind, g.Value, g.Source)
+			out = append(out, renderKVLines(theme, "Inherited", val, theme.StatusInfo, maxW)...)
+		}
 	}
 	return out
 }

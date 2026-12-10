@@ -318,7 +318,7 @@ func FetchLiveReport(ctx context.Context, opts FetchOptions) (Report, error) {
 	}
 	if emptyProfile {
 		rep.ByAgentIncluded = true
-		rep.Warnings = warnings
+		rep.Warnings = sanitizeStringSlice(warnings)
 		return rep, nil
 	}
 
@@ -453,7 +453,7 @@ func FetchLiveReport(ctx context.Context, opts FetchOptions) (Report, error) {
 
 	enrichSessions(ctx, parsed.Sessions, resolveSessionMetaDirs(cfg, scope, scopeEnv, homeDir))
 
-	parsed.Warnings = append(warnings, parsed.Warnings...)
+	parsed.Warnings = sanitizeStringSlice(append(warnings, parsed.Warnings...))
 	return parsed, nil
 }
 
@@ -560,9 +560,9 @@ func ParseCCUsageUnifiedJSON(raw []byte, scope Scope) (Report, error) {
 	hasAnyAgentData := false
 
 	for _, d := range doc.Daily {
-		period := d.Period
+		period := sanitizeControlChars(d.Period)
 		if period == "" {
-			period = d.Date
+			period = sanitizeControlChars(d.Date)
 		}
 		models := extractRowModels(d.Models, d.ModelsUsed, d.ModelBreakdowns)
 		rep.Days = append(rep.Days, PeriodEntry{
@@ -582,14 +582,15 @@ func ParseCCUsageUnifiedJSON(raw []byte, scope Scope) (Report, error) {
 		if len(d.Agents) > 0 {
 			hasAnyAgentData = true
 			for _, ag := range d.Agents {
-				if ag.Agent == "" {
+				agName := sanitizeControlChars(ag.Agent)
+				if agName == "" {
 					continue
 				}
-				entry := agentAcc[ag.Agent]
+				entry := agentAcc[agName]
 				if entry == nil {
-					entry = &AgentEntry{Agent: ag.Agent}
-					agentAcc[ag.Agent] = entry
-					agentModelSets[ag.Agent] = map[string]bool{}
+					entry = &AgentEntry{Agent: agName}
+					agentAcc[agName] = entry
+					agentModelSets[agName] = map[string]bool{}
 				}
 				entry.Days++
 				entry.InputTokens += ag.InputTokens
@@ -598,16 +599,16 @@ func ParseCCUsageUnifiedJSON(raw []byte, scope Scope) (Report, error) {
 				entry.TotalTokens += ag.TotalTokens
 				entry.TotalCostUSD += ag.TotalCost
 				for _, mName := range extractRowModels(ag.Models, ag.ModelsUsed, ag.ModelBreakdowns) {
-					agentModelSets[ag.Agent][mName] = true
+					agentModelSets[agName][mName] = true
 				}
 			}
-		} else if d.Agent != "" && d.Agent != "all" {
+		} else if dAgent := sanitizeControlChars(d.Agent); dAgent != "" && dAgent != "all" {
 			hasAnyAgentData = true
-			entry := agentAcc[d.Agent]
+			entry := agentAcc[dAgent]
 			if entry == nil {
-				entry = &AgentEntry{Agent: d.Agent}
-				agentAcc[d.Agent] = entry
-				agentModelSets[d.Agent] = map[string]bool{}
+				entry = &AgentEntry{Agent: dAgent}
+				agentAcc[dAgent] = entry
+				agentModelSets[dAgent] = map[string]bool{}
 			}
 			entry.Days++
 			entry.InputTokens += d.InputTokens
@@ -616,16 +617,16 @@ func ParseCCUsageUnifiedJSON(raw []byte, scope Scope) (Report, error) {
 			entry.TotalTokens += d.TotalTokens
 			entry.TotalCostUSD += d.TotalCost
 			for _, mName := range models {
-				agentModelSets[d.Agent][mName] = true
+				agentModelSets[dAgent][mName] = true
 			}
 		}
 	}
 	rep.ByAgentIncluded = hasAnyAgentData || len(doc.Daily) == 0
 
 	for _, w := range doc.Weekly {
-		period := w.Period
+		period := sanitizeControlChars(w.Period)
 		if period == "" {
-			period = w.Date
+			period = sanitizeControlChars(w.Date)
 		}
 		rep.Weeks = append(rep.Weeks, PeriodEntry{
 			Period:       period,
@@ -640,9 +641,9 @@ func ParseCCUsageUnifiedJSON(raw []byte, scope Scope) (Report, error) {
 		})
 	}
 	for _, mo := range doc.Monthly {
-		period := mo.Period
+		period := sanitizeControlChars(mo.Period)
 		if period == "" {
-			period = mo.Date
+			period = sanitizeControlChars(mo.Date)
 		}
 		rep.Months = append(rep.Months, PeriodEntry{
 			Period:       period,
@@ -671,7 +672,7 @@ func ParseCCUsageUnifiedJSON(raw []byte, scope Scope) (Report, error) {
 		rep.CacheRead = doc.Totals.CacheReadTokens
 		rep.CacheTokens = doc.Totals.CacheCreationTokens + doc.Totals.CacheReadTokens
 		rep.TotalTokens = doc.Totals.TotalTokens
-		rep.UnpricedModels = slices.Clone(doc.Totals.UnpricedModels)
+		rep.UnpricedModels = sanitizeStringSlice(doc.Totals.UnpricedModels)
 	} else {
 		for _, d := range rep.Days {
 			rep.TotalCostUSD += d.TotalCostUSD
@@ -735,17 +736,17 @@ func ParseCCUsageBlocksJSON(raw []byte) (*BillingBlock, error) {
 			continue
 		}
 		out := &BillingBlock{
-			ID:          blk.ID,
-			StartTime:   start,
-			EndTime:     end,
-			IsActive:    true,
-			Models:      slices.Clone(blk.Models),
-			InputTokens: blk.TokenCounts.InputTokens,
+			ID:           sanitizeControlChars(blk.ID),
+			StartTime:    start,
+			EndTime:      end,
+			IsActive:     true,
+			Models:       sanitizeStringSlice(blk.Models),
+			InputTokens:  blk.TokenCounts.InputTokens,
 			OutputTokens: blk.TokenCounts.OutputTokens,
-			CacheCreate: blk.TokenCounts.CacheCreationTokens,
-			CacheRead:   blk.TokenCounts.CacheReadTokens,
-			TotalTokens: blk.TotalTokens,
-			CostUSD:     blk.CostUSD,
+			CacheCreate:  blk.TokenCounts.CacheCreationTokens,
+			CacheRead:    blk.TokenCounts.CacheReadTokens,
+			TotalTokens:  blk.TotalTokens,
+			CostUSD:      blk.CostUSD,
 		}
 		if blk.BurnRate != nil {
 			out.BurnRateTokensPerMin = blk.BurnRate.TokensPerMinute
@@ -763,10 +764,10 @@ func ParseCCUsageBlocksJSON(raw []byte) (*BillingBlock, error) {
 
 func extractRowModels(models, modelsUsed []string, breakdowns []ccusageModelBreakdownJSON) []string {
 	if len(models) > 0 {
-		return slices.Clone(models)
+		return sanitizeStringSlice(models)
 	}
 	if len(modelsUsed) > 0 {
-		return slices.Clone(modelsUsed)
+		return sanitizeStringSlice(modelsUsed)
 	}
 	if len(breakdowns) == 0 {
 		return nil
@@ -774,9 +775,10 @@ func extractRowModels(models, modelsUsed []string, breakdowns []ccusageModelBrea
 	seen := make(map[string]bool, len(breakdowns))
 	var out []string
 	for _, mb := range breakdowns {
-		if mb.ModelName != "" && !seen[mb.ModelName] {
-			seen[mb.ModelName] = true
-			out = append(out, mb.ModelName)
+		mName := sanitizeControlChars(mb.ModelName)
+		if mName != "" && !seen[mName] {
+			seen[mName] = true
+			out = append(out, mName)
 		}
 	}
 	return out
@@ -785,13 +787,14 @@ func extractRowModels(models, modelsUsed []string, breakdowns []ccusageModelBrea
 func accumulateModels(acc map[string]*ModelEntry, breakdowns []ccusageModelBreakdownJSON, models []string, rowCost float64, rowTotal, rowIn, rowOut, rowCacheCreate, rowCacheRead int64) {
 	if len(breakdowns) > 0 {
 		for _, mb := range breakdowns {
-			if mb.ModelName == "" {
+			mName := sanitizeControlChars(mb.ModelName)
+			if mName == "" {
 				continue
 			}
-			entry := acc[mb.ModelName]
+			entry := acc[mName]
 			if entry == nil {
-				entry = &ModelEntry{Model: mb.ModelName}
-				acc[mb.ModelName] = entry
+				entry = &ModelEntry{Model: mName}
+				acc[mName] = entry
 			}
 			cost := mb.Cost
 			if cost == 0 {
@@ -841,19 +844,19 @@ func parseSessionRows(rows []ccusageSessionRowJSON) []Session {
 	}
 	out := make([]Session, 0, len(rows))
 	for _, s := range rows {
-		id := s.SessionID
+		id := sanitizeControlChars(s.SessionID)
 		if id == "" {
-			id = s.Period
+			id = sanitizeControlChars(s.Period)
 		}
 		models := extractRowModels(s.Models, s.ModelsUsed, s.ModelBreakdowns)
-		lastAct := s.LastActivity
+		lastAct := sanitizeControlChars(s.LastActivity)
 		var project, title string
 		if s.Metadata != nil {
 			if lastAct == "" {
 				if v, ok := s.Metadata["lastActivity"].(string); ok {
-					lastAct = v
+					lastAct = sanitizeControlChars(v)
 				} else if v, ok := s.Metadata["last_activity"].(string); ok {
-					lastAct = v
+					lastAct = sanitizeControlChars(v)
 				}
 			}
 			if v, ok := s.Metadata["project"].(string); ok {
@@ -872,7 +875,8 @@ func parseSessionRows(rows []ccusageSessionRowJSON) []Session {
 		}
 		var mbOut []ModelSlice
 		for _, mb := range s.ModelBreakdowns {
-			if mb.ModelName == "" {
+			mName := sanitizeControlChars(mb.ModelName)
+			if mName == "" {
 				continue
 			}
 			cost := mb.Cost
@@ -887,7 +891,7 @@ func parseSessionRows(rows []ccusageSessionRowJSON) []Session {
 				toks = mb.InputTokens + mb.OutputTokens + mb.CacheCreationTokens + mb.CacheReadTokens
 			}
 			mbOut = append(mbOut, ModelSlice{
-				ModelName:    mb.ModelName,
+				ModelName:    mName,
 				InputTokens:  mb.InputTokens,
 				OutputTokens: mb.OutputTokens,
 				CacheCreate:  mb.CacheCreationTokens,
@@ -898,7 +902,7 @@ func parseSessionRows(rows []ccusageSessionRowJSON) []Session {
 		}
 		out = append(out, Session{
 			SessionID:       id,
-			Agent:           s.Agent,
+			Agent:           sanitizeControlChars(s.Agent),
 			Project:         project,
 			Title:           title,
 			LastActivity:    lastAct,

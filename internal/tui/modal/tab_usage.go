@@ -44,29 +44,7 @@ type diagnoseDoneMsg struct {
 // DefaultUsageLoader returns a Tab 3 cache-backed usage loader wired to
 // usage.LoadCachedOrRefresh.
 func DefaultUsageLoader(stateDir, configDir, homeDir string) usage.LoadUsageFunc {
-	return func(ctx context.Context, scope usage.Scope, forceRefresh bool) usage.CacheResult {
-		var cfg *config.Config
-		if configDir != "" {
-			cfg, _ = config.LoadQuiet(configDir, "")
-		}
-		interval := config.DefaultUsageRefreshInterval
-		if cfg != nil {
-			var enabled bool
-			interval, enabled = cfg.UsageRefreshInterval()
-			if !enabled {
-				interval = 0
-			}
-		}
-		return usage.LoadCachedOrRefresh(ctx, usage.LoadOptions{
-			StateDir:        stateDir,
-			ConfigDir:       configDir,
-			HomeDir:         homeDir,
-			Config:          cfg,
-			Scope:           scope,
-			ForceRefresh:    forceRefresh,
-			RefreshInterval: interval,
-		})
-	}
+	return usageview.DefaultUsageLoader(stateDir, configDir, homeDir)
 }
 
 // DefaultDiagnoseWriter returns a Tab 3 zero-restart diagnose writer that

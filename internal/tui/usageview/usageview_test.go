@@ -1611,3 +1611,23 @@ func TestUsageViewHideHeaderAndSparklineWrap(t *testing.T) {
 		t.Fatalf("expected wrapped 14d Spend peak/avg summary without truncation:\n%s", view)
 	}
 }
+
+func TestRenderVBarChart_NilAndShortLabelsWithWideValues(t *testing.T) {
+	t.Parallel()
+
+	noColor := true
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+	vals := make([]float64, 60)
+	for i := range vals {
+		vals[i] = float64(i + 1)
+	}
+
+	rows := RenderVBarChart(th, nil, vals, 40, 6, true)
+	if len(rows) < 6 {
+		t.Fatalf("expected vertical bar chart rows with nil labels, got %d", len(rows))
+	}
+	rowsShort := RenderVBarChart(th, []string{"2026-11-01", "2026-11-02"}, vals, 40, 6, true)
+	if len(rowsShort) < 6 {
+		t.Fatalf("expected vertical bar chart rows with len(labels) <= startIdx, got %d", len(rowsShort))
+	}
+}

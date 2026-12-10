@@ -2,6 +2,7 @@ package usageview
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -233,5 +234,141 @@ func TestModel_SPASubTabBracketsOnlyAndDisableProfileSwitch(t *testing.T) {
 	}
 	if m.Scope() != (usage.Scope{Kind: usage.ScopeProfile, Profile: "personal"}) {
 		t.Fatalf("SetScope(personal) -> %+v", m.Scope())
+	}
+}
+
+func TestModel_SanitizesCSIAndOSCSequencesInView(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 2, 14, 0, 0, 0, time.Local)
+	osc := "\x1b]52;c;cHduZWQ=\x07"
+	csi := "\x1b[2J"
+	noColor := true
+	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	makeModel := func(state usage.CacheState) Model {
+		rep := usage.Report{
+			Scope:           usage.Scope{Kind: usage.ScopeAll},
+			TotalCostUSD:    42.0,
+			TotalTokens:     1000,
+			ByAgentIncluded: true,
+			Warnings:        []string{"warn" + osc + csi},
+			Days: []usage.PeriodEntry{
+				{Period: "2026-12-02" + csi, TotalCostUSD: 42.0, TotalTokens: 1000, Models: []string{"m-day" + osc}},
+			},
+			Weeks: []usage.PeriodEntry{
+				{Period: "2026-W49" + osc, TotalCostUSD: 42.0, TotalTokens: 1000, Models: []string{"m-wk" + csi}},
+			},
+			Agents: []usage.AgentEntry{
+				{Agent: "ag" + osc, Days: 1, TotalCostUSD: 42.0, TotalTokens: 1000, Models: []string{"m-ag" + csi}},
+			},
+			Models: []usage.ModelEntry{
+				{Model: "mod" + osc + csi, Days: 1, TotalCostUSD: 42.0, TotalTokens: 1000},
+			},
+			Sessions: []usage.Session{
+				{
+					SessionID:       "sess" + osc + csi,
+					Agent:           "claude" + csi,
+					Project:         "/tmp/proj" + osc,
+					LastActivity:    "bad-ts" + csi,
+					Models:          []string{"mod-list" + osc},
+					TotalCostUSD:    42.0,
+					TotalTokens:     1000,
+					ModelBreakdowns: []usage.ModelSlice{{ModelName: "mb" + osc + csi, TotalCostUSD: 42.0}},
+				},
+			},
+		}
+		m := New(Config{
+			Mode:            ModeStandalone,
+			Theme:           th,
+			InitialScope:    usage.Scope{Kind: usage.ScopeAll},
+			ProfileList:     []string{"default" + csi},
+			RefreshInterval: 5 * time.Minute,
+			Now:             func() time.Time { return now },
+			LoadUsage: func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+				return usage.CacheResult{
+					State: state,
+					Snapshot: &usage.CachedSnapshot{
+						SchemaVersion: usage.CacheSchemaVersion,
+						Scope:         scope,
+						UpdatedAt:     now.Add(-time.Minute),
+						LastError:     "boom" + osc + csi,
+						Report:        rep,
+					},
+				}
+			},
+			LoadProfiles: func(_ context.Context, _ bool) ([]usage.ProfileSummary, bool) {
+				return []usage.ProfileSummary{
+					{Profile: "prof" + osc, State: usage.CacheMiss, LastError: "fail" + csi},
+					{Profile: "okprof" + csi, State: usage.CacheFresh, TotalCostUSD: 10, TotalTokens: 100},
+				}, false
+			},
+		})
+		m.SetSize(120, 36)
+		m, _ = m.Update(m.Init()())
+		return m
+	}
+
+	sgrRE := regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	assertClean := func(label, out string) {
+		t.Helper()
+		stripped := sgrRE.ReplaceAllString(zone.Scan(out), "")
+		for _, bad := range []string{"\x1b", "\x07", "\r", osc, csi} {
+			if strings.Contains(stripped, bad) {
+				t.Fatalf("%s leaked terminal control sequence %q:\n%q", label, bad, out)
+			}
+		}
+	}
+
+	// 1. CacheMiss LastError in both header badge and body banner.
+	miss := makeModel(usage.CacheMiss)
+	assertClean("CacheMiss", miss.View(120, 36))
+
+	// 2. CacheFresh across Overview, Trends (Daily + Weekly), Breakdown (Agent, Model, Profile), Sessions (including expanded drawer).
+	m := makeModel(usage.CacheFresh)
+	assertClean("Overview", m.View(120, 36))
+
+	m, _ = m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	assertClean("TrendsDaily", m.View(120, 36))
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+	assertClean("TrendsWeekly", m.View(120, 36))
+
+	m, _ = m.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+	assertClean("BreakdownAgent", m.View(120, 36))
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	assertClean("BreakdownModel", m.View(120, 36))
+	var profCmd tea.Cmd
+	m, profCmd = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
+	if profCmd != nil {
+		m, _ = m.Update(profCmd())
+	}
+	assertClean("BreakdownProfile", m.View(120, 36))
+
+	m, _ = m.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // expand session detail
+	assertClean("SessionsExpanded", m.View(120, 36))
+}
+
+func TestModel_SetHostProfilePreservedInAllProfilesMode(t *testing.T) {
+	t.Parallel()
+	m := newSPATestModel(t, true, true, usage.Scope{Kind: usage.ScopeProfile, Profile: "work"})
+
+	// Toggle to All Profiles, then switch host profile to "default" and sync profiles.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'P', Text: "P"})
+	if m.Scope().Kind != usage.ScopeAll {
+		t.Fatalf("expected ScopeAll after P, got %+v", m.Scope())
+	}
+	m.SetHostProfile("default")
+	m.SyncProfiles([]string{"default", "work", "personal"}, 5*time.Minute)
+
+	scopeLine := ""
+	for _, l := range strings.Split(m.View(120, 36), "\n") {
+		if strings.Contains(l, "Scope:") {
+			scopeLine = l
+			break
+		}
+	}
+	if !strings.Contains(scopeLine, "default") || strings.Contains(scopeLine, "work") {
+		t.Fatalf("expected Scope bar to show SetHostProfile('default') and drop stale 'work': %q", scopeLine)
 	}
 }

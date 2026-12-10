@@ -135,7 +135,17 @@ func TestSPAProfileOverviewAndGeneralAutoSwitch(t *testing.T) {
 		t.Fatalf("expected work set as default profile:\n%s", cur.View().Content)
 	}
 
-	// Add Folder Auto-Switch Rule ('a'): reject invalid glob bracket, then add ~/code/work/**.
+	// Add Folder Auto-Switch Rule ('a'): ~/.config/aide is NOT blocked by sandbox aide-control,
+	// reject invalid glob bracket, then add ~/code/work/**.
+	if err := os.MkdirAll(filepath.Join(configDir, "secrets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	cur = typeAndPump(t, cur, "~/.config/aide")
+	if strings.Contains(stripDashboardANSI(cur.View().Content), "aide-control") {
+		t.Fatalf("openMatchModal should not apply sandbox aide-control blocking to match.path suggestions:\n%s", cur.View().Content)
+	}
+	cur = closeModalViaEsc(t, cur, "Enter:add rule")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = typeAndPump(t, cur, "~/code/[unclosed")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})

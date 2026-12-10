@@ -76,11 +76,6 @@ func (p NetworkModePicker) ZonePrefix() string {
 	return p.zonePrefix
 }
 
-// SetZonePrefix overrides the bubblezone ID prefix (primarily for deterministic testing).
-func (p *NetworkModePicker) SetZonePrefix(prefix string) {
-	p.zonePrefix = prefix
-}
-
 // Options returns a copy of the available network mode options.
 func (p NetworkModePicker) Options() []NetworkModeOption {
 	return slices.Clone(p.options)

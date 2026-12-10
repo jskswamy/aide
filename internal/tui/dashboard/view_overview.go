@@ -265,6 +265,8 @@ func routeForValidationError(ve ValidationError) Route {
 	switch {
 	case strings.HasPrefix(ve.Field, "sandbox"), strings.HasPrefix(ve.Entity, "sandboxes."):
 		return RouteProfileAccess
+	case ve.Field == "capabilities", strings.HasPrefix(ve.Entity, "capabilities."):
+		return RouteProfileTools
 	case strings.HasPrefix(ve.Field, "gateway"),
 		strings.HasPrefix(ve.Entity, "secrets."),
 		strings.Contains(ve.Message, "gateways."):

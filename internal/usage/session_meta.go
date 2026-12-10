@@ -154,20 +154,46 @@ func sanitizeSessionTitle(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// sanitizeSessionPath strips ANSI escape sequences and non-printable/control
-// runes (including CR/LF/BEL) from an untrusted session folder path while
-// preserving legitimate spaces, then normalizes with filepath.Clean.
-func sanitizeSessionPath(raw string) string {
+// sanitizeControlChars strips ANSI escape sequences and non-printable/control
+// runes (including ESC, BEL, CR, LF, C1 controls) from untrusted usage data.
+func sanitizeControlChars(raw string) string {
 	s := ansiEscapeRe.ReplaceAllString(raw, "")
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f || !unicode.IsPrint(r) {
+		if r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || !unicode.IsPrint(r) {
 			continue
 		}
 		b.WriteRune(r)
 	}
-	cleaned := strings.TrimSpace(b.String())
+	return strings.TrimSpace(b.String())
+}
+
+func sanitizeStringSlice(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if clean := sanitizeControlChars(item); clean != "" {
+			out = append(out, clean)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// sanitizeSessionPath strips ANSI escape sequences and non-printable/control
+// runes (including CR/LF/BEL) from an untrusted session folder path while
+// preserving legitimate spaces, then normalizes with filepath.Clean.
+func sanitizeSessionPath(raw string) string {
+	cleaned := sanitizeControlChars(raw)
 	if cleaned == "" {
 		return ""
 	}

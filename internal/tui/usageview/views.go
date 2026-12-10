@@ -61,7 +61,7 @@ func (m Model) View(width, height int) string {
 	if m.setupErr != "" {
 		lines = append(lines, tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.setupErr}.Render(m.theme, maxW))
 	} else if m.infoMsg != "" {
-		for _, il := range tui.WrapText(m.infoMsg, maxW) {
+		for _, il := range tui.WrapText(tui.SanitizeText(m.infoMsg), maxW) {
 			lines = append(lines, m.theme.StatusInfo.Render(il))
 		}
 	}
@@ -188,11 +188,19 @@ func formatRelativeAge(d time.Duration) string {
 }
 
 func shortError(s string) string {
-	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
-	if len(s) > 48 {
-		return s[:45] + "..."
+	s = strings.TrimSpace(tui.SanitizeText(strings.ReplaceAll(s, "\n", " ")))
+	return tui.Truncate(s, 48)
+}
+
+func sanitizeJoin(items []string, sep string) string {
+	if len(items) == 0 {
+		return ""
 	}
-	return s
+	clean := make([]string, len(items))
+	for i, it := range items {
+		clean[i] = tui.SanitizeText(it)
+	}
+	return strings.Join(clean, sep)
 }
 
 func (m Model) renderViewPills(maxW int) string {
@@ -245,7 +253,7 @@ func (m Model) renderScopePills(maxW int) string {
 				activeProf = m.lastProfile
 			}
 			if activeProf != "" {
-				pills = append(pills, markPill("scope-active", activeProf, m.scope.Kind == usage.ScopeProfile, mark))
+				pills = append(pills, markPill("scope-active", tui.SanitizeText(activeProf), m.scope.Kind == usage.ScopeProfile, mark))
 			}
 			return allPill, pills
 		}
@@ -253,7 +261,7 @@ func (m Model) renderScopePills(maxW int) string {
 		pills = append(pills, allPill)
 		for i, p := range m.profileList {
 			active := m.scope.Kind == usage.ScopeProfile && m.scope.Profile == p
-			pills = append(pills, markPill("scope-"+strconv.Itoa(i), p, active, mark))
+			pills = append(pills, markPill("scope-"+strconv.Itoa(i), tui.SanitizeText(p), active, mark))
 		}
 		return allPill, pills
 	}
@@ -274,7 +282,7 @@ func (m Model) renderScopePills(maxW int) string {
 		return lineNoHint
 	}
 	if m.scope.Kind == usage.ScopeProfile {
-		compact := prefix + allPill + "  " + markPill("scope-cycle", "Profile: "+m.scope.Profile, true, true)
+		compact := prefix + allPill + "  " + markPill("scope-cycle", "Profile: "+tui.SanitizeText(m.scope.Profile), true, true)
 		if lipgloss.Width(compact) <= maxW {
 			return compact
 		}
@@ -444,7 +452,7 @@ func (m Model) buildBodyLines(maxW int) []string {
 
 	var lines []string
 	for _, w := range rep.Warnings {
-		lines = append(lines, m.theme.StatusWarn.Render(tui.Truncate("Warning: "+w, maxW)))
+		lines = append(lines, m.theme.StatusWarn.Render(tui.Truncate("Warning: "+tui.SanitizeText(w), maxW)))
 	}
 
 	switch m.view {
@@ -638,7 +646,7 @@ func (m Model) renderTopAgentsList(rep usage.Report, maxW int) []string {
 		if total > 0 {
 			share = ag.TotalCostUSD / total
 		}
-		name := tui.Truncate(ag.Agent, 12)
+		name := tui.Truncate(tui.SanitizeText(ag.Agent), 12)
 		bar := RenderHBar(m.theme, share, barW, m.theme.StatusInfo)
 		row := fmt.Sprintf("  %-12s %s %3.0f%% %9s", name, bar, share*100, FormatUSD(ag.TotalCostUSD))
 		lines = append(lines, tui.Truncate(row, maxW))
@@ -659,7 +667,7 @@ func (m Model) renderTopModelsList(rep usage.Report, maxW int) []string {
 		if total > 0 {
 			share = mod.TotalCostUSD / total
 		}
-		name := tui.Truncate(mod.Model, 16)
+		name := tui.Truncate(tui.SanitizeText(mod.Model), 16)
 		bar := RenderHBar(m.theme, share, barW, m.theme.StatusOK)
 		row := fmt.Sprintf("  %-16s %s %3.0f%% %9s", name, bar, share*100, FormatUSD(mod.TotalCostUSD))
 		lines = append(lines, tui.Truncate(row, maxW))
@@ -766,7 +774,7 @@ func (m Model) renderTrends(rep usage.Report, maxW int) []string {
 			tokStr = usage.FormatCount(e.TotalTokens)
 		}
 		row := fmt.Sprintf("  %-10s  %9s  %*s  %s  %s",
-			e.Period, FormatUSD(e.TotalCostUSD), tokensColW, tokStr, cacheCol, strings.Join(e.Models, ","))
+			tui.SanitizeText(e.Period), FormatUSD(e.TotalCostUSD), tokensColW, tokStr, cacheCol, sanitizeJoin(e.Models, ","))
 		lines = append(lines, m.theme.Text.Render(tui.Truncate(row, maxW)))
 	}
 	return lines
@@ -850,7 +858,7 @@ func (m Model) renderBreakdown(rep usage.Report, maxW int) []string {
 			}
 			bar := RenderHBar(m.theme, share, barW, m.theme.StatusInfo)
 			row := fmt.Sprintf("  %-12s %s %3.0f%% %9s %7s (%2dd)  %s",
-				tui.Truncate(ag.Agent, 12), bar, share*100, FormatUSD(ag.TotalCostUSD), CompactTokens(ag.TotalTokens), ag.Days, strings.Join(ag.Models, ","))
+				tui.Truncate(tui.SanitizeText(ag.Agent), 12), bar, share*100, FormatUSD(ag.TotalCostUSD), CompactTokens(ag.TotalTokens), ag.Days, sanitizeJoin(ag.Models, ","))
 			lines = append(lines, tui.Truncate(row, maxW))
 		}
 
@@ -875,7 +883,7 @@ func (m Model) renderBreakdown(rep usage.Report, maxW int) []string {
 			}
 			bar := RenderStackedTokenBar(m.theme, mod.InputTokens, mod.OutputTokens, mod.CacheCreate+mod.CacheRead, barW)
 			row := fmt.Sprintf("  %-22s %s %3.0f%% %9s %7s (%2dd)",
-				tui.Truncate(mod.Model, 22), bar, share*100, FormatUSD(mod.TotalCostUSD), CompactTokens(mod.TotalTokens), mod.Days)
+				tui.Truncate(tui.SanitizeText(mod.Model), 22), bar, share*100, FormatUSD(mod.TotalCostUSD), CompactTokens(mod.TotalTokens), mod.Days)
 			lines = append(lines, tui.Truncate(row, maxW))
 		}
 
@@ -889,6 +897,7 @@ func (m Model) renderBreakdown(rep usage.Report, maxW int) []string {
 		}
 		barW := max(min(maxW-48, 18), 6)
 		for _, ps := range m.profileSummaries {
+			profName := tui.SanitizeText(ps.Profile)
 			if ps.State == usage.CacheMiss {
 				status := "(refreshing...)"
 				if m.cfg.RefreshInterval == 0 && !m.profilesRefreshing {
@@ -896,7 +905,7 @@ func (m Model) renderBreakdown(rep usage.Report, maxW int) []string {
 				} else if ps.LastError != "" && !m.profilesRefreshing {
 					status = "(error: " + shortError(ps.LastError) + ")"
 				}
-				lines = append(lines, m.theme.Muted.Render(tui.Truncate(fmt.Sprintf("  %-14s %s", ps.Profile, status), maxW)))
+				lines = append(lines, m.theme.Muted.Render(tui.Truncate(fmt.Sprintf("  %-14s %s", profName, status), maxW)))
 				continue
 			}
 			share := 0.0
@@ -905,7 +914,7 @@ func (m Model) renderBreakdown(rep usage.Report, maxW int) []string {
 			}
 			bar := RenderHBar(m.theme, share, barW, m.theme.StatusOK)
 			row := fmt.Sprintf("  %-14s %s %3.0f%% %9s %7s",
-				tui.Truncate(ps.Profile, 14), bar, share*100, FormatUSD(ps.TotalCostUSD), CompactTokens(ps.TotalTokens))
+				tui.Truncate(profName, 14), bar, share*100, FormatUSD(ps.TotalCostUSD), CompactTokens(ps.TotalTokens))
 			lines = append(lines, tui.Truncate(row, maxW))
 		}
 	}
@@ -966,7 +975,7 @@ func (m Model) renderSessions(maxW int) []string {
 	if m.filtering {
 		lines = append(lines, m.filterInput.View())
 	} else if m.filterQuery != "" {
-		lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate("  Filter: "+m.filterQuery+" (Esc:clear)", maxW)))
+		lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate("  Filter: "+tui.SanitizeText(m.filterQuery)+" (Esc:clear)", maxW)))
 	}
 
 	groups := m.groupedSessions()
@@ -999,7 +1008,7 @@ func (m Model) renderSessions(maxW int) []string {
 		countCol += strings.Repeat(" ", max(timeW-lipgloss.Width(countCol), 0))
 		right := fmt.Sprintf("%9s  %7s  %s", FormatUSD(g.TotalCost), CompactTokens(g.TotalTokens), countCol)
 		availPath := max(maxW-lipgloss.Width(right)-2, 12)
-		left := tui.Truncate(g.DisplayPath, availPath)
+		left := tui.Truncate(tui.SanitizeText(g.DisplayPath), availPath)
 		gap := max(maxW-lipgloss.Width(left)-lipgloss.Width(right), 1)
 		headerLine := m.theme.Title.Render(left) + strings.Repeat(" ", gap) + m.theme.Muted.Render(right)
 		lines = append(lines, tui.Truncate(headerLine, maxW))
@@ -1011,7 +1020,7 @@ func (m Model) renderSessions(maxW int) []string {
 			}
 			disp := tui.Truncate(sessionDisplayName(s), nameW)
 			dispCol := disp + strings.Repeat(" ", max(nameW-lipgloss.Width(disp), 0))
-			agent := tui.Truncate(s.Agent, 11)
+			agent := tui.Truncate(tui.SanitizeText(s.Agent), 11)
 			agentCol := agent + strings.Repeat(" ", max(11-lipgloss.Width(agent), 0))
 			row := fmt.Sprintf("%s%s  %s  %9s  %7s  %s",
 				prefix,
@@ -1028,15 +1037,15 @@ func (m Model) renderSessions(maxW int) []string {
 			}
 			if m.isSessionExpanded(s) {
 				if s.Project != "" {
-					lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Folder: "+s.Project, maxW)))
+					lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Folder: "+tui.SanitizeText(s.Project), maxW)))
 				}
-				lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Session ID: "+s.SessionID, maxW)))
+				lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Session ID: "+tui.SanitizeText(s.SessionID), maxW)))
 				if len(s.ModelBreakdowns) == 0 {
-					lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Models: "+strings.Join(s.Models, ", "), maxW)))
+					lines = append(lines, m.theme.Muted.Render(tui.Truncate("      Models: "+sanitizeJoin(s.Models, ", "), maxW)))
 				} else {
 					for _, mb := range s.ModelBreakdowns {
 						detail := fmt.Sprintf("      - %-20s %8s  in:%s out:%s cache:%s",
-							tui.Truncate(mb.ModelName, 20),
+							tui.Truncate(tui.SanitizeText(mb.ModelName), 20),
 							FormatUSD(mb.TotalCostUSD),
 							CompactTokens(mb.InputTokens),
 							CompactTokens(mb.OutputTokens),
@@ -1273,27 +1282,27 @@ func cleanSessionTitle(raw string) string {
 }
 
 func sessionDisplayName(s usage.Session) string {
-	if title := cleanSessionTitle(s.Title); title != "" {
+	if title := cleanSessionTitle(tui.SanitizeText(s.Title)); title != "" {
 		return title
 	}
-	shortID := shortSessionID(s.SessionID)
-	if top := topSessionModel(s); top != "" {
+	shortID := shortSessionID(tui.SanitizeText(s.SessionID))
+	if top := tui.SanitizeText(topSessionModel(s)); top != "" {
 		if shortID != "" {
 			return top + " · " + shortID
 		}
 		return top
 	}
-	if ag := strings.TrimSpace(s.Agent); ag != "" {
+	if ag := strings.TrimSpace(tui.SanitizeText(s.Agent)); ag != "" {
 		if shortID != "" {
 			return ag + " · " + shortID
 		}
 		return ag
 	}
-	return s.SessionID
+	return tui.SanitizeText(s.SessionID)
 }
 
 func shortSessionID(id string) string {
-	id = strings.TrimSpace(id)
+	id = strings.TrimSpace(tui.SanitizeText(id))
 	runes := []rune(id)
 	if len(runes) <= 8 {
 		return id
@@ -1305,17 +1314,17 @@ func topSessionModel(s usage.Session) string {
 	bestName := ""
 	bestCost := -1.0
 	for _, mb := range s.ModelBreakdowns {
-		if mb.ModelName != "" && mb.TotalCostUSD > bestCost {
+		if clean := tui.SanitizeText(mb.ModelName); clean != "" && mb.TotalCostUSD > bestCost {
 			bestCost = mb.TotalCostUSD
-			bestName = mb.ModelName
+			bestName = clean
 		}
 	}
 	if bestName != "" {
 		return bestName
 	}
 	for _, m := range s.Models {
-		if m != "" {
-			return m
+		if clean := tui.SanitizeText(m); clean != "" {
+			return clean
 		}
 	}
 	return ""
@@ -1335,7 +1344,7 @@ func parseActivityTime(raw string) (time.Time, bool) {
 }
 
 func formatActivityTime(raw string, compact bool) string {
-	raw = strings.TrimSpace(raw)
+	raw = strings.TrimSpace(tui.SanitizeText(raw))
 	if raw == "" {
 		return ""
 	}

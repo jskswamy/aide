@@ -202,15 +202,7 @@ func (m *Model) openMatchModal(req openMatchModalMsg) {
 	m.ruleInput.HideHints = true
 	m.ruleInput.IncludeFiles = false
 	m.ruleInput.SetWidth(min(max(m.width-8, 28), 68))
-	src := PathSegmentSource{
-		Polarity:    PolarityAllow,
-		Write:       false,
-		HomeDir:     m.state.homeDir,
-		CWD:         m.state.cwd,
-		ConfigDir:   m.state.configDir,
-		ProjectRoot: m.state.projectRoot,
-	}
-	m.ruleInput.SetSuggestionSource(src)
+	m.ruleInput.SetSuggestionSource(nil)
 	m.ruleInput.Validate = aidectx.ValidatePathPattern
 	m.pushModal(modalMatchInput)
 	_ = m.ruleInput.Focus("Folder Pattern: ", homepath.Tilde(m.state.cwd, m.state.homeDir))

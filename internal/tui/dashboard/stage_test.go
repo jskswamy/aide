@@ -1194,15 +1194,29 @@ func TestComputeProfileHealth_ValidationErrorsConsistencyAndRouting(t *testing.T
 		t.Fatalf("Overview showed green healthy state despite gateway validation error:\n%s", view)
 	}
 
-	// 4. General/capability validation error -> RouteProfileGeneral and NOT "Everything looks good".
-	genState := makeState(func(c *config.Config) {
+	// 4. Capability validation error -> RouteProfileTools and NOT "Everything looks good".
+	capState := makeState(func(c *config.Config) {
 		ctx := c.Contexts["default"]
 		ctx.Capabilities = append(ctx.Capabilities, "nonexistent-cap")
 		c.Contexts["default"] = ctx
 	})
+	capIssues := computeProfileHealth(capState, "default", nil)
+	if len(capIssues) == 0 || capIssues[0].fixRoute != RouteProfileTools {
+		t.Fatalf("expected RouteProfileTools health issue for capability validation error, got: %+v", capIssues)
+	}
+	capOvr := newOverviewModel(capState, theme)
+	capOvr.SyncFromState("default")
+	if view := capOvr.View(100, 30, "default", nil); strings.Contains(view, "Everything looks good") {
+		t.Fatalf("Overview showed green healthy state despite capability validation error:\n%s", view)
+	}
+
+	// 5. General validation error -> RouteProfileGeneral and NOT "Everything looks good".
+	genState := makeState(func(c *config.Config) {
+		c.DefaultContext = "nonexistent-profile"
+	})
 	genIssues := computeProfileHealth(genState, "default", nil)
 	if len(genIssues) == 0 || genIssues[0].fixRoute != RouteProfileGeneral {
-		t.Fatalf("expected RouteProfileGeneral health issue for general/capability validation error, got: %+v", genIssues)
+		t.Fatalf("expected RouteProfileGeneral health issue for general validation error, got: %+v", genIssues)
 	}
 	genOvr := newOverviewModel(genState, theme)
 	genOvr.SyncFromState("default")

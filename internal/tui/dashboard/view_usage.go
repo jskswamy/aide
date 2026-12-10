@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -104,11 +103,20 @@ func (m *usageModel) SetActive(active bool) tea.Cmd {
 func (m *usageModel) SyncFromState(activeProfile string) tea.Cmd {
 	profiles, interval := usageConfigValues(m.state.baselineConfig())
 	m.view.SyncProfiles(profiles, interval)
-	cur := m.view.Scope()
-	if activeProfile != "" && cur.Kind == usage.ScopeProfile && cur.Profile != activeProfile {
-		return m.view.SetScope(usage.Scope{Kind: usage.ScopeProfile, Profile: activeProfile})
+	hasProfile := activeProfile != "" && slices.Contains(profiles, activeProfile)
+	if hasProfile {
+		m.view.SetHostProfile(activeProfile)
+	} else {
+		m.view.SetHostProfile("")
 	}
-	if activeProfile != "" && cur.Kind == usage.ScopeProfile && !slices.Contains(profiles, cur.Profile) {
+	cur := m.view.Scope()
+	if cur.Kind == usage.ScopeProfile {
+		if hasProfile {
+			if cur.Profile != activeProfile {
+				return m.view.SetScope(usage.Scope{Kind: usage.ScopeProfile, Profile: activeProfile})
+			}
+			return nil
+		}
 		return m.view.SetScope(usage.Scope{Kind: usage.ScopeAll})
 	}
 	return nil
@@ -140,7 +148,8 @@ func (m *usageModel) HandleEsc() bool {
 
 func (m usageModel) Update(msg tea.Msg, activeProfile string) (usageModel, tea.Cmd) {
 	if km, ok := msg.(tea.KeyPressMsg); ok && !m.view.IsCapturingInput() && km.String() == "P" {
-		if m.view.Scope().Kind == usage.ScopeAll && activeProfile != "" {
+		profiles, _ := usageConfigValues(m.state.baselineConfig())
+		if m.view.Scope().Kind == usage.ScopeAll && activeProfile != "" && slices.Contains(profiles, activeProfile) {
 			return m, m.view.SetScope(usage.Scope{Kind: usage.ScopeProfile, Profile: activeProfile})
 		}
 		return m, m.view.SetScope(usage.Scope{Kind: usage.ScopeAll})
@@ -152,9 +161,9 @@ func (m usageModel) Update(msg tea.Msg, activeProfile string) (usageModel, tea.C
 
 func (m usageModel) View(width, height int, activeProfile string) string {
 	maxW := max(width, 16)
-	scopeLabel := nonEmpty(activeProfile, "All Profiles")
-	if m.view.Scope().Kind == usage.ScopeAll {
-		scopeLabel = "All Profiles"
+	scopeLabel := "All Profiles"
+	if cur := m.view.Scope(); cur.Kind == usage.ScopeProfile {
+		scopeLabel = nonEmpty(cur.Profile, nonEmpty(activeProfile, "All Profiles"))
 	}
 	headerLines := renderHeadingBar(m.theme, "Usage & Cost › "+scopeLabel, maxW)
 	hdrH := len(headerLines)
@@ -179,27 +188,5 @@ func (m usageModel) View(width, height int, activeProfile string) string {
 // DefaultUsageLoader returns a cache-backed usage loader wired to
 // usage.LoadCachedOrRefresh.
 func DefaultUsageLoader(stateDir, configDir, homeDir string) usage.LoadUsageFunc {
-	return func(ctx context.Context, scope usage.Scope, forceRefresh bool) usage.CacheResult {
-		var cfg *config.Config
-		if configDir != "" {
-			cfg, _ = config.LoadQuiet(configDir, "")
-		}
-		interval := config.DefaultUsageRefreshInterval
-		if cfg != nil {
-			var enabled bool
-			interval, enabled = cfg.UsageRefreshInterval()
-			if !enabled {
-				interval = 0
-			}
-		}
-		return usage.LoadCachedOrRefresh(ctx, usage.LoadOptions{
-			StateDir:        stateDir,
-			ConfigDir:       configDir,
-			HomeDir:         homeDir,
-			Config:          cfg,
-			Scope:           scope,
-			ForceRefresh:    forceRefresh,
-			RefreshInterval: interval,
-		})
-	}
+	return usageview.DefaultUsageLoader(stateDir, configDir, homeDir)
 }

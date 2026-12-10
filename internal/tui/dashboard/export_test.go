@@ -1,7 +1,6 @@
 package dashboard
 
 import (
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,21 +26,6 @@ func WaitZoneForTest(t *testing.T, zoneID string) {
 // SidebarRouteZoneIDForTest returns the bubblezone ID for route r in the SPA sidebar.
 func SidebarRouteZoneIDForTest(r Route) string {
 	return "spa-route-" + string(r)
-}
-
-// ToolsCategoryZoneIDForTest returns the bubblezone ID for the idx-th category pill in Tools & Integrations.
-func ToolsCategoryZoneIDForTest(m Model, idx int) string {
-	return m.tools.zonePrefix + "sec-" + strconv.Itoa(idx)
-}
-
-// AccessTabZoneIDForTest returns the bubblezone ID for the idx-th sub-tab pill in Access & Isolation.
-func AccessTabZoneIDForTest(m Model, idx int) string {
-	return m.access.zonePrefix + "sec-" + strconv.Itoa(idx)
-}
-
-// HealthTabZoneIDForTest returns the bubblezone ID for the idx-th sub-tab pill in Health & Sync.
-func HealthTabZoneIDForTest(m Model, idx int) string {
-	return m.health.zonePrefix + "sec-" + strconv.Itoa(idx)
 }
 
 // RenderOnlyActiveCanvasForTest returns only the active route canvas interior

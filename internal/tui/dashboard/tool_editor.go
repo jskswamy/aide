@@ -2126,15 +2126,7 @@ func (e toolEditorModel) sectionBarBlocks(maxW int) []bodyBlock {
 	case toolTabAdvanced, toolTabCount:
 	}
 
-	if e.state.undoDescription() != "" {
-		undoLbl := "[Undo (u)]"
-		ub := e.theme.StatusInfo.Render(undoLbl)
-		if e.theme.NoColor {
-			ub = undoLbl
-		}
-		if zone.DefaultManager != nil {
-			ub = zone.Mark(e.zonePrefix+"undo", ub)
-		}
+	if ub := renderUndoButton(e.theme, e.zonePrefix, e.state.undoDescription()); ub != "" {
 		btns = append(btns, ub)
 	}
 
@@ -2166,32 +2158,11 @@ func (e toolEditorModel) sectionBarBlocks(maxW int) []bodyBlock {
 	return []bodyBlock{{lines: []string{tui.RenderSectionPills(e.theme, spec, maxW)}}}
 }
 
-func (e toolEditorModel) bannerBlocks(maxW int) []bodyBlock {
-	var msg string
-	var lvl tui.BannerLevel
-	var pfx string
-	switch {
-	case e.errMsg != "":
-		msg, lvl, pfx = e.errMsg, tui.BannerError, "!"
-	case e.warnMsg != "":
-		msg, lvl, pfx = e.warnMsg, tui.BannerWarn, "!"
-	case e.infoMsg != "":
-		msg, lvl, pfx = e.infoMsg, tui.BannerInfo, "i"
-	default:
-		return nil
-	}
-	b := tui.Banner{Level: lvl, Prefix: pfx, Message: msg}.Render(e.theme, maxW)
-	if b == "" {
-		return nil
-	}
-	return []bodyBlock{{lines: strings.Split(b, "\n")}}
-}
-
 func (e toolEditorModel) topChromeBlocks(cfg *config.Config, maxW, maxH int) []bodyBlock {
 	top := e.headerBlocks(maxW)
 	if e.metaEditing {
 		top = append(top, e.metaEditorBlocks(maxW)...)
-		top = append(top, e.bannerBlocks(maxW)...)
+		top = append(top, renderStatusBannerBlocks(e.theme, e.errMsg, e.warnMsg, e.infoMsg, maxW)...)
 		if e.origName == "" {
 			return top
 		}
@@ -2199,7 +2170,7 @@ func (e toolEditorModel) topChromeBlocks(cfg *config.Config, maxW, maxH int) []b
 	} else {
 		top = append(top, e.metadataSummaryBlocks(cfg, maxW)...)
 		top = append(top, e.sectionBarBlocks(maxW)...)
-		top = append(top, e.bannerBlocks(maxW)...)
+		top = append(top, renderStatusBannerBlocks(e.theme, e.errMsg, e.warnMsg, e.infoMsg, maxW)...)
 	}
 	if maxH >= 26 {
 		top = append(top, bodyBlock{lines: []string{""}})

@@ -279,6 +279,34 @@ func New(cfg Config) Model {
 	}
 }
 
+// DefaultUsageLoader returns a cache-backed usage loader wired to
+// usage.LoadCachedOrRefresh using the refresh interval from configDir.
+func DefaultUsageLoader(stateDir, configDir, homeDir string) usage.LoadUsageFunc {
+	return func(ctx context.Context, scope usage.Scope, forceRefresh bool) usage.CacheResult {
+		var cfg *config.Config
+		if configDir != "" {
+			cfg, _ = config.LoadQuiet(configDir, "")
+		}
+		interval := config.DefaultUsageRefreshInterval
+		if cfg != nil {
+			var enabled bool
+			interval, enabled = cfg.UsageRefreshInterval()
+			if !enabled {
+				interval = 0
+			}
+		}
+		return usage.LoadCachedOrRefresh(ctx, usage.LoadOptions{
+			StateDir:        stateDir,
+			ConfigDir:       configDir,
+			HomeDir:         homeDir,
+			Config:          cfg,
+			Scope:           scope,
+			ForceRefresh:    forceRefresh,
+			RefreshInterval: interval,
+		})
+	}
+}
+
 func defaultLoadUsage(cfg Config) usage.LoadUsageFunc {
 	return func(ctx context.Context, scope usage.Scope, forceRefresh bool) usage.CacheResult {
 		return usage.LoadCachedOrRefresh(ctx, usage.LoadOptions{
@@ -485,6 +513,12 @@ func (m *Model) SetSize(w, h int) {
 	m.viewport.SetHeight(max(m.height-6, 2))
 }
 
+// SetHostProfile updates the remembered host profile so DisableProfileSwitch
+// scope pills and All Profiles toggles reflect the host's active profile.
+func (m *Model) SetHostProfile(profile string) {
+	m.lastProfile = profile
+}
+
 // SyncProfiles updates the configured profile list and refresh interval,
 // rebuilding default cache loaders so updated interval/off settings apply immediately.
 func (m *Model) SyncProfiles(profiles []string, refreshInterval time.Duration) {
@@ -499,7 +533,7 @@ func (m *Model) SyncProfiles(profiles []string, refreshInterval time.Duration) {
 	if m.profileIdx >= len(m.profileList) {
 		m.profileIdx = 0
 	}
-	if m.lastProfile != "" && len(m.profileList) > 0 && !slices.Contains(m.profileList, m.lastProfile) {
+	if !m.cfg.DisableProfileSwitch && m.lastProfile != "" && len(m.profileList) > 0 && !slices.Contains(m.profileList, m.lastProfile) {
 		m.lastProfile = ""
 	}
 }

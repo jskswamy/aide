@@ -198,13 +198,19 @@ func TestCacheSchemaV2_InvalidatesV1SnapshotAndParsesMetadataTitle(t *testing.T)
 	}
 
 	// ParseCCUsageUnifiedJSON extracts optional metadata title and sanitizes project ANSI/newlines.
-	unified := `{"daily":[],"session":[{"period":"s1","agent":"claude","totalCost":1.5,"totalTokens":1000,"metadata":{"project":"/repo/\u001b]52;c;cHduZWQ=\u0007app\nline2","title":"  Fix\nauth  "}}]}`
+	unified := `{"daily":[{"period":"2026-12-01\u001b[2J","agent":"claude\u001b]52;c;cHdu\u0007","modelsUsed":["claude-opus\u001b[2J"],"totalCost":1.5,"totalTokens":1000,"modelBreakdowns":[{"modelName":"claude-opus\u001b]52;c;cHdu\u0007","inputTokens":100,"outputTokens":50,"totalCost":1.5}]}],"session":[{"sessionId":"s1\u001b[2J","period":"s1","agent":"claude\u001b[2J","lastActivity":"2026-12-01T10:00:00Z\u001b]52;c;cHdu\u0007","modelsUsed":["claude-opus\u001b[2J"],"totalCost":1.5,"totalTokens":1000,"modelBreakdowns":[{"modelName":"claude-opus\u001b]52;c;cHdu\u0007","inputTokens":100,"outputTokens":50,"totalCost":1.5}],"metadata":{"project":"/repo/\u001b]52;c;cHduZWQ=\u0007app\nline2","title":"  Fix\nauth  "}}]}`
 	rep, err := ParseCCUsageUnifiedJSON([]byte(unified), scope)
 	if err != nil {
 		t.Fatalf("ParseCCUsageUnifiedJSON: %v", err)
 	}
 	if len(rep.Sessions) != 1 || rep.Sessions[0].Title != "Fix auth" || rep.Sessions[0].Project != "/repo/appline2" {
 		t.Fatalf("unexpected parsed session: %+v", rep.Sessions)
+	}
+	if rep.Days[0].Period != "2026-12-01" || rep.Days[0].Models[0] != "claude-opus" || rep.Agents[0].Agent != "claude" || rep.Models[0].Model != "claude-opus" {
+		t.Fatalf("expected ingest sanitization on Days/Agents/Models, got days=%+v agents=%+v models=%+v", rep.Days, rep.Agents, rep.Models)
+	}
+	if rep.Sessions[0].SessionID != "s1" || rep.Sessions[0].Agent != "claude" || rep.Sessions[0].LastActivity != "2026-12-01T10:00:00Z" || rep.Sessions[0].ModelBreakdowns[0].ModelName != "claude-opus" {
+		t.Fatalf("expected ingest sanitization on Session fields, got %+v", rep.Sessions[0])
 	}
 }
 

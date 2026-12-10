@@ -388,4 +388,29 @@ func TestPathSegmentSource_ControlPlaneNeverAllowSymlinksAndPolarity(t *testing.
 	if di.Value() != "~/alias-secrets" || di.Error() == "" {
 		t.Fatalf("Tab on blocked symlink should refuse completion and set error, got val=%q err=%q", di.Value(), di.Error())
 	}
+
+	// 8. Starter/ancestor dirs ("~/" and "~/.config/") are Tab-navigable for drill-down,
+	//    while "~/.config/aide/secrets/" stays Blocked=true.
+	diNav := tui.NewDirInput(tui.NewTheme(tui.ThemeOptions{NoColor: &noColor}), home, projRoot)
+	diNav.SetWidth(100)
+	diNav.SetSuggestionSource(allowRW)
+	diNav.Focus("Allow RW: ", "~/dir")
+	// Empty prompt first suggestion is "~/": Tab must complete into "~/" without error!
+	diNav, _, _ = diNav.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if diNav.Value() != "~/" || diNav.Error() != "" {
+		t.Fatalf("Tab on starter ~/ should complete without error, got val=%q err=%q", diNav.Value(), diNav.Error())
+	}
+	// Reset to empty prompt, Down to "~/.config/", Tab must complete into "~/.config/" without error!
+	diNav.SetValue("")
+	diNav, _, _ = diNav.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	diNav, _, _ = diNav.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if diNav.Value() != "~/.config/" || diNav.Error() != "" {
+		t.Fatalf("Tab on starter ~/.config/ should complete without error, got val=%q err=%q", diNav.Value(), diNav.Error())
+	}
+	// Typing "~/.config/aide/" shows secrets/ as Blocked=true.
+	diNav.SetValue("~/.config/aide/")
+	secSug := itemByText(diNav.SuggestionItems(), "~/.config/aide/secrets/")
+	if !secSug.Blocked {
+		t.Fatalf("expected ~/.config/aide/secrets/ to stay Blocked=true in suggestions: %+v", secSug)
+	}
 }

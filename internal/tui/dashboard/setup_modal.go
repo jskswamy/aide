@@ -788,10 +788,6 @@ func (m setupModal) activateSelectedGateway() (setupModal, tea.Cmd) {
 	return m, nil
 }
 
-func (m setupModal) StartApply() (setupModal, tea.Cmd) {
-	return m.applyOnboarding()
-}
-
 func (m *setupModal) populateRecipients() {
 	items := make([]tui.ListItem, 0, len(m.recipients))
 	for i, r := range m.recipients {

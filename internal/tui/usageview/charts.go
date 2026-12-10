@@ -366,7 +366,10 @@ func RenderVBarChart(theme tui.Theme, labels []string, values []float64, width, 
 	if len(values) > plotW {
 		startIdx = len(values) - plotW
 	}
-	visLabels := labels[startIdx:]
+	var visLabels []string
+	if startIdx < len(labels) {
+		visLabels = labels[startIdx:]
+	}
 	visVals := values[startIdx:]
 	n := len(visVals)
 
@@ -492,6 +495,7 @@ func RenderVBarChart(theme tui.Theme, labels []string, values []float64, width, 
 }
 
 func shortPeriodLabel(p string) string {
+	p = tui.SanitizeText(p)
 	if len(p) == 10 && p[4] == '-' && p[7] == '-' {
 		return p[5:]
 	}

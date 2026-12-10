@@ -1554,34 +1554,38 @@ func validateSandboxes(cfg *config.Config) []ValidationError {
 	return errs
 }
 
+// validateEnvAllowPattern validates a single env_allow pattern against syntax,
+// pinned credentials/redirects, never_allow_env, and optional scrub_env.
+func validateEnvAllowPattern(pat string, neverAllowEnv, scrubEnv []string) error {
+	trimmed := strings.TrimSpace(pat)
+	if !envscrub.IsValidEnvPattern(trimmed) {
+		return fmt.Errorf("invalid env_allow pattern %q (expected NAME or PREFIX_*)", trimmed)
+	}
+	if envscrub.MatchesPinnedPattern(trimmed) {
+		return fmt.Errorf("%q is a protected aide/provider credential key (configure via AI Providers & Keys)", trimmed)
+	}
+	for _, neverPat := range neverAllowEnv {
+		if envscrub.PatternsOverlap(trimmed, neverPat) {
+			return fmt.Errorf("env_allow %q conflicts with Always Blocked variable %q", trimmed, neverPat)
+		}
+	}
+	for _, scrubPat := range scrubEnv {
+		if envscrub.PatternsOverlap(trimmed, scrubPat) {
+			return fmt.Errorf("env_allow %q conflicts with always-scrubbed variable %q", trimmed, scrubPat)
+		}
+	}
+	return nil
+}
+
 func validateEnvAllowPatterns(entity, field string, patterns, neverAllowEnv []string) []ValidationError {
 	var errs []ValidationError
 	for _, pat := range patterns {
-		if !envscrub.IsValidEnvPattern(pat) {
+		if err := validateEnvAllowPattern(pat, neverAllowEnv, nil); err != nil {
 			errs = append(errs, ValidationError{
 				Entity:  entity,
 				Field:   field,
-				Message: fmt.Sprintf("invalid env_allow pattern %q (expected NAME or PREFIX_*)", pat),
+				Message: err.Error(),
 			})
-			continue
-		}
-		if envscrub.MatchesPinnedPattern(pat) {
-			errs = append(errs, ValidationError{
-				Entity:  entity,
-				Field:   field,
-				Message: fmt.Sprintf("env_allow %q cannot override pinned credential, secret, or config-dir variable", pat),
-			})
-			continue
-		}
-		for _, neverPat := range neverAllowEnv {
-			if envscrub.PatternsOverlap(pat, neverPat) {
-				errs = append(errs, ValidationError{
-					Entity:  entity,
-					Field:   field,
-					Message: fmt.Sprintf("env_allow %q conflicts with Always Blocked variable %q", pat, neverPat),
-				})
-				break
-			}
 		}
 	}
 	return errs

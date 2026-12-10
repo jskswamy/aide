@@ -14,6 +14,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/sandbox"
+	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -772,6 +773,16 @@ func (p *policyPanel) toggleSelectedFolder(mutate func(func(*config.SandboxPolic
 	case ruleItemEnvAllow, ruleItemEnvDeny:
 		return "", "", false, ""
 	}
+	if nowWrite {
+		var neverAllow []string
+		if cfg := p.state.draftConfig(); cfg != nil {
+			neverAllow = cfg.NeverAllow
+		}
+		vars := session.PathVars{Home: p.state.homeDir, ConfigDir: p.state.configDir, ProjectRoot: p.state.projectRoot}
+		if err := validateCustomCapabilityPath(meta.value, true, true, normalizeNeverAllowPaths(neverAllow), vars); err != nil {
+			return "", "", false, err.Error()
+		}
+	}
 	targetLbl := "READ-ONLY"
 	if nowWrite {
 		targetLbl = "READ & WRITE"
@@ -862,29 +873,34 @@ func toggleFolderRulePermission(pol *config.SandboxPolicy, meta ruleListMeta) (s
 	return "", nil
 }
 
+func deleteFromBucket(bucket *[]string, val string) {
+	*bucket = slices.DeleteFunc(slices.Clone(*bucket), func(s string) bool { return s == val })
+}
+
 func applyRuleToPolicy(sp *config.SandboxPolicy, domain ruleDomain, polarity RulePolarity, write bool, val string) error {
 	if domain == ruleDomainFolder {
+		for _, bucket := range []*[]string{
+			&sp.Readable, &sp.ReadableExtra,
+			&sp.Writable, &sp.WritableExtra,
+			&sp.Denied, &sp.DeniedExtra,
+		} {
+			deleteFromBucket(bucket, val)
+		}
 		switch {
 		case polarity == PolarityAllow && write:
-			if !slices.Contains(sp.WritableExtra, val) {
-				sp.WritableExtra = append(slices.Clone(sp.WritableExtra), val)
-			}
+			sp.WritableExtra = append(slices.Clone(sp.WritableExtra), val)
 		case polarity == PolarityAllow && !write:
-			if !slices.Contains(sp.ReadableExtra, val) {
-				sp.ReadableExtra = append(slices.Clone(sp.ReadableExtra), val)
-			}
+			sp.ReadableExtra = append(slices.Clone(sp.ReadableExtra), val)
 		default:
-			if !slices.Contains(sp.DeniedExtra, val) {
-				sp.DeniedExtra = append(slices.Clone(sp.DeniedExtra), val)
-			}
+			sp.DeniedExtra = append(slices.Clone(sp.DeniedExtra), val)
 		}
 		return nil
 	}
+	deleteFromBucket(&sp.EnvAllow, val)
+	deleteFromBucket(&sp.EnvDeny, val)
 	if polarity == PolarityAllow {
-		if !slices.Contains(sp.EnvAllow, val) {
-			sp.EnvAllow = append(slices.Clone(sp.EnvAllow), val)
-		}
-	} else if !slices.Contains(sp.EnvDeny, val) {
+		sp.EnvAllow = append(slices.Clone(sp.EnvAllow), val)
+	} else {
 		sp.EnvDeny = append(slices.Clone(sp.EnvDeny), val)
 	}
 	return nil

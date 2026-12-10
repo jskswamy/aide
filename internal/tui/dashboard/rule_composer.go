@@ -465,19 +465,6 @@ func (c *inlineRuleComposer) setModeIndex(idx int, state *dashboardState) tea.Cm
 	return cmd
 }
 
-func (c inlineRuleComposer) effectiveFolderPolarityAndWrite() (RulePolarity, bool) {
-	switch c.folderPerm {
-	case permReadWrite:
-		return PolarityAllow, true
-	case permBlocked:
-		return PolarityBlock, false
-	case permReadOnly:
-		return PolarityAllow, false
-	default:
-		return PolarityAllow, false
-	}
-}
-
 func (c inlineRuleComposer) promptAndPlaceholder() (string, string) {
 	switch c.spec.Domain {
 	case ruleDomainEnv:
@@ -530,7 +517,7 @@ func (c *inlineRuleComposer) applySourceAndValidator(state *dashboardState) {
 		return
 	}
 
-	pol, write := c.effectiveFolderPolarityAndWrite()
+	pol, write := permToPolarityAndWrite(c.folderPerm)
 	src := PathSegmentSource{
 		Polarity:     pol,
 		Write:        write,
@@ -558,24 +545,13 @@ func (c *inlineRuleComposer) applySourceAndValidator(state *dashboardState) {
 
 func validateComposerEnvRule(raw string, pol RulePolarity, neverAllowEnv, scrubEnv []string) error {
 	trimmed := strings.TrimSpace(raw)
-	if !envscrub.IsValidEnvPattern(trimmed) {
-		return fmt.Errorf("invalid variable pattern %q (expected NAME or PREFIX_*)", trimmed)
-	}
 	if pol != PolarityAllow {
+		if !envscrub.IsValidEnvPattern(trimmed) {
+			return fmt.Errorf("invalid variable pattern %q (expected NAME or PREFIX_*)", trimmed)
+		}
 		return nil
 	}
-	if envscrub.MatchesPinnedPattern(trimmed) {
-		return fmt.Errorf("%q is a protected aide/provider credential key (configure via AI Providers & Keys)", trimmed)
-	}
-	for _, np := range neverAllowEnv {
-		if envscrub.PatternsOverlap(trimmed, np) {
-			return fmt.Errorf("%q conflicts with Always Blocked variable %q", trimmed, np)
-		}
-	}
-	if envscrub.MatchAnyEnvPattern(scrubEnv, trimmed) {
-		return fmt.Errorf("%q is always scrubbed by policy", trimmed)
-	}
-	return nil
+	return validateEnvAllowPattern(trimmed, neverAllowEnv, scrubEnv)
 }
 
 func validateComposerFolderRule(src PathSegmentSource, raw string, pol RulePolarity, homeDir, cwd string, vars session.PathVars) error {

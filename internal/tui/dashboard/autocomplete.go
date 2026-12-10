@@ -228,7 +228,7 @@ func (p PathSegmentSource) Suggest(query string) []tui.SuggestionItem {
 				return
 			}
 			seen[cand] = true
-			items = append(items, p.classifyPath(cand))
+			items = append(items, p.classifySuggestion(cand, true))
 		}
 		addStarter("~/")
 		if p.HomeDir != "" {
@@ -248,7 +248,7 @@ func (p PathSegmentSource) Suggest(query string) []tui.SuggestionItem {
 	}
 	items := make([]tui.SuggestionItem, 0, len(cands))
 	for _, c := range cands {
-		items = append(items, p.classifyPath(c.Text))
+		items = append(items, p.classifySuggestion(c.Text, c.IsDir))
 	}
 	return items
 }
@@ -272,6 +272,14 @@ func (p PathSegmentSource) pathContext() (home, cwd string, vars session.PathVar
 }
 
 func (p PathSegmentSource) classifyPath(rawPath string) tui.SuggestionItem {
+	return p.classifyPathMode(rawPath, false)
+}
+
+func (p PathSegmentSource) classifySuggestion(rawPath string, isDir bool) tui.SuggestionItem {
+	return p.classifyPathMode(rawPath, isDir)
+}
+
+func (p PathSegmentSource) classifyPathMode(rawPath string, allowAncestorNav bool) tui.SuggestionItem {
 	home, cwd, vars := p.pathContext()
 	checkTarget := strings.TrimSpace(rawPath)
 	if base, ok := seatbelt.SplitSubtreePath(checkTarget); ok {
@@ -283,13 +291,24 @@ func (p PathSegmentSource) classifyPath(rawPath string) tui.SuggestionItem {
 	}
 	resolved := seatbelt.ResolveNearest(expanded)
 
-	rwBlocked := session.CheckControlPlanePath(checkTarget, false, vars) != nil ||
-		(resolved != "" && session.CheckControlPlanePath(resolved, false, vars) != nil)
+	probeTarget, probeResolved := checkTarget, resolved
+	if allowAncestorNav && expanded != "" {
+		// Probe a hypothetical child so strict ancestor directories (like "~/" or
+		// "~/.config/") remain Tab-navigable for drill-down while directories at
+		// or inside a protected subtree stay blocked.
+		probeTarget = filepath.Join(expanded, "__aide_nav_probe__")
+		if resolved != "" {
+			probeResolved = filepath.Join(resolved, "__aide_nav_probe__")
+		}
+	}
+
+	rwBlocked := session.CheckControlPlanePath(probeTarget, false, vars) != nil ||
+		(probeResolved != "" && session.CheckControlPlanePath(probeResolved, false, vars) != nil)
 	anyWriteBlocked := rwBlocked ||
-		session.CheckControlPlanePath(checkTarget, true, vars) != nil ||
-		(resolved != "" && session.CheckControlPlanePath(resolved, true, vars) != nil)
+		session.CheckControlPlanePath(probeTarget, true, vars) != nil ||
+		(probeResolved != "" && session.CheckControlPlanePath(probeResolved, true, vars) != nil)
 	woOnlyBlocked := !rwBlocked && anyWriteBlocked
-	neverBlocked := matchesNeverAllowPaths(checkTarget, resolved, p.NeverAllow, vars)
+	neverBlocked := matchesNeverAllowPaths(probeTarget, probeResolved, p.NeverAllow, vars)
 
 	item := tui.SuggestionItem{
 		Text: tui.SanitizeText(rawPath),

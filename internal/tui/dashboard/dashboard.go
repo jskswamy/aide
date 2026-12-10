@@ -180,19 +180,6 @@ func (s *dashboardState) mutateProfile(name string, fn func(ctx *config.Context)
 	})
 }
 
-func (s *dashboardState) recordUndo(desc string) {
-	if s == nil {
-		return
-	}
-	draft := s.draftConfig()
-	if draft == nil {
-		s.clearUndo()
-		return
-	}
-	s.undoCfg = draft.Clone()
-	s.undoDesc = desc
-}
-
 func (s *dashboardState) withUndo(desc string, fn func() error) error {
 	if s == nil {
 		return fn()

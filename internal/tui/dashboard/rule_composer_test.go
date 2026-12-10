@@ -15,6 +15,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/secrets"
+	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -203,16 +204,17 @@ func TestDashboardStateUndo_RecordPopAndClearOnRouteOrProfileSwitch(t *testing.T
 		t.Fatalf("initial popUndo() = (%q, %v), want (\"\", nil)", desc, err)
 	}
 
-	// Mutate draft after recording undo, then popUndo restores prior draft.
-	m.state.recordUndo("Removed ~/.old")
+	// Mutate draft via withUndo, then popUndo restores prior draft.
+	if err := m.state.withUndo("Removed ~/.old", func() error {
+		return m.state.mutateStage(func(draft *config.Config) error {
+			draft.NeverAllow = nil
+			return nil
+		})
+	}); err != nil {
+		t.Fatalf("withUndo/mutateStage failed: %v", err)
+	}
 	if got := m.state.undoDescription(); got != "Removed ~/.old" {
 		t.Fatalf("undoDescription() = %q, want %q", got, "Removed ~/.old")
-	}
-	if err := m.state.mutateStage(func(draft *config.Config) error {
-		draft.NeverAllow = nil
-		return nil
-	}); err != nil {
-		t.Fatalf("mutateStage failed: %v", err)
 	}
 	if len(m.state.draftConfig().NeverAllow) != 0 {
 		t.Fatalf("expected empty NeverAllow after mutation, got %v", m.state.draftConfig().NeverAllow)
@@ -236,12 +238,13 @@ func TestDashboardStateUndo_RecordPopAndClearOnRouteOrProfileSwitch(t *testing.T
 	}
 
 	// Switching route clears undo; same-route activateRoute preserves undo.
-	m.state.recordUndo("Added ~/.extra")
-	if err := m.state.mutateStage(func(draft *config.Config) error {
-		draft.NeverAllow = append(draft.NeverAllow, "~/.extra")
-		return nil
+	if err := m.state.withUndo("Added ~/.extra", func() error {
+		return m.state.mutateStage(func(draft *config.Config) error {
+			draft.NeverAllow = append(draft.NeverAllow, "~/.extra")
+			return nil
+		})
 	}); err != nil {
-		t.Fatalf("mutateStage failed: %v", err)
+		t.Fatalf("withUndo/mutateStage failed: %v", err)
 	}
 	_ = m.activateRoute(RouteProfileAccess, true)
 	if got := m.state.undoDescription(); got != "Added ~/.extra" {
@@ -260,12 +263,13 @@ func TestDashboardStateUndo_RecordPopAndClearOnRouteOrProfileSwitch(t *testing.T
 	}
 
 	// Switching active profile clears undo.
-	m.state.recordUndo("Added ~/.profile-edit")
-	if err := m.state.mutateStage(func(draft *config.Config) error {
-		draft.NeverAllow = append(draft.NeverAllow, "~/.profile-edit")
-		return nil
+	if err := m.state.withUndo("Added ~/.profile-edit", func() error {
+		return m.state.mutateStage(func(draft *config.Config) error {
+			draft.NeverAllow = append(draft.NeverAllow, "~/.profile-edit")
+			return nil
+		})
 	}); err != nil {
-		t.Fatalf("mutateStage failed: %v", err)
+		t.Fatalf("withUndo/mutateStage failed: %v", err)
 	}
 	_ = m.switchActiveProfile("work", "")
 	if got := m.state.undoDescription(); got != "" {
@@ -1366,5 +1370,153 @@ func TestViewMethods_UseCachedChecksWithoutDiskIO(t *testing.T) {
 		if av := m.access.View(100, 30, "default"); !strings.Contains(av, "~/cached-overlap") {
 			t.Fatalf("accessModel.View did not read cachedLandlockOverlaps:\n%s", av)
 		}
+	}
+}
+
+func TestAccessSpaceToggle_RejectsAideControlWriteAndSkipsUndo(t *testing.T) {
+	t.Parallel()
+
+	home, configDir, deps := setupRuleComposerTestConfig(t)
+	m := NewModel(Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: RouteProfileAccess,
+		Deps:         deps,
+	})
+	m.activeProfile = "default"
+	m.syncAllViews()
+
+	// Add ~/.config/aide as Read-Only in Access & Isolation, clear undo from the add,
+	// close the composer, then press Space to try flipping it to Read & Write.
+	var tm tea.Model = m
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	m = mustModalModel(t, tm)
+	for _, r := range "~/.config/aide" {
+		tm, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = mustModalModel(t, tm)
+	}
+	tm, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = mustModalModel(t, tm)
+	tm, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc}) // close composer
+	m = mustModalModel(t, tm)
+	m.state.clearUndo()
+
+	tm, _ = m.Update(tea.KeyPressMsg{Code: ' ', Text: " "})
+	m = mustModalModel(t, tm)
+
+	if !strings.Contains(m.access.errMsg, "aide-control") {
+		t.Fatalf("expected inline aide-control error on Space toggle, got errMsg=%q", m.access.errMsg)
+	}
+	if gotUndo := m.state.undoDescription(); gotUndo != "" {
+		t.Fatalf("expected no undo recorded on rejected Space toggle, got %q", gotUndo)
+	}
+	sp := m.state.draftConfig().Contexts["default"].Sandbox.Inline
+	if slices.Contains(sp.WritableExtra, "~/.config/aide") || !slices.Contains(sp.ReadableExtra, "~/.config/aide") {
+		t.Fatalf("rejected Space toggle mutated sandbox buckets: ro=%v rw=%v", sp.ReadableExtra, sp.WritableExtra)
+	}
+
+	// Same guard applies in Isolation Presets via shared policyPanel.toggleSelectedFolder.
+	if err := m.state.mutateStage(func(draft *config.Config) error {
+		if draft.Sandboxes == nil {
+			draft.Sandboxes = map[string]config.SandboxPolicy{}
+		}
+		draft.Sandboxes["strict"] = config.SandboxPolicy{ReadableExtra: []string{"~/.config/aide"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.state.clearUndo()
+	tm, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = mustModalModel(t, tm)
+	for range 2 {
+		tm, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+		m = mustModalModel(t, tm)
+	}
+	if m.ActiveRoute() != RouteSharedPresets {
+		t.Fatalf("expected RouteSharedPresets, got %s", m.ActiveRoute())
+	}
+	tm, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // enter RouteSharedPresets canvas
+	m = mustModalModel(t, tm)
+	tm, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // focus right panel (Folders)
+	m = mustModalModel(t, tm)
+	m.presets.panel.selectRuleByValue(ruleDomainFolder, PolarityAllow, false, "~/.config/aide")
+	tm, _ = m.Update(tea.KeyPressMsg{Code: ' ', Text: " "})
+	m = mustModalModel(t, tm)
+	if !strings.Contains(m.presets.errMsg, "aide-control") {
+		t.Fatalf("expected inline aide-control error on Isolation Presets Space toggle, got errMsg=%q", m.presets.errMsg)
+	}
+	if gotUndo := m.state.undoDescription(); gotUndo != "" {
+		t.Fatalf("expected no undo recorded on rejected Isolation Presets Space toggle, got %q", gotUndo)
+	}
+}
+
+func TestValidateComposerFolderRule_BlocksAncestorsAndEnvScrubOverlap(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "secrets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vars := session.PathVars{Home: home, ConfigDir: cfgDir, ProjectRoot: home}
+	src := PathSegmentSource{
+		Polarity:    PolarityAllow,
+		Write:       false,
+		HomeDir:     home,
+		CWD:         home,
+		ConfigDir:   cfgDir,
+		ProjectRoot: home,
+	}
+
+	// Finding 5: Enter submission on "~/" or "~/.config/" must remain blocked by CheckControlPlanePath.
+	for _, anc := range []string{"~/", "~/.config/"} {
+		err := validateComposerFolderRule(src, anc, PolarityAllow, home, home, vars)
+		if err == nil || !strings.Contains(err.Error(), "aide-control") {
+			t.Fatalf("validateComposerFolderRule(%q) = %v, want aide-control block", anc, err)
+		}
+	}
+
+	// Finding 6: CORP_* wildcard must be rejected when exact CORP_SECRET is in scrub_env.
+	if err := validateComposerEnvRule("CORP_*", PolarityAllow, nil, []string{"CORP_SECRET"}); err == nil {
+		t.Fatal("expected validateComposerEnvRule('CORP_*') to fail when CORP_SECRET is in scrub_env")
+	}
+	if err := validateEnvAllowPattern("CORP_*", nil, []string{"CORP_SECRET"}); err == nil {
+		t.Fatal("expected validateEnvAllowPattern('CORP_*') to fail when CORP_SECRET is in scrub_env")
+	}
+}
+
+func TestApplyRuleToPolicy_DeduplicatesAcrossBuckets(t *testing.T) {
+	t.Parallel()
+
+	sp := &config.SandboxPolicy{
+		Readable:      []string{"~/legacy-ro"},
+		ReadableExtra: []string{"~/docs"},
+		Writable:      []string{"~/legacy-rw"},
+		EnvAllow:      []string{"MY_VAR"},
+	}
+
+	// Re-adding READ-ONLY ~/docs as BLOCKED, and legacy ~/legacy-ro as READ & WRITE, leaves no duplicates.
+	if err := applyRuleToPolicy(sp, ruleDomainFolder, PolarityBlock, false, "~/docs"); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyRuleToPolicy(sp, ruleDomainFolder, PolarityAllow, true, "~/legacy-ro"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(sp.ReadableExtra, "~/docs") || !slices.Contains(sp.DeniedExtra, "~/docs") {
+		t.Fatalf("expected ~/docs moved from ReadableExtra to DeniedExtra: ro=%v denied=%v", sp.ReadableExtra, sp.DeniedExtra)
+	}
+	if slices.Contains(sp.Readable, "~/legacy-ro") || !slices.Contains(sp.WritableExtra, "~/legacy-ro") {
+		t.Fatalf("expected ~/legacy-ro moved from Readable to WritableExtra: legRO=%v rw=%v", sp.Readable, sp.WritableExtra)
+	}
+
+	// Re-adding allowed env MY_VAR as blocked moves it cleanly from EnvAllow to EnvDeny.
+	if err := applyRuleToPolicy(sp, ruleDomainEnv, PolarityBlock, false, "MY_VAR"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(sp.EnvAllow, "MY_VAR") || !slices.Contains(sp.EnvDeny, "MY_VAR") {
+		t.Fatalf("expected MY_VAR moved from EnvAllow to EnvDeny: allow=%v deny=%v", sp.EnvAllow, sp.EnvDeny)
 	}
 }

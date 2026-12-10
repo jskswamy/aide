@@ -758,6 +758,113 @@ func TestSPAUsageSyncedToActiveProfileWithBracketsAndW(t *testing.T) {
 	}
 }
 
+func TestSPAUsageAllProfilesSwitchAndUnsavedProfileNoFlipFlop(t *testing.T) {
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+
+	var (
+		mu          sync.Mutex
+		loadedScope []usage.Scope
+	)
+	deps := testStubDeps()
+	deps.LoadUsage = func(_ context.Context, scope usage.Scope, _ bool) usage.CacheResult {
+		mu.Lock()
+		loadedScope = append(loadedScope, scope)
+		mu.Unlock()
+		return usage.CacheResult{
+			State: usage.CacheFresh,
+			Snapshot: &usage.CachedSnapshot{
+				SchemaVersion: usage.CacheSchemaVersion,
+				Scope:         scope,
+				UpdatedAt:     time.Now().UTC(),
+				Report: usage.Report{
+					Scope:        scope,
+					TotalCostUSD: 5.0,
+					TotalTokens:  1000,
+				},
+			},
+		}
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		ProfileHint:  "work",
+		InitialRoute: dashboard.RouteSystemUsage,
+		Deps:         deps,
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	// 1. Toggle into All Profiles ('P'), then switch active profile to 'default':
+	//    Scope bar must show 'default' (NOT stale 'work'), while heading stays 'All Profiles'.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'P', Text: "P"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'p', Text: "p"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"}) // work -> default
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	plain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "Usage & Cost › All Profiles") {
+		t.Fatalf("expected heading 'Usage & Cost › All Profiles':\n%s", plain)
+	}
+	scopeLine := ""
+	for _, l := range strings.Split(plain, "\n") {
+		if strings.Contains(l, "Scope:") {
+			scopeLine = l
+			break
+		}
+	}
+	if !strings.Contains(scopeLine, "default") || strings.Contains(scopeLine, "work") {
+		t.Fatalf("expected Scope bar in All Profiles mode to update to 'default' and drop stale 'work': %q", scopeLine)
+	}
+
+	// 2. Toggle back to profile scope ('P' -> default), then create a brand-new unsaved profile ("staging").
+	//    Must switch cleanly once to All Profiles (no LoadUsage call for unsaved "staging", no flip-flop).
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'P', Text: "P"})
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Usage & Cost › default") {
+		t.Fatalf("expected 'P' to toggle back to default profile:\n%s", cur.View().Content)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'p', Text: "p"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'n', Text: "n"})
+	cur = typeAndPump(t, cur, "staging")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyTab})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	// Trigger consecutive syncs (navigate to Health & Sync and back to Usage without waiting
+	// on the 30s idle poll tick returned by SetActive(true) when highlighting Usage & Cost).
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	// Also verify pressing 'P' on an unsaved profile does not switch into an un-queryable ScopeProfile.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'P', Text: "P"})
+
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "staging") || !strings.Contains(plain, "Usage & Cost › All Profiles") {
+		t.Fatalf("expected unsaved profile 'staging' to remain cleanly in All Profiles:\n%s", plain)
+	}
+	for _, l := range strings.Split(plain, "\n") {
+		if strings.Contains(l, "Scope:") && (strings.Contains(l, "default") || strings.Contains(l, "work") || strings.Contains(l, "staging")) {
+			t.Fatalf("expected unsaved profile Scope bar to show only All Profiles without stale/unsaved profile pill: %q", l)
+		}
+	}
+	mu.Lock()
+	for _, sc := range loadedScope {
+		if sc.Kind == usage.ScopeProfile && sc.Profile == "staging" {
+			mu.Unlock()
+			t.Fatalf("LoadUsage unexpectedly called for unsaved profile 'staging': %+v", loadedScope)
+		}
+	}
+	mu.Unlock()
+}
+
 func pressKeyClick(t *testing.T, cur tea.Model, x, y int) tea.Model {
 	t.Helper()
 	next, cmd := cur.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})

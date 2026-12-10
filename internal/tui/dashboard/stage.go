@@ -139,6 +139,9 @@ func (s *configStage) initFromConfig(cfg *config.Config) {
 	s.baselineCanonical = nil
 	s.diskFingerprints = nil
 	s.readOnlyReason = readOnlyReasonFor(cfg)
+	if s.readOnlyReason == "" {
+		s.readOnlyReason = detectReadOnlyConfigDir(s.configDir)
+	}
 	if s.readOnlyReason != "" {
 		return
 	}
@@ -155,6 +158,25 @@ func readOnlyReasonFor(cfg *config.Config) string {
 	}
 	if cfg.LegacyMonolithic || cfg.NeedsGatewayMigration {
 		return readOnlyMigrateHint
+	}
+	return ""
+}
+
+func detectReadOnlyConfigDir(configDir string) string {
+	if configDir == "" || !config.HasConfigFiles(configDir) {
+		return ""
+	}
+	cfgYAML := filepath.Join(configDir, "config.yaml")
+	for _, p := range []string{configDir, cfgYAML} {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil && strings.HasPrefix(resolved, "/nix/store/") {
+			return "Configuration is read-only (symlinked into /nix/store — manage via Nix / Home Manager)"
+		}
+	}
+	if info, err := os.Stat(configDir); err == nil && info.Mode().Perm()&0o222 == 0 {
+		return "Configuration directory is read-only on disk"
+	}
+	if info, err := os.Stat(cfgYAML); err == nil && info.Mode().Perm()&0o222 == 0 {
+		return "Configuration file config.yaml is read-only on disk"
 	}
 	return ""
 }

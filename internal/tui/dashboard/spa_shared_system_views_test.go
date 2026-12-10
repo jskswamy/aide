@@ -59,11 +59,11 @@ func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
 		t.Fatalf("expected locked vault removal error:\n%s", cur.View().Content)
 	}
 
-	// Add Always Blocked folder ('a') and env var ('e').
+	// Add Always Blocked folder ('a') and env var ('v').
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = typeAndPump(t, cur, "~/.company-keys")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'v', Text: "v"})
 	cur = typeAndPump(t, cur, "COMPANY_MASTER_KEY")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 
@@ -75,11 +75,10 @@ func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
 		t.Fatalf("Always Blocked list state unexpected:\n%s", cur.View().Content)
 	}
 
-	// Switch to Isolation Presets via sidebar (Esc -> j -> Enter -> l).
+	// Switch to Isolation Presets via sidebar (Esc -> j -> Enter).
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
 	if dm := mustDashboardModel(t, cur); dm.ActiveRoute() != dashboard.RouteSharedPresets {
 		t.Fatalf("expected RouteSharedPresets, got %s", dm.ActiveRoute())
 	}
@@ -109,7 +108,7 @@ func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
 	cur = typeAndPump(t, cur, "~/corp-ro")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Env tab
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"}) // Strict CleanEnv
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'C', Text: "C"}) // Strict CleanEnv
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = typeAndPump(t, cur, "CORP_TOOL_FLAG")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -502,7 +501,8 @@ func TestSPAPreferencesAndMuxEditing(t *testing.T) {
 		t.Fatalf("failed to navigate to tmux Integration row:\n%s", cur.View().Content)
 	}
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyRight}) // Default -> Enabled
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), "tmux Integration: < Enabled >") {
+	afterCycle := stripDashboardANSI(cur.View().Content)
+	if !viewHasCursorOnLine(afterCycle, "tmux Integration:") || !strings.Contains(afterCycle, "< Enabled >") {
 		t.Fatalf("expected tmux Integration cycled to Enabled:\n%s", cur.View().Content)
 	}
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})

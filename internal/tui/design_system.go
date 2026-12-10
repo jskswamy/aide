@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
 )
 
@@ -211,10 +212,64 @@ func ComputeBadgePadWidth(titles, badges []string, leadW, maxW int) int {
 	// Cap title column so at least the widest badge fits on the same line.
 	const minGap = 2
 	availForTitle := maxW - leadW - minGap - maxBadgeW
-	if availForTitle < 12 {
+	if availForTitle < 8 {
 		return 0
 	}
 	return min(maxTitleW, availForTitle)
+}
+
+// FitTextInputWidth configures ti's inner viewport width so ti.View()
+// (including ti.Prompt and the 1-cell cursor) never exceeds availCols and
+// never triggers spurious trailing "..." truncation on padded placeholders.
+func FitTextInputWidth(ti *textinput.Model, availCols int) {
+	if ti == nil {
+		return
+	}
+	w := max(availCols-lipgloss.Width(ti.Prompt)-2, 4)
+	ti.SetWidth(w)
+}
+
+// MiddleEllipsizePath shortens a long filesystem path to fit maxW columns while
+// preserving both the leading prefix (e.g. "~/") and the final filename.
+func MiddleEllipsizePath(path string, maxW int) string {
+	clean := SanitizeText(strings.TrimSpace(path))
+	if maxW <= 0 || clean == "" {
+		return ""
+	}
+	if lipgloss.Width(clean) <= maxW {
+		return clean
+	}
+	if maxW <= 6 {
+		return Truncate(clean, maxW)
+	}
+	slash := strings.LastIndex(clean, "/")
+	if slash > 0 && slash < len(clean)-1 {
+		tail := clean[slash:] // includes leading "/"
+		tailW := lipgloss.Width(tail)
+		if tailW+4 <= maxW {
+			headBudget := maxW - tailW - 3
+			headEnd := runeBoundaryAtWidth(clean[:slash], headBudget)
+			return clean[:headEnd] + "..." + tail
+		}
+	}
+	half := (maxW - 3) / 2
+	headEnd := runeBoundaryAtWidth(clean, max(half, 1))
+	tailBudget := maxW - 3 - lipgloss.Width(clean[:headEnd])
+	runes := []rune(clean)
+	tailChars := 0
+	accW := 0
+	for i := len(runes) - 1; i >= 0; i-- {
+		rw := lipgloss.Width(string(runes[i]))
+		if accW+rw > tailBudget {
+			break
+		}
+		accW += rw
+		tailChars++
+	}
+	if tailChars > 0 {
+		return clean[:headEnd] + "..." + string(runes[len(runes)-tailChars:])
+	}
+	return Truncate(clean, maxW)
 }
 
 // WrapPathOrText wraps text onto lines fitting within firstW (line 0) and

@@ -217,6 +217,31 @@ func (p PathSegmentSource) Suggest(query string) []tui.SuggestionItem {
 	if maxItems <= 0 {
 		maxItems = defaultAutocompleteMaxItems
 	}
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		// On an empty prompt, offer clean directory starters (~/.config/, ~/, and CWD subdirs)
+		// rather than dumping regular markdown/config files from CWD.
+		var items []tui.SuggestionItem
+		seen := map[string]bool{}
+		addStarter := func(cand string) {
+			if len(items) >= maxItems || seen[cand] {
+				return
+			}
+			seen[cand] = true
+			items = append(items, p.classifyPath(cand))
+		}
+		addStarter("~/")
+		if p.HomeDir != "" {
+			if info, err := os.Stat(filepath.Join(p.HomeDir, ".config")); err == nil && info.IsDir() {
+				addStarter("~/.config/")
+			}
+		}
+		cands, _ := tui.SuggestPathEntries("", p.HomeDir, p.CWD, maxItems, false)
+		for _, c := range cands {
+			addStarter(c.Text)
+		}
+		return items
+	}
 	cands, _ := tui.SuggestPathEntries(query, p.HomeDir, p.CWD, maxItems, p.IncludeFiles)
 	if len(cands) == 0 {
 		return nil

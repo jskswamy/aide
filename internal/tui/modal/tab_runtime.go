@@ -1184,6 +1184,9 @@ func (m RuntimeModel) View(width, height int) string {
 	headerLines = append(headerLines, splitAllLines([]string{renderSubheadingBar(m.theme, headTitle, subRight, maxW)})...)
 	if includeScope {
 		headerLines = append(headerLines, scopeBarLines...)
+		if inputView == "" && maxH >= 16 {
+			headerLines = append(headerLines, "")
+		}
 	}
 
 	outLines := assembleModalLines(headerLines, bodyLines, bottomLines, maxH)
@@ -1193,33 +1196,33 @@ func (m RuntimeModel) View(width, height int) string {
 func (m RuntimeModel) sectionHeadingTitle(maxW int) string {
 	switch m.section {
 	case rtSecOverview:
-		if maxW >= 54 {
-			return "Agent & Provider · Runtime Overview"
+		if maxW >= 36 {
+			return "Runtime Overview"
 		}
-		return "Agent & Provider · Overview"
+		return "Overview"
 	case rtSecGateways:
-		if maxW >= 78 {
-			return "Agent & Provider · Gateways & Providers"
+		if maxW >= 48 {
+			return "Gateways & Providers"
 		}
-		return "Agent & Provider · Gateways"
+		return "Gateways"
 	case rtSecHarnesses:
-		if maxW >= 78 {
-			return "Agent & Provider · Agent Harness"
+		if maxW >= 44 {
+			return "Agent Harness"
 		}
-		return "Agent & Provider · Harness"
+		return "Harness"
 	case rtSecTrust:
-		if maxW >= 78 {
-			return "Agent & Provider · Project Trust (.aide.yaml)"
+		if maxW >= 52 {
+			return "Project Trust (.aide.yaml)"
 		}
-		return "Agent & Provider · Trust"
+		return "Trust"
 	case rtSecEnv:
-		if maxW >= 78 {
-			return "Agent & Provider · Runtime Environment & Secrets"
+		if maxW >= 56 {
+			return "Runtime Environment & Secrets"
 		}
-		if maxW >= 46 {
-			return "Agent & Provider · Runtime Environment"
+		if maxW >= 36 {
+			return "Runtime Environment"
 		}
-		return "Agent & Provider · Env/SOPS"
+		return "Env/SOPS"
 	default:
 		return "Agent & Provider"
 	}

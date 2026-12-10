@@ -65,7 +65,7 @@ func guardPlainDesc(name, fallback string) string {
 	case "multiplexer":
 		return "Block terminal multiplexer control sockets"
 	case "ssh":
-		return "Allow reading ~/.ssh keys, agent, and SSH ports when checked"
+		return "Block ~/.ssh private keys, config, and SSH agent unless unchecked"
 	default:
 		return fallback
 	}
@@ -112,7 +112,7 @@ func newPolicyPanel(state *dashboardState, theme tui.Theme, zonePrefix string) p
 
 	el := tui.NewFilterList(theme, nil)
 	el.HideDescription = true
-	el.EmptyText = "(no custom env rules; press a to allow or x to block key)"
+	el.EmptyText = "(normal shell vars pass while secrets stay hidden; press a to allow or x to block key)"
 
 	ps := tui.NewPropertySheet(theme)
 	ps.Wrap = true
@@ -386,15 +386,32 @@ func (p *policyPanel) syncProtections(pol *config.SandboxPolicy, ro bool, onMuta
 	for _, g := range guards.AllGuards() {
 		gName := g.Name()
 		isAlways := g.Type() == "always"
+		boolVal := activeSet[gName]
 		badge := "protected"
-		if !activeSet[gName] {
+		if !boolVal {
 			badge = "off"
 		}
+		toggleFn := func(enable bool) error {
+			return mutate(func(sp *config.SandboxPolicy) error {
+				toggleGuardOnPolicy(sp, gName, enable, defaultGuards)
+				return nil
+			})
+		}
 		if gName == "ssh" {
-			if activeSet[gName] {
-				badge = "allowed (opt-in)"
+			// Under Built-In Protections, [x] consistently means Protected / Blocked:
+			// activeSet["ssh"] is an opt-in allow guard, so protection is !activeSet["ssh"].
+			isProtected := !activeSet["ssh"]
+			boolVal = isProtected
+			if isProtected {
+				badge = "protected (blocked)"
 			} else {
-				badge = "blocked (default)"
+				badge = "unprotected (SSH allowed)"
+			}
+			toggleFn = func(protect bool) error {
+				return mutate(func(sp *config.SandboxPolicy) error {
+					toggleGuardOnPolicy(sp, "ssh", !protect, defaultGuards)
+					return nil
+				})
 			}
 		}
 		if isAlways {
@@ -404,16 +421,11 @@ func (p *policyPanel) syncProtections(pol *config.SandboxPolicy, ro bool, onMuta
 			ID:       "pr-guard-" + gName,
 			Kind:     tui.RowToggle,
 			Label:    guardPlainLabel(gName),
-			BoolVal:  activeSet[gName],
+			BoolVal:  boolVal,
 			Badge:    badge,
 			Hint:     guardPlainDesc(gName, g.Description()),
 			ReadOnly: ro || isAlways,
-			OnToggle: func(enable bool) error {
-				return mutate(func(sp *config.SandboxPolicy) error {
-					toggleGuardOnPolicy(sp, gName, enable, defaultGuards)
-					return nil
-				})
-			},
+			OnToggle: toggleFn,
 		}
 		if isAlways {
 			lockedRows = append(lockedRows, row)
@@ -517,20 +529,67 @@ func (p policyPanel) counts() (folders, env int) {
 	return folders, env
 }
 
+func toggleFolderRulePermission(pol *config.SandboxPolicy, meta ruleListMeta) (string, error) {
+	if pol == nil {
+		return "", fmt.Errorf("no folder rules to toggle")
+	}
+	switch meta.kind {
+	case ruleItemLockedFolder:
+		return "", fmt.Errorf("blocked across all profiles — edit in All Profiles > Always Blocked")
+	case ruleItemDenied, ruleItemDeniedExtra:
+		return "", fmt.Errorf("blocked folder rule cannot be toggled with Space (press e to edit or d to remove)")
+	case ruleItemReadableExtra:
+		pol.ReadableExtra = slices.DeleteFunc(slices.Clone(pol.ReadableExtra), func(s string) bool { return s == meta.value })
+		if !slices.Contains(pol.WritableExtra, meta.value) {
+			pol.WritableExtra = append(slices.Clone(pol.WritableExtra), meta.value)
+		}
+		return "READ & WRITE", nil
+	case ruleItemReadableLegacy:
+		pol.Readable = slices.DeleteFunc(slices.Clone(pol.Readable), func(s string) bool { return s == meta.value })
+		if !slices.Contains(pol.Writable, meta.value) {
+			pol.Writable = append(slices.Clone(pol.Writable), meta.value)
+		}
+		return "READ & WRITE", nil
+	case ruleItemWritableExtra:
+		pol.WritableExtra = slices.DeleteFunc(slices.Clone(pol.WritableExtra), func(s string) bool { return s == meta.value })
+		if !slices.Contains(pol.ReadableExtra, meta.value) {
+			pol.ReadableExtra = append(slices.Clone(pol.ReadableExtra), meta.value)
+		}
+		return "READ-ONLY", nil
+	case ruleItemWritableLegacy:
+		pol.Writable = slices.DeleteFunc(slices.Clone(pol.Writable), func(s string) bool { return s == meta.value })
+		if !slices.Contains(pol.Readable, meta.value) {
+			pol.Readable = append(slices.Clone(pol.Readable), meta.value)
+		}
+		return "READ-ONLY", nil
+	case ruleItemLockedEnv, ruleItemEnvAllow, ruleItemEnvDeny:
+		return "", nil
+	}
+	return "", nil
+}
+
+func replaceRuleOnPolicy(pol *config.SandboxPolicy, orig ruleListMeta, domain ruleDomain, polarity RulePolarity, write bool, newVal string) error {
+	if err := removeRuleFromPolicy(pol, orig); err != nil {
+		return err
+	}
+	return applyRuleToPolicy(pol, domain, polarity, write, newVal)
+}
+
 // accessModel drives the Access & Isolation route (`profile/access`).
 type accessModel struct {
-	state       *dashboardState
-	theme       tui.Theme
-	modeSel     tui.Selector
-	modeFocused bool
-	lastProfile string
-	panel       policyPanel
-	scroll      scrollState
-	errMsg      string
-	infoMsg     string
-	zonePrefix  string
-	width       int
-	height      int
+	state          *dashboardState
+	theme          tui.Theme
+	modeSel        tui.Selector
+	modeFocused    bool
+	hideAllCursors bool
+	lastProfile    string
+	panel          policyPanel
+	scroll         scrollState
+	errMsg         string
+	infoMsg        string
+	zonePrefix     string
+	width          int
+	height         int
 }
 
 func newAccessModel(state *dashboardState, theme tui.Theme) accessModel {
@@ -576,7 +635,17 @@ func (m *accessModel) HandleEsc() bool {
 	return false
 }
 
+func snapToFirstEditableRule(fl *tui.FilterList) {
+	for i, it := range fl.FilteredItems() {
+		if meta, ok := it.Meta.(ruleListMeta); ok && meta.kind != ruleItemLockedFolder && meta.kind != ruleItemLockedEnv {
+			fl.SetCursor(i)
+			return
+		}
+	}
+}
+
 func (m *accessModel) SyncFromState(activeProfile string) {
+	profileChanged := m.lastProfile == "" || activeProfile != m.lastProfile
 	if m.lastProfile != "" && activeProfile != m.lastProfile {
 		m.errMsg = ""
 		m.infoMsg = ""
@@ -620,6 +689,10 @@ func (m *accessModel) SyncFromState(activeProfile string) {
 		return m.mutateWithFork(activeProfile, fn)
 	}
 	m.panel.sync(cfg, resolvedPol, ro, onMutate)
+	if profileChanged {
+		snapToFirstEditableRule(&m.panel.folderList)
+		snapToFirstEditableRule(&m.panel.envList)
+	}
 }
 
 // mutateWithFork applies fn to activeProfile's inline sandbox policy, forking
@@ -859,11 +932,19 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 			m.modeFocused = true
 			m.panel.setHideCursor(true)
 			return m, nil
-		case "e":
+		case "C":
 			if mode != "Disabled" {
 				m.toggleCleanEnvPosture(activeProfile)
 			}
 			return m, nil
+		case " ", "space":
+			if m.panel.tab == AccessFolders {
+				return m.toggleSelectedFolderPerm(activeProfile), nil
+			}
+		case "e", "enter":
+			if m.panel.tab != AccessProtections {
+				return m.editSelectedRule(mode)
+			}
 		case "a":
 			if m.panel.tab != AccessProtections {
 				return m.openRuleModal(mode, PolarityAllow)
@@ -947,13 +1028,89 @@ func (m accessModel) openRuleModal(mode string, polarity RulePolarity) (accessMo
 		domain = ruleDomainEnv
 	}
 	m.errMsg = ""
-	return m, func() tea.Msg {
-		return openRuleModalMsg{
-			target:   ruleTargetProfile,
-			domain:   domain,
-			polarity: polarity,
-		}
+	m.state.requestModal(openRuleModalMsg{
+		target:   ruleTargetProfile,
+		domain:   domain,
+		polarity: polarity,
+	})
+	return m, nil
+}
+
+func (m accessModel) editSelectedRule(mode string) (accessModel, tea.Cmd) {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return m, nil
 	}
+	if mode == "Disabled" {
+		m.errMsg = "Isolation is Disabled on this profile — switch Mode to Standard or Custom first"
+		return m, nil
+	}
+	var fl tui.FilterList
+	domain := ruleDomainFolder
+	switch m.panel.tab {
+	case AccessFolders:
+		fl = m.panel.folderList
+	case AccessEnv:
+		fl = m.panel.envList
+		domain = ruleDomainEnv
+	case AccessProtections, accessTabCount:
+		return m, nil
+	}
+	it, ok := fl.SelectedItem()
+	if !ok {
+		return m, nil
+	}
+	meta, ok := it.Meta.(ruleListMeta)
+	if !ok {
+		return m, nil
+	}
+	if meta.kind == ruleItemLockedFolder || meta.kind == ruleItemLockedEnv {
+		m.errMsg = "blocked across all profiles — edit in All Profiles > Always Blocked"
+		return m, nil
+	}
+	pol := PolarityAllow
+	if meta.kind == ruleItemDenied || meta.kind == ruleItemDeniedExtra || meta.kind == ruleItemEnvDeny {
+		pol = PolarityBlock
+	}
+	m.errMsg = ""
+	m.state.requestModal(openRuleModalMsg{
+		target:   ruleTargetProfile,
+		domain:   domain,
+		polarity: pol,
+		isEdit:   true,
+		origMeta: meta,
+	})
+	return m, nil
+}
+
+func (m accessModel) toggleSelectedFolderPerm(activeProfile string) accessModel {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return m
+	}
+	it, ok := m.panel.folderList.SelectedItem()
+	if !ok {
+		return m
+	}
+	meta, ok := it.Meta.(ruleListMeta)
+	if !ok {
+		return m
+	}
+	var newLabel string
+	if err := m.mutateWithFork(activeProfile, func(sp *config.SandboxPolicy) error {
+		var err error
+		newLabel, err = toggleFolderRulePermission(sp, meta)
+		return err
+	}); err != nil {
+		m.errMsg = err.Error()
+		return m
+	}
+	if newLabel != "" {
+		m.errMsg = ""
+		m.infoMsg = fmt.Sprintf("Updated %q -> %s", homepath.Tilde(meta.value, m.state.homeDir), newLabel)
+		m.SyncFromState(activeProfile)
+	}
+	return m
 }
 
 func (m accessModel) removeSelectedRule(activeProfile string) accessModel {
@@ -991,9 +1148,9 @@ func (m accessModel) removeSelectedRule(activeProfile string) accessModel {
 }
 
 const (
-	accessFoldersHints     = "a:+allow folder  x:+block folder  d:remove  e:env default  m:mode  [/]:sub-tab  PgUp/PgDn:scroll  Esc:sidebar"
-	accessEnvHints         = "a:+allow var  x:+block var  d:remove  e:env default  m:mode  [/]:sub-tab  PgUp/PgDn:scroll  Esc:sidebar"
-	accessProtectionsHints = "j/k:row  Space:toggle  ←/→:cycle  Enter:edit  m:mode  [/]:sub-tab  Esc:sidebar"
+	accessFoldersHints     = "a:+allow  x:+block  e:edit  Space:RO/RW  d:remove  C:clean-env  m:mode  [/]:sub-tab  PgUp/PgDn:scroll  Esc:sidebar"
+	accessEnvHints         = "a:+allow  x:+block  e:edit  d:remove  C:clean-env  m:mode  [/]:sub-tab  PgUp/PgDn:scroll  Esc:sidebar"
+	accessProtectionsHints = "Space:toggle  ←/→:cycle  e/Enter:edit  m:mode  [/]:sub-tab  Esc:sidebar"
 )
 
 func (m *accessModel) syncAccessListScroll(activeProfile string) {
@@ -1008,7 +1165,7 @@ func (m accessModel) renderSelectorBlock(maxW int) bodyBlock {
 		val = opt.Value
 	}
 	prefix := "  "
-	if m.modeFocused {
+	if m.modeFocused && !m.hideAllCursors {
 		prefix = tui.CursorGlyph
 	}
 	mainPlain := prefix + "Isolation Mode: < " + val + " >"
@@ -1017,7 +1174,7 @@ func (m accessModel) renderSelectorBlock(maxW int) bodyBlock {
 		mainStyled = m.theme.Text.Render(mainPlain)
 	} else {
 		p := prefix
-		if m.modeFocused {
+		if m.modeFocused && !m.hideAllCursors {
 			p = m.theme.Cursor.Render(prefix)
 		}
 		mainStyled = p + m.theme.Title.Render("Isolation Mode: ") + m.theme.KeyBadge.Render("< "+val+" >")
@@ -1050,7 +1207,7 @@ func (m accessModel) renderSelectorBlock(maxW int) bodyBlock {
 	return bodyBlock{lines: lines, zoneID: m.zonePrefix + "mode"}
 }
 
-func (m accessModel) topHeaderBlocks(activeProfile string, maxW int) (top []bodyBlock, mode string, resolvedPol *config.SandboxPolicy, ctx config.Context, cleanStrict bool) {
+func (m accessModel) topHeaderBlocks(activeProfile string, maxW, maxH int) (top []bodyBlock, mode string, resolvedPol *config.SandboxPolicy, ctx config.Context, cleanStrict bool) {
 	cfg := m.state.draftConfig()
 	if cfg != nil {
 		if c, ok := cfg.Contexts[activeProfile]; ok {
@@ -1060,14 +1217,14 @@ func (m accessModel) topHeaderBlocks(activeProfile string, maxW int) (top []body
 	}
 
 	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Access & Isolation › "+activeProfile, maxW)})
-	for _, sl := range wrapPathOrText("Controls what folders, environment variables, and secrets the AI can reach. Always Blocked always wins.", maxW, maxW) {
+	for _, sl := range wrapPathOrText("Controls folders, environment keys, and built-in protections. Always Blocked always wins.", maxW, maxW) {
 		top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(sl)}})
 	}
 
-	top = append(top, m.renderSelectorBlock(maxW))
-
+	selBlock := m.renderSelectorBlock(maxW)
 	cleanStrict = resolvedPol != nil && resolvedPol.CleanEnv != nil && *resolvedPol.CleanEnv
 	if mode == "Disabled" {
+		top = append(top, selBlock)
 		b := tui.Banner{
 			Level:   tui.BannerWarn,
 			Prefix:  "!",
@@ -1075,11 +1232,12 @@ func (m accessModel) topHeaderBlocks(activeProfile string, maxW int) (top []body
 		}.Render(m.theme, maxW)
 		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	} else {
+		top = append(top, selBlock)
 		envPostureLabel := "Environment: Normal vars passed (secrets hidden)"
 		if cleanStrict {
 			envPostureLabel = "Environment: Blocked by default (strict)"
 		}
-		envBtnText := "[" + envPostureLabel + " (e)]"
+		envBtnText := "[" + envPostureLabel + " (C)]"
 		var envBtn string
 		if m.theme.NoColor {
 			envBtn = envBtnText
@@ -1108,7 +1266,38 @@ func (m accessModel) topHeaderBlocks(activeProfile string, maxW int) (top []body
 		Active:       int(m.panel.tab),
 		Hints:        []string{"([/])"},
 	}, maxW)
-	top = append(top, bodyBlock{lines: []string{pills}})
+
+	if m.panel.tab != AccessProtections && mode != "Disabled" {
+		var allowLabel, blockLabel string
+		if m.panel.tab == AccessFolders {
+			allowLabel = "[+ Allow Folder (a)]"
+			blockLabel = "[+ Block Folder (x)]"
+		} else {
+			allowLabel = "[+ Allow Variable (a)]"
+			blockLabel = "[+ Block Variable (x)]"
+		}
+		b1 := m.theme.KeyBadge.Render(allowLabel)
+		b2 := m.theme.StatusErr.Render(blockLabel)
+		if m.theme.NoColor {
+			b1 = allowLabel
+			b2 = blockLabel
+		}
+		if zone.DefaultManager != nil {
+			b1 = zone.Mark(m.zonePrefix+"allow-rule", b1)
+			b2 = zone.Mark(m.zonePrefix+"block-rule", b2)
+		}
+		btnGroup := b1 + "  " + b2
+		if lipgloss.Width(pills)+2+lipgloss.Width(btnGroup) <= maxW {
+			top = append(top, bodyBlock{lines: []string{joinLR(pills, btnGroup, maxW)}})
+		} else {
+			top = append(top, bodyBlock{lines: []string{pills}})
+			for _, bl := range wrapButtons([]string{b1, b2}, "  ", maxW) {
+				top = append(top, bodyBlock{lines: []string{bl}})
+			}
+		}
+	} else {
+		top = append(top, bodyBlock{lines: []string{pills}})
+	}
 
 	if m.errMsg != "" {
 		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
@@ -1128,37 +1317,8 @@ func (m accessModel) topHeaderBlocks(activeProfile string, maxW int) (top []body
 			top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 		}
 	}
-
-	if m.panel.tab != AccessProtections && mode != "Disabled" {
-		var allowLabel, blockLabel string
-		if m.panel.tab == AccessFolders {
-			allowLabel = "[+ Allow Folder (a)]"
-			blockLabel = "[+ Block Folder (x)]"
-		} else {
-			allowLabel = "[+ Allow Variable (a)]"
-			blockLabel = "[+ Block Variable (x)]"
-			if !cleanStrict {
-				b := tui.Banner{
-					Level:   tui.BannerInfo,
-					Prefix:  "i",
-					Message: "Normal shell vars pass automatically while secrets are hidden. Allow passes a specific hidden key; Block hides extras.",
-				}.Render(m.theme, maxW)
-				top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
-			}
-		}
-		b1 := m.theme.KeyBadge.Render(allowLabel)
-		b2 := m.theme.StatusErr.Render(blockLabel)
-		if m.theme.NoColor {
-			b1 = allowLabel
-			b2 = blockLabel
-		}
-		if zone.DefaultManager != nil {
-			b1 = zone.Mark(m.zonePrefix+"allow-rule", b1)
-			b2 = zone.Mark(m.zonePrefix+"block-rule", b2)
-		}
-		for _, bl := range wrapButtons([]string{b1, b2}, "  ", maxW) {
-			top = append(top, bodyBlock{lines: []string{bl}})
-		}
+	if maxH >= 26 {
+		top = append(top, bodyBlock{lines: []string{""}})
 	}
 	return top, mode, resolvedPol, ctx, cleanStrict
 }
@@ -1166,8 +1326,8 @@ func (m accessModel) topHeaderBlocks(activeProfile string, maxW int) (top []body
 func (m accessModel) listLayoutParts(activeProfile string, width, height int) (top []bodyBlock, body []bodyBlock, visH int) {
 	maxW := max(width, 16)
 	maxH := max(height, 4)
-	m.panel.setHideCursor(m.modeFocused)
-	top, _, _, _, _ = m.topHeaderBlocks(activeProfile, maxW)
+	m.panel.setHideCursor(m.modeFocused || m.hideAllCursors)
+	top, _, _, _, _ = m.topHeaderBlocks(activeProfile, maxW, maxH)
 
 	switch m.panel.tab {
 	case AccessFolders:
@@ -1197,10 +1357,10 @@ func (m accessModel) listLayoutParts(activeProfile string, width, height int) (t
 func (m accessModel) View(width, height int, activeProfile string) string {
 	maxW := max(width, 16)
 	maxH := max(height, 4)
-	m.panel.setHideCursor(m.modeFocused)
+	m.panel.setHideCursor(m.modeFocused || m.hideAllCursors)
 
 	if m.panel.tab == AccessProtections {
-		top, _, _, _, _ := m.topHeaderBlocks(activeProfile, maxW)
+		top, _, _, _, _ := m.topHeaderBlocks(activeProfile, maxW, maxH)
 		footerLines := renderKeyHintsWrapped(m.theme, accessProtectionsHints, maxW)
 		var out []string
 		for _, tb := range top {

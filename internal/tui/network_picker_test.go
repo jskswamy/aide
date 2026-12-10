@@ -33,7 +33,7 @@ func TestNetworkModePicker_ModesNavigationSelectionAndMouse(t *testing.T) {
 
 	view := stripANSI(p.View(84))
 	for _, want := range []string{
-		"> (•) Outbound (filtered)",
+		"▸ (•) Outbound (filtered)",
 		"  ( ) Unrestricted",
 		"  ( ) Offline (none)",
 		"Allow standard HTTPS/SSH outbound traffic",
@@ -102,7 +102,7 @@ func TestNetworkModePicker_ModesNavigationSelectionAndMouse(t *testing.T) {
 
 	// Unfocused ignores keys and hides cursor, but mouse click re-focuses and selects.
 	p.SetFocused(false)
-	if strings.Contains(stripANSI(p.View(84)), "> ") {
+	if strings.Contains(stripANSI(p.View(84)), tui.CursorGlyph) {
 		t.Fatalf("unfocused picker should hide cursor:\n%s", p.View(84))
 	}
 	p, picked, _ = p.Update(tea.KeyPressMsg{Code: '1', Text: "1"})

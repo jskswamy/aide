@@ -443,7 +443,7 @@ func TestSPAZeroTruncationAndWrappingAt80x24And110x34(t *testing.T) {
 		for _, want := range []string{
 			"Access & Isolation › default",
 			"Folders: blocked unless allowed",
-			"[Environment: Normal vars passed (secrets hidden) (e)]",
+			"[Environment: Normal vars passed (secrets hidden) (C)]",
 			"Esc:sidebar",
 		} {
 			if !strings.Contains(accPlain, want) {

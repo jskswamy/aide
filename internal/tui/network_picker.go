@@ -258,7 +258,7 @@ func (p NetworkModePicker) View(width int) string {
 		if p.theme.NoColor {
 			prefix := "  "
 			if p.focused && i == p.cursor {
-				prefix = "> "
+				prefix = CursorGlyph
 			}
 			radio := "( ) "
 			if i == p.selected {
@@ -280,7 +280,7 @@ func (p NetworkModePicker) View(width int) string {
 		} else {
 			prefix := "  "
 			if p.focused && i == p.cursor {
-				prefix = p.theme.Cursor.Render("> ")
+				prefix = p.theme.Cursor.Render(CursorGlyph)
 			}
 			radio := p.theme.Muted.Render("( ) ")
 			if i == p.selected {

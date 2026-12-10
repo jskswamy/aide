@@ -196,9 +196,11 @@ func (m blockedModel) Update(msg tea.Msg) (blockedModel, tea.Cmd) {
 		switch km.String() {
 		case "a":
 			return m.openAdd(ruleDomainFolder)
-		case "e":
+		case "v":
 			return m.openAdd(ruleDomainEnv)
-		case "d", "x", "backspace", "delete":
+		case "e", "enter":
+			return m.openEditSelected()
+		case "d", "backspace", "delete":
 			m.removeSelected()
 			return m, nil
 		case "pgup", "ctrl+u":
@@ -227,16 +229,47 @@ func (m blockedModel) openAdd(domain ruleDomain) (blockedModel, tea.Cmd) {
 		return m, nil
 	}
 	m.errMsg = ""
-	return m, func() tea.Msg {
-		return openRuleModalMsg{
-			target:   ruleTargetGlobalBlocked,
-			domain:   domain,
-			polarity: PolarityBlock,
-		}
-	}
+	m.state.requestModal(openRuleModalMsg{
+		target:   ruleTargetGlobalBlocked,
+		domain:   domain,
+		polarity: PolarityBlock,
+	})
+	return m, nil
 }
 
-const blockedHints = "a:+block folder  e:+block variable  d/x:remove  /:search  PgUp/PgDn:scroll  Esc:sidebar"
+func (m blockedModel) openEditSelected() (blockedModel, tea.Cmd) {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return m, nil
+	}
+	it, ok := m.list.SelectedItem()
+	if !ok {
+		return m, nil
+	}
+	meta, ok := it.Meta.(blockedEntryMeta)
+	if !ok {
+		return m, nil
+	}
+	if meta.kind == blockedEntryLocked {
+		m.errMsg = "aide secret vault protection is built-in and cannot be edited"
+		return m, nil
+	}
+	domain := ruleDomainFolder
+	if meta.kind == blockedEntryEnv {
+		domain = ruleDomainEnv
+	}
+	m.errMsg = ""
+	m.state.requestModal(openRuleModalMsg{
+		target:      ruleTargetGlobalBlocked,
+		domain:      domain,
+		polarity:    PolarityBlock,
+		isEdit:      true,
+		origBlocked: meta,
+	})
+	return m, nil
+}
+
+const blockedHints = "a:+block folder  v:+block variable  e:edit  d:remove  /:search  PgUp/PgDn:scroll"
 
 func (m blockedModel) layoutParts(width, height int) (top []bodyBlock, body []bodyBlock, visH int) {
 	maxW := max(width, 16)
@@ -248,10 +281,10 @@ func (m blockedModel) layoutParts(width, height int) (top []bodyBlock, body []bo
 	}
 
 	bFolder := m.theme.KeyBadge.Render("[+ Block Folder (a)]")
-	bEnv := m.theme.KeyBadge.Render("[+ Block Variable (e)]")
+	bEnv := m.theme.KeyBadge.Render("[+ Block Variable (v)]")
 	if m.theme.NoColor {
 		bFolder = "[+ Block Folder (a)]"
-		bEnv = "[+ Block Variable (e)]"
+		bEnv = "[+ Block Variable (v)]"
 	}
 	if zone.DefaultManager != nil {
 		bFolder = zone.Mark(m.zonePrefix+"add-folder", bFolder)
@@ -268,8 +301,19 @@ func (m blockedModel) layoutParts(width, height int) (top []bodyBlock, body []bo
 		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
 		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
+	if maxH >= 26 {
+		top = append(top, bodyBlock{lines: []string{""}})
+	}
 
-	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Global Always-Blocked Rules", maxW)})
+	userCnt := 0
+	if cfg := m.state.draftConfig(); cfg != nil {
+		userCnt = len(cfg.NeverAllow) + len(cfg.NeverAllowEnv)
+	}
+	subTitle := fmt.Sprintf("Global Always-Blocked Rules (%d custom + 1 vault lock)", userCnt)
+	if maxW < 56 {
+		subTitle = "Global Always-Blocked Rules"
+	}
+	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, subTitle, maxW)})
 	body = append(body, renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, maxW, false)...)
 
 	topH := 0
@@ -293,16 +337,17 @@ type presetsModel struct {
 	state       *dashboardState
 	theme       tui.Theme
 	list        tui.FilterList
-	listScroll  scrollState
-	rightScroll scrollState
-	panel       policyPanel
-	focusRight  bool
-	selected    string
-	errMsg      string
-	infoMsg     string
-	zonePrefix  string
-	width       int
-	height      int
+	listScroll     scrollState
+	rightScroll    scrollState
+	panel          policyPanel
+	focusRight     bool
+	hideAllCursors bool
+	selected       string
+	errMsg         string
+	infoMsg        string
+	zonePrefix     string
+	width          int
+	height         int
 }
 
 func newPresetsModel(state *dashboardState, theme tui.Theme) presetsModel {
@@ -321,15 +366,17 @@ func newPresetsModel(state *dashboardState, theme tui.Theme) presetsModel {
 }
 
 func (m *presetsModel) syncHideCursors() {
-	m.list.HideCursor = m.focusRight
-	m.panel.setHideCursor(!m.focusRight)
+	m.list.HideCursor = m.hideAllCursors || m.focusRight
+	m.panel.setHideCursor(m.hideAllCursors || !m.focusRight)
 }
+
+const presetsSideBySideMinW = 100
 
 func (m *presetsModel) SetSize(w, h int) {
 	m.width = max(w, 16)
 	m.height = max(h, 4)
 	bodyH := max(m.height-7, 3)
-	if m.width >= 82 {
+	if m.width >= presetsSideBySideMinW {
 		leftW, rightW := presetSplitWidths(m.width)
 		m.list.SetSize(leftW, max(bodyH-1, 2))
 		m.panel.SetSize(rightW, max(bodyH-5, 2))
@@ -340,7 +387,7 @@ func (m *presetsModel) SetSize(w, h int) {
 }
 
 func presetSplitWidths(totalW int) (leftW, rightW int) {
-	leftW = min(max((totalW*2)/5, 24), 36)
+	leftW = min(max(totalW/4, 24), 34)
 	rightW = max(totalW-leftW-3, 16)
 	return leftW, rightW
 }
@@ -581,13 +628,91 @@ func (m presetsModel) openRuleModal(polarity RulePolarity) (presetsModel, tea.Cm
 	}
 	presetName := m.selected
 	m.errMsg = ""
-	return m, func() tea.Msg {
-		return openRuleModalMsg{
-			target:     ruleTargetPreset,
-			presetName: presetName,
-			domain:     domain,
-			polarity:   polarity,
-		}
+	m.state.requestModal(openRuleModalMsg{
+		target:     ruleTargetPreset,
+		presetName: presetName,
+		domain:     domain,
+		polarity:   polarity,
+	})
+	return m, nil
+}
+
+func (m presetsModel) editSelectedRule() (presetsModel, tea.Cmd) {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return m, nil
+	}
+	if m.selected == "" {
+		return m, nil
+	}
+	var fl tui.FilterList
+	domain := ruleDomainFolder
+	switch m.panel.tab {
+	case AccessFolders:
+		fl = m.panel.folderList
+	case AccessEnv:
+		fl = m.panel.envList
+		domain = ruleDomainEnv
+	case AccessProtections, accessTabCount:
+		return m, nil
+	}
+	it, ok := fl.SelectedItem()
+	if !ok {
+		return m, nil
+	}
+	meta, ok := it.Meta.(ruleListMeta)
+	if !ok {
+		return m, nil
+	}
+	if meta.kind == ruleItemLockedFolder || meta.kind == ruleItemLockedEnv {
+		m.errMsg = "blocked across all profiles — edit in All Profiles > Always Blocked"
+		return m, nil
+	}
+	pol := PolarityAllow
+	if meta.kind == ruleItemDenied || meta.kind == ruleItemDeniedExtra || meta.kind == ruleItemEnvDeny {
+		pol = PolarityBlock
+	}
+	m.errMsg = ""
+	m.state.requestModal(openRuleModalMsg{
+		target:     ruleTargetPreset,
+		presetName: m.selected,
+		domain:     domain,
+		polarity:   pol,
+		isEdit:     true,
+		origMeta:   meta,
+	})
+	return m, nil
+}
+
+func (m *presetsModel) toggleSelectedFolderPerm() {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return
+	}
+	if m.selected == "" {
+		return
+	}
+	it, ok := m.panel.folderList.SelectedItem()
+	if !ok {
+		return
+	}
+	meta, ok := it.Meta.(ruleListMeta)
+	if !ok {
+		return
+	}
+	var newLabel string
+	if err := m.mutatePreset(m.selected, func(sp *config.SandboxPolicy) error {
+		var err error
+		newLabel, err = toggleFolderRulePermission(sp, meta)
+		return err
+	}); err != nil {
+		m.errMsg = err.Error()
+		return
+	}
+	if newLabel != "" {
+		m.errMsg = ""
+		m.infoMsg = fmt.Sprintf("Updated %q -> %s", homepath.Tilde(meta.value, m.state.homeDir), newLabel)
+		m.SyncFromState()
 	}
 }
 
@@ -629,7 +754,8 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 			}
 			if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
 				if zone.Get(m.zonePrefix + "new").InBounds(mm) {
-					return m, func() tea.Msg { return openNewPresetModalMsg{} }
+					m.state.requestModal(openNewPresetModalMsg{})
+					return m, nil
 				}
 				if zone.Get(m.zonePrefix + "env-posture").InBounds(mm) {
 					m.toggleCleanEnvPosture()
@@ -737,7 +863,7 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 	if !m.focusRight {
 		if !m.list.IsFiltering() {
 			switch km.String() {
-			case "enter":
+			case "enter", "l", "right":
 				if m.selected != "" {
 					m.focusRight = true
 					m.syncHideCursors()
@@ -745,8 +871,14 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 				}
 				return m, nil
 			case "n", "+":
-				return m, func() tea.Msg { return openNewPresetModalMsg{} }
-			case "D", "x":
+				m.state.requestModal(openNewPresetModalMsg{})
+				return m, nil
+			case "e", "r":
+				if m.selected != "" {
+					m.state.requestModal(openNewPresetModalMsg{renameTarget: m.selected})
+				}
+				return m, nil
+			case "D":
 				m.deleteSelectedPreset()
 				return m, nil
 			case "[":
@@ -768,6 +900,12 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 
 	if !m.panel.IsCapturingInput() {
 		switch km.String() {
+		case "h":
+			if m.panel.tab != AccessProtections || !isSheetCycleRow(m.panel.protSheet) {
+				m.focusRight = false
+				m.syncHideCursors()
+				return m, nil
+			}
 		case "[":
 			m.panel.tab = (m.panel.tab - 1 + accessTabCount) % accessTabCount
 			m.rightScroll.reset()
@@ -776,9 +914,18 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 			m.panel.tab = (m.panel.tab + 1) % accessTabCount
 			m.rightScroll.reset()
 			return m, nil
-		case "e":
+		case "C":
 			m.toggleCleanEnvPosture()
 			return m, nil
+		case " ", "space":
+			if m.panel.tab == AccessFolders {
+				m.toggleSelectedFolderPerm()
+				return m, nil
+			}
+		case "e", "enter":
+			if m.panel.tab != AccessProtections {
+				return m.editSelectedRule()
+			}
 		case "a":
 			if m.panel.tab != AccessProtections {
 				return m.openRuleModal(PolarityAllow)
@@ -837,9 +984,9 @@ func (m presetsModel) Update(msg tea.Msg) (presetsModel, tea.Cmd) {
 }
 
 const (
-	presetsLeftHints        = "j/k:select  Enter:edit preset  n:+new preset  D:delete  /:search  Esc:sidebar"
-	presetsRightHints       = "a:+allow  x:+block  d:remove  e:env default  [/]:sub-tab  PgUp/PgDn:scroll  Esc:presets list"
-	presetsProtectionsHints = "j/k:row  Space:toggle  ←/→:cycle  Enter:edit  [/]:sub-tab  Esc:presets list"
+	presetsLeftHints        = "Enter/l:edit rules  e/r:rename  n:+new preset  D:delete  /:search"
+	presetsRightHints       = "a:+allow  x:+block  e:edit  Space:RO/RW  d:remove  C:clean-env  [/]:sub-tab  h/Esc:presets list"
+	presetsProtectionsHints = "Space:toggle  ←/→:cycle  e/Enter:edit  [/]:sub-tab  h/Esc:presets list"
 )
 
 func (m presetsModel) footerHints() string {
@@ -854,7 +1001,7 @@ func (m presetsModel) footerHints() string {
 
 func (m presetsModel) rightPanelWidth() int {
 	maxW := max(m.width, 16)
-	if maxW >= 82 {
+	if maxW >= presetsSideBySideMinW {
 		_, rightW := presetSplitWidths(maxW)
 		return rightW
 	}
@@ -864,7 +1011,7 @@ func (m presetsModel) rightPanelWidth() int {
 func (m *presetsModel) syncPresetLeftScroll() {
 	maxW := max(m.width, 16)
 	leftW := maxW
-	if maxW >= 82 {
+	if maxW >= presetsSideBySideMinW {
 		leftW, _ = presetSplitWidths(maxW)
 	}
 	blocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, leftW, false)
@@ -923,6 +1070,9 @@ func (m presetsModel) View(width, height int) string {
 		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
 		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
+	if maxH >= 26 {
+		top = append(top, bodyBlock{lines: []string{""}})
+	}
 
 	rawHints := m.footerHints()
 	footerLines := renderKeyHintsWrapped(m.theme, rawHints, maxW)
@@ -954,13 +1104,13 @@ func (m presetsModel) View(width, height int) string {
 		if cleanStrict {
 			envLabel = "Environment: Blocked by default (strict)"
 		}
-		envRaw := "[" + envLabel + " (e)]"
+		envRaw := "[" + envLabel + " (C)]"
 		if lipgloss.Width(envRaw) > rw {
 			shortLbl := "Env: Normal vars passed (no secrets)"
 			if cleanStrict {
 				shortLbl = "Env: Blocked by default (strict)"
 			}
-			envRaw = "[" + shortLbl + " (e)]"
+			envRaw = "[" + shortLbl + " (C)]"
 		}
 		var envLines []string
 		for _, el := range wrapPathOrText(envRaw, rw, max(rw-2, 4)) {
@@ -1063,7 +1213,7 @@ func (m presetsModel) View(width, height int) string {
 	}
 
 	switch {
-	case maxW >= 82 && availH >= 10:
+	case maxW >= presetsSideBySideMinW && availH >= 10:
 		leftW, rightW := presetSplitWidths(maxW)
 		paneH := max(availH, 2)
 
@@ -1142,9 +1292,12 @@ func (m presetsModel) View(width, height int) string {
 		return renderScrollableFrame(top, body, presetsLeftHints, m.listScroll, maxW, maxH, m.theme)
 
 	default:
+		var body []bodyBlock
+		body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Preset Rules › "+nonEmpty(m.selected, "Preset"), maxW)})
 		rHdr, okPreset := renderRightHeader(maxW)
 		if !okPreset {
-			return renderScrollableFrame(top, []bodyBlock{{lines: rHdr}}, rawHints, m.rightScroll, maxW, maxH, m.theme)
+			body = append(body, bodyBlock{lines: rHdr})
+			return renderScrollableFrame(top, body, rawHints, m.rightScroll, maxW, maxH, m.theme)
 		}
 		for _, hl := range rHdr {
 			top = append(top, bodyBlock{lines: []string{hl}})
@@ -1167,6 +1320,7 @@ func (m presetsModel) View(width, height int) string {
 			}
 			return strings.Join(out, "\n")
 		}
-		return renderScrollableFrame(top, m.renderRightListBlocks(maxW), rawHints, m.rightScroll, maxW, maxH, m.theme)
+		body = append(body, m.renderRightListBlocks(maxW)...)
+		return renderScrollableFrame(top, body, rawHints, m.rightScroll, maxW, maxH, m.theme)
 	}
 }

@@ -797,7 +797,13 @@ func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 			}
 			return m.setScope(usage.Scope{Kind: usage.ScopeAll})
 		}
-		if !m.cfg.DisableProfileSwitch {
+		if m.cfg.DisableProfileSwitch {
+			if zone.Get(m.zonePrefix + "scope-active").InBounds(mm) {
+				if m.scope.Kind == usage.ScopeAll && m.lastProfile != "" {
+					return m.setScope(usage.Scope{Kind: usage.ScopeProfile, Profile: m.lastProfile})
+				}
+			}
+		} else {
 			if zone.Get(m.zonePrefix + "scope-cycle").InBounds(mm) {
 				m.cycleScope()
 				return m, m.reloadScope(false)

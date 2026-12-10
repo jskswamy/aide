@@ -38,6 +38,7 @@ type overviewModel struct {
 	state       *dashboardState
 	theme       tui.Theme
 	cursor      int
+	hideCursor  bool
 	scroll      scrollState
 	lastProfile string
 	launchText  string
@@ -400,22 +401,26 @@ func providerKeyStateLabel(st providerKeyStatus) string {
 	}
 }
 
-func (m *overviewModel) runTestLaunch(activeProfile string) {
+func (m *overviewModel) runTestLaunch(activeProfile string, issues []profileHealthIssue) {
 	cfg := m.state.draftConfig()
 	if cfg == nil {
 		return
 	}
+	issueSuffix := ""
+	if len(issues) > 0 {
+		issueSuffix = fmt.Sprintf(" — ! %d item(s) need attention (press f to fix)", len(issues))
+	}
 	rc, err := aidectx.Resolve(cfg, m.state.cwd, aidectx.GitRemotes(m.state.cwd))
 	dirLabel := homepath.Tilde(m.state.cwd, m.state.homeDir)
 	if err != nil {
-		m.launchText = fmt.Sprintf("Launch cmd: aide --profile %s (current folder %s: %v)", activeProfile, dirLabel, err)
+		m.launchText = fmt.Sprintf("Launch cmd: aide --profile %s (current folder %s: %v)%s", activeProfile, dirLabel, err, issueSuffix)
 		return
 	}
 	if rc.Name == activeProfile {
-		m.launchText = fmt.Sprintf("Ready: aide --profile %s (auto-matches %s via %s)", activeProfile, dirLabel, rc.MatchReason)
+		m.launchText = fmt.Sprintf("Ready: aide --profile %s (auto-matches %s via %s)%s", activeProfile, dirLabel, rc.MatchReason, issueSuffix)
 		return
 	}
-	m.launchText = fmt.Sprintf("Ready: aide --profile %s (note: %s currently auto-matches %q)", activeProfile, dirLabel, rc.Name)
+	m.launchText = fmt.Sprintf("Ready: aide --profile %s (note: %s currently auto-matches %q)%s", activeProfile, dirLabel, rc.Name, issueSuffix)
 }
 
 func (m overviewModel) Update(msg tea.Msg, activeProfile string, docRep *doctor.Report) (overviewModel, tea.Cmd) {
@@ -443,7 +448,7 @@ func (m overviewModel) Update(msg tea.Msg, activeProfile string, docRep *doctor.
 			return m, nil
 		}
 		if zone.Get(m.zonePrefix + "launch").InBounds(mm) {
-			m.runTestLaunch(activeProfile)
+			m.runTestLaunch(activeProfile, issues)
 			return m, nil
 		}
 		if len(issues) > 0 && zone.Get(m.zonePrefix+"fix").InBounds(mm) {
@@ -524,14 +529,14 @@ func (m overviewModel) Update(msg tea.Msg, activeProfile string, docRep *doctor.
 			}
 		}
 	case "R", "t":
-		m.runTestLaunch(activeProfile)
+		m.runTestLaunch(activeProfile, issues)
 	}
 	return m, nil
 }
 
-const overviewHints = "j/k:row  Enter:open section  i:tools  a:access  R:test/launch  f:fix first issue  PgUp/PgDn:scroll  Esc:sidebar"
+const overviewHints = "Enter:open  i:tools  a:access  R:dry-run  f:fix  PgUp/PgDn:scroll"
 
-func (m overviewModel) topHeaderBlocks(maxW int, activeProfile string, issues []profileHealthIssue) []bodyBlock {
+func (m overviewModel) topHeaderBlocks(maxW, maxH int, activeProfile string, issues []profileHealthIssue) []bodyBlock {
 	var top []bodyBlock
 	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Overview › "+activeProfile, maxW)})
 
@@ -539,7 +544,7 @@ func (m overviewModel) topHeaderBlocks(maxW int, activeProfile string, issues []
 	if m.theme.NoColor {
 		launchBtn = "[> Test / Launch]"
 	}
-	sub := "Summary for " + activeProfile + ". Press j/k + Enter or click any row to edit."
+	sub := "Summary for " + activeProfile + ". Press Enter on any row to edit, or R for a dry-run check."
 	if lipgloss.Width(sub)+2+lipgloss.Width(launchBtn) <= maxW {
 		if zone.DefaultManager != nil {
 			launchBtn = zone.Mark(m.zonePrefix+"launch", launchBtn)
@@ -553,11 +558,11 @@ func (m overviewModel) topHeaderBlocks(maxW int, activeProfile string, issues []
 	}
 
 	if len(issues) > 0 {
-		fixBtn := m.theme.StatusErr.Render("[Fix →]")
+		fixBtn := m.theme.StatusErr.Render("[Fix (f) →]")
 		if m.theme.NoColor {
-			fixBtn = "[Fix ->]"
+			fixBtn = "[Fix (f) ->]"
 		}
-		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: issues[0].msg}.Render(m.theme, max(maxW-10, 12))
+		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: issues[0].msg}.Render(m.theme, max(maxW-14, 12))
 		bLines := strings.Split(b, "\n")
 		if len(bLines) == 1 && lipgloss.Width(bLines[0])+2+lipgloss.Width(fixBtn) <= maxW {
 			if zone.DefaultManager != nil {
@@ -571,8 +576,17 @@ func (m overviewModel) topHeaderBlocks(maxW int, activeProfile string, issues []
 		}
 	}
 	if m.launchText != "" {
-		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.launchText}.Render(m.theme, maxW)
+		lvl := tui.BannerInfo
+		pfx := "i"
+		if strings.Contains(m.launchText, "need attention") {
+			lvl = tui.BannerWarn
+			pfx = "!"
+		}
+		b := tui.Banner{Level: lvl, Prefix: pfx, Message: m.launchText}.Render(m.theme, maxW)
 		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
+	}
+	if maxH >= 26 {
+		top = append(top, bodyBlock{lines: []string{""}})
 	}
 	return top
 }
@@ -587,9 +601,10 @@ func (m overviewModel) renderSummaryRowBlocks(rows []overviewRow, w int) []bodyB
 	aligned := w >= maxLabelW+24
 	blocks := make([]bodyBlock, 0, len(rows))
 	for i, r := range rows {
+		isCursor := !m.hideCursor && i == m.cursor
 		marker := "  "
 		lblStyle := m.theme.Muted
-		if i == m.cursor {
+		if isCursor {
 			marker = "▸ "
 			lblStyle = m.theme.Cursor
 		}
@@ -663,7 +678,7 @@ func (m overviewModel) renderSummaryRowBlocks(rows []overviewRow, w int) []bodyB
 		blocks = append(blocks, bodyBlock{
 			lines:    rLines,
 			zoneID:   r.clickZone,
-			selected: i == m.cursor,
+			selected: isCursor,
 		})
 	}
 	return blocks
@@ -688,7 +703,7 @@ func (m overviewModel) layoutParts(activeProfile string, docRep *doctor.Report, 
 	maxW := max(width, 16)
 	maxH := max(height, 4)
 	rows, issues := m.buildRows(activeProfile, docRep)
-	top = m.topHeaderBlocks(maxW, activeProfile, issues)
+	top = m.topHeaderBlocks(maxW, maxH, activeProfile, issues)
 	footerH := len(renderKeyHintsWrapped(m.theme, overviewHints, maxW))
 
 	topH := 0

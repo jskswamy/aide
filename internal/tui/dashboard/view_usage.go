@@ -162,9 +162,9 @@ func (m usageModel) View(width, height int, activeProfile string) string {
 	if m.state != nil && m.state.stage != nil && m.state.stage.Dirty() {
 		n := len(m.state.stage.Diff())
 		banner := tui.Banner{
-			Level:   tui.BannerWarn,
-			Prefix:  "!",
-			Message: fmt.Sprintf("Showing saved disk config — %d uncommitted change(s) pending save (w)", n),
+			Level:   tui.BannerInfo,
+			Prefix:  "i",
+			Message: fmt.Sprintf("Usage scopes reflect saved disk config — %d unsaved change(s) pending (w)", n),
 		}.Render(m.theme, maxW)
 		if banner != "" {
 			lines = append(lines, banner)

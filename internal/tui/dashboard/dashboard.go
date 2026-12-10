@@ -18,6 +18,8 @@ import (
 	zone "github.com/lrstanley/bubblezone/v2"
 )
 
+const spaPinnedSidebarMinW = 88
+
 type dashboardState struct {
 	configDir      string
 	configPath     string
@@ -34,10 +36,31 @@ type dashboardState struct {
 	activeCommit   *commitSession
 	onboardRun     *onboardApplyRun
 	provRun        *provisionLoadRun
+	pendingModal   tea.Msg
 	configExists   bool
 	loadErr        string
 	statusMsg      string
 	errMsg         string
+}
+
+func (s *dashboardState) requestModal(msg tea.Msg) {
+	if s != nil {
+		s.pendingModal = msg
+	}
+}
+
+func (s *dashboardState) takeModalRequest() tea.Msg {
+	if s == nil {
+		return nil
+	}
+	msg := s.pendingModal
+	s.pendingModal = nil
+	return msg
+}
+
+func isSheetCycleRow(ps tui.PropertySheet) bool {
+	row, ok := ps.SelectedRow()
+	return ok && row.Kind == tui.RowCycle && !row.ReadOnly
 }
 
 func newDashboardState(cfg Config) *dashboardState {
@@ -192,13 +215,18 @@ type Model struct {
 	cmdFilter           textinput.Model
 	cmdCursor           int
 	deleteTarget        string
+	deleteToolName      string
+	deleteToolProfiles  []string
 	defaultChoices      []string
 	defaultChoiceCursor int
+	newProfileAgentIdx  int
 	ruleReq             openRuleModalMsg
 	ruleWrite           bool
 	ruleInput           tui.DirInput
 	kvInput             tui.KeyValueInput
 	matchIsGit          bool
+	matchEditIdx        int
+	presetRenameTarget  string
 	toolForm            newToolForm
 	provAddCursor       int
 	tokenProfile        string
@@ -229,6 +257,11 @@ func NewModel(cfg Config) Model {
 	cmdTi.Placeholder = "search routes or actions..."
 	theme.ApplyTextInputStyles(&cmdTi)
 
+	ruleIn := tui.NewDirInput(theme, state.homeDir, state.cwd)
+	ruleIn.HideHints = true
+	kvIn := tui.NewKeyValueInput(theme)
+	kvIn.HideHints = true
+
 	m := Model{
 		cfg:           cfg,
 		theme:         theme,
@@ -252,8 +285,9 @@ func NewModel(cfg Config) Model {
 		yubikey:       newYubiKeyModal(theme),
 		profFilter:    profTi,
 		cmdFilter:     cmdTi,
-		ruleInput:     tui.NewDirInput(theme, state.homeDir, state.cwd),
-		kvInput:       tui.NewKeyValueInput(theme),
+		ruleInput:     ruleIn,
+		kvInput:       kvIn,
+		matchEditIdx:  -1,
 		toolForm:      newToolFormModal(theme),
 	}
 	if openSetup {
@@ -363,7 +397,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Height > 0 {
 			m.height = msg.Height
 		}
-		if m.width >= 88 {
+		if m.width >= spaPinnedSidebarMinW {
 			m.drawerOpen = false
 		}
 		m.propagateSize()
@@ -472,43 +506,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	// Sub-model navigation and modal open requests (gated by !m.saving above).
-	switch msg := msg.(type) {
-	case navigateRouteMsg:
-		focusCanvas := msg.focus == FocusCanvas
-		return m, m.activateRoute(msg.route, focusCanvas)
-
-	case openModalRequestMsg:
-		if msg.kind == modalProfileSwitcher {
-			m.openProfileSwitcher()
-		}
-		return m, nil
-
-	case openReviewModalMsg:
-		m.review.Open(reviewModeSave, m.state.stage, m.stageValidateDeps(), m.width, m.height)
-		return m, nil
-
-	case openMatchModalMsg:
-		m.openMatchModal(msg.isGit)
-		return m, nil
-
-	case openNewToolModalMsg:
-		m.openNewToolModal()
-		return m, nil
-
-	case openAddProviderModalMsg:
-		m.openAddProviderModal()
-		return m, nil
-
-	case openTokenModalMsg:
-		m.openTokenModal(msg.gwName)
-		return m, nil
-
-	case openRuleModalMsg:
-		m.openRuleModal(msg)
-		return m, nil
-
-	case openNewPresetModalMsg:
-		m.openNewPresetModal()
+	if nav, ok := msg.(navigateRouteMsg); ok {
+		focusCanvas := nav.focus == FocusCanvas
+		return m, m.activateRoute(nav.route, focusCanvas)
+	}
+	if m.handleModalOpenMsg(msg) {
 		return m, nil
 	}
 
@@ -587,7 +589,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.focus == FocusCanvas {
 			m.focus = FocusSidebar
-			if m.width < 88 {
+			if m.width < spaPinnedSidebarMinW {
 				m.drawerOpen = true
 			}
 			return m, nil
@@ -617,7 +619,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "b":
-		if m.width < 88 {
+		if m.width < spaPinnedSidebarMinW {
 			m.drawerOpen = !m.drawerOpen
 			if m.drawerOpen {
 				m.focus = FocusSidebar
@@ -636,7 +638,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case "tab":
-		if m.width < 88 {
+		if m.width < spaPinnedSidebarMinW {
 			if !m.drawerOpen {
 				m.drawerOpen = true
 				m.focus = FocusSidebar
@@ -654,9 +656,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "h":
-		if m.focus == FocusCanvas && !m.activeRouteSelectorFocused() {
+		if m.focus == FocusCanvas && !m.activeRouteConsumesHorizontal() {
 			m.focus = FocusSidebar
-			if m.width < 88 {
+			if m.width < spaPinnedSidebarMinW {
 				m.drawerOpen = true
 			}
 			return m, nil
@@ -665,7 +667,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case "l":
 		if m.focus == FocusSidebar {
 			m.focus = FocusCanvas
-			if m.width < 88 {
+			if m.width < spaPinnedSidebarMinW {
 				m.drawerOpen = false
 			}
 			return m, nil
@@ -674,7 +676,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case "/":
 		if m.routeHasInlineFilter() {
 			m.focus = FocusCanvas
-			if m.width < 88 {
+			if m.width < spaPinnedSidebarMinW {
 				m.drawerOpen = false
 			}
 			return m.updateActiveCanvas(km)
@@ -691,12 +693,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.activateRoute(adjacentRoute(m.route, -1), false)
 		case "enter", "right":
 			m.focus = FocusCanvas
-			if m.width < 88 {
+			if m.width < spaPinnedSidebarMinW {
 				m.drawerOpen = false
 			}
 			return m, nil
 		case "[":
-			if m.width < 88 && m.drawerOpen {
+			if m.width < spaPinnedSidebarMinW && m.drawerOpen {
 				m.drawerOpen = false
 				m.focus = FocusCanvas
 				return m, nil
@@ -710,7 +712,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) handleSPAMouse(mm tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
-		if zone.Get("spa-drawer").InBounds(mm) && m.width < 88 {
+		if zone.Get("spa-drawer").InBounds(mm) && m.width < spaPinnedSidebarMinW {
 			m.drawerOpen = !m.drawerOpen
 			if m.drawerOpen {
 				m.focus = FocusSidebar
@@ -741,7 +743,7 @@ func (m Model) handleSPAMouse(mm tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.focus = FocusSidebar
 			return m, nil
 		}
-		if m.width < 88 && m.drawerOpen {
+		if m.width < spaPinnedSidebarMinW && m.drawerOpen {
 			m.drawerOpen = false
 		}
 		m.focus = FocusCanvas
@@ -761,15 +763,65 @@ func adjacentRoute(cur Route, delta int) Route {
 	return spaRoutes[next].id
 }
 
+func (m *Model) handleModalOpenMsg(msg tea.Msg) bool {
+	switch req := msg.(type) {
+	case openModalRequestMsg:
+		if req.kind == modalProfileSwitcher {
+			m.openProfileSwitcher()
+		}
+		return true
+	case openReviewModalMsg:
+		m.review.Open(reviewModeSave, m.state.stage, m.stageValidateDeps(), m.width, m.height)
+		return true
+	case openMatchModalMsg:
+		m.openMatchModal(req)
+		return true
+	case openNewToolModalMsg:
+		m.openNewToolModal(req)
+		return true
+	case openDeleteToolConfirmMsg:
+		m.openDeleteToolConfirmModal(req)
+		return true
+	case openAddProviderModalMsg:
+		m.openAddProviderModal()
+		return true
+	case openTokenModalMsg:
+		m.openTokenModal(req.gwName)
+		return true
+	case openRuleModalMsg:
+		m.openRuleModal(req)
+		return true
+	case openNewPresetModalMsg:
+		m.openNewPresetModal(req)
+		return true
+	}
+	return false
+}
+
+func (m *Model) clearTransientBanners() {
+	m.toast = ""
+	m.toastIsErr = false
+	m.general.infoMsg, m.general.errMsg = "", ""
+	m.tools.infoMsg, m.tools.errMsg = "", ""
+	m.providers.infoMsg, m.providers.errMsg = "", ""
+	m.access.infoMsg, m.access.errMsg = "", ""
+	m.blocked.infoMsg, m.blocked.errMsg = "", ""
+	m.presets.infoMsg, m.presets.errMsg = "", ""
+	m.health.infoMsg, m.health.errMsg = "", ""
+}
+
 func (m *Model) activateRoute(r Route, focusCanvas bool) tea.Cmd {
 	if !r.IsValid() {
 		return nil
 	}
 	prevRoute := m.route
 	m.route = r
+	if prevRoute != r {
+		m.clearTransientBanners()
+	}
 	if focusCanvas {
 		m.focus = FocusCanvas
-		if m.width < 88 {
+		if m.width < spaPinnedSidebarMinW {
 			m.drawerOpen = false
 		}
 	}
@@ -1133,20 +1185,10 @@ func (m Model) canvasDims() (sbOuterW, cvOuterW, contentW, contentH int) {
 	// TopBar (1) + Banners + StatusBar (1)
 	bodyH := max(maxH-2-len(banners), 3)
 
-	if maxW >= 88 {
+	if maxW >= spaPinnedSidebarMinW {
 		sbOuterW = 31
 		if maxW >= 104 {
 			sbOuterW = 32
-		}
-		cvOuterW = max(maxW-sbOuterW-1, 16)
-		contentW = max(cvOuterW-4, 16)
-		contentH = max(bodyH-2, 3)
-		return sbOuterW, cvOuterW, contentW, contentH
-	}
-	if m.drawerOpen && maxW >= 54 && bodyH >= 5 {
-		sbOuterW = 30
-		if maxW < 62 {
-			sbOuterW = max(maxW-30, 26)
 		}
 		cvOuterW = max(maxW-sbOuterW-1, 16)
 		contentW = max(cvOuterW-4, 16)
@@ -1184,16 +1226,22 @@ func (m Model) isCanvasCapturingInput() bool {
 	}
 }
 
-func (m Model) activeRouteSelectorFocused() bool {
+func (m Model) activeRouteConsumesHorizontal() bool {
 	switch m.route {
 	case RouteProfileGeneral:
-		return m.general.SelectorFocused()
+		return !m.general.focusRules && isSheetCycleRow(m.general.sheet)
+	case RouteProfileProviders:
+		return m.providers.editing && isSheetCycleRow(m.providers.sheet)
 	case RouteProfileAccess:
-		return m.access.SelectorFocused()
+		if m.access.SelectorFocused() {
+			return true
+		}
+		return !m.access.modeFocused && m.access.panel.tab == AccessProtections && isSheetCycleRow(m.access.panel.protSheet)
 	case RouteSharedPresets:
-		return m.presets.SelectorFocused()
-	case RouteProfileOverview, RouteProfileTools, RouteProfileProviders,
-		RouteSharedBlocked, RouteSystemHealth, RouteSystemUsage:
+		return m.presets.focusRight
+	case RouteSystemHealth:
+		return m.health.tab == HealthTabPrefs && isSheetCycleRow(m.health.prefsSheet)
+	case RouteProfileOverview, RouteProfileTools, RouteSharedBlocked, RouteSystemUsage:
 		return false
 	default:
 		return false
@@ -1270,10 +1318,13 @@ func (m Model) updateActiveCanvas(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case RouteSystemUsage:
 		m.usage, cmd = m.usage.Update(msg, m.activeProfile)
 	}
+	if req := m.state.takeModalRequest(); req != nil {
+		m.handleModalOpenMsg(req)
+	}
 	return m, cmd
 }
 
-// View renders the 9-route SPA shell, top bar, collapsible drawer (<88 cols),
+// View renders the 9-route SPA shell, top bar, collapsible drawer (<96 cols),
 // focus borders, active route canvas, and floating overlays.
 func (m Model) View() tea.View {
 	maxW := max(m.width, 16)
@@ -1288,27 +1339,7 @@ func (m Model) View() tea.View {
 
 	var bodyStr string
 	switch {
-	case maxW >= 88:
-		sbInnerW := max(sbOuterW-4, 12)
-		sbInnerH := max(bodyH-2, 1)
-		sbContent := clampLines(m.renderSidebar(sbInnerW, sbInnerH), sbInnerW, sbInnerH)
-		cvContent := clampLines(m.renderActiveCanvas(contentW, contentH), contentW, contentH)
-		sbStyle := m.theme.Panel
-		if m.focus == FocusSidebar {
-			sbStyle = m.theme.PanelFocused
-		}
-		cvStyle := m.theme.Panel
-		if m.focus == FocusCanvas {
-			cvStyle = m.theme.PanelFocused
-		}
-		sbBox := sbStyle.Width(sbOuterW).Render(sbContent)
-		if zone.DefaultManager != nil {
-			sbBox = zone.Mark("spa-sidebar-box", sbBox)
-		}
-		cvBox := cvStyle.Width(cvOuterW).Render(cvContent)
-		bodyStr = lipgloss.JoinHorizontal(lipgloss.Top, sbBox, " ", cvBox)
-
-	case m.drawerOpen && sbOuterW > 0:
+	case maxW >= spaPinnedSidebarMinW:
 		sbInnerW := max(sbOuterW-4, 12)
 		sbInnerH := max(bodyH-2, 1)
 		sbContent := clampLines(m.renderSidebar(sbInnerW, sbInnerH), sbInnerW, sbInnerH)
@@ -1420,7 +1451,7 @@ func (m Model) renderTopBar(maxW int) string {
 	}
 
 	var leftParts []string
-	if maxW < 88 {
+	if maxW < spaPinnedSidebarMinW {
 		btn := m.theme.KeyBadge.Render("[☰]")
 		if m.theme.NoColor {
 			btn = "[=]"
@@ -1452,7 +1483,7 @@ func (m Model) renderTopBar(maxW int) string {
 		}
 	}
 	profKey := " p"
-	if maxW < 88 {
+	if maxW < spaPinnedSidebarMinW {
 		profKey = ""
 	}
 	profText := fmt.Sprintf("[▾ %s%s%s%s]", nonEmpty(m.activeProfile, "default"), star, dirtyBadge, profKey)
@@ -1467,22 +1498,33 @@ func (m Model) renderTopBar(maxW int) string {
 		profPill = zone.Mark("spa-profile", profPill)
 	}
 	leftParts = append(leftParts, profPill)
+	if m.state.isReadOnly() {
+		roPill := m.theme.StatusWarn.Render("[Read-Only]")
+		if m.theme.NoColor {
+			roPill = "[Read-Only]"
+		}
+		leftParts = append(leftParts, roPill)
+	}
 
 	saveText := "[✓ Saved w]"
 	saveStyle := m.theme.StatusOK
-	if maxW < 88 {
+	if maxW < spaPinnedSidebarMinW {
 		saveText = "[✓ Saved]"
 	}
-	if totalDirty > 0 {
+	switch {
+	case m.state.isReadOnly():
+		saveText = "[Read-Only]"
+		saveStyle = m.theme.StatusWarn
+	case totalDirty > 0:
 		saveText = fmt.Sprintf("[● %d unsaved w]", totalDirty)
-		if maxW < 88 {
+		if maxW < spaPinnedSidebarMinW {
 			saveText = fmt.Sprintf("[● %d unsaved]", totalDirty)
 		}
 		if m.theme.NoColor {
 			saveText = fmt.Sprintf("[* %d unsaved]", totalDirty)
 		}
 		saveStyle = m.theme.PillWarn
-	} else if m.theme.NoColor {
+	case m.theme.NoColor:
 		saveText = "[Saved]"
 	}
 	savePill := saveStyle.Render(saveText)
@@ -1494,7 +1536,7 @@ func (m Model) renderTopBar(maxW int) string {
 	}
 
 	cmdText := "[: Commands…]"
-	if maxW < 88 {
+	if maxW < spaPinnedSidebarMinW {
 		cmdText = "[:]"
 	}
 	cmdPill := m.theme.Muted.Render(cmdText)
@@ -1520,12 +1562,12 @@ func (m Model) renderTopBar(maxW int) string {
 
 func (m Model) renderStatusBar(maxW int) string {
 	hints := "p:profile  ::commands  w:save  Tab/h/l:focus  j/k:move  Esc:back  q:quit"
-	if m.width < 88 {
+	if m.width < spaPinnedSidebarMinW {
 		hints = "p:prof  ::cmd  w:save  b:menu  q:quit"
 	}
 	if m.cfg.Embedded {
 		hints = "p:profile  ::commands  w:save  Tab/h/l:focus  q:back to modal"
-		if m.width < 88 {
+		if m.width < spaPinnedSidebarMinW {
 			hints = "p:prof  w:save  b:menu  q:back to modal"
 		}
 		if maxW < 46 {
@@ -1689,6 +1731,21 @@ func (m Model) renderActiveCanvas(contentW, contentH int) string {
 	if m.health.docLoaded {
 		rep := m.health.report
 		docPtr = &rep
+	}
+	if m.focus != FocusCanvas {
+		m.overview.hideCursor = true
+		m.general.sheet.HideCursor = true
+		m.general.ruleList.HideCursor = true
+		m.tools.list.HideCursor = true
+		m.providers.list.HideCursor = true
+		m.providers.sheet.HideCursor = true
+		m.access.hideAllCursors = true
+		m.blocked.list.HideCursor = true
+		m.presets.hideAllCursors = true
+		m.presets.list.HideCursor = true
+		m.presets.panel.setHideCursor(true)
+		m.health.findingList.HideCursor = true
+		m.health.prefsSheet.HideCursor = true
 	}
 	switch m.route {
 	case RouteProfileOverview:

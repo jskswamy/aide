@@ -16,20 +16,21 @@ import (
 )
 
 type toolsModel struct {
-	state       *dashboardState
-	theme       tui.Theme
-	category    ToolCategory
-	showDetails bool
-	list        tui.FilterList
-	listScroll  scrollState
-	inspScroll  scrollState
-	lastProfile string
-	registry    map[string]capability.Capability
-	errMsg      string
-	infoMsg     string
-	zonePrefix  string
-	width       int
-	height      int
+	state           *dashboardState
+	theme           tui.Theme
+	category        ToolCategory
+	showDetails     bool
+	hideSideDetails bool
+	list            tui.FilterList
+	listScroll      scrollState
+	inspScroll      scrollState
+	lastProfile     string
+	registry        map[string]capability.Capability
+	errMsg          string
+	infoMsg         string
+	zonePrefix      string
+	width           int
+	height          int
 }
 
 func newToolsModel(state *dashboardState, theme tui.Theme) toolsModel {
@@ -59,9 +60,58 @@ func (m toolsModel) IsCapturingInput() bool {
 func (m *toolsModel) HandleEsc() bool {
 	if m.list.IsFiltering() || m.list.FilterValue() != "" {
 		m.list.ClearFilter()
+		m.updateEmptyText()
 		return true
 	}
 	return false
+}
+
+func (m toolsModel) categoryLabel() string {
+	switch m.category {
+	case ToolCatEnabled:
+		return "Enabled"
+	case ToolCatCloud:
+		return "Cloud"
+	case ToolCatDev:
+		return "Dev"
+	case ToolCatSystem:
+		return "System"
+	case ToolCatCustom:
+		return "Custom"
+	case ToolCatAll, toolCatCount:
+		return "All"
+	default:
+		return "All"
+	}
+}
+
+func (m *toolsModel) updateEmptyText() {
+	q := strings.ToLower(strings.TrimSpace(m.list.FilterValue()))
+	if q == "" || m.category == ToolCatAll {
+		m.list.EmptyText = "(no matching tools & integrations)"
+		return
+	}
+	allMatches := 0
+	for name, c := range m.registry {
+		if c.IsRetired() {
+			continue
+		}
+		if strings.Contains(strings.ToLower(name), q) || strings.Contains(strings.ToLower(c.Description), q) {
+			allMatches++
+		}
+	}
+	if allMatches > 0 {
+		m.list.EmptyText = fmt.Sprintf("(no matching tools in %s — %d match(es) in All; press [ or ] to switch)", m.categoryLabel(), allMatches)
+		return
+	}
+	m.list.EmptyText = "(no matching tools & integrations)"
+}
+
+func (m toolsModel) effectiveShowDetails(autoExpand bool) bool {
+	if autoExpand {
+		return !m.hideSideDetails
+	}
+	return m.showDetails
 }
 
 func classifyToolCategory(name string, isCustom bool) string {
@@ -79,13 +129,13 @@ func classifyToolCategory(name string, isCustom bool) string {
 }
 
 func (m *toolsModel) SelectTool(name string) {
-	m.category = ToolCatAll
-	for i, it := range m.list.Items() {
-		if it.ID == name {
-			m.list.SetCursor(i)
-			return
+	if m.category != ToolCatAll {
+		m.category = ToolCatAll
+		if m.lastProfile != "" {
+			m.SyncFromState(m.lastProfile)
 		}
 	}
+	_ = m.list.SelectByID(name)
 }
 
 func (m *toolsModel) SyncFromState(activeProfile string) {
@@ -102,22 +152,49 @@ func (m *toolsModel) SyncFromState(activeProfile string) {
 		m.list.SetItems(nil)
 		return
 	}
+	builtins := capability.Builtins()
 	m.registry = capability.MergedRegistry(capability.FromConfigDefs(cfg.Capabilities))
 	var enabledCaps []string
 	if ctx, ok := cfg.Contexts[activeProfile]; ok {
 		enabledCaps = ctx.Capabilities
 	}
 
-	names := slices.Sorted(maps.Keys(m.registry))
+	nameSet := make(map[string]bool, len(m.registry)+len(enabledCaps))
+	for k := range m.registry {
+		nameSet[k] = true
+	}
+	for _, k := range enabledCaps {
+		if strings.TrimSpace(k) != "" {
+			nameSet[k] = true
+		}
+	}
+	names := slices.Sorted(maps.Keys(nameSet))
 	var items []tui.ListItem
 	for _, name := range names {
-		c := m.registry[name]
-		_, isCustom := cfg.Capabilities[name]
+		c, inRegistry := m.registry[name]
+		_, isBuiltin := builtins[name]
+		_, hasUserDef := cfg.Capabilities[name]
+		isPureCustom := hasUserDef && !isBuiltin
+		isCustomizedBuiltin := hasUserDef && isBuiltin
 		enabled := slices.Contains(enabledCaps, name)
-		if c.IsRetired() && !enabled && !isCustom {
+		if !inRegistry {
+			if m.category != ToolCatAll && m.category != ToolCatEnabled {
+				continue
+			}
+			items = append(items, tui.ListItem{
+				ID:          name,
+				Title:       name,
+				Description: "Unknown capability referenced by profile — press Space to remove",
+				Badge:       "Unknown · Missing",
+				Checkable:   true,
+				Selected:    enabled,
+			})
 			continue
 		}
-		cat := classifyToolCategory(name, isCustom)
+		if c.IsRetired() && !enabled && !hasUserDef {
+			continue
+		}
+		cat := classifyToolCategory(name, isPureCustom)
 		switch m.category {
 		case ToolCatEnabled:
 			if !enabled {
@@ -136,15 +213,18 @@ func (m *toolsModel) SyncFromState(activeProfile string) {
 				continue
 			}
 		case ToolCatCustom:
-			if !isCustom {
+			if !hasUserDef {
 				continue
 			}
 		case ToolCatAll, toolCatCount:
 		}
 
 		badge := cat
-		if capability.IsHighAccess(c, isCustom) {
-			badge = "High Access · " + cat
+		if isCustomizedBuiltin {
+			badge = cat + " · Customized"
+		}
+		if capability.IsHighAccess(c, hasUserDef) {
+			badge = "High Access · " + badge
 		}
 		items = append(items, tui.ListItem{
 			ID:          name,
@@ -156,6 +236,7 @@ func (m *toolsModel) SyncFromState(activeProfile string) {
 		})
 	}
 	m.list.SetItems(items)
+	m.updateEmptyText()
 }
 
 func (m *toolsModel) toggleSelected(activeProfile string) {
@@ -192,6 +273,56 @@ func (m *toolsModel) toggleSelected(activeProfile string) {
 	m.SyncFromState(activeProfile)
 }
 
+func (m *toolsModel) editSelectedTool() {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return
+	}
+	it, ok := m.list.SelectedItem()
+	if !ok {
+		return
+	}
+	_, isBuiltin := capability.Builtins()[it.ID]
+	m.errMsg = ""
+	m.state.requestModal(openNewToolModalMsg{
+		editName:  it.ID,
+		isBuiltin: isBuiltin,
+	})
+}
+
+func (m *toolsModel) resetSelectedBuiltinOverrides(activeProfile string) {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return
+	}
+	it, ok := m.list.SelectedItem()
+	if !ok {
+		return
+	}
+	cfg := m.state.draftConfig()
+	if cfg == nil {
+		return
+	}
+	_, isBuiltin := capability.Builtins()[it.ID]
+	_, hasUserDef := cfg.Capabilities[it.ID]
+	if !isBuiltin || !hasUserDef {
+		return
+	}
+	if err := m.state.mutateStage(func(draft *config.Config) error {
+		delete(draft.Capabilities, it.ID)
+		if len(draft.Capabilities) == 0 {
+			draft.Capabilities = nil
+		}
+		return nil
+	}); err != nil {
+		m.errMsg = err.Error()
+		return
+	}
+	m.errMsg = ""
+	m.infoMsg = fmt.Sprintf("Reset custom overrides on built-in tool %q", it.ID)
+	m.SyncFromState(activeProfile)
+}
+
 func (m *toolsModel) deleteSelectedCustom(activeProfile string) {
 	if m.state.isReadOnly() {
 		m.errMsg = m.state.stage.ReadOnlyReason()
@@ -205,12 +336,30 @@ func (m *toolsModel) deleteSelectedCustom(activeProfile string) {
 	if cfg == nil {
 		return
 	}
-	if _, isCustom := cfg.Capabilities[it.ID]; !isCustom {
-		m.errMsg = fmt.Sprintf("%q is a built-in tool and cannot be deleted", it.ID)
+	_, isBuiltin := capability.Builtins()[it.ID]
+	_, hasUserDef := cfg.Capabilities[it.ID]
+	if isBuiltin {
+		if hasUserDef {
+			m.errMsg = fmt.Sprintf("%q is a built-in tool and cannot be deleted (press R to reset custom overrides)", it.ID)
+		} else {
+			m.errMsg = fmt.Sprintf("%q is a built-in tool and cannot be deleted", it.ID)
+		}
 		return
 	}
-	if refs := customCapReferrers(cfg, it.ID); len(refs) > 0 {
-		m.errMsg = fmt.Sprintf("cannot delete custom tool %q: used by %s", it.ID, strings.Join(refs, ", "))
+	if !hasUserDef {
+		m.errMsg = fmt.Sprintf("%q is not a defined custom tool (press Space to remove from %s)", it.ID, activeProfile)
+		return
+	}
+	if childRefs := customCapChildReferrers(cfg, it.ID); len(childRefs) > 0 {
+		m.errMsg = fmt.Sprintf("cannot delete custom tool %q: used by %s", it.ID, strings.Join(childRefs, ", "))
+		return
+	}
+	if users := capabilityUsers(cfg, it.ID); len(users) > 0 {
+		m.errMsg = ""
+		m.state.requestModal(openDeleteToolConfirmMsg{
+			toolName: it.ID,
+			profiles: users,
+		})
 		return
 	}
 	if err := m.state.mutateStage(func(draft *config.Config) error {
@@ -228,12 +377,23 @@ func (m *toolsModel) deleteSelectedCustom(activeProfile string) {
 	m.SyncFromState(activeProfile)
 }
 
+func (m *toolsModel) toggleDetailsForCurrentLayout(activeProfile string) {
+	d := m.computePaneDims(activeProfile, m.width, m.height)
+	if d.autoExpand {
+		m.hideSideDetails = !m.hideSideDetails
+	} else {
+		m.showDetails = !m.showDetails
+	}
+	m.inspScroll.reset()
+}
+
 func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.Cmd) {
 	if mm, ok := msg.(tea.MouseMsg); ok {
 		if mw, isWheel := mm.(tea.MouseWheelMsg); isWheel && zone.DefaultManager != nil && zone.Get(m.zonePrefix+"insp-box").InBounds(mm) {
-			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth(activeProfile))
+			d := m.computePaneDims(activeProfile, m.width, m.height)
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, d.rightW, d.autoExpand)
 			total, _, _, _ := measureBlocks(inspBlocks)
-			visH := m.inspectorVisHeight(activeProfile)
+			visH := d.inspVisH
 			switch mw.Button {
 			case tea.MouseWheelUp:
 				m.inspScroll.scrollBy(-2, total, visH)
@@ -253,11 +413,19 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 			}
 			if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
 				if zone.Get(m.zonePrefix + "new-custom").InBounds(mm) {
-					return m, func() tea.Msg { return openNewToolModalMsg{} }
+					m.state.requestModal(openNewToolModalMsg{})
+					return m, nil
+				}
+				if zone.Get(m.zonePrefix + "edit-tool").InBounds(mm) {
+					m.editSelectedTool()
+					return m, nil
+				}
+				if zone.Get(m.zonePrefix + "reset-tool").InBounds(mm) {
+					m.resetSelectedBuiltinOverrides(activeProfile)
+					return m, nil
 				}
 				if zone.Get(m.zonePrefix + "toggle-details").InBounds(mm) {
-					m.showDetails = !m.showDetails
-					m.inspScroll.reset()
+					m.toggleDetailsForCurrentLayout(activeProfile)
 					return m, nil
 				}
 				if zone.Get(m.zonePrefix + "toggle-sel").InBounds(mm) {
@@ -299,6 +467,7 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 		if m.list.IsFiltering() {
 			var cmd tea.Cmd
 			m.list, _, cmd = m.list.Update(msg)
+			m.updateEmptyText()
 			m.syncListScroll(activeProfile)
 			return m, cmd
 		}
@@ -320,39 +489,49 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 			m.SyncFromState(activeProfile)
 			return m, nil
 		case "c", "n", "+":
-			return m, func() tea.Msg { return openNewToolModalMsg{} }
+			m.state.requestModal(openNewToolModalMsg{})
+			return m, nil
+		case "e":
+			m.editSelectedTool()
+			return m, nil
+		case "R":
+			m.resetSelectedBuiltinOverrides(activeProfile)
+			return m, nil
 		case " ", "space":
 			m.toggleSelected(activeProfile)
 			return m, nil
 		case "enter", "i":
-			m.showDetails = !m.showDetails
-			m.inspScroll.reset()
+			m.toggleDetailsForCurrentLayout(activeProfile)
 			return m, nil
-		case "D", "x":
+		case "D":
 			m.deleteSelectedCustom(activeProfile)
 			return m, nil
 		case "J":
-			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth(activeProfile))
+			d := m.computePaneDims(activeProfile, m.width, m.height)
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, d.rightW, d.autoExpand)
 			total, _, _, _ := measureBlocks(inspBlocks)
-			m.inspScroll.scrollBy(2, total, m.inspectorVisHeight(activeProfile))
+			m.inspScroll.scrollBy(2, total, d.inspVisH)
 			return m, nil
 		case "K":
-			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth(activeProfile))
+			d := m.computePaneDims(activeProfile, m.width, m.height)
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, d.rightW, d.autoExpand)
 			total, _, _, _ := measureBlocks(inspBlocks)
-			m.inspScroll.scrollBy(-2, total, m.inspectorVisHeight(activeProfile))
+			m.inspScroll.scrollBy(-2, total, d.inspVisH)
 			return m, nil
 		case "pgup", "ctrl+u":
-			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth(activeProfile))
+			d := m.computePaneDims(activeProfile, m.width, m.height)
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, d.rightW, d.autoExpand)
 			total, _, _, _ := measureBlocks(inspBlocks)
-			visH := m.inspectorVisHeight(activeProfile)
+			visH := d.inspVisH
 			if total > visH {
 				m.inspScroll.scrollBy(-max(visH/2, 2), total, visH)
 				return m, nil
 			}
 		case "pgdown", "ctrl+d":
-			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, m.inspectorWidth(activeProfile))
+			d := m.computePaneDims(activeProfile, m.width, m.height)
+			inspBlocks := m.renderInspectorBlocks(m.state.draftConfig(), activeProfile, d.rightW, d.autoExpand)
 			total, _, _, _ := measureBlocks(inspBlocks)
-			visH := m.inspectorVisHeight(activeProfile)
+			visH := d.inspVisH
 			if total > visH {
 				m.inspScroll.scrollBy(max(visH/2, 2), total, visH)
 				return m, nil
@@ -361,8 +540,12 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 	}
 
 	prevIdx := m.list.Cursor()
+	prevFilter := m.list.FilterValue()
 	var cmd tea.Cmd
 	m.list, _, cmd = m.list.Update(km)
+	if m.list.FilterValue() != prevFilter {
+		m.updateEmptyText()
+	}
 	if m.list.Cursor() != prevIdx {
 		m.errMsg = ""
 		m.inspScroll.reset()
@@ -371,13 +554,14 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 	return m, cmd
 }
 
-const toolsHints = "j/k:move  Space:toggle  Enter/i:folders & env  /:search  [/]:category  c:+new custom  D:delete custom  PgUp/PgDn:scroll details"
+const toolsHints = "j/k:move  Space:toggle  e:edit  Enter/i:folders & env  /:search  [/]:category  c:+new custom  D:delete custom"
 
 type toolsPaneDims struct {
 	top         []bodyBlock
 	footerLines []string
 	availH      int
 	sideBySide  bool
+	autoExpand  bool
 	leftW       int
 	rightW      int
 	listVisH    int
@@ -385,23 +569,20 @@ type toolsPaneDims struct {
 	selTitle    string
 }
 
-func (m toolsModel) topHeaderBlocks(activeProfile string, maxW int) []bodyBlock {
+func (m toolsModel) topHeaderBlocks(activeProfile string, maxW, maxH int) []bodyBlock {
 	var top []bodyBlock
 	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Tools & Integrations › "+activeProfile, maxW)})
 
-	newBtn := m.theme.KeyBadge.Render("[+ New Custom (c)]")
-	sub := "Toggle built-in tools for " + activeProfile + ", or create reusable custom tools shared across all profiles."
-	if lipgloss.Width(sub)+2+lipgloss.Width(newBtn) <= maxW {
-		if zone.DefaultManager != nil {
-			newBtn = zone.Mark(m.zonePrefix+"new-custom", newBtn)
-		}
-		top = append(top, bodyBlock{lines: []string{joinLR(m.theme.Muted.Render(sub), newBtn, maxW)}})
-	} else {
-		for _, wl := range wrapPathOrText(sub, maxW, maxW) {
-			top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(wl)}})
-		}
-		top = append(top, bodyBlock{lines: []string{tui.Truncate(newBtn, maxW)}, zoneID: m.zonePrefix + "new-custom"})
+	sub := "Toggle built-in tools for " + activeProfile + ", or create & customize tools shared across profiles."
+	for _, wl := range wrapPathOrText(sub, maxW, maxW) {
+		top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(wl)}})
 	}
+
+	newBtn := m.theme.KeyBadge.Render("[+ New Custom (c)]")
+	if m.theme.NoColor {
+		newBtn = "[+ New Custom (c)]"
+	}
+	btnW := lipgloss.Width(newBtn)
 
 	pills := tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
 		ZonePrefix:   m.zonePrefix,
@@ -410,8 +591,24 @@ func (m toolsModel) topHeaderBlocks(activeProfile string, maxW int) []bodyBlock 
 		TightNames:   []string{"All", "On", "Cld", "Dev", "Sys", "Cst"},
 		Active:       int(m.category),
 		Hints:        []string{"([/])"},
-	}, maxW)
-	top = append(top, bodyBlock{lines: []string{pills}})
+	}, max(maxW-btnW-2, 24))
+	if lipgloss.Width(pills)+2+btnW <= maxW {
+		if zone.DefaultManager != nil {
+			newBtn = zone.Mark(m.zonePrefix+"new-custom", newBtn)
+		}
+		top = append(top, bodyBlock{lines: []string{joinLR(pills, newBtn, maxW)}})
+	} else {
+		fullPills := tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
+			ZonePrefix:   m.zonePrefix,
+			Names:        []string{"All", "Enabled", "Cloud", "Dev", "System", "Custom"},
+			CompactNames: []string{"All", "On", "Cloud", "Dev", "Sys", "Cust"},
+			TightNames:   []string{"All", "On", "Cld", "Dev", "Sys", "Cst"},
+			Active:       int(m.category),
+			Hints:        []string{"([/])"},
+		}, maxW)
+		top = append(top, bodyBlock{lines: []string{fullPills}})
+		top = append(top, bodyBlock{lines: []string{tui.Truncate(newBtn, maxW)}, zoneID: m.zonePrefix + "new-custom"})
+	}
 
 	if m.errMsg != "" {
 		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)
@@ -420,13 +617,16 @@ func (m toolsModel) topHeaderBlocks(activeProfile string, maxW int) []bodyBlock 
 		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
 		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
+	if maxH >= 26 {
+		top = append(top, bodyBlock{lines: []string{""}})
+	}
 	return top
 }
 
 func (m toolsModel) computePaneDims(activeProfile string, width, height int) toolsPaneDims {
 	maxW := max(width, 16)
 	maxH := max(height, 4)
-	top := m.topHeaderBlocks(activeProfile, maxW)
+	top := m.topHeaderBlocks(activeProfile, maxW, maxH)
 	footerLines := renderKeyHintsWrapped(m.theme, toolsHints, maxW)
 	topH := 0
 	for _, tb := range top {
@@ -447,7 +647,8 @@ func (m toolsModel) computePaneDims(activeProfile string, width, height int) too
 	}
 	if maxW >= 82 && availH >= 8 {
 		d.sideBySide = true
-		d.leftW = min(max((maxW*2)/5, 38), 54)
+		d.autoExpand = maxW >= 96
+		d.leftW = min(max((maxW*2)/5, 42), 58)
 		d.rightW = max(maxW-d.leftW-3, 16)
 		paneH := max(availH, 2)
 		d.listVisH = max(paneH-1, 1)
@@ -470,14 +671,6 @@ func (m toolsModel) computePaneDims(activeProfile string, width, height int) too
 	d.listVisH = max(availH, 2)
 	d.inspVisH = max(availH, 2)
 	return d
-}
-
-func (m toolsModel) inspectorWidth(activeProfile string) int {
-	return m.computePaneDims(activeProfile, m.width, m.height).rightW
-}
-
-func (m toolsModel) inspectorVisHeight(activeProfile string) int {
-	return m.computePaneDims(activeProfile, m.width, m.height).inspVisH
 }
 
 func (m *toolsModel) syncListScroll(activeProfile string) {
@@ -522,7 +715,7 @@ func (m toolsModel) View(width, height int, activeProfile string) string {
 		if it, ok := m.list.SelectedItem(); ok {
 			rightTitle = it.ID
 		}
-		inspBlocks := m.renderInspectorBlocks(cfg, activeProfile, d.rightW)
+		inspBlocks := m.renderInspectorBlocks(cfg, activeProfile, d.rightW, d.autoExpand)
 		rTotal, _, _, _ := measureBlocks(inspBlocks)
 		rHdr := tui.RenderSubheadingWithRight(m.theme, rightTitle, "", d.rightW)
 		rVisH := max(paneH-len(rHdr), 1)
@@ -566,7 +759,7 @@ func (m toolsModel) View(width, height int, activeProfile string) string {
 
 	// Stacked mode (narrow terminals or sidebar open on medium screens):
 	// ALWAYS render the selected tool's wrapped inspector card below the list!
-	inspBlocks := m.renderInspectorBlocks(cfg, activeProfile, maxW)
+	inspBlocks := m.renderInspectorBlocks(cfg, activeProfile, maxW, false)
 
 	if d.availH >= 10 {
 		listBlocks := renderWrappedListBlocks(m.list, m.theme, m.zonePrefix, maxW, false)
@@ -617,10 +810,35 @@ func (m toolsModel) View(width, height int, activeProfile string) string {
 	return renderScrollableFrame(d.top, body, toolsHints, m.listScroll, maxW, maxH, m.theme)
 }
 
-func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile string, w int) []bodyBlock {
+func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile string, w int, sideBySide bool) []bodyBlock {
 	it, ok := m.list.SelectedItem()
 	if !ok || cfg == nil {
 		return []bodyBlock{{lines: []string{m.theme.Muted.Render("(select a tool)")}}}
+	}
+	if _, inReg := m.registry[it.ID]; !inReg {
+		var blocks []bodyBlock
+		warn := tui.Banner{
+			Level:   tui.BannerWarn,
+			Prefix:  "!",
+			Message: fmt.Sprintf("%q is referenced by %s, but no built-in or custom tool exists with this name.", it.ID, activeProfile),
+		}.Render(m.theme, w)
+		blocks = append(blocks, bodyBlock{lines: strings.Split(warn, "\n")})
+		rmText := "[Remove from " + activeProfile + " (Space)]"
+		defText := "[Define Custom Tool (e)]"
+		rmLbl := m.theme.KeyBadge.Render(rmText)
+		defLbl := m.theme.StatusInfo.Render(defText)
+		if m.theme.NoColor {
+			rmLbl = rmText
+			defLbl = defText
+		}
+		if zone.DefaultManager != nil {
+			rmLbl = zone.Mark(m.zonePrefix+"toggle-sel", rmLbl)
+			defLbl = zone.Mark(m.zonePrefix+"edit-tool", defLbl)
+		}
+		for _, bl := range wrapButtons([]string{rmLbl, defLbl}, " ", w) {
+			blocks = append(blocks, bodyBlock{lines: []string{bl}})
+		}
+		return blocks
 	}
 	res, err := capability.ResolveOne(it.ID, m.registry)
 	if err != nil {
@@ -631,12 +849,17 @@ func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile stri
 		return []bodyBlock{{lines: errLines}}
 	}
 	c := m.registry[it.ID]
-	_, isCustom := cfg.Capabilities[it.ID]
-	high := capability.IsHighAccess(c, isCustom)
+	_, isBuiltin := capability.Builtins()[it.ID]
+	_, hasUserDef := cfg.Capabilities[it.ID]
+	isPureCustom := hasUserDef && !isBuiltin
+	isCustomizedBuiltin := hasUserDef && isBuiltin
+	high := capability.IsHighAccess(c, hasUserDef)
 
 	kindLabel := "Built-in"
-	if isCustom {
+	if isPureCustom {
 		kindLabel = "Custom"
+	} else if isCustomizedBuiltin {
+		kindLabel = "Built-in · Customized"
 	}
 	riskBadge := "[Safe]"
 	if !m.theme.NoColor {
@@ -676,26 +899,45 @@ func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile stri
 	}
 	blocks = append(blocks, bodyBlock{lines: appendFieldWrapped(nil, m.theme, "Used by: ", usedByVal, w)})
 
+	showFull := m.effectiveShowDetails(sideBySide)
 	toggleText := "[Enable on " + activeProfile + " (Space)]"
 	if it.Selected {
 		toggleText = "[Disable on " + activeProfile + " (Space)]"
 	}
+	editText := "[Edit (e)]"
+	if isBuiltin {
+		editText = "[Customize (e)]"
+	}
 	detailsText := "[Show folders & env (Enter)]"
-	if m.showDetails {
+	if showFull {
 		detailsText = "[Hide folders & env (Enter)]"
 	}
 	toggleLbl := m.theme.KeyBadge.Render(toggleText)
+	editLbl := m.theme.KeyBadge.Render(editText)
 	detailsLbl := m.theme.StatusInfo.Render(detailsText)
 	if m.theme.NoColor {
 		toggleLbl = toggleText
+		editLbl = editText
 		detailsLbl = detailsText
 	}
 	if zone.DefaultManager != nil {
 		toggleLbl = zone.Mark(m.zonePrefix+"toggle-sel", toggleLbl)
+		editLbl = zone.Mark(m.zonePrefix+"edit-tool", editLbl)
 		detailsLbl = zone.Mark(m.zonePrefix+"toggle-details", detailsLbl)
 	}
-	btns := []string{toggleLbl, detailsLbl}
-	if isCustom {
+	btns := []string{toggleLbl, editLbl, detailsLbl}
+	if isCustomizedBuiltin {
+		rstText := "[Reset Overrides (R)]"
+		rstLbl := m.theme.StatusWarn.Render(rstText)
+		if m.theme.NoColor {
+			rstLbl = rstText
+		}
+		if zone.DefaultManager != nil {
+			rstLbl = zone.Mark(m.zonePrefix+"reset-tool", rstLbl)
+		}
+		btns = append(btns, rstLbl)
+	}
+	if isPureCustom {
 		delText := "[Delete (D)]"
 		delLbl := m.theme.StatusErr.Render(delText)
 		if m.theme.NoColor {
@@ -710,7 +952,7 @@ func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile stri
 		blocks = append(blocks, bodyBlock{lines: []string{bl}})
 	}
 
-	if m.showDetails {
+	if showFull {
 		blocks = append(blocks, bodyBlock{lines: renderSubheadingBar(m.theme, "Folders, Env & Protections", w)})
 		if high {
 			var warnLines []string
@@ -726,6 +968,13 @@ func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile stri
 			detLines = appendFieldWrapped(detLines, m.theme, "Blocked folders:   ", strings.Join(homepath.TildeSlice(res.Deny, m.state.homeDir), ", "), w)
 		}
 		detLines = appendFieldWrapped(detLines, m.theme, "Allowed env vars:  ", nonEmpty(strings.Join(res.EnvAllow, ", "), "(none)"), w)
+		if len(res.Ports) > 0 {
+			portStrs := make([]string, len(res.Ports))
+			for i, p := range res.Ports {
+				portStrs[i] = fmt.Sprintf("%d", p)
+			}
+			detLines = appendFieldWrapped(detLines, m.theme, "SSH ports:         ", strings.Join(portStrs, ", "), w)
+		}
 		if len(res.EnableGuard) > 0 {
 			protLabels := make([]string, len(res.EnableGuard))
 			for i, g := range res.EnableGuard {
@@ -785,14 +1034,11 @@ func capabilityUsers(cfg *config.Config, capName string) []string {
 	return users
 }
 
-func customCapReferrers(cfg *config.Config, capName string) []string {
+func customCapChildReferrers(cfg *config.Config, capName string) []string {
 	if cfg == nil {
 		return nil
 	}
 	var refs []string
-	for _, profName := range capabilityUsers(cfg, capName) {
-		refs = append(refs, "profile "+profName)
-	}
 	for _, otherName := range sortedMapKeys(cfg.Capabilities) {
 		if otherName == capName {
 			continue

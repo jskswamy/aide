@@ -80,7 +80,7 @@ func TestRuntimeModelGatewaysHarnessTrustEnvAndSecretRefs(t *testing.T) {
 	}
 
 	overview := m.View(100, 30)
-	for _, want := range []string{"Agent & Provider", "gw-alpha", "gw-beta", ".aide.yaml", "untrusted", "MY_API_KEY"} {
+	for _, want := range []string{"Runtime Overview", "gw-alpha", "gw-beta", ".aide.yaml", "untrusted", "MY_API_KEY"} {
 		if !strings.Contains(overview, want) {
 			t.Fatalf("overview missing %q:\n%s", want, overview)
 		}
@@ -287,7 +287,7 @@ func TestRuntimeModelColorModeSectionTabs(t *testing.T) {
 			t.Fatalf("40x12 color RuntimeModel missing compact tab %q in %q", tab, lines40[0])
 		}
 	}
-	if !strings.Contains(lines40[1], "Agent & Provider") {
+	if !strings.Contains(lines40[1], "Runtime Overview") {
 		t.Fatalf("expected subheading on row 1 at 40x12, got %q", lines40[1])
 	}
 }

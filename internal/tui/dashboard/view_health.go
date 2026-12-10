@@ -51,11 +51,12 @@ type healthModel struct {
 	tab           HealthTab
 	docLoaded     bool
 	docLoading    bool
-	syncLoaded    bool
-	syncLoading   bool
-	syncProfile   string
-	forceSecrets  bool
-	resolvedPref  string
+	syncLoaded      bool
+	syncLoading     bool
+	syncProfile     string
+	forceSecrets    bool
+	showIgnoredSync bool
+	resolvedPref    string
 	snap          ProvisionSnapshot
 	diffView      tui.DiffView
 	report        doctor.Report
@@ -359,8 +360,8 @@ func (m *healthModel) syncPrefsSheet() {
 			ID:       "hl-yolo",
 			Kind:     tui.RowCycle,
 			Label:    "Global Default Approval",
-			Value:    approvalModeLabel(pref.Yolo),
-			Options:  []string{approvalUnset, approvalStandard, approvalAutonomous},
+			Value:    globalApprovalModeLabel(pref.Yolo),
+			Options:  []string{globalApprovalDefault, globalApprovalExplicit, approvalAutonomous},
 			ReadOnly: ro,
 			OnCycle: func(val string) error {
 				return validatePrefChange(func(p *config.Preferences) {
@@ -368,7 +369,7 @@ func (m *healthModel) syncPrefsSheet() {
 					case approvalAutonomous:
 						t := true
 						p.Yolo = &t
-					case approvalStandard:
+					case globalApprovalExplicit:
 						f := false
 						p.Yolo = &f
 					default:
@@ -498,7 +499,7 @@ func (m *healthModel) syncPrefsSheet() {
 				Kind:        tui.RowText,
 				Label:       muxName + " Prefix",
 				Value:       mc.Prefix,
-				Placeholder: "(default)",
+				Placeholder: nonEmpty(pref.Prefix, config.DefaultPrefixKey) + " (inherits global prefix)",
 				ReadOnly:    ro,
 				OnSubmit: func(val string) error {
 					return m.mutateMuxEntry(muxName, func(entry *config.MuxIntegrationConfig) {
@@ -589,7 +590,7 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 		}
 		m.snap = msg.snap
 		m.syncProfile = msg.snap.ProfileName
-		m.diffView.SetLines(msg.snap.DiffLines)
+		m.refreshSyncDiffLines()
 		return m, nil
 
 	case provisionAppliedMsg:
@@ -817,6 +818,10 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 			case "f":
 				m.forceSecrets = !m.forceSecrets
 				return m, m.loadPlanCmd(activeProfile)
+			case "i":
+				m.showIgnoredSync = !m.showIgnoredSync
+				m.refreshSyncDiffLines()
+				return m, nil
 			case "a":
 				m.beginApplySync()
 				return m, nil
@@ -1086,9 +1091,53 @@ func findingStillApplicable(findings []doctor.Finding, target doctor.Finding) bo
 }
 
 const (
-	healthDoctorHints = "j/k:select  Enter/g:jump to fix  r:recheck  x:auto-fix  X:fix all  /:filter  [/]:tab  PgUp/PgDn:scroll"
-	healthSyncHints   = "R:refresh plan  f:force decrypt secrets  a:apply sync  [/]:tab  PgUp/PgDn:scroll  Esc:sidebar"
-	healthPrefsHints  = "j/k:row  ←/→:cycle  Space:toggle  Enter:edit  w:save  [/]:tab  Esc:sidebar"
+	globalApprovalDefault  = "Ask before risky actions (default)"
+	globalApprovalExplicit = "Ask before risky actions (explicit)"
+)
+
+func globalApprovalModeLabel(yolo *bool) string {
+	if yolo == nil {
+		return globalApprovalDefault
+	}
+	if *yolo {
+		return approvalAutonomous
+	}
+	return globalApprovalExplicit
+}
+
+func (m *healthModel) refreshSyncDiffLines() {
+	all := m.snap.DiffLines
+	if m.showIgnoredSync || len(all) == 0 {
+		m.diffView.SetLines(all)
+		return
+	}
+	ignored := 0
+	var active []tui.DiffLine
+	for _, dl := range all {
+		if dl.Kind == tui.DiffUnchanged {
+			ignored++
+			continue
+		}
+		active = append(active, dl)
+	}
+	if ignored <= 3 {
+		m.diffView.SetLines(all)
+		return
+	}
+	summary := tui.DiffLine{
+		Kind:    tui.DiffUnchanged,
+		Section: "summary",
+		Label:   fmt.Sprintf("%d unmanaged / unchanged item(s) collapsed", ignored),
+		Detail:  "press i to toggle",
+	}
+	active = append(active, summary)
+	m.diffView.SetLines(active)
+}
+
+const (
+	healthDoctorHints = "Enter/g:jump to fix  r:recheck  x:auto-fix  X:fix all  /:filter  [/]:tab  PgUp/PgDn:scroll"
+	healthSyncHints   = "R:refresh plan  i:toggle ignored  f:force decrypt secrets  a:apply sync  [/]:tab  PgUp/PgDn:scroll"
+	healthPrefsHints  = "←/→:cycle  Space:toggle  e/Enter:edit  w:save  [/]:tab"
 )
 
 const healthDoctorDetailH = 4

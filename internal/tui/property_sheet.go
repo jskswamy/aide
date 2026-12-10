@@ -204,14 +204,18 @@ func (ps PropertySheet) Update(msg tea.Msg) (PropertySheet, tea.Cmd) {
 		ps.moveCursor(-5)
 	case "pgdown":
 		ps.moveCursor(5)
-	case "left":
+	case "left", "h":
 		ps.cycleCurrent(-1)
-	case "right":
+	case "right", "l":
 		ps.cycleCurrent(1)
 	case "x":
 		ps.removeCurrent()
 	case "space", " ", "enter":
 		return ps.activateCurrent(km.String() == "enter")
+	case "e":
+		if row, ok := ps.SelectedRow(); ok && (row.Kind == RowText || row.Kind == RowPath || row.Kind == RowSecret) {
+			return ps.activateCurrent(true)
+		}
 	default:
 	}
 	return ps, nil
@@ -403,27 +407,17 @@ func (ps *PropertySheet) clampCursor(dir int) {
 	}
 }
 
-// View renders the scrollable property list, inline editor when active, and
-// inline error line within width x height.
+// View renders the scrollable property list, rendering active inline edits and
+// row errors in place at the selected row within width x height.
 func (ps PropertySheet) View(width, height int) string {
 	maxW := max(width, 1)
 	maxH := max(height, 1)
 
-	var footer []string
-	if ps.IsEditing() {
-		kv := ps.kv
-		kv.SetWidth(maxW)
-		if kvView := kv.View(maxW); kvView != "" {
-			footer = append(footer, strings.Split(kvView, "\n")...)
-		}
-	}
-	if ps.errMsg != "" {
-		errLine := ps.theme.StatusErr.Render(Truncate("! "+SanitizeText(ps.errMsg), maxW))
-		footer = append(footer, errLine)
-	}
-
 	if len(ps.rows) == 0 {
-		lines := append([]string{ps.theme.Muted.Render(Truncate("(none)", maxW))}, footer...)
+		lines := []string{ps.theme.Muted.Render(Truncate("(none)", maxW))}
+		if ps.errMsg != "" {
+			lines = append(lines, ps.theme.StatusErr.Render(Truncate("! "+SanitizeText(ps.errMsg), maxW)))
+		}
 		if len(lines) > maxH {
 			lines = lines[:maxH]
 		}
@@ -431,45 +425,77 @@ func (ps PropertySheet) View(width, height int) string {
 	}
 
 	if ps.Wrap {
-		return ps.renderWrappedView(maxW, maxH, footer)
+		return ps.renderWrappedView(maxW, maxH)
 	}
 
-	vis := max(maxH-len(footer), 1)
-	offset := ps.computeOffset(vis)
-	end := min(offset+vis, len(ps.rows))
-
-	lines := make([]string, 0, end-offset+len(footer))
-	for i := offset; i < end; i++ {
-		lines = append(lines, ps.renderRow(i, maxW))
-	}
-	lines = append(lines, footer...)
-	if len(lines) > maxH {
-		lines = lines[:maxH]
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (ps PropertySheet) renderWrappedView(maxW, maxH int, footer []string) string {
-	type lineRange struct{ start, end int }
-	ranges := make([]lineRange, len(ps.rows))
+	ranges := make([]propLineRange, len(ps.rows))
 	var allLines []string
 	for i := range ps.rows {
 		start := len(allLines)
-		allLines = append(allLines, ps.renderRowWrapped(i, maxW)...)
-		ranges[i] = lineRange{start: start, end: len(allLines)}
+		if ps.IsEditing() && i == ps.editIdx {
+			allLines = append(allLines, ps.renderEditingRowLines(maxW)...)
+		} else {
+			allLines = append(allLines, ps.renderRow(i, maxW))
+			if !ps.IsEditing() && ps.errMsg != "" && i == ps.cursor {
+				allLines = append(allLines, ps.theme.StatusErr.Render(Truncate("  ! "+SanitizeText(ps.errMsg), maxW)))
+			}
+		}
+		ranges[i] = propLineRange{start: start, end: len(allLines)}
 	}
 
-	visH := max(maxH-len(footer), 1)
-	showScroll := len(allLines) > visH && visH >= 3
-	if showScroll {
-		visH--
-	}
+	offset := ps.windowOffsetForRanges(ranges, len(allLines), maxH)
+	end := min(offset+maxH, len(allLines))
+	return strings.Join(allLines[offset:end], "\n")
+}
 
+type propLineRange struct {
+	start int
+	end   int
+}
+
+func (ps PropertySheet) renderEditingRowLines(maxW int) []string {
+	leadW := lipgloss.Width(CursorGlyph)
+	if maxW <= leadW+8 {
+		kv := ps.kv
+		kv.SetWidth(maxW)
+		if kvView := kv.View(maxW); kvView != "" {
+			return strings.Split(kvView, "\n")
+		}
+		return nil
+	}
+	innerW := maxW - leadW
+	kv := ps.kv
+	kv.SetWidth(innerW)
+	kvView := kv.View(innerW)
+	if kvView == "" {
+		return nil
+	}
+	raw := strings.Split(kvView, "\n")
+	out := make([]string, 0, len(raw))
+	curPfx := CursorGlyph
+	if !ps.theme.NoColor {
+		curPfx = ps.theme.Cursor.Render(CursorGlyph)
+	}
+	for i, rl := range raw {
+		if i == 0 {
+			out = append(out, Truncate(curPfx+rl, maxW))
+		} else {
+			out = append(out, Truncate("  "+rl, maxW))
+		}
+	}
+	return out
+}
+
+func (ps PropertySheet) windowOffsetForRanges(ranges []propLineRange, totalLines, visH int) int {
 	offset := 0
-	if ps.cursor >= 0 && ps.cursor < len(ranges) {
-		curStart := ranges[ps.cursor].start
-		curEnd := ranges[ps.cursor].end
-		for i := ps.cursor - 1; i >= 0 && ps.rows[i].Kind == RowSubheader; i-- {
+	target := ps.cursor
+	if ps.IsEditing() && ps.editIdx >= 0 && ps.editIdx < len(ranges) {
+		target = ps.editIdx
+	}
+	if target >= 0 && target < len(ranges) {
+		curStart := ranges[target].start
+		curEnd := ranges[target].end
+		for i := target - 1; i >= 0 && ps.rows[i].Kind == RowSubheader; i-- {
 			if curEnd-ranges[i].start <= visH {
 				curStart = ranges[i].start
 			}
@@ -481,50 +507,92 @@ func (ps PropertySheet) renderWrappedView(maxW, maxH int, footer []string) strin
 			offset = curStart
 		}
 	}
-	if maxOff := max(len(allLines)-visH, 0); offset > maxOff {
+	if maxOff := max(totalLines-visH, 0); offset > maxOff {
 		offset = maxOff
 	}
-	offset = max(offset, 0)
+	return max(offset, 0)
+}
+
+func (ps PropertySheet) renderWrappedView(maxW, maxH int) string {
+	ranges := make([]propLineRange, len(ps.rows))
+	var allLines []string
+	for i := range ps.rows {
+		start := len(allLines)
+		if ps.IsEditing() && i == ps.editIdx {
+			allLines = append(allLines, ps.renderEditingRowLines(maxW)...)
+		} else {
+			allLines = append(allLines, ps.renderRowWrapped(i, maxW)...)
+			if !ps.IsEditing() && ps.errMsg != "" && i == ps.cursor {
+				errWrapped := WrapPathOrText("! "+SanitizeText(ps.errMsg), max(maxW-4, 4), max(maxW-4, 4))
+				for _, el := range errWrapped {
+					allLines = append(allLines, ps.theme.StatusErr.Render("    "+el))
+				}
+			}
+		}
+		ranges[i] = propLineRange{start: start, end: len(allLines)}
+	}
+
+	visH := max(maxH, 1)
+	showScroll := len(allLines) > visH && visH >= 3
+	if showScroll {
+		visH--
+	}
+
+	offset := ps.windowOffsetForRanges(ranges, len(allLines), visH)
 	end := min(offset+visH, len(allLines))
 
-	lines := make([]string, 0, end-offset+len(footer)+1)
+	lines := make([]string, 0, end-offset+1)
 	lines = append(lines, allLines[offset:end]...)
 	if showScroll {
 		if badge := FormatScrollBadge(offset, visH, len(allLines)); badge != "" {
 			lines = append(lines, ps.theme.Muted.Render(Truncate(badge, maxW)))
 		}
 	}
-	lines = append(lines, footer...)
 	if len(lines) > maxH {
 		lines = lines[:maxH]
 	}
 	return strings.Join(lines, "\n")
 }
 
-func (ps PropertySheet) computeOffset(vis int) int {
-	offset := ps.offset
-	if ps.cursor < offset {
-		offset = ps.cursor
+func (ps PropertySheet) labelPadWidth(maxW int) int {
+	if maxW < 52 {
+		return 0
 	}
-	headerStart := ps.cursor
-	for headerStart > 0 && !ps.isFocusable(headerStart-1) {
-		headerStart--
+	maxLW := 0
+	kvCount := 0
+	for _, row := range ps.rows {
+		switch row.Kind {
+		case RowCycle, RowText, RowPath, RowSecret:
+		case RowAction:
+			if row.Value == "" {
+				continue
+			}
+		default:
+			continue
+		}
+		kvCount++
+		if lw := lipgloss.Width(SanitizeText(row.Label) + ":"); lw > maxLW {
+			maxLW = lw
+		}
 	}
-	headerStart = max(headerStart, ps.cursor-(vis-1))
-	if offset > headerStart {
-		offset = headerStart
+	if kvCount < 2 || maxLW == 0 {
+		return 0
 	}
-	if ps.cursor >= offset+vis {
-		offset = ps.cursor - vis + 1
-	}
-	if maxOff := max(len(ps.rows)-vis, 0); offset > maxOff {
-		offset = maxOff
-	}
-	return max(offset, 0)
+	return min(maxLW, max(maxW*2/5, 18))
 }
 
 func (ps PropertySheet) formatRowBody(row PropertyRow) string {
+	return ps.formatRowBodyAligned(row, 0)
+}
+
+func (ps PropertySheet) formatRowBodyAligned(row PropertyRow, labelPadW int) string {
 	label := SanitizeText(row.Label)
+	padFor := func(lbl string) string {
+		if labelPadW > lipgloss.Width(lbl) {
+			return strings.Repeat(" ", labelPadW-lipgloss.Width(lbl)+2)
+		}
+		return " "
+	}
 	switch row.Kind {
 	case RowToggle:
 		box := "[ ]"
@@ -537,22 +605,26 @@ func (ps PropertySheet) formatRowBody(row PropertyRow) string {
 		if val == "" {
 			val = "(none)"
 		}
-		return label + ": < " + val + " >"
+		lbl := label + ":"
+		return lbl + padFor(lbl) + "< " + val + " >"
 	case RowText, RowPath:
 		val := SanitizeText(row.Value)
 		if val == "" {
 			val = "(unset)"
 		}
-		return label + ": " + val
+		lbl := label + ":"
+		return lbl + padFor(lbl) + val
 	case RowSecret:
 		val := "(not set)"
 		if row.Value != "" {
 			val = "••••••••"
 		}
-		return label + ": " + val
+		lbl := label + ":"
+		return lbl + padFor(lbl) + val
 	case RowAction:
 		if row.Value != "" {
-			return label + ": " + SanitizeText(row.Value)
+			lbl := label + ":"
+			return lbl + padFor(lbl) + SanitizeText(row.Value)
 		}
 		return label
 	case RowSubheader:
@@ -570,14 +642,18 @@ func (ps PropertySheet) renderSubheaderLines(label string, maxW int) []string {
 	return []string{ps.theme.Muted.Render(Truncate(clean, maxW))}
 }
 
-func (ps PropertySheet) badgePadWidth(maxW int) int {
+func (ps PropertySheet) badgePadWidth(maxW, labelPadW int) int {
 	titles := make([]string, 0, len(ps.rows))
 	badges := make([]string, 0, len(ps.rows))
 	for _, row := range ps.rows {
 		if row.Kind == RowSubheader {
 			continue
 		}
-		titles = append(titles, ps.formatRowBody(row))
+		aligned := ps.formatRowBodyAligned(row, labelPadW)
+		if lipgloss.Width(CursorGlyph)+lipgloss.Width(aligned) > maxW {
+			aligned = ps.formatRowBody(row)
+		}
+		titles = append(titles, aligned)
 		var sp []string
 		if row.Badge != "" {
 			sp = append(sp, "["+SanitizeText(row.Badge)+"]")
@@ -612,7 +688,11 @@ func (ps PropertySheet) renderRowWrapped(idx, maxW int) []string {
 		}
 	}
 
-	body := ps.formatRowBody(row)
+	labelPadW := ps.labelPadWidth(maxW)
+	body := ps.formatRowBodyAligned(row, labelPadW)
+	if lipgloss.Width(prefix)+lipgloss.Width(body) > maxW {
+		body = ps.formatRowBody(row)
+	}
 	var suffixParts []string
 	if row.Badge != "" {
 		suffixParts = append(suffixParts, "["+SanitizeText(row.Badge)+"]")
@@ -623,7 +703,7 @@ func (ps PropertySheet) renderRowWrapped(idx, maxW int) []string {
 	badgeText := strings.Join(suffixParts, " ")
 	suffix := ""
 	if badgeText != "" {
-		padW := ps.badgePadWidth(maxW)
+		padW := ps.badgePadWidth(maxW, labelPadW)
 		if padW > 0 && lipgloss.Width(body) <= padW {
 			suffix = strings.Repeat(" ", padW-lipgloss.Width(body)+2) + badgeText
 		} else {
@@ -707,7 +787,10 @@ func (ps PropertySheet) renderRow(idx, maxW int) string {
 		prefix = CursorGlyph
 	}
 
-	body := ps.formatRowBody(row)
+	body := ps.formatRowBodyAligned(row, ps.labelPadWidth(maxW))
+	if lipgloss.Width(prefix)+lipgloss.Width(body) > maxW {
+		body = ps.formatRowBody(row)
+	}
 	if row.Badge != "" {
 		body += " [" + SanitizeText(row.Badge) + "]"
 	}

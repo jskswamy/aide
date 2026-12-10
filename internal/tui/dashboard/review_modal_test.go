@@ -825,7 +825,7 @@ func TestCrossTabDirtyGuardsAndBanners(t *testing.T) {
 	}
 	_ = m.activateRoute(RouteSystemUsage, true)
 	usageView := m.View().Content
-	if !strings.Contains(usageView, "Showing saved disk config") {
+	if !strings.Contains(usageView, "saved disk config") {
 		t.Fatalf("expected dirty banner on Usage & Cost:\n%s", usageView)
 	}
 

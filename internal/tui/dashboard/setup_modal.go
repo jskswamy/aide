@@ -145,6 +145,7 @@ func newSetupModal(state *dashboardState, deps Deps, theme tui.Theme, forceOverw
 		width:          76,
 		height:         22,
 	}
+	m.kvInput.HideHints = true
 	m.ageList.EmptyText = "(no vault keys found yet; press g to generate or e to enter age1...)"
 	m.harnessList.EmptyText = "(no launchable agents)"
 	m.gwList.EmptyText = "(no provider presets)"
@@ -961,7 +962,7 @@ func (m setupModal) proposedConfig() *config.Config {
 
 func (m *setupModal) refreshDiff() {
 	var lines []tui.DiffLine
-	cfgPath := homepath.Tilde(m.state.configPath, m.state.homeDir)
+	cfgPath := tui.MiddleEllipsizePath(homepath.Tilde(m.state.configPath, m.state.homeDir), 42)
 	if m.state.configExists {
 		kind := tui.DiffWarning
 		detail := "exists — press f to allow full-directory backup & reset"
@@ -973,7 +974,7 @@ func (m *setupModal) refreshDiff() {
 	} else {
 		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "config", Label: cfgPath, Detail: "new modular config"})
 	}
-	profPath := homepath.Tilde(config.ProfileFilePath(m.state.configDir, "default"), m.state.homeDir)
+	profPath := tui.MiddleEllipsizePath(homepath.Tilde(config.ProfileFilePath(m.state.configDir, "default"), m.state.homeDir), 42)
 	lines = append(lines, tui.DiffLine{
 		Kind:    tui.DiffAdded,
 		Section: "profile",
@@ -983,7 +984,7 @@ func (m *setupModal) refreshDiff() {
 	if m.gwConfigured && m.gwName != "" {
 		detail := "preset=" + nonEmpty(m.gwPreset, "custom")
 		if len(m.gwSecretValue) > 0 {
-			secPath := homepath.Tilde(filepath.Join(m.state.configDir, "secrets", m.gwStore+".enc.yaml"), m.state.homeDir)
+			secPath := tui.MiddleEllipsizePath(homepath.Tilde(filepath.Join(m.state.configDir, "secrets", m.gwStore+".enc.yaml"), m.state.homeDir), 42)
 			lines = append(lines, tui.DiffLine{
 				Kind:    tui.DiffAdded,
 				Section: "secret",
@@ -1254,6 +1255,9 @@ func (m setupModal) View(termW, termH int) string {
 	}
 	titleLeft := m.theme.Title.Render(tui.Truncate("First-Run Setup — "+stepLabel, max(innerW-20, 12)))
 	lines = append(lines, joinLR(titleLeft, skipBtn, innerW))
+	if innerH >= 12 {
+		lines = append(lines, tui.RenderDivider(m.theme, innerW))
+	}
 
 	switch {
 	case m.errMsg != "":
@@ -1270,36 +1274,50 @@ func (m setupModal) View(termW, termH int) string {
 
 	switch {
 	case m.inputKind == setupInputSecret:
-		lines = append(lines, m.theme.Text.Render(tui.Truncate(fmt.Sprintf("default › %s:%s", m.gwStore, m.gwKey), innerW)))
-		lines = append(lines, tui.Truncate(m.secretInput.View(), innerW))
-		lines = append(lines, tui.RenderKeyHints(m.theme, "Enter:encrypt & continue  Esc:cancel", innerW))
+		for _, wl := range wrapPathOrText(fmt.Sprintf("Target vault entry: default › %s:%s", m.gwStore, m.gwKey), innerW, innerW) {
+			lines = append(lines, m.theme.Text.Render(wl))
+		}
+		si := m.secretInput
+		tui.FitTextInputWidth(&si, innerW)
+		lines = append(lines, si.View())
+		lines = append(lines, tui.RenderDivider(m.theme, innerW))
+		lines = append(lines, renderKeyHintsWrapped(m.theme, "Enter:encrypt & continue  Esc:cancel", innerW)...)
 	case m.inputKind == setupInputProviderPicker:
-		lines = append(lines, m.theme.Text.Render(tui.Truncate("Optional: choose an AI provider preset (or Esc to return):", innerW)))
+		for _, wl := range wrapPathOrText("Optional: choose an AI provider preset (or Esc to return):", innerW, innerW) {
+			lines = append(lines, m.theme.Muted.Render(wl))
+		}
 		gwL := m.gwList
-		gwL.SetSize(innerW, max(innerH-4, 3))
+		gwL.SetSize(innerW, max(min(len(gwL.FilteredItems())*2, innerH-6), 4))
 		lines = append(lines, gwL.View())
-		lines = append(lines, tui.RenderKeyHints(m.theme, "Enter:select  /:filter  Esc:back", innerW))
+		lines = append(lines, tui.RenderDivider(m.theme, innerW))
+		lines = append(lines, renderKeyHintsWrapped(m.theme, "j/k:move  Enter:select  /:filter  Esc:back", innerW)...)
 	case m.inputKind != setupInputNone:
 		kv := m.kvInput
+		kv.HideHints = true
 		kv.SetWidth(innerW)
 		lines = append(lines, kv.View(innerW))
+		lines = append(lines, tui.RenderDivider(m.theme, innerW))
+		lines = append(lines, renderKeyHintsWrapped(m.theme, "Tab:next field  Enter:apply  Esc:cancel", innerW)...)
 	default:
 		lines = append(lines, m.renderStepBody(innerW, max(innerH-len(lines)-1, 3))...)
 	}
 
-	content := clampLines(strings.Join(lines, "\n"), innerW, innerH)
-	return renderModalBox(content, boxW, boxH, useBorder, padX, m.theme)
+	return renderFitModalBox(lines, boxW, boxH, innerW, innerH, useBorder, padX, m.theme)
 }
 
 func (m setupModal) renderStepBody(maxW, availH int) []string {
 	var lines []string
 	switch m.step {
 	case setupStepAgent:
-		lines = append(lines, m.theme.Muted.Render(tui.Truncate("Pick the default AI coding agent for your first profile:", maxW)))
+		for _, wl := range wrapPathOrText("Pick the default AI coding agent for your first profile:", maxW, maxW) {
+			lines = append(lines, m.theme.Muted.Render(wl))
+		}
 		hl := m.harnessList
-		hl.SetSize(maxW, max(availH-3, 3))
+		wantListH := min(max(len(hl.FilteredItems())*2, 4), max(availH-4, 3))
+		hl.SetSize(maxW, wantListH)
 		lines = append(lines, hl.View())
-		lines = append(lines, tui.RenderKeyHints(m.theme, "Enter/n:Next (Protect API Keys)  /:filter  S/Esc:Skip", maxW))
+		lines = append(lines, tui.RenderDivider(m.theme, maxW))
+		lines = append(lines, renderKeyHintsWrapped(m.theme, "Enter/n:Next (Protect API Keys)  /:filter  S/Esc:Skip", maxW)...)
 
 	case setupStepKeys:
 		idDesc := "Local Vault Key not generated yet (press g to create or e to enter age1...)"
@@ -1310,19 +1328,25 @@ func (m setupModal) renderStepBody(maxW, availH int) []string {
 			case secrets.SourceEnvKey:
 				idDesc = "Vault key loaded from environment"
 			case secrets.SourceEnvKeyFile, secrets.SourceDefaultFile:
-				idDesc = "Local Vault Key: " + homepath.Tilde(m.ageIdentity.KeyData, m.state.homeDir)
+				idDesc = "Local Vault Key: " + tui.MiddleEllipsizePath(homepath.Tilde(m.ageIdentity.KeyData, m.state.homeDir), max(maxW-20, 24))
 			}
 		}
-		lines = append(lines, m.theme.Text.Render(tui.Truncate("Vault: "+idDesc, maxW)))
+		for _, wl := range wrapPathOrText("Vault: "+idDesc, maxW, maxW) {
+			lines = append(lines, m.theme.Text.Render(wl))
+		}
 		al := m.ageList
-		al.SetSize(maxW, max(min(availH-5, 6), 2))
+		wantAgeH := min(max(len(al.FilteredItems())*2, 2), max(min(availH-7, 6), 2))
+		al.SetSize(maxW, wantAgeH)
 		lines = append(lines, al.View())
 		provSummary := "Provider: skipped (uses native agent login — press p to add an API provider/key)"
 		if m.gwConfigured && m.gwName != "" {
 			provSummary = fmt.Sprintf("Provider: %s configured (press p to change)", m.gwName)
 		}
-		lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate(provSummary, maxW)))
-		lines = append(lines, tui.RenderKeyHints(m.theme, "g:Generate Key  e:Enter age1...  p:Add Provider/Key  Enter/n:Review  b:Back  Esc:Skip", maxW))
+		for _, wl := range wrapPathOrText(provSummary, maxW, maxW) {
+			lines = append(lines, m.theme.StatusInfo.Render(wl))
+		}
+		lines = append(lines, tui.RenderDivider(m.theme, maxW))
+		lines = append(lines, renderKeyHintsWrapped(m.theme, "g:Generate Key  e:Enter age1...  p:Add Provider/Key  Enter/n:Review  b:Back  Esc:Skip", maxW)...)
 
 	case setupStepReview:
 		vaultLabel := "none (native agent login)"
@@ -1330,22 +1354,27 @@ func (m setupModal) renderStepBody(maxW, availH int) []string {
 			vaultLabel = abbreviateRecipient(m.selectedRecip)
 		}
 		summary := fmt.Sprintf("Agent: %s · Vault: %s", nonEmpty(m.selectedHarness, "claude"), vaultLabel)
-		lines = append(lines, m.theme.Text.Render(tui.Truncate(summary, maxW)))
+		for _, wl := range wrapPathOrText(summary, maxW, maxW) {
+			lines = append(lines, m.theme.Text.Render(wl))
+		}
 		if m.state.configExists {
 			mark := "[ ]"
 			if m.forceOverwrite {
 				mark = "[x]"
 			}
-			lines = append(lines, m.theme.Text.Render(tui.Truncate(mark+" Backup existing configuration & overwrite (f)", maxW)))
+			for _, wl := range wrapPathOrText(mark+" Backup existing configuration & overwrite (f)", maxW, maxW) {
+				lines = append(lines, m.theme.Text.Render(wl))
+			}
 		}
 		lines = append(lines, tui.RenderDivider(m.theme, maxW))
 		dv := m.diffView
-		dv.SetSize(maxW, max(availH-len(lines)-2, 3))
+		dv.SetSize(maxW, min(max(availH-len(lines)-3, 3), 8))
 		lines = append(lines, dv.View())
+		lines = append(lines, tui.RenderDivider(m.theme, maxW))
 		if m.applying {
 			lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate("Encrypting secrets & writing configuration...", maxW)))
 		} else {
-			lines = append(lines, tui.RenderKeyHints(m.theme, "Enter/a:Apply Setup  f:Allow backup & overwrite  b:Back  Esc:Close", maxW))
+			lines = append(lines, renderKeyHintsWrapped(m.theme, "Enter/a:Apply Setup  f:Allow backup & overwrite  b:Back  Esc:Close", maxW)...)
 		}
 
 	case setupStepDone:
@@ -1354,7 +1383,8 @@ func (m setupModal) renderStepBody(maxW, availH int) []string {
 		for _, w := range tui.WrapText(m.applyResult, max(maxW-2, 16)) {
 			lines = append(lines, m.theme.Text.Render(w))
 		}
-		lines = append(lines, tui.RenderKeyHints(m.theme, "Enter/Esc:Open Overview  r:Restart setup", maxW))
+		lines = append(lines, tui.RenderDivider(m.theme, maxW))
+		lines = append(lines, renderKeyHintsWrapped(m.theme, "Enter/Esc:Open Overview  r:Restart setup", maxW)...)
 	}
 	return lines
 }

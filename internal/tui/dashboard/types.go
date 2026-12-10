@@ -323,10 +323,20 @@ type openModalRequestMsg struct {
 type openReviewModalMsg struct{}
 
 type openMatchModalMsg struct {
-	isGit bool
+	isGit   bool
+	editIdx int
+	initial string
 }
 
-type openNewToolModalMsg struct{}
+type openNewToolModalMsg struct {
+	editName  string
+	isBuiltin bool
+}
+
+type openDeleteToolConfirmMsg struct {
+	toolName string
+	profiles []string
+}
 
 type openAddProviderModalMsg struct{}
 
@@ -335,10 +345,15 @@ type openTokenModalMsg struct {
 }
 
 type openRuleModalMsg struct {
-	target     ruleTargetKind
-	presetName string
-	domain     ruleDomain
-	polarity   RulePolarity
+	target      ruleTargetKind
+	presetName  string
+	domain      ruleDomain
+	polarity    RulePolarity
+	isEdit      bool
+	origMeta    ruleListMeta
+	origBlocked blockedEntryMeta
 }
 
-type openNewPresetModalMsg struct{}
+type openNewPresetModalMsg struct {
+	renameTarget string
+}

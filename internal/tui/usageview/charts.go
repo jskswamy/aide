@@ -401,6 +401,12 @@ func RenderVBarChart(theme tui.Theme, labels []string, values []float64, width, 
 			if v >= 1000 {
 				return fmt.Sprintf("$%s", usage.FormatCount(int64(math.Round(v))))
 			}
+			if maxVal > 0 && maxVal < 2 {
+				return fmt.Sprintf("$%.2f", v)
+			}
+			if maxVal > 0 && maxVal < 20 {
+				return fmt.Sprintf("$%.1f", v)
+			}
 			return fmt.Sprintf("$%.0f", v)
 		}
 		return CompactTokens(int64(v))

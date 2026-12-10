@@ -202,7 +202,10 @@ type DirInput struct {
 	cwd               string
 	maxItems          int
 	IncludeFiles      bool
+	HideHints         bool
 	active            bool
+	interacted        bool
+	width             int
 	input             textinput.Model
 	suggestions       []SuggestionItem
 	suggestionsHidden bool
@@ -235,7 +238,8 @@ func (d *DirInput) SetTheme(theme Theme) {
 
 // SetWidth configures input display width.
 func (d *DirInput) SetWidth(w int) {
-	d.input.SetWidth(max(w-12, 12))
+	d.width = w
+	FitTextInputWidth(&d.input, w)
 }
 
 // SetSuggestionSource installs a custom autocomplete source (nil restores default
@@ -254,11 +258,15 @@ func (d *DirInput) SetStatusBadgeFunc(fn func(val string) string) {
 // Focus activates the directory input and computes initial suggestions.
 func (d *DirInput) Focus(prompt, placeholder string) tea.Cmd {
 	d.active = true
+	d.interacted = false
 	d.errMsg = ""
 	d.suggestionsHidden = false
 	d.input.Prompt = prompt
 	d.input.Placeholder = placeholder
 	d.input.SetValue("")
+	if d.width > 0 {
+		FitTextInputWidth(&d.input, d.width)
+	}
 	d.refreshSuggestions()
 	return d.input.Focus()
 }
@@ -266,6 +274,7 @@ func (d *DirInput) Focus(prompt, placeholder string) tea.Cmd {
 // Blur deactivates and clears focus from the input.
 func (d *DirInput) Blur() {
 	d.active = false
+	d.interacted = false
 	d.errMsg = ""
 	d.suggestionsHidden = false
 	d.input.Blur()
@@ -362,6 +371,7 @@ func (d DirInput) Update(msg tea.Msg) (DirInput, KeyValueSubmit, tea.Cmd) {
 		var cmd tea.Cmd
 		d.input, cmd = d.input.Update(msg)
 		if d.input.Value() != prev {
+			d.interacted = true
 			d.errMsg = ""
 			d.refreshSuggestions()
 		}
@@ -374,7 +384,7 @@ func (d DirInput) Update(msg tea.Msg) (DirInput, KeyValueSubmit, tea.Cmd) {
 		return d, KeyValueSubmit{Cancelled: true}, nil
 
 	case "esc":
-		if !d.suggestionsHidden && len(d.suggestions) > 0 {
+		if d.interacted && !d.suggestionsHidden && len(d.suggestions) > 0 {
 			d.suggestionsHidden = true
 			d.errMsg = ""
 			return d, KeyValueSubmit{}, nil
@@ -384,6 +394,7 @@ func (d DirInput) Update(msg tea.Msg) (DirInput, KeyValueSubmit, tea.Cmd) {
 
 	case "tab":
 		if !d.suggestionsHidden && len(d.suggestions) > 0 {
+			d.interacted = true
 			idx := min(max(d.selIdx, 0), len(d.suggestions)-1)
 			item := d.suggestions[idx]
 			if item.Blocked {
@@ -401,6 +412,7 @@ func (d DirInput) Update(msg tea.Msg) (DirInput, KeyValueSubmit, tea.Cmd) {
 
 	case "down", "ctrl+n":
 		if len(d.suggestions) > 0 {
+			d.interacted = true
 			if d.suggestionsHidden {
 				d.suggestionsHidden = false
 			} else {
@@ -412,6 +424,7 @@ func (d DirInput) Update(msg tea.Msg) (DirInput, KeyValueSubmit, tea.Cmd) {
 
 	case "up", "shift+tab":
 		if len(d.suggestions) > 0 {
+			d.interacted = true
 			if d.suggestionsHidden {
 				d.suggestionsHidden = false
 			} else {
@@ -444,6 +457,7 @@ func (d DirInput) Update(msg tea.Msg) (DirInput, KeyValueSubmit, tea.Cmd) {
 	var cmd tea.Cmd
 	d.input, cmd = d.input.Update(km)
 	if d.input.Value() != prev {
+		d.interacted = true
 		d.refreshSuggestions()
 	}
 	return d, KeyValueSubmit{}, cmd
@@ -458,8 +472,12 @@ func (d DirInput) View(width int) string {
 	maxW := max(width, 20)
 	var lines []string
 	if d.active {
-		lines = append(lines, Truncate(d.input.View(), maxW))
-		lines = append(lines, d.renderStatusLine(maxW))
+		in := d.input
+		FitTextInputWidth(&in, maxW)
+		lines = append(lines, Truncate(in.View(), maxW))
+		if statusLine := d.renderStatusLine(maxW); statusLine != "" {
+			lines = append(lines, statusLine)
+		}
 		if d.errMsg == "" && !d.suggestionsHidden && len(d.suggestions) > 0 {
 			idx := min(max(d.selIdx, 0), len(d.suggestions)-1)
 			if item := d.suggestions[idx]; item.Blocked && item.BlockReason != "" {
@@ -476,13 +494,16 @@ func (d DirInput) View(width int) string {
 func (d DirInput) renderStatusLine(maxW int) string {
 	badge := d.renderStatusBadge()
 
-	escAction := "Esc:cancel"
-	if !d.suggestionsHidden && len(d.suggestions) > 0 {
-		escAction = "Esc:hide"
-	}
-	exitHint := "(" + RenderKeyHints(d.theme, "Enter:apply  "+escAction, max(maxW-16, 12)) + ")"
-	if badge != "" {
-		exitHint = "  " + exitHint
+	exitHint := ""
+	if !d.HideHints {
+		escAction := "Esc:cancel"
+		if !d.suggestionsHidden && len(d.suggestions) > 0 {
+			escAction = "Esc:hide"
+		}
+		exitHint = "(" + RenderKeyHints(d.theme, "Enter:apply  "+escAction, max(maxW-16, 12)) + ")"
+		if badge != "" {
+			exitHint = "  " + exitHint
+		}
 	}
 	if d.suggestionsHidden || len(d.suggestions) == 0 {
 		return Truncate(badge+exitHint, maxW)
@@ -499,17 +520,21 @@ func (d DirInput) renderStatusLine(maxW int) string {
 		label := formatSuggestionLabel(item)
 		switch {
 		case item.Blocked && i == d.selIdx:
-			parts = append(parts, d.theme.StatusErr.Render("▸ "+label))
+			parts = append(parts, d.theme.StatusErr.Render(CursorGlyph+label))
 		case item.Blocked:
 			parts = append(parts, d.theme.Muted.Render(label))
 		case i == d.selIdx:
-			parts = append(parts, d.theme.Cursor.Render("▸ "+label))
+			parts = append(parts, d.theme.Cursor.Render(CursorGlyph+label))
 		default:
 			parts = append(parts, d.theme.Muted.Render(label))
 		}
 	}
 	hint := d.theme.KeyBadge.Render("Tab:") + " " + strings.Join(parts, "  ")
-	return Truncate(badge+exitHint+"  "+hint, maxW)
+	lead := badge + exitHint
+	if lead != "" {
+		return Truncate(lead+"  "+hint, maxW)
+	}
+	return Truncate(hint, maxW)
 }
 
 func (d DirInput) renderStatusBadge() string {

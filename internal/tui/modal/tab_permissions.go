@@ -1110,6 +1110,9 @@ func (m PermissionsModel) View(width, height int) string {
 	headerLines = append(headerLines, splitAllLines([]string{subHead})...)
 	if inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH {
 		headerLines = append(headerLines, splitAllLines([]string{scopeBar})...)
+		if inputView == "" && maxH >= 16 {
+			headerLines = append(headerLines, "")
+		}
 	}
 
 	bodyBudget := max(maxH-len(headerLines)-len(bottomLines), 1)
@@ -1271,28 +1274,28 @@ func fitListAndDetail(budget, detailLen, listContentLines int, withDivider bool)
 func (m PermissionsModel) sectionHeadingTitle(maxW int, compact bool) string {
 	switch m.section {
 	case permSecCaps:
-		if !compact && maxW >= 78 {
-			return "Tools & Folders · Active Tools & Integrations"
+		if !compact && maxW >= 56 {
+			return "Active Tools & Integrations"
 		}
-		if compact || maxW >= 50 {
-			return "Tools & Folders · Active Tools"
+		if compact || maxW >= 36 {
+			return "Active Tools"
 		}
-		return "Tools & Folders · Tools"
+		return "Tools"
 	case permSecPaths:
-		if !compact && maxW >= 62 {
-			return "Tools & Folders · Session Folders"
+		if !compact && maxW >= 42 {
+			return "Session Folders"
 		}
-		return "Tools & Folders · Folders"
+		return "Folders"
 	case permSecGuards:
-		if !compact && maxW >= 62 {
-			return "Tools & Folders · Security Guards"
+		if !compact && maxW >= 42 {
+			return "Security Guards"
 		}
-		return "Tools & Folders · Guards"
+		return "Guards"
 	case permSecNetwork:
-		if !compact && maxW >= 62 {
-			return "Tools & Folders · Outbound Network"
+		if !compact && maxW >= 42 {
+			return "Outbound Network"
 		}
-		return "Tools & Folders · Network"
+		return "Network"
 	default:
 		return "Tools & Folders"
 	}

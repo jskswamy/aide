@@ -587,9 +587,9 @@ All capability management lives under `aide cap`.
 
 In `aide config`, profile-scoped tool toggles and global security ceilings live in separate sidebar groups:
 
-- **`Tools & Integrations`** (under `PROFILE (<active>)`): Search and toggle built-in or custom capabilities for the active profile, switch categories with `[` / `]`, or add `+ New Custom` tool bundles.
-- **`Always Blocked`** (under `ALL PROFILES`): Manage global `never_allow` folder rules and `never_allow_env` variable/prefix rules enforced across every profile.
-- **`Isolation Presets`** (under `ALL PROFILES`): Edit reusable named `sandboxes:` shared across profiles.
+- **`Tools & Integrations`** (under `PROFILE (<active>)`): Search and toggle built-in or custom capabilities for the active profile, switch categories with `[` / `]`, press `c` (`+ New Custom`) to create custom tool bundles with separate Read-Only, Writable, Env Var, and Blocked fields, or press `e` to edit custom capabilities in place (including renaming across referencing profiles) or layer custom folder/env/SSH-port overrides onto any built-in capability (`R` resets built-in overrides).
+- **`Always Blocked`** (under `ALL PROFILES`): Manage global `never_allow` folder rules (`a`) and `never_allow_env` variable/prefix rules (`v`) enforced across every profile, or press `e` to edit an existing rule.
+- **`Isolation Presets`** (under `ALL PROFILES`): Create (`n`), rename (`e`/`r`), and edit reusable named `sandboxes:` shared across profiles (`e` edits folder/env rules, `Space` toggles folder `READ-ONLY` ↔ `READ & WRITE`, and `C` toggles strict `clean_env`).
 
 All edits accumulate in a staged session draft and commit together via `w` (Review & Save modal with pinned privilege-widening warnings).
 

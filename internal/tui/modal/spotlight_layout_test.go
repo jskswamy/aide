@@ -132,7 +132,7 @@ func TestSpotlightQuickMenu_HeadingRailSubheadingsAndColors(t *testing.T) {
 		// Tab 2: Overview + Gateways wrap long URL cleanly without '...'.
 		tm, _ = tm.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
 		vRt := stripModalANSI(mustModel(t, tm).View().Content)
-		if !strings.Contains(vRt, "Agent & Provider ·") {
+		if !strings.Contains(vRt, "Runtime Overview") {
 			t.Fatalf("%dx%d Tab 2 missing SubheadingBar:\n%s", sz[0], sz[1], vRt)
 		}
 		tm, _ = tm.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})

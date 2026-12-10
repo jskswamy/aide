@@ -693,12 +693,21 @@ func (fl FilterList) View() string {
 	var lines []string
 	if fl.filtering {
 		hint := fl.theme.Muted.Render("(Enter/↓:done  Esc:cancel)")
+		shortHint := fl.theme.Muted.Render("(Esc)")
 		hintW := lipgloss.Width(hint) + 1
+		shortHintW := lipgloss.Width(shortHint) + 1
 		fi := fl.filterInput
-		if maxW > hintW+12 {
-			fi.SetWidth(maxW - hintW - lipgloss.Width(fi.Prompt) - 2)
+		switch {
+		case maxW >= hintW+lipgloss.Width(fi.Prompt)+10:
+			FitTextInputWidth(&fi, maxW-hintW)
+			lines = append(lines, Truncate(fi.View()+" "+hint, maxW))
+		case maxW >= shortHintW+lipgloss.Width(fi.Prompt)+8:
+			FitTextInputWidth(&fi, maxW-shortHintW)
+			lines = append(lines, Truncate(fi.View()+" "+shortHint, maxW))
+		default:
+			FitTextInputWidth(&fi, maxW)
+			lines = append(lines, Truncate(fi.View(), maxW))
 		}
-		lines = append(lines, Truncate(fi.View()+" "+hint, maxW))
 	} else if q := fl.filterInput.Value(); q != "" {
 		lines = append(lines, fl.theme.Muted.Render(Truncate("filter: "+q+" (Esc clear)", maxW)))
 	}
@@ -718,7 +727,7 @@ func (fl FilterList) View() string {
 			isCursor := !fl.HideCursor && !it.NonSelectable && i == fl.cursor
 			prefix := "  "
 			if isCursor {
-				prefix = "> "
+				prefix = CursorGlyph
 			}
 			check := ""
 			if it.Checkable {
@@ -776,7 +785,7 @@ func (fl FilterList) View() string {
 		isCursor := !fl.HideCursor && !it.NonSelectable && i == fl.cursor
 		prefix := "  "
 		if isCursor {
-			prefix = fl.theme.Cursor.Render("> ")
+			prefix = fl.theme.Cursor.Render(CursorGlyph)
 		}
 		check := ""
 		if it.Checkable {
@@ -1110,17 +1119,18 @@ type KeyValueSubmit struct {
 // KeyValueInput wraps one or two bubbles/textinput models with inline
 // validation, optional directory autosuggest, and theme-aware rendering.
 type KeyValueInput struct {
-	theme    Theme
-	dual     bool
-	pathMode bool
-	focusKey bool
-	active   bool
-	width    int
-	keyIn    textinput.Model
-	valIn    textinput.Model
-	dir      DirInput
-	errMsg   string
-	Validate func(key, val string) error
+	theme     Theme
+	dual      bool
+	pathMode  bool
+	focusKey  bool
+	active    bool
+	width     int
+	keyIn     textinput.Model
+	valIn     textinput.Model
+	dir       DirInput
+	errMsg    string
+	HideHints bool
+	Validate  func(key, val string) error
 }
 
 // NewKeyValueInput constructs a KeyValueInput.
@@ -1213,6 +1223,7 @@ func (kv *KeyValueInput) FocusPath(prompt, placeholder, homeDir, cwd string) tea
 	kv.valIn.SetValue("")
 	kv.valIn.Blur()
 	kv.dir = NewDirInput(kv.theme, homeDir, cwd)
+	kv.dir.HideHints = kv.HideHints
 	if kv.width > 0 {
 		kv.dir.SetWidth(kv.width)
 	}
@@ -1275,6 +1286,16 @@ func (kv KeyValueInput) Value() string {
 		return kv.dir.Value()
 	}
 	return kv.valIn.Value()
+}
+
+// Key returns the current key field value in dual-input mode.
+func (kv KeyValueInput) Key() string {
+	return kv.keyIn.Value()
+}
+
+// EditingKey reports whether focus currently rests on the key field in dual-input mode.
+func (kv KeyValueInput) EditingKey() bool {
+	return kv.dual && kv.focusKey
 }
 
 // Suggestions returns active directory autosuggestions when in path mode.
@@ -1407,6 +1428,7 @@ func (kv KeyValueInput) Update(msg tea.Msg) (KeyValueInput, KeyValueSubmit, tea.
 // View renders the active input fields and any inline error.
 func (kv KeyValueInput) View(width int) string {
 	if kv.pathMode {
+		kv.dir.HideHints = kv.HideHints
 		return kv.dir.View(width)
 	}
 	if !kv.active && kv.errMsg == "" {
@@ -1419,16 +1441,26 @@ func (kv KeyValueInput) View(width int) string {
 			keyPrefix := "  "
 			valPrefix := "  "
 			if kv.focusKey {
-				keyPrefix = kv.theme.Cursor.Render("▸ ")
+				keyPrefix = kv.theme.Cursor.Render(CursorGlyph)
 			} else {
-				valPrefix = kv.theme.Cursor.Render("▸ ")
+				valPrefix = kv.theme.Cursor.Render(CursorGlyph)
 			}
-			lines = append(lines, Truncate(keyPrefix+kv.keyIn.View(), maxW))
-			lines = append(lines, Truncate(valPrefix+kv.valIn.View(), maxW))
-			lines = append(lines, RenderKeyHints(kv.theme, "Tab:field  Enter:apply  Esc:cancel", maxW))
+			ki := kv.keyIn
+			vi := kv.valIn
+			FitTextInputWidth(&ki, maxW-lipgloss.Width(CursorGlyph))
+			FitTextInputWidth(&vi, maxW-lipgloss.Width(CursorGlyph))
+			lines = append(lines, Truncate(keyPrefix+ki.View(), maxW))
+			lines = append(lines, Truncate(valPrefix+vi.View(), maxW))
+			if !kv.HideHints {
+				lines = append(lines, RenderKeyHints(kv.theme, "Tab:field  Enter:apply  Esc:cancel", maxW))
+			}
 		} else {
-			lines = append(lines, Truncate(kv.valIn.View(), maxW))
-			lines = append(lines, RenderKeyHints(kv.theme, "Enter:apply  Esc:cancel", maxW))
+			vi := kv.valIn
+			FitTextInputWidth(&vi, maxW)
+			lines = append(lines, Truncate(vi.View(), maxW))
+			if !kv.HideHints {
+				lines = append(lines, RenderKeyHints(kv.theme, "Enter:apply  Esc:cancel", maxW))
+			}
 		}
 	}
 	if kv.errMsg != "" {
@@ -2019,10 +2051,10 @@ type SectionPillsSpec struct {
 	MinPrefixW   int
 }
 
-// RenderSectionPills renders a sub-tab section pill bar with NoColor [active]
+// RenderSectionPills renders a sub-tab section pill bar with structural [active]
 // bracket delimiters, bubblezone click targets, and responsive hint fallbacks.
 func RenderSectionPills(theme Theme, spec SectionPillsSpec, maxW int) string {
-	renderNames := func(labels []string, activeStyle, inactiveStyle lipgloss.Style, mark bool) string {
+	renderNames := func(labels []string, activeStyle, inactiveStyle lipgloss.Style, sep string, mark bool) string {
 		parts := make([]string, len(labels))
 		for i, name := range labels {
 			var rendered string
@@ -2030,9 +2062,9 @@ func RenderSectionPills(theme Theme, spec SectionPillsSpec, maxW int) string {
 			case theme.NoColor && i == spec.Active:
 				rendered = "[" + name + "]"
 			case theme.NoColor:
-				rendered = " " + name + " "
+				rendered = name
 			case i == spec.Active:
-				rendered = activeStyle.Render(name)
+				rendered = activeStyle.Render("[" + name + "]")
 			default:
 				rendered = inactiveStyle.Render(name)
 			}
@@ -2041,38 +2073,43 @@ func RenderSectionPills(theme Theme, spec SectionPillsSpec, maxW int) string {
 			}
 			parts[i] = rendered
 		}
-		return strings.Join(parts, " ")
+		return strings.Join(parts, sep)
 	}
 
-	activePad := theme.TabActive.Padding(0, 1)
-	inactivePad := theme.TabInactive.Padding(0, 1)
+	actNoPad := theme.TabActive.Padding(0, 0)
+	inactNoPad := theme.TabInactive.Padding(0, 0)
 
 	secLabel := ""
 	if spec.MinPrefixW <= 0 || maxW >= spec.MinPrefixW {
 		secLabel = theme.Muted.Render("Section: ")
 	}
-	full := secLabel + renderNames(spec.Names, activePad, inactivePad, true)
-	fullW := lipgloss.Width(full)
-	for _, h := range spec.Hints {
-		if h == "" {
-			continue
+	for _, sep := range []string{"  ", " "} {
+		full := secLabel + renderNames(spec.Names, actNoPad, inactNoPad, sep, true)
+		fullW := lipgloss.Width(full)
+		for _, h := range spec.Hints {
+			if h == "" {
+				continue
+			}
+			hint := "  " + theme.Muted.Render(strings.TrimSpace(h))
+			if sep == " " {
+				hint = " " + theme.Muted.Render(strings.TrimSpace(h))
+			}
+			if fullW+lipgloss.Width(hint) <= maxW {
+				return full + hint
+			}
 		}
-		hint := " " + theme.Muted.Render(strings.TrimSpace(h))
-		if fullW+lipgloss.Width(hint) <= maxW {
-			return full + hint
+		if sep == " " && fullW <= maxW {
+			return full
 		}
-	}
-	if fullW <= maxW {
-		return full
 	}
 	if secLabel != "" {
-		rawFull := renderNames(spec.Names, activePad, inactivePad, true)
+		rawFull := renderNames(spec.Names, actNoPad, inactNoPad, " ", true)
 		if lipgloss.Width(rawFull) <= maxW {
 			return rawFull
 		}
 	}
 	if len(spec.CompactNames) > 0 {
-		compact := renderNames(spec.CompactNames, activePad, inactivePad, true)
+		compact := renderNames(spec.CompactNames, actNoPad, inactNoPad, " ", true)
 		if lipgloss.Width(compact) <= maxW {
 			return compact
 		}
@@ -2081,12 +2118,7 @@ func RenderSectionPills(theme Theme, spec SectionPillsSpec, maxW int) string {
 	if len(tightLabels) == 0 {
 		tightLabels = spec.Names
 	}
-	tightMarked := renderNames(
-		tightLabels,
-		theme.TabActive.Padding(0, 0),
-		theme.TabInactive.Padding(0, 0),
-		true,
-	)
+	tightMarked := renderNames(tightLabels, actNoPad, inactNoPad, " ", true)
 	if lipgloss.Width(tightMarked) <= maxW {
 		return tightMarked
 	}
@@ -2094,12 +2126,7 @@ func RenderSectionPills(theme Theme, spec SectionPillsSpec, maxW int) string {
 	if spec.MinPrefixW <= 0 {
 		unmarkedPrefix = "Section: "
 	}
-	tight := unmarkedPrefix + renderNames(
-		tightLabels,
-		theme.TabActive.Padding(0, 0),
-		theme.TabInactive.Padding(0, 0),
-		false,
-	)
+	tight := unmarkedPrefix + renderNames(tightLabels, actNoPad, inactNoPad, " ", false)
 	return Truncate(tight, maxW)
 }
 

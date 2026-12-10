@@ -126,8 +126,8 @@ func (m *generalModel) SyncFromState(activeProfile string) {
 	defVal := "No (press Enter to set default)"
 	defBadge := ""
 	if isDefault {
-		defVal = "Yes (active default)"
-		defBadge = "★ Default Profile"
+		defVal = "Yes"
+		defBadge = "★ Default"
 	}
 
 	rows := []tui.PropertyRow{
@@ -201,7 +201,7 @@ func (m *generalModel) SyncFromState(activeProfile string) {
 		{
 			ID:       "gen-default",
 			Kind:     tui.RowAction,
-			Label:    "★ Set as Default",
+			Label:    "Default Profile",
 			Value:    defVal,
 			Badge:    defBadge,
 			ReadOnly: ro || isDefault,
@@ -331,10 +331,12 @@ func (m generalModel) Update(msg tea.Msg, activeProfile string) (generalModel, t
 		mc, isClick := mm.(tea.MouseClickMsg)
 		if isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
 			if zone.Get(m.zonePrefix + "add-folder").InBounds(mm) {
-				return m, func() tea.Msg { return openMatchModalMsg{isGit: false} }
+				m.state.requestModal(openMatchModalMsg{isGit: false, editIdx: -1})
+				return m, nil
 			}
 			if zone.Get(m.zonePrefix + "add-git").InBounds(mm) {
-				return m, func() tea.Msg { return openMatchModalMsg{isGit: true} }
+				m.state.requestModal(openMatchModalMsg{isGit: true, editIdx: -1})
+				return m, nil
 			}
 			if zone.Get(m.zonePrefix + "test-cwd").InBounds(mm) {
 				m.runMatchTest()
@@ -372,13 +374,20 @@ func (m generalModel) Update(msg tea.Msg, activeProfile string) (generalModel, t
 	if !m.ruleList.IsFiltering() {
 		switch km.String() {
 		case "a":
-			return m, func() tea.Msg { return openMatchModalMsg{isGit: false} }
+			m.state.requestModal(openMatchModalMsg{isGit: false, editIdx: -1})
+			return m, nil
 		case "g":
-			return m, func() tea.Msg { return openMatchModalMsg{isGit: true} }
+			m.state.requestModal(openMatchModalMsg{isGit: true, editIdx: -1})
+			return m, nil
 		case "t":
 			m.runMatchTest()
 			return m, nil
-		case "d", "x", "backspace", "delete":
+		case "e", "enter":
+			if m.focusRules {
+				m.editSelectedRule(activeProfile)
+				return m, nil
+			}
+		case "d", "backspace", "delete":
 			if m.focusRules {
 				m.removeSelectedRule(activeProfile)
 				return m, nil
@@ -443,9 +452,38 @@ func (m generalModel) Update(msg tea.Msg, activeProfile string) (generalModel, t
 	return m, cmd
 }
 
+func (m *generalModel) editSelectedRule(activeProfile string) {
+	if m.state.isReadOnly() {
+		m.errMsg = m.state.stage.ReadOnlyReason()
+		return
+	}
+	it, ok := m.ruleList.SelectedItem()
+	if !ok {
+		return
+	}
+	var idx int
+	if _, err := fmt.Sscanf(it.ID, "%d", &idx); err != nil {
+		return
+	}
+	cfg := m.state.draftConfig()
+	if cfg == nil {
+		return
+	}
+	ctx, ok := cfg.Contexts[activeProfile]
+	if !ok || idx < 0 || idx >= len(ctx.Match) {
+		return
+	}
+	r := ctx.Match[idx]
+	if r.Remote != "" {
+		m.state.requestModal(openMatchModalMsg{isGit: true, editIdx: idx, initial: r.Remote})
+		return
+	}
+	m.state.requestModal(openMatchModalMsg{isGit: false, editIdx: idx, initial: homepath.Tilde(r.Path, m.state.homeDir)})
+}
+
 const (
-	generalHints      = "j/k:move  ←/→:cycle  Enter:edit  a:+folder  g:+git repo  t:test CWD  [/]:section  PgUp/PgDn:scroll  Esc:sidebar"
-	generalRulesHints = "j/k:move  /:filter  d:remove  a:+folder  g:+git repo  t:test CWD  [/]:section  PgUp/PgDn:scroll  Esc:settings"
+	generalHints      = "←/→:cycle  e/Enter:edit  a:+folder  g:+git repo  t:test CWD  [/]:section  PgUp/PgDn:scroll"
+	generalRulesHints = "e/Enter:edit  d:remove  /:filter  a:+folder  g:+git repo  t:test CWD  [/]:section  PgUp/PgDn:scroll"
 )
 
 func (m generalModel) footerHints() string {
@@ -458,8 +496,8 @@ func (m generalModel) footerHints() string {
 func (m generalModel) layoutParts(activeProfile string, width, height int) (top []bodyBlock, body []bodyBlock, visH int) {
 	maxW := max(width, 16)
 	maxH := max(height, 4)
-	m.sheet.HideCursor = m.focusRules
-	m.ruleList.HideCursor = !m.focusRules
+	m.sheet.HideCursor = m.sheet.HideCursor || m.focusRules
+	m.ruleList.HideCursor = m.ruleList.HideCursor || !m.focusRules
 
 	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "General & Auto-Switch › "+activeProfile, maxW)})
 
@@ -479,17 +517,14 @@ func (m generalModel) layoutParts(activeProfile string, width, height int) (top 
 		b := tui.Banner{Level: tui.BannerInfo, Prefix: "✓", Message: m.matchTestText}.Render(m.theme, maxW)
 		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
+	if maxH >= 26 {
+		top = append(top, bodyBlock{lines: []string{""}})
+	}
 
 	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Profile Settings", maxW)})
 	sheetMaxH := max(len(m.sheet.Rows())*3+12, 16)
 	sheetLines := strings.Split(m.sheet.View(maxW, sheetMaxH), "\n")
-	if m.sheet.IsEditing() && len(sheetLines) > 2 {
-		splitAt := max(len(sheetLines)-3, 1)
-		body = append(body, bodyBlock{lines: sheetLines[:splitAt]})
-		body = append(body, bodyBlock{lines: sheetLines[splitAt:], selected: true})
-	} else {
-		body = append(body, bodyBlock{lines: sheetLines, selected: !m.focusRules})
-	}
+	body = append(body, bodyBlock{lines: sheetLines, selected: !m.focusRules})
 
 	body = append(body, bodyBlock{lines: []string{""}})
 	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Auto-Switch Rules", maxW)})

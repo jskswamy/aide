@@ -196,70 +196,118 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 	}
 
 	var rows []tui.PropertyRow
-	rows = append(rows, tui.PropertyRow{
-		ID:       "pv-preset",
-		Kind:     tui.RowCycle,
-		Label:    "Preset",
-		Value:    nonEmpty(gw.Preset, "custom"),
-		Options:  gatewayPresetOptions(),
-		ReadOnly: ro,
-		OnCycle: func(val string) error {
-			return mutateGW(func(g *config.GatewayConfig) error {
-				if val == "custom" {
-					g.Preset = ""
-					g.Region = ""
-					g.Project = ""
+	rows = append(rows,
+		tui.PropertyRow{
+			ID:       "pv-preset",
+			Kind:     tui.RowCycle,
+			Label:    "Preset",
+			Value:    nonEmpty(gw.Preset, "custom"),
+			Options:  gatewayPresetOptions(),
+			ReadOnly: ro,
+			OnCycle: func(val string) error {
+				return mutateGW(func(g *config.GatewayConfig) error {
+					if val == "custom" {
+						g.Preset = ""
+						g.Region = ""
+						g.Project = ""
+						return nil
+					}
+					p, found := gatewaypreset.Lookup(val)
+					if !found {
+						return fmt.Errorf("unknown preset %q", val)
+					}
+					g.Preset = p.Name
+					switch p.Kind {
+					case gatewaypreset.KindProviderSwitch:
+						g.Store = ""
+						g.Key = ""
+						g.URL = ""
+						g.BaseURL = ""
+						g.NoAuth = false
+						g.API = ""
+						if p.Switch == nil || p.Switch.RegionEnv == "" {
+							g.Region = ""
+						}
+						if p.Switch == nil || p.Switch.ProjectEnv == "" {
+							g.Project = ""
+						}
+					case gatewaypreset.KindKeylessLoopback:
+						g.Store = ""
+						g.Key = ""
+						g.Region = ""
+						g.Project = ""
+						g.NoAuth = true
+						g.URL = p.BaseURL
+						g.BaseURL = p.BaseURL
+						g.API = string(p.API)
+					case gatewaypreset.KindStaticKey:
+						g.Region = ""
+						g.Project = ""
+						g.NoAuth = false
+						g.URL = p.BaseURL
+						g.BaseURL = p.BaseURL
+						g.API = string(p.API)
+						if g.Store == "" {
+							g.Store = nonEmpty(ctx.Secret, "default")
+						}
+						if g.Key == "" {
+							g.Key = defaultGatewaySecretKey(p.Name)
+						}
+					}
+					return nil
+				})
+			},
+		},
+		tui.PropertyRow{
+			ID:          "pv-name",
+			Kind:        tui.RowText,
+			Label:       "Provider Name",
+			Value:       gwName,
+			Placeholder: "e.g. litellm-prod",
+			ReadOnly:    ro,
+			OnSubmit: func(val string) error {
+				newName := strings.TrimSpace(val)
+				if newName == gwName {
 					return nil
 				}
-				p, found := gatewaypreset.Lookup(val)
-				if !found {
-					return fmt.Errorf("unknown preset %q", val)
+				if !config.IsGatewayName(newName) {
+					return fmt.Errorf("provider name must start with letter/digit and use [a-zA-Z0-9_-]")
 				}
-				g.Preset = p.Name
-				switch p.Kind {
-				case gatewaypreset.KindProviderSwitch:
-					g.Store = ""
-					g.Key = ""
-					g.URL = ""
-					g.BaseURL = ""
-					g.NoAuth = false
-					g.API = ""
-					if p.Switch == nil || p.Switch.RegionEnv == "" {
-						g.Region = ""
+				if err := m.state.mutateProfile(activeProfile, func(c *config.Context) error {
+					if _, exists := c.Gateways[newName]; exists {
+						return fmt.Errorf("provider %q already exists on %s", newName, activeProfile)
 					}
-					if p.Switch == nil || p.Switch.ProjectEnv == "" {
-						g.Project = ""
+					cur, ok := c.Gateways[gwName]
+					if !ok {
+						return fmt.Errorf("provider %q not found", gwName)
 					}
-				case gatewaypreset.KindKeylessLoopback:
-					g.Store = ""
-					g.Key = ""
-					g.Region = ""
-					g.Project = ""
-					g.NoAuth = true
-					g.URL = p.BaseURL
-					g.BaseURL = p.BaseURL
-					g.API = string(p.API)
-				case gatewaypreset.KindStaticKey:
-					g.Region = ""
-					g.Project = ""
-					g.NoAuth = false
-					g.URL = p.BaseURL
-					g.BaseURL = p.BaseURL
-					g.API = string(p.API)
-					if g.Store == "" {
-						g.Store = nonEmpty(ctx.Secret, "default")
+					delete(c.Gateways, gwName)
+					c.Gateways[newName] = cur
+					for h, ch := range c.GatewayChoice {
+						if ch == gwName {
+							c.GatewayChoice[h] = newName
+						}
 					}
-					if g.Key == "" {
-						g.Key = defaultGatewaySecretKey(p.Name)
-					}
+					return nil
+				}); err != nil {
+					return err
 				}
+				m.editName = newName
 				return nil
-			})
+			},
 		},
-	})
+	)
 
 	if !isSwitch {
 		urlVal := nonEmpty(gw.URL, gw.BaseURL)
+		if urlVal == "" && isPreset {
+			urlVal = presetObj.BaseURL
+		}
+		effNoAuth := gw.NoAuth || (isPreset && presetObj.Kind == gatewaypreset.KindKeylessLoopback)
+		apiVal := nonEmpty(gw.API, "(auto)")
+		if gw.API == "" && isPreset && presetObj.API != "" {
+			apiVal = string(presetObj.API)
+		}
 		rows = append(rows,
 			tui.PropertyRow{
 				ID:          "pv-url",
@@ -278,10 +326,28 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 				},
 			},
 			tui.PropertyRow{
+				ID:       "pv-api",
+				Kind:     tui.RowCycle,
+				Label:    "Wire API",
+				Value:    apiVal,
+				Options:  []string{"(auto)", "anthropic-messages", "openai-completions", "openai-responses"},
+				ReadOnly: ro,
+				OnCycle: func(val string) error {
+					return mutateGW(func(g *config.GatewayConfig) error {
+						if val == "(auto)" {
+							g.API = ""
+						} else {
+							g.API = val
+						}
+						return nil
+					})
+				},
+			},
+			tui.PropertyRow{
 				ID:       "pv-noauth",
 				Kind:     tui.RowToggle,
 				Label:    "No Auth Required",
-				BoolVal:  gw.NoAuth,
+				BoolVal:  effNoAuth,
 				ReadOnly: ro,
 				OnToggle: func(val bool) error {
 					return mutateGW(func(g *config.GatewayConfig) error {
@@ -295,7 +361,7 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 				},
 			},
 		)
-		if !gw.NoAuth {
+		if !effNoAuth {
 			storeName := nonEmpty(gw.Store, nonEmpty(ctx.Secret, "default"))
 			availText := "(none)"
 			if sp, err := safeSecretStorePath(m.state.configDir, storeName); err == nil {
@@ -550,11 +616,13 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 		if !m.list.IsFiltering() {
 			if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
 				if zone.Get(m.zonePrefix + "add").InBounds(mm) {
-					return m, func() tea.Msg { return openAddProviderModalMsg{} }
+					m.state.requestModal(openAddProviderModalMsg{})
+					return m, nil
 				}
 				if zone.Get(m.zonePrefix + "set-key").InBounds(mm) {
 					if it, ok := m.list.SelectedItem(); ok {
-						return m, func() tea.Msg { return openTokenModalMsg{gwName: it.ID} }
+						m.state.requestModal(openTokenModalMsg{gwName: it.ID})
+						return m, nil
 					}
 				}
 				if zone.Get(m.zonePrefix + "set-active").InBounds(mm) {
@@ -609,7 +677,8 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 	if !m.list.IsFiltering() {
 		switch km.String() {
 		case "a":
-			return m, func() tea.Msg { return openAddProviderModalMsg{} }
+			m.state.requestModal(openAddProviderModalMsg{})
+			return m, nil
 		case " ", "space", "s":
 			m.toggleActive(activeProfile)
 			return m, nil
@@ -618,7 +687,8 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 				cfg := m.state.draftConfig()
 				if cfg != nil {
 					if gw, exists := cfg.Contexts[activeProfile].Gateways[it.ID]; exists && !gw.NoAuth && gw.SwitchSpec() == nil && gw.Store != "" && gw.Key != "" {
-						return m, func() tea.Msg { return openTokenModalMsg{gwName: it.ID} }
+						m.state.requestModal(openTokenModalMsg{gwName: it.ID})
+						return m, nil
 					}
 				}
 				m.editing = true
@@ -628,7 +698,8 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 			return m, nil
 		case "K":
 			if it, ok := m.list.SelectedItem(); ok {
-				return m, func() tea.Msg { return openTokenModalMsg{gwName: it.ID} }
+				m.state.requestModal(openTokenModalMsg{gwName: it.ID})
+				return m, nil
 			}
 			return m, nil
 		case "e":
@@ -649,7 +720,7 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 				m.syncEditSheet(activeProfile)
 			}
 			return m, nil
-		case "d", "x", "backspace", "delete":
+		case "d", "backspace", "delete":
 			m.removeSelected(activeProfile)
 			return m, nil
 		case "pgup", "ctrl+u":
@@ -672,8 +743,8 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 	return m, cmd
 }
 
-const providersHints = "j/k:move  Space/s:set active  Enter/K:set key  E:edit details  a:+add  d:remove  PgUp/PgDn:scroll  Esc:sidebar"
-const providersEditHints = "j/k:row  ←/→/Space:toggle  Enter:edit  Esc:provider list"
+const providersHints = "Space/s:set active  Enter/K:set key  e/E:edit details  a:+add  d:remove  PgUp/PgDn:scroll"
+const providersEditHints = "←/→/Space:toggle  e/Enter:edit  Esc:provider list"
 
 func (m providersModel) layoutParts(activeProfile string, width, height int) (top []bodyBlock, body []bodyBlock, visH int) {
 	maxW := max(width, 16)
@@ -701,6 +772,9 @@ func (m providersModel) layoutParts(activeProfile string, width, height int) (to
 	} else if m.infoMsg != "" {
 		b := tui.Banner{Level: tui.BannerInfo, Prefix: "i", Message: m.infoMsg}.Render(m.theme, maxW)
 		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
+	}
+	if maxH >= 26 {
+		top = append(top, bodyBlock{lines: []string{""}})
 	}
 
 	body = append(body, bodyBlock{lines: renderSubheadingBar(m.theme, "Configured Providers", maxW)})
@@ -754,7 +828,10 @@ func (m providersModel) layoutParts(activeProfile string, width, height int) (to
 			}
 			btns = append(btns, enBtn)
 		}
-		editLbl := "[Edit (E)]"
+		editLbl := "[Edit (e)]"
+		if m.missingToolForSelected(activeProfile) != "" {
+			editLbl = "[Edit (E)]"
+		}
 		editBtn := m.theme.KeyBadge.Render(editLbl)
 		if m.theme.NoColor {
 			editBtn = editLbl

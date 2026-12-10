@@ -30,12 +30,17 @@ func (m Model) View(width, height int) string {
 	}
 
 	if m.confirmSetup {
-		lines = append(lines, tui.Banner{
-			Level:   tui.BannerAction,
-			Prefix:  "?",
-			Message: "Configure ccusage Pi named stores for isolated profiles?",
-			Hint:    "y:confirm  n/Esc:cancel",
-		}.Render(m.theme, maxW))
+		boxOuterW := min(maxW, 68)
+		innerW := max(boxOuterW-8, 20)
+		var body []string
+		for _, wl := range tui.WrapPathOrText("Configure ccusage Pi named stores for isolated profiles so usage and spend can be tracked per profile?", innerW, innerW) {
+			body = append(body, m.theme.Text.Render(wl))
+		}
+		body = append(body, "")
+		body = append(body, tui.RenderDivider(m.theme, innerW))
+		body = append(body, m.theme.KeyBadge.Render("[Confirm (y)]")+"  "+m.theme.Muted.Render("[Cancel (n/Esc)]"))
+		lines = append(lines, "")
+		lines = append(lines, tui.RenderTitledBox(m.theme, "Configure Pi Named Stores", strings.Join(body, "\n"), boxOuterW, len(body), true))
 		return strings.Join(lines, "\n")
 	}
 
@@ -46,7 +51,11 @@ func (m Model) View(width, height int) string {
 
 	lines = append(lines, m.renderViewPills(maxW))
 	lines = append(lines, m.renderScopePills(maxW))
-	if maxH >= 12 {
+	if m.cfg.DisableProfileSwitch && m.cfg.SubTabBracketsOnly {
+		if maxH >= 16 {
+			lines = append(lines, "")
+		}
+	} else if maxH >= 12 {
 		lines = append(lines, tui.RenderDivider(m.theme, maxW))
 	}
 	if m.setupErr != "" {
@@ -216,11 +225,11 @@ func (m Model) renderScopePills(maxW int) string {
 		case m.theme.NoColor && active:
 			rendered = "[" + text + "]"
 		case m.theme.NoColor:
-			rendered = " " + text + " "
+			rendered = text
 		case active:
-			rendered = m.theme.TabActive.Padding(0, 1).Render(text)
+			rendered = m.theme.TabActive.Padding(0, 0).Render("[" + text + "]")
 		default:
-			rendered = m.theme.TabInactive.Padding(0, 1).Render(text)
+			rendered = m.theme.TabInactive.Padding(0, 0).Render(text)
 		}
 		if mark && zone.DefaultManager != nil && m.zonePrefix != "" {
 			rendered = zone.Mark(m.zonePrefix+id, rendered)
@@ -229,6 +238,17 @@ func (m Model) renderScopePills(maxW int) string {
 	}
 	buildPills := func(mark bool) (string, []string) {
 		allPill := markPill("scope-all", "All Profiles", m.scope.Kind == usage.ScopeAll, mark)
+		if m.cfg.DisableProfileSwitch {
+			pills := []string{allPill}
+			activeProf := m.scope.Profile
+			if activeProf == "" {
+				activeProf = m.lastProfile
+			}
+			if activeProf != "" {
+				pills = append(pills, markPill("scope-active", activeProf, m.scope.Kind == usage.ScopeProfile, mark))
+			}
+			return allPill, pills
+		}
 		pills := make([]string, 0, 1+len(m.profileList))
 		pills = append(pills, allPill)
 		for i, p := range m.profileList {
@@ -244,17 +264,17 @@ func (m Model) renderScopePills(maxW int) string {
 	if m.cfg.DisableProfileSwitch {
 		hintText = "(P:toggle All Profiles)"
 	}
-	hint := " " + m.theme.Muted.Render(hintText)
-	line := prefix + strings.Join(pills, " ") + hint
+	hint := "  " + m.theme.Muted.Render(hintText)
+	line := prefix + strings.Join(pills, "  ") + hint
 	if lipgloss.Width(line) <= maxW {
 		return line
 	}
-	lineNoHint := prefix + strings.Join(pills, " ")
+	lineNoHint := prefix + strings.Join(pills, "  ")
 	if lipgloss.Width(lineNoHint) <= maxW {
 		return lineNoHint
 	}
 	if m.scope.Kind == usage.ScopeProfile {
-		compact := prefix + allPill + " " + markPill("scope-cycle", "Profile: "+m.scope.Profile, true, true)
+		compact := prefix + allPill + "  " + markPill("scope-cycle", "Profile: "+m.scope.Profile, true, true)
 		if lipgloss.Width(compact) <= maxW {
 			return compact
 		}
@@ -282,7 +302,7 @@ func (m Model) renderFooterLines(maxW, offset, vpH, totalLines int) []string {
 	switch m.view {
 	case ViewOverview:
 		if m.cfg.OnSetupPi != nil {
-			parts = append(parts, "s:Pi")
+			parts = append(parts, "s:pi-stores")
 		}
 	case ViewTrends:
 		granHint := "d/w/m"
@@ -1049,7 +1069,7 @@ func (m Model) groupedSessions() []sessionGroup {
 		}
 		displayPath := ungroupedFolderLabel
 		if folder != "" {
-			displayPath = homepath.Tilde(folder, m.cfg.HomeDir)
+			displayPath = humanizeProjectFolder(folder, m.cfg.HomeDir)
 		}
 		if q != "" {
 			hay := strings.ToLower(s.SessionID + " " + s.Title + " " + s.Agent + " " + folder + " " + displayPath + " " + strings.Join(s.Models, " "))
@@ -1187,8 +1207,73 @@ func sortSessionGroupsBy(groups []sessionGroup, mode SessionSort) {
 	}
 }
 
+func humanizeProjectFolder(folder, homeDir string) string {
+	trimmed := strings.Trim(folder, "-")
+	if strings.HasPrefix(folder, "-") && trimmed != "" && homeDir != "" {
+		homeSlug := strings.Trim(strings.NewReplacer("/", "-", ".", "-").Replace(homeDir), "-")
+		if homeSlug != "" {
+			if trimmed == homeSlug {
+				return "~"
+			}
+			if rest, ok := strings.CutPrefix(trimmed, homeSlug+"-"); ok && rest != "" {
+				return "~/" + strings.ReplaceAll(rest, "-", "/")
+			}
+		}
+	}
+	return homepath.Tilde(folder, homeDir)
+}
+
+func cleanSessionTitle(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || !strings.Contains(s, "<") {
+		return s
+	}
+	extractedCmd := ""
+	for _, tag := range []string{"command-name", "command-message"} {
+		openTag := "<" + tag + ">"
+		closeTag := "</" + tag + ">"
+		if start := strings.Index(s, openTag); start >= 0 {
+			rest := s[start+len(openTag):]
+			if end := strings.Index(rest, closeTag); end >= 0 {
+				val := strings.TrimSpace(rest[:end])
+				if val != "" && extractedCmd == "" {
+					extractedCmd = val
+				}
+			}
+		}
+	}
+	for _, tag := range []string{
+		"local-command-caveat",
+		"local-command-stdout",
+		"local-command-stderr",
+		"command-name",
+		"command-message",
+		"command-args",
+	} {
+		openTag := "<" + tag + ">"
+		closeTag := "</" + tag + ">"
+		for {
+			start := strings.Index(s, openTag)
+			if start < 0 {
+				break
+			}
+			end := strings.Index(s[start:], closeTag)
+			if end < 0 {
+				s = strings.TrimSpace(s[:start])
+				break
+			}
+			s = strings.TrimSpace(s[:start] + " " + s[start+end+len(closeTag):])
+		}
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	if s != "" {
+		return s
+	}
+	return extractedCmd
+}
+
 func sessionDisplayName(s usage.Session) string {
-	if title := strings.TrimSpace(s.Title); title != "" {
+	if title := cleanSessionTitle(s.Title); title != "" {
 		return title
 	}
 	shortID := shortSessionID(s.SessionID)

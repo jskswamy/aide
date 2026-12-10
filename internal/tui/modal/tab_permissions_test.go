@@ -41,7 +41,7 @@ func TestPermissionsModelInteractionsAndSecurity(t *testing.T) {
 
 	// View at 40x12 must not panic and must contain key sections.
 	small := m.View(40, 12)
-	if !strings.Contains(small, "Tools & Folders") || !strings.Contains(small, "Scope") {
+	if !strings.Contains(small, "Active Tools") || !strings.Contains(small, "Scope") {
 		t.Fatalf("unexpected 40x12 view: %q", small)
 	}
 
@@ -646,7 +646,7 @@ func TestPermissionsModelOverhaul_OneLineHeaderAndCapGrantsLine2(t *testing.T) {
 	if !strings.Contains(lines80[0], "Caps") {
 		t.Fatalf("expected section tabs on row 0 at 80 cols, got %q", lines80[0])
 	}
-	if !strings.Contains(lines80[1], "Tools & Folders") {
+	if !strings.Contains(lines80[1], "Active Tools") {
 		t.Fatalf("expected subheading on row 1 at 80 cols, got %q", lines80[1])
 	}
 	if !strings.Contains(lines80[2], "Scope (s):") {
@@ -662,7 +662,7 @@ func TestPermissionsModelOverhaul_OneLineHeaderAndCapGrantsLine2(t *testing.T) {
 	// Narrow (50 cols) keeps clean separate rows for section tabs, subheading, and scope.
 	out50 := m.View(50, 14)
 	lines50 := strings.Split(stripANSISeqs(out50), "\n")
-	if !strings.Contains(lines50[0], "Caps") || !strings.Contains(lines50[1], "Tools & Folders") || !strings.Contains(lines50[2], "Scope (s):") {
+	if !strings.Contains(lines50[0], "Caps") || !strings.Contains(lines50[1], "Active Tools") || !strings.Contains(lines50[2], "Scope (s):") {
 		t.Fatalf("expected Section -> Subheading -> Scope rows at 50 cols:\n%s", out50)
 	}
 }

@@ -1056,7 +1056,10 @@ func (m *Model) syncSubSizes() {
 	if innerH >= 16 {
 		reserve = 4
 	}
-	tabBodyH := max(innerH-reserve, 1) // reserve HeadingBar + NavRail + divider/footer
+	if innerH >= 24 {
+		reserve = 5
+	}
+	tabBodyH := max(innerH-reserve, 1) // reserve HeadingBar + NavRail + header/footer dividers + footer
 	wsMsg := tea.WindowSizeMsg{Width: innerW, Height: tabBodyH}
 	m.perm, _ = m.perm.Update(wsMsg)
 	m.rt, _ = m.rt.Update(wsMsg)
@@ -1435,9 +1438,13 @@ func (m Model) buildTabLines(innerW, innerH int) []string {
 		}
 	}
 
-	topLines := make([]string, 0, len(headingLines)+len(railLines)+len(bannerLines))
+	hasHeaderDiv := innerH >= 24
+	topLines := make([]string, 0, len(headingLines)+len(railLines)+len(bannerLines)+1)
 	topLines = append(topLines, headingLines...)
 	topLines = append(topLines, railLines...)
+	if hasHeaderDiv {
+		topLines = append(topLines, tui.RenderDivider(m.theme, innerW))
+	}
 	topLines = append(topLines, bannerLines...)
 
 	hasFooterDiv := innerH >= 16

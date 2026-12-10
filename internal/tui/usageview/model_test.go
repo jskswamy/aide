@@ -189,14 +189,38 @@ func TestModel_SPASubTabBracketsOnlyAndDisableProfileSwitch(t *testing.T) {
 	}
 	m, _ = m.Update(clickCmd())
 
-	// Clicking other profile pills directly is ignored when DisableProfileSwitch is true.
-	prof0Zone := waitZoneBounds(t, m.zonePrefix+"scope-0")
-	m, clickCmd = m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: prof0Zone.StartX, Y: prof0Zone.StartY})
-	if m.Scope().Kind != usage.ScopeAll || clickCmd != nil {
-		t.Fatalf("clicking other profile pill with DisableProfileSwitch changed scope=%+v", m.Scope())
+	// Inactive profile pills ("default", "personal") are hidden when DisableProfileSwitch is true,
+	// and clicking the active profile pill ("work") switches back to it cleanly.
+	scopeView := m.View(120, 36)
+	scopeLine := ""
+	for _, l := range strings.Split(scopeView, "\n") {
+		if strings.Contains(l, "Scope:") {
+			scopeLine = l
+			break
+		}
 	}
+	if strings.Contains(scopeLine, "personal") || strings.Contains(scopeLine, "default") {
+		t.Fatalf("DisableProfileSwitch Scope bar should not render unselectable profiles: %q", scopeLine)
+	}
+	_ = zone.Scan(scopeView)
+	activeProfZone := waitZoneBounds(t, m.zonePrefix+"scope-active")
+	m, clickCmd = m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: activeProfZone.StartX, Y: activeProfZone.StartY})
+	if m.Scope() != (usage.Scope{Kind: usage.ScopeProfile, Profile: "work"}) || clickCmd == nil {
+		t.Fatalf("clicking active profile pill -> scope=%+v, want work", m.Scope())
+	}
+	m, _ = m.Update(clickCmd())
 
-	// Clicking All Profiles pill again toggles back to last profile ("work").
+	// Clicking All Profiles pill again toggles back to All Profiles.
+	_ = zone.Scan(m.View(120, 36))
+	allZone = waitZoneBounds(t, m.zonePrefix+"scope-all")
+	m, clickCmd = m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: allZone.StartX, Y: allZone.StartY})
+	if m.Scope().Kind != usage.ScopeAll || clickCmd == nil {
+		t.Fatalf("clicking All Profiles pill -> scope=%+v, want ScopeAll", m.Scope())
+	}
+	m, _ = m.Update(clickCmd())
+	// Clicking All Profiles once more toggles back to last profile ("work").
+	_ = zone.Scan(m.View(120, 36))
+	allZone = waitZoneBounds(t, m.zonePrefix+"scope-all")
 	m, clickCmd = m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: allZone.StartX, Y: allZone.StartY})
 	if m.Scope() != (usage.Scope{Kind: usage.ScopeProfile, Profile: "work"}) || clickCmd == nil {
 		t.Fatalf("second click on All Profiles pill -> scope=%+v, want work", m.Scope())

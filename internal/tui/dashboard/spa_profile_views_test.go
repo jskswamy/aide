@@ -237,11 +237,12 @@ func TestSPAProfileToolsUnifiedCatalogAndCustomLifecycle(t *testing.T) {
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '[', Text: "["})
-	// Attempt referential delete ('D') of corp-cli while default still uses it -> MUST refuse.
+	// Attempt referential delete ('D') of corp-cli while default still uses it -> prompts confirm-and-detach dialog; cancel with Esc.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'D', Text: "D"})
 	if !strings.Contains(stripDashboardANSI(cur.View().Content), "used by profile default") {
-		t.Fatalf("expected referential delete block on corp-cli:\n%s", cur.View().Content)
+		t.Fatalf("expected referential delete prompt on corp-cli:\n%s", cur.View().Content)
 	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
 
 	// Create '+ New Custom' tool ('c'): name "dev-tool", folder "~/dev-cache", env "DEV_TOOL_PORT", auto-enabled on work.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'c', Text: "c"})
@@ -544,7 +545,7 @@ func TestSPAProfileAccessForkPostureFoldersEnvAndProtections(t *testing.T) {
 	// 4. [Protections]: plain-English labels & SSH keys & agent toggle.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
 	plain = stripDashboardANSI(cur.View().Content)
-	for _, want := range []string{"Project .env files", "SSH keys & agent", "blocked (default)"} {
+	for _, want := range []string{"Project .env files", "SSH keys & agent", "protected (blocked)"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("Protections view missing %q:\n%s", want, cur.View().Content)
 		}
@@ -556,20 +557,20 @@ func TestSPAProfileAccessForkPostureFoldersEnvAndProtections(t *testing.T) {
 		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
 	}
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ' ', Text: " "})
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), "allowed (opt-in)") {
-		t.Fatalf("expected SSH keys & agent toggled to allowed (opt-in):\n%s", cur.View().Content)
+	if !strings.Contains(stripDashboardANSI(cur.View().Content), "unprotected (SSH allowed)") {
+		t.Fatalf("expected SSH keys & agent toggled to unprotected (SSH allowed):\n%s", cur.View().Content)
 	}
 
 	// 5. Switch to "work" (preset:strict) via Profile Switcher ('p') and test CleanEnv posture fork + clean nil toggle-off!
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'p', Text: "p"})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'C', Text: "C"})
 	plain = stripDashboardANSI(cur.View().Content)
 	if !strings.Contains(plain, "Switched work to Custom isolation (forked from preset:strict)") || !strings.Contains(plain, "Blocked by default (strict)") {
 		t.Fatalf("expected preset:strict fork with strict env posture:\n%s", cur.View().Content)
 	}
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'C', Text: "C"})
 	if !strings.Contains(stripDashboardANSI(cur.View().Content), "Normal vars passed (secrets hidden)") {
 		t.Fatalf("expected CleanEnv cleared back to Normal vars passed:\n%s", cur.View().Content)
 	}

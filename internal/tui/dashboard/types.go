@@ -242,6 +242,7 @@ type Deps struct {
 	DiscoverYubiKey    func() ([]string, error)
 	GenerateAgeKey     func(targetPath string) (secrets.AgeRecipient, error)
 	ScanAgents         func() []string
+	LookPath           func(file string) (string, error)
 	PrepareSecretKeys  func(storePath string, kv map[string][]byte, recipients []string, ui *plugin.ClientUI) ([]byte, [32]byte, bool, error)
 
 	// Health & Sync

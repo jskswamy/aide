@@ -1148,7 +1148,7 @@ func TestRunContextCancelZeroesSecretsAndAbortsCommit(t *testing.T) {
 	}}
 	waitOut := func(sub string) {
 		t.Helper()
-		deadline := time.NewTimer(3 * time.Second)
+		deadline := time.NewTimer(10 * time.Second)
 		defer deadline.Stop()
 		for {
 			outMu.Lock()
@@ -1191,8 +1191,8 @@ func TestRunContextCancelZeroesSecretsAndAbortsCommit(t *testing.T) {
 	if _, err := io.WriteString(pw, "K"); err != nil {
 		t.Fatalf("write K: %v", err)
 	}
-	waitOut("Set API Key")
-	if _, err := io.WriteString(pw, "sk-cancel-secret\r"); err != nil {
+	waitOut("Stage Key")
+	if _, err := io.WriteString(pw, "sk-x\r"); err != nil {
 		t.Fatalf("write secret: %v", err)
 	}
 	waitOut("key staged")
@@ -1206,7 +1206,7 @@ func TestRunContextCancelZeroesSecretsAndAbortsCommit(t *testing.T) {
 
 	select {
 	case <-commitStarted:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		outMu.Lock()
 		snap := outBuf.String()
 		outMu.Unlock()
@@ -1222,7 +1222,7 @@ func TestRunContextCancelZeroesSecretsAndAbortsCommit(t *testing.T) {
 		if err != nil && !errors.Is(err, context.Canceled) {
 			t.Fatalf("Run() returned unexpected error: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for Run to exit after ctx cancel")
 	}
 

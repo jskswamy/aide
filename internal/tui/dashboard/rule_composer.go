@@ -847,7 +847,7 @@ func composerMaxSuggestRows(composer inlineRuleComposer, theme tui.Theme, maxW, 
 	remForSuggest := maxH - topLineCount - footerH - baseCompLines - minBodyRows
 	maxSuggest := min(5, max(remForSuggest, 0))
 	if maxH < 26 {
-		maxSuggest = min(3, max(remForSuggest, 0))
+		maxSuggest = min(2, max(remForSuggest, 0))
 	}
 	return maxSuggest
 }

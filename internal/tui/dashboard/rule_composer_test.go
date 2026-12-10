@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -160,6 +159,7 @@ func setupRuleComposerTestConfig(t *testing.T) (home, configDir string, deps Dep
 		DiscoverRecipients: func() ([]secrets.AgeRecipient, error) { return nil, nil },
 		DiscoverYubiKey:    func() ([]string, error) { return nil, nil },
 		ScanAgents:         func() []string { return []string{"claude"} },
+		LookPath:           func(file string) (string, error) { return "/usr/bin/" + file, nil },
 		LoadDoctor: func(_ context.Context, _, _, _ string) (doctor.Report, error) {
 			return doctor.Report{}, nil
 		},
@@ -1364,12 +1364,24 @@ func TestViewMethods_UseCachedChecksWithoutDiskIO(t *testing.T) {
 		t.Fatalf("providersModel.View did not read cached keyStates:\n%s", pv)
 	}
 
-	// 3. accessModel.View reads cachedLandlockOverlaps rather than calling PolicyFromConfig per frame.
-	if runtime.GOOS == "linux" {
-		m.access.cachedLandlockOverlaps = []string{"~/cached-overlap"}
-		if av := m.access.View(100, 30, "default"); !strings.Contains(av, "~/cached-overlap") {
-			t.Fatalf("accessModel.View did not read cachedLandlockOverlaps:\n%s", av)
-		}
+	// 3. accessModel.View reads cachedLandlockOverlaps rather than calling PolicyFromConfig per frame,
+	// summarizes long overlap lists on 80x24, and yields vertical space while the inline composer is open on 80x24.
+	m.access.SyncFromState("default")
+	m.access.cachedLandlockOverlaps = []string{
+		"~/overlap-1", "~/overlap-2", "~/overlap-3", "~/overlap-4",
+		"~/overlap-5", "~/overlap-6", "~/overlap-7", "~/overlap-8",
+	}
+	if av := m.access.View(100, 30, "default"); !strings.Contains(av, "~/overlap-8") {
+		t.Fatalf("accessModel.View(100,30) did not render full cachedLandlockOverlaps:\n%s", av)
+	}
+	if avCompact := m.access.View(76, 20, "default"); !strings.Contains(avCompact, "(+6 more)") {
+		t.Fatalf("accessModel.View(76,20) should summarize long Landlock overlaps:\n%s", avCompact)
+	}
+	m.access, _ = m.access.openAddComposerForActive("default", PolarityAllow)
+	m.access.panel.composer = typeComposerRunes(m.access.panel.composer, m.state, "~/")
+	avComp80x24 := m.access.View(76, 20, "default")
+	if !strings.Contains(avComp80x24, "alpha") || !strings.Contains(avComp80x24, "▎ Folder Rules") {
+		t.Fatalf("80x24 access composer with Landlock overlaps must keep directory suggestions and Folder Rules visible:\n%s", avComp80x24)
 	}
 }
 

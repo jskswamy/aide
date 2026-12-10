@@ -1732,15 +1732,18 @@ func (m accessModel) topHeaderBlocks(activeProfile string, maxW, maxH int) (top 
 
 	top = append(top, renderStatusBannerBlocks(m.theme, m.errMsg, m.warnMsg, m.infoMsg, maxW)...)
 
-	if m.panel.tab == AccessFolders && runtime.GOOS == "linux" && mode != "Disabled" {
-		if len(m.cachedLandlockOverlaps) > 0 {
-			b := tui.Banner{
-				Level:   tui.BannerWarn,
-				Prefix:  "!",
-				Message: fmt.Sprintf("Linux notice: blocked path(s) %s sit inside writable folder and are unenforced by Landlock", strings.Join(m.cachedLandlockOverlaps, ", ")),
-			}.Render(m.theme, maxW)
-			top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
+	if m.panel.tab == AccessFolders && mode != "Disabled" && len(m.cachedLandlockOverlaps) > 0 && (!m.panel.composer.Active() || maxH >= 28) {
+		overlaps := m.cachedLandlockOverlaps
+		summary := strings.Join(overlaps, ", ")
+		if maxH < 26 && len(overlaps) > 2 {
+			summary = fmt.Sprintf("%s, %s (+%d more)", overlaps[0], overlaps[1], len(overlaps)-2)
 		}
+		b := tui.Banner{
+			Level:   tui.BannerWarn,
+			Prefix:  "!",
+			Message: fmt.Sprintf("Linux notice: blocked path(s) %s sit inside writable folder and are unenforced by Landlock", summary),
+		}.Render(m.theme, maxW)
+		top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 	}
 	if maxH >= 26 {
 		top = append(top, bodyBlock{lines: []string{""}})

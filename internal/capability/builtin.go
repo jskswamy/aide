@@ -490,6 +490,21 @@ func Builtins() map[string]Capability {
 	return out
 }
 
+// IsBuiltin reports whether name is a built-in capability without allocating a
+// copy of the full built-in registry.
+func IsBuiltin(name string) bool {
+	_, ok := builtins[name]
+	return ok
+}
+
+// LookupBuiltin returns the built-in capability definition for name without
+// copying the full built-in registry. Callers must treat slice fields on the
+// returned value as read-only.
+func LookupBuiltin(name string) (Capability, bool) {
+	c, ok := builtins[name]
+	return c, ok
+}
+
 // MergedRegistry returns a registry combining built-ins with user-defined
 // capabilities. When a user-defined capability has the same name as a
 // built-in, its non-empty fields are layered on top of the built-in (slice

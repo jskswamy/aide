@@ -198,7 +198,7 @@ func (m *PermissionsModel) StartCreateCapFromEPERM(sugg EPERMSuggestion) tea.Cmd
 		if !customCapNameRE.MatchString(name) {
 			return fmt.Errorf("capability name %q must match [a-z0-9][a-z0-9_-]*", name)
 		}
-		if _, isBuiltin := capability.Builtins()[name]; isBuiltin {
+		if capability.IsBuiltin(name) {
 			return fmt.Errorf("capability %q is a built-in and cannot be overridden", name)
 		}
 		if _, exists := m.registry[name]; exists {

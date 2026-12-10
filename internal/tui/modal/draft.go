@@ -181,8 +181,7 @@ func grantScopeLabel(scope session.Scope, field string) string {
 // resolveCapForRisk returns the capability definition for name and whether it
 // is a custom (non-builtin) capability for capability.IsHighAccess evaluation.
 func resolveCapForRisk(name string, registry map[string]capability.Capability, insp *sessionctl.InspectResponse) (capability.Capability, bool) {
-	builtins := capability.Builtins()
-	if b, isBuiltin := builtins[name]; isBuiltin {
+	if b, isBuiltin := capability.LookupBuiltin(name); isBuiltin {
 		if reg, ok := registry[name]; ok {
 			if reg.Name == "" {
 				reg.Name = name

@@ -321,7 +321,7 @@ func (m *toolsModel) openEditToolEditor(activeProfile string) {
 	if !ok {
 		return
 	}
-	_, isBuiltin := capability.Builtins()[it.ID]
+	isBuiltin := capability.IsBuiltin(it.ID)
 	m.errMsg = ""
 	m.infoMsg = ""
 	m.editor.OpenEdit(it.ID, isBuiltin, activeProfile)
@@ -340,7 +340,7 @@ func (m *toolsModel) resetSelectedBuiltinOverrides(activeProfile string) {
 	if cfg == nil {
 		return
 	}
-	_, isBuiltin := capability.Builtins()[it.ID]
+	isBuiltin := capability.IsBuiltin(it.ID)
 	_, hasUserDef := cfg.Capabilities[it.ID]
 	if !isBuiltin || !hasUserDef {
 		return
@@ -373,7 +373,7 @@ func (m *toolsModel) deleteSelectedCustom(activeProfile string) {
 	if cfg == nil {
 		return
 	}
-	_, isBuiltin := capability.Builtins()[it.ID]
+	isBuiltin := capability.IsBuiltin(it.ID)
 	_, hasUserDef := cfg.Capabilities[it.ID]
 	if isBuiltin {
 		if hasUserDef {
@@ -906,7 +906,7 @@ func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile stri
 		return []bodyBlock{{lines: errLines}}
 	}
 	c := m.registry[it.ID]
-	_, isBuiltin := capability.Builtins()[it.ID]
+	isBuiltin := capability.IsBuiltin(it.ID)
 	_, hasUserDef := cfg.Capabilities[it.ID]
 	isPureCustom := hasUserDef && !isBuiltin
 	isCustomizedBuiltin := hasUserDef && isBuiltin

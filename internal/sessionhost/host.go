@@ -541,7 +541,9 @@ func (h *Host) waitLoop(ctx context.Context, cur *genHandle) (*genHandle, error)
 					if h.restartDoneCh == doneCh {
 						h.restartDoneCh = nil
 					}
+					h.state.Store(int32(StatePassThrough))
 					h.stateMu.Unlock()
+					h.startGenerationPumps(handoff.next)
 					if handoff.ack != nil {
 						close(handoff.ack)
 					}
@@ -976,8 +978,6 @@ func (h *Host) requestRestart(
 		return false, errors.New("sessionhost: host is already exiting")
 	}
 	h.syncControlMeta()
-	h.state.Store(int32(StatePassThrough))
-	h.startGenerationPumps(nextGen)
 
 	ack := make(chan struct{})
 	doneCh <- restartHandoff{next: nextGen, ack: ack}
@@ -992,13 +992,7 @@ func (h *Host) requestRestart(
 			h.restartDoneCh = nil
 		}
 		h.stateMu.Unlock()
-		h.terminateGen(nextGen, syscall.SIGTERM)
-		select {
-		case <-nextGen.waitDone:
-		case <-time.After(h.cfg.GraceTimeout):
-			h.terminateGen(nextGen, syscall.SIGKILL)
-			<-nextGen.waitDone
-		}
+		h.reapUnpublishedGen(nextGen, syscall.SIGTERM)
 		return false, errors.New("sessionhost: host exited during restart")
 	}
 

@@ -441,7 +441,7 @@ func lookupCapPaths(capName string, registry map[string]capability.Capability, i
 			}
 		}
 	}
-	if c, found := capability.Builtins()[capName]; found {
+	if c, found := capability.LookupBuiltin(capName); found {
 		return c.Readable, c.Writable, true
 	}
 	return nil, nil, false

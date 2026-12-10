@@ -1976,7 +1976,7 @@ func (e toolEditorModel) metadataSummaryBlocks(cfg *config.Config, maxW int) []b
 	}
 	desc := strings.TrimSpace(def.Description)
 	if e.isBuiltin && desc == "" {
-		if base, ok := capability.Builtins()[e.toolName]; ok {
+		if base, ok := capability.LookupBuiltin(e.toolName); ok {
 			desc = base.Description
 		}
 	}
@@ -2061,7 +2061,7 @@ func (e toolEditorModel) metaEditorBlocks(maxW int) []bodyBlock {
 	blocks = append(blocks, bodyBlock{lines: renderSubheadingBar(e.theme, subTitle, maxW)})
 
 	if e.isBuiltin {
-		if base, ok := capability.Builtins()[e.toolName]; ok && base.Description != "" {
+		if base, ok := capability.LookupBuiltin(e.toolName); ok && base.Description != "" {
 			for _, wl := range wrapPathOrText("Built-in default: "+base.Description, maxW, maxW) {
 				blocks = append(blocks, bodyBlock{lines: []string{e.theme.Muted.Render(wl)}})
 			}

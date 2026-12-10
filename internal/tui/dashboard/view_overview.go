@@ -124,7 +124,11 @@ func computeProfileHealth(state *dashboardState, profName string, docRep *doctor
 			})
 		} else {
 			bin := nonEmpty(def.Binary, ctx.Agent)
-			if _, err := exec.LookPath(bin); err != nil {
+			lookPath := exec.LookPath
+			if state != nil && state.deps.LookPath != nil {
+				lookPath = state.deps.LookPath
+			}
+			if _, err := lookPath(bin); err != nil {
 				issues = append(issues, profileHealthIssue{
 					msg:      fmt.Sprintf("Agent %q binary %q not found on PATH", ctx.Agent, bin),
 					fixRoute: RouteProfileGeneral,

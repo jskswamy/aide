@@ -3049,3 +3049,155 @@ func TestHost_BackgroundTask_RestoresTermBeforeWaitAndCancelsCleanly(t *testing.
 		t.Errorf("restoreTerm (%d) must run before BackgroundTask wait finishes (%d)", restoreOrder.Load(), bgDoneOrder.Load())
 	}
 }
+
+func TestHost_InitialInput_Gen1DeliveredAndNotReplayedOnGen2(t *testing.T) {
+	t.Parallel()
+
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open: %v", err)
+	}
+	_ = pty.Setsize(ptmx, &pty.Winsize{Rows: 24, Cols: 80})
+
+	var outBuf syncBuffer
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		_, _ = io.Copy(&outBuf, ptmx)
+	}()
+
+	gen1Log := filepath.Join(t.TempDir(), "gen1.log")
+	gen2Log := filepath.Join(t.TempDir(), "gen2.log")
+	readyCh := make(chan *Host, 1)
+
+	makeSpec := func(logPath string, initialInput []byte) *GenerationSpec {
+		return &GenerationSpec{
+			Binary:       "/bin/sh",
+			Args:         []string{"/bin/sh", "-c", "printf 'READY\\n'; IFS= read -r line; printf 'GOT:%s\\n' \"$line\" > '" + logPath + "'; sleep 5"},
+			Env:          []string{"PATH=" + os.Getenv("PATH"), "TERM=xterm-256color"},
+			State:        testSessionState(t),
+			InitialInput: initialInput,
+		}
+	}
+
+	errCh, cleanup := startTestHost(t, ptmx, tty, drainDone, Config{
+		OuterStdin:   tty,
+		OuterStdout:  tty,
+		Stderr:       io.Discard,
+		HomeDir:      t.TempDir(),
+		GraceTimeout: 500 * time.Millisecond,
+		Initial:      makeSpec(gen1Log, []byte("hello\n")),
+		OnReady:      func(h *Host) { readyCh <- h },
+		PrepareGeneration: func(_ context.Context, _ session.State, _ *session.ChangeSet, _ int) (*GenerationSpec, error) {
+			return makeSpec(gen2Log, nil), nil
+		},
+	})
+	defer cleanup()
+
+	h := <-readyCh
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, rerr := os.ReadFile(gen1Log); rerr == nil && strings.Contains(string(raw), "GOT:hello") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if raw, rerr := os.ReadFile(gen1Log); rerr != nil || !strings.Contains(string(raw), "GOT:hello") {
+		t.Fatalf("Gen 1 did not receive InitialInput: raw=%q err=%v", string(raw), rerr)
+	}
+
+	// Trigger Gen 2 hot-restart and verify InitialInput is NOT replayed.
+	if err := h.RequestRestart(context.Background(), &session.ChangeSet{Quiet: true}); err != nil {
+		t.Fatalf("RequestRestart: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if raw2, rerr := os.ReadFile(gen2Log); rerr == nil && strings.Contains(string(raw2), "GOT:") {
+		t.Fatalf("Gen 2 replayed InitialInput unexpectedly: %q", string(raw2))
+	}
+
+	h.stateMu.Lock()
+	cur := h.curGen
+	h.hostExiting = true
+	h.stateMu.Unlock()
+	if cur != nil {
+		h.terminateGen(cur, syscall.SIGTERM)
+	}
+	select {
+	case runErr := <-errCh:
+		_ = runErr
+	case <-time.After(3 * time.Second):
+		t.Fatal("host did not exit")
+	}
+	cleanup()
+}
+
+func TestHost_ModalOpen_FlushesShadowVTPlainOnChildExit(t *testing.T) {
+	t.Parallel()
+
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open: %v", err)
+	}
+	_ = pty.Setsize(ptmx, &pty.Winsize{Rows: 24, Cols: 80})
+
+	var outBuf syncBuffer
+	ready := make(chan struct{})
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		tmp := make([]byte, 4096)
+		signaled := false
+		for {
+			n, rerr := ptmx.Read(tmp)
+			if n > 0 {
+				_, _ = outBuf.Write(tmp[:n])
+				if !signaled && strings.Contains(outBuf.String(), "BEFORE_MODAL") {
+					signaled = true
+					close(ready)
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	modalStarted := make(chan struct{})
+	errCh, cleanup := startTestHost(t, ptmx, tty, drainDone, Config{
+		OuterStdin:  tty,
+		OuterStdout: tty,
+		Stderr:      io.Discard,
+		HomeDir:     t.TempDir(),
+		ModalRunner: &fakeModalRunner{
+			run: func(ctx context.Context, _ ModalRequest) (ModalResult, error) {
+				close(modalStarted)
+				<-ctx.Done()
+				return ModalResult{Outcome: ModalOutcomeClose}, nil
+			},
+		},
+		Initial: &GenerationSpec{
+			Binary: "/bin/sh",
+			Args:   []string{"/bin/sh", "-c", "printf 'BEFORE_MODAL\\n'; sleep 0.2; printf 'WHILE_MODAL_EXITED\\n'; exit 7"},
+			Env:    []string{"PATH=" + os.Getenv("PATH"), "TERM=xterm-256color"},
+			State:  testSessionState(t),
+		},
+	})
+	defer cleanup()
+
+	<-ready
+	_, _ = ptmx.Write([]byte{0x1D})
+	<-modalStarted
+	err = <-errCh
+	cleanup()
+
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 7 {
+		t.Fatalf("err = %v, want ExitError(7)", err)
+	}
+	out := outBuf.String()
+	altExitIdx := strings.Index(out, "\x1b[?1049l")
+	flushedIdx := strings.Index(out, "WHILE_MODAL_EXITED")
+	if altExitIdx < 0 || flushedIdx < 0 || flushedIdx < altExitIdx {
+		t.Fatalf("expected WHILE_MODAL_EXITED flushed after \\x1b[?1049l; altExit=%d flushed=%d out=%q", altExitIdx, flushedIdx, out)
+	}
+}

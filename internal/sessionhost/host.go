@@ -78,6 +78,7 @@ type GenerationSpec struct {
 	SecretValues     []string // memory-only decrypted secret values for handoff scrubbing; never persisted
 	RuntimeDirDenied bool     // true when sandbox deny rules block $AIDE_RUNTIME_DIR
 	HandoffFile      string   // ephemeral handoff-*.md owned by this generation (if any); never persisted
+	InitialInput     []byte   // optional type-ahead bytes written once to Gen 1 ptmx; cleared before Gen 2+
 }
 
 // SwitchRequest carries post-exit context for a mid-session harness switch.
@@ -221,6 +222,7 @@ type Host struct {
 type modalSession struct {
 	id           uint64
 	openGen      int
+	openPlain    string
 	cancel       context.CancelFunc
 	input        *modalInputReader
 	resizeCh     chan [2]int
@@ -426,6 +428,11 @@ func (h *Host) Run(ctx context.Context) error {
 	}
 	h.setCurrentGen(gen)
 	h.startGenerationPumps(gen)
+	if len(h.cfg.Initial.InitialInput) > 0 {
+		initialInput := h.cfg.Initial.InitialInput
+		h.cfg.Initial.InitialInput = nil
+		h.writePTY(initialInput)
+	}
 
 	if err := h.startControlServer(); err != nil {
 		h.terminateGen(gen, syscall.SIGTERM)
@@ -1910,6 +1917,7 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 	ms.openGen = openGen
 	h.lastHotkeyAction = action
 	plain, _ := h.vt.SnapshotPlain()
+	ms.openPlain = plain
 	cols, rows := h.vt.Dimensions()
 	_, _ = h.writeStdoutLocked([]byte("\x1b[?1049h\x1b[0m\x1b[r\x1b[H\x1b[2J\x1b[>1u"))
 	if h.epermNotified.Swap(false) {
@@ -1982,8 +1990,9 @@ func (h *Host) openModal(ctx context.Context, action HotkeyAction) bool {
 			if h.activeModal == ms {
 				h.activeModal = nil
 			}
-			if h.modalSeq == ms.id {
+			if h.modalSeq == ms.id && h.modalAltScreen {
 				h.exitModalAltScreenLocked()
+				h.flushModalExitVTPlainLocked(ms)
 			}
 			h.stdoutMu.Unlock()
 			h.modalMu.Unlock()
@@ -2055,6 +2064,37 @@ func (h *Host) exitModalAltScreenLocked() {
 	}
 }
 
+// flushModalExitVTPlainLocked writes any newly captured visible shadowVT text
+// when the child exits while the modal was suppressing outer stdout. Caller
+// must hold modalMu and stdoutMu.
+func (h *Host) flushModalExitVTPlainLocked(ms *modalSession) {
+	if h.vt == nil || h.restarting.Load() || h.outerDisconnected.Load() {
+		return
+	}
+	curPlain, err := h.vt.SnapshotPlain()
+	if err != nil || strings.TrimSpace(curPlain) == "" {
+		return
+	}
+	toFlush := curPlain
+	if ms != nil && ms.openPlain != "" {
+		if curPlain == ms.openPlain {
+			return
+		}
+		if strings.HasPrefix(curPlain, ms.openPlain) {
+			toFlush = strings.TrimLeft(strings.TrimPrefix(curPlain, ms.openPlain), "\r\n")
+		}
+	}
+	if strings.TrimSpace(toFlush) == "" {
+		return
+	}
+	normalized := strings.ReplaceAll(strings.ReplaceAll(toFlush, "\r\n", "\n"), "\n", "\r\n")
+	normalized = strings.TrimRight(normalized, "\r\n")
+	if normalized == "" {
+		return
+	}
+	_, _ = h.writeStdoutLocked([]byte("\r\n" + normalized + "\r\n"))
+}
+
 // formatVTRestoreBytes builds the outer terminal sequence to pop the modal
 // Kitty entry, transition out of the modal alt-screen when returning to the
 // child's primary screen, and replay the child's VT snapshot.
@@ -2113,7 +2153,11 @@ func (h *Host) restoreVTFromModalStates(ms *modalSession, allowRestarting bool) 
 		h.filter.DiscardPendingModalCSI()
 	}
 	if exiting {
+		wasAlt := h.modalAltScreen
 		h.exitModalAltScreenLocked()
+		if wasAlt {
+			h.flushModalExitVTPlainLocked(ms)
+		}
 		h.stdoutMu.Unlock()
 		h.modalMu.Unlock()
 		h.stateMu.Unlock()

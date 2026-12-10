@@ -52,8 +52,57 @@ func RenderCompact(w io.Writer, snap *status.Snapshot, theme tui.Theme, width in
 	maxW := resolveWidth(width)
 
 	var lines []string
-	lines = append(lines, tui.RenderHeading(theme, compactHeading(snap), maxW)...)
+	lines = append(lines, tui.RenderHeading(theme, CompactHeading(snap), maxW)...)
+	lines = append(lines, CompactPostureLines(snap, theme, maxW)...)
+	lines = append(lines, CompactAlertLines(snap, theme, maxW)...)
 
+	out := strings.Join(lines, "\n") + "\n"
+	_, err := io.WriteString(w, stripANSIIfNoColor(theme, out))
+	return err
+}
+
+// CompactHeading builds the concise one-line title used by compact status
+// renders and the pre-spawn Launch HUD.
+func CompactHeading(snap *status.Snapshot) string {
+	if snap == nil {
+		snap = &status.Snapshot{}
+	}
+	base := "aide"
+	if snap.Profile != "" {
+		base += " · " + snap.Profile
+	}
+	dir := nonEmpty(snap.HarnessConfigDir, nonEmpty(snap.ProjectRoot, snap.CWD))
+	var meta []string
+	if snap.Agent != "" || snap.AgentBinaryPath != "" {
+		agentPart := snap.Agent
+		if snap.AgentBinaryPath != "" && snap.AgentBinaryPath != snap.Agent {
+			if agentPart != "" {
+				agentPart += " → " + snap.AgentBinaryPath
+			} else {
+				agentPart = snap.AgentBinaryPath
+			}
+		}
+		meta = append(meta, agentPart)
+	}
+	if dir != "" {
+		meta = append(meta, dir)
+	}
+	if len(meta) > 0 {
+		base += " (" + strings.Join(meta, " · ") + ")"
+	}
+	return base
+}
+
+// CompactPostureLines renders the concise Matched/Provider/Sandbox/Tools summary
+// rows for snap wrapped cleanly to maxW.
+func CompactPostureLines(snap *status.Snapshot, theme tui.Theme, maxW int) []string {
+	if snap == nil {
+		snap = &status.Snapshot{}
+	}
+	theme = resolveTheme(theme)
+	maxW = resolveWidth(maxW)
+
+	var lines []string
 	addKV := func(label, val string, valStyle lipgloss.Style) {
 		if strings.TrimSpace(val) == "" {
 			return
@@ -87,7 +136,19 @@ func RenderCompact(w io.Writer, snap *status.Snapshot, theme tui.Theme, width in
 
 	toolsText := toolsCompactSummary(snap)
 	addKV("Tools", toolsText, theme.Text)
+	return lines
+}
 
+// CompactAlertLines renders posture alerts and pre-launch notices for snap
+// wrapped cleanly to maxW.
+func CompactAlertLines(snap *status.Snapshot, theme tui.Theme, maxW int) []string {
+	if snap == nil {
+		return nil
+	}
+	theme = resolveTheme(theme)
+	maxW = resolveWidth(maxW)
+
+	var lines []string
 	seenMsg := make(map[string]bool, len(snap.PostureAlerts))
 	for _, a := range snap.PostureAlerts {
 		seenMsg[a.Message] = true
@@ -127,10 +188,7 @@ func RenderCompact(w io.Writer, snap *status.Snapshot, theme tui.Theme, width in
 			}
 		}
 	}
-
-	out := strings.Join(lines, "\n") + "\n"
-	_, err := io.WriteString(w, stripANSIIfNoColor(theme, out))
-	return err
+	return lines
 }
 
 // RenderStatic writes the full TUI-styled status report to w.
@@ -160,25 +218,6 @@ func RenderStatic(w io.Writer, snap *status.Snapshot, theme tui.Theme, width int
 	out := strings.Join(lines, "\n") + "\n"
 	_, err := io.WriteString(w, stripANSIIfNoColor(theme, out))
 	return err
-}
-
-func compactHeading(snap *status.Snapshot) string {
-	base := "aide"
-	if snap.Profile != "" {
-		base += " · " + snap.Profile
-	}
-	dir := nonEmpty(snap.HarnessConfigDir, nonEmpty(snap.ProjectRoot, snap.CWD))
-	var meta []string
-	if snap.Agent != "" {
-		meta = append(meta, snap.Agent)
-	}
-	if dir != "" {
-		meta = append(meta, dir)
-	}
-	if len(meta) > 0 {
-		base += " (" + strings.Join(meta, " · ") + ")"
-	}
-	return base
 }
 
 func providerCompactSummary(snap *status.Snapshot, theme tui.Theme) (string, lipgloss.Style) {
@@ -233,7 +272,7 @@ func sandboxCompactSummary(snap *status.Snapshot, theme tui.Theme) (string, lipg
 		parts = append(parts, fmt.Sprintf("%d active guards", len(snap.ActiveGuards)))
 	}
 	if snap.AutoApprove {
-		parts = append(parts, "auto-approve ON")
+		parts = append(parts, "AUTO-APPROVE ON")
 		return strings.Join(parts, ", "), theme.StatusWarn
 	}
 	return strings.Join(parts, ", "), theme.Text

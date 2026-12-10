@@ -56,8 +56,12 @@ func RenderPrompt(in capability.PromptInput) string {
 }
 
 // NewTTYPrompter returns a capability.Prompter that reads the user's
-// answer from in and writes prompts to out.
+// answer from in and writes prompts to out. If in is already a *bufio.Reader,
+// it is reused directly so buffered bytes are never stranded.
 func NewTTYPrompter(in io.Reader, out io.Writer) capability.Prompter {
+	if br, ok := in.(*bufio.Reader); ok {
+		return &ttyPrompter{in: br, out: out}
+	}
 	return &ttyPrompter{in: bufio.NewReader(in), out: out}
 }
 

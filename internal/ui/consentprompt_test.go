@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bufio"
 	"bytes"
 	"io"
 	"strings"
@@ -195,5 +196,24 @@ func TestTTYPrompter_EOFTreatedAsNo(t *testing.T) {
 	})
 	if res.Decision != capability.PromptNo {
 		t.Errorf("decision = %v, want PromptNo on EOF", res.Decision)
+	}
+}
+
+func TestNewTTYPrompter_ReusesExistingBufioReader(t *testing.T) {
+	outer := bufio.NewReader(strings.NewReader("Y\nfollow-up\n"))
+	p := NewTTYPrompter(outer, io.Discard)
+	res := p.PromptVariantConsent(capability.PromptInput{
+		Capability:       "python",
+		DetectedVariants: []capability.Variant{{Name: "uv"}},
+	})
+	if res.Decision != capability.PromptYes {
+		t.Fatalf("decision = %v, want PromptYes", res.Decision)
+	}
+	rest, err := outer.ReadString('\n')
+	if err != nil {
+		t.Fatalf("outer.ReadString after prompt failed (bytes stranded in inner bufio.Reader?): %v", err)
+	}
+	if rest != "follow-up\n" {
+		t.Fatalf("outer remainder = %q, want %q", rest, "follow-up\n")
 	}
 }

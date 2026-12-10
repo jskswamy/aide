@@ -39,6 +39,10 @@ import (
 	"github.com/jskswamy/aide/internal/sessionhost"
 	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/trust"
+	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/dashboard"
+	"github.com/jskswamy/aide/internal/tui/launchhud"
+	"github.com/jskswamy/aide/internal/tui/statusview"
 	"github.com/jskswamy/aide/internal/tui/yubikey"
 	"github.com/jskswamy/aide/internal/ui"
 	"github.com/jskswamy/aide/internal/usage"
@@ -389,10 +393,13 @@ type Launcher struct {
 	SessionStore *session.Store
 
 	// Session host supervision (--no-session-host disables interactive PTY supervisor).
-	NoSessionHost     bool
-	SessionHostRunner func(sessionhost.Config) error
-	ModalRunner       sessionhost.ModalRunner
-	DashboardRunner   func(ctx context.Context, req sessionhost.ModalRequest) error
+	NoSessionHost            bool
+	SessionHostRunner        func(sessionhost.Config) error
+	ModalRunner              sessionhost.ModalRunner
+	DashboardRunner          func(ctx context.Context, req sessionhost.ModalRequest) error
+	LaunchHUDRunner          func(context.Context, launchhud.Request) (launchhud.Result, error)
+	PreLaunchDashboardRunner func(context.Context, dashboard.Config) error
+	skipLaunchHUD            bool
 }
 
 // stderr returns the effective stderr writer.
@@ -977,29 +984,114 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		}
 	}
 
-	// 13. Render startup banner
+	// 13. Render static startup status (!useSessionHost) or run inline Launch HUD (useSessionHost).
 	prefs := rc.Preferences
 	if resolve {
 		prefs.ShowInfo = config.ShowInfoModePtr(config.ShowInfoAlways)
 		prefs.InfoDetail = "detailed"
 	}
-	if prefs.ShowInfo.Enabled() {
-		bannerData := l.buildBannerData(rc, agentName, agentBinary, resolvedEnv, pathWarnings, sbDisabled, sandboxCfg, projectRoot, rtDir.Path(), homeDir, cwd, &prefs, resolvedCapSet, capOverrides, capProvenance, contextCapSet, withoutCaps, cfg, configWritableExtra, configReadableExtra, configDeniedExtra, gate)
-		bannerData.Yolo = effectiveYolo
-		SetBannerCredentials(bannerData, credPlan)
-		SetBannerSelection(bannerData, sel)
-		EnrichBannerHarnessesAndGateways(bannerData, cfg, rc, agentName, homeDir, l.lookPath(), sel.Choices)
-		for i := range bannerData.GatewayChoices {
-			if g := &bannerData.GatewayChoices[i]; g.Harness == bannerData.Harness {
-				g.Warnings = append(g.Warnings, withheldNotes...)
+	extraNotices := slices.Concat(res.Gate.Warnings, res.Notices, sel.ChoiceNotices)
+	snap := l.buildLaunchSnapshot(launchSnapshotInput{
+		Config:              cfg,
+		RC:                  rc,
+		AgentName:           agentName,
+		AgentBinary:         agentBinary,
+		CredPlan:            credPlan,
+		Selection:           sel,
+		ResolvedEnv:         resolvedEnv,
+		IncludeResolvedEnv:  resolve && !useSessionHost,
+		PathWarnings:        pathWarnings,
+		WithheldNotes:       withheldNotes,
+		ExtraNotices:        extraNotices,
+		IncludeAllNotices:   useSessionHost,
+		SandboxDisabled:     sbDisabled,
+		SandboxCfg:          sandboxCfg,
+		ProjectRoot:         projectRoot,
+		RuntimeDirPath:      rtDir.Path(),
+		HomeDir:             homeDir,
+		CWD:                 cwd,
+		Prefs:               &prefs,
+		ResolvedCapSet:      resolvedCapSet,
+		CapOverrides:        capOverrides,
+		CapProvenance:       capProvenance,
+		ContextCapSet:       contextCapSet,
+		WithoutCaps:         withoutCaps,
+		ConfigWritableExtra: configWritableExtra,
+		ConfigReadableExtra: configReadableExtra,
+		ConfigDeniedExtra:   configDeniedExtra,
+		Gate:                gate,
+		EffectiveYolo:       effectiveYolo,
+	})
+
+	var hudTypeAhead []byte
+	mode := prefs.ShowInfo.EffectiveMode()
+	if !useSessionHost {
+		if mode == config.ShowInfoAlways || (mode == config.ShowInfoWarnings && launchhud.ShouldShow(mode, snap, false)) {
+			cols, _ := terminalDimensions(l.stderr())
+			var renderErr error
+			if prefs.InfoDetail == "detailed" || resolve {
+				renderErr = statusview.RenderStatic(l.stderr(), snap, tui.DefaultTheme(), cols)
+			} else {
+				renderErr = statusview.RenderCompact(l.stderr(), snap, tui.DefaultTheme(), cols)
 			}
+			if renderErr != nil {
+				fmt.Fprintf(l.stderr(), "warning: status render failed: %v\n", renderErr)
+			}
+			fmt.Fprintln(l.stderr())
 		}
-		bannerData.AutoApprove = effectiveYolo
-		style := ui.EffectiveBannerStyle(prefs.InfoStyle, isStdoutTTY(), os.Getenv("AIDE_INFO_STYLE"))
-		if err := ui.RenderBanner(l.stderr(), style, bannerData); err != nil {
-			fmt.Fprintf(l.stderr(), "warning: banner render failed: %v\n", err)
+	} else {
+		bufferedStdin := l.drainBufferedStdin()
+		tuiKey, _ := resolveSessionKeys(prefs)
+		positional := hasPositionalArgs(harnessDesc, hasHarnessDesc, origExtraArgs)
+		if !l.skipLaunchHUD &&
+			(l.LaunchHUDRunner != nil || (isTerminalFile(os.Stdin) && isTerminalFile(os.Stdout))) &&
+			launchhud.ShouldShow(mode, snap, positional) {
+			outW := l.hudOutputWriter()
+			cols, rows := terminalDimensions(outW)
+			hudReq := launchhud.Request{
+				Snapshot:        snap,
+				Mode:            mode,
+				TUIKey:          tuiKey,
+				HotkeyLabel:     formatTUIKeyLabel(tuiKey, prefs.TUIKey),
+				Cols:            cols,
+				Rows:            rows,
+				Timeout:         resolveLaunchHUDTimeout(),
+				Input:           l.stdinReaderOrFile(),
+				InitialBuffered: bufferedStdin,
+				Output:          outW,
+				OnCycleMode: func(next config.ShowInfoMode) error {
+					return saveGlobalShowInfo(l.configDir(), next)
+				},
+			}
+			runHUD := l.LaunchHUDRunner
+			if runHUD == nil {
+				runHUD = launchhud.Run
+			}
+			hudRes, hudErr := runHUD(context.Background(), hudReq)
+			if hudErr != nil {
+				cleanup()
+				return hudErr
+			}
+			if hudRes.Outcome == launchhud.OutcomeOpenConfig {
+				dashCfg := l.buildPreLaunchDashboardConfig(cwd, projectRoot, homeDir, rc.Name, cols, rows)
+				if derr := l.runPreLaunchDashboard(context.Background(), dashCfg); derr != nil {
+					cleanup()
+					return derr
+				}
+				_ = applyRes.Close()
+				applyRes = sandbox.ApplyResult{}
+				secretCache.Close()
+				cancelSignals()
+				cleanup()
+				prevSkip := l.skipLaunchHUD
+				l.skipLaunchHUD = true
+				defer func() { l.skipLaunchHUD = prevSkip }()
+				return l.Launch(cwd, origAgentOverride, origExtraArgs, cleanEnv, resolve, origWithCaps, origWithoutCaps)
+			}
+			hudTypeAhead = hudRes.TypeAhead
+		} else {
+			hudTypeAhead = bufferedStdin
 		}
-		fmt.Fprintln(l.stderr())
 	}
 
 	// Inject AIDE_* session vars for statusline and subprocesses.
@@ -1078,6 +1170,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 			DiagPre:          l.buildDiagPreInput(binary, args, env, dc),
 			SecretValues:     collectSecretValues(credEnv, sessionSecretEnv, secretsMap),
 			RuntimeDirDenied: runtimeDirDenied,
+			InitialInput:     hudTypeAhead,
 		}
 		// Transfer ApplyRes ownership to sessionhost so Launch's defer does not close it early.
 		applyRes = sandbox.ApplyResult{}

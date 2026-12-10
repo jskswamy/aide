@@ -1,6 +1,6 @@
 # Config TUI List Management & Capability Drill-Down Editor Design
 
-**Date:** 2026-12-10  
+**Date:** 2026-12-10
 **Scope:** `internal/tui/`, `internal/tui/dashboard/`, `docs/tui-design-system.md`, `docs/capabilities.md`
 
 ---

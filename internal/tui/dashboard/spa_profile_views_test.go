@@ -1199,3 +1199,130 @@ func TestToolEditor_MouseRowSelectAndAdvancedDeleteRowAction(t *testing.T) {
 		t.Fatalf("expected mouse-tool removed immediately from Screen 1 catalog list:\n%s", plain)
 	}
 }
+
+func TestSPAMouseListRowClicksAcrossToolsGeneralAndProviders(t *testing.T) {
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(
+		t,
+		configDir,
+		"",
+		strings.Join([]string{
+			"match:",
+			"  - path: ~/proj-alpha",
+			"  - path: ~/proj-beta",
+			"gateways:",
+			"  alpha-gw:",
+			"    url: http://127.0.0.1:11434/v1",
+			"    api: openai-chat",
+			"    no_auth: true",
+			"  beta-gw:",
+			"    url: http://127.0.0.1:11435/v1",
+			"    api: openai-chat",
+			"    no_auth: true",
+			"",
+		}, "\n"),
+		"",
+	)
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         36,
+		InitialRoute: dashboard.RouteProfileTools,
+		Deps:         testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	// 1. Tools & Integrations: click row 1 ('tools-item-1') selects second tool, second click toggles it.
+	_ = cur.View().Content
+	dashboard.WaitZoneForTest(t, "tools-item-1")
+	zTool := zone.Get("tools-item-1")
+	cur, _ = cur.Update(tea.MouseClickMsg{X: zTool.StartX, Y: zTool.StartY, Button: tea.MouseLeft})
+	plainTools := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plainTools, "▸ [ ] ") {
+		t.Fatalf("expected click on tools-item-1 to move cursor to unchecked tool row:\n%s", plainTools)
+	}
+	cur, _ = cur.Update(tea.MouseClickMsg{X: zTool.StartX, Y: zTool.StartY, Button: tea.MouseLeft})
+	plainToolsAfter := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plainToolsAfter, "▸ [x] ") {
+		t.Fatalf("expected second click on tools-item-1 to toggle selected tool:\n%s", plainToolsAfter)
+	}
+
+	// 2. General & Auto-Switch: click rule row 1 ('gen-item-1') focuses rules and selects ~/proj-beta.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ':', Text: ":"})
+	cur = typeAndPump(t, cur, "general")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	_ = cur.View().Content
+	dashboard.WaitZoneForTest(t, "gen-item-1")
+	zGen := zone.Get("gen-item-1")
+	cur, _ = cur.Update(tea.MouseClickMsg{X: zGen.StartX, Y: zGen.StartY, Button: tea.MouseLeft})
+	if plain := stripDashboardANSI(cur.View().Content); !viewHasCursorOnLine(plain, "~/proj-beta") {
+		t.Fatalf("expected click on gen-item-1 to select ~/proj-beta:\n%s", plain)
+	}
+
+	// 3. AI Providers & Keys: click provider card 1 ('prov-item-1') selects beta-gw.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ':', Text: ":"})
+	cur = typeAndPump(t, cur, "providers")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	_ = cur.View().Content
+	dashboard.WaitZoneForTest(t, "prov-item-1")
+	zProv := zone.Get("prov-item-1")
+	cur, _ = cur.Update(tea.MouseClickMsg{X: zProv.StartX, Y: zProv.StartY, Button: tea.MouseLeft})
+	if plain := stripDashboardANSI(cur.View().Content); !viewHasCursorOnLine(plain, "beta-gw") {
+		t.Fatalf("expected click on prov-item-1 to select beta-gw:\n%s", plain)
+	}
+}
+
+func TestSPAToolEditor_UndefinedCapabilityAdvancedToggleKeepsEditorOpen(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "capabilities:\n  - ghost-cap\n", "")
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: dashboard.RouteProfileTools,
+		Deps:         testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	// Filter to ghost-cap and open full-canvas editor ('e').
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '/', Text: "/"})
+	cur = typeAndPump(t, cur, "ghost-cap")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	if plain := stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "Edit Tool: ghost-cap") {
+		t.Fatalf("expected full-canvas editor opened on ghost-cap:\n%s", plain)
+	}
+
+	// Switch to Advanced tab (']', ']') and toggle "Enabled on default" (Space).
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+
+	plain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "Edit Tool: ghost-cap") {
+		t.Fatalf("toggling Advanced enablement on undefined capability falsely closed editor:\n%s", plain)
+	}
+	if strings.Contains(plain, "Deleted custom tool") {
+		t.Fatalf("unexpected 'Deleted custom tool' banner when toggling undefined capability:\n%s", plain)
+	}
+	if !strings.Contains(plain, "Disabled ghost-cap on default") {
+		t.Fatalf("expected disable status banner inside editor:\n%s", plain)
+	}
+
+	// Toggle back on (Space) still stays open and re-enables on profile.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "Edit Tool: ghost-cap") || !strings.Contains(plain, "Enabled ghost-cap on default") {
+		t.Fatalf("expected re-enabling undefined capability to stay open with enabled banner:\n%s", plain)
+	}
+}

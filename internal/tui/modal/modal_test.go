@@ -1456,3 +1456,48 @@ func TestModalAlignedQuickMenuHighAccessRedBadgeColor(t *testing.T) {
 		t.Fatalf("expected red StatusErr-styled %q in color modal view", wantBadge)
 	}
 }
+
+func TestModalAlignedQuickMenu_CustomizedBuiltinHighAccess(t *testing.T) {
+	home := t.TempDir()
+	req := testModalRequest(home)
+	req.Cols = 110
+	req.Rows = 30
+	req.CapabilityRegistry = capability.MergedRegistry(map[string]capability.Capability{
+		"github": {Name: "github", Writable: []string{"~/prod"}},
+		"npm":    {Name: "npm", Writable: []string{"~/.cache/npm-safe"}},
+	})
+
+	m := modal.NewModel(req)
+	plain := stripModalANSI(m.View().Content)
+	for _, line := range strings.Split(plain, "\n") {
+		if !strings.Contains(line, "[ ] ") && !strings.Contains(line, "[x] ") {
+			continue
+		}
+		if strings.Contains(line, "github") && !strings.Contains(line, "[High Access]") {
+			t.Fatalf("customized github with Writable:[~/prod] missing [High Access]: %q", line)
+		}
+		if strings.Contains(line, "npm") && strings.Contains(line, "[High Access]") {
+			t.Fatalf("npm with safe cache override should NOT show [High Access]: %q", line)
+		}
+		if strings.Contains(line, " go ") && strings.Contains(line, "[High Access]") {
+			t.Fatalf("unmodified builtin go should NOT show [High Access]: %q", line)
+		}
+	}
+
+	// Stage customized github and press 'A' -> confirmation gate must show Security Notice.
+	var tm tea.Model = m
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	for _, r := range "github" {
+		tm, _ = tm.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if staged := stripModalANSI(mustModel(t, tm).View().Content); !strings.Contains(staged, "[High Access] [staged]") {
+		t.Fatalf("expected [High Access] [staged] on customized github:\n%s", staged)
+	}
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: 'A', Text: "A"})
+	confPlain := stripModalANSI(mustModel(t, tm).View().Content)
+	if !strings.Contains(confPlain, "Security Notice: staging high-access tool(s): github") {
+		t.Fatalf("confirmation gate missing Security Notice for customized github:\n%s", confPlain)
+	}
+}

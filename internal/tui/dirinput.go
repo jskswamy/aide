@@ -212,9 +212,8 @@ type DirInput struct {
 	selIdx            int
 	dirExists         bool
 	errMsg            string
-	Validate          func(val string) error
-	suggestionSrc     SuggestionSource
-	statusBadgeFn     func(val string) string
+	Validate      func(val string) error
+	suggestionSrc SuggestionSource
 }
 
 // NewDirInput constructs a DirInput rooted at homeDir and cwd.
@@ -247,12 +246,6 @@ func (d *DirInput) SetWidth(w int) {
 func (d *DirInput) SetSuggestionSource(src SuggestionSource) {
 	d.suggestionSrc = src
 	d.refreshSuggestions()
-}
-
-// SetStatusBadgeFunc installs a custom status badge renderer for the current
-// input value. Returning an empty string hides the status badge.
-func (d *DirInput) SetStatusBadgeFunc(fn func(val string) string) {
-	d.statusBadgeFn = fn
 }
 
 // Focus activates the directory input and computes initial suggestions.
@@ -538,23 +531,6 @@ func (d DirInput) renderStatusLine(maxW int) string {
 }
 
 func (d DirInput) renderStatusBadge() string {
-	if d.statusBadgeFn != nil {
-		custom := strings.TrimSpace(SanitizeText(d.statusBadgeFn(d.input.Value())))
-		if custom == "" {
-			return ""
-		}
-		lower := strings.ToLower(custom)
-		switch {
-		case strings.Contains(lower, "blocked"):
-			return d.theme.StatusErr.Render(custom)
-		case strings.Contains(lower, "exists"):
-			return d.theme.StatusOK.Render(custom)
-		case strings.Contains(lower, "new path"):
-			return d.theme.StatusWarn.Render(custom)
-		default:
-			return d.theme.StatusInfo.Render(custom)
-		}
-	}
 	if d.suggestionSrc != nil {
 		return ""
 	}

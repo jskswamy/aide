@@ -64,10 +64,6 @@ func (m generalModel) IsCapturingInput() bool {
 	return m.sheet.IsEditing() || m.ruleList.IsFiltering()
 }
 
-func (m generalModel) SelectorFocused() bool {
-	return false
-}
-
 func (m *generalModel) HandleEsc() bool {
 	if m.sheet.IsEditing() {
 		var cmd tea.Cmd
@@ -342,7 +338,7 @@ func (m generalModel) Update(msg tea.Msg, activeProfile string) (generalModel, t
 				m.runMatchTest()
 				return m, nil
 			}
-			if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.ruleList.FilteredItems()), mm); hit {
+			if idx, hit := clickedListBlockIndex(m.zonePrefix, len(m.ruleList.FilteredItems()), mm); hit {
 				m.focusRules = true
 				m.sheet.HideCursor = true
 				m.ruleList.HideCursor = false

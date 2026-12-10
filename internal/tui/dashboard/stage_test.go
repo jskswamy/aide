@@ -1149,6 +1149,7 @@ func TestComputeProfileHealth_ValidationErrorsConsistencyAndRouting(t *testing.T
 		t.Fatalf("expected 0 health issues on valid config, got: %+v", issues)
 	}
 	ovr := newOverviewModel(validState, theme)
+	ovr.SyncFromState("default")
 	if view := ovr.View(100, 30, "default", nil); !strings.Contains(view, "Everything looks good") {
 		t.Fatalf("expected 'Everything looks good' on clean profile:\n%s", view)
 	}
@@ -1168,6 +1169,7 @@ func TestComputeProfileHealth_ValidationErrorsConsistencyAndRouting(t *testing.T
 		t.Fatalf("expected RouteProfileAccess health issue for sandbox validation error, got: %+v", sbxIssues)
 	}
 	sbxOvr := newOverviewModel(sbxState, theme)
+	sbxOvr.SyncFromState("default")
 	if view := sbxOvr.View(100, 30, "default", nil); strings.Contains(view, "Everything looks good") || !strings.Contains(view, "item(s) need attention") {
 		t.Fatalf("Overview showed green healthy state despite sandbox validation error:\n%s", view)
 	}
@@ -1187,6 +1189,7 @@ func TestComputeProfileHealth_ValidationErrorsConsistencyAndRouting(t *testing.T
 		t.Fatalf("expected RouteProfileProviders health issue for gateway validation error, got: %+v", gwIssues)
 	}
 	gwOvr := newOverviewModel(gwState, theme)
+	gwOvr.SyncFromState("default")
 	if view := gwOvr.View(100, 30, "default", nil); strings.Contains(view, "Everything looks good") {
 		t.Fatalf("Overview showed green healthy state despite gateway validation error:\n%s", view)
 	}
@@ -1202,6 +1205,7 @@ func TestComputeProfileHealth_ValidationErrorsConsistencyAndRouting(t *testing.T
 		t.Fatalf("expected RouteProfileGeneral health issue for general/capability validation error, got: %+v", genIssues)
 	}
 	genOvr := newOverviewModel(genState, theme)
+	genOvr.SyncFromState("default")
 	if view := genOvr.View(100, 30, "default", nil); strings.Contains(view, "Everything looks good") {
 		t.Fatalf("Overview showed green healthy state despite general validation error:\n%s", view)
 	}
@@ -1471,5 +1475,134 @@ func TestValidateCapabilities_DenyWithNeverAllowAndMidPathDoubleStar(t *testing.
 		if got, want := hasMidPathDoubleStar(p), sandbox.HasMidPathDoubleStar(p); got != want {
 			t.Errorf("hasMidPathDoubleStar(%q) = %v, want %v (sandbox.HasMidPathDoubleStar)", p, got, want)
 		}
+	}
+}
+
+func TestConfigStage_Validate_RejectsUnexpandedDollarHome(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+
+	cases := []struct {
+		name      string
+		mutate    func(*config.Config)
+		wantField string
+	}{
+		{
+			name: "never_allow $HOME",
+			mutate: func(c *config.Config) {
+				c.NeverAllow = append(c.NeverAllow, "$HOME/.config/aide")
+			},
+			wantField: "never_allow",
+		},
+		{
+			name: "sandbox preset writable_extra ${HOME}",
+			mutate: func(c *config.Config) {
+				sp := c.Sandboxes["strict"]
+				sp.WritableExtra = append(sp.WritableExtra, "${HOME}/work")
+				c.Sandboxes["strict"] = sp
+			},
+			wantField: "writable_extra",
+		},
+		{
+			name: "sandbox preset readable_extra $HOME",
+			mutate: func(c *config.Config) {
+				sp := c.Sandboxes["strict"]
+				sp.ReadableExtra = append(sp.ReadableExtra, "$HOME")
+				c.Sandboxes["strict"] = sp
+			},
+			wantField: "readable_extra",
+		},
+		{
+			name: "sandbox preset denied_extra ${HOME}",
+			mutate: func(c *config.Config) {
+				sp := c.Sandboxes["strict"]
+				sp.DeniedExtra = append(sp.DeniedExtra, "${HOME}/.kube")
+				c.Sandboxes["strict"] = sp
+			},
+			wantField: "denied_extra",
+		},
+		{
+			name: "profile inline sandbox writable $HOME",
+			mutate: func(c *config.Config) {
+				ctx := c.Contexts["default"]
+				ctx.Sandbox = &config.SandboxRef{
+					Inline: &config.SandboxPolicy{
+						Writable: []string{"$HOME/out"},
+					},
+				}
+				c.Contexts["default"] = ctx
+			},
+			wantField: "sandbox.writable",
+		},
+		{
+			name: "profile inline sandbox readable_extra ${HOME}",
+			mutate: func(c *config.Config) {
+				ctx := c.Contexts["default"]
+				ctx.Sandbox = &config.SandboxRef{
+					Inline: &config.SandboxPolicy{
+						ReadableExtra: []string{"${HOME}/docs"},
+					},
+				}
+				c.Contexts["default"] = ctx
+			},
+			wantField: "sandbox.readable_extra",
+		},
+		{
+			name: "capability readable $HOME",
+			mutate: func(c *config.Config) {
+				capDef := c.Capabilities["mytool"]
+				capDef.Readable = append(capDef.Readable, "$HOME/cfg")
+				c.Capabilities["mytool"] = capDef
+			},
+			wantField: "readable",
+		},
+		{
+			name: "capability writable ${HOME}",
+			mutate: func(c *config.Config) {
+				capDef := c.Capabilities["mytool"]
+				capDef.Writable = append(capDef.Writable, "${HOME}/data")
+				c.Capabilities["mytool"] = capDef
+			},
+			wantField: "writable",
+		},
+		{
+			name: "capability deny $HOME",
+			mutate: func(c *config.Config) {
+				capDef := c.Capabilities["mytool"]
+				capDef.Deny = append(capDef.Deny, "$HOME/.secrets")
+				c.Capabilities["mytool"] = capDef
+			},
+			wantField: "deny",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := sampleStageConfig()
+			tc.mutate(cfg)
+			stage := newConfigStage(cfg, cfgDir)
+			errs := stage.Validate(StageValidateDeps{HomeDir: home, ConfigDir: cfgDir})
+			matched := false
+			for _, ve := range errs {
+				if ve.Field == tc.wantField && strings.Contains(ve.Message, "unexpanded $HOME") {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				t.Fatalf("expected validation error on field %q mentioning 'unexpanded $HOME', got: %+v", tc.wantField, errs)
+			}
+		})
+	}
+
+	// Canonical tilde paths pass cleanly.
+	validCfg := sampleStageConfig()
+	validCfg.NeverAllow = append(validCfg.NeverAllow, "~/.config/aide")
+	validStage := newConfigStage(validCfg, cfgDir)
+	if errs := validStage.Validate(StageValidateDeps{HomeDir: home, ConfigDir: cfgDir}); len(errs) != 0 {
+		t.Fatalf("expected canonical tilde paths to pass validation, got: %+v", errs)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -403,6 +404,8 @@ func (m Model) updateTopModal(msg tea.Msg, kind spaModalKind) (tea.Model, tea.Cm
 					m.modalErr = err.Error()
 					return m, nil
 				}
+				m.state.clearUndo()
+				m.clearTransientBanners()
 				m.modalStack = nil
 				m.ensureValidActiveProfile("")
 				m.setToast(fmt.Sprintf("Deleted profile %q", target))
@@ -760,6 +763,7 @@ func (m Model) setDefaultFromSwitcher(name string) (tea.Model, tea.Cmd) {
 		m.modalErr = err.Error()
 		return m, nil
 	}
+	m.state.clearUndo()
 	m.modalErr = ""
 	m.setToast(fmt.Sprintf("Set %q as default profile", name))
 	return m, m.syncAllViews()
@@ -1595,12 +1599,11 @@ func renderFitModalBox(lines []string, boxW, maxBoxH, innerW, innerH int, useBor
 func splitCSV(raw string) []string {
 	var out []string
 	for _, part := range strings.Split(raw, ",") {
-		t := strings.TrimSpace(part)
-		if t != "" && !slices.Contains(out, t) {
+		if t := strings.TrimSpace(part); t != "" {
 			out = append(out, t)
 		}
 	}
-	return out
+	return sliceutil.Dedup(out)
 }
 
 func defaultGatewaySecretKey(name string) string {

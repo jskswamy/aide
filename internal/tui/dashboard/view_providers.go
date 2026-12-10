@@ -25,6 +25,7 @@ type providersModel struct {
 	sheet       tui.PropertySheet
 	errMsg      string
 	infoMsg     string
+	keyStates   map[string]providerKeyStatus
 	zonePrefix  string
 	width       int
 	height      int
@@ -90,12 +91,14 @@ func (m *providersModel) SyncFromState(activeProfile string) {
 	m.sheet.SetPathContext(m.state.homeDir, m.state.cwd)
 	cfg := m.state.draftConfig()
 	if cfg == nil || activeProfile == "" {
+		m.keyStates = nil
 		m.list.SetItems(nil)
 		m.sheet.SetRows(nil)
 		return
 	}
 	ctx, ok := cfg.Contexts[activeProfile]
 	if !ok {
+		m.keyStates = nil
 		m.list.SetItems(nil)
 		m.sheet.SetRows(nil)
 		return
@@ -103,6 +106,7 @@ func (m *providersModel) SyncFromState(activeProfile string) {
 
 	h := cfg.HarnessOf(ctx.Agent)
 	gwNames := sortedMapKeys(ctx.Gateways)
+	keyStates := make(map[string]providerKeyStatus, len(gwNames))
 	items := make([]tui.ListItem, 0, len(gwNames))
 	for _, name := range gwNames {
 		gw := ctx.Gateways[name]
@@ -111,7 +115,9 @@ func (m *providersModel) SyncFromState(activeProfile string) {
 		if p, found := gatewaypreset.Lookup(gw.Preset); found && u == "" {
 			u = p.BaseURL
 		}
-		keyStatus := providerKeyStateLabel(providerKeyState(m.state, gw))
+		st := providerKeyState(m.state, gw)
+		keyStates[name] = st
+		keyStatus := providerKeyStateLabel(st)
 		desc := u
 		if sw := gw.SwitchSpec(); sw != nil {
 			desc = "region: " + nonEmpty(gw.Region, "unset")
@@ -140,6 +146,7 @@ func (m *providersModel) SyncFromState(activeProfile string) {
 			Badge:       strings.Join(badges, " · "),
 		})
 	}
+	m.keyStates = keyStates
 	m.list.SetItems(items)
 
 	if m.editing {
@@ -647,7 +654,7 @@ func (m providersModel) Update(msg tea.Msg, activeProfile string) (providersMode
 					m.removeSelected(activeProfile)
 					return m, nil
 				}
-				if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.list.FilteredItems()), mm); hit {
+				if idx, hit := clickedListBlockIndex(m.zonePrefix, len(m.list.FilteredItems()), mm); hit {
 					m.list.SetCursor(idx)
 					_, bodyBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
 					m.scroll.syncCursor(bodyBlocks, visH)
@@ -806,7 +813,7 @@ func (m providersModel) layoutParts(activeProfile string, width, height int) (to
 		btns := []string{setAct}
 		if hasGW && !gw.NoAuth && gw.SwitchSpec() == nil && gw.Store != "" && gw.Key != "" {
 			lbl := "[Set API Key (Enter)]"
-			if providerKeyState(m.state, gw) != keyStateMissing {
+			if st, ok := m.keyStates[it.ID]; ok && st != keyStateMissing {
 				lbl = "[Update Key (Enter)]"
 			}
 			setKey := m.theme.StatusInfo.Render(lbl)

@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -391,7 +392,7 @@ func (m *blockedModel) applyComposerResult(res ruleComposerResult) {
 					if !replaced && !slices.Contains(next, val) {
 						next = append(next, val)
 					}
-					draft.NeverAllow = dedupKeepOrder(next)
+					draft.NeverAllow = sliceutil.Dedup(next)
 				} else {
 					next := slices.Clone(draft.NeverAllowEnv)
 					replaced := false
@@ -405,7 +406,7 @@ func (m *blockedModel) applyComposerResult(res ruleComposerResult) {
 					if !replaced && !slices.Contains(next, val) {
 						next = append(next, val)
 					}
-					draft.NeverAllowEnv = dedupKeepOrder(next)
+					draft.NeverAllowEnv = sliceutil.Dedup(next)
 				}
 				return nil
 			}
@@ -583,10 +584,6 @@ func (m presetsModel) IsCapturingInput() bool {
 		return true
 	}
 	return m.focusRight && m.panel.IsCapturingInput()
-}
-
-func (m presetsModel) SelectorFocused() bool {
-	return false
 }
 
 func (m *presetsModel) HandleEsc() bool {

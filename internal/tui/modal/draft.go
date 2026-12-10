@@ -183,11 +183,31 @@ func grantScopeLabel(scope session.Scope, field string) string {
 func resolveCapForRisk(name string, registry map[string]capability.Capability, insp *sessionctl.InspectResponse) (capability.Capability, bool) {
 	builtins := capability.Builtins()
 	if b, isBuiltin := builtins[name]; isBuiltin {
-		if def, ok := registry[name]; ok {
-			if def.Name == "" {
-				def.Name = name
+		if reg, ok := registry[name]; ok {
+			if reg.Name == "" {
+				reg.Name = name
 			}
-			return def, false
+			if !capability.IsHighAccess(b, false) {
+				overlay := capability.Capability{}
+				for _, w := range reg.Writable {
+					if !slices.Contains(b.Writable, w) {
+						overlay.Writable = append(overlay.Writable, w)
+					}
+				}
+				if reg.Extends != b.Extends {
+					overlay.Extends = reg.Extends
+				}
+				for _, c := range reg.Combines {
+					if !slices.Contains(b.Combines, c) {
+						overlay.Combines = append(overlay.Combines, c)
+					}
+				}
+				if (len(overlay.Writable) > 0 || overlay.Extends != "" || len(overlay.Combines) > 0) &&
+					capability.IsHighAccess(overlay, true) {
+					return reg, true
+				}
+			}
+			return reg, false
 		}
 		return b, false
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1086,5 +1087,284 @@ func TestInlineRuleComposer_StatusBadgeMemoizedAcrossRepaints(t *testing.T) {
 	c.Close()
 	if c.cachedStatusBadge != "" {
 		t.Fatalf("expected Close() to clear cachedStatusBadge, got %q", c.cachedStatusBadge)
+	}
+}
+
+func TestInlineRuleComposer_NormalizesDollarHomeOnSubmit(t *testing.T) {
+	t.Parallel()
+
+	home, configDir, _ := setupRuleComposerTestConfig(t)
+	if err := os.MkdirAll(filepath.Join(home, "work"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".kube", "prod-config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := newDashboardState(Config{
+		ConfigDir: configDir,
+		CWD:       home,
+		HomeDir:   home,
+	})
+	useColor := false
+	theme := tui.NewTheme(tui.ThemeOptions{NoColor: &useColor})
+
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "dollar HOME subpath", raw: "$HOME/.kube/prod-config", want: "~/.kube/prod-config"},
+		{name: "braced HOME subpath", raw: "${HOME}/work", want: "~/work"},
+	}
+
+	for _, tc := range cases {
+		c := newInlineRuleComposer(theme)
+		c.Open(state, ruleComposerSpec{
+			ZonePrefix:         "rc-",
+			Domain:             ruleDomainFolder,
+			AllowedFolderPerms: []folderRulePerm{permReadOnly, permReadWrite, permBlocked},
+			InitialFolderPerm:  permBlocked,
+		})
+		c = typeComposerRunes(c, state, tc.raw)
+		var res ruleComposerResult
+		c, res, _ = c.Update(tea.KeyPressMsg{Code: tea.KeyEnter}, state)
+		if !res.Submitted {
+			t.Fatalf("%s: expected submission for %q (err=%q)", tc.name, tc.raw, c.input.Error())
+		}
+		if res.Value != tc.want {
+			t.Fatalf("%s: submitted Value = %q, want %q", tc.name, res.Value, tc.want)
+		}
+	}
+
+	for _, bare := range []struct {
+		raw  string
+		want string
+	}{
+		{"$HOME", "~"},
+		{"${HOME}", "~"},
+		{"$HOME/", "~/"},
+		{"${HOME}/", "~/"},
+	} {
+		if got := normalizeDollarHomePrefix(bare.raw); got != bare.want {
+			t.Fatalf("normalizeDollarHomePrefix(%q) = %q, want %q", bare.raw, got, bare.want)
+		}
+	}
+
+	// Control-plane $HOME path must still be rejected on Allow.
+	c := newInlineRuleComposer(theme)
+	c.Open(state, ruleComposerSpec{
+		ZonePrefix:         "rc-",
+		Domain:             ruleDomainFolder,
+		AllowedFolderPerms: []folderRulePerm{permReadOnly, permReadWrite},
+		InitialFolderPerm:  permReadWrite,
+	})
+	c = typeComposerRunes(c, state, "$HOME/.config/aide")
+	var res ruleComposerResult
+	c, res, _ = c.Update(tea.KeyPressMsg{Code: tea.KeyEnter}, state)
+	if res.Submitted || c.input.Error() == "" {
+		t.Fatalf("expected Allow $HOME/.config/aide to be blocked, got submitted=%v err=%q", res.Submitted, c.input.Error())
+	}
+}
+
+func TestSwitchProfileDeleteAndSetDefault_ClearUndo(t *testing.T) {
+	t.Parallel()
+
+	home, configDir, deps := setupRuleComposerTestConfig(t)
+	m := NewModel(Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: RouteProfileAccess,
+		Deps:         deps,
+	})
+
+	// Record an undoable rule mutation on Access, then delete "work" via Switch Profile (p -> j -> D -> y).
+	m.access.applyComposerResult("default", ruleComposerResult{
+		Submitted:  true,
+		Closed:     true,
+		Value:      "~/alpha",
+		Domain:     ruleDomainFolder,
+		FolderPerm: permReadOnly,
+	})
+	if m.state.undoDescription() == "" {
+		t.Fatal("expected undoDescription before Switch Profile delete")
+	}
+	m.openProfileSwitcher()
+	// Select "work" (sorted: "default", "work").
+	tm, _ := m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m = mustModalModel(t, tm)
+	tm, _ = m.Update(tea.KeyPressMsg{Code: 'D', Text: "D"})
+	m = mustModalModel(t, tm)
+	tm, _ = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	m = mustModalModel(t, tm)
+
+	if _, exists := m.state.draftConfig().Contexts["work"]; exists {
+		t.Fatal("expected work profile to be deleted")
+	}
+	if got := m.state.undoDescription(); got != "" {
+		t.Fatalf("profile delete left stale undoDescription = %q", got)
+	}
+	if m.access.infoMsg != "" || m.access.warnMsg != "" || m.access.errMsg != "" {
+		t.Fatalf("profile delete left stale canvas banners: info=%q warn=%q err=%q", m.access.infoMsg, m.access.warnMsg, m.access.errMsg)
+	}
+	// Pressing 'u' must be a no-op and must NOT resurrect deleted "work" profile.
+	tm, _ = m.Update(tea.KeyPressMsg{Code: 'u', Text: "u"})
+	m = mustModalModel(t, tm)
+	if _, exists := m.state.draftConfig().Contexts["work"]; exists {
+		t.Fatal("pressing u after profile delete resurrected deleted profile via stale undo")
+	}
+
+	// Re-create "staging" profile, record undo, then set "staging" as default in Switch Profile ('s').
+	if err := m.state.mutateStage(func(draft *config.Config) error {
+		draft.Contexts["staging"] = config.Context{Agent: "claude"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = m.syncAllViews()
+	m.access.applyComposerResult("default", ruleComposerResult{
+		Submitted:  true,
+		Closed:     true,
+		Value:      "~/beta",
+		Domain:     ruleDomainFolder,
+		FolderPerm: permReadOnly,
+	})
+	if m.state.undoDescription() == "" {
+		t.Fatal("expected undoDescription before setDefaultFromSwitcher")
+	}
+	m.openProfileSwitcher()
+	// Sorted contexts: "default", "staging" -> 'j' selects "staging", 's' sets default.
+	tm, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m = mustModalModel(t, tm)
+	tm, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	m = mustModalModel(t, tm)
+	tm, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = mustModalModel(t, tm)
+
+	if m.state.draftConfig().DefaultContext != "staging" {
+		t.Fatalf("DefaultContext = %q, want staging", m.state.draftConfig().DefaultContext)
+	}
+	if got := m.state.undoDescription(); got != "" {
+		t.Fatalf("setDefaultFromSwitcher left stale undoDescription = %q", got)
+	}
+	tm, _ = m.Update(tea.KeyPressMsg{Code: 'u', Text: "u"})
+	m = mustModalModel(t, tm)
+	if m.state.draftConfig().DefaultContext != "staging" {
+		t.Fatalf("pressing u after setDefaultFromSwitcher reverted DefaultContext to %q", m.state.draftConfig().DefaultContext)
+	}
+}
+
+func TestReviewDiscard_ClearsTransientUndoBanner(t *testing.T) {
+	t.Parallel()
+
+	home, configDir, deps := setupRuleComposerTestConfig(t)
+	m := NewModel(Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: RouteProfileAccess,
+		Deps:         deps,
+	})
+	m.focus = FocusCanvas
+	m.access.applyComposerResult("default", ruleComposerResult{
+		Submitted:     true,
+		Closed:        true,
+		Value:         "~/missing-staged-dir",
+		Domain:        ruleDomainFolder,
+		FolderPerm:    permReadOnly,
+		MissingOnDisk: true,
+	})
+	if !strings.Contains(m.access.warnMsg, "press u to undo") {
+		t.Fatalf("expected 'press u to undo' banner before discard, got warn=%q info=%q", m.access.warnMsg, m.access.infoMsg)
+	}
+
+	// Open Review & Save ('w'), trigger Discard ('X'), confirm ('y').
+	tm, _ := m.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+	m = mustModalModel(t, tm)
+	tm, _ = m.Update(tea.KeyPressMsg{Code: 'X', Text: "X"})
+	m = mustModalModel(t, tm)
+	tm, _ = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	m = mustModalModel(t, tm)
+
+	if m.isStageDirty() {
+		t.Fatal("expected clean stage after w -> X -> y discard")
+	}
+	if m.access.infoMsg != "" || m.access.warnMsg != "" || m.access.errMsg != "" {
+		t.Fatalf("expected transient banners cleared after discard, got info=%q warn=%q err=%q",
+			m.access.infoMsg, m.access.warnMsg, m.access.errMsg)
+	}
+	if strings.Contains(m.View().Content, "press u to undo") {
+		t.Fatalf("stale 'press u to undo' banner remained visible after discard:\n%s", m.View().Content)
+	}
+}
+
+func TestViewMethods_UseCachedChecksWithoutDiskIO(t *testing.T) {
+	t.Parallel()
+
+	home, configDir, deps := setupRuleComposerTestConfig(t)
+	m := NewModel(Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: RouteProfileOverview,
+		Deps:         deps,
+	})
+
+	// 1. Overview & sidebarBadge read cached issues without calling Stage.Validate/LookPath inside View().
+	m.overview.cachedIssues = []profileHealthIssue{{msg: "cached sentinel issue", fixRoute: RouteSystemHealth}}
+	m.overview.cachedProfile = "default"
+	m.overview.cachedKeyStates = map[string]providerKeyStatus{"corp": keyStateSaved}
+	if got := m.sidebarBadge(m.state.draftConfig(), RouteSystemHealth); got != "!1" {
+		t.Fatalf("sidebarBadge(RouteSystemHealth) = %q, want !1 from cache", got)
+	}
+	if ovrView := m.overview.View(100, 30, "default", nil); !strings.Contains(ovrView, "cached sentinel issue") {
+		t.Fatalf("overview.View did not read cachedIssues:\n%s", ovrView)
+	}
+	// SyncWithDoctor refreshes cache cleanly from live state + doctor report.
+	docRep := doctor.NewReport("test", nil, []doctor.Finding{{
+		ID:      "config.unknown-agent",
+		Profile: "default",
+		Message: "synced doctor finding",
+	}})
+	m.health.docLoaded = true
+	m.health.report = docRep
+	tm, _ := m.Update(doctorLoadedMsg{report: docRep})
+	m = mustModalModel(t, tm)
+	if ovrView := m.overview.View(100, 30, "default", &docRep); !strings.Contains(ovrView, "synced doctor finding") {
+		t.Fatalf("doctorLoadedMsg did not refresh cached overview issues:\n%s", ovrView)
+	}
+
+	// 2. providersModel.View reads cached keyStates map rather than secrets.KeyNames on disk.
+	if err := m.state.mutateProfile("default", func(c *config.Context) error {
+		c.Gateways = map[string]config.GatewayConfig{
+			"corp": {
+				URL:   "https://api.example.com/v1",
+				API:   "openai-chat",
+				Store: "default",
+				Key:   "CORP_API_KEY",
+			},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.providers.SyncFromState("default")
+	m.providers.keyStates["corp"] = keyStateSaved
+	if pv := m.providers.View(100, 30, "default"); !strings.Contains(pv, "Update Key") {
+		t.Fatalf("providersModel.View did not read cached keyStates:\n%s", pv)
+	}
+
+	// 3. accessModel.View reads cachedLandlockOverlaps rather than calling PolicyFromConfig per frame.
+	if runtime.GOOS == "linux" {
+		m.access.cachedLandlockOverlaps = []string{"~/cached-overlap"}
+		if av := m.access.View(100, 30, "default"); !strings.Contains(av, "~/cached-overlap") {
+			t.Fatalf("accessModel.View did not read cachedLandlockOverlaps:\n%s", av)
+		}
 	}
 }

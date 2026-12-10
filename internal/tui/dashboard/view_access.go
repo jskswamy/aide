@@ -907,10 +907,11 @@ type accessModel struct {
 	lastProfile    string
 	panel          policyPanel
 	scroll         scrollState
-	errMsg         string
-	warnMsg        string
-	infoMsg        string
-	zonePrefix     string
+	errMsg                 string
+	warnMsg                string
+	infoMsg                string
+	cachedLandlockOverlaps []string
+	zonePrefix             string
 	width          int
 	height         int
 }
@@ -984,11 +985,13 @@ func (m *accessModel) SyncFromState(activeProfile string) {
 	m.panel.setHideCursor(m.modeFocused || m.hideAllCursors)
 	cfg := m.state.draftConfig()
 	if cfg == nil || activeProfile == "" {
+		m.cachedLandlockOverlaps = nil
 		m.panel.sync(nil, nil, true, nil)
 		return
 	}
 	ctx, ok := cfg.Contexts[activeProfile]
 	if !ok {
+		m.cachedLandlockOverlaps = nil
 		m.panel.sync(cfg, nil, true, nil)
 		return
 	}
@@ -1010,6 +1013,11 @@ func (m *accessModel) SyncFromState(activeProfile string) {
 	modeLabel, resolvedPol := resolvedProfilePolicy(cfg, ctx)
 	m.modeSel.SetOptions(opts)
 	m.modeSel.SelectValue(modeLabel)
+	if runtime.GOOS == "linux" && modeLabel != "Disabled" {
+		m.cachedLandlockOverlaps = computeUnenforcedLandlockDenies(cfg, ctx, resolvedPol, m.state.homeDir, m.state.projectRoot)
+	} else {
+		m.cachedLandlockOverlaps = nil
+	}
 
 	ro := m.state.isReadOnly() || modeLabel == "Disabled"
 	onMutate := func(fn func(*config.SandboxPolicy) error) error {
@@ -1709,11 +1717,11 @@ func (m accessModel) topHeaderBlocks(activeProfile string, maxW, maxH int) (top 
 	top = append(top, renderStatusBannerBlocks(m.theme, m.errMsg, m.warnMsg, m.infoMsg, maxW)...)
 
 	if m.panel.tab == AccessFolders && runtime.GOOS == "linux" && mode != "Disabled" {
-		if overlaps := computeUnenforcedLandlockDenies(cfg, ctx, resolvedPol, m.state.homeDir, m.state.projectRoot); len(overlaps) > 0 {
+		if len(m.cachedLandlockOverlaps) > 0 {
 			b := tui.Banner{
 				Level:   tui.BannerWarn,
 				Prefix:  "!",
-				Message: fmt.Sprintf("Linux notice: blocked path(s) %s sit inside writable folder and are unenforced by Landlock", strings.Join(overlaps, ", ")),
+				Message: fmt.Sprintf("Linux notice: blocked path(s) %s sit inside writable folder and are unenforced by Landlock", strings.Join(m.cachedLandlockOverlaps, ", ")),
 			}.Render(m.theme, maxW)
 			top = append(top, bodyBlock{lines: strings.Split(b, "\n")})
 		}

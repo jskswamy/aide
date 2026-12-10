@@ -358,15 +358,6 @@ func TestDirInput_SuggestionSourceBlockedTabAndStatusBadge(t *testing.T) {
 		t.Fatalf("Value after Tab on non-blocked item = %q, want AWS_REGION", d.Value())
 	}
 
-	// Custom status badge function renders sanitized custom badge (stripping ESC/newlines).
-	d.SetStatusBadgeFunc(func(val string) string {
-		return "[env\x1b:\n" + val + "]"
-	})
-	v2 := stripANSI(d.View(100))
-	if !strings.Contains(v2, "[env:"+d.Value()+"]") {
-		t.Fatalf("unexpected custom status badge view:\n%s", v2)
-	}
-
 	// Enter submits literal glob pattern AWS_*.
 	d.SetValue("AWS_*")
 	_, sub, _ := d.Update(tea.KeyPressMsg{Code: tea.KeyEnter})

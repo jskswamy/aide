@@ -17,6 +17,7 @@ import (
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/yubikey"
 	"github.com/jskswamy/aide/internal/usage"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
@@ -763,4 +764,50 @@ func pressKeyClick(t *testing.T, cur tea.Model, x, y int) tea.Model {
 	cur = runModelCmd(t, next, cmd)
 	next, cmd = cur.Update(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft})
 	return runModelCmd(t, next, cmd)
+}
+
+func TestSPAHealthDoctorMouseRowSelection(t *testing.T) {
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	setupTwoProfileTestConfig(t, configDir, "", "", "")
+
+	deps := testStubDeps()
+	deps.LoadDoctor = func(_ context.Context, cwd, _, _ string) (doctor.Report, error) {
+		return doctor.NewReport("test", &doctor.Directory{CWD: cwd, Profile: "default", Agent: "claude"}, []doctor.Finding{
+			{
+				ID:       "credential.key-missing",
+				Profile:  "default",
+				Severity: doctor.SeverityError,
+				Subject:  "anthropic",
+				Message:  "Missing key for anthropic",
+			},
+			{
+				ID:       "capability.missing",
+				Profile:  "default",
+				Severity: doctor.SeverityWarning,
+				Subject:  "docker",
+				Message:  "Docker permission wide",
+			},
+		}), nil
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: dashboard.RouteSystemHealth,
+		Deps:         deps,
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
+
+	_ = cur.View().Content
+	dashboard.WaitZoneForTest(t, "hlth-item-1")
+	zHlt := zone.Get("hlth-item-1")
+	cur, _ = cur.Update(tea.MouseClickMsg{X: zHlt.StartX, Y: zHlt.StartY, Button: tea.MouseLeft})
+	if plainHlt := stripDashboardANSI(cur.View().Content); !viewHasCursorOnLine(plainHlt, "Docker permission wide") {
+		t.Fatalf("expected click on hlth-item-1 to select Docker permission wide:\n%s", plainHlt)
+	}
 }

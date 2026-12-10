@@ -12,6 +12,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -469,7 +470,7 @@ func resolveInheritedCapabilityGrants(cfg *config.Config, def config.CapabilityD
 		deny = append(deny, rc.Deny...)
 		envAllow = append(envAllow, rc.EnvAllow...)
 	}
-	return dedupKeepOrder(readable), dedupKeepOrder(writable), dedupKeepOrder(deny), dedupKeepOrder(envAllow)
+	return sliceutil.Dedup(readable), sliceutil.Dedup(writable), sliceutil.Dedup(deny), sliceutil.Dedup(envAllow)
 }
 
 func (e *toolEditorModel) syncAdvancedSheet(cfg *config.Config, def config.CapabilityDef, hasUserDef bool) {
@@ -684,7 +685,7 @@ func (e *toolEditorModel) updateCombines(raw string) error {
 	if e.state.isReadOnly() {
 		return fmt.Errorf("%s", e.state.stage.ReadOnlyReason())
 	}
-	combs := dedupKeepOrder(splitCSV(raw))
+	combs := splitCSV(raw)
 	cfg := e.state.draftConfig()
 	if cfg == nil {
 		return nil
@@ -966,7 +967,7 @@ func renameCapabilityReferences(draft *config.Config, oldName, newName string) {
 		}
 		if changed {
 			slices.Sort(ctx.Capabilities)
-			ctx.Capabilities = dedupKeepOrder(ctx.Capabilities)
+			ctx.Capabilities = sliceutil.Dedup(ctx.Capabilities)
 			draft.Contexts[pname] = ctx
 		}
 	}
@@ -1146,7 +1147,7 @@ func (e *toolEditorModel) applyEnvComposerSubmit(res ruleComposerResult) {
 				if !replaced && !slices.Contains(next, val) {
 					next = append(next, val)
 				}
-				cur.EnvAllow = dedupKeepOrder(next)
+				cur.EnvAllow = sliceutil.Dedup(next)
 			} else if !slices.Contains(cur.EnvAllow, val) {
 				cur.EnvAllow = append(slices.Clone(cur.EnvAllow), val)
 			}
@@ -1873,19 +1874,23 @@ func (e toolEditorModel) updateMouse(mm tea.MouseMsg) (toolEditorModel, bool, st
 
 func (e toolEditorModel) updateAdvSheet(msg tea.Msg) (toolEditorModel, bool, string, tea.Cmd) {
 	prevRev := e.state.stageRevision()
+	prevTool := e.toolName
+	hadUserDef := false
+	if cfg := e.state.draftConfig(); cfg != nil && prevTool != "" {
+		_, hadUserDef = cfg.Capabilities[prevTool]
+	}
 	var cmd tea.Cmd
 	e.advSheet, cmd = e.advSheet.Update(msg)
 	if e.advSheet.ErrMsg() == "" && e.state.stageRevision() != prevRev {
 		cfg := e.state.draftConfig()
-		if !e.isBuiltin && e.origName != "" {
+		if !e.isBuiltin && e.origName != "" && (hadUserDef || !e.active) {
 			exists := false
 			if cfg != nil {
-				_, exists = cfg.Capabilities[e.toolName]
+				_, exists = cfg.Capabilities[prevTool]
 			}
-			if !exists {
-				deleted := e.toolName
+			if !exists || !e.active {
 				e.closeEditor()
-				return e, true, deleted, cmd
+				return e, true, prevTool, cmd
 			}
 		}
 		if desc := e.state.undoDescription(); desc != "" {
@@ -2217,17 +2222,7 @@ func (e toolEditorModel) listFrameParts(width, height int) (maxW, maxH int, top,
 		for _, tb := range top {
 			topLineCount += len(tb.lines)
 		}
-		baseComposer := e.composer.RenderBlocks(e.theme, maxW, 0)
-		baseCompLines := 0
-		for _, cb := range baseComposer {
-			baseCompLines += len(cb.lines)
-		}
-		// Keep at least 3-4 list rows visible below the composer whenever possible.
-		remForSuggest := maxH - topLineCount - footerH - baseCompLines - 1 - 4
-		maxSuggest := min(5, max(remForSuggest, 0))
-		if maxH < 26 {
-			maxSuggest = min(3, max(remForSuggest, 0))
-		}
+		maxSuggest := composerMaxSuggestRows(e.composer, e.theme, maxW, maxH, topLineCount, footerH, 5)
 		top = append(top, e.composer.RenderBlocks(e.theme, maxW, maxSuggest)...)
 	}
 

@@ -1226,6 +1226,7 @@ func (s *configStage) Validate(deps StageValidateDeps) []ValidationError {
 		ProjectRoot: deps.ProjectRoot,
 	}
 	errs = append(errs, validateControlPlanePaths(s.draftCfg, pathVars)...)
+	errs = append(errs, validateFolderDollarHomePaths(s.draftCfg)...)
 
 	// 4. Merged non-retired capability registry, custom cap refs & cycle detection.
 	errs = append(errs, validateCapabilities(s.draftCfg, deps.BuiltinCaps, pathVars)...)
@@ -1286,6 +1287,56 @@ func validateControlPlanePaths(cfg *config.Config, vars session.PathVars) []Vali
 		checkList(entity, "sandbox.writable_extra", sp.WritableExtra, true)
 	}
 
+	return errs
+}
+
+func hasUnexpandedDollarHome(p string) bool {
+	return normalizeDollarHomePrefix(p) != strings.TrimSpace(p)
+}
+
+func validateFolderDollarHomePaths(cfg *config.Config) []ValidationError {
+	var errs []ValidationError
+	checkList := func(entity, field string, paths []string) {
+		for _, p := range paths {
+			if hasUnexpandedDollarHome(p) {
+				errs = append(errs, ValidationError{
+					Entity:  entity,
+					Field:   field,
+					Message: fmt.Sprintf("path %q uses unexpanded $HOME — use ~/... instead", p),
+				})
+			}
+		}
+	}
+	checkSandbox := func(entity, prefix string, sp *config.SandboxPolicy) {
+		if sp == nil {
+			return
+		}
+		checkList(entity, prefix+"readable", sp.Readable)
+		checkList(entity, prefix+"readable_extra", sp.ReadableExtra)
+		checkList(entity, prefix+"writable", sp.Writable)
+		checkList(entity, prefix+"writable_extra", sp.WritableExtra)
+		checkList(entity, prefix+"denied", sp.Denied)
+		checkList(entity, prefix+"denied_extra", sp.DeniedExtra)
+	}
+
+	checkList("never_allow", "never_allow", cfg.NeverAllow)
+	for _, name := range slices.Sorted(maps.Keys(cfg.Sandboxes)) {
+		sp := cfg.Sandboxes[name]
+		checkSandbox("sandboxes."+name, "", &sp)
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Contexts)) {
+		ctx := cfg.Contexts[name]
+		if ctx.Sandbox != nil && ctx.Sandbox.Inline != nil {
+			checkSandbox("profiles."+name, "sandbox.", ctx.Sandbox.Inline)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Capabilities)) {
+		def := cfg.Capabilities[name]
+		entity := "capabilities." + name
+		checkList(entity, "readable", def.Readable)
+		checkList(entity, "writable", def.Writable)
+		checkList(entity, "deny", def.Deny)
+	}
 	return errs
 }
 

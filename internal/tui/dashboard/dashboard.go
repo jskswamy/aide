@@ -530,6 +530,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case provisionLoadedMsg, provisionAppliedMsg, doctorLoadedMsg, doctorFixDoneMsg:
 		var cmd tea.Cmd
 		m.health, cmd = m.health.Update(msg, m.activeProfile)
+		switch msg.(type) {
+		case doctorLoadedMsg, doctorFixDoneMsg, provisionAppliedMsg:
+			m.overview.SyncWithDoctor(m.activeProfile, m.doctorReportPtr())
+			m.providers.SyncFromState(m.activeProfile)
+		}
 		return m, cmd
 
 	case yubikey.PromptMsg, yubikey.EventMsg, yubikey.DoneMsg:
@@ -891,7 +896,7 @@ func (m *Model) activateRoute(r Route, focusCanvas bool) tea.Cmd {
 	}
 	switch r {
 	case RouteProfileOverview:
-		m.overview.SyncFromState(m.activeProfile)
+		m.overview.SyncWithDoctor(m.activeProfile, m.doctorReportPtr())
 	case RouteProfileGeneral:
 		m.general.SyncFromState(m.activeProfile)
 	case RouteProfileTools:
@@ -963,7 +968,7 @@ func (m *Model) ensureValidActiveProfile(preferred string) {
 
 func (m *Model) syncAllViews() tea.Cmd {
 	m.ensureValidActiveProfile("")
-	m.overview.SyncFromState(m.activeProfile)
+	m.overview.SyncWithDoctor(m.activeProfile, m.doctorReportPtr())
 	m.general.SyncFromState(m.activeProfile)
 	m.tools.SyncFromState(m.activeProfile)
 	m.providers.SyncFromState(m.activeProfile)
@@ -1113,6 +1118,7 @@ func (m Model) handleReviewAction(act reviewAction, prevCmd tea.Cmd) (tea.Model,
 			m.state.clearUndo()
 		}
 		m.review.Close()
+		m.clearTransientBanners()
 		m.ensureValidActiveProfile("")
 		syncCmd := m.syncAllViews()
 		switch after {
@@ -1136,6 +1142,7 @@ func (m Model) handleReviewAction(act reviewAction, prevCmd tea.Cmd) (tea.Model,
 			m.state.clearUndo()
 		}
 		m.review.Close()
+		m.clearTransientBanners()
 		m.ensureValidActiveProfile("")
 		syncCmd := m.syncAllViews()
 		var cmd tea.Cmd
@@ -1351,13 +1358,18 @@ func (m *Model) handleCanvasEsc() bool {
 	}
 }
 
-func (m Model) updateActiveCanvas(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var cmd tea.Cmd
-	var docPtr *doctor.Report
+func (m Model) doctorReportPtr() *doctor.Report {
 	if m.health.docLoaded {
 		rep := m.health.report
-		docPtr = &rep
+		return &rep
 	}
+	return nil
+}
+
+func (m Model) updateActiveCanvas(msg tea.Msg) (tea.Model, tea.Cmd) {
+	prevRev := m.state.stageRevision()
+	var cmd tea.Cmd
+	docPtr := m.doctorReportPtr()
 	switch m.route {
 	case RouteProfileOverview:
 		m.overview, cmd = m.overview.Update(msg, m.activeProfile, docPtr)
@@ -1377,6 +1389,9 @@ func (m Model) updateActiveCanvas(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.health, cmd = m.health.Update(msg, m.activeProfile)
 	case RouteSystemUsage:
 		m.usage, cmd = m.usage.Update(msg, m.activeProfile)
+	}
+	if m.state.stageRevision() != prevRev {
+		m.overview.SyncWithDoctor(m.activeProfile, docPtr)
 	}
 	if req := m.state.takeModalRequest(); req != nil {
 		m.handleModalOpenMsg(req)
@@ -1772,13 +1787,8 @@ func (m Model) sidebarBadge(cfg *config.Config, r Route) string {
 			return fmt.Sprintf("%d", len(cfg.Sandboxes))
 		}
 	case RouteSystemHealth:
-		var repPtr *doctor.Report
-		if m.health.docLoaded {
-			rep := m.health.report
-			repPtr = &rep
-		}
-		if issues := computeProfileHealth(m.state, m.activeProfile, repPtr); len(issues) > 0 {
-			return fmt.Sprintf("!%d", len(issues))
+		if m.overview.cachedProfile == m.activeProfile && len(m.overview.cachedIssues) > 0 {
+			return fmt.Sprintf("!%d", len(m.overview.cachedIssues))
 		}
 		return "✓"
 	case RouteProfileOverview, RouteSystemUsage:
@@ -1787,11 +1797,7 @@ func (m Model) sidebarBadge(cfg *config.Config, r Route) string {
 }
 
 func (m Model) renderActiveCanvas(contentW, contentH int) string {
-	var docPtr *doctor.Report
-	if m.health.docLoaded {
-		rep := m.health.report
-		docPtr = &rep
-	}
+	docPtr := m.doctorReportPtr()
 	if m.focus != FocusCanvas {
 		m.overview.hideCursor = true
 		m.general.sheet.HideCursor = true

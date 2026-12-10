@@ -253,40 +253,6 @@ func (p PathSegmentSource) Suggest(query string) []tui.SuggestionItem {
 	return items
 }
 
-// StatusBadge returns a compact status badge for rawVal suitable for
-// DirInput.SetStatusBadgeFunc.
-func (p PathSegmentSource) StatusBadge(rawVal string) string {
-	trimmed := strings.TrimSpace(rawVal)
-	if trimmed == "" {
-		return ""
-	}
-	item := p.classifyPath(trimmed)
-	if item.Blocked {
-		if item.Badge == "aide-control" {
-			return "[aide-control: blocked]"
-		}
-		return "[" + item.Badge + "]"
-	}
-	if item.Badge != "" {
-		return "[" + item.Badge + "]"
-	}
-
-	home, cwd, _ := p.pathContext()
-	target := trimmed
-	if base, ok := seatbelt.SplitSubtreePath(target); ok {
-		target = base
-	}
-	expanded := homepath.Expand(target, home)
-	if expanded != "" && !filepath.IsAbs(expanded) {
-		expanded = filepath.Join(cwd, expanded)
-	}
-	info, err := os.Stat(expanded)
-	if err == nil && (p.IncludeFiles || info.IsDir()) {
-		return "[✓ exists]"
-	}
-	return "[new path]"
-}
-
 func (p PathSegmentSource) pathContext() (home, cwd string, vars session.PathVars) {
 	home = p.HomeDir
 	if home == "" {

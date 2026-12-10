@@ -35,16 +35,20 @@ type overviewRow struct {
 }
 
 type overviewModel struct {
-	state       *dashboardState
-	theme       tui.Theme
-	cursor      int
-	hideCursor  bool
-	scroll      scrollState
-	lastProfile string
-	launchText  string
-	zonePrefix  string
-	width       int
-	height      int
+	state           *dashboardState
+	theme           tui.Theme
+	cursor          int
+	hideCursor      bool
+	scroll          scrollState
+	lastProfile     string
+	launchText      string
+	zonePrefix      string
+	width           int
+	height          int
+	lastDocRep      *doctor.Report
+	cachedProfile   string
+	cachedIssues    []profileHealthIssue
+	cachedKeyStates map[string]providerKeyStatus
 }
 
 func newOverviewModel(state *dashboardState, theme tui.Theme) overviewModel {
@@ -63,17 +67,41 @@ func (m *overviewModel) SetSize(w, h int) {
 }
 
 func (m *overviewModel) SyncFromState(activeProfile string) {
+	m.SyncWithDoctor(activeProfile, m.lastDocRep)
+}
+
+func (m *overviewModel) SyncWithDoctor(activeProfile string, docRep *doctor.Report) {
 	if m.lastProfile != "" && activeProfile != m.lastProfile {
 		m.launchText = ""
 		m.scroll.reset()
 	}
 	m.lastProfile = activeProfile
+	m.lastDocRep = docRep
 	if m.cursor < 0 {
 		m.cursor = 0
 	}
 	if m.cursor > 5 {
 		m.cursor = 5
 	}
+	m.cachedProfile = activeProfile
+	m.cachedIssues = computeProfileHealth(m.state, activeProfile, docRep)
+	m.cachedKeyStates = computeProfileKeyStates(m.state, activeProfile)
+}
+
+func computeProfileKeyStates(state *dashboardState, profName string) map[string]providerKeyStatus {
+	cfg := state.draftConfig()
+	if cfg == nil || profName == "" {
+		return nil
+	}
+	ctx, ok := cfg.Contexts[profName]
+	if !ok || len(ctx.Gateways) == 0 {
+		return nil
+	}
+	out := make(map[string]providerKeyStatus, len(ctx.Gateways))
+	for name, gw := range ctx.Gateways {
+		out[name] = providerKeyState(state, gw)
+	}
+	return out
 }
 
 func computeProfileHealth(state *dashboardState, profName string, docRep *doctor.Report) []profileHealthIssue {
@@ -246,7 +274,7 @@ func routeForValidationError(ve ValidationError) Route {
 	}
 }
 
-func (m overviewModel) buildRows(activeProfile string, docRep *doctor.Report) ([]overviewRow, []profileHealthIssue) {
+func (m overviewModel) buildRows(activeProfile string) ([]overviewRow, []profileHealthIssue) {
 	cfg := m.state.draftConfig()
 	if cfg == nil {
 		return nil, nil
@@ -255,7 +283,10 @@ func (m overviewModel) buildRows(activeProfile string, docRep *doctor.Report) ([
 	if !ok {
 		return nil, nil
 	}
-	issues := computeProfileHealth(m.state, activeProfile, docRep)
+	var issues []profileHealthIssue
+	if m.cachedProfile == activeProfile {
+		issues = m.cachedIssues
+	}
 
 	healthVal := "Everything looks good"
 	healthStyle := m.theme.StatusOK
@@ -291,8 +322,8 @@ func (m overviewModel) buildRows(activeProfile string, docRep *doctor.Report) ([
 	provVal := "Direct (native login)"
 	harnessName := cfg.HarnessOf(ctx.Agent)
 	if activeGW := ctx.GatewayChoice[harnessName]; activeGW != "" {
-		if gw, exists := ctx.Gateways[activeGW]; exists {
-			provVal = fmt.Sprintf("%s (%s)", activeGW, providerKeyStateLabel(providerKeyState(m.state, gw)))
+		if _, exists := ctx.Gateways[activeGW]; exists {
+			provVal = fmt.Sprintf("%s (%s)", activeGW, providerKeyStateLabel(m.cachedKeyStates[activeGW]))
 		}
 	} else if len(ctx.Gateways) > 0 {
 		provVal = fmt.Sprintf("%d configured (none selected active)", len(ctx.Gateways))
@@ -424,13 +455,16 @@ func (m *overviewModel) runTestLaunch(activeProfile string, issues []profileHeal
 }
 
 func (m overviewModel) Update(msg tea.Msg, activeProfile string, docRep *doctor.Report) (overviewModel, tea.Cmd) {
-	rows, issues := m.buildRows(activeProfile, docRep)
+	if m.cachedProfile != activeProfile || (docRep != nil && m.lastDocRep != docRep) {
+		m.SyncWithDoctor(activeProfile, docRep)
+	}
+	rows, issues := m.buildRows(activeProfile)
 	if m.cursor >= len(rows) && len(rows) > 0 {
 		m.cursor = len(rows) - 1
 	}
 
 	if mw, ok := msg.(tea.MouseWheelMsg); ok {
-		_, scrollBlocks, visH := m.layoutParts(activeProfile, docRep, m.width, m.height)
+		_, scrollBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
 		total, _, _, _ := measureBlocks(scrollBlocks)
 		switch mw.Button {
 		case tea.MouseWheelUp:
@@ -489,21 +523,21 @@ func (m overviewModel) Update(msg tea.Msg, activeProfile string, docRep *doctor.
 	case "j", "down":
 		if len(rows) > 0 {
 			m.cursor = (m.cursor + 1) % len(rows)
-			_, scrollBlocks, visH := m.layoutParts(activeProfile, docRep, m.width, m.height)
+			_, scrollBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
 			m.scroll.syncCursor(scrollBlocks, visH)
 		}
 	case "k", "up":
 		if len(rows) > 0 {
 			m.cursor = (m.cursor - 1 + len(rows)) % len(rows)
-			_, scrollBlocks, visH := m.layoutParts(activeProfile, docRep, m.width, m.height)
+			_, scrollBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
 			m.scroll.syncCursor(scrollBlocks, visH)
 		}
 	case "pgup", "ctrl+u":
-		_, scrollBlocks, visH := m.layoutParts(activeProfile, docRep, m.width, m.height)
+		_, scrollBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
 		total, _, _, _ := measureBlocks(scrollBlocks)
 		m.scroll.scrollBy(-max(visH/2, 2), total, visH)
 	case "pgdown", "ctrl+d":
-		_, scrollBlocks, visH := m.layoutParts(activeProfile, docRep, m.width, m.height)
+		_, scrollBlocks, visH := m.layoutParts(activeProfile, m.width, m.height)
 		total, _, _, _ := measureBlocks(scrollBlocks)
 		m.scroll.scrollBy(max(visH/2, 2), total, visH)
 	case "enter":
@@ -699,10 +733,10 @@ func (m overviewModel) quickActionButtons() []struct {
 	}
 }
 
-func (m overviewModel) layoutParts(activeProfile string, docRep *doctor.Report, width, height int) (top []bodyBlock, scroll []bodyBlock, visH int) {
+func (m overviewModel) layoutParts(activeProfile string, width, height int) (top []bodyBlock, scroll []bodyBlock, visH int) {
 	maxW := max(width, 16)
 	maxH := max(height, 4)
-	rows, issues := m.buildRows(activeProfile, docRep)
+	rows, issues := m.buildRows(activeProfile)
 	top = m.topHeaderBlocks(maxW, maxH, activeProfile, issues)
 	footerH := len(renderKeyHintsWrapped(m.theme, overviewHints, maxW))
 
@@ -756,14 +790,14 @@ func (m overviewModel) layoutParts(activeProfile string, docRep *doctor.Report, 
 	return top, scroll, availH
 }
 
-func (m overviewModel) View(width, height int, activeProfile string, docRep *doctor.Report) string {
+func (m overviewModel) View(width, height int, activeProfile string, _ *doctor.Report) string {
 	maxW := max(width, 16)
 	maxH := max(height, 4)
 	cfg := m.state.draftConfig()
 	if cfg == nil {
 		return m.theme.Muted.Render("(configuration not loaded)")
 	}
-	top, scroll, _ := m.layoutParts(activeProfile, docRep, maxW, maxH)
+	top, scroll, _ := m.layoutParts(activeProfile, maxW, maxH)
 	return renderScrollableFrame(top, scroll, overviewHints, m.scroll, maxW, maxH, m.theme)
 }
 

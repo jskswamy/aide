@@ -74,3 +74,8 @@ func RenderActiveCanvasPreScanForTest(m Model) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// FolderStatusBadgeForTest exposes folderStatusBadgeForSource for external dashboard_test cases.
+func FolderStatusBadgeForTest(src PathSegmentSource, raw, homeDir, cwd string) string {
+	return folderStatusBadgeForSource(src, raw, homeDir, cwd)
+}

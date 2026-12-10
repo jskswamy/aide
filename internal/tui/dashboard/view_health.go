@@ -705,7 +705,7 @@ func (m healthModel) Update(msg tea.Msg, activeProfile string) (healthModel, tea
 				return m, nil
 			}
 			if m.tab == HealthTabDoctor {
-				if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.findingList.FilteredItems()), mm); hit {
+				if idx, hit := clickedListBlockIndex(m.zonePrefix, len(m.findingList.FilteredItems()), mm); hit {
 					m.findingList.SetCursor(idx)
 					m.syncDocScroll()
 					return m, nil

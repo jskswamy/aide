@@ -13,6 +13,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/pkg/seatbelt"
@@ -36,8 +37,7 @@ func pathExistenceBadge(rawPath, homeDir, cwd string) (label string, missing boo
 		home, _ = os.UserHomeDir()
 	}
 
-	expanded := expandHomeVar(trimmed, home)
-	expanded = homepath.Expand(expanded, home)
+	expanded := homepath.Expand(normalizeDollarHomePrefix(trimmed), home)
 	if expanded != "" && !filepath.IsAbs(expanded) && cwd != "" {
 		expanded = filepath.Join(cwd, expanded)
 	}
@@ -76,19 +76,20 @@ func pathExistenceBadge(rawPath, homeDir, cwd string) (label string, missing boo
 	return "✓ file", false
 }
 
-func expandHomeVar(path, home string) string {
-	if home == "" {
-		return path
-	}
+// normalizeDollarHomePrefix converts a leading $HOME or ${HOME} variable prefix
+// into canonical tilde syntax (~ or ~/...) so submitted folder rules match
+// downstream homepath.Expand, never_allow, and aide-control checks.
+func normalizeDollarHomePrefix(raw string) string {
+	trimmed := strings.TrimSpace(raw)
 	switch {
-	case path == "$HOME" || path == "${HOME}":
-		return home
-	case strings.HasPrefix(path, "$HOME/"):
-		return home + "/" + strings.TrimPrefix(path, "$HOME/")
-	case strings.HasPrefix(path, "${HOME}/"):
-		return home + "/" + strings.TrimPrefix(path, "${HOME}/")
+	case trimmed == "$HOME" || trimmed == "${HOME}":
+		return "~"
+	case strings.HasPrefix(trimmed, "$HOME/"):
+		return "~/" + strings.TrimPrefix(trimmed, "$HOME/")
+	case strings.HasPrefix(trimmed, "${HOME}/"):
+		return "~/" + strings.TrimPrefix(trimmed, "${HOME}/")
 	default:
-		return path
+		return trimmed
 	}
 }
 
@@ -243,7 +244,6 @@ func (c *inlineRuleComposer) Close() {
 	c.cachedStatusBadge = ""
 	c.input.Blur()
 	c.input.Validate = nil
-	c.input.SetStatusBadgeFunc(nil)
 }
 
 func (c inlineRuleComposer) Active() bool {
@@ -309,7 +309,8 @@ func (c inlineRuleComposer) Update(msg tea.Msg, state *dashboardState) (inlineRu
 		res.Submitted = true
 		res.Value = sub.Value
 		if c.spec.Domain == ruleDomainFolder {
-			_, res.MissingOnDisk = pathExistenceBadge(sub.Value, c.homeDir, c.cwd)
+			res.Value = normalizeDollarHomePrefix(sub.Value)
+			_, res.MissingOnDisk = pathExistenceBadge(res.Value, c.homeDir, c.cwd)
 		}
 		if c.spec.IsEdit {
 			c.Close()
@@ -523,7 +524,6 @@ func (c *inlineRuleComposer) applySourceAndValidator(state *dashboardState) {
 		}
 		c.input.IncludeFiles = false
 		c.input.SetSuggestionSource(src)
-		c.input.SetStatusBadgeFunc(nil)
 		c.input.Validate = func(raw string) error {
 			return validateComposerEnvRule(raw, pol, neverAllowEnv, scrubEnv)
 		}
@@ -544,9 +544,6 @@ func (c *inlineRuleComposer) applySourceAndValidator(state *dashboardState) {
 	c.folderSrc = src
 	c.input.IncludeFiles = true
 	c.input.SetSuggestionSource(src)
-	// inlineRuleComposer renders its own memoized status badge in renderStatusHintBlock;
-	// keep DirInput's badge hook nil so RenderBlocks never triggers os.Stat during View().
-	c.input.SetStatusBadgeFunc(nil)
 	homeDir := c.homeDir
 	cwd := c.cwd
 	vars := session.PathVars{
@@ -586,16 +583,16 @@ func validateComposerFolderRule(src PathSegmentSource, raw string, pol RulePolar
 	if trimmed == "" {
 		return fmt.Errorf("folder or file path cannot be empty")
 	}
-	if hasUnsupportedMidGlob(trimmed) {
+	if sandbox.HasMidPathDoubleStar(trimmed) {
 		return fmt.Errorf("unsupported mid-path '**'; use trailing '/**' for subtrees")
 	}
-	expandedCheck := expandHomeVar(trimmed, homeDir)
-	item := src.classifyPath(expandedCheck)
+	normalized := normalizeDollarHomePrefix(trimmed)
+	item := src.classifyPath(normalized)
 	if pol == PolarityAllow && item.Blocked {
 		return fmt.Errorf("%s", item.BlockReason)
 	}
 	if pol == PolarityBlock {
-		checkTarget := expandedCheck
+		checkTarget := normalized
 		if base, ok := seatbelt.SplitSubtreePath(checkTarget); ok {
 			checkTarget = base
 		}
@@ -618,7 +615,7 @@ func folderStatusBadgeForSource(src PathSegmentSource, raw, homeDir, cwd string)
 	if trimmed == "" {
 		return ""
 	}
-	item := src.classifyPath(expandHomeVar(trimmed, homeDir))
+	item := src.classifyPath(normalizeDollarHomePrefix(trimmed))
 	if item.Blocked {
 		if item.Badge == "aide-control" {
 			return "[aide-control: blocked]"
@@ -860,24 +857,6 @@ func (c inlineRuleComposer) renderSuggestionLine(theme tui.Theme, item tui.Sugge
 		styledBadge = tui.BadgeStyle(theme, badgeStr, false).Render(badgeStr)
 	}
 	return left + "  " + styledBadge
-}
-
-func hasUnsupportedMidGlob(raw string) bool {
-	s := strings.TrimSpace(raw)
-	if base, ok := seatbelt.SplitSubtreePath(s); ok {
-		return strings.Contains(base, "**")
-	}
-	return strings.Contains(s, "**")
-}
-
-func dedupKeepOrder(in []string) []string {
-	var out []string
-	for _, s := range in {
-		if !slices.Contains(out, s) {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 func composerMaxSuggestRows(composer inlineRuleComposer, theme tui.Theme, maxW, maxH, topLineCount, footerH, minBodyRows int) int {

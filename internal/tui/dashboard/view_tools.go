@@ -490,7 +490,7 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 					m.deleteSelectedCustom(activeProfile)
 					return m, nil
 				}
-				if idx, hit := clickedListBlockIndex(m.zonePrefix+"item-", len(m.list.FilteredItems()), mm); hit {
+				if idx, hit := clickedListBlockIndex(m.zonePrefix, len(m.list.FilteredItems()), mm); hit {
 					if idx == m.list.Cursor() {
 						m.toggleSelected(activeProfile)
 					} else {

@@ -361,22 +361,24 @@ func TestPathSegmentSource_ControlPlaneNeverAllowSymlinksAndPolarity(t *testing.
 		t.Fatalf("PathSegmentSource returned %d entries, expected <= 256", len(got))
 	}
 
-	// 7. StatusBadge + DirInput integration (Tab refuses blocked path, accepts allowed path, Enter submits literal /**).
+	// 7. folderStatusBadgeForSource + DirInput integration (Tab refuses blocked path).
 	noColor := true
 	di := tui.NewDirInput(tui.NewTheme(tui.ThemeOptions{NoColor: &noColor}), home, projRoot)
 	di.SetWidth(100)
 	di.SetSuggestionSource(allowRW)
-	di.SetStatusBadgeFunc(allowRW.StatusBadge)
 	di.Focus("Allow RW: ", "~/dir")
 
-	if b := allowRW.StatusBadge("~/.config/aide/secrets/"); !strings.Contains(b, "aide-control") {
-		t.Fatalf("StatusBadge(secrets/) = %q, want aide-control", b)
+	if b := dashboard.FolderStatusBadgeForTest(allowRW, "~/.config/aide/secrets/", home, projRoot); !strings.Contains(b, "aide-control") {
+		t.Fatalf("FolderStatusBadgeForTest(secrets/) = %q, want aide-control", b)
 	}
-	if b := blockSrc.StatusBadge("~/.config/aide/"); b != "[already blocked (write-only)]" {
-		t.Fatalf("Block StatusBadge(~/.config/aide/) = %q, want '[already blocked (write-only)]'", b)
+	if b := dashboard.FolderStatusBadgeForTest(blockSrc, "~/.config/aide/", home, projRoot); b != "[already blocked (write-only)]" {
+		t.Fatalf("Block FolderStatusBadgeForTest(~/.config/aide/) = %q, want '[already blocked (write-only)]'", b)
 	}
-	if b := allowRW.StatusBadge("~/work/**"); b != "[✓ exists]" {
-		t.Fatalf("StatusBadge(~/work/**) = %q, want '[✓ exists]'", b)
+	if b := dashboard.FolderStatusBadgeForTest(allowRW, "~/work/**", home, projRoot); b != "[✓ base exists]" {
+		t.Fatalf("FolderStatusBadgeForTest(~/work/**) = %q, want '[✓ base exists]'", b)
+	}
+	if b := dashboard.FolderStatusBadgeForTest(allowRW, "~/work/", home, projRoot); b != "[✓ exists]" {
+		t.Fatalf("FolderStatusBadgeForTest(~/work/) = %q, want '[✓ exists]'", b)
 	}
 
 	for _, r := range "~/alias-secrets" {

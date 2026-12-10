@@ -622,3 +622,469 @@ func TestReloadAll_ClearsWarnMsgAcrossViews(t *testing.T) {
 		t.Fatalf("stale warn banner remained visible after reloadAll:\n%s", m.View().Content)
 	}
 }
+
+func TestToolEditorUndo_PreservedOnReadOnlyAndFailedMutation(t *testing.T) {
+	t.Parallel()
+
+	home, configDir, deps := setupRuleComposerTestConfig(t)
+	sandboxYAML := strings.Join([]string{
+		"capabilities:",
+		"  corp-tool:",
+		"    description: Corp tool",
+		"    readable:",
+		"      - ~/old-dir",
+		"    env_allow:",
+		"      - OLD_VAR",
+		"  ssh:",
+		"    description: Custom ssh desc",
+		"    ports: [2222]",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(configDir, "sandbox.yaml"), []byte(sandboxYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Read-only mode refuses toolEditorModel mutations without populating undoDescription.
+	roModel := NewModel(Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: RouteProfileTools,
+		Deps:         deps,
+	})
+	roCfg := roModel.state.draftConfig().Clone()
+	roCfg.LegacyMonolithic = true
+	roModel.state.stage = newConfigStage(roCfg, configDir)
+	roModel.state.syncCfgFromStage()
+	_ = roModel.syncAllViews()
+	roModel.tools.editor.OpenEdit("corp-tool", false, "default")
+	if err := roModel.tools.editor.setEnabledOnProfile(true); err == nil {
+		t.Fatal("expected read-only error from setEnabledOnProfile")
+	}
+	roModel.tools.editor.cycleSelectedFolderPerm()
+	roModel.tools.editor.deleteSelectedRow()
+	if got := roModel.state.undoDescription(); got != "" {
+		t.Fatalf("read-only toolEditorModel populated undoDescription = %q, want empty", got)
+	}
+
+	// 2. Rename corp-tool -> corp-sdk so both undoDescription and undoPrevName are populated.
+	m := NewModel(Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: RouteProfileTools,
+		Deps:         deps,
+	})
+	m.tools.editor.OpenEdit("corp-tool", false, "default")
+	m.tools.editor.applyMetaSubmit("corp-sdk", "Renamed corp tool")
+	wantUndo := "Updated metadata for corp-tool"
+	if got := m.state.undoDescription(); got != wantUndo {
+		t.Fatalf("undoDescription() = %q, want %q", got, wantUndo)
+	}
+	if m.tools.editor.undoPrevName != "corp-tool" {
+		t.Fatalf("undoPrevName = %q, want %q", m.tools.editor.undoPrevName, "corp-tool")
+	}
+
+	// 3. Simulate save lock so mutateStage/mutateProfile fail across all mutation handlers.
+	m.state.activeCommit = &commitSession{}
+	checkPreserved := func(op string) {
+		t.Helper()
+		if m.state.undoDescription() != wantUndo {
+			t.Fatalf("%s overwrote undoDescription: got %q, want %q", op, m.state.undoDescription(), wantUndo)
+		}
+		if m.tools.editor.undoPrevName != "corp-tool" {
+			t.Fatalf("%s overwrote undoPrevName: got %q, want %q", op, m.tools.editor.undoPrevName, "corp-tool")
+		}
+	}
+
+	if err := m.tools.editor.setEnabledOnProfile(true); err == nil {
+		t.Fatal("expected setEnabledOnProfile failure under activeCommit")
+	}
+	checkPreserved("setEnabledOnProfile")
+
+	if err := m.tools.editor.updateExtends("aws"); err == nil {
+		t.Fatal("expected updateExtends failure under activeCommit")
+	}
+	checkPreserved("updateExtends")
+
+	if err := m.tools.editor.updateCombines("docker"); err == nil {
+		t.Fatal("expected updateCombines failure under activeCommit")
+	}
+	checkPreserved("updateCombines")
+
+	if err := m.tools.editor.updatePorts("22, 2222"); err == nil {
+		t.Fatal("expected updatePorts failure under activeCommit")
+	}
+	checkPreserved("updatePorts")
+
+	m.tools.editor.applyMetaSubmit("corp-sdk-2", "Desc 2")
+	if m.tools.editor.errMsg == "" {
+		t.Fatal("expected applyMetaSubmit failure under activeCommit")
+	}
+	checkPreserved("applyMetaSubmit(custom)")
+
+	m.tools.editor.applyFolderComposerSubmit(ruleComposerResult{
+		Submitted:  true,
+		Closed:     true,
+		Value:      "~/new-dir",
+		Domain:     ruleDomainFolder,
+		FolderPerm: permReadOnly,
+	})
+	if m.tools.editor.errMsg == "" {
+		t.Fatal("expected applyFolderComposerSubmit failure under activeCommit")
+	}
+	checkPreserved("applyFolderComposerSubmit")
+
+	m.tools.editor.applyEnvComposerSubmit(ruleComposerResult{
+		Submitted:   true,
+		Closed:      true,
+		Value:       "NEW_VAR",
+		Domain:      ruleDomainEnv,
+		EnvPolarity: PolarityAllow,
+	})
+	if m.tools.editor.errMsg == "" {
+		t.Fatal("expected applyEnvComposerSubmit failure under activeCommit")
+	}
+	checkPreserved("applyEnvComposerSubmit")
+
+	m.tools.editor.errMsg = ""
+	m.tools.editor.tab = toolTabFolders
+	m.tools.editor.cycleSelectedFolderPerm()
+	if m.tools.editor.errMsg == "" {
+		t.Fatal("expected cycleSelectedFolderPerm failure under activeCommit")
+	}
+	checkPreserved("cycleSelectedFolderPerm")
+
+	m.tools.editor.errMsg = ""
+	m.tools.editor.deleteSelectedRow()
+	if m.tools.editor.errMsg == "" {
+		t.Fatal("expected deleteSelectedRow(folder) failure under activeCommit")
+	}
+	checkPreserved("deleteSelectedRow(folder)")
+
+	m.tools.editor.errMsg = ""
+	m.tools.editor.tab = toolTabEnv
+	m.tools.editor.deleteSelectedRow()
+	if m.tools.editor.errMsg == "" {
+		t.Fatal("expected deleteSelectedRow(env) failure under activeCommit")
+	}
+	checkPreserved("deleteSelectedRow(env)")
+
+	// Unlock and verify preserved undo + undoPrevName cleanly reverts corp-sdk -> corp-tool.
+	m.state.activeCommit = nil
+	m.tools.editor.performUndo()
+	if m.tools.editor.toolName != "corp-tool" || m.tools.editor.origName != "corp-tool" {
+		t.Fatalf("after performUndo: toolName=%q origName=%q, want corp-tool", m.tools.editor.toolName, m.tools.editor.origName)
+	}
+	if _, ok := m.state.draftConfig().Capabilities["corp-tool"]; !ok {
+		t.Fatalf("expected corp-tool restored in Capabilities, got %+v", m.state.draftConfig().Capabilities)
+	}
+
+	// 4. Built-in description override and resetBuiltinOverrides also preserve prior undo on failure.
+	m.tools.editor.OpenEdit("ssh", true, "default")
+	m.tools.editor.applyMetaSubmit("", "First override")
+	wantBuiltinUndo := "Updated description for ssh"
+	if got := m.state.undoDescription(); got != wantBuiltinUndo {
+		t.Fatalf("built-in undoDescription = %q, want %q", got, wantBuiltinUndo)
+	}
+	m.state.activeCommit = &commitSession{}
+	m.tools.editor.applyMetaSubmit("", "Second override")
+	if m.tools.editor.errMsg == "" || m.state.undoDescription() != wantBuiltinUndo {
+		t.Fatalf("failed built-in applyMetaSubmit: err=%q undo=%q, want %q", m.tools.editor.errMsg, m.state.undoDescription(), wantBuiltinUndo)
+	}
+	m.tools.editor.errMsg = ""
+	m.tools.editor.resetBuiltinOverrides()
+	if m.tools.editor.errMsg == "" || m.state.undoDescription() != wantBuiltinUndo {
+		t.Fatalf("failed resetBuiltinOverrides: err=%q undo=%q, want %q", m.tools.editor.errMsg, m.state.undoDescription(), wantBuiltinUndo)
+	}
+	m.state.activeCommit = nil
+}
+
+func TestToolEditor_CustomFolderBucketIDsAndDuplicatePath(t *testing.T) {
+	t.Parallel()
+
+	home, configDir, deps := setupRuleComposerTestConfig(t)
+	sandboxYAML := strings.Join([]string{
+		"capabilities:",
+		"  dup-tool:",
+		"    description: Duplicate path buckets",
+		"    readable:",
+		"      - ~/alpha",
+		"      - ~/shared-dup",
+		"    writable:",
+		"      - ~/shared-dup",
+		"    deny:",
+		"      - ~/blocked-only",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(configDir, "sandbox.yaml"), []byte(sandboxYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: RouteProfileTools,
+		Deps:         deps,
+	})
+	m.tools.editor.OpenEdit("dup-tool", false, "default")
+
+	items := m.tools.editor.folderList.Items()
+	gotIDs := make([]string, len(items))
+	for i, it := range items {
+		gotIDs[i] = it.ID
+	}
+	wantIDs := []string{
+		"custom:ro:~/alpha",
+		"custom:ro:~/shared-dup",
+		"custom:rw:~/shared-dup",
+		"custom:deny:~/blocked-only",
+	}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("folderList IDs = %v, want %v", gotIDs, wantIDs)
+	}
+
+	// Select the RW duplicate row and cycle Space -> BLOCKED; selection must stay on custom:deny:~/shared-dup, not jump to custom:ro:~/shared-dup.
+	if !m.tools.editor.folderList.SelectByID("custom:rw:~/shared-dup") {
+		t.Fatal("failed to select custom:rw:~/shared-dup")
+	}
+	m.tools.editor.cycleSelectedFolderPerm()
+	sel, ok := m.tools.editor.folderList.SelectedItem()
+	if !ok || sel.ID != "custom:deny:~/shared-dup" {
+		t.Fatalf("after cycling duplicate RW row: selected=%+v (ok=%v), want ID custom:deny:~/shared-dup", sel, ok)
+	}
+
+	// Cycling ~/alpha across RO -> RW -> BLOCKED -> RO preserves selection on ~/alpha even when ~/shared-dup precedes it in Writable/Deny.
+	if !m.tools.editor.folderList.SelectByID("custom:ro:~/alpha") {
+		t.Fatal("failed to select custom:ro:~/alpha")
+	}
+	for _, wantID := range []string{"custom:rw:~/alpha", "custom:deny:~/alpha", "custom:ro:~/alpha"} {
+		m.tools.editor.cycleSelectedFolderPerm()
+		curSel, ok := m.tools.editor.folderList.SelectedItem()
+		if !ok || curSel.ID != wantID {
+			t.Fatalf("cycling ~/alpha: selected=%+v (ok=%v), want ID %s", curSel, ok, wantID)
+		}
+	}
+}
+
+func TestUndoCleared_CommandPaletteDiscardAndPresetCreateRename(t *testing.T) {
+	t.Parallel()
+
+	home, configDir, deps := setupRuleComposerTestConfig(t)
+	sandboxYAML := strings.Join([]string{
+		"never_allow:",
+		"  - ~/.old",
+		"sandboxes:",
+		"  strict:",
+		"    readable_extra:",
+		"      - ~/old-dir",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(configDir, "sandbox.yaml"), []byte(sandboxYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Command Palette act:discard clears stale undo and transient banners.
+	m := NewModel(Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: RouteProfileAccess,
+		Deps:         deps,
+	})
+	m.access.applyComposerResult("default", ruleComposerResult{
+		Submitted:     true,
+		Closed:        true,
+		Value:         "~/missing-staged-dir",
+		Domain:        ruleDomainFolder,
+		FolderPerm:    permReadOnly,
+		MissingOnDisk: true,
+	})
+	if m.state.undoDescription() == "" || !m.isStageDirty() || m.access.warnMsg == "" {
+		t.Fatalf("expected dirty stage, undo entry, and warnMsg before act:discard")
+	}
+	nextTM, _ := m.runPaletteItem(paletteCmd{id: "act:discard", label: "Discard Unsaved Changes"})
+	m = mustModalModel(t, nextTM)
+	if m.isStageDirty() {
+		t.Fatal("expected clean stage after act:discard")
+	}
+	if got := m.state.undoDescription(); got != "" {
+		t.Fatalf("act:discard left stale undoDescription = %q", got)
+	}
+	if m.access.warnMsg != "" {
+		t.Fatalf("act:discard left stale access.warnMsg = %q", m.access.warnMsg)
+	}
+	if m.toast != "Discarded staged changes" {
+		t.Fatalf("act:discard toast = %q, want %q", m.toast, "Discarded staged changes")
+	}
+	// Pressing 'u' after discard must be a no-op.
+	uTM, _ := m.Update(tea.KeyPressMsg{Code: 'u', Text: "u"})
+	m = mustModalModel(t, uTM)
+	if m.isStageDirty() {
+		t.Fatal("pressing u after act:discard resurrected discarded changes")
+	}
+
+	// 2. modalNewPreset create clears stale pre-modal rule undo so 'u' cannot wipe the new preset.
+	_ = m.activateRoute(RouteSharedPresets, true)
+	m.presets.focusRight = true
+	m.presets.SelectPreset("strict")
+	if !m.presets.panel.folderList.SelectByID("ro:~/old-dir") {
+		t.Fatal("expected ro:~/old-dir in strict preset")
+	}
+	m.presets.removeSelectedRule()
+	if m.state.undoDescription() == "" {
+		t.Fatal("expected undo entry after removing ~/old-dir from strict")
+	}
+	m.presets.focusRight = false
+	m.openNewPresetModal(openNewPresetModalMsg{})
+	for _, r := range "fresh-preset" {
+		tm, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = mustModalModel(t, tm)
+	}
+	tm, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = mustModalModel(t, tm)
+	if got := m.state.undoDescription(); got != "" {
+		t.Fatalf("modalNewPreset create left stale undoDescription = %q", got)
+	}
+	if _, ok := m.state.draftConfig().Sandboxes["fresh-preset"]; !ok {
+		t.Fatalf("expected fresh-preset in Sandboxes")
+	}
+	// Pressing 'u' on Isolation Presets must NOT wipe out fresh-preset.
+	uTM, _ = m.Update(tea.KeyPressMsg{Code: 'u', Text: "u"})
+	m = mustModalModel(t, uTM)
+	if _, ok := m.state.draftConfig().Sandboxes["fresh-preset"]; !ok {
+		t.Fatal("pressing u after creating preset wiped out fresh-preset via stale undo")
+	}
+
+	// 3. modalNewPreset rename clears stale pre-modal undo so 'u' cannot revert/wipe the renamed preset.
+	m.presets.SelectPreset("strict")
+	m.presets.focusRight = true
+	m.presets.applyComposerResult(ruleComposerResult{
+		Submitted:  true,
+		Closed:     true,
+		Value:      "~/new-dir",
+		Domain:     ruleDomainFolder,
+		FolderPerm: permReadOnly,
+	})
+	if m.state.undoDescription() == "" {
+		t.Fatal("expected undo entry before preset rename")
+	}
+	m.presets.focusRight = false
+	m.openNewPresetModal(openNewPresetModalMsg{renameTarget: "strict"})
+	for range len("strict") {
+		tm, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+		m = mustModalModel(t, tm)
+	}
+	for _, r := range "strict-v2" {
+		tm, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = mustModalModel(t, tm)
+	}
+	tm, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = mustModalModel(t, tm)
+	if got := m.state.undoDescription(); got != "" {
+		t.Fatalf("modalNewPreset rename left stale undoDescription = %q", got)
+	}
+	if _, ok := m.state.draftConfig().Sandboxes["strict-v2"]; !ok {
+		t.Fatal("expected strict-v2 in Sandboxes")
+	}
+	uTM, _ = m.Update(tea.KeyPressMsg{Code: 'u', Text: "u"})
+	m = mustModalModel(t, uTM)
+	if _, ok := m.state.draftConfig().Sandboxes["strict-v2"]; !ok {
+		t.Fatal("pressing u after renaming preset reverted strict-v2 via stale undo")
+	}
+
+	// 4. Failed modalNewPreset (under activeCommit) preserves any valid prior undo.
+	m.presets.SelectPreset("strict-v2")
+	m.presets.focusRight = true
+	m.presets.applyComposerResult(ruleComposerResult{
+		Submitted:  true,
+		Closed:     true,
+		Value:      "~/delta",
+		Domain:     ruleDomainFolder,
+		FolderPerm: permReadOnly,
+	})
+	wantUndoBeforeModalFail := m.state.undoDescription()
+	if wantUndoBeforeModalFail == "" {
+		t.Fatal("expected undo entry before failed modalNewPreset")
+	}
+	m.presets.focusRight = false
+	m.openNewPresetModal(openNewPresetModalMsg{})
+	for _, r := range "blocked-preset" {
+		tm, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = mustModalModel(t, tm)
+	}
+	m.state.activeCommit = &commitSession{}
+	tm, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = mustModalModel(t, tm)
+	m.state.activeCommit = nil
+	if m.modalErr == "" || m.state.undoDescription() != wantUndoBeforeModalFail {
+		t.Fatalf("failed modalNewPreset: modalErr=%q undo=%q, want %q", m.modalErr, m.state.undoDescription(), wantUndoBeforeModalFail)
+	}
+}
+
+func TestInlineRuleComposer_StatusBadgeMemoizedAcrossRepaints(t *testing.T) {
+	t.Parallel()
+
+	home, configDir, _ := setupRuleComposerTestConfig(t)
+	memoDir := filepath.Join(home, "memo-ephemeral")
+	if err := os.MkdirAll(memoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := newDashboardState(Config{
+		ConfigDir: configDir,
+		CWD:       home,
+		HomeDir:   home,
+	})
+	useColor := false
+	theme := tui.NewTheme(tui.ThemeOptions{NoColor: &useColor})
+
+	c := newInlineRuleComposer(theme)
+	c.Open(state, ruleComposerSpec{
+		ZonePrefix:         "rc-",
+		Domain:             ruleDomainFolder,
+		AllowedFolderPerms: []folderRulePerm{permReadOnly, permReadWrite},
+		InitialFolderPerm:  permReadOnly,
+	})
+	c = typeComposerRunes(c, state, "~/memo-ephemeral")
+	if plain := renderComposerPlain(c.RenderBlocks(theme, 80, 3)); !strings.Contains(plain, "[✓ exists]") {
+		t.Fatalf("expected [✓ exists] after typing existing directory:\n%s", plain)
+	}
+
+	// Remove directory from disk behind composer's back; non-input updates and RenderBlocks must use cached badge without os.Stat.
+	if err := os.RemoveAll(memoDir); err != nil {
+		t.Fatal(err)
+	}
+	c, _, _ = c.Update(struct{}{}, state)
+	if plain := renderComposerPlain(c.RenderBlocks(theme, 80, 3)); !strings.Contains(plain, "[✓ exists]") {
+		t.Fatalf("RenderBlocks/non-input Update re-statted disk instead of using memoized badge:\n%s", plain)
+	}
+
+	// Mode cycle refreshes memoized badge to reflect current disk state [! not found].
+	c, _, _ = c.Update(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl}, state)
+	if plain := renderComposerPlain(c.RenderBlocks(theme, 80, 3)); !strings.Contains(plain, "[! not found]") {
+		t.Fatalf("expected mode change to refresh status badge to [! not found]:\n%s", plain)
+	}
+
+	// Recreating directory and editing input value refreshes memoized badge back to [✓ exists].
+	if err := os.MkdirAll(memoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c = typeComposerRunes(c, state, "/")
+	if plain := renderComposerPlain(c.RenderBlocks(theme, 80, 3)); !strings.Contains(plain, "[✓ exists]") {
+		t.Fatalf("expected value change to refresh status badge to [✓ exists]:\n%s", plain)
+	}
+
+	c.Close()
+	if c.cachedStatusBadge != "" {
+		t.Fatalf("expected Close() to clear cachedStatusBadge, got %q", c.cachedStatusBadge)
+	}
+}

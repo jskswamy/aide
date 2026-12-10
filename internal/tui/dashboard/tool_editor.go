@@ -397,13 +397,13 @@ func (e *toolEditorModel) syncLists() {
 	}
 
 	for _, p := range def.Readable {
-		appendFolderRow("custom:"+p, ruleSourceCustom, permReadOnly, p)
+		appendFolderRow(customFolderItemID(permReadOnly, p), ruleSourceCustom, permReadOnly, p)
 	}
 	for _, p := range def.Writable {
-		appendFolderRow("custom:"+p, ruleSourceCustom, permReadWrite, p)
+		appendFolderRow(customFolderItemID(permReadWrite, p), ruleSourceCustom, permReadWrite, p)
 	}
 	for _, p := range def.Deny {
-		appendFolderRow("custom:"+p, ruleSourceCustom, permBlocked, p)
+		appendFolderRow(customFolderItemID(permBlocked, p), ruleSourceCustom, permBlocked, p)
 	}
 	e.folderList.SetItems(folderItems)
 
@@ -599,21 +599,22 @@ func (e *toolEditorModel) setEnabledOnProfile(enable bool) error {
 	if enable {
 		action = "Enabled"
 	}
-	e.state.recordUndo(fmt.Sprintf("%s %s on %s", action, e.toolName, e.activeProf))
-	e.undoPrevName = ""
-	if err := e.state.mutateProfile(e.activeProf, func(c *config.Context) error {
-		if enable {
-			if !slices.Contains(c.Capabilities, e.toolName) {
-				c.Capabilities = append(slices.Clone(c.Capabilities), e.toolName)
-				slices.Sort(c.Capabilities)
+	if err := e.state.withUndo(fmt.Sprintf("%s %s on %s", action, e.toolName, e.activeProf), func() error {
+		return e.state.mutateProfile(e.activeProf, func(c *config.Context) error {
+			if enable {
+				if !slices.Contains(c.Capabilities, e.toolName) {
+					c.Capabilities = append(slices.Clone(c.Capabilities), e.toolName)
+					slices.Sort(c.Capabilities)
+				}
+			} else {
+				c.Capabilities = slices.DeleteFunc(slices.Clone(c.Capabilities), func(s string) bool { return s == e.toolName })
 			}
-		} else {
-			c.Capabilities = slices.DeleteFunc(slices.Clone(c.Capabilities), func(s string) bool { return s == e.toolName })
-		}
-		return nil
+			return nil
+		})
 	}); err != nil {
 		return err
 	}
+	e.undoPrevName = ""
 	e.errMsg, e.warnMsg = "", ""
 	e.infoMsg = fmt.Sprintf("%s %s on %s", action, e.toolName, e.activeProf)
 	return nil
@@ -656,19 +657,20 @@ func (e *toolEditorModel) updateExtends(choice string) error {
 		}
 	}
 
-	e.state.recordUndo("Updated Extends for " + e.toolName)
-	e.undoPrevName = ""
-	if err := e.state.mutateStage(func(draft *config.Config) error {
-		if draft.Capabilities == nil {
-			draft.Capabilities = map[string]config.CapabilityDef{}
-		}
-		cur := draft.Capabilities[e.toolName]
-		cur.Extends = target
-		draft.Capabilities[e.toolName] = cur
-		return nil
+	if err := e.state.withUndo("Updated Extends for "+e.toolName, func() error {
+		return e.state.mutateStage(func(draft *config.Config) error {
+			if draft.Capabilities == nil {
+				draft.Capabilities = map[string]config.CapabilityDef{}
+			}
+			cur := draft.Capabilities[e.toolName]
+			cur.Extends = target
+			draft.Capabilities[e.toolName] = cur
+			return nil
+		})
 	}); err != nil {
 		return err
 	}
+	e.undoPrevName = ""
 	e.errMsg, e.warnMsg = "", ""
 	if target == "" {
 		e.infoMsg = fmt.Sprintf("Cleared Extends on %q", e.toolName)
@@ -717,19 +719,20 @@ func (e *toolEditorModel) updateCombines(raw string) error {
 		}
 	}
 
-	e.state.recordUndo("Updated Combines for " + e.toolName)
-	e.undoPrevName = ""
-	if err := e.state.mutateStage(func(draft *config.Config) error {
-		if draft.Capabilities == nil {
-			draft.Capabilities = map[string]config.CapabilityDef{}
-		}
-		cur := draft.Capabilities[e.toolName]
-		cur.Combines = combs
-		draft.Capabilities[e.toolName] = cur
-		return nil
+	if err := e.state.withUndo("Updated Combines for "+e.toolName, func() error {
+		return e.state.mutateStage(func(draft *config.Config) error {
+			if draft.Capabilities == nil {
+				draft.Capabilities = map[string]config.CapabilityDef{}
+			}
+			cur := draft.Capabilities[e.toolName]
+			cur.Combines = combs
+			draft.Capabilities[e.toolName] = cur
+			return nil
+		})
 	}); err != nil {
 		return err
 	}
+	e.undoPrevName = ""
 	e.errMsg, e.warnMsg = "", ""
 	if len(combs) == 0 {
 		e.infoMsg = fmt.Sprintf("Cleared Combines on %q", e.toolName)
@@ -747,16 +750,17 @@ func (e *toolEditorModel) updatePorts(raw string) error {
 	if err != nil {
 		return err
 	}
-	e.state.recordUndo("Updated SSH Ports for " + e.toolName)
-	e.undoPrevName = ""
-	if err := e.state.mutateStage(func(draft *config.Config) error {
-		cur := draft.Capabilities[e.toolName]
-		cur.Ports = ports
-		writeOrPruneCapabilityDef(draft, e.toolName, e.isBuiltin, cur)
-		return nil
+	if err := e.state.withUndo("Updated SSH Ports for "+e.toolName, func() error {
+		return e.state.mutateStage(func(draft *config.Config) error {
+			cur := draft.Capabilities[e.toolName]
+			cur.Ports = ports
+			writeOrPruneCapabilityDef(draft, e.toolName, e.isBuiltin, cur)
+			return nil
+		})
 	}); err != nil {
 		return err
 	}
+	e.undoPrevName = ""
 	e.errMsg, e.warnMsg = "", ""
 	if len(ports) == 0 {
 		e.infoMsg = fmt.Sprintf("Cleared SSH Ports on %q", e.toolName)
@@ -854,17 +858,18 @@ func validateToolMetaName(state *dashboardState, rawName, origName string) error
 func (e *toolEditorModel) applyMetaSubmit(rawName, rawDesc string) tea.Cmd {
 	desc := strings.TrimSpace(rawDesc)
 	if e.isBuiltin {
-		e.state.recordUndo("Updated description for " + e.toolName)
-		e.undoPrevName = ""
-		if err := e.state.mutateStage(func(draft *config.Config) error {
-			cur := draft.Capabilities[e.toolName]
-			cur.Description = desc
-			writeOrPruneCapabilityDef(draft, e.toolName, true, cur)
-			return nil
+		if err := e.state.withUndo("Updated description for "+e.toolName, func() error {
+			return e.state.mutateStage(func(draft *config.Config) error {
+				cur := draft.Capabilities[e.toolName]
+				cur.Description = desc
+				writeOrPruneCapabilityDef(draft, e.toolName, true, cur)
+				return nil
+			})
 		}); err != nil {
 			e.errMsg = err.Error()
 			return nil
 		}
+		e.undoPrevName = ""
 		e.metaEditing = false
 		e.metaInput.Blur()
 		e.errMsg, e.warnMsg = "", ""
@@ -885,42 +890,49 @@ func (e *toolEditorModel) applyMetaSubmit(rawName, rawDesc string) tea.Cmd {
 	}
 	isBrandNew := e.origName == ""
 	prevName := e.origName
+	enableProf := e.activeProf
+	enableNow := e.metaEnableOnProfile
+	mutateMeta := func() error {
+		return e.state.mutateStage(func(draft *config.Config) error {
+			if draft.Capabilities == nil {
+				draft.Capabilities = map[string]config.CapabilityDef{}
+			}
+			if isBrandNew {
+				draft.Capabilities[name] = config.CapabilityDef{Description: desc}
+				if enableNow && enableProf != "" {
+					if ctx, ok := draft.Contexts[enableProf]; ok && !slices.Contains(ctx.Capabilities, name) {
+						ctx.Capabilities = append(slices.Clone(ctx.Capabilities), name)
+						slices.Sort(ctx.Capabilities)
+						draft.Contexts[enableProf] = ctx
+					}
+				}
+				return nil
+			}
+			def := draft.Capabilities[prevName]
+			def.Description = desc
+			if prevName != "" && prevName != name {
+				renameCapabilityReferences(draft, prevName, name)
+			}
+			draft.Capabilities[name] = def
+			return nil
+		})
+	}
+	var err error
+	if isBrandNew {
+		err = mutateMeta()
+	} else {
+		err = e.state.withUndo("Updated metadata for "+prevName, mutateMeta)
+	}
+	if err != nil {
+		e.errMsg = err.Error()
+		return nil
+	}
 	if !isBrandNew {
-		e.state.recordUndo("Updated metadata for " + prevName)
 		if name != prevName {
 			e.undoPrevName = prevName
 		} else {
 			e.undoPrevName = ""
 		}
-	}
-
-	enableProf := e.activeProf
-	enableNow := e.metaEnableOnProfile
-	if err := e.state.mutateStage(func(draft *config.Config) error {
-		if draft.Capabilities == nil {
-			draft.Capabilities = map[string]config.CapabilityDef{}
-		}
-		if isBrandNew {
-			draft.Capabilities[name] = config.CapabilityDef{Description: desc}
-			if enableNow && enableProf != "" {
-				if ctx, ok := draft.Contexts[enableProf]; ok && !slices.Contains(ctx.Capabilities, name) {
-					ctx.Capabilities = append(slices.Clone(ctx.Capabilities), name)
-					slices.Sort(ctx.Capabilities)
-					draft.Contexts[enableProf] = ctx
-				}
-			}
-			return nil
-		}
-		def := draft.Capabilities[prevName]
-		def.Description = desc
-		if prevName != "" && prevName != name {
-			renameCapabilityReferences(draft, prevName, name)
-		}
-		draft.Capabilities[name] = def
-		return nil
-	}); err != nil {
-		e.errMsg = err.Error()
-		return nil
 	}
 
 	e.toolName = name
@@ -1059,29 +1071,29 @@ func (e *toolEditorModel) applyFolderComposerSubmit(res ruleComposerResult) {
 	} else {
 		action = fmt.Sprintf("Added folder %s to %s", val, e.toolName)
 	}
-	e.state.recordUndo(action)
-	e.undoPrevName = ""
-
 	orig := e.editOrigFolder
 	if res.Closed {
 		e.editOrigFolder = nil
 	}
-	if err := e.state.mutateStage(func(draft *config.Config) error {
-		cur := draft.Capabilities[e.toolName]
-		if orig != nil {
-			removeFolderFromCapDef(&cur, orig.perm, orig.rawPath)
-		}
-		// Remove any existing occurrence across buckets so a path sits in one slot cleanly.
-		removeFolderFromCapDef(&cur, permReadOnly, val)
-		removeFolderFromCapDef(&cur, permReadWrite, val)
-		removeFolderFromCapDef(&cur, permBlocked, val)
-		addFolderToCapDef(&cur, res.FolderPerm, val)
-		writeOrPruneCapabilityDef(draft, e.toolName, e.isBuiltin, cur)
-		return nil
+	if err := e.state.withUndo(action, func() error {
+		return e.state.mutateStage(func(draft *config.Config) error {
+			cur := draft.Capabilities[e.toolName]
+			if orig != nil {
+				removeFolderFromCapDef(&cur, orig.perm, orig.rawPath)
+			}
+			// Remove any existing occurrence across buckets so a path sits in one slot cleanly.
+			removeFolderFromCapDef(&cur, permReadOnly, val)
+			removeFolderFromCapDef(&cur, permReadWrite, val)
+			removeFolderFromCapDef(&cur, permBlocked, val)
+			addFolderToCapDef(&cur, res.FolderPerm, val)
+			writeOrPruneCapabilityDef(draft, e.toolName, e.isBuiltin, cur)
+			return nil
+		})
 	}); err != nil {
 		e.errMsg = err.Error()
 		return
 	}
+	e.undoPrevName = ""
 
 	e.errMsg = ""
 	permLbl := folderPermTitleLabel(res.FolderPerm)
@@ -1100,7 +1112,7 @@ func (e *toolEditorModel) applyFolderComposerSubmit(res ruleComposerResult) {
 		e.infoMsg = fmt.Sprintf("Added %s (%s · ✓ exists)", val, permLbl)
 	}
 	e.syncLists()
-	_ = e.folderList.SelectByID("custom:" + val)
+	_ = e.folderList.SelectByID(customFolderItemID(res.FolderPerm, val))
 	e.syncFolderScroll()
 }
 
@@ -1113,38 +1125,39 @@ func (e *toolEditorModel) applyEnvComposerSubmit(res ruleComposerResult) {
 	if res.IsEdit {
 		action = fmt.Sprintf("Updated env var %s on %s", val, e.toolName)
 	}
-	e.state.recordUndo(action)
-	e.undoPrevName = ""
 
 	orig := e.editOrigEnv
 	if res.Closed {
 		e.editOrigEnv = nil
 	}
-	if err := e.state.mutateStage(func(draft *config.Config) error {
-		cur := draft.Capabilities[e.toolName]
-		if orig != nil {
-			replaced := false
-			next := slices.Clone(cur.EnvAllow)
-			for i, ev := range next {
-				if ev == orig.key {
-					next[i] = val
-					replaced = true
-					break
+	if err := e.state.withUndo(action, func() error {
+		return e.state.mutateStage(func(draft *config.Config) error {
+			cur := draft.Capabilities[e.toolName]
+			if orig != nil {
+				replaced := false
+				next := slices.Clone(cur.EnvAllow)
+				for i, ev := range next {
+					if ev == orig.key {
+						next[i] = val
+						replaced = true
+						break
+					}
 				}
+				if !replaced && !slices.Contains(next, val) {
+					next = append(next, val)
+				}
+				cur.EnvAllow = dedupKeepOrder(next)
+			} else if !slices.Contains(cur.EnvAllow, val) {
+				cur.EnvAllow = append(slices.Clone(cur.EnvAllow), val)
 			}
-			if !replaced && !slices.Contains(next, val) {
-				next = append(next, val)
-			}
-			cur.EnvAllow = dedupKeepOrder(next)
-		} else if !slices.Contains(cur.EnvAllow, val) {
-			cur.EnvAllow = append(slices.Clone(cur.EnvAllow), val)
-		}
-		writeOrPruneCapabilityDef(draft, e.toolName, e.isBuiltin, cur)
-		return nil
+			writeOrPruneCapabilityDef(draft, e.toolName, e.isBuiltin, cur)
+			return nil
+		})
 	}); err != nil {
 		e.errMsg = err.Error()
 		return
 	}
+	e.undoPrevName = ""
 
 	e.errMsg, e.warnMsg = "", ""
 	e.syncLists()
@@ -1184,6 +1197,19 @@ func addFolderToCapDef(def *config.CapabilityDef, perm folderRulePerm, rawPath s
 		if !slices.Contains(def.Deny, rawPath) {
 			def.Deny = append(slices.Clone(def.Deny), rawPath)
 		}
+	}
+}
+
+func customFolderItemID(perm folderRulePerm, rawPath string) string {
+	switch perm {
+	case permReadWrite:
+		return "custom:rw:" + rawPath
+	case permBlocked:
+		return "custom:deny:" + rawPath
+	case permReadOnly:
+		return "custom:ro:" + rawPath
+	default:
+		return "custom:ro:" + rawPath
 	}
 }
 
@@ -1300,22 +1326,23 @@ func (e *toolEditorModel) cycleSelectedFolderPerm() {
 		}
 	}
 
-	e.state.recordUndo(fmt.Sprintf("Changed %s to %s", meta.rawPath, folderPermBadgeLabel(nextPerm)))
-	e.undoPrevName = ""
-	if err := e.state.mutateStage(func(draft *config.Config) error {
-		cur := draft.Capabilities[e.toolName]
-		removeFolderFromCapDef(&cur, meta.perm, meta.rawPath)
-		addFolderToCapDef(&cur, nextPerm, meta.rawPath)
-		writeOrPruneCapabilityDef(draft, e.toolName, e.isBuiltin, cur)
-		return nil
+	if err := e.state.withUndo(fmt.Sprintf("Changed %s to %s", meta.rawPath, folderPermBadgeLabel(nextPerm)), func() error {
+		return e.state.mutateStage(func(draft *config.Config) error {
+			cur := draft.Capabilities[e.toolName]
+			removeFolderFromCapDef(&cur, meta.perm, meta.rawPath)
+			addFolderToCapDef(&cur, nextPerm, meta.rawPath)
+			writeOrPruneCapabilityDef(draft, e.toolName, e.isBuiltin, cur)
+			return nil
+		})
 	}); err != nil {
 		e.errMsg = err.Error()
 		return
 	}
+	e.undoPrevName = ""
 	e.errMsg, e.warnMsg = "", ""
 	e.infoMsg = fmt.Sprintf("Updated %s -> %s", homepath.Tilde(meta.rawPath, e.state.homeDir), folderPermBadgeLabel(nextPerm))
 	e.syncLists()
-	_ = e.folderList.SelectByID("custom:" + meta.rawPath)
+	_ = e.folderList.SelectByID(customFolderItemID(nextPerm, meta.rawPath))
 	e.syncFolderScroll()
 }
 
@@ -1343,17 +1370,18 @@ func (e *toolEditorModel) deleteSelectedRow() {
 		if !ok {
 			return
 		}
-		e.state.recordUndo("Removed folder " + meta.rawPath)
-		e.undoPrevName = ""
-		if err := e.state.mutateStage(func(draft *config.Config) error {
-			cur := draft.Capabilities[e.toolName]
-			removeFolderFromCapDef(&cur, meta.perm, meta.rawPath)
-			writeOrPruneCapabilityDef(draft, e.toolName, e.isBuiltin, cur)
-			return nil
+		if err := e.state.withUndo("Removed folder "+meta.rawPath, func() error {
+			return e.state.mutateStage(func(draft *config.Config) error {
+				cur := draft.Capabilities[e.toolName]
+				removeFolderFromCapDef(&cur, meta.perm, meta.rawPath)
+				writeOrPruneCapabilityDef(draft, e.toolName, e.isBuiltin, cur)
+				return nil
+			})
 		}); err != nil {
 			e.errMsg = err.Error()
 			return
 		}
+		e.undoPrevName = ""
 		e.errMsg, e.warnMsg = "", ""
 		e.infoMsg = fmt.Sprintf("Removed %s (press u to undo)", homepath.Tilde(meta.rawPath, e.state.homeDir))
 		e.syncLists()
@@ -1365,17 +1393,18 @@ func (e *toolEditorModel) deleteSelectedRow() {
 		if !ok {
 			return
 		}
-		e.state.recordUndo("Removed env var " + meta.key)
-		e.undoPrevName = ""
-		if err := e.state.mutateStage(func(draft *config.Config) error {
-			cur := draft.Capabilities[e.toolName]
-			cur.EnvAllow = slices.DeleteFunc(slices.Clone(cur.EnvAllow), func(s string) bool { return s == meta.key })
-			writeOrPruneCapabilityDef(draft, e.toolName, e.isBuiltin, cur)
-			return nil
+		if err := e.state.withUndo("Removed env var "+meta.key, func() error {
+			return e.state.mutateStage(func(draft *config.Config) error {
+				cur := draft.Capabilities[e.toolName]
+				cur.EnvAllow = slices.DeleteFunc(slices.Clone(cur.EnvAllow), func(s string) bool { return s == meta.key })
+				writeOrPruneCapabilityDef(draft, e.toolName, e.isBuiltin, cur)
+				return nil
+			})
 		}); err != nil {
 			e.errMsg = err.Error()
 			return
 		}
+		e.undoPrevName = ""
 		e.errMsg, e.warnMsg = "", ""
 		e.infoMsg = fmt.Sprintf("Removed %s (press u to undo)", meta.key)
 		e.syncLists()
@@ -1428,18 +1457,19 @@ func (e *toolEditorModel) resetBuiltinOverrides() {
 	if _, hasUserDef := cfg.Capabilities[e.toolName]; !hasUserDef {
 		return
 	}
-	e.state.recordUndo("Reset built-in overrides on " + e.toolName)
-	e.undoPrevName = ""
-	if err := e.state.mutateStage(func(draft *config.Config) error {
-		delete(draft.Capabilities, e.toolName)
-		if len(draft.Capabilities) == 0 {
-			draft.Capabilities = nil
-		}
-		return nil
+	if err := e.state.withUndo("Reset built-in overrides on "+e.toolName, func() error {
+		return e.state.mutateStage(func(draft *config.Config) error {
+			delete(draft.Capabilities, e.toolName)
+			if len(draft.Capabilities) == 0 {
+				draft.Capabilities = nil
+			}
+			return nil
+		})
 	}); err != nil {
 		e.errMsg = err.Error()
 		return
 	}
+	e.undoPrevName = ""
 	e.errMsg, e.warnMsg = "", ""
 	e.infoMsg = fmt.Sprintf("Reset custom overrides on built-in tool %q", e.toolName)
 	e.syncLists()

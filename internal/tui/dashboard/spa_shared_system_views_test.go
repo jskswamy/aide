@@ -85,11 +85,14 @@ func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
 		t.Fatalf("expected blank Enter to close Always Blocked folder composer:\n%s", cur.View().Content)
 	}
 
-	// Add Always Blocked env var ('v') and close inline composer with Esc.
+	// Add Always Blocked env var ('v'), close composer with Esc, then inline edit ('e') COMPANY_MASTER_KEY -> COMPANY_ROOT_KEY.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'v', Text: "v"})
 	cur = typeAndPump(t, cur, "COMPANY_MASTER_KEY")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	cur = clearTextAndType(t, cur, len("COMPANY_MASTER_KEY"), "COMPANY_ROOT_KEY")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	// Navigate to ~/.initial-block, delete ('d'), verify 'u' undo restores it, then delete again cleanly.
 	for range 6 {
@@ -100,7 +103,7 @@ func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
 	}
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
 	plain = stripDashboardANSI(cur.View().Content)
-	if !strings.Contains(plain, "~/.company-keys") || !strings.Contains(plain, "COMPANY_MASTER_KEY") || strings.Contains(plain, "~/.initial-block ") {
+	if !strings.Contains(plain, "~/.company-keys") || !strings.Contains(plain, "COMPANY_ROOT_KEY") || strings.Contains(plain, "COMPANY_MASTER_KEY") || strings.Contains(plain, "~/.initial-block ") {
 		t.Fatalf("Always Blocked list state unexpected after delete:\n%s", plain)
 	}
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'u', Text: "u"})
@@ -175,18 +178,36 @@ func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
 		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
 	}
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'd', Text: "d"})
-	// Verify 'A' (+ Allow RW) pre-selects [Read & Write] on Isolation Presets and Esc closes cleanly.
+	// Verify 'A' shortcut on Isolation Presets pre-selects [Read & Write] and Esc closes cleanly, then inline edit ('e') folder & env rules.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'A', Text: "A"})
 	if plain = stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "▎ + Add Folder") || !strings.Contains(plain, "[Read & Write]") {
 		t.Fatalf("expected 'A' shortcut on Isolation Presets to open [Read & Write] composer:\n%s", plain)
 	}
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
+	for range 6 {
+		if viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "~/corp-ro") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"})
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	cur = clearTextAndType(t, cur, len("~/corp-ro"), "~/corp-ro-edited")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if plain = stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "~/corp-ro-edited") || strings.Contains(plain, "~/corp-ro ") {
+		t.Fatalf("expected inline edit of Isolation Presets folder ~/corp-ro -> ~/corp-ro-edited:\n%s", plain)
+	}
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Env tab
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'C', Text: "C"}) // Strict CleanEnv
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	cur = typeAndPump(t, cur, "CORP_TOOL_FLAG")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
-	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})     // close env composer
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc}) // close env composer
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	cur = clearTextAndType(t, cur, len("CORP_TOOL_FLAG"), "CORP_TOOL_ENV")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if plain = stripDashboardANSI(cur.View().Content); !strings.Contains(plain, "CORP_TOOL_ENV") || strings.Contains(plain, "CORP_TOOL_FLAG") {
+		t.Fatalf("expected inline edit of Isolation Presets env CORP_TOOL_FLAG -> CORP_TOOL_ENV:\n%s", plain)
+	}
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Protections tab (cursor starts on Network Access row)
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyRight})
 
@@ -201,14 +222,14 @@ func TestSPASharedAlwaysBlockedAndIsolationPresets(t *testing.T) {
 	if !containsString(reloaded.NeverAllow, "~/.company-keys") || containsString(reloaded.NeverAllow, "~/.initial-block") {
 		t.Fatalf("persisted NeverAllow = %v", reloaded.NeverAllow)
 	}
-	if !containsString(reloaded.NeverAllowEnv, "COMPANY_MASTER_KEY") {
+	if !containsString(reloaded.NeverAllowEnv, "COMPANY_ROOT_KEY") || containsString(reloaded.NeverAllowEnv, "COMPANY_MASTER_KEY") {
 		t.Fatalf("persisted NeverAllowEnv = %v", reloaded.NeverAllowEnv)
 	}
 	if _, exists := reloaded.Sandboxes["unused"]; exists {
 		t.Fatalf("unused preset still exists on disk after delete")
 	}
 	cs, ok := reloaded.Sandboxes["corp-strict"]
-	if !ok || cs.CleanEnv == nil || !*cs.CleanEnv || !containsString(cs.ReadableExtra, "~/corp-ro") || !containsString(cs.EnvAllow, "CORP_TOOL_FLAG") {
+	if !ok || cs.CleanEnv == nil || !*cs.CleanEnv || !containsString(cs.ReadableExtra, "~/corp-ro-edited") || !containsString(cs.EnvAllow, "CORP_TOOL_ENV") {
 		t.Fatalf("persisted corp-strict = %+v, ok=%v", cs, ok)
 	}
 	if cs.Network == nil || cs.Network.Mode != "none" {

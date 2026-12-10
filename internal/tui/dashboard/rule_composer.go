@@ -185,18 +185,19 @@ type ruleComposerResult struct {
 // inlineRuleComposer is a value-semantic inline drawer for rapid-adding or
 // editing folder and environment variable rules with live autocomplete.
 type inlineRuleComposer struct {
-	theme       tui.Theme
-	active      bool
-	spec        ruleComposerSpec
-	folderPerm  folderRulePerm
-	envPolarity RulePolarity
-	input       tui.DirInput
-	folderSrc   PathSegmentSource
-	hostKeys    map[string]bool
-	homeDir     string
-	cwd         string
-	configDir   string
-	projectRoot string
+	theme             tui.Theme
+	active            bool
+	spec              ruleComposerSpec
+	folderPerm        folderRulePerm
+	envPolarity       RulePolarity
+	input             tui.DirInput
+	folderSrc         PathSegmentSource
+	hostKeys          map[string]bool
+	cachedStatusBadge string
+	homeDir           string
+	cwd               string
+	configDir         string
+	projectRoot       string
 }
 
 func newInlineRuleComposer(theme tui.Theme) inlineRuleComposer {
@@ -234,10 +235,12 @@ func (c *inlineRuleComposer) Open(state *dashboardState, spec ruleComposerSpec) 
 	if strings.TrimSpace(spec.InitialValue) != "" {
 		c.input.SetValue(spec.InitialValue)
 	}
+	c.refreshStatusBadge()
 }
 
 func (c *inlineRuleComposer) Close() {
 	c.active = false
+	c.cachedStatusBadge = ""
 	c.input.Blur()
 	c.input.Validate = nil
 	c.input.SetStatusBadgeFunc(nil)
@@ -291,6 +294,7 @@ func (c inlineRuleComposer) Update(msg tea.Msg, state *dashboardState) (inlineRu
 		}
 	}
 
+	prevVal := c.input.Value()
 	var sub tui.KeyValueSubmit
 	var cmd tea.Cmd
 	c.input, sub, cmd = c.input.Update(msg)
@@ -315,7 +319,11 @@ func (c inlineRuleComposer) Update(msg tea.Msg, state *dashboardState) (inlineRu
 		c.applySourceAndValidator(state)
 		prompt, placeholder := c.promptAndPlaceholder()
 		focusCmd := c.input.Focus(prompt, placeholder)
+		c.refreshStatusBadge()
 		return c, res, batchCmds(cmd, focusCmd)
+	}
+	if c.input.Value() != prevVal {
+		c.refreshStatusBadge()
 	}
 	return c, c.baseResult(), cmd
 }
@@ -452,6 +460,7 @@ func (c *inlineRuleComposer) setModeIndex(idx int, state *dashboardState) tea.Cm
 	if val != "" {
 		c.input.SetValue(val)
 	}
+	c.refreshStatusBadge()
 	return cmd
 }
 
@@ -535,11 +544,11 @@ func (c *inlineRuleComposer) applySourceAndValidator(state *dashboardState) {
 	c.folderSrc = src
 	c.input.IncludeFiles = true
 	c.input.SetSuggestionSource(src)
+	// inlineRuleComposer renders its own memoized status badge in renderStatusHintBlock;
+	// keep DirInput's badge hook nil so RenderBlocks never triggers os.Stat during View().
+	c.input.SetStatusBadgeFunc(nil)
 	homeDir := c.homeDir
 	cwd := c.cwd
-	c.input.SetStatusBadgeFunc(func(raw string) string {
-		return folderStatusBadgeForSource(src, raw, homeDir, cwd)
-	})
 	vars := session.PathVars{
 		Home:        c.homeDir,
 		ConfigDir:   c.configDir,
@@ -630,19 +639,29 @@ func (c inlineRuleComposer) folderStatusBadge(raw string) string {
 	return folderStatusBadgeForSource(c.folderSrc, raw, c.homeDir, c.cwd)
 }
 
-func (c inlineRuleComposer) renderStatusBadge(theme tui.Theme) string {
+func (c *inlineRuleComposer) refreshStatusBadge() {
+	if !c.active {
+		c.cachedStatusBadge = ""
+		return
+	}
 	val := strings.TrimSpace(c.input.Value())
 	if val == "" {
-		return ""
+		c.cachedStatusBadge = ""
+		return
 	}
-	var badge string
 	if c.spec.Domain == ruleDomainEnv {
 		if lbl := envKeyPresenceBadge(val, c.hostKeys); lbl != "" {
-			badge = "[" + lbl + "]"
+			c.cachedStatusBadge = "[" + lbl + "]"
+			return
 		}
-	} else {
-		badge = c.folderStatusBadge(val)
+		c.cachedStatusBadge = ""
+		return
 	}
+	c.cachedStatusBadge = c.folderStatusBadge(val)
+}
+
+func (c inlineRuleComposer) renderStatusBadge(theme tui.Theme) string {
+	badge := c.cachedStatusBadge
 	if badge == "" {
 		return ""
 	}

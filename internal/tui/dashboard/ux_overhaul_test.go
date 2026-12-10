@@ -222,10 +222,14 @@ func TestUXOverhaul_UniversalEditCapabilitiesAndRules(t *testing.T) {
 	sandboxYAML := strings.Join([]string{
 		"never_allow:",
 		"  - ~/.old-secret",
+		"never_allow_env:",
+		"  - OLD_BLOCKED_VAR",
 		"sandboxes:",
 		"  team-base:",
 		"    readable_extra:",
 		"      - ~/team-docs",
+		"    env_allow:",
+		"      - TEAM_OLD_VAR",
 		"capabilities:",
 		"  corp-tool:",
 		"    description: Old corp tool",
@@ -233,7 +237,13 @@ func TestUXOverhaul_UniversalEditCapabilitiesAndRules(t *testing.T) {
 		"      - ~/corp-ro",
 		"",
 	}, "\n")
-	setupTwoProfileTestConfig(t, configDir, "", "match:\n  - path: ~/old-project\nsandbox:\n  readable_extra:\n    - ~/docs-ro\n", "sandbox: team-base\ncapabilities:\n  - corp-tool\n")
+	setupTwoProfileTestConfig(
+		t,
+		configDir,
+		"",
+		"match:\n  - path: ~/old-project\nsandbox:\n  readable_extra:\n    - ~/docs-ro\n  env_allow:\n    - OLD_ACCESS_VAR\n",
+		"sandbox: team-base\ncapabilities:\n  - corp-tool\n",
+	)
 	if err := os.WriteFile(filepath.Join(configDir, "sandbox.yaml"), []byte(sandboxYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -315,6 +325,15 @@ func TestUXOverhaul_UniversalEditCapabilitiesAndRules(t *testing.T) {
 	cur = clearTextAndType(t, cur, 20, "~/docs-rw")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 
+	// Switch to Access [Environment] tab (']') and edit OLD_ACCESS_VAR -> NEW_ACCESS_VAR inline ('e').
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	cur = clearTextAndType(t, cur, 20, "NEW_ACCESS_VAR")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if accEnvPlain := stripDashboardANSI(cur.View().Content); !strings.Contains(accEnvPlain, "NEW_ACCESS_VAR") || strings.Contains(accEnvPlain, "OLD_ACCESS_VAR") {
+		t.Fatalf("expected inline edit on Access [Environment] to replace OLD_ACCESS_VAR with NEW_ACCESS_VAR:\n%s", accEnvPlain)
+	}
+
 	// Navigate to General & Auto-Switch, focus rules (']'), press 'e' to edit ~/old-project -> ~/new-project.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"})
@@ -337,14 +356,48 @@ func TestUXOverhaul_UniversalEditCapabilitiesAndRules(t *testing.T) {
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
 	cur = clearTextAndType(t, cur, 20, "~/.new-secret")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	// Move to Always Blocked env rule OLD_BLOCKED_VAR and edit inline ('e') -> NEW_BLOCKED_VAR.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	cur = clearTextAndType(t, cur, 24, "NEW_BLOCKED_VAR")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if blkEnvPlain := stripDashboardANSI(cur.View().Content); !strings.Contains(blkEnvPlain, "NEW_BLOCKED_VAR") || strings.Contains(blkEnvPlain, "OLD_BLOCKED_VAR") {
+		t.Fatalf("expected inline edit on Always Blocked env to replace OLD_BLOCKED_VAR with NEW_BLOCKED_VAR:\n%s", blkEnvPlain)
+	}
 
-	// Navigate to Isolation Presets, rename team-base -> team-strict ('r').
+	// Navigate to Isolation Presets, rename team-base -> team-strict ('r'), then edit preset folder & env rules inline ('e').
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEsc})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'r', Text: "r"})
 	cur = clearTextAndType(t, cur, 20, "team-strict")
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter}) // focus right panel (Folders)
+	for range 5 {
+		if viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "~/team-docs") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	cur = clearTextAndType(t, cur, 20, "~/team-docs-v2")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if prsFldPlain := stripDashboardANSI(cur.View().Content); !strings.Contains(prsFldPlain, "~/team-docs-v2") || strings.Contains(prsFldPlain, "~/team-docs ") {
+		t.Fatalf("expected inline edit on Isolation Presets folder to replace ~/team-docs with ~/team-docs-v2:\n%s", prsFldPlain)
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: ']', Text: "]"}) // Environment tab
+	for range 5 {
+		if viewHasCursorOnLine(stripDashboardANSI(cur.View().Content), "TEAM_OLD_VAR") {
+			break
+		}
+		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	}
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	cur = clearTextAndType(t, cur, 20, "TEAM_NEW_VAR")
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if prsEnvPlain := stripDashboardANSI(cur.View().Content); !strings.Contains(prsEnvPlain, "TEAM_NEW_VAR") || strings.Contains(prsEnvPlain, "TEAM_OLD_VAR") {
+		t.Fatalf("expected inline edit on Isolation Presets env to replace TEAM_OLD_VAR with TEAM_NEW_VAR:\n%s", prsEnvPlain)
+	}
 
 	// Commit everything and verify disk persistence across profiles and sandbox.yaml!
 	_ = commitViaReviewModal(t, cur)
@@ -364,11 +417,24 @@ func TestUXOverhaul_UniversalEditCapabilitiesAndRules(t *testing.T) {
 	if !slices.Contains(reloaded.Contexts["default"].Sandbox.Inline.WritableExtra, "~/docs-rw") {
 		t.Fatalf("expected ~/docs-rw in default WritableExtra, got %v", reloaded.Contexts["default"].Sandbox.Inline.WritableExtra)
 	}
+	if !slices.Contains(reloaded.Contexts["default"].Sandbox.Inline.EnvAllow, "NEW_ACCESS_VAR") || slices.Contains(reloaded.Contexts["default"].Sandbox.Inline.EnvAllow, "OLD_ACCESS_VAR") {
+		t.Fatalf("expected default EnvAllow updated to NEW_ACCESS_VAR, got %v", reloaded.Contexts["default"].Sandbox.Inline.EnvAllow)
+	}
 	if len(reloaded.Contexts["default"].Match) != 1 || reloaded.Contexts["default"].Match[0].Path != "~/new-project" {
 		t.Fatalf("expected updated match rule ~/new-project, got %+v", reloaded.Contexts["default"].Match)
 	}
 	if !slices.Contains(reloaded.NeverAllow, "~/.new-secret") || slices.Contains(reloaded.NeverAllow, "~/.old-secret") {
 		t.Fatalf("expected NeverAllow updated to ~/.new-secret, got %v", reloaded.NeverAllow)
+	}
+	if !slices.Contains(reloaded.NeverAllowEnv, "NEW_BLOCKED_VAR") || slices.Contains(reloaded.NeverAllowEnv, "OLD_BLOCKED_VAR") {
+		t.Fatalf("expected NeverAllowEnv updated to NEW_BLOCKED_VAR, got %v", reloaded.NeverAllowEnv)
+	}
+	ts := reloaded.Sandboxes["team-strict"]
+	if !slices.Contains(ts.ReadableExtra, "~/team-docs-v2") || slices.Contains(ts.ReadableExtra, "~/team-docs") {
+		t.Fatalf("expected team-strict ReadableExtra updated to ~/team-docs-v2, got %v", ts.ReadableExtra)
+	}
+	if !slices.Contains(ts.EnvAllow, "TEAM_NEW_VAR") || slices.Contains(ts.EnvAllow, "TEAM_OLD_VAR") {
+		t.Fatalf("expected team-strict EnvAllow updated to TEAM_NEW_VAR, got %v", ts.EnvAllow)
 	}
 }
 

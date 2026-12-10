@@ -605,6 +605,7 @@ func (m Model) updateTopModal(msg tea.Msg, kind spaModalKind) (tea.Model, tea.Cm
 						m.modalErr = err.Error()
 						return m, nil
 					}
+					m.state.clearUndo()
 				}
 				m.clearTransientModalInputs()
 				m.popModal()
@@ -624,6 +625,7 @@ func (m Model) updateTopModal(msg tea.Msg, kind spaModalKind) (tea.Model, tea.Cm
 				m.modalErr = err.Error()
 				return m, nil
 			}
+			m.state.clearUndo()
 			m.clearTransientModalInputs()
 			m.popModal()
 			m.presets.SelectPreset(name)
@@ -847,6 +849,8 @@ func (m Model) runPaletteItem(it paletteCmd) (tea.Model, tea.Cmd) {
 			m.state.stage.DiscardAll()
 			m.state.syncCfgFromStage()
 		}
+		m.state.clearUndo()
+		m.clearTransientBanners()
 		m.ensureValidActiveProfile("")
 		m.setToast("Discarded staged changes")
 		return m, m.syncAllViews()

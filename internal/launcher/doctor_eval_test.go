@@ -1,0 +1,602 @@
+package launcher
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/doctor"
+	_ "github.com/jskswamy/aide/internal/provision/agents/hermes"
+	"github.com/jskswamy/aide/internal/session"
+)
+
+func TestEvaluateDoctor_LegacyLayoutAndGatewayMigration(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	_ = os.MkdirAll(repo, 0o755)
+	_ = os.MkdirAll(cfgDir, 0o755)
+
+	cfg := &config.Config{
+		ProfileSchema:         true,
+		DefaultContext:        "work",
+		LegacyMonolithic:      true,
+		NeedsGatewayMigration: true,
+		Agents:                map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts:              map[string]config.Context{"work": {Agent: "claude"}},
+	}
+
+	rep := EvaluateDoctor(DoctorOptions{
+		Version:   "test",
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+		Config:    cfg,
+		LookPath:  func(s string) (string, error) { return "/usr/bin/" + s, nil },
+	})
+
+	var gotLegacy, gotGW *doctor.Finding
+	for i := range rep.Findings {
+		f := &rep.Findings[i]
+		switch f.ID {
+		case "config.legacy-layout":
+			gotLegacy = f
+		case "config.gateway-migration":
+			gotGW = f
+		}
+	}
+	wantArgv := []string{"aide", "config", "migrate", "--write"}
+	if gotLegacy == nil || !slices.Equal(gotLegacy.Fix.Argv, wantArgv) {
+		t.Errorf("config.legacy-layout = %+v, want Fix.Argv %v", gotLegacy, wantArgv)
+	}
+	if gotGW == nil || !slices.Equal(gotGW.Fix.Argv, wantArgv) {
+		t.Errorf("config.gateway-migration = %+v, want Fix.Argv %v", gotGW, wantArgv)
+	}
+}
+
+func TestEvaluateDoctor_ProvisionDriftAndNeverSynced(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	stateDir := filepath.Join(home, ".local", "state", "aide")
+	_ = os.MkdirAll(repo, 0o755)
+	_ = os.MkdirAll(cfgDir, 0o755)
+	_ = os.MkdirAll(stateDir, 0o755)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+
+	cfgPath := filepath.Join(cfgDir, "config.yaml")
+	_ = os.WriteFile(cfgPath, []byte("profiles:\n  work:\n    agent: claude\n"), 0o600)
+
+	// 1. Zero desired items and no state -> must NOT emit provision.never-synced.
+	cleanCfg := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts:       map[string]config.Context{"work": {Agent: "claude"}},
+	}
+	repClean := EvaluateDoctor(DoctorOptions{
+		CWD: repo, HomeDir: home, ConfigDir: cfgDir, StateDir: stateDir,
+		Config: cleanCfg, LookPath: func(s string) (string, error) { return "/usr/bin/" + s, nil },
+	})
+	for _, f := range repClean.Findings {
+		if f.ID == "provision.never-synced" || f.ID == "provision.drifted" {
+			t.Errorf("unexpected finding %q when 0 items desired", f.ID)
+		}
+	}
+
+	// 2. Declared MCP server with no state -> emits provision.never-synced.
+	mcpCfg := cleanCfg.Clone()
+	mcpCfg.MCPServers = config.MCPServerMap{"fs": {Command: "npx", Args: []string{"server"}}}
+	mcpCfg.Contexts["work"] = config.Context{Agent: "claude", MCPServers: []string{"fs"}}
+	repNever := EvaluateDoctor(DoctorOptions{
+		CWD: repo, HomeDir: home, ConfigDir: cfgDir, StateDir: stateDir,
+		Config: mcpCfg, LookPath: func(s string) (string, error) { return "/usr/bin/" + s, nil },
+	})
+	var sawNever bool
+	for _, f := range repNever.Findings {
+		if f.ID == "provision.never-synced" {
+			sawNever = true
+		}
+	}
+	if !sawNever {
+		t.Errorf("expected provision.never-synced; findings = %+v", repNever.Findings)
+	}
+
+	// 3. Stale config_hash in managed.json -> emits provision.drifted.
+	statePath := filepath.Join(stateDir, "managed.json")
+	_ = os.WriteFile(statePath, []byte(`{"version":1,"contexts":{"work":{"config_hash":"sha256:stale"}}}`), 0o600)
+	repDrift := EvaluateDoctor(DoctorOptions{
+		CWD: repo, HomeDir: home, ConfigDir: cfgDir, StateDir: stateDir,
+		Config: mcpCfg, LookPath: func(s string) (string, error) { return "/usr/bin/" + s, nil },
+	})
+	var sawDrift bool
+	for _, f := range repDrift.Findings {
+		if f.ID == "provision.drifted" {
+			sawDrift = true
+		}
+	}
+	if !sawDrift {
+		t.Errorf("expected provision.drifted; findings = %+v", repDrift.Findings)
+	}
+}
+
+func TestEvaluateDoctor_ProvisionUnsupportedCapability(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	stateDir := filepath.Join(home, ".local", "state", "aide")
+	_ = os.MkdirAll(repo, 0o755)
+	_ = os.MkdirAll(cfgDir, 0o755)
+	_ = os.MkdirAll(stateDir, 0o755)
+
+	cfg := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]config.AgentDef{"hermes": {Binary: "hermes"}},
+		Plugins: config.PluginMap{
+			"p1": config.PluginEntryURLDirect("github:org/repo"),
+		},
+		Contexts: map[string]config.Context{
+			"work": {
+				Agent: "hermes",
+			},
+		},
+	}
+
+	rep := EvaluateDoctor(DoctorOptions{
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+		StateDir:  stateDir,
+		Config:    cfg,
+		LookPath:  func(s string) (string, error) { return "/usr/bin/" + s, nil },
+	})
+	var sawUnsupported bool
+	for _, f := range rep.Findings {
+		if f.ID == "provision.unsupported-capability" && f.Subject == "work.plugins" {
+			sawUnsupported = true
+		}
+	}
+	if !sawUnsupported {
+		t.Errorf("expected provision.unsupported-capability for work.plugins; got %+v", rep.Findings)
+	}
+}
+
+func TestEvaluateDoctor_SkillshareTargetsDrifted(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	ssPath := filepath.Join(home, ".config", "skillshare", "config.yaml")
+	_ = os.MkdirAll(repo, 0o755)
+	_ = os.MkdirAll(cfgDir, 0o755)
+	_ = os.MkdirAll(filepath.Dir(ssPath), 0o755)
+	_ = os.WriteFile(ssPath, []byte("targets: {}\n"), 0o600)
+	t.Setenv("SKILLSHARE_CONFIG", ssPath)
+
+	cfg := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts: map[string]config.Context{
+			"work": {
+				Agent:      "claude",
+				Profile:    "work",
+				ConfigDirs: map[string]string{"claude": filepath.Join(home, ".claude-work")},
+			},
+		},
+	}
+
+	rep := EvaluateDoctor(DoctorOptions{
+		CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfg,
+		LookPath: func(s string) (string, error) { return "/usr/bin/" + s, nil },
+	})
+	var got *doctor.Finding
+	for i := range rep.Findings {
+		if rep.Findings[i].ID == "skillshare.targets-drifted" {
+			got = &rep.Findings[i]
+		}
+	}
+	wantArgv := []string{"aide", "skillshare", "targets", "--write"}
+	if got == nil || !slices.Equal(got.Fix.Argv, wantArgv) {
+		t.Errorf("skillshare.targets-drifted = %+v, want Fix.Argv %v", got, wantArgv)
+	}
+}
+
+func TestEvaluateDoctor_EditorFileOnConfigAndProjectParseFailed(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	_ = os.MkdirAll(repo, 0o755)
+	_ = os.MkdirAll(cfgDir, 0o755)
+
+	cfgPath := filepath.Join(cfgDir, "config.yaml")
+	_ = os.WriteFile(cfgPath, []byte("profiles:\n  work: [not\n"), 0o600)
+
+	repLoadErr := EvaluateDoctor(DoctorOptions{
+		CWD: repo, HomeDir: home, ConfigDir: cfgDir,
+	})
+	var loadFinding *doctor.Finding
+	for i := range repLoadErr.Findings {
+		if repLoadErr.Findings[i].ID == "config.load-failed" {
+			loadFinding = &repLoadErr.Findings[i]
+		}
+	}
+	if loadFinding == nil || loadFinding.EditorFile != cfgPath || loadFinding.EditorLine == 0 {
+		t.Errorf("config.load-failed = %+v, want EditorFile=%q and EditorLine>0", loadFinding, cfgPath)
+	}
+
+	// project.parse-failed on ProjectConfigErr.
+	projFile := filepath.Join(repo, ".aide.yaml")
+	_ = os.WriteFile(projFile, []byte("capabilities: [go]\n"), 0o600)
+	cfg := &config.Config{
+		ProfileSchema:     true,
+		DefaultContext:    "work",
+		ProjectConfigPath: projFile,
+		ProjectConfigErr:  errors.New("parsing " + projFile + ": yaml: line 4: bad syntax"),
+		Agents:            map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts:          map[string]config.Context{"work": {Agent: "claude"}},
+	}
+	repProjErr := EvaluateDoctor(DoctorOptions{
+		CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfg,
+		LookPath: func(s string) (string, error) { return "/usr/bin/" + s, nil },
+	})
+	var projFinding *doctor.Finding
+	for i := range repProjErr.Findings {
+		if repProjErr.Findings[i].ID == "project.parse-failed" {
+			projFinding = &repProjErr.Findings[i]
+		}
+	}
+	if projFinding == nil || projFinding.EditorFile != projFile || projFinding.EditorLine != 4 {
+		t.Errorf("project.parse-failed = %+v, want EditorFile=%q EditorLine=4", projFinding, projFile)
+	}
+}
+
+func TestEvaluateDoctor_OwnedByHereDeduplication(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	_ = os.MkdirAll(repo, 0o755)
+	_ = os.MkdirAll(cfgDir, 0o755)
+
+	cfg := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents: map[string]config.AgentDef{
+			"claude": {Binary: "missing-claude"},
+			"ghost":  {Binary: "missing-ghost"},
+		},
+		Contexts: map[string]config.Context{
+			"work": {Agent: "claude", Sandbox: &config.SandboxRef{ProfileName: "nope"}},
+		},
+	}
+
+	rep := EvaluateDoctor(DoctorOptions{
+		CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfg,
+		LookPath: func(string) (string, error) { return "", errors.New("not found") },
+	})
+
+	var sawAgentNotFound, sawClaudeConfigMissing, sawGhostConfigMissing, sawSandboxResolve, sawConfigSandboxRef bool
+	for _, f := range rep.Findings {
+		switch f.ID {
+		case "agent.not-found":
+			if f.Subject == "claude" {
+				sawAgentNotFound = true
+			}
+		case "config.agent-not-on-path":
+			if f.Subject == "claude" {
+				sawClaudeConfigMissing = true
+			}
+			if f.Subject == "ghost" {
+				sawGhostConfigMissing = true
+			}
+		case "sandbox.resolve-failed":
+			if f.Subject == "work" {
+				sawSandboxResolve = true
+			}
+		case "config.sandbox-ref-invalid":
+			if f.Subject == "work" {
+				sawConfigSandboxRef = true
+			}
+		}
+	}
+	if !sawAgentNotFound || sawClaudeConfigMissing || !sawGhostConfigMissing {
+		t.Errorf("agent dedup failed: agentNotFound=%v claudeConfig=%v ghostConfig=%v", sawAgentNotFound, sawClaudeConfigMissing, sawGhostConfigMissing)
+	}
+	if !sawSandboxResolve || sawConfigSandboxRef {
+		t.Errorf("sandbox dedup failed: sandboxResolve=%v configSandboxRef=%v", sawSandboxResolve, sawConfigSandboxRef)
+	}
+}
+
+func TestEvaluateDoctor_LiveStateAndStagedOverrides(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	_ = os.MkdirAll(repo, 0o755)
+	_ = os.MkdirAll(cfgDir, 0o755)
+
+	cfg := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts: map[string]config.Context{
+			"work": {
+				Agent:      "claude",
+				Profile:    "work",
+				ConfigDirs: map[string]string{"claude": filepath.Join(home, ".claude-work")},
+			},
+		},
+	}
+
+	rep := EvaluateDoctor(DoctorOptions{
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+		Config:    cfg,
+		LookPath:  func(s string) (string, error) { return "/usr/bin/" + s, nil },
+		LiveState: &session.State{
+			UnrestrictedNetwork: true,
+			AutoApprove:         boolPtr(true),
+			WithCaps:            []string{"aws"},
+		},
+		Staged: &session.ChangeSet{
+			UnrestrictedNetwork: boolPtr(true),
+			AutoApprove:         boolPtr(true),
+			WithCaps:            []string{"aws"},
+		},
+	})
+
+	liveIDs := map[string]bool{}
+	stagedIDs := map[string]bool{}
+	for _, f := range rep.Findings {
+		switch f.ScopeTag {
+		case "live":
+			liveIDs[f.ID] = true
+		case "staged":
+			stagedIDs[f.ID] = true
+		}
+	}
+	for _, want := range []string{"sandbox.network-unrestricted", "session.auto-approve", "credential.warning"} {
+		if !liveIDs[want] {
+			t.Errorf("missing live finding %q; got liveIDs=%v findings=%+v", want, liveIDs, rep.Findings)
+		}
+		if !stagedIDs[want] {
+			t.Errorf("missing staged finding %q; got stagedIDs=%v findings=%+v", want, stagedIDs, rep.Findings)
+		}
+	}
+}
+
+func TestEvaluateDoctor_StagedValidateWithConfigVars(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	customCfgDir := filepath.Join(home, "custom-aide-cfg")
+	_ = os.MkdirAll(repo, 0o755)
+	_ = os.MkdirAll(customCfgDir, 0o755)
+
+	cfg := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		NeverAllow:     []string{"{{ .project_root }}/secrets"},
+		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts: map[string]config.Context{
+			"work": {Agent: "claude"},
+		},
+	}
+	look := func(s string) (string, error) { return "/usr/bin/" + s, nil }
+
+	cases := []struct {
+		name   string
+		staged *session.ChangeSet
+		wantID string
+	}{
+		{
+			name:   "relative .aide.yaml write blocked via ProjectRoot",
+			staged: &session.ChangeSet{ExtraWritable: []string{".aide.yaml"}},
+			wantID: "staged.invalid",
+		},
+		{
+			name:   "custom ConfigDir write blocked",
+			staged: &session.ChangeSet{ExtraWritable: []string{filepath.Join(customCfgDir, "config.yaml")}},
+			wantID: "staged.invalid",
+		},
+		{
+			name:   "never_allow with {{ .project_root }} template expanded",
+			staged: &session.ChangeSet{ExtraReadable: []string{"secrets/token"}},
+			wantID: "staged.invalid",
+		},
+		{
+			name:   "invalid template in staged sandbox override triggers sandbox.policy-failed",
+			staged: &session.ChangeSet{ExtraReadable: []string{"{{.bad"}},
+			wantID: "sandbox.policy-failed",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := EvaluateDoctor(DoctorOptions{
+				CWD:       repo,
+				HomeDir:   home,
+				ConfigDir: customCfgDir,
+				Config:    cfg,
+				LookPath:  look,
+				Staged:    tc.staged,
+			})
+			var found bool
+			for _, f := range rep.Findings {
+				if f.ID == tc.wantID && f.ScopeTag == "staged" {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("expected %q with ScopeTag=\"staged\"; findings = %+v", tc.wantID, rep.Findings)
+			}
+		})
+	}
+}
+
+func TestEvaluateDoctor_LiveAndStagedSandboxBaseAndExtraDenied(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	_ = os.MkdirAll(repo, 0o755)
+	_ = os.MkdirAll(cfgDir, 0o755)
+	_ = os.MkdirAll(filepath.Join(home, "go"), 0o750)
+	look := func(s string) (string, error) { return "/usr/bin/" + s, nil }
+
+	// 1. LiveState unguard evaluated against sb.Config (not nil).
+	cfgGuards := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts: map[string]config.Context{
+			"work": {
+				Agent: "claude",
+				Sandbox: &config.SandboxRef{
+					Inline: &config.SandboxPolicy{
+						Guards: []string{"base", "aide-control"},
+					},
+				},
+			},
+		},
+	}
+	repLive := EvaluateDoctor(DoctorOptions{
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+		Config:    cfgGuards,
+		LookPath:  look,
+		LiveState: &session.State{
+			Unguard: []string{"aide-control"},
+		},
+	})
+	var sawLivePolErr bool
+	for _, f := range repLive.Findings {
+		if f.ID == "sandbox.policy-failed" && f.ScopeTag == "live" {
+			sawLivePolErr = true
+		}
+	}
+	if !sawLivePolErr {
+		t.Errorf("expected live sandbox.policy-failed for unguarding aide-control on sb.Config; got %+v", repLive.Findings)
+	}
+
+	// 2. LiveState and Staged ExtraDenied conflicting with base capability ~/go.
+	cfgGo := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts: map[string]config.Context{
+			"work": {
+				Agent:        "claude",
+				Capabilities: []string{"go"},
+			},
+		},
+	}
+	repDenied := EvaluateDoctor(DoctorOptions{
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+		Config:    cfgGo,
+		LookPath:  look,
+		LiveState: &session.State{ExtraDenied: []string{"~/go"}},
+		Staged:    &session.ChangeSet{ExtraDenied: []string{"~/go"}},
+	})
+	var liveDenied, stagedDenied bool
+	for _, f := range repDenied.Findings {
+		if f.ID == "capability.path-denied" && f.Subject == "go:~/go" {
+			switch f.ScopeTag {
+			case "live":
+				liveDenied = true
+			case "staged":
+				stagedDenied = true
+			}
+		}
+	}
+	if !liveDenied || !stagedDenied {
+		t.Errorf("expected capability.path-denied go:~/go on both live (%v) and staged (%v); findings = %+v",
+			liveDenied, stagedDenied, repDenied.Findings)
+	}
+}
+
+func TestEvaluateDoctor_MergedCompositionWarnings(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	cfgDir := filepath.Join(home, ".config", "aide")
+	_ = os.MkdirAll(repo, 0o755)
+	_ = os.MkdirAll(cfgDir, 0o755)
+	look := func(s string) (string, error) { return "/usr/bin/" + s, nil }
+
+	// Base profile has herdr; staged adds bivouac -> must report active herdr
+	// interaction, NOT "herdr multiplexer control stays blocked".
+	cfgHerdr := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts: map[string]config.Context{
+			"work": {
+				Agent:        "claude",
+				Capabilities: []string{"herdr"},
+			},
+		},
+	}
+	repHerdr := EvaluateDoctor(DoctorOptions{
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+		Config:    cfgHerdr,
+		LookPath:  look,
+		Staged:    &session.ChangeSet{WithCaps: []string{"bivouac"}},
+	})
+	var sawActiveHerdr, sawBlockedHerdr, sawDupHerdr bool
+	for _, f := range repHerdr.Findings {
+		if f.ID == "capability.composition" && f.ScopeTag == "staged" {
+			if strings.Contains(f.Message, "alongside active herdr multiplexer access") {
+				sawActiveHerdr = true
+			}
+			if strings.Contains(f.Message, "stays blocked") {
+				sawBlockedHerdr = true
+			}
+			if strings.Contains(f.Message, `capability "herdr"`) {
+				sawDupHerdr = true
+			}
+		}
+	}
+	if !sawActiveHerdr || sawBlockedHerdr || sawDupHerdr {
+		t.Errorf("bivouac+herdr staged warnings mismatch: active=%v blocked=%v dup=%v; findings=%+v",
+			sawActiveHerdr, sawBlockedHerdr, sawDupHerdr, repHerdr.Findings)
+	}
+
+	// Base profile has local-services; live adds network -> must report
+	// local-services + unrestricted network interaction.
+	cfgLocal := &config.Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+		Contexts: map[string]config.Context{
+			"work": {
+				Agent:        "claude",
+				Capabilities: []string{"local-services"},
+			},
+		},
+	}
+	repLocal := EvaluateDoctor(DoctorOptions{
+		CWD:       repo,
+		HomeDir:   home,
+		ConfigDir: cfgDir,
+		Config:    cfgLocal,
+		LookPath:  look,
+		LiveState: &session.State{WithCaps: []string{"network"}},
+	})
+	var sawLocalNet bool
+	for _, f := range repLocal.Findings {
+		if f.ID == "capability.composition" && f.ScopeTag == "live" &&
+			strings.Contains(f.Message, "alongside unrestricted network access") {
+			sawLocalNet = true
+		}
+	}
+	if !sawLocalNet {
+		t.Errorf("expected local-services+network live composition warning; findings=%+v", repLocal.Findings)
+	}
+}

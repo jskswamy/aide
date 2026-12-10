@@ -23,6 +23,9 @@ type Finding struct {
 	Layer        string   `json:"layer,omitempty"`
 	Source       string   `json:"source,omitempty"`
 	Profile      string   `json:"profile,omitempty"`
+	ScopeTag     string   `json:"scope_tag,omitempty"`
+	EditorFile   string   `json:"editor_file,omitempty"`
+	EditorLine   int      `json:"editor_line,omitempty"`
 	Message      string   `json:"message"`
 	Fix          Fix      `json:"fix"`
 }

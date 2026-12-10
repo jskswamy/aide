@@ -1634,8 +1634,22 @@ func defaultApplyProvision(_ context.Context, snap ProvisionSnapshot) (provision
 	)
 }
 
-func defaultLoadDoctor(_ context.Context, cwd, configDir, homeDir string) (doctor.Report, error) {
-	return doctor.EvaluateBasicReport("", cwd, configDir, homeDir, exec.LookPath)
+func defaultLoadDoctor(_ context.Context, cwd, configDir, _ string) (doctor.Report, error) {
+	cfg, err := config.LoadQuiet(configDir, cwd)
+	if err != nil {
+		dir := &doctor.Directory{CWD: cwd, Capabilities: []doctor.DirCapability{}, Guards: []string{}, ProjectConfig: []doctor.ProjectFile{}}
+		return doctor.NewReport("", dir, []doctor.Finding{{
+			ID:       "config.load-failed",
+			Severity: doctor.SeverityError,
+			Message:  fmt.Sprintf("the config does not load: %v", err),
+			Fix:      doctor.Fix{Steps: []string{"Run aide validate or open Onboarding (1) to initialize"}},
+		}}), nil
+	}
+	dir := &doctor.Directory{CWD: cwd, Capabilities: []doctor.DirCapability{}, Guards: []string{}, ProjectConfig: []doctor.ProjectFile{}}
+	r := doctor.NewReport("", dir, doctor.ConfigChecks(cfg, exec.LookPath))
+	r.LegacyLayout = cfg.LegacyMonolithic
+	r.GatewayMigration = cfg.NeedsGatewayMigration
+	return r, nil
 }
 
 func defaultRunDoctorFix(ctx context.Context, argv []string) (string, int, error) {

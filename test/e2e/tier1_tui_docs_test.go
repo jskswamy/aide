@@ -1964,7 +1964,14 @@ func TestTier1_UnifiedStatus_PreSpawnLaunchHUDAndTypeAhead(t *testing.T) {
 		env.writeGlobalConfig(t, "default_profile: default\npreferences:\n  show_info: warnings\nagents:\n  claude:\n    binary: claude\n")
 		env.writeProfile(t, "default", "agent: claude\n")
 
-		sess := startPTY(t, aideBin, env.envSlice(), env.Root, 28, 100, "--agent", "claude")
+		// Use a dedicated project directory outside env.ConfigHome so Linux Landlock
+		// does not see denied aide/secrets nested inside the writable ProjectRoot.
+		projectDir := filepath.Join(env.Root, "proj")
+		if err := os.MkdirAll(projectDir, 0o700); err != nil {
+			t.Fatalf("mkdir project dir: %v", err)
+		}
+
+		sess := startPTY(t, aideBin, env.envSlice(), projectDir, 28, 100, "--agent", "claude")
 		if canRunLiveSandbox() {
 			if _, ok := sess.WaitForOutput("WARN_CLEAN_READY", 8*time.Second); !ok {
 				t.Fatalf("claude did not launch cleanly with show_info: warnings:\n%s", stripANSI(sess.Snapshot()))

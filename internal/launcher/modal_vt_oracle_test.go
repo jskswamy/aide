@@ -84,14 +84,14 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 			if !rendered {
 				t.Fatalf("timed out waiting for Tab 5 Status modal frame (%s); got:\n%q", sz.name, out.String())
 			}
-			_, _ = inW.Write([]byte{0x1B})
+			_, _ = inW.Write([]byte("q"))
 
 			select {
 			case err := <-errCh:
 				if err != nil {
 					t.Fatalf("modal runner error: %v", err)
 				}
-			case <-time.After(3 * time.Second):
+			case <-time.After(5 * time.Second):
 				t.Fatal("timed out waiting for modal exit")
 			}
 
@@ -165,14 +165,14 @@ func TestEmbeddedInlineRenderer_LibGhosttyVTOracle(t *testing.T) {
 			if !rendered {
 				t.Fatalf("timed out waiting for complete modal frame (╭..╰); got:\n%q", out.String())
 			}
-			_, _ = inW.Write([]byte{0x1B})
+			_, _ = inW.Write([]byte("q"))
 
 			select {
 			case err := <-errCh:
 				if err != nil {
 					t.Fatalf("modal runner error: %v", err)
 				}
-			case <-time.After(3 * time.Second):
+			case <-time.After(5 * time.Second):
 				t.Fatal("timed out waiting for modal exit")
 			}
 

@@ -222,7 +222,7 @@ func TestEnsureStatusLine_WrapsThirdPartyAndDisableRestoresPrior(t *testing.T) {
 func TestReconcileClaudeStatusline_MultiProfileIsolationAndRestore(t *testing.T) {
 	home := t.TempDir()
 	workDir := filepath.Join(home, ".claude-work")
-	defaultDir := filepath.Join(home, ".claude")
+	defaultDir := (config.Context{Agent: "claude"}).LaunchConfigDir("claude", home, nil)
 
 	// Pre-seed third-party command in work profile only.
 	workCtx := provision.Context{HomeDir: home, Env: map[string]string{"CLAUDE_CONFIG_DIR": workDir}}

@@ -1235,8 +1235,8 @@ func TestSPAPrefs_StatuslineEnabledToggleReconcilesClaudeSettings(t *testing.T) 
 	configDir := filepath.Join(home, ".config", "aide")
 	setupTwoProfileTestConfig(t, configDir, "", "", "")
 
-	// Pre-seed a third-party statusLine in default (~/.claude) so toggling off later restores it.
-	claudeDir := filepath.Join(home, ".claude")
+	// Pre-seed a third-party statusLine in default Claude launch dir so toggling off later restores it.
+	claudeDir := (config.Context{Agent: "claude"}).LaunchConfigDir("claude", home, nil)
 	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

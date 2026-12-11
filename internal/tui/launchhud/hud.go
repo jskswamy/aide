@@ -718,7 +718,10 @@ func renderHUDLines(
 	maxW := max(cols, 20)
 	maxLines := max(rows-2, 4)
 
-	header := tui.RenderHeading(theme, statusview.CompactHeading(snap), maxW)
+	header := tui.RenderLogoHeading(theme, launchHUDTitle(snap), launchHUDSubtitle(snap), "", maxW, rows)
+	if len(header) == 0 {
+		header = tui.RenderHeading(theme, statusview.CompactHeading(snap), maxW)
+	}
 	footerBase := renderFooterLines(theme, mode, tuiKey, hotkeyLabel, maxW, remaining, paused, noticeMsg)
 
 	var body []string
@@ -771,6 +774,37 @@ func renderHUDLines(
 		out[i] = tui.StripANSIIfNoColor(theme, out[i])
 	}
 	return out, maxScroll
+}
+
+func launchHUDTitle(snap *status.Snapshot) string {
+	if snap == nil {
+		return "aide"
+	}
+	profile := tui.SanitizeText(snap.Profile)
+	if profile == "" {
+		profile = "default"
+	}
+	agent := tui.SanitizeText(snap.Agent)
+	if agent == "" {
+		agent = tui.SanitizeText(snap.Harness)
+	}
+	if agent == "" {
+		return "aide · " + profile
+	}
+	return fmt.Sprintf("aide · %s (%s)", profile, agent)
+}
+
+func launchHUDSubtitle(snap *status.Snapshot) string {
+	if snap == nil {
+		return ""
+	}
+	if snap.ProjectRoot != "" {
+		return snap.ProjectRoot
+	}
+	if snap.CWD != "" {
+		return snap.CWD
+	}
+	return snap.HarnessConfigDir
 }
 
 func renderFreshGrantLines(snap *status.Snapshot, theme tui.Theme, maxW int) []string {

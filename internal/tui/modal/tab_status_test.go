@@ -38,7 +38,7 @@ func TestStatusTab_SectionsShowInfoScopeAndDoctorStaging(t *testing.T) {
 
 	req := testModalRequest(home)
 	req.Cols = 110
-	req.Rows = 32
+	req.Rows = 34
 	req.InitialTab = "status"
 	req.InitialSection = "posture"
 	req.SessionState.Profile = "work"
@@ -294,7 +294,7 @@ func TestStatusTab_BatchSafeFixStagesSafeAndSkipsWidensAccess(t *testing.T) {
 
 	req := testModalRequest(home)
 	req.Cols = 110
-	req.Rows = 32
+	req.Rows = 34
 	req.InitialTab = "status"
 	req.InitialSection = "health"
 	req.SessionState.Profile = "work"
@@ -430,7 +430,7 @@ func TestStatusTab_SymlinkProjectUntrustedCanonicalHashAndOverlay(t *testing.T) 
 
 	req := testModalRequest(root)
 	req.Cols = 110
-	req.Rows = 32
+	req.Rows = 34
 	req.InitialTab = "status"
 	req.InitialSection = "health"
 	req.SessionState.Profile = "work"
@@ -483,7 +483,7 @@ func TestStatusTab_ReloadFromDashboardAndCycleConfirmScopeRefresh(t *testing.T) 
 	home := t.TempDir()
 	req := testModalRequest(home)
 	req.Cols = 110
-	req.Rows = 32
+	req.Rows = 34
 	req.InitialTab = "status"
 	req.InitialSection = "diagnostics"
 	req.Deps.Inspect.Effective.ShowInfo = string(config.ShowInfoAlways)
@@ -575,7 +575,7 @@ func TestCrossTab_TrustApprovalCanonicalSymlinkAndReloadFromDashboard(t *testing
 
 	req := testModalRequest(root)
 	req.Cols = 110
-	req.Rows = 32
+	req.Rows = 34
 	req.InitialTab = "status"
 	req.InitialSection = "health"
 	req.SessionState.Profile = "work"

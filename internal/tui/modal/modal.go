@@ -1264,8 +1264,19 @@ func (m Model) renderHeading(innerW int) []string {
 		profile = nonEmptyStr(m.draft.Baseline.Profile, "default")
 		agent = nonEmptyStr(m.draft.EffectiveHarness(), "agent")
 	}
-	left := fmt.Sprintf("aide · %s (%s)", profile, agent)
+	left := tui.SanitizeText(fmt.Sprintf("aide · %s (%s)", profile, agent))
 	right := "[O] Full Settings"
+	if m.width >= 80 && m.height >= 26 {
+		if logo := tui.RenderLogo(m.theme, innerW, m.height); len(logo) == tui.LogoHeight {
+			logoW := lipgloss.Width(logo[0])
+			remW := innerW - logoW - 2
+			if remW > 0 && lipgloss.Width(left)+2+lipgloss.Width(right) <= remW {
+				row0 := logo[0] + "  " + renderHeadingBar(m.theme, left, right, m.SettingsZoneID(), remW)
+				row1 := logo[1] + "  " + m.theme.Muted.Render(tui.Truncate("aide session", remW))
+				return []string{row0, row1}
+			}
+		}
+	}
 	bar := renderHeadingBar(m.theme, left, right, m.SettingsZoneID(), innerW)
 	return strings.Split(bar, "\n")
 }

@@ -240,9 +240,10 @@ func TestLaunchHUD_InlineRenderVTOracleAndCleanErase(t *testing.T) {
 	}
 }
 
+var hudSGRColorRE = regexp.MustCompile(`\x1b\[[0-9;]*(?:3[0-7]|4[0-7]|9[0-7]|10[0-7]|(?:38|48);[0-9;]+)m`)
+
 func TestLaunchHUD_NoColorEmitsZeroColorEscapes(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
-	sgrColorRE := regexp.MustCompile(`\x1b\[[0-9;]*(?:3[0-7]|4[0-7]|9[0-7]|10[0-7]|(?:38|48);[0-9;]+)m`)
 
 	inR, inW := io.Pipe()
 	defer func() { _ = inW.Close(); _ = inR.Close() }()
@@ -263,7 +264,7 @@ func TestLaunchHUD_NoColorEmitsZeroColorEscapes(t *testing.T) {
 	if res.Outcome != launchhud.OutcomeLaunch {
 		t.Fatalf("Outcome = %v, want OutcomeLaunch", res.Outcome)
 	}
-	if sgrColorRE.MatchString(out.String()) {
+	if hudSGRColorRE.MatchString(out.String()) {
 		t.Fatalf("NO_COLOR=1 emitted SGR color escapes: %q", out.String())
 	}
 }
@@ -1203,5 +1204,92 @@ func TestLaunchHUD_LiveResizeReflowsNarrowAndWide(t *testing.T) {
 	res := <-resCh
 	if res.Outcome != launchhud.OutcomeLaunch || len(res.TypeAhead) != 0 {
 		t.Fatalf("Enter result = %+v, want OutcomeLaunch with empty TypeAhead", res)
+	}
+}
+
+func TestLaunchHUD_LogoResponsiveAndNoColor(t *testing.T) {
+	cases := []struct {
+		name        string
+		cols        int
+		rows        int
+		noColor     bool
+		projectRoot string
+		wantLogo    string
+		hideLogo    bool
+	}{
+		{"40x12_hidden", 40, 12, false, "", "▄▀█", true},
+		{"64x18_block_with_project", 64, 18, false, "/Users/alice/source/github.com/acme/payments", "▄▀█ █ █▀▄ █▀▀", false},
+		{"80x24_block", 80, 24, false, "/Users/alice/source/github.com/acme/aide", "▄▀█ █ █▀▄ █▀▀", false},
+		{"120x34_block", 120, 34, false, "/Users/alice/source/github.com/acme/aide", "▄▀█ █ █▀▄ █▀▀", false},
+		{"180x45_block", 180, 45, false, "/Users/alice/source/github.com/acme/aide", "▄▀█ █ █▀▄ █▀▀", false},
+		{"80x24_nocolor_ascii", 80, 24, true, "/Users/alice/source/github.com/acme/aide", `/__\ | (_| (/_`, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.noColor {
+				t.Setenv("NO_COLOR", "1")
+			} else {
+				t.Setenv("NO_COLOR", "")
+			}
+			inR, inW := io.Pipe()
+			defer func() { _ = inW.Close(); _ = inR.Close() }()
+			out := newNotifyBuffer()
+
+			snap := sampleSnapshot(false)
+			if tc.projectRoot != "" {
+				snap.ProjectRoot = tc.projectRoot
+			}
+
+			errCh := make(chan error, 1)
+			go func() {
+				_, err := launchhud.Run(context.Background(), launchhud.Request{
+					Snapshot: snap,
+					Mode:     config.ShowInfoAlways,
+					TUIKey:   0x1D,
+					Cols:     tc.cols,
+					Rows:     tc.rows,
+					Timeout:  3 * time.Second,
+					Input:    inR,
+					Output:   out,
+				})
+				errCh <- err
+			}()
+
+			rendered, ok := out.waitFor(2*time.Second, func(s string) bool {
+				return strings.Contains(s, "Launching in")
+			})
+			if !ok {
+				t.Fatalf("timed out waiting for Launch HUD render; got:\n%s", out.String())
+			}
+			_, _ = inW.Write([]byte{'\r'})
+			if err := <-errCh; err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			screen := formatVTOracleScreen(t, tc.cols, tc.rows, rendered)
+			if tc.noColor && hudSGRColorRE.MatchString(rendered) {
+				t.Fatalf("NO_COLOR=1 emitted SGR color escapes: %q", rendered)
+			}
+			if tc.hideLogo {
+				if strings.Contains(screen, tc.wantLogo) {
+					t.Fatalf("%s unexpectedly rendered logo:\n%s", tc.name, screen)
+				}
+				return
+			}
+			if !strings.Contains(screen, tc.wantLogo) {
+				t.Fatalf("%s missing logo %q:\n%s", tc.name, tc.wantLogo, screen)
+			}
+			if tc.noColor && strings.Contains(screen, "▄▀█") {
+				t.Fatalf("NO_COLOR unexpectedly emitted Unicode block logo:\n%s", screen)
+			}
+			if tc.projectRoot != "" && !strings.Contains(screen, "payments") && !strings.Contains(screen, "acme/aide") {
+				t.Fatalf("%s missing project subtitle:\n%s", tc.name, screen)
+			}
+			firstLine := strings.Split(screen, "\n")[0]
+			if strings.Contains(firstLine, "...") {
+				t.Fatalf("%s truncated heading with '...': %q", tc.name, firstLine)
+			}
+		})
 	}
 }

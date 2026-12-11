@@ -26,7 +26,15 @@ func (m Model) View(width, height int) string {
 	if m.hideHeader() {
 		lines = append(lines, m.renderFreshnessLines(maxW)...)
 	} else {
-		lines = append(lines, m.renderHeader(maxW))
+		var logoHdr []string
+		if m.cfg.Mode == ModeStandalone {
+			logoHdr = tui.RenderLogoHeading(m.theme, "Usage & Spend", "aide usage", m.freshnessBadge(), maxW, maxH)
+		}
+		if len(logoHdr) > 0 {
+			lines = append(lines, logoHdr...)
+		} else {
+			lines = append(lines, m.renderHeader(maxW))
+		}
 	}
 
 	if m.confirmSetup {

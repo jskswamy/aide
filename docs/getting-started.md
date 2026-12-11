@@ -11,7 +11,8 @@ by default; use `aide gateway` or `aide config` to store and inject API keys).
 
 ```
 $ aide
-aide · default (claude → /usr/local/bin/claude · ~/.claude)
+▄▀█ █ █▀▄ █▀▀  aide · default (claude)
+█▀█ █ █▄▀ ██▄  /Users/you/projects/my-app
 ────────────────────────────────────────────────────────────────────────────
 Matched   default
 Provider  native login (no API keys)
@@ -128,7 +129,8 @@ config directory (`~/.claude`, `~/.codex` and so on).
 
 ```
 $ aide
-aide · default (claude → /usr/local/bin/claude · ~/.claude)
+▄▀█ █ █▀▄ █▀▀  aide · default (claude)
+█▀█ █ █▄▀ ██▄  /Users/you/projects/my-app
 ────────────────────────────────────────────────────────────────────────────
 Matched   default
 Provider  native login (no API keys)

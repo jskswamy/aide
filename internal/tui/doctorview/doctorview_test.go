@@ -673,3 +673,43 @@ func TestDoctorView_SanitizesWideHeaderAndRecentCrash(t *testing.T) {
 		t.Fatalf("expected sanitized CWD in wide header:\n%s", out)
 	}
 }
+
+func TestDoctorView_StandaloneLogoResponsiveAndEmbeddedHidden(t *testing.T) {
+	rep := sampleReport(false)
+	noColorFalse := false
+	noColorTrue := true
+
+	standalone := doctorview.New(doctorview.Config{
+		Mode:   doctorview.ModeStandalone,
+		Report: rep,
+		Theme:  tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse}),
+	})
+	if out := standalone.View(80, 24); !strings.Contains(out, "▄▀█ █ █▀▄ █▀▀") || !strings.Contains(out, "Doctor") {
+		t.Fatalf("standalone 80x24 missing logo:\n%s", out)
+	}
+	if out := standalone.View(40, 12); strings.Contains(out, "▄▀█") {
+		t.Fatalf("standalone 40x12 unexpectedly rendered logo:\n%s", out)
+	}
+
+	nc := doctorview.New(doctorview.Config{
+		Mode:   doctorview.ModeStandalone,
+		Report: rep,
+		Theme:  tui.NewTheme(tui.ThemeOptions{NoColor: &noColorTrue}),
+	})
+	outNC := nc.View(80, 24)
+	if sgrColorRE.MatchString(outNC) {
+		t.Fatalf("standalone NO_COLOR 80x24 emitted SGR color escapes: %q", outNC)
+	}
+	if !strings.Contains(outNC, `/__\ | (_| (/_`) || strings.Contains(outNC, "▄▀█") {
+		t.Fatalf("standalone NO_COLOR 80x24 unexpected logo:\n%s", outNC)
+	}
+
+	embedded := doctorview.New(doctorview.Config{
+		Mode:   doctorview.ModeEmbeddedDashboard,
+		Report: rep,
+		Theme:  tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse}),
+	})
+	if out := embedded.View(120, 34); strings.Contains(out, "▄▀█") {
+		t.Fatalf("embedded doctorview unexpectedly rendered logo:\n%s", out)
+	}
+}

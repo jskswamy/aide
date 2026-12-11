@@ -536,3 +536,45 @@ func TestStatusView_NarrowDetailScrollAndPersistedListScroll(t *testing.T) {
 		t.Fatalf("expected persisted listScroll window to remain scrolled past items 0-1 on single 'k':\n%s", afterUpOne)
 	}
 }
+
+func TestStatusView_StandaloneLogoResponsiveAndEmbeddedHidden(t *testing.T) {
+	snap := sampleSnapshot()
+	snap.ProjectRoot = "/Users/alice/source/github.com/acme/aide"
+
+	noColorFalse := false
+	noColorTrue := true
+
+	standalone := statusview.New(statusview.Config{
+		Mode:     statusview.ModeStandalone,
+		Snapshot: snap,
+		Theme:    tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse}),
+	})
+	if out := stripANSI(standalone.View(80, 24)); !strings.Contains(out, "▄▀█ █ █▀▄ █▀▀") || !strings.Contains(out, "acme/aide") {
+		t.Fatalf("standalone 80x24 missing logo or subtitle:\n%s", out)
+	}
+	if out := stripANSI(standalone.View(40, 12)); strings.Contains(out, "▄▀█") {
+		t.Fatalf("standalone 40x12 unexpectedly rendered logo:\n%s", out)
+	}
+
+	nc := statusview.New(statusview.Config{
+		Mode:     statusview.ModeStandalone,
+		Snapshot: snap,
+		Theme:    tui.NewTheme(tui.ThemeOptions{NoColor: &noColorTrue}),
+	})
+	outNC := nc.View(80, 24)
+	if sgrColorRE.MatchString(outNC) {
+		t.Fatalf("standalone NO_COLOR 80x24 emitted SGR color escapes: %q", outNC)
+	}
+	if !strings.Contains(outNC, `/__\ | (_| (/_`) || strings.Contains(outNC, "▄▀█") {
+		t.Fatalf("standalone NO_COLOR 80x24 unexpected logo:\n%s", outNC)
+	}
+
+	embedded := statusview.New(statusview.Config{
+		Mode:     statusview.ModeEmbedded,
+		Snapshot: snap,
+		Theme:    tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse}),
+	})
+	if out := stripANSI(embedded.View(120, 34)); strings.Contains(out, "▄▀█") {
+		t.Fatalf("embedded statusview unexpectedly rendered logo:\n%s", out)
+	}
+}

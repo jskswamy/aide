@@ -419,10 +419,26 @@ func (m Model) layoutDims(width, height int) (maxW, maxH int, top, footerLines [
 	maxH = max(height, m.minHeight())
 	if !m.cfg.HideHeader {
 		title := "Status"
-		if m.snap != nil && m.snap.Profile != "" {
-			title += " › " + m.snap.Profile
+		sub := "aide status"
+		if m.snap != nil {
+			if m.snap.Profile != "" {
+				title += " › " + m.snap.Profile
+			}
+			if m.snap.ProjectRoot != "" {
+				sub = m.snap.ProjectRoot
+			} else if m.snap.CWD != "" {
+				sub = m.snap.CWD
+			}
 		}
-		top = append(top, tui.RenderHeading(m.theme, title, maxW)...)
+		var logoHdr []string
+		if m.cfg.Mode == ModeStandalone {
+			logoHdr = tui.RenderLogoHeading(m.theme, title, sub, "", maxW, maxH)
+		}
+		if len(logoHdr) > 0 {
+			top = append(top, logoHdr...)
+		} else {
+			top = append(top, tui.RenderHeading(m.theme, title, maxW)...)
+		}
 	}
 	if m.errMsg != "" {
 		b := tui.Banner{Level: tui.BannerError, Prefix: "!", Message: m.errMsg}.Render(m.theme, maxW)

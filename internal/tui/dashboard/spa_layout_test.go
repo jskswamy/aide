@@ -896,3 +896,63 @@ func TestBadgeStyleUnifiedSeverityPrecedence(t *testing.T) {
 		}
 	}
 }
+
+func TestSPADashboard_SidebarLogoResponsiveAndNoColor(t *testing.T) {
+	home, configDir, deps := setupHeavyLayoutTestConfig(t)
+
+	cases := []struct {
+		name     string
+		cols     int
+		rows     int
+		noColor  bool
+		wantLogo string
+		hideLogo bool
+	}{
+		{"40x12_hidden", 40, 12, false, "▄▀█", true},
+		{"80x24_sidebar_collapsed", 80, 24, false, "▄▀█", true},
+		{"120x34_block", 120, 34, false, "▄▀█ █ █▀▄ █▀▀", false},
+		{"180x45_block", 180, 45, false, "▄▀█ █ █▀▄ █▀▀", false},
+		{"120x34_nocolor_ascii", 120, 34, true, `/__\ | (_| (/_`, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.noColor {
+				t.Setenv("NO_COLOR", "1")
+			} else {
+				t.Setenv("NO_COLOR", "")
+			}
+			var cur tea.Model = dashboard.NewModel(dashboard.Config{
+				ConfigDir:    configDir,
+				CWD:          home,
+				HomeDir:      home,
+				Cols:         tc.cols,
+				Rows:         tc.rows,
+				InitialRoute: dashboard.RouteProfileOverview,
+				Output:       io.Discard,
+				Deps:         deps,
+			})
+			cur = runModelCmd(t, cur, cur.Init())
+			if tc.cols >= 80 {
+				assertVisualInvariantsForView(t, tc.name, mustDashboardModel(t, cur), tc.cols, tc.rows, tc.noColor)
+			}
+			plain := stripDashboardANSI(cur.View().Content)
+
+			if tc.hideLogo {
+				if strings.Contains(plain, tc.wantLogo) {
+					t.Fatalf("%s unexpectedly rendered logo:\n%s", tc.name, plain)
+				}
+				return
+			}
+			if !strings.Contains(plain, tc.wantLogo) {
+				t.Fatalf("%s missing logo %q:\n%s", tc.name, tc.wantLogo, plain)
+			}
+			if tc.noColor && strings.Contains(plain, "▄▀█") {
+				t.Fatalf("NO_COLOR emitted Unicode block logo:\n%s", plain)
+			}
+			if !strings.Contains(plain, "Usage & Cost") {
+				t.Fatalf("%s sidebar clipped bottom route after adding logo:\n%s", tc.name, plain)
+			}
+		})
+	}
+}

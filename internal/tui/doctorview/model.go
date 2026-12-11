@@ -861,10 +861,10 @@ func (m Model) handleMouse(mm tea.MouseMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) baseTopLines(maxW int) []string {
+func (m Model) baseTopLines(maxW, maxH int) []string {
 	var top []string
 	if !m.cfg.HideHeader {
-		top = append(top, m.renderHeaderLines(maxW)...)
+		top = append(top, m.renderHeaderLines(maxW, maxH)...)
 	}
 	if m.report.InsideSandbox {
 		msg := "Inside sandbox (read-only): fixes and edits are disabled here."
@@ -896,7 +896,7 @@ func (m Model) baseTopLines(maxW int) []string {
 func (m Model) layoutDims(width, height int) (maxW, maxH int, top, footerLines []string, availH int) {
 	maxW = max(width, 20)
 	maxH = max(height, m.minHeight())
-	top = append(m.baseTopLines(maxW), m.renderScopePills(maxW))
+	top = append(m.baseTopLines(maxW, maxH), m.renderScopePills(maxW))
 	footerLines = tui.WrapHintsForWidth(m.theme, m.footerHints(maxW), maxW)
 	availH = max(maxH-len(top)-len(footerLines), 2)
 	return maxW, maxH, top, footerLines, availH
@@ -960,7 +960,7 @@ func (m Model) compactBlocks(maxW int) []tui.ListBlock {
 func (m Model) clampConfirmScroll(next int) int {
 	maxW := max(m.width, 20)
 	maxH := max(m.height, m.minHeight())
-	top := m.baseTopLines(maxW)
+	top := m.baseTopLines(maxW, maxH)
 	body, prompt := m.renderConfirmParts(maxW)
 	bodyH := max(maxH-min(len(top), max(maxH-len(prompt)-1, 0))-len(prompt), 1)
 	return min(max(next, 0), max(len(body)-bodyH, 0))
@@ -969,7 +969,7 @@ func (m Model) clampConfirmScroll(next int) int {
 func (m Model) clampDiagnoseScroll(next int) int {
 	maxW := max(m.width, 20)
 	maxH := max(m.height, m.minHeight())
-	top := m.baseTopLines(maxW)
+	top := m.baseTopLines(maxW, maxH)
 	body, prompt := m.renderDiagnoseParts(maxW)
 	bodyH := max(maxH-min(len(top), max(maxH-len(prompt)-1, 0))-len(prompt), 1)
 	return min(max(next, 0), max(len(body)-bodyH, 0))
@@ -1022,7 +1022,7 @@ func (m Model) renderPinnedOverlay(top, body, prompt []string, scroll, maxW, max
 func (m Model) View(width, height int) string {
 	maxW := max(width, 20)
 	maxH := max(height, m.minHeight())
-	baseTop := m.baseTopLines(maxW)
+	baseTop := m.baseTopLines(maxW, maxH)
 
 	if m.confirm != confirmNone {
 		body, prompt := m.renderConfirmParts(maxW)
@@ -1114,10 +1114,14 @@ func (m Model) View(width, height int) string {
 	return strings.Join(out, "\n")
 }
 
-func (m Model) renderHeaderLines(maxW int) []string {
+func (m Model) renderHeaderLines(maxW, maxH int) []string {
+	cwd := ""
+	if m.report.Directory != nil {
+		cwd = m.report.Directory.CWD
+	}
 	title := "Doctor"
-	if m.report.Directory != nil && m.report.Directory.CWD != "" {
-		title += " › " + m.report.Directory.CWD
+	if cwd != "" {
+		title += " › " + cwd
 	}
 	title = tui.SanitizeText(title)
 	counts := fmt.Sprintf("%d err · %d warn · %d tip", m.report.Counts.Errors, m.report.Counts.Warnings, m.report.Counts.Tips)
@@ -1127,10 +1131,19 @@ func (m Model) renderHeaderLines(maxW int) []string {
 	} else if m.report.Counts.Warnings > 0 {
 		countsStyled = m.theme.StatusWarn.Render(counts)
 	}
+	if m.cfg.Mode == ModeStandalone {
+		sub := cwd
+		if sub == "" {
+			sub = "aide doctor"
+		}
+		if logoHdr := tui.RenderLogoHeading(m.theme, "Doctor", sub, countsStyled, maxW, maxH); len(logoHdr) > 0 {
+			return logoHdr
+		}
+	}
 	if lipgloss.Width(title)+2+lipgloss.Width(counts) <= maxW {
 		gap := maxW - lipgloss.Width(title) - lipgloss.Width(counts)
 		line := m.theme.HeadingBar.Render(title) + strings.Repeat(" ", gap) + countsStyled
-		return []string{line, m.theme.Muted.Render(strings.Repeat("─", maxW))}
+		return []string{line, tui.RenderDivider(m.theme, maxW)}
 	}
 	return tui.RenderHeading(m.theme, title, maxW)
 }

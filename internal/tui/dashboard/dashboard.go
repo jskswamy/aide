@@ -1734,25 +1734,25 @@ func renderSingleLineHintsFit(theme tui.Theme, raw string, maxW int) string {
 }
 
 func (m Model) renderSidebar(innerW, innerH int) string {
-	var lines []string
+	var navLines []string
 	hdr := "Navigation"
 	if m.focus == FocusSidebar {
 		hdr = "▸ Navigation"
 	}
-	lines = append(lines, m.theme.Title.Render(tui.Truncate(hdr, innerW)))
+	navLines = append(navLines, m.theme.Title.Render(tui.Truncate(hdr, innerW)))
 
 	cfg := m.state.draftConfig()
 	groups := []routeGroup{routeGroupProfile, routeGroupAllProfiles, routeGroupSystem}
 	showSpacers := innerH >= 15
 	for gi, grp := range groups {
 		if gi > 0 && showSpacers {
-			lines = append(lines, "")
+			navLines = append(navLines, "")
 		}
 		grpLabel := string(grp)
 		if grp == routeGroupProfile && m.activeProfile != "" {
 			grpLabel = fmt.Sprintf("PROFILE (%s)", m.activeProfile)
 		}
-		lines = append(lines, renderSidebarGroupHeader(m.theme, grpLabel, innerW))
+		navLines = append(navLines, renderSidebarGroupHeader(m.theme, grpLabel, innerW))
 		for _, spec := range spaRoutes {
 			if spec.group != grp {
 				continue
@@ -1783,9 +1783,15 @@ func (m Model) renderSidebar(innerW, innerH int) string {
 			if zone.DefaultManager != nil {
 				rowStr = zone.Mark("spa-route-"+string(spec.id), rowStr)
 			}
-			lines = append(lines, rowStr)
+			navLines = append(navLines, rowStr)
 		}
 	}
+	var lines []string
+	if logo := tui.RenderLogo(m.theme, innerW, innerH); len(logo) == tui.LogoHeight && len(navLines)+len(logo)+1 <= innerH {
+		lines = append(lines, logo...)
+		lines = append(lines, tui.RenderDivider(m.theme, innerW))
+	}
+	lines = append(lines, navLines...)
 	if len(lines) > innerH {
 		lines = lines[:innerH]
 	}

@@ -375,3 +375,41 @@ func TestModel_SetHostProfilePreservedInAllProfilesMode(t *testing.T) {
 		t.Fatalf("expected Scope bar to show SetHostProfile('default') and drop stale 'work': %q", scopeLine)
 	}
 }
+
+func TestUsageView_StandaloneLogoResponsiveAndEmbeddedHidden(t *testing.T) {
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	newModel := func(mode Mode, noColor bool) Model {
+		m := New(Config{
+			Mode:  mode,
+			Theme: tui.NewTheme(tui.ThemeOptions{NoColor: &noColor}),
+			Now:   func() time.Time { return now },
+		})
+		return m
+	}
+
+	// Standalone 80x24 shows half-block logo; 40x12 hides it.
+	standalone := newModel(ModeStandalone, false)
+	if out := standalone.View(80, 24); !strings.Contains(out, "▄▀█ █ █▀▄ █▀▀") {
+		t.Fatalf("standalone 80x24 missing logo:\n%s", out)
+	}
+	if out := standalone.View(40, 12); strings.Contains(out, "▄▀█") {
+		t.Fatalf("standalone 40x12 unexpectedly rendered logo:\n%s", out)
+	}
+
+	// Standalone NO_COLOR uses ASCII fallback with zero Unicode block chars or SGR colors.
+	sgrColorRE := regexp.MustCompile(`\x1b\[[0-9;]*(?:3[0-7]|4[0-7]|9[0-7]|10[0-7]|(?:38|48);[0-9;]+)m`)
+	noColor := newModel(ModeStandalone, true)
+	outNC := noColor.View(80, 24)
+	if sgrColorRE.MatchString(outNC) {
+		t.Fatalf("standalone NO_COLOR 80x24 emitted SGR color escapes: %q", outNC)
+	}
+	if !strings.Contains(outNC, `/__\ | (_| (/_`) || strings.Contains(outNC, "▄▀█") {
+		t.Fatalf("standalone NO_COLOR 80x24 unexpected logo:\n%s", outNC)
+	}
+
+	// Embedded mode (inside aide config / Ctrl+] modal) never duplicates the logo.
+	embedded := newModel(ModeEmbedded, false)
+	if out := embedded.View(120, 34); strings.Contains(out, "▄▀█") {
+		t.Fatalf("embedded usageview unexpectedly rendered logo:\n%s", out)
+	}
+}

@@ -43,7 +43,8 @@ aide    # agent launches sandboxed automatically
 ```
 
 ```
-aide · work (claude → /usr/local/bin/claude · ~/.claude-work)
+▄▀█ █ █▀▄ █▀▀  aide · work (claude)
+█▀█ █ █▄▀ ██▄  /Users/you/work/payments-service
 ────────────────────────────────────────────────────────────────────────────
 Matched   remote match: github.com/acme/*
 Provider  native login (no API keys)

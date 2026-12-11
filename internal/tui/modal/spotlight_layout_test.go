@@ -902,3 +902,55 @@ func TestSpotlightFiveTabResponsiveBreakpointsAndDynamicHeights(t *testing.T) {
 		})
 	}
 }
+
+func TestQuickMenu_LogoHeaderResponsiveAndNoColor(t *testing.T) {
+	cases := []struct {
+		name     string
+		cols     int
+		rows     int
+		noColor  bool
+		wantLogo string
+		hideLogo bool
+	}{
+		{"40x12_hidden", 40, 12, false, "▄▀█", true},
+		{"80x24_hidden_compact_height", 80, 24, false, "▄▀█", true},
+		{"80x26_block", 80, 26, false, "▄▀█ █ █▀▄ █▀▀", false},
+		{"80x26_nocolor_ascii", 80, 26, true, `/__\ | (_| (/_`, false},
+		{"120x34_block", 120, 34, false, "▄▀█ █ █▀▄ █▀▀", false},
+		{"180x45_block", 180, 45, false, "▄▀█ █ █▀▄ █▀▀", false},
+		{"120x34_nocolor_ascii", 120, 34, true, `/__\ | (_| (/_`, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.noColor {
+				t.Setenv("NO_COLOR", "1")
+			} else {
+				t.Setenv("NO_COLOR", "")
+			}
+			req := testModalRequest(t.TempDir())
+			req.Cols = tc.cols
+			req.Rows = tc.rows
+			m := modal.NewModel(req)
+			raw := m.View().Content
+			assertModalVisualInvariants(t, tc.name, raw, tc.noColor)
+			plain := stripModalANSI(raw)
+
+			if tc.hideLogo {
+				if strings.Contains(plain, tc.wantLogo) {
+					t.Fatalf("%s unexpectedly rendered logo:\n%s", tc.name, plain)
+				}
+				return
+			}
+			if !strings.Contains(plain, tc.wantLogo) {
+				t.Fatalf("%s missing logo %q:\n%s", tc.name, tc.wantLogo, plain)
+			}
+			if tc.noColor && strings.Contains(plain, "▄▀█") {
+				t.Fatalf("NO_COLOR emitted Unicode block logo:\n%s", plain)
+			}
+			if !strings.Contains(plain, "[O] Full Settings") || !strings.Contains(plain, "Esc:close") {
+				t.Fatalf("%s pushed header/footer off card:\n%s", tc.name, plain)
+			}
+		})
+	}
+}

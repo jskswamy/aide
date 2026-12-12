@@ -218,6 +218,7 @@ type Host struct {
 	termSignal         atomic.Int32
 	termEscalated      atomic.Bool
 	outerDisconnected  atomic.Bool
+	drainingExit       atomic.Bool
 	epermNotified      atomic.Bool
 }
 
@@ -474,6 +475,10 @@ func (h *Host) Run(ctx context.Context) error {
 	go h.stdinLoop(runCtx)
 
 	finalGen, err := h.waitLoop(runCtx, gen)
+	if err == nil && runCtx.Err() == nil && !h.outerDisconnected.Load() && h.isRawTTY() {
+		h.drainingExit.Store(true)
+		waitDrainStdin(int(h.stdin.Fd()), 35*time.Millisecond, 60*time.Millisecond) // #nosec G115 -- TTY fd fits in int
+	}
 	stopSignals()
 	runCancel()
 	bgCancel()
@@ -1511,13 +1516,22 @@ func (h *Host) dispatchStdinChunk(ctx context.Context, filter *pasteFilter, chun
 	remaining := chunk
 	for len(remaining) > 0 {
 		h.stdinDispatchMu.Lock()
+		if h.drainingExit.Load() {
+			h.stdinDispatchMu.Unlock()
+			return
+		}
 		curState := HostState(h.state.Load())
 
 		switch curState {
 		case StatePassThrough:
 			emit, action, tail := filter.FeedAction(remaining, true)
 			if len(emit) > 0 {
-				h.writePTY(emit)
+				if bytes.Contains(emit, []byte{0x1b}) && h.childPTYEchoEnabled() {
+					emit = stripTerminalProbeReplies(emit)
+				}
+				if len(emit) > 0 {
+					h.writePTY(emit)
+				}
 			}
 			h.stdinDispatchMu.Unlock()
 			h.dispatchHotkeyAction(ctx, action)
@@ -2296,6 +2310,32 @@ func (h *Host) restoreTerm() {
 	}
 	_ = h.cfg.RestoreTerm(int(h.stdin.Fd()), h.origTermState) // #nosec G115 -- stdio/PTY fd fits in int
 	h.rawActive = false
+}
+
+func (h *Host) isRawTTY() bool {
+	h.termMu.Lock()
+	defer h.termMu.Unlock()
+	return h.stdinIsTTY && h.rawActive && h.stdin != nil
+}
+
+func (h *Host) childPTYEchoEnabled() bool {
+	h.ptmxMu.Lock()
+	f := h.ptmx
+	h.ptmxMu.Unlock()
+	if f == nil {
+		return false
+	}
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return false
+	}
+	var echo bool
+	_ = rc.Control(func(fd uintptr) {
+		if fd <= math.MaxInt {
+			echo = ptyEchoEnabled(int(fd))
+		}
+	})
+	return echo
 }
 
 func (h *Host) queryWinsize() *pty.Winsize {

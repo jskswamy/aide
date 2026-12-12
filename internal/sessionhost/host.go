@@ -2573,7 +2573,7 @@ func (h *Host) buildLiveDiagnoseMarkdown(_ context.Context) (string, error) {
 			StderrTruncated: truncated,
 			HomeDir:         h.cfg.HomeDir,
 		})
-		gens := make([]diag.GenerationReport, 0, len(priorGens)+1)
+		gens := make([]diag.GenerationReport, 0, len(priorGens))
 		gens = append(gens, priorGens...)
 		gens = append(gens, curRec)
 		report.Generations = gens
@@ -2608,7 +2608,7 @@ func envIntDefault(name string, def int) int {
 
 func injectOrReplaceEnv(env []string, key, val string) []string {
 	prefix := key + "="
-	out := make([]string, 0, len(env)+1)
+	out := make([]string, 0, len(env))
 	for _, e := range env {
 		if !strings.HasPrefix(e, prefix) {
 			out = append(out, e)

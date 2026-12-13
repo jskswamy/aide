@@ -370,3 +370,46 @@ func TestAddDynamicPaths_RtkRefusesSymlinkedProfileDir(t *testing.T) {
 		t.Errorf("Writable = %v, want no grant through a symlinked profile dir", caps[0].Writable)
 	}
 }
+
+func TestResolveCapabilities_Nix_GrantedPathSet(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, "source", "repo")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, overrides, err := ResolveCapabilities([]string{"nix"}, &config.Config{})
+	if err != nil {
+		t.Fatalf("ResolveCapabilities(nix): %v", err)
+	}
+	if !slices.Contains(overrides.EnableGuard, "nix") {
+		t.Fatalf("EnableGuard = %v, want nix", overrides.EnableGuard)
+	}
+
+	var sbCfg *config.SandboxPolicy
+	ApplyOverrides(&sbCfg, overrides)
+	policy, _, err := PolicyFromConfig(sbCfg, Paths{
+		ProjectRoot: proj,
+		RuntimeDir:  t.TempDir(),
+		HomeDir:     home,
+		TempDir:     os.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig: %v", err)
+	}
+
+	gps := DeriveGrantedPathSet(*policy)
+	wantSock := resolveSymlink("/nix/var/nix/daemon-socket/socket")
+	if !slices.Contains(gps.Writable, wantSock) {
+		t.Errorf("expected daemon socket %q in GrantedPathSet.Writable, got %v", wantSock, gps.Writable)
+	}
+	for _, raw := range []string{"/etc/nix", "/etc/static/nix", "/nix/var/nix/db", "/nix/var/nix/profiles"} {
+		want := resolveSymlink(raw)
+		if !slices.Contains(gps.Readable, want) {
+			t.Errorf("expected %q (from %q) in GrantedPathSet.Readable, got %v", want, raw, gps.Readable)
+		}
+	}
+	if slices.Contains(gps.Readable, "/nix/var/nix") {
+		t.Errorf("/nix/var/nix must not be in GrantedPathSet.Readable (bwrap overmount hazard): %v", gps.Readable)
+	}
+}

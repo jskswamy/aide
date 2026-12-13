@@ -1671,3 +1671,63 @@ func TestApplyBwrap_RejectsWritableAncestorOfNeverAllow(t *testing.T) {
 		}
 	})
 }
+
+func TestLinux_NixGuard_BwrapAndLandlock(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dummyBwrap := filepath.Join(t.TempDir(), "bwrap")
+	if err := os.WriteFile(dummyBwrap, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	_, overrides, _, err := ResolveCapabilitiesWithVariants(
+		[]string{"nix"},
+		&config.Config{},
+		VariantSelectionOptions{
+			ProjectRoot:  proj,
+			CLIOverrides: map[string][]string{"nix": {"devbox"}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("ResolveCapabilitiesWithVariants: %v", err)
+	}
+	var sbCfg *config.SandboxPolicy
+	ApplyOverrides(&sbCfg, overrides)
+	policy, _, err := PolicyFromConfig(sbCfg, Paths{
+		ProjectRoot: proj,
+		RuntimeDir:  t.TempDir(),
+		HomeDir:     home,
+		TempDir:     os.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig: %v", err)
+	}
+
+	// bwrap must bind daemon socket writable and never overmount /nix/var/nix ro.
+	s := &LinuxSandbox{}
+	cmd := exec.Command("/usr/bin/echo", "hi")
+	res, err := s.applyBwrap(cmd, *policy, dummyBwrap)
+	_ = res.Close()
+	if err != nil {
+		t.Fatalf("applyBwrap: %v", err)
+	}
+	joined := strings.Join(cmd.Args, " ")
+	if !strings.Contains(joined, "--bind-try /nix/var/nix/daemon-socket/socket /nix/var/nix/daemon-socket/socket") {
+		t.Errorf("expected writable daemon socket bind in bwrap args: %s", joined)
+	}
+	if strings.Contains(joined, "--ro-bind-try /nix/var/nix /nix/var/nix") {
+		t.Errorf("bwrap must not --ro-bind-try /nix/var/nix over the daemon socket: %s", joined)
+	}
+
+	// Landlock missing-path warnings must not mention macOS-only ~/Library/Caches/devbox.
+	gps := linuxLandlockGrantedPaths(*policy)
+	_, missing := buildLandlockFSRulesWithWarnings(gps, nil)
+	for _, m := range missing {
+		if strings.Contains(m, "Library/Caches/devbox") {
+			t.Errorf("unexpected Linux missing-path warning for macOS-only path: %q", m)
+		}
+	}
+}

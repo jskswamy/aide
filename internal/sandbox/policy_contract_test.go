@@ -215,16 +215,84 @@ func TestContract_CrossGuardSafety_NixToolchain(t *testing.T) {
 	}
 	profile := renderProfileFromConfig(t, &config.SandboxPolicy{})
 
-	// Nix-toolchain write paths should appear as allow rules and must NOT
-	// be denied by any deny guard.
-	for _, dir := range []string{".nix-profile", ".cache/nix"} {
-		full := filepath.Join(home, dir)
-		if !strings.Contains(profile, full) {
-			t.Errorf("default profile should contain nix-toolchain path %q", full)
+	// Baseline nix-toolchain grants read-only ~/.nix-profile and denies nix-daemon.
+	full := filepath.Join(home, ".nix-profile")
+	if !strings.Contains(profile, full) {
+		t.Errorf("default profile should contain nix-toolchain path %q", full)
+	}
+	denyPattern := `deny file-read-data (subpath "` + full + `")`
+	if strings.Contains(profile, denyPattern) {
+		t.Errorf("nix-toolchain path %q should NOT be denied by any guard", full)
+	}
+	if !strings.Contains(profile, `(deny network-outbound`) || !strings.Contains(profile, `/nix/var/nix/daemon-socket/socket`) {
+		t.Errorf("default profile without nix capability should deny nix-daemon socket")
+	}
+}
+
+func TestContract_NixCapability_ActivatesGuardAndPreservesFirstRunDirs(t *testing.T) {
+	freshHome := t.TempDir()
+	projectRoot := filepath.Join(freshHome, "source", "org", "repo")
+	if err := os.MkdirAll(projectRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runtimeDir := t.TempDir()
+
+	_, overrides, _, err := ResolveCapabilitiesWithVariants(
+		[]string{"nix"},
+		&config.Config{},
+		VariantSelectionOptions{
+			ProjectRoot:  projectRoot,
+			CLIOverrides: map[string][]string{"nix": {"devenv"}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("ResolveCapabilitiesWithVariants(nix): %v", err)
+	}
+
+	var sbCfg *config.SandboxPolicy
+	ApplyOverrides(&sbCfg, overrides)
+
+	policy, _, err := PolicyFromConfig(sbCfg, Paths{
+		ProjectRoot: projectRoot,
+		RuntimeDir:  runtimeDir,
+		HomeDir:     freshHome,
+		TempDir:     os.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig: %v", err)
+	}
+	if !policy.ToSeatbeltContext().AllowNixDaemon {
+		t.Error("expected AllowNixDaemon == true when nix capability is enabled")
+	}
+
+	sb := &darwinSandbox{}
+	profile, err := sb.GenerateProfile(*policy)
+	if err != nil {
+		t.Fatalf("GenerateProfile: %v", err)
+	}
+
+	// Daemon socket must be allowed, not denied.
+	if !strings.Contains(profile, `(allow network-outbound`) || !strings.Contains(profile, `/nix/var/nix/daemon-socket/socket`) {
+		t.Errorf("expected nix-daemon allow rule in profile:\n%s", profile)
+	}
+	if strings.Contains(profile, ";; Nix daemon socket (opt-in via nix capability)") {
+		t.Errorf("expected no nix-daemon deny section when nix capability is enabled")
+	}
+
+	// First-run uncreated dirs with trailing '/' must survive validateAndFilterPaths.
+	for _, rel := range []string{".local/state/nix", ".local/share/devenv"} {
+		want := filepath.Join(freshHome, rel)
+		if !strings.Contains(profile, want) {
+			t.Errorf("expected uncreated first-run dir %q in profile", want)
 		}
-		denyPattern := `deny file-write* (subpath "` + full + `")`
-		if strings.Contains(profile, denyPattern) {
-			t.Errorf("nix-toolchain path %q should NOT be denied by any guard", full)
-		}
+	}
+
+	// Ancestor dirs must appear as literals, never subpaths.
+	anc := filepath.Join(freshHome, "source")
+	if !strings.Contains(profile, `(literal "`+anc+`")`) {
+		t.Errorf("expected ancestor literal %q in profile", anc)
+	}
+	if strings.Contains(profile, `(subpath "`+anc+`")`) {
+		t.Errorf("ancestor %q must not appear as subpath in profile", anc)
 	}
 }

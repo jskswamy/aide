@@ -161,7 +161,8 @@
       }
     ],
     "available": [
-      "ssh"
+      "ssh",
+      "nix"
     ],
     "network": "outbound only",
     "skipped": [

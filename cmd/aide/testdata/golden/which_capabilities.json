@@ -146,7 +146,8 @@
       }
     ],
     "available": [
-      "ssh"
+      "ssh",
+      "nix"
     ],
     "network": "outbound only",
     "ports": "443",

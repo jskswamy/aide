@@ -45,7 +45,7 @@
         ]
       },
       "id": "sandbox.opt-in-guards",
-      "message": "opt-in guards available but off: ssh",
+      "message": "opt-in guards available but off: ssh, nix",
       "profile": "work",
       "severity": "tip",
       "subject": "work",

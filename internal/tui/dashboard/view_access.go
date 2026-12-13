@@ -32,6 +32,8 @@ func guardPlainLabel(name string) string {
 		return "Terminal multiplexers"
 	case "ssh":
 		return "SSH keys & agent"
+	case "nix":
+		return "Nix daemon & environment"
 	case "aide-control":
 		return "aide settings & vault protection"
 	case "base":
@@ -67,8 +69,29 @@ func guardPlainDesc(name, fallback string) string {
 		return "Block terminal multiplexer control sockets"
 	case "ssh":
 		return "Block ~/.ssh private keys, config, and SSH agent unless unchecked"
+	case "nix":
+		return "Block nix-daemon socket, workspace ancestor traversal, and Nix config unless unchecked"
 	default:
 		return fallback
+	}
+}
+
+// isOptInAllowGuard reports whether name is a built-in opt-in allow guard
+// whose checkbox polarity under "Built-In Protections" is inverted ([x] =
+// blocked/protected, [ ] = allowed). Custom opt-in guards are deny guards and
+// keep normal polarity.
+func isOptInAllowGuard(name string) bool {
+	return name == "ssh" || name == "nix"
+}
+
+func optInAllowedBadge(name string) string {
+	switch name {
+	case "ssh":
+		return "unprotected (SSH allowed)"
+	case "nix":
+		return "unprotected (Nix allowed)"
+	default:
+		return "unprotected (" + name + " allowed)"
 	}
 }
 
@@ -408,19 +431,19 @@ func (p *policyPanel) syncProtections(pol *config.SandboxPolicy, ro bool, onMuta
 				return nil
 			})
 		}
-		if gName == "ssh" {
+		if isOptInAllowGuard(gName) {
 			// Under Built-In Protections, [x] consistently means Protected / Blocked:
-			// activeSet["ssh"] is an opt-in allow guard, so protection is !activeSet["ssh"].
-			isProtected := !activeSet["ssh"]
+			// activeSet[gName] is a built-in opt-in allow guard, so protection is !activeSet[gName].
+			isProtected := !activeSet[gName]
 			boolVal = isProtected
 			if isProtected {
 				badge = "protected (blocked)"
 			} else {
-				badge = "unprotected (SSH allowed)"
+				badge = optInAllowedBadge(gName)
 			}
 			toggleFn = func(protect bool) error {
-				return mutate("Toggled "+guardPlainLabel("ssh"), func(sp *config.SandboxPolicy) error {
-					toggleGuardOnPolicy(sp, "ssh", !protect, defaultGuards)
+				return mutate("Toggled "+guardPlainLabel(gName), func(sp *config.SandboxPolicy) error {
+					toggleGuardOnPolicy(sp, gName, !protect, defaultGuards)
 					return nil
 				})
 			}

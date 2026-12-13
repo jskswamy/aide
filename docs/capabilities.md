@@ -72,6 +72,7 @@ one warns that this grants the whole capability.
 | `python` | Python toolchain, with [variants](#variants-and-consent): `uv`, `pyenv`, `conda`, `poetry`, `venv` (default) | Per variant: `~/.local/share/uv`, `~/.cache/uv`, `~/.pyenv`, `~/.conda`, `~/miniconda3`, `~/anaconda3`, `~/.cache/pypoetry`, `~/Library/Caches/pypoetry` | Per variant: `VIRTUAL_ENV`, `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`, `PYENV_ROOT`, `CONDA_PREFIX`, `CONDA_DEFAULT_ENV`, `POETRY_HOME` |
 | `ruby` | Ruby toolchain | `~/.rbenv/` | `RBENV_ROOT`, `GEM_HOME` |
 | `java` | Java/JVM toolchain | `~/.sdkman/`, `~/.gradle/`, `~/.m2/` | `JAVA_HOME`, `SDKMAN_DIR` |
+| `nix` | Nix, devenv, and devbox environments (talks to `nix-daemon`), with [variants](#variants-and-consent): `nix` (default), `devenv`, `devbox`; see [Nix](#nix-devenv-and-devbox) | Base: `~/.cache/nix/`, `~/.local/state/nix/` + `nix` guard (`nix-daemon` socket, XDG Nix/`nixpkgs` config, APFS ancestor literals). `devenv`: `~/.config/devenv/` (ro), `~/.cache/devenv/`, `~/.local/share/devenv/`. `devbox`: `~/.cache/devbox/`, `~/.local/share/devbox/` (+ `~/Library/Caches/devbox/` on macOS) | Base: `NIX_PATH`, `NIX_PROFILES`, `NIX_SSL_CERT_FILE`, `NIX_CONF_DIR`, `NIX_USER_CONF_FILES`. `devenv`: `DEVENV_ROOT`, `DEVENV_STATE`, `DEVENV_DOTFILE`. `devbox`: `DEVBOX_PROJECT_ROOT` |
 
 ### Developer Tools
 
@@ -379,8 +380,9 @@ pick the profile (it requires `--global`).
 ## Variants and Consent
 
 Some capabilities have variants: tool-specific flavours with their own paths and
-env vars. `python` is the one built-in variant capability, with `uv`, `pyenv`,
-`conda`, `poetry` and `venv` (the default). List every pair with:
+env vars. Built-in variant capabilities are `python` (`uv`, `pyenv`, `conda`,
+`poetry`, `venv` default) and `nix` (`devenv`, `devbox`, `nix` default). List
+every pair with:
 
 ```bash
 aide cap variants              # python/conda, python/poetry, python/pyenv, ...
@@ -600,7 +602,23 @@ In `aide config`, profile-scoped tool/isolation editors and global security ceil
 
 All edits accumulate in a staged session draft and commit together via `w` (Review & Save modal with pinned privilege-widening warnings).
 
-Mid-session in the Quick Menu (`Ctrl+]` or `Ctrl+B m`, tab **`Tools & Folders`**), elevated-risk tools carry a red `[High Access]` badge (triggered for built-in high-risk tools `aws`, `gcp`, `azure`, `docker`, `k8s`, `ssh`, `vault`, `gpg`, `network`, and `local-services`, `network: unrestricted`, or custom capabilities extending/combining them or declaring `writable` paths outside project and cache directories). Staging a high-access tool pins a **Security Notice** banner on confirmation before restarting.
+### Nix (`devenv` and `devbox`)
+
+`nix` is a **high-access** built-in capability (`--with nix` or `capabilities: [nix]`), auto-detected when any of `flake.nix`, `shell.nix`, `default.nix`, `devenv.nix`, `devenv.yaml`, or `devbox.json` is present.
+
+- **Variants:**
+  - `nix` (default): core Nix evaluation/flakes + `nix-daemon` socket + `~/.cache/nix/` and `~/.local/state/nix/`.
+  - `devenv` (detected on `devenv.nix`): adds `~/.config/devenv/` (read-only), `~/.cache/devenv/`, `~/.local/share/devenv/`, and `DEVENV_*` env vars.
+  - `devbox` (detected on `devbox.json`): adds `~/.cache/devbox/`, `~/.local/share/devbox/` (plus `~/Library/Caches/devbox/` on macOS), and `DEVBOX_PROJECT_ROOT`.
+- **Security & threat model:**
+  - Talking to `/nix/var/nix/daemon-socket/socket` communicates with the host `nix-daemon` outside Seatbelt, Landlock, and `bwrap --unshare-net`. Daemon-side substituter fetches (`cache.nixos.org`, `devenv.cachix.org`) and Fixed-Output Derivations (FODs) execute in the **host** network namespace, bypassing `network: none` and `allow_ports`. Client-side flake input fetches (e.g. `github.com`) still follow the sandbox's network policy.
+  - When your host user is in Nix's `trusted-users` (the default `@admin` on Determinate Nix / nix-darwin), access to `nix-daemon` can request `--option sandbox false` or build hooks. Enable `nix` only for workspaces where you trust Nix evaluations.
+  - On macOS, the `nix` guard emits `(literal "<ancestor>")` rules (never `(subpath ...)`) on ancestor directories of your workspace, linked git worktree, and `$XDG_CONFIG_HOME` / `~/.config` so APFS case-canonicalization succeeds without exposing sibling repositories or sibling config directories (such as `~/.config/gh`).
+- **Composing with `local-services`:** For `devenv up` (`process-compose`) or `devbox services` (e.g., PostgreSQL/Redis) on macOS, combine `nix` with `local-services` (`--with nix,local-services`).
+- **Migration note:** Running Nix-installed host binaries (`go`, `git`, `claude`) from `/nix/store` and `~/.nix-profile` continues to work in every sandbox via the always-on `nix-toolchain` guard. Running `nix build`, `nix develop`, `devenv`, or `devbox` now requires enabling the `nix` capability.
+- **Determinate Nix stderr note:** Determinate Nix 3.x may log a non-fatal `org.chromium.crashpad.child_port_handshake.*: Permission denied (1100)` line under macOS Seatbelt; commands still succeed with exit code `0`.
+
+Mid-session in the Quick Menu (`Ctrl+]` or `Ctrl+B m`, tab **`Tools & Folders`**), elevated-risk tools carry a red `[High Access]` badge (triggered for built-in high-risk tools `aws`, `gcp`, `azure`, `docker`, `k8s`, `ssh`, `vault`, `gpg`, `network`, `local-services`, and `nix`, `network: unrestricted`, or custom capabilities extending/combining them or declaring `writable` paths outside project and cache directories). Staging a high-access tool pins a **Security Notice** banner on confirmation before restarting.
 
 ## Banner
 

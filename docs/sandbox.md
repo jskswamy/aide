@@ -242,13 +242,14 @@ Capabilities are the user-facing concept, but under the hood aide translates the
 
 ### Guard inventory
 
-aide ships with 14 built-in guards across three tiers (13 active out of the box):
+aide ships with 15 built-in guards across three tiers (13 active out of the box):
 
 **Always guards** (9) - cannot be disabled, form the baseline policy:
 
 `base`, `system-runtime`, `network`, `aide-control`, `filesystem`, `git-integration`, `keychain`, `node-toolchain`, `nix-toolchain`
 
 - `aide-control` protects aide's own control, trust, and config state against tampering from inside the sandbox: full read+write deny on `$XDG_STATE_HOME/aide` (`~/.local/state/aide`, holding `ctl/<pid>/`, `runtime/`, `ui-bridge.key`, `sessions/`, `preferences.json`) and `$XDG_CONFIG_HOME/aide/secrets`; write-only deny on `$XDG_DATA_HOME/aide` (`~/.local/share/aide`), `$XDG_CONFIG_HOME/aide`, `<projectRoot>/.aide.yaml`, and `<mainWorktree>/.aide.yaml`. (`filesystem` no longer grants write access to `~/.local/share/aide`.)
+- `nix-toolchain` grants read-only access to `~/.nix-profile` (when `/nix/store` exists) so Nix-installed host tools run in any sandbox, and explicitly denies connections to `/nix/var/nix/daemon-socket/socket` on macOS unless the opt-in `nix` guard is active.
 
 **Default guards** (4) - active out of the box, can be disabled with `unguard`:
 
@@ -256,9 +257,11 @@ aide ships with 14 built-in guards across three tiers (13 active out of the box)
 
 - `multiplexer` isolates parent terminal multiplexers by blocking Unix control sockets, `$XDG_RUNTIME_DIR` globs, state directories, and control environment variables across **Rex** (`rex`), **Herdr** (`herdr`), **tmux** (`tmux`), **WezTerm** (`wezterm`), **Zellij** (`zellij`), and **Kitty** (`kitty`). Enable the corresponding opt-in capability (`--with rex`, etc.) only when you explicitly want out-of-sandbox multiplexer access. When `bivouac` is active without `--with herdr`, `multiplexer` keeps `~/.local/state/herdr/client` (saved-machine metadata) writable while blocking `herdr` multiplexer control sockets and state.
 
-**Opt-in guards** (1) - not active by default; enabled automatically when a capability that needs it is active (the `ssh` capability):
+**Opt-in guards** (2) - not active by default; enabled automatically when a capability that needs them is active (`ssh` and `nix` capabilities):
 
-`ssh`
+`ssh`, `nix`
+
+- `nix` unlocks `/nix/var/nix/daemon-socket/socket`, non-overlapping Linux read-only system Nix paths (`/etc/nix`, `/etc/static/nix`, `/nix/var/nix/{db,profiles,gcroots,temproots}`), XDG-aware Nix/`nixpkgs` user config reads, and `(literal ...)`-only macOS APFS ancestor directory traversal for `ProjectRoot`, `MainWorktree`, and active config bases without exposing sibling directories or files.
 
 The `git-remote` guard is retired: it only re-allowed outbound HTTPS, which the network rules already decide, so it never restricted git remotes. A config that still lists it loads and gets nothing; remove it with `aide sandbox unguard git-remote`. Git Credential Manager's config is now read by `git-integration`.
 

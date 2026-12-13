@@ -36,6 +36,7 @@ func init() {
 	// opt-in guards (activated via capability EnableGuard)
 	builtinGuards = append(builtinGuards,
 		SSHGuard(),
+		NixGuard(),
 	)
 }
 

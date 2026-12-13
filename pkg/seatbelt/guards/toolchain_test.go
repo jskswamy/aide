@@ -89,39 +89,34 @@ func TestGuard_NixToolchain_Paths(t *testing.T) {
 	result := g.Rules(ctx)
 	output := renderTestRules(result.Rules)
 
-	// Daemon socket (still owned by nix-toolchain)
-	if !strings.Contains(output, `network-outbound`) {
-		t.Error("expected network-outbound rule for daemon socket")
+	// Daemon socket is explicitly denied when AllowNixDaemon is false.
+	if !strings.Contains(output, `(deny network-outbound`) {
+		t.Error("expected deny network-outbound rule for daemon socket when AllowNixDaemon=false")
 	}
 	if !strings.Contains(output, `/nix/var/nix/daemon-socket/socket`) {
 		t.Error("expected daemon socket path")
 	}
 
-	// Nix user paths (read+write, self-contained)
-	userPaths := []string{
-		`(subpath "/Users/testuser/.nix-profile")`,
-		`(subpath "/Users/testuser/.local/state/nix")`,
-		`(subpath "/Users/testuser/.cache/nix")`,
+	// Nix user profile (read-only, self-contained)
+	if !strings.Contains(output, `(subpath "/Users/testuser/.nix-profile")`) {
+		t.Error(`expected user path (subpath "/Users/testuser/.nix-profile")`)
 	}
-	for _, p := range userPaths {
-		if !strings.Contains(output, p) {
-			t.Errorf("expected user path %q", p)
-		}
-	}
-
-	// Must have file-read* (self-contained, not relying on filesystem guard)
 	if !strings.Contains(output, "file-read*") {
-		t.Error("nix user paths must include file-read* (guard must be self-contained)")
+		t.Error("nix-toolchain must include file-read* for .nix-profile")
+	}
+	if strings.Contains(output, "file-write*") {
+		t.Error("nix-toolchain must not grant file-write*")
 	}
 
-	// Nix channel definitions and user config (read-only)
-	readPaths := []string{
-		`(subpath "/Users/testuser/.nix-defexpr")`,
-		`(subpath "/Users/testuser/.config/nix")`,
-	}
-	for _, p := range readPaths {
-		if !strings.Contains(output, p) {
-			t.Errorf("expected read path %q", p)
+	// Privileged / config paths belong in the opt-in nix guard/capability, not nix-toolchain.
+	for _, p := range []string{
+		`.local/state/nix`,
+		`.cache/nix`,
+		`.nix-defexpr`,
+		`.config/nix`,
+	} {
+		if strings.Contains(output, p) {
+			t.Errorf("should NOT contain %q in baseline nix-toolchain guard", p)
 		}
 	}
 

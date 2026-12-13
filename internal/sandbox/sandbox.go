@@ -386,6 +386,7 @@ func (p *Policy) ToSeatbeltContext() *seatbelt.Context {
 		ExtraAllow:          p.ExtraAllow,
 		AllowedMultiplexers: p.AllowedMultiplexers,
 		MuxDenied:           p.MuxDenied,
+		AllowNixDaemon:      slices.Contains(p.Guards, "nix"),
 	}
 }
 

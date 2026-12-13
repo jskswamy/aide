@@ -108,6 +108,7 @@ type Context struct {
 	ExtraAllow          []string // non-filesystem operations to allow (e.g. "mach-lookup", "iokit-open")
 	AllowedMultiplexers []string // multiplexer names opted-in via capabilities (e.g. "rex", "tmux")
 	MuxDenied           []string // pre-scrub custom multiplexer socket paths denied by multiplexer guard
+	AllowNixDaemon      bool     // consumed by nix-toolchain guard (true when opt-in "nix" guard is active)
 }
 
 // HomePath returns homeDir joined with a relative path.

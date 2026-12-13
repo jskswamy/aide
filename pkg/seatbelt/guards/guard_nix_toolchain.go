@@ -1,12 +1,15 @@
 // Nix toolchain guard for macOS Seatbelt profiles.
 //
-// Custom rules for Nix package manager paths.
+// Read-only host-tool support for Nix-installed binaries (~/.nix-profile) plus
+// an explicit macOS deny on the nix-daemon Unix socket unless the opt-in "nix"
+// guard is active.
 
 package guards
 
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/jskswamy/aide/pkg/seatbelt"
 )
@@ -14,17 +17,20 @@ import (
 // nixStoreDir is the expected location of the Nix store. Overridable in tests.
 var nixStoreDir = "/nix/store"
 
+// nixDaemonSocket is the standard multi-user Nix daemon Unix socket path.
+const nixDaemonSocket = "/nix/var/nix/daemon-socket/socket"
+
 type nixToolchainGuard struct{}
 
-// NixToolchainGuard returns a Guard with Nix package manager sandbox rules.
+// NixToolchainGuard returns a Guard with baseline read-only Nix host-tool rules.
 func NixToolchainGuard() seatbelt.Guard { return &nixToolchainGuard{} }
 
 func (g *nixToolchainGuard) Name() string        { return "nix-toolchain" }
 func (g *nixToolchainGuard) Type() string        { return "always" }
-func (g *nixToolchainGuard) Description() string { return "Nix store and profile access" }
+func (g *nixToolchainGuard) Description() string { return "Nix store and profile access (read-only)" }
 
 func (g *nixToolchainGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
-	if ctx == nil || ctx.HomeDir == "" {
+	if ctx == nil {
 		return seatbelt.GuardResult{}
 	}
 	if !dirExists(nixStoreDir) {
@@ -33,47 +39,40 @@ func (g *nixToolchainGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		}
 	}
 
-	home := ctx.HomeDir
-
 	var result seatbelt.GuardResult
 
-	result.Rules = []seatbelt.Rule{
-		// Nix daemon socket
-		seatbelt.SectionAllow("Nix daemon socket"),
-		seatbelt.AllowRule(`(allow network-outbound
-    (remote unix-socket (path-literal "/nix/var/nix/daemon-socket/socket"))
-)`),
-
-		// Nix user paths (read+write, self-contained)
-		seatbelt.SectionAllow("Nix user paths"),
-		seatbelt.AllowRule(fmt.Sprintf(`(allow file-read* file-write*
-    %s
-    %s
-    %s
-)`, seatbelt.HomeSubpath(home, ".nix-profile"),
-			seatbelt.HomeSubpath(home, ".local/state/nix"),
-			seatbelt.HomeSubpath(home, ".cache/nix"))),
-
-		// Nix channel definitions and user config (read-only)
-		seatbelt.SectionAllow("Nix channel definitions and user config"),
-		seatbelt.AllowRule(fmt.Sprintf(`(allow file-read*
-    %s
-    %s
-)`, seatbelt.HomeSubpath(home, ".nix-defexpr"),
-			seatbelt.HomeSubpath(home, ".config/nix"))),
+	if ctx.HomeDir != "" {
+		result.Rules = append(result.Rules,
+			seatbelt.SectionAllow("Nix user profile (read-only)"),
+			seatbelt.AllowRule(fmt.Sprintf("(allow file-read*\n    %s\n)",
+				seatbelt.HomeSubpath(ctx.HomeDir, ".nix-profile"))),
+		)
+		result.Readable = []string{
+			filepath.Join(ctx.HomeDir, ".nix-profile"),
+		}
 	}
 
-	// Linux Landlock equivalents: mirror the read+write and read-only grants
-	// into the structured fields so DeriveGrantedPathSet picks them up.
-	result.Writable = []string{
-		filepath.Join(home, ".nix-profile"),
-		filepath.Join(home, ".local", "state", "nix"),
-		filepath.Join(home, ".cache", "nix"),
-	}
-	result.Readable = []string{
-		filepath.Join(home, ".nix-defexpr"),
-		filepath.Join(home, ".config", "nix"),
+	// Under default network: outbound, guard_network emits an unfiltered
+	// (allow network-outbound) which permits AF_UNIX connect(). Explicitly deny
+	// nix-daemon unless the opt-in "nix" guard is active.
+	if !ctx.AllowNixDaemon {
+		if expr := unixSocketPathLiterals(nixDaemonSocket); expr != "" {
+			result.Rules = append(result.Rules,
+				seatbelt.SectionDeny("Nix daemon socket (opt-in via nix capability)"),
+				seatbelt.DenyRule(fmt.Sprintf("(deny network-outbound\n%s\n)", expr)),
+			)
+		}
 	}
 
 	return result
+}
+
+func unixSocketPathLiterals(sockPath string) string {
+	var lines []string
+	for _, v := range pathVariants(sockPath) {
+		if q, ok := seatbelt.QuoteSBPL(v); ok {
+			lines = append(lines, fmt.Sprintf("    (remote unix-socket (path-literal %s))", q))
+		}
+	}
+	return strings.Join(lines, "\n")
 }

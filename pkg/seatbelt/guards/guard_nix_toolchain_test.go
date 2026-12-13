@@ -19,42 +19,78 @@ func nixStoreOverride(t *testing.T, dir string) {
 	t.Cleanup(func() { *guards.TestNixStoreDir = orig })
 }
 
-// TestGuard_NixToolchain_PopulatesWritableAndReadableForLandlock pins the
-// cross-platform grant split: read+write nix user dirs must be in Writable,
-// and channel/config dirs must be in Readable (not Writable). Both must be
-// absent from the other slice.
-func TestGuard_NixToolchain_PopulatesWritableAndReadableForLandlock(t *testing.T) {
+// TestGuard_NixToolchain_ReadOnlyProfileAndDaemonDeny verifies the narrowed
+// baseline: only ~/.nix-profile is readable (nothing writable), and the
+// nix-daemon socket is explicitly denied when AllowNixDaemon is false.
+func TestGuard_NixToolchain_ReadOnlyProfileAndDaemonDeny(t *testing.T) {
 	nixStoreOverride(t, t.TempDir())
 
 	home := t.TempDir()
 	g := guards.NixToolchainGuard()
 	result := g.Rules(&seatbelt.Context{HomeDir: home})
 
-	mustBeWritable := []string{
-		filepath.Join(home, ".nix-profile"),
+	wantReadable := filepath.Join(home, ".nix-profile")
+	if !slices.Contains(result.Readable, wantReadable) {
+		t.Errorf("expected %q in result.Readable; got %v", wantReadable, result.Readable)
+	}
+	if len(result.Writable) != 0 {
+		t.Errorf("expected empty result.Writable for read-only nix-toolchain, got %v", result.Writable)
+	}
+	for _, excluded := range []string{
+		filepath.Join(home, ".config", "nix"),
+		filepath.Join(home, ".nix-defexpr"),
 		filepath.Join(home, ".local", "state", "nix"),
 		filepath.Join(home, ".cache", "nix"),
-	}
-	for _, p := range mustBeWritable {
-		if !slices.Contains(result.Writable, p) {
-			t.Errorf("expected %q in result.Writable; got %v", p, result.Writable)
-		}
-		if slices.Contains(result.Readable, p) {
-			t.Errorf("writable path must not be in Readable: %q", p)
+	} {
+		if slices.Contains(result.Readable, excluded) || slices.Contains(result.Writable, excluded) {
+			t.Errorf("path %q must not be granted by always nix-toolchain guard", excluded)
 		}
 	}
 
-	mustBeReadable := []string{
-		filepath.Join(home, ".nix-defexpr"),
-		filepath.Join(home, ".config", "nix"),
+	output := renderTestRules(result.Rules)
+	if !strings.Contains(output, "(deny network-outbound") || !strings.Contains(output, "/nix/var/nix/daemon-socket/socket") {
+		t.Errorf("expected explicit deny rule for nix-daemon socket when AllowNixDaemon=false; got:\n%s", output)
 	}
-	for _, p := range mustBeReadable {
-		if !slices.Contains(result.Readable, p) {
-			t.Errorf("expected %q in result.Readable; got %v", p, result.Readable)
-		}
-		if slices.Contains(result.Writable, p) {
-			t.Errorf("read-only path must not be in Writable: %q", p)
-		}
+	if strings.Contains(output, "file-write*") {
+		t.Errorf("nix-toolchain must not emit file-write* rules; got:\n%s", output)
+	}
+	if strings.Contains(output, ".config/nix") || strings.Contains(output, ".nix-defexpr") {
+		t.Errorf("nix-toolchain must not grant .config/nix or .nix-defexpr; got:\n%s", output)
+	}
+}
+
+// TestGuard_NixToolchain_AllowsDaemonWhenOptedIn verifies that setting
+// AllowNixDaemon omits the daemon-socket deny rule.
+func TestGuard_NixToolchain_AllowsDaemonWhenOptedIn(t *testing.T) {
+	nixStoreOverride(t, t.TempDir())
+
+	home := t.TempDir()
+	g := guards.NixToolchainGuard()
+	result := g.Rules(&seatbelt.Context{HomeDir: home, AllowNixDaemon: true})
+
+	output := renderTestRules(result.Rules)
+	if strings.Contains(output, "(deny network-outbound") {
+		t.Errorf("expected no daemon-socket deny when AllowNixDaemon=true; got:\n%s", output)
+	}
+	if !strings.Contains(output, ".nix-profile") {
+		t.Errorf("expected .nix-profile read rule; got:\n%s", output)
+	}
+}
+
+// TestGuard_NixToolchain_EmptyHomeDirStillDeniesDaemon ensures that an empty
+// HomeDir skips ~/.nix-profile without dropping the nix-daemon deny rule.
+func TestGuard_NixToolchain_EmptyHomeDirStillDeniesDaemon(t *testing.T) {
+	nixStoreOverride(t, t.TempDir())
+
+	g := guards.NixToolchainGuard()
+	result := g.Rules(&seatbelt.Context{HomeDir: ""})
+
+	if len(result.Readable) != 0 {
+		t.Errorf("expected no Readable entries when HomeDir is empty, got %v", result.Readable)
+	}
+	output := renderTestRules(result.Rules)
+	if !strings.Contains(output, "(deny network-outbound") || !strings.Contains(output, "/nix/var/nix/daemon-socket/socket") {
+		t.Errorf("expected daemon-socket deny even when HomeDir is empty; got:\n%s", output)
 	}
 }
 
@@ -74,34 +110,5 @@ func TestGuard_NixToolchain_SkippedWhenNixNotInstalled(t *testing.T) {
 	}
 	if len(result.Writable) != 0 || len(result.Readable) != 0 {
 		t.Error("expected no Writable/Readable when nix not installed")
-	}
-}
-
-// TestGuard_NixToolchain_RulesContent verifies the Seatbelt rule content when
-// nix is present: daemon socket, read-write user paths, read-only config paths.
-func TestGuard_NixToolchain_RulesContent(t *testing.T) {
-	nixStoreOverride(t, t.TempDir())
-
-	home := t.TempDir()
-	g := guards.NixToolchainGuard()
-	result := g.Rules(&seatbelt.Context{HomeDir: home})
-
-	if len(result.Rules) == 0 {
-		t.Fatal("expected rules when nix store present")
-	}
-	output := renderTestRules(result.Rules)
-	for _, want := range []string{
-		"network-outbound",
-		"/nix/var/nix/daemon-socket/socket",
-		".nix-profile",
-		".local/state/nix",
-		".cache/nix",
-		".nix-defexpr",
-		".config/nix",
-		"file-read* file-write*",
-	} {
-		if !strings.Contains(output, want) {
-			t.Errorf("expected rules to contain %q", want)
-		}
 	}
 }

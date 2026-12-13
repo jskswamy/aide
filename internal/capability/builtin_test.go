@@ -28,8 +28,8 @@ func TestBuiltins_AllPresent(t *testing.T) {
 }
 
 func TestBuiltins_Count(t *testing.T) {
-	if len(Builtins()) != 36 {
-		t.Errorf("expected 36 built-in capabilities, got %d", len(Builtins()))
+	if len(Builtins()) != 37 {
+		t.Errorf("expected 37 built-in capabilities, got %d", len(Builtins()))
 	}
 }
 
@@ -675,5 +675,120 @@ func TestBuiltin_LocalServices_DetectProject(t *testing.T) {
 	}
 	if got := DetectProject(withoutPG); slices.Contains(got, "local-services") {
 		t.Errorf("DetectProject(devbox without postgresql) = %v, should not include local-services", got)
+	}
+}
+
+func TestBuiltin_Nix_DefinitionAndHighAccess(t *testing.T) {
+	c, ok := LookupBuiltin("nix")
+	if !ok {
+		t.Fatal("missing built-in capability 'nix'")
+	}
+	if !IsHighAccess(c, false) {
+		t.Error("expected nix to be classified as high-access")
+	}
+	if !reflect.DeepEqual(c.EnableGuard, []string{"nix"}) {
+		t.Errorf("EnableGuard = %v, want [nix]", c.EnableGuard)
+	}
+	if len(c.Readable) != 0 {
+		t.Errorf("nix Readable should be empty (owned by guards), got %v", c.Readable)
+	}
+	for _, w := range c.Writable {
+		if !strings.HasSuffix(w, "/") {
+			t.Errorf("nix Writable dir %q must end with '/' for first-run creation", w)
+		}
+	}
+	if !reflect.DeepEqual(c.DefaultVariants, []string{"nix"}) {
+		t.Errorf("DefaultVariants = %v, want [nix]", c.DefaultVariants)
+	}
+
+	// OS-gated ~/Library/Caches/devbox/ check
+	darwinDevbox := variantByNameForTest(t, nixCapability("darwin"), "devbox")
+	if !slices.Contains(darwinDevbox.Writable, "~/Library/Caches/devbox/") {
+		t.Errorf("darwin devbox missing ~/Library/Caches/devbox/: %v", darwinDevbox.Writable)
+	}
+	linuxDevbox := variantByNameForTest(t, nixCapability("linux"), "devbox")
+	if slices.Contains(linuxDevbox.Writable, "~/Library/Caches/devbox/") {
+		t.Errorf("linux devbox must not include ~/Library/Caches/devbox/: %v", linuxDevbox.Writable)
+	}
+	for _, v := range nixCapability("darwin").Variants {
+		for _, p := range append(slices.Clone(v.Readable), v.Writable...) {
+			if !strings.HasSuffix(p, "/") {
+				t.Errorf("variant %q path %q must end with '/'", v.Name, p)
+			}
+		}
+	}
+}
+
+func variantByNameForTest(t *testing.T, c Capability, name string) Variant {
+	t.Helper()
+	for _, v := range c.Variants {
+		if v.Name == name {
+			return v
+		}
+	}
+	t.Fatalf("variant %q not found in capability %q", name, c.Name)
+	return Variant{}
+}
+
+func TestBuiltin_Nix_DetectionAndVariants(t *testing.T) {
+	// All 6 top-level markers trigger nix capability (OR semantics).
+	for _, marker := range []string{"flake.nix", "shell.nix", "default.nix", "devenv.nix", "devenv.yaml", "devbox.json"} {
+		fsys := fstest.MapFS{marker: {Data: []byte("{}")}}
+		if got := DetectProject(fsys); !slices.Contains(got, "nix") {
+			t.Errorf("DetectProject(%s) = %v, want nix", marker, got)
+		}
+	}
+
+	c, _ := LookupBuiltin("nix")
+	cases := []struct {
+		name         string
+		files        fstest.MapFS
+		wantEvidence []string
+		wantDefault  bool
+	}{
+		{
+			name:         "devenv.nix selects devenv",
+			files:        fstest.MapFS{"devenv.nix": {Data: []byte("{}")}},
+			wantEvidence: []string{"devenv"},
+		},
+		{
+			name:         "devbox.json selects devbox",
+			files:        fstest.MapFS{"devbox.json": {Data: []byte("{}")}},
+			wantEvidence: []string{"devbox"},
+		},
+		{
+			name:         "flake.nix only falls back to default nix variant",
+			files:        fstest.MapFS{"flake.nix": {Data: []byte("{}")}},
+			wantEvidence: nil,
+			wantDefault:  true,
+		},
+		{
+			name:         "devenv.yaml only falls back to default nix variant",
+			files:        fstest.MapFS{"devenv.yaml": {Data: []byte("")}},
+			wantEvidence: nil,
+			wantDefault:  true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := DetectEvidence(tc.files, c)
+			if len(tc.wantEvidence) == 0 {
+				if len(ev.Variants) != 0 {
+					t.Errorf("DetectEvidence = %v, want empty", ev.Variants)
+				}
+			} else if !reflect.DeepEqual(ev.Variants, tc.wantEvidence) {
+				t.Errorf("DetectEvidence = %v, want %v", ev.Variants, tc.wantEvidence)
+			}
+			if tc.wantDefault {
+				sel, prov, err := SelectVariants(SelectInput{Capability: c, FS: tc.files})
+				if err != nil {
+					t.Fatalf("SelectVariants: %v", err)
+				}
+				if len(sel) != 1 || sel[0].Name != "nix" || prov.Reason != "default:no-evidence" {
+					t.Errorf("SelectVariants = (%v, %+v), want default nix", sel, prov)
+				}
+			}
+		})
 	}
 }

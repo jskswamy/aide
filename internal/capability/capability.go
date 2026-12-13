@@ -63,10 +63,11 @@ var highAccessBuiltins = map[string]bool{
 	"gpg":            true,
 	"network":        true,
 	"local-services": true,
+	"nix":            true,
 }
 
 // IsHighAccess reports whether c grants elevated access:
-//   - built-in high-risk capabilities (aws, gcp, azure, docker, k8s, ssh, vault, gpg, network, local-services)
+//   - built-in high-risk capabilities (aws, gcp, azure, docker, k8s, ssh, vault, gpg, network, local-services, nix)
 //   - unrestricted network access (NetworkMode == "unrestricted")
 //   - custom capabilities extending/combining high-risk built-ins or declaring
 //     Writable paths outside project and cache directories.

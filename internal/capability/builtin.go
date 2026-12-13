@@ -239,6 +239,7 @@ func init() {
 			Writable: []string{"~/.sdkman", "~/.gradle", "~/.m2"},
 			EnvAllow: []string{"JAVA_HOME", "SDKMAN_DIR"},
 		},
+		"nix": nixCapability(runtime.GOOS),
 
 		// Dev tools
 		"github": {
@@ -447,6 +448,81 @@ func rtkCapability() Capability {
 	return Capability{
 		Name:        "rtk",
 		Description: "rtk's per-profile tracking dir, granted at launch so its command-rewrite hook records savings under the sandbox; rtk's shared data and config dirs are not granted (auto-included when rtk's data dir exists).",
+	}
+}
+
+// nixCapability builds the nix builtin for goos so tests can check OS-specific
+// cache paths (macOS ~/Library/Caches/devbox/ is omitted on Linux to avoid
+// spurious Landlock paths-missing warnings).
+func nixCapability(goos string) Capability {
+	devboxWritable := []string{
+		"~/.cache/devbox/",
+		"~/.local/share/devbox/",
+	}
+	if goos == "darwin" {
+		devboxWritable = append(devboxWritable, "~/Library/Caches/devbox/")
+	}
+	return Capability{
+		Name:        "nix",
+		Description: "Nix, devenv, and devbox development environments (talks to nix-daemon)",
+		Markers: []Marker{
+			{File: "flake.nix"},
+			{File: "shell.nix"},
+			{File: "default.nix"},
+			{File: "devenv.nix"},
+			{File: "devenv.yaml"},
+			{File: "devbox.json"},
+		},
+		EnableGuard: []string{"nix"},
+		Writable: []string{
+			"~/.cache/nix/",
+			"~/.local/state/nix/",
+		},
+		EnvAllow: []string{
+			"NIX_PATH",
+			"NIX_PROFILES",
+			"NIX_SSL_CERT_FILE",
+			"NIX_CONF_DIR",
+			"NIX_USER_CONF_FILES",
+		},
+		Variants: []Variant{
+			{
+				Name:        "devenv",
+				Description: "devenv — Nix-powered developer environments",
+				Markers: []Marker{
+					{File: "devenv.nix"},
+				},
+				Readable: []string{
+					"~/.config/devenv/",
+				},
+				Writable: []string{
+					"~/.cache/devenv/",
+					"~/.local/share/devenv/",
+				},
+				EnvAllow: []string{
+					"DEVENV_ROOT",
+					"DEVENV_STATE",
+					"DEVENV_DOTFILE",
+				},
+			},
+			{
+				Name:        "devbox",
+				Description: "Devbox — portable isolated shells powered by Nix",
+				Markers: []Marker{
+					{File: "devbox.json"},
+				},
+				Writable: devboxWritable,
+				EnvAllow: []string{
+					"DEVBOX_PROJECT_ROOT",
+				},
+			},
+			{
+				Name:        "nix",
+				Description: "Core Nix flakes and shells (default)",
+				// No markers → never auto-selected; used as safe default.
+			},
+		},
+		DefaultVariants: []string{"nix"},
 	}
 }
 

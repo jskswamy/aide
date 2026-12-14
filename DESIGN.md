@@ -132,14 +132,14 @@ exactly the right environment variables, and denies everything
 else. See [docs/capabilities.md](docs/capabilities.md) for the
 full reference.
 
-aide ships with 36 built-in capabilities (35 active plus retired `git-remote`):
+aide ships with 37 built-in capabilities (36 active plus retired `git-remote`):
 
 | Category | Capabilities |
 |----------|-------------|
 | Cloud providers | `aws`, `gcp`, `azure`, `digitalocean`, `oci` |
 | Containers & orchestration | `docker`, `k8s`, `helm` |
 | Infrastructure & access | `terraform`, `vault`, `ssh`, `npm` |
-| Language runtimes | `go`, `rust`, `python`, `ruby`, `java` |
+| Language runtimes | `go`, `rust`, `python`, `ruby`, `java`, `nix` |
 | Developer & CLI tools | `github`, `gpg`, `clipboard`, `gpu`, `local-services`, `ccstatusline`, `bivouac`, `ponytail`, `rtk`, `skillshare`, `terminal-browser`, `git-remote` (retired) |
 | Terminal multiplexers (opt-in) | `rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty` |
 | Network | `network` |
@@ -197,7 +197,7 @@ manage.
 | default | active | Protects important data. On by default, can be disabled. |
 | opt-in | inactive | Extra restriction. Off by default, user enables. |
 
-**Built-in guards.** aide ships with 14 built-in guards across three
+**Built-in guards.** aide ships with 15 built-in guards across three
 tiers (13 active out of the box):
 
 - **Always guards (9):** `base`, `system-runtime`, `network`,
@@ -214,8 +214,8 @@ tiers (13 active out of the box):
   globs, and state dirs for Rex, Herdr, tmux, WezTerm, Zellij, and
   Kitty unless the matching opt-in multiplexer capability is active.)
 
-- **Opt-in guards (1):** `ssh`. Inactive by default, enabled
-  automatically when the `ssh` capability is active. (`git-remote` is
+- **Opt-in guards (2):** `ssh`, `nix`. Inactive by default, enabled
+  automatically when the `ssh` or `nix` capability is active. (`git-remote` is
   retired: it only re-allowed outbound HTTPS, which the network rules
   decide, so it never restricted git remotes.)
 
@@ -1015,7 +1015,7 @@ cmd/
 internal/
   capability/
     capability.go         # Capability types, resolution, inheritance
-    builtin.go            # 36 built-in capability definitions (35 active + retired git-remote)
+    builtin.go            # 37 built-in capability definitions (36 active + retired git-remote)
     detect.go             # Project marker detection
     config.go             # Capability config management
     audit.go              # Composition & bivouac/mux warnings
@@ -1093,7 +1093,7 @@ pkg/seatbelt/
     context.go            # Runtime context for modules
     rule.go               # Seatbelt rule types
   guards/
-    registry.go           # 14 built-in guards registry
+    registry.go           # 15 built-in guards registry
     guard_base.go         # (deny default), (version 1)
     guard_system_runtime.go  # ~120 OS rules
     guard_network.go      # Network modes + port filtering
@@ -1108,6 +1108,7 @@ pkg/seatbelt/
     guard_aide_secrets.go    # aide secrets directory
     guard_multiplexer.go  # Isolates Rex, Herdr, tmux, WezTerm, Zellij, Kitty
     guard_ssh.go          # Opt-in SSH guard
+    guard_nix.go          # Opt-in Nix guard (daemon socket, XDG config, APFS ancestors)
   agents/                 # Per-agent config path modules
 scripts/
   build-libghostty-vt.sh  # Zig 0.17.1 static libghostty-vt cross-build script
@@ -1159,8 +1160,8 @@ for older kernels without Landlock support.
 **Decision:** Default policy activates 9 always guards (`base`, `system-runtime`,
 `network`, `aide-control`, `filesystem`, `git-integration`, `keychain`,
 `node-toolchain`, `nix-toolchain`) plus 4 default guards (`project-secrets`,
-`dev-credentials`, `aide-secrets`, `multiplexer`), with 1 opt-in guard (`ssh`)
-for a total of 14 built-in guards. Network defaults to outbound.
+`dev-credentials`, `aide-secrets`, `multiplexer`), with 2 opt-in guards (`ssh`, `nix`)
+for a total of 15 built-in guards. Network defaults to outbound.
 Subprocesses allowed.
 **Why:** The original DD-15 described path-based defaults (writable/readable/denied
 lists). The guard system replaced this with composable modules that each own

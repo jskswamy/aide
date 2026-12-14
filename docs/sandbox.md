@@ -30,7 +30,7 @@ aide reads those capabilities and produces a sandbox profile that grants Docker 
 
 ## On by Default
 
-If no `sandbox:` block appears in your config, aide applies a default policy automatically. With 13 guards active out of the box (9 always-on and 4 default across 14 built-in guards; see [Guard inventory](#guard-inventory) below), the sandbox covers filesystem, network, credentials, cloud providers, toolchains, aide control state, terminal multiplexers, and common development tools.
+If no `sandbox:` block appears in your config, aide applies a default policy automatically. With 13 guards active out of the box (9 always-on and 4 default across 15 built-in guards; see [Guard inventory](#guard-inventory) below), the sandbox covers filesystem, network, credentials, cloud providers, toolchains, aide control state, terminal multiplexers, and common development tools.
 
 Run `aide status` to see what is active for the current profile.
 
@@ -261,7 +261,7 @@ aide ships with 15 built-in guards across three tiers (13 active out of the box)
 
 `ssh`, `nix`
 
-- `nix` unlocks `/nix/var/nix/daemon-socket/socket`, non-overlapping Linux read-only system Nix paths (`/etc/nix`, `/etc/static/nix`, `/nix/var/nix/{db,profiles,gcroots,temproots}`), XDG-aware Nix/`nixpkgs` user config reads, and `(literal ...)`-only macOS APFS ancestor directory traversal for `ProjectRoot`, `MainWorktree`, and active config bases without exposing sibling directories or files.
+- `nix` unlocks `/nix/var/nix/daemon-socket/socket`, non-overlapping Linux read-only system Nix paths (`/etc/nix`, `/etc/static/nix`, `/nix/var/nix/{db,profiles,gcroots,temproots}`), XDG-aware Nix/`nixpkgs` user config and `~/.nix-defexpr` reads, and `(literal ...)`-only macOS APFS ancestor directory traversal for `ProjectRoot`, `MainWorktree`, and active config bases without exposing sibling directories or files.
 
 The `git-remote` guard is retired: it only re-allowed outbound HTTPS, which the network rules already decide, so it never restricted git remotes. A config that still lists it loads and gets nothing; remove it with `aide sandbox unguard git-remote`. Git Credential Manager's config is now read by `git-integration`.
 

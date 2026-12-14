@@ -54,7 +54,8 @@ func (g *nixToolchainGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 
 	// Under default network: outbound, guard_network emits an unfiltered
 	// (allow network-outbound) which permits AF_UNIX connect(). Explicitly deny
-	// nix-daemon unless the opt-in "nix" guard is active.
+	// nix-daemon unless the opt-in "nix" guard is active, and populate Protected
+	// for Linux Landlock/bwrap deny-wins parity.
 	if !ctx.AllowNixDaemon {
 		if expr := unixSocketPathLiterals(nixDaemonSocket); expr != "" {
 			result.Rules = append(result.Rules,
@@ -62,6 +63,7 @@ func (g *nixToolchainGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 				seatbelt.DenyRule(fmt.Sprintf("(deny network-outbound\n%s\n)", expr)),
 			)
 		}
+		result.Protected = append(result.Protected, pathVariants(nixDaemonSocket)...)
 	}
 
 	return result

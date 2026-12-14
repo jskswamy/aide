@@ -51,6 +51,9 @@ func TestGuard_NixToolchain_ReadOnlyProfileAndDaemonDeny(t *testing.T) {
 	if !strings.Contains(output, "(deny network-outbound") || !strings.Contains(output, "/nix/var/nix/daemon-socket/socket") {
 		t.Errorf("expected explicit deny rule for nix-daemon socket when AllowNixDaemon=false; got:\n%s", output)
 	}
+	if !slices.Contains(result.Protected, "/nix/var/nix/daemon-socket/socket") {
+		t.Errorf("expected nix-daemon socket in result.Protected for Linux parity; got %v", result.Protected)
+	}
 	if strings.Contains(output, "file-write*") {
 		t.Errorf("nix-toolchain must not emit file-write* rules; got:\n%s", output)
 	}

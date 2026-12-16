@@ -1005,6 +1005,83 @@ func TestMaterialize_CodexKeepsUserProvider(t *testing.T) {
 	}
 }
 
+func TestMaterialize_CapabilitiesAndDrift(t *testing.T) {
+	f := newFixture(t)
+	f.mkdirs(t, "pi", "omp", "opencode")
+	f.cat.Models = []Model{
+		{
+			ID:                 "claude-opus-4-7",
+			DisplayName:        "Claude Opus 4.7",
+			Provider:           "anthropic",
+			ContextWindow:      1000000,
+			MaxOutputTokens:    128000,
+			Cost:               &ModelCost{InputPerMtok: 5, OutputPerMtok: 25, CacheReadPerMtok: 0.5},
+			Reasoning:          true,
+			SupportsImages:     true,
+			AdaptiveThinking:   true,
+			RejectsTemperature: true,
+		},
+		{
+			ID:          "plain",
+			DisplayName: "plain",
+		},
+	}
+
+	for _, h := range []string{"pi", "omp", "opencode"} {
+		if st, err := MaterializeHarness(f.ctx, "corp", f.gw, f.cat, h, f.home, false); err != nil || st.State != StateSynced {
+			t.Fatalf("%s MaterializeHarness() = %+v, %v", h, st, err)
+		}
+		if got := InspectHarness(f.ctx, "corp", f.gw, f.cat, h, f.home); got.State != StateSynced {
+			t.Errorf("%s InspectHarness(round-trip) = %+v, want synced", h, got)
+		}
+	}
+
+	piBody := readFile(t, filepath.Join(f.dir("pi"), "models.json"))
+	for _, want := range []string{
+		`"reasoning": true`,
+		`"image"`,
+		`"cacheRead": 0.5`,
+		`"cacheWrite": 0`,
+		`"forceAdaptiveThinking": true`,
+		`"supportsTemperature": false`,
+	} {
+		if !strings.Contains(piBody, want) {
+			t.Errorf("pi models.json missing %q:\n%s", want, piBody)
+		}
+	}
+
+	ompBody := readFile(t, filepath.Join(f.dir("omp"), "models.yml"))
+	for _, want := range []string{"reasoning: true", "- image", "cacheRead: 0.5", "cacheWrite: 0"} {
+		if !strings.Contains(ompBody, want) {
+			t.Errorf("omp models.yml missing %q:\n%s", want, ompBody)
+		}
+	}
+
+	ocBody := readFile(t, filepath.Join(f.dir("opencode"), "opencode.jsonc"))
+	for _, want := range []string{`"supported": true`, `"read": 0.5`, `"write": 0`} {
+		if !strings.Contains(ocBody, want) {
+			t.Errorf("opencode.jsonc missing %q:\n%s", want, ocBody)
+		}
+	}
+
+	// Drift detection: flipping reasoning, images, cost, or rejectsTemperature marks stale.
+	drifted := *f.cat
+	drifted.Models = slices.Clone(f.cat.Models)
+	drifted.Models[0].Reasoning = false
+	for _, h := range []string{"pi", "omp", "opencode"} {
+		if got := InspectHarness(f.ctx, "corp", f.gw, &drifted, h, f.home); got.State != StateStale {
+			t.Errorf("%s InspectHarness(reasoning drift) = %+v, want stale", h, got)
+		}
+	}
+
+	tempDrifted := *f.cat
+	tempDrifted.Models = slices.Clone(f.cat.Models)
+	tempDrifted.Models[0].RejectsTemperature = false
+	if got := InspectHarness(f.ctx, "corp", f.gw, &tempDrifted, "pi", f.home); got.State != StateStale {
+		t.Errorf("pi InspectHarness(supportsTemperature drift) = %+v, want stale", got)
+	}
+}
+
 func TestInspect_StaleWhenCacheExpired(t *testing.T) {
 	f := newFixture(t)
 	f.mkdirs(t, "pi")

@@ -129,3 +129,52 @@ func TestWriters_StaleWhenWireChanges(t *testing.T) {
 		}
 	}
 }
+
+// Pi's Anthropic compat flags (forceAdaptiveThinking, supportsTemperature)
+// are emitted only for anthropic-messages gateways, never for openai-*.
+func TestWriters_PiAnthropicCompatScopedToAnthropicAPI(t *testing.T) {
+	model := Model{
+		ID:                 "claude-opus-4-7",
+		DisplayName:        "Claude Opus 4.7",
+		Reasoning:          true,
+		SupportsImages:     true,
+		AdaptiveThinking:   true,
+		RejectsTemperature: true,
+		Cost:               &ModelCost{InputPerMtok: 5, OutputPerMtok: 25, CacheReadPerMtok: 0.5, CacheWritePerMtok: 6.25},
+	}
+	cases := []struct {
+		name       string
+		gw         config.GatewayConfig
+		wantCompat bool
+	}{
+		{"anthropic-messages", config.GatewayConfig{Preset: "anthropic", Key: "k"}, true},
+		{"openai-chat", config.GatewayConfig{URL: "https://gw.example.com/v1", API: "openai-chat", Key: "k"}, false},
+		{"openai-responses", config.GatewayConfig{URL: "https://gw.example.com/v1", API: "openai-responses", Key: "k"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.mkdirs(t, "pi")
+			f.cat.BaseURL = Endpoint(tc.gw).BaseURL
+			f.cat.Models = []Model{model}
+			if st, err := MaterializeHarness(f.ctx, "corp", tc.gw, f.cat, "pi", f.home, false); err != nil || st.State != StateSynced {
+				t.Fatalf("MaterializeHarness() = %+v, %v", st, err)
+			}
+			body := readFile(t, filepath.Join(f.dir("pi"), "models.json"))
+			for _, w := range []string{`"reasoning": true`, `"image"`, `"cacheRead": 0.5`} {
+				if !strings.Contains(body, w) {
+					t.Errorf("missing %q in:\n%s", w, body)
+				}
+			}
+			for _, compatField := range []string{`"forceAdaptiveThinking": true`, `"supportsTemperature": false`} {
+				has := strings.Contains(body, compatField)
+				if has != tc.wantCompat {
+					t.Errorf("contains(%q) = %v, want %v:\n%s", compatField, has, tc.wantCompat, body)
+				}
+			}
+			if got := InspectHarness(f.ctx, "corp", tc.gw, f.cat, "pi", f.home); got.State != StateSynced {
+				t.Errorf("InspectHarness() = %+v, want synced", got)
+			}
+		})
+	}
+}

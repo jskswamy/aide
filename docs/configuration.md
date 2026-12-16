@@ -677,9 +677,9 @@ Agent config files name the variable, never the key.
 | Agent | Variable injected | File written |
 | :--- | :--- | :--- |
 | `claude` | `ANTHROPIC_BASE_URL` and the key as `ANTHROPIC_AUTH_TOKEN` (or `ANTHROPIC_API_KEY`); `--settings <dir>/cache/aide-gateway-corp.json` | `<dir>/cache/aide-gateway-corp.json` (`modelPicker` with `replaceBuiltInOptions: true`) |
-| `pi` | `AIDE_GW_CORP_KEY` | `<dir>/models.json`, `providers.aide-corp` |
-| `omp` | `AIDE_GW_CORP_KEY` | `<dir>/models.yml`, `providers.aide-corp` |
-| `opencode` | `AIDE_GW_CORP_KEY` | `<dir>/opencode.jsonc`, `providers.aide-corp` |
+| `pi` | `AIDE_GW_CORP_KEY` | `<dir>/models.json`, `providers.aide-corp` (with reasoning, image input, pricing, and Anthropic compat metadata) |
+| `omp` | `AIDE_GW_CORP_KEY` | `<dir>/models.yml`, `providers.aide-corp` (with reasoning, image input, and pricing metadata) |
+| `opencode` | `AIDE_GW_CORP_KEY` | `<dir>/opencode.jsonc`, `providers.aide-corp` (with reasoning capability and pricing metadata) |
 | `codex` | `AIDE_GW_CORP_KEY` | `<dir>/config.toml`, `[model_providers.aide-corp]` (`env_key`, `wire_api = "responses"`) |
 
 `<dir>` is the profile's config dir for that harness. aide edits only

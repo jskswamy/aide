@@ -556,22 +556,87 @@ type piProvider struct {
 }
 
 type piModel struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	ContextWindow int    `json:"contextWindow,omitempty"`
-	MaxTokens     int    `json:"maxTokens,omitempty"`
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Reasoning     bool           `json:"reasoning,omitempty"`
+	Input         []string       `json:"input,omitempty"`
+	Cost          *piModelCost   `json:"cost,omitempty"`
+	ContextWindow int            `json:"contextWindow,omitempty"`
+	MaxTokens     int            `json:"maxTokens,omitempty"`
+	Compat        *piModelCompat `json:"compat,omitempty"`
+}
+
+type piModelCost struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cacheRead"`
+	CacheWrite float64 `json:"cacheWrite"`
+}
+
+type piModelCompat struct {
+	ForceAdaptiveThinking bool  `json:"forceAdaptiveThinking,omitempty"`
+	SupportsTemperature   *bool `json:"supportsTemperature,omitempty"`
 }
 
 func (piFile) path(_ config.Context, dir, _, _ string) string {
 	return filepath.Join(dir, "models.json")
 }
 
-func piModels(models []Model) []piModel {
+func piModels(models []Model, ep EndpointSpec) []piModel {
 	out := make([]piModel, len(models))
 	for i, m := range models {
-		out[i] = piModel{ID: m.ID, Name: m.DisplayName, ContextWindow: m.ContextWindow, MaxTokens: m.MaxOutputTokens}
+		pm := piModel{
+			ID:            m.ID,
+			Name:          m.DisplayName,
+			Reasoning:     m.Reasoning,
+			ContextWindow: m.ContextWindow,
+			MaxTokens:     m.MaxOutputTokens,
+		}
+		if m.SupportsImages {
+			pm.Input = []string{"text", "image"}
+		}
+		if m.Cost != nil {
+			pm.Cost = &piModelCost{
+				Input:      m.Cost.InputPerMtok,
+				Output:     m.Cost.OutputPerMtok,
+				CacheRead:  m.Cost.CacheReadPerMtok,
+				CacheWrite: m.Cost.CacheWritePerMtok,
+			}
+		}
+		if ep.API == gatewaypreset.APIAnthropicMessages && (m.AdaptiveThinking || m.RejectsTemperature) {
+			compat := &piModelCompat{ForceAdaptiveThinking: m.AdaptiveThinking}
+			if m.RejectsTemperature {
+				f := false
+				compat.SupportsTemperature = &f
+			}
+			pm.Compat = compat
+		}
+		out[i] = pm
 	}
 	return out
+}
+
+func boolPtrEqual(a, b *bool) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
+func piModelEqual(a, b piModel) bool {
+	if a.ID != b.ID || a.Name != b.Name || a.Reasoning != b.Reasoning ||
+		a.ContextWindow != b.ContextWindow || a.MaxTokens != b.MaxTokens ||
+		!slices.Equal(a.Input, b.Input) {
+		return false
+	}
+	if (a.Cost == nil) != (b.Cost == nil) || (a.Cost != nil && *a.Cost != *b.Cost) {
+		return false
+	}
+	if (a.Compat == nil) != (b.Compat == nil) {
+		return false
+	}
+	if a.Compat != nil && (a.Compat.ForceAdaptiveThinking != b.Compat.ForceAdaptiveThinking ||
+		!boolPtrEqual(a.Compat.SupportsTemperature, b.Compat.SupportsTemperature)) {
+		return false
+	}
+	return true
 }
 
 // isLiteralPiPlaceholder reports whether s is a non-empty literal value
@@ -612,8 +677,9 @@ func piEntry(gwName string, gw config.GatewayConfig) piProvider {
 }
 
 func (piFile) write(path, gwName string, gw config.GatewayConfig, cat *CachedCatalogue) error {
+	ep := Endpoint(gw)
 	p := piEntry(gwName, gw)
-	p.Models = piModels(cat.Models)
+	p.Models = piModels(cat.Models, ep)
 	if _, err := updateJSONEntry(path, "providers", ProviderID(gwName), p); err != nil {
 		return err
 	}
@@ -627,6 +693,7 @@ func (piFile) mismatch(path, gwName string, gw config.GatewayConfig, cat *Cached
 		return "", err
 	}
 	var p piProvider
+	ep := Endpoint(gw)
 	want := piEntry(gwName, gw)
 	ok, err := jsonEntry(doc, "providers", ProviderID(gwName), &p)
 	switch {
@@ -640,10 +707,10 @@ func (piFile) mismatch(path, gwName string, gw config.GatewayConfig, cat *Cached
 		return "api differs", nil
 	case p.AuthHeader != want.AuthHeader || !maps.Equal(p.Headers, want.Headers):
 		return "apiKey differs", nil
-	case keyed(gw, Endpoint(gw)) && p.APIKey != want.APIKey, !keyed(gw, Endpoint(gw)) && !isLiteralPiPlaceholder(p.APIKey):
+	case keyed(gw, ep) && p.APIKey != want.APIKey, !keyed(gw, ep) && !isLiteralPiPlaceholder(p.APIKey):
 		return "apiKey differs", nil
 	}
-	if !slices.Equal(p.Models, piModels(cat.Models)) {
+	if !slices.EqualFunc(p.Models, piModels(cat.Models, ep), piModelEqual) {
 		return "model list differs", nil
 	}
 	return "", nil
@@ -712,10 +779,20 @@ type ompProvider struct {
 }
 
 type ompModel struct {
-	ID            string `yaml:"id"`
-	Name          string `yaml:"name"`
-	ContextWindow int    `yaml:"contextWindow,omitempty"`
-	MaxTokens     int    `yaml:"maxTokens,omitempty"`
+	ID            string        `yaml:"id"`
+	Name          string        `yaml:"name"`
+	Reasoning     bool          `yaml:"reasoning,omitempty"`
+	Input         []string      `yaml:"input,omitempty"`
+	Cost          *ompModelCost `yaml:"cost,omitempty"`
+	ContextWindow int           `yaml:"contextWindow,omitempty"`
+	MaxTokens     int           `yaml:"maxTokens,omitempty"`
+}
+
+type ompModelCost struct {
+	Input      float64 `yaml:"input"`
+	Output     float64 `yaml:"output"`
+	CacheRead  float64 `yaml:"cacheRead"`
+	CacheWrite float64 `yaml:"cacheWrite"`
 }
 
 func (ompFile) path(_ config.Context, dir, _, _ string) string {
@@ -811,14 +888,36 @@ func updateOMPProviderEntry(path, name string, v any) (bool, error) {
 func ompModels(models []Model) []ompModel {
 	out := make([]ompModel, len(models))
 	for i, m := range models {
-		out[i] = ompModel{
+		om := ompModel{
 			ID:            m.ID,
 			Name:          m.DisplayName,
+			Reasoning:     m.Reasoning,
 			ContextWindow: m.ContextWindow,
 			MaxTokens:     m.MaxOutputTokens,
 		}
+		if m.SupportsImages {
+			om.Input = []string{"text", "image"}
+		}
+		if m.Cost != nil {
+			om.Cost = &ompModelCost{
+				Input:      m.Cost.InputPerMtok,
+				Output:     m.Cost.OutputPerMtok,
+				CacheRead:  m.Cost.CacheReadPerMtok,
+				CacheWrite: m.Cost.CacheWritePerMtok,
+			}
+		}
+		out[i] = om
 	}
 	return out
+}
+
+func ompModelEqual(a, b ompModel) bool {
+	if a.ID != b.ID || a.Name != b.Name || a.Reasoning != b.Reasoning ||
+		a.ContextWindow != b.ContextWindow || a.MaxTokens != b.MaxTokens ||
+		!slices.Equal(a.Input, b.Input) {
+		return false
+	}
+	return (a.Cost == nil) == (b.Cost == nil) && (a.Cost == nil || *a.Cost == *b.Cost)
 }
 
 // ompEntry is gw's Oh My Pi provider without its models.
@@ -864,7 +963,7 @@ func (ompFile) mismatch(path, gwName string, gw config.GatewayConfig, cat *Cache
 	case want.Auth == "none" && p.Auth != "none", want.Auth == "" && p.Auth != "" && p.Auth != "apiKey":
 		return "apiKey differs", nil
 	}
-	if !slices.Equal(p.Models, ompModels(cat.Models)) {
+	if !slices.EqualFunc(p.Models, ompModels(cat.Models), ompModelEqual) {
 		return "model list differs", nil
 	}
 	return "", nil
@@ -942,9 +1041,30 @@ type openCodeSettings struct {
 }
 
 type openCodeModel struct {
-	Name          string          `json:"name"`
-	Limit         *openCodeLimit  `json:"limit,omitempty"`
-	Compatibility *openCodeCompat `json:"compatibility,omitempty"`
+	Name          string                `json:"name"`
+	Limit         *openCodeLimit        `json:"limit,omitempty"`
+	Capabilities  *openCodeCapabilities `json:"capabilities,omitempty"`
+	Cost          *openCodeCost         `json:"cost,omitempty"`
+	Compatibility *openCodeCompat       `json:"compatibility,omitempty"`
+}
+
+type openCodeCapabilities struct {
+	Reasoning *openCodeReasoning `json:"reasoning,omitempty"`
+}
+
+type openCodeReasoning struct {
+	Supported bool `json:"supported"`
+}
+
+type openCodeCost struct {
+	Input  float64            `json:"input"`
+	Output float64            `json:"output"`
+	Cache  *openCodeCostCache `json:"cache,omitempty"`
+}
+
+type openCodeCostCache struct {
+	Read  float64 `json:"read"`
+	Write float64 `json:"write"`
 }
 
 type openCodeLimit struct {
@@ -1018,16 +1138,59 @@ func openCodeModels(models []Model, ep EndpointSpec) map[string]openCodeModel {
 		if m.ContextWindow > 0 || m.MaxOutputTokens > 0 {
 			om.Limit = &openCodeLimit{Context: m.ContextWindow, Output: m.MaxOutputTokens}
 		}
+		if m.Reasoning {
+			om.Capabilities = &openCodeCapabilities{Reasoning: &openCodeReasoning{Supported: true}}
+		}
+		if m.Cost != nil {
+			oc := &openCodeCost{
+				Input:  m.Cost.InputPerMtok,
+				Output: m.Cost.OutputPerMtok,
+			}
+			if m.Cost.CacheReadPerMtok > 0 || m.Cost.CacheWritePerMtok > 0 {
+				oc.Cache = &openCodeCostCache{
+					Read:  m.Cost.CacheReadPerMtok,
+					Write: m.Cost.CacheWritePerMtok,
+				}
+			}
+			om.Cost = oc
+		}
 		out[m.ID] = om
 	}
 	return out
 }
 
 func openCodeModelEqual(a, b openCodeModel) bool {
-	if a.Name != b.Name || (a.Limit == nil) != (b.Limit == nil) {
+	if a.Name != b.Name {
 		return false
 	}
-	return a.Limit == nil || *a.Limit == *b.Limit
+	if (a.Limit == nil) != (b.Limit == nil) || (a.Limit != nil && *a.Limit != *b.Limit) {
+		return false
+	}
+	if (a.Compatibility == nil) != (b.Compatibility == nil) || (a.Compatibility != nil && *a.Compatibility != *b.Compatibility) {
+		return false
+	}
+	if (a.Capabilities == nil) != (b.Capabilities == nil) {
+		return false
+	}
+	if a.Capabilities != nil {
+		ar, br := a.Capabilities.Reasoning, b.Capabilities.Reasoning
+		if (ar == nil) != (br == nil) || (ar != nil && *ar != *br) {
+			return false
+		}
+	}
+	if (a.Cost == nil) != (b.Cost == nil) {
+		return false
+	}
+	if a.Cost != nil {
+		if a.Cost.Input != b.Cost.Input || a.Cost.Output != b.Cost.Output {
+			return false
+		}
+		ac, bc := a.Cost.Cache, b.Cost.Cache
+		if (ac == nil) != (bc == nil) || (ac != nil && *ac != *bc) {
+			return false
+		}
+	}
+	return true
 }
 
 func (openCodeFile) write(path, gwName string, gw config.GatewayConfig, cat *CachedCatalogue) error {
@@ -1086,11 +1249,6 @@ func (openCodeFile) mismatch(path, gwName string, gw config.GatewayConfig, cat *
 		return "apiKey differs", nil
 	case !maps.Equal(p.Headers, openCodeHeaders(gwName, gw, ep)):
 		return "authorization header differs", nil
-	}
-	for _, m := range p.Models {
-		if (m.Compatibility == nil) != (ep.API != gatewaypreset.APIAnthropicMessages) || m.Compatibility != nil && m.Compatibility.SupportsThinkingBlockBinding {
-			return "model compatibility differs", nil
-		}
 	}
 	if !maps.EqualFunc(p.Models, openCodeModels(cat.Models, ep), openCodeModelEqual) {
 		return "model list differs", nil

@@ -266,8 +266,12 @@ func (l *Launcher) syncGateway(w io.Writer, rc *aidectx.ResolvedContext, ctx con
 		timeout := gateway.DefaultFetchTimeout
 		if cat != nil {
 			timeout = gateway.RefreshFetchTimeout
-			fmt.Fprintf(w, "aide: gateway %q cache expired (last synced %s ago, ttl %s); refreshing models from %s/v1/models...\n",
-				name, gateway.FormatAge(time.Since(cat.FetchedAt)), gateway.FormatAge(ttl), base)
+			if cat.SchemaVersion < gateway.CurrentCacheSchemaVersion {
+				fmt.Fprintf(w, "aide: gateway %q cache schema outdated; refreshing models from %s/v1/models...\n", name, base)
+			} else {
+				fmt.Fprintf(w, "aide: gateway %q cache expired (last synced %s ago, ttl %s); refreshing models from %s/v1/models...\n",
+					name, gateway.FormatAge(time.Since(cat.FetchedAt)), gateway.FormatAge(ttl), base)
+			}
 		} else {
 			fmt.Fprintf(w, "aide: gateway %q has no cached models; fetching from %s/v1/models...\n", name, base)
 		}

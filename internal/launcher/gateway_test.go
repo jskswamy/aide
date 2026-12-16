@@ -118,7 +118,7 @@ func seedCache(t *testing.T, home, baseURL string, age time.Duration, ids ...str
 
 func seedGatewayCache(t *testing.T, home, name, baseURL string, age time.Duration, ids ...string) {
 	t.Helper()
-	cat := &gateway.CachedCatalogue{Profile: "work", Gateway: name, BaseURL: baseURL, FetchedAt: time.Now().Add(-age)}
+	cat := &gateway.CachedCatalogue{SchemaVersion: gateway.CurrentCacheSchemaVersion, Profile: "work", Gateway: name, BaseURL: baseURL, FetchedAt: time.Now().Add(-age)}
 	for _, id := range ids {
 		cat.Models = append(cat.Models, gateway.Model{ID: id, DisplayName: id})
 	}
@@ -314,7 +314,7 @@ func TestLauncher_GatewayCredentialSwitchRewritesClaude(t *testing.T) {
 	home := t.TempDir()
 	betaURL := strings.Replace(gs.URL, "127.0.0.1", "localhost", 1)
 	seedCache(t, home, gs.URL, time.Hour, "corp-model")
-	beta := &gateway.CachedCatalogue{Profile: "work", Gateway: "gw-beta", BaseURL: betaURL, FetchedAt: time.Now(),
+	beta := &gateway.CachedCatalogue{SchemaVersion: gateway.CurrentCacheSchemaVersion, Profile: "work", Gateway: "gw-beta", BaseURL: betaURL, FetchedAt: time.Now(),
 		Models: []gateway.Model{{ID: "beta-model", DisplayName: "beta-model"}}}
 	if err := gateway.WriteCache(home, beta); err != nil {
 		t.Fatal(err)
@@ -393,7 +393,8 @@ func TestApplyClaudeGatewaySettings(t *testing.T) {
 		},
 	}
 	cat := &gateway.CachedCatalogue{
-		Profile:   "work",
+		SchemaVersion: gateway.CurrentCacheSchemaVersion,
+		Profile:       "work",
 		Gateway:   "corp",
 		BaseURL:   "https://gw.example.com",
 		FetchedAt: time.Now(),

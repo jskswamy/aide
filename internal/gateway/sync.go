@@ -64,11 +64,12 @@ func Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		}
 	}
 	cat := &CachedCatalogue{
-		Profile:   opts.ProfileName,
-		Gateway:   opts.GatewayName,
-		BaseURL:   base,
-		FetchedAt: time.Now().UTC(),
-		Models:    models,
+		SchemaVersion: CurrentCacheSchemaVersion,
+		Profile:       opts.ProfileName,
+		Gateway:       opts.GatewayName,
+		BaseURL:       base,
+		FetchedAt:     time.Now().UTC(),
+		Models:        models,
 	}
 	if err := WriteCache(opts.HomeDir, cat); err != nil {
 		return nil, err

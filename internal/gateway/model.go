@@ -8,30 +8,41 @@ package gateway
 
 import "time"
 
+// CurrentCacheSchemaVersion is bumped when CachedCatalogue or Model gains
+// fields that require re-fetching /v1/models to populate.
+const CurrentCacheSchemaVersion = 2
+
 // ModelCost is a model's per-million-token prices in USD, populated when
 // the gateway's /v1/models response includes pricing metadata.
 type ModelCost struct {
-	InputPerMtok  float64 `json:"input_per_mtok"`
-	OutputPerMtok float64 `json:"output_per_mtok"`
+	InputPerMtok      float64 `json:"input_per_mtok"`
+	OutputPerMtok     float64 `json:"output_per_mtok"`
+	CacheReadPerMtok  float64 `json:"cache_read_per_mtok,omitempty"`
+	CacheWritePerMtok float64 `json:"cache_write_per_mtok,omitempty"`
 }
 
-// Model is one gateway model, reduced to display metadata.
+// Model is one gateway model, reduced to display and capability metadata.
 type Model struct {
-	ID              string     `json:"id"`
-	DisplayName     string     `json:"display_name"`
-	Provider        string     `json:"provider,omitempty"`
-	ContextWindow   int        `json:"context_window,omitempty"`
-	MaxOutputTokens int        `json:"max_output_tokens,omitempty"`
-	Cost            *ModelCost `json:"cost,omitempty"`
+	ID                 string     `json:"id"`
+	DisplayName        string     `json:"display_name"`
+	Provider           string     `json:"provider,omitempty"`
+	ContextWindow      int        `json:"context_window,omitempty"`
+	MaxOutputTokens    int        `json:"max_output_tokens,omitempty"`
+	Cost               *ModelCost `json:"cost,omitempty"`
+	Reasoning          bool       `json:"reasoning,omitempty"`
+	SupportsImages     bool       `json:"supports_images,omitempty"`
+	AdaptiveThinking   bool       `json:"adaptive_thinking,omitempty"`
+	RejectsTemperature bool       `json:"rejects_temperature,omitempty"`
 }
 
 // CachedCatalogue is the cache file for one gateway on one profile.
 type CachedCatalogue struct {
-	Profile   string    `json:"profile"`
-	Gateway   string    `json:"gateway"`
-	BaseURL   string    `json:"base_url"`
-	FetchedAt time.Time `json:"fetched_at"`
-	Models    []Model   `json:"models"`
+	SchemaVersion int       `json:"schema_version,omitempty"`
+	Profile       string    `json:"profile"`
+	Gateway       string    `json:"gateway"`
+	BaseURL       string    `json:"base_url"`
+	FetchedAt     time.Time `json:"fetched_at"`
+	Models        []Model   `json:"models"`
 }
 
 // HarnessSyncState is whether a harness's config file carries the

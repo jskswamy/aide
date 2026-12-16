@@ -90,9 +90,10 @@ func FormatAge(d time.Duration) string {
 	return s
 }
 
-// IsExpired reports whether cat is missing or older than ttl at now.
+// IsExpired reports whether cat is missing, uses an older cache schema,
+// or is older than ttl at now.
 func IsExpired(cat *CachedCatalogue, ttl time.Duration, now time.Time) bool {
-	return cat == nil || now.Sub(cat.FetchedAt) > ttl
+	return cat == nil || cat.SchemaVersion < CurrentCacheSchemaVersion || now.Sub(cat.FetchedAt) > ttl
 }
 
 // MatchesBaseURL reports whether cat was fetched from the same normalized

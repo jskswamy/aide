@@ -1455,11 +1455,12 @@ func applyGatewayEdit(syncCtx context.Context, cmd *cobra.Command, out, errOut i
 			return fmt.Errorf("verifying gateway %q at %s: %w", newName, base, err)
 		}
 		verifiedCat = &gateway.CachedCatalogue{
-			Profile:   profileName,
-			Gateway:   newName,
-			BaseURL:   base,
-			FetchedAt: time.Now().UTC(),
-			Models:    models,
+			SchemaVersion: gateway.CurrentCacheSchemaVersion,
+			Profile:       profileName,
+			Gateway:       newName,
+			BaseURL:       base,
+			FetchedAt:     time.Now().UTC(),
+			Models:        models,
 		}
 	}
 

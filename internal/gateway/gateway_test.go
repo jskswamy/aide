@@ -59,8 +59,8 @@ func TestFetchModels_OpenAIFormat(t *testing.T) {
 		t.Fatalf("FetchModels() error = %v", err)
 	}
 	want := []Model{
-		{ID: "claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", Provider: "anthropic", ContextWindow: 200000, MaxOutputTokens: 16384},
-		{ID: "gpt-5", DisplayName: "gpt-5", Provider: "openai", ContextWindow: 400000, MaxOutputTokens: 32768},
+		{ID: "claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", Provider: "anthropic", ContextWindow: 200000, MaxOutputTokens: 16384, Reasoning: true, SupportsImages: true},
+		{ID: "gpt-5", DisplayName: "gpt-5", Provider: "openai", ContextWindow: 400000, MaxOutputTokens: 32768, Reasoning: true, SupportsImages: true},
 	}
 	if !slices.Equal(models, want) {
 		t.Errorf("models = %+v\nwant %+v", models, want)
@@ -263,7 +263,7 @@ func TestCache_RoundTripAndExpiry(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", "")
 	fetched := time.Date(2026, 10, 27, 16, 30, 0, 0, time.UTC)
-	cat := &CachedCatalogue{Profile: "work", Gateway: "corp", BaseURL: "https://gw.example.com", FetchedAt: fetched,
+	cat := &CachedCatalogue{SchemaVersion: CurrentCacheSchemaVersion, Profile: "work", Gateway: "corp", BaseURL: "https://gw.example.com", FetchedAt: fetched,
 		Models: []Model{{ID: "m1", DisplayName: "M1"}}}
 	if err := WriteCache(home, cat); err != nil {
 		t.Fatalf("WriteCache() error = %v", err)
@@ -332,7 +332,7 @@ func newFixture(t *testing.T) fixture {
 		home: home,
 		ctx:  config.Context{Agent: "claude", Profile: "work", GatewayChoice: map[string]string{"claude": "corp"}},
 		gw:   config.GatewayConfig{BaseURL: "https://gw.example.com/v1", Store: "work", Key: "corp_token"},
-		cat: &CachedCatalogue{Profile: "work", Gateway: "corp", BaseURL: "https://gw.example.com", FetchedAt: time.Now(),
+		cat: &CachedCatalogue{SchemaVersion: CurrentCacheSchemaVersion, Profile: "work", Gateway: "corp", BaseURL: "https://gw.example.com", FetchedAt: time.Now(),
 			Models: []Model{
 				{ID: "claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", Provider: "anthropic", ContextWindow: 200000, MaxOutputTokens: 16384},
 				{ID: "plain", DisplayName: "plain"},
@@ -542,13 +542,15 @@ func TestFormatClaudeDesc(t *testing.T) {
 
 func TestParseModels_Cost(t *testing.T) {
 	body := `{"data":[
-		{"id":"openrouter-str","pricing":{"prompt":"0.000003","completion":"0.000015"}},
+		{"id":"openrouter-str","pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"0.0000003","input_cache_write":"0.00000375"}},
+		{"id":"openrouter-cache-overflow","pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"1e305","input_cache_write":"-1"}},
+		{"id":"openrouter-cache-only","pricing":{"input_cache_read":"0.0000003"}},
 		{"id":"openrouter-dynamic","pricing":{"prompt":"-1","completion":"-1"}},
 		{"id":"openrouter-overflow","pricing":{"prompt":"1e308","completion":"0"}},
 		{"id":"openrouter-free","pricing":{"prompt":"0","completion":"0"}},
-		{"id":"litellm-flat","input_cost_per_token":0.00000025,"output_cost_per_token":0.00000125},
-		{"id":"litellm-info","model_info":{"input_cost_per_token":0.000005,"output_cost_per_token":0.000025}},
-		{"id":"mtok-cost","cost":{"input":1.5,"output":6}},
+		{"id":"litellm-flat","input_cost_per_token":0.00000025,"output_cost_per_token":0.00000125,"model_info":{"cache_read_input_token_cost":0.000000025,"cache_creation_input_token_cost":0.0000003}},
+		{"id":"litellm-info","model_info":{"input_cost_per_token":0.000005,"output_cost_per_token":0.000025,"cache_read_input_token_cost":0.0000005,"cache_creation_input_token_cost":0.00000625}},
+		{"id":"mtok-cost","cost":{"input":1.5,"output":6,"cache_read":0.15,"cache_write":1.875}},
 		{"id":"plain-openai"}
 	]}`
 	models, err := parseModels([]byte(body))
@@ -560,20 +562,108 @@ func TestParseModels_Cost(t *testing.T) {
 		byID[m.ID] = m.Cost
 	}
 	want := map[string]*ModelCost{
-		"openrouter-str":      {InputPerMtok: 3, OutputPerMtok: 15},
-		"openrouter-dynamic":  nil,
-		"openrouter-overflow": nil,
-		"openrouter-free":     {InputPerMtok: 0, OutputPerMtok: 0},
-		"litellm-flat":        {InputPerMtok: 0.25, OutputPerMtok: 1.25},
-		"litellm-info":        {InputPerMtok: 5, OutputPerMtok: 25},
-		"mtok-cost":           {InputPerMtok: 1.5, OutputPerMtok: 6},
-		"plain-openai":        nil,
+		"openrouter-str":            {InputPerMtok: 3, OutputPerMtok: 15, CacheReadPerMtok: 0.3, CacheWritePerMtok: 3.75},
+		"openrouter-cache-overflow": {InputPerMtok: 3, OutputPerMtok: 15},
+		"openrouter-cache-only":     nil,
+		"openrouter-dynamic":        nil,
+		"openrouter-overflow":       nil,
+		"openrouter-free":           {InputPerMtok: 0, OutputPerMtok: 0},
+		"litellm-flat":              {InputPerMtok: 0.25, OutputPerMtok: 1.25, CacheReadPerMtok: 0.025, CacheWritePerMtok: 0.3},
+		"litellm-info":              {InputPerMtok: 5, OutputPerMtok: 25, CacheReadPerMtok: 0.5, CacheWritePerMtok: 6.25},
+		"mtok-cost":                 {InputPerMtok: 1.5, OutputPerMtok: 6, CacheReadPerMtok: 0.15, CacheWritePerMtok: 1.875},
+		"plain-openai":              nil,
 	}
 	for id, w := range want {
 		got := byID[id]
 		if (got == nil) != (w == nil) || (got != nil && *got != *w) {
 			t.Errorf("%s: Cost = %+v, want %+v", id, got, w)
 		}
+	}
+}
+
+func TestParseModels_CapabilitiesAndFallback(t *testing.T) {
+	body := `{"data":[
+		{"id":"anthropic-adaptive","max_input_tokens":1000000,"max_tokens":128000,"capabilities":{"thinking":{"supported":true,"types":{"adaptive":{"supported":true}}},"image_input":{"supported":true},"temperature":{"supported":false}}},
+		{"id":"anthropic-disabled-only","context_window":0,"max_input_tokens":200000,"capabilities":{"thinking":{"types":{"disabled":{"supported":true},"adaptive":{"supported":false}}}}},
+		{"id":"anthropic-explicit-false-adaptive-true","capabilities":{"reasoning":false,"thinking":{"types":{"adaptive":{"supported":true}}}}},
+		{"id":"openrouter-params","supported_parameters":["tools","reasoning_effort"],"architecture":{"input_modalities":["text","image"]}},
+		{"id":"openrouter-malformed-params","id_note":"non-string slice must not suppress fallback","supported_parameters":[123,null]},
+		{"id":"claude-opus-4-7","supported_parameters":[123,null]},
+		{"id":"litellm-caps","model_info":{"supports_reasoning":true,"supports_vision":true}},
+		{"id":"explicit-false-overrides-fallback","reasoning":false,"supports_vision":false},
+		{"id":"us.anthropic.claude-opus-4.7"},
+		{"id":"google.gemini-2.5-pro"},
+		{"id":"openai/o3:free"},
+		{"id":"openai/o1-mini-2024-09-12"},
+		{"id":"moonshotai/kimi-k2-instruct"},
+		{"id":"moonshotai/kimi-k2-thinking"},
+		{"id":"qwen/qwen3-embedding-8b"},
+		{"id":"deepseek/deepseek-r1"}
+	]}`
+	models, err := parseModels([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]Model{}
+	for _, m := range models {
+		byID[m.ID] = m
+	}
+	checks := []struct {
+		id         string
+		ctx        int
+		reasoning  bool
+		images     bool
+		adaptive   bool
+		rejectTemp bool
+	}{
+		{"anthropic-adaptive", 1000000, true, true, true, true},
+		{"anthropic-disabled-only", 200000, false, false, false, false},
+		{"anthropic-explicit-false-adaptive-true", 0, false, false, false, false},
+		{"openrouter-params", 0, true, true, false, false},
+		{"claude-opus-4-7", 0, true, true, true, true},
+		{"litellm-caps", 0, true, true, false, false},
+		{"explicit-false-overrides-fallback", 0, false, false, false, false},
+		{"us.anthropic.claude-opus-4.7", 0, true, true, true, true},
+		{"google.gemini-2.5-pro", 0, true, true, false, false},
+		{"openai/o3:free", 0, true, true, false, false},
+		{"openai/o1-mini-2024-09-12", 0, true, false, false, false},
+		{"moonshotai/kimi-k2-instruct", 0, false, false, false, false},
+		{"moonshotai/kimi-k2-thinking", 0, true, false, false, false},
+		{"qwen/qwen3-embedding-8b", 0, false, false, false, false},
+		{"deepseek/deepseek-r1", 0, true, false, false, false},
+	}
+	for _, c := range checks {
+		m, ok := byID[c.id]
+		if !ok {
+			t.Fatalf("missing model %q", c.id)
+		}
+		if m.ContextWindow != c.ctx || m.Reasoning != c.reasoning || m.SupportsImages != c.images ||
+			m.AdaptiveThinking != c.adaptive || m.RejectsTemperature != c.rejectTemp {
+			t.Errorf("%s: got {ctx:%d reasoning:%v images:%v adaptive:%v rejectTemp:%v}, want {ctx:%d reasoning:%v images:%v adaptive:%v rejectTemp:%v}",
+				c.id, m.ContextWindow, m.Reasoning, m.SupportsImages, m.AdaptiveThinking, m.RejectsTemperature,
+				c.ctx, c.reasoning, c.images, c.adaptive, c.rejectTemp)
+		}
+	}
+}
+
+func TestCache_SchemaVersionMigration(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", "")
+	now := time.Now().UTC()
+	v1 := &CachedCatalogue{Profile: "work", Gateway: "corp", BaseURL: "https://gw.example.com", FetchedAt: now,
+		Models: []Model{{ID: "m1", DisplayName: "M1"}}}
+	if err := WriteCache(home, v1); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadCache(home, "work", "corp")
+	if err != nil || got == nil {
+		t.Fatalf("ReadCache() = %+v, %v", got, err)
+	}
+	if got.SchemaVersion != 0 {
+		t.Errorf("WriteCache mutated SchemaVersion = %d, want 0", got.SchemaVersion)
+	}
+	if !IsExpired(got, 24*time.Hour, now.Add(time.Minute)) {
+		t.Error("v1 cache reported fresh; want expired to trigger schema refresh")
 	}
 }
 

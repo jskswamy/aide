@@ -24,7 +24,8 @@ func TestLauncher_GatewayUnisolatedProfileWritesToLinuxSandboxRedirect(t *testin
 	home := t.TempDir()
 
 	cat := &gateway.CachedCatalogue{
-		Profile:   "default",
+		SchemaVersion: gateway.CurrentCacheSchemaVersion,
+		Profile:       "default",
 		Gateway:   "corp",
 		BaseURL:   gs.URL,
 		FetchedAt: time.Now(),

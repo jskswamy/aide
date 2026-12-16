@@ -244,22 +244,14 @@ func parseCost(e map[string]any) *ModelCost {
 	info, _ := e["model_info"].(map[string]any)
 	if in, okIn := firstNonNegFloat(e, "input_cost_per_token"); okIn {
 		if out, okOut := firstNonNegFloat(e, "output_cost_per_token"); okOut {
-			cacheRead, okR := firstNonNegFloat(e, "cache_read_input_token_cost")
-			if !okR && info != nil {
-				cacheRead, _ = firstNonNegFloat(info, "cache_read_input_token_cost")
-			}
-			cacheWrite, okW := firstNonNegFloat(e, "cache_creation_input_token_cost")
-			if !okW && info != nil {
-				cacheWrite, _ = firstNonNegFloat(info, "cache_creation_input_token_cost")
-			}
+			cacheRead, cacheWrite := litellmCacheCosts(e, info)
 			return newModelCost(in*1e6, out*1e6, cacheRead*1e6, cacheWrite*1e6)
 		}
 	}
 	if info != nil {
 		if in, okIn := firstNonNegFloat(info, "input_cost_per_token"); okIn {
 			if out, okOut := firstNonNegFloat(info, "output_cost_per_token"); okOut {
-				cacheRead, _ := firstNonNegFloat(info, "cache_read_input_token_cost")
-				cacheWrite, _ := firstNonNegFloat(info, "cache_creation_input_token_cost")
+				cacheRead, cacheWrite := litellmCacheCosts(e, info)
 				return newModelCost(in*1e6, out*1e6, cacheRead*1e6, cacheWrite*1e6)
 			}
 		}
@@ -274,6 +266,18 @@ func parseCost(e map[string]any) *ModelCost {
 		}
 	}
 	return nil
+}
+
+func litellmCacheCosts(e, info map[string]any) (readCost, writeCost float64) {
+	readCost, okR := firstNonNegFloat(e, "cache_read_input_token_cost")
+	if !okR && info != nil {
+		readCost, _ = firstNonNegFloat(info, "cache_read_input_token_cost")
+	}
+	writeCost, okW := firstNonNegFloat(e, "cache_creation_input_token_cost")
+	if !okW && info != nil {
+		writeCost, _ = firstNonNegFloat(info, "cache_creation_input_token_cost")
+	}
+	return readCost, writeCost
 }
 
 func newModelCost(inPerMtok, outPerMtok, cacheReadPerMtok, cacheWritePerMtok float64) *ModelCost {

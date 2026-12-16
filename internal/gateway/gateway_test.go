@@ -550,6 +550,7 @@ func TestParseModels_Cost(t *testing.T) {
 		{"id":"openrouter-free","pricing":{"prompt":"-0","completion":"0"}},
 		{"id":"litellm-flat","input_cost_per_token":0.00000025,"output_cost_per_token":0.00000125,"model_info":{"cache_read_input_token_cost":0.000000025,"cache_creation_input_token_cost":0.0000003}},
 		{"id":"litellm-info","model_info":{"input_cost_per_token":0.000005,"output_cost_per_token":0.000025,"cache_read_input_token_cost":0.0000005,"cache_creation_input_token_cost":0.00000625}},
+		{"id":"litellm-info-top-cache","cache_read_input_token_cost":0.0000005,"cache_creation_input_token_cost":0.00000625,"model_info":{"input_cost_per_token":0.000005,"output_cost_per_token":0.000025}},
 		{"id":"mtok-cost","cost":{"input":1.5,"output":6,"cache_read":0.15,"cache_write":1.875}},
 		{"id":"plain-openai"}
 	]}`
@@ -570,6 +571,7 @@ func TestParseModels_Cost(t *testing.T) {
 		"openrouter-free":           {InputPerMtok: 0, OutputPerMtok: 0},
 		"litellm-flat":              {InputPerMtok: 0.25, OutputPerMtok: 1.25, CacheReadPerMtok: 0.025, CacheWritePerMtok: 0.3},
 		"litellm-info":              {InputPerMtok: 5, OutputPerMtok: 25, CacheReadPerMtok: 0.5, CacheWritePerMtok: 6.25},
+		"litellm-info-top-cache":    {InputPerMtok: 5, OutputPerMtok: 25, CacheReadPerMtok: 0.5, CacheWritePerMtok: 6.25},
 		"mtok-cost":                 {InputPerMtok: 1.5, OutputPerMtok: 6, CacheReadPerMtok: 0.15, CacheWritePerMtok: 1.875},
 		"plain-openai":              nil,
 	}

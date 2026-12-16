@@ -1,11 +1,7 @@
-## v3.9.2 (2026-12-14)
-
-### ✨ New
-
-- **Built-in `nix` capability (with `nix`, `devenv`, and `devbox` variants)**: Added a high-access `nix` capability auto-detected from `flake.nix`, `shell.nix`, `default.nix`, `devenv.nix`, `devenv.yaml`, and `devbox.json`, backed by a new opt-in `nix` sandbox guard. Grants `/nix/var/nix/daemon-socket/socket` access, XDG-aware Nix/`nixpkgs` and `~/.nix-defexpr` config reads, non-overlapping Linux read-only system Nix paths (`/etc/nix`, `/etc/static/nix`, `/nix/var/nix/{db,profiles,gcroots,temproots}`) without `bwrap` overmounts, and `(literal ...)`-only macOS APFS ancestor directory traversal for any workspace, linked git worktree, or `XDG_CONFIG_HOME` without exposing sibling repositories or sibling config directories.
-- **Tightened baseline `nix-toolchain` guard**: Narrowed the always-on `nix-toolchain` guard to read-only `~/.nix-profile` (so Nix-installed host binaries continue to run in every sandbox) and added an explicit deny on `/nix/var/nix/daemon-socket/socket` on macOS Seatbelt and Linux Landlock/`bwrap` unless the `nix` capability is enabled. Running `nix build`, `nix develop`, `devenv`, or `devbox` inside the sandbox now requires `--with nix` or `capabilities: [nix]`.
+## v3.9.3 (2026-12-16)
 
 ### 🐛 Bug Fixes
 
-- Scoped dashboard TUI opt-in allow-guard checkbox polarity (`[x]` = protected/blocked) to built-in allow guards (`ssh` and `nix`) so user-defined custom `opt-in` deny guards keep normal polarity.
-- Suppressed cooked-mode probe echoes in `sessionhost`.
+- **Gateway model capabilities and pricing in Pi, Oh My Pi, and OpenCode**: Fixed gateway model discovery and harness config generation so Pi (`models.json`), Oh My Pi (`models.yml`), and OpenCode (`opencode.jsonc`) receive reasoning/thinking, image input (`["text", "image"]`), Anthropic `max_input_tokens`, and token/cache pricing metadata from `/v1/models` (Anthropic, OpenRouter, LiteLLM, and generic shapes), with a conservative prefix-stripping model-ID fallback when gateways omit metadata.
+- **Pi Anthropic adaptive-thinking compatibility**: Scoped `compat.forceAdaptiveThinking` and `compat.supportsTemperature: false` to `anthropic-messages` gateways in Pi's `models.json` so newer Claude models (Opus 4.6+/4.7+, Sonnet 4.6+/5.x, Haiku 5.5+) do not fail with HTTP 400 errors when thinking is enabled.
+- **Automatic gateway cache schema upgrade (v2)**: Bumped `CachedCatalogue` to `schema_version: 2` so existing v1 caches automatically refresh on next launch or `aide gateway sync` while remaining usable as offline fallback and without stamping relocated v1 caches during metadata-only `aide gateway edit`.

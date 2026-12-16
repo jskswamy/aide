@@ -214,7 +214,7 @@ func firstString(e map[string]any, keys ...string) string {
 // placeholder does not mask a later populated key.
 func firstInt(e map[string]any, keys ...string) int {
 	for _, k := range keys {
-		if f, ok := e[k].(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 && f <= math.MaxInt32 {
+		if f, ok := e[k].(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 1 && f <= math.MaxInt32 {
 			return int(f)
 		}
 	}
@@ -299,7 +299,11 @@ func sanitizeOptionalPrice(v float64) float64 {
 }
 
 func roundPrice(v float64) float64 {
-	return math.Round(v*1e4) / 1e4
+	r := math.Round(v*1e4) / 1e4
+	if r == 0 {
+		return 0
+	}
+	return r
 }
 
 func firstBool(m map[string]any, keys ...string) (bool, bool) {
@@ -545,7 +549,7 @@ var (
 		"o1", "o3", "o4", "gpt-5", "gpt-6",
 		"gemini-2.5", "gemini-2-5", "gemini-3", "gemini-4",
 		"deepseek-r1", "deepseek-reasoner", "deepseek-v3.1", "deepseek-v3-1", "deepseek-v3.2", "deepseek-v3-2", "deepseek-v4",
-		"qwq", "qwen3", "qwen-3", "qwen3.5", "qwen3.6",
+		"qwq", "qwen3", "qwen-3",
 		"glm-4.5", "glm-4-5", "glm-4.6", "glm-4-6", "glm-4.7", "glm-4-7", "glm-5",
 		"kimi-k2-thinking", "kimi-k2.5", "kimi-k2-5", "kimi-k3",
 	}

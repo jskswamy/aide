@@ -547,7 +547,7 @@ func TestParseModels_Cost(t *testing.T) {
 		{"id":"openrouter-cache-only","pricing":{"input_cache_read":"0.0000003"}},
 		{"id":"openrouter-dynamic","pricing":{"prompt":"-1","completion":"-1"}},
 		{"id":"openrouter-overflow","pricing":{"prompt":"1e308","completion":"0"}},
-		{"id":"openrouter-free","pricing":{"prompt":"0","completion":"0"}},
+		{"id":"openrouter-free","pricing":{"prompt":"-0","completion":"0"}},
 		{"id":"litellm-flat","input_cost_per_token":0.00000025,"output_cost_per_token":0.00000125,"model_info":{"cache_read_input_token_cost":0.000000025,"cache_creation_input_token_cost":0.0000003}},
 		{"id":"litellm-info","model_info":{"input_cost_per_token":0.000005,"output_cost_per_token":0.000025,"cache_read_input_token_cost":0.0000005,"cache_creation_input_token_cost":0.00000625}},
 		{"id":"mtok-cost","cost":{"input":1.5,"output":6,"cache_read":0.15,"cache_write":1.875}},
@@ -578,19 +578,21 @@ func TestParseModels_Cost(t *testing.T) {
 		if (got == nil) != (w == nil) || (got != nil && *got != *w) {
 			t.Errorf("%s: Cost = %+v, want %+v", id, got, w)
 		}
+		if got != nil && (formatPrice(got.InputPerMtok) == "-0" || formatPrice(got.OutputPerMtok) == "-0") {
+			t.Errorf("%s: Cost preserved negative zero: %+v", id, got)
+		}
 	}
 }
 
 func TestParseModels_CapabilitiesAndFallback(t *testing.T) {
 	body := `{"data":[
 		{"id":"anthropic-adaptive","max_input_tokens":1000000,"max_tokens":128000,"capabilities":{"thinking":{"supported":true,"types":{"adaptive":{"supported":true}}},"image_input":{"supported":true},"temperature":{"supported":false}}},
-		{"id":"anthropic-disabled-only","context_window":0,"max_input_tokens":200000,"capabilities":{"thinking":{"types":{"disabled":{"supported":true},"adaptive":{"supported":false}}}}},
+		{"id":"anthropic-disabled-only","context_window":0.5,"max_input_tokens":200000,"capabilities":{"thinking":{"types":{"disabled":{"supported":true},"adaptive":{"supported":false}}}}},
 		{"id":"anthropic-explicit-false-adaptive-true","capabilities":{"reasoning":false,"thinking":{"types":{"adaptive":{"supported":true}}}}},
 		{"id":"openrouter-params","supported_parameters":["tools","reasoning_effort"],"architecture":{"input_modalities":["text","image"]}},
-		{"id":"openrouter-malformed-params","id_note":"non-string slice must not suppress fallback","supported_parameters":[123,null]},
 		{"id":"claude-opus-4-7","supported_parameters":[123,null]},
 		{"id":"litellm-caps","model_info":{"supports_reasoning":true,"supports_vision":true}},
-		{"id":"explicit-false-overrides-fallback","reasoning":false,"supports_vision":false},
+		{"id":"claude-opus-4-7-disabled","reasoning":false,"supports_vision":false,"capabilities":{"temperature":{"supported":true}}},
 		{"id":"us.anthropic.claude-opus-4.7"},
 		{"id":"google.gemini-2.5-pro"},
 		{"id":"openai/o3:free"},
@@ -622,7 +624,7 @@ func TestParseModels_CapabilitiesAndFallback(t *testing.T) {
 		{"openrouter-params", 0, true, true, false, false},
 		{"claude-opus-4-7", 0, true, true, true, true},
 		{"litellm-caps", 0, true, true, false, false},
-		{"explicit-false-overrides-fallback", 0, false, false, false, false},
+		{"claude-opus-4-7-disabled", 0, false, false, false, false},
 		{"us.anthropic.claude-opus-4.7", 0, true, true, true, true},
 		{"google.gemini-2.5-pro", 0, true, true, false, false},
 		{"openai/o3:free", 0, true, true, false, false},

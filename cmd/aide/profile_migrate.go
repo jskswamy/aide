@@ -14,7 +14,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/display"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/gatewaymigrate"
@@ -93,11 +92,6 @@ modular files are written atomically.`,
 	}
 	cmd.Flags().BoolVar(&write, "write", false, "Write the modular config files (default: preview only)")
 	return cmd
-}
-
-func isTerminalWriter(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	return ok && isInteractiveTerminal(f)
 }
 
 func runConfigMigrate(out io.Writer, cfgPath, statePath, home string, write bool) error {
@@ -201,7 +195,7 @@ func runMigrate(out io.Writer, cfgPath, statePath, home string, write, splitLayo
 		if splitLayout {
 			preview = m.Preview()
 		}
-		fmt.Fprintf(out, "%s\n\n", display.HighlightYAML(preview, isTerminalWriter(out)))
+		fmt.Fprintf(out, "%s\n\n", preview)
 		printMigrationSummary(out, m)
 		return nil
 	}

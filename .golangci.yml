@@ -18,8 +18,6 @@ linters:
         - fmt.Fprint
         - fmt.Fprintf
         - fmt.Fprintln
-        - (*github.com/fatih/color.Color).Fprintf
-        - (*github.com/fatih/color.Color).Fprintln
     govet:
       enable-all: true
       disable:

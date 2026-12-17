@@ -13,7 +13,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/display"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
@@ -230,7 +229,6 @@ func configShowCmd() *cobra.Command {
 			}
 
 			return output.Emit(out, format, result, func(w io.Writer) error {
-				tty := isTerminalWriter(w)
 				if len(order) > 0 {
 					var sb strings.Builder
 					for i, rel := range order {
@@ -239,11 +237,11 @@ func configShowCmd() *cobra.Command {
 						}
 						fmt.Fprintf(&sb, "# === %s ===\n%s\n", rel, strings.TrimRight(result.Files[rel], "\n"))
 					}
-					fmt.Fprintln(w, display.HighlightYAML(strings.TrimRight(sb.String(), "\n"), tty))
+					fmt.Fprintln(w, strings.TrimRight(sb.String(), "\n"))
 					return nil
 				}
 				body := fmt.Sprintf("# %s\n%s", result.Path, strings.TrimRight(result.Raw, "\n"))
-				fmt.Fprintln(w, display.HighlightYAML(body, tty))
+				fmt.Fprintln(w, body)
 				return nil
 			})
 		},

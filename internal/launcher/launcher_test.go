@@ -638,7 +638,7 @@ agent: /usr/local/bin/my-agent
 secret: /nonexistent/secrets.enc.yaml
 `)
 
-	// Set up age key so DiscoverAgeKey succeeds but DecryptSecretsFile fails.
+	// Set up age key so DiscoverAgeKey succeeds but LoadSecretsMapWithUI fails.
 	t.Setenv("SOPS_AGE_KEY_FILE", keyFile)
 
 	ctrl := gomock.NewController(t)
@@ -707,19 +707,15 @@ func TestLauncher_WithSecrets_DiscoverKeyFromEnv(t *testing.T) {
 		t.Fatal("could not find AGE-SECRET-KEY in test key file")
 	}
 
-	// Verify we can decrypt with this key directly (sanity check).
-	identity := &secrets.AgeIdentity{
-		Source:  secrets.SourceEnvKey,
-		KeyData: secretKey,
-	}
-	_, err = secrets.DecryptSecretsFile(encFile, identity)
-	if err != nil {
-		t.Skipf("cannot decrypt test secrets (sops issue?): %v", err)
-	}
-
 	t.Setenv("SOPS_AGE_KEY", secretKey)
 	// Clear SOPS_AGE_KEY_FILE to avoid conflicts.
 	t.Setenv("SOPS_AGE_KEY_FILE", "")
+
+	// Verify we can decrypt with this key directly (sanity check).
+	_, err = secrets.LoadSecretsMapWithUI(encFile, nil)
+	if err != nil {
+		t.Skipf("cannot decrypt test secrets (sops issue?): %v", err)
+	}
 
 	configDir := t.TempDir()
 	cwd := t.TempDir()

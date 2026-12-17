@@ -311,9 +311,9 @@ func TestPrepareKeysWithUI_NewStoreAndExistingMerge(t *testing.T) {
 		t.Errorf("recipients = %v, want [%s] (store's original recipient)", recipients, id.Recipient().String())
 	}
 
-	got, err := DecryptSecretsFile(storePath, &AgeIdentity{Source: SourceEnvKey, KeyData: id.String()})
+	got, err := LoadSecretsMapWithUI(storePath, nil)
 	if err != nil {
-		t.Fatalf("DecryptSecretsFile(): %v", err)
+		t.Fatalf("LoadSecretsMapWithUI(): %v", err)
 	}
 	if got["api_key"] != "sk-updated" || got["keep_alone"] != "untouched-val" || got["added"] != "new-secret" {
 		t.Errorf("merged secrets = %v, want api_key=sk-updated keep_alone=untouched-val added=new-secret", got)

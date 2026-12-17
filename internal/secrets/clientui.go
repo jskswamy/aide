@@ -180,6 +180,17 @@ func wrapSopsUIErr(srv *uiKeyServiceServer, err error) error {
 	return err
 }
 
+// sopsErrorDetail extracts the detailed error message from a sops decryption
+// error. If the error implements sops.UserError, the detailed per-key failure
+// information is returned instead of the terse summary.
+func sopsErrorDetail(err error) string {
+	var ue sops.UserError
+	if errors.As(err, &ue) {
+		return ue.UserError()
+	}
+	return err.Error()
+}
+
 // Encrypt overrides age key encryption to route plugin recipients through s.ui.
 func (s *uiKeyServiceServer) Encrypt(ctx context.Context, req *keyservice.EncryptRequest) (*keyservice.EncryptResponse, error) {
 	if req.GetKey() != nil {

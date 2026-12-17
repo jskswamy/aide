@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,38 +23,35 @@ func testdataDir(t *testing.T) string {
 	return filepath.Join(filepath.Dir(thisFile), "..", "..", "testdata")
 }
 
-func TestDecryptSecretsFile_Success(t *testing.T) {
+func TestDecryptSecretsWithUI_Success(t *testing.T) {
+	isolateAgeEnv(t)
 	td := testdataDir(t)
 	keyFile := filepath.Join(td, "age-key.txt")
 	encFile := filepath.Join(td, "test-secrets.enc.yaml")
 
-	identity := &AgeIdentity{
-		Source:  SourceEnvKeyFile,
-		KeyData: keyFile,
-	}
+	t.Setenv("SOPS_AGE_KEY_FILE", keyFile)
 
-	secrets, err := DecryptSecretsFile(encFile, identity)
+	raw, err := DecryptSecretsWithUI(encFile, nil)
 	if err != nil {
-		t.Fatalf("DecryptSecretsFile failed: %v", err)
+		t.Fatalf("DecryptSecretsWithUI failed: %v", err)
 	}
+	defer ClearMapValues(raw)
 
 	expectedKeys := []string{"anthropic_api_key", "openai_api_key", "context7_token"}
 	for _, key := range expectedKeys {
-		if _, ok := secrets[key]; !ok {
-			t.Errorf("expected key %q in decrypted secrets, got keys: %v", key, mapKeys(secrets))
+		if _, ok := raw[key]; !ok {
+			t.Errorf("expected key %q in decrypted secrets, got: %v", key, raw)
 		}
 	}
-
-	// Verify values are non-empty strings.
-	for k, v := range secrets {
-		if v == "" {
+	for k, v := range raw {
+		if len(v) == 0 {
 			t.Errorf("expected non-empty value for key %q", k)
 		}
 	}
 }
 
-func TestDecryptSecretsFile_RelativePath(t *testing.T) {
-	// Set up a fake XDG_CONFIG_HOME with aide/secrets/ containing the encrypted file.
+func TestLoadSecretsMapWithUI_RelativePath(t *testing.T) {
+	isolateAgeEnv(t)
 	td := testdataDir(t)
 	keyFile := filepath.Join(td, "age-key.txt")
 
@@ -63,7 +61,6 @@ func TestDecryptSecretsFile_RelativePath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Copy the encrypted file into the secrets dir.
 	encData, err := os.ReadFile(filepath.Join(td, "test-secrets.enc.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -73,15 +70,11 @@ func TestDecryptSecretsFile_RelativePath(t *testing.T) {
 	}
 
 	t.Setenv("XDG_CONFIG_HOME", xdgDir)
+	t.Setenv("SOPS_AGE_KEY_FILE", keyFile)
 
-	identity := &AgeIdentity{
-		Source:  SourceEnvKeyFile,
-		KeyData: keyFile,
-	}
-
-	secrets, err := DecryptSecretsFile("test-secrets.enc.yaml", identity)
+	secrets, err := LoadSecretsMapWithUI("test-secrets.enc.yaml", nil)
 	if err != nil {
-		t.Fatalf("DecryptSecretsFile with relative path failed: %v", err)
+		t.Fatalf("LoadSecretsMapWithUI with relative path failed: %v", err)
 	}
 
 	if _, ok := secrets["anthropic_api_key"]; !ok {
@@ -89,33 +82,31 @@ func TestDecryptSecretsFile_RelativePath(t *testing.T) {
 	}
 }
 
-func TestDecryptSecretsFile_AbsolutePath(t *testing.T) {
+func TestLoadSecretsMapWithUI_AbsolutePath(t *testing.T) {
+	isolateAgeEnv(t)
 	td := testdataDir(t)
 	keyFile := filepath.Join(td, "age-key.txt")
 	encFile := filepath.Join(td, "test-secrets.enc.yaml")
 
-	identity := &AgeIdentity{
-		Source:  SourceEnvKeyFile,
-		KeyData: keyFile,
-	}
+	t.Setenv("SOPS_AGE_KEY_FILE", keyFile)
 
-	secrets, err := DecryptSecretsFile(encFile, identity)
+	secrets, err := LoadSecretsMapWithUI(encFile, nil)
 	if err != nil {
-		t.Fatalf("DecryptSecretsFile with absolute path failed: %v", err)
+		t.Fatalf("LoadSecretsMapWithUI with absolute path failed: %v", err)
 	}
-
 	if len(secrets) == 0 {
 		t.Error("expected non-empty secrets map")
 	}
 }
 
-func TestDecryptSecretsFile_FileNotFound(t *testing.T) {
-	identity := &AgeIdentity{
-		Source:  SourceEnvKey,
-		KeyData: "AGE-SECRET-KEY-1FAKE",
+func TestDecryptSecretsWithUI_FileNotFound(t *testing.T) {
+	isolateAgeEnv(t)
+
+	if _, err := DecryptSecretsWithUI("", nil); err == nil {
+		t.Fatal("expected error for empty path, got nil")
 	}
 
-	_, err := DecryptSecretsFile("/nonexistent/secrets.enc.yaml", identity)
+	_, err := DecryptSecretsWithUI("/nonexistent/secrets.enc.yaml", nil)
 	if err == nil {
 		t.Fatal("expected error for missing file, got nil")
 	}
@@ -124,33 +115,18 @@ func TestDecryptSecretsFile_FileNotFound(t *testing.T) {
 	}
 }
 
-func TestDecryptSecretsFile_WrongKey(t *testing.T) {
+func TestDecryptSecretsWithUI_WrongKey_SurfacesDetailedError(t *testing.T) {
+	isolateAgeEnv(t)
 	td := testdataDir(t)
 	encFile := filepath.Join(td, "test-secrets.enc.yaml")
 
-	// Use a different age key that was not used to encrypt the file.
-	identity := &AgeIdentity{
-		Source:  SourceEnvKey,
-		KeyData: "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+	wrongIdentity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Setenv("SOPS_AGE_KEY", wrongIdentity.String())
 
-	_, err := DecryptSecretsFile(encFile, identity)
-	if err == nil {
-		t.Fatal("expected error when decrypting with wrong key, got nil")
-	}
-}
-
-func TestDecryptSecretsFile_WrongKey_SurfacesDetailedError(t *testing.T) {
-	td := testdataDir(t)
-	encFile := filepath.Join(td, "test-secrets.enc.yaml")
-
-	// Use a wrong key so sops returns a getDataKeyError with UserError details.
-	identity := &AgeIdentity{
-		Source:  SourceEnvKey,
-		KeyData: "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
-	}
-
-	_, err := DecryptSecretsFile(encFile, identity)
+	_, err = DecryptSecretsWithUI(encFile, nil)
 	if err == nil {
 		t.Fatal("expected error when decrypting with wrong key, got nil")
 	}
@@ -168,93 +144,62 @@ func TestDecryptSecretsFile_WrongKey_SurfacesDetailedError(t *testing.T) {
 		t.Errorf("error should contain failure details from sops, got: %s", errMsg)
 	}
 
-	// Should NOT contain the hardcoded "is your YubiKey plugged in?" message
-	// when the identity source is not a YubiKey.
+	// Should NOT contain any hardcoded YubiKey message when the identity is not a YubiKey.
 	if strings.Contains(errMsg, "YubiKey plugged in") {
 		t.Errorf("non-YubiKey decryption error should not mention YubiKey, got: %s", errMsg)
 	}
+
+	// Plain non-sops.UserError should pass through sopsErrorDetail unchanged.
+	if got := sopsErrorDetail(errors.New("plain failure")); got != "plain failure" {
+		t.Errorf("sopsErrorDetail(plain) = %q, want %q", got, "plain failure")
+	}
 }
 
-func TestDecryptSecretsFile_NonStringValue(t *testing.T) {
+func TestDecryptSecretsWithUI_NonSopsAndCorruptFiles(t *testing.T) {
+	isolateAgeEnv(t)
 	td := testdataDir(t)
-	keyFile := filepath.Join(td, "age-key.txt")
+	t.Setenv("SOPS_AGE_KEY_FILE", filepath.Join(td, "age-key.txt"))
 
-	// Create a plain (non-sops) YAML file with nested values to simulate
-	// what we'd get after decryption. We test the unmarshal validation
-	// by creating a temp file that sops would return as having nested values.
-	// Since we can't easily create a sops-encrypted file with nested values in a test,
-	// we test the unmarshal path directly via a helper if possible.
-	// For now, verify that passing a non-sops file returns an error.
 	tmpDir := t.TempDir()
-	nestedFile := filepath.Join(tmpDir, "nested.enc.yaml")
-	if err := os.WriteFile(nestedFile, []byte("key:\n  nested: value\n"), 0o600); err != nil {
+	plainFile := filepath.Join(tmpDir, "plain.enc.yaml")
+	if err := os.WriteFile(plainFile, []byte("key:\n  nested: value\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	identity := &AgeIdentity{
-		Source:  SourceEnvKeyFile,
-		KeyData: keyFile,
-	}
-
-	_, err := DecryptSecretsFile(nestedFile, identity)
-	if err == nil {
+	if _, err := DecryptSecretsWithUI(plainFile, nil); err == nil {
 		t.Fatal("expected error for non-sops YAML file, got nil")
 	}
-}
 
-func TestDecryptSecretsFile_InvalidFile(t *testing.T) {
-	td := testdataDir(t)
-	keyFile := filepath.Join(td, "age-key.txt")
-
-	// Create a corrupted file.
-	tmpDir := t.TempDir()
 	badFile := filepath.Join(tmpDir, "bad.enc.yaml")
 	if err := os.WriteFile(badFile, []byte("this is not valid sops yaml at all!!!"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	identity := &AgeIdentity{
-		Source:  SourceEnvKeyFile,
-		KeyData: keyFile,
-	}
-
-	_, err := DecryptSecretsFile(badFile, identity)
-	if err == nil {
+	if _, err := DecryptSecretsWithUI(badFile, nil); err == nil {
 		t.Fatal("expected error for corrupted file, got nil")
 	}
 }
 
-func TestDecryptSecretsFile_ScalarTypes(t *testing.T) {
-	// Create an encrypted file containing nil, int, float, and bool values,
-	// then decrypt it and verify the type conversion branches.
+func TestDecryptSecretsWithUI_ScalarTypes(t *testing.T) {
+	isolateAgeEnv(t)
 	identity, err := age.GenerateX25519Identity()
 	if err != nil {
 		t.Fatalf("failed to generate age key: %v", err)
 	}
 	pubKey := identity.Recipient().String()
 	t.Setenv("SOPS_AGE_KEY", identity.String())
-	t.Setenv("SOPS_AGE_KEY_FILE", "")
-
-	// YAML with various scalar types: int, bool, float, and nil (~).
-	content := []byte("int_val: 42\nbool_val: true\nfloat_val: 3.14\nnil_val: ~\nstr_val: hello\n")
-	encrypted, err := encryptWithAge(content, pubKey)
-	if err != nil {
-		t.Fatalf("encryptWithAge failed: %v", err)
-	}
 
 	tmpDir := t.TempDir()
+	mgr := NewManager(tmpDir, tmpDir)
+	content := []byte("int_val: 42\nbool_val: true\nfloat_val: 3.14\nnil_val: ~\nstr_val: hello\n")
+	if err := mgr.CreateFromContentWithUI("scalars", tmpDir, pubKey, content, nil); err != nil {
+		t.Fatalf("CreateFromContentWithUI failed: %v", err)
+	}
+
 	encFile := filepath.Join(tmpDir, "scalars.enc.yaml")
-	if err := os.WriteFile(encFile, encrypted, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	ident := &AgeIdentity{Source: SourceEnvKey, KeyData: identity.String()}
-	secrets, err := DecryptSecretsFile(encFile, ident)
+	secrets, err := LoadSecretsMapWithUI(encFile, nil)
 	if err != nil {
-		t.Fatalf("DecryptSecretsFile failed: %v", err)
+		t.Fatalf("LoadSecretsMapWithUI failed: %v", err)
 	}
 
-	// Verify type conversions.
 	if secrets["int_val"] != "42" {
 		t.Errorf("int_val = %q, want %q", secrets["int_val"], "42")
 	}
@@ -272,120 +217,48 @@ func TestDecryptSecretsFile_ScalarTypes(t *testing.T) {
 	}
 }
 
-func TestDecryptSecretsFile_NestedMapRejected(t *testing.T) {
-	// Create an encrypted file containing a nested map value,
-	// which should be rejected by the type conversion logic.
+func TestDecryptSecretsWithUI_NestedMapAndListRejected(t *testing.T) {
+	isolateAgeEnv(t)
 	identity, err := age.GenerateX25519Identity()
 	if err != nil {
 		t.Fatalf("failed to generate age key: %v", err)
 	}
 	pubKey := identity.Recipient().String()
 	t.Setenv("SOPS_AGE_KEY", identity.String())
-	t.Setenv("SOPS_AGE_KEY_FILE", "")
-
-	content := []byte("flat_key: value\nnested:\n  child: deep\n")
-	encrypted, err := encryptWithAge(content, pubKey)
-	if err != nil {
-		t.Fatalf("encryptWithAge failed: %v", err)
-	}
 
 	tmpDir := t.TempDir()
-	encFile := filepath.Join(tmpDir, "nested.enc.yaml")
-	if err := os.WriteFile(encFile, encrypted, 0o600); err != nil {
-		t.Fatal(err)
+	mgr := NewManager(tmpDir, tmpDir)
+
+	// CreateFromContentWithUI rejects nested map and list YAML prior to encryption.
+	if err := mgr.CreateFromContentWithUI("nested-create", tmpDir, pubKey, []byte("nested:\n  child: deep\n"), nil); err == nil {
+		t.Fatal("expected CreateFromContentWithUI to reject nested map")
+	}
+	if err := mgr.CreateFromContentWithUI("list-create", tmpDir, pubKey, []byte("items:\n  - a\n  - b\n"), nil); err == nil {
+		t.Fatal("expected CreateFromContentWithUI to reject list value")
 	}
 
-	ident := &AgeIdentity{Source: SourceEnvKey, KeyData: identity.String()}
-	_, err = DecryptSecretsFile(encFile, ident)
-	if err == nil {
-		t.Fatal("expected error for nested map value, got nil")
+	// An externally SOPS-encrypted file containing a nested map or list must also
+	// be rejected on decryption via DecryptSecretsWithUI / LoadSecretsMapWithUI.
+	for name, body := range map[string]string{
+		"nested": "flat_key: value\nnested:\n  child: deep\n",
+		"list":   "flat_key: value\nitems:\n  - one\n  - two\n",
+	} {
+		encrypted, err := encryptWithAgeUI([]byte(body), pubKey, nil)
+		if err != nil {
+			t.Fatalf("encryptWithAgeUI(%s) failed: %v", name, err)
+		}
+		encFile := filepath.Join(tmpDir, name+".enc.yaml")
+		if err := os.WriteFile(encFile, encrypted, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadSecretsMapWithUI(encFile, nil); err == nil || !strings.Contains(err.Error(), "non-string value") {
+			t.Errorf("LoadSecretsMapWithUI(%s) = %v, want non-string value error", name, err)
+		}
 	}
-	if !strings.Contains(err.Error(), "non-string value") {
-		t.Errorf("error should mention non-string value, got: %v", err)
+
+	if _, err := parseFlatSecretsYAML([]byte("[not: valid: yaml: {{{")); err == nil {
+		t.Error("expected parseFlatSecretsYAML to reject malformed YAML")
 	}
-}
-
-func TestSetupDecryptEnv_RestoresEnv(t *testing.T) {
-	// Verify that cleanup actually restores environment variables
-	// to their original state, including unsetting vars that did not exist.
-	t.Run("restores previously set vars", func(t *testing.T) {
-		t.Setenv("SOPS_AGE_KEY", "original-key")
-		t.Setenv("SOPS_AGE_KEY_FILE", "original-file")
-
-		cleanup, err := setupDecryptEnv(&AgeIdentity{
-			Source:  SourceEnvKey,
-			KeyData: "AGE-SECRET-KEY-1NEWKEY",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		// Env should be changed.
-		if got := os.Getenv("SOPS_AGE_KEY"); got != "AGE-SECRET-KEY-1NEWKEY" {
-			t.Errorf("before cleanup: SOPS_AGE_KEY = %q, want new value", got)
-		}
-
-		cleanup()
-
-		// After cleanup, should be restored.
-		if got := os.Getenv("SOPS_AGE_KEY"); got != "original-key" {
-			t.Errorf("after cleanup: SOPS_AGE_KEY = %q, want original-key", got)
-		}
-		if got := os.Getenv("SOPS_AGE_KEY_FILE"); got != "original-file" {
-			t.Errorf("after cleanup: SOPS_AGE_KEY_FILE = %q, want original-file", got)
-		}
-	})
-
-	t.Run("restores key file source vars", func(t *testing.T) {
-		t.Setenv("SOPS_AGE_KEY", "orig-key")
-		t.Setenv("SOPS_AGE_KEY_FILE", "orig-file")
-
-		cleanup, err := setupDecryptEnv(&AgeIdentity{
-			Source:  SourceEnvKeyFile,
-			KeyData: "/new/path/key.txt",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if got := os.Getenv("SOPS_AGE_KEY_FILE"); got != "/new/path/key.txt" {
-			t.Errorf("before cleanup: SOPS_AGE_KEY_FILE = %q", got)
-		}
-		if got := os.Getenv("SOPS_AGE_KEY"); got != "" {
-			t.Errorf("before cleanup: SOPS_AGE_KEY should be empty, got %q", got)
-		}
-
-		cleanup()
-
-		if got := os.Getenv("SOPS_AGE_KEY"); got != "orig-key" {
-			t.Errorf("after cleanup: SOPS_AGE_KEY = %q, want orig-key", got)
-		}
-		if got := os.Getenv("SOPS_AGE_KEY_FILE"); got != "orig-file" {
-			t.Errorf("after cleanup: SOPS_AGE_KEY_FILE = %q, want orig-file", got)
-		}
-	})
-
-	t.Run("restores default file source vars", func(t *testing.T) {
-		t.Setenv("SOPS_AGE_KEY", "orig-key-2")
-		t.Setenv("SOPS_AGE_KEY_FILE", "orig-file-2")
-
-		cleanup, err := setupDecryptEnv(&AgeIdentity{
-			Source:  SourceDefaultFile,
-			KeyData: "/default/keys.txt",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		cleanup()
-
-		if got := os.Getenv("SOPS_AGE_KEY"); got != "orig-key-2" {
-			t.Errorf("after cleanup: SOPS_AGE_KEY = %q, want orig-key-2", got)
-		}
-		if got := os.Getenv("SOPS_AGE_KEY_FILE"); got != "orig-file-2" {
-			t.Errorf("after cleanup: SOPS_AGE_KEY_FILE = %q, want orig-file-2", got)
-		}
-	})
 }
 
 // mapKeys returns the keys of a map for diagnostic output.
@@ -429,141 +302,6 @@ func TestResolveSecretsPath(t *testing.T) {
 		want := filepath.Join(home, ".config", "aide", "secrets", "work.enc.yaml")
 		if got := resolveSecretsPath("work.enc.yaml"); got != want {
 			t.Errorf("resolveSecretsPath() = %q, want %q", got, want)
-		}
-	})
-}
-
-func TestSetupDecryptEnv(t *testing.T) {
-	t.Run("yubikey source without default keys file", func(t *testing.T) {
-		isolateConfigDir(t) // ensure no keys.txt exists
-		t.Setenv("SOPS_AGE_KEY", "")
-		t.Setenv("SOPS_AGE_KEY_FILE", "")
-
-		cleanup, err := setupDecryptEnv(&AgeIdentity{Source: SourceYubiKey})
-		if err != nil {
-			t.Fatalf("setupDecryptEnv() error = %v", err)
-		}
-		if got := os.Getenv("SOPS_AGE_KEY_FILE"); got != "" {
-			t.Errorf("SOPS_AGE_KEY_FILE = %q, want empty when no keys.txt exists", got)
-		}
-		cleanup()
-	})
-
-	// Regression: when YubiKey is the primary source, aide must still surface
-	// the default keys.txt so software identities in the same file can decrypt
-	// regular age1... recipients (not just age1yubikey1... ones).
-	t.Run("yubikey source with default keys file present", func(t *testing.T) {
-		keyFile := isolateConfigDir(t)
-		if err := os.MkdirAll(filepath.Dir(keyFile), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(keyFile, []byte("AGE-SECRET-KEY-1TEST\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("SOPS_AGE_KEY", "")
-		t.Setenv("SOPS_AGE_KEY_FILE", "")
-
-		cleanup, err := setupDecryptEnv(&AgeIdentity{Source: SourceYubiKey})
-		if err != nil {
-			t.Fatalf("setupDecryptEnv() error = %v", err)
-		}
-		if got := os.Getenv("SOPS_AGE_KEY_FILE"); got != keyFile {
-			t.Errorf("SOPS_AGE_KEY_FILE = %q, want %q", got, keyFile)
-		}
-		cleanup()
-	})
-
-	// Precedence: when caller has already exported SOPS_AGE_KEY_FILE,
-	// respect it instead of overwriting with the default keys.txt path.
-	t.Run("yubikey source preserves caller-set SOPS_AGE_KEY_FILE", func(t *testing.T) {
-		defaultKey := isolateConfigDir(t)
-		if err := os.MkdirAll(filepath.Dir(defaultKey), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(defaultKey, []byte("AGE-SECRET-KEY-1DEFAULT\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		callerKey := filepath.Join(t.TempDir(), "caller-keys.txt")
-		t.Setenv("SOPS_AGE_KEY", "")
-		t.Setenv("SOPS_AGE_KEY_FILE", callerKey)
-
-		cleanup, err := setupDecryptEnv(&AgeIdentity{Source: SourceYubiKey})
-		if err != nil {
-			t.Fatalf("setupDecryptEnv() error = %v", err)
-		}
-		if got := os.Getenv("SOPS_AGE_KEY_FILE"); got != callerKey {
-			t.Errorf("SOPS_AGE_KEY_FILE = %q, want caller's %q (default %q must not override)", got, callerKey, defaultKey)
-		}
-		cleanup()
-	})
-
-	t.Run("env key source", func(t *testing.T) {
-		t.Setenv("SOPS_AGE_KEY", "original")
-		t.Setenv("SOPS_AGE_KEY_FILE", "original-file")
-
-		cleanup, err := setupDecryptEnv(&AgeIdentity{
-			Source:  SourceEnvKey,
-			KeyData: "AGE-SECRET-KEY-1TEST",
-		})
-		if err != nil {
-			t.Fatalf("setupDecryptEnv() error = %v", err)
-		}
-
-		if got := os.Getenv("SOPS_AGE_KEY"); got != "AGE-SECRET-KEY-1TEST" {
-			t.Errorf("SOPS_AGE_KEY = %q, want AGE-SECRET-KEY-1TEST", got)
-		}
-		if got := os.Getenv("SOPS_AGE_KEY_FILE"); got != "" {
-			t.Errorf("SOPS_AGE_KEY_FILE = %q, want empty", got)
-		}
-
-		cleanup()
-	})
-
-	t.Run("key file source", func(t *testing.T) {
-		t.Setenv("SOPS_AGE_KEY", "original")
-		t.Setenv("SOPS_AGE_KEY_FILE", "original-file")
-
-		cleanup, err := setupDecryptEnv(&AgeIdentity{
-			Source:  SourceEnvKeyFile,
-			KeyData: "/path/to/key.txt",
-		})
-		if err != nil {
-			t.Fatalf("setupDecryptEnv() error = %v", err)
-		}
-
-		if got := os.Getenv("SOPS_AGE_KEY_FILE"); got != "/path/to/key.txt" {
-			t.Errorf("SOPS_AGE_KEY_FILE = %q, want /path/to/key.txt", got)
-		}
-		if got := os.Getenv("SOPS_AGE_KEY"); got != "" {
-			t.Errorf("SOPS_AGE_KEY = %q, want empty", got)
-		}
-
-		cleanup()
-	})
-
-	t.Run("default file source", func(t *testing.T) {
-		t.Setenv("SOPS_AGE_KEY", "")
-		t.Setenv("SOPS_AGE_KEY_FILE", "")
-
-		cleanup, err := setupDecryptEnv(&AgeIdentity{
-			Source:  SourceDefaultFile,
-			KeyData: "/default/keys.txt",
-		})
-		if err != nil {
-			t.Fatalf("setupDecryptEnv() error = %v", err)
-		}
-
-		if got := os.Getenv("SOPS_AGE_KEY_FILE"); got != "/default/keys.txt" {
-			t.Errorf("SOPS_AGE_KEY_FILE = %q, want /default/keys.txt", got)
-		}
-
-		cleanup()
-	})
-
-	t.Run("unknown source", func(t *testing.T) {
-		_, err := setupDecryptEnv(&AgeIdentity{Source: AgeKeySource(99)})
-		if err == nil {
-			t.Error("setupDecryptEnv() expected error for unknown source")
 		}
 	})
 }

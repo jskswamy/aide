@@ -194,7 +194,7 @@ func fixtureStore(t *testing.T) (string, map[string]string) {
 	}
 	t.Setenv("SOPS_AGE_KEY", "")
 	t.Setenv("SOPS_AGE_KEY_FILE", keyFile)
-	values, err := secrets.LoadSecretsMap(encFile)
+	values, err := secrets.LoadSecretsMapWithUI(encFile, nil)
 	if err != nil {
 		t.Skipf("cannot decrypt test secrets: %v", err)
 	}

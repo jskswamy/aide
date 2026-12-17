@@ -511,18 +511,17 @@ func TestGenerateDefaultAgeKey(t *testing.T) {
 	}
 
 	// Verify round-trip encryption and decryption with the generated key.
-	id, err := DiscoverAgeKey()
-	if err != nil {
+	if _, err := DiscoverAgeKey(); err != nil {
 		t.Fatalf("DiscoverAgeKey() error = %v", err)
 	}
 	secretsDir := filepath.Join(t.TempDir(), "secrets")
 	mgr := NewManager(secretsDir, t.TempDir())
-	if err := mgr.SetKeys("test", secretsDir, map[string]string{"token": "secret-val"}, rec1.PublicKey); err != nil {
-		t.Fatalf("SetKeys() error = %v", err)
+	if err := mgr.SetKeysWithUI("test", secretsDir, map[string][]byte{"token": []byte("secret-val")}, rec1.PublicKey, nil); err != nil {
+		t.Fatalf("SetKeysWithUI() error = %v", err)
 	}
-	got, err := DecryptSecretsFile(filepath.Join(secretsDir, "test.enc.yaml"), id)
+	got, err := LoadSecretsMapWithUI(filepath.Join(secretsDir, "test.enc.yaml"), nil)
 	if err != nil {
-		t.Fatalf("DecryptSecretsFile() error = %v", err)
+		t.Fatalf("LoadSecretsMapWithUI() error = %v", err)
 	}
 	if got["token"] != "secret-val" {
 		t.Errorf("decrypted token = %q, want \"secret-val\"", got["token"])

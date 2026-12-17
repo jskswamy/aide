@@ -44,8 +44,9 @@ targets:
 func skillshareFixture(t *testing.T) (*config.Config, string, string, []string) {
 	t.Helper()
 	td := repoTestdataDir(t)
-	store, err := secrets.DecryptSecretsFile(filepath.Join(td, "test-secrets.enc.yaml"),
-		&secrets.AgeIdentity{Source: secrets.SourceEnvKeyFile, KeyData: filepath.Join(td, "age-key.txt")})
+	t.Setenv("SOPS_AGE_KEY", "")
+	t.Setenv("SOPS_AGE_KEY_FILE", filepath.Join(td, "age-key.txt"))
+	store, err := secrets.LoadSecretsMapWithUI(filepath.Join(td, "test-secrets.enc.yaml"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

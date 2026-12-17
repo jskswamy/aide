@@ -15,14 +15,6 @@ import (
 	"github.com/jskswamy/aide/internal/fsutil"
 )
 
-// Rotate adds and/or removes age recipients from an existing sops-encrypted
-// file without decrypting secret values to disk. Uses a fail-fast non-TTY
-// ClientUI so hardware prompts never drop to /dev/tty; interactive callers should
-// call RotateKeysWithUI or RotateWithUI.
-func Rotate(filePath string, addKeys []string, removeKeys []string) error {
-	return RotateKeysWithUI(filePath, addKeys, removeKeys, NonTTYClientUI())
-}
-
 // RotateKeysWithUI adds and/or removes age recipients from storePath, routing
 // all hardware-key / plugin prompts through ui and writing atomically without
 // following symlinks.
@@ -83,26 +75,6 @@ func RotateKeysWithUI(storePath string, addKeys, removeKeys []string, ui *plugin
 	}
 
 	return rotateTreeWithUI(storePath, preHash, tree, target, ui)
-}
-
-// RotateWithUI updates storePath's age recipients to match the given recipients
-// list without re-encrypting the secret tree data. Supports both native age1...
-// X25519 recipients and plugin recipients (such as age1yubikey1...), suppresses
-// SOPS stderr logging, routes plugin prompts through ui (never /dev/tty), and
-// writes atomically without following symlinks.
-func RotateWithUI(storePath string, recipients []string, ui *plugin.ClientUI) error {
-	if strings.TrimSpace(storePath) == "" {
-		return errors.New("secrets store path cannot be empty")
-	}
-	tree, preHash, err := loadEncryptedTreeRegular(storePath)
-	if err != nil {
-		return err
-	}
-	normalized, err := normalizeAndValidateRecipients(recipients, ui)
-	if err != nil {
-		return err
-	}
-	return rotateTreeWithUI(storePath, preHash, tree, normalized, ui)
 }
 
 func loadEncryptedTreeRegular(storePath string) (sops.Tree, [32]byte, error) {

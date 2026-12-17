@@ -38,12 +38,27 @@ func testCreateManager(t *testing.T) (*Manager, string) {
 	td := testdataDir(t)
 	keyFile := filepath.Join(td, "age-key.txt")
 	t.Setenv("PATH", "")
+	t.Setenv("HOME", tmpDir)
 	t.Setenv("SOPS_AGE_KEY", "")
 	t.Setenv("SOPS_AGE_KEY_FILE", keyFile)
 	t.Setenv("XDG_CONFIG_HOME", tmpDir)
 
 	mgr := NewManager(secretsDir, runtimeDir)
 	return mgr, tmpDir
+}
+
+// mockWriteEditor returns a Manager copy configured with a mock EditorRunner
+// that overwrites the staged temp file with newContent.
+func setMockWriteEditor(t *testing.T, mgr *Manager, newContent []byte) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	mockEditor := smocks.NewMockEditorRunner(ctrl)
+	mockEditor.EXPECT().
+		Run(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ string, args []string, _ io.Reader, _, _ io.Writer) error {
+			return os.WriteFile(args[0], newContent, 0o600)
+		})
+	mgr.editor = mockEditor
 }
 
 // testAgePublicKey returns the public key from testdata.
@@ -59,7 +74,7 @@ func TestCreate_ValidContent(t *testing.T) {
 
 	content := []byte("api_key: sk-test-12345\ndb_password: supersecret\n")
 
-	err := mgr.CreateFromContent("test", secretsDir, pubKey, content)
+	err := mgr.CreateFromContentWithUI("test", secretsDir, pubKey, content, nil)
 	if err != nil {
 		t.Fatalf("Create with valid content failed: %v", err)
 	}
@@ -83,10 +98,7 @@ func TestCreate_ValidContent(t *testing.T) {
 	}
 
 	// Verify round-trip: decrypt and check original values.
-	td := testdataDir(t)
-	keyFile := filepath.Join(td, "age-key.txt")
-	identity := &AgeIdentity{Source: SourceEnvKeyFile, KeyData: keyFile}
-	secrets, err := DecryptSecretsFile(encPath, identity)
+	secrets, err := LoadSecretsMapWithUI(encPath, nil)
 	if err != nil {
 		t.Fatalf("failed to decrypt created file: %v", err)
 	}
@@ -110,7 +122,7 @@ func TestCreate_AlreadyExists(t *testing.T) {
 	}
 
 	content := []byte("key: value\n")
-	err := mgr.CreateFromContent("existing", secretsDir, pubKey, content)
+	err := mgr.CreateFromContentWithUI("existing", secretsDir, pubKey, content, nil)
 	if err == nil {
 		t.Fatal("expected error for existing file, got nil")
 	}
@@ -135,7 +147,7 @@ func TestCreate_InvalidName(t *testing.T) {
 	}
 
 	for _, name := range invalidNames {
-		err := mgr.CreateFromContent(name, secretsDir, pubKey, content)
+		err := mgr.CreateFromContentWithUI(name, secretsDir, pubKey, content, nil)
 		if err == nil {
 			t.Errorf("expected error for invalid name %q, got nil", name)
 		}
@@ -156,7 +168,7 @@ func TestCreate_ValidNames(t *testing.T) {
 	}
 
 	for _, name := range validNames {
-		err := mgr.CreateFromContent(name, secretsDir, pubKey, content)
+		err := mgr.CreateFromContentWithUI(name, secretsDir, pubKey, content, nil)
 		if err != nil {
 			t.Errorf("unexpected error for valid name %q: %v", name, err)
 		}
@@ -170,7 +182,7 @@ func TestCreate_FlatYAMLValidation(t *testing.T) {
 
 	// Nested YAML should be rejected.
 	nested := []byte("parent:\n  child: value\n")
-	err := mgr.CreateFromContent("nested-test", secretsDir, pubKey, nested)
+	err := mgr.CreateFromContentWithUI("nested-test", secretsDir, pubKey, nested, nil)
 	if err == nil {
 		t.Fatal("expected error for nested YAML, got nil")
 	}
@@ -180,14 +192,14 @@ func TestCreate_FlatYAMLValidation(t *testing.T) {
 
 	// List YAML should be rejected.
 	listYAML := []byte("- item1\n- item2\n")
-	err = mgr.CreateFromContent("list-test", secretsDir, pubKey, listYAML)
+	err = mgr.CreateFromContentWithUI("list-test", secretsDir, pubKey, listYAML, nil)
 	if err == nil {
 		t.Fatal("expected error for list YAML, got nil")
 	}
 
 	// Invalid YAML should be rejected.
 	invalidYAML := []byte("[not: valid: flat: yaml")
-	err = mgr.CreateFromContent("invalid-test", secretsDir, pubKey, invalidYAML)
+	err = mgr.CreateFromContentWithUI("invalid-test", secretsDir, pubKey, invalidYAML, nil)
 	if err == nil {
 		t.Fatal("expected error for invalid YAML, got nil")
 	}
@@ -199,7 +211,7 @@ func TestCreate_EmptyContent(t *testing.T) {
 	pubKey := testAgePublicKey(t)
 
 	// Empty content should be rejected.
-	err := mgr.CreateFromContent("empty-test", secretsDir, pubKey, []byte(""))
+	err := mgr.CreateFromContentWithUI("empty-test", secretsDir, pubKey, []byte(""), nil)
 	if err == nil {
 		t.Fatal("expected error for empty content, got nil")
 	}
@@ -209,7 +221,7 @@ func TestCreate_EmptyContent(t *testing.T) {
 
 	// Comment-only content should be rejected.
 	commentOnly := []byte("# just a comment\n# another comment\n")
-	err = mgr.CreateFromContent("comment-test", secretsDir, pubKey, commentOnly)
+	err = mgr.CreateFromContentWithUI("comment-test", secretsDir, pubKey, commentOnly, nil)
 	if err == nil {
 		t.Fatal("expected error for comment-only content, got nil")
 	}
@@ -223,7 +235,8 @@ func TestCreate_TempFileCleanup(t *testing.T) {
 
 	// Even after an error (invalid YAML), runtime dir should be clean.
 	nested := []byte("parent:\n  child: value\n")
-	_ = mgr.CreateFromContent("cleanup-test", secretsDir, pubKey, nested)
+	setMockWriteEditor(t, mgr, nested)
+	_ = mgr.CreateWithUI("cleanup-test", secretsDir, pubKey, nil)
 
 	// Check no temp files remain in runtime dir.
 	entries, err := os.ReadDir(runtimeDir)
@@ -244,17 +257,14 @@ func TestCreate_NumberValues(t *testing.T) {
 
 	// Numbers should be accepted (they're scalar values).
 	content := []byte("port: 8080\napi_key: sk-test\n")
-	err := mgr.CreateFromContent("number-test", secretsDir, pubKey, content)
+	err := mgr.CreateFromContentWithUI("number-test", secretsDir, pubKey, content, nil)
 	if err != nil {
 		t.Fatalf("unexpected error for number values: %v", err)
 	}
 
 	// Verify round-trip.
 	encPath := filepath.Join(secretsDir, "number-test.enc.yaml")
-	td := testdataDir(t)
-	keyFile := filepath.Join(td, "age-key.txt")
-	identity := &AgeIdentity{Source: SourceEnvKeyFile, KeyData: keyFile}
-	secrets, err := DecryptSecretsFile(encPath, identity)
+	secrets, err := LoadSecretsMapWithUI(encPath, nil)
 	if err != nil {
 		t.Fatalf("failed to decrypt: %v", err)
 	}
@@ -271,7 +281,7 @@ func TestCreate_SecretsDirCreated(t *testing.T) {
 	newSecretsDir := filepath.Join(tmpDir, "new-secrets-dir")
 	content := []byte("key: value\n")
 
-	err := mgr.CreateFromContent("auto-dir-test", newSecretsDir, pubKey, content)
+	err := mgr.CreateFromContentWithUI("auto-dir-test", newSecretsDir, pubKey, content, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -292,24 +302,25 @@ func TestEdit_ValidContent(t *testing.T) {
 
 	// Create an encrypted file first.
 	originalContent := []byte("api_key: sk-test-12345\ndb_password: supersecret\n")
-	err := mgr.CreateFromContent("edit-test", secretsDir, pubKey, originalContent)
+	err := mgr.CreateFromContentWithUI("edit-test", secretsDir, pubKey, originalContent, nil)
 	if err != nil {
 		t.Fatalf("failed to create initial file: %v", err)
 	}
 
-	// Edit with new content that adds a key.
+	// Edit with new content that adds a key via mock EditorRunner.
 	newContent := []byte("api_key: sk-test-12345\ndb_password: supersecret\nnew_key: new-value\n")
-	err = mgr.EditFromContent("edit-test", secretsDir, newContent)
+	setMockWriteEditor(t, mgr, newContent)
+	res, err := mgr.EditWithUI("edit-test", secretsDir, nil)
 	if err != nil {
-		t.Fatalf("EditFromContent failed: %v", err)
+		t.Fatalf("EditWithUI failed: %v", err)
+	}
+	if !res.Changed || len(res.Added) != 1 || res.Added[0] != "new_key" {
+		t.Errorf("EditWithUI result = %+v, want Changed=true Added=[new_key]", res)
 	}
 
 	// Decrypt and verify the new content.
 	encPath := filepath.Join(secretsDir, "edit-test.enc.yaml")
-	td := testdataDir(t)
-	keyFile := filepath.Join(td, "age-key.txt")
-	identity := &AgeIdentity{Source: SourceEnvKeyFile, KeyData: keyFile}
-	secrets, err := DecryptSecretsFile(encPath, identity)
+	secrets, err := LoadSecretsMapWithUI(encPath, nil)
 	if err != nil {
 		t.Fatalf("failed to decrypt edited file: %v", err)
 	}
@@ -325,7 +336,7 @@ func TestEdit_FileNotFound(t *testing.T) {
 	mgr, tmpDir := testCreateManager(t)
 	secretsDir := filepath.Join(tmpDir, "secrets")
 
-	err := mgr.EditFromContent("nonexistent", secretsDir, []byte("key: value\n"))
+	_, err := mgr.EditWithUI("nonexistent", secretsDir, nil)
 	if err == nil {
 		t.Fatal("expected error for nonexistent file, got nil")
 	}
@@ -335,14 +346,14 @@ func TestEdit_FileNotFound(t *testing.T) {
 }
 
 func TestEdit_PreservesRecipients(t *testing.T) {
+	isolateAgeEnv(t)
+
 	// Generate a fresh key and create encrypted file with it.
 	primaryKey, err := age.GenerateX25519Identity()
 	if err != nil {
 		t.Fatalf("failed to generate primary key: %v", err)
 	}
 	t.Setenv("SOPS_AGE_KEY", primaryKey.String())
-	t.Setenv("SOPS_AGE_KEY_FILE", "")
-	t.Setenv("PATH", "")
 
 	tmpDir := t.TempDir()
 	secretsDir := filepath.Join(tmpDir, "secrets")
@@ -357,14 +368,10 @@ func TestEdit_PreservesRecipients(t *testing.T) {
 
 	// Create the file with the primary key.
 	content := []byte("api_key: original\n")
-	encrypted, err := encryptWithAge(content, primaryKey.Recipient().String())
-	if err != nil {
-		t.Fatalf("failed to encrypt: %v", err)
+	if err := mgr.CreateFromContentWithUI("preserve-test", secretsDir, primaryKey.Recipient().String(), content, nil); err != nil {
+		t.Fatalf("failed to create initial file: %v", err)
 	}
 	encPath := filepath.Join(secretsDir, "preserve-test.enc.yaml")
-	if err := os.WriteFile(encPath, encrypted, 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	// Get recipients before edit.
 	recipientsBefore, err := ListRecipients(encPath)
@@ -372,11 +379,11 @@ func TestEdit_PreservesRecipients(t *testing.T) {
 		t.Fatalf("failed to list recipients before: %v", err)
 	}
 
-	// Edit the file.
+	// Edit the file via EditWithUI.
 	newContent := []byte("api_key: updated\n")
-	err = mgr.EditFromContent("preserve-test", secretsDir, newContent)
-	if err != nil {
-		t.Fatalf("EditFromContent failed: %v", err)
+	setMockWriteEditor(t, mgr, newContent)
+	if _, err := mgr.EditWithUI("preserve-test", secretsDir, nil); err != nil {
+		t.Fatalf("EditWithUI failed: %v", err)
 	}
 
 	// Get recipients after edit.
@@ -396,8 +403,7 @@ func TestEdit_PreservesRecipients(t *testing.T) {
 	}
 
 	// Verify the primary key can still decrypt.
-	ident := &AgeIdentity{Source: SourceEnvKey, KeyData: primaryKey.String()}
-	secrets, err := DecryptSecretsFile(encPath, ident)
+	secrets, err := LoadSecretsMapWithUI(encPath, nil)
 	if err != nil {
 		t.Fatalf("primary key should still decrypt: %v", err)
 	}
@@ -414,14 +420,15 @@ func TestEdit_TempFileCleanup(t *testing.T) {
 
 	// Create an encrypted file first.
 	content := []byte("api_key: test\n")
-	err := mgr.CreateFromContent("cleanup-edit", secretsDir, pubKey, content)
+	err := mgr.CreateFromContentWithUI("cleanup-edit", secretsDir, pubKey, content, nil)
 	if err != nil {
 		t.Fatalf("failed to create initial file: %v", err)
 	}
 
 	// Edit with invalid YAML to trigger an error; temp should still be cleaned.
 	invalidContent := []byte("parent:\n  child: nested\n")
-	_ = mgr.EditFromContent("cleanup-edit", secretsDir, invalidContent)
+	setMockWriteEditor(t, mgr, invalidContent)
+	_, _ = mgr.EditWithUI("cleanup-edit", secretsDir, nil)
 
 	// Check no temp files remain in runtime dir.
 	entries, err := os.ReadDir(runtimeDir)
@@ -552,7 +559,7 @@ func TestEdit_InvalidYAMLRejected(t *testing.T) {
 
 	// Create an encrypted file first.
 	content := []byte("api_key: test\n")
-	err := mgr.CreateFromContent("invalid-edit", secretsDir, pubKey, content)
+	err := mgr.CreateFromContentWithUI("invalid-edit", secretsDir, pubKey, content, nil)
 	if err != nil {
 		t.Fatalf("failed to create initial file: %v", err)
 	}
@@ -566,7 +573,8 @@ func TestEdit_InvalidYAMLRejected(t *testing.T) {
 
 	// Edit with nested YAML (non-flat) should be rejected.
 	nestedContent := []byte("parent:\n  child: nested\n")
-	err = mgr.EditFromContent("invalid-edit", secretsDir, nestedContent)
+	setMockWriteEditor(t, mgr, nestedContent)
+	_, err = mgr.EditWithUI("invalid-edit", secretsDir, nil)
 	if err == nil {
 		t.Fatal("expected error for non-flat YAML, got nil")
 	}
@@ -608,9 +616,9 @@ func TestCreate_WithMockEditor(t *testing.T) {
 
 	t.Setenv("EDITOR", "fake-editor")
 	mgr := NewManagerWithEditor(secretsDir, runtimeDir, mockEditor)
-	err = mgr.Create("test", secretsDir, pubKey)
+	err = mgr.CreateWithUI("test", secretsDir, pubKey, nil)
 	if err != nil {
-		t.Fatalf("Create() error = %v", err)
+		t.Fatalf("CreateWithUI() error = %v", err)
 	}
 
 	// Verify encrypted file was created.
@@ -650,9 +658,9 @@ func TestCreate_EditorError(t *testing.T) {
 
 	t.Setenv("EDITOR", "fake-editor")
 	mgr := NewManagerWithEditor(secretsDir, runtimeDir, mockEditor)
-	err = mgr.Create("test", secretsDir, identity.Recipient().String())
+	err = mgr.CreateWithUI("test", secretsDir, identity.Recipient().String(), nil)
 	if err == nil {
-		t.Fatal("Create() expected error when editor fails")
+		t.Fatal("CreateWithUI() expected error when editor fails")
 	}
 	if !strings.Contains(err.Error(), "editor exited with error") {
 		t.Errorf("unexpected error message: %v", err)
@@ -683,9 +691,9 @@ func TestCreate_EditorEmptyContent(t *testing.T) {
 
 	t.Setenv("EDITOR", "fake-editor")
 	mgr := NewManagerWithEditor(secretsDir, runtimeDir, mockEditor)
-	err = mgr.Create("test", secretsDir, identity.Recipient().String())
+	err = mgr.CreateWithUI("test", secretsDir, identity.Recipient().String(), nil)
 	if err == nil {
-		t.Fatal("Create() expected error for empty content")
+		t.Fatal("CreateWithUI() expected error for empty content")
 	}
 	if !strings.Contains(err.Error(), "no secrets entered") {
 		t.Errorf("unexpected error: %v", err)
@@ -693,6 +701,7 @@ func TestCreate_EditorEmptyContent(t *testing.T) {
 }
 
 func TestEdit_WithMockEditor(t *testing.T) {
+	isolateAgeEnv(t)
 	ctrl := gomock.NewController(t)
 	mockEditor := smocks.NewMockEditorRunner(ctrl)
 
@@ -715,14 +724,13 @@ func TestEdit_WithMockEditor(t *testing.T) {
 
 	// Create an initial encrypted file
 	mgr := NewManagerWithEditor(secretsDir, runtimeDir, mockEditor)
-	err = mgr.CreateFromContent("test", secretsDir, pubKey, []byte("old_key: old_value\n"))
+	err = mgr.CreateFromContentWithUI("test", secretsDir, pubKey, []byte("old_key: old_value\n"), nil)
 	if err != nil {
-		t.Fatalf("CreateFromContent() setup error = %v", err)
+		t.Fatalf("CreateFromContentWithUI() setup error = %v", err)
 	}
 
 	// Set up env for decryption
 	t.Setenv("SOPS_AGE_KEY", identity.String())
-	t.Setenv("SOPS_AGE_KEY_FILE", "")
 	t.Setenv("EDITOR", "fake-editor")
 
 	// Mock editor modifies the temp file with new content
@@ -732,18 +740,14 @@ func TestEdit_WithMockEditor(t *testing.T) {
 			return os.WriteFile(args[0], []byte("new_key: new_value\n"), 0o600)
 		})
 
-	err = mgr.Edit("test", secretsDir)
-	if err != nil {
-		t.Fatalf("Edit() error = %v", err)
+	if _, err := mgr.EditWithUI("test", secretsDir, nil); err != nil {
+		t.Fatalf("EditWithUI() error = %v", err)
 	}
 
 	// Verify the file was re-encrypted by decrypting it
-	secrets, err := DecryptSecretsFile(
-		filepath.Join(secretsDir, "test.enc.yaml"),
-		&AgeIdentity{Source: SourceEnvKey, KeyData: identity.String()},
-	)
+	secrets, err := LoadSecretsMapWithUI(filepath.Join(secretsDir, "test.enc.yaml"), nil)
 	if err != nil {
-		t.Fatalf("DecryptSecretsFile() error = %v", err)
+		t.Fatalf("LoadSecretsMapWithUI() error = %v", err)
 	}
 	if secrets["new_key"] != "new_value" {
 		t.Errorf("expected new_key=new_value, got %v", secrets)
@@ -751,7 +755,7 @@ func TestEdit_WithMockEditor(t *testing.T) {
 }
 
 func TestCreate_InvalidNameViaCreate(t *testing.T) {
-	// Test that Create (not CreateFromContent) rejects invalid names early.
+	// Test that CreateWithUI rejects invalid names early.
 	tmpDir := t.TempDir()
 	runtimeDir := filepath.Join(tmpDir, "runtime")
 	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
@@ -759,9 +763,9 @@ func TestCreate_InvalidNameViaCreate(t *testing.T) {
 	}
 	mgr := NewManager("", runtimeDir)
 
-	err := mgr.Create("", filepath.Join(tmpDir, "secrets"), "age1fake")
+	err := mgr.CreateWithUI("", filepath.Join(tmpDir, "secrets"), "age1fake", nil)
 	if err == nil {
-		t.Fatal("expected error for empty name in Create, got nil")
+		t.Fatal("expected error for empty name in CreateWithUI, got nil")
 	}
 	if !strings.Contains(err.Error(), "invalid secrets name") {
 		t.Errorf("unexpected error: %v", err)
@@ -769,7 +773,7 @@ func TestCreate_InvalidNameViaCreate(t *testing.T) {
 }
 
 func TestCreate_AlreadyExistsViaCreate(t *testing.T) {
-	// Test that Create (not CreateFromContent) rejects already-existing file.
+	// Test that CreateWithUI rejects already-existing file.
 	tmpDir := t.TempDir()
 	secretsDir := filepath.Join(tmpDir, "secrets")
 	runtimeDir := filepath.Join(tmpDir, "runtime")
@@ -787,9 +791,9 @@ func TestCreate_AlreadyExistsViaCreate(t *testing.T) {
 	}
 
 	mgr := NewManager(secretsDir, runtimeDir)
-	err := mgr.Create("existing", secretsDir, "age1fake")
+	err := mgr.CreateWithUI("existing", secretsDir, "age1fake", nil)
 	if err == nil {
-		t.Fatal("expected error for existing file in Create, got nil")
+		t.Fatal("expected error for existing file in CreateWithUI, got nil")
 	}
 	if !strings.Contains(err.Error(), "already exists") {
 		t.Errorf("unexpected error: %v", err)
@@ -797,13 +801,13 @@ func TestCreate_AlreadyExistsViaCreate(t *testing.T) {
 }
 
 func TestEdit_InvalidNameViaEdit(t *testing.T) {
-	// Test that Edit rejects invalid names early.
+	// Test that EditWithUI rejects invalid names early.
 	tmpDir := t.TempDir()
 	mgr := NewManager("", tmpDir)
 
-	err := mgr.Edit("../bad-name", filepath.Join(tmpDir, "secrets"))
+	_, err := mgr.EditWithUI("../bad-name", filepath.Join(tmpDir, "secrets"), nil)
 	if err == nil {
-		t.Fatal("expected error for invalid name in Edit, got nil")
+		t.Fatal("expected error for invalid name in EditWithUI, got nil")
 	}
 	if !strings.Contains(err.Error(), "invalid secrets name") {
 		t.Errorf("unexpected error: %v", err)
@@ -811,7 +815,7 @@ func TestEdit_InvalidNameViaEdit(t *testing.T) {
 }
 
 func TestEdit_FileNotFoundViaEdit(t *testing.T) {
-	// Test that Edit returns error for non-existent file.
+	// Test that EditWithUI returns error for non-existent file.
 	tmpDir := t.TempDir()
 	secretsDir := filepath.Join(tmpDir, "secrets")
 	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
@@ -819,9 +823,9 @@ func TestEdit_FileNotFoundViaEdit(t *testing.T) {
 	}
 	mgr := NewManager(secretsDir, tmpDir)
 
-	err := mgr.Edit("nonexistent", secretsDir)
+	_, err := mgr.EditWithUI("nonexistent", secretsDir, nil)
 	if err == nil {
-		t.Fatal("expected error for nonexistent file in Edit, got nil")
+		t.Fatal("expected error for nonexistent file in EditWithUI, got nil")
 	}
 	if !strings.Contains(err.Error(), "not found") {
 		t.Errorf("unexpected error: %v", err)
@@ -836,13 +840,12 @@ func TestSecureTempDir_InvalidBaseDir(t *testing.T) {
 	}
 }
 
-func TestEditFromContent_InvalidName(t *testing.T) {
+func TestEditWithUI_EmptyName(t *testing.T) {
 	tmpDir := t.TempDir()
 	mgr := NewManager("", tmpDir)
 
-	err := mgr.EditFromContent("", filepath.Join(tmpDir, "secrets"), []byte("key: val\n"))
-	if err == nil {
-		t.Fatal("expected error for empty name in EditFromContent, got nil")
+	if _, err := mgr.EditWithUI("", filepath.Join(tmpDir, "secrets"), nil); err == nil {
+		t.Fatal("expected error for empty name in EditWithUI, got nil")
 	}
 }
 
@@ -897,50 +900,26 @@ func TestSecureTempDir(t *testing.T) {
 	})
 }
 
-func TestEditFromContent_FileNotFound(t *testing.T) {
-	tmpDir := t.TempDir()
-	mgr := NewManager("", tmpDir)
-
-	err := mgr.EditFromContent("nonexistent", filepath.Join(tmpDir, "secrets"), []byte("key: val\n"))
-	if err == nil {
-		t.Fatal("expected error for missing encrypted file")
-	}
-	if !strings.Contains(err.Error(), "not found") {
-		t.Errorf("expected 'not found' error, got: %v", err)
-	}
-}
-
-func TestEditFromContent_EmptyContent(t *testing.T) {
-	tmpDir := t.TempDir()
+func TestEditWithUI_EmptyContent(t *testing.T) {
+	mgr, tmpDir := testCreateManager(t)
 	secretsDir := filepath.Join(tmpDir, "secrets")
-	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+	if err := mgr.CreateFromContentWithUI("test", secretsDir, testAgePublicKey(t), []byte("api_key: val\n"), nil); err != nil {
 		t.Fatal(err)
 	}
-	// Create a dummy encrypted file so the stat check passes
-	if err := os.WriteFile(filepath.Join(secretsDir, "test.enc.yaml"), []byte("dummy"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	mgr := NewManager("", tmpDir)
-	err := mgr.EditFromContent("test", secretsDir, []byte(""))
-	if err == nil {
+	setMockWriteEditor(t, mgr, []byte(""))
+	if _, err := mgr.EditWithUI("test", secretsDir, nil); err == nil {
 		t.Fatal("expected error for empty content")
 	}
 }
 
-func TestEditFromContent_NestedYAML(t *testing.T) {
-	tmpDir := t.TempDir()
+func TestEditWithUI_NestedYAML(t *testing.T) {
+	mgr, tmpDir := testCreateManager(t)
 	secretsDir := filepath.Join(tmpDir, "secrets")
-	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+	if err := mgr.CreateFromContentWithUI("test", secretsDir, testAgePublicKey(t), []byte("api_key: val\n"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(secretsDir, "test.enc.yaml"), []byte("dummy"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	mgr := NewManager("", tmpDir)
-	err := mgr.EditFromContent("test", secretsDir, []byte("key:\n  nested: val\n"))
-	if err == nil {
+	setMockWriteEditor(t, mgr, []byte("key:\n  nested: val\n"))
+	if _, err := mgr.EditWithUI("test", secretsDir, nil); err == nil {
 		t.Fatal("expected error for nested YAML")
 	}
 }
@@ -953,7 +932,7 @@ func testKeyFile(t *testing.T) string {
 
 func decryptStore(t *testing.T, path string) map[string]string {
 	t.Helper()
-	got, err := DecryptSecretsFile(path, &AgeIdentity{Source: SourceEnvKeyFile, KeyData: testKeyFile(t)})
+	got, err := LoadSecretsMapWithUI(path, nil)
 	if err != nil {
 		t.Fatalf("decrypting %s: %v", path, err)
 	}
@@ -1017,8 +996,8 @@ func TestManager_SetDeleteKey_CreatesStore(t *testing.T) {
 	secretsDir := filepath.Join(tmpDir, "secrets")
 	t.Setenv("TMPDIR", t.TempDir())
 
-	if err := mgr.SetKey("work", secretsDir, "corp_token", "tok-1", ""); err != nil {
-		t.Fatalf("SetKey() on a new store: %v", err)
+	if err := mgr.SetKeyWithUI("work", secretsDir, "corp_token", []byte("tok-1"), "", nil); err != nil {
+		t.Fatalf("SetKeyWithUI() on a new store: %v", err)
 	}
 	path := filepath.Join(secretsDir, "work.enc.yaml")
 	info, err := os.Stat(path)
@@ -1046,8 +1025,8 @@ func TestManager_SetDeleteKey_ExplicitRecipient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.SetKey("work", secretsDir, "corp_token", "tok", other.Recipient().String()); err != nil {
-		t.Fatalf("SetKey(): %v", err)
+	if err := mgr.SetKeyWithUI("work", secretsDir, "corp_token", []byte("tok"), other.Recipient().String(), nil); err != nil {
+		t.Fatalf("SetKeyWithUI(): %v", err)
 	}
 	recipients, err := ListRecipients(filepath.Join(secretsDir, "work.enc.yaml"))
 	if err != nil || len(recipients) != 1 || recipients[0] != other.Recipient().String() {
@@ -1058,17 +1037,17 @@ func TestManager_SetDeleteKey_ExplicitRecipient(t *testing.T) {
 func TestManager_SetDeleteKey_UpdatesExistingStore(t *testing.T) {
 	mgr, tmpDir := testCreateManager(t)
 	secretsDir := filepath.Join(tmpDir, "secrets")
-	if err := mgr.CreateFromContent("work", secretsDir, testAgePublicKey(t), []byte("anthropic_api_key: sk-1\n")); err != nil {
+	if err := mgr.CreateFromContentWithUI("work", secretsDir, testAgePublicKey(t), []byte("anthropic_api_key: sk-1\n"), nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("TMPDIR", t.TempDir())
 
 	tricky := "a: b # c 'd' \"e\" [f] {g}\nsecond line"
-	if err := mgr.SetKey("work", secretsDir, "corp_token", tricky, ""); err != nil {
-		t.Fatalf("SetKey(): %v", err)
+	if err := mgr.SetKeyWithUI("work", secretsDir, "corp_token", []byte(tricky), "", nil); err != nil {
+		t.Fatalf("SetKeyWithUI(): %v", err)
 	}
-	if err := mgr.SetKey("work", secretsDir, "corp_token", tricky+"!", ""); err != nil {
-		t.Fatalf("SetKey() update: %v", err)
+	if err := mgr.SetKeyWithUI("work", secretsDir, "corp_token", []byte(tricky+"!"), "", nil); err != nil {
+		t.Fatalf("SetKeyWithUI() update: %v", err)
 	}
 	got := decryptStore(t, filepath.Join(secretsDir, "work.enc.yaml"))
 	if got["anthropic_api_key"] != "sk-1" {
@@ -1084,14 +1063,14 @@ func TestManager_SetDeleteKey_UpdatesExistingStore(t *testing.T) {
 func TestManager_SetDeleteKey_RejectsBadInput(t *testing.T) {
 	mgr, tmpDir := testCreateManager(t)
 	secretsDir := filepath.Join(tmpDir, "secrets")
-	if err := mgr.SetKey("../x", secretsDir, "k", "v", ""); err == nil {
-		t.Error("SetKey() with a traversal store name succeeded")
+	if err := mgr.SetKeyWithUI("../x", secretsDir, "k", []byte("v"), "", nil); err == nil {
+		t.Error("SetKeyWithUI() with a traversal store name succeeded")
 	}
-	if err := mgr.SetKey("work", secretsDir, "", "v", ""); err == nil {
-		t.Error("SetKey() with an empty key succeeded")
+	if err := mgr.SetKeyWithUI("work", secretsDir, "", []byte("v"), "", nil); err == nil {
+		t.Error("SetKeyWithUI() with an empty key succeeded")
 	}
-	if err := mgr.DeleteKey("../x", secretsDir, "k"); err == nil {
-		t.Error("DeleteKey() with a traversal store name succeeded")
+	if err := mgr.DeleteKeyWithUI("../x", secretsDir, "k", nil); err == nil {
+		t.Error("DeleteKeyWithUI() with a traversal store name succeeded")
 	}
 }
 
@@ -1100,23 +1079,23 @@ func TestManager_SetDeleteKey_DeleteKey(t *testing.T) {
 	secretsDir := filepath.Join(tmpDir, "secrets")
 	path := filepath.Join(secretsDir, "work.enc.yaml")
 
-	if err := mgr.DeleteKey("work", secretsDir, "corp_token"); err != nil {
-		t.Errorf("DeleteKey() on a missing store = %v, want nil", err)
+	if err := mgr.DeleteKeyWithUI("work", secretsDir, "corp_token", nil); err != nil {
+		t.Errorf("DeleteKeyWithUI() on a missing store = %v, want nil", err)
 	}
-	if err := mgr.CreateFromContent("work", secretsDir, testAgePublicKey(t), []byte("a: 1\ncorp_token: t\n")); err != nil {
+	if err := mgr.CreateFromContentWithUI("work", secretsDir, testAgePublicKey(t), []byte("a: 1\ncorp_token: t\n"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.DeleteKey("work", secretsDir, "absent"); err != nil {
-		t.Errorf("DeleteKey() of an absent key = %v, want nil", err)
+	if err := mgr.DeleteKeyWithUI("work", secretsDir, "absent", nil); err != nil {
+		t.Errorf("DeleteKeyWithUI() of an absent key = %v, want nil", err)
 	}
-	if err := mgr.DeleteKey("work", secretsDir, "corp_token"); err != nil {
-		t.Fatalf("DeleteKey(): %v", err)
+	if err := mgr.DeleteKeyWithUI("work", secretsDir, "corp_token", nil); err != nil {
+		t.Fatalf("DeleteKeyWithUI(): %v", err)
 	}
 	if got := decryptStore(t, path); len(got) != 1 || got["a"] != "1" {
 		t.Errorf("store after delete = %v, want only a", got)
 	}
-	if err := mgr.DeleteKey("work", secretsDir, "a"); err != nil {
-		t.Fatalf("DeleteKey() of the last key: %v", err)
+	if err := mgr.DeleteKeyWithUI("work", secretsDir, "a", nil); err != nil {
+		t.Fatalf("DeleteKeyWithUI() of the last key: %v", err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("store still exists after its last key was deleted (stat err %v)", err)
@@ -1128,8 +1107,8 @@ func TestManager_SetKeys_BatchNewStore(t *testing.T) {
 	secretsDir := filepath.Join(tmpDir, "secrets")
 
 	// Empty kv must error.
-	if err := mgr.SetKeys("batch", secretsDir, nil, ""); err == nil {
-		t.Fatal("expected error when SetKeys is called with empty map")
+	if err := mgr.SetKeysWithUI("batch", secretsDir, nil, "", nil); err == nil {
+		t.Fatal("expected error when SetKeysWithUI is called with empty map")
 	}
 
 	// Encrypt multiple keys in a single pass to an external recipient whose
@@ -1138,29 +1117,33 @@ func TestManager_SetKeys_BatchNewStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch := map[string]string{
-		"anthropic_api_key": "sk-ant-batch",
-		"openai_api_key":    "sk-oa-batch",
+	batch := map[string][]byte{
+		"anthropic_api_key": []byte("sk-ant-batch"),
+		"openai_api_key":    []byte("sk-oa-batch"),
 	}
-	if err := mgr.SetKeys("external", secretsDir, batch, extID.Recipient().String()); err != nil {
-		t.Fatalf("SetKeys() to external recipient failed: %v", err)
+	if err := mgr.SetKeysWithUI("external", secretsDir, batch, extID.Recipient().String(), nil); err != nil {
+		t.Fatalf("SetKeysWithUI() to external recipient failed: %v", err)
 	}
 
 	extPath := filepath.Join(secretsDir, "external.enc.yaml")
-	gotExt, err := DecryptSecretsFile(extPath, &AgeIdentity{Source: SourceEnvKey, KeyData: extID.String()})
-	if err != nil {
-		t.Fatalf("decrypting external store: %v", err)
-	}
-	if gotExt["anthropic_api_key"] != "sk-ant-batch" || gotExt["openai_api_key"] != "sk-oa-batch" {
-		t.Errorf("decrypted external store = %v, want %v", gotExt, batch)
-	}
+	t.Run("decrypt external store", func(t *testing.T) {
+		t.Setenv("SOPS_AGE_KEY", extID.String())
+		t.Setenv("SOPS_AGE_KEY_FILE", "")
+		gotExt, err := LoadSecretsMapWithUI(extPath, nil)
+		if err != nil {
+			t.Fatalf("decrypting external store: %v", err)
+		}
+		if gotExt["anthropic_api_key"] != "sk-ant-batch" || gotExt["openai_api_key"] != "sk-oa-batch" {
+			t.Errorf("decrypted external store = %v, want sk-ant-batch/sk-oa-batch", gotExt)
+		}
+	})
 
 	// Also verify batch update on an existing store encrypted with the default test key.
-	if err := mgr.SetKeys("work", secretsDir, map[string]string{"k1": "v1", "k2": "v2"}, ""); err != nil {
-		t.Fatalf("SetKeys() initial work store: %v", err)
+	if err := mgr.SetKeysWithUI("work", secretsDir, map[string][]byte{"k1": []byte("v1"), "k2": []byte("v2")}, "", nil); err != nil {
+		t.Fatalf("SetKeysWithUI() initial work store: %v", err)
 	}
-	if err := mgr.SetKeys("work", secretsDir, map[string]string{"k2": "v2-updated", "k3": "v3"}, ""); err != nil {
-		t.Fatalf("SetKeys() update work store: %v", err)
+	if err := mgr.SetKeysWithUI("work", secretsDir, map[string][]byte{"k2": []byte("v2-updated"), "k3": []byte("v3")}, "", nil); err != nil {
+		t.Fatalf("SetKeysWithUI() update work store: %v", err)
 	}
 	gotWork := decryptStore(t, filepath.Join(secretsDir, "work.enc.yaml"))
 	if gotWork["k1"] != "v1" || gotWork["k2"] != "v2-updated" || gotWork["k3"] != "v3" {
@@ -1172,17 +1155,17 @@ func TestManager_ReplaceKey_Restore(t *testing.T) {
 	mgr, tmpDir := testCreateManager(t)
 	secretsDir := filepath.Join(tmpDir, "secrets")
 	path := filepath.Join(secretsDir, "work.enc.yaml")
-	if err := mgr.CreateFromContent("work", secretsDir, testAgePublicKey(t), []byte("corp_token: old\nother: keep\n")); err != nil {
+	if err := mgr.CreateFromContentWithUI("work", secretsDir, testAgePublicKey(t), []byte("corp_token: old\nother: keep\n"), nil); err != nil {
 		t.Fatal(err)
 	}
 
 	// Overwrite an existing key, then restore: the old value comes back.
-	restore, err := mgr.ReplaceKey("work", secretsDir, "corp_token", "new", "")
+	restore, err := mgr.ReplaceKeyWithUI("work", secretsDir, "corp_token", "new", "", nil)
 	if err != nil {
-		t.Fatalf("ReplaceKey(): %v", err)
+		t.Fatalf("ReplaceKeyWithUI(): %v", err)
 	}
 	if got := decryptStore(t, path); got["corp_token"] != "new" {
-		t.Fatalf("after ReplaceKey store = %v, want corp_token=new", got)
+		t.Fatalf("after ReplaceKeyWithUI store = %v, want corp_token=new", got)
 	}
 	if err := restore(); err != nil {
 		t.Fatalf("restore(): %v", err)
@@ -1192,9 +1175,9 @@ func TestManager_ReplaceKey_Restore(t *testing.T) {
 	}
 
 	// A key that did not exist is absent again after restore.
-	restore, err = mgr.ReplaceKey("work", secretsDir, "added", "v", "")
+	restore, err = mgr.ReplaceKeyWithUI("work", secretsDir, "added", "v", "", nil)
 	if err != nil {
-		t.Fatalf("ReplaceKey() new key: %v", err)
+		t.Fatalf("ReplaceKeyWithUI() new key: %v", err)
 	}
 	if err := restore(); err != nil {
 		t.Fatalf("restore() new key: %v", err)
@@ -1203,10 +1186,10 @@ func TestManager_ReplaceKey_Restore(t *testing.T) {
 		t.Errorf("after restore store = %v, want added key gone", got)
 	}
 
-	// A store created by ReplaceKey is removed again by restore.
-	restore, err = mgr.ReplaceKey("fresh", secretsDir, "k", "v", "")
+	// A store created by ReplaceKeyWithUI is removed again by restore.
+	restore, err = mgr.ReplaceKeyWithUI("fresh", secretsDir, "k", "v", "", nil)
 	if err != nil {
-		t.Fatalf("ReplaceKey() new store: %v", err)
+		t.Fatalf("ReplaceKeyWithUI() new store: %v", err)
 	}
 	if err := restore(); err != nil {
 		t.Fatalf("restore() new store: %v", err)

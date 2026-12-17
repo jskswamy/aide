@@ -84,11 +84,6 @@ func (m *Manager) PrepareCreateTemp(name, secretsDir string) (tmpFile string, cl
 	return tmpFile, cleanup, nil
 }
 
-// Create creates a new encrypted secrets file by opening $EDITOR.
-func (m *Manager) Create(name, secretsDir, agePublicKey string) error {
-	return m.CreateWithUI(name, secretsDir, agePublicKey, NonTTYClientUI())
-}
-
 // CreateWithUI creates a new encrypted secrets file by opening $EDITOR and
 // routing any encryption confirmation/plugin prompts through ui.
 func (m *Manager) CreateWithUI(name, secretsDir, agePublicKey string, ui *plugin.ClientUI) error {
@@ -110,12 +105,6 @@ func (m *Manager) CreateWithUI(name, secretsDir, agePublicKey string, ui *plugin
 	defer clear(content)
 
 	return m.CreateFromContentWithUI(name, secretsDir, agePublicKey, content, ui)
-}
-
-// CreateFromContent creates an encrypted secrets file from the given plaintext
-// content bytes. This is the testable core that skips the editor interaction.
-func (m *Manager) CreateFromContent(name, secretsDir, agePublicKey string, content []byte) error {
-	return m.CreateFromContentWithUI(name, secretsDir, agePublicKey, content, NonTTYClientUI())
 }
 
 // CreateFromContentWithUI creates an encrypted secrets file from plaintext
@@ -220,12 +209,6 @@ func validateFlatYAML(content []byte) error {
 	return nil
 }
 
-// encryptWithAge encrypts plaintext YAML content using sops with the given
-// age public key as the recipient via NonTTYClientUI (never /dev/tty).
-func encryptWithAge(plaintext []byte, agePublicKey string) ([]byte, error) {
-	return encryptWithAgeUI(plaintext, agePublicKey, NonTTYClientUI())
-}
-
 // encryptWithAgeUI encrypts plaintext YAML content using sops with the given
 // age public key as the recipient via uiKeyServiceServer bound to ui.
 func encryptWithAgeUI(plaintext []byte, agePublicKey string, ui *plugin.ClientUI) ([]byte, error) {
@@ -270,14 +253,6 @@ type EditSession struct {
 	keyGroups   []sops.KeyGroup
 	origKeys    map[string]bool
 	origNormSHA [32]byte
-}
-
-// TempFile returns the path of the temporary YAML file prepared for the editor.
-func (s *EditSession) TempFile() string {
-	if s == nil {
-		return ""
-	}
-	return s.tmpFile
 }
 
 // RunEditor launches the configured editor against the prepared temp file.
@@ -452,13 +427,6 @@ func diffKeySets(before map[string]bool, after map[string][]byte) EditResult {
 	return EditResult{Added: added, Removed: removed}
 }
 
-// Edit decrypts a secrets file to a secure temp file, opens $EDITOR,
-// re-encrypts on save, and removes the temp file on exit.
-func (m *Manager) Edit(name, secretsDir string) error {
-	_, err := m.EditWithUI(name, secretsDir, NonTTYClientUI())
-	return err
-}
-
 // EditWithUI runs a single-pass decrypt -> $EDITOR -> re-encrypt cycle
 // routing any plugin prompts through ui and returning the added/removed key diff.
 func (m *Manager) EditWithUI(name, secretsDir string, ui *plugin.ClientUI) (EditResult, error) {
@@ -472,27 +440,6 @@ func (m *Manager) EditWithUI(name, secretsDir string, ui *plugin.ClientUI) (Edit
 		return EditResult{}, err
 	}
 	return sess.CommitWithUI(ui)
-}
-
-// EditFromContent re-encrypts a secrets file with newContent, preserving
-// the original recipients. This is the testable core that skips the editor.
-func (m *Manager) EditFromContent(name, secretsDir string, newContent []byte) error {
-	if err := validateName(name); err != nil {
-		return err
-	}
-
-	srcPath := filepath.Join(secretsDir, name+".enc.yaml")
-	if _, _, existed, err := readRegularStoreFile(srcPath); err != nil {
-		return err
-	} else if !existed {
-		return fmt.Errorf("secrets/%s.enc.yaml not found, use 'aide secrets create %s' to create it", name, name)
-	}
-
-	if err := ValidateCreateContent(newContent); err != nil {
-		return err
-	}
-
-	return reencryptInPlaceWithUI(srcPath, newContent, NonTTYClientUI())
 }
 
 // encryptWithKeyGroupsWithServices encrypts plaintext YAML content using sops
@@ -590,18 +537,6 @@ func (m *Manager) secureTempDir(prefix string) (string, func(), error) {
 	return tmpDir, cleanup, nil
 }
 
-// SetKeys sets all entries in kv in the store storeName under secretsDir
-// in a single decrypt/encrypt pass without an editor and without staging
-// plaintext on disk. Uses NonTTYClientUI; interactive callers should use SetKeysWithUI.
-func (m *Manager) SetKeys(storeName, secretsDir string, kv map[string]string, explicitAgePubKey string) error {
-	byteKV := make(map[string][]byte, len(kv))
-	for k, v := range kv {
-		byteKV[k] = []byte(v)
-	}
-	defer ClearMapValues(byteKV)
-	return m.SetKeysWithUI(storeName, secretsDir, byteKV, explicitAgePubKey, NonTTYClientUI())
-}
-
 // SetKeysWithUI sets all entries in kv in storeName under secretsDir in a
 // single decrypt/encrypt pass, routing all hardware-key / plugin prompts
 // through ui and writing atomically without following symlinks.
@@ -665,27 +600,15 @@ func (m *Manager) SetKeysWithUI(storeName, secretsDir string, kv map[string][]by
 	return nil
 }
 
-// SetKey sets key to value in the store storeName under secretsDir
-// without an editor and without writing plaintext anywhere.
-func (m *Manager) SetKey(storeName, secretsDir, key, value, explicitAgePubKey string) error {
-	return m.SetKeys(storeName, secretsDir, map[string]string{key: value}, explicitAgePubKey)
-}
-
 // SetKeyWithUI sets key to value in storeName under secretsDir via ui without
 // staging plaintext on disk.
 func (m *Manager) SetKeyWithUI(storeName, secretsDir, key string, value []byte, explicitAgePubKey string, ui *plugin.ClientUI) error {
 	return m.SetKeysWithUI(storeName, secretsDir, map[string][]byte{key: value}, explicitAgePubKey, ui)
 }
 
-// ReplaceKey is SetKey that can be undone: restore puts the store file
-// back exactly as it was (the previous encrypted bytes, so the old value
-// returns without decrypting), or removes it when ReplaceKey created it.
-func (m *Manager) ReplaceKey(storeName, secretsDir, key, value, explicitAgePubKey string) (restore func() error, err error) {
-	return m.ReplaceKeyWithUI(storeName, secretsDir, key, value, explicitAgePubKey, NonTTYClientUI())
-}
-
-// ReplaceKeyWithUI is ReplaceKey routed through ui (never /dev/tty) and using
-// symlink-safe atomic writes for both update and rollback restore.
+// ReplaceKeyWithUI sets key to value in storeName under secretsDir routed
+// through ui (never /dev/tty) using symlink-safe atomic writes, returning a
+// restore closure that rolls back the store file (or removes it when created).
 func (m *Manager) ReplaceKeyWithUI(storeName, secretsDir, key, value, explicitAgePubKey string, ui *plugin.ClientUI) (restore func() error, err error) {
 	if err := validateName(storeName); err != nil {
 		return nil, err
@@ -710,11 +633,6 @@ func (m *Manager) ReplaceKeyWithUI(storeName, secretsDir, key, value, explicitAg
 		}
 		return nil
 	}, nil
-}
-
-// DeleteKey removes key from the store storeName under secretsDir.
-func (m *Manager) DeleteKey(storeName, secretsDir, key string) error {
-	return m.DeleteKeyWithUI(storeName, secretsDir, key, NonTTYClientUI())
 }
 
 // DeleteKeyWithUI removes key from storeName under secretsDir, routing any
@@ -781,44 +699,6 @@ func (m *Manager) DeleteKeyWithUI(storeName, secretsDir, key string, ui *plugin.
 		return fmt.Errorf("secret store %q changed on disk during delete; aborting", path)
 	}
 
-	if err := fsutil.AtomicWriteNoFollow(path, encrypted); err != nil {
-		return fmt.Errorf("failed to atomically write encrypted file: %w", err)
-	}
-	return nil
-}
-
-// reencryptInPlaceWithUI encrypts content for the recipients of the store at
-// path via ui and atomically replaces it without following symlinks.
-func reencryptInPlaceWithUI(path string, content []byte, ui *plugin.ClientUI) error {
-	fileBytes, preHash, existed, err := readRegularStoreFile(path)
-	if err != nil {
-		return fmt.Errorf("failed to read encrypted file: %w", err)
-	}
-	if !existed {
-		return fmt.Errorf("failed to read encrypted file: %w", os.ErrNotExist)
-	}
-	encTree, err := (&yaml.Store{}).LoadEncryptedFile(fileBytes)
-	if err != nil {
-		return fmt.Errorf("failed to load encrypted file metadata: %w", err)
-	}
-
-	restoreLogs := suppressSopsLogs()
-	defer restoreLogs()
-
-	if ui == nil {
-		ui = NonTTYClientUI()
-	}
-	srv := newUIKeyServiceServer(ui)
-	svcs := []keyservice.KeyServiceClient{keyservice.NewCustomLocalClient(srv)}
-	encrypted, err := encryptWithKeyGroupsWithServices(content, encTree.Metadata.KeyGroups, svcs)
-	if err != nil {
-		return fmt.Errorf("sops re-encryption failed: %w", wrapSopsUIErr(srv, err))
-	}
-	if _, curHash, curExisted, curErr := readRegularStoreFile(path); curErr != nil {
-		return curErr
-	} else if !curExisted || curHash != preHash {
-		return fmt.Errorf("secret store %q changed on disk during update; aborting", path)
-	}
 	if err := fsutil.AtomicWriteNoFollow(path, encrypted); err != nil {
 		return fmt.Errorf("failed to atomically write encrypted file: %w", err)
 	}

@@ -440,7 +440,9 @@ func TestSPAProfileProvidersAndMaskedKeyLifecycle(t *testing.T) {
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	encPath := filepath.Join(configDir, "secrets", "default.enc.yaml")
-	dec, err := secrets.DecryptSecretsFile(encPath, &secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: keyPath})
+	t.Setenv("SOPS_AGE_KEY", "")
+	t.Setenv("SOPS_AGE_KEY_FILE", keyPath)
+	dec, err := secrets.LoadSecretsMapWithUI(encPath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

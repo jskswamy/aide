@@ -95,7 +95,9 @@ func TestSetupModalFullFlowWithEncryptedProviderAndNoProjectFile(t *testing.T) {
 		t.Fatal("plaintext secret leaked into config.yaml")
 	}
 	encPath := filepath.Join(configDir, "secrets", "default.enc.yaml")
-	dec, err := secrets.DecryptSecretsFile(encPath, &secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: keyPath})
+	t.Setenv("SOPS_AGE_KEY", "")
+	t.Setenv("SOPS_AGE_KEY_FILE", keyPath)
+	dec, err := secrets.LoadSecretsMapWithUI(encPath, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +435,8 @@ func TestSetupModalForceOverwriteReplacesStaleSecretStoreAndRollsBackOnError(t *
 		t.Fatalf("expected setup completion after forceOverwrite reset:\n%s", cur.View().Content)
 	}
 
-	dec, err := secrets.DecryptSecretsFile(storePath, &secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: newKeyPath})
+	t.Setenv("SOPS_AGE_KEY_FILE", newKeyPath)
+	dec, err := secrets.LoadSecretsMapWithUI(storePath, nil)
 	if err != nil {
 		t.Fatalf("new store not decryptable by newID: %v", err)
 	}
@@ -445,7 +448,8 @@ func TestSetupModalForceOverwriteReplacesStaleSecretStoreAndRollsBackOnError(t *
 	if err := os.WriteFile(oldKeyPath, []byte(oldID.String()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := secrets.DecryptSecretsFile(storePath, &secrets.AgeIdentity{Source: secrets.SourceDefaultFile, KeyData: oldKeyPath}); err == nil {
+	t.Setenv("SOPS_AGE_KEY_FILE", oldKeyPath)
+	if _, err := secrets.LoadSecretsMapWithUI(storePath, nil); err == nil {
 		t.Fatal("freshly reset store must no longer be decryptable by oldID")
 	}
 

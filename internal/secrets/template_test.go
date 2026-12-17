@@ -21,31 +21,47 @@ func repoTestdataDir(t *testing.T) string {
 	return filepath.Join(filepath.Dir(thisFile), "..", "..", "testdata")
 }
 
-func TestLoadSecretsMap_NoKeyAvailable(t *testing.T) {
+func TestLoadSecretsMapWithUI_EmptyAndNonexistent(t *testing.T) {
+	if _, err := secrets.LoadSecretsMapWithUI("", nil); err == nil || !strings.Contains(err.Error(), "store path cannot be empty") {
+		t.Fatalf("LoadSecretsMapWithUI(empty) = %v, want empty path error", err)
+	}
+	if _, err := secrets.LoadSecretsMapWithUI("   ", nil); err == nil || !strings.Contains(err.Error(), "store path cannot be empty") {
+		t.Fatalf("LoadSecretsMapWithUI(whitespace) = %v, want empty path error", err)
+	}
+	if _, err := secrets.LoadSecretsMapWithUI("/nonexistent/secrets.enc.yaml", nil); err == nil || !strings.Contains(err.Error(), "decrypting secrets") {
+		t.Fatalf("LoadSecretsMapWithUI(nonexistent) = %v, want decrypting secrets error", err)
+	}
+}
+
+func TestLoadSecretsMapWithUI_NoKeyAvailable(t *testing.T) {
+	td := repoTestdataDir(t)
+	encFile := filepath.Join(td, "test-secrets.enc.yaml")
+
 	t.Setenv("PATH", "")
 	t.Setenv("SOPS_AGE_KEY", "")
 	t.Setenv("SOPS_AGE_KEY_FILE", "")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	_, err := secrets.LoadSecretsMap("/nonexistent/secrets.enc.yaml")
+	_, err := secrets.LoadSecretsMapWithUI(encFile, nil)
 	if err == nil {
 		t.Fatal("expected error when no age identity is discoverable")
 	}
-	if !strings.Contains(err.Error(), "discovering age key") {
-		t.Errorf("expected discovering age key error, got: %v", err)
+	if !strings.Contains(err.Error(), "decrypting secrets") {
+		t.Errorf("expected decrypting secrets error, got: %v", err)
 	}
 }
 
-func TestLoadSecretsMap_Success(t *testing.T) {
+func TestLoadSecretsMapWithUI_Success(t *testing.T) {
 	td := repoTestdataDir(t)
 	keyFile := filepath.Join(td, "age-key.txt")
 	encFile := filepath.Join(td, "test-secrets.enc.yaml")
+	t.Setenv("SOPS_AGE_KEY", "")
 	t.Setenv("SOPS_AGE_KEY_FILE", keyFile)
 
-	got, err := secrets.LoadSecretsMap(encFile)
+	got, err := secrets.LoadSecretsMapWithUI(encFile, nil)
 	if err != nil {
-		t.Fatalf("LoadSecretsMap: %v", err)
+		t.Fatalf("LoadSecretsMapWithUI: %v", err)
 	}
 	if got["anthropic_api_key"] == "" {
 		t.Errorf("expected anthropic_api_key to be decrypted, got map: %+v", got)

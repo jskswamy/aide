@@ -133,7 +133,7 @@ func (e *gatewayEnv) store(t *testing.T, name string) map[string]string {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil
 	}
-	m, err := secrets.LoadSecretsMap(path)
+	m, err := secrets.LoadSecretsMapWithUI(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -884,7 +884,7 @@ func TestGatewayCmd_AddRefusesToReplaceAnotherGateway(t *testing.T) {
 func TestGatewayCmd_AddRefusesForeignSecretKey(t *testing.T) {
 	e := newGatewayEnv(t)
 	secretsDir := filepath.Join(e.xdg, "aide", "secrets")
-	if err := secrets.NewManager(secretsDir, "").SetKey("work", secretsDir, "corp_token", "used-elsewhere", ""); err != nil {
+	if err := secrets.NewManager(secretsDir, "").SetKeyWithUI("work", secretsDir, "corp_token", []byte("used-elsewhere"), "", nil); err != nil {
 		t.Fatal(err)
 	}
 	_, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin")
@@ -1669,7 +1669,7 @@ func TestGatewayCmd_FailedConfigWriteRestoresSecret(t *testing.T) {
 			t.Fatal(err)
 		}
 		dir := secretsDirOf(e)
-		if err := secrets.NewManager(dir, "").SetKey("work", dir, "corp_token", previous, ""); err != nil {
+		if err := secrets.NewManager(dir, "").SetKeyWithUI("work", dir, "corp_token", []byte(previous), "", nil); err != nil {
 			t.Fatal(err)
 		}
 		e.readOnlyConfig(t)
@@ -1702,7 +1702,7 @@ func TestGatewayCmd_FailedConfigWriteRestoresSecret(t *testing.T) {
 			t.Fatal(err)
 		}
 		dir := secretsDirOf(e)
-		if err := secrets.NewManager(dir, "").SetKey("work", dir, "corp_token", previous, ""); err != nil {
+		if err := secrets.NewManager(dir, "").SetKeyWithUI("work", dir, "corp_token", []byte(previous), "", nil); err != nil {
 			t.Fatal(err)
 		}
 		e.readOnlyConfig(t)

@@ -177,14 +177,29 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		defer close(readerDone)
 		buf := make([]byte, 4096)
 		for {
+			select {
+			case <-stopCh:
+				return
+			default:
+			}
 			n, rerr := cr.Read(buf)
 			if n > 0 {
 				cp := make([]byte, n)
 				copy(cp, buf[:n])
 				select {
 				case chunkCh <- readChunk{data: cp, err: rerr}:
-				case <-stopCh:
-					return
+				default:
+					select {
+					case chunkCh <- readChunk{data: cp, err: rerr}:
+					case <-stopCh:
+						// Last-chance non-blocking delivery so already-read bytes are
+						// never dropped when stopCh closes while chunkCh has space.
+						select {
+						case chunkCh <- readChunk{data: cp, err: rerr}:
+						default:
+						}
+						return
+					}
 				}
 			} else if rerr != nil {
 				select {
@@ -244,7 +259,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			}
 		}
 
-		fallback := time.NewTimer(10 * time.Millisecond)
+		fallback := time.NewTimer(25 * time.Millisecond)
 		defer fallback.Stop()
 		for {
 			select {
@@ -258,7 +273,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 					default:
 					}
 				}
-				fallback.Reset(10 * time.Millisecond)
+				fallback.Reset(25 * time.Millisecond)
 			case <-readerDone:
 				drainRemaining()
 				closeStop()
@@ -267,12 +282,22 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			case <-fallback.C:
 				closeCR()
 				closeStop()
-				select {
-				case <-readerDone:
-				case <-time.After(2 * time.Millisecond):
+				waitDone := time.NewTimer(10 * time.Millisecond)
+				for {
+					select {
+					case c := <-chunkCh:
+						if len(c.data) > 0 {
+							collected = append(collected, c.data...)
+						}
+					case <-readerDone:
+						waitDone.Stop()
+						drainRemaining()
+						return collected
+					case <-waitDone.C:
+						drainRemaining()
+						return collected
+					}
 				}
-				drainRemaining()
-				return collected
 			}
 		}
 	}

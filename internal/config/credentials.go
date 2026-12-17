@@ -43,14 +43,9 @@ type CredentialBinding struct {
 // UnmarshalYAML decodes a credential binding, rejecting the retired
 // harnesses: key fail-closed.
 func (b *CredentialBinding) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
-		node = node.Content[0]
-	}
-	if node.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			if node.Content[i].Value == "harnesses" {
-				return fmt.Errorf("harnesses: retired in v4.0.0; use agents: (line %d)", node.Content[i].Line)
-			}
+	for _, k := range mappingKeyNodes(node) {
+		if k.Value == "harnesses" {
+			return fmt.Errorf("harnesses: retired in v4.0.0; use agents: (line %d)", k.Line)
 		}
 	}
 	type plain CredentialBinding

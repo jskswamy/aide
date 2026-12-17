@@ -331,3 +331,41 @@ func TestLegacyBindingName(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialBinding_UnmarshalYAML_MergeKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		wrap bool
+	}{
+		{
+			name: "inline merge harnesses",
+			raw:  "store: work\nkey: tok\n<<: {harnesses: [claude]}\n",
+		},
+		{
+			name: "sequence merge harnesses",
+			raw:  "a: &a\n  store: work\nb: &b\n  harnesses: [claude]\nbind:\n  key: tok\n  <<: [*a, *b]\n",
+			wrap: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			if tc.wrap {
+				var doc struct {
+					A    map[string]any    `yaml:"a"`
+					B    map[string]any    `yaml:"b"`
+					Bind CredentialBinding `yaml:"bind"`
+				}
+				err = yaml.Unmarshal([]byte(tc.raw), &doc)
+			} else {
+				var b CredentialBinding
+				err = yaml.Unmarshal([]byte(tc.raw), &b)
+			}
+			if err == nil || !strings.Contains(err.Error(), "harnesses: retired in v4.0.0") {
+				t.Fatalf("yaml.Unmarshal() error = %v, want harnesses: retired in v4.0.0", err)
+			}
+		})
+	}
+}

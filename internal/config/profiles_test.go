@@ -656,3 +656,49 @@ func TestDefaultProfile_NativeConfigDirLockAndStripping(t *testing.T) {
 		}
 	}
 }
+
+func TestYAMLMergeKeys_ProfileAndProjectOverride(t *testing.T) {
+	t.Run("ProjectOverride rejects merged gateways", func(t *testing.T) {
+		var po ProjectOverride
+		err := yaml.Unmarshal([]byte("profile: work\n<<: {gateways: {corp: {url: https://example.com}}}\n"), &po)
+		if !errors.Is(err, ErrProfileNotProjectScoped) {
+			t.Fatalf("yaml.Unmarshal() error = %v, want ErrProfileNotProjectScoped", err)
+		}
+	})
+
+	t.Run("DecodeProfileYAML rejects merged retired profile key", func(t *testing.T) {
+		var node yaml.Node
+		if err := yaml.Unmarshal([]byte("agent: claude\n<<: {profile: legacy}\n"), &node); err != nil {
+			t.Fatalf("yaml.Unmarshal node: %v", err)
+		}
+		_, err := DecodeProfileYAML("work", &node)
+		if err == nil || !strings.Contains(err.Error(), "profile: retired in v4.0.0") {
+			t.Fatalf("DecodeProfileYAML() error = %v, want profile: retired in v4.0.0", err)
+		}
+	})
+
+	t.Run("DecodeProfileYAML rejects merged unknown key", func(t *testing.T) {
+		var node yaml.Node
+		if err := yaml.Unmarshal([]byte("agent: claude\n<<: {bogus_key: 1}\n"), &node); err != nil {
+			t.Fatalf("yaml.Unmarshal node: %v", err)
+		}
+		_, err := DecodeProfileYAML("work", &node)
+		if err == nil || !strings.Contains(err.Error(), `unknown key "bogus_key"`) {
+			t.Fatalf("DecodeProfileYAML() error = %v, want unknown key bogus_key", err)
+		}
+	})
+
+	t.Run("mappingKeyNodes terminates on alias cycles", func(t *testing.T) {
+		root := &yaml.Node{Kind: yaml.MappingNode}
+		mergeKey := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<"}
+		alias := &yaml.Node{Kind: yaml.AliasNode, Alias: root}
+		nameKey := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "agent"}
+		nameVal := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "claude"}
+		root.Content = []*yaml.Node{mergeKey, alias, nameKey, nameVal}
+
+		keys := mappingKeys(root)
+		if !slices.Equal(keys, []string{"agent"}) {
+			t.Fatalf("mappingKeys(cyclic) = %v, want [agent]", keys)
+		}
+	})
+}

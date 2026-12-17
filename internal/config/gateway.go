@@ -37,17 +37,12 @@ type GatewayConfig struct {
 // UnmarshalYAML decodes a gateway, rejecting retired v1-v3 keys
 // (base_url:, harnesses:) fail-closed.
 func (gw *GatewayConfig) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
-		node = node.Content[0]
-	}
-	if node.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			switch node.Content[i].Value {
-			case "base_url":
-				return fmt.Errorf("base_url: retired in v4.0.0; use url: (line %d)", node.Content[i].Line)
-			case "harnesses":
-				return fmt.Errorf("harnesses: retired in v4.0.0; use agents: (line %d)", node.Content[i].Line)
-			}
+	for _, k := range mappingKeyNodes(node) {
+		switch k.Value {
+		case "base_url":
+			return fmt.Errorf("base_url: retired in v4.0.0; use url: (line %d)", k.Line)
+		case "harnesses":
+			return fmt.Errorf("harnesses: retired in v4.0.0; use agents: (line %d)", k.Line)
 		}
 	}
 	type plain GatewayConfig

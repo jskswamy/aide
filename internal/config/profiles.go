@@ -150,23 +150,27 @@ func DecodeProfileYAML(name string, node *yaml.Node) (Context, error) {
 	if node.Kind != yaml.MappingNode {
 		return Context{}, fmt.Errorf("profiles.%s: expected a mapping (line %d)", name, node.Line)
 	}
+	for _, k := range mappingKeyNodes(node) {
+		for _, dir := range profileDirKeys {
+			if k.Value == dir[1] {
+				return Context{}, fmt.Errorf("profiles.%s: %s: retired in v4.0.0; use %s: (line %d)",
+					name, dir[1], dir[0], k.Line)
+			}
+		}
+		if !slices.Contains(validProfileEntryKeys, k.Value) {
+			return Context{}, fmt.Errorf("profiles.%s: unknown key %q (line %d)", name, k.Value, k.Line)
+		}
+	}
 	entry := *node
 	entry.Content = slices.Clone(entry.Content)
 	for j := 0; j+1 < len(entry.Content); j += 2 {
 		key := entry.Content[j].Value
 		for _, k := range profileDirKeys {
-			switch key {
-			case k[1]:
-				return Context{}, fmt.Errorf("profiles.%s: %s: retired in v4.0.0; use %s: (line %d)",
-					name, k[1], k[0], entry.Content[j].Line)
-			case k[0]:
+			if key == k[0] {
 				renamed := *entry.Content[j]
 				renamed.Value = k[1]
 				entry.Content[j] = &renamed
 			}
-		}
-		if key != "<<" && !slices.Contains(validProfileEntryKeys, key) {
-			return Context{}, fmt.Errorf("profiles.%s: unknown key %q (line %d)", name, key, entry.Content[j].Line)
 		}
 	}
 	var ctx Context
@@ -210,17 +214,74 @@ func (p *ProjectOverride) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func mappingKeys(node *yaml.Node) []string {
+	nodes := mappingKeyNodes(node)
+	if len(nodes) == 0 {
+		return nil
+	}
+	keys := make([]string, len(nodes))
+	for i, k := range nodes {
+		keys[i] = k.Value
+	}
+	return keys
+}
+
+// mappingKeyNodes returns all key nodes of a YAML mapping, recursively
+// expanding YAML merge keys (`<<:`) across single mappings, aliases, and
+// sequences while guarding against alias cycles.
+func mappingKeyNodes(node *yaml.Node) []*yaml.Node {
+	var out []*yaml.Node
+	collectMappingKeyNodes(node, make(map[*yaml.Node]bool), &out)
+	return out
+}
+
+func unwrapAlias(node *yaml.Node, visited map[*yaml.Node]bool) *yaml.Node {
+	for node != nil && node.Kind == yaml.AliasNode {
+		if visited[node] {
+			return nil
+		}
+		visited[node] = true
+		node = node.Alias
+	}
+	return node
+}
+
+func collectMappingKeyNodes(node *yaml.Node, visited map[*yaml.Node]bool, out *[]*yaml.Node) {
+	if node == nil {
+		return
+	}
 	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
 		node = node.Content[0]
 	}
-	if node.Kind != yaml.MappingNode {
-		return nil
+	node = unwrapAlias(node, visited)
+	if node == nil || node.Kind != yaml.MappingNode || visited[node] {
+		return
 	}
-	keys := make([]string, 0, len(node.Content)/2)
-	for i := 0; i < len(node.Content); i += 2 {
-		keys = append(keys, node.Content[i].Value)
+	visited[node] = true
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		k := node.Content[i]
+		v := node.Content[i+1]
+		if k.ShortTag() == "!!merge" {
+			v = unwrapAlias(v, visited)
+			if v == nil {
+				continue
+			}
+			switch v.Kind {
+			case yaml.MappingNode:
+				collectMappingKeyNodes(v, visited, out)
+			case yaml.SequenceNode:
+				for _, elem := range v.Content {
+					elem = unwrapAlias(elem, visited)
+					if elem != nil && elem.Kind == yaml.MappingNode {
+						collectMappingKeyNodes(elem, visited, out)
+					}
+				}
+			default:
+				// Non-mapping merge targets have no keys to expand.
+			}
+			continue
+		}
+		*out = append(*out, k)
 	}
-	return keys
 }
 
 func renameKey(node *yaml.Node, from, to string) {

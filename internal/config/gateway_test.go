@@ -567,3 +567,64 @@ func TestGateway_PresetWithCustomURLAllowsCustomHarnesses(t *testing.T) {
 		t.Fatalf("codex preset with custom URL and claude on openai-responses = %v, want API mismatch", err)
 	}
 }
+
+func TestGatewayConfig_UnmarshalYAML_MergeKeys(t *testing.T) {
+	cases := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{
+			name:    "inline merge harnesses",
+			yaml:    "url: https://example.com\n<<: {harnesses: [claude]}\n",
+			wantErr: "harnesses: retired in v4.0.0",
+		},
+		{
+			name:    "anchor merge harnesses",
+			yaml:    "base: &b\n  harnesses: [claude]\ngw:\n  url: https://example.com\n  <<: *b\n",
+			wantErr: "harnesses: retired in v4.0.0",
+		},
+		{
+			name:    "sequence merge harnesses",
+			yaml:    "a: &a\n  store: work\nb: &b\n  harnesses: [claude]\ngw:\n  url: https://example.com\n  <<: [*a, *b]\n",
+			wantErr: "harnesses: retired in v4.0.0",
+		},
+		{
+			name:    "inline merge base_url",
+			yaml:    "store: work\n<<: {base_url: \"https://example.com\"}\n",
+			wantErr: "base_url: retired in v4.0.0",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			if strings.Contains(tc.yaml, "\ngw:") {
+				var doc struct {
+					Base map[string]any `yaml:"base"`
+					A    map[string]any `yaml:"a"`
+					B    map[string]any `yaml:"b"`
+					GW   GatewayConfig  `yaml:"gw"`
+				}
+				err = yaml.Unmarshal([]byte(tc.yaml), &doc)
+			} else {
+				var gw GatewayConfig
+				err = yaml.Unmarshal([]byte(tc.yaml), &gw)
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("yaml.Unmarshal() error = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("valid merge agents", func(t *testing.T) {
+		var gw GatewayConfig
+		raw := "url: https://example.com\n<<: {agents: [claude]}\n"
+		if err := yaml.Unmarshal([]byte(raw), &gw); err != nil {
+			t.Fatalf("yaml.Unmarshal() unexpected error: %v", err)
+		}
+		if !slices.Equal(gw.Harnesses, []string{"claude"}) {
+			t.Fatalf("Harnesses = %v, want [claude]", gw.Harnesses)
+		}
+	})
+}

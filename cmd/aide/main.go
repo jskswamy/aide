@@ -10,7 +10,6 @@ import (
 	"github.com/jskswamy/aide/internal/consent"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
-	"github.com/jskswamy/aide/internal/ui"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -231,13 +230,6 @@ func parseVariantFlag(raw []string, activeCaps []string) (map[string][]string, e
 		out[capName] = append(out[capName], variant)
 	}
 	return out, nil
-}
-
-// effectiveBannerStyle is a thin forwarder to ui.EffectiveBannerStyle,
-// kept in package main so CLI-layer callsites and tests can invoke it
-// without an extra import. See ui.EffectiveBannerStyle for semantics.
-func effectiveBannerStyle(preference string, isTTY bool, explicitOverride string) string {
-	return ui.EffectiveBannerStyle(preference, isTTY, explicitOverride)
 }
 
 // isInteractiveTerminal reports whether f is connected to a terminal (TTY).

@@ -117,5 +117,5 @@ func (l *Launcher) noteAmbientProviderKeys(cfg *config.Config, rc *aidectx.Resol
 	}
 	fmt.Fprintf(l.stderr(), "aide: note: scrubbed ambient %s from the environment (%s has no credential binding); "+
 		"configure a gateway with aide gateway add <name> --url ... or pass --gateway none to silence\n",
-		strings.Join(keys, ", "), profileLabel(cfg, rc.Name))
+		strings.Join(keys, ", "), profileLabel(rc.Name))
 }

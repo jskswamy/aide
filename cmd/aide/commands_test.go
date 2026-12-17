@@ -85,7 +85,7 @@ func TestResolveEffectiveCapabilities_ExplicitContextSkipsOverride(t *testing.T)
 		t.Errorf("expected context name %q, got %q", "other", name)
 	}
 	if len(caps) != 1 || caps[0] != "go" {
-		t.Errorf("expected [go] (no project override merge for explicit --context), got %v", caps)
+		t.Errorf("expected [go] (no project override merge for explicit --profile), got %v", caps)
 	}
 }
 

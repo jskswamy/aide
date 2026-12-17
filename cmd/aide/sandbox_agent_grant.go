@@ -14,7 +14,7 @@ import (
 // the provision.Context to call it with. It reuses resolveContextForMutation
 // — the same helper runScopedMutation's global branch uses — so this
 // resolves the identical context the aide-side sandbox mutation just wrote
-// to, respecting --context. The provision.Context is then built with
+// to, respecting --profile. The provision.Context is then built with
 // provision.ResolveContext, the same helper other cmd/aide call sites
 // (provision_list.go, statusline.go) use, so env resolution (expansion,
 // template-dropping) and profile-env injection stay consistent. ok=false

@@ -111,8 +111,7 @@ func sandboxNetworkCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile name (requires --global)")
 	cmd.Flags().BoolVar(&restart, "restart", false, "Hot-restart the matching active aide session after saving")
 	cmd.Flags().BoolVar(&uiBridgeStdin, "ui-bridge-stdin", false, "Read ui-bridge.key confirmation proof from stdin (with --restart)")
 	targetFlags.register(cmd)
@@ -298,8 +297,7 @@ func sandboxShowCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&contextName, "context", "", "show policy for a specific profile")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "show policy for a specific profile")
 	cmd.Flags().StringSliceVar(&withCaps, "with", nil, "additional capabilities to enable")
 	cmd.Flags().StringSliceVar(&withoutCaps, "without", nil, "capabilities to disable")
 	return cmd
@@ -383,8 +381,7 @@ func sandboxTestCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&contextName, "context", "", "generate the sandbox profile for a specific profile")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "generate the sandbox profile for a specific profile")
 	cmd.Flags().StringSliceVar(&withCaps, "with", nil, "additional capabilities to enable")
 	cmd.Flags().StringSliceVar(&withoutCaps, "without", nil, "capabilities to disable")
 	return cmd
@@ -1018,8 +1015,7 @@ func sandboxDenyCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile name (requires --global)")
 	cmd.Flags().BoolVar(&envMode, "env", false, "deny an environment variable pattern (NAME or PREFIX_*) in env_deny instead of a path")
 	cmd.Flags().BoolVar(&remove, "remove", false, "remove the entry from denied_extra (or env_deny with --env) instead of adding it")
 	cmd.Flags().BoolVar(&noAgentGrant, "no-agent-grant", false, "skip revoking this path in the agent's own permission store")
@@ -1093,8 +1089,7 @@ func sandboxAllowCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile name (requires --global)")
 	cmd.Flags().BoolVar(&write, "write", false, "add to writable_extra instead of readable_extra")
 	cmd.Flags().BoolVar(&envMode, "env", false, "allow an environment variable pattern (NAME or PREFIX_*) in env_allow instead of a path")
 	cmd.Flags().BoolVar(&noAgentGrant, "no-agent-grant", false, "skip granting this path in the agent's own permission store")
@@ -1208,8 +1203,7 @@ func sandboxResetCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile name (requires --global)")
 	return cmd
 }
 
@@ -1256,8 +1250,7 @@ func sandboxPortsCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile name (requires --global)")
 	return cmd
 }
 
@@ -1340,8 +1333,7 @@ func sandboxGuardsCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&contextName, "context", "", "target profile name")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "target profile name")
 	cmd.Flags().StringSliceVar(&withCaps, "with", nil, "additional capabilities to enable")
 	cmd.Flags().StringSliceVar(&withoutCaps, "without", nil, "capabilities to disable")
 	return cmd
@@ -1410,8 +1402,7 @@ func sandboxGuardCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile name (requires --global)")
 	return cmd
 }
 
@@ -1478,8 +1469,7 @@ func sandboxUnguardCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile name (requires --global)")
 	return cmd
 }
 

@@ -35,8 +35,6 @@ func buildRootCmd(runLaunch launchRunner) *cobra.Command {
 
 	var sf selectionFlags
 	var cleanEnv bool
-	var yolo bool
-	var noYolo bool
 	var autoApprove bool
 	var noAutoApprove bool
 	var resolve bool
@@ -96,8 +94,8 @@ capture sandbox-deny events from the failed run.`,
 
 			l := &launcher.Launcher{
 				Execer:              &launcher.SyscallExecer{},
-				Yolo:                yolo || autoApprove,
-				NoYolo:              noYolo || noAutoApprove,
+				Yolo:                autoApprove,
+				NoYolo:              noAutoApprove,
 				IgnoreProjectConfig: ignoreProjectConfig,
 				UnrestrictedNetwork: unrestrictedNetwork,
 				VariantOverrides:    variantOverrides,
@@ -114,7 +112,6 @@ capture sandbox-deny events from the failed run.`,
 				Profile:             sf.profile,
 				Credentials:         sel.Credentials,
 				CredentialsSet:      sel.CredentialsSet,
-				Auth:                sel.Auth,
 				Resume:              resumeID,
 				ResumeSet:           resumeSet,
 			}
@@ -127,10 +124,6 @@ capture sandbox-deny events from the failed run.`,
 
 	sf.register(rootCmd, "Override which agent (harness) to launch, for this run only")
 	rootCmd.Flags().BoolVar(&cleanEnv, "clean-env", false, "Start agent with only essential environment variables")
-	rootCmd.Flags().BoolVar(&yolo, "yolo", false, "Launch agent with skip-permissions (agent-specific, sandbox still applies)")
-	rootCmd.Flags().BoolVar(&noYolo, "no-yolo", false, "Disable yolo mode (overrides config and --yolo flag)")
-	_ = rootCmd.Flags().MarkHidden("yolo")
-	_ = rootCmd.Flags().MarkHidden("no-yolo")
 	rootCmd.Flags().BoolVar(&autoApprove, "auto-approve", false, "Run agent without permission checks (sandbox still applies)")
 	rootCmd.Flags().BoolVar(&noAutoApprove, "no-auto-approve", false, "Override config: require permission checks")
 	rootCmd.Flags().StringSliceVar(&withCaps, "with", nil, "Activate capabilities for this session (e.g., --with k8s,docker)")

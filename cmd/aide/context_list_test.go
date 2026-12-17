@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -55,17 +54,6 @@ func TestProfileList_JSONFormat(t *testing.T) {
 	stdout, stderr := runList(t, profileCmd())
 	if stderr != "" {
 		t.Errorf("aide profile printed to stderr: %q", stderr)
-	}
-	checkListJSON(t, stdout)
-}
-
-// aide context is the deprecated alias: same output, plus a notice on
-// stderr only, so JSON on stdout stays parseable.
-func TestContextAlias_ListPrintsDeprecationOnStderr(t *testing.T) {
-	writeListConfig(t)
-	stdout, stderr := runList(t, contextCmd())
-	if !strings.Contains(stderr, "aide context is deprecated; use aide profile") {
-		t.Errorf("stderr = %q, want the deprecation notice", stderr)
 	}
 	checkListJSON(t, stdout)
 }

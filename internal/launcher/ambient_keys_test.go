@@ -96,13 +96,13 @@ func TestAmbientKeys_NonInteractiveScrubNotice(t *testing.T) {
 		t.Error("stderr leaked the secret value")
 	}
 
-	// Suppressed when --auth login is set.
-	_, stderrLogin, err := selectionLaunch(t, selectionConfig, cwd, &Launcher{Interactive: false, Auth: AuthLogin}, "")
+	// Suppressed when --gateway none is set.
+	_, stderrLogin, err := selectionLaunch(t, selectionConfig, cwd, &Launcher{Interactive: false, Credentials: []string{"none"}, CredentialsSet: true}, "")
 	if err != nil {
-		t.Fatalf("Launch(AuthLogin) error = %v", err)
+		t.Fatalf("Launch(gateway none) error = %v", err)
 	}
 	if strings.Contains(stderrLogin, "scrubbed ambient") {
-		t.Errorf("expected scrub notice to be suppressed under --auth login, got:\n%s", stderrLogin)
+		t.Errorf("expected scrub notice to be suppressed under --gateway none, got:\n%s", stderrLogin)
 	}
 
 	// Suppressed when --credential is explicitly set.

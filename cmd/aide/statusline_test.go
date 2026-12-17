@@ -773,7 +773,7 @@ func TestRunStatusline_ExplicitContext_PreviewsSimulatedSession(t *testing.T) {
 	writeStatuslineConfig(t, dir, "work", "claude", "")
 
 	// Real ambient AIDE_* env is deliberately hostile/absent — an
-	// explicit --context request must simulate the named context's
+	// explicit --profile request must simulate the named context's
 	// session instead of reading (or falling back to) real env vars.
 	withPipedStdin(t, `{"session_id":"abc"}`)
 

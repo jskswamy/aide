@@ -480,7 +480,7 @@ profiles:
 		f := strings.Fields(l)
 		if len(f) > 0 && f[0] == "clipboard" {
 			if len(f) < 2 || f[1] != "enabled" {
-				t.Errorf("expected clipboard status 'enabled' for --context work (project override should not apply), got: %q", l)
+				t.Errorf("expected clipboard status 'enabled' for --profile work (project override should not apply), got: %q", l)
 			}
 			return
 		}

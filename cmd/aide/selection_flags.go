@@ -1,11 +1,9 @@
 package main
 
 import (
-	"fmt"
 	"maps"
 	"os"
 	"slices"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -17,17 +15,14 @@ import (
 const (
 	profileFlagUsage = "Use this profile instead of the one matched for this directory"
 	gatewayFlagUsage = "Use this gateway (or none for the harness's own login) for this run; replaces the saved and default choice"
-	authFlagUsage    = "Deprecated: use --gateway none instead of --auth login"
 )
 
 // selectionFlags are the one-time launch selections: --profile,
-// --agent, --gateway and --auth. They never change saved
-// preferences.
+// --agent and --gateway. They never change saved preferences.
 type selectionFlags struct {
 	profile string
 	agent   string
 	gateway string
-	auth    string
 	// credentialsSet reports --gateway was given; filled by inputs.
 	credentialsSet bool
 }
@@ -38,40 +33,17 @@ func (f *selectionFlags) register(cmd *cobra.Command, agentUsage string) {
 	cmd.Flags().StringVar(&f.profile, "profile", "", profileFlagUsage)
 	cmd.Flags().StringVar(&f.agent, "agent", "", agentUsage)
 	cmd.Flags().StringVar(&f.gateway, "gateway", "", gatewayFlagUsage)
-	cmd.Flags().StringVar(&f.auth, "auth", "", authFlagUsage)
 	registerSelectionCompletions(cmd)
 }
 
 // inputs validates the flags and returns them as launcher inputs.
 func (f *selectionFlags) inputs(cmd *cobra.Command) (launcher.SelectionInputs, error) {
-	auth, err := parseAuthFlag(f.auth)
-	if err != nil {
-		return launcher.SelectionInputs{}, err
-	}
 	f.credentialsSet = cmd.Flags().Changed("gateway")
-	if auth == launcher.AuthLogin {
-		if f.gateway != "" && f.gateway != "none" {
-			return launcher.SelectionInputs{}, fmt.Errorf("--auth login means --gateway none; it conflicts with --gateway %s", f.gateway)
-		}
-		fmt.Fprintln(cmd.ErrOrStderr(), "--auth login is deprecated; use --gateway none")
-	}
 	return launcher.SelectionInputs{
 		Agent:          f.agent,
 		Credentials:    nonEmpty([]string{f.gateway}),
 		CredentialsSet: f.credentialsSet,
-		Auth:           auth,
 	}, nil
-}
-
-// parseAuthFlag validates --auth.
-func parseAuthFlag(v string) (launcher.AuthMode, error) {
-	switch launcher.AuthMode(v) {
-	case "":
-		return "", nil
-	case launcher.AuthAPI, launcher.AuthLogin:
-		return launcher.AuthMode(v), nil
-	}
-	return "", fmt.Errorf("--auth %q: use %s or %s", v, launcher.AuthAPI, launcher.AuthLogin)
 }
 
 // nonEmpty drops empty names, so --gateway= is an explicitly empty
@@ -92,19 +64,12 @@ func registerSelectionCompletions(cmd *cobra.Command) {
 		"profile":     func(*cobra.Command) []string { return profileNamesForCompletion() },
 		"agent":       func(*cobra.Command) []string { return harnessNamesForCompletion() },
 		"agents":      func(*cobra.Command) []string { return harnessNamesForCompletion() },
-		"harness":     func(*cobra.Command) []string { return harnessNamesForCompletion() },
-		"harnesses":   func(*cobra.Command) []string { return harnessNamesForCompletion() },
 		"default-for": func(*cobra.Command) []string { return harnessNamesForCompletion() },
 		"gateway":     credentialNamesForCompletion,
 	} {
 		if cmd.Flags().Lookup(flag) != nil {
 			_ = cmd.RegisterFlagCompletionFunc(flag, complete(names))
 		}
-	}
-	if cmd.Flags().Lookup("auth") != nil {
-		_ = cmd.RegisterFlagCompletionFunc("auth", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-			return []string{string(launcher.AuthAPI), string(launcher.AuthLogin)}, cobra.ShellCompDirectiveNoFileComp
-		})
 	}
 }
 
@@ -178,38 +143,8 @@ func previewSelection(cmd *cobra.Command, cfg *config.Config, cwd, homeDir strin
 	return res, err
 }
 
-// contextFlagDeprecation is printed to stderr when --context is used.
-const contextFlagDeprecation = "--context is deprecated; use --profile"
-
-// addProfileFlag gives a command that already takes --context a
-// --profile flag selecting the same thing, and deprecates --context:
-// it is hidden from help and using it prints a notice to stderr (never
-// stdout, so --format json stays parseable). --profile fills target
-// (the --context variable) before RunE, and the two must agree when
-// both are given.
-func addProfileFlag(cmd *cobra.Command, target *string) {
-	var profile string
-	usage := "Profile name"
-	if f := cmd.Flags().Lookup("context"); f != nil {
-		usage = strings.NewReplacer("contexts", "profiles", "context", "profile", "Context", "Profile").Replace(f.Usage)
-		f.Hidden = true
-	}
-	cmd.Flags().StringVar(&profile, "profile", "", usage)
+// registerProfileFlag adds --profile with shell completions to cmd.
+func registerProfileFlag(cmd *cobra.Command, target *string, usage string) {
+	cmd.Flags().StringVar(target, "profile", "", usage)
 	registerSelectionCompletions(cmd)
-	next := cmd.PreRunE
-	cmd.PreRunE = func(c *cobra.Command, args []string) error {
-		if c.Flags().Changed("context") {
-			fmt.Fprintln(c.ErrOrStderr(), contextFlagDeprecation)
-		}
-		if profile != "" {
-			if *target != "" && *target != profile {
-				return fmt.Errorf("--profile %q and --context %q name different profiles; pass one", profile, *target)
-			}
-			*target = profile
-		}
-		if next != nil {
-			return next(c, args)
-		}
-		return nil
-	}
 }

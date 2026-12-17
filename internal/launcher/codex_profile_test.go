@@ -15,15 +15,15 @@ import (
 
 func TestLauncher_CodexProfileContract(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		profile    string
-		auth       AuthMode
-		explicit   bool
-		wantNotice bool
+		name        string
+		profile     string
+		gatewayNone bool
+		explicit    bool
+		wantNotice  bool
 	}{
 		{name: "work falls back inside its own home", profile: "work", wantNotice: true},
 		{name: "personal uses its own home", profile: "personal"},
-		{name: "explicit login ignores default credentials", profile: "work", auth: AuthLogin},
+		{name: "explicit gateway none ignores default credentials", profile: "work", gatewayNone: true},
 		{name: "explicit incompatible credential fails", profile: "work", explicit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,8 +72,11 @@ default_profile: personal
 			}
 			var stderr bytes.Buffer
 			l := &Launcher{
-				ConfigDir: configDir, Profile: tc.profile, Auth: tc.auth,
+				ConfigDir: configDir, Profile: tc.profile,
 				Execer: mockExec, Stderr: &stderr, LookPath: okLookPath,
+			}
+			if tc.gatewayNone {
+				l.Credentials, l.CredentialsSet = []string{"none"}, true
 			}
 			if tc.explicit {
 				l.Credentials, l.CredentialsSet = []string{"corp"}, true

@@ -413,7 +413,6 @@ func TestLauncher_BuildKeptCLIArgs_UsesGatewayNotCredential(t *testing.T) {
 		Profile:        "work",
 		Credentials:    []string{"corp"},
 		CredentialsSet: true,
-		Auth:           AuthAPI,
 	}
 	got := l.buildKeptCLIArgs("claude", []string{"k8s"}, nil, false)
 	if slices.Contains(got, "--credential") {

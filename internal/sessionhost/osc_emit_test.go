@@ -147,7 +147,7 @@ func TestBuildKeptAideArgv_ReconcilesGatewayHarnessProfileAutoApproveAndNetwork(
 			Gateway:       "other",
 		}
 		cli := []string{
-			"--context", "work",
+			"--profile", "work",
 			"--agent", "claude",
 			"--gateway", "corp",
 		}
@@ -173,7 +173,6 @@ func TestBuildKeptAideArgv_ReconcilesGatewayHarnessProfileAutoApproveAndNetwork(
 		cli := []string{
 			"--agent=claude",
 			"--gateway=corp",
-			"--auth=api",
 		}
 		got := BuildKeptAideArgv(st, cli)
 		want := []string{
@@ -193,7 +192,7 @@ func TestBuildKeptAideArgv_ReconcilesGatewayHarnessProfileAutoApproveAndNetwork(
 			AutoApprove:   &fa,
 			NetworkMode:   "outbound",
 		}
-		cli := []string{"--yolo", "-N", "--unrestricted-network", "--clean-env"}
+		cli := []string{"--auto-approve", "-N", "--unrestricted-network", "--clean-env"}
 		gotOff := BuildKeptAideArgv(stOff, cli)
 		wantOff := []string{"aide", "--resume", id, "--no-auto-approve", "--clean-env"}
 		if !slices.Equal(gotOff, wantOff) {
@@ -351,6 +350,25 @@ func TestBuildKeptAideArgv_VariantReconciliation(t *testing.T) {
 		wantReversed := []string{"aide", "--resume", id, "--variant", "python=uv", "--with", "python"}
 		if !slices.Equal(gotReversed, wantReversed) {
 			t.Fatalf("BuildKeptAideArgv(reversed) = %v, want %v", gotReversed, wantReversed)
+		}
+	})
+
+	t.Run("omits retired flags from kept argv", func(t *testing.T) {
+		t.Parallel()
+		st := session.State{AideSessionID: id}
+		cli := []string{
+			"--context", "work",
+			"--auth", "login",
+			"--auth=api",
+			"--yolo",
+			"--no-yolo",
+			"--profile", "personal",
+			"--auto-approve",
+		}
+		got := BuildKeptAideArgv(st, cli)
+		want := []string{"aide", "--resume", id, "--profile", "personal", "--auto-approve"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("BuildKeptAideArgv = %v, want %v", got, want)
 		}
 	})
 }

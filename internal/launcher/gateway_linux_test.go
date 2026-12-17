@@ -50,7 +50,7 @@ profiles:
       claude: corp
 default_profile: default
 `
-	env, _ := launchGateway(t, home, cfg, "claude", "")
+	env, _ := launchGateway(t, home, cfg, "claude")
 	wantDir := filepath.Join(home, ".config", "aide", "claude")
 	if got, _ := envValue(env, "CLAUDE_CONFIG_DIR"); got != wantDir {
 		t.Fatalf("CLAUDE_CONFIG_DIR = %q, want %q", got, wantDir)

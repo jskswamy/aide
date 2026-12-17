@@ -209,7 +209,7 @@ profiles:
       corp: {backend: age, store: `+store+`, key: openai_api_key, env: [CORP_LLM_KEY], agents: [codex]}
     default_credentials: [corp]
 default_profile: work
-`, "", "", true)
+`, "", true)
 	if err != nil {
 		t.Fatalf("Launch() error = %v", err)
 	}

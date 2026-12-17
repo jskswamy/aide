@@ -36,6 +36,7 @@ type DoctorOptions struct {
 	CWD        string
 	HomeDir    string
 	ConfigDir  string
+	ConfigHome string
 	StateDir   string
 	Profile    string
 	Config     *config.Config
@@ -115,6 +116,9 @@ func EvaluateDoctor(opts DoctorOptions) doctor.Report {
 		if f, ok := checkSkillshareDrift(cfg, home); ok {
 			configFindings = append(configFindings, f)
 		}
+	}
+	if f, ok := checkRexStaleFlags(opts.ConfigHome, home, inside); ok {
+		configFindings = append(configFindings, f)
 	}
 
 	dir, here, selErr := evaluateDoctorDirectory(opts, cfg, pristine, cwd, home, configDir, inside, lookPath)
@@ -254,6 +258,59 @@ func checkSkillshareDrift(cfg *config.Config, home string) (doctor.Finding, bool
 			Argv:        []string{"aide", "skillshare", "targets", "--write"},
 			SideEffects: []string{"updates aide-* targets in " + disp},
 			Steps:       []string{"Run: aide skillshare targets --write"},
+		},
+	}, true
+}
+
+var retiredRexResumeFlags = []string{"--context", "--auth", "--yolo", "--no-yolo"}
+
+func resolveRexConfigHome(configHome, home string) string {
+	if trimmed := strings.TrimSpace(configHome); filepath.IsAbs(trimmed) {
+		return filepath.Clean(trimmed)
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); filepath.IsAbs(xdg) {
+		return filepath.Clean(xdg)
+	}
+	if home != "" {
+		return filepath.Join(home, ".config")
+	}
+	return fsutil.ConfigHome()
+}
+
+func checkRexStaleFlags(configHome, home string, inside bool) (doctor.Finding, bool) {
+	cfgHome := resolveRexConfigHome(configHome, home)
+	if cfgHome == "" {
+		return doctor.Finding{}, false
+	}
+	luaPath := filepath.Join(cfgHome, "rex", "aide.lua")
+	data, err := os.ReadFile(luaPath) // #nosec G304 -- reading user's own Rex integration file
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || (inside && errors.Is(err, fs.ErrPermission)) {
+			return doctor.Finding{}, false
+		}
+		return doctor.Finding{}, false
+	}
+	content := string(data)
+	var found []string
+	for _, flag := range retiredRexResumeFlags {
+		if strings.Contains(content, flag) {
+			found = append(found, flag)
+		}
+	}
+	if len(found) == 0 {
+		return doctor.Finding{}, false
+	}
+	disp := fsutil.Tilde(luaPath, home)
+	return doctor.Finding{
+		ID:           "mux.rex.stale_flags",
+		Subject:      disp,
+		Severity:     doctor.SeverityWarning,
+		WidensAccess: false,
+		Message:      fmt.Sprintf("Rex integration %s references retired aide CLI flags (%s)", disp, strings.Join(found, ", ")),
+		Fix: doctor.Fix{
+			Argv:        []string{"aide", "mux", "rex", "install"},
+			SideEffects: []string{"rewrites " + disp},
+			Steps:       []string{"Run: aide mux rex install"},
 		},
 	}, true
 }
@@ -727,8 +784,8 @@ func evaluateLiveStateFindings(
 	}
 	if st.AutoApprove != nil && *st.AutoApprove {
 		add("session.auto-approve", rc.Name, doctor.SeverityWarning,
-			"auto-approve (--yolo) is enabled for the live session",
-			"Toggle auto-approve off in the session modal or restart without --yolo")
+			"auto-approve is enabled for the live session",
+			"Toggle auto-approve off in the session modal or restart without --auto-approve")
 	}
 
 	out = append(out, evaluateStateOverrides(cfg, rc, cwd, projectRoot, home, configDir, suppressed, st, nil, "live")...)
@@ -773,7 +830,7 @@ func evaluateStagedFindings(
 	}
 	if cs.AutoApprove != nil && *cs.AutoApprove {
 		add("session.auto-approve", rc.Name, doctor.SeverityWarning,
-			"staged change enables auto-approve (--yolo)")
+			"staged change enables auto-approve")
 	}
 
 	if !hasCapOrSandboxChange(cs) {

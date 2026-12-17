@@ -10,6 +10,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
+	"github.com/jskswamy/aide/internal/mux"
 	_ "github.com/jskswamy/aide/internal/provision/agents/hermes"
 	"github.com/jskswamy/aide/internal/session"
 )
@@ -723,4 +724,119 @@ func TestEvaluateDoctor_ProjectParseFailedRestrictsEditorFile(t *testing.T) {
 	if f := findByID(repRealProj, "config.load-failed"); f == nil || f.EditorFile != realProj || f.EditorLine == 0 {
 		t.Errorf("real broken .aide.yaml config.load-failed = %+v, want EditorFile=%q EditorLine>0", f, realProj)
 	}
+}
+
+func TestEvaluateDoctor_RexStaleFlags(t *testing.T) {
+	newEnv := func(t *testing.T) (home, repo, cfgDir, xdg string, cfg *config.Config) {
+		t.Helper()
+		home = t.TempDir()
+		repo = filepath.Join(home, "repo")
+		xdg = filepath.Join(home, "xdg-cfg")
+		cfgDir = filepath.Join(xdg, "aide")
+		for _, d := range []string{repo, cfgDir} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		cfg = &config.Config{
+			DefaultContext: "work",
+			Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
+			Contexts:       map[string]config.Context{"work": {Agent: "claude"}},
+		}
+		return home, repo, cfgDir, xdg, cfg
+	}
+	findStale := func(rep doctor.Report) *doctor.Finding {
+		for i := range rep.Findings {
+			if rep.Findings[i].ID == "mux.rex.stale_flags" {
+				return &rep.Findings[i]
+			}
+		}
+		return nil
+	}
+	look := func(s string) (string, error) { return "/usr/bin/" + s, nil }
+
+	t.Run("absent aide.lua produces no finding", func(t *testing.T) {
+		home, repo, cfgDir, _, cfg := newEnv(t)
+		rep := EvaluateDoctor(DoctorOptions{
+			CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfg, LookPath: look,
+		})
+		if f := findStale(rep); f != nil {
+			t.Fatalf("unexpected finding when aide.lua is absent: %+v", f)
+		}
+	})
+
+	t.Run("clean aide.lua produces no finding", func(t *testing.T) {
+		home, repo, cfgDir, xdg, cfg := newEnv(t)
+		luaPath := filepath.Join(xdg, "rex", "aide.lua")
+		if err := os.MkdirAll(filepath.Dir(luaPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(luaPath, []byte(mux.RexAideLua()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rep := EvaluateDoctor(DoctorOptions{
+			CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfg, LookPath: look,
+		})
+		if f := findStale(rep); f != nil {
+			t.Fatalf("unexpected finding for clean RexAideLua: %+v", f)
+		}
+	})
+
+	for _, flag := range []string{"--context", "--auth", "--yolo", "--no-yolo"} {
+		t.Run("stale "+flag+" triggers finding with install fix", func(t *testing.T) {
+			home, repo, cfgDir, xdg, cfg := newEnv(t)
+			luaPath := filepath.Join(xdg, "rex", "aide.lua")
+			if err := os.MkdirAll(filepath.Dir(luaPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			body := "rex.set(\"resume.trust.aide\", { flags = { [" + `"` + flag + `"` + "] = \"keep\" } })\n"
+			if err := os.WriteFile(luaPath, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rep := EvaluateDoctor(DoctorOptions{
+				CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfg, LookPath: look,
+			})
+			f := findStale(rep)
+			if f == nil {
+				t.Fatalf("expected mux.rex.stale_flags finding for %s, got %+v", flag, rep.Findings)
+			}
+			if f.Severity != doctor.SeverityWarning {
+				t.Errorf("Severity = %q, want warning", f.Severity)
+			}
+			if f.WidensAccess {
+				t.Errorf("WidensAccess = true, want false")
+			}
+			wantArgv := []string{"aide", "mux", "rex", "install"}
+			if !slices.Equal(f.Fix.Argv, wantArgv) {
+				t.Errorf("Fix.Argv = %v, want %v", f.Fix.Argv, wantArgv)
+			}
+			if !strings.Contains(f.Message, flag) {
+				t.Errorf("Message %q missing %q", f.Message, flag)
+			}
+		})
+	}
+
+	t.Run("permission error under AIDE_SANDBOX=on is ignored", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores file permissions")
+		}
+		home, repo, cfgDir, xdg, cfg := newEnv(t)
+		luaPath := filepath.Join(xdg, "rex", "aide.lua")
+		if err := os.MkdirAll(filepath.Dir(luaPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(luaPath, []byte(`["--yolo"] = "keep"`), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(luaPath, 0o600) })
+		t.Setenv("AIDE_SANDBOX", "on")
+
+		rep := EvaluateDoctor(DoctorOptions{
+			CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfg, LookPath: look,
+		})
+		if f := findStale(rep); f != nil {
+			t.Fatalf("expected EACCES under AIDE_SANDBOX=on to be ignored, got %+v", f)
+		}
+	})
 }

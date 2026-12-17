@@ -69,7 +69,6 @@ func (l *Launcher) LoadDoctorReport(cwd, configDir, homeDir string) (doctor.Repo
 		Inputs: SelectionInputs{
 			Credentials:    l.Credentials,
 			CredentialsSet: l.CredentialsSet,
-			Auth:           l.Auth,
 		},
 		LookPath:   l.LookPath,
 		TrustStore: l.TrustStore,

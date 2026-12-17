@@ -95,7 +95,6 @@ func TestSelectCredentials_Precedence(t *testing.T) {
 	}{
 		{"flag replaces default", SelectionInputs{Credentials: []string{"github"}, CredentialsSet: true}, []string{"github"}, SourceFlag},
 		{"explicit empty flag", SelectionInputs{CredentialsSet: true}, []string{}, SourceFlag},
-		{"login injects nothing", SelectionInputs{Auth: AuthLogin}, []string{}, SourceAuthLogin},
 		{"profile default", SelectionInputs{}, []string{"gemini"}, SourceProfile},
 	}
 	for _, tt := range tests {
@@ -280,12 +279,12 @@ profiles:
     default_credentials: [github]
 default_profile: work
 `, store)
-	l := &Launcher{PrefsPath: prefsPath, Profile: "work", Credentials: []string{"corp"}, CredentialsSet: true, Auth: AuthAPI}
+	l := &Launcher{PrefsPath: prefsPath, Profile: "work", Credentials: []string{"corp"}, CredentialsSet: true}
 	if _, _, err := selectionLaunch(t, cfg, cwd, l, "pi"); err != nil {
 		t.Fatalf("Launch() error = %v", err)
 	}
-	if _, _, err := selectionLaunch(t, cfg, cwd, &Launcher{PrefsPath: prefsPath, Auth: AuthLogin}, ""); err != nil {
-		t.Fatalf("Launch(login) error = %v", err)
+	if _, _, err := selectionLaunch(t, cfg, cwd, &Launcher{PrefsPath: prefsPath, Credentials: []string{"none"}, CredentialsSet: true}, ""); err != nil {
+		t.Fatalf("Launch(gateway none) error = %v", err)
 	}
 	after, _ := os.ReadFile(prefsPath)
 	if !bytes.Equal(before, after) {

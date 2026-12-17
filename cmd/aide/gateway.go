@@ -231,7 +231,7 @@ Examples:
 				}
 			}
 
-			resolvedHarnesses, err := resolveGatewayAddHarnesses(cmd, reader, harnesses, cmd.Flags().Changed("agents") || cmd.Flags().Changed("harnesses"), tokenStdin, presetHarnesses)
+			resolvedHarnesses, err := resolveGatewayAddHarnesses(cmd, reader, harnesses, cmd.Flags().Changed("agents"), tokenStdin, presetHarnesses)
 			if err != nil {
 				return err
 			}
@@ -395,26 +395,18 @@ Examples:
 	cmd.Flags().StringVar(&project, "project", "", "Cloud project of a provider switch (vertex)")
 	cmd.Flags().BoolVar(&noAuth, "no-auth", false, "The gateway takes no key (loopback URLs only)")
 	cmd.Flags().BoolVar(&tokenStdin, "key-stdin", false, "Read the key from stdin")
-	cmd.Flags().BoolVar(&tokenStdin, "token-stdin", false, "Deprecated: use --key-stdin")
 	cmd.Flags().StringVar(&fromEnv, "from-env", "", "Read the key from this environment variable (bare: the preset's usual variable)")
 	cmd.Flags().Lookup("from-env").NoOptDefVal = fromEnvAuto
-	cmd.Flags().StringVar(&fromEnv, "token-env", "", "Deprecated: use --from-env=VAR")
 	cmd.Flags().StringVar(&ttl, "refresh-ttl", "24h", "Launch-time model refresh interval (e.g. 12h, 24h, 168h)")
-	cmd.Flags().StringVar(&ttl, "ttl", "24h", "Deprecated: use --refresh-ttl")
 	cmd.Flags().StringVar(&harnesses, "agents", "", "Comma-separated agents to configure (default: the preset's, else claude,pi,omp,opencode,codex)")
-	cmd.Flags().StringVar(&harnesses, "harnesses", "", "Deprecated: use --agents")
 	cmd.Flags().StringVar(&model, "model", "", "Model the agents start on (default: none)")
 	cmd.Flags().StringVar(&store, "secret-store", "", "Secret store for the key (default: the profile's secret store, else the profile name)")
-	cmd.Flags().StringVar(&store, "store", "", "Deprecated: use --secret-store")
 	cmd.Flags().StringVar(&key, "key", "", "Key inside the store (default: <name>_token)")
 	cmd.Flags().StringVar(&ageKey, "age-key", "", "age1... recipient for a new secret store (default: the discovered age identity)")
 	cmd.Flags().BoolVar(&generateAgeKey, "generate-age-key", false, "Create an age identity when none exists, even without a terminal")
 	cmd.Flags().StringSliceVar(&defaultFor, "default-for", nil, "Make this gateway the choice for these agents (repeatable)")
 	cmd.Flags().BoolVar(&makeDefault, "default", false, "Make this gateway the choice for every agent it serves")
 	cmd.Flags().BoolVar(&force, "force", false, "Replace a gateway of the same name with another URL, or overwrite an existing secret key")
-	for old, use := range map[string]string{"token-stdin": "--key-stdin", "token-env": "--from-env=VAR", "ttl": "--refresh-ttl", "store": "--secret-store", "harnesses": "--agents"} {
-		_ = cmd.Flags().MarkDeprecated(old, "use "+use)
-	}
 	return cmd
 }
 
@@ -691,8 +683,6 @@ and prompts, with nothing preselected.`,
 		},
 	}
 	cmd.Flags().StringVar(&harnessName, "agent", "", "Agent the choice is for (claude, codex, pi, omp or opencode)")
-	cmd.Flags().StringVar(&harnessName, "harness", "", "Deprecated: use --agent")
-	_ = cmd.Flags().MarkDeprecated("harness", "use --agent")
 	cmd.Flags().BoolVar(&repo, "repo", false, "Save for this repository only, not in the profile")
 	cmd.Flags().BoolVar(&unset, "unset", false, "Remove the saved choice")
 	cmd.Flags().BoolVar(&restart, "restart", false, "Hot-restart the matching active aide session after saving")
@@ -770,23 +760,27 @@ func saveRepoGatewayChoice(cmd *cobra.Command, profileName, cwd, harnessName, na
 
 func gatewayEditCmd(profile *string) *cobra.Command {
 	var (
-		flagName, rawURL, ttl, harnesses, store, key, ageKey, tokenEnv string
-		rotateToken, tokenStdin, force                                 bool
+		flagName, rawURL, ttl, harnesses, store, key, ageKey, fromEnv string
+		rotateToken, tokenStdin, force                                bool
 	)
 	cmd := &cobra.Command{
 		Use:   "edit [<name>]",
 		Short: "Update a gateway's name, URL, token, TTL, or target agents",
 		Long: `Update an existing custom gateway on a profile in place.
 
-Pass flags (--name, --url, --ttl, --agents, --rotate-token, --token-stdin,
---token-env, --store, --key) to update specific fields, or run interactively
+Pass flags (--name, --url, --refresh-ttl, --agents, --rotate-token, --key-stdin,
+--from-env, --secret-store, --key) to update specific fields, or run interactively
 on a terminal with no flags to review and edit each field with its current
 value as the default.`,
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if tokenStdin && tokenEnv != "" {
-				return errors.New("--token-stdin and --token-env are mutually exclusive")
+			fromEnvSet := cmd.Flags().Changed("from-env")
+			if tokenStdin && fromEnvSet {
+				return errors.New("--key-stdin and --from-env are mutually exclusive")
+			}
+			if fromEnvSet && fromEnv == "" {
+				return errors.New("--from-env needs a variable name (or bare --from-env for a preset)")
 			}
 			out := cmd.OutOrStdout()
 			reader := bufio.NewReader(cmd.InOrStdin())
@@ -803,12 +797,11 @@ value as the default.`,
 
 			hasFieldFlags := cmd.Flags().Changed("name") ||
 				cmd.Flags().Changed("url") ||
-				cmd.Flags().Changed("ttl") ||
+				cmd.Flags().Changed("refresh-ttl") ||
 				cmd.Flags().Changed("agents") ||
-				cmd.Flags().Changed("harnesses") ||
-				cmd.Flags().Changed("store") ||
+				cmd.Flags().Changed("secret-store") ||
 				cmd.Flags().Changed("key")
-			hasNonInteractiveToken := tokenStdin || tokenEnv != ""
+			hasNonInteractiveToken := tokenStdin || fromEnvSet
 
 			newName := oldName
 			newGW := oldGW
@@ -825,13 +818,13 @@ value as the default.`,
 						newGW.URL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
 					}
 				}
-				if cmd.Flags().Changed("ttl") {
+				if cmd.Flags().Changed("refresh-ttl") {
 					newGW.RefreshTTL = strings.TrimSpace(ttl)
 				}
-				if cmd.Flags().Changed("agents") || cmd.Flags().Changed("harnesses") {
+				if cmd.Flags().Changed("agents") {
 					newGW.Harnesses = parseGatewayHarnesses(harnesses)
 				}
-				if cmd.Flags().Changed("store") {
+				if cmd.Flags().Changed("secret-store") {
 					newGW.Store = strings.TrimSpace(store)
 				}
 				if cmd.Flags().Changed("key") {
@@ -847,7 +840,7 @@ value as the default.`,
 				}
 			} else {
 				if !stdinIsTTY() {
-					return errors.New("no changes specified; pass at least one flag (--name, --url, --ttl, --agents, --store, --key, --token-stdin, --token-env) or run on a terminal")
+					return errors.New("no changes specified; pass at least one flag (--name, --url, --refresh-ttl, --agents, --secret-store, --key, --key-stdin, --from-env) or run on a terminal")
 				}
 				fmt.Fprintf(cmd.ErrOrStderr(), "Editing gateway %q on profile %q\n", oldName, profileName)
 				var err error
@@ -883,6 +876,13 @@ value as the default.`,
 				}
 			}
 
+			if fromEnv == fromEnvAuto {
+				p, ok := newGW.ResolvedPreset()
+				if fromEnv, err = presetShellVar(p, ok); err != nil {
+					return err
+				}
+			}
+
 			if newName != oldName && !cmd.Flags().Changed("key") && oldGW.Key == defaultGatewayKey(oldName) {
 				newGW.Key = defaultGatewayKey(newName)
 			}
@@ -899,7 +899,7 @@ value as the default.`,
 
 			var newToken string
 			if wantTokenRotate {
-				newToken, err = readGatewayToken(cmd, reader, tokenStdin, tokenEnv, false)
+				newToken, err = readGatewayToken(cmd, reader, tokenStdin, fromEnv, false)
 				if err != nil {
 					return err
 				}
@@ -913,14 +913,13 @@ value as the default.`,
 	}
 	cmd.Flags().StringVar(&flagName, "name", "", "Rename the gateway to this name")
 	cmd.Flags().StringVar(&rawURL, "url", "", "Updated gateway base URL (https://, or http:// for localhost only)")
-	cmd.Flags().StringVar(&ttl, "ttl", "", "Updated launch-time model refresh interval (e.g. 12h, 24h, 168h)")
+	cmd.Flags().StringVar(&ttl, "refresh-ttl", "", "Updated launch-time model refresh interval (e.g. 12h, 24h, 168h)")
 	cmd.Flags().StringVar(&harnesses, "agents", "", "Comma-separated agents to configure, or 'all' (default: claude,pi,omp,opencode,codex)")
-	cmd.Flags().StringVar(&harnesses, "harnesses", "", "Deprecated: use --agents")
-	_ = cmd.Flags().MarkDeprecated("harnesses", "use --agents")
 	cmd.Flags().BoolVar(&rotateToken, "rotate-token", false, "Prompt for a new bearer token and re-sync models")
-	cmd.Flags().BoolVar(&tokenStdin, "token-stdin", false, "Read a new bearer token from stdin")
-	cmd.Flags().StringVar(&tokenEnv, "token-env", "", "Read a new bearer token from this environment variable")
-	cmd.Flags().StringVar(&store, "store", "", "Move the token to this secret store")
+	cmd.Flags().BoolVar(&tokenStdin, "key-stdin", false, "Read a new bearer token from stdin")
+	cmd.Flags().StringVar(&fromEnv, "from-env", "", "Read a new bearer token from this environment variable (bare: the preset's usual variable)")
+	cmd.Flags().Lookup("from-env").NoOptDefVal = fromEnvAuto
+	cmd.Flags().StringVar(&store, "secret-store", "", "Move the token to this secret store")
 	cmd.Flags().StringVar(&key, "key", "", "Secret key name inside the store")
 	cmd.Flags().StringVar(&ageKey, "age-key", "", "age1... recipient for a new secret store")
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing unclaimed secret key in the target store")
@@ -1660,7 +1659,7 @@ func resolveGatewayProfile(cfg *config.Config, cwd, profile string) (string, con
 var stdinIsTTY = isStdinTTY
 
 // readGatewayURL returns rawURL or prompts for it on a terminal when
-// stdin is not already reserved for --token-stdin.
+// stdin is not already reserved for --key-stdin.
 func readGatewayURL(cmd *cobra.Command, reader *bufio.Reader, rawURL string, tokenStdin bool) (string, error) {
 	if rawURL != "" {
 		return rawURL, nil
@@ -1681,7 +1680,7 @@ func readGatewayURL(cmd *cobra.Command, reader *bufio.Reader, rawURL string, tok
 }
 
 // resolveGatewayAddHarnesses returns the harness list for `gateway add`.
-// --harnesses wins with no I/O. A TTY (except --token-stdin) prompts with
+// --agents wins with no I/O. A TTY (except --key-stdin) prompts with
 // the default set in brackets. Otherwise the default is printed and nil
 // (all harnesses) is returned.
 func resolveGatewayAddHarnesses(cmd *cobra.Command, reader *bufio.Reader, flagValue string, flagSet, tokenStdin bool, presetDefault []string) ([]string, error) {
@@ -1791,7 +1790,7 @@ func promptGatewayTokenUntilOK(ctx context.Context, cmd *cobra.Command, reader *
 	}
 }
 
-// readGatewayToken reads the token from --token-env, --token-stdin or
+// readGatewayToken reads the token from --from-env, --key-stdin or
 // a hidden prompt, in that order. allowEmpty treats a blank TTY/stdin
 // token as abort.
 func readGatewayToken(cmd *cobra.Command, reader *bufio.Reader, fromStdin bool, envVar string, allowEmpty bool) (string, error) {

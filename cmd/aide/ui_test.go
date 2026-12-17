@@ -207,21 +207,20 @@ func TestStandaloneDashboardPTYDispatchForConfigInitAndSetup(t *testing.T) {
 		t.Fatalf("unexpected dashboard config for aide init --ui --force: %+v", captured)
 	}
 
-	// 4. aide setup on PTY opens setup modal WITHOUT ForceOverwrite while remaining Hidden: true
-	if !setupCmd().Hidden {
-		t.Fatal("setupCmd must stay Hidden: true")
-	}
-	captured = dashboard.Config{}
-	cmdSetup := buildRootCmd(nil)
-	cmdSetup.SetIn(tty)
-	cmdSetup.SetOut(tty)
-	cmdSetup.SetErr(tty)
-	cmdSetup.SetArgs([]string{"setup"})
-	if err := cmdSetup.Execute(); err != nil {
-		t.Fatalf("aide setup on PTY: %v", err)
-	}
-	if !captured.UseAltScreen || captured.Embedded || captured.InitialRoute != dashboard.RouteProfileOverview || !captured.OpenSetupModal || captured.ForceOverwrite {
-		t.Fatalf("unexpected dashboard config for aide setup: %+v", captured)
+	// 4. aide config setup and aide config --section setup open setup modal WITHOUT ForceOverwrite
+	for _, args := range [][]string{{"config", "setup"}, {"config", "--section", "setup"}} {
+		captured = dashboard.Config{}
+		cmdSetup := buildRootCmd(nil)
+		cmdSetup.SetIn(tty)
+		cmdSetup.SetOut(tty)
+		cmdSetup.SetErr(tty)
+		cmdSetup.SetArgs(args)
+		if err := cmdSetup.Execute(); err != nil {
+			t.Fatalf("aide %v on PTY: %v", args, err)
+		}
+		if !captured.UseAltScreen || captured.Embedded || captured.InitialRoute != dashboard.RouteProfileOverview || !captured.OpenSetupModal || captured.ForceOverwrite {
+			t.Fatalf("unexpected dashboard config for aide %v: %+v", args, captured)
+		}
 	}
 }
 

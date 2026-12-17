@@ -68,7 +68,7 @@ func (gw GatewayConfig) MarshalYAML() (any, error) {
 }
 
 // DefaultGatewayHarnesses are the harnesses a gateway serves when its
-// harnesses: list is omitted: the profile-capable harnesses that accept
+// agents: list is omitted: the profile-capable harnesses that accept
 // a custom endpoint and model catalogue.
 var DefaultGatewayHarnesses = []string{"claude", "pi", "omp", "opencode", "codex"}
 

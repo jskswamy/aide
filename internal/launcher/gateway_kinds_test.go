@@ -57,7 +57,7 @@ func TestLauncher_ProviderSwitchLaunch(t *testing.T) {
 	}
 	t.Cleanup(func() { loadSecretStore = prev })
 
-	env, stderr, err := launchCredentialsIn(t, home, switchClaudeConfig, "", "", true)
+	env, stderr, err := launchCredentialsIn(t, home, switchClaudeConfig, "", true)
 	if err != nil {
 		t.Fatalf("Launch() error = %v\n%s", err, stderr)
 	}

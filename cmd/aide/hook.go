@@ -46,8 +46,7 @@ func hookListCmd() *cobra.Command {
 			return runHookList(cmd, contextName)
 		},
 	}
-	cmd.Flags().StringVar(&contextName, "context", "", "Profile name (default: matched by CWD)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Profile name (default: matched by CWD)")
 	return cmd
 }
 
@@ -76,8 +75,7 @@ Command template variables: {agent} (agent name), {agent_dir} (agent config dire
 	cmd.Flags().StringVar(&event, "event", "", "Hook event (pre_tool, post_tool, session_start, session_end, notification, stop)")
 	cmd.Flags().StringVar(&matcher, "matcher", "", "Hook matcher (shell, or empty for all tools)")
 	cmd.Flags().StringVar(&command, "command", "", "Command to execute")
-	cmd.Flags().StringVar(&contextName, "context", "", "Profile name (top-level by default; per-profile support in a future release)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Profile name (top-level by default; per-profile support in a future release)")
 	return cmd
 }
 
@@ -101,8 +99,7 @@ The matcher is optional; if omitted, the first entry matching event and command 
 	cmd.Flags().StringVar(&event, "event", "", "Hook event")
 	cmd.Flags().StringVar(&matcher, "matcher", "", "Tool matcher (optional)")
 	cmd.Flags().StringVar(&command, "command", "", "Command string (must match exactly)")
-	cmd.Flags().StringVar(&contextName, "context", "", "Profile name (top-level by default; per-profile support in a future release)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Profile name (top-level by default; per-profile support in a future release)")
 	_ = cmd.MarkFlagRequired("event")
 	_ = cmd.MarkFlagRequired("command")
 	return cmd

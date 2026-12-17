@@ -206,7 +206,7 @@ func TestEnvSet_GlobalConfigDirAliasRefusedBeforeWrite(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(before), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runEnvSet(t, "CLAUDE_CONFIG_DIR", "~/.claude-work", "--global", "--context", "b"); err == nil {
+	if _, err := runEnvSet(t, "CLAUDE_CONFIG_DIR", "~/.claude-work", "--global", "--profile", "b"); err == nil {
 		t.Fatal("env set wrote a config sharing a's login dir")
 	}
 	if got, _ := os.ReadFile(cfgPath); string(got) != before {

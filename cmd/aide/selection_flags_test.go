@@ -253,17 +253,6 @@ func TestStatus_HumanSelectionLine(t *testing.T) {
 	}
 }
 
-func TestSelectionFlags_RejectUnknownAuth(t *testing.T) {
-	selectionEnv(t, selectionTestConfig)
-	cmd := whichCmd()
-	cmd.SetArgs([]string{"--auth", "oauth"})
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "login") {
-		t.Fatalf("error = %v, want --auth guidance", err)
-	}
-}
-
 func TestPrompt_ShowsSavedHarness(t *testing.T) {
 	path := selectionEnv(t, selectionTestConfig)
 	if err := prefs.Update(path, func(f *prefs.File) error {
@@ -355,11 +344,8 @@ default_profile: work
 	if err != nil || !strings.Contains(out, "PERSONAL_ONLY") || strings.Contains(out, "WORK_ONLY") {
 		t.Errorf("env list --profile personal: %v\n%s", err, out)
 	}
-	if _, err := run("--profile", "personal", "--context", "work"); err == nil {
-		t.Error("--profile and --context naming different profiles should conflict")
-	}
-	if out, err := run("--profile", "personal", "--context", "personal"); err != nil {
-		t.Errorf("agreeing --profile and --context: %v\n%s", err, out)
+	if _, err := run("--context", "personal"); err == nil {
+		t.Error("retired --context flag should be rejected")
 	}
 }
 
@@ -432,50 +418,26 @@ func TestWhichStatus_ReportNotices(t *testing.T) {
 	}
 }
 
-// Every command that takes --context also takes --profile, and
-// --context is hidden as the deprecated alias.
-func TestContextFlagIsDeprecatedAliasEverywhere(t *testing.T) {
-	n := 0
-	walkCommands(buildTestRoot(), func(c *cobra.Command) {
-		ctx := c.Flags().Lookup("context")
-		if ctx == nil {
-			return
+// Retired v4 commands and flags are absent from the entire command tree.
+func TestRetiredCommandsAndFlagsRemoved(t *testing.T) {
+	root := buildTestRoot()
+	retiredCmds := map[string]bool{"context": true, "use": true, "setup": true}
+	for _, c := range root.Commands() {
+		if retiredCmds[c.Name()] {
+			t.Errorf("retired top-level command %q still registered", c.Name())
 		}
-		n++
-		if c.Flags().Lookup("profile") == nil {
-			t.Errorf("%s has --context but no --profile", c.CommandPath())
-		}
-		if !ctx.Hidden {
-			t.Errorf("%s: --context is not hidden", c.CommandPath())
+	}
+	retiredFlags := []string{
+		"context", "auth", "yolo", "no-yolo",
+		"harness", "harnesses", "token-stdin", "token-env", "ttl", "store",
+	}
+	walkCommands(root, func(c *cobra.Command) {
+		for _, name := range retiredFlags {
+			if c.Flags().Lookup(name) != nil {
+				t.Errorf("%s still registers retired flag --%s", c.CommandPath(), name)
+			}
 		}
 	})
-	if n == 0 {
-		t.Fatal("no command has --context; the walk found nothing")
-	}
-}
-
-func TestContextFlagPrintsDeprecationOnStderr(t *testing.T) {
-	selectionEnv(t, `
-profiles:
-  work: {agent: claude, env: {WORK_ONLY: "1"}}
-default_profile: work
-`)
-	cmd := envListCmd()
-	output.RegisterFlag(cmd)
-	var out, errOut bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&errOut)
-	cmd.SetArgs([]string{"--context", "work", "--format", "json"})
-	if err := cmd.Execute(); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(errOut.String(), "--context is deprecated; use --profile") {
-		t.Errorf("stderr = %q", errOut.String())
-	}
-	var v any
-	if err := json.Unmarshal(out.Bytes(), &v); err != nil {
-		t.Errorf("stdout is not JSON: %v\n%s", err, out.String())
-	}
 }
 
 // which/status/validate succeed cleanly when profiles omit config_dir_name

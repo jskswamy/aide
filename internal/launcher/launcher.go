@@ -321,7 +321,7 @@ type Launcher struct {
 	ConfigDir           string       // override for testing (default: config.Dir())
 	LookPath            LookPathFunc // override for testing (default: exec.LookPath)
 	Yolo                bool         // inject agent-specific skip-permissions flag
-	NoYolo              bool         // override: disable yolo mode (overrides config and --yolo)
+	NoYolo              bool         // override: disable auto-approve (overrides config and --auto-approve)
 	Stderr              io.Writer    // override for testing (default: os.Stderr)
 	Stdin               io.Reader    // override for testing (default: os.Stdin)
 	Stdout              io.Writer    // override for testing (default: os.Stdout)
@@ -333,9 +333,6 @@ type Launcher struct {
 	// before it is applied. Tests use it to see what launch builds.
 	PolicyHook func(sandbox.Policy)
 	TrustStore *trust.Store // override for testing (default: trust.DefaultStore())
-	// Auth selects API credential injection (default) or native login,
-	// which injects no provider credentials.
-	Auth AuthMode
 	// Profile is --profile: select this profile instead of matching.
 	Profile string
 	// Credentials is --credential; CredentialsSet reports the flag was
@@ -505,7 +502,6 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		Agent:          agentOverride,
 		Credentials:    l.Credentials,
 		CredentialsSet: l.CredentialsSet,
-		Auth:           l.Auth,
 	})
 	for _, w := range res.Gate.Warnings {
 		fmt.Fprintf(l.stderr(), "aide: warning: %s\n", w)
@@ -572,7 +568,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	// store or key stops the launch here.
 	sel.prompt = l.choicePrompter(cwd, homeDir)
 	credInputs := inputs
-	if sessionActive && resumedState != nil && !l.CredentialsSet && l.Auth == "" && resumedState.Gateway != "" {
+	if sessionActive && resumedState != nil && !l.CredentialsSet && resumedState.Gateway != "" {
 		if resumedState.Gateway != gatewayNone || len(rc.Context.GatewayCandidates(cfg.HarnessOf(rc.Context.Agent))) > 0 {
 			credInputs.GatewayOverride = resumedState.Gateway
 			credInputs.GatewaySet = true
@@ -595,10 +591,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	}
 	if len(credPlan.Bindings) == 0 && len(credPlan.Skipped) > 0 {
 		fmt.Fprintf(l.stderr(), "aide: note: %s has no credential for %s (%s: other harnesses only); %s uses its own login\n",
-			profileLabel(cfg, rc.Name), cfg.HarnessOf(agentName), strings.Join(credPlan.Skipped, ", "), cfg.HarnessOf(agentName))
-	}
-	if len(credPlan.Ignored) > 0 {
-		fmt.Fprintf(l.stderr(), "aide: note: native login: not injecting credentials %s\n", strings.Join(credPlan.Ignored, ", "))
+			profileLabel(rc.Name), cfg.HarnessOf(agentName), strings.Join(credPlan.Skipped, ", "), cfg.HarnessOf(agentName))
 	}
 	secretCache := newSessionSecretCache()
 	defer secretCache.Close()
@@ -622,7 +615,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	l.ensureGatewaySynced(rc, cfg.HarnessOf(agentName), homeDir, credPlan, credEnv)
 
 	// 5b. Resolve effective auto-approve from config layers + CLI flags.
-	// Priority: --no-auto-approve/--no-yolo (highest) > --auto-approve/--yolo flag > session override > context > preferences
+	// Priority: --no-auto-approve (highest) > --auto-approve flag > session override > context > preferences
 	var prefYolo *bool
 	if cfg.Preferences != nil {
 		prefYolo = cfg.Preferences.Yolo
@@ -736,7 +729,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		}
 	}
 
-	warnLegacyCredentialEnv(l.stderr(), profileLabel(cfg, rc.Name), rc.Context.Env, cfg.CredentialScrubNames())
+	warnLegacyCredentialEnv(l.stderr(), profileLabel(rc.Name), rc.Context.Env, cfg.CredentialScrubNames())
 
 	// 11. Resolve binary to absolute path (syscall.Exec requires it).
 	// Must happen before sandbox wrapping since sandbox rewrites cmd.Path.
@@ -819,7 +812,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		return err
 	}
 	env, blockedVars := envRes.Env, envRes.BlockedVars
-	if len(credPlan.Bindings) == 0 && credPlan.Auth != AuthLogin && !l.CredentialsSet {
+	if len(credPlan.Bindings) == 0 && !l.CredentialsSet {
 		var effectivePermitted []string
 		for _, p := range envRes.EnvAllow {
 			if !envscrub.MatchAnyEnvPattern(blockedVars, p) && !envscrub.MatchAnyEnvPattern(scrubNames, p) {
@@ -1447,7 +1440,7 @@ func warnLegacyCredentialEnv(w io.Writer, label string, env map[string]string, c
 }
 
 // profileLabel names a resolved profile for messages: `profile "x"`.
-func profileLabel(_ *config.Config, name string) string {
+func profileLabel(name string) string {
 	return fmt.Sprintf("profile %q", name)
 }
 
@@ -1504,7 +1497,7 @@ func applyAgentEnv(env []string, policy *sandbox.Policy) []string {
 }
 
 // resolveEffectiveYolo computes the effective yolo state considering CLI flags
-// and config layers. --no-yolo always wins. --yolo flag sets a floor.
+// and config layers. --no-auto-approve always wins. --auto-approve flag sets a floor.
 // Config layers are resolved via config.ResolveYolo (preferences < context < project).
 func (l *Launcher) resolveEffectiveYolo(preferences, context, project *bool) bool {
 	if l.NoYolo {

@@ -16,17 +16,13 @@ var allowedKeepValueFlags = map[string]bool{
 	"--without": true,
 	"--variant": true,
 	"--profile": true,
-	"--context": true,
 	"--agent":   true,
 	"--gateway": true,
-	"--auth":    true,
 }
 
 var allowedKeepBoolFlags = map[string]bool{
 	"--auto-approve":          true,
 	"--no-auto-approve":       true,
-	"--yolo":                  true,
-	"--no-yolo":               true,
 	"--clean-env":             true,
 	"--unrestricted-network":  true,
 	"-N":                      true,
@@ -71,7 +67,7 @@ func BuildKeptAideArgv(st session.State, cliArgs []string) []string {
 				appendOrig()
 				seenWithout = append(seenWithout, val)
 			}
-		case "--gateway", "--auth":
+		case "--gateway":
 			if st.Gateway != "" {
 				if !emittedGateway {
 					out = append(out, "--gateway", st.Gateway)
@@ -89,7 +85,7 @@ func BuildKeptAideArgv(st session.State, cliArgs []string) []string {
 			} else {
 				appendOrig()
 			}
-		case "--profile", "--context":
+		case "--profile":
 			if st.Profile != "" {
 				if !emittedProfile {
 					out = append(out, "--profile", st.Profile)
@@ -142,7 +138,7 @@ func BuildKeptAideArgv(st session.State, cliArgs []string) []string {
 		}
 		if allowedKeepBoolFlags[arg] {
 			switch arg {
-			case "--auto-approve", "--no-auto-approve", "--yolo", "--no-yolo":
+			case "--auto-approve", "--no-auto-approve":
 				if st.AutoApprove != nil {
 					if !emittedAutoApprove {
 						if *st.AutoApprove {

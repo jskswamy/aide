@@ -56,3 +56,18 @@ func TestRexAideLuaWithConfig_BindsMenuAndInfoKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestRexAideLua_OmitsRetiredResumeFlags(t *testing.T) {
+	t.Parallel()
+	lua := RexAideLua()
+	for _, retired := range []string{"--context", "--auth", "--yolo", "--no-yolo"} {
+		if strings.Contains(lua, retired) {
+			t.Errorf("RexAideLua must not contain retired resume flag %q", retired)
+		}
+	}
+	for _, kept := range []string{"--profile", "--agent", "--gateway", "--auto-approve", "--no-auto-approve"} {
+		if !strings.Contains(lua, kept) {
+			t.Errorf("RexAideLua missing kept resume flag %q", kept)
+		}
+	}
+}

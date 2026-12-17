@@ -232,9 +232,9 @@ func TestMux_RexBridgeKeyAndLuaContract(t *testing.T) {
 	lua := string(rawLua)
 	for _, tok := range []string{
 		"resume.trust.aide", "rex.match.uuid",
-		"--with", "--without", "--variant", "--profile", "--context",
-		"--agent", "--gateway", "--auth", "--auto-approve", "--no-auto-approve",
-		"--yolo", "--no-yolo", "--clean-env", "--unrestricted-network",
+		"--with", "--without", "--variant", "--profile",
+		"--agent", "--gateway", "--auto-approve", "--no-auto-approve",
+		"--clean-env", "--unrestricted-network",
 		"-N", "--ignore-project-config",
 		"aide_capabilities", "aide_sandbox", "aide_gateway", "aide_diagnostics", "aide_reload",
 		"aide_permissions", "aide_allow_path", "aide_runtime", "aide_restart",
@@ -254,6 +254,7 @@ func TestMux_RexBridgeKeyAndLuaContract(t *testing.T) {
 	for _, forbidden := range []string{
 		"ctrl+a>ctrl+r", "ctrl+a>e", "ctrl+a>ctrl+e", "ctrl+a>ctrl+d", "ctrl+a>ctrl+g",
 		"alt+cmd+r", "alt+cmd+e", "alt+cmd+d", "alt+cmd+g", "--credential",
+		"--context", "--auth", "--yolo", "--no-yolo",
 	} {
 		if strings.Contains(lua, forbidden) {
 			t.Errorf("default aide.lua must not contain %q", forbidden)

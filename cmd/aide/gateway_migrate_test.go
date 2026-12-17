@@ -12,7 +12,7 @@ import (
 func TestGatewayAddSecondGatewayServesCodexDirectly(t *testing.T) {
 	e := newGatewayEnv(t)
 	for _, n := range []string{"g1", "g2"} {
-		if out, err := runGateway(t, gwCmdToken+"\n", "add", n, "--url", e.srv.URL, "--profile", "work", "--token-stdin"); err != nil {
+		if out, err := runGateway(t, gwCmdToken+"\n", "add", n, "--url", e.srv.URL, "--profile", "work", "--key-stdin"); err != nil {
 			t.Fatalf("add %s: %v\n%s", n, err, out)
 		}
 	}

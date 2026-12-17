@@ -23,7 +23,6 @@ import (
 // (profile_source) are aidectx's Source* constants.
 const (
 	SourceFlag       = aidectx.SourceFlag // --agent, --credential
-	SourceAuthLogin  = "auth"             // --auth login: nothing injected
 	SourcePreference = "preference"       // saved with aide project set
 	SourceRepository = "repository"       // trusted .aide.yaml agent:
 	SourceProfile    = "profile"          // the profile's agent: / default_credentials:
@@ -98,7 +97,6 @@ type SelectionInputs struct {
 	// without overriding plain default_credentials.
 	GatewayOverride string
 	GatewaySet      bool
-	Auth            AuthMode
 	Saved           prefs.Preference
 }
 
@@ -109,8 +107,7 @@ type Selection struct {
 	HarnessSource    string
 	Credentials      []string
 	CredentialSource string
-	// requested is the selection before --auth login displaced it.
-	requested []string
+	requested        []string
 	// Gateway is the harness's gateway choice, set by
 	// PlanProfileCredentials; ChoiceNotices are what resolving it
 	// reported.
@@ -274,15 +271,14 @@ func SelectHarness(cfg *config.Config, rc *aidectx.ResolvedContext, in Selection
 }
 
 // ResolveChoice decides which gateway harnessName launches with, by
-// precedence: --gateway (or --auth login, which is --gateway none),
-// the repository preference, the profile's gateway_choice, no
-// candidates, then asking. Harnesses without a gateway reach resolve to
-// the zero Choice. A stored choice naming a gateway that is not marked
-// for harnessName is reported in notices and treated as unset. When
-// choices are unset, a multi harness starts on its own default; a slot
-// harness asks through ask, or exits 78 when ask reports ErrNoTerminal;
-// with a nil ask (which, status, prompt: passive preview) it stays
-// unset and never asks or fails.
+// precedence: --gateway, the repository preference, the profile's
+// gateway_choice, no candidates, then asking. Harnesses without a
+// gateway reach resolve to the zero Choice. A stored choice naming a
+// gateway that is not marked for harnessName is reported in notices and
+// treated as unset. When choices are unset, a multi harness starts on
+// its own default; a slot harness asks through ask, or exits 78 when
+// ask reports ErrNoTerminal; with a nil ask (which, status, prompt:
+// passive preview) it stays unset and never asks or fails.
 func ResolveChoice(_ *config.Config, profile string, ctx config.Context, harnessName string, in SelectionInputs, ask ChoicePrompter) (Choice, []string, error) {
 	d, ok := harness.Lookup(harnessName)
 	if !ok || d.Reach == harness.ReachNone {
@@ -303,9 +299,6 @@ func ResolveChoice(_ *config.Config, profile string, ctx config.Context, harness
 		return false
 	}
 
-	if in.Auth == AuthLogin {
-		return Choice{Value: gatewayNone, Source: SourceFlag}, nil, nil
-	}
 	if in.GatewaySet {
 		v, err := flagChoice(ctx, harnessName, []string{in.GatewayOverride}, candidates)
 		if err != nil {
@@ -380,8 +373,7 @@ func flagChoice(ctx config.Context, harnessName string, names []string, candidat
 
 // SelectCredentials sets the credential selection by precedence:
 // --credential, then profileDefault. A selection replaces the lower ones;
-// it never unions with them, and there is no ambient fallback. --auth login
-// selects nothing; what it displaces is kept for the "not injecting" note.
+// it never unions with them, and there is no ambient fallback.
 func (s *Selection) SelectCredentials(in SelectionInputs, profileDefault []string) {
 	switch {
 	case in.CredentialsSet:
@@ -391,9 +383,6 @@ func (s *Selection) SelectCredentials(in SelectionInputs, profileDefault []strin
 	}
 	s.requested = append([]string{}, s.requested...)
 	s.Credentials = s.requested
-	if in.Auth == AuthLogin {
-		s.Credentials, s.CredentialSource = []string{}, SourceAuthLogin
-	}
 }
 
 func isGatewayName(ctx config.Context, name string) bool {
@@ -408,17 +397,14 @@ func (s *Selection) dropGatewayNames(ctx config.Context) {
 	s.requested = slices.DeleteFunc(s.requested, func(name string) bool {
 		return name == gatewayNone || isGatewayName(ctx, name)
 	})
-	if s.CredentialSource != SourceAuthLogin {
-		s.Credentials = slices.Clone(s.requested)
-	}
+	s.Credentials = slices.Clone(s.requested)
 }
 
 // PlanCredentials plans s's selection for profile ctx and harnessName
-// (see the package-level PlanCredentials). In login mode the displaced
-// selection is reported as ignored. A saved or default selection
+// (see the package-level PlanCredentials). A saved or default selection
 // covers every harness the profile runs, so it skips bindings
 // restricted to other harnesses; --credential stays strict.
-func (s *Selection) PlanCredentials(profile string, ctx config.Context, harnessName string, auth AuthMode) (CredentialPlan, error) {
+func (s *Selection) PlanCredentials(profile string, ctx config.Context, harnessName string) (CredentialPlan, error) {
 	requested, skipped := s.requested, []string(nil)
 	switch s.CredentialSource {
 	case SourceProfile:
@@ -451,7 +437,7 @@ func (s *Selection) PlanCredentials(profile string, ctx config.Context, harnessN
 			return false
 		})
 	}
-	plan, err := PlanCredentials(profile, ctx, harnessName, requested, auth)
+	plan, err := PlanCredentials(profile, ctx, harnessName, requested)
 	plan.Skipped = skipped
 	return plan, s.explainSavedSelection(err)
 }

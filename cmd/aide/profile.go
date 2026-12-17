@@ -19,31 +19,12 @@ import (
 	"github.com/jskswamy/aide/internal/output"
 )
 
-// contextDeprecation is printed to stderr by every aide context
-// subcommand.
-const contextDeprecation = "aide context is deprecated; use aide profile (same subcommands)"
-
 // profileCmd manages profiles: the identities (match rules, secret
 // store, native config dirs, credentials) aide launches under.
 func profileCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "profile",
 		Short: "Manage aide profiles",
-	}
-	addProfileSubcommands(cmd)
-	return cmd
-}
-
-// contextCmd is aide context, the deprecated alias of aide profile.
-// The notice goes to stderr so --format json output stays parseable.
-func contextCmd() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:    "context",
-		Short:  "Deprecated alias of aide profile",
-		Hidden: true,
-		PersistentPreRun: func(c *cobra.Command, _ []string) {
-			fmt.Fprintln(c.ErrOrStderr(), contextDeprecation)
-		},
 	}
 	addProfileSubcommands(cmd)
 	return cmd
@@ -664,8 +645,7 @@ func contextSetSecretCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile (default: CWD-matched)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile (default: CWD-matched)")
 	return cmd
 }
 
@@ -706,8 +686,7 @@ func contextRemoveSecretCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile (default: CWD-matched)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile (default: CWD-matched)")
 	return cmd
 }
 

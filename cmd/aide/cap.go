@@ -237,8 +237,7 @@ func capListCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&contextName, "context", "", "target profile name")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "target profile name")
 	return cmd
 }
 
@@ -816,8 +815,7 @@ func capEnableCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
 	addMainFlag(cmd, &main)
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile name (requires --global)")
 	cmd.Flags().BoolVar(&restart, "restart", false, "Hot-restart the matching active aide session after saving")
 	cmd.Flags().BoolVar(&uiBridgeStdin, "ui-bridge-stdin", false, "Read ui-bridge.key confirmation proof from stdin (with --restart)")
 	targetFlags.register(cmd)
@@ -950,8 +948,7 @@ func capDisableCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
 	addMainFlag(cmd, &main)
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile name (requires --global)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile name (requires --global)")
 	cmd.Flags().BoolVar(&restart, "restart", false, "Hot-restart the matching active aide session after saving")
 	cmd.Flags().BoolVar(&uiBridgeStdin, "ui-bridge-stdin", false, "Read ui-bridge.key confirmation proof from stdin (with --restart)")
 	targetFlags.register(cmd)
@@ -1164,8 +1161,7 @@ func capAuditCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&contextName, "context", "", "target profile name")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "target profile name")
 	return cmd
 }
 

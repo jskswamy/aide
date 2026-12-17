@@ -44,7 +44,6 @@ func TestResolveChoice_Precedence(t *testing.T) {
 			SelectionInputs{Credentials: []string{"b"}, CredentialsSet: true, Saved: saved("claude", "a")}, Choice{Value: "b", Source: SourceFlag}, "", ""},
 		{"flag none", choiceCtx(nil), "claude", SelectionInputs{Credentials: []string{"none"}, CredentialsSet: true}, Choice{Value: "none", Source: SourceFlag}, "", ""},
 		{"empty flag selection is none", choiceCtx(nil), "claude", SelectionInputs{CredentialsSet: true}, Choice{Value: "none", Source: SourceFlag}, "", ""},
-		{"auth login is none", choiceCtx(nil), "claude", SelectionInputs{Auth: AuthLogin}, Choice{Value: "none", Source: SourceFlag}, "", ""},
 		{"flag names a gateway that does not serve the harness", choiceCtx(nil), "claude",
 			SelectionInputs{Credentials: []string{"c"}, CredentialsSet: true}, Choice{}, "", "does not serve claude"},
 		{"flag names a preset that is not added", choiceCtx(nil), "claude",
@@ -249,7 +248,7 @@ profiles:
 	has := func(env []string, k string) bool { _, ok := envValue(env, k); return ok }
 
 	t.Run("pi injects every marked gateway and starts on the choice", func(t *testing.T) {
-		env, args, stderr := launchGatewayArgs(t, t.TempDir(), cfg("    gateway_choice:\n      pi: alpha\n"), "pi", "")
+		env, args, stderr := launchGatewayArgs(t, t.TempDir(), cfg("    gateway_choice:\n      pi: alpha\n"), "pi")
 		if !has(env, "AIDE_GW_ALPHA_KEY") || !has(env, "AIDE_GW_BETA_KEY") {
 			t.Errorf("env lacks a marked gateway's key; stderr:\n%s", stderr)
 		}
@@ -258,17 +257,17 @@ profiles:
 		}
 	})
 	t.Run("an explicit choice beats the legacy rule", func(t *testing.T) {
-		env, _, _ := launchGatewayArgs(t, t.TempDir(), cfg("    gateway_choice:\n      claude: beta\n"), "claude", "")
+		env, _, _ := launchGatewayArgs(t, t.TempDir(), cfg("    gateway_choice:\n      claude: beta\n"), "claude")
 		if got, _ := envValue(env, "ANTHROPIC_BASE_URL"); got == "" {
 			t.Error("claude was not routed to beta")
 		}
-		env, _, _ = launchGatewayArgs(t, t.TempDir(), cfg("    gateway_choice:\n      claude: none\n"), "claude", "")
+		env, _, _ = launchGatewayArgs(t, t.TempDir(), cfg("    gateway_choice:\n      claude: none\n"), "claude")
 		if has(env, "ANTHROPIC_BASE_URL") || has(env, "ANTHROPIC_AUTH_TOKEN") {
 			t.Error("claude none still injected a gateway")
 		}
 	})
 	t.Run("codex starts on the same gateway", func(t *testing.T) {
-		env, args, _ := launchGatewayArgs(t, t.TempDir(), cfg("    gateway_choice:\n      codex: alpha\n"), "codex", "")
+		env, args, _ := launchGatewayArgs(t, t.TempDir(), cfg("    gateway_choice:\n      codex: alpha\n"), "codex")
 		if !slices.Contains(args, "model_provider=aide-alpha") {
 			t.Errorf("codex args = %v, want aide-alpha as model_provider", args)
 		}
@@ -333,7 +332,7 @@ profiles:
       opencode: alpha
 default_profile: work
 `, gs.URL)
-	env, args, stderr := launchGatewayArgs(t, t.TempDir(), cfg, "opencode", "")
+	env, args, stderr := launchGatewayArgs(t, t.TempDir(), cfg, "opencode")
 	if got, _ := envValue(env, "OPENCODE_CONFIG_CONTENT"); got != `{"model":"aide-alpha/alpha-model"}` {
 		t.Errorf("OPENCODE_CONFIG_CONTENT = %q; stderr:\n%s", got, stderr)
 	}

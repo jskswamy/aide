@@ -34,7 +34,7 @@ worktree and clone of the repository shares them under the same
 profile. They hold names only, never secret values, and never change
 .aide.yaml or config.yaml.
 
-One-time flags on aide itself (--agent, --gateway, --auth) override
+One-time flags on aide itself (--agent, --gateway) override
 these for a single launch without changing them.`,
 		SilenceUsage: true,
 	}
@@ -88,7 +88,7 @@ func (t *projectTarget) describe() string {
 }
 
 func projectSetCmd() *cobra.Command {
-	var profile, agent, gw, harnessName, auth string
+	var profile, agent, gw string
 	cmd := &cobra.Command{
 		Use:   "set",
 		Short: "Save the default agent and/or gateway for this repository",
@@ -99,16 +99,6 @@ func projectSetCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			gwSet := cmd.Flags().Changed("gateway")
-			if auth != "" {
-				if auth != string(launcher.AuthLogin) {
-					return fmt.Errorf("--auth %q: only login is accepted here; use --gateway none", auth)
-				}
-				if gwSet && gw != "none" {
-					return fmt.Errorf("--auth login means --gateway none; it conflicts with --gateway %s", gw)
-				}
-				fmt.Fprintln(cmd.ErrOrStderr(), "--auth login is deprecated; use --gateway none")
-				gw, gwSet = "none", true
-			}
 			if agent == "" && !gwSet {
 				return errors.New("nothing to save: pass --agent or --gateway")
 			}
@@ -126,7 +116,7 @@ func projectSetCmd() *cobra.Command {
 					p.Harness = agent
 				}
 				if gwSet {
-					if err := t.setGateway(&p, gw, cmp.Or(harnessName, agent, p.Harness)); err != nil {
+					if err := t.setGateway(&p, gw, cmp.Or(agent, p.Harness)); err != nil {
 						return err
 					}
 				}
@@ -146,9 +136,6 @@ func projectSetCmd() *cobra.Command {
 	cmd.Flags().StringVar(&profile, "profile", "", "Save under this profile instead of the one matched here")
 	cmd.Flags().StringVar(&agent, "agent", "", "Default agent for this repository (or the agent --gateway applies to)")
 	cmd.Flags().StringVar(&gw, "gateway", "", "Gateway to use by default, or none for the agent's own login")
-	cmd.Flags().StringVar(&harnessName, "harness", "", "Deprecated: use --agent")
-	_ = cmd.Flags().MarkDeprecated("harness", "use --agent")
-	cmd.Flags().StringVar(&auth, "auth", "", "Deprecated: use --gateway none instead of --auth login")
 	registerSelectionCompletions(cmd)
 	return cmd
 }
@@ -194,7 +181,7 @@ func (t *projectTarget) check(p prefs.Preference) error {
 const clearDefaultAgent = "\x00clear"
 
 func projectClearCmd() *cobra.Command {
-	var profile, agentVal, harnessName string
+	var profile, agentVal string
 	var clearCredentials, reset bool
 	cmd := &cobra.Command{
 		Use:   "clear",
@@ -216,7 +203,7 @@ when the file cannot be read. Nothing is deleted.`,
 				return fmt.Errorf("unexpected argument %q", args[0])
 			}
 			clearAgent := agentVal == clearDefaultAgent
-			targetAgent := cmp.Or(harnessName, "")
+			targetAgent := ""
 			if agentVal != "" && agentVal != clearDefaultAgent {
 				targetAgent = agentVal
 			}
@@ -279,8 +266,6 @@ when the file cannot be read. Nothing is deleted.`,
 	cmd.Flags().StringVar(&agentVal, "agent", "", "Clear only the saved agent (or with --gateway, clear only this agent's choice)")
 	cmd.Flags().Lookup("agent").NoOptDefVal = clearDefaultAgent
 	cmd.Flags().BoolVar(&clearCredentials, "gateway", false, "Clear only the saved gateway choices")
-	cmd.Flags().StringVar(&harnessName, "harness", "", "Deprecated: use --agent")
-	_ = cmd.Flags().MarkDeprecated("harness", "use --agent")
 	cmd.Flags().BoolVar(&reset, "reset", false, "Move the whole preferences file aside (for a file aide cannot read)")
 	registerSelectionCompletions(cmd)
 	return cmd

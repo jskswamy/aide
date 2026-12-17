@@ -77,14 +77,14 @@ default_profile: work
 
 // launchGateway launches cfg as agent with HOME=home and returns the
 // agent env and stderr.
-func launchGateway(t *testing.T, home, cfg, agent string, auth AuthMode, creds ...string) ([]string, string) {
+func launchGateway(t *testing.T, home, cfg, agent string, creds ...string) ([]string, string) {
 	t.Helper()
-	env, _, stderr := launchGatewayArgs(t, home, cfg, agent, auth, creds...)
+	env, _, stderr := launchGatewayArgs(t, home, cfg, agent, creds...)
 	return env, stderr
 }
 
 // launchGatewayArgs is launchGateway that also returns the agent's args.
-func launchGatewayArgs(t *testing.T, home, cfg, agent string, auth AuthMode, creds ...string) ([]string, []string, string) {
+func launchGatewayArgs(t *testing.T, home, cfg, agent string, creds ...string) ([]string, []string, string) {
 	t.Helper()
 	t.Setenv("HOME", home)
 	configDir := t.TempDir()
@@ -99,7 +99,6 @@ func launchGatewayArgs(t *testing.T, home, cfg, agent string, auth AuthMode, cre
 		Execer:    mockExec,
 		ConfigDir: configDir,
 		Stderr:    &stderr,
-		Auth:      auth,
 		LookPath:  func(file string) (string, error) { return "/usr/local/bin/" + file, nil },
 	}
 	if len(creds) > 0 {
@@ -179,7 +178,7 @@ profiles:
         url: %s
 default_profile: work
 `, gs.URL)
-	_, stderr := launchGateway(t, home, cfg, "pi", AuthAPI)
+	_, stderr := launchGateway(t, home, cfg, "pi")
 	if gs.hits.Load() == 0 {
 		t.Fatalf("expected a models fetch; stderr:\n%s", stderr)
 	}
@@ -195,7 +194,7 @@ func TestLauncher_GatewayWarmLaunchMakesNoRequest(t *testing.T) {
 	seedCache(t, home, gs.URL, time.Hour, "cached")
 
 	// First launch materializes Pi's file from the fresh cache.
-	env, stderr := launchGateway(t, home, gatewayConfig(gs.URL), "", "")
+	env, stderr := launchGateway(t, home, gatewayConfig(gs.URL), "")
 	if got, _ := envValue(env, "AIDE_GW_CORP_KEY"); got != gatewayTestToken {
 		t.Errorf("AIDE_GW_CORP_KEY = %q, want the gateway token", got)
 	}
@@ -207,7 +206,7 @@ func TestLauncher_GatewayWarmLaunchMakesNoRequest(t *testing.T) {
 	}
 
 	// Second launch finds it synced and stays quiet.
-	_, stderr = launchGateway(t, home, gatewayConfig(gs.URL), "", "")
+	_, stderr = launchGateway(t, home, gatewayConfig(gs.URL), "")
 	if strings.Contains(stderr, `for gateway "corp"`) {
 		t.Errorf("warm launch printed gateway output:\n%s", stderr)
 	}
@@ -223,7 +222,7 @@ func TestLauncher_GatewayHarnessSwitchMaterializes(t *testing.T) {
 	seedCache(t, home, gs.URL, time.Hour, "m1", "m2")
 
 	for _, agent := range []string{"pi", "opencode", "codex", "claude"} {
-		_, stderr := launchGateway(t, home, gatewayConfig(gs.URL), agent, "")
+		_, stderr := launchGateway(t, home, gatewayConfig(gs.URL), agent)
 		if !strings.Contains(stderr, "materialized 2 cached models") {
 			t.Errorf("%s: no materialize notice:\n%s", agent, stderr)
 		}
@@ -244,7 +243,7 @@ func TestLauncher_GatewayExpiredCacheRefreshes(t *testing.T) {
 	home := t.TempDir()
 	seedCache(t, home, gs.URL, 30*time.Hour, "old")
 
-	_, stderr := launchGateway(t, home, gatewayConfig(gs.URL), "", "")
+	_, stderr := launchGateway(t, home, gatewayConfig(gs.URL), "")
 	if !strings.Contains(stderr, `gateway "corp" cache expired (last synced 30h ago, ttl 24h); refreshing models from `+gs.URL+"/v1/models") {
 		t.Errorf("no refresh progress:\n%s", stderr)
 	}
@@ -270,7 +269,7 @@ func TestLauncher_GatewayOfflineFallsBackToCache(t *testing.T) {
 	home := t.TempDir()
 	seedCache(t, home, gs.URL, 30*time.Hour, "cached-a", "cached-b")
 
-	_, stderr := launchGateway(t, home, gatewayConfig(gs.URL), "", "")
+	_, stderr := launchGateway(t, home, gatewayConfig(gs.URL), "")
 	if !strings.Contains(stderr, `aide: warning: could not refresh gateway "corp"`) ||
 		!strings.Contains(stderr, "using cached catalogue from 30h ago (2 models)") {
 		t.Errorf("no fallback warning:\n%s", stderr)
@@ -286,7 +285,7 @@ func TestLauncher_GatewayColdLaunchFailureStillLaunches(t *testing.T) {
 	gs.failing.Store(true)
 	home := t.TempDir()
 
-	env, stderr := launchGateway(t, home, gatewayConfig(gs.URL), "", "")
+	env, stderr := launchGateway(t, home, gatewayConfig(gs.URL), "")
 	if !strings.Contains(stderr, `aide: warning: could not fetch initial models for gateway "corp"`) {
 		t.Errorf("no cold-launch warning:\n%s", stderr)
 	}
@@ -299,15 +298,15 @@ func TestLauncher_GatewayNativeLoginSkipsSync(t *testing.T) {
 	fakeGatewayStore(t)
 	gs := newGatewayServer(t, `{"data":[{"id":"m"}]}`)
 	home := t.TempDir()
-	_, stderr := launchGateway(t, home, gatewayConfig(gs.URL), "", AuthLogin)
+	_, stderr := launchGateway(t, home, gatewayConfig(gs.URL), "claude", "none")
 	if n := gs.hits.Load(); n != 0 {
 		t.Errorf("login launch made %d gateway requests", n)
 	}
 	if strings.Contains(stderr, "materialized") || strings.Contains(stderr, "refreshing") {
 		t.Errorf("login launch synced:\n%s", stderr)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".pi-work", "models.json")); !os.IsNotExist(err) {
-		t.Error("login launch wrote models.json")
+	if _, err := os.Stat(filepath.Join(home, ".claude-work", "cache", "aide-gateway-corp.json")); !os.IsNotExist(err) {
+		t.Error("login launch wrote claude gateway cache")
 	}
 }
 
@@ -330,7 +329,7 @@ default_profile: work`, betaURL), 1)
 
 	corpFile := filepath.Join(home, ".claude-work", "cache", "aide-gateway-corp.json")
 	betaFile := filepath.Join(home, ".claude-work", "cache", "aide-gateway-gw-beta.json")
-	env, _ := launchGateway(t, home, cfg, "claude", "")
+	env, _ := launchGateway(t, home, cfg, "claude")
 	if got, _ := envValue(env, "ANTHROPIC_BASE_URL"); got != gs.URL {
 		t.Errorf("default launch ANTHROPIC_BASE_URL = %q, want corp's", got)
 	}
@@ -338,7 +337,7 @@ default_profile: work`, betaURL), 1)
 		t.Errorf("default launch wrote %s", data)
 	}
 
-	env, _ = launchGateway(t, home, cfg, "claude", "", "gw-beta")
+	env, _ = launchGateway(t, home, cfg, "claude", "gw-beta")
 	if got, _ := envValue(env, "ANTHROPIC_BASE_URL"); got != betaURL {
 		t.Errorf("--credential gw-beta ANTHROPIC_BASE_URL = %q, want beta's", got)
 	}
@@ -379,7 +378,7 @@ func TestLauncher_GatewayFlagKeepsDefaultCredentials(t *testing.T) {
       github: {backend: age, store: work, key: corp_token, env: [GITHUB_TOKEN], agents: [pi]}
     default_credentials: [github]
     gateways:`, 1)
-	env, _ := launchGateway(t, t.TempDir(), cfg, "", AuthAPI, "corp")
+	env, _ := launchGateway(t, t.TempDir(), cfg, "", "corp")
 	if got, _ := envValue(env, "GITHUB_TOKEN"); got != gatewayTestToken {
 		t.Errorf("GITHUB_TOKEN = %q, want the default credential kept under --gateway corp", got)
 	}

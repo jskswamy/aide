@@ -151,7 +151,7 @@ func TestGatewayCmd_AddWithTokenStdin(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(e.home, ".pi-work"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runGateway(t, gwCmdToken+"\n", "add", "corp", "--url", e.srv.URL+"/v1/", "--profile", "work", "--token-stdin")
+	out, err := runGateway(t, gwCmdToken+"\n", "add", "corp", "--url", e.srv.URL+"/v1/", "--profile", "work", "--key-stdin")
 	if err != nil {
 		t.Fatalf("add: %v\n%s", err, out)
 	}
@@ -203,8 +203,8 @@ func TestGatewayCmd_AddWithTokenEnvAndDefaults(t *testing.T) {
 	e := newGatewayEnv(t)
 	t.Setenv("MY_GW_TOKEN", gwCmdToken)
 	url := strings.Replace(e.srv.URL, "127.0.0.1", "localhost", 1)
-	out, err := runGateway(t, "", "add", "--url", url, "--token-env", "MY_GW_TOKEN",
-		"--ttl", "12h", "--harnesses", "pi,codex", "--key", "llm_key", "--store", "gw")
+	out, err := runGateway(t, "", "add", "--url", url, "--from-env=MY_GW_TOKEN",
+		"--refresh-ttl", "12h", "--agents", "pi,codex", "--key", "llm_key", "--secret-store", "gw")
 	if err != nil {
 		t.Fatalf("add: %v\n%s", err, out)
 	}
@@ -235,7 +235,7 @@ func TestGatewayCmd_AddPromptsForURLOnTTY(t *testing.T) {
 	t.Cleanup(func() { stdinIsTTY = orig })
 
 	url := strings.Replace(e.srv.URL, "127.0.0.1", "localhost", 1)
-	out, err := runGateway(t, url+"\n", "add", "--token-env", "MY_GW_TOKEN")
+	out, err := runGateway(t, url+"\n", "add", "--from-env=MY_GW_TOKEN")
 	if err != nil {
 		t.Fatalf("add with prompted URL: %v\n%s", err, out)
 	}
@@ -258,15 +258,15 @@ func TestGatewayCmd_AddRejectsBadInput(t *testing.T) {
 		args []string
 		want string
 	}{
-		"missing url non-tty":     {[]string{"add", "corp", "--token-env", "MY_GW_TOKEN"}, "--url is required"},
-		"missing url token-stdin": {[]string{"add", "corp", "--token-stdin"}, "--url is required"},
-		"both token sources":      {[]string{"add", "corp", "--url", e.srv.URL, "--token-stdin", "--token-env", "MY_GW_TOKEN"}, "mutually exclusive"},
-		"empty token env":         {[]string{"add", "corp", "--url", e.srv.URL, "--token-env", "UNSET_GW_TOKEN"}, "UNSET_GW_TOKEN"},
+		"missing url non-tty":     {[]string{"add", "corp", "--from-env=MY_GW_TOKEN"}, "--url is required"},
+		"missing url token-stdin": {[]string{"add", "corp", "--key-stdin"}, "--url is required"},
+		"both token sources":      {[]string{"add", "corp", "--url", e.srv.URL, "--key-stdin", "--from-env=MY_GW_TOKEN"}, "mutually exclusive"},
+		"empty token env":         {[]string{"add", "corp", "--url", e.srv.URL, "--from-env=UNSET_GW_TOKEN"}, "UNSET_GW_TOKEN"},
 		"no token source":         {[]string{"add", "corp", "--url", e.srv.URL}, "from-env"},
-		"remote http":             {[]string{"add", "corp", "--url", "http://gw.example.com", "--token-env", "MY_GW_TOKEN"}, "https"},
-		"unknown profile":         {[]string{"add", "corp", "--url", e.srv.URL, "--token-env", "MY_GW_TOKEN", "--profile", "nope"}, "nope"},
-		"bad harness":             {[]string{"add", "corp", "--url", e.srv.URL, "--token-env", "MY_GW_TOKEN", "--harnesses", "gemini"}, "gemini"},
-		"dangerous key":           {[]string{"add", "corp", "--url", e.srv.URL, "--token-env", "MY_GW_TOKEN", "--key", "ld_preload"}, "LD_PRELOAD"},
+		"remote http":             {[]string{"add", "corp", "--url", "http://gw.example.com", "--from-env=MY_GW_TOKEN"}, "https"},
+		"unknown profile":         {[]string{"add", "corp", "--url", e.srv.URL, "--from-env=MY_GW_TOKEN", "--profile", "nope"}, "nope"},
+		"bad harness":             {[]string{"add", "corp", "--url", e.srv.URL, "--from-env=MY_GW_TOKEN", "--agents", "gemini"}, "gemini"},
+		"dangerous key":           {[]string{"add", "corp", "--url", e.srv.URL, "--from-env=MY_GW_TOKEN", "--key", "ld_preload"}, "LD_PRELOAD"},
 	}
 	for label, tc := range cases {
 		t.Run(label, func(t *testing.T) {
@@ -437,7 +437,7 @@ func TestGatewayCmd_AddHarnessesTTYSpacesStillSubset(t *testing.T) {
 
 func TestGatewayCmd_AddHarnessesFlagSkipsPrompt(t *testing.T) {
 	e, srv := addHarnessesAnon(t)
-	out, err := runGateway(t, "", "add", "ollama", "--url", srv.URL, "--profile", "work", "--harnesses", "pi")
+	out, err := runGateway(t, "", "add", "ollama", "--url", srv.URL, "--profile", "work", "--agents", "pi")
 	if err != nil {
 		t.Fatalf("add: %v\n%s", err, out)
 	}
@@ -452,7 +452,7 @@ func TestGatewayCmd_AddHarnessesFlagSkipsPrompt(t *testing.T) {
 
 func TestGatewayCmd_AddHarnessesFlagAll(t *testing.T) {
 	e, srv := addHarnessesAnon(t)
-	out, err := runGateway(t, "", "add", "ollama", "--url", srv.URL, "--profile", "work", "--harnesses", "all")
+	out, err := runGateway(t, "", "add", "ollama", "--url", srv.URL, "--profile", "work", "--agents", "all")
 	if err != nil {
 		t.Fatalf("add: %v\n%s", err, out)
 	}
@@ -467,7 +467,7 @@ func TestGatewayCmd_AddHarnessesTokenStdinPrintsNotPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	stubStdinTTY(t)
-	out, err := runGateway(t, gwCmdToken+"\n", "add", "corp", "--url", e.srv.URL, "--profile", "work", "--token-stdin")
+	out, err := runGateway(t, gwCmdToken+"\n", "add", "corp", "--url", e.srv.URL, "--profile", "work", "--key-stdin")
 	if err != nil {
 		t.Fatalf("add: %v\n%s", err, out)
 	}
@@ -517,7 +517,7 @@ func TestGatewayCmd_AddTokenEnvStillUsedWhenProbeWouldSucceed(t *testing.T) {
 	e := newGatewayEnv(t)
 	srv := openAnonModels(t, `{"data":[{"id":"m1"}]}`)
 	t.Setenv("MY_GW_TOKEN", gwCmdToken)
-	out, err := runGateway(t, "", "add", "corp", "--url", srv.URL, "--profile", "work", "--token-env", "MY_GW_TOKEN")
+	out, err := runGateway(t, "", "add", "corp", "--url", srv.URL, "--profile", "work", "--from-env=MY_GW_TOKEN")
 	if err != nil {
 		t.Fatalf("add: %v\n%s", err, out)
 	}
@@ -599,7 +599,7 @@ func TestGatewayCmd_AddTokenEnv403WritesNothing(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("MY_GW_TOKEN", gwCmdToken)
-	out, err := runGateway(t, "", "add", "corp", "--url", srv.URL, "--profile", "work", "--token-env", "MY_GW_TOKEN")
+	out, err := runGateway(t, "", "add", "corp", "--url", srv.URL, "--profile", "work", "--from-env=MY_GW_TOKEN")
 	if err == nil {
 		t.Fatalf("err = nil\n%s", out)
 	}
@@ -691,7 +691,7 @@ func TestGatewayCmd_List(t *testing.T) {
 
 func TestGatewayCmd_SyncForcesRefresh(t *testing.T) {
 	e := newGatewayEnv(t)
-	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--key-stdin"); err != nil {
 		t.Fatal(err)
 	}
 	e.body.Store(`{"data":[{"id":"m1"},{"id":"m2"},{"id":"m3"}]}`)
@@ -715,10 +715,10 @@ func TestGatewayCmd_Remove(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(e.home, ".pi-work"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--key-stdin"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "other", "--url", e.srv.URL, "--token-stdin", "--key", "other_token"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "other", "--url", e.srv.URL, "--key-stdin", "--key", "other_token"); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runGateway(t, "", "remove", "corp")
@@ -752,7 +752,7 @@ func TestGatewayCmd_Remove(t *testing.T) {
 // and for repositories, and says so.
 func TestGatewayCmd_RemoveClearsChoicesWithNotice(t *testing.T) {
 	e := newGatewayEnv(t)
-	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--default-for", "claude", "--default-for", "pi"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--default-for", "claude", "--default-for", "pi"); err != nil {
 		t.Fatal(err)
 	}
 	prefPath := prefs.DefaultPath(e.home)
@@ -801,7 +801,7 @@ config_dir_name: work
 gateways:
   openrouter: {preset: openrouter, store: work, key: openrouter_api_key}
 `)
-	out, err := runGateway(t, "", "use", "openrouter", "--harness", "pi", "--profile", "work")
+	out, err := runGateway(t, "", "use", "openrouter", "--agent", "pi", "--profile", "work")
 	if err != nil || !strings.Contains(out, `Set the gateway for pi on profile "work" to "openrouter"`) {
 		t.Fatalf("use openrouter: %v\n%s", err, out)
 	}
@@ -812,17 +812,17 @@ gateways:
 	if got := loaded.Contexts["work"].GatewayChoice["pi"]; got != "openrouter" {
 		t.Errorf("gateway_choice[pi] = %q, want openrouter", got)
 	}
-	if _, err := runGateway(t, "", "use", "openrouter", "--harness", "claude", "--profile", "work"); err == nil {
+	if _, err := runGateway(t, "", "use", "openrouter", "--agent", "claude", "--profile", "work"); err == nil {
 		t.Error("openrouter is not marked for claude, but use accepted it")
 	}
 }
 
 func TestGatewayCmd_RemoveKeepsSharedSecret(t *testing.T) {
 	e := newGatewayEnv(t)
-	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin", "--profile", "work", "--store", "shared"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--key-stdin", "--profile", "work", "--secret-store", "shared"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin", "--profile", "home", "--store", "shared"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--key-stdin", "--profile", "home", "--secret-store", "shared"); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runGateway(t, "", "remove", "corp", "--profile", "work")
@@ -847,22 +847,22 @@ func TestGatewayCmd_RemoveKeepsSharedSecret(t *testing.T) {
 
 func TestGatewayCmd_AddRefusesToReplaceAnotherGateway(t *testing.T) {
 	e := newGatewayEnv(t)
-	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--key-stdin"); err != nil {
 		t.Fatal(err)
 	}
 	// Same URL: rotating the token is allowed.
-	if out, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin"); err != nil {
+	if out, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--key-stdin"); err != nil {
 		t.Fatalf("re-add with the same URL: %v\n%s", err, out)
 	}
 	other := strings.Replace(e.srv.URL, "127.0.0.1", "localhost", 1)
-	_, err := runGateway(t, "other-token", "add", "corp", "--url", other, "--token-stdin")
+	_, err := runGateway(t, "other-token", "add", "corp", "--url", other, "--key-stdin")
 	if err == nil || !strings.Contains(err.Error(), "--force") {
 		t.Fatalf("replacing corp with another URL: err = %v, want a --force hint", err)
 	}
 	if got := e.store(t, "work"); got["corp_token"] != gwCmdToken {
 		t.Errorf("refused add replaced the token: %v", got)
 	}
-	if out, err := runGateway(t, gwCmdToken, "add", "corp", "--url", other, "--token-stdin", "--force"); err != nil {
+	if out, err := runGateway(t, gwCmdToken, "add", "corp", "--url", other, "--key-stdin", "--force"); err != nil {
 		t.Fatalf("add --force: %v\n%s", err, out)
 	}
 }
@@ -873,7 +873,7 @@ func TestGatewayCmd_AddRefusesForeignSecretKey(t *testing.T) {
 	if err := secrets.NewManager(secretsDir, "").SetKeyWithUI("work", secretsDir, "corp_token", []byte("used-elsewhere"), "", nil); err != nil {
 		t.Fatal(err)
 	}
-	_, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin")
+	_, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--key-stdin")
 	if err == nil || !strings.Contains(err.Error(), "corp_token") || !strings.Contains(err.Error(), "--key") {
 		t.Fatalf("err = %v, want refusal naming the key and --key", err)
 	}
@@ -884,7 +884,7 @@ func TestGatewayCmd_AddRefusesForeignSecretKey(t *testing.T) {
 
 func TestGatewayCmd_RemoveKeepsSecretUsedByEnvTemplate(t *testing.T) {
 	e := newGatewayEnv(t)
-	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--key-stdin"); err != nil {
 		t.Fatal(err)
 	}
 	cfg := strings.Replace(e.config(t), "        agent: pi\n",
@@ -924,7 +924,7 @@ gateway_choice:
   opencode: anthropic
   codex: none
 `)
-	if _, err := runGateway(t, gwCmdToken, "add", "api", "--url", e.srv.URL, "--token-stdin", "--profile", "work"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "api", "--url", e.srv.URL, "--key-stdin", "--profile", "work"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1001,10 +1001,10 @@ gateway_choice:
 	orig := stdinIsTTY
 	stdinIsTTY = func() bool { return true }
 	t.Cleanup(func() { stdinIsTTY = orig })
-	if _, err := runGateway(t, "\n", "use", "--harness", "claude", "--profile", "work"); err == nil {
+	if _, err := runGateway(t, "\n", "use", "--agent", "claude", "--profile", "work"); err == nil {
 		t.Error("an empty answer selected a gateway")
 	}
-	out, err = runGateway(t, "3\n", "use", "--harness", "claude", "--profile", "work")
+	out, err = runGateway(t, "3\n", "use", "--agent", "claude", "--profile", "work")
 	if err != nil {
 		t.Fatalf("interactive use: %v\n%s", err, out)
 	}
@@ -1090,7 +1090,7 @@ func TestGatewayCmd_RenameMigratesSecretKeyCacheAndHarnesses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "api", "--url", e.srv.URL, "--default", "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "api", "--url", e.srv.URL, "--default", "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1196,7 +1196,7 @@ func TestGatewayCmd_EditInteractiveAndTokenRotation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", rotSrv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", rotSrv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1204,7 +1204,7 @@ func TestGatewayCmd_EditInteractiveAndTokenRotation(t *testing.T) {
 	const rotatedToken = "rotated-secret-token-2"
 	currentToken.Store(rotatedToken)
 	t.Setenv("NEW_CORP_TOKEN", rotatedToken)
-	out, err := runGateway(t, "", "edit", "corp", "--token-env", "NEW_CORP_TOKEN", "--harnesses", "claude,pi", "--ttl", "12h", "--profile", "work")
+	out, err := runGateway(t, "", "edit", "corp", "--from-env=NEW_CORP_TOKEN", "--agents", "claude,pi", "--refresh-ttl", "12h", "--profile", "work")
 	if err != nil {
 		t.Fatalf("edit token-env + harnesses: %v\n%s", err, out)
 	}
@@ -1245,10 +1245,10 @@ func TestGatewayCmd_EditInteractiveAndTokenRotation(t *testing.T) {
 
 func TestGatewayCmd_ListDefaultProfileVsAllAndGatewayCompletion(t *testing.T) {
 	e := newGatewayEnv(t)
-	if _, err := runGateway(t, gwCmdToken, "add", "work-gw", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "work-gw", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "home-gw", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "home"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "home-gw", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "home"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1289,10 +1289,10 @@ func TestGatewayCmd_PersistentProfileFlagAndPrecedence(t *testing.T) {
 			t.Fatalf("subcommand %q defines a local --profile flag shadowing persistent --profile", sub.Name())
 		}
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "work-gw", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "work-gw", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "home-gw", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "home"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "home-gw", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "home"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1311,7 +1311,7 @@ func TestGatewayCmd_PersistentProfileFlagAndPrecedence(t *testing.T) {
 	}
 
 	// `aide gateway edit --profile work home-gw` must fail and never fall back to `home`.
-	if out, err := runGateway(t, "", "edit", "--profile", "work", "home-gw", "--ttl", "6h"); err == nil || !strings.Contains(err.Error(), `profile "work" has no gateway "home-gw"`) {
+	if out, err := runGateway(t, "", "edit", "--profile", "work", "home-gw", "--refresh-ttl", "6h"); err == nil || !strings.Contains(err.Error(), `profile "work" has no gateway "home-gw"`) {
 		t.Fatalf("edit --profile work home-gw = %v (%s), want profile \"work\" has no gateway \"home-gw\"", err, out)
 	}
 }
@@ -1327,15 +1327,15 @@ func TestGatewayCmd_EditCrossProfileLookupAndPicker(t *testing.T) {
     config_dir_name: work
 default_profile: acme
 `)
-	if _, err := runGateway(t, gwCmdToken, "add", "acme-gw", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "acme"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "acme-gw", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "acme"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "work-gw", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "work-gw", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
 		t.Fatal(err)
 	}
 
 	// 1. `aide gateway edit work-gw --ttl 6h` (no --profile) resolves `work-gw` on `work` even though CWD defaults to `acme`.
-	out, err := runGateway(t, "", "edit", "work-gw", "--ttl", "6h")
+	out, err := runGateway(t, "", "edit", "work-gw", "--refresh-ttl", "6h")
 	if err != nil {
 		t.Fatalf("cross-profile edit work-gw: %v\n%s", err, out)
 	}
@@ -1410,7 +1410,7 @@ func TestGatewayCmd_EditRotateTokenAndURLPromptMatrix(t *testing.T) {
 	}))
 	t.Cleanup(newSrv.Close)
 
-	if _, err := runGateway(t, gwCmdToken, "add", "work-gw", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "work-gw", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1471,7 +1471,7 @@ func TestGatewayCmd_EditRotateTokenAndURLPromptMatrix(t *testing.T) {
 	stdinIsTTY = func() bool { return false }
 	const token3 = "rotated-stdin-token-3"
 	currentToken.Store(token3)
-	out, err = runGateway(t, token3+"\n", "edit", "work-gw", "--profile", "work", "--token-stdin")
+	out, err = runGateway(t, token3+"\n", "edit", "work-gw", "--profile", "work", "--key-stdin")
 	if err != nil {
 		t.Fatalf("edit --token-stdin: %v\n%s", err, out)
 	}
@@ -1488,7 +1488,7 @@ func TestGatewayCmd_EditPreSaveVerificationAndURLMismatchCache(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(e.home, ".pi-work"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "work-gw", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "work-gw", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1546,7 +1546,7 @@ func TestGatewayCmd_EditPreSaveVerificationAndURLMismatchCache(t *testing.T) {
 	// Remove pi models.json and verify `gateway use` does not materialize the mismatched cache.
 	piModels := filepath.Join(e.home, ".pi-work", "models.json")
 	_ = os.Remove(piModels)
-	if _, err := runGateway(t, "", "use", "work-gw", "--harness", "pi", "--profile", "work"); err != nil {
+	if _, err := runGateway(t, "", "use", "work-gw", "--agent", "pi", "--profile", "work"); err != nil {
 		t.Fatalf("gateway use on mismatched cache: %v", err)
 	}
 	if _, err := os.Stat(piModels); !os.IsNotExist(err) {
@@ -1571,16 +1571,16 @@ func TestGatewayCmd_EditFixPassCWDOrderingAmbiguousTTYAndStaleCacheMetadataEdit(
     config_dir_name: work
 default_profile: work
 `)
-	if _, err := runGateway(t, gwCmdToken, "add", "alpha-gw", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "alpha"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "alpha-gw", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "alpha"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "work-gw", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "work-gw", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "work"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "shared", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "alpha"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "shared", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "alpha"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGateway(t, gwCmdToken, "add", "shared", "--url", e.srv.URL, "--token-stdin", "--harnesses", "claude,pi,omp,opencode", "--profile", "beta"); err != nil {
+	if _, err := runGateway(t, gwCmdToken, "add", "shared", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi,omp,opencode", "--profile", "beta"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1599,7 +1599,7 @@ default_profile: work
 	}
 
 	// 2. Ambiguous <name> ("shared" on alpha and beta, neither is CWD profile "work") prompts on TTY.
-	out, err = runGateway(t, "2\n", "edit", "shared", "--ttl", "7h")
+	out, err = runGateway(t, "2\n", "edit", "shared", "--refresh-ttl", "7h")
 	if err != nil {
 		t.Fatalf("ambiguous edit on TTY: %v\n%s", err, out)
 	}
@@ -1620,7 +1620,7 @@ default_profile: work
 	piModels := filepath.Join(e.home, ".pi-work", "models.json")
 	_ = os.Remove(piModels)
 
-	if _, err := runGateway(t, "", "edit", "work-gw", "--profile", "work", "--ttl", "9h"); err != nil {
+	if _, err := runGateway(t, "", "edit", "work-gw", "--profile", "work", "--refresh-ttl", "9h"); err != nil {
 		t.Fatalf("metadata edit on mismatched cache: %v", err)
 	}
 	if cat, _ := gateway.ReadCache(e.home, "work", "work-gw"); cat != nil && gateway.MatchesBaseURL(cat, "https://manual-new.example.com") {
@@ -1658,7 +1658,7 @@ func TestGatewayCmd_FailedConfigWriteRestoresSecret(t *testing.T) {
 
 	t.Run("add --force keeps the overwritten token", func(t *testing.T) {
 		e := newGatewayEnv(t)
-		if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin"); err != nil {
+		if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--key-stdin"); err != nil {
 			t.Fatal(err)
 		}
 		dir := secretsDirOf(e)
@@ -1667,7 +1667,7 @@ func TestGatewayCmd_FailedConfigWriteRestoresSecret(t *testing.T) {
 		}
 		e.readOnlyConfig(t)
 		other := strings.Replace(e.srv.URL, "127.0.0.1", "localhost", 1)
-		if out, err := runGateway(t, gwCmdToken, "add", "corp", "--url", other, "--token-stdin", "--force"); err == nil {
+		if out, err := runGateway(t, gwCmdToken, "add", "corp", "--url", other, "--key-stdin", "--force"); err == nil {
 			t.Fatalf("add --force succeeded with a read-only config:\n%s", out)
 		}
 		if got := e.store(t, "work"); got["corp_token"] != previous {
@@ -1681,7 +1681,7 @@ func TestGatewayCmd_FailedConfigWriteRestoresSecret(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.readOnlyConfig(t)
-		if out, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin"); err == nil {
+		if out, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--key-stdin"); err == nil {
 			t.Fatalf("add succeeded with a read-only config:\n%s", out)
 		}
 		if got := e.store(t, "work"); got != nil {
@@ -1691,7 +1691,7 @@ func TestGatewayCmd_FailedConfigWriteRestoresSecret(t *testing.T) {
 
 	t.Run("edit keeps the rotated-out token", func(t *testing.T) {
 		e := newGatewayEnv(t)
-		if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--token-stdin"); err != nil {
+		if _, err := runGateway(t, gwCmdToken, "add", "corp", "--url", e.srv.URL, "--key-stdin"); err != nil {
 			t.Fatal(err)
 		}
 		dir := secretsDirOf(e)
@@ -1700,7 +1700,7 @@ func TestGatewayCmd_FailedConfigWriteRestoresSecret(t *testing.T) {
 		}
 		e.readOnlyConfig(t)
 		t.Setenv("NEW_CORP_TOKEN", gwCmdToken)
-		if out, err := runGateway(t, "", "edit", "corp", "--token-env", "NEW_CORP_TOKEN", "--ttl", "6h", "--profile", "work"); err == nil {
+		if out, err := runGateway(t, "", "edit", "corp", "--from-env=NEW_CORP_TOKEN", "--refresh-ttl", "6h", "--profile", "work"); err == nil {
 			t.Fatalf("edit succeeded with a read-only config:\n%s", out)
 		}
 		if got := e.store(t, "work"); got["corp_token"] != previous {
@@ -1774,7 +1774,7 @@ func TestGatewayCmd_KeylessRemoteRejected(t *testing.T) {
 	t.Run("edit to keyed succeeds", func(t *testing.T) {
 		e := newGatewayEnv(t)
 		e.writeConfig(t, remoteKeylessConfig)
-		out, err := runGateway(t, gwCmdToken+"\n", "edit", "corp", "--url", e.srv.URL, "--token-stdin", "--profile", "work")
+		out, err := runGateway(t, gwCmdToken+"\n", "edit", "corp", "--url", e.srv.URL, "--key-stdin", "--profile", "work")
 		if err != nil {
 			t.Fatalf("edit: %v\n%s", err, out)
 		}
@@ -1785,7 +1785,7 @@ func TestGatewayCmd_AddFromEnvAndDefaultFor(t *testing.T) {
 	e := newGatewayEnv(t)
 	t.Setenv("CORP_GATEWAY_KEY", gwCmdToken)
 	out, err := runGateway(t, "", "add", "corp", "--url", e.srv.URL, "--from-env=CORP_GATEWAY_KEY",
-		"--harnesses", "claude,pi", "--model", "m1", "--default-for", "pi", "--profile", "work")
+		"--agents", "claude,pi", "--model", "m1", "--default-for", "pi", "--profile", "work")
 	if err != nil {
 		t.Fatalf("add --from-env: %v\n%s", err, out)
 	}
@@ -1838,7 +1838,7 @@ func TestGatewayCmd_AddFromEnvErrors(t *testing.T) {
 func TestGatewayCmd_AddDeprecatedAliasesStillWork(t *testing.T) {
 	e := newGatewayEnv(t)
 	t.Setenv("CORP_GATEWAY_KEY", gwCmdToken)
-	if out, err := runGateway(t, "", "add", "corp", "--url", e.srv.URL, "--token-env", "CORP_GATEWAY_KEY", "--store", "team", "--ttl", "12h", "--profile", "work"); err != nil {
+	if out, err := runGateway(t, "", "add", "corp", "--url", e.srv.URL, "--from-env=CORP_GATEWAY_KEY", "--secret-store", "team", "--refresh-ttl", "12h", "--profile", "work"); err != nil {
 		t.Fatalf("add with deprecated flags: %v\n%s", err, out)
 	}
 	if gw := loadedGateway(t, e, "corp"); gw.Store != "team" || gw.RefreshTTL != "12h" {
@@ -1949,7 +1949,7 @@ func TestGatewayCmd_AddNoAuthLoopbackIsKeyless(t *testing.T) {
 
 func TestGatewayCmd_AddDefaultForUnservedHarness(t *testing.T) {
 	e := newGatewayEnv(t)
-	_, err := runGateway(t, gwCmdToken+"\n", "add", "corp", "--url", e.srv.URL, "--key-stdin", "--harnesses", "claude,pi", "--default-for", "opencode", "--profile", "work")
+	_, err := runGateway(t, gwCmdToken+"\n", "add", "corp", "--url", e.srv.URL, "--key-stdin", "--agents", "claude,pi", "--default-for", "opencode", "--profile", "work")
 	if err == nil || !strings.Contains(err.Error(), "does not serve opencode") {
 		t.Errorf("err = %v", err)
 	}
@@ -1982,10 +1982,10 @@ func TestGatewayCmd_UseRepoSetsAndUnsets(t *testing.T) {
 		p, _ := f.Get(key)
 		return p.Gateway["pi"]
 	}
-	if out, err := runGateway(t, "", "use", "corp", "--harness", "pi", "--repo", "--profile", "work"); err != nil || got() != "corp" {
+	if out, err := runGateway(t, "", "use", "corp", "--agent", "pi", "--repo", "--profile", "work"); err != nil || got() != "corp" {
 		t.Fatalf("use --repo: %v, pref = %q\n%s", err, got(), out)
 	}
-	if out, err := runGateway(t, "", "use", "--harness", "pi", "--repo", "--unset", "--profile", "work"); err != nil || got() != "" {
+	if out, err := runGateway(t, "", "use", "--agent", "pi", "--repo", "--unset", "--profile", "work"); err != nil || got() != "" {
 		t.Fatalf("use --repo --unset: %v, pref = %q\n%s", err, got(), out)
 	}
 }
@@ -2120,4 +2120,81 @@ func TestGatewayCmd_PresetEmptyURLSyncListAndUse(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.home, ".pi-work", "models.json")); err != nil {
 		t.Fatalf("gateway use did not materialize pi models.json from warm cache for preset without url: %v", err)
 	}
+}
+
+func TestGatewayCmd_EditFromEnv(t *testing.T) {
+	t.Run("explicit --from-env=VAR rotates custom gateway token", func(t *testing.T) {
+		e := newGatewayEnv(t)
+		if _, err := runGateway(t, gwCmdToken+"\n", "add", "corp", "--url", e.srv.URL, "--key-stdin", "--profile", "work"); err != nil {
+			t.Fatal(err)
+		}
+		const rotated = "rotated-from-env-explicit"
+		e.srv.Close()
+		var gotAuth string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotAuth = r.Header.Get("Authorization")
+			if gotAuth != "Bearer "+rotated {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"m1"}]}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		t.Setenv("EDIT_GW_KEY", rotated)
+		out, err := runGateway(t, "", "edit", "corp", "--url", srv.URL, "--from-env=EDIT_GW_KEY", "--profile", "work")
+		if err != nil {
+			t.Fatalf("edit --from-env=EDIT_GW_KEY: %v\n%s", err, out)
+		}
+		if got := e.store(t, "work")["corp_token"]; got != rotated {
+			t.Errorf("stored token = %q, want %q", got, rotated)
+		}
+	})
+
+	t.Run("bare --from-env auto-detects preset shell var", func(t *testing.T) {
+		e := newGatewayEnv(t)
+		var expectedToken atomic.Value
+		expectedToken.Store(gwCmdToken)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tok, _ := expectedToken.Load().(string)
+		want := "Bearer " + tok
+			if r.Header.Get("Authorization") != want {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"m2"}]}`))
+		}))
+		t.Cleanup(srv.Close)
+		routeToTestServer(t, srv)
+
+		t.Setenv("OPENROUTER_API_KEY", gwCmdToken)
+		if out, err := runGateway(t, "", "add", "openrouter", "--from-env", "--profile", "work"); err != nil {
+			t.Fatalf("add preset: %v\n%s", err, out)
+		}
+
+		// Rotate using bare --from-env with OPENROUTER_API_KEY updated.
+		const rotated = "rotated-openrouter-bare"
+		expectedToken.Store(rotated)
+		t.Setenv("OPENROUTER_API_KEY", rotated)
+		out, err := runGateway(t, "", "edit", "openrouter", "--from-env", "--profile", "work")
+		if err != nil {
+			t.Fatalf("edit openrouter --from-env: %v\n%s", err, out)
+		}
+		if got := e.store(t, "work")["openrouter_token"]; got != rotated {
+			t.Errorf("stored token = %q, want %q", got, rotated)
+		}
+	})
+
+	t.Run("bare --from-env on custom gateway fails with guidance", func(t *testing.T) {
+		e := newGatewayEnv(t)
+		if _, err := runGateway(t, gwCmdToken+"\n", "add", "corp", "--url", e.srv.URL, "--key-stdin", "--profile", "work"); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runGateway(t, "", "edit", "corp", "--from-env", "--profile", "work")
+		if err == nil || !strings.Contains(err.Error(), "--from-env=VAR") {
+			t.Fatalf("expected --from-env=VAR guidance, got err=%v\n%s", err, out)
+		}
+	})
 }

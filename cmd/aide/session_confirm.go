@@ -108,10 +108,9 @@ type changeSetFlags struct {
 	portsAlias   []int
 	unguard      []string
 	reguard      []string
-	gateway      string
-	agent        string
-	harnessAlias string
-	transfer     string
+	gateway     string
+	agent       string
+	transfer    string
 	autoApprove  bool
 	scope        string
 }
@@ -130,7 +129,6 @@ func (f *changeSetFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringSliceVar(&f.reguard, "reguard", nil, "Default guards to re-enable")
 	cmd.Flags().StringVar(&f.gateway, "gateway", "", "LLM gateway name (or 'none')")
 	cmd.Flags().StringVar(&f.agent, "agent", "", "Target agent/harness name")
-	cmd.Flags().StringVar(&f.harnessAlias, "harness", "", "Alias for --agent")
 	cmd.Flags().StringVar(&f.transfer, "transfer", "", "Conversation handling on harness switch: transfer or fresh")
 	cmd.Flags().BoolVar(&f.autoApprove, "auto-approve", false, "Enable or disable agent auto-approve (--auto-approve=true|false)")
 	cmd.Flags().StringVar(&f.scope, "scope", "", "Where changes apply: session, project, or profile")
@@ -157,12 +155,6 @@ func (f *changeSetFlags) build(cmd *cobra.Command) (session.ChangeSet, error) {
 	}
 
 	harnessName := f.agent
-	if f.harnessAlias != "" {
-		if harnessName != "" && harnessName != f.harnessAlias {
-			return session.ChangeSet{}, fmt.Errorf("conflicting --agent %q and --harness %q", harnessName, f.harnessAlias)
-		}
-		harnessName = f.harnessAlias
-	}
 
 	var autoApprovePtr *bool
 	if cmd != nil && cmd.Flags().Changed("auto-approve") {
@@ -192,7 +184,7 @@ func (f *changeSetFlags) build(cmd *cobra.Command) (session.ChangeSet, error) {
 			return session.ChangeSet{}, fmt.Errorf("invalid --transfer %q (want transfer or fresh)", cs.TransferMode)
 		}
 		if cs.Harness == "" {
-			return session.ChangeSet{}, fmt.Errorf("--transfer requires --harness or --agent")
+			return session.ChangeSet{}, fmt.Errorf("--transfer requires --agent")
 		}
 	}
 	if cs.Scope != "" {

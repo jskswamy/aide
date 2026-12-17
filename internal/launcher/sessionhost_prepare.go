@@ -83,9 +83,6 @@ func (l *Launcher) buildKeptCLIArgs(agentOverride string, withCaps, withoutCaps 
 	} else if l.CredentialsSet {
 		args = append(args, "--gateway", "")
 	}
-	if l.Auth != "" {
-		args = append(args, "--auth", string(l.Auth))
-	}
 	if l.Yolo {
 		args = append(args, "--auto-approve")
 	}
@@ -214,7 +211,6 @@ func (l *Launcher) prepareGenerationWithOpts(
 		Agent:          agentForGen,
 		Credentials:    l2.Credentials,
 		CredentialsSet: l2.CredentialsSet,
-		Auth:           l2.Auth,
 	})
 	if err != nil {
 		return nil, err
@@ -726,7 +722,6 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 			Agent:          st.Harness,
 			Credentials:    l2.Credentials,
 			CredentialsSet: l2.CredentialsSet,
-			Auth:           l2.Auth,
 		})
 		if selErr != nil || res.Refused != nil {
 			return buildFallbackInspect(st, staged, stagedHash, gen, childPID, hostState, meta, true), nil

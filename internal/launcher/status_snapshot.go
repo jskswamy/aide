@@ -676,7 +676,7 @@ func buildPostureAlerts(snap *status.Snapshot) []status.PostureAlert {
 			Severity: "warning",
 			Code:     "auto_approve",
 			Message:  "AUTO-APPROVE (--yolo) is enabled — agent executes without confirmation",
-			NextStep: "Pass --no-yolo or set yolo: false",
+			NextStep: "Pass --no-auto-approve or set yolo: false",
 		})
 	}
 	for _, f := range snap.ProjectLayers {

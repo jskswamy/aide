@@ -15,18 +15,6 @@ import (
 	"github.com/jskswamy/aide/internal/ui"
 )
 
-// AuthMode is how a launch authenticates the harness.
-type AuthMode string
-
-const (
-	// AuthAPI injects the selected credential bindings. It is the
-	// default.
-	AuthAPI AuthMode = "api"
-	// AuthLogin uses the harness's native login state and injects no
-	// provider credentials; a credential selection is ignored.
-	AuthLogin AuthMode = "login"
-)
-
 // Credential resolution errors. Callers branch with errors.Is.
 var (
 	ErrCredentialNotFound     = errors.New("credential binding not found")
@@ -37,10 +25,7 @@ var (
 // CredentialPlan is what a launch injects: binding and env var names,
 // never values, so it is safe to display.
 type CredentialPlan struct {
-	Auth     AuthMode
 	Bindings []PlannedCredential
-	// Ignored is the selection a login launch did not inject.
-	Ignored []string
 	// Skipped is the saved or default selection that has no route for
 	// the launched harness.
 	Skipped []string
@@ -65,18 +50,9 @@ type PlannedCredential struct {
 // PlanCredentials checks selection (binding names, from whatever
 // source chose them) against the profile ctx and the final harness
 // (Config.HarnessOf the launching agent), without decrypting anything. Bindings resolve only from
-// ctx: a name another profile defines is not found. An empty auth means
-// AuthAPI.
-func PlanCredentials(profile string, ctx config.Context, harnessName string, selection []string, auth AuthMode) (CredentialPlan, error) {
-	switch auth {
-	case "", AuthAPI:
-		auth = AuthAPI
-	case AuthLogin:
-		return CredentialPlan{Auth: AuthLogin, Ignored: fsutil.Dedup(selection)}, nil
-	default:
-		return CredentialPlan{}, fmt.Errorf("unknown auth mode %q (use %s or %s)", auth, AuthAPI, AuthLogin)
-	}
-	plan := CredentialPlan{Auth: auth}
+// ctx: a name another profile defines is not found.
+func PlanCredentials(profile string, ctx config.Context, harnessName string, selection []string) (CredentialPlan, error) {
+	plan := CredentialPlan{}
 	injectedBy := map[string]string{}
 	for _, name := range fsutil.Dedup(selection) {
 		b, ok := ctx.Credentials[name]
@@ -232,7 +208,7 @@ var loadSecretStore StoreLoader
 // profile's key to a repository-chosen host), nor a harness config-dir
 // variable (that picks the login the profile runs under).
 func profileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext) (config.Context, error) {
-	label := profileLabel(cfg, rc.Name)
+	label := profileLabel(rc.Name)
 	for _, layer := range activeProjectOverrides(cfg) {
 		po := layer.Override
 		if po == nil {
@@ -335,7 +311,7 @@ func PlanProfileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext, in 
 	}
 	sel.SelectCredentials(in, ctx.DefaultCredentials)
 	sel.dropGatewayNames(ctx)
-	plan, err := sel.PlanCredentials(rc.Name, ctx, harnessName, in.Auth)
+	plan, err := sel.PlanCredentials(rc.Name, ctx, harnessName)
 	if err != nil {
 		return ctx, plan, err
 	}
@@ -347,11 +323,8 @@ func PlanProfileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext, in 
 	for name, gw := range ctx.Gateways {
 		ctx.Credentials[name] = config.GatewayBinding(name, gw)
 	}
-	if in.Auth != AuthLogin {
-		plan.Bindings = append(plan.Bindings, gatewayBindings(ctx, harnessName, sel.Gateway)...)
-		err = checkKeyStaysWithEndpoint(rc.Name, plan.Bindings)
-	}
-	if err != nil {
+	plan.Bindings = append(plan.Bindings, gatewayBindings(ctx, harnessName, sel.Gateway)...)
+	if err := checkKeyStaysWithEndpoint(rc.Name, plan.Bindings); err != nil {
 		return ctx, plan, err
 	}
 	for _, b := range plan.Bindings {
@@ -366,8 +339,8 @@ func PlanProfileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext, in 
 
 // passiveChoices resolves every gateway-capable harness's choice
 // without asking. A choice that cannot be resolved is shown unset with
-// the reason. The --gateway flag and auth mode only affect the launched
-// harness, so the others resolve from saved choices alone.
+// the reason. The --gateway flag only affects the launched harness, so
+// the others resolve from saved choices alone.
 func passiveChoices(cfg *config.Config, profile string, ctx config.Context, in SelectionInputs) map[string]ResolvedChoice {
 	out := map[string]ResolvedChoice{}
 	for _, d := range harness.All() {
@@ -384,10 +357,10 @@ func passiveChoices(cfg *config.Config, profile string, ctx config.Context, in S
 }
 
 // SetBannerCredentials records plan on data by name only. A launch
-// without bindings in API mode shows nothing.
+// without bindings omits auth_mode.
 func SetBannerCredentials(data *ui.BannerData, plan CredentialPlan) {
-	if plan.Auth == AuthLogin || len(plan.Bindings) > 0 {
-		data.AuthMode = string(plan.Auth)
+	if len(plan.Bindings) > 0 {
+		data.AuthMode = "api"
 	}
 	data.Credentials = nil
 	for _, b := range plan.Bindings {

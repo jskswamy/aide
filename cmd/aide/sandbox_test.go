@@ -217,7 +217,7 @@ func TestSandboxAllow_ContextFlag_GrantsIntoNamedContextProfile(t *testing.T) {
 		t.Fatalf("additionalDirectories = %v, want [/repo/extra] under profile-personal", got)
 	}
 	if _, statErr := os.Stat(filepath.Join(dir, ".claude", "settings.json")); statErr == nil {
-		t.Errorf("--context personal should not write to the default ~/.claude/settings.json")
+		t.Errorf("--profile personal should not write to the default ~/.claude/settings.json")
 	}
 }
 

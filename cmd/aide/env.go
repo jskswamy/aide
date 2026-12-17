@@ -70,7 +70,7 @@ Examples:
   aide env set GITHUB_TOKEN --secret-key github_token --global           # key in bound store
   aide env set GITHUB_TOKEN --secret-store personal --secret-key gh --global
   aide env set GITHUB_TOKEN --pick --global                              # interactive picker
-  aide env set SENTRY_DSN --secret-key sentry --context work --global`,
+  aide env set SENTRY_DSN --secret-key sentry --profile work --global`,
 		Args:         cobra.RangeArgs(1, 2),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -228,8 +228,7 @@ Examples:
 	cmd.Flags().StringVar(&secretKey, "secret-key", "", "Key inside the secret store to reference")
 	cmd.Flags().StringVar(&secretStore, "secret-store", "", "Secret store name (defaults to context's bound store)")
 	cmd.Flags().BoolVar(&pick, "pick", false, "Interactively pick a key from the resolved store")
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile (default: CWD-matched)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile (default: CWD-matched)")
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
 	addMainFlag(cmd, &main)
 	return cmd
@@ -354,8 +353,7 @@ func envListCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile (default: CWD-matched)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile (default: CWD-matched)")
 	return cmd
 }
 
@@ -409,8 +407,7 @@ func envRemoveCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&global, "global", false, "Apply to user-level config instead of project")
 	addMainFlag(cmd, &main)
-	cmd.Flags().StringVar(&contextName, "context", "", "Target profile (requires --global)")
-	addProfileFlag(cmd, &contextName)
+	registerProfileFlag(cmd, &contextName, "Target profile (requires --global)")
 	return cmd
 }
 

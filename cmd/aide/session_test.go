@@ -363,7 +363,7 @@ func TestSessionInspectStageDiscard_WithMockServer(t *testing.T) {
 		{"session", "inspect", "--pid", "0"},
 		{"session", "stage", "--scope", "bogus", "--with", "k8s"},
 		{"session", "stage", "--variant", "badformat", "--with", "k8s"},
-		{"session", "stage", "--agent", "claude", "--harness", "codex"},
+		{"session", "stage", "--harness", "codex"},
 	} {
 		root := buildRootCmd(nil)
 		root.SetArgs(badArgs)
@@ -610,22 +610,22 @@ func TestSessionStage_TransferFlag(t *testing.T) {
 	srv, ctrl, _ := startMockSessionServer(t, stateDir, repoDir, "", sessionctl.Panes{})
 	pidStr := strconv.Itoa(srv.Meta().PID)
 
-	// --transfer without --harness must fail validation.
+	// --transfer without --agent must fail validation.
 	rootBad := buildRootCmd(nil)
 	rootBad.SetOut(&bytes.Buffer{})
 	rootBad.SetErr(&bytes.Buffer{})
 	rootBad.SetArgs([]string{"session", "stage", "--pid", pidStr, "--transfer", "fresh"})
 	if err := rootBad.Execute(); err == nil {
-		t.Fatal("expected error when --transfer is passed without --harness")
+		t.Fatal("expected error when --transfer is passed without --agent")
 	}
 
-	// --harness codex --transfer fresh stages TransferMode: "fresh".
+	// --agent codex --transfer fresh stages TransferMode: "fresh".
 	rootOK := buildRootCmd(nil)
 	rootOK.SetOut(&bytes.Buffer{})
 	rootOK.SetErr(&bytes.Buffer{})
-	rootOK.SetArgs([]string{"session", "stage", "--pid", pidStr, "--harness", "codex", "--transfer", "fresh"})
+	rootOK.SetArgs([]string{"session", "stage", "--pid", pidStr, "--agent", "codex", "--transfer", "fresh"})
 	if err := rootOK.Execute(); err != nil {
-		t.Fatalf("session stage --harness codex --transfer fresh failed: %v", err)
+		t.Fatalf("session stage --agent codex --transfer fresh failed: %v", err)
 	}
 	if len(ctrl.stageCalls) != 1 || ctrl.stageCalls[0].ChangeSet.TransferMode != "fresh" {
 		t.Fatalf("unexpected stage calls: %+v", ctrl.stageCalls)

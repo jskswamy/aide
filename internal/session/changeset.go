@@ -776,8 +776,8 @@ func CheckGuardPathWarning(rawPath string, write bool, activeGuards []string, va
 			herdrDirs = append(herdrDirs, hd)
 			herdrClientDirs = append(herdrClientDirs, filepath.Join(hd, "client"))
 		}
-		if v := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(v) {
-			hd := filepath.Join(filepath.Clean(v), "herdr")
+		if v := fsutil.XDG(os.Getenv("XDG_STATE_HOME"), "", ""); v != "" {
+			hd := filepath.Join(v, "herdr")
 			herdrDirs = append(herdrDirs, hd)
 			herdrClientDirs = append(herdrClientDirs, filepath.Join(hd, "client"))
 		}
@@ -810,8 +810,8 @@ func aideConfigDirs(vars PathVars) []string {
 	if vars.ConfigDir != "" {
 		dirs = append(dirs, vars.ConfigDir)
 	}
-	if v := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(v) {
-		dirs = append(dirs, filepath.Join(filepath.Clean(v), "aide"))
+	if v := fsutil.XDG(os.Getenv("XDG_CONFIG_HOME"), "", ""); v != "" {
+		dirs = append(dirs, filepath.Join(v, "aide"))
 	}
 	return dirs
 }
@@ -831,16 +831,16 @@ func controlPlaneProtectedPaths(vars PathVars) (rwProtected, woDirs, woFiles []s
 		rwProtected = append(rwProtected, filepath.Join(vars.ConfigDir, "secrets"))
 		woDirs = append(woDirs, vars.ConfigDir)
 	}
-	if v := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(v) {
-		rwProtected = append(rwProtected, filepath.Join(filepath.Clean(v), "aide"))
+	if v := fsutil.XDG(os.Getenv("XDG_STATE_HOME"), "", ""); v != "" {
+		rwProtected = append(rwProtected, filepath.Join(v, "aide"))
 	}
-	if v := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(v) {
-		cfg := filepath.Join(filepath.Clean(v), "aide")
+	if v := fsutil.XDG(os.Getenv("XDG_CONFIG_HOME"), "", ""); v != "" {
+		cfg := filepath.Join(v, "aide")
 		rwProtected = append(rwProtected, filepath.Join(cfg, "secrets"))
 		woDirs = append(woDirs, cfg)
 	}
-	if v := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(v) {
-		woDirs = append(woDirs, filepath.Join(filepath.Clean(v), "aide"))
+	if v := fsutil.XDG(os.Getenv("XDG_DATA_HOME"), "", ""); v != "" {
+		woDirs = append(woDirs, filepath.Join(v, "aide"))
 	}
 	if vars.ProjectRoot != "" {
 		woFiles = append(woFiles, filepath.Join(vars.ProjectRoot, ".aide.yaml"))

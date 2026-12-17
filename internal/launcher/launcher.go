@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -60,7 +61,11 @@ func (s *SyscallExecer) Exec(binary string, args []string, env []string) error {
 }
 
 func xdgConfigDir(homeDir string) string {
-	return filepath.Join(fsutil.XDG(os.Getenv("XDG_CONFIG_HOME"), homeDir, ".config"), "aide")
+	cfgBase := fsutil.XDG(os.Getenv("XDG_CONFIG_HOME"), homeDir, ".config")
+	if cfgBase == "" {
+		return ""
+	}
+	return filepath.Join(cfgBase, "aide")
 }
 
 // applyNeverAllowToPolicy resolves neverAllow template paths and adds them to
@@ -70,17 +75,19 @@ func applyNeverAllowToPolicy(policy *sandbox.Policy, neverAllow []string, homeDi
 	if policy == nil || len(neverAllow) == 0 {
 		return
 	}
-	templateVars := map[string]string{
-		"project_root": projectRoot,
-		"runtime_dir":  rtDirPath,
-		"home":         homeDir,
-		"config_dir":   xdgConfigDir(homeDir),
-	}
-	resolvedNever, rerr := sandbox.ResolvePaths(neverAllow, templateVars)
-	if rerr != nil {
-		resolvedNever = neverAllow
+	templateVars := sandbox.PathTemplateVars(homeDir, projectRoot, rtDirPath)
+	resolvedNever := make([]string, 0, len(neverAllow))
+	for _, na := range neverAllow {
+		r, rerr := sandbox.ResolvePaths([]string{na}, templateVars)
+		if rerr != nil {
+			continue
+		}
+		resolvedNever = append(resolvedNever, r...)
 	}
 	for _, na := range resolvedNever {
+		if strings.TrimSpace(na) == "" {
+			continue
+		}
 		expanded := filepath.Clean(fsutil.ExpandHome(na, homeDir))
 		if !slices.Contains(policy.ExtraDenied, expanded) {
 			policy.ExtraDenied = append(policy.ExtraDenied, expanded)
@@ -475,7 +482,10 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	store := l.resolveSessionStore(homeDir)
 	var rr session.ResumeResolution
 	var resumedState *session.State
-	if store != nil && l.ResumeSet && !hasNonSessionFlag(origExtraArgs) {
+	if l.ResumeSet && !hasNonSessionFlag(origExtraArgs) {
+		if store == nil {
+			return errors.New("cannot resume session: state directory is unset or relative (set HOME or XDG_STATE_HOME)")
+		}
 		var rerr error
 		rr, rerr = session.ResolveResume(store, l.Resume, cwd)
 		if rerr != nil {
@@ -1645,7 +1655,11 @@ func (l *Launcher) resolveSessionStore(homeDir string) *session.Store {
 		return l.SessionStore
 	}
 	if (l.Interactive && !l.NoSessionHost) || l.ResumeSet {
-		return session.NewStore(session.DefaultSessionsDir(homeDir))
+		dir := session.DefaultSessionsDir(homeDir)
+		if dir == "" {
+			return nil
+		}
+		return session.NewStore(dir)
 	}
 	return nil
 }

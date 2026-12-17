@@ -61,7 +61,7 @@ func pathExists(path string) bool {
 }
 
 // ResolveSymlink resolves symlinks in a path, returning the original
-// path if resolution fails. Thin wrapper over fsutil.ResolveOrSelf so
+// path if resolution fails. Thin wrapper over seatbelt.ResolveOrSelf so
 // the symlink-resolution contract has one implementation in the repo.
 func ResolveSymlink(path string) string {
 	return seatbelt.ResolveOrSelf(path)

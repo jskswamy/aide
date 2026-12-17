@@ -1,6 +1,7 @@
 package diag
 
 import (
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -37,6 +38,11 @@ func (w *Writer) mkdirAll(p string, m os.FileMode) error {
 // report echoed to fallback (typically os.Stderr) on failure plus the
 // underlying error so the caller can decide how to surface it.
 func (w *Writer) Write(body string, fallback io.Writer) (string, error) {
+	if strings.TrimSpace(w.CacheDir) == "" || !filepath.IsAbs(w.CacheDir) {
+		err := errors.New("diagnose: cache directory is unset or relative (set HOME or XDG_CACHE_HOME)")
+		w.fallback(body, fallback, err)
+		return "", err
+	}
 	idSeed := body
 	if len(body) > 256 {
 		idSeed = body[:256]
@@ -69,6 +75,9 @@ func (w *Writer) path(seed string) string {
 }
 
 func (w *Writer) fallback(body string, fallback io.Writer, err error) {
+	if fallback == nil {
+		return
+	}
 	fmt.Fprintf(fallback, "warning: could not write diagnose report (%v); dumping inline:\n", err)
 	_, _ = io.WriteString(fallback, body)
 	if !strings.HasSuffix(body, "\n") {

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/provision/skillshare"
 	"github.com/jskswamy/aide/internal/secrets"
 )
 
@@ -185,5 +186,36 @@ func TestSkillshareTargets_WriteNeedsSkillshareConfig(t *testing.T) {
 	}
 	if _, statErr := os.Stat(ssPath); statErr == nil {
 		t.Error("created a Skillshare config")
+	}
+}
+
+func TestSkillshareTargets_FailsClosedOnUnresolvedPath(t *testing.T) {
+	cfg, _, _, _ := skillshareFixture(t)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	if err := os.WriteFile(filepath.Join(cwd, "config.yaml"), []byte(skillshareUserConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unsetEnv := func(string) string { return "" }
+	for _, tc := range []struct {
+		name string
+		home string
+		path string
+	}{
+		{"empty home and unset XDG", "", skillshare.ConfigPath("", unsetEnv)},
+		{"relative home and unset XDG", "rel/home", skillshare.ConfigPath("rel/home", unsetEnv)},
+		{"explicit empty path", "/abs/home", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := runSkillshareTargets(&out, cfg, tc.home, tc.path, false)
+			if err == nil || !strings.Contains(err.Error(), "cannot resolve Skillshare config path") {
+				t.Errorf("err = %v, want unresolved Skillshare config path error", err)
+			}
+			if out.Len() != 0 {
+				t.Errorf("expected no output on failure, got %q", out.String())
+			}
+		})
 	}
 }

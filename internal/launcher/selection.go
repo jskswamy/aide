@@ -22,7 +22,7 @@ import (
 // harness_source and credential_source. Profile sources
 // (profile_source) are aidectx's Source* constants.
 const (
-	SourceFlag       = aidectx.SourceFlag // --agent, --credential
+	SourceFlag       = aidectx.SourceFlag // --agent, --gateway
 	SourcePreference = "preference"       // saved with aide project set
 	SourceRepository = "repository"       // trusted .aide.yaml agent:
 	SourceProfile    = "profile"          // the profile's agent: / default_credentials:
@@ -368,7 +368,7 @@ func flagChoice(ctx config.Context, harnessName string, names []string, candidat
 }
 
 // SelectCredentials sets the credential selection by precedence:
-// --credential, then profileDefault. A selection replaces the lower ones;
+// --gateway, then profileDefault. A selection replaces the lower ones;
 // it never unions with them, and there is no ambient fallback.
 func (s *Selection) SelectCredentials(in SelectionInputs, profileDefault []string) {
 	switch {
@@ -397,7 +397,7 @@ func (s *Selection) dropGatewayNames(ctx config.Context) {
 // PlanCredentials plans s's selection for profile ctx and harnessName
 // (see the package-level PlanCredentials). A saved or default selection
 // covers every harness the profile runs, so it skips bindings
-// restricted to other harnesses; --credential stays strict.
+// restricted to other harnesses; --gateway stays strict.
 func (s *Selection) PlanCredentials(profile string, ctx config.Context, harnessName string) (CredentialPlan, error) {
 	requested, skipped := s.Credentials, []string(nil)
 	if s.CredentialSource == SourceProfile {

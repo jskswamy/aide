@@ -43,8 +43,21 @@ type Store struct {
 }
 
 // NewStore creates a Store backed by dir.
+// If dir is empty/whitespace, Store keeps an empty dir and fails closed on I/O.
 func NewStore(dir string) *Store {
+	if strings.TrimSpace(dir) == "" {
+		return &Store{}
+	}
 	return &Store{dir: filepath.Clean(dir)}
+}
+
+var errEmptyStoreDir = errors.New("session store: directory is empty (set HOME or XDG_STATE_HOME)")
+
+func (s *Store) requireDir() error {
+	if s == nil || strings.TrimSpace(s.dir) == "" {
+		return errEmptyStoreDir
+	}
+	return nil
 }
 
 // DefaultStore creates a Store under the current user's DefaultSessionsDir.
@@ -64,6 +77,9 @@ func (s *Store) Dir() string {
 
 // Path returns the validated JSON file path for session id.
 func (s *Store) Path(id string) (string, error) {
+	if err := s.requireDir(); err != nil {
+		return "", err
+	}
 	if err := ValidateSessionID(id); err != nil {
 		return "", err
 	}
@@ -76,6 +92,9 @@ func (s *Store) Path(id string) (string, error) {
 
 // Save validates st and writes it atomically with 0600 permissions inside a 0700 dir.
 func (s *Store) Save(st State) error {
+	if err := s.requireDir(); err != nil {
+		return err
+	}
 	if err := st.Validate(); err != nil {
 		return err
 	}
@@ -142,6 +161,9 @@ func (s *Store) Delete(id string) error {
 
 // List returns all valid session states sorted newest-first.
 func (s *Store) List() ([]State, error) {
+	if err := s.requireDir(); err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -180,6 +202,9 @@ func (s *Store) List() ([]State, error) {
 // and enforces at most MaxSessionsPerProject (20) files per project_root,
 // skipping any session IDs listed in keepIDs.
 func (s *Store) Prune(now time.Time, keepIDs ...string) (int, error) {
+	if err := s.requireDir(); err != nil {
+		return 0, err
+	}
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

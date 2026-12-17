@@ -781,3 +781,49 @@ func TestModalTab3_ForwardsUsageNavEnterAndConditionalD(t *testing.T) {
 		t.Fatalf("expected diagnose path in Diagnostics sub-mode:\n%s", diagView)
 	}
 }
+
+func TestDefaultDiagnoseWriterFailsClosedOnEmptyOrRelativeCacheDir(t *testing.T) {
+	for _, cacheDir := range []string{"", "   ", "rel/diagnose", "."} {
+		t.Run("cacheDir="+cacheDir, func(t *testing.T) {
+			cwd := t.TempDir()
+			if err := os.Chmod(cwd, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(cwd)
+
+			buildCalled := false
+			writer := modal.DefaultDiagnoseWriter(cacheDir, func(_ context.Context) (string, error) {
+				buildCalled = true
+				return "# Aide Diagnose\nbody\n", nil
+			})
+			res, err := writer(context.Background())
+			if err != nil {
+				t.Fatalf("unexpected outer error: %v", err)
+			}
+			if buildCalled {
+				t.Errorf("buildReport should not be called when cacheDir=%q", cacheDir)
+			}
+			if res.Err == nil {
+				t.Fatalf("expected DiagnoseResult.Err for cacheDir=%q, got nil (path=%q)", cacheDir, res.Path)
+			}
+			if res.Path != "" {
+				t.Errorf("expected empty DiagnoseResult.Path, got %q", res.Path)
+			}
+
+			info, statErr := os.Stat(cwd)
+			if statErr != nil {
+				t.Fatal(statErr)
+			}
+			if perm := info.Mode().Perm(); perm != 0o755 {
+				t.Errorf("CWD permissions mutated: got %#o, want 0755", perm)
+			}
+			entries, readErr := os.ReadDir(cwd)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if len(entries) != 0 {
+				t.Errorf("expected nothing written in CWD, found %d entries", len(entries))
+			}
+		})
+	}
+}

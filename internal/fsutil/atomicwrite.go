@@ -5,9 +5,11 @@
 package fsutil
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // AtomicWrite writes data to path atomically at mode 0o600.
@@ -53,6 +55,9 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 }
 
 func atomicWriteRaw(path string, data []byte, mode os.FileMode) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("fsutil: atomic write path is empty")
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("fsutil: creating parent directory: %w", err)

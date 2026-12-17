@@ -111,8 +111,8 @@ func sampleSnapshot() *status.Snapshot {
 			{
 				Severity: "warning",
 				Code:     "auto_approve",
-				Message:  "auto-approve (--yolo) is enabled",
-				NextStep: "Pass --no-yolo or set yolo: false",
+				Message:  "auto-approve (--auto-approve) is enabled",
+				NextStep: "Pass --no-auto-approve or set yolo: false",
 			},
 			{
 				Severity: "warning",
@@ -167,7 +167,7 @@ func TestStatusView_RenderCompactAndStaticParity(t *testing.T) {
 		"Sandbox",
 		"Tools",
 		"auto-approve",
-		"→ Pass --no-yolo or set yolo: false",
+		"→ Pass --no-auto-approve or set yolo: false",
 		"→ Run: aide sync",
 	} {
 		if !strings.Contains(compactOut, want) {
@@ -196,7 +196,8 @@ func TestStatusView_RenderCompactAndStaticParity(t *testing.T) {
 		"CORP_SECRET",
 		"sess-1234",
 		"blocked write to /etc/hosts",
-		"Pass --no-yolo or set yolo: false",
+		"ON (--auto-approve)",
+		"Pass --no-auto-approve or set yolo: false",
 	} {
 		if !strings.Contains(staticOut, want) {
 			t.Errorf("RenderStatic missing %q:\n%s", want, staticOut)

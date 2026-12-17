@@ -236,3 +236,53 @@ func TestStoreListAndPrune(t *testing.T) {
 		t.Errorf("List[0] = %s, want newest", list[0].AideSessionID)
 	}
 }
+
+func TestNewStore_EmptyDirFailsClosed(t *testing.T) {
+	for _, dir := range []string{"", "   "} {
+		cwd := t.TempDir()
+		if err := os.Chmod(cwd, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(cwd)
+
+		store := NewStore(dir)
+		if store.Dir() != "" {
+			t.Fatalf("NewStore(%q).Dir() = %q, want \"\"", dir, store.Dir())
+		}
+
+		st := validTestState(t)
+		if p, err := store.Path(st.AideSessionID); err == nil {
+			t.Errorf("Path() with empty store dir succeeded (%q), want error", p)
+		}
+		if err := store.Save(st); err == nil {
+			t.Error("Save() with empty store dir succeeded, want error")
+		}
+		if _, err := store.Load(st.AideSessionID); err == nil {
+			t.Error("Load() with empty store dir succeeded, want error")
+		}
+		if err := store.Delete(st.AideSessionID); err == nil {
+			t.Error("Delete() with empty store dir succeeded, want error")
+		}
+		if _, err := store.List(); err == nil {
+			t.Error("List() with empty store dir succeeded, want error")
+		}
+		if _, err := store.Prune(time.Now().UTC()); err == nil {
+			t.Error("Prune() with empty store dir succeeded, want error")
+		}
+
+		info, err := os.Stat(cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o755 {
+			t.Errorf("CWD permissions mutated: got %#o, want 0755", perm)
+		}
+		entries, err := os.ReadDir(cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("expected no files written to CWD, got %d entries", len(entries))
+		}
+	}
+}

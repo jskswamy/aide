@@ -117,7 +117,9 @@ func resolveMultiplexerGrants(mux string, cfg *config.Config, home string, geten
 	switch mux {
 	case "rex":
 		addDir(filepath.Join(home, "Library", "Application Support", "rex"))
-		addDir(filepath.Join(fsutil.XDG(getenv("XDG_STATE_HOME"), home, ".local/state"), "rex"))
+		if base := fsutil.XDG(getenv("XDG_STATE_HOME"), home, ".local/state"); base != "" {
+			addDir(filepath.Join(base, "rex"))
+		}
 		addDir(filepath.Join(home, ".local", "state", "rex"))
 		addRuntimeGlobs("rex")
 		if rexSrv := getenv("REX_SERVER"); rexSrv != "" {
@@ -134,7 +136,9 @@ func resolveMultiplexerGrants(mux string, cfg *config.Config, home string, geten
 		}
 
 	case "herdr":
-		addDir(filepath.Join(fsutil.XDG(getenv("XDG_STATE_HOME"), home, ".local/state"), "herdr"))
+		if base := fsutil.XDG(getenv("XDG_STATE_HOME"), home, ".local/state"); base != "" {
+			addDir(filepath.Join(base, "herdr"))
+		}
 		addDir(filepath.Join(home, ".local", "state", "herdr"))
 		addRuntimeGlobs("herdr")
 		if herdrSock := getenv("HERDR_SOCKET_PATH"); herdrSock != "" {
@@ -165,7 +169,9 @@ func resolveMultiplexerGrants(mux string, cfg *config.Config, home string, geten
 		}
 
 	case "wezterm":
-		addDir(filepath.Join(fsutil.XDG(getenv("XDG_DATA_HOME"), home, ".local/share"), "wezterm"))
+		if base := fsutil.XDG(getenv("XDG_DATA_HOME"), home, ".local/share"); base != "" {
+			addDir(filepath.Join(base, "wezterm"))
+		}
 		addDir(filepath.Join(home, ".local", "share", "wezterm"))
 		addRuntimeGlobs("wezterm")
 		if wezSock := getenv("WEZTERM_UNIX_SOCKET"); wezSock != "" {

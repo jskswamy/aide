@@ -258,16 +258,28 @@ func TestLoadSave_EmptyPathFailsClosed(t *testing.T) {
 	if got := DefaultPath(""); got != "" {
 		t.Fatalf("DefaultPath(\"\") with empty HOME/XDG = %q, want \"\"", got)
 	}
-	if _, err := Load(""); err == nil {
-		t.Fatal("Load(\"\") succeeded, want explicit error")
-	}
-	if err := Save("", &File{}); err == nil {
-		t.Fatal("Save(\"\") succeeded, want explicit error")
-	}
-	if err := Update("", func(_ *File) error { return nil }); err == nil {
-		t.Fatal("Update(\"\") succeeded, want explicit error")
+	for _, p := range []string{"", "   "} {
+		if _, err := Load(p); err == nil {
+			t.Fatalf("Load(%q) succeeded, want explicit error", p)
+		}
+		if err := Save(p, &File{}); err == nil {
+			t.Fatalf("Save(%q) succeeded, want explicit error", p)
+		}
+		if err := Update(p, func(_ *File) error { return nil }); err == nil {
+			t.Fatalf("Update(%q) succeeded, want explicit error", p)
+		}
+		if _, err := Reset(p); err == nil {
+			t.Fatalf("Reset(%q) succeeded, want explicit error", p)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(cwd, ".local")); !os.IsNotExist(err) {
 		t.Fatalf("expected no .local directory created in CWD, stat err = %v", err)
+	}
+	entries, err := os.ReadDir(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected no files created in CWD, got %d entries", len(entries))
 	}
 }

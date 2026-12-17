@@ -53,16 +53,10 @@ func CacheRoot(homeDir string) string {
 }
 
 func resolveBaseDir(xdgEnv, homeDir string, rel ...string) string {
-	if xdg := os.Getenv(xdgEnv); filepath.IsAbs(xdg) {
-		return xdg
-	}
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
-	if !filepath.IsAbs(homeDir) {
-		return ""
-	}
-	return filepath.Join(append([]string{homeDir}, rel...)...)
+	return XDG(os.Getenv(xdgEnv), homeDir, filepath.Join(rel...))
 }
 
 // DiagnoseDir returns aide's diagnostic report directory

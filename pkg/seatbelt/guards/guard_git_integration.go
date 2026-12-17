@@ -32,15 +32,22 @@ func (g *gitIntegrationGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 
 	var result seatbelt.GuardResult
 
-	if val, ok := ctx.EnvLookup("GIT_CONFIG_GLOBAL"); ok && val != "" {
+	if gcResult.GlobalOverride != "" {
+		val, _ := ctx.EnvLookup("GIT_CONFIG_GLOBAL")
 		result.Overrides = append(result.Overrides, seatbelt.Override{
-			EnvVar: "GIT_CONFIG_GLOBAL", Value: val, DefaultPath: home + "/.gitconfig",
+			EnvVar: "GIT_CONFIG_GLOBAL", Value: strings.TrimSpace(val), DefaultPath: home + "/.gitconfig",
 		})
 	}
-	if val, ok := ctx.EnvLookup("GIT_CONFIG_SYSTEM"); ok && val != "" {
+	if gcResult.SystemOverride != "" {
+		val, _ := ctx.EnvLookup("GIT_CONFIG_SYSTEM")
 		result.Overrides = append(result.Overrides, seatbelt.Override{
-			EnvVar: "GIT_CONFIG_SYSTEM", Value: val, DefaultPath: "/etc/gitconfig",
+			EnvVar: "GIT_CONFIG_SYSTEM", Value: strings.TrimSpace(val), DefaultPath: "/etc/gitconfig",
 		})
+	}
+	for _, w := range gcResult.Warnings {
+		if strings.HasPrefix(w, "ignoring invalid ") {
+			result.Skipped = append(result.Skipped, "git-integration: "+w)
+		}
 	}
 
 	// Git Credential Manager's config, read-only, so HTTPS remotes that
@@ -165,6 +172,12 @@ func addSSHSigningRules(result *seatbelt.GuardResult, home, signingKey string) {
 			"git-integration: user.signingkey %q is not an absolute path — skipped", signingKey))
 		return
 	}
+	resolved = filepath.Clean(resolved)
+	if isBrokenSymlink(resolved) {
+		result.Skipped = append(result.Skipped, fmt.Sprintf(
+			"git-integration: user.signingkey %q is a broken symlink — skipped", signingKey))
+		return
+	}
 	resolved = ResolveSymlink(resolved)
 
 	// Defense in depth: refuse to grant on paths outside $HOME. The parser
@@ -178,6 +191,22 @@ func addSSHSigningRules(result *seatbelt.GuardResult, home, signingKey string) {
 	}
 
 	priv, pub := splitSigningKeyPaths(resolved)
+	for _, p := range []*string{&priv, &pub} {
+		if isBrokenSymlink(*p) {
+			result.Skipped = append(result.Skipped, fmt.Sprintf(
+				"git-integration: user.signingkey %q (derived path %q) is a broken symlink — skipped",
+				signingKey, *p))
+			return
+		}
+		r := ResolveSymlink(*p)
+		if !pathUnderHome(r, home) {
+			result.Skipped = append(result.Skipped, fmt.Sprintf(
+				"git-integration: user.signingkey %q (derived path %q) resolves outside HOME (%q) — refusing to auto-grant",
+				signingKey, *p, r))
+			return
+		}
+		*p = r
+	}
 	privQ, privOK := seatbelt.QuoteSBPL(priv)
 	pubQ, pubOK := seatbelt.QuoteSBPL(pub)
 	if !privOK || !pubOK {

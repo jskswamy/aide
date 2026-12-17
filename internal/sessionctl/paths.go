@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/jskswamy/aide/internal/fsutil"
@@ -69,6 +70,13 @@ func ValidateSocketPath(sockPath string) error {
 	limit := maxUnixSocketPathLen()
 	if len(sockPath) > limit {
 		return fmt.Errorf("sessionctl: socket path length %d exceeds OS sun_path limit %d (%q)", len(sockPath), limit, sockPath)
+	}
+	return nil
+}
+
+func validateStateDir(stateDir string) error {
+	if strings.TrimSpace(stateDir) == "" || !filepath.IsAbs(stateDir) {
+		return fmt.Errorf("sessionctl: state directory %q is unset or relative (set HOME or XDG_STATE_HOME)", stateDir)
 	}
 	return nil
 }

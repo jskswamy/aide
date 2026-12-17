@@ -680,3 +680,37 @@ func TestChangeSetValidateAndApply_RejectsControlChars(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckControlPlanePath_TrimsWhitespaceXDGEnv(t *testing.T) {
+	home := t.TempDir()
+	projRoot := t.TempDir()
+	xdgState := t.TempDir()
+	xdgConfig := t.TempDir()
+	xdgData := t.TempDir()
+
+	t.Setenv("XDG_STATE_HOME", " "+xdgState+" ")
+	t.Setenv("XDG_CONFIG_HOME", "\t"+xdgConfig+"\t")
+	t.Setenv("XDG_DATA_HOME", "  "+xdgData+"  ")
+
+	vars := PathVars{Home: home, ProjectRoot: projRoot}
+
+	for _, rw := range []string{
+		filepath.Join(xdgState, "aide", "ui-bridge.key"),
+		filepath.Join(xdgConfig, "aide", "secrets", "prod"),
+	} {
+		if err := CheckControlPlanePath(rw, false, vars); err == nil || !strings.Contains(err.Error(), "aide-control") {
+			t.Errorf("CheckControlPlanePath(%q, write=false) = %v, want aide-control error", rw, err)
+		}
+	}
+	for _, wo := range []string{
+		filepath.Join(xdgConfig, "aide", "config.yaml"),
+		filepath.Join(xdgData, "aide", "trust.json"),
+	} {
+		if err := CheckControlPlanePath(wo, true, vars); err == nil || !strings.Contains(err.Error(), "aide-control") {
+			t.Errorf("CheckControlPlanePath(%q, write=true) = %v, want aide-control error", wo, err)
+		}
+	}
+	if got := CheckGuardPathWarning(filepath.Join(xdgState, "herdr"), true, []string{"multiplexer"}, vars); !strings.Contains(got, "multiplexer") {
+		t.Errorf("CheckGuardPathWarning(herdr) = %q, want multiplexer warning", got)
+	}
+}

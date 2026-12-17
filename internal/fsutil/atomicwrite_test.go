@@ -341,3 +341,33 @@ func TestAtomicWriteNoFollowRejectsSymlink(t *testing.T) {
 		t.Errorf("perm = %o, want 0600", perm)
 	}
 }
+
+func TestAtomicWriteRejectsEmptyPathWithoutTouchingCWD(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	for _, tc := range []struct {
+		name string
+		fn   func(string, []byte) error
+		path string
+	}{
+		{"AtomicWrite empty", fsutil.AtomicWrite, ""},
+		{"AtomicWrite whitespace", fsutil.AtomicWrite, "   "},
+		{"AtomicWriteExecutable empty", fsutil.AtomicWriteExecutable, ""},
+		{"AtomicWriteNoFollow empty", fsutil.AtomicWriteNoFollow, ""},
+		{"AtomicWriteNoFollow whitespace", fsutil.AtomicWriteNoFollow, " \t\n "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.fn(tc.path, []byte("x")); err == nil {
+				t.Fatalf("%s: expected error for empty path", tc.name)
+			}
+			entries, err := os.ReadDir(cwd)
+			if err != nil {
+				t.Fatalf("ReadDir(cwd): %v", err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("%s created unexpected files in CWD: %v", tc.name, entries)
+			}
+		})
+	}
+}

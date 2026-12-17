@@ -106,14 +106,25 @@ func resolveOptions(opts Options) (resolvedOpts, error) {
 			return resolvedOpts{}, fmt.Errorf("mux: resolving home directory: %w", err)
 		}
 	}
+	if strings.TrimSpace(home) == "" || !filepath.IsAbs(home) || strings.ContainsAny(home, "\x00\r\n") {
+		return resolvedOpts{}, fmt.Errorf("mux: home directory is unset or relative (set HOME)")
+	}
 	cfgHome := opts.ConfigHome
 	if cfgHome == "" {
 		cfgHome = fsutil.XDG(getenv("XDG_CONFIG_HOME"), home, ".config")
 	}
+	if cfgHome == "" || !filepath.IsAbs(cfgHome) {
+		return resolvedOpts{}, fmt.Errorf("mux: config directory is unset or relative (set HOME or XDG_CONFIG_HOME)")
+	}
 	stateDir := opts.StateDir
 	if stateDir == "" {
 		stateHome := fsutil.XDG(getenv("XDG_STATE_HOME"), home, ".local/state")
+		if stateHome == "" || !filepath.IsAbs(stateHome) {
+			return resolvedOpts{}, fmt.Errorf("mux: state directory is unset or relative (set HOME or XDG_STATE_HOME)")
+		}
 		stateDir = filepath.Join(stateHome, "aide")
+	} else if !filepath.IsAbs(stateDir) {
+		return resolvedOpts{}, fmt.Errorf("mux: state directory is unset or relative (set HOME or XDG_STATE_HOME)")
 	}
 	return resolvedOpts{
 		configHome: cfgHome,

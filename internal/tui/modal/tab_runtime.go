@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -253,9 +252,13 @@ func nonEmptyTrustLines(s string) []string {
 }
 
 func defaultListSecretKeys(store string) ([]string, error) {
-	home, _ := os.UserHomeDir()
-	cfgDir := fsutil.XDG(os.Getenv("XDG_CONFIG_HOME"), home, ".config")
-	path := filepath.Join(cfgDir, "aide", "secrets", store+".enc.yaml")
+	if strings.TrimSpace(store) == "" {
+		return nil, fmt.Errorf("secret store name is empty")
+	}
+	path := config.ResolveSecretPath(store)
+	if path == "" {
+		return nil, fmt.Errorf("cannot resolve secret store %q (set HOME or XDG_CONFIG_HOME)", store)
+	}
 	names, ok := secrets.KeyNames(path)
 	if !ok {
 		return nil, fmt.Errorf("secret store %q unreadable", store)

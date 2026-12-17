@@ -169,3 +169,19 @@ func TestStateDirAndPathFailClosedWithoutAbsoluteHome(t *testing.T) {
 		t.Fatalf("StatePath(\"\", \"managed.json\") with abs XDG_STATE_HOME = %q, want %q", got, want)
 	}
 }
+
+func TestStateDirAndCacheRootTrimWhitespaceXDG(t *testing.T) {
+	home := t.TempDir()
+	xdgState := filepath.Join(t.TempDir(), "state")
+	xdgCache := filepath.Join(t.TempDir(), "cache")
+
+	t.Setenv("XDG_STATE_HOME", "  "+xdgState+"/  ")
+	t.Setenv("XDG_CACHE_HOME", "  "+xdgCache+"/  ")
+
+	if got, want := StateDir(home), filepath.Join(xdgState, "aide"); got != want {
+		t.Fatalf("StateDir() = %q, want %q", got, want)
+	}
+	if got := CacheRoot(home); got != xdgCache {
+		t.Fatalf("CacheRoot() = %q, want %q", got, xdgCache)
+	}
+}

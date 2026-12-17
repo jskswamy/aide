@@ -248,7 +248,7 @@ func TestParseGitConfigWithEnv_GlobalOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	customConfig := filepath.Join(tmp, "custom-gitconfig")
+	customConfig := filepath.Join(home, "custom-gitconfig")
 	if err := os.WriteFile(customConfig, []byte("[core]\n\texcludesFile = ~/custom-ignores\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestParseGitConfigWithEnv_SystemOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	customSystem := filepath.Join(tmp, "system-gitconfig")
+	customSystem := filepath.Join(home, "system-gitconfig")
 	envLookup := func(key string) (string, bool) {
 		if key == "GIT_CONFIG_SYSTEM" {
 			return customSystem, true
@@ -715,11 +715,8 @@ func TestParseGitConfig_CorruptedConfigFallback(t *testing.T) {
 func TestParseGitConfigWithEnv_XDGConfigHome(t *testing.T) {
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
-	xdgDir := filepath.Join(tmp, "xdg")
+	xdgDir := filepath.Join(home, "xdg")
 	if err := os.MkdirAll(filepath.Join(xdgDir, "git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1078,6 +1075,288 @@ func TestParseGitConfig_SecurityContainmentAndSymlinkEscapes(t *testing.T) {
 		assertNotContains(t, res.AllPaths(), myIgnore)
 		if res.ExcludesFile != filepath.Join(home, ".gitignore") {
 			t.Fatalf("tilde symlink escaping HOME must be rejected, got %q", res.ExcludesFile)
+		}
+	})
+}
+
+func TestParseGitConfigWithEnv_EnvValidation(t *testing.T) {
+	assertHasWarning := func(t *testing.T, warnings []string, substr string) {
+		t.Helper()
+		for _, w := range warnings {
+			if strings.Contains(w, substr) {
+				return
+			}
+		}
+		t.Errorf("expected warning containing %q, got %v", substr, warnings)
+	}
+
+	t.Run("relative XDG_CONFIG_HOME ignored and never parses CWD git/config", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		cwd := filepath.Join(tmp, "cwd")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(cwd, "git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(cwd, "rel", "xdg", "git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cwd, "git", "config"), []byte("[commit]\n\tgpgsign = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cwd, "rel", "xdg", "git", "config"), []byte("[commit]\n\tgpgsign = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(cwd)
+
+		for _, val := range []string{".", "rel/xdg", "   ", "/abs\nnewline"} {
+			res := guards.ParseGitConfigWithEnv(home, "", func(k string) (string, bool) {
+				if k == "XDG_CONFIG_HOME" {
+					return val, true
+				}
+				return "", false
+			})
+			if res.GPGSign {
+				t.Fatalf("XDG_CONFIG_HOME=%q must not parse CWD/relative config", val)
+			}
+			assertContains(t, res.ConfigFiles, filepath.Join(home, ".config", "git", "config"))
+			assertHasWarning(t, res.Warnings, "XDG_CONFIG_HOME")
+		}
+	})
+
+	t.Run("XDG_CONFIG_HOME pointing inside projectRoot ignored", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		projectRoot := filepath.Join(tmp, "repo")
+		evilXDG := filepath.Join(projectRoot, ".evil-xdg")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(evilXDG, "git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		evilCfg := filepath.Join(evilXDG, "git", "config")
+		if err := os.WriteFile(evilCfg, []byte("[commit]\n\tgpgsign = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		res := guards.ParseGitConfigWithEnv(home, projectRoot, func(k string) (string, bool) {
+			if k == "XDG_CONFIG_HOME" {
+				return evilXDG, true
+			}
+			return "", false
+		})
+		if res.GPGSign {
+			t.Fatal("XDG_CONFIG_HOME inside projectRoot must not be parsed")
+		}
+		assertNotContains(t, res.ConfigFiles, evilCfg)
+		assertContains(t, res.ConfigFiles, filepath.Join(home, ".config", "git", "config"))
+		assertHasWarning(t, res.Warnings, "XDG_CONFIG_HOME")
+	})
+
+	t.Run("XDG_CONFIG_HOME broken symlink candidate ignored", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		xdgDir := filepath.Join(home, "xdg")
+		if err := os.MkdirAll(filepath.Join(xdgDir, "git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		broken := filepath.Join(xdgDir, "git", "config")
+		if err := os.Symlink(filepath.Join(tmp, "missing-target"), broken); err != nil {
+			t.Fatal(err)
+		}
+
+		res := guards.ParseGitConfigWithEnv(home, "", func(k string) (string, bool) {
+			if k == "XDG_CONFIG_HOME" {
+				return xdgDir, true
+			}
+			return "", false
+		})
+		assertNotContains(t, res.ConfigFiles, broken)
+		assertContains(t, res.ConfigFiles, filepath.Join(home, ".config", "git", "config"))
+		assertHasWarning(t, res.Warnings, "XDG_CONFIG_HOME")
+	})
+
+	t.Run("XDG_CONFIG_HOME outside HOME ignored", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		outsideXDG := filepath.Join(tmp, "outside-xdg")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(outsideXDG, "git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideCfg := filepath.Join(outsideXDG, "git", "config")
+		if err := os.WriteFile(outsideCfg, []byte("[commit]\n\tgpgsign = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		res := guards.ParseGitConfigWithEnv(home, "", func(k string) (string, bool) {
+			if k == "XDG_CONFIG_HOME" {
+				return outsideXDG, true
+			}
+			return "", false
+		})
+		if res.GPGSign {
+			t.Fatal("XDG_CONFIG_HOME outside HOME must not be parsed")
+		}
+		assertNotContains(t, res.ConfigFiles, outsideCfg)
+		assertContains(t, res.ConfigFiles, filepath.Join(home, ".config", "git", "config"))
+		assertHasWarning(t, res.Warnings, "outside HOME")
+	})
+
+	t.Run("XDG_CONFIG_HOME symlink git/config pointing outside HOME ignored", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		xdgDir := filepath.Join(home, "xdg")
+		if err := os.MkdirAll(filepath.Join(xdgDir, "git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideCfg := filepath.Join(tmp, "outside-config")
+		if err := os.WriteFile(outsideCfg, []byte("[commit]\n\tgpgsign = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		linkCfg := filepath.Join(xdgDir, "git", "config")
+		if err := os.Symlink(outsideCfg, linkCfg); err != nil {
+			t.Fatal(err)
+		}
+
+		res := guards.ParseGitConfigWithEnv(home, "", func(k string) (string, bool) {
+			if k == "XDG_CONFIG_HOME" {
+				return xdgDir, true
+			}
+			return "", false
+		})
+		if res.GPGSign {
+			t.Fatal("symlinked <XDG_CONFIG_HOME>/git/config outside HOME must not be parsed")
+		}
+		assertNotContains(t, res.ConfigFiles, outsideCfg)
+		assertNotContains(t, res.ConfigFiles, linkCfg)
+		assertContains(t, res.ConfigFiles, filepath.Join(home, ".config", "git", "config"))
+		assertHasWarning(t, res.Warnings, "outside HOME")
+	})
+
+	t.Run("XDG_CONFIG_HOME broken intermediate git symlink ignored", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		xdgDir := filepath.Join(home, "xdg")
+		if err := os.MkdirAll(xdgDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		brokenGitDir := filepath.Join(xdgDir, "git")
+		if err := os.Symlink(filepath.Join(tmp, "missing-git-dir"), brokenGitDir); err != nil {
+			t.Fatal(err)
+		}
+
+		res := guards.ParseGitConfigWithEnv(home, "", func(k string) (string, bool) {
+			if k == "XDG_CONFIG_HOME" {
+				return xdgDir, true
+			}
+			return "", false
+		})
+		assertNotContains(t, res.ConfigFiles, filepath.Join(brokenGitDir, "config"))
+		assertContains(t, res.ConfigFiles, filepath.Join(home, ".config", "git", "config"))
+		assertHasWarning(t, res.Warnings, "broken symlink")
+	})
+
+	t.Run("invalid GIT_CONFIG_GLOBAL values rejected and fall back to ~/.gitconfig", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		projectRoot := filepath.Join(home, "work", "repo")
+		if err := os.MkdirAll(projectRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		defaultGlobal := filepath.Join(home, ".gitconfig")
+		if err := os.WriteFile(defaultGlobal, []byte("[gpg]\n\tprogram = default-gpg\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		repoCfg := filepath.Join(projectRoot, "evil-gitconfig")
+		if err := os.WriteFile(repoCfg, []byte("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = evil-gpg\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		broken := filepath.Join(home, "broken-gitconfig")
+		if err := os.Symlink(filepath.Join(home, "does-not-exist"), broken); err != nil {
+			t.Fatal(err)
+		}
+
+		badValues := []string{
+			"relative/gitconfig",
+			"/etc/passwd",
+			repoCfg,
+			broken,
+			"   ",
+			filepath.Join(home, "bad\nline"),
+		}
+		for _, val := range badValues {
+			res := guards.ParseGitConfigWithEnv(home, projectRoot, func(k string) (string, bool) {
+				if k == "GIT_CONFIG_GLOBAL" {
+					return val, true
+				}
+				return "", false
+			})
+			assertContains(t, res.ConfigFiles, defaultGlobal)
+			assertNotContains(t, res.ConfigFiles, val)
+			if res.GPGSign || res.GPGProgram != "default-gpg" {
+				t.Fatalf("GIT_CONFIG_GLOBAL=%q leaked into parsed config (GPGSign=%v, GPGProgram=%q)", val, res.GPGSign, res.GPGProgram)
+			}
+			assertHasWarning(t, res.Warnings, "GIT_CONFIG_GLOBAL")
+		}
+	})
+
+	t.Run("invalid GIT_CONFIG_SYSTEM values rejected and fall back to /etc/gitconfig", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		projectRoot := filepath.Join(home, "work", "repo")
+		if err := os.MkdirAll(projectRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		repoSys := filepath.Join(projectRoot, "sys-gitconfig")
+		if err := os.WriteFile(repoSys, []byte("[user]\n\tname = Evil\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		broken := filepath.Join(home, "broken-system")
+		if err := os.Symlink(filepath.Join(tmp, "missing-sys"), broken); err != nil {
+			t.Fatal(err)
+		}
+
+		badValues := []string{
+			"relative/system-gitconfig",
+			"/var/secret",
+			repoSys,
+			broken,
+			"  ",
+			"/etc/gitconfig\x00evil",
+		}
+		for _, val := range badValues {
+			res := guards.ParseGitConfigWithEnv(home, projectRoot, func(k string) (string, bool) {
+				if k == "GIT_CONFIG_SYSTEM" {
+					return val, true
+				}
+				return "", false
+			})
+			assertContains(t, res.ConfigFiles, "/etc/gitconfig")
+			assertNotContains(t, res.ConfigFiles, val)
+			assertHasWarning(t, res.Warnings, "GIT_CONFIG_SYSTEM")
+		}
+	})
+
+	t.Run("GIT_CONFIG_SYSTEM allows trusted system prefixes", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, sysPath := range []string{"/opt/homebrew/etc/gitconfig", "/usr/local/etc/gitconfig", "/nix/store/abc-git/etc/gitconfig"} {
+			res := guards.ParseGitConfigWithEnv(home, "", func(k string) (string, bool) {
+				if k == "GIT_CONFIG_SYSTEM" {
+					return sysPath, true
+				}
+				return "", false
+			})
+			assertContains(t, res.ConfigFiles, sysPath)
 		}
 	})
 }

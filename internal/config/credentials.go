@@ -174,7 +174,7 @@ func (b CredentialBinding) EndpointURL(name, harnessName string) string {
 }
 
 // DefaultAllowsHarness reports whether binding name applies to agent by
-// default (rather than by an explicit --credential). For a built-in
+// default (rather than by an explicit --gateway). For a built-in
 // provider credential with neither For nor Harnesses set, it restricts
 // the default to the built-in harness set, so e.g. "gemini" does not
 // claim "claude".
@@ -346,7 +346,7 @@ func CheckNoProviderSettings(ctx Context) error {
 
 // checkRouteClashes fails when two default credentials serving the
 // same harness set the same variable, so switching harness never needs
-// a --credential to resolve a clash.
+// a --gateway to resolve a clash.
 func checkRouteClashes(ctx Context) error {
 	for _, d := range harness.All() {
 		if !d.Launchable() {

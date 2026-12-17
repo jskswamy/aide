@@ -237,3 +237,52 @@ func TestReadableDirs_RefusesFixedDirLinkedIntoProtectedDir(t *testing.T) {
 		}
 	}
 }
+
+func TestSkillshare_FailClosedWithoutAbsoluteHomeOrXDG(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	cwdSource := filepath.Join(cwd, "my-skills")
+	mkdir(t, cwdSource)
+	for _, sub := range []string{"skills", "agents", "plugins"} {
+		mkdir(t, filepath.Join(cwd, "skillshare", sub))
+	}
+	writeFile(t, filepath.Join(cwd, "skillshare", "config.yaml"), "sources:\n  skills: "+cwdSource+"\n")
+
+	cases := []struct {
+		name string
+		home string
+		env  map[string]string
+	}{
+		{name: "empty home, unset XDG", home: "", env: nil},
+		{name: "empty home, relative XDG", home: "", env: map[string]string{"XDG_CONFIG_HOME": "rel/cfg", "XDG_STATE_HOME": "rel/state"}},
+		{name: "relative home, unset XDG", home: "rel/home", env: nil},
+		{name: "relative home, relative XDG", home: "rel/home", env: map[string]string{"XDG_CONFIG_HOME": "rel/cfg", "XDG_STATE_HOME": "rel/state"}},
+		{name: "relative SKILLSHARE_CONFIG", home: "/abs/home", env: map[string]string{"SKILLSHARE_CONFIG": "skillshare/config.yaml"}},
+		{name: "tilde SKILLSHARE_CONFIG with relative home", home: "rel/home", env: map[string]string{"SKILLSHARE_CONFIG": "~/config.yaml"}},
+		{name: "tilde SKILLSHARE_CONFIG with empty home", home: "", env: map[string]string{"SKILLSHARE_CONFIG": "~/config.yaml"}},
+		{name: "control char in SKILLSHARE_CONFIG", home: "/abs/home", env: map[string]string{"SKILLSHARE_CONFIG": "/abs/home/ss\n.yaml"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			getenv := envOf(tc.env)
+			if tc.env["SKILLSHARE_CONFIG"] == "" {
+				if got := ConfigDir(tc.home, getenv); got != "" {
+					t.Errorf("ConfigDir(%q) = %q, want \"\"", tc.home, got)
+				}
+				if got := stateDir(tc.home, getenv); got != "" {
+					t.Errorf("stateDir(%q) = %q, want \"\"", tc.home, got)
+				}
+				if Installed(tc.home, getenv) {
+					t.Errorf("Installed(%q) = true, want false", tc.home)
+				}
+			}
+			if got := ConfigPath(tc.home, getenv); got != "" {
+				t.Errorf("ConfigPath(%q) = %q, want \"\"", tc.home, got)
+			}
+			if got := ReadableDirs(&config.Config{}, tc.home, getenv); len(got) != 0 {
+				t.Errorf("ReadableDirs(%q) = %v, want empty", tc.home, got)
+			}
+		})
+	}
+}

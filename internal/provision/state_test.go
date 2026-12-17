@@ -115,3 +115,28 @@ func TestSaveStateRoundTripWithSecretsHash(t *testing.T) {
 		t.Errorf("SecretsHash = %q, want %q", got.Contexts["work"].SecretsHash, "sha256:def")
 	}
 }
+
+func TestLoadSaveRehash_EmptyPathFailsClosed(t *testing.T) {
+	for _, p := range []string{"", "   "} {
+		cwd := t.TempDir()
+		t.Chdir(cwd)
+
+		if _, err := provision.LoadState(p); err == nil {
+			t.Errorf("LoadState(%q) succeeded, want error", p)
+		}
+		if err := provision.SaveState(p, &provision.ManagedState{}); err == nil {
+			t.Errorf("SaveState(%q) succeeded, want error", p)
+		}
+		if _, err := provision.RehashConfig(p, "old", "new"); err == nil {
+			t.Errorf("RehashConfig(%q) succeeded, want error", p)
+		}
+
+		entries, err := os.ReadDir(cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("expected no files written to CWD for path %q, got %d entries", p, len(entries))
+		}
+	}
+}

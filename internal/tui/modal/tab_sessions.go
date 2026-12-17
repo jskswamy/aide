@@ -2,6 +2,7 @@ package modal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -50,7 +51,7 @@ func NewSessionsModel(deps SessionsDeps, theme tui.Theme) SessionsModel {
 	m := SessionsModel{
 		deps:           deps,
 		theme:          theme,
-		loading:        deps.Discover != nil,
+		loading:        deps.Discover != nil && strings.TrimSpace(deps.StateDir) != "",
 		viewport:       vp,
 		lastRenderSize: &atomic.Uint64{},
 	}
@@ -166,8 +167,14 @@ func (m *SessionsModel) loadSessionsCmd() tea.Cmd {
 	if m.deps.Discover == nil {
 		return nil
 	}
-	m.loading = true
 	deps := m.deps
+	if strings.TrimSpace(deps.StateDir) == "" {
+		m.loading = false
+		return func() tea.Msg {
+			return sessionsLoadedMsg{err: errors.New("session state directory is unset (set HOME or XDG_STATE_HOME)")}
+		}
+	}
+	m.loading = true
 	return func() tea.Msg {
 		metas, err := deps.Discover(deps.StateDir)
 		if err != nil {

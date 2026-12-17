@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jskswamy/aide/internal/fsutil"
@@ -100,6 +101,9 @@ func (s *ManagedState) UnmarshalJSON(data []byte) error {
 // returns an empty state (not an error) so first-time callers get a
 // blank slate.
 func LoadState(path string) (*ManagedState, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("provision: state path is empty (set HOME or XDG_STATE_HOME)")
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -125,6 +129,9 @@ func LoadState(path string) (*ManagedState, error) {
 // (StateVersion, "profiles" key). Parents are created with 0o750, the
 // file ends at 0o600 (via fsutil.AtomicWrite).
 func SaveState(path string, st *ManagedState) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("provision: state path is empty (set HOME or XDG_STATE_HOME)")
+	}
 	st.Version = StateVersion
 	if st.Contexts == nil {
 		st.Contexts = map[string]*ContextState{}

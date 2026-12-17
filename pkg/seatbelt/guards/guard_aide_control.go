@@ -10,6 +10,7 @@ package guards
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/jskswamy/aide/pkg/seatbelt"
 )
@@ -43,10 +44,12 @@ func (g *aideControlGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 			rwSeen[v] = true
 			result.Rules = append(result.Rules, DenyDir(v)...)
 			if denySockets {
-				result.Rules = append(result.Rules,
-					seatbelt.DenyRule(fmt.Sprintf(`(deny network-outbound (remote unix-socket (subpath %q)))`, v)),
-					seatbelt.DenyRule(fmt.Sprintf(`(deny network-bind (local unix-socket (subpath %q)))`, v)),
-				)
+				if q, ok := seatbelt.QuoteSBPL(v); ok {
+					result.Rules = append(result.Rules,
+						seatbelt.DenyRule(fmt.Sprintf(`(deny network-outbound (remote unix-socket (subpath %s)))`, q)),
+						seatbelt.DenyRule(fmt.Sprintf(`(deny network-bind (local unix-socket (subpath %s)))`, q)),
+					)
+				}
 			}
 			result.Protected = append(result.Protected, v)
 		}
@@ -117,8 +120,10 @@ func (g *aideControlGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 }
 
 func xdgBase(ctx *seatbelt.Context, envKey, relDefault string) string {
-	if val, ok := ctx.EnvLookup(envKey); ok && filepath.IsAbs(val) {
-		return filepath.Clean(val)
+	if val, ok := ctx.EnvLookup(envKey); ok && !strings.ContainsAny(val, "\x00\r\n") {
+		if trimmed := strings.TrimSpace(val); filepath.IsAbs(trimmed) {
+			return filepath.Clean(trimmed)
+		}
 	}
 	return ctx.HomePath(relDefault)
 }

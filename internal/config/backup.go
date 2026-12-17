@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jskswamy/aide/internal/fsutil"
@@ -23,6 +24,9 @@ import (
 //   - Removes any partial backup directory if an error occurs mid-backup.
 //   - Never touches secrets/*.enc.yaml or keys.txt, and never writes inside configDir.
 func BackupConfigDir(configDir, stateDir string, now time.Time) (backupDir string, backedUp []string, err error) {
+	if strings.TrimSpace(stateDir) == "" || !filepath.IsAbs(stateDir) {
+		return "", nil, fmt.Errorf("backup config dir: state directory is unset or relative (set HOME or XDG_STATE_HOME)")
+	}
 	if _, err := os.Stat(configDir); errors.Is(err, os.ErrNotExist) {
 		return "", nil, nil
 	} else if err != nil {

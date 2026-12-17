@@ -20,9 +20,29 @@ import (
 // ~/.config/skillshare/config.yaml.
 func ConfigPath(home string, getenv func(string) string) string {
 	if p := getenv("SKILLSHARE_CONFIG"); p != "" {
-		return expand(p, home)
+		if strings.ContainsAny(p, "\x00\r\n") {
+			return ""
+		}
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return ""
+		}
+		if p == "~" || strings.HasPrefix(p, "~/") {
+			if !filepath.IsAbs(home) || strings.ContainsAny(home, "\x00\r\n") {
+				return ""
+			}
+		}
+		expanded := expand(p, home)
+		if !filepath.IsAbs(expanded) || strings.ContainsAny(expanded, "\x00\r\n") {
+			return ""
+		}
+		return filepath.Clean(expanded)
 	}
-	return filepath.Join(ConfigDir(home, getenv), "config.yaml")
+	dir := ConfigDir(home, getenv)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "config.yaml")
 }
 
 // Result is the outcome of merging a Plan into a Skillshare config.

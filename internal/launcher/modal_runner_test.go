@@ -989,6 +989,28 @@ func TestSnapshotModalDiskConfig_DetectsProjectTrustAndProvisionState(t *testing
 	}
 }
 
+func TestSnapshotModalDiskConfig_IgnoresRelativeXDGStateHome(t *testing.T) {
+	workDir := t.TempDir()
+	t.Chdir(workDir)
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_STATE_HOME", "rel/state")
+
+	relManaged := filepath.Join(workDir, "rel", "state", "aide", "managed.json")
+	if err := os.MkdirAll(filepath.Dir(relManaged), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(relManaged, []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := snapshotModalDiskConfig(t.TempDir(), "", "", nil)
+	for k := range snap {
+		if strings.HasPrefix(k, "provision:") {
+			t.Fatalf("snapshotModalDiskConfig read relative XDG_STATE_HOME provisioning file %q: %v", k, snap)
+		}
+	}
+}
+
 func TestMakeBuildInspect_EnrichedPolicyFieldsAndDashboardRoute(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

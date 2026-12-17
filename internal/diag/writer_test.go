@@ -72,3 +72,42 @@ func TestPath_DifferentSeedsProduceDifferentNames(t *testing.T) {
 		t.Errorf("expected different filenames for different seeds: %s == %s", p1, p2)
 	}
 }
+
+func TestWrite_FailsClosedOnEmptyOrRelativeCacheDir(t *testing.T) {
+	for _, cacheDir := range []string{"", "   ", "rel/cache", "."} {
+		t.Run("cacheDir="+cacheDir, func(t *testing.T) {
+			cwd := t.TempDir()
+			t.Chdir(cwd)
+
+			mkdirCalled := false
+			w := &Writer{
+				CacheDir: cacheDir,
+				MkdirAll: func(string, os.FileMode) error {
+					mkdirCalled = true
+					return nil
+				},
+			}
+			stderr := &bytes.Buffer{}
+			path, err := w.Write("diagnose report body", stderr)
+			if err == nil {
+				t.Fatalf("expected error for CacheDir=%q, got nil (path=%q)", cacheDir, path)
+			}
+			if path != "" {
+				t.Errorf("expected empty path on error, got %q", path)
+			}
+			if mkdirCalled {
+				t.Errorf("MkdirAll must not be called when CacheDir=%q", cacheDir)
+			}
+			if !strings.Contains(stderr.String(), "diagnose report body") {
+				t.Errorf("expected fallback body in stderr, got %q", stderr.String())
+			}
+			entries, readErr := os.ReadDir(cwd)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if len(entries) != 0 {
+				t.Errorf("expected no files written to CWD, found %d entries", len(entries))
+			}
+		})
+	}
+}

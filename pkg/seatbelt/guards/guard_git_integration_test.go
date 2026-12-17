@@ -121,7 +121,7 @@ func TestGuard_GitIntegration_CustomExcludes(t *testing.T) {
 func TestGuard_GitIntegration_EnvOverride(t *testing.T) {
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
-	customConfig := filepath.Join(tmp, "custom-gitconfig")
+	customConfig := filepath.Join(home, "custom-gitconfig")
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +142,44 @@ func TestGuard_GitIntegration_EnvOverride(t *testing.T) {
 	}
 	if len(result.Overrides) == 0 {
 		t.Error("expected override for GIT_CONFIG_GLOBAL")
+	}
+}
+
+func TestGuard_GitIntegration_InvalidEnvOverrideNotReportedAndSkipped(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[user]\n\tname = Default\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	g := guards.GitIntegrationGuard()
+	result := g.Rules(&seatbelt.Context{
+		HomeDir: home,
+		Env:     []string{"GIT_CONFIG_GLOBAL=/etc/passwd"},
+	})
+
+	for _, ov := range result.Overrides {
+		if ov.EnvVar == "GIT_CONFIG_GLOBAL" {
+			t.Errorf("rejected GIT_CONFIG_GLOBAL must not appear in Overrides: %+v", result.Overrides)
+		}
+	}
+	hasSkipped := false
+	for _, s := range result.Skipped {
+		if strings.Contains(s, "GIT_CONFIG_GLOBAL") && strings.Contains(s, "/etc/passwd") {
+			hasSkipped = true
+			break
+		}
+	}
+	if !hasSkipped {
+		t.Errorf("expected rejected GIT_CONFIG_GLOBAL warning in Skipped, got %v", result.Skipped)
+	}
+	for _, s := range result.Skipped {
+		if strings.Contains(s, "no global gitconfig found") {
+			t.Errorf("benign warning should not be forwarded to Skipped: %v", result.Skipped)
+		}
 	}
 }
 
@@ -491,6 +529,136 @@ func TestGuard_GitIntegration_SSHSigningKeyEscapesHome(t *testing.T) {
 	if !hasNote {
 		t.Errorf("expected Skipped note about HOME escape, got %v", result.Skipped)
 	}
+}
+
+func TestGuard_GitIntegration_SSHSigningKeyBrokenSymlinkSkipped(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	brokenKey := filepath.Join(sshDir, "broken_signing_key")
+	if err := os.Symlink(filepath.Join(tmp, "nonexistent_target"), brokenKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(
+		"[gpg]\n\tformat = ssh\n[user]\n\tsigningkey = "+brokenKey+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{HomeDir: home})
+	output := renderTestRules(res.Rules)
+	if strings.Contains(output, "broken_signing_key") || strings.Contains(output, "nonexistent_target") {
+		t.Fatalf("broken symlink signingkey must not appear in Rules:\n%s", output)
+	}
+	for _, r := range res.Readable {
+		if strings.Contains(r, "broken_signing_key") || strings.Contains(r, "nonexistent_target") {
+			t.Fatalf("broken symlink signingkey must not appear in Readable: %v", res.Readable)
+		}
+	}
+	hasNote := false
+	for _, s := range res.Skipped {
+		if strings.Contains(s, "broken symlink") {
+			hasNote = true
+			break
+		}
+	}
+	if !hasNote {
+		t.Errorf("expected Skipped note about broken symlink, got %v", res.Skipped)
+	}
+}
+
+func TestGuard_GitIntegration_SSHSigningSiblingValidation(t *testing.T) {
+	t.Run("pub signingkey with private sibling symlink outside HOME is refused", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		sshDir := filepath.Join(home, ".ssh")
+		if err := os.MkdirAll(sshDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		outsideSecret := filepath.Join(tmp, "outside_secret")
+		if err := os.WriteFile(outsideSecret, []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pubPath := filepath.Join(sshDir, "id_ed25519.pub")
+		if err := os.WriteFile(pubPath, []byte("ssh-ed25519 AAAA"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideSecret, filepath.Join(sshDir, "id_ed25519")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(
+			"[gpg]\n\tformat = ssh\n[user]\n\tsigningkey = ~/.ssh/id_ed25519.pub\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{HomeDir: home})
+		output := renderTestRules(res.Rules)
+		for _, bad := range []string{"id_ed25519", "outside_secret"} {
+			if strings.Contains(output, bad) {
+				t.Fatalf("refused key/target %q leaked into Rules:\n%s", bad, output)
+			}
+			for _, r := range res.Readable {
+				if strings.Contains(r, bad) {
+					t.Fatalf("refused key/target %q leaked into Readable: %v", bad, res.Readable)
+				}
+			}
+		}
+		hasWarning := false
+		for _, s := range res.Skipped {
+			if strings.Contains(s, "outside HOME") {
+				hasWarning = true
+				break
+			}
+		}
+		if !hasWarning {
+			t.Errorf("expected outside HOME warning in Skipped, got %v", res.Skipped)
+		}
+	})
+
+	t.Run("pub signingkey with broken symlink private sibling is refused", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		sshDir := filepath.Join(home, ".ssh")
+		if err := os.MkdirAll(sshDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pubPath := filepath.Join(sshDir, "id_ed25519.pub")
+		if err := os.WriteFile(pubPath, []byte("ssh-ed25519 AAAA"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(tmp, "missing_priv"), filepath.Join(sshDir, "id_ed25519")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(
+			"[gpg]\n\tformat = ssh\n[user]\n\tsigningkey = ~/.ssh/id_ed25519.pub\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{HomeDir: home})
+		output := renderTestRules(res.Rules)
+		for _, bad := range []string{"id_ed25519", "missing_priv"} {
+			if strings.Contains(output, bad) {
+				t.Fatalf("broken sibling key/target %q leaked into Rules:\n%s", bad, output)
+			}
+			for _, r := range res.Readable {
+				if strings.Contains(r, bad) {
+					t.Fatalf("broken sibling key/target %q leaked into Readable: %v", bad, res.Readable)
+				}
+			}
+		}
+		hasWarning := false
+		for _, s := range res.Skipped {
+			if strings.Contains(s, "broken symlink") {
+				hasWarning = true
+				break
+			}
+		}
+		if !hasWarning {
+			t.Errorf("expected broken symlink warning in Skipped, got %v", res.Skipped)
+		}
+	})
 }
 
 func TestGuard_GitIntegration_NoSSHRulesWhenFormatNotSSH(t *testing.T) {

@@ -140,6 +140,7 @@ func TestSessionsModelEmptyAndDiscoverError(t *testing.T) {
 	th := tui.NewTheme()
 
 	mEmpty := modal.NewSessionsModel(modal.SessionsDeps{
+		StateDir: "/tmp/state",
 		Discover: func(_ string) ([]sessionctl.Meta, error) { return nil, nil },
 	}, th)
 	if cmd := mEmpty.Init(); cmd != nil {
@@ -150,6 +151,7 @@ func TestSessionsModelEmptyAndDiscoverError(t *testing.T) {
 	}
 
 	mErr := modal.NewSessionsModel(modal.SessionsDeps{
+		StateDir: "/tmp/state",
 		Discover: func(_ string) ([]sessionctl.Meta, error) { return nil, errors.New("read failed") },
 	}, th)
 	if cmd := mErr.Init(); cmd != nil {
@@ -173,6 +175,7 @@ func TestSessionsModelScrollingAt60x10And40x12(t *testing.T) {
 		})
 	}
 	m := modal.NewSessionsModel(modal.SessionsDeps{
+		StateDir: "/tmp/state",
 		Discover: func(_ string) ([]sessionctl.Meta, error) { return metas, nil },
 	}, tui.NewTheme())
 	if cmd := m.Init(); cmd != nil {
@@ -233,6 +236,7 @@ func TestSessionsModelScrollingNoResizeFirstKeyUpAndModalSmallerThanTerminal(t *
 			})
 		}
 		m := modal.NewSessionsModel(modal.SessionsDeps{
+			StateDir: "/tmp/state",
 			Discover: func(_ string) ([]sessionctl.Meta, error) { return metas, nil },
 		}, tui.NewTheme())
 		if cmd := m.Init(); cmd != nil {
@@ -333,6 +337,7 @@ func TestSessionsModelScrollingGrowAndWidenFirstKeyUp(t *testing.T) {
 			})
 		}
 		m := modal.NewSessionsModel(modal.SessionsDeps{
+			StateDir: "/tmp/state",
 			Discover: func(_ string) ([]sessionctl.Meta, error) { return metas, nil },
 		}, tui.NewTheme())
 		if cmd := m.Init(); cmd != nil {
@@ -430,6 +435,7 @@ func TestSessionsModelOverhaul_PanesIndentAndEntryDividers(t *testing.T) {
 	}
 	m := modal.NewSessionsModel(modal.SessionsDeps{
 		SelfPID:  101,
+		StateDir: "/tmp/state",
 		Discover: func(_ string) ([]sessionctl.Meta, error) { return metas, nil },
 	}, tui.NewTheme())
 	if cmd := m.Init(); cmd != nil {
@@ -468,6 +474,7 @@ func TestSessionsModel_SanitizesControlChars(t *testing.T) {
 	th := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
 	m := modal.NewSessionsModel(modal.SessionsDeps{
 		SelfPID:  9999,
+		StateDir: "/tmp/state",
 		Discover: func(_ string) ([]sessionctl.Meta, error) { return metas, nil },
 	}, th)
 	if cmd := m.Init(); cmd != nil {
@@ -479,5 +486,26 @@ func TestSessionsModel_SanitizesControlChars(t *testing.T) {
 		if strings.Contains(view, forbidden) {
 			t.Fatalf("SessionsModel.View leaked control sequence %q:\n%q", forbidden, view)
 		}
+	}
+}
+
+func TestSessionsModel_EmptyStateDirSkipsDiscover(t *testing.T) {
+	t.Parallel()
+	discoverCalled := false
+	m := modal.NewSessionsModel(modal.SessionsDeps{
+		StateDir: "",
+		Discover: func(string) ([]sessionctl.Meta, error) {
+			discoverCalled = true
+			return nil, nil
+		},
+	}, tui.NewTheme())
+	if cmd := m.Init(); cmd != nil {
+		m, _ = m.Update(cmd())
+	}
+	if discoverCalled {
+		t.Fatal("Discover must not be called when StateDir is empty")
+	}
+	if view := m.View(80, 20); !strings.Contains(view, "HOME") {
+		t.Fatalf("expected error mentioning HOME/XDG_STATE_HOME in view, got:\n%s", view)
 	}
 }

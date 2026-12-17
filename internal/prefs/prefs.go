@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jskswamy/aide/internal/fsutil"
@@ -124,7 +125,7 @@ func DefaultPath(homeDir string) string {
 // document. A file from an unsupported version (including retired version 1)
 // fails with ErrUnsupportedVersion.
 func Load(path string) (*File, error) {
-	if path == "" {
+	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("preferences: state path is empty (set HOME or XDG_STATE_HOME)")
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- path is aide's own state file
@@ -161,7 +162,7 @@ func Load(path string) (*File, error) {
 
 // Save writes f to path atomically.
 func Save(path string, f *File) error {
-	if path == "" {
+	if strings.TrimSpace(path) == "" {
 		return errors.New("preferences: state path is empty (set HOME or XDG_STATE_HOME)")
 	}
 	f.Version = Version
@@ -199,6 +200,9 @@ func Update(path string, fn func(*File) error) error {
 // the next Load starts empty, and returns where it went ("" when there
 // was no file). Nothing is deleted.
 func Reset(path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", errors.New("preferences: state path is empty (set HOME or XDG_STATE_HOME)")
+	}
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}

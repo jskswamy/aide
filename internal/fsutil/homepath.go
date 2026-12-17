@@ -52,14 +52,25 @@ func TildeSlice(paths []string, home string) []string {
 	return out
 }
 
-// XDG is an XDG base dir: value (the variable's setting) when it is
-// absolute, else home/def. The XDG spec says relative values are
-// ignored.
+// XDG is an XDG base dir: cleaned value (the variable's setting) when it
+// contains no NUL/CR/LF bytes and is absolute after trimming whitespace, else
+// cleaned home/def. Returns "" when value is unset/relative/malformed and home
+// is not an absolute path or contains NUL/CR/LF bytes. The XDG spec says
+// relative values are ignored.
 func XDG(value, home, def string) string {
-	if filepath.IsAbs(value) {
-		return value
+	if !strings.ContainsAny(value, "\x00\r\n") {
+		if v := strings.TrimSpace(value); filepath.IsAbs(v) {
+			return filepath.Clean(v)
+		}
 	}
-	return filepath.Join(home, filepath.FromSlash(def))
+	if strings.ContainsAny(home, "\x00\r\n") {
+		return ""
+	}
+	h := strings.TrimSpace(home)
+	if !filepath.IsAbs(h) {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(h), filepath.FromSlash(def))
 }
 
 func passwdHome() (string, error) {
@@ -96,8 +107,9 @@ func DataHomeFrom(xdgDataHome, envHome string, homeFn, passwdHomeFn func() (stri
 }
 
 func xdgHomeFrom(xdgVal, envHome string, homeFn, passwdHomeFn func() (string, error), rel ...string) string {
-	if trimmed := strings.TrimSpace(xdgVal); trimmed != "" && filepath.IsAbs(trimmed) {
-		return filepath.Clean(trimmed)
+	def := filepath.Join(rel...)
+	if dir := XDG(xdgVal, "", def); dir != "" {
+		return dir
 	}
 	for _, resolve := range []func() (string, error){
 		homeFn,
@@ -108,8 +120,8 @@ func xdgHomeFrom(xdgVal, envHome string, homeFn, passwdHomeFn func() (string, er
 			continue
 		}
 		if home, err := resolve(); err == nil {
-			if trimmed := strings.TrimSpace(home); trimmed != "" && filepath.IsAbs(trimmed) {
-				return filepath.Join(append([]string{filepath.Clean(trimmed)}, rel...)...)
+			if dir := XDG("", home, def); dir != "" {
+				return dir
 			}
 		}
 	}

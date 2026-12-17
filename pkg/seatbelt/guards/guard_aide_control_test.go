@@ -168,3 +168,90 @@ func TestAideControlGuard_SymlinkedRepoAndAideYAML(t *testing.T) {
 		}
 	}
 }
+
+func TestAideControlGuard_TrimsWhitespaceInXDGEnv(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	xdgState := filepath.Join(t.TempDir(), "xdg-state")
+	xdgData := filepath.Join(t.TempDir(), "xdg-data")
+	xdgConfig := filepath.Join(t.TempDir(), "xdg-config")
+
+	ctx := &seatbelt.Context{
+		HomeDir:     home,
+		ProjectRoot: "/proj",
+		Env: []string{
+			"XDG_STATE_HOME= " + xdgState + " ",
+			"XDG_DATA_HOME=\t" + xdgData + "\t",
+			"XDG_CONFIG_HOME=  " + xdgConfig + "  ",
+		},
+	}
+	res := guards.AideControlGuard().Rules(ctx)
+
+	for _, rw := range []string{
+		filepath.Join(xdgState, "aide"),
+		filepath.Join(xdgConfig, "aide", "secrets"),
+	} {
+		if !slices.Contains(res.Protected, rw) {
+			t.Errorf("Protected missing trimmed XDG path %q (got %v)", rw, res.Protected)
+		}
+	}
+	for _, wo := range []string{
+		filepath.Join(xdgData, "aide"),
+		filepath.Join(xdgConfig, "aide"),
+	} {
+		if !slices.Contains(res.WriteProtected, wo) {
+			t.Errorf("WriteProtected missing trimmed XDG path %q (got %v)", wo, res.WriteProtected)
+		}
+	}
+}
+
+func TestAideControlGuard_RejectsControlCharsInXDGEnv(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+
+	for _, tc := range []struct {
+		name   string
+		suffix string
+	}{
+		{"newline", "\n(allow default)"},
+		{"carriage return", "\r(allow default)"},
+		{"nul", "\x00(allow default)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			badState := "/tmp/bad-state" + tc.suffix
+			badData := "/tmp/bad-data" + tc.suffix
+			badConfig := "/tmp/bad-config" + tc.suffix
+			ctx := &seatbelt.Context{
+				HomeDir:     home,
+				ProjectRoot: "/proj",
+				Env: []string{
+					"XDG_STATE_HOME=" + badState,
+					"XDG_DATA_HOME=" + badData,
+					"XDG_CONFIG_HOME=" + badConfig,
+				},
+			}
+			res := guards.AideControlGuard().Rules(ctx)
+			out := renderTestRules(res.Rules)
+
+			for _, bad := range []string{badState, badData, badConfig, "bad-state", "bad-data", "bad-config", "(allow default)"} {
+				if strings.Contains(out, bad) {
+					t.Errorf("rendered rules must not contain rejected XDG value %q:\n%s", bad, out)
+				}
+			}
+			for _, rw := range []string{
+				filepath.Join(home, ".local/state/aide"),
+				filepath.Join(home, ".config/aide/secrets"),
+			} {
+				if !slices.Contains(res.Protected, rw) {
+					t.Errorf("Protected missing fallback %q (got %v)", rw, res.Protected)
+				}
+			}
+			for _, wo := range []string{
+				filepath.Join(home, ".local/share/aide"),
+				filepath.Join(home, ".config/aide"),
+			} {
+				if !slices.Contains(res.WriteProtected, wo) {
+					t.Errorf("WriteProtected missing fallback %q (got %v)", wo, res.WriteProtected)
+				}
+			}
+		})
+	}
+}

@@ -852,11 +852,6 @@ func snapshotModalDiskConfig(configDir, cwd, homeDir string, ts *trust.Store) ma
 	}
 
 	managedPath := resolveProvisionStatePath("", homeDir)
-	if managedPath == "" {
-		if xdgState := os.Getenv("XDG_STATE_HOME"); xdgState != "" {
-			managedPath = filepath.Join(xdgState, "aide", "managed.json")
-		}
-	}
 	if managedPath != "" {
 		if data, rerr := os.ReadFile(managedPath); rerr == nil { // #nosec G304 -- bounded provisioning state path
 			out["provision:"+managedPath] = sha256.Sum256(data)

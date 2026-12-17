@@ -56,6 +56,7 @@ func TestSpotlightQuickMenu_HeadingRailSubheadingsAndColors(t *testing.T) {
 		{Name: "gw-long", Kind: "gateway", URL: longURL, Harnesses: []string{"claude", "codex"}, Active: true},
 	}
 	req.Deps.Sessions.SelfPID = 4242
+	req.Deps.Sessions.StateDir = "/tmp/state"
 	req.Deps.Sessions.Discover = func(_ string) ([]sessionctl.Meta, error) {
 		return []sessionctl.Meta{
 			{
@@ -520,6 +521,7 @@ func TestSpotlight3WidthVisualAndScopeInvariants(t *testing.T) {
 			},
 		}
 		req.Deps.Sessions.SelfPID = 4242
+		req.Deps.Sessions.StateDir = "/tmp/state"
 		req.Deps.Sessions.Discover = func(_ string) ([]sessionctl.Meta, error) {
 			return []sessionctl.Meta{{
 				SchemaVersion: 1,

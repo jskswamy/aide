@@ -88,12 +88,17 @@ func resolveTerminalBrowserGrants(cfg *config.Config, home string, getenv func(s
 	}
 
 	// 3. Config directory (read-only).
-	configDir := filepath.Join(fsutil.XDG(getenv("XDG_CONFIG_HOME"), home, ".config"), "terminal-browser")
+	var configDir string
+	if cfgBase := fsutil.XDG(getenv("XDG_CONFIG_HOME"), home, ".config"); cfgBase != "" {
+		configDir = filepath.Join(cfgBase, "terminal-browser")
+	}
 	if override := getenv("TERMINAL_BROWSER_CONFIG_DIR"); override != "" && filepath.IsAbs(override) {
 		configDir = override
 	}
-	if cfgGranted := checker.GrantDir(configDir, false); len(cfgGranted) > 0 && seatbeltSafe(cfgGranted) {
-		addUnique(&out.Readable, cfgGranted...)
+	if configDir != "" {
+		if cfgGranted := checker.GrantDir(configDir, false); len(cfgGranted) > 0 && seatbeltSafe(cfgGranted) {
+			addUnique(&out.Readable, cfgGranted...)
+		}
 	}
 
 	// 4. Scoped macOS Seatbelt Unix-socket rules so terminal-browser and its

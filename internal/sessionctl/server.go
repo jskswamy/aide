@@ -92,8 +92,8 @@ type peerCredResult struct {
 
 // NewServer validates cfg and constructs a Server ready for Start().
 func NewServer(cfg ServerConfig) (*Server, error) {
-	if cfg.StateDir == "" {
-		return nil, errors.New("sessionctl: StateDir is required")
+	if err := validateStateDir(cfg.StateDir); err != nil {
+		return nil, err
 	}
 	if cfg.PID <= 0 {
 		return nil, fmt.Errorf("sessionctl: invalid PID %d", cfg.PID)

@@ -918,6 +918,55 @@ func TestPolicyFromConfig_CustomXDGConfigDir(t *testing.T) {
 	}
 }
 
+func TestPolicyFromConfig_OmitsEmptyConfigDirFromTemplateVars(t *testing.T) {
+	cfg := &config.SandboxPolicy{
+		Denied: []string{"{{ .config_dir }}/secrets"},
+	}
+	for _, xdgVal := range []string{"", "relative/config"} {
+		t.Setenv("XDG_CONFIG_HOME", xdgVal)
+		pol, _, err := PolicyFromConfig(cfg, Paths{
+			ProjectRoot: t.TempDir(),
+			RuntimeDir:  t.TempDir(),
+			HomeDir:     "",
+			TempDir:     t.TempDir(),
+		})
+		if err == nil {
+			t.Fatalf("PolicyFromConfig(XDG_CONFIG_HOME=%q, HomeDir=%q) succeeded with ExtraDenied=%v, want error", xdgVal, "", pol.ExtraDenied)
+		}
+	}
+}
+
+func TestPathTemplateVars_OmitsEmptyEntries(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	vars := PathTemplateVars("", "", "")
+	if len(vars) != 0 {
+		t.Fatalf("PathTemplateVars(\"\", \"\", \"\") = %v, want empty map", vars)
+	}
+	for _, tmpl := range []string{
+		"{{ .runtime_dir }}/secrets",
+		"{{ .home }}/secrets",
+		"{{ .project_root }}/secrets",
+		"{{ .config_dir }}/secrets",
+	} {
+		if got, err := ResolvePaths([]string{tmpl}, vars); err == nil {
+			t.Errorf("ResolvePaths(%q, empty) = %v, want error", tmpl, got)
+		}
+	}
+
+	pol, _, err := PolicyFromConfig(&config.SandboxPolicy{
+		Denied: []string{"{{ .runtime_dir }}/secrets"},
+	}, Paths{
+		ProjectRoot: t.TempDir(),
+		HomeDir:     t.TempDir(),
+		RuntimeDir:  "",
+		TempDir:     t.TempDir(),
+	})
+	if err == nil {
+		t.Fatalf("PolicyFromConfig with empty RuntimeDir succeeded (ExtraDenied=%v), want error", pol.ExtraDenied)
+	}
+}
+
 // helper
 func assertSliceEqual(t *testing.T, got, want []string, name string) {
 	t.Helper()

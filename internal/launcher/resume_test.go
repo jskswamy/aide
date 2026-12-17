@@ -899,3 +899,70 @@ func TestLauncher_ResumeSavedDirScannedSessionWithoutNativeIDFailsExplicitly(t *
 		t.Fatalf("Launch(--resume saved codex without native ID) error = %v, want explicit missing-ID error", err)
 	}
 }
+
+func TestApplyNeverAllowToPolicy_OmitsEmptyConfigDirAndSkipsEmptyEntries(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	projRoot := t.TempDir()
+	keepRead := t.TempDir()
+	projSecret := filepath.Join(projRoot, "secret")
+	pol := &sandbox.Policy{
+		ExtraReadable: []string{keepRead, projSecret},
+		ExtraWritable: []string{keepRead, projSecret},
+	}
+
+	applyNeverAllowToPolicy(
+		pol,
+		[]string{"{{ .config_dir }}/secrets", "{{ .runtime_dir }}", "", "   ", "{{ .project_root }}/secret"},
+		"",
+		projRoot,
+		"",
+	)
+
+	for _, bad := range []string{"/secrets", ".", "{{ .config_dir }}/secrets"} {
+		if slices.Contains(pol.ExtraDenied, bad) {
+			t.Errorf("ExtraDenied unexpectedly contains %q: %v", bad, pol.ExtraDenied)
+		}
+		if slices.Contains(pol.NeverAllow, bad) {
+			t.Errorf("NeverAllow unexpectedly contains %q: %v", bad, pol.NeverAllow)
+		}
+	}
+	if !slices.Contains(pol.ExtraDenied, projSecret) || !slices.Contains(pol.NeverAllow, projSecret) {
+		t.Errorf("expected %q in ExtraDenied=%v and NeverAllow=%v", projSecret, pol.ExtraDenied, pol.NeverAllow)
+	}
+	if !slices.Equal(pol.ExtraReadable, []string{keepRead}) {
+		t.Errorf("ExtraReadable = %v, want [%s]", pol.ExtraReadable, keepRead)
+	}
+	if !slices.Equal(pol.ExtraWritable, []string{keepRead}) {
+		t.Errorf("ExtraWritable = %v, want [%s]", pol.ExtraWritable, keepRead)
+	}
+}
+
+func TestLauncher_ResumeFailsClosedWhenSessionStoreNil(t *testing.T) {
+	t.Setenv("HOME", "rel/home")
+	t.Setenv("XDG_STATE_HOME", "rel/state")
+	configDir := t.TempDir()
+	cwd := t.TempDir()
+
+	writeMinimalConfig(t, configDir, `
+profiles:
+  default:
+    agent: claude
+default_profile: default
+`)
+
+	ctrl := gomock.NewController(t)
+	mockExec := mocks.NewMockExecer(ctrl)
+	// Exec MUST NOT be called when --resume cannot resolve a session store.
+	l := &Launcher{
+		Execer:    mockExec,
+		ConfigDir: configDir,
+		LookPath:  func(name string) (string, error) { return "/usr/local/bin/" + name, nil },
+		ResumeSet: true,
+	}
+
+	err := l.Launch(cwd, "", nil, false, false, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "cannot resume session") {
+		t.Fatalf("Launch(--resume with nil store) error = %v, want explicit cannot resume session error", err)
+	}
+}

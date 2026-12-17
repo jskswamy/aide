@@ -255,4 +255,26 @@ func TestBackupConfigDir(t *testing.T) {
 			t.Fatal("expected no backups dir created when profiles/ listing fails")
 		}
 	})
+
+	t.Run("empty or relative stateDir fails closed and writes nothing to CWD", func(t *testing.T) {
+		for _, badState := range []string{"", "   ", "rel/state", "."} {
+			cwd := t.TempDir()
+			t.Chdir(cwd)
+			configDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte("default_profile: work\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			bdir, backedUp, err := BackupConfigDir(configDir, badState, fixedNow)
+			if err == nil {
+				t.Fatalf("BackupConfigDir(%q) succeeded (%q, %v), want error", badState, bdir, backedUp)
+			}
+			if bdir != "" || len(backedUp) != 0 {
+				t.Errorf("BackupConfigDir(%q) returned non-empty outputs (%q, %v)", badState, bdir, backedUp)
+			}
+			if _, statErr := os.Stat(filepath.Join(cwd, "backups")); !os.IsNotExist(statErr) {
+				t.Errorf("BackupConfigDir(%q) created ./backups in CWD (statErr=%v)", badState, statErr)
+			}
+		}
+	})
 }

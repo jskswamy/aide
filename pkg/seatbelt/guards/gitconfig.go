@@ -19,6 +19,8 @@ type GitConfigResult struct {
 	GPGProgram     string // gpg.program override (empty = default gpg)
 	GPGFormat      string // gpg.format: "openpgp" (default), "ssh", or "x509"
 	SigningKey     string // user.signingkey: key identifier, file path, or literal pubkey
+	GlobalOverride string // accepted GIT_CONFIG_GLOBAL path (empty when unset or rejected)
+	SystemOverride string // accepted GIT_CONFIG_SYSTEM path (empty when unset or rejected)
 	Err            error
 	Warnings       []string
 }
@@ -54,22 +56,32 @@ type includeState struct {
 	depthWarned bool
 }
 
-// ParseGitConfigWithEnv parses git configuration files, honouring GIT_CONFIG_GLOBAL
-// and GIT_CONFIG_SYSTEM environment variables when provided via envLookup.
+// ParseGitConfigWithEnv parses git configuration files, honouring GIT_CONFIG_GLOBAL,
+// GIT_CONFIG_SYSTEM, and XDG_CONFIG_HOME environment variables when provided via
+// envLookup. Each override is validated (absolute, no control characters,
+// non-broken-symlink, outside projectRoot, under homeDir for global and XDG
+// config, and under homeDir or trusted system prefixes /etc, /opt/homebrew/etc,
+// /usr/local/etc, /nix/store for system) and falls back to the default path with
+// a warning in GitConfigResult.Warnings when rejected.
 func ParseGitConfigWithEnv(homeDir, projectRoot string, envLookup func(string) (string, bool)) *GitConfigResult {
 	if envLookup == nil {
 		envLookup = func(_ string) (string, bool) { return "", false }
 	}
 	result := &GitConfigResult{}
-	globalConfig := ResolveSymlink(filepath.Join(homeDir, ".gitconfig"))
-	xdgConfig := ResolveSymlink(xdgGitConfigPath(homeDir, envLookup))
-	systemConfig := ResolveSymlink("/etc/gitconfig")
-
-	if val, ok := envLookup("GIT_CONFIG_GLOBAL"); ok && val != "" {
-		globalConfig = ResolveSymlink(seatbelt.ExpandHome(val, homeDir))
+	globalConfig, globalAccepted := validateGitConfigEnvPath(
+		"GIT_CONFIG_GLOBAL", homeDir, projectRoot, envLookup, false,
+		filepath.Join(homeDir, ".gitconfig"), &result.Warnings,
+	)
+	if globalAccepted {
+		result.GlobalOverride = globalConfig
 	}
-	if val, ok := envLookup("GIT_CONFIG_SYSTEM"); ok && val != "" {
-		systemConfig = ResolveSymlink(seatbelt.ExpandHome(val, homeDir))
+	xdgConfig := ResolveSymlink(xdgGitConfigPath(homeDir, projectRoot, envLookup, &result.Warnings))
+	systemConfig, systemAccepted := validateGitConfigEnvPath(
+		"GIT_CONFIG_SYSTEM", homeDir, projectRoot, envLookup, true,
+		"/etc/gitconfig", &result.Warnings,
+	)
+	if systemAccepted {
+		result.SystemOverride = systemConfig
 	}
 
 	result.ConfigFiles = []string{
@@ -272,11 +284,120 @@ func matchGitDir(pattern, projectRoot, homeDir string, caseInsensitive bool) boo
 	return gitDir == pattern
 }
 
-func xdgGitConfigPath(homeDir string, envLookup func(string) (string, bool)) string {
-	if envLookup != nil {
-		if xdg, ok := envLookup("XDG_CONFIG_HOME"); ok && xdg != "" {
-			return filepath.Join(xdg, "git", "config")
+var trustedSystemGitConfigPrefixes = []string{
+	"/etc",
+	"/opt/homebrew/etc",
+	"/usr/local/etc",
+	"/nix/store",
+}
+
+func isWithinTrustedSystemPrefix(nearest string) bool {
+	for _, prefix := range trustedSystemGitConfigPrefixes {
+		if isWithinBase(seatbelt.ResolveNearest(prefix), nearest) {
+			return true
 		}
 	}
-	return filepath.Join(homeDir, ".config", "git", "config")
+	return false
+}
+
+func isInsideProjectRoot(target, projectRoot, homeDir string) bool {
+	if projectRoot == "" {
+		return false
+	}
+	resolvedProj := seatbelt.ResolveNearest(projectRoot)
+	// When launched from $HOME (or an ancestor such as /), projectRoot encompasses
+	// all of $HOME; do not treat the user's own home config files as repo-local.
+	if homeDir != "" && isWithinBase(resolvedProj, seatbelt.ResolveNearest(homeDir)) {
+		return false
+	}
+	return isWithinBase(resolvedProj, target)
+}
+
+func validateGitConfigEnvPath(
+	envVar, homeDir, projectRoot string,
+	envLookup func(string) (string, bool),
+	allowSystemPrefixes bool,
+	defaultPath string,
+	warnings *[]string,
+) (string, bool) {
+	val, ok := envLookup(envVar)
+	if !ok {
+		return ResolveSymlink(defaultPath), false
+	}
+	warn := func(reason string) (string, bool) {
+		if warnings != nil {
+			*warnings = append(*warnings, fmt.Sprintf("ignoring invalid %s (%s): %q", envVar, reason, val))
+		}
+		return ResolveSymlink(defaultPath), false
+	}
+	if strings.ContainsAny(val, "\x00\r\n") {
+		return warn("contains control characters")
+	}
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return warn("empty")
+	}
+	expanded := seatbelt.ExpandHome(trimmed, homeDir)
+	if !filepath.IsAbs(expanded) {
+		return warn("not an absolute path")
+	}
+	cleaned := filepath.Clean(expanded)
+	if isBrokenSymlink(cleaned) {
+		return warn("broken symlink")
+	}
+	nearest := seatbelt.ResolveNearest(cleaned)
+	if isInsideProjectRoot(nearest, projectRoot, homeDir) {
+		return warn("inside project root")
+	}
+	inHome := pathUnderHome(nearest, homeDir)
+	if allowSystemPrefixes {
+		if !inHome && !isWithinTrustedSystemPrefix(nearest) {
+			return warn("outside HOME and trusted system prefixes")
+		}
+	} else if !inHome {
+		return warn("outside HOME")
+	}
+	return ResolveSymlink(cleaned), true
+}
+
+func xdgGitConfigPath(homeDir, projectRoot string, envLookup func(string) (string, bool), warnings *[]string) string {
+	defaultPath := filepath.Join(homeDir, ".config", "git", "config")
+	if envLookup == nil {
+		return defaultPath
+	}
+	raw, ok := envLookup("XDG_CONFIG_HOME")
+	if !ok {
+		return defaultPath
+	}
+	warn := func(reason string) string {
+		if warnings != nil {
+			*warnings = append(*warnings, fmt.Sprintf("ignoring invalid XDG_CONFIG_HOME (%s): %q", reason, raw))
+		}
+		return defaultPath
+	}
+	if strings.ContainsAny(raw, "\x00\r\n") {
+		return warn("contains control characters")
+	}
+	xdg := strings.TrimSpace(raw)
+	if xdg == "" {
+		return warn("empty")
+	}
+	if !filepath.IsAbs(xdg) {
+		return warn("not an absolute path")
+	}
+	cleanXDG := filepath.Clean(xdg)
+	candidate := filepath.Join(cleanXDG, "git", "config")
+	if isBrokenSymlink(cleanXDG) || isBrokenSymlink(filepath.Join(cleanXDG, "git")) || isBrokenSymlink(candidate) {
+		return warn("broken symlink")
+	}
+	nearestXDG := seatbelt.ResolveNearest(cleanXDG)
+	nearestCandidate := seatbelt.ResolveNearest(candidate)
+	if isInsideProjectRoot(nearestXDG, projectRoot, homeDir) ||
+		isInsideProjectRoot(nearestCandidate, projectRoot, homeDir) {
+		return warn("inside project root")
+	}
+	if !pathUnderHome(nearestXDG, homeDir) || !pathUnderHome(nearestCandidate, homeDir) {
+		return warn("outside HOME")
+	}
+	return candidate
 }

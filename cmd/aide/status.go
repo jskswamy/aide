@@ -56,7 +56,13 @@ func initCmd() *cobra.Command {
 			// Check existing config across all split files (not just config.yaml).
 			hasExisting := config.HasConfigFiles(configDir)
 			if hasExisting && !force {
+				if stateDir == "" {
+					return fmt.Errorf("config already exists in %s\nUse --force to overwrite (set HOME or XDG_STATE_HOME so existing config can be backed up)", configDir)
+				}
 				return fmt.Errorf("config already exists in %s\nUse --force to overwrite (creates full backup in %s)", configDir, filepath.Join(stateDir, "backups"))
+			}
+			if hasExisting && force && stateDir == "" {
+				return fmt.Errorf("cannot back up existing config in %s: state directory is unset (set HOME or XDG_STATE_HOME)", configDir)
 			}
 
 			fmt.Fprintln(out, "Welcome to aide! Let's set up your configuration.")

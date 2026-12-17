@@ -31,6 +31,9 @@ func Discover(stateDir string) ([]Meta, error) {
 
 // DiscoverWithOptions behaves like Discover using custom liveness/clock hooks.
 func DiscoverWithOptions(stateDir string, opts DiscoverOptions) ([]Meta, error) {
+	if err := validateStateDir(stateDir); err != nil {
+		return nil, err
+	}
 	ctlDir := CtlDir(stateDir)
 	entries, err := os.ReadDir(ctlDir)
 	if err != nil {

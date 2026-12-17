@@ -606,7 +606,7 @@ func renderRoutingSection(snap *status.Snapshot, theme tui.Theme, maxW int) []st
 		out = append(out, renderKVLines(theme, "Provider", prov, style, maxW)...)
 	}
 	if snap.AutoApprove {
-		out = append(out, renderKVLines(theme, "Auto-Approve", "ON (--yolo)", theme.StatusWarn, maxW)...)
+		out = append(out, renderKVLines(theme, "Auto-Approve", "ON (--auto-approve)", theme.StatusWarn, maxW)...)
 	} else {
 		out = append(out, renderKVLines(theme, "Auto-Approve", "standard confirmation", theme.Muted, maxW)...)
 	}

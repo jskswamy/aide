@@ -1429,3 +1429,79 @@ func TestMux_ActionBindingsTrySessionOpenWithConfigFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestMux_FailsClosedOnRelativeHomeAndUnsetOrRelativeXDG(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	absCfg := t.TempDir()
+	absState := t.TempDir()
+
+	cases := []struct {
+		name    string
+		env     map[string]string
+		wantSub string
+	}{
+		{
+			name:    "unset XDG",
+			env:     nil,
+			wantSub: "XDG_CONFIG_HOME",
+		},
+		{
+			name:    "relative XDG",
+			env:     map[string]string{"XDG_CONFIG_HOME": "rel/cfg", "XDG_STATE_HOME": "rel/state"},
+			wantSub: "XDG_CONFIG_HOME",
+		},
+		{
+			name:    "relative XDG_STATE_HOME with abs XDG_CONFIG_HOME",
+			env:     map[string]string{"XDG_CONFIG_HOME": absCfg, "XDG_STATE_HOME": "rel/state"},
+			wantSub: "XDG_STATE_HOME",
+		},
+		{
+			name:    "unset XDG_STATE_HOME with abs XDG_CONFIG_HOME",
+			env:     map[string]string{"XDG_CONFIG_HOME": absCfg},
+			wantSub: "XDG_STATE_HOME",
+		},
+		{
+			name:    "relative XDG_CONFIG_HOME with abs XDG_STATE_HOME",
+			env:     map[string]string{"XDG_CONFIG_HOME": "rel/cfg", "XDG_STATE_HOME": absState},
+			wantSub: "XDG_CONFIG_HOME",
+		},
+		{
+			name:    "abs XDG_CONFIG_HOME and XDG_STATE_HOME with relative HomeDir",
+			env:     map[string]string{"XDG_CONFIG_HOME": absCfg, "XDG_STATE_HOME": absState},
+			wantSub: "HOME",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := Options{
+				HomeDir: "rel/home",
+				Getenv:  func(k string) string { return tc.env[k] },
+			}
+			for _, op := range []struct {
+				name string
+				fn   func(string, Options) (ActionResult, error)
+			}{
+				{"Install", Install},
+				{"Remove", Remove},
+				{"Status", Status},
+			} {
+				if _, err := op.fn(MuxTmux, opts); err == nil {
+					t.Errorf("%s(%s) succeeded with relative HomeDir, want error", op.name, MuxTmux)
+				} else if !strings.Contains(err.Error(), tc.wantSub) && !strings.Contains(err.Error(), "HOME") {
+					t.Errorf("%s(%s) error = %v, want mention of HOME or %s", op.name, MuxTmux, err, tc.wantSub)
+				}
+			}
+		})
+	}
+
+	entries, err := os.ReadDir(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected zero files created in CWD, found %d entries", len(entries))
+	}
+}

@@ -95,16 +95,28 @@ func TestTilde(t *testing.T) {
 
 func TestXDG(t *testing.T) {
 	cases := []struct {
-		name, value, want string
+		name, value, home, want string
 	}{
-		{"absolute value wins", "/xdg/state", "/xdg/state"},
-		{"unset falls back under home", "", "/home/u/.local/state"},
-		{"relative value is ignored", "rel/state", "/home/u/.local/state"},
+		{"absolute value wins", "/xdg/state", "/home/u", "/xdg/state"},
+		{"whitespace-padded absolute value is trimmed and cleaned", "  /xdg/state/  ", "/home/u", "/xdg/state"},
+		{"unset falls back under home", "", "/home/u", "/home/u/.local/state"},
+		{"whitespace-padded home is trimmed and cleaned", "", "  /home/u/  ", "/home/u/.local/state"},
+		{"relative value is ignored", "rel/state", "/home/u", "/home/u/.local/state"},
+		{"unset value with empty home returns empty", "", "", ""},
+		{"relative value with empty home returns empty", "rel/state", "", ""},
+		{"unset value with relative home returns empty", "", "rel/home", ""},
+		{"relative value with relative home returns empty", "rel/state", "rel/home", ""},
+		{"value with newline falls back to home", "/xdg/state\n(allow default)", "/home/u", "/home/u/.local/state"},
+		{"value with carriage return falls back to home", "/xdg/state\rfoo", "/home/u", "/home/u/.local/state"},
+		{"value with NUL falls back to home", "/xdg/state\x00foo", "/home/u", "/home/u/.local/state"},
+		{"home with newline returns empty", "", "/home/u\nfoo", ""},
+		{"home with carriage return returns empty", "", "/home/u\rfoo", ""},
+		{"home with NUL returns empty", "", "/home/u\x00foo", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := fsutil.XDG(tc.value, "/home/u", ".local/state"); got != tc.want {
-				t.Errorf("XDG(%q) = %q, want %q", tc.value, got, tc.want)
+			if got := fsutil.XDG(tc.value, tc.home, ".local/state"); got != tc.want {
+				t.Errorf("XDG(%q, %q) = %q, want %q", tc.value, tc.home, got, tc.want)
 			}
 		})
 	}

@@ -16,6 +16,26 @@ import (
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
 
+// PathTemplateVars returns the template variables available for sandbox path
+// templates ({{ .project_root }}, {{ .runtime_dir }}, {{ .home }},
+// {{ .config_dir }}). Empty values are omitted so missingkey=error rejects
+// templates that reference an unresolved path instead of expanding to "/...".
+func PathTemplateVars(homeDir, projectRoot, runtimeDir string) map[string]string {
+	vars := make(map[string]string, 4)
+	if projectRoot != "" {
+		vars["project_root"] = projectRoot
+	}
+	if runtimeDir != "" {
+		vars["runtime_dir"] = runtimeDir
+	}
+	if homeDir != "" {
+		vars["home"] = homeDir
+	}
+	if cfgBase := fsutil.XDG(os.Getenv("XDG_CONFIG_HOME"), homeDir, ".config"); cfgBase != "" {
+		vars["config_dir"] = filepath.Join(cfgBase, "aide")
+	}
+	return vars
+}
 // PolicyFromConfig builds a sandbox.Policy from a SandboxPolicy config and
 // the default policy. User-specified fields override defaults;
 // unspecified fields use defaults.
@@ -44,12 +64,7 @@ func PolicyFromConfig(
 
 	var warnings []string
 
-	templateVars := map[string]string{
-		"project_root": p.ProjectRoot,
-		"runtime_dir":  p.RuntimeDir,
-		"home":         p.HomeDir,
-		"config_dir":   filepath.Join(fsutil.XDG(os.Getenv("XDG_CONFIG_HOME"), p.HomeDir, ".config"), "aide"),
-	}
+	templateVars := PathTemplateVars(p.HomeDir, p.ProjectRoot, p.RuntimeDir)
 
 	policy := defaults // copy
 

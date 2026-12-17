@@ -117,8 +117,8 @@ func sampleSnapshot(withAlerts bool) *status.Snapshot {
 			{
 				Severity: "warning",
 				Code:     "auto_approve",
-				Message:  "AUTO-APPROVE (--yolo) is enabled — agent runs without confirmation",
-				NextStep: "Pass --no-yolo or set yolo: false",
+				Message:  "AUTO-APPROVE (--auto-approve) is enabled — agent runs without confirmation",
+				NextStep: "Pass --no-auto-approve or set yolo: false",
 			},
 		}
 	}

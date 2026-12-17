@@ -16,20 +16,32 @@ import (
 // else ~/.config/skillshare. It holds config.yaml (unless
 // $SKILLSHARE_CONFIG moves it) and the default skills/ and agents/.
 func ConfigDir(home string, getenv func(string) string) string {
-	return filepath.Join(fsutil.XDG(getenv("XDG_CONFIG_HOME"), home, ".config"), "skillshare")
+	base := fsutil.XDG(getenv("XDG_CONFIG_HOME"), home, ".config")
+	if base == "" {
+		return ""
+	}
+	return filepath.Join(base, "skillshare")
 }
 
 // stateDir is Skillshare's state dir: $XDG_STATE_HOME/skillshare, else
 // ~/.local/state/skillshare.
 func stateDir(home string, getenv func(string) string) string {
-	return filepath.Join(fsutil.XDG(getenv("XDG_STATE_HOME"), home, ".local/state"), "skillshare")
+	base := fsutil.XDG(getenv("XDG_STATE_HOME"), home, ".local/state")
+	if base == "" {
+		return ""
+	}
+	return filepath.Join(base, "skillshare")
 }
 
 // Installed reports whether Skillshare is set up for this user: its
 // config dir exists. It decides whether the skillshare capability is
 // auto-included.
 func Installed(home string, getenv func(string) string) bool {
-	info, err := os.Stat(ConfigDir(home, getenv))
+	dir := ConfigDir(home, getenv)
+	if dir == "" {
+		return false
+	}
+	info, err := os.Stat(dir)
 	return err == nil && info.IsDir()
 }
 
@@ -58,10 +70,13 @@ func ReadableDirs(cfg *config.Config, home string, getenv func(string) string) [
 			}
 		}
 	}
-	dir := ConfigDir(home, getenv)
-	add(filepath.Join(dir, "skills"), false)
-	add(filepath.Join(dir, "agents"), false)
-	add(filepath.Join(stateDir(home, getenv), "plugins"), false)
+	if dir := ConfigDir(home, getenv); dir != "" {
+		add(filepath.Join(dir, "skills"), false)
+		add(filepath.Join(dir, "agents"), false)
+	}
+	if sdir := stateDir(home, getenv); sdir != "" {
+		add(filepath.Join(sdir, "plugins"), false)
+	}
 	for _, src := range configSources(home, getenv) {
 		add(src, true)
 	}
@@ -72,7 +87,11 @@ func ReadableDirs(cfg *config.Config, home string, getenv func(string) string) [
 // (any nesting) or the older top-level source:, tilde-expanded. A
 // missing or unreadable config lists none.
 func configSources(home string, getenv func(string) string) []string {
-	data, err := os.ReadFile(ConfigPath(home, getenv)) // #nosec G304 -- the user's own Skillshare config
+	cfgPath := ConfigPath(home, getenv)
+	if cfgPath == "" {
+		return nil
+	}
+	data, err := os.ReadFile(cfgPath) // #nosec G304 -- the user's own Skillshare config
 	if err != nil {
 		return nil
 	}

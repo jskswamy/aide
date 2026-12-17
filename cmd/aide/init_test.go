@@ -164,3 +164,50 @@ func TestInitCmd_ForceDefersFullBackupUntilAfterPrompts(t *testing.T) {
 		}
 	}
 }
+
+func TestInitCmd_EmptyStateDirFailsClosedWithoutRelativeBackups(t *testing.T) {
+	dir := isolatedConfigDir(t)
+	cwd := filepath.Join(dir, "work")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd)
+
+	cfgDir := filepath.Join(dir, "xdg", "aide")
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+
+	// Without --force: error must not suggest relative "backups" path.
+	cmd := initCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected initCmd without --force to fail when config exists")
+	}
+	if strings.Contains(err.Error(), "in backups") {
+		t.Errorf("error must not print relative backups path, got: %v", err)
+	}
+
+	// With --force: fails closed mentioning HOME or XDG_STATE_HOME, creates no ./backups.
+	forceCmd := initCmd()
+	forceCmd.SetOut(&out)
+	forceCmd.SetErr(&out)
+	forceCmd.SetArgs([]string{"--force"})
+	forceCmd.SetIn(strings.NewReader("\nn\n"))
+	err = forceCmd.Execute()
+	if err == nil {
+		t.Fatal("expected initCmd --force to fail when stateDir is unset")
+	}
+	if !strings.Contains(err.Error(), "HOME") && !strings.Contains(err.Error(), "XDG_STATE_HOME") {
+		t.Errorf("expected error mentioning HOME or XDG_STATE_HOME, got: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(cwd, "backups")); !os.IsNotExist(statErr) {
+		t.Errorf("expected no ./backups directory created in CWD, statErr=%v", statErr)
+	}
+}

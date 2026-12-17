@@ -687,11 +687,8 @@ func evaluateDoctorProvision(cfg *config.Config, rc *aidectx.ResolvedContext, co
 }
 
 func resolveProvisionStatePath(stateDir, homeDir string) string {
-	var statePath string
-	if homeDir != "" {
-		statePath = provision.DefaultStatePath(homeDir)
-	}
-	if stateDir != "" && (homeDir == "" || filepath.Clean(stateDir) != filepath.Clean(fsutil.StateDir(homeDir))) {
+	statePath := provision.DefaultStatePath(homeDir)
+	if stateDir != "" && (statePath == "" || filepath.Clean(stateDir) != filepath.Clean(fsutil.StateDir(homeDir))) {
 		statePath = filepath.Join(stateDir, "managed.json")
 	}
 	return statePath
@@ -704,9 +701,6 @@ func resolveProvisionDrift(
 	agentDir string,
 ) (provision.DriftKind, string, error) {
 	if os.Getenv("AIDE_SANDBOX") == "on" {
-		return provision.DriftNone, "", nil
-	}
-	if homeDir == "" && stateDir == "" {
 		return provision.DriftNone, "", nil
 	}
 	statePath := resolveProvisionStatePath(stateDir, homeDir)

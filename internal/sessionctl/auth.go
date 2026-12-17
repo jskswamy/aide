@@ -26,6 +26,9 @@ const uiBridgeRandomBytes = 32
 // Concurrent initializations and short/corrupt key replacements serialize via
 // advisory flock and atomic link/rename so all callers converge on one key.
 func EnsureUIBridgeKey(stateDir string) ([]byte, error) {
+	if err := validateStateDir(stateDir); err != nil {
+		return nil, err
+	}
 	if err := ensureOwnerDir(stateDir); err != nil {
 		return nil, err
 	}
@@ -124,6 +127,9 @@ func generateUIBridgeKey() ([]byte, error) {
 // ReadUIBridgeKey reads <stateDir>/ui-bridge.key without creating it.
 // Returns an error if the file is missing or shorter than MinUIBridgeKeyLen after trimming.
 func ReadUIBridgeKey(stateDir string) ([]byte, error) {
+	if err := validateStateDir(stateDir); err != nil {
+		return nil, err
+	}
 	keyPath := UIBridgeKeyPath(stateDir)
 	raw, err := os.ReadFile(keyPath)
 	if err != nil {

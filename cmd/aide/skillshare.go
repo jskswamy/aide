@@ -71,6 +71,9 @@ targets for. Only names and dirs are written: never a credential.`,
 }
 
 func runSkillshareTargets(out io.Writer, cfg *config.Config, home, path string, write bool) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("cannot resolve Skillshare config path: set HOME, XDG_CONFIG_HOME, or SKILLSHARE_CONFIG")
+	}
 	data, err := os.ReadFile(path) // #nosec G304 -- the user's own Skillshare config
 	missing := errors.Is(err, os.ErrNotExist)
 	if err != nil && !missing {

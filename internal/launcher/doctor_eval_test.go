@@ -11,6 +11,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/mux"
+	"github.com/jskswamy/aide/internal/provision"
 	_ "github.com/jskswamy/aide/internal/provision/agents/hermes"
 	"github.com/jskswamy/aide/internal/session"
 )
@@ -928,4 +929,24 @@ func TestEvaluateDoctor_RexStaleFlags(t *testing.T) {
 			t.Errorf("Fix.Argv = %v, want %v", f.Fix.Argv, wantArgv)
 		}
 	})
+}
+
+func TestResolveProvisionStatePath_RelativeXDGFailsClosed(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_STATE_HOME", "rel/state")
+
+	if got := resolveProvisionStatePath("", ""); got != "" {
+		t.Fatalf("resolveProvisionStatePath(\"\", \"\") with relative XDG_STATE_HOME = %q, want \"\"", got)
+	}
+	d, msg, err := resolveProvisionDrift(&config.Config{}, t.TempDir(), "", "", "work", "claude", nil, "")
+	if err != nil || d != provision.DriftNone || msg != "" {
+		t.Fatalf("resolveProvisionDrift = (%v, %q, %v), want (DriftNone, \"\", nil)", d, msg, err)
+	}
+
+	absState := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", absState)
+	want := filepath.Join(absState, "aide", "managed.json")
+	if got := resolveProvisionStatePath("", ""); got != want {
+		t.Fatalf("resolveProvisionStatePath(\"\", \"\") with abs XDG_STATE_HOME = %q, want %q", got, want)
+	}
 }

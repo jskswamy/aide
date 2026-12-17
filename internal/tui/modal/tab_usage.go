@@ -51,6 +51,9 @@ func DefaultUsageLoader(stateDir, configDir, homeDir string) usage.LoadUsageFunc
 // ensures <cacheDir> has mode 0700 and the report file has mode 0600.
 func DefaultDiagnoseWriter(cacheDir string, buildReport func(context.Context) (string, error)) func(ctx context.Context) (DiagnoseResult, error) {
 	return func(ctx context.Context) (DiagnoseResult, error) {
+		if strings.TrimSpace(cacheDir) == "" || !filepath.IsAbs(cacheDir) {
+			return DiagnoseResult{Err: fmt.Errorf("diagnose: cache directory is unset or relative (set HOME or XDG_CACHE_HOME)")}, nil
+		}
 		if buildReport == nil {
 			return DiagnoseResult{Err: fmt.Errorf("diagnose builder unavailable")}, nil
 		}

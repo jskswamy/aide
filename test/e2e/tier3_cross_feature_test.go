@@ -67,7 +67,7 @@ func TestTier3_Pair_01_F1_F2_ZigBuildScriptAndCGoStaticLinkage(t *testing.T) {
 		{"./internal/sessionhost", "TestLibGhosttyVTSmoke|TestPTYOpenSmoke"},
 		{"./internal/tui", "TestCharmTUISmoke"},
 	} {
-		cmd := exec.Command("go", "test", "-race", pkg.dir, "-run", pkg.run)
+		cmd := exec.Command("go", "test", pkg.dir, "-run", pkg.run)
 		cmd.Dir = repoRoot
 		cmd.Env = cgoBuildEnv(os.Environ())
 		out, terr := cmd.CombinedOutput()

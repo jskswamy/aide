@@ -9,6 +9,12 @@ on:
       coverage:
         type: boolean
         default: false
+      unit-only:
+        type: boolean
+        default: false
+      e2e-run:
+        type: string
+        default: ""
       integration:
         type: boolean
         default: false
@@ -41,9 +47,25 @@ jobs:
           path: .cache
           key: libghostty-vt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-libghostty-vt.sh') }}
 
+      - uses: actions/cache@v6.1.0
+        if: ${{ !inputs.integration && inputs.coverage }}
+        with:
+          path: .gobin
+          key: gobin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile', 'go.mod') }}
+
       - name: Run tests
-        if: ${{ !inputs.integration && !inputs.coverage }}
+        if: ${{ !inputs.integration && !inputs.coverage && !inputs.unit-only && inputs.e2e-run == '' }}
         run: make test/unit
+
+      - name: Run unit tests (excluding e2e)
+        if: ${{ !inputs.integration && !inputs.coverage && inputs.unit-only && inputs.e2e-run == '' }}
+        run: make test/unit-only
+
+      - name: Run E2E tests
+        if: ${{ !inputs.integration && inputs.e2e-run != '' }}
+        env:
+          E2E_RUN: ${{ inputs.e2e-run }}
+        run: make test/e2e
 
       - name: Run tests with coverage
         if: ${{ !inputs.integration && inputs.coverage }}
@@ -52,8 +74,8 @@ jobs:
       - name: Check generated mocks are up to date
         if: ${{ !inputs.integration && inputs.coverage }}
         run: |
-          go install go.uber.org/mock/mockgen@latest
-          make generate
+          test -x .gobin/mockgen || GOBIN="$PWD/.gobin" go install go.uber.org/mock/mockgen@latest
+          PATH="$PWD/.gobin:$PATH" make generate
           if ! git diff --quiet -- '*/mocks/'; then
             echo "::error::Generated mocks are out of date. Run 'make generate' and commit."
             git diff -- '*/mocks/'

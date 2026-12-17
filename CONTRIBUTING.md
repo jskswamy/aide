@@ -42,13 +42,15 @@ pre-commit install --hook-type pre-push
 
 | Target | Command | Description |
 |--------|---------|-------------|
-| `all` | `make all` | Build, vet, and test (default) |
+| `all` | `make all` | Build, vet, and run all tests with `-race` (reusing `bin/aide`) |
 | `libghostty-vt` | `make libghostty-vt` | Build static `libghostty-vt` archive via Zig 0.17.1 (`scripts/build-libghostty-vt.sh`) |
 | `build` | `make build` | Compile binary to `bin/aide` (`CGO_ENABLED=1`) |
 | `install` | `make install` | Install via goreleaser (matches release binary exactly) |
 | `install-dev` | `make install-dev` | Install quickly without goreleaser (dev iteration) |
-| `test/unit` | `make test/unit` | Run unit tests with race detector |
-| `test/coverage` | `make test/coverage` | Run tests with coverage and enforce thresholds |
+| `test/unit` | `make test/unit` | Run all tests (including E2E) with race detector |
+| `test/unit-only` | `make test/unit-only` | Run unit tests (excluding `test/e2e`) with race detector |
+| `test/e2e` | `make test/e2e` | Run E2E tests reusing freshly built `bin/aide` (optional `E2E_RUN=<regex>`) |
+| `test/coverage` | `make test/coverage` | Run unit tests (excluding `test/e2e`) with coverage and enforce thresholds |
 | `test/sandbox` | `make test/sandbox` | Run Linux sandbox unit tests (no integration tag) |
 | `test/integration` | `make test/integration` | Run integration tests (build tag `integration`) |
 | `vet` | `make vet` | Run `go vet` |

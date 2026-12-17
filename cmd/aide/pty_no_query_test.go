@@ -24,10 +24,13 @@ func TestCLI_RealPTY_ZeroTerminalQueriesAndFastExit(t *testing.T) {
 		t.Skip("skipping real-PTY binary build test in -short mode")
 	}
 
-	binPath := filepath.Join(t.TempDir(), "aide")
-	buildCmd := exec.CommandContext(context.Background(), "go", "build", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build aide binary failed: %v\n%s", err, out)
+	binPath := os.Getenv("AIDE_E2E_BIN")
+	if binPath == "" {
+		binPath = filepath.Join(t.TempDir(), "aide")
+		buildCmd := exec.CommandContext(context.Background(), "go", "build", "-o", binPath, ".")
+		if out, err := buildCmd.CombinedOutput(); err != nil {
+			t.Fatalf("go build aide binary failed: %v\n%s", err, out)
+		}
 	}
 
 	homeDir := t.TempDir()
@@ -40,13 +43,20 @@ func TestCLI_RealPTY_ZeroTerminalQueriesAndFastExit(t *testing.T) {
 	)
 
 	// Warm up once via PTY to avoid macOS first-exec dyld/AMFI cold-cache overhead.
-	warmCmd := exec.CommandContext(context.Background(), binPath, "--version")
+	warmCtx, warmCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	warmCmd := exec.CommandContext(warmCtx, binPath, "--version")
 	warmCmd.Env = env
 	if warmPtmx, err := pty.StartWithSize(warmCmd, &pty.Winsize{Rows: 24, Cols: 80}); err == nil {
-		_, _ = io.Copy(io.Discard, warmPtmx)
+		warmDrain := make(chan struct{})
+		go func() {
+			defer close(warmDrain)
+			_, _ = io.Copy(io.Discard, warmPtmx)
+		}()
 		_ = warmCmd.Wait()
 		_ = warmPtmx.Close()
+		<-warmDrain
 	}
+	warmCancel()
 
 	forbiddenQueries := []struct {
 		name string

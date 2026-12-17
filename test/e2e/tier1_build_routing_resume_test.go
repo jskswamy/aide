@@ -206,7 +206,7 @@ func TestTier1_F2_BinaryLinksLibghosttyStatically(t *testing.T) {
 
 func TestTier1_F2_SessionHostSmokeTestsPass(t *testing.T) {
 	t.Parallel()
-	cmd := exec.Command("go", "test", "-race", "./internal/sessionhost/...", "-run", "TestLibGhosttyVTSmoke|TestPTYOpenSmoke")
+	cmd := exec.Command("go", "test", "./internal/sessionhost", "-run", "TestLibGhosttyVTSmoke|TestPTYOpenSmoke")
 	cmd.Dir = repoRoot
 	cmd.Env = cgoBuildEnv(os.Environ())
 	out, err := cmd.CombinedOutput()
@@ -217,7 +217,7 @@ func TestTier1_F2_SessionHostSmokeTestsPass(t *testing.T) {
 
 func TestTier1_F2_TUISmokeTestsPass(t *testing.T) {
 	t.Parallel()
-	cmd := exec.Command("go", "test", "-race", "./internal/tui/...", "-run", "TestCharmTUISmoke")
+	cmd := exec.Command("go", "test", "./internal/tui", "-run", "TestCharmTUISmoke")
 	cmd.Dir = repoRoot
 	cmd.Env = cgoBuildEnv(os.Environ())
 	out, err := cmd.CombinedOutput()

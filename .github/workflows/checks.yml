@@ -62,12 +62,44 @@ jobs:
       runner: ubuntu-26.04
       coverage: true
 
+  test-e2e-linux:
+    name: E2E (Linux, ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: tier1
+            run: "^TestTier1"
+          - shard: tier2
+            run: "^TestTier2"
+          - shard: tier3-5
+            run: "^TestTier[345]"
+    uses: ./.github/workflows/_test.yml
+    with:
+      runner: ubuntu-26.04
+      e2e-run: ${{ matrix.run }}
+
   test-macos:
     name: Test (macOS)
     uses: ./.github/workflows/_test.yml
     with:
       runner: macos-15
-      coverage: false
+      unit-only: true
+
+  test-e2e-macos:
+    name: E2E (macOS, ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: tier1
+            run: "^TestTier1"
+          - shard: tier2-5
+            run: "^TestTier[2345]"
+    uses: ./.github/workflows/_test.yml
+    with:
+      runner: macos-15
+      e2e-run: ${{ matrix.run }}
 
   build:
     name: Build

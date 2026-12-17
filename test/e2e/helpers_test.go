@@ -100,7 +100,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		RuntimeDir: filepath.Join(root, "r"),
 		TmpDir:     filepath.Join(root, "t"),
 		BinDir:     filepath.Join(root, "b"),
-		ExtraEnv:   make(map[string]string),
+		ExtraEnv:   map[string]string{"AIDE_LAUNCH_HUD_TIMEOUT": "1ms"},
 		StripVars:  make(map[string]bool),
 		PrependBin: true,
 	}
@@ -152,6 +152,7 @@ var strippedEnvExact = map[string]bool{
 	"GOOSE_PATH_ROOT":             true,
 	"AIDE_FORMAT":                 true,
 	"AIDE_INFO_STYLE":             true,
+	"AIDE_LAUNCH_HUD_TIMEOUT":     true,
 	"AIDE_PROFILE":                true,
 	"AIDE_SANDBOX":                true,
 	"AIDE_RUNTIME_DIR":            true,
@@ -437,15 +438,11 @@ func (e *e2eEnv) installStub(t *testing.T, spec stubSpec) string {
 	sb.WriteString("#!/bin/sh\n")
 	if spec.IgnoreSIGTERM {
 		sb.WriteString("trap '' TERM\n")
+	} else {
+		sb.WriteString("trap 'exit 0' TERM INT HUP\n")
 	}
 	if spec.LogFile != "" {
 		fmt.Fprintf(&sb, "LOG=%s\n", shellQuote(spec.LogFile))
-		if spec.CheckFD3 && localProbe != "" {
-			// Run FD probe outside the compound `{ ... } >> "$LOG"` block so
-			// macOS /bin/sh (bash 3.2) does not open internal saved redirect FDs
-			// (e.g. FDs 9/10/11) during the check.
-			fmt.Fprintf(&sb, "%s fds >> \"$LOG\"\n", shellQuote(localProbe))
-		}
 		sb.WriteString("{\n")
 		sb.WriteString("  printf 'PID=%s\\n' \"$$\"\n")
 		sb.WriteString("  printf 'PWD=%s\\n' \"$(pwd)\"\n")
@@ -466,6 +463,13 @@ func (e *e2eEnv) installStub(t *testing.T, spec stubSpec) string {
 			sb.WriteString("  done\n")
 		}
 		sb.WriteString("} >> \"$LOG\"\n")
+		if spec.CheckFD3 && localProbe != "" {
+			// Run FD probe outside the compound `{ ... } >> "$LOG"` block so
+			// macOS /bin/sh (bash 3.2) does not open internal saved redirect FDs
+			// (e.g. FDs 9/10/11) during the check, and after `PID=$$` so
+			// parseStubLogGenerations attaches FD_OPEN lines to this generation.
+			fmt.Fprintf(&sb, "%s fds >> \"$LOG\"\n", shellQuote(localProbe))
+		}
 	}
 	if spec.ReportWinsize {
 		sb.WriteString("stty size 2>/dev/null || true\n")
@@ -545,7 +549,7 @@ func (e *e2eEnv) installStub(t *testing.T, spec stubSpec) string {
 			sb.WriteString("  [ \"$line\" = \"QUIT\" ] && break\n")
 			sb.WriteString("done\n")
 		} else {
-			sb.WriteString("while :; do sleep 1; done\n")
+			sb.WriteString("while :; do sleep 1 & wait $!; done\n")
 		}
 	}
 	fmt.Fprintf(&sb, "exit %d\n", spec.ExitCode)

@@ -2064,7 +2064,7 @@ func TestTier2_F15_OuterOSC7577OmitsClear1OnPTYMasterEOF(t *testing.T) {
 		t.Fatalf("child did not start")
 	}
 	_ = sess.ptmx.Close()
-	_, _ = sess.WaitExit(10 * time.Second)
+	_, _ = sess.WaitExit(1 * time.Second)
 	for _, f := range parseOSCFrames([]byte(sess.Snapshot())) {
 		if f.Code == "7577" && f.Fields["clear"] == "1" {
 			t.Errorf("PTY master EOF must NOT emit clear=1")

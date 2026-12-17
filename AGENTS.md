@@ -5,10 +5,12 @@ This project uses **bd** (beads) for issue tracking. Run `bd prime` or `bd ready
 ## Build, Test, and Quality Commands
 
 ```sh
-make all              # Build binary, run go vet, and run unit tests with -race
+make all              # Build binary, run go vet, and run all tests with -race (reusing bin/aide)
 make build            # Compile binary to bin/aide
-make test/unit        # Run unit tests with race detector (go test -race ./...)
-make test/coverage    # Run tests with coverage and enforce .testcoverage.yml thresholds
+make test/unit        # Run all tests with race detector (go test -race ./...)
+make test/unit-only   # Run unit tests (excluding test/e2e) with race detector
+make test/e2e         # Run E2E tests reusing bin/aide (optional E2E_RUN=<regex>)
+make test/coverage    # Run unit tests (excluding test/e2e) with coverage and enforce .testcoverage.yml thresholds
 make lint             # Run golangci-lint (zero warnings policy)
 make security/gosec   # Run gosec with exclusions from .gosec.yaml
 make security/vuln    # Run govulncheck for known CVEs

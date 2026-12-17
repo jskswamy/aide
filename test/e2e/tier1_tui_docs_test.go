@@ -404,12 +404,17 @@ func TestTier1_F28_Tab1ReflectsStagedOverridesAndRestartAppliesThem(t *testing.T
 		t.Fatalf("Tab 1 did not show staged k8s:\n%s", stripANSI(sess.Snapshot()))
 	}
 
+	enterOff := sess.SnapshotLen()
 	_ = sess.WriteBytes([]byte("\r"))
-	time.Sleep(150 * time.Millisecond)
-	_ = sess.WriteBytes([]byte("y\r"))
 	if !waitForCondition(5*time.Second, func() bool {
-		return strings.Count(sess.Snapshot(), "TAB1_APPLY") >= 2
+		plain := strings.ToLower(stripANSI(sess.Snapshot()[enterOff:]))
+		return strings.Contains(plain, "confirm") || strings.Contains(plain, "y/n") || strings.Contains(plain, "--resume")
 	}) {
+		t.Fatalf("Tab 1 restart confirmation gate did not appear:\n%s", stripANSI(sess.Snapshot()[enterOff:]))
+	}
+	restartOff := sess.SnapshotLen()
+	_ = sess.WriteBytes([]byte("y\r"))
+	if _, ok := sess.WaitForRestartMarker(restartOff, "TAB1_APPLY", 5*time.Second); !ok {
 		t.Fatalf("child did not restart after confirming staged Tab 1 changes:\n%s", stripANSI(sess.Snapshot()))
 	}
 
@@ -541,16 +546,27 @@ gateway_choice:
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
+	tab2Off := sess.SnapshotLen()
 	_ = sess.WriteBytes([]byte("2"))
-	time.Sleep(150 * time.Millisecond)
+	if !waitForCondition(5*time.Second, func() bool {
+		plain := strings.ToLower(stripANSI(sess.Snapshot()[tab2Off:]))
+		return strings.Contains(plain, "gw-beta") || strings.Contains(plain, "gateway")
+	}) {
+		t.Fatalf("Tab 2 did not render:\n%s", stripANSI(sess.Snapshot()[tab2Off:]))
+	}
+	enterOff := sess.SnapshotLen()
 	_ = sess.WriteBytes([]byte("\r"))
-	time.Sleep(150 * time.Millisecond)
+	if !waitForCondition(5*time.Second, func() bool {
+		plain := strings.ToLower(stripANSI(sess.Snapshot()[enterOff:]))
+		return strings.Contains(plain, "confirm") || strings.Contains(plain, "y/n") || strings.Contains(plain, "--resume")
+	}) {
+		t.Fatalf("Tab 2 restart confirmation gate did not appear:\n%s", stripANSI(sess.Snapshot()[enterOff:]))
+	}
+	restartOff := sess.SnapshotLen()
 	_ = sess.WriteBytes([]byte("y\r"))
 
-	if !waitForCondition(5*time.Second, func() bool {
-		return strings.Count(sess.Snapshot(), "TAB2_GW_SW") >= 2
-	}) {
-		t.Fatalf("child did not restart on gateway switch")
+	if _, ok := sess.WaitForRestartMarker(restartOff, "TAB2_GW_SW", 5*time.Second); !ok {
+		t.Fatalf("child did not restart on gateway switch:\n%s", stripANSI(sess.Snapshot()))
 	}
 	_ = sess.WriteBytes([]byte("QUIT\n"))
 	_, _ = sess.WaitExit(10 * time.Second)
@@ -1188,14 +1204,19 @@ func TestTier1_F32_ConfirmingHumanRestartGateRestartsChild(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
+	enterOff := sess.SnapshotLen()
 	_ = sess.WriteBytes([]byte("\r"))
-	time.Sleep(150 * time.Millisecond)
+	if !waitForCondition(5*time.Second, func() bool {
+		plain := strings.ToLower(stripANSI(sess.Snapshot()[enterOff:]))
+		return strings.Contains(plain, "confirm") || strings.Contains(plain, "y/n") || strings.Contains(plain, "--resume")
+	}) {
+		t.Fatalf("restart confirmation gate did not appear:\n%s", stripANSI(sess.Snapshot()[enterOff:]))
+	}
+	restartOff := sess.SnapshotLen()
 	_ = sess.WriteBytes([]byte("y\r"))
 
-	if !waitForCondition(5*time.Second, func() bool {
-		return strings.Count(sess.Snapshot(), "GATE_EXEC") >= 2
-	}) {
-		t.Fatalf("child did not restart after confirming restart gate")
+	if _, ok := sess.WaitForRestartMarker(restartOff, "GATE_EXEC", 5*time.Second); !ok {
+		t.Fatalf("child did not restart after confirming restart gate:\n%s", stripANSI(sess.Snapshot()))
 	}
 
 	_ = sess.WriteBytes([]byte("QUIT\n"))
@@ -1210,16 +1231,19 @@ func TestTier1_F32_ConfirmingHumanRestartGateRestartsChild(t *testing.T) {
 func TestTier1_F32_EscRestoresChildVTOutputEmittedDuringModalOpen(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
-	script := `#!/bin/sh
+	triggerFile := filepath.Join(env.Root, "emit-trigger")
+	doneFile := filepath.Join(env.Root, "emit-done")
+	script := fmt.Sprintf(`#!/bin/sh
 printf 'BEFORE_MODAL\n'
 while IFS= read -r line; do
   if [ "$line" = "BG_BURST" ]; then
-    sleep 0.25
+    while [ ! -f %s ]; do sleep 0.01; done
     printf 'DURING_MODAL_VT_LINE\n'
+    : > %s
   fi
   [ "$line" = "QUIT" ] && break
 done
-`
+`, shellQuote(triggerFile), shellQuote(doneFile))
 	if err := os.WriteFile(filepath.Join(env.BinDir, "claude"), []byte(script), 0o755); err != nil {
 		t.Fatalf("write claude script: %v", err)
 	}
@@ -1236,7 +1260,17 @@ done
 	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
 		t.Fatalf("modal did not open")
 	}
-	time.Sleep(450 * time.Millisecond)
+	if err := os.WriteFile(triggerFile, nil, 0o600); err != nil {
+		t.Fatalf("write trigger file: %v", err)
+	}
+	if !waitForCondition(5*time.Second, func() bool {
+		_, err := os.Stat(doneFile)
+		return err == nil
+	}) {
+		t.Fatalf("stub did not emit DURING_MODAL_VT_LINE after trigger")
+	}
+	// Brief yield so sessionhost's PTY output pump ingests the emitted line into shadowVT.
+	time.Sleep(50 * time.Millisecond)
 
 	snapBeforeEsc := sess.Snapshot()
 	idxAlt := strings.LastIndex(snapBeforeEsc, "\x1b[?1049h")
@@ -1284,9 +1318,19 @@ func TestTier1_F32_CtrlOHandsOffToStandaloneDashboard(t *testing.T) {
 		t.Errorf("O did not hand off to Standalone Dashboard:\n%s", stripANSI(sess.Snapshot()))
 	}
 
+	quitOff := sess.SnapshotLen()
 	_ = sess.WriteBytes([]byte("q"))
-	time.Sleep(150 * time.Millisecond)
+	if !waitForCondition(5*time.Second, func() bool {
+		plain := strings.ToLower(stripANSI(sess.Snapshot()[quitOff:]))
+		return strings.Contains(plain, "permissions") || strings.Contains(plain, "runtime") || strings.Contains(plain, "esc")
+	}) {
+		t.Fatalf("modal did not resume after quitting embedded dashboard:\n%s", stripANSI(sess.Snapshot()[quitOff:]))
+	}
+	exitOff := sess.SnapshotLen()
 	_ = sess.WriteBytes([]byte{0x1B})
+	if _, ok := sess.WaitForOutputAfter("\x1b[?1049l", exitOff, 5*time.Second); !ok {
+		t.Fatalf("modal did not exit alt-screen after Esc:\n%s", stripANSI(sess.Snapshot()[exitOff:]))
+	}
 	_ = sess.WriteBytes([]byte("QUIT\n"))
 	_, _ = sess.WaitExit(10 * time.Second)
 }
@@ -1910,6 +1954,7 @@ func TestTier1_UnifiedStatus_PreSpawnLaunchHUDAndTypeAhead(t *testing.T) {
 	t.Run("show_info_off_skips_hud", func(t *testing.T) {
 		t.Parallel()
 		env := newE2EEnv(t)
+		delete(env.ExtraEnv, "AIDE_LAUNCH_HUD_TIMEOUT")
 		env.installStub(t, stubSpec{Name: "claude", EmitStdout: "OFF_READY", KeepAlive: true, EchoStdin: true})
 		env.writeGlobalConfig(t, "default_profile: default\npreferences:\n  show_info: off\nagents:\n  claude:\n    binary: claude\n")
 		env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
@@ -1937,6 +1982,7 @@ func TestTier1_UnifiedStatus_PreSpawnLaunchHUDAndTypeAhead(t *testing.T) {
 	t.Run("show_info_warnings_shows_on_alert", func(t *testing.T) {
 		t.Parallel()
 		env := newE2EEnv(t)
+		delete(env.ExtraEnv, "AIDE_LAUNCH_HUD_TIMEOUT")
 		env.installStub(t, stubSpec{Name: "claude", EmitStdout: "WARN_ALERT_READY", KeepAlive: true, EchoStdin: true})
 		env.writeGlobalConfig(t, "default_profile: default\npreferences:\n  show_info: warnings\nagents:\n  claude:\n    binary: claude\n")
 		env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
@@ -1960,6 +2006,7 @@ func TestTier1_UnifiedStatus_PreSpawnLaunchHUDAndTypeAhead(t *testing.T) {
 	t.Run("show_info_warnings_skips_clean", func(t *testing.T) {
 		t.Parallel()
 		env := newE2EEnv(t)
+		delete(env.ExtraEnv, "AIDE_LAUNCH_HUD_TIMEOUT")
 		env.installStub(t, stubSpec{Name: "claude", EmitStdout: "WARN_CLEAN_READY", KeepAlive: true, EchoStdin: true})
 		env.writeGlobalConfig(t, "default_profile: default\npreferences:\n  show_info: warnings\nagents:\n  claude:\n    binary: claude\n")
 		env.writeProfile(t, "default", "agent: claude\n")
@@ -2012,6 +2059,7 @@ func TestTier1_UnifiedStatus_PreSpawnLaunchHUDAndTypeAhead(t *testing.T) {
 	t.Run("show_info_always_forwards_typeahead", func(t *testing.T) {
 		t.Parallel()
 		env := newE2EEnv(t)
+		delete(env.ExtraEnv, "AIDE_LAUNCH_HUD_TIMEOUT")
 		logFile := filepath.Join(env.Root, "claude.log")
 		env.installStub(t, stubSpec{
 			Name:       "claude",
@@ -2121,6 +2169,7 @@ func TestTier1_UnifiedStatus_LivePTYWindowResizeReflow(t *testing.T) {
 	t.Run("LaunchHUD_LiveResize", func(t *testing.T) {
 		t.Parallel()
 		env := newE2EEnv(t)
+		delete(env.ExtraEnv, "AIDE_LAUNCH_HUD_TIMEOUT")
 		env.installStub(t, stubSpec{Name: "claude", EmitStdout: "RESIZE_HUD_READY", KeepAlive: true, EchoStdin: true})
 		env.writeGlobalConfig(t, "default_profile: default\npreferences:\n  show_info: always\nagents:\n  claude:\n    binary: claude\n")
 		env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")

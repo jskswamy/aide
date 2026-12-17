@@ -1245,10 +1245,11 @@ func (s *configStage) Validate(deps StageValidateDeps) []ValidationError {
 
 func validateControlPlanePaths(cfg *config.Config, vars session.PathVars) []ValidationError {
 	var errs []ValidationError
+	checker := session.NewControlPlaneChecker(vars)
 
 	checkList := func(entity, field string, paths []string, write bool) {
 		for _, p := range paths {
-			if err := session.CheckControlPlanePath(p, write, vars); err != nil {
+			if err := checker.Check(p, write); err != nil {
 				errs = append(errs, ValidationError{
 					Entity:  entity,
 					Field:   field,

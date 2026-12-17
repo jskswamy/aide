@@ -215,6 +215,8 @@ func (p PathSegmentSource) Suggest(query string) []tui.SuggestionItem {
 	if maxItems <= 0 {
 		maxItems = defaultAutocompleteMaxItems
 	}
+	_, _, vars := p.pathContext()
+	checker := session.NewControlPlaneChecker(vars)
 	trimmed := strings.TrimSpace(query)
 	if trimmed == "" {
 		// On an empty prompt, offer clean directory starters (~/.config/, ~/, and CWD subdirs)
@@ -226,7 +228,7 @@ func (p PathSegmentSource) Suggest(query string) []tui.SuggestionItem {
 				return
 			}
 			seen[cand] = true
-			items = append(items, p.classifySuggestion(cand, true))
+			items = append(items, p.classifyPathModeWithChecker(cand, true, checker))
 		}
 		addStarter("~/")
 		if p.HomeDir != "" {
@@ -246,7 +248,7 @@ func (p PathSegmentSource) Suggest(query string) []tui.SuggestionItem {
 	}
 	items := make([]tui.SuggestionItem, 0, len(cands))
 	for _, c := range cands {
-		items = append(items, p.classifySuggestion(c.Text, c.IsDir))
+		items = append(items, p.classifyPathModeWithChecker(c.Text, c.IsDir, checker))
 	}
 	return items
 }
@@ -270,15 +272,14 @@ func (p PathSegmentSource) pathContext() (home, cwd string, vars session.PathVar
 }
 
 func (p PathSegmentSource) classifyPath(rawPath string) tui.SuggestionItem {
-	return p.classifyPathMode(rawPath, false)
+	return p.classifyPathModeWithChecker(rawPath, false, nil)
 }
 
-func (p PathSegmentSource) classifySuggestion(rawPath string, isDir bool) tui.SuggestionItem {
-	return p.classifyPathMode(rawPath, isDir)
-}
-
-func (p PathSegmentSource) classifyPathMode(rawPath string, allowAncestorNav bool) tui.SuggestionItem {
+func (p PathSegmentSource) classifyPathModeWithChecker(rawPath string, allowAncestorNav bool, checker *session.ControlPlaneChecker) tui.SuggestionItem {
 	home, cwd, vars := p.pathContext()
+	if checker == nil {
+		checker = session.NewControlPlaneChecker(vars)
+	}
 	checkTarget := strings.TrimSpace(rawPath)
 	if base, ok := seatbelt.SplitSubtreePath(checkTarget); ok {
 		checkTarget = base
@@ -300,11 +301,11 @@ func (p PathSegmentSource) classifyPathMode(rawPath string, allowAncestorNav boo
 		}
 	}
 
-	rwBlocked := session.CheckControlPlanePath(probeTarget, false, vars) != nil ||
-		(probeResolved != "" && session.CheckControlPlanePath(probeResolved, false, vars) != nil)
+	rwBlocked := checker.Check(probeTarget, false) != nil ||
+		(probeResolved != "" && checker.Check(probeResolved, false) != nil)
 	anyWriteBlocked := rwBlocked ||
-		session.CheckControlPlanePath(probeTarget, true, vars) != nil ||
-		(probeResolved != "" && session.CheckControlPlanePath(probeResolved, true, vars) != nil)
+		checker.Check(probeTarget, true) != nil ||
+		(probeResolved != "" && checker.Check(probeResolved, true) != nil)
 	woOnlyBlocked := !rwBlocked && anyWriteBlocked
 	neverBlocked := matchesNeverAllowPaths(probeTarget, probeResolved, p.NeverAllow, vars)
 

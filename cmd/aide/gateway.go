@@ -27,7 +27,6 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/gateway"
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
@@ -149,7 +148,7 @@ Examples:
 			if noAuth && (key != "" || store != "") {
 				return errors.New("--no-auth takes no key; drop --key and --secret-store")
 			}
-			if api != "" && !slices.Contains([]string{string(gatewaypreset.APIAnthropicMessages), string(gatewaypreset.APIOpenAIChat), string(gatewaypreset.APIOpenAIResponses)}, api) {
+			if api != "" && !slices.Contains([]string{string(config.GatewayAPIAnthropicMessages), string(config.GatewayAPIOpenAIChat), string(config.GatewayAPIOpenAIResponses)}, api) {
 				return fmt.Errorf("--api %q is not anthropic-messages, openai-chat or openai-responses", api)
 			}
 			for _, h := range defaultFor {
@@ -171,14 +170,14 @@ Examples:
 			if err != nil {
 				return err
 			}
-			var preset gatewaypreset.Preset
+			var preset config.GatewayPreset
 			var isPreset bool
 			switch {
 			case rawURL != "":
 			case len(args) == 1:
-				preset, isPreset = gatewaypreset.Lookup(args[0])
+				preset, isPreset = config.LookupGatewayPreset(args[0])
 			case fromEnv != "" && fromEnv != fromEnvAuto:
-				if p, ok := gatewaypreset.ByShellVar(fromEnv); ok {
+				if p, ok := config.GatewayPresetByShellVar(fromEnv); ok {
 					preset, isPreset, args = p, true, []string{p.Name}
 				}
 			}
@@ -186,7 +185,7 @@ Examples:
 			if isPreset && api != "" && api != string(preset.API) {
 				return fmt.Errorf("--api is for custom gateways; preset %s speaks %s", preset.Name, preset.API)
 			}
-			if preset.Kind == gatewaypreset.KindKeylessLoopback && (tokenStdin || fromEnv != "" || key != "" || store != "") {
+			if preset.Kind == config.GatewayKindKeylessLoopback && (tokenStdin || fromEnv != "" || key != "" || store != "") {
 				return fmt.Errorf("preset %s takes no key; drop --key-stdin, --from-env, --key and --secret-store", preset.Name)
 			}
 			if (region != "" || project != "") && !isSwitch {
@@ -256,7 +255,7 @@ Examples:
 				Project:    project,
 			}
 			// Non-Anthropic wire protocols keep their exact URL as url+api.
-			newForm := isSwitch || (api != "" && api != string(gatewaypreset.APIAnthropicMessages))
+			newForm := isSwitch || (api != "" && api != string(config.GatewayAPIAnthropicMessages))
 			if newForm && !isSwitch {
 				gw.BaseURL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
 				gw.URL = gw.BaseURL
@@ -438,7 +437,7 @@ const fromEnvAuto = "\x00auto"
 
 // presetShellVar resolves a bare --from-env: the first of the preset's
 // usual variables that is set.
-func presetShellVar(p gatewaypreset.Preset, isPreset bool) (string, error) {
+func presetShellVar(p config.GatewayPreset, isPreset bool) (string, error) {
 	if !isPreset {
 		return "", errors.New("--from-env needs a variable name for a custom gateway: use --from-env=VAR, not --from-env VAR")
 	}

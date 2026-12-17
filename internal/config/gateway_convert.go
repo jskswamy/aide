@@ -5,14 +5,12 @@ import (
 	"maps"
 	"slices"
 	"strings"
-
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 )
 
 // Wire protocol names as the api: field spells them.
 const (
-	apiAnthropicMessages = string(gatewaypreset.APIAnthropicMessages)
-	apiOpenAIResponses   = string(gatewaypreset.APIOpenAIResponses)
+	apiAnthropicMessages = string(GatewayAPIAnthropicMessages)
+	apiOpenAIResponses   = string(GatewayAPIOpenAIResponses)
 )
 
 // LegacyConversion is what a profile's legacy shapes become in the new

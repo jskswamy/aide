@@ -12,7 +12,6 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -963,7 +962,7 @@ func (m Model) updateCommandPaletteModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateAddProviderModal(msg tea.Msg) (tea.Model, tea.Cmd) {
-	presets := gatewaypreset.All()
+	presets := config.AllGatewayPresets()
 	// Include presets plus a final "custom" option.
 	total := len(presets) + 1
 	if mm, ok := msg.(tea.MouseMsg); ok {
@@ -994,7 +993,7 @@ func (m Model) updateAddProviderModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) applyAddProviderChoice(idx int, presets []gatewaypreset.Preset) (tea.Model, tea.Cmd) {
+func (m Model) applyAddProviderChoice(idx int, presets []config.GatewayPreset) (tea.Model, tea.Cmd) {
 	cfg := m.state.draftConfig()
 	if cfg == nil {
 		m.popModal()
@@ -1021,12 +1020,12 @@ func (m Model) applyAddProviderChoice(idx int, presets []gatewaypreset.Preset) (
 			API:     string(p.API),
 		}
 		switch p.Kind {
-		case gatewaypreset.KindKeylessLoopback:
+		case config.GatewayKindKeylessLoopback:
 			gw.NoAuth = true
-		case gatewaypreset.KindStaticKey:
+		case config.GatewayKindStaticKey:
 			gw.Store = nonEmpty(ctx.Secret, "default")
 			gw.Key = defaultGatewaySecretKey(p.Name)
-		case gatewaypreset.KindProviderSwitch:
+		case config.GatewayKindProviderSwitch:
 			if p.Switch != nil && p.Switch.RegionEnv != "" {
 				gw.Region = "us-east-1"
 			}
@@ -1423,7 +1422,7 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 
 	case modalAddProvider:
 		boxW, boxH, innerW, innerH, useBorder, padX := tui.ModalFrameDims(min(termW, 78), min(termH, 22))
-		presets := gatewaypreset.All()
+		presets := config.AllGatewayPresets()
 		total := len(presets) + 1
 
 		topLines := []string{
@@ -1464,11 +1463,11 @@ func (m Model) renderTopModal(termW, termH int, kind spaModalKind) string {
 				rawURL = p.BaseURL
 				authBadge = "API key"
 				switch p.Kind {
-				case gatewaypreset.KindKeylessLoopback:
+				case config.GatewayKindKeylessLoopback:
 					authBadge = "no key needed"
-				case gatewaypreset.KindProviderSwitch:
+				case config.GatewayKindProviderSwitch:
 					authBadge = "cloud auth"
-				case gatewaypreset.KindStaticKey:
+				case config.GatewayKindStaticKey:
 				}
 			} else {
 				rawName = "Custom Endpoint"

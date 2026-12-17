@@ -1023,6 +1023,7 @@ internal/
     config.go             # Config loading, merging, normalization
     schema.go             # Config types and validation (incl. preferences.prefix/bindings/tui_key/reload_key, mux)
     paths.go              # XDG path resolution (fail-closed stdlib)
+    gateway_preset.go     # Built-in gateway presets, wire protocols, and switch specs
     template.go           # text/template resolution for env vars
   context/
     resolver.go           # Context matching engine
@@ -1035,6 +1036,7 @@ internal/
     redundant.go          # Redundant sandbox allow rules
     fix.go, run.go        # Fix suggestions and the --fix loop
   envscrub/               # Provider, OSC7577_TOKEN, and 6-mux env scrubbing
+  fsutil/                 # Atomic writes, path/symlink safety, home expansion, XDG state/runtime dirs, slice helpers
   handoff/                # Cross-harness conversation extraction, scrubbing, and transfer
   harness/                # 12-harness registry, ResumeSpec, arg stripping, ID capture
   launcher/
@@ -1072,6 +1074,8 @@ internal/
   status/                 # Secret-free status.Snapshot types shared across CLI, HUD, and modal
   trust/
     trust.go              # Content-addressed trust store (canonical parent path)
+    approvalstore.go      # Content-addressed JSON approval store (consent/capability persistence)
+    hash.go               # Content-addressed SHA-256 hashing for files and slices
   tui/                    # Shared BubbleTea v2 primitives, DirInput SuggestionSource, Theme
     modal/                # Mid-session Quick Menu (Ctrl+] / Ctrl+B m, 'O' for settings)
     dashboard/            # 9-route SPA settings & First-Run Setup dashboard (aide config)

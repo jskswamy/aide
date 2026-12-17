@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/jskswamy/aide/internal/envscrub"
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/harness"
 )
 
@@ -24,7 +23,7 @@ type credSpec struct {
 // vertex, the project. keys are the variables of set it consumed.
 func switchGateway(set map[string]string) (gw GatewayConfig, keys []string, ok bool) {
 	for _, preset := range []string{"bedrock", "vertex"} {
-		p, _ := gatewaypreset.Lookup(preset)
+		p, _ := LookupGatewayPreset(preset)
 		sw := p.Switch
 		on := len(sw.Env) > 0
 		for k, v := range sw.Env {
@@ -78,7 +77,7 @@ func (cv *converter) envEndpoint() {
 	for _, l := range cv.implicit {
 		gw := GatewayConfig{URL: u, API: apiAnthropicMessages, Store: l.Binding.Store, Key: l.Binding.Key,
 			Harnesses: []string{"claude", "pi", "omp", "opencode"}}
-		switch p, _ := gatewaypreset.Lookup("anthropic"); {
+		switch p, _ := LookupGatewayPreset("anthropic"); {
 		case l.EnvVar == "ANTHROPIC_AUTH_TOKEN":
 		case l.EnvVar == "ANTHROPIC_API_KEY" && NormalizeGatewayBaseURL(u) == p.BaseURL:
 			gw.URL, gw.API, gw.Preset = "", "", "anthropic" // keeps the x-api-key header
@@ -194,28 +193,28 @@ func credentialSpec(name string, r CredentialRoute, h string) (s credSpec, serve
 	case anthropic != "":
 		s = credSpec{api: apiAnthropicMessages, url: anthropic}
 		if slices.Contains(r.Env, "ANTHROPIC_API_KEY") { // a custom gateway sends Bearer, not x-api-key
-			p, _ := gatewaypreset.Lookup("anthropic")
+			p, _ := LookupGatewayPreset("anthropic")
 			return credSpec{preset: p.Name}, slices.Contains(p.Harnesses, h), NormalizeGatewayBaseURL(anthropic) == p.BaseURL
 		}
 	case openai != "":
-		s = credSpec{api: string(gatewaypreset.APIOpenAIChat), url: openai}
+		s = credSpec{api: string(GatewayAPIOpenAIChat), url: openai}
 		if h == "codex" {
 			s.api = apiOpenAIResponses
 		}
 	default:
-		var p gatewaypreset.Preset
+		var p GatewayPreset
 		found := false
 		if IsBuiltinCredential(name) && slices.Equal(r.Env, builtinCredentialEnv[name]) {
-			p, found = gatewaypreset.Lookup(name)
+			p, found = LookupGatewayPreset(name)
 		} else if len(r.Env) == 1 {
-			p, found = gatewaypreset.ByShellVar(r.Env[0])
+			p, found = GatewayPresetByShellVar(r.Env[0])
 		}
 		return credSpec{preset: p.Name}, slices.Contains(p.Harnesses, h), found
 	}
 	if checkGatewayURL(s.url) != nil {
 		return s, false, false
 	}
-	return s, harnessAllowsAPI(h, gatewaypreset.API(s.api)), true
+	return s, harnessAllowsAPI(h, GatewayAPI(s.api)), true
 }
 
 // credential converts binding name when the gateway form can express
@@ -234,9 +233,9 @@ func (cv *converter) credential(name string, b CredentialBinding) {
 		}
 		r, _ := b.Route(name, h)
 		s, serves, ok := credentialSpec(name, r, h)
-		if ok && hasCodex && s.preset == "" && s.api == string(gatewaypreset.APIOpenAIChat) {
+		if ok && hasCodex && s.preset == "" && s.api == string(GatewayAPIOpenAIChat) {
 			s.api = apiOpenAIResponses
-			serves = harnessAllowsAPI(h, gatewaypreset.API(s.api))
+			serves = harnessAllowsAPI(h, GatewayAPI(s.api))
 		}
 		switch {
 		case !ok || !serves && h != "codex":

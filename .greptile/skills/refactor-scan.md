@@ -19,14 +19,11 @@ Before accepting new utility code in a PR, check whether `aide` already provides
 
 | Shared Package | Capabilities Provided (Reuse Instead of Reimplementing) |
 |---|---|
-| `internal/fsutil` | Atomic file writes, directory creation, file copy/existence checks, safe path operations |
-| `internal/homepath` | Home directory resolution, tilde (`~`) expansion, `$HOME`-relative path normalization |
-| `internal/hashutil` | Content-addressed SHA-256 hashing for files and byte slices |
-| `internal/sliceutil` | Slice deduplication, filtering, containment, and set operations |
+| `internal/fsutil` | Atomic file writes, directory creation, file copy/existence checks, safe path operations, home/tilde (`~`) expansion, XDG state/runtime dir resolution, and slice deduplication |
+| `internal/trust` | Content-addressed SHA-256 hashing, `.aide.yaml` trust store, and approval stores |
 | `internal/yamlnode` | `gopkg.in/yaml.v3` AST node lookup, insertion, mutation, and comment-preserving edits |
 | `internal/redact` | Secret and token redaction in strings, maps, and diagnostic output |
 | `internal/envscrub` | Environment variable filtering, `never_allow_env` scrubbing, and key=value slice manipulation |
-| `internal/statedir` | XDG state, config, and runtime directory path resolution |
 
 If new code inlines or reimplements logic covered by these packages (or by Go standard library functions such as `slices.*`, `maps.*`, `filepath.*`, `strings.*`, `errors.Join`), flag it under `### Should fix` and name the exact function to call.
 

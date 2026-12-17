@@ -8,7 +8,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -112,7 +111,7 @@ func (m *providersModel) SyncFromState(activeProfile string) {
 		gw := ctx.Gateways[name]
 		presetLabel := nonEmpty(gw.Preset, "Custom Endpoint")
 		u := nonEmpty(gw.URL, gw.BaseURL)
-		if p, found := gatewaypreset.Lookup(gw.Preset); found && u == "" {
+		if p, found := config.LookupGatewayPreset(gw.Preset); found && u == "" {
 			u = p.BaseURL
 		}
 		st := providerKeyState(m.state, gw)
@@ -185,8 +184,8 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 	}
 	ro := m.state.isReadOnly()
 	gwName := m.editName
-	presetObj, isPreset := gatewaypreset.Lookup(gw.Preset)
-	isSwitch := isPreset && presetObj.Kind == gatewaypreset.KindProviderSwitch
+	presetObj, isPreset := config.LookupGatewayPreset(gw.Preset)
+	isSwitch := isPreset && presetObj.Kind == config.GatewayKindProviderSwitch
 
 	mutateGW := func(fn func(g *config.GatewayConfig) error) error {
 		return m.state.mutateProfile(activeProfile, func(c *config.Context) error {
@@ -219,13 +218,13 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 						g.Project = ""
 						return nil
 					}
-					p, found := gatewaypreset.Lookup(val)
+					p, found := config.LookupGatewayPreset(val)
 					if !found {
 						return fmt.Errorf("unknown preset %q", val)
 					}
 					g.Preset = p.Name
 					switch p.Kind {
-					case gatewaypreset.KindProviderSwitch:
+					case config.GatewayKindProviderSwitch:
 						g.Store = ""
 						g.Key = ""
 						g.URL = ""
@@ -238,7 +237,7 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 						if p.Switch == nil || p.Switch.ProjectEnv == "" {
 							g.Project = ""
 						}
-					case gatewaypreset.KindKeylessLoopback:
+					case config.GatewayKindKeylessLoopback:
 						g.Store = ""
 						g.Key = ""
 						g.Region = ""
@@ -247,7 +246,7 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 						g.URL = p.BaseURL
 						g.BaseURL = p.BaseURL
 						g.API = string(p.API)
-					case gatewaypreset.KindStaticKey:
+					case config.GatewayKindStaticKey:
 						g.Region = ""
 						g.Project = ""
 						g.NoAuth = false
@@ -310,7 +309,7 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 		if urlVal == "" && isPreset {
 			urlVal = presetObj.BaseURL
 		}
-		effNoAuth := gw.NoAuth || (isPreset && presetObj.Kind == gatewaypreset.KindKeylessLoopback)
+		effNoAuth := gw.NoAuth || (isPreset && presetObj.Kind == config.GatewayKindKeylessLoopback)
 		apiVal := nonEmpty(gw.API, "(auto)")
 		if gw.API == "" && isPreset && presetObj.API != "" {
 			apiVal = string(presetObj.API)
@@ -912,7 +911,7 @@ func (m providersModel) View(width, height int, activeProfile string) string {
 }
 
 func gatewayPresetOptions() []string {
-	all := gatewaypreset.All()
+	all := config.AllGatewayPresets()
 	opts := make([]string, 0, len(all)+1)
 	opts = append(opts, "custom")
 	for _, p := range all {

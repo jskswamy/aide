@@ -96,7 +96,7 @@ func (g *aideControlGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		addRWDir(ctx.HomePath(".config/aide/secrets"), false)
 
 		result.Rules = append(result.Rules, seatbelt.SectionDeny("aide control plane (write deny)"))
-		// Write-deny: $XDG_DATA_HOME/aide and ~/.local/share/aide (approvalstore/trust/consent).
+		// Write-deny: $XDG_DATA_HOME/aide and ~/.local/share/aide (trust/consent approval stores).
 		addWODir(filepath.Join(dataHome, "aide"))
 		addWODir(ctx.HomePath(".local/share/aide"))
 

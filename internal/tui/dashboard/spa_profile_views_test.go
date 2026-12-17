@@ -11,7 +11,6 @@ import (
 	"filippo.io/age"
 	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -377,11 +376,11 @@ func TestSPAProfileProvidersAndMaskedKeyLifecycle(t *testing.T) {
 	cur = runModelCmd(t, cur, cur.Init())
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'l', Text: "l"})
 
-	presets := gatewaypreset.All()
+	presets := config.AllGatewayPresets()
 	bedrockIdx := indexOfPreset(presets, "bedrock")
 	anthropicIdx := indexOfPreset(presets, "anthropic")
 	if bedrockIdx < 0 || anthropicIdx < 0 {
-		t.Fatalf("expected bedrock and anthropic presets in gatewaypreset.All()")
+		t.Fatalf("expected bedrock and anthropic presets in config.AllGatewayPresets()")
 	}
 
 	// Add bedrock -> verify inline missing tool warning for aws and quick-enable via 'e'.
@@ -765,11 +764,11 @@ func TestSPAProvidersAddHyphenatedKeysAndIncompatibleHarnessGuard(t *testing.T) 
 	configDir := filepath.Join(home, ".config", "aide")
 	setupTwoProfileTestConfig(t, configDir, "", "", "gateways:\n  my-custom:\n    url: https://gw.example.com\n    api: anthropic-messages\n")
 
-	presets := gatewaypreset.All()
+	presets := config.AllGatewayPresets()
 	openrouterAntIdx := indexOfPreset(presets, "openrouter-anthropic")
 	opencodeGoIdx := indexOfPreset(presets, "opencode-go")
 	if openrouterAntIdx < 0 || opencodeGoIdx < 0 {
-		t.Fatalf("expected openrouter-anthropic and opencode-go in gatewaypreset.All()")
+		t.Fatalf("expected openrouter-anthropic and opencode-go in config.AllGatewayPresets()")
 	}
 
 	// 1. On default (agent: claude), add opencode-go FIRST (incompatible with claude!).
@@ -879,7 +878,7 @@ func viewHasCursorOnLine(plainView, target string) bool {
 	return false
 }
 
-func indexOfPreset(presets []gatewaypreset.Preset, name string) int {
+func indexOfPreset(presets []config.GatewayPreset, name string) int {
 	for i, p := range presets {
 		if p.Name == name {
 			return i

@@ -5,12 +5,11 @@ import (
 	"testing"
 
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 )
 
 func TestEndpoint_LegacyGatewayUnchanged(t *testing.T) {
 	got := Endpoint(config.GatewayConfig{BaseURL: "https://gw.example.com/v1/"})
-	want := EndpointSpec{BaseURL: "https://gw.example.com", API: gatewaypreset.APIAnthropicMessages, Header: gatewaypreset.HeaderBearer}
+	want := EndpointSpec{BaseURL: "https://gw.example.com", API: config.GatewayAPIAnthropicMessages, Header: config.GatewayHeaderBearer}
 	if got != want {
 		t.Errorf("Endpoint() = %+v, want %+v", got, want)
 	}
@@ -38,14 +37,14 @@ func TestEndpointSpec_ModelsURL(t *testing.T) {
 func TestFetchModels_HeadersFollowEndpoint(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
-		api                 gatewaypreset.API
-		header              gatewaypreset.Header
+		api                 config.GatewayAPI
+		header              config.GatewayHeader
 		wantAuth, wantXKey  string
 		wantAnthropicVerHdr bool
 	}{
-		{"anthropic x-api-key", gatewaypreset.APIAnthropicMessages, gatewaypreset.HeaderXAPIKey, "", testToken, true},
-		{"anthropic bearer", gatewaypreset.APIAnthropicMessages, gatewaypreset.HeaderBearer, "Bearer " + testToken, "", true},
-		{"openai bearer", gatewaypreset.APIOpenAIChat, gatewaypreset.HeaderBearer, "Bearer " + testToken, "", false},
+		{"anthropic x-api-key", config.GatewayAPIAnthropicMessages, config.GatewayHeaderXAPIKey, "", testToken, true},
+		{"anthropic bearer", config.GatewayAPIAnthropicMessages, config.GatewayHeaderBearer, "Bearer " + testToken, "", true},
+		{"openai bearer", config.GatewayAPIOpenAIChat, config.GatewayHeaderBearer, "Bearer " + testToken, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, req := modelsServer(t, `{"data":[{"id":"m1"}]}`)
@@ -73,19 +72,19 @@ func TestEndpoint_ResolvesPresetAndCustom(t *testing.T) {
 		want EndpointSpec
 	}{
 		{"preset openai exact url", config.GatewayConfig{Preset: "openai"},
-			EndpointSpec{BaseURL: "https://api.openai.com/v1", API: gatewaypreset.APIOpenAIResponses, Header: gatewaypreset.HeaderBearer}},
+			EndpointSpec{BaseURL: "https://api.openai.com/v1", API: config.GatewayAPIOpenAIResponses, Header: config.GatewayHeaderBearer}},
 		{"preset anthropic x-api-key", config.GatewayConfig{Preset: "anthropic", URL: "https://api.anthropic.com/"},
-			EndpointSpec{BaseURL: "https://api.anthropic.com", API: gatewaypreset.APIAnthropicMessages, Header: gatewaypreset.HeaderXAPIKey}},
+			EndpointSpec{BaseURL: "https://api.anthropic.com", API: config.GatewayAPIAnthropicMessages, Header: config.GatewayHeaderXAPIKey}},
 		{"preset with other url is custom", config.GatewayConfig{Preset: "openrouter-anthropic", BaseURL: "https://proxy.example.com"},
-			EndpointSpec{BaseURL: "https://proxy.example.com", API: gatewaypreset.APIAnthropicMessages, Header: gatewaypreset.HeaderBearer}},
+			EndpointSpec{BaseURL: "https://proxy.example.com", API: config.GatewayAPIAnthropicMessages, Header: config.GatewayHeaderBearer}},
 		{"preset zai keeps path", config.GatewayConfig{Preset: "zai"},
-			EndpointSpec{BaseURL: "https://api.z.ai/api/paas/v4", API: gatewaypreset.APIOpenAIChat, Header: gatewaypreset.HeaderBearer}},
+			EndpointSpec{BaseURL: "https://api.z.ai/api/paas/v4", API: config.GatewayAPIOpenAIChat, Header: config.GatewayHeaderBearer}},
 		{"preset keyless", config.GatewayConfig{Preset: "ollama"},
-			EndpointSpec{BaseURL: "http://127.0.0.1:11434/v1", API: gatewaypreset.APIOpenAIChat, Header: gatewaypreset.HeaderBearer, Keyless: true}},
+			EndpointSpec{BaseURL: "http://127.0.0.1:11434/v1", API: config.GatewayAPIOpenAIChat, Header: config.GatewayHeaderBearer, Keyless: true}},
 		{"custom openai-chat exact", config.GatewayConfig{URL: "https://gw.example.com/v1", API: "openai-chat"},
-			EndpointSpec{BaseURL: "https://gw.example.com/v1", API: gatewaypreset.APIOpenAIChat, Header: gatewaypreset.HeaderBearer}},
+			EndpointSpec{BaseURL: "https://gw.example.com/v1", API: config.GatewayAPIOpenAIChat, Header: config.GatewayHeaderBearer}},
 		{"custom anthropic normalized no-auth", config.GatewayConfig{URL: "https://gw.example.com/v1/", API: "anthropic-messages", NoAuth: true},
-			EndpointSpec{BaseURL: "https://gw.example.com", API: gatewaypreset.APIAnthropicMessages, Header: gatewaypreset.HeaderBearer, Keyless: true}},
+			EndpointSpec{BaseURL: "https://gw.example.com", API: config.GatewayAPIAnthropicMessages, Header: config.GatewayHeaderBearer, Keyless: true}},
 	} {
 		if got := Endpoint(tc.gw); got != tc.want {
 			t.Errorf("%s: Endpoint() = %+v, want %+v", tc.name, got, tc.want)
@@ -99,7 +98,7 @@ func TestEndpoint_ResolvesPresetAndCustom(t *testing.T) {
 
 func TestFetchModels_KeylessSendsNoAuthAndSwitchRefused(t *testing.T) {
 	srv, req := modelsServer(t, `{"data":[{"id":"m1"}]}`)
-	ep := EndpointSpec{BaseURL: srv.URL, API: gatewaypreset.APIOpenAIChat, Header: gatewaypreset.HeaderBearer, Keyless: true}
+	ep := EndpointSpec{BaseURL: srv.URL, API: config.GatewayAPIOpenAIChat, Header: config.GatewayHeaderBearer, Keyless: true}
 	if _, err := FetchModels(context.Background(), nil, ep, testToken); err != nil {
 		t.Fatal(err)
 	}

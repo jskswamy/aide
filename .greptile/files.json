@@ -9,17 +9,16 @@
         "internal/capability/**",
         "internal/gateway/**",
         "internal/gatewaymigrate/**",
-        "internal/gatewaypreset/**",
         "internal/secrets/**",
         "internal/envscrub/**",
         "internal/redact/**",
         "internal/trust/**",
         "internal/consent/**",
-        "internal/approvalstore/**",
         "internal/provision/**",
         "internal/launcher/**",
         "internal/config/**",
-        "internal/context/**"
+        "internal/context/**",
+        "internal/fsutil/**"
       ]
     },
     {
@@ -106,7 +105,7 @@
       "scope": [
         "internal/gateway/**",
         "internal/gatewaymigrate/**",
-        "internal/gatewaypreset/**"
+        "internal/config/gateway_preset.go"
       ]
     },
     {

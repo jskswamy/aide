@@ -16,7 +16,6 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/yamlnode"
 	"gopkg.in/yaml.v3"
@@ -116,9 +115,9 @@ func unwritable(harnessName string, gw config.GatewayConfig) string {
 	switch ep := Endpoint(gw); {
 	case ep.Switch != nil:
 		return "provider switch: nothing to write"
-	case harnessName == "claude" && ep.API != gatewaypreset.APIAnthropicMessages:
+	case harnessName == "claude" && ep.API != config.GatewayAPIAnthropicMessages:
 		return "claude loads only anthropic-messages gateways"
-	case harnessName == "codex" && ep.API == gatewaypreset.APIOpenAIChat:
+	case harnessName == "codex" && ep.API == config.GatewayAPIOpenAIChat:
 		return "codex loads only openai-responses gateways"
 	}
 	return ""
@@ -602,7 +601,7 @@ func piModels(models []Model, ep EndpointSpec) []piModel {
 				CacheWrite: m.Cost.CacheWritePerMtok,
 			}
 		}
-		if ep.API == gatewaypreset.APIAnthropicMessages && (m.AdaptiveThinking || m.RejectsTemperature) {
+		if ep.API == config.GatewayAPIAnthropicMessages && (m.AdaptiveThinking || m.RejectsTemperature) {
 			compat := &piModelCompat{ForceAdaptiveThinking: m.AdaptiveThinking}
 			if m.RejectsTemperature {
 				f := false
@@ -651,10 +650,10 @@ func isLiteralPiPlaceholder(s string) bool {
 const piNoAuth = "aide-no-auth"
 
 // harnessAPI is the api string Pi and Oh My Pi use for each wire protocol.
-var harnessAPI = map[gatewaypreset.API]string{
-	gatewaypreset.APIAnthropicMessages: "anthropic-messages",
-	gatewaypreset.APIOpenAIChat:        "openai-completions",
-	gatewaypreset.APIOpenAIResponses:   "openai-responses",
+var harnessAPI = map[config.GatewayAPI]string{
+	config.GatewayAPIAnthropicMessages: "anthropic-messages",
+	config.GatewayAPIOpenAIChat:        "openai-completions",
+	config.GatewayAPIOpenAIResponses:   "openai-responses",
 }
 
 // keyed reports whether a key is sent to the gateway.
@@ -666,7 +665,7 @@ func piEntry(gwName string, gw config.GatewayConfig) piProvider {
 	p := piProvider{BaseURL: ep.BaseURL, API: harnessAPI[ep.API], APIKey: piNoAuth}
 	if keyed(gw, ep) {
 		p.APIKey = "$" + config.GatewayKeyVar(gwName)
-		if ep.Header == gatewaypreset.HeaderXAPIKey {
+		if ep.Header == config.GatewayHeaderXAPIKey {
 			p.Headers = map[string]string{"x-api-key": p.APIKey}
 		} else {
 			p.AuthHeader = true
@@ -925,7 +924,7 @@ func ompEntry(gwName string, gw config.GatewayConfig) ompProvider {
 	p := ompProvider{BaseURL: ep.BaseURL, API: harnessAPI[ep.API], Auth: "none"}
 	if keyed(gw, ep) {
 		p.Auth, p.APIKey = "", config.GatewayKeyVar(gwName)
-		p.AuthHeader = ep.Header != gatewaypreset.HeaderXAPIKey
+		p.AuthHeader = ep.Header != config.GatewayHeaderXAPIKey
 	}
 	return p
 }
@@ -1088,7 +1087,7 @@ func openCodeAPIKey(gwName string) string { return "{env:" + config.GatewayKeyVa
 // openCodeBaseURL is settings.baseURL: @ai-sdk/anthropic appends
 // /messages to it, so it carries /v1; the openai-* URL is exact.
 func openCodeBaseURL(ep EndpointSpec) string {
-	if ep.API == gatewaypreset.APIAnthropicMessages {
+	if ep.API == config.GatewayAPIAnthropicMessages {
 		return ep.BaseURL + "/v1"
 	}
 	return ep.BaseURL
@@ -1099,14 +1098,14 @@ func openCodeHeaders(gwName string, gw config.GatewayConfig, ep EndpointSpec) ma
 	switch {
 	case !keyed(gw, ep):
 		return nil
-	case ep.Header == gatewaypreset.HeaderXAPIKey:
+	case ep.Header == config.GatewayHeaderXAPIKey:
 		return map[string]string{"x-api-key": openCodeAPIKey(gwName)}
 	}
 	return map[string]string{"Authorization": "Bearer " + openCodeAPIKey(gwName)}
 }
 
 func openCodePackage(ep EndpointSpec) string {
-	if ep.API == gatewaypreset.APIAnthropicMessages {
+	if ep.API == config.GatewayAPIAnthropicMessages {
 		return "@ai-sdk/anthropic"
 	}
 	return "@ai-sdk/openai-compatible"
@@ -1131,7 +1130,7 @@ func openCodeModels(models []Model, ep EndpointSpec) map[string]openCodeModel {
 	out := make(map[string]openCodeModel, len(models))
 	for _, m := range models {
 		om := openCodeModel{Name: m.DisplayName}
-		if ep.API == gatewaypreset.APIAnthropicMessages {
+		if ep.API == config.GatewayAPIAnthropicMessages {
 			om.Compatibility = &openCodeCompat{}
 		}
 		if m.ContextWindow > 0 || m.MaxOutputTokens > 0 {
@@ -1373,7 +1372,7 @@ func codexProviders(doc map[string]any) map[string]any {
 // Anthropic one (which Codex never gets now, so only cleanup matches it).
 func codexBaseURL(gw config.GatewayConfig) string {
 	ep := Endpoint(gw)
-	if ep.API != gatewaypreset.APIAnthropicMessages {
+	if ep.API != config.GatewayAPIAnthropicMessages {
 		return ep.BaseURL
 	}
 	return ep.BaseURL + "/v1"

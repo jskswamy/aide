@@ -26,7 +26,7 @@ Execute each applicable skill below and consolidate all findings into a single r
    - Require a concrete failure scenario for every finding (*"Input/state X at `file:line` leads to wrong outcome Y"*). Respect `// shortcut:` comments that state their limit.
    - Format the entire review using the Ponytail output structure (`What this change does:`, `## Threat-Model Sweep` when triggered, numbered findings grouped under `### Must fix`, `### Should fix`, `### Nice to have` with **What this is / Problem / Fix / If we skip it**, `Verdict:`, `Lean: -<N> lines possible.`, and `Confidence: X/5`).
 3. **`.greptile/skills/refactor-scan.md`** (Mandatory on all Go code diffs):
-   - Check for dead/orphaned code left behind by the PR, missed helper reuse (`internal/fsutil`, `homepath`, `hashutil`, `sliceutil`, `yamlnode`, `redact`, `envscrub`, `statedir`), DRY violations (Logic, Knowledge/Split-Brain, Structural), peer convention divergence, and Go idiom defects (`%v` instead of `%w`, unmanaged goroutines).
+   - Check for dead/orphaned code left behind by the PR, missed helper reuse (`internal/fsutil`, `internal/trust`, `yamlnode`, `redact`, `envscrub`), DRY violations (Logic, Knowledge/Split-Brain, Structural), peer convention divergence, and Go idiom defects (`%v` instead of `%w`, unmanaged goroutines).
 4. **`.greptile/skills/doc-sync-audit.md`** (Mandatory when CLI/config/capabilities/sandbox/architecture or docs change):
    - Verify required documentation updates in `docs/`, `README.md`, and `DESIGN.md`, and audit modified docs for `MISSING`, `WRONG`, `STALE`, or `MISLEADING` claims against the code.
 

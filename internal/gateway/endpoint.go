@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 )
 
 // EndpointSpec is where a gateway is reached and how a key is sent.
@@ -16,12 +15,12 @@ type EndpointSpec struct {
 	// BaseURL is exact: a path such as /v1 or /api/paas/v4 is kept
 	// (anthropic-messages alone drops a trailing /v1, as it always has).
 	BaseURL string
-	API     gatewaypreset.API
-	Header  gatewaypreset.Header
+	API     config.GatewayAPI
+	Header  config.GatewayHeader
 	// Keyless means no key is sent: a keyless-loopback preset or no_auth.
 	Keyless bool
 	// Switch is set for a provider-switch preset, which has no URL.
-	Switch *gatewaypreset.SwitchSpec
+	Switch *config.GatewaySwitchSpec
 }
 
 // Endpoint resolves gw: a preset (with no other url) gives its URL, wire protocol and key
@@ -30,8 +29,8 @@ type EndpointSpec struct {
 func Endpoint(gw config.GatewayConfig) EndpointSpec {
 	ep := EndpointSpec{
 		BaseURL: cmp.Or(gw.BaseURL, gw.URL),
-		API:     gatewaypreset.API(cmp.Or(gw.API, string(gatewaypreset.APIAnthropicMessages))),
-		Header:  gatewaypreset.HeaderBearer,
+		API:     config.GatewayAPI(cmp.Or(gw.API, string(config.GatewayAPIAnthropicMessages))),
+		Header:  config.GatewayHeaderBearer,
 		Keyless: gw.NoAuth,
 	}
 	// A url that differs from the preset's was set on purpose (gateway edit --url);
@@ -41,9 +40,9 @@ func Endpoint(gw config.GatewayConfig) EndpointSpec {
 			return EndpointSpec{Switch: p.Switch}
 		}
 		ep.BaseURL, ep.API, ep.Header = p.BaseURL, p.API, p.Header
-		ep.Keyless = ep.Keyless || p.Kind == gatewaypreset.KindKeylessLoopback
+		ep.Keyless = ep.Keyless || p.Kind == config.GatewayKindKeylessLoopback
 	}
-	if ep.API == gatewaypreset.APIAnthropicMessages {
+	if ep.API == config.GatewayAPIAnthropicMessages {
 		ep.BaseURL = NormalizeBaseURL(ep.BaseURL)
 	}
 	return ep

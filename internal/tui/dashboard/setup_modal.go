@@ -19,7 +19,6 @@ import (
 	"filippo.io/age/plugin"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui"
@@ -667,7 +666,7 @@ func (m setupModal) updateKVInput(msg tea.Msg) (setupModal, tea.Cmd) {
 		m.infoMsg = "Selected vault key: " + abbreviateRecipient(sub.Value)
 		m.cancelInput()
 	case setupInputSwitch:
-		if p, ok := gatewaypreset.Lookup(m.gwPreset); ok && p.Switch != nil {
+		if p, ok := config.LookupGatewayPreset(m.gwPreset); ok && p.Switch != nil {
 			if p.Switch.RequireProject {
 				m.gwRegion = sub.Key
 				m.gwProject = sub.Value
@@ -732,7 +731,7 @@ func (m setupModal) activateSelectedGateway() (setupModal, tea.Cmd) {
 		}
 		return m, m.kvInput.FocusPair("Name: ", "corp", "URL: ", "https://gateway.example.com")
 	default:
-		p, found := gatewaypreset.Lookup(item.ID)
+		p, found := config.LookupGatewayPreset(item.ID)
 		if !found {
 			return m, nil
 		}
@@ -743,7 +742,7 @@ func (m setupModal) activateSelectedGateway() (setupModal, tea.Cmd) {
 		m.gwProject = ""
 		m.clearSecretValue()
 		switch p.Kind {
-		case gatewaypreset.KindKeylessLoopback:
+		case config.GatewayKindKeylessLoopback:
 			m.gwStore = ""
 			m.gwKey = ""
 			m.gwConfigured = true
@@ -751,7 +750,7 @@ func (m setupModal) activateSelectedGateway() (setupModal, tea.Cmd) {
 			m.step = setupStepReview
 			m.refreshDiff()
 			return m, nil
-		case gatewaypreset.KindProviderSwitch:
+		case config.GatewayKindProviderSwitch:
 			m.gwStore = ""
 			m.gwKey = ""
 			m.inputKind = setupInputSwitch
@@ -771,7 +770,7 @@ func (m setupModal) activateSelectedGateway() (setupModal, tea.Cmd) {
 				return nil
 			}
 			return m, m.kvInput.FocusSingle("Region: ", "us-east-1")
-		case gatewaypreset.KindStaticKey:
+		case config.GatewayKindStaticKey:
 			if m.selectedRecip == "" {
 				m.errMsg = "Static API keys need a vault key first (press Esc then g to generate or e to enter)"
 				return m, nil
@@ -879,7 +878,7 @@ func (m *setupModal) populateGateways() {
 	items := []tui.ListItem{
 		{ID: "skip", Title: "(skip provider setup)", Description: "use native agent login"},
 	}
-	for _, p := range gatewaypreset.All() {
+	for _, p := range config.AllGatewayPresets() {
 		items = append(items, tui.ListItem{
 			ID:          p.Name,
 			Title:       p.Name,

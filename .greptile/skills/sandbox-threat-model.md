@@ -2,9 +2,9 @@
 
 Use this skill whenever a Pull Request modifies any security-critical boundary or package in `aide`, including:
 - `pkg/seatbelt/`, `internal/sandbox/`, `internal/capability/`
-- `internal/gateway/`, `internal/gatewaymigrate/`, `internal/gatewaypreset/`
+- `internal/gateway/`, `internal/gatewaymigrate/`, `internal/config/gateway_preset.go`
 - `internal/secrets/`, `internal/envscrub/`, `internal/redact/`, `internal/launcher/`
-- `internal/trust/`, `internal/consent/`, `internal/approvalstore/`
+- `internal/trust/`, `internal/consent/`
 - `internal/provision/`, `internal/harness/`, `internal/piinstall/`
 - `internal/config/`, `internal/context/`
 - Or any code that emits a sandbox rule, routes proxy credentials, decrypts a secret, evaluates `.aide.yaml`, or spawns a subprocess.
@@ -18,13 +18,13 @@ Every security-relevant change is evaluated across the five boundaries below. Th
 1. **Boundary 1 -- OS Sandbox (`pkg/seatbelt/`, `internal/sandbox/`, `internal/capability/`):**
    - macOS Seatbelt profile generation and Linux Landlock + seccomp + bubblewrap enforcement (`DD-33`).
    - High-severity vectors (score 4-5): missing `(deny default)` baseline (`DD-27`), deny rules emitted before allow rules (`DD-26`), capability rules applied after `never_allow` (`DD-30`), mid-session permission escalation (`DD-31`), `filepath.EvalSymlinks` or `os.Getenv` operands emitted into rules without a trusted prefix or `ExistsOrUnderHome` validation check, and behavioral enforcement gaps between `_darwin.go` and `_linux.go`.
-2. **Boundary 2 -- Credential-Injecting Gateway (`internal/gateway/`, `internal/gatewaymigrate/`, `internal/gatewaypreset/`):**
+2. **Boundary 2 -- Credential-Injecting Gateway (`internal/gateway/`, `internal/gatewaymigrate/`, `internal/config/gateway_preset.go`):**
    - Local HTTP proxy that holds real upstream provider credentials while exposing a scoped proxy endpoint to the sandboxed agent.
    - High-severity vectors (score 4-5): real upstream API keys or tokens leaking into agent-visible environment variables, HTTP response headers/bodies, error strings, logs, or statuslines; SSRF or unvalidated upstream host routing that sends real credentials to an attacker-controlled URL; unclosed HTTP response bodies or orphaned listeners; data races on shared gateway state.
 3. **Boundary 3 -- Ephemeral Secrets & Environment Scrubbing (`internal/secrets/`, `internal/envscrub/`, `internal/redact/`, `internal/launcher/`):**
    - In-process SOPS decryption (`DD-4`), `$XDG_RUNTIME_DIR/aide-<pid>/` runtime storage (`DD-10`), and environment scrubbing before process launch.
    - High-severity vectors (score 3-5): plaintext secrets written to persistent disk, runtime directories created with permissions broader than `0700` (or files broader than `0600`), missing cleanup on exit or signals (`SIGTERM`, `SIGINT`, `SIGQUIT`, `SIGHUP`), `never_allow_env` bypassed before `exec.Command`, or unredacted secret values in `explain`/`diag`/UI output.
-4. **Boundary 4 -- Untrusted Project Config & Provisioning (`internal/trust/`, `internal/consent/`, `internal/approvalstore/`, `internal/provision/`, `internal/config/`):**
+4. **Boundary 4 -- Untrusted Project Config & Provisioning (`internal/trust/`, `internal/consent/`, `internal/provision/`, `internal/config/`):**
    - Project-local `.aide.yaml` is attacker-controlled until content-addressed SHA-256 trust verification (`DD-32`) succeeds.
    - High-severity vectors (score 4-5): evaluating capabilities, hooks, MCP servers, or environment overrides from `.aide.yaml` before SHA-256 trust verification passes; TOCTOU race between hashing and parsing `.aide.yaml`; path-based deny bypassed via content hashing; path traversal outside target profile directories during provisioning.
 5. **Boundary 5 -- Subprocess & Binary Execution (`internal/launcher/`, `internal/harness/`, `internal/piinstall/`):**

@@ -42,8 +42,7 @@
       "scope": [
         "pkg/seatbelt/**",
         "internal/sandbox/**",
-        "internal/fsutil/**",
-        "internal/homepath/**"
+        "internal/fsutil/**"
       ],
       "severity": "high",
       "rule": "Every external input (os.Getenv, exec.LookPath, filepath.EvalSymlinks, .aide.yaml paths) feeding a sandbox rule operand must validate its resolved path against a trusted prefix or ExistsOrUnderHome and handle errors explicitly (never discard via _ = without a soundness comment)."
@@ -53,7 +52,7 @@
       "scope": [
         "internal/gateway/**",
         "internal/gatewaymigrate/**",
-        "internal/gatewaypreset/**"
+        "internal/config/gateway_preset.go"
       ],
       "severity": "high",
       "rule": "Real upstream provider credentials must never leak into agent-visible env vars, HTTP responses, error strings, logs, or statuslines. Validate upstream target URLs against configured presets/endpoints to prevent SSRF credential exfiltration, propagate request context cancellation, close HTTP bodies, and guard shared proxy state against data races."
@@ -74,7 +73,6 @@
       "scope": [
         "internal/trust/**",
         "internal/consent/**",
-        "internal/approvalstore/**",
         "internal/config/**",
         "internal/context/**"
       ],
@@ -116,7 +114,7 @@
         "pkg/**"
       ],
       "severity": "medium",
-      "rule": "Apply .greptile/skills/ponytail-review.md and .greptile/skills/refactor-scan.md: every finding must cite a concrete input/state that causes a failure; check all callers when a signature or behavior changes; flag dead/orphaned code, duplicate/near-copy logic, missed helper reuse (internal/fsutil, homepath, hashutil, sliceutil, yamlnode, redact, envscrub), code smells, and Go idiom defects (%v instead of %w, unmanaged goroutines); respect // shortcut: comments."
+      "rule": "Apply .greptile/skills/ponytail-review.md and .greptile/skills/refactor-scan.md: every finding must cite a concrete input/state that causes a failure; check all callers when a signature or behavior changes; flag dead/orphaned code, duplicate/near-copy logic, missed helper reuse (internal/fsutil, internal/trust, yamlnode, redact, envscrub), code smells, and Go idiom defects (%v instead of %w, unmanaged goroutines); respect // shortcut: comments."
     }
   ]
 }

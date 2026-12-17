@@ -13,7 +13,6 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/gatewaymigrate"
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/prefs"
 	"github.com/jskswamy/aide/internal/provision"
@@ -385,7 +384,7 @@ func flagChoice(ctx config.Context, harnessName string, names []string, renames 
 				strings.Join(ctx.ConvertedGateways[n].EffectiveHarnesses(), ", "))
 		}
 		if _, isCredential := ctx.Credentials[n]; !isCredential {
-			if _, isPreset := gatewaypreset.Lookup(n); isPreset {
+			if _, isPreset := config.LookupGatewayPreset(n); isPreset {
 				return "", fmt.Errorf("%w: unknown gateway %q; add it with: aide gateway add %s", ErrCredentialNotFound, n, n)
 			}
 		}

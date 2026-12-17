@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jskswamy/aide/internal/envscrub"
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"gopkg.in/yaml.v3"
 )
 
@@ -145,7 +144,7 @@ func (gw GatewayConfig) EffectiveHarnesses() []string {
 	if cmp.Or(gw.BaseURL, gw.URL) == "" {
 		return slices.Clone(DefaultGatewayHarnesses)
 	}
-	api := gatewaypreset.API(cmp.Or(gw.API, apiAnthropicMessages))
+	api := GatewayAPI(cmp.Or(gw.API, apiAnthropicMessages))
 	return slices.DeleteFunc(slices.Clone(DefaultGatewayHarnesses), func(h string) bool {
 		return !harnessAllowsAPI(h, api)
 	})
@@ -202,21 +201,21 @@ func (gw GatewayConfig) IsLoopback() bool {
 // preset when gw has no other url (a url set on purpose resolves as a
 // custom gateway, so a key never goes to the preset's host), always for
 // a provider switch, which has no url.
-func (gw GatewayConfig) ResolvedPreset() (gatewaypreset.Preset, bool) {
-	p, ok := gatewaypreset.Lookup(gw.Preset)
+func (gw GatewayConfig) ResolvedPreset() (GatewayPreset, bool) {
+	p, ok := LookupGatewayPreset(gw.Preset)
 	if !ok {
 		return p, false
 	}
 	u := cmp.Or(gw.BaseURL, gw.URL)
-	if p.Kind == gatewaypreset.KindProviderSwitch || u == "" || NormalizeGatewayBaseURL(u) == NormalizeGatewayBaseURL(p.BaseURL) {
+	if p.Kind == GatewayKindProviderSwitch || u == "" || NormalizeGatewayBaseURL(u) == NormalizeGatewayBaseURL(p.BaseURL) {
 		return p, true
 	}
-	return gatewaypreset.Preset{}, false
+	return GatewayPreset{}, false
 }
 
 // SwitchSpec is what gw switches on when it is a provider switch
 // (bedrock, vertex), else nil.
-func (gw GatewayConfig) SwitchSpec() *gatewaypreset.SwitchSpec {
+func (gw GatewayConfig) SwitchSpec() *GatewaySwitchSpec {
 	if p, ok := gw.ResolvedPreset(); ok {
 		return p.Switch
 	}
@@ -232,7 +231,7 @@ func (gw GatewayConfig) TokenEnv(name, h string) string {
 		return ""
 	}
 	if h == "claude" {
-		if p, ok := gw.ResolvedPreset(); ok && p.Header == gatewaypreset.HeaderXAPIKey {
+		if p, ok := gw.ResolvedPreset(); ok && p.Header == GatewayHeaderXAPIKey {
 			return claudeGatewayAPIKeyEnv
 		}
 		return claudeGatewayTokenEnv
@@ -294,7 +293,7 @@ func validateGateway(name string, gw GatewayConfig, ctx Context, neverAllowEnv [
 	if _, taken := ctx.Credentials[name]; taken {
 		return fmt.Errorf("credentials.%s already exists; a gateway and a credential cannot share a name", name)
 	}
-	preset, isPreset := gatewaypreset.Lookup(gw.Preset)
+	preset, isPreset := LookupGatewayPreset(gw.Preset)
 	if gw.Preset != "" && !isPreset {
 		return fmt.Errorf("preset: %q is not a built-in preset", gw.Preset)
 	}
@@ -333,7 +332,7 @@ func validateEndpointAuth(gw GatewayConfig, neverAllowEnv []string) error {
 	if gw.Region != "" || gw.Project != "" {
 		return errors.New("region and project: are only for the bedrock and vertex presets")
 	}
-	if p, ok := gw.ResolvedPreset(); ok && p.Kind == gatewaypreset.KindKeylessLoopback && (gw.Store != "" || gw.Key != "") {
+	if p, ok := gw.ResolvedPreset(); ok && p.Kind == GatewayKindKeylessLoopback && (gw.Store != "" || gw.Key != "") {
 		return fmt.Errorf("preset %s takes no store or key", p.Name)
 	}
 	switch {
@@ -354,7 +353,7 @@ func validateEndpointAuth(gw GatewayConfig, neverAllowEnv []string) error {
 
 // validateSwitch checks a provider switch: it carries the cloud region
 // (and project) its preset needs and no key or url of its own.
-func validateSwitch(gw GatewayConfig, preset string, sw *gatewaypreset.SwitchSpec) error {
+func validateSwitch(gw GatewayConfig, preset string, sw *GatewaySwitchSpec) error {
 	switch {
 	case gw.Store != "" || gw.Key != "" || gw.NoAuth || gw.URL != "" || gw.BaseURL != "":
 		return fmt.Errorf("preset %s is a provider switch: it takes no store, key, url or no_auth (cloud credentials come from the %s capability)", preset, sw.Capability)
@@ -371,12 +370,12 @@ func validateSwitch(gw GatewayConfig, preset string, sw *gatewaypreset.SwitchSpe
 // anthropic-messages; Codex speaks openai-responses (and a custom
 // anthropic-messages gateway serves Codex at <base_url>/v1 with
 // wire_api = "responses"); the multi harnesses take any.
-func harnessAllowsAPI(h string, api gatewaypreset.API) bool {
+func harnessAllowsAPI(h string, api GatewayAPI) bool {
 	switch h {
 	case "claude":
-		return api == gatewaypreset.APIAnthropicMessages
+		return api == GatewayAPIAnthropicMessages
 	case "codex":
-		return api == gatewaypreset.APIAnthropicMessages || api == gatewaypreset.APIOpenAIResponses
+		return api == GatewayAPIAnthropicMessages || api == GatewayAPIOpenAIResponses
 	default:
 		return true
 	}
@@ -388,11 +387,11 @@ func checkHarnessAPI(gw GatewayConfig, isPreset bool) error {
 	if gw.SwitchSpec() != nil {
 		return nil
 	}
-	api := gatewaypreset.API(cmp.Or(gw.API, apiAnthropicMessages))
+	api := GatewayAPI(cmp.Or(gw.API, apiAnthropicMessages))
 	if p, ok := gw.ResolvedPreset(); ok {
 		api = p.API
 	}
-	if !slices.Contains([]gatewaypreset.API{gatewaypreset.APIAnthropicMessages, gatewaypreset.APIOpenAIChat, gatewaypreset.APIOpenAIResponses}, api) {
+	if !slices.Contains([]GatewayAPI{GatewayAPIAnthropicMessages, GatewayAPIOpenAIChat, GatewayAPIOpenAIResponses}, api) {
 		return fmt.Errorf("api: %q is not anthropic-messages, openai-chat or openai-responses", gw.API)
 	}
 	if cmp.Or(gw.BaseURL, gw.URL) == "" && !isPreset {
@@ -400,9 +399,9 @@ func checkHarnessAPI(gw GatewayConfig, isPreset bool) error {
 	}
 	for _, h := range gw.EffectiveHarnesses() {
 		if !harnessAllowsAPI(h, api) {
-			want := gatewaypreset.APIAnthropicMessages
+			want := GatewayAPIAnthropicMessages
 			if h == "codex" {
-				want = gatewaypreset.APIOpenAIResponses
+				want = GatewayAPIOpenAIResponses
 			}
 			return fmt.Errorf("agents: %q speaks %s but this gateway's api is %s", h, want, api)
 		}

@@ -17,7 +17,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/gatewaypreset"
 )
 
 // Discovery limits.
@@ -74,12 +73,12 @@ func FetchModels(ctx context.Context, client *http.Client, ep EndpointSpec, toke
 	}
 	switch {
 	case token == "" || ep.Keyless:
-	case ep.Header == gatewaypreset.HeaderXAPIKey:
+	case ep.Header == config.GatewayHeaderXAPIKey:
 		req.Header.Set("x-api-key", token)
 	default:
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	if ep.API == gatewaypreset.APIAnthropicMessages {
+	if ep.API == config.GatewayAPIAnthropicMessages {
 		req.Header.Set("anthropic-version", "2023-06-01")
 	}
 	req.Header.Set("Accept", "application/json")

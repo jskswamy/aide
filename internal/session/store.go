@@ -28,8 +28,13 @@ func ValidateSessionID(id string) error {
 
 // DefaultSessionsDir returns $XDG_STATE_HOME/aide/sessions (defaulting to
 // <homeDir>/.local/state/aide/sessions) without falling back to legacy paths.
+// Returns "" if fsutil.StateDir(homeDir) cannot be resolved.
 func DefaultSessionsDir(homeDir string) string {
-	return filepath.Join(fsutil.StateDir(homeDir), "sessions")
+	stateDir := fsutil.StateDir(homeDir)
+	if stateDir == "" {
+		return ""
+	}
+	return filepath.Join(stateDir, "sessions")
 }
 
 // Store manages persisted session files in a directory.
@@ -44,11 +49,12 @@ func NewStore(dir string) *Store {
 
 // DefaultStore creates a Store under the current user's DefaultSessionsDir.
 func DefaultStore() (*Store, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("session: resolving home directory: %w", err)
+	home, _ := os.UserHomeDir()
+	dir := DefaultSessionsDir(home)
+	if dir == "" {
+		return nil, errors.New("session: cannot resolve aide state directory (set HOME or XDG_STATE_HOME)")
 	}
-	return NewStore(DefaultSessionsDir(home)), nil
+	return NewStore(dir), nil
 }
 
 // Dir returns the store's backing directory path.

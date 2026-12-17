@@ -1,5 +1,5 @@
 // `aide adopt` — promote agent-installed but undeclared plugins, MCP
-// servers, marketplaces, and hooks into config.yaml so subsequent
+// servers, marketplaces, and hooks into provisioning.yaml so subsequent
 // `aide sync` runs treat them as managed.
 package main
 
@@ -22,10 +22,10 @@ func adoptCmd() *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
 		Use:   "adopt",
-		Short: "Promote unmanaged plugins/MCP servers into config.yaml",
+		Short: "Promote unmanaged plugins/MCP servers into provisioning.yaml",
 		Long: `aide adopt walks plugins and MCP servers that are installed in the
-agent but not declared in config.yaml, prompts to adopt each, and
-rewrites config.yaml so they become part of the context's declared
+agent but not declared in provisioning.yaml, prompts to adopt each, and
+rewrites provisioning.yaml so they become part of the declared
 state. After adoption the items are also recorded as managed in the
 state file so future syncs reconcile them.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {

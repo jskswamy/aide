@@ -1111,21 +1111,6 @@ func openCodePackage(ep EndpointSpec) string {
 	return "@ai-sdk/openai-compatible"
 }
 
-// DefaultModelID is the model a harness starts on when a gateway names
-// none: the last Sonnet in models, else the first, "" when empty.
-func DefaultModelID(models []Model) string {
-	var best string
-	for _, m := range models {
-		if strings.Contains(strings.ToLower(m.ID), "sonnet") {
-			best = m.ID
-		}
-	}
-	if best == "" && len(models) > 0 {
-		best = models[0].ID
-	}
-	return best
-}
-
 func openCodeModels(models []Model, ep EndpointSpec) map[string]openCodeModel {
 	out := make(map[string]openCodeModel, len(models))
 	for _, m := range models {

@@ -1543,19 +1543,6 @@ func TestPrune_SharedDefaultDirKeepsOtherProfilesEntries(t *testing.T) {
 	}
 }
 
-func TestCacheModels_PinnedModel(t *testing.T) {
-	home := t.TempDir()
-	ctx := config.Context{Agent: "opencode", Sandbox: &config.SandboxRef{Disabled: true}}
-	writeFile(t, filepath.Join(home, ".config", "opencode", "opencode.jsonc"), `{"model":"aide-corp/claude-opus-4"}`)
-	h := CacheModels(home)
-	if got := h.PinnedModel(ctx, "corp"); got != "claude-opus-4" {
-		t.Errorf("PinnedModel(corp) = %q", got)
-	}
-	if got := h.PinnedModel(ctx, "other"); got != "" {
-		t.Errorf("PinnedModel(other) = %q, want empty", got)
-	}
-}
-
 // A named profile that selects no config dir would run from the native
 // dir, which other profiles share: no writer touches it.
 func TestWriters_RefuseSharedNativeDirForNamedProfile(t *testing.T) {

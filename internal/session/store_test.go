@@ -32,6 +32,31 @@ func TestDefaultSessionsDir_NoLegacyFallback(t *testing.T) {
 	}
 }
 
+func TestDefaultSessionsDirAndStore_FailClosedWithoutHome(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+
+	if got := DefaultSessionsDir(""); got != "" {
+		t.Fatalf("DefaultSessionsDir(\"\") = %q, want \"\"", got)
+	}
+	if _, err := DefaultStore(); err == nil {
+		t.Fatal("DefaultStore() with empty HOME and unset XDG_STATE_HOME succeeded, want error")
+	}
+
+	t.Setenv("XDG_STATE_HOME", "relative/state")
+	if got := DefaultSessionsDir(""); got != "" {
+		t.Fatalf("DefaultSessionsDir(\"\") with relative XDG = %q, want \"\"", got)
+	}
+	if _, err := DefaultStore(); err == nil {
+		t.Fatal("DefaultStore() with relative XDG_STATE_HOME succeeded, want error")
+	}
+	if _, err := os.Stat(filepath.Join(cwd, ".local")); !os.IsNotExist(err) {
+		t.Fatalf("expected no .local directory created in CWD, stat err = %v", err)
+	}
+}
+
 func TestStoreSaveLoadPermissionsAndValidation(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "sessions")
 	// Pre-create with overly permissive 0755 to verify Save tightens to 0700.

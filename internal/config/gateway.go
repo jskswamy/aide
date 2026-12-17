@@ -286,6 +286,7 @@ func validateGateway(name string, gw GatewayConfig, ctx Context, neverAllowEnv [
 	if _, err := gw.EffectiveTTL(); err != nil {
 		return fmt.Errorf("refresh_ttl: %v (use a Go duration such as 12h or 24h)", err)
 	}
+	resolvedPreset, isResolvedPreset := gw.ResolvedPreset()
 	seen := map[string]bool{}
 	for _, h := range gw.Harnesses {
 		if !slices.Contains(DefaultGatewayHarnesses, h) {
@@ -295,11 +296,11 @@ func validateGateway(name string, gw GatewayConfig, ctx Context, neverAllowEnv [
 			return fmt.Errorf("agents: %q is listed twice", h)
 		}
 		seen[h] = true
-		if isPreset && !slices.Contains(preset.Harnesses, h) {
-			return fmt.Errorf("agents: preset %s does not serve %q (use %s)", preset.Name, h, strings.Join(preset.Harnesses, ", "))
+		if isResolvedPreset && !slices.Contains(resolvedPreset.Harnesses, h) {
+			return fmt.Errorf("agents: preset %s does not serve %q (use %s)", resolvedPreset.Name, h, strings.Join(resolvedPreset.Harnesses, ", "))
 		}
 	}
-	return checkHarnessAPI(gw, isPreset)
+	return checkHarnessAPI(gw, isResolvedPreset)
 }
 
 // validateEndpointAuth checks the url of a gateway that is not a
@@ -396,7 +397,7 @@ func checkGatewayURL(raw string) error {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("url: %v", err)
+		return fmt.Errorf("url: %w", err)
 	}
 	switch {
 	case u.User != nil:

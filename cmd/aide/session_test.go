@@ -881,3 +881,19 @@ func TestSessionListAndInspect_SanitizesControlSequences(t *testing.T) {
 		}
 	})
 }
+
+func TestSessionCommands_FailClosedWithoutHomeOrXDGStateHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+
+	root := buildRootCmd(nil)
+	root.SetArgs([]string{"session", "list"})
+	if err := root.Execute(); err == nil {
+		t.Fatal("expected session list to fail when HOME and XDG_STATE_HOME are unset")
+	}
+
+	var tf sessionTargetFlags
+	if _, _, err := tf.resolve(nil); err == nil {
+		t.Fatal("expected sessionTargetFlags.resolve to fail when HOME and XDG_STATE_HOME are unset")
+	}
+}

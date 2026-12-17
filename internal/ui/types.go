@@ -112,7 +112,7 @@ type BannerData struct {
 	EnvItems    []EnvItem `json:"env_items,omitempty"`    // replaces Env + EnvResolved + CredWarnings
 	// Credentials are the credential bindings the launch injects, by
 	// name and env var name only; never values. AuthMode is "api" or
-	// "login" (native login, nothing injected); empty when unresolved.
+	// empty when unresolved.
 	Credentials []CredentialInfo `json:"credentials,omitempty"`
 	AuthMode    string           `json:"auth_mode,omitempty"`
 	// Harness is the launched agent; GatewayChoices has one entry per

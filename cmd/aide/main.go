@@ -85,10 +85,7 @@ capture sandbox-deny events from the failed run.`,
 			if verr != nil {
 				return verr
 			}
-			sel, serr := sf.inputs(cmd)
-			if serr != nil {
-				return serr
-			}
+			sel := sf.inputs(cmd)
 			format, ferr := output.FromCmd(cmd)
 			isJSON := ferr == nil && format == output.JSON
 

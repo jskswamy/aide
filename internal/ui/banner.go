@@ -8,12 +8,8 @@ import (
 )
 
 // CredentialSummary renders the non-gateway credential bindings as
-// "name (ENV, ...)" or "name → url (ENV, ...)", or the native-login
-// mode. It never includes values.
-func CredentialSummary(creds []CredentialInfo, authMode string) string {
-	if authMode == "login" {
-		return "native login (no API keys)"
-	}
+// "name (ENV, ...)" or "name → url (ENV, ...)". It never includes values.
+func CredentialSummary(creds []CredentialInfo) string {
 	parts := make([]string, 0, len(creds))
 	for _, c := range creds {
 		if c.IsGateway {

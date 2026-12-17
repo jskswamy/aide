@@ -2,6 +2,7 @@ package guards
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/jskswamy/aide/pkg/seatbelt"
@@ -64,4 +65,24 @@ func pathExists(path string) bool {
 // the symlink-resolution contract has one implementation in the repo.
 func ResolveSymlink(path string) string {
 	return seatbelt.ResolveOrSelf(path)
+}
+
+// isWithinBase reports whether target is equal to or a descendant of base.
+func isWithinBase(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// isBrokenSymlink reports whether path is a symlink whose target cannot be
+// resolved (dangling or symlink loop).
+func isBrokenSymlink(path string) bool {
+	fi, err := os.Lstat(path)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	_, err = filepath.EvalSymlinks(path)
+	return err != nil
 }

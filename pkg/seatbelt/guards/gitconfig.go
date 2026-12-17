@@ -128,25 +128,42 @@ func parseConfigFile(path string) *gitConfig {
 }
 
 // safeResolveGitPath expands ~ and resolves relative paths against baseDir,
-// rejecting empty, control-character, or ..-escaping relative paths.
+// rejecting empty, control-character, ..-escaping, symlink-escaping, or
+// outside-$HOME paths.
 func safeResolveGitPath(rawPath, baseDir, homeDir string) (string, bool) {
 	if rawPath == "" || strings.ContainsAny(rawPath, "\x00\r\n") {
 		return "", false
 	}
 	p := seatbelt.ExpandHome(rawPath, homeDir)
-	if !filepath.IsAbs(p) {
+	isRel := !filepath.IsAbs(p)
+	var cleanBase string
+	if isRel {
 		if baseDir == "" {
 			return "", false
 		}
-		cleanBase := filepath.Clean(baseDir)
+		cleanBase = filepath.Clean(baseDir)
 		joined := filepath.Clean(filepath.Join(cleanBase, p))
-		rel, err := filepath.Rel(cleanBase, joined)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if !isWithinBase(cleanBase, joined) {
 			return "", false
 		}
 		p = joined
+	} else {
+		p = filepath.Clean(p)
 	}
-	return ResolveSymlink(p), true
+	if isBrokenSymlink(p) {
+		return "", false
+	}
+	resolved := ResolveSymlink(p)
+	nearest := seatbelt.ResolveNearest(p)
+	if isRel {
+		if !isWithinBase(ResolveSymlink(cleanBase), resolved) || !isWithinBase(seatbelt.ResolveNearest(cleanBase), nearest) {
+			return "", false
+		}
+	}
+	if !pathUnderHome(nearest, homeDir) {
+		return "", false
+	}
+	return resolved, true
 }
 
 func applyGitConfig(cfg *gitConfig, fileDir, homeDir, projectRoot string, result *GitConfigResult, depth int, state *includeState) {

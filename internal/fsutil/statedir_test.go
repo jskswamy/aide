@@ -114,3 +114,58 @@ func TestCacheRootAndDiagnoseDir(t *testing.T) {
 		t.Fatalf("DiagnoseDir (XDG) = %q, want %q", got, want)
 	}
 }
+
+func TestStateDirAndPathFailClosedWithoutAbsoluteHome(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	// Plant a legacy state file under CWD to ensure it is never picked up.
+	cwdLegacy := filepath.Join(cwd, ".local", "state", "aide", "managed.json")
+	if err := os.MkdirAll(filepath.Dir(cwdLegacy), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cwdLegacy, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+
+	if got := StateDir(""); got != "" {
+		t.Fatalf("StateDir(\"\") with empty HOME/XDG = %q, want \"\"", got)
+	}
+	if got := StatePath("", "managed.json"); got != "" {
+		t.Fatalf("StatePath(\"\", \"managed.json\") with empty HOME/XDG = %q, want \"\"", got)
+	}
+	if got := CacheRoot(""); got != "" {
+		t.Fatalf("CacheRoot(\"\") with empty HOME/XDG = %q, want \"\"", got)
+	}
+	if got := DiagnoseDir(""); got != "" {
+		t.Fatalf("DiagnoseDir(\"\") with empty HOME/XDG = %q, want \"\"", got)
+	}
+
+	// Relative HOME/XDG_STATE_HOME/XDG_CACHE_HOME must also fail closed.
+	t.Setenv("XDG_STATE_HOME", "relative/state")
+	t.Setenv("XDG_CACHE_HOME", "relative/cache")
+	if got := StateDir(""); got != "" {
+		t.Fatalf("StateDir(\"\") with relative XDG_STATE_HOME = %q, want \"\"", got)
+	}
+	if got := StatePath("", "managed.json"); got != "" {
+		t.Fatalf("StatePath(\"\", \"managed.json\") with relative XDG_STATE_HOME = %q, want \"\"", got)
+	}
+	if got := StateDir("relative/home"); got != "" {
+		t.Fatalf("StateDir(relative) = %q, want \"\"", got)
+	}
+	if got := CacheRoot("relative/home"); got != "" {
+		t.Fatalf("CacheRoot(relative) = %q, want \"\"", got)
+	}
+
+	// Absolute XDG_STATE_HOME with empty HOME must succeed without falling back to CWD legacy.
+	xdg := filepath.Join(t.TempDir(), "xdg-state")
+	t.Setenv("XDG_STATE_HOME", xdg)
+	want := filepath.Join(xdg, "aide", "managed.json")
+	if got := StatePath("", "managed.json"); got != want {
+		t.Fatalf("StatePath(\"\", \"managed.json\") with abs XDG_STATE_HOME = %q, want %q", got, want)
+	}
+}

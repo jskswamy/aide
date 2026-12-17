@@ -1,35 +1,24 @@
 # Scope a sandbox for a profile
 
-If your config still uses the legacy `contexts:` key, put these entries
-under `contexts:` instead (same fields); a file cannot mix the two.
-`aide profile migrate` converts it.
-
 The default sandbox protects SSH keys, cloud credentials, and browser
-profiles. Add narrow extra paths rather than disabling it.
+profiles. Add narrow extra paths in `~/.config/aide/profiles/<name>.yaml`
+rather than disabling it.
 
-## Add writable or readable paths
+## Add writable or readable paths (`~/.config/aide/profiles/work.yaml`)
 
-    profiles:
-      work:
-        sandbox:
-          writable_extra: ["~/work/cache"]
-          readable_extra: ["/opt/work-tools"]
+    sandbox:
+      writable_extra: ["~/work/cache"]
+      readable_extra: ["/opt/work-tools"]
 
-## Deny additional paths
+## Deny additional paths (`~/.config/aide/profiles/work.yaml`)
 
-    profiles:
-      work:
-        sandbox:
-          denied_extra: ["~/.ssh"]
+    sandbox:
+      denied_extra: ["~/.ssh"]
 
-## Use a named sandbox profile
+## Use a named sandbox profile (`~/.config/aide/profiles/work.yaml`)
 
-    profiles:
-      work:
-        sandbox: strict       # profile defined under sandboxes:
+    sandbox: strict       # profile defined under sandboxes: in ~/.config/aide/sandbox.yaml
 
-## Disable the sandbox (not recommended)
+## Disable the sandbox (not recommended) (`~/.config/aide/profiles/work.yaml`)
 
-    profiles:
-      work:
-        sandbox: false
+    sandbox: false

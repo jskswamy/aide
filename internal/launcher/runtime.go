@@ -39,14 +39,11 @@ func NewRuntimeDir() (*RuntimeDir, error) {
 // this directory is not swept by OS temp cleaners and is already denied to
 // sandboxed agents by aide-control.
 func SandboxProfileBaseDir(homeDir string) string {
-	if homeDir == "" {
-		var err error
-		homeDir, err = os.UserHomeDir()
-		if err != nil || homeDir == "" {
-			return os.TempDir()
-		}
+	stateDir := fsutil.StateDir(homeDir)
+	if stateDir == "" {
+		return os.TempDir()
 	}
-	return filepath.Join(fsutil.StateDir(homeDir), "runtime")
+	return filepath.Join(stateDir, "runtime")
 }
 
 // NewSandboxProfileDir creates a per-PID directory under SandboxProfileBaseDir
@@ -179,7 +176,9 @@ func CleanStale() error {
 				err = sbErr
 			}
 		}
-		_, _ = session.NewStore(session.DefaultSessionsDir(home)).Prune(time.Now())
+		if sessDir := session.DefaultSessionsDir(home); sessDir != "" {
+			_, _ = session.NewStore(sessDir).Prune(time.Now())
+		}
 	}
 	return err
 }

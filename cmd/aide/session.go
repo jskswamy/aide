@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -40,7 +41,11 @@ func sessionListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			metas, err := sessionctl.Discover(sessionStateDir())
+			stateDir := sessionStateDir()
+			if stateDir == "" {
+				return errors.New("cannot resolve aide state directory (set HOME or XDG_STATE_HOME)")
+			}
+			metas, err := sessionctl.Discover(stateDir)
 			if err != nil {
 				return err
 			}

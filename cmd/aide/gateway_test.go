@@ -2198,3 +2198,116 @@ func TestGatewayCmd_EditFromEnv(t *testing.T) {
 		}
 	})
 }
+
+func TestGatewayCmd_EditOpenAIPresetURLPreservesProtocol(t *testing.T) {
+	e := newGatewayEnv(t)
+	routeToTestServer(t, e.srv)
+
+	if out, err := runGateway(t, gwCmdToken+"\n", "add", "openai", "--key-stdin", "--profile", "work"); err != nil {
+		t.Fatalf("add openai preset: %v\n%s", err, out)
+	}
+	e.writeLegacyProfile(t, `agent: pi
+config_dir_name: work
+gateways:
+  openai:
+    preset: openai
+    store: work
+    key: openai_token
+`)
+	loadedBefore, err := config.Load(filepath.Join(e.xdg, "aide"), e.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gwBefore := loadedBefore.Contexts["work"].Gateways["openai"]
+	if gwBefore.URL != "" || gwBefore.API != "" {
+		t.Fatalf("unmodified preset on disk = %+v, want empty url and api", gwBefore)
+	}
+
+	// Re-passing the preset's own URL alongside another flag keeps url/api clean
+	// on disk instead of stamping api: anthropic-messages via MarshalYAML.
+	if out, err := runGateway(t, "", "edit", "openai", "--url", "https://api.openai.com/v1/", "--refresh-ttl", "12h", "--profile", "work"); err != nil {
+		t.Fatalf("edit openai --url preset --refresh-ttl: %v\n%s", err, out)
+	}
+	loadedMid, err := config.Load(filepath.Join(e.xdg, "aide"), e.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gwMid := loadedMid.Contexts["work"].Gateways["openai"]
+	if gwMid.URL != "" || gwMid.API != "" || gwMid.RefreshTTL != "12h" {
+		t.Fatalf("after preset-URL edit = %+v, want empty url/api and refresh_ttl=12h", gwMid)
+	}
+
+	out, err := runGateway(t, "", "edit", "openai", "--url", "https://proxy.example.com/v1", "--profile", "work")
+	if err != nil {
+		t.Fatalf("edit openai --url: %v\n%s", err, out)
+	}
+
+	loadedAfter, err := config.Load(filepath.Join(e.xdg, "aide"), e.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gwAfter := loadedAfter.Contexts["work"].Gateways["openai"]
+	if gwAfter.URL != "https://proxy.example.com/v1" {
+		t.Errorf("saved url = %q, want %q", gwAfter.URL, "https://proxy.example.com/v1")
+	}
+	if gwAfter.API != string(config.GatewayAPIOpenAIResponses) {
+		t.Errorf("saved api = %q, want %q", gwAfter.API, config.GatewayAPIOpenAIResponses)
+	}
+}
+
+func TestGatewayCmd_EditCodexPresetCustomURLAllowsAgents(t *testing.T) {
+	e := newGatewayEnv(t)
+	routeToTestServer(t, e.srv)
+
+	if out, err := runGateway(t, gwCmdToken+"\n", "add", "codex", "--key-stdin", "--profile", "work"); err != nil {
+		t.Fatalf("add codex preset: %v\n%s", err, out)
+	}
+	if out, err := runGateway(t, "", "edit", "codex", "--url", "https://proxy.example.com/v1", "--profile", "work"); err != nil {
+		t.Fatalf("edit codex --url: %v\n%s", err, out)
+	}
+	if out, err := runGateway(t, "", "edit", "codex", "--agents", "pi,codex", "--profile", "work"); err != nil {
+		t.Fatalf("edit codex --agents pi,codex: %v\n%s", err, out)
+	}
+
+	loaded, err := config.Load(filepath.Join(e.xdg, "aide"), e.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := loaded.Contexts["work"].Gateways["codex"]
+	if gw.URL != "https://proxy.example.com/v1" {
+		t.Errorf("saved url = %q, want https://proxy.example.com/v1", gw.URL)
+	}
+	if !slices.Equal(gw.Harnesses, []string{"pi", "codex"}) {
+		t.Errorf("saved agents = %v, want [pi codex]", gw.Harnesses)
+	}
+
+	// Interactive edit accepting default EffectiveHarnesses when agents is omitted
+	// must also succeed rather than rejecting non-codex harnesses from the preset.
+	e.writeLegacyProfile(t, `agent: codex
+config_dir_name: work
+gateways:
+  codex:
+    preset: codex
+    url: https://proxy.example.com/v1
+    api: openai-responses
+    store: work
+    key: codex_token
+`)
+	orig := stdinIsTTY
+	stdinIsTTY = func() bool { return true }
+	t.Cleanup(func() { stdinIsTTY = orig })
+
+	// Prompts: Gateway name, URL, Refresh TTL (change to 12h so edit writes), Agents (Enter), Rotate token? (n)
+	stdin := strings.Join([]string{"", "", "12h", "", "n"}, "\n") + "\n"
+	if out, err := runGateway(t, stdin, "edit", "codex", "--profile", "work"); err != nil {
+		t.Fatalf("interactive edit codex with custom URL: %v\n%s", err, out)
+	}
+	loaded, err = config.Load(filepath.Join(e.xdg, "aide"), e.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw = loaded.Contexts["work"].Gateways["codex"]
+	if gw.RefreshTTL != "12h" || !slices.Equal(gw.Harnesses, []string{"pi", "omp", "opencode", "codex"}) {
+		t.Errorf("after interactive edit = %+v, want RefreshTTL=12h and [pi omp opencode codex]", gw)
+	}
+}

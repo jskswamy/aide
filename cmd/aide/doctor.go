@@ -59,9 +59,6 @@ To explain a run that already failed, use aide --diagnose.`,
 			if err != nil {
 				return err
 			}
-			if _, err := sf.inputs(cmd); err != nil {
-				return err
-			}
 			if fix && forceUI {
 				return fmt.Errorf("--ui cannot be combined with --fix")
 			}
@@ -216,9 +213,7 @@ func runDoctor(cmd *cobra.Command, sf *selectionFlags) doctor.Report {
 	env, loadErr := cmdEnv(cmd)
 	var inputs launcher.SelectionInputs
 	if sf != nil && cmd != nil {
-		if in, err := sf.inputs(cmd); err == nil {
-			inputs = in
-		}
+		inputs = sf.inputs(cmd)
 	}
 	profile := ""
 	if sf != nil {

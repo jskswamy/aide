@@ -35,7 +35,7 @@ func (l *Launcher) applyGatewayChoice(profileName, harnessName string, ctx confi
 		return args, nil
 	}
 	entry, model := gateway.ProviderID(choice.Value), ctx.Gateways[choice.Value].Model
-	if d, ok := launchableHarness(harnessName); ok && model == "" && !choice.Derived &&
+	if d, ok := launchableHarness(harnessName); ok && model == "" &&
 		(d.ChoiceEnv != nil && d.ChoiceEnv(args, entry, "x") != nil || d.ChoiceArgs != nil && d.ChoiceArgs(entry, "") == nil) {
 		fmt.Fprintf(l.stderr(), "aide: note: gateway %q has no model, so %s starts on its own default; set one with: "+
 			"aide gateway edit %s --model <id>, or switch with /model\n", choice.Value, harnessName, choice.Value)
@@ -337,7 +337,7 @@ func gatewayInfo(name, harnessName string, gw config.GatewayConfig) ui.Credentia
 // gateway's URL and key location. It reads config only.
 func BuildGatewayViews(rc *aidectx.ResolvedContext, choices map[string]ResolvedChoice) []ui.CredentialInfo {
 	var out []ui.CredentialInfo
-	gws := launchGateways(rc.Context)
+	gws := rc.Context.Gateways
 	for _, d := range harness.All() {
 		rch, ok := choices[d.Name]
 		if !ok || d.Reach == harness.ReachNone {
@@ -413,7 +413,7 @@ func EnrichBannerHarnessesAndGateways(
 
 	// Enrich active credentials with endpoint URL, the harness's choice
 	// and gateway cache/file status.
-	gws := launchGateways(rc.Context)
+	gws := rc.Context.Gateways
 	active := choices[harnessName]
 	multi := isMultiHarness(harnessName)
 	selected := map[string]bool{}

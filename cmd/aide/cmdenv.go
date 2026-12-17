@@ -23,7 +23,6 @@ import (
 //   - defer-validate: env, loadErr := cmdEnv(cmd); report loadErr later
 //   - check-only:     _, err := cmdEnv(cmd); if err != nil { ... }
 type Env struct {
-	cmd      *cobra.Command
 	cwd      string
 	cfg      *config.Config
 	registry map[string]capability.Capability
@@ -35,16 +34,16 @@ type Env struct {
 // placeholder: best-effort callers can read it, but config.WriteConfigTo
 // refuses it, so ignoring the error can never overwrite the user's
 // config.yaml with an empty one.
-func cmdEnv(cmd *cobra.Command) (*Env, error) {
+func cmdEnv(_ *cobra.Command) (*Env, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
-		return &Env{cmd: cmd, cfg: config.FailedLoad(err)}, err
+		return &Env{cfg: config.FailedLoad(err)}, err
 	}
 	cfg, loadErr := config.Load(config.Dir(), cwd)
 	if cfg == nil {
 		cfg = config.FailedLoad(loadErr)
 	}
-	return &Env{cmd: cmd, cwd: cwd, cfg: cfg}, loadErr
+	return &Env{cwd: cwd, cfg: cfg}, loadErr
 }
 
 // CWD returns the working directory captured at construction.

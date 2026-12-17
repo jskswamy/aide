@@ -124,6 +124,9 @@ func DefaultPath(homeDir string) string {
 // document. A file from an unsupported version (including retired version 1)
 // fails with ErrUnsupportedVersion.
 func Load(path string) (*File, error) {
+	if path == "" {
+		return nil, errors.New("preferences: state path is empty (set HOME or XDG_STATE_HOME)")
+	}
 	data, err := os.ReadFile(path) // #nosec G304 -- path is aide's own state file
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -135,7 +138,7 @@ func Load(path string) (*File, error) {
 		Version int `json:"version"`
 	}
 	if err := json.Unmarshal(data, &header); err != nil {
-		return nil, fmt.Errorf("%w: %s: %v; %s", ErrCorrupt, path, err, resetHint)
+		return nil, fmt.Errorf("%w: %s: %w; %s", ErrCorrupt, path, err, resetHint)
 	}
 	if header.Version < 1 {
 		return nil, fmt.Errorf("%w: %s has no version, so it is not an aide preferences file; %s", ErrCorrupt, path, resetHint)
@@ -150,7 +153,7 @@ func Load(path string) (*File, error) {
 	}
 	var f File
 	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("%w: %s: %v; %s", ErrCorrupt, path, err, resetHint)
+		return nil, fmt.Errorf("%w: %s: %w; %s", ErrCorrupt, path, err, resetHint)
 	}
 	f.Version = Version
 	return &f, nil
@@ -158,6 +161,9 @@ func Load(path string) (*File, error) {
 
 // Save writes f to path atomically.
 func Save(path string, f *File) error {
+	if path == "" {
+		return errors.New("preferences: state path is empty (set HOME or XDG_STATE_HOME)")
+	}
 	f.Version = Version
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {

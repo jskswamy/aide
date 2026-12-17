@@ -297,6 +297,18 @@ func TestSandboxProfileDir_CreateCleanStaleAndEnsure(t *testing.T) {
 	}
 }
 
+func TestSandboxProfileBaseDir_FallsBackToTempDirWithoutHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	if got, want := SandboxProfileBaseDir(""), os.TempDir(); got != want {
+		t.Fatalf("SandboxProfileBaseDir(\"\") = %q, want %q", got, want)
+	}
+	t.Setenv("XDG_STATE_HOME", "relative/state")
+	if got, want := SandboxProfileBaseDir(""), os.TempDir(); got != want {
+		t.Fatalf("SandboxProfileBaseDir(\"\") with relative XDG = %q, want %q", got, want)
+	}
+}
+
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && searchString(s, substr)
 }

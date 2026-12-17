@@ -61,7 +61,7 @@ func TestResolveChoice_Precedence(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, notices, err := ResolveChoice(&config.Config{}, "work", tt.ctx, tt.harness, tt.in, nil)
+			got, notices, err := ResolveChoice("work", tt.ctx, tt.harness, tt.in, nil)
 			if (err != nil) != (tt.wantErr != "") || err != nil && !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("error = %v, want %q", err, tt.wantErr)
 			}
@@ -81,18 +81,18 @@ func TestResolveChoice_Asking(t *testing.T) {
 		asked = append(asked, h+":"+options[0].Name)
 		return "a", ui.RememberRepo, nil
 	}
-	got, _, err := ResolveChoice(&config.Config{}, "work", choiceCtx(nil), "claude", SelectionInputs{}, ask)
+	got, _, err := ResolveChoice("work", choiceCtx(nil), "claude", SelectionInputs{}, ask)
 	if err != nil || got != (Choice{Value: "a", Source: SourcePicker, Saved: ui.RememberRepo}) || !slices.Equal(asked, []string{"claude:a"}) {
 		t.Errorf("picked = %+v, %v, asked %v", got, err, asked)
 	}
 
 	asked = nil
-	got, _, _ = ResolveChoice(&config.Config{}, "work", choiceCtx(nil), "pi", SelectionInputs{}, ask)
+	got, _, _ = ResolveChoice("work", choiceCtx(nil), "pi", SelectionInputs{}, ask)
 	if len(asked) != 0 || got != (Choice{Source: SourceUnset}) {
 		t.Errorf("multi harness asked %v and got %+v, want it to start on its own default", asked, got)
 	}
 
-	_, _, err = ResolveChoice(&config.Config{}, "work", choiceCtx(nil), "claude", SelectionInputs{},
+	_, _, err = ResolveChoice("work", choiceCtx(nil), "claude", SelectionInputs{},
 		func(string, string, []ui.PickerOption) (string, ui.Remember, error) { return "", "", ErrNoTerminal })
 	var ee interface{ ExitCode() int }
 	if !errors.As(err, &ee) || ee.ExitCode() != 78 {

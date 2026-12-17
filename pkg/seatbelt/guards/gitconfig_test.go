@@ -215,7 +215,7 @@ func TestParseGitConfig_IncludeIfGitdirTildeTrailingSlash(t *testing.T) {
 func TestParseGitConfig_SymlinkResolution(t *testing.T) {
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
-	realDir := filepath.Join(tmp, "real")
+	realDir := filepath.Join(home, "real")
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -981,6 +981,105 @@ func TestParseGitConfig_RelativePathValidationAndIncludeVerification(t *testing.
 	if res.ExcludesFile != filepath.Join(home, ".gitignore") {
 		t.Errorf("escaped relative excludesFile must be rejected, got %q", res.ExcludesFile)
 	}
+}
+
+func TestParseGitConfig_SecurityContainmentAndSymlinkEscapes(t *testing.T) {
+	t.Run("core.excludesfile tilde traversal ~/../../etc/passwd rejected", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[core]\n\texcludesfile = ~/../../etc/passwd\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := guards.ParseGitConfigWithEnv(home, "", nil)
+		wantDefault := filepath.Join(home, ".gitignore")
+		if res.ExcludesFile != wantDefault {
+			t.Fatalf("expected default ExcludesFile %q, got %q", wantDefault, res.ExcludesFile)
+		}
+		for _, p := range res.AllPaths() {
+			if strings.Contains(p, "passwd") {
+				t.Fatalf("escaped path leaked into AllPaths(): %v", res.AllPaths())
+			}
+		}
+	})
+
+	t.Run("core.attributesfile absolute outside HOME /etc/passwd rejected", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[core]\n\tattributesfile = /etc/passwd\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := guards.ParseGitConfigWithEnv(home, "", nil)
+		wantDefault := filepath.Join(home, ".config", "git", "attributes")
+		if res.AttributesFile != wantDefault {
+			t.Fatalf("expected default AttributesFile %q, got %q", wantDefault, res.AttributesFile)
+		}
+		assertNotContains(t, res.AllPaths(), "/etc/passwd")
+	})
+
+	t.Run("relative symlink inside ~/.config/git/link pointing outside HOME rejected", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		cfgDir := filepath.Join(home, ".config", "git")
+		if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideSecret := filepath.Join(tmp, "outside-secret")
+		if err := os.WriteFile(outsideSecret, []byte("[commit]\n\tgpgsign = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		linkPath := filepath.Join(cfgDir, "link")
+		if err := os.Symlink(outsideSecret, linkPath); err != nil {
+			t.Fatal(err)
+		}
+		mainCfg := "[include]\n\tpath = link\n[core]\n\texcludesfile = link\n"
+		if err := os.WriteFile(filepath.Join(cfgDir, "config"), []byte(mainCfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := guards.ParseGitConfigWithEnv(home, "", nil)
+		assertNotContains(t, res.AllPaths(), outsideSecret)
+		assertNotContains(t, res.AllPaths(), linkPath)
+		if res.GPGSign {
+			t.Fatal("symlinked outside include must not be parsed")
+		}
+		if res.ExcludesFile != filepath.Join(home, ".gitignore") {
+			t.Fatalf("symlinked outside excludesfile must be rejected, got %q", res.ExcludesFile)
+		}
+	})
+
+	t.Run("tilde symlink ~/my-ignore -> outside secret rejected", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideDir := filepath.Join(tmp, "outside")
+		if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideSecret := filepath.Join(outsideDir, "secret")
+		if err := os.WriteFile(outsideSecret, []byte("secret\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		myIgnore := filepath.Join(home, "my-ignore")
+		if err := os.Symlink(outsideSecret, myIgnore); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[core]\n\texcludesfile = ~/my-ignore\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := guards.ParseGitConfigWithEnv(home, "", nil)
+		assertNotContains(t, res.AllPaths(), outsideSecret)
+		assertNotContains(t, res.AllPaths(), myIgnore)
+		if res.ExcludesFile != filepath.Join(home, ".gitignore") {
+			t.Fatalf("tilde symlink escaping HOME must be rejected, got %q", res.ExcludesFile)
+		}
+	})
 }
 
 func resolvedPath(p string) string {

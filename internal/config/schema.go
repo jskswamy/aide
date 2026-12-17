@@ -311,18 +311,10 @@ type MatchRule struct {
 	RemoteName string `yaml:"remote_name,omitempty"` // defaults to "origin"
 }
 
-// MCPServerMap is the polymorphic top-level mcp_servers map. It
-// decodes both the v2 mapping form and the legacy minimal-format
-// list-of-names form (the latter is stashed on Config.MCPServerMinimal
-// by the parent decoder so existing normalizeMinimal callers keep
-// working until that path is rewritten).
+// MCPServerMap is the top-level mcp_servers mapping.
 type MCPServerMap map[string]MCPServer
 
-// UnmarshalYAML decodes either a mapping or a sequence. Sequence form
-// returns a sentinel map with a single empty-key entry whose source
-// node is the original sequence; Config.UnmarshalYAML re-routes that
-// into MCPServerMinimal. The simpler approach: detect sequence at the
-// Config level. (Implemented in Config.UnmarshalYAML below.)
+// UnmarshalYAML decodes a YAML mapping into MCPServerMap.
 func (m *MCPServerMap) UnmarshalYAML(node *yaml.Node) error {
 	switch node.Kind {
 	case yaml.MappingNode:
@@ -337,18 +329,8 @@ func (m *MCPServerMap) UnmarshalYAML(node *yaml.Node) error {
 		}
 		*m = out
 		return nil
-	case yaml.SequenceNode:
-		// Minimal-format list of names; values must be stored
-		// elsewhere. Decode names into a placeholder map with empty
-		// MCPServer values so callers can re-route via the keys.
-		out := MCPServerMap{}
-		for _, c := range node.Content {
-			out[c.Value] = MCPServer{}
-		}
-		*m = out
-		return nil
 	default:
-		return fmt.Errorf("mcp_servers: expected mapping or sequence, got %v", node.Kind)
+		return fmt.Errorf("mcp_servers: expected mapping, got %v", node.Kind)
 	}
 }
 

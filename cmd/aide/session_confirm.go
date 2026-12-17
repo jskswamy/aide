@@ -69,6 +69,9 @@ func (f *sessionTargetFlags) resolve(cmd *cobra.Command) (sessionctl.Meta, strin
 		return sessionctl.Meta{}, "", err
 	}
 	stateDir := sessionStateDir()
+	if stateDir == "" {
+		return sessionctl.Meta{}, "", errors.New("cannot resolve aide state directory (set HOME or XDG_STATE_HOME)")
+	}
 	callerCWD, err := os.Getwd()
 	if err != nil {
 		callerCWD = f.cwd

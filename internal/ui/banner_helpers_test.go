@@ -53,21 +53,13 @@ func TestSanitizeIcon(t *testing.T) {
 }
 
 func TestCredentialSummary(t *testing.T) {
-	t.Run("login auth mode", func(t *testing.T) {
-		got := CredentialSummary([]CredentialInfo{{Name: "github", Env: []string{"GITHUB_TOKEN"}}}, "login")
-		want := "native login (no API keys)"
-		if got != want {
-			t.Errorf("CredentialSummary(login) = %q; want %q", got, want)
-		}
-	})
-
 	t.Run("mixed credentials omits gateway", func(t *testing.T) {
 		creds := []CredentialInfo{
 			{Name: "github", Env: []string{"GITHUB_TOKEN"}},
 			{Name: "corp", URL: "https://gw.example", Env: []string{"CORP_KEY"}},
 			{Name: "gw", IsGateway: true, Env: []string{"ANTHROPIC_AUTH_TOKEN"}},
 		}
-		got := CredentialSummary(creds, "")
+		got := CredentialSummary(creds)
 		want := "github (GITHUB_TOKEN), corp → https://gw.example (CORP_KEY)"
 		if got != want {
 			t.Errorf("CredentialSummary(mixed) = %q; want %q", got, want)
@@ -75,7 +67,7 @@ func TestCredentialSummary(t *testing.T) {
 	})
 
 	t.Run("credential without env", func(t *testing.T) {
-		got := CredentialSummary([]CredentialInfo{{Name: "plain"}}, "api")
+		got := CredentialSummary([]CredentialInfo{{Name: "plain"}})
 		if got != "plain" {
 			t.Errorf("CredentialSummary(no env) = %q; want %q", got, "plain")
 		}

@@ -70,13 +70,13 @@ type GatewayChoice struct {
 // chosenFor maps each gateway of profile p to the harnesses that
 // resolve to it from the profile's own configuration (a repository
 // preference is not read here).
-func chosenFor(cfg *config.Config, p string, ctx config.Context) map[string][]GatewayChoice {
+func chosenFor(p string, ctx config.Context) map[string][]GatewayChoice {
 	out := map[string][]GatewayChoice{}
 	for _, d := range harness.All() {
 		if d.Reach == harness.ReachNone {
 			continue
 		}
-		if c, _, err := launcher.ResolveChoice(cfg, p, ctx, d.Name, launcher.SelectionInputs{}, nil); err == nil && c.Value != "" {
+		if c, _, err := launcher.ResolveChoice(p, ctx, d.Name, launcher.SelectionInputs{}, nil); err == nil && c.Value != "" {
 			out[c.Value] = append(out[c.Value], GatewayChoice{Harness: d.Name, Source: ui.SourceLabel(c.Source, p)})
 		}
 	}
@@ -198,6 +198,7 @@ Examples:
 					api = string(preset.API)
 				}
 			}
+
 			if fromEnv == fromEnvAuto {
 				if fromEnv, err = presetShellVar(preset, isPreset); err != nil {
 					return err
@@ -322,9 +323,8 @@ Examples:
 				gw.Harnesses = gw.EffectiveHarnesses()
 			}
 			ctx.Gateways[name] = gw
-			added := []string{name}
 			for _, h := range defaultFor {
-				if !slices.ContainsFunc(added, func(k string) bool { return slices.Contains(ctx.Gateways[k].EffectiveHarnesses(), h) }) {
+				if !slices.Contains(gw.EffectiveHarnesses(), h) {
 					return fmt.Errorf("--default-for %s: gateway %q does not serve %s", h, name, h)
 				}
 			}
@@ -338,9 +338,7 @@ Examples:
 				}
 				return promptDefaultFor(cmd, reader, k, h, profileName)
 			}
-			for _, k := range added {
-				ctx = setGatewayDefaults(ctx, k, wantDefault)
-			}
+			ctx = setGatewayDefaults(ctx, name, wantDefault)
 
 			home := userHomeDir()
 			secretsDir := config.SecretsDir()
@@ -441,10 +439,8 @@ func promptDefaultFor(cmd *cobra.Command, reader *bufio.Reader, name, h, profile
 
 // setGatewayDefaults records gateway_choice for the harnesses name
 // serves: name where want says so; otherwise none for a claude or
-// codex whose choice is unset and that no pending legacy conversion
-// derives a choice for (the migration saves that one), so launches stay
-// on the harness's own login.
-// Multi harnesses and existing choices are left alone.
+// codex whose choice is unset, so launches stay on the harness's own
+// login. Multi harnesses and existing choices are left alone.
 func setGatewayDefaults(ctx config.Context, name string, want func(name, h string) bool) config.Context {
 	choice := maps.Clone(ctx.GatewayChoice)
 	if choice == nil {
@@ -506,7 +502,7 @@ func gatewayListCmd(profile *string) *cobra.Command {
 				for _, name := range slices.Sorted(maps.Keys(ctx.Gateways)) {
 					pEntries = append(pEntries, gatewayListEntry(p, ctx, name, home, models))
 				}
-				chosen := chosenFor(cfg, p, ctx)
+				chosen := chosenFor(p, ctx)
 				for i := range pEntries {
 					pEntries[i].ChosenFor = append([]GatewayChoice{}, chosen[pEntries[i].Gateway]...)
 				}
@@ -701,7 +697,7 @@ func resolvePostUnsetGateway(targetProfile, targetCWD, harnessName, home string)
 		return "none"
 	}
 	saved, _ := launcher.SavedPreference(prefs.DefaultPath(home), targetProfile, aidectx.GitRemotes(targetCWD))
-	c, _, err := launcher.ResolveChoice(cfg, targetProfile, ctx, harnessName, launcher.SelectionInputs{Saved: saved}, nil)
+	c, _, err := launcher.ResolveChoice(targetProfile, ctx, harnessName, launcher.SelectionInputs{Saved: saved}, nil)
 	if err != nil || c.Value == "" {
 		return "none"
 	}
@@ -766,7 +762,7 @@ func gatewayEditCmd(profile *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "edit [<name>]",
 		Short: "Update a gateway's name, URL, token, TTL, or target agents",
-		Long: `Update an existing custom gateway on a profile in place.
+		Long: `Update an existing gateway on a profile in place.
 
 Pass flags (--name, --url, --refresh-ttl, --agents, --rotate-token, --key-stdin,
 --from-env, --secret-store, --key) to update specific fields, or run interactively
@@ -794,6 +790,7 @@ value as the default.`,
 				return err
 			}
 			oldGW := ctx.Gateways[oldName]
+			effectiveAPI := gateway.Endpoint(oldGW).API
 
 			hasFieldFlags := cmd.Flags().Changed("name") ||
 				cmd.Flags().Changed("url") ||
@@ -812,11 +809,8 @@ value as the default.`,
 					newName = strings.TrimSpace(flagName)
 				}
 				if cmd.Flags().Changed("url") {
-					if newGW.API == "" || newGW.API == string(config.GatewayAPIAnthropicMessages) {
-						newGW.URL = gateway.NormalizeBaseURL(rawURL)
-					} else {
-						newGW.URL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
-					}
+					newGW.URL = normalizeGatewayEditURL(rawURL, effectiveAPI)
+					preservePresetEditAPI(&newGW, oldGW, effectiveAPI)
 				}
 				if cmd.Flags().Changed("refresh-ttl") {
 					newGW.RefreshTTL = strings.TrimSpace(ttl)
@@ -853,11 +847,8 @@ value as the default.`,
 					return err
 				}
 				if editedURL != oldGW.EndpointURL() || oldGW.URL != "" {
-					if newGW.API == "" || newGW.API == string(config.GatewayAPIAnthropicMessages) {
-						newGW.URL = gateway.NormalizeBaseURL(editedURL)
-					} else {
-						newGW.URL = strings.TrimRight(strings.TrimSpace(editedURL), "/")
-					}
+					newGW.URL = normalizeGatewayEditURL(editedURL, effectiveAPI)
+					preservePresetEditAPI(&newGW, oldGW, effectiveAPI)
 				}
 				editedTTL, err := promptFieldDefault(cmd, reader, "Refresh TTL", cmp.Or(oldGW.RefreshTTL, "24h"))
 				if err != nil {
@@ -924,6 +915,24 @@ value as the default.`,
 	cmd.Flags().StringVar(&ageKey, "age-key", "", "age1... recipient for a new secret store")
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing unclaimed secret key in the target store")
 	return cmd
+}
+
+func normalizeGatewayEditURL(rawURL string, effectiveAPI config.GatewayAPI) string {
+	if effectiveAPI == config.GatewayAPIAnthropicMessages {
+		return gateway.NormalizeBaseURL(rawURL)
+	}
+	return strings.TrimRight(strings.TrimSpace(rawURL), "/")
+}
+
+func preservePresetEditAPI(newGW *config.GatewayConfig, oldGW config.GatewayConfig, effectiveAPI config.GatewayAPI) {
+	if newGW.URL == "" || newGW.API != "" || effectiveAPI == "" {
+		return
+	}
+	if _, isPreset := newGW.ResolvedPreset(); isPreset && oldGW.URL == "" {
+		newGW.URL = ""
+		return
+	}
+	newGW.API = string(effectiveAPI)
 }
 
 func gatewaySyncCmd(profile *string) *cobra.Command {

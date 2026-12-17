@@ -280,10 +280,7 @@ func buildStatusSnapshotWithUI(cmd *cobra.Command, sf *selectionFlags, clientUI 
 
 func buildStatusSnapshot(cmd *cobra.Command, sf *selectionFlags, resolveSecrets bool, clientUI *plugin.ClientUI, wrapLoadErr bool) (*status.Snapshot, error) {
 	env, loadErr := cmdEnv(cmd)
-	inputs, err := sf.inputs(cmd)
-	if err != nil {
-		return nil, err
-	}
+	inputs := sf.inputs(cmd)
 	homeDir, _ := os.UserHomeDir()
 	opts := launcher.SnapshotOptions{
 		ConfigErr: loadErr,

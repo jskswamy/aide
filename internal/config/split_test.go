@@ -208,3 +208,23 @@ func TestSplitRelativePathsAndEnumerate_RejectsNonAbsolute(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_UnreadableProfilesDirFailsClosed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := t.TempDir()
+	profDir := filepath.Join(dir, "profiles")
+	if err := os.MkdirAll(profDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(profDir, "work.yaml"), "agent: claude\nconfig_dir_name: work\n")
+	if err := os.Chmod(profDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(profDir, 0o700) })
+
+	if _, err := Load(dir, ""); err == nil {
+		t.Fatal("Load() = nil, want error for unreadable profiles/ directory")
+	}
+}

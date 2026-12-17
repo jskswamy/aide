@@ -133,6 +133,15 @@ mcp_servers:
 	}
 }
 
+func TestMCPServersTopLevelRejectsSequence(t *testing.T) {
+	y := `mcp_servers: [git, context7]`
+	var cfg config.Config
+	err := yaml.NewDecoder(strings.NewReader(y)).Decode(&cfg)
+	if err == nil || !strings.Contains(err.Error(), "expected mapping") {
+		t.Fatalf("Decode(sequence mcp_servers) = %v, want expected mapping error", err)
+	}
+}
+
 func TestPluginsMarketplaceKeyMustLookLikeRepo(t *testing.T) {
 	y := `
 plugins:

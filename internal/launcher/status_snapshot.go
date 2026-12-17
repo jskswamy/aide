@@ -675,7 +675,7 @@ func buildPostureAlerts(snap *status.Snapshot) []status.PostureAlert {
 		alerts = append(alerts, status.PostureAlert{
 			Severity: "warning",
 			Code:     "auto_approve",
-			Message:  "AUTO-APPROVE (--yolo) is enabled — agent executes without confirmation",
+			Message:  "AUTO-APPROVE (--auto-approve) is enabled — agent executes without confirmation",
 			NextStep: "Pass --no-auto-approve or set yolo: false",
 		})
 	}

@@ -23,8 +23,6 @@ type selectionFlags struct {
 	profile string
 	agent   string
 	gateway string
-	// credentialsSet reports --gateway was given; filled by inputs.
-	credentialsSet bool
 }
 
 // register adds the flags with shell completions. agentUsage
@@ -36,14 +34,13 @@ func (f *selectionFlags) register(cmd *cobra.Command, agentUsage string) {
 	registerSelectionCompletions(cmd)
 }
 
-// inputs validates the flags and returns them as launcher inputs.
-func (f *selectionFlags) inputs(cmd *cobra.Command) (launcher.SelectionInputs, error) {
-	f.credentialsSet = cmd.Flags().Changed("gateway")
+// inputs returns the flags as launcher inputs.
+func (f *selectionFlags) inputs(cmd *cobra.Command) launcher.SelectionInputs {
 	return launcher.SelectionInputs{
 		Agent:          f.agent,
 		Credentials:    nonEmpty([]string{f.gateway}),
-		CredentialsSet: f.credentialsSet,
-	}, nil
+		CredentialsSet: cmd.Flags().Changed("gateway"),
+	}
 }
 
 // nonEmpty drops empty names, so --gateway= is an explicitly empty
@@ -131,10 +128,7 @@ func credentialNamesForCompletion(cmd *cobra.Command) []string {
 // gate's warnings and why the launch would be refused. Credentials are
 // left to launcher.PlanProfileCredentials.
 func previewSelection(cmd *cobra.Command, cfg *config.Config, cwd, homeDir string, f *selectionFlags) (launcher.Resolution, error) {
-	in, err := f.inputs(cmd)
-	if err != nil {
-		return launcher.Resolution{}, err
-	}
+	in := f.inputs(cmd)
 	res, err := (&launcher.Launcher{Profile: f.profile}).ResolveSelection(cfg, cwd, homeDir, in)
 	res.Notices = append(slices.Clone(res.Gate.Warnings), res.Notices...)
 	if res.Refused != nil {

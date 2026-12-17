@@ -52,9 +52,6 @@ type Choice struct {
 	// Saved is where a picked choice was remembered: "repo", "profile"
 	// or "" for this launch only.
 	Saved ui.Remember
-	// Derived is a choice the legacy default rule made for a profile
-	// that never recorded one.
-	Derived bool
 }
 
 // Segment returns the gateway segment string for prompt and statusline
@@ -107,7 +104,6 @@ type Selection struct {
 	HarnessSource    string
 	Credentials      []string
 	CredentialSource string
-	requested        []string
 	// Gateway is the harness's gateway choice, set by
 	// PlanProfileCredentials; ChoiceNotices are what resolving it
 	// reported.
@@ -152,7 +148,7 @@ func (r Resolution) PassiveChoice() Choice {
 	if r.Config == nil || r.RC == nil {
 		return Choice{}
 	}
-	c, _, _ := ResolveChoice(r.Config, r.RC.Name, r.RC.Context, r.Config.HarnessOf(r.RC.Context.Agent), r.Inputs, nil)
+	c, _, _ := ResolveChoice(r.RC.Name, r.RC.Context, r.Config.HarnessOf(r.RC.Context.Agent), r.Inputs, nil)
 	return c
 }
 
@@ -279,7 +275,7 @@ func SelectHarness(cfg *config.Config, rc *aidectx.ResolvedContext, in Selection
 // its own default; a slot harness asks through ask, or exits 78 when
 // ask reports ErrNoTerminal; with a nil ask (which, status, prompt:
 // passive preview) it stays unset and never asks or fails.
-func ResolveChoice(_ *config.Config, profile string, ctx config.Context, harnessName string, in SelectionInputs, ask ChoicePrompter) (Choice, []string, error) {
+func ResolveChoice(profile string, ctx config.Context, harnessName string, in SelectionInputs, ask ChoicePrompter) (Choice, []string, error) {
 	d, ok := harness.Lookup(harnessName)
 	if !ok || d.Reach == harness.ReachNone {
 		return Choice{}, nil, nil
@@ -377,12 +373,11 @@ func flagChoice(ctx config.Context, harnessName string, names []string, candidat
 func (s *Selection) SelectCredentials(in SelectionInputs, profileDefault []string) {
 	switch {
 	case in.CredentialsSet:
-		s.requested, s.CredentialSource = in.Credentials, SourceFlag
+		s.Credentials, s.CredentialSource = in.Credentials, SourceFlag
 	default:
-		s.requested, s.CredentialSource = profileDefault, SourceProfile
+		s.Credentials, s.CredentialSource = profileDefault, SourceProfile
 	}
-	s.requested = append([]string{}, s.requested...)
-	s.Credentials = s.requested
+	s.Credentials = append([]string{}, s.Credentials...)
 }
 
 func isGatewayName(ctx config.Context, name string) bool {
@@ -394,10 +389,9 @@ func isGatewayName(ctx config.Context, name string) bool {
 // choose a gateway instead ("none", and gateways); the gateway choice
 // carries them.
 func (s *Selection) dropGatewayNames(ctx config.Context) {
-	s.requested = slices.DeleteFunc(s.requested, func(name string) bool {
+	s.Credentials = slices.DeleteFunc(s.Credentials, func(name string) bool {
 		return name == gatewayNone || isGatewayName(ctx, name)
 	})
-	s.Credentials = slices.Clone(s.requested)
 }
 
 // PlanCredentials plans s's selection for profile ctx and harnessName
@@ -405,9 +399,8 @@ func (s *Selection) dropGatewayNames(ctx config.Context) {
 // covers every harness the profile runs, so it skips bindings
 // restricted to other harnesses; --credential stays strict.
 func (s *Selection) PlanCredentials(profile string, ctx config.Context, harnessName string) (CredentialPlan, error) {
-	requested, skipped := s.requested, []string(nil)
-	switch s.CredentialSource {
-	case SourceProfile:
+	requested, skipped := s.Credentials, []string(nil)
+	if s.CredentialSource == SourceProfile {
 		forHarnessCtx := ctx
 		forHarnessCtx.DefaultCredentials = requested
 		allowed := config.DefaultCredentialsForHarness(forHarnessCtx, harnessName)
@@ -427,29 +420,10 @@ func (s *Selection) PlanCredentials(profile string, ctx config.Context, harnessN
 			return !slices.Contains(allowed, name)
 		})
 		s.Credentials = slices.Clone(requested)
-	case SourcePreference:
-		requested = slices.DeleteFunc(slices.Clone(requested), func(name string) bool {
-			b, ok := ctx.Credentials[name]
-			if ok && !b.AllowsHarness(harnessName) {
-				skipped = append(skipped, name)
-				return true
-			}
-			return false
-		})
 	}
 	plan, err := PlanCredentials(profile, ctx, harnessName, requested)
 	plan.Skipped = skipped
-	return plan, s.explainSavedSelection(err)
-}
-
-// explainSavedSelection adds a remedy to a credential planning error
-// caused by a saved selection.
-func (s *Selection) explainSavedSelection(err error) error {
-	if err == nil || s.CredentialSource != SourcePreference {
-		return err
-	}
-	return fmt.Errorf("credentials saved for this repository: %w\n\n"+
-		"Change them with: aide project set --gateway <name>, or clear them with: aide project clear --gateway", err)
+	return plan, err
 }
 
 // SetBannerSelection records sel's sources and credential selection on

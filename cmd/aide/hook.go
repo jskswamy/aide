@@ -58,9 +58,9 @@ func hookAddCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:          "add",
-		Short:        "Add a hook declaration to config.yaml",
+		Short:        "Add a hook declaration to provisioning.yaml",
 		SilenceUsage: true,
-		Long: `aide hook add adds a hook declaration to config.yaml.
+		Long: `aide hook add adds a hook declaration to provisioning.yaml.
 
 When all flags are provided, the hook is added directly.
 When flags are omitted, an interactive prompt guides you through the inputs.
@@ -87,7 +87,7 @@ func hookRemoveCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:          "remove",
-		Short:        "Remove a hook declaration from config.yaml",
+		Short:        "Remove a hook declaration from provisioning.yaml",
 		SilenceUsage: true,
 		Long: `aide hook remove removes a hook entry matching the given event, matcher, and command.
 

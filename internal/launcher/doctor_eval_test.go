@@ -862,4 +862,70 @@ func TestEvaluateDoctor_RexStaleFlags(t *testing.T) {
 			t.Errorf("Subject = %q, want %q", f.Subject, "~/.config/rex/aide.lua")
 		}
 	})
+
+	t.Run("symlinked aide.lua is ignored", func(t *testing.T) {
+		home, repo, cfgDir, xdg, cfg := newEnv(t)
+		target := filepath.Join(home, "secret-target.lua")
+		if err := os.WriteFile(target, []byte(`["--yolo"] = "keep"`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		luaPath := filepath.Join(xdg, "rex", "aide.lua")
+		if err := os.MkdirAll(filepath.Dir(luaPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, luaPath); err != nil {
+			t.Fatal(err)
+		}
+
+		rep := EvaluateDoctor(DoctorOptions{
+			CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfg, LookPath: look,
+		})
+		if f := findStale(rep); f != nil {
+			t.Fatalf("expected symlinked aide.lua to be ignored, got %+v", f)
+		}
+	})
+
+	t.Run("oversized aide.lua is ignored", func(t *testing.T) {
+		home, repo, cfgDir, xdg, cfg := newEnv(t)
+		luaPath := filepath.Join(xdg, "rex", "aide.lua")
+		if err := os.MkdirAll(filepath.Dir(luaPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		oversized := strings.Repeat(" ", maxRexLuaBytes+1) + `["--yolo"] = "keep"`
+		if err := os.WriteFile(luaPath, []byte(oversized), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		rep := EvaluateDoctor(DoctorOptions{
+			CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfg, LookPath: look,
+		})
+		if f := findStale(rep); f != nil {
+			t.Fatalf("expected oversized aide.lua to be ignored, got %+v", f)
+		}
+	})
+
+	t.Run("disabled rex integration recommends remove fix", func(t *testing.T) {
+		home, repo, cfgDir, xdg, cfg := newEnv(t)
+		disabled := false
+		cfg.Mux = map[string]config.MuxIntegrationConfig{"rex": {Enabled: &disabled}}
+		luaPath := filepath.Join(xdg, "rex", "aide.lua")
+		if err := os.MkdirAll(filepath.Dir(luaPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(luaPath, []byte(`["--yolo"] = "keep"`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		rep := EvaluateDoctor(DoctorOptions{
+			CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfg, LookPath: look,
+		})
+		f := findStale(rep)
+		if f == nil {
+			t.Fatalf("expected mux.rex.stale_flags finding, got %+v", rep.Findings)
+		}
+		wantArgv := []string{"aide", "mux", "rex", "remove"}
+		if !slices.Equal(f.Fix.Argv, wantArgv) {
+			t.Errorf("Fix.Argv = %v, want %v", f.Fix.Argv, wantArgv)
+		}
+	})
 }

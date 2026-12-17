@@ -3,6 +3,7 @@ package launcher
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -36,7 +37,6 @@ type DoctorOptions struct {
 	CWD        string
 	HomeDir    string
 	ConfigDir  string
-	ConfigHome string
 	StateDir   string
 	Profile    string
 	Config     *config.Config
@@ -117,7 +117,7 @@ func EvaluateDoctor(opts DoctorOptions) doctor.Report {
 			configFindings = append(configFindings, f)
 		}
 	}
-	if f, ok := checkRexStaleFlags(opts.ConfigHome, home, inside); ok {
+	if f, ok := checkRexStaleFlags(cfg, home); ok {
 		configFindings = append(configFindings, f)
 	}
 
@@ -264,30 +264,33 @@ func checkSkillshareDrift(cfg *config.Config, home string) (doctor.Finding, bool
 
 var retiredRexResumeFlags = []string{"--context", "--auth", "--yolo", "--no-yolo"}
 
-func resolveRexConfigHome(configHome, home string) string {
-	if trimmed := strings.TrimSpace(configHome); filepath.IsAbs(trimmed) {
-		return filepath.Clean(trimmed)
-	}
-	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); filepath.IsAbs(xdg) {
-		return filepath.Clean(xdg)
-	}
-	if home != "" {
-		return filepath.Join(home, ".config")
-	}
-	return fsutil.ConfigHome()
-}
+const maxRexLuaBytes = 256 << 10
 
-func checkRexStaleFlags(configHome, home string, inside bool) (doctor.Finding, bool) {
-	cfgHome := resolveRexConfigHome(configHome, home)
+func checkRexStaleFlags(cfg *config.Config, home string) (doctor.Finding, bool) {
+	cfgHome := fsutil.ConfigHome()
+	if home != "" {
+		cfgHome = fsutil.XDG(os.Getenv("XDG_CONFIG_HOME"), home, ".config")
+	}
 	if cfgHome == "" {
 		return doctor.Finding{}, false
 	}
 	luaPath := filepath.Join(cfgHome, "rex", "aide.lua")
-	data, err := os.ReadFile(luaPath) // #nosec G304 -- reading user's own Rex integration file
+	// Ignore missing, symlinked, non-regular, oversized, or sandbox-unreadable files.
+	linfo, err := os.Lstat(luaPath)
+	if err != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() || linfo.Size() > maxRexLuaBytes {
+		return doctor.Finding{}, false
+	}
+	f, err := os.Open(luaPath) // #nosec G304 -- reading user's own Rex integration file
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || (inside && errors.Is(err, fs.ErrPermission)) {
-			return doctor.Finding{}, false
-		}
+		return doctor.Finding{}, false
+	}
+	defer func() { _ = f.Close() }()
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() || finfo.Size() > maxRexLuaBytes {
+		return doctor.Finding{}, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxRexLuaBytes+1))
+	if err != nil || len(data) > maxRexLuaBytes {
 		return doctor.Finding{}, false
 	}
 	content := string(data)
@@ -301,6 +304,16 @@ func checkRexStaleFlags(configHome, home string, inside bool) (doctor.Finding, b
 		return doctor.Finding{}, false
 	}
 	disp := fsutil.Tilde(luaPath, home)
+	fixArgv := []string{"aide", "mux", "rex", "install"}
+	fixEffects := []string{"rewrites " + disp}
+	fixSteps := []string{"Run: aide mux rex install"}
+	if cfg != nil && cfg.Mux != nil {
+		if rexCfg, ok := cfg.Mux["rex"]; ok && rexCfg.Enabled != nil && !*rexCfg.Enabled {
+			fixArgv = []string{"aide", "mux", "rex", "remove"}
+			fixEffects = []string{"removes " + disp}
+			fixSteps = []string{"Run: aide mux rex remove"}
+		}
+	}
 	return doctor.Finding{
 		ID:           "mux.rex.stale_flags",
 		Subject:      disp,
@@ -308,9 +321,9 @@ func checkRexStaleFlags(configHome, home string, inside bool) (doctor.Finding, b
 		WidensAccess: false,
 		Message:      fmt.Sprintf("Rex integration %s references retired aide CLI flags (%s)", disp, strings.Join(found, ", ")),
 		Fix: doctor.Fix{
-			Argv:        []string{"aide", "mux", "rex", "install"},
-			SideEffects: []string{"rewrites " + disp},
-			Steps:       []string{"Run: aide mux rex install"},
+			Argv:        fixArgv,
+			SideEffects: fixEffects,
+			Steps:       fixSteps,
 		},
 	}, true
 }

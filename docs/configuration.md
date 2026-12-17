@@ -470,12 +470,16 @@ credentials:
   serving the same agent set the same variable.
 - A provider endpoint (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, ...) or
   switch (`CLAUDE_CODE_USE_BEDROCK`, ...) set in `credentials:` or in a
-  profile's `env:` is refused at load time with a pointer to `aide gateway add`,
-  and so is a gateway-preset provider key targeting gateway-capable harnesses
-  (`claude`, `codex`, `pi`, `omp`, `opencode`). Env-only harnesses (`gemini`,
-  `aider`, `goose`, `amp`, `agy`, `copilot`, `cursor-agent`) and plain non-LLM
-  `credentials:` bindings stay valid. `aide env set` refuses provider endpoints,
-  switches, and gateway-preset keys.
+  profile's `env:` is refused at load time with a pointer to `aide gateway add`.
+  `env:` and `aide env set` also refuse *all* provider API-key variables
+  (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`,
+  and every other provider key recognized by `envscrub.IsProviderSecretName`).
+  `credentials:` narrows key refusal to gateway-preset env vars when the
+  binding targets a gateway-capable agent (`claude`, `codex`, `pi`, `omp`,
+  `opencode`); `credentials:` remains supported for non-gateway credentials
+  such as `GEMINI_API_KEY` for `gemini`, bindings targeting env-only agents
+  (`gemini`, `aider`, `goose`, `amp`, `agy`, `copilot`, `cursor-agent`), and
+  third-party tokens like `GITHUB_TOKEN`.
 - `.aide.yaml` cannot declare `credentials:`, and a provider
   credential, selector or endpoint in its `env:` stops the launch.
 
@@ -1143,7 +1147,7 @@ capabilities:
 
 Version-pinned release assets are also published on each GitHub Release at `https://github.com/jskswamy/aide/releases/download/<tag>/<kind>.schema.json` (and `releases/latest/download/<kind>.schema.json`).
 
-**Automatic headers & preservation:** Whenever `aide` writes a new or modified config file (or migrates a config), it prepends the default `# yaml-language-server: $schema=...` header if none is present. Existing custom `# yaml-language-server:` headers are always preserved.
+**Automatic headers & preservation:** Whenever `aide` writes a new or modified config file, it prepends the default `# yaml-language-server: $schema=...` header if none is present. Existing custom `# yaml-language-server:` headers are always preserved.
 
 **Dotfiles / Nix & offline use:**
 - For configs stored in dotfiles, Nix/Home Manager repos, or shared `.aide.yaml` files, the hosted URL is portable across machines and teammates.

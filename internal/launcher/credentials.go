@@ -241,7 +241,7 @@ func profileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext) (config
 		}
 	}
 	if err := config.CheckNoProviderSettings(rc.Context); err != nil {
-		return config.Context{}, fmt.Errorf("%w: %s: %s", config.ErrInvalidCredentials, label, err)
+		return config.Context{}, fmt.Errorf("%w: %s: %w", config.ErrInvalidCredentials, label, err)
 	}
 	return rc.Context, nil
 }
@@ -299,11 +299,11 @@ func PlanProfileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext, in 
 	}
 	harnessName := cfg.HarnessOf(ctx.Agent)
 	if sel.gatewayFor != harnessName {
-		if sel.Gateway, sel.ChoiceNotices, err = ResolveChoice(cfg, rc.Name, ctx, harnessName, in, sel.prompt); err != nil {
+		if sel.Gateway, sel.ChoiceNotices, err = ResolveChoice(rc.Name, ctx, harnessName, in, sel.prompt); err != nil {
 			return ctx, CredentialPlan{}, err
 		}
 		sel.gatewayFor = harnessName
-		sel.Choices = passiveChoices(cfg, rc.Name, ctx, in)
+		sel.Choices = passiveChoices(rc.Name, ctx, in)
 		sel.Choices[harnessName] = ResolvedChoice{sel.Gateway, sel.ChoiceNotices}
 	}
 	if in.CredentialsSet && len(in.Credentials) == 1 && in.Credentials[0] != gatewayNone && isGatewayName(ctx, in.Credentials[0]) {
@@ -315,7 +315,6 @@ func PlanProfileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext, in 
 	if err != nil {
 		return ctx, plan, err
 	}
-	ctx.Gateways = launchGateways(ctx)
 	ctx.Credentials = maps.Clone(ctx.Credentials)
 	if ctx.Credentials == nil {
 		ctx.Credentials = map[string]config.CredentialBinding{}
@@ -341,13 +340,13 @@ func PlanProfileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext, in 
 // without asking. A choice that cannot be resolved is shown unset with
 // the reason. The --gateway flag only affects the launched harness, so
 // the others resolve from saved choices alone.
-func passiveChoices(cfg *config.Config, profile string, ctx config.Context, in SelectionInputs) map[string]ResolvedChoice {
+func passiveChoices(profile string, ctx config.Context, in SelectionInputs) map[string]ResolvedChoice {
 	out := map[string]ResolvedChoice{}
 	for _, d := range harness.All() {
 		if d.Reach == harness.ReachNone {
 			continue
 		}
-		c, notices, err := ResolveChoice(cfg, profile, ctx, d.Name, SelectionInputs{Saved: in.Saved}, nil)
+		c, notices, err := ResolveChoice(profile, ctx, d.Name, SelectionInputs{Saved: in.Saved}, nil)
 		if err != nil {
 			c, notices = Choice{Source: SourceUnset}, append(notices, err.Error())
 		}
@@ -377,11 +376,6 @@ func SetBannerCredentials(data *ui.BannerData, plan CredentialPlan) {
 			Key:   b.Key,
 		})
 	}
-}
-
-// launchGateways returns ctx's gateways map.
-func launchGateways(ctx config.Context) map[string]config.GatewayConfig {
-	return ctx.Gateways
 }
 
 // gatewayBindings plans the gateways harnessName injects: a slot

@@ -87,17 +87,15 @@ func (g *gitIntegrationGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 	}
 
 	// GPG signing support: if commit.gpgsign is enabled in any config,
-	// allow access to ~/.gnupg for signing commits. GPG needs read+write
-	// (trustdb lock files, random_seed) and agent socket access.
+	// allow access to ~/.gnupg (or validated GNUPGHOME under $HOME) for
+	// signing commits. GPG needs read+write (trustdb lock files,
+	// random_seed) and agent socket access.
 	if gcResult.GPGSign {
-		gnupgHome := home + "/.gnupg"
-		if val, ok := ctx.EnvLookup("GNUPGHOME"); ok && val != "" {
-			gnupgHome = val
-		}
-		if sub := seatbelt.HomeSubpath(home, ".gnupg"); sub != "" {
+		gnupgHome := resolveGNUPGHome(home, ctx.EnvLookup, &result.Skipped)
+		if subQ, ok := seatbelt.QuoteSBPL(gnupgHome); ok {
 			result.Rules = append(result.Rules,
 				seatbelt.SectionAllow("GPG signing for git commits (read-write)"),
-				seatbelt.AllowRule(fmt.Sprintf("(allow file-read* file-write*\n    %s)", sub)),
+				seatbelt.AllowRule(fmt.Sprintf("(allow file-read* file-write*\n    (subpath %s))", subQ)),
 			)
 			result.Writable = append(result.Writable, gnupgHome)
 		}
@@ -204,16 +202,56 @@ func splitSigningKeyPaths(path string) (priv, pub string) {
 	return path, path + ".pub"
 }
 
+// resolveGNUPGHome returns the validated GNUPGHOME directory under home, or
+// falls back to ~/.gnupg with a skipped warning when GNUPGHOME is invalid,
+// relative, contains control characters, or resolves outside home.
+func resolveGNUPGHome(home string, envLookup func(string) (string, bool), skipped *[]string) string {
+	defaultDir := ResolveSymlink(filepath.Join(home, ".gnupg"))
+	if envLookup == nil {
+		return defaultDir
+	}
+	val, ok := envLookup("GNUPGHOME")
+	if !ok || val == "" {
+		return defaultDir
+	}
+	reject := func() string {
+		if skipped != nil {
+			*skipped = append(*skipped, fmt.Sprintf(
+				"git-integration: GNUPGHOME %q is invalid or resolves outside HOME — falling back to ~/.gnupg",
+				val))
+		}
+		return defaultDir
+	}
+	if strings.ContainsAny(val, "\x00\r\n") {
+		return reject()
+	}
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return reject()
+	}
+	expanded := seatbelt.ExpandHome(trimmed, home)
+	if !filepath.IsAbs(expanded) || isBrokenSymlink(expanded) {
+		return reject()
+	}
+	resolved := ResolveSymlink(expanded)
+	if !pathUnderHome(resolved, home) || seatbelt.ResolveNearest(resolved) == seatbelt.ResolveNearest(home) {
+		return reject()
+	}
+	if _, ok := seatbelt.QuoteSBPL(resolved); !ok {
+		return reject()
+	}
+	return resolved
+}
+
 // pathUnderHome reports whether resolved is the same as home or a descendant.
-// Both inputs should be absolute; resolved should be symlink-resolved.
+// Both inputs should be absolute; ResolveNearest normalizes existing symlink
+// prefixes (such as /var -> /private/var on macOS) even when the leaf path does
+// not yet exist, while also catching symlinked ancestor directories escaping home.
 func pathUnderHome(resolved, home string) bool {
 	if home == "" {
 		return false
 	}
-	resolvedHome := ResolveSymlink(home)
-	rel, err := filepath.Rel(resolvedHome, resolved)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	resolvedTarget := seatbelt.ResolveNearest(resolved)
+	resolvedHome := seatbelt.ResolveNearest(home)
+	return isWithinBase(resolvedHome, resolvedTarget)
 }

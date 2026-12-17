@@ -519,3 +519,51 @@ default_profile: work
 		t.Errorf("warnings = %q", buf.String())
 	}
 }
+
+func TestGateway_PresetWithCustomURLAllowsCustomHarnesses(t *testing.T) {
+	unmodified := Context{
+		Gateways: map[string]GatewayConfig{
+			"codex": {
+				Preset:    "codex",
+				Store:     "work",
+				Key:       "codex_token",
+				Harnesses: []string{"pi", "codex"},
+			},
+		},
+	}
+	if err := ValidateGateways("profiles.work", unmodified, nil); !errors.Is(err, ErrInvalidGateway) || !strings.Contains(err.Error(), "preset codex does not serve") {
+		t.Fatalf("unmodified codex preset with pi = %v, want preset harness error", err)
+	}
+
+	custom := Context{
+		Gateways: map[string]GatewayConfig{
+			"codex": {
+				Preset:    "codex",
+				URL:       "https://proxy.example.com/v1",
+				API:       string(GatewayAPIOpenAIResponses),
+				Store:     "work",
+				Key:       "codex_token",
+				Harnesses: []string{"pi", "codex"},
+			},
+		},
+	}
+	if err := ValidateGateways("profiles.work", custom, nil); err != nil {
+		t.Fatalf("codex preset with custom URL and [pi codex] = %v, want nil", err)
+	}
+
+	badAPI := Context{
+		Gateways: map[string]GatewayConfig{
+			"codex": {
+				Preset:    "codex",
+				URL:       "https://proxy.example.com/v1",
+				API:       string(GatewayAPIOpenAIResponses),
+				Store:     "work",
+				Key:       "codex_token",
+				Harnesses: []string{"claude"},
+			},
+		},
+	}
+	if err := ValidateGateways("profiles.work", badAPI, nil); !errors.Is(err, ErrInvalidGateway) || !strings.Contains(err.Error(), "claude") {
+		t.Fatalf("codex preset with custom URL and claude on openai-responses = %v, want API mismatch", err)
+	}
+}

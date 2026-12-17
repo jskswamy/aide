@@ -175,6 +175,152 @@ func TestGuard_GitIntegration_GPGSigning(t *testing.T) {
 	}
 }
 
+func TestGuard_GitIntegration_GNUPGHomeValidation(t *testing.T) {
+	setupHome := func(t *testing.T) (string, string) {
+		t.Helper()
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[commit]\n\tgpgsign = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return tmp, home
+	}
+
+	assertFallbackToDefaultGNUPG := func(t *testing.T, res seatbelt.GuardResult, home string, forbidden ...string) {
+		t.Helper()
+		output := renderTestRules(res.Rules)
+		defaultDir := resolveSymlinkOrSelf(filepath.Join(home, ".gnupg"))
+		if !slices.Contains(res.Writable, defaultDir) {
+			t.Errorf("expected fallback default %q in Writable; got %v", defaultDir, res.Writable)
+		}
+		if !strings.Contains(output, `(subpath "`+defaultDir+`")`) {
+			t.Errorf("expected fallback default subpath %q in Rules:\n%s", defaultDir, output)
+		}
+		if !strings.Contains(output, filepath.Join(defaultDir, "S.gpg-agent")) {
+			t.Errorf("expected fallback default S.gpg-agent in Rules:\n%s", output)
+		}
+		for _, bad := range forbidden {
+			if strings.Contains(output, bad) {
+				t.Errorf("forbidden path %q leaked into Rules:\n%s", bad, output)
+			}
+			for _, w := range res.Writable {
+				if strings.Contains(w, bad) {
+					t.Errorf("forbidden path %q leaked into Writable: %v", bad, res.Writable)
+				}
+			}
+		}
+		if len(res.Skipped) == 0 {
+			t.Error("expected warning in Skipped for rejected GNUPGHOME")
+		}
+	}
+
+	t.Run("valid custom GNUPGHOME inside HOME", func(t *testing.T) {
+		_, home := setupHome(t)
+		customDir := filepath.Join(home, "custom-gnupg")
+		if err := os.MkdirAll(customDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ctx := &seatbelt.Context{
+			HomeDir: home,
+			Env:     []string{"GNUPGHOME=~/custom-gnupg"},
+		}
+		res := guards.GitIntegrationGuard().Rules(ctx)
+		output := renderTestRules(res.Rules)
+
+		resolvedCustom := resolveSymlinkOrSelf(customDir)
+		if !slices.Contains(res.Writable, resolvedCustom) {
+			t.Errorf("expected %q in Writable; got %v", resolvedCustom, res.Writable)
+		}
+		if !strings.Contains(output, `(subpath "`+resolvedCustom+`")`) {
+			t.Errorf("expected custom subpath %q in Rules:\n%s", resolvedCustom, output)
+		}
+		if !strings.Contains(output, filepath.Join(resolvedCustom, "S.gpg-agent")) {
+			t.Errorf("expected custom S.gpg-agent in Rules:\n%s", output)
+		}
+		if len(res.Skipped) != 0 {
+			t.Errorf("unexpected Skipped warnings: %v", res.Skipped)
+		}
+	})
+
+	t.Run("GNUPGHOME outside HOME (/etc) rejected", func(t *testing.T) {
+		_, home := setupHome(t)
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{
+			HomeDir: home,
+			Env:     []string{"GNUPGHOME=/etc"},
+		})
+		assertFallbackToDefaultGNUPG(t, res, home, `"/etc"`, "/etc/S.gpg-agent", "/private/etc")
+	})
+
+	t.Run("GNUPGHOME parent traversal (~/../outside) rejected", func(t *testing.T) {
+		tmp, home := setupHome(t)
+		outside := filepath.Join(tmp, "outside")
+		if err := os.MkdirAll(outside, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{
+			HomeDir: home,
+			Env:     []string{"GNUPGHOME=~/../outside"},
+		})
+		assertFallbackToDefaultGNUPG(t, res, home, "outside")
+	})
+
+	t.Run("GNUPGHOME symlink inside HOME pointing outside HOME rejected", func(t *testing.T) {
+		tmp, home := setupHome(t)
+		outside := filepath.Join(tmp, "outside-gpg")
+		if err := os.MkdirAll(outside, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(home, "gpg-link")
+		if err := os.Symlink(outside, link); err != nil {
+			t.Fatal(err)
+		}
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{
+			HomeDir: home,
+			Env:     []string{"GNUPGHOME=" + link},
+		})
+		assertFallbackToDefaultGNUPG(t, res, home, "outside-gpg", "gpg-link")
+	})
+
+	t.Run("relative GNUPGHOME rejected", func(t *testing.T) {
+		_, home := setupHome(t)
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{
+			HomeDir: home,
+			Env:     []string{"GNUPGHOME=relative/gnupg"},
+		})
+		assertFallbackToDefaultGNUPG(t, res, home, "relative/gnupg")
+	})
+
+	t.Run("control-char GNUPGHOME rejected", func(t *testing.T) {
+		_, home := setupHome(t)
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{
+			HomeDir: home,
+			Env:     []string{"GNUPGHOME=~/gpg\n(allow default)"},
+		})
+		assertFallbackToDefaultGNUPG(t, res, home, "(allow default)")
+	})
+
+	t.Run("GNUPGHOME equal to HOME rejected", func(t *testing.T) {
+		_, home := setupHome(t)
+		for _, val := range []string{"~", home} {
+			res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{
+				HomeDir: home,
+				Env:     []string{"GNUPGHOME=" + val},
+			})
+			assertFallbackToDefaultGNUPG(t, res, home)
+			resolvedHome := resolveSymlinkOrSelf(home)
+			if slices.Contains(res.Writable, resolvedHome) {
+				t.Errorf("GNUPGHOME=%q must not grant RW to HOME itself: %v", val, res.Writable)
+			}
+			if strings.Contains(renderTestRules(res.Rules), `(subpath "`+resolvedHome+`")`) {
+				t.Errorf("GNUPGHOME=%q must not emit subpath for HOME itself", val)
+			}
+		}
+	})
+}
+
 func TestGuard_GitIntegration_NoGPGWhenNotConfigured(t *testing.T) {
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")

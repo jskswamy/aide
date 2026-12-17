@@ -201,7 +201,7 @@ func providerCompactSummary(snap *status.Snapshot, theme tui.Theme) (string, lip
 		return snap.CredentialError, theme.StatusErr
 	}
 	var parts []string
-	if s := ui.CredentialSummary(snap.Credentials, snap.AuthMode); s != "" {
+	if s := ui.CredentialSummary(snap.Credentials); s != "" {
 		parts = append(parts, s)
 	} else if len(snap.CredentialSelection) > 0 {
 		parts = append(parts, strings.Join(snap.CredentialSelection, ", "))

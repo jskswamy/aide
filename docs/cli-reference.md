@@ -59,10 +59,10 @@ One-time flags never change saved preferences. Precedence:
   open a picker on a terminal and exit `78` otherwise. aide never picks a
   gateway on its own. See [Gateways](configuration.md#gateways).
 - Credentials: plain `credentials:` bindings selected by
-  `default_credentials:` or a saved repository selection are injected
-  into the harnesses they serve, skipping bindings restricted to other
-  agents; `--gateway <credential>` replaces that selection and
-  `--gateway none` injects none. Bindings outside it are not injected.
+  `default_credentials:` are injected into the harnesses they serve,
+  skipping bindings restricted to other agents; `--gateway <credential>`
+  replaces that selection and `--gateway none` injects none. Bindings
+  outside it are not injected.
 
 **Exit codes:** `78` (`EX_CONFIG`) when a `claude` or `codex` gateway
 choice is unset in a script (stderr names the gateways and the command
@@ -296,7 +296,7 @@ marked agent's config. `--profile` (default: the profile matched for
 the directory) applies to every subcommand.
 
 A launch with an unset `claude` or `codex` choice and no terminal exits `78`.
-Full behaviour, presets and migration: [Gateways](configuration.md#gateways).
+Full behaviour, presets and validation: [Gateways](configuration.md#gateways).
 
 ### aide gateway add
 
@@ -466,9 +466,9 @@ aide project show [--profile <name>] [--format json]
 ### aide project set
 
 Changes only the fields it names and checks them the way a launch would
-(agent known and supported by the profile's config dir, credentials
-defined in the profile and allowed for the agent). `--gateway none` saves
-the agent's own login; `--agent` says which agent the gateway applies to
+(agent known and supported by the profile's config dir, gateway
+defined in the profile and marked for the agent, or `none`). `--gateway none`
+saves the agent's own login; `--agent` says which agent the gateway applies to
 (or uses the saved default agent).
 
 | Flag | Description |
@@ -484,8 +484,7 @@ aide project set --gateway corp --agent claude
 ### aide project show
 
 Prints the preferences saved for this repository. `--format json` prints
-`profile`, `repository`, `agent`, `credentials` (`null` when unset, `[]`
-for an explicit empty selection) and `file`.
+`profile`, `repository`, `agent`, `gateway` and `file`.
 
 | Flag | Description |
 |------|-------------|
@@ -1642,8 +1641,7 @@ aide adopt [--profile <name>] [--yes]
 
 Walks agent-installed but undeclared plugins / MCP servers /
 marketplaces and prompts to add them to your declarations (the `plugins:`
-and `mcp_servers:` sections, stored in `provisioning.yaml` in the split
-layout and in `config.yaml` in the legacy single-file layout), then records
+and `mcp_servers:` sections in `provisioning.yaml`), then records
 them as managed in state. Use this to bring a hand-installed setup
 under aide management.
 
@@ -1705,9 +1703,8 @@ Flags:
 aide hook add --event <event> --command <cmd> [--matcher <matcher>] [--profile <name>]
 ```
 
-Appends a hook entry to the top-level `hooks:` declarations, which aide stores in
-`provisioning.yaml` (or in `config.yaml` with the legacy single-file layout). Does
-not write anything to the agent: run `aide sync` to apply.
+Appends a hook entry to the top-level `hooks:` declarations in
+`provisioning.yaml`. Does not write anything to the agent: run `aide sync` to apply.
 
 Flags:
 - `--event <event>`: hook event (required): `pre_tool`, `post_tool`, `session_start`, `session_end`, `notification`, `stop`.

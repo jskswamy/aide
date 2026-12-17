@@ -178,7 +178,11 @@ func loadSplitFiles(configDir string, cfg *Config) error {
 	}
 
 	// 3. Load profiles/*.yaml if present
-	for _, pFile := range listProfileFiles(configDir) {
+	pFiles, err := listProfileFilesChecked(configDir)
+	if err != nil {
+		return err
+	}
+	for _, pFile := range pFiles {
 		name := strings.TrimSuffix(filepath.Base(pFile), ".yaml")
 		if !gatewayIdentRE.MatchString(name) {
 			return fmt.Errorf("%w %s: profile name %q must be letters, digits, '-' or '_'", ErrInvalidProfileFilename, pFile, name)

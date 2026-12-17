@@ -248,3 +248,26 @@ func TestPreference_GatewayChoiceIsNotZero(t *testing.T) {
 		t.Error("a preference with a gateway choice must not be zero")
 	}
 }
+
+func TestLoadSave_EmptyPathFailsClosed(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+
+	if got := DefaultPath(""); got != "" {
+		t.Fatalf("DefaultPath(\"\") with empty HOME/XDG = %q, want \"\"", got)
+	}
+	if _, err := Load(""); err == nil {
+		t.Fatal("Load(\"\") succeeded, want explicit error")
+	}
+	if err := Save("", &File{}); err == nil {
+		t.Fatal("Save(\"\") succeeded, want explicit error")
+	}
+	if err := Update("", func(_ *File) error { return nil }); err == nil {
+		t.Fatal("Update(\"\") succeeded, want explicit error")
+	}
+	if _, err := os.Stat(filepath.Join(cwd, ".local")); !os.IsNotExist(err) {
+		t.Fatalf("expected no .local directory created in CWD, stat err = %v", err)
+	}
+}

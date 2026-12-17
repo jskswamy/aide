@@ -639,19 +639,19 @@ func TestRuntimeModel_AutoApproveOnNeverUsesStatusOKGreen(t *testing.T) {
 		raw := cur.View(100, 26)
 		var yoloLine string
 		for _, line := range strings.Split(raw, "\n") {
-			if strings.Contains(stripANSISeqs(line), "Auto-approve (--yolo):") {
+			if strings.Contains(stripANSISeqs(line), "Auto-approve (--auto-approve):") {
 				yoloLine = line
 				break
 			}
 		}
 		if yoloLine == "" {
-			t.Fatalf("missing Auto-approve (--yolo) line:\n%s", raw)
+			t.Fatalf("missing Auto-approve (--auto-approve) line:\n%s", raw)
 		}
 		if strings.Contains(yoloLine, "\x1b[38;5;2m") || strings.Contains(yoloLine, "\x1b[1;38;5;2m") || strings.Contains(yoloLine, "\x1b[32m") {
-			t.Fatalf("Auto-approve (--yolo): on must NOT render with StatusOK green (cursorDown=%v):\n%q", cursorDown, yoloLine)
+			t.Fatalf("Auto-approve (--auto-approve): on must NOT render with StatusOK green (cursorDown=%v):\n%q", cursorDown, yoloLine)
 		}
 		if !strings.Contains(yoloLine, "\x1b[38;5;3m") && !strings.Contains(yoloLine, "\x1b[1;38;5;3m") && !strings.Contains(yoloLine, "\x1b[33m") {
-			t.Fatalf("Auto-approve (--yolo): on should render with StatusWarn amber/yellow (cursorDown=%v):\n%q", cursorDown, yoloLine)
+			t.Fatalf("Auto-approve (--auto-approve): on should render with StatusWarn amber/yellow (cursorDown=%v):\n%q", cursorDown, yoloLine)
 		}
 	}
 }

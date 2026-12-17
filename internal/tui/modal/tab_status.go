@@ -478,7 +478,7 @@ func (m StatusModel) buildFallbackSnapshot() *status.Snapshot {
 		snap.PostureAlerts = append(snap.PostureAlerts, status.PostureAlert{
 			Severity: "warning",
 			Code:     "auto_approve",
-			Message:  "AUTO-APPROVE (--yolo) is enabled",
+			Message:  "AUTO-APPROVE (--auto-approve) is enabled",
 		})
 	}
 	if snap.NetworkMode == "unrestricted" {

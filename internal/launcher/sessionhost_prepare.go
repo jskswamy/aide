@@ -1261,7 +1261,7 @@ func buildCapabilitySummaries(registry map[string]capability.Capability) []sessi
 }
 
 func buildGatewaySummaries(ctx config.Context, activeGateway string) []sessionctl.GatewaySummary {
-	gws := launchGateways(ctx)
+	gws := ctx.Gateways
 	availGateways := make([]sessionctl.GatewaySummary, 0, len(gws))
 	for _, name := range slices.Sorted(maps.Keys(gws)) {
 		gw := gws[name]

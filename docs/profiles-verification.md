@@ -333,12 +333,12 @@ aide secrets edit verify        # add: anthropic_api_key: <key>
 ```
 
 ```yaml
-  verify-a:
-    agent: claude
-    config_dir_name: verify-a
-    gateways:
-      anthropic: {preset: anthropic, store: verify, key: anthropic_api_key}
-    gateway_choice: {claude: anthropic}
+# ~/.config/aide/profiles/verify-a.yaml
+agent: claude
+config_dir_name: verify-a
+gateways:
+  anthropic: {preset: anthropic, store: verify, key: anthropic_api_key}
+gateway_choice: {claude: anthropic}
 ```
 
 Run each case, check `/status`, and check whether the key is present
@@ -463,13 +463,13 @@ aide gateway use bedrock --agent claude --profile verify-a
 which is the same as this profile entry:
 
 ```yaml
-  verify-a:
-    agent: claude
-    config_dir_name: verify-a
-    capabilities: [aws]
-    gateways:
-      bedrock: {preset: bedrock, region: us-east-1}
-    gateway_choice: {claude: bedrock}
+# ~/.config/aide/profiles/verify-a.yaml
+agent: claude
+config_dir_name: verify-a
+capabilities: [aws]
+gateways:
+  bedrock: {preset: bedrock, region: us-east-1}
+gateway_choice: {claude: bedrock}
 ```
 
 Vertex, with gcloud application-default credentials (the `gcp`
@@ -540,9 +540,9 @@ Result (Linux): PASS / FAIL / N/A    Notes:
 Add a third profile whose dir differs from verify-a's only by case:
 
 ```yaml
-  verify-case:
-    agent: claude
-    config_dir_name: Verify-a
+# ~/.config/aide/profiles/verify-case.yaml
+agent: claude
+config_dir_name: Verify-a
 ```
 
 ```sh
@@ -773,12 +773,12 @@ aide secrets edit verify        # add: openai_api_key: <key>
 ```
 
 ```yaml
-  verify-a:
-    agent: pi
-    config_dir_name: verify-a
-    gateways:
-      openai: {preset: openai, store: verify, key: openai_api_key}
-    gateway_choice: {pi: openai}
+# ~/.config/aide/profiles/verify-a.yaml
+agent: pi
+config_dir_name: verify-a
+gateways:
+  openai: {preset: openai, store: verify, key: openai_api_key}
+gateway_choice: {pi: openai}
 ```
 
 (or `aide gateway add openai --secret-store verify --key openai_api_key
@@ -814,12 +814,12 @@ Optional: needs a Google Cloud project with Vertex AI and
 provider id with `pi --list-models vertex`.
 
 ```yaml
-  verify-a:
-    agent: pi
-    config_dir_name: verify-a
-    capabilities: [gcp]
-    env:
-      GOOGLE_CLOUD_LOCATION: us-central1
+# ~/.config/aide/profiles/verify-a.yaml
+agent: pi
+config_dir_name: verify-a
+capabilities: [gcp]
+env:
+  GOOGLE_CLOUD_LOCATION: us-central1
 ```
 
 Add `GOOGLE_CLOUD_PROJECT: <project>` under that `env:` (aide warns
@@ -1165,12 +1165,12 @@ aide secrets edit verify        # add: openai_api_key: <key>
 ```
 
 ```yaml
-  verify-a:
-    agent: codex
-    config_dir_name: verify-a
-    gateways:
-      codex: {preset: codex, store: verify, key: openai_api_key}
-    gateway_choice: {codex: codex}
+# ~/.config/aide/profiles/verify-a.yaml
+agent: codex
+config_dir_name: verify-a
+gateways:
+  codex: {preset: codex, store: verify, key: openai_api_key}
+gateway_choice: {codex: codex}
 ```
 
 (or `aide gateway add codex --secret-store verify --key openai_api_key

@@ -1342,11 +1342,6 @@ func (kv *KeyValueInput) SetError(msg string) {
 	kv.errMsg = msg
 }
 
-// ClearError clears any inline error message.
-func (kv *KeyValueInput) ClearError() {
-	kv.errMsg = ""
-}
-
 // Update processes keyboard events while active.
 func (kv KeyValueInput) Update(msg tea.Msg) (KeyValueInput, KeyValueSubmit, tea.Cmd) {
 	if !kv.active {
@@ -1508,11 +1503,6 @@ type DiffView struct {
 // ScrollIndicator returns a compact scroll badge ("↓ 1-10/24", etc.) or "".
 func (dv DiffView) ScrollIndicator() string {
 	return FormatScrollBadge(dv.viewport.YOffset(), dv.height, dv.totalLines)
-}
-
-// TotalLines returns the number of rendered lines in the diff viewport.
-func (dv DiffView) TotalLines() int {
-	return dv.totalLines
 }
 
 // NewDiffView creates a DiffView initialized with lines.

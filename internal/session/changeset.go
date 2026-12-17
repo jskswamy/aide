@@ -553,13 +553,6 @@ type PathVars struct {
 	RuntimeDir  string
 }
 
-// MatchesNeverAllow reports whether target matches or is contained within any
-// entry of neverAllow, checking both cleaned expanded paths and symlink-resolved
-// paths (including missing subpaths under symlinked/real directories).
-func MatchesNeverAllow(target string, neverAllow []string, home string) bool {
-	return MatchesNeverAllowWithVars(target, neverAllow, PathVars{Home: home})
-}
-
 // MatchesNeverAllowWithVars reports whether target matches, is contained within,
 // or encloses any entry of neverAllow while expanding template variables in vars
 // and resolving ProjectRoot-relative paths.

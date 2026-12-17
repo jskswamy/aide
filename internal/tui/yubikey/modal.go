@@ -49,19 +49,6 @@ func (m *Modal) Reset() {
 	m.kvInput.Blur()
 }
 
-// SetIdle updates the idle title and status used when no prompt is active.
-func (m *Modal) SetIdle(title, status string) {
-	if strings.TrimSpace(title) != "" {
-		m.idleTitle = title
-	}
-	if strings.TrimSpace(status) != "" {
-		m.idleStatus = status
-		if m.prompt.Kind == PromptNone && !m.cancelling {
-			m.statusMsg = status
-		}
-	}
-}
-
 // SetSize adjusts the Modal's viewport bounds and input field width.
 func (m *Modal) SetSize(w, h int) {
 	m.width = max(w, 16)

@@ -50,14 +50,6 @@ func (g ProjectGate) Status() string {
 	return status
 }
 
-// SetBanner records the gate's trust files and inherited grants on
-// banner data.
-func (g ProjectGate) SetBanner(data *ui.BannerData) {
-	data.Trust = g.Primary()
-	data.TrustFiles = g.Files
-	data.InheritedGrants = g.InheritedGrants
-}
-
 // GateProjectConfig applies the launch's .aide.yaml trust gate to cfg
 // with the default trust store: each file is judged on its own and an
 // untrusted or denied file contributes nothing. Previews (which,

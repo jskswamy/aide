@@ -62,7 +62,7 @@ type Config struct {
 	// LegacyMonolithic is true when config.yaml was loaded from disk and
 	// still contains inline profiles/contexts, sandbox settings, or
 	// provisioning settings (or uses the legacy contexts: schema).
-	// WriteConfig refuses LegacyMonolithic configs until migrated.
+	// WriteConfigTo refuses LegacyMonolithic configs until migrated.
 	LegacyMonolithic bool `yaml:"-"`
 
 	// LegacyRenames records, per profile, harness then old name to the
@@ -658,12 +658,6 @@ func mergeKeysForValidation(top PluginMap, extras map[string]PluginEntry) map[st
 		out[k] = struct{}{}
 	}
 	return out
-}
-
-// MCPAggregator defines an MCP aggregator (e.g. 1mcp).
-type MCPAggregator struct {
-	Command string `yaml:"command,omitempty"`
-	URL     string `yaml:"url,omitempty"`
 }
 
 // NetworkPolicy defines the network access policy for a sandboxed agent.

@@ -34,14 +34,6 @@ func TestSecretsDirFrom(t *testing.T) {
 	}
 }
 
-func TestRuntimeDirFrom_ContainsPID(t *testing.T) {
-	got := RuntimeDirFrom("/tmp/run", 12345)
-	want := "/tmp/run/aide-12345"
-	if got != want {
-		t.Errorf("RuntimeDirFrom(/tmp/run, 12345) = %q, want %q", got, want)
-	}
-}
-
 func TestFilePathFrom(t *testing.T) {
 	base := t.TempDir()
 	got := FilePathFrom(base)
@@ -125,16 +117,6 @@ func TestConvenienceWrappers(t *testing.T) {
 			t.Errorf("got %q, want suffix work.enc.yaml", got)
 		}
 	})
-}
-
-func TestRuntimeDir(t *testing.T) {
-	got := RuntimeDir(12345)
-	if got == "" {
-		t.Error("RuntimeDir() returned empty string")
-	}
-	if !strings.Contains(got, "aide-12345") {
-		t.Errorf("RuntimeDir() = %q, want it to contain aide-12345", got)
-	}
 }
 
 func TestConfigHome_IgnoresRelativeXDGConfigHome(t *testing.T) {

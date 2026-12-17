@@ -34,15 +34,6 @@ func AllowReadFile(path string) seatbelt.Rule {
 	return seatbelt.AllowLiteral(path, "file-read*")
 }
 
-// EnvOverridePath returns the env var value if set and non-empty, otherwise the
-// home-relative default path resolved via ctx.HomePath.
-func EnvOverridePath(ctx *seatbelt.Context, envKey, defaultPath string) string {
-	if val, ok := ctx.EnvLookup(envKey); ok && val != "" {
-		return val
-	}
-	return ctx.HomePath(defaultPath)
-}
-
 // SplitColonPaths splits a colon-separated path string, skipping empty segments.
 func SplitColonPaths(s string) []string {
 	parts := strings.Split(s, ":")

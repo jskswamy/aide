@@ -22,7 +22,7 @@ func TestParseGitConfig_BasicConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, "", nil)
+	result := guards.ParseGitConfigWithEnv(home, "", nil)
 	if result.Err != nil {
 		t.Fatalf("unexpected error: %v", result.Err)
 	}
@@ -41,7 +41,7 @@ func TestParseGitConfig_CustomExcludesAndAttributes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, "", nil)
+	result := guards.ParseGitConfigWithEnv(home, "", nil)
 	if result.Err != nil {
 		t.Fatalf("unexpected error: %v", result.Err)
 	}
@@ -74,7 +74,7 @@ func TestParseGitConfig_IncludeResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, "", nil)
+	result := guards.ParseGitConfigWithEnv(home, "", nil)
 	if result.Err != nil {
 		t.Fatalf("unexpected error: %v", result.Err)
 	}
@@ -103,14 +103,14 @@ func TestParseGitConfig_IncludeIfGitdir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, projectRoot, nil)
+	result := guards.ParseGitConfigWithEnv(home, projectRoot, nil)
 	assertContains(t, result.ConfigFiles, workConfig)
 
 	otherProject := filepath.Join(tmp, "personal", "myproject")
 	if err := os.MkdirAll(filepath.Join(otherProject, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	result2 := guards.ParseGitConfig(home, otherProject, nil)
+	result2 := guards.ParseGitConfigWithEnv(home, otherProject, nil)
 	assertNotContains(t, result2.ConfigFiles, workConfig)
 }
 
@@ -155,7 +155,7 @@ func TestParseGitConfig_IncludedConfigOverridesExcludesFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, projectRoot, nil)
+	result := guards.ParseGitConfigWithEnv(home, projectRoot, nil)
 
 	// The included config's excludesFile should win (last-one-wins)
 	// resolveSymlink resolves /var → /private/var on macOS
@@ -198,7 +198,7 @@ func TestParseGitConfig_IncludeIfGitdirTildeTrailingSlash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, projectRoot, nil)
+	result := guards.ParseGitConfigWithEnv(home, projectRoot, nil)
 	assertContains(t, result.ConfigFiles, workConfig)
 
 	// Non-matching org should NOT include the file
@@ -206,7 +206,7 @@ func TestParseGitConfig_IncludeIfGitdirTildeTrailingSlash(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(otherProject, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	result2 := guards.ParseGitConfig(home, otherProject, nil)
+	result2 := guards.ParseGitConfigWithEnv(home, otherProject, nil)
 	assertNotContains(t, result2.ConfigFiles, workConfig)
 }
 
@@ -235,7 +235,7 @@ func TestParseGitConfig_SymlinkResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, "", nil)
+	result := guards.ParseGitConfigWithEnv(home, "", nil)
 	assertContains(t, result.ConfigFiles, realConfig)
 }
 
@@ -305,7 +305,7 @@ func TestParseGitConfig_GPGSignDetection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, "", nil)
+	result := guards.ParseGitConfigWithEnv(home, "", nil)
 	if !result.GPGSign {
 		t.Error("expected GPGSign = true when commit.gpgsign is set")
 	}
@@ -331,7 +331,7 @@ func TestParseGitConfig_GPGSignFromIncludedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, projectRoot, nil)
+	result := guards.ParseGitConfigWithEnv(home, projectRoot, nil)
 	if !result.GPGSign {
 		t.Error("expected GPGSign = true from included config")
 	}
@@ -341,7 +341,7 @@ func TestParseGitConfig_GPGSignFromIncludedConfig(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(otherProject, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	result2 := guards.ParseGitConfig(home, otherProject, nil)
+	result2 := guards.ParseGitConfigWithEnv(home, otherProject, nil)
 	if result2.GPGSign {
 		t.Error("expected GPGSign = false for non-matching project")
 	}
@@ -359,7 +359,7 @@ func TestParseGitConfig_NoGPGSign(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, "", nil)
+	result := guards.ParseGitConfigWithEnv(home, "", nil)
 	if result.GPGSign {
 		t.Error("expected GPGSign = false when not configured")
 	}
@@ -380,7 +380,7 @@ func TestParseGitConfig_SSHFormatDetection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, "", nil)
+	result := guards.ParseGitConfigWithEnv(home, "", nil)
 	if result.GPGFormat != "ssh" {
 		t.Errorf("expected GPGFormat=ssh, got %q", result.GPGFormat)
 	}
@@ -407,7 +407,7 @@ func TestParseGitConfig_SSHFormatFromIncludedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, projectRoot, nil)
+	result := guards.ParseGitConfigWithEnv(home, projectRoot, nil)
 	if result.GPGFormat != "ssh" {
 		t.Errorf("expected GPGFormat=ssh from included config, got %q", result.GPGFormat)
 	}
@@ -441,7 +441,7 @@ func TestParseGitConfig_RepoLocalGitconfigIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, projectRoot, nil)
+	result := guards.ParseGitConfigWithEnv(home, projectRoot, nil)
 	if result.SigningKey != "" {
 		t.Errorf("repo-local .git/config must not influence signingkey, got %q", result.SigningKey)
 	}
@@ -457,7 +457,7 @@ func TestParseGitConfig_MissingConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, "", nil)
+	result := guards.ParseGitConfigWithEnv(home, "", nil)
 	if result.Err != nil {
 		t.Fatalf("should not error on missing config: %v", result.Err)
 	}
@@ -481,7 +481,7 @@ func TestParseGitConfig_MaxIncludeDepth(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, "", nil)
+	result := guards.ParseGitConfigWithEnv(home, "", nil)
 	if result.Err != nil {
 		t.Fatalf("should not error: %v", result.Err)
 	}
@@ -511,7 +511,7 @@ func TestParseGitConfig_CorruptedConfigFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result := guards.ParseGitConfig(home, "", nil)
+	result := guards.ParseGitConfigWithEnv(home, "", nil)
 	if result.Err != nil {
 		t.Fatalf("should not return error on corrupted config: %v", result.Err)
 	}

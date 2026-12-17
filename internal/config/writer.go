@@ -27,18 +27,13 @@ var ErrNeedsGatewayMigration = errors.New("refusing to write config: its gateway
 var ErrConfigNotLoaded = errors.New("refusing to write config: it failed to load")
 
 // FailedLoad returns the empty placeholder Config that best-effort
-// callers use when Load fails. Reading it is safe; WriteConfig and
-// WriteConfigTo refuse it, reporting loadErr.
+// callers use when Load fails. Reading it is safe; WriteConfigTo
+// refuses it, reporting loadErr.
 func FailedLoad(loadErr error) *Config {
 	if loadErr == nil {
 		loadErr = errors.New("unknown error")
 	}
 	return &Config{loadErr: loadErr}
-}
-
-// WriteConfig writes the given Config to the global config directory atomically.
-func WriteConfig(cfg *Config) error {
-	return WriteConfigTo(cfg, FilePath())
 }
 
 // WriteConfigTo writes the given Config using the modular split layout rooted

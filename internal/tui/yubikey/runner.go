@@ -35,15 +35,10 @@ func IsInteractiveTerminal(in io.Reader, out io.Writer) bool {
 	return term.IsTerminal(int(inFd)) && term.IsTerminal(int(outFd))
 }
 
-// RunAction executes fn using a YubiKey-aware *plugin.ClientUI inside a
-// standalone BubbleTea overlay on os.Stdin/os.Stdout. Fails fast with ErrNotTTY
-// (emitting zero ANSI) when either stream is not an interactive terminal.
-func RunAction(ctx context.Context, title string, fn func(ui *plugin.ClientUI) error) error {
-	return RunActionWithIO(ctx, os.Stdin, os.Stdout, title, fn)
-}
-
-// RunActionWithIO is RunAction parameterized over explicit input/output
-// streams (for Cobra CLI commands and creack/pty tests).
+// RunActionWithIO executes fn using a YubiKey-aware *plugin.ClientUI inside a
+// standalone BubbleTea overlay over explicit input/output streams (for Cobra
+// CLI commands and creack/pty tests). Fails fast with ErrNotTTY (emitting zero
+// ANSI) when either stream is not an interactive terminal.
 func RunActionWithIO(ctx context.Context, in io.Reader, out io.Writer, title string, fn func(ui *plugin.ClientUI) error) error {
 	if !IsInteractiveTerminal(in, out) {
 		return ErrNotTTY
@@ -134,12 +129,6 @@ func RunActionWithIO(ctx context.Context, in io.Reader, out io.Writer, title str
 		return runErr
 	}
 	return ErrCancelled
-}
-
-// RunDecrypt decrypts storePath interactively via RunAction using os.Stdin and
-// os.Stdout. Fails fast with ErrNotTTY when non-interactive.
-func RunDecrypt(ctx context.Context, storePath string) (map[string]string, error) {
-	return RunDecryptWithIO(ctx, os.Stdin, os.Stdout, storePath)
 }
 
 // RunDecryptWithIO decrypts storePath interactively via RunActionWithIO.

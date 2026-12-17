@@ -324,17 +324,17 @@ func TestWriteConfig_RenameFailure_CleansTmpFile(t *testing.T) {
 	}
 }
 
-func TestWriteConfig(t *testing.T) {
+func TestWriteConfigTo(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
+	path := FilePath()
 	cfg := &Config{DefaultContext: "personal"}
-	err := WriteConfig(cfg)
+	err := WriteConfigTo(cfg, path)
 	if err != nil {
-		t.Fatalf("WriteConfig() error = %v", err)
+		t.Fatalf("WriteConfigTo() error = %v", err)
 	}
 
-	path := FilePath()
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		t.Errorf("config file not created at %s", path)
 	}

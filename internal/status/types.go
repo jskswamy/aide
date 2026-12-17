@@ -53,9 +53,6 @@ type ProjectLayerStatus struct {
 	Target string `json:"target,omitempty"`
 }
 
-// GuardDetail aliases ui.GuardDisplay for callers inspecting active or skipped guards.
-type GuardDetail = ui.GuardDisplay
-
 // Snapshot is the canonical resolved posture for a directory, profile, and
 // optional live session.
 type Snapshot struct {

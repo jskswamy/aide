@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,11 +35,6 @@ func DirFrom(base string) string {
 // SecretsDirFrom returns the secrets directory under the given base.
 func SecretsDirFrom(base string) string {
 	return filepath.Join(DirFrom(base), "secrets")
-}
-
-// RuntimeDirFrom returns a per-process ephemeral directory under the given base.
-func RuntimeDirFrom(base string, pid int) string {
-	return filepath.Join(base, fmt.Sprintf("%s-%d", appName, pid))
 }
 
 // FilePathFrom returns the global config file path under the given base.
@@ -80,14 +74,6 @@ func Dir() string {
 // $XDG_CONFIG_HOME/aide/secrets/
 func SecretsDir() string {
 	return SecretsDirFrom(configHome())
-}
-
-// RuntimeDir returns a per-process ephemeral directory on tmpfs.
-// $XDG_RUNTIME_DIR/aide-<pid>/
-// Used for generated MCP configs and other material that must not persist (DD-10).
-// The caller is responsible for creating and cleaning this directory.
-func RuntimeDir(pid int) string {
-	return RuntimeDirFrom(xdg.RuntimeDir, pid)
 }
 
 // FilePath returns the path to the global config file.

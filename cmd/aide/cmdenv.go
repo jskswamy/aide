@@ -34,7 +34,7 @@ type Env struct {
 
 // cmdEnv resolves the working directory and loads the aide config.
 // On any failure Env.Config() is a non-nil empty config.FailedLoad
-// placeholder: best-effort callers can read it, but config.WriteConfig
+// placeholder: best-effort callers can read it, but config.WriteConfigTo
 // refuses it, so ignoring the error can never overwrite the user's
 // config.yaml with an empty one.
 func cmdEnv(cmd *cobra.Command) (*Env, error) {

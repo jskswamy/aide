@@ -43,18 +43,12 @@ func (r *GitConfigResult) AllPaths() []string {
 
 const maxIncludeDepth = 10
 
-// ParseGitConfig parses git configuration files using standard well-known paths,
-// without any environment variable overrides.
-func ParseGitConfig(homeDir, projectRoot string, envLookup func(string) (string, bool)) *GitConfigResult {
-	if envLookup == nil {
-		envLookup = func(_ string) (string, bool) { return "", false }
-	}
-	return ParseGitConfigWithEnv(homeDir, projectRoot, envLookup)
-}
-
 // ParseGitConfigWithEnv parses git configuration files, honouring GIT_CONFIG_GLOBAL
 // and GIT_CONFIG_SYSTEM environment variables when provided via envLookup.
 func ParseGitConfigWithEnv(homeDir, projectRoot string, envLookup func(string) (string, bool)) *GitConfigResult {
+	if envLookup == nil {
+		envLookup = func(_ string) (string, bool) { return "", false }
+	}
 	result := &GitConfigResult{}
 	globalConfig := ResolveSymlink(filepath.Join(homeDir, ".gitconfig"))
 	xdgConfig := ResolveSymlink(xdgGitConfigPath(homeDir, envLookup))

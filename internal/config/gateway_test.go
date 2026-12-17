@@ -26,7 +26,7 @@ const gatewayProfiles = `profiles:
         refresh_ttl: 12h
         store: work
         key: beta_token
-        harnesses: [opencode, codex]
+        agents: [opencode, codex]
 default_profile: work
 `
 
@@ -225,14 +225,14 @@ func TestGateway_BindingRoutes(t *testing.T) {
 func TestGateway_DefaultCredentialsForHarnessNoCollision(t *testing.T) {
 	ctx := Context{
 		Credentials: map[string]CredentialBinding{
-			"anthropic": {Backend: CredentialBackendAge, Store: "work", Key: "anthropic_api_key"},
-			"github":    {Backend: CredentialBackendAge, Store: "work", Key: "gh_token", Env: []string{"GITHUB_TOKEN"}},
+			"gemini": {Backend: CredentialBackendAge, Store: "work", Key: "gemini_api_key"},
+			"github": {Backend: CredentialBackendAge, Store: "work", Key: "gh_token", Env: []string{"GITHUB_TOKEN"}},
 		},
-		DefaultCredentials: []string{"anthropic", "github"},
+		DefaultCredentials: []string{"gemini", "github"},
 	}
-	for _, h := range []string{"claude", "pi", "opencode"} {
-		if defs := DefaultCredentialsForHarness(ctx, h); !slices.Equal(defs, []string{"anthropic", "github"}) {
-			t.Errorf("DefaultCredentialsForHarness(%s) = %v, want [anthropic github]", h, defs)
+	for _, h := range []string{"gemini", "pi", "opencode"} {
+		if defs := DefaultCredentialsForHarness(ctx, h); !slices.Equal(defs, []string{"gemini", "github"}) {
+			t.Errorf("DefaultCredentialsForHarness(%s) = %v, want [gemini github]", h, defs)
 		}
 	}
 	if defs := DefaultCredentialsForHarness(ctx, "codex"); !slices.Equal(defs, []string{"github"}) {
@@ -342,7 +342,7 @@ func TestGateway_LoadNoAuthYAML(t *testing.T) {
         url: http://127.0.0.1:11434
       local:
         url: http://127.0.0.1:11434
-        harnesses: [pi]
+        agents: [pi]
 default_profile: work
 `
 	cfg, err := loadYAML(t, body)

@@ -99,10 +99,7 @@ var ErrInvalidConfigDirs = errors.New("invalid config_dirs")
 // home, and the profile names its dirs (config_dir_name/profile) so
 // harnesses without an entry still get a derived dir of their own.
 func (c *Config) validateConfigDirs(home string) error {
-	section, nameKey := "profiles", "config_dir_name"
-	if !c.ProfileSchema {
-		section, nameKey = "contexts", "profile"
-	}
+	const section, nameKey = "profiles", "config_dir_name"
 	for _, name := range sortedKeys(c.Contexts) {
 		ctx := c.Contexts[name]
 		if len(ctx.ConfigDirs) == 0 {
@@ -333,10 +330,7 @@ func ValidateConfigDirName(name string) error {
 // profileDirAliasError explains why profiles a and b collide on
 // harness h's dir and how to separate them without losing a login.
 func (c *Config) profileDirAliasError(h, a, b, dir, home string) error {
-	nameKey := "config_dir_name"
-	if !c.ProfileSchema {
-		nameKey = "profile"
-	}
+	const nameKey = "config_dir_name"
 	ctxA, ctxB := c.Contexts[a], c.Contexts[b]
 	d, _ := harness.Lookup(h)
 	for _, p := range []string{b, a} {

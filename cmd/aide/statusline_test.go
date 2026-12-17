@@ -47,20 +47,17 @@ func runStatuslineRemove(t *testing.T, args ...string) (string, error) {
 func writeStatuslineConfig(t *testing.T, dir, contextName, agent, profile string) {
 	t.Helper()
 	var b strings.Builder
-	b.WriteString("contexts:\n  ")
+	b.WriteString("profiles:\n  ")
 	b.WriteString(contextName)
 	b.WriteString(":\n    agent: ")
 	b.WriteString(agent)
 	b.WriteString("\n    match:\n      - path: /never/matches\n")
 	if profile != "" {
-		b.WriteString("    profile: ")
+		b.WriteString("    config_dir_name: ")
 		b.WriteString(profile)
 		b.WriteString("\n")
 	}
-	path := filepath.Join(dir, "xdg", "aide", "config.yaml")
-	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), b.String())
 }
 
 // readSettingsJSON reads settings.json at path and returns the parsed map.
@@ -98,10 +95,8 @@ func TestStatuslineInstall_DefaultContext_WritesToSandboxedClaudeDir(t *testing.
 
 func TestStatuslineInstall_UnsandboxedContext_WritesToDefaultClaudeDir(t *testing.T) {
 	dir := isolatedConfigDir(t)
-	cfg := "contexts:\n  work:\n    agent: claude\n    sandbox: false\n    match:\n      - path: /never/matches\n"
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(cfg), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	cfg := "profiles:\n  work:\n    agent: claude\n    sandbox: false\n    match:\n      - path: /never/matches\n"
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), cfg)
 
 	if out, err := runStatuslineInstall(t, "--profile", "work"); err != nil {
 		t.Fatalf("install: %v\n%s", err, out)
@@ -116,10 +111,8 @@ func TestStatuslineInstall_UnsandboxedContext_WritesToDefaultClaudeDir(t *testin
 func TestStatuslineInstall_ExportedConfigDir_WritesThere(t *testing.T) {
 	dir := isolatedConfigDir(t)
 	exported := filepath.Join(dir, "claude-elsewhere")
-	cfg := fmt.Sprintf("contexts:\n  work:\n    agent: claude\n    env:\n      CLAUDE_CONFIG_DIR: %s\n    match:\n      - path: /never/matches\n", exported)
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(cfg), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	cfg := fmt.Sprintf("profiles:\n  work:\n    agent: claude\n    env:\n      CLAUDE_CONFIG_DIR: %s\n    match:\n      - path: /never/matches\n", exported)
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), cfg)
 
 	if out, err := runStatuslineInstall(t, "--profile", "work"); err != nil {
 		t.Fatalf("install: %v\n%s", err, out)
@@ -895,8 +888,8 @@ func TestRunStatusline_PipedGatewayEnvAndPassiveFallback(t *testing.T) {
 statusline:
   gateway:
     disabled: false
-default_context: default
-contexts:
+default_profile: default
+profiles:
   default:
     agent: claude
     gateways:
@@ -916,10 +909,7 @@ contexts:
     gateway_choice:
       claude: corp
 `
-	cfgPath := filepath.Join(dir, "xdg", "aide", "config.yaml")
-	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), cfgYAML)
 
 	t.Setenv("AIDE_SANDBOX", "on")
 	t.Setenv("AIDE_NETWORK_MODE", "outbound")
@@ -975,10 +965,8 @@ func TestRunStatusline_EnabledFalseAndProjectRenderOnly(t *testing.T) {
 	t.Setenv("AIDE_AGENT", "claude")
 
 	// 1. Global statusline.enabled: false renders empty ("" / {"line":""}).
-	cfgPath := filepath.Join(dir, "xdg", "aide", "config.yaml")
-	if err := os.WriteFile(cfgPath, []byte("statusline:\n  enabled: false\ncontexts:\n  default:\n    agent: claude\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	cfgDir := filepath.Join(dir, "xdg", "aide")
+	writeSplitTestConfig(t, cfgDir, "statusline:\n  enabled: false\nprofiles:\n  default:\n    agent: claude\n")
 	withPipedStdin(t, `{}`)
 	cmd := statuslineCmd()
 	output.RegisterFlag(cmd)
@@ -997,9 +985,7 @@ func TestRunStatusline_EnabledFalseAndProjectRenderOnly(t *testing.T) {
 	}
 
 	// 2. Global enabled=true + trusted .aide.yaml enabled=false: mutes render WITHOUT touching ~/.claude/settings.json.
-	if err := os.WriteFile(cfgPath, []byte("statusline:\n  enabled: true\ncontexts:\n  default:\n    agent: claude\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, "statusline:\n  enabled: true\nprofiles:\n  default:\n    agent: claude\n")
 	claudeSettings := filepath.Join(dir, ".claude", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(claudeSettings), 0o700); err != nil {
 		t.Fatal(err)
@@ -1068,10 +1054,8 @@ func TestRunStatusline_IssuesModuleAndTUIGrammarWithCustomFallback(t *testing.T)
 	}
 	t.Chdir(repoDir)
 
-	cfgPath := filepath.Join(dir, "xdg", "aide", "config.yaml")
-	if err := os.WriteFile(cfgPath, []byte("contexts:\n  work:\n    agent: claude\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	cfgDir := filepath.Join(dir, "xdg", "aide")
+	writeSplitTestConfig(t, cfgDir, "profiles:\n  work:\n    agent: claude\n")
 
 	// Default TUI grammar includes profile, sandbox/net, provider, caps, and ! <N> issues (Ctrl+]).
 	withPipedStdin(t, `{}`)
@@ -1103,9 +1087,7 @@ func TestRunStatusline_IssuesModuleAndTUIGrammarWithCustomFallback(t *testing.T)
 	}
 
 	// Custom statusline.order falls back to legacy module composer.
-	if err := os.WriteFile(cfgPath, []byte("statusline:\n  order: [sandbox, network]\ncontexts:\n  work:\n    agent: claude\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, "statusline:\n  order: [sandbox, network]\nprofiles:\n  work:\n    agent: claude\n")
 	withPipedStdin(t, `{}`)
 	cmdLegacy := statuslineCmd()
 	var bufLegacy bytes.Buffer
@@ -1137,10 +1119,7 @@ func TestRunStatusline_PipedCWDEvaluatesIssuesForJSONDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, ".aide.yaml"), []byte("capabilities: [go]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(dir, "xdg", "aide", "config.yaml")
-	if err := os.WriteFile(cfgPath, []byte("agents:\n  claude:\n    binary: sh\ncontexts:\n  work:\n    agent: claude\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), "agents:\n  claude:\n    binary: sh\nprofiles:\n  work:\n    agent: claude\n")
 
 	t.Chdir(cleanDir)
 	withPipedStdin(t, `{"cwd":"`+repoDir+`"}`)

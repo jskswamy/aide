@@ -73,28 +73,36 @@ func load(configDir, projectDir string, quiet bool) (*Config, error) {
 		return nil, fmt.Errorf("loading global config: config directory must be an absolute path (got %q; set HOME or XDG_CONFIG_HOME)", configDir)
 	}
 	globalPath := filepath.Join(configDir, "config.yaml")
-	var (
-		cfg           *Config
-		rawBytes      []byte
-		configExisted bool
-	)
+	var cfg *Config
 	data, err := os.ReadFile(globalPath)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("loading global config: %w", err)
 		}
-		cfg = &Config{ProfileSchema: true}
+		cfg = &Config{}
 	} else {
-		configExisted = true
-		rawBytes = data
-		var parsed Config
-		if err := yaml.Unmarshal(data, &parsed); err != nil {
+		var doc yaml.Node
+		if err := yaml.Unmarshal(data, &doc); err != nil {
 			return nil, fmt.Errorf("loading global config: parsing %s: %w", globalPath, err)
 		}
-		cfg = &parsed
+		if err := checkAllowedKeys(&doc, validCoreConfigKeys, globalPath); err != nil {
+			return nil, fmt.Errorf("loading global config: %w", err)
+		}
+		var core CoreConfig
+		if err := doc.Decode(&core); err != nil {
+			return nil, fmt.Errorf("loading global config: parsing %s: %w", globalPath, err)
+		}
+		cfg = &Config{
+			DefaultContext: core.DefaultProfile,
+			Agents:         core.Agents,
+			Preferences:    core.Preferences,
+			Mux:            core.Mux,
+			Statusline:     core.Statusline,
+			Usage:          core.Usage,
+		}
 	}
 
-	if err := loadSplitFiles(configDir, cfg, configExisted, rawBytes); err != nil {
+	if err := loadSplitFiles(configDir, cfg); err != nil {
 		return nil, fmt.Errorf("loading global config: %w", err)
 	}
 
@@ -116,7 +124,6 @@ func load(configDir, projectDir string, quiet bool) (*Config, error) {
 	if err := cfg.validateCredentials(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	cfg.translateLegacyGateways()
 	if !quiet {
 		cfg.warnStaleGatewayChoices()
 		cfg.warnKeylessGateways()
@@ -223,9 +230,6 @@ func (c *Config) loadProjectConfig(projectDir string) error {
 // when profiles/default.yaml is missing on disk and at least one fallback
 // harness is available (from DefaultContext, configured Agents, or PATH).
 func (c *Config) ensureBuiltinDefault() {
-	if c.LegacyMonolithic {
-		return
-	}
 	if _, hasDefault := c.Contexts[DefaultProfileName]; !hasDefault {
 		var fallbackAgent string
 		if c.DefaultContext != "" {

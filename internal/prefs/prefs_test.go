@@ -22,7 +22,7 @@ func TestSaveLoad_RoundTripSurvivesRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state", "preferences.json")
 	key := Key{Profile: "work", Remote: "github.com/o/r"}
 	f, _ := Load(path)
-	f.Set(key, Preference{Harness: "pi", LegacyCredentials: Selection("openrouter")})
+	f.Set(key, Preference{Harness: "pi", Gateway: map[string]string{"pi": "openrouter"}})
 	if err := Save(path, f); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
@@ -32,8 +32,8 @@ func TestSaveLoad_RoundTripSurvivesRestart(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 	got, ok := again.Get(key)
-	if !ok || got.Harness != "pi" || got.LegacyCredentials == nil || strings.Join(*got.LegacyCredentials, ",") != "openrouter" {
-		t.Errorf("Get() = %+v, %v; want harness pi, credentials [openrouter]", got, ok)
+	if !ok || got.Harness != "pi" || got.Gateway["pi"] != "openrouter" {
+		t.Errorf("Get() = %+v, %v; want harness pi, gateway pi=openrouter", got, ok)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -41,24 +41,6 @@ func TestSaveLoad_RoundTripSurvivesRestart(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("file mode = %v, want 0600", info.Mode().Perm())
-	}
-}
-
-func TestPreference_EmptySelectionDistinctFromUnset(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "preferences.json")
-	key := Key{Profile: "work", Remote: "github.com/o/r"}
-	f, _ := Load(path)
-	f.Set(key, Preference{LegacyCredentials: Selection()})
-	if err := Save(path, f); err != nil {
-		t.Fatal(err)
-	}
-	again, _ := Load(path)
-	got, ok := again.Get(key)
-	if !ok {
-		t.Fatal("explicit empty selection was dropped")
-	}
-	if got.LegacyCredentials == nil || len(*got.LegacyCredentials) != 0 {
-		t.Errorf("Credentials = %v, want explicit empty selection", got.LegacyCredentials)
 	}
 }
 
@@ -207,67 +189,62 @@ func TestUpdate_UnchangedWritesNothing(t *testing.T) {
 	}
 }
 
-func TestLoad_Version1KeepsCredentialsAndSavesVersion2(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "preferences.json")
-	v1 := `{"version": 1, "profiles": {"work": {"github.com/o/r": {"harness": "pi", "credentials": ["corp"]}}}}`
-	if err := os.WriteFile(path, []byte(v1), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	key := Key{Profile: "work", Remote: "github.com/o/r"}
-	p, _ := f.Get(key)
-	if p.LegacyCredentials == nil || (*p.LegacyCredentials)[0] != "corp" || len(p.Gateway) != 0 {
-		t.Fatalf("v1 record = %+v, want credentials [corp] and no gateway choice", p)
-	}
-	p.Gateway = map[string]string{"codex": "none"}
-	f.Set(key, p)
-	if err := Save(path, f); err != nil {
-		t.Fatal(err)
-	}
-	again, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, _ := again.Get(key)
-	if again.Version != 2 || got.Gateway["codex"] != "none" || got.LegacyCredentials == nil {
-		t.Errorf("after Save: version %d, %+v; want v2 with gateway and untranslated credentials", again.Version, got)
+func TestLoad_RejectsRetiredVersion1AndLegacyKeys(t *testing.T) {
+	t.Run("version 1 rejected", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "preferences.json")
+		v1 := `{"version": 1, "profiles": {"work": {"github.com/o/r": {"agent": "pi"}}}}`
+		if err := os.WriteFile(path, []byte(v1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(path)
+		if !errors.Is(err, ErrUnsupportedVersion) {
+			t.Fatalf("Load(v1) error = %v, want ErrUnsupportedVersion", err)
+		}
+		if !strings.Contains(err.Error(), "retired in v4.0.0") || !strings.Contains(err.Error(), "aide project clear --reset") {
+			t.Errorf("error missing v4.0.0 hint or reset remedy: %v", err)
+		}
+		if uerr := Update(path, func(f *File) error {
+			f.Set(Key{Profile: "work", Remote: "github.com/o/r"}, Preference{Harness: "claude"})
+			return nil
+		}); !errors.Is(uerr, ErrUnsupportedVersion) {
+			t.Fatalf("Update(v1) error = %v, want ErrUnsupportedVersion", uerr)
+		}
+		if got, _ := os.ReadFile(path); string(got) != v1 {
+			t.Error("Update(v1) overwrote the version 1 file")
+		}
+	})
+
+	for name, body := range map[string]struct {
+		json string
+		want string
+	}{
+		"legacy credentials key": {
+			json: `{"version": 2, "profiles": {"work": {"github.com/o/r": {"credentials": ["corp"]}}}}`,
+			want: `"credentials"`,
+		},
+		"legacy harness key": {
+			json: `{"version": 2, "profiles": {"work": {"github.com/o/r": {"harness": "pi"}}}}`,
+			want: `"harness"`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "preferences.json")
+			if err := os.WriteFile(path, []byte(body.json), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(path)
+			if !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("Load() error = %v, want ErrCorrupt", err)
+			}
+			if !strings.Contains(err.Error(), body.want) || !strings.Contains(err.Error(), "v4.0.0") {
+				t.Errorf("error %q missing %s or v4.0.0 hint", err, body.want)
+			}
+		})
 	}
 }
 
 func TestPreference_GatewayChoiceIsNotZero(t *testing.T) {
 	if (Preference{Gateway: map[string]string{"claude": "none"}}).IsZero() {
 		t.Error("a preference with a gateway choice must not be zero")
-	}
-}
-
-func TestSaveBacksUpVersion1FileOnce(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "preferences.json")
-	if err := os.WriteFile(path, []byte(`{"version":1,"profiles":{"work":{"github.com/a/b":{"credentials":[]}}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := filepath.Join(dir, "backup")
-	if err := SaveBackingUpTo(path, f, root); err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(filepath.Join(root, "preferences.json.bak"))
-	if err != nil || !strings.Contains(string(b), `"version":1`) {
-		t.Fatalf("backup = %q, %v", b, err)
-	}
-	if err := os.RemoveAll(root); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveBackingUpTo(path, f, root); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(root); err == nil {
-		t.Fatal("a version 2 file must not be backed up again")
 	}
 }

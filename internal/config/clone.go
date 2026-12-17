@@ -33,7 +33,6 @@ func (c *Config) Clone() *Config {
 	out.ProjectOverride = cloneProjectOverride(c.ProjectOverride)
 	out.ProjectLayers = cloneProjectLayers(c.ProjectLayers)
 	out.ProjectConfigWarnings = slices.Clone(c.ProjectConfigWarnings)
-	out.LegacyRenames = cloneLegacyRenames(c.LegacyRenames)
 
 	return &out
 }
@@ -49,10 +48,6 @@ func (ctx Context) Clone() Context {
 	out.DefaultCredentials = slices.Clone(ctx.DefaultCredentials)
 	out.Gateways = cloneGateways(ctx.Gateways)
 	out.GatewayChoice = maps.Clone(ctx.GatewayChoice)
-	out.DerivedChoice = maps.Clone(ctx.DerivedChoice)
-	out.ConvertedCredentials = slices.Clone(ctx.ConvertedCredentials)
-	out.ConvertedEnv = slices.Clone(ctx.ConvertedEnv)
-	out.MovedCredentials = cloneLegacyCredentials(ctx.MovedCredentials)
 	out.MCPServers = slices.Clone(ctx.MCPServers)
 	out.MCPServersOverride = cloneContextOverride(ctx.MCPServersOverride, cloneMCPServer)
 	out.Sandbox = cloneSandboxRef(ctx.Sandbox)
@@ -293,18 +288,6 @@ func cloneCredentialBinding(b CredentialBinding) CredentialBinding {
 	return out
 }
 
-func cloneLegacyCredentials(s []LegacyCredential) []LegacyCredential {
-	if s == nil {
-		return nil
-	}
-	out := make([]LegacyCredential, len(s))
-	for i, c := range s {
-		c.Binding = cloneCredentialBinding(c.Binding)
-		out[i] = c
-	}
-	return out
-}
-
 func cloneGateways(m map[string]GatewayConfig) map[string]GatewayConfig {
 	if m == nil {
 		return nil
@@ -428,25 +411,6 @@ func cloneStringSliceMap(m map[string][]string) map[string][]string {
 	out := make(map[string][]string, len(m))
 	for k, v := range m {
 		out[k] = slices.Clone(v)
-	}
-	return out
-}
-
-func cloneLegacyRenames(m map[string]map[string]map[string]string) map[string]map[string]map[string]string {
-	if m == nil {
-		return nil
-	}
-	out := make(map[string]map[string]map[string]string, len(m))
-	for k1, m2 := range m {
-		if m2 == nil {
-			out[k1] = nil
-			continue
-		}
-		c2 := make(map[string]map[string]string, len(m2))
-		for k2, m3 := range m2 {
-			c2[k2] = maps.Clone(m3)
-		}
-		out[k1] = c2
 	}
 	return out
 }

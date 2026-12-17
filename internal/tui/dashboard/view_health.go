@@ -1336,8 +1336,6 @@ func defaultLoadDoctorWithTrust(_ context.Context, cwd, configDir, _ string, tru
 	cfg.GateProjectOverride(trustStore)
 	dir := &doctor.Directory{CWD: cwd, Capabilities: []doctor.DirCapability{}, Guards: []string{}, ProjectConfig: []doctor.ProjectFile{}}
 	r := doctor.NewReport("", dir, doctor.ConfigChecks(cfg, exec.LookPath))
-	r.LegacyLayout = cfg.LegacyMonolithic
-	r.GatewayMigration = cfg.NeedsGatewayMigration
 	r.InsideSandbox = insideSandbox
 	return r, nil
 }

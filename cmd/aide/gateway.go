@@ -162,10 +162,7 @@ Examples:
 			if err != nil {
 				return err
 			}
-			cfg, err := env.MigratedConfig()
-			if err != nil {
-				return err
-			}
+			cfg := env.Config()
 			profileName, ctx, err := resolveGatewayProfile(cfg, env.CWD(), *profile)
 			if err != nil {
 				return err
@@ -370,7 +367,7 @@ Examples:
 			}
 
 			cfg.Contexts[profileName] = ctx
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return errors.Join(fmt.Errorf("writing config: %w", err), restoreErr(restoreSecret()))
 			}
 			if force && hadOld && old.RequiresToken() && !gw.RequiresToken() && secretUser(cfg, old.Store, old.Key) == "" {
@@ -465,7 +462,7 @@ func setGatewayDefaults(ctx config.Context, name string, want func(name, h strin
 		switch {
 		case want(name, h):
 			choice[h] = name
-		case isSlotHarness(h) && choice[h] == "" && ctx.DerivedChoice[h] == "":
+		case isSlotHarness(h) && choice[h] == "":
 			choice[h] = "none"
 		}
 	}
@@ -661,11 +658,7 @@ and prompts, with nothing preselected.`,
 					filepath.Join(config.Dir(), "profiles", profileName+".yaml"),
 				)
 			}
-			cfg, err = env.MigratedConfig()
-			if err != nil {
-				restoreFileSnapshots(snaps)
-				return err
-			}
+			cfg = env.Config()
 			ctx = cfg.Contexts[profileName]
 			ctx.GatewayChoice = maps.Clone(ctx.GatewayChoice)
 			if name == "" {
@@ -677,7 +670,7 @@ and prompts, with nothing preselected.`,
 				ctx.GatewayChoice[harnessName] = name
 			}
 			cfg.Contexts[profileName] = ctx
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 			if err := applyGatewayRestart(snaps); err != nil {
@@ -718,7 +711,7 @@ func resolvePostUnsetGateway(targetProfile, targetCWD, harnessName, home string)
 		return "none"
 	}
 	saved, _ := launcher.SavedPreference(prefs.DefaultPath(home), targetProfile, aidectx.GitRemotes(targetCWD))
-	c, _, err := launcher.ResolveChoice(cfg, targetProfile, ctx.Residual(), harnessName, launcher.SelectionInputs{Saved: saved}, nil)
+	c, _, err := launcher.ResolveChoice(cfg, targetProfile, ctx, harnessName, launcher.SelectionInputs{Saved: saved}, nil)
 	if err != nil || c.Value == "" {
 		return "none"
 	}
@@ -801,10 +794,7 @@ value as the default.`,
 			if err != nil {
 				return err
 			}
-			cfg, err := env.MigratedConfig()
-			if err != nil {
-				return err
-			}
+			cfg := env.Config()
 			profileName, oldName, ctx, err := resolveEditableGatewayTarget(cmd, reader, cfg, env.CWD(), *profile, args, tokenStdin)
 			if err != nil {
 				return err
@@ -1018,10 +1008,7 @@ func gatewayRemoveCmd(profile *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cfg, err := env.MigratedConfig()
-			if err != nil {
-				return err
-			}
+			cfg := env.Config()
 			profileName, ctx, err := resolveGatewayProfile(cfg, env.CWD(), *profile)
 			if err != nil {
 				return err
@@ -1047,7 +1034,7 @@ func gatewayRemoveCmd(profile *string) *cobra.Command {
 			}
 			maps.DeleteFunc(updated.GatewayChoice, func(_, v string) bool { return v == name })
 			cfg.Contexts[profileName] = updated
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 			fmt.Fprintf(out, "✓ Removed gateway %q from profile %q in %s\n", name, profileName, fsutil.Tilde(config.FilePath(), home))
@@ -1484,7 +1471,7 @@ func applyGatewayEdit(syncCtx context.Context, cmd *cobra.Command, out, errOut i
 	}
 
 	cfg.Contexts[profileName] = updatedCtx
-	if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+	if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 		return errors.Join(fmt.Errorf("writing config: %w", err), restoreErr(restoreSecret()))
 	}
 	if newName != oldName {
@@ -1597,18 +1584,20 @@ func updateRepoPrefsGatewayName(home, profileName, oldName, newName string) erro
 		}
 		changed := false
 		for remote, p := range remotes {
-			if p.LegacyCredentials == nil {
-				continue
-			}
-			creds := slices.Clone(*p.LegacyCredentials)
-			for i, c := range creds {
-				if c == oldName {
-					creds[i] = newName
+			cloned := false
+			for h, gw := range p.Gateway {
+				if gw == oldName {
+					if !cloned {
+						p.Gateway = maps.Clone(p.Gateway)
+						cloned = true
+					}
+					p.Gateway[h] = newName
 					changed = true
 				}
 			}
-			p.LegacyCredentials = &creds
-			remotes[remote] = p
+			if cloned {
+				remotes[remote] = p
+			}
 		}
 		if !changed {
 			return prefs.ErrUnchanged
@@ -1621,9 +1610,7 @@ func updateRepoPrefsGatewayName(home, profileName, oldName, newName string) erro
 type repoChoice struct{ remote, harness string }
 
 // updateRepoPrefsGatewayRemove drops every repository preference of
-// profileName that names gateway name, in the version 1 credential
-// selection and in the per-harness choices, and reports the choices it
-// cleared.
+// profileName that names gateway name and reports the choices it cleared.
 func updateRepoPrefsGatewayRemove(home, profileName, name string) ([]repoChoice, error) {
 	if home == "" {
 		return nil, nil
@@ -1634,14 +1621,6 @@ func updateRepoPrefsGatewayRemove(home, profileName, name string) ([]repoChoice,
 		changed := false
 		for _, remote := range slices.Sorted(maps.Keys(f.Profiles[profileName])) {
 			p := f.Profiles[profileName][remote]
-			if p.LegacyCredentials != nil && slices.Contains(*p.LegacyCredentials, name) {
-				creds := slices.DeleteFunc(slices.Clone(*p.LegacyCredentials), func(c string) bool { return c == name })
-				p.LegacyCredentials = &creds
-				if len(creds) == 0 {
-					p.LegacyCredentials = nil
-				}
-				changed = true
-			}
 			if hs := slices.DeleteFunc(slices.Sorted(maps.Keys(p.Gateway)), func(h string) bool { return p.Gateway[h] != name }); len(hs) > 0 {
 				p.Gateway = maps.Clone(p.Gateway)
 				for _, h := range hs {

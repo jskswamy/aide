@@ -18,7 +18,6 @@ func TestCache_WriteReadPermissionsFingerprintAndFailurePreservation(t *testing.
 	cacheDir := CacheDir(stateDir)
 
 	cfg := &config.Config{
-		ProfileSchema: true,
 		Contexts: map[string]config.Context{
 			"default": {Agent: "claude"},
 			"work":    {Agent: "claude", Profile: "work"},
@@ -146,7 +145,7 @@ func TestCache_RejectsSymlinksAndPrunesOrphans(t *testing.T) {
 	_ = os.Chtimes(staleFsutil, oldTime, oldTime)
 	_ = os.Chtimes(stalePi, oldTime, oldTime)
 
-	// LegacyMonolithic-like config with NO "default" key in Contexts.
+	// Config with no "default" key in Contexts.
 	cfg := &config.Config{Contexts: map[string]config.Context{"kept": {Agent: "claude"}}}
 	PruneOrphans(cacheDir, cfg, "active-prof", time.Now())
 

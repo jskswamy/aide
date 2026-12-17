@@ -57,16 +57,30 @@ func detectAmbientProviderKeys(
 		if !envscrub.IsProviderSecretName(k) || isExcludedAmbientKey(k, excluded) {
 			continue
 		}
-		if requireHarnessMatch && activeHarness != "" {
-			bindingName := config.LegacyBindingName(k)
-			if config.IsBuiltinCredential(bindingName) && !(config.CredentialBinding{}).DefaultAllowsHarness(bindingName, activeHarness) {
-				continue
-			}
+		if requireHarnessMatch && activeHarness != "" && !ambientKeyMatchesHarness(k, activeHarness) {
+			continue
 		}
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
 	return slices.Compact(keys)
+}
+
+func ambientKeyMatchesHarness(envKey, activeHarness string) bool {
+	bindingName := config.LegacyBindingName(envKey)
+	if config.IsBuiltinCredential(bindingName) {
+		return (config.CredentialBinding{}).DefaultAllowsHarness(bindingName, activeHarness)
+	}
+	hasPreset := false
+	for _, p := range config.AllGatewayPresets() {
+		if slices.Contains(p.ShellVars, envKey) {
+			hasPreset = true
+			if slices.Contains(p.Harnesses, activeHarness) {
+				return true
+			}
+		}
+	}
+	return !hasPreset
 }
 
 func isExcludedAmbientKey(k string, excluded map[string]bool) bool {

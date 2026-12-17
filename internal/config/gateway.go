@@ -34,24 +34,27 @@ type GatewayConfig struct {
 	Harnesses  []string `yaml:"agents,omitempty" json:"agents,omitempty"`
 }
 
-// UnmarshalYAML decodes a gateway. Both agents: and the legacy harnesses:
-// key populate Harnesses.
+// UnmarshalYAML decodes a gateway, rejecting retired v1-v3 keys
+// (base_url:, harnesses:) fail-closed.
 func (gw *GatewayConfig) UnmarshalYAML(node *yaml.Node) error {
-	type raw GatewayConfig
-	type plain struct {
-		raw             `yaml:",inline"`
-		LegacyHarnesses []string `yaml:"harnesses,omitempty"`
+	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
+		node = node.Content[0]
 	}
-	var p plain
-	if err := node.Decode(&p); err != nil {
-		return err
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			switch node.Content[i].Value {
+			case "base_url":
+				return fmt.Errorf("base_url: retired in v4.0.0; use url: (line %d)", node.Content[i].Line)
+			case "harnesses":
+				return fmt.Errorf("harnesses: retired in v4.0.0; use agents: (line %d)", node.Content[i].Line)
+			}
+		}
 	}
-	*gw = GatewayConfig(p.raw)
-	if len(gw.Harnesses) == 0 && len(p.LegacyHarnesses) > 0 {
-		gw.Harnesses = p.LegacyHarnesses
-	}
-	return nil
+	type plain GatewayConfig
+	return node.Decode((*plain)(gw))
 }
+
+const apiAnthropicMessages = string(GatewayAPIAnthropicMessages)
 
 // MarshalYAML always writes url: and api: (setting api: anthropic-messages
 // when url: is set without an explicit api:), keeping URL empty on disk
@@ -248,10 +251,10 @@ func NormalizeGatewayBaseURL(raw string) string {
 }
 
 // ValidateGateways checks ctx's gateways: names and stores are safe path
-// segments, base_url is https (http only on loopback) without
+// segments, url is https (http only on loopback) without
 // credentials, query or fragment, refresh_ttl is a positive duration,
 // key yields a variable a credential may set and that is not blocked,
-// and harnesses lists supported harnesses once each. at prefixes errors
+// and agents lists supported agents once each. at prefixes errors
 // (e.g. "profiles.work").
 func ValidateGateways(at string, ctx Context, neverAllowEnv []string) error {
 	for _, name := range slices.Sorted(maps.Keys(ctx.Gateways)) {
@@ -344,7 +347,7 @@ func validateSwitch(gw GatewayConfig, preset string, sw *GatewaySwitchSpec) erro
 // harnessAllowsAPI reports whether harness h can be served by a custom
 // gateway whose default wire protocol is api. Claude speaks only
 // anthropic-messages; Codex speaks openai-responses (and a custom
-// anthropic-messages gateway serves Codex at <base_url>/v1 with
+// anthropic-messages gateway serves Codex at <url>/v1 with
 // wire_api = "responses"); the multi harnesses take any.
 func harnessAllowsAPI(h string, api GatewayAPI) bool {
 	switch h {

@@ -158,7 +158,7 @@ func TestPreviewSessionEnv_GatewayStatesAndSwitchCap(t *testing.T) {
 agents:
   my-claude:
     binary: claude
-contexts:
+profiles:
   chosen:
     agent: my-claude
     gateways:
@@ -192,7 +192,7 @@ contexts:
       claude: bedrock
   reachnone:
     agent: gemini
-default_context: chosen
+default_profile: chosen
 `)
 	cfg, err := config.Load(configDir, cwd)
 	if err != nil {

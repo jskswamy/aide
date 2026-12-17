@@ -24,11 +24,11 @@ func credentialProfile() config.Context {
 	return config.Context{
 		Agent: "claude",
 		Credentials: map[string]config.CredentialBinding{
-			"anthropic":  {Backend: "age", Store: "/stores/work", Key: "anthropic_api_key"},
-			"openrouter": {Backend: "age", Store: "/stores/router", Key: "openrouter_api_key"},
-			"corp":       {Backend: "age", Store: "/stores/work", Key: "corp", Env: []string{"CORP_KEY"}, Harnesses: []string{"pi"}},
+			"gemini": {Backend: "age", Store: "/stores/work", Key: "gemini_api_key"},
+			"github": {Backend: "age", Store: "/stores/router", Key: "github_token", Env: []string{"GITHUB_TOKEN"}, Harnesses: []string{"claude"}},
+			"corp":   {Backend: "age", Store: "/stores/work", Key: "corp", Env: []string{"CORP_KEY"}, Harnesses: []string{"pi"}},
 		},
-		DefaultCredentials: []string{"anthropic"},
+		DefaultCredentials: []string{"gemini"},
 	}
 }
 
@@ -49,13 +49,13 @@ func (f *fakeStores) load(path string) (map[string]string, error) {
 
 func newFakeStores() *fakeStores {
 	return &fakeStores{data: map[string]map[string]string{
-		"/stores/work":   {"anthropic_api_key": "sk-ant-work", "corp": "corp-secret"},
-		"/stores/router": {"openrouter_api_key": "sk-or-router"},
+		"/stores/work":   {"gemini_api_key": "sk-gem-work", "anthropic_api_key": "sk-ant-work", "corp": "corp-secret"},
+		"/stores/router": {"github_token": "ghp-router", "openrouter_api_key": "sk-or-router"},
 	}}
 }
 
 func TestResolveCredentials_InjectsOnlySelectedBindings(t *testing.T) {
-	plan, err := PlanCredentials("work", credentialProfile(), "claude", []string{"anthropic"}, "")
+	plan, err := PlanCredentials("work", credentialProfile(), "claude", []string{"gemini"}, "")
 	if err != nil {
 		t.Fatalf("PlanCredentials() error = %v", err)
 	}
@@ -67,8 +67,8 @@ func TestResolveCredentials_InjectsOnlySelectedBindings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveCredentialEnv() error = %v", err)
 	}
-	want := map[string]string{"ANTHROPIC_API_KEY": "sk-ant-work"}
-	if len(env) != 1 || env["ANTHROPIC_API_KEY"] != want["ANTHROPIC_API_KEY"] {
+	want := map[string]string{"GEMINI_API_KEY": "sk-gem-work"}
+	if len(env) != 1 || env["GEMINI_API_KEY"] != want["GEMINI_API_KEY"] {
 		t.Errorf("env = %v, want %v", env, want)
 	}
 	if !slices.Equal(stores.opened, []string{"/stores/work"}) {
@@ -79,7 +79,7 @@ func TestResolveCredentials_InjectsOnlySelectedBindings(t *testing.T) {
 func TestResolveCredentials_DecryptsEachStoreOnce(t *testing.T) {
 	ctx := credentialProfile()
 	ctx.Agent = "pi"
-	plan, err := PlanCredentials("work", ctx, "pi", []string{"anthropic", "corp", "anthropic"}, AuthAPI)
+	plan, err := PlanCredentials("work", ctx, "pi", []string{"gemini", "corp", "gemini"}, AuthAPI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestResolveCredentials_DecryptsEachStoreOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env["CORP_KEY"] != "corp-secret" || env["ANTHROPIC_API_KEY"] != "sk-ant-work" {
+	if env["CORP_KEY"] != "corp-secret" || env["GEMINI_API_KEY"] != "sk-gem-work" {
 		t.Errorf("env = %v", env)
 	}
 	if len(stores.opened) != 1 {
@@ -98,8 +98,8 @@ func TestResolveCredentials_DecryptsEachStoreOnce(t *testing.T) {
 
 func TestResolveCredentials_MissingKeyFails(t *testing.T) {
 	ctx := credentialProfile()
-	ctx.Credentials["anthropic"] = config.CredentialBinding{Backend: "age", Store: "/stores/work", Key: "nope"}
-	plan, err := PlanCredentials("work", ctx, "claude", []string{"anthropic"}, AuthAPI)
+	ctx.Credentials["gemini"] = config.CredentialBinding{Backend: "age", Store: "/stores/work", Key: "nope"}
+	plan, err := PlanCredentials("work", ctx, "claude", []string{"gemini"}, AuthAPI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,20 +110,20 @@ func TestResolveCredentials_MissingKeyFails(t *testing.T) {
 	if env != nil {
 		t.Errorf("env = %v, want nil on failure", env)
 	}
-	for _, w := range []string{"anthropic", "nope", "/stores/work"} {
+	for _, w := range []string{"gemini", "nope", "/stores/work"} {
 		if !strings.Contains(err.Error(), w) {
 			t.Errorf("error %q lacks %q", err, w)
 		}
 	}
-	if strings.Contains(err.Error(), "sk-ant-work") || strings.Contains(err.Error(), "corp-secret") {
+	if strings.Contains(err.Error(), "sk-gem-work") || strings.Contains(err.Error(), "corp-secret") {
 		t.Errorf("error leaks a value: %s", err)
 	}
 }
 
 func TestResolveCredentials_MissingStoreFails(t *testing.T) {
 	ctx := credentialProfile()
-	ctx.Credentials["anthropic"] = config.CredentialBinding{Backend: "age", Store: "/stores/gone", Key: "k"}
-	plan, err := PlanCredentials("work", ctx, "claude", []string{"anthropic"}, AuthAPI)
+	ctx.Credentials["gemini"] = config.CredentialBinding{Backend: "age", Store: "/stores/gone", Key: "k"}
+	plan, err := PlanCredentials("work", ctx, "claude", []string{"gemini"}, AuthAPI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,22 +134,22 @@ func TestResolveCredentials_MissingStoreFails(t *testing.T) {
 
 func TestPlanCredentials_NoCrossProfileBorrowing(t *testing.T) {
 	personal := config.Context{Agent: "claude"} // no credentials of its own
-	_, err := PlanCredentials("personal", personal, "claude", []string{"anthropic"}, AuthAPI)
+	_, err := PlanCredentials("personal", personal, "claude", []string{"gemini"}, AuthAPI)
 	if !errors.Is(err, ErrCredentialNotFound) {
 		t.Fatalf("error = %v, want ErrCredentialNotFound", err)
 	}
-	if !strings.Contains(err.Error(), `"personal"`) || !strings.Contains(err.Error(), "anthropic") {
+	if !strings.Contains(err.Error(), `"personal"`) || !strings.Contains(err.Error(), "gemini") {
 		t.Errorf("error %q should name the profile and credential", err)
 	}
 }
 
 func TestPlanCredentials_NativeLoginInjectsNothing(t *testing.T) {
-	plan, err := PlanCredentials("work", credentialProfile(), "claude", []string{"anthropic"}, AuthLogin)
+	plan, err := PlanCredentials("work", credentialProfile(), "claude", []string{"gemini"}, AuthLogin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Bindings) != 0 || !slices.Equal(plan.Ignored, []string{"anthropic"}) {
-		t.Errorf("plan = %+v, want no bindings and anthropic ignored", plan)
+	if len(plan.Bindings) != 0 || !slices.Equal(plan.Ignored, []string{"gemini"}) {
+		t.Errorf("plan = %+v, want no bindings and gemini ignored", plan)
 	}
 	stores := newFakeStores()
 	env, _, err := resolveCredentialEnv(plan, stores.load)
@@ -170,8 +170,8 @@ func TestPlanCredentials_IncompatibleHarnessFails(t *testing.T) {
 
 func TestPlanCredentials_EnvConflictFails(t *testing.T) {
 	ctx := credentialProfile()
-	ctx.Credentials["other"] = config.CredentialBinding{Backend: "age", Store: "/stores/work", Key: "k", Env: []string{"ANTHROPIC_API_KEY"}, Harnesses: []string{"claude"}}
-	if _, err := PlanCredentials("work", ctx, "claude", []string{"anthropic", "other"}, AuthAPI); err == nil {
+	ctx.Credentials["other"] = config.CredentialBinding{Backend: "age", Store: "/stores/work", Key: "k", Env: []string{"GEMINI_API_KEY"}, Harnesses: []string{"claude"}}
+	if _, err := PlanCredentials("work", ctx, "claude", []string{"gemini", "other"}, AuthAPI); err == nil {
 		t.Fatal("two bindings setting one env var should fail")
 	}
 }
@@ -246,16 +246,16 @@ func launchCredentialsIn(t *testing.T, home, configYAML, agentOverride string, a
 
 func TestLauncher_InjectsDefaultCredentialsOnly(t *testing.T) {
 	store, values := fixtureStore(t)
-	t.Setenv("OPENAI_API_KEY", "sk-openai-shell")
+	t.Setenv("PROD_DB_TOKEN", "sk-prod-shell")
 
 	env, stderr, err := launchCredentials(t, fmt.Sprintf(`
 profiles:
   work:
-    agent: claude
+    agent: gemini
     credentials:
-      anthropic: {backend: age, store: %[1]s, key: anthropic_api_key}
-      openai: {backend: age, store: %[1]s, key: openai_api_key}
-    default_credentials: [anthropic]
+      gemini: {backend: age, store: %[1]s, key: anthropic_api_key}
+      prod_db: {backend: age, store: %[1]s, key: openai_api_key, env: [PROD_DB_TOKEN], agents: [gemini]}
+    default_credentials: [gemini]
 default_profile: work
 preferences:
   show_info: true
@@ -263,18 +263,18 @@ preferences:
 	if err != nil {
 		t.Fatalf("Launch() error = %v", err)
 	}
-	if got, _ := envValue(env, "ANTHROPIC_API_KEY"); got != values["anthropic_api_key"] {
-		t.Errorf("ANTHROPIC_API_KEY not injected from the selected binding")
+	if got, _ := envValue(env, "GEMINI_API_KEY"); got != values["anthropic_api_key"] {
+		t.Errorf("GEMINI_API_KEY not injected from the selected binding")
 	}
-	if v, ok := envValue(env, "OPENAI_API_KEY"); ok {
-		t.Errorf("unselected OPENAI_API_KEY reached the agent (%d bytes)", len(v))
+	if v, ok := envValue(env, "PROD_DB_TOKEN"); ok {
+		t.Errorf("unselected PROD_DB_TOKEN reached the agent (%d bytes)", len(v))
 	}
 	for k, v := range values {
 		if strings.Contains(stderr, v) {
 			t.Errorf("stderr (banner) contains the value of %s", k)
 		}
 	}
-	if !strings.Contains(stderr, "anthropic") || !strings.Contains(stderr, "ANTHROPIC_API_KEY") {
+	if !strings.Contains(stderr, "gemini") || !strings.Contains(stderr, "GEMINI_API_KEY") {
 		t.Errorf("banner should name the binding and its env var:\n%s", stderr)
 	}
 }
@@ -284,10 +284,10 @@ func TestLauncher_MissingCredentialKeyStopsBeforeExec(t *testing.T) {
 	_, stderr, err := launchCredentials(t, fmt.Sprintf(`
 profiles:
   work:
-    agent: claude
+    agent: gemini
     credentials:
-      anthropic: {backend: age, store: %s, key: no_such_key}
-    default_credentials: [anthropic]
+      gemini: {backend: age, store: %s, key: no_such_key}
+    default_credentials: [gemini]
 default_profile: work
 `, store), "", false)
 	if !errors.Is(err, ErrCredentialKeyMissing) {
@@ -302,44 +302,44 @@ default_profile: work
 
 func TestLauncher_NativeLoginInjectsNoCredentials(t *testing.T) {
 	store, _ := fixtureStore(t)
-	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-shell")
+	t.Setenv("GEMINI_API_KEY", "sk-gem-shell")
 	env, _, err := launchCredentials(t, fmt.Sprintf(`
 profiles:
   work:
     agent: claude
     credentials:
-      anthropic: {backend: age, store: %s, key: anthropic_api_key}
-    default_credentials: [anthropic]
+      gemini: {backend: age, store: %s, key: anthropic_api_key}
+    default_credentials: [gemini]
 default_profile: work
 `, store), AuthLogin, false)
 	if err != nil {
 		t.Fatalf("Launch() error = %v", err)
 	}
-	if _, ok := envValue(env, "ANTHROPIC_API_KEY"); ok {
-		t.Error("login launch injected ANTHROPIC_API_KEY")
+	if _, ok := envValue(env, "GEMINI_API_KEY"); ok {
+		t.Error("login launch injected GEMINI_API_KEY")
 	}
 }
 
-// A provider key in env: the conversion moves into credentials: is
-// injected by default, as before, and never passed through env:.
-func TestLauncher_ProviderKeyInEnvKeepsInjecting(t *testing.T) {
+// A provider key in env: fails closed at config load rather than
+// auto-converting or passing through env:.
+func TestLauncher_ProviderKeyInEnvFailsClosed(t *testing.T) {
 	store, values := fixtureStore(t)
-	env, stderr, err := launchCredentials(t, fmt.Sprintf(`
-contexts:
+	_, stderr, err := launchCredentials(t, fmt.Sprintf(`
+profiles:
   work:
     agent: claude
     secret: %s
     env:
       ANTHROPIC_API_KEY: "{{ .secrets.anthropic_api_key }}"
-default_context: work
+default_profile: work
 `, store), "", true)
-	if err != nil {
-		t.Fatalf("Launch() error = %v", err)
+	if !errors.Is(err, config.ErrInvalidCredentials) {
+		t.Fatalf("Launch() error = %v, want ErrInvalidCredentials", err)
 	}
-	if got, _ := envValue(env, "ANTHROPIC_API_KEY"); got != values["anthropic_api_key"] {
-		t.Error("the env: key was not injected as before")
+	if !strings.Contains(err.Error(), "gateways") && !strings.Contains(err.Error(), "credentials:") {
+		t.Errorf("error lacks guidance: %v", err)
 	}
-	if strings.Contains(stderr, values["anthropic_api_key"]) {
+	if strings.Contains(err.Error()+stderr, values["anthropic_api_key"]) {
 		t.Error("a secret value was printed")
 	}
 }
@@ -353,8 +353,8 @@ profiles:
   work:
     agent: claude
     credentials:
-      github: {backend: age, store: %[1]s, key: anthropic_api_key, env: [GITHUB_TOKEN], harnesses: [claude]}
-      prod_db: {backend: age, store: %[1]s, key: openai_api_key, env: [PROD_DB_TOKEN], harnesses: [claude]}
+      github: {backend: age, store: %[1]s, key: anthropic_api_key, env: [GITHUB_TOKEN], agents: [claude]}
+      prod_db: {backend: age, store: %[1]s, key: openai_api_key, env: [PROD_DB_TOKEN], agents: [claude]}
     default_credentials: [github]
 default_profile: work
 `, store), "", true)
@@ -371,12 +371,12 @@ default_profile: work
 
 func TestLauncher_LegacyLiteralCredentialStops(t *testing.T) {
 	_, stderr, err := launchCredentials(t, `
-contexts:
+profiles:
   work:
     agent: claude
     env:
       OPENAI_API_KEY: sk-literal-in-config
-default_context: work
+default_profile: work
 `, "", false)
 	if !errors.Is(err, config.ErrInvalidCredentials) {
 		t.Fatalf("Launch() error = %v, want ErrInvalidCredentials", err)
@@ -400,10 +400,10 @@ func TestLauncher_ProjectConfigCannotSetProviderNames(t *testing.T) {
 			configDir := t.TempDir()
 			cwd := t.TempDir()
 			writeMinimalConfig(t, configDir, `
-contexts:
+profiles:
   work:
     agent: claude
-default_context: work
+default_profile: work
 `)
 			if err := os.WriteFile(filepath.Join(cwd, ".aide.yaml"), []byte("env:\n  "+env+"\n"), 0o600); err != nil {
 				t.Fatal(err)
@@ -461,7 +461,7 @@ profiles:
   work:
     agent: claude
     credentials:
-      corp: {backend: age, store: work, key: corp, env: [CORP_LLM_TOKEN], harnesses: [pi]}
+      corp: {backend: age, store: work, key: corp, env: [CORP_LLM_TOKEN], agents: [pi]}
 default_profile: work
 `, "", false)
 	if err != nil {
@@ -481,14 +481,14 @@ profiles:
   work:
     agent: claude
     credentials:
-      openrouter: {backend: age, store: %[1]s, key: anthropic_api_key, harnesses: [pi]}
-      anthropic: {backend: age, store: %[1]s, key: anthropic_api_key, harnesses: [claude]}
-    default_credentials: [openrouter, anthropic]
+      corp_pi: {backend: age, store: %[1]s, key: anthropic_api_key, env: [CORP_PI_TOKEN], agents: [pi]}
+      corp_claude: {backend: age, store: %[1]s, key: anthropic_api_key, env: [CORP_CLAUDE_TOKEN], agents: [claude]}
+    default_credentials: [corp_pi, corp_claude]
 default_profile: work
 `, store)
 	for _, tt := range []struct{ agent, want, notWant string }{
-		{"claude", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"},
-		{"pi", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"},
+		{"claude", "CORP_CLAUDE_TOKEN", "CORP_PI_TOKEN"},
+		{"pi", "CORP_PI_TOKEN", "CORP_CLAUDE_TOKEN"},
 	} {
 		t.Run(tt.agent, func(t *testing.T) {
 			env, _, err := launchCredentialsAs(t, cfg, tt.agent, "", false)
@@ -534,14 +534,14 @@ profiles:
   work:
     agent: my-claude
     credentials:
-      anthropic: {backend: age, store: %s, key: anthropic_api_key, harnesses: [claude]}
-    default_credentials: [anthropic]
+      corp: {backend: age, store: %s, key: anthropic_api_key, env: [CORP_TOKEN], agents: [claude]}
+    default_credentials: [corp]
 default_profile: work
 `, store), "", false)
 	if err != nil {
 		t.Fatalf("Launch() error = %v", err)
 	}
-	if got, _ := envValue(env, "ANTHROPIC_API_KEY"); got != values["anthropic_api_key"] {
+	if got, _ := envValue(env, "CORP_TOKEN"); got != values["anthropic_api_key"] {
 		t.Error("binding for harness claude was not injected into the my-claude alias")
 	}
 }
@@ -592,7 +592,7 @@ func routeProfile() config.Context {
 		Agent: "claude",
 		Env:   map[string]string{"AWS_REGION": "us-east-1"},
 		Credentials: map[string]config.CredentialBinding{
-			"anthropic": {Backend: "age", Store: "/stores/work", Key: "anthropic_api_key", For: map[string]config.CredentialRoute{"claude": {}}},
+			"anthropic": {Backend: "age", Store: "/stores/work", Key: "anthropic_api_key", For: map[string]config.CredentialRoute{"claude": {Env: []string{"ANTHROPIC_API_KEY"}}}},
 			"openrouter": {Backend: "age", Store: "/stores/router", Key: "openrouter_api_key", For: map[string]config.CredentialRoute{
 				"claude": {Env: []string{"ANTHROPIC_AUTH_TOKEN"}, Set: map[string]string{"ANTHROPIC_BASE_URL": "https://openrouter.ai/api", "ANTHROPIC_API_KEY": ""}},
 				"pi":     {Env: []string{"OPENROUTER_API_KEY"}},
@@ -686,9 +686,10 @@ default_profile: work
 }
 
 // A custom route that points Claude at another base URL without
-// blanking ANTHROPIC_API_KEY, selected next to the anthropic key.
+// blanking ANTHROPIC_API_KEY, selected next to an ANTHROPIC_API_KEY binding.
 func baseURLRouteProfile() config.Context {
 	ctx := credentialProfile()
+	ctx.Credentials["anthropic"] = config.CredentialBinding{Backend: "age", Store: "/stores/work", Key: "anthropic_api_key", Env: []string{"ANTHROPIC_API_KEY"}, Harnesses: []string{"claude"}}
 	ctx.Credentials["proxy"] = config.CredentialBinding{Backend: "age", Store: "/stores/work", Key: "corp", For: map[string]config.CredentialRoute{
 		"claude": {Env: []string{"ANTHROPIC_AUTH_TOKEN"}, Set: map[string]string{"ANTHROPIC_BASE_URL": "https://proxy.example.com"}},
 	}}
@@ -726,6 +727,7 @@ func TestSelection_DefaultsSendingAPIKeyToAnotherBaseURLFail(t *testing.T) {
 func TestPlanCredentials_OtherVendorEndpointAllowed(t *testing.T) {
 	// OPENAI_BASE_URL governs OpenAI keys, not ANTHROPIC_API_KEY.
 	ctx := credentialProfile()
+	ctx.Credentials["anthropic"] = config.CredentialBinding{Backend: "age", Store: "/stores/work", Key: "anthropic_api_key", Env: []string{"ANTHROPIC_API_KEY"}, Harnesses: []string{"claude"}}
 	ctx.Credentials["oai"] = config.CredentialBinding{Backend: "age", Store: "/stores/work", Key: "corp", For: map[string]config.CredentialRoute{
 		"claude": {Env: []string{"OPENAI_API_KEY"}, Set: map[string]string{"OPENAI_BASE_URL": "https://oai.example.com/v1"}},
 	}}
@@ -741,7 +743,7 @@ profiles:
     gateways:
       local:
         url: %s
-        harnesses: [claude]
+        agents: [claude]
     gateway_choice:
       claude: local
 default_profile: work

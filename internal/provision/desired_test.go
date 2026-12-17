@@ -16,7 +16,7 @@ plugins:
   jskswamy/claude-plugins: [craft, devenv]
 mcp_servers:
   rfctl: { command: rfctl }
-contexts:
+profiles:
   default:
     agent: claude
 `
@@ -50,7 +50,7 @@ func TestResolveDesiredIgnoresProjectOverride(t *testing.T) {
 	y := `
 plugins:
   steveyegge/beads: [beads]
-contexts:
+profiles:
   prod:
     agent: claude
 `
@@ -82,7 +82,7 @@ func TestResolveDesiredWithExclude(t *testing.T) {
 plugins:
   steveyegge/beads: [beads]
   jskswamy/claude-plugins: [craft, devenv, jot]
-contexts:
+profiles:
   prod:
     agent: claude
     plugins:
@@ -113,7 +113,7 @@ hooks:
       command: rtk hook {agent}
   session_start:
     - command: bd prime
-contexts:
+profiles:
   work:
     agent: claude
 `
@@ -150,7 +150,7 @@ hooks:
       command: rtk hook {agent}
   session_start:
     - command: bd prime
-contexts:
+profiles:
   personal:
     agent: gemini
     hooks:
@@ -203,7 +203,7 @@ hooks:
       matcher: shell
     - command: audit-log
       name: audit
-contexts:
+profiles:
   personal:
     agent: claude
     hooks:
@@ -239,7 +239,7 @@ hooks:
     - command: unnamed-hook
     - command: named-hook
       name: named
-contexts:
+profiles:
   personal:
     agent: claude
     hooks:
@@ -274,7 +274,7 @@ hooks:
   pre_tool:
     - command: only-hook
       name: only
-contexts:
+profiles:
   personal:
     agent: claude
     hooks:
@@ -321,7 +321,7 @@ func TestResolveDesiredAgentDir(t *testing.T) {
 hooks:
   pre_tool:
     - command: "{agent_dir}/hooks/cbm-gate"
-contexts:
+profiles:
   work:
     agent: claude
 `
@@ -351,7 +351,7 @@ hooks:
   SubagentStart:
     - matcher: "*"
       command: /usr/local/bin/my-hook
-contexts:
+profiles:
   default:
     agent: claude
 `
@@ -376,7 +376,7 @@ func TestResolveDesiredExpandsTilde(t *testing.T) {
 hooks:
   pre_tool:
     - command: "~/.claude/hooks/cbm-gate"
-contexts:
+profiles:
   default:
     agent: claude
 `

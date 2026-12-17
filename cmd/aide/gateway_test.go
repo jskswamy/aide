@@ -73,21 +73,12 @@ func newGatewayEnv(t *testing.T) *gatewayEnv {
 func (e *gatewayEnv) writeConfig(t *testing.T, body string) {
 	t.Helper()
 	cfgDir := filepath.Join(e.xdg, "aide")
-	_ = os.RemoveAll(filepath.Join(cfgDir, "profiles"))
-	_ = os.Remove(filepath.Join(cfgDir, "sandbox.yaml"))
-	_ = os.Remove(filepath.Join(cfgDir, "provisioning.yaml"))
-	cfgPath := filepath.Join(cfgDir, "config.yaml")
-	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, body)
 	cfg, err := config.Load(cfgDir, e.home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.LegacyMonolithic = false
-	cfg.NeedsGatewayMigration = false // the helper seeds the split layout; gateways are written in the new form
-	cfg.ProfileSchema = true
-	if err := config.WriteConfigTo(cfg, cfgPath); err != nil {
+	if err := config.WriteConfigTo(cfg, filepath.Join(cfgDir, "config.yaml")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -195,9 +186,6 @@ func TestGatewayCmd_AddWithTokenStdin(t *testing.T) {
 	}
 	if _, ok := loaded.Contexts["work"].Gateways["corp-codex"]; ok {
 		t.Errorf("unexpected gateways.corp-codex: %+v", loaded.Contexts["work"].Gateways["corp-codex"])
-	}
-	if loaded.NeedsGatewayMigration {
-		t.Error("add must write the new gateway form")
 	}
 	if got := e.store(t, "work"); got["corp_token"] != gwCmdToken {
 		t.Errorf("secret store = %v", got)
@@ -805,15 +793,13 @@ func TestGatewayCmd_RemoveClearsChoicesWithNotice(t *testing.T) {
 	}
 }
 
-// A provider credential becomes a gateway, so gateway use takes it like
-// any other.
-func TestGatewayCmd_UseAcceptsMigratedCredential(t *testing.T) {
+// A preset gateway entry accepts `gateway use` for the harnesses its preset serves.
+func TestGatewayCmd_UsePresetGateway(t *testing.T) {
 	e := newGatewayEnv(t)
 	e.writeLegacyProfile(t, `agent: claude
 config_dir_name: work
-credentials:
-  openrouter: {backend: age, store: work, key: openrouter_api_key}
-default_credentials: [openrouter]
+gateways:
+  openrouter: {preset: openrouter, store: work, key: openrouter_api_key}
 `)
 	out, err := runGateway(t, "", "use", "openrouter", "--harness", "pi", "--profile", "work")
 	if err != nil || !strings.Contains(out, `Set the gateway for pi on profile "work" to "openrouter"`) {
@@ -916,7 +902,7 @@ func TestGatewayCmd_RemoveKeepsSecretUsedByEnvTemplate(t *testing.T) {
 	}
 }
 
-func TestGatewayCmd_UseAndListWithBuiltinCredential(t *testing.T) {
+func TestGatewayCmd_UseAndListWithPresetGateway(t *testing.T) {
 	e := newGatewayEnv(t)
 	if err := os.MkdirAll(filepath.Join(e.home, ".claude-work"), 0o700); err != nil {
 		t.Fatal(err)
@@ -926,18 +912,23 @@ func TestGatewayCmd_UseAndListWithBuiltinCredential(t *testing.T) {
 	}
 	e.writeLegacyProfile(t, `agent: claude
 config_dir_name: work
-credentials:
+gateways:
   anthropic:
-    backend: age
+    preset: anthropic
     store: work
     key: anthropic_api_key
-default_credentials: [anthropic]
+gateway_choice:
+  claude: anthropic
+  pi: anthropic
+  omp: anthropic
+  opencode: anthropic
+  codex: none
 `)
 	if _, err := runGateway(t, gwCmdToken, "add", "api", "--url", e.srv.URL, "--token-stdin", "--profile", "work"); err != nil {
 		t.Fatal(err)
 	}
 
-	// List shows the migrated anthropic credential as the default gateway, and api as a standby (codex keeps its own login).
+	// List shows the anthropic preset gateway as active, and api as standby (codex keeps its own login).
 	out, err := runGateway(t, "", "list", "--profile", "work")
 	if err != nil {
 		t.Fatalf("list: %v\n%s", err, out)
@@ -1026,12 +1017,14 @@ func TestGatewayCmd_AddInteractiveNameAndDefaultPrompt(t *testing.T) {
 	e := newGatewayEnv(t)
 	e.writeLegacyProfile(t, `agent: claude
 config_dir_name: work
-credentials:
+gateways:
   anthropic:
-    backend: age
+    preset: anthropic
     store: work
     key: anthropic_api_key
-default_credentials: [anthropic]
+gateway_choice:
+  claude: anthropic
+  pi: anthropic
 `)
 	orig := stdinIsTTY
 	stdinIsTTY = func() bool { return true }
@@ -1105,7 +1098,7 @@ func TestGatewayCmd_RenameMigratesSecretKeyCacheAndHarnesses(t *testing.T) {
 	prefPath := prefs.DefaultPath(e.home)
 	pf := &prefs.File{Version: prefs.Version}
 	pf.Set(prefs.Key{Profile: "work", Remote: "github.com/org/repo"}, prefs.Preference{
-		LegacyCredentials: prefs.Selection("api"),
+		Gateway: map[string]string{"claude": "api", "pi": "api"},
 	})
 	if err := prefs.Save(prefPath, pf); err != nil {
 		t.Fatal(err)
@@ -1172,7 +1165,7 @@ func TestGatewayCmd_RenameMigratesSecretKeyCacheAndHarnesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, ok := updatedPrefs.Get(prefs.Key{Profile: "work", Remote: "github.com/org/repo"}); !ok || p.LegacyCredentials == nil || (*p.LegacyCredentials)[0] != "acme" {
+	if p, ok := updatedPrefs.Get(prefs.Key{Profile: "work", Remote: "github.com/org/repo"}); !ok || p.Gateway["claude"] != "acme" || p.Gateway["pi"] != "acme" {
 		t.Errorf("repo preference after rename = %+v, ok=%v", p, ok)
 	}
 }
@@ -1723,7 +1716,7 @@ const remoteKeylessConfig = `profiles:
     gateways:
       corp:
         url: https://gw.example.com
-        harnesses: [claude]
+        agents: [claude]
 default_profile: work
 `
 

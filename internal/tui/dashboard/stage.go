@@ -24,8 +24,6 @@ import (
 	"github.com/jskswamy/aide/pkg/seatbelt"
 )
 
-const readOnlyMigrateHint = "Run 'aide config migrate --write' to edit"
-
 // SecretKey identifies a single secret entry within a SOPS-encrypted store.
 type SecretKey struct {
 	Store string
@@ -155,9 +153,6 @@ func readOnlyReasonFor(cfg *config.Config) string {
 	}
 	if err := config.ValidateForWrite(cfg, ""); errors.Is(err, config.ErrConfigNotLoaded) {
 		return err.Error()
-	}
-	if cfg.LegacyMonolithic || cfg.NeedsGatewayMigration {
-		return readOnlyMigrateHint
 	}
 	return ""
 }

@@ -250,8 +250,8 @@ when the file cannot be read. Nothing is deleted.`,
 				}
 				if all || clearCredentials {
 					if targetAgent == "" {
-						cleared = cleared || p.LegacyCredentials != nil || len(p.Gateway) > 0
-						p.LegacyCredentials, p.Gateway = nil, nil
+						cleared = cleared || len(p.Gateway) > 0
+						p.Gateway = nil
 					} else if _, ok := p.Gateway[targetAgent]; ok {
 						cleared = true
 						p.Gateway = maps.Clone(p.Gateway)
@@ -306,15 +306,13 @@ func runProjectReset(cmd *cobra.Command) error {
 	return nil
 }
 
-// projectShowResult is `aide project show --format json`. Credentials
-// is null when unset and [] for an explicit empty selection.
+// projectShowResult is `aide project show --format json`.
 type projectShowResult struct {
-	Profile     string            `json:"profile"`
-	Repository  string            `json:"repository"`
-	Harness     string            `json:"agent,omitempty"`
-	Gateway     map[string]string `json:"gateway,omitempty"`
-	Credentials *[]string         `json:"credentials"`
-	File        string            `json:"file"`
+	Profile    string            `json:"profile"`
+	Repository string            `json:"repository"`
+	Harness    string            `json:"agent,omitempty"`
+	Gateway    map[string]string `json:"gateway,omitempty"`
+	File       string            `json:"file"`
 }
 
 func projectShowCmd() *cobra.Command {
@@ -341,7 +339,7 @@ func projectShowCmd() *cobra.Command {
 					return err
 				}
 				p, _ := f.Get(t.key)
-				res.Harness, res.Gateway, res.Credentials = p.Harness, p.Gateway, p.LegacyCredentials
+				res.Harness, res.Gateway = p.Harness, p.Gateway
 			}
 			return output.Emit(cmd.OutOrStdout(), format, res, func(w io.Writer) error {
 				fmt.Fprintf(w, "Profile:      %s\n", res.Profile)
@@ -350,7 +348,7 @@ func projectShowCmd() *cobra.Command {
 					return nil
 				}
 				fmt.Fprintf(w, "Repository:   %s\n", res.Repository)
-				fmt.Fprintf(w, "Saved:        %s\n", describePreference(prefs.Preference{Harness: res.Harness, Gateway: res.Gateway, LegacyCredentials: res.Credentials}))
+				fmt.Fprintf(w, "Saved:        %s\n", describePreference(prefs.Preference{Harness: res.Harness, Gateway: res.Gateway}))
 				fmt.Fprintf(w, "File:         %s\n", res.File)
 				return nil
 			})
@@ -370,19 +368,13 @@ func describePreference(p prefs.Preference) string {
 	if p.Harness != "" {
 		harness = "agent " + p.Harness
 	}
-	creds := "credentials not set"
+	creds := "gateway not set"
 	if len(p.Gateway) > 0 {
 		var parts []string
 		for _, h := range slices.Sorted(maps.Keys(p.Gateway)) {
 			parts = append(parts, h+"="+p.Gateway[h])
 		}
 		creds = "gateway " + strings.Join(parts, ", ")
-	} else if p.LegacyCredentials != nil {
-		if len(*p.LegacyCredentials) == 0 {
-			creds = "no credentials"
-		} else {
-			creds = "credentials " + strings.Join(*p.LegacyCredentials, ", ")
-		}
 	}
 	return harness + ", " + creds
 }

@@ -20,14 +20,14 @@ func TestConfig_UnmarshalFull(t *testing.T) {
 agents:
   claude:
     binary: claude
-contexts:
+profiles:
   personal:
     agent: claude
     secret: personal
     env:
       ANTHROPIC_API_KEY: "sk-test"
     mcp_servers: [git, context7]
-default_context: personal
+default_profile: personal
 `
 	var cfg config.Config
 	if err := yaml.Unmarshal([]byte(input), &cfg); err != nil {
@@ -475,11 +475,11 @@ func TestContext_YoloField(t *testing.T) {
 agents:
   claude:
     binary: claude
-contexts:
+profiles:
   work:
     agent: claude
     yolo: true
-default_context: work
+default_profile: work
 `
 	var cfg config.Config
 	if err := yaml.Unmarshal([]byte(input), &cfg); err != nil {
@@ -560,7 +560,6 @@ func TestConfigRoundTrip_SandboxExtraFields(t *testing.T) {
 	configPath := dir + "/config.yaml"
 
 	original := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "default",
 		Contexts: map[string]config.Context{
 			"default": {
@@ -647,7 +646,7 @@ never_allow_env:
 agents:
   claude:
     binary: claude
-contexts:
+profiles:
   dev:
     agent: claude
     capabilities:
@@ -1066,7 +1065,7 @@ hooks:
     - command: bd prime
   session_start:
     - command: echo start
-contexts:
+profiles:
   work:
     agent: claude
 `
@@ -1094,7 +1093,7 @@ hooks:
   pre_tool:
     - matcher: shell
       command: rtk hook {agent}
-contexts:
+profiles:
   personal:
     agent: claude
     hooks:
@@ -1123,7 +1122,7 @@ contexts:
 
 func TestContextHooksMarshalRoundTrip(t *testing.T) {
 	y := `
-contexts:
+profiles:
   personal:
     agent: claude
     hooks:
@@ -1202,7 +1201,7 @@ hooks:
   pre_tool:
     - command: global-guard
       name: guard
-contexts:
+profiles:
   personal:
     agent: claude
     hooks:
@@ -1259,7 +1258,7 @@ agents:
 
 func TestContextIcon(t *testing.T) {
 	input := `
-contexts:
+profiles:
   work:
     agent: claude
     icon: 💼

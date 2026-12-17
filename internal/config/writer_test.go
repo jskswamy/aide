@@ -93,7 +93,6 @@ func TestWriteConfig_SingleDefaultProfile(t *testing.T) {
 	path := filepath.Join(dir, "config.yaml")
 
 	cfg := &Config{
-		ProfileSchema:  true,
 		DefaultContext: "default",
 		Contexts: map[string]Context{
 			"default": {
@@ -192,7 +191,6 @@ func TestWriteConfig_CreatesDirectory(t *testing.T) {
 	path := filepath.Join(nested, "config.yaml")
 
 	cfg := &Config{
-		ProfileSchema:  true,
 		DefaultContext: "default",
 		Contexts:       map[string]Context{"default": {Agent: "claude"}},
 	}
@@ -367,7 +365,7 @@ func TestWriteConfig_RefusesConfigLoadWouldRefuse(t *testing.T) {
 	if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &Config{ProfileSchema: true, Contexts: map[string]Context{
+	cfg := &Config{Contexts: map[string]Context{
 		"a": {Agent: "claude", Profile: "work"},
 		"b": {Agent: "claude", Env: map[string]string{"CLAUDE_CONFIG_DIR": "~/.claude-work"}},
 	}}
@@ -384,7 +382,6 @@ func TestWriteConfig_ScattersToSplitFilesAndPreservesUnchangedMtime(t *testing.T
 	path := filepath.Join(dir, "config.yaml")
 
 	cfg := &Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
 		NeverAllow:     []string{"~/.kube/prod"},
@@ -446,32 +443,9 @@ func TestWriteConfig_ScattersToSplitFilesAndPreservesUnchangedMtime(t *testing.T
 	}
 }
 
-func TestWriteConfig_RefusesLegacyMonolithicConfig(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.yaml")
-	orig := "profiles:\n  work:\n    agent: claude\n"
-	if err := os.WriteFile(path, []byte(orig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := Load(dir, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded.DefaultContext = "work"
-	err = WriteConfigTo(loaded, path)
-	if !errors.Is(err, ErrLegacyMonolithicConfig) {
-		t.Fatalf("WriteConfigTo() error = %v, want ErrLegacyMonolithicConfig", err)
-	}
-	got, _ := os.ReadFile(path)
-	if string(got) != orig {
-		t.Errorf("config.yaml was modified despite refusal:\n%s", got)
-	}
-}
-
 func TestWriteConfig_RejectsInvalidProfileFilename(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &Config{
-		ProfileSchema: true,
 		Contexts: map[string]Context{
 			"bad.name": {Agent: "claude"},
 		},
@@ -659,7 +633,6 @@ func TestWriteConfigTo_SchemaModelineInjectAndPreserve(t *testing.T) {
 	path := filepath.Join(dir, "config.yaml")
 
 	cfg := &Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
 		Contexts: map[string]Context{
@@ -716,7 +689,6 @@ func TestWriteConfigTo_RejectsInvalidTUIKey(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	cfg := &Config{
-		ProfileSchema: true,
 		Preferences:   &Preferences{TUIKey: "ctrl+space"},
 	}
 	if err := WriteConfigTo(cfg, path); err == nil {
@@ -729,7 +701,6 @@ func TestValidateForWrite_ConfigDirNameValidation(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "config.yaml")
 		cfg := &Config{
-			ProfileSchema:  true,
 			DefaultContext: "work",
 			Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
 			Contexts: map[string]Context{
@@ -749,7 +720,6 @@ func TestValidateForWrite_ConfigDirNameValidation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	cfg := &Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
 		Contexts: map[string]Context{
@@ -772,7 +742,6 @@ func TestWriteConfigTo_PreservesUsageConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	cfg := &Config{
-		ProfileSchema: true,
 		Usage:         &UsageConfig{RefreshInterval: "10m"},
 	}
 	if err := WriteConfigTo(cfg, path); err != nil {
@@ -791,7 +760,6 @@ func TestWriteConfigTo_RejectsInvalidUsageConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	cfg := &Config{
-		ProfileSchema: true,
 		Usage:         &UsageConfig{RefreshInterval: "29s"},
 	}
 	if err := WriteConfigTo(cfg, path); err == nil {
@@ -803,7 +771,6 @@ func TestWriteConfigTo_RejectsInvalidUsageConfig(t *testing.T) {
 func TestValidateForWrite_DoesNotMutateConfig(t *testing.T) {
 	home := t.TempDir()
 	cfg := &Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
 		Contexts: map[string]Context{
@@ -842,7 +809,6 @@ func TestWriteConfigWithRollback_DoesNotMutateConfig(t *testing.T) {
 	t.Setenv("PATH", binDir)
 
 	cfg := &Config{
-		ProfileSchema:             true,
 		DefaultContext:            DefaultProfileName,
 		SynthesizedDefault:        true,
 		SynthesizedDefaultContext: true,
@@ -881,7 +847,6 @@ func TestCanonicalSplit_PureDeterministicAndValidationFree(t *testing.T) {
 	// invalid tui_key, invalid usage.refresh_interval, invalid profile filename,
 	// and loadErr set.
 	cfg := &Config{
-		ProfileSchema:             true,
 		DefaultContext:            DefaultProfileName,
 		SynthesizedDefault:        true,
 		SynthesizedDefaultContext: true,
@@ -929,7 +894,6 @@ func TestCanonicalSplit_PureDeterministicAndValidationFree(t *testing.T) {
 	// Undo round-trip: bare synthesized default -> edit -> revert back to bare
 	// must produce byte-identical map to baseline.
 	base := &Config{
-		ProfileSchema:             true,
 		DefaultContext:            DefaultProfileName,
 		SynthesizedDefault:        true,
 		SynthesizedDefaultContext: true,
@@ -1034,7 +998,6 @@ func TestWriteConfigWithRollback_PreservesCommentsModelinesMtimeAndRestores(t *t
 	// - deletes profiles/stale.yaml
 	// - creates profiles/added.yaml
 	nextCfg := &Config{
-		ProfileSchema:  true,
 		DefaultContext: "keep",
 		Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
 		Contexts: map[string]Context{
@@ -1159,7 +1122,6 @@ func TestWriteConfigWithRollback_MidWriteFailureRollsBackAutomatically(t *testin
 	}
 
 	nextCfg := &Config{
-		ProfileSchema:  true,
 		DefaultContext: "zzfail",
 		Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
 		Contexts: map[string]Context{
@@ -1215,7 +1177,6 @@ func TestValidateForWrite_SecretAndStoreNames(t *testing.T) {
 	home := t.TempDir()
 	for _, bad := range []string{"../escape", "a/b", "bad name", "-leading", "/abs/../escape.enc.yaml", ".enc.yaml"} {
 		cfg := &Config{
-			ProfileSchema:  true,
 			DefaultContext: "work",
 			Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
 			Contexts: map[string]Context{
@@ -1227,14 +1188,13 @@ func TestValidateForWrite_SecretAndStoreNames(t *testing.T) {
 		}
 
 		credCfg := &Config{
-			ProfileSchema:  true,
 			DefaultContext: "work",
 			Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
 			Contexts: map[string]Context{
 				"work": {
 					Agent: "claude",
 					Credentials: map[string]CredentialBinding{
-						"anthropic": {Backend: CredentialBackendAge, Store: bad, Key: "api_key"},
+						"gemini": {Backend: CredentialBackendAge, Store: bad, Key: "api_key"},
 					},
 				},
 			},
@@ -1246,7 +1206,6 @@ func TestValidateForWrite_SecretAndStoreNames(t *testing.T) {
 
 	for _, good := range []string{"my-store_1", "my-store_1.enc.yaml", filepath.Join(home, "custom.enc.yaml")} {
 		validCfg := &Config{
-			ProfileSchema:  true,
 			DefaultContext: "work",
 			Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
 			Contexts: map[string]Context{
@@ -1254,7 +1213,7 @@ func TestValidateForWrite_SecretAndStoreNames(t *testing.T) {
 					Agent:  "claude",
 					Secret: good,
 					Credentials: map[string]CredentialBinding{
-						"anthropic": {Backend: CredentialBackendAge, Store: good, Key: "api_key"},
+						"gemini": {Backend: CredentialBackendAge, Store: good, Key: "api_key"},
 					},
 				},
 			},
@@ -1270,7 +1229,6 @@ func TestWriteConfigTo_RejectsNonAbs(t *testing.T) {
 	t.Chdir(cwd)
 
 	cfg := &Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
 		Contexts:       map[string]Context{"work": {Agent: "claude"}},

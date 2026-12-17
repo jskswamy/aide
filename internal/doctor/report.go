@@ -16,8 +16,6 @@ type Report struct {
 	Counts        Counts      `json:"counts"`
 	Findings      []Finding   `json:"findings"`
 	FixResults    []FixResult `json:"fix_results"`
-	// Why --fix must not write; not part of the JSON.
-	LegacyLayout, GatewayMigration bool `json:"-"`
 }
 
 // Counts tallies findings by severity.

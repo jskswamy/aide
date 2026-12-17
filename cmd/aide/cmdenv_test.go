@@ -80,7 +80,7 @@ capabilities:
     writable:
       - "~/.custom"
 `
-	if err := os.WriteFile(filepath.Join(aideDir, "config.yaml"),
+	if err := os.WriteFile(filepath.Join(aideDir, "sandbox.yaml"),
 		[]byte(configBody), 0o600); err != nil {
 		t.Fatal(err)
 	}

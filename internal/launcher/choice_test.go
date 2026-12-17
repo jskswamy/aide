@@ -51,8 +51,6 @@ func TestResolveChoice_Precedence(t *testing.T) {
 			SelectionInputs{Credentials: []string{"openrouter"}, CredentialsSet: true}, Choice{}, "", "aide gateway add openrouter"},
 		{"repo beats profile", choiceCtx(map[string]string{"claude": "a"}), "claude",
 			SelectionInputs{Saved: saved("claude", "b")}, Choice{Value: "b", Source: SourceRepo}, "", ""},
-		{"v1 repo preference is translated", choiceCtx(map[string]string{"claude": "a"}), "claude",
-			SelectionInputs{Saved: prefs.Preference{LegacyCredentials: prefs.Selection("b")}}, Choice{Value: "b", Source: SourceRepo}, "", ""},
 		{"profile choice", choiceCtx(map[string]string{"pi": "a"}), "pi", SelectionInputs{}, Choice{Value: "a", Source: SourceProfile}, "", ""},
 		{"stale repo choice falls to the profile", choiceCtx(map[string]string{"claude": "a"}), "claude",
 			SelectionInputs{Saved: saved("claude", "gone")}, Choice{Value: "a", Source: SourceProfile}, `"gone"`, ""},
@@ -75,24 +73,6 @@ func TestResolveChoice_Precedence(t *testing.T) {
 				t.Errorf("notices = %q, want one with %q", notices, tt.wantNotice)
 			}
 		})
-	}
-}
-
-func TestResolveChoice_LegacyDerivedLosesToExplicitChoice(t *testing.T) {
-	ctx := config.Context{
-		Gateways: map[string]config.GatewayConfig{
-			"corp": {URL: "https://corp.example.com", Store: "s", Key: "k", Harnesses: []string{"claude"}},
-		},
-		DerivedChoice: map[string]string{"claude": "corp"},
-	}
-	got, _, _ := ResolveChoice(&config.Config{}, "work", ctx, "claude", SelectionInputs{}, nil)
-	if got.Value != "corp" || !got.Derived || got.Source != SourceProfile {
-		t.Errorf("legacy choice = %+v, want derived corp", got)
-	}
-	ctx.GatewayChoice = map[string]string{"claude": "none"}
-	got, _, _ = ResolveChoice(&config.Config{}, "work", ctx, "claude", SelectionInputs{}, nil)
-	if got.Value != "none" || got.Derived {
-		t.Errorf("explicit choice = %+v, want none, not derived", got)
 	}
 }
 
@@ -262,7 +242,7 @@ profiles:
         url: %[1]s
         store: work
         key: beta_token
-        harnesses: [claude, pi]
+        agents: [claude, pi]
 %[2]sdefault_profile: work
 `, gs.URL, extra)
 	}
@@ -348,7 +328,7 @@ profiles:
         store: work
         key: corp_token
         model: alpha-model
-        harnesses: [opencode]
+        agents: [opencode]
     gateway_choice:
       opencode: alpha
 default_profile: work
@@ -362,24 +342,5 @@ default_profile: work
 	}
 	if slices.Contains(args, "aide-alpha") {
 		t.Errorf("opencode args = %v, want no startup flags", args)
-	}
-}
-
-func TestResolveChoice_SavedNonGatewaySelectionIsNone(t *testing.T) {
-	ctx := config.Context{
-		Agent: "claude",
-		Gateways: map[string]config.GatewayConfig{
-			"corp": {URL: "https://corp.example.com", Store: "s", Key: "k", Harnesses: []string{"claude"}},
-		},
-		Credentials: map[string]config.CredentialBinding{"anthropic": {Store: "s", Key: "ak"}},
-	}
-	in := SelectionInputs{Saved: prefs.Preference{Harness: "claude", LegacyCredentials: prefs.Selection("anthropic")}}
-	got, _, err := ResolveChoice(&config.Config{}, "work", ctx, "claude", in, nil)
-	if err != nil || got.Value != "none" || got.Source != SourceRepo {
-		t.Fatalf("choice = %+v, %v, want repo none", got, err)
-	}
-	sel := Selection{}
-	if _, _, err := PlanProfileCredentials(&config.Config{}, &aidectx.ResolvedContext{Name: "work", Context: ctx}, in, &sel); err != nil {
-		t.Errorf("PlanProfileCredentials: %v", err)
 	}
 }

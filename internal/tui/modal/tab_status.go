@@ -522,8 +522,6 @@ func (m StatusModel) applyModalOverlayToReport(rep doctor.Report) doctor.Report 
 	}
 	out := doctor.NewReport(rep.AideVersion, rep.Directory, filtered)
 	out.InsideSandbox = rep.InsideSandbox
-	out.LegacyLayout = rep.LegacyLayout
-	out.GatewayMigration = rep.GatewayMigration
 	return out
 }
 

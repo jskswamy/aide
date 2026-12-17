@@ -86,11 +86,11 @@ sandbox:
 func TestDoctor_ConfigErrorExitsNonZero(t *testing.T) {
 	selectionEnv(t, `
 profiles:
-  work: {agent: nobody}
+  default: {agent: nobody}
   other: {agent: claude, match: [{path: /x}]}
 agents:
   claude: {binary: claude}
-default_profile: work
+default_profile: default
 `)
 	got, err := execDoctor(t)
 	if err == nil {
@@ -140,10 +140,10 @@ func TestDoctor_StaticFallbackNonTTYAndSandbox(t *testing.T) {
 	t.Setenv("AIDE_SANDBOX", "on")
 	selectionEnv(t, `
 profiles:
-  work: {agent: nobody}
+  default: {agent: nobody}
 agents:
   claude: {binary: claude}
-default_profile: work
+default_profile: default
 `)
 
 	cmd := doctorCmd()

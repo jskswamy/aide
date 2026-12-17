@@ -707,7 +707,6 @@ func TestLauncherModalRunner_CreateCustomCapability(t *testing.T) {
 	projectDir := t.TempDir()
 
 	initCfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents: map[string]config.AgentDef{
 			"claude": {Binary: "claude"},

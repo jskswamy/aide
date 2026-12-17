@@ -258,7 +258,7 @@ func (l *Launcher) syncGateway(w io.Writer, rc *aidectx.ResolvedContext, ctx con
 	base := gateway.NormalizeBaseURL(gateway.Endpoint(gw).BaseURL)
 	cat, err := gateway.ReadCache(homeDir, rc.Name, name)
 	if err != nil || !gateway.MatchesBaseURL(cat, base) {
-		cat = nil // unreadable, or cached for a base_url since changed
+		cat = nil // unreadable, or cached for a url since changed
 	}
 
 	refreshed := false

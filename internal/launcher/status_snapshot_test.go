@@ -35,7 +35,6 @@ func TestBuildStatusSnapshot_AgentBinaryAndAutoApprove(t *testing.T) {
 	}
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Preferences:    &config.Preferences{Yolo: boolPtr(true)},
 		Agents: map[string]config.AgentDef{
@@ -106,7 +105,6 @@ func TestBuildStatusSnapshot_GuardsActiveSkippedAndOverrides(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", overrideGitCfg)
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		Contexts:       map[string]config.Context{"work": {Agent: "claude"}},
@@ -166,7 +164,6 @@ func TestBuildStatusSnapshot_NeverAllowEnvWithZeroCapabilities(t *testing.T) {
 	_ = os.MkdirAll(cfgDir, 0o755)
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		NeverAllowEnv:  []string{"AWS_SECRET_ACCESS_KEY", "STRIPE_API_KEY"},
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
@@ -215,9 +212,15 @@ func TestBuildStatusSnapshot_PostureAlerts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, ".aide.yaml"), []byte("capabilities: [go]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Write config.yaml so DriftStatus sees a valid file and declared MCP triggers drift.
+	// Write config.yaml + profiles/work.yaml so DriftStatus sees a valid file and declared MCP triggers drift.
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cfgPath := filepath.Join(cfgDir, "config.yaml")
-	if err := os.WriteFile(cfgPath, []byte("default_profile: work\nprofiles:\n  work:\n    agent: claude\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("default_profile: work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -338,7 +341,6 @@ func TestBuildStatusSnapshot_RecentDiagnoseAndLiveSessions(t *testing.T) {
 	}
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		Contexts:       map[string]config.Context{"work": {Agent: "claude"}},
@@ -444,7 +446,6 @@ func TestBuildStatusSnapshot_LiveSessionOverridesPathsAndSecretRefs(t *testing.T
 	_ = os.MkdirAll(cfgDir, 0o755)
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		NeverAllow:     []string{"~/.ssh"},
 		NeverAllowEnv:  []string{"BLOCKED_SECRET"},
@@ -548,18 +549,16 @@ func TestResolveProvisionDrift_LegacyStateFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfgYAML := `
-mcp_servers:
-  demo:
-    command: echo
-profiles:
-  work:
-    agent: claude
-    mcp_servers:
-      - demo
-default_profile: work
-`
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "provisioning.yaml"), []byte("mcp_servers:\n  demo:\n    command: echo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte("agent: claude\nmcp_servers:\n  - demo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -628,7 +627,13 @@ func TestBuildStatusSnapshot_SuggestedCapsExcludesDisabled(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(repo, "Dockerfile"), []byte("FROM scratch\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: work\nprofiles:\n  work:\n    agent: claude\n"), 0o600); err != nil {
+		if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: work\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 
@@ -707,10 +712,11 @@ func TestBuildStatusSnapshot_InsideSandboxSkipsSecretStoreAndProvisionDrift(t *t
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	t.Setenv("AIDE_SANDBOX", "on")
 
-	_ = os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("profiles:\n  work:\n    agent: claude\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755)
+	_ = os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: work\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte("agent: claude\n"), 0o600)
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		MCPServers:     config.MCPServerMap{"fs": {Command: "npx", Args: []string{"server"}}},
@@ -762,7 +768,6 @@ func TestBuildStatusSnapshot_VerifiesAbsoluteAgentBinaryViaLookPath(t *testing.T
 
 	missingBin := filepath.Join(home, "no-such-claude")
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents: map[string]config.AgentDef{
 			"claude": {Binary: missingBin},

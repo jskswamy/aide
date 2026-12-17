@@ -376,7 +376,7 @@ func TestLauncher_GatewayFlagKeepsDefaultCredentials(t *testing.T) {
 	cfg := gatewayConfig(srv.URL) + `
 `
 	cfg = strings.Replace(cfg, "    gateways:", `    credentials:
-      github: {backend: age, store: work, key: corp_token, env: [GITHUB_TOKEN], harnesses: [pi]}
+      github: {backend: age, store: work, key: corp_token, env: [GITHUB_TOKEN], agents: [pi]}
     default_credentials: [github]
     gateways:`, 1)
 	env, _ := launchGateway(t, t.TempDir(), cfg, "", AuthAPI, "corp")

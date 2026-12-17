@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/osc"
@@ -28,15 +29,95 @@ agents:
 profiles:
   work:
     agent: claude
-    credentials:
-      anthropic: {backend: age, store: work, key: anthropic_api_key}
-      openai: {backend: age, store: work, key: openai_api_key}
-    default_credentials: [anthropic]
+    gateways:
+      anthropic: {preset: anthropic, store: work, key: anthropic_api_key}
+      openai: {preset: openai, store: work, key: openai_api_key}
+    gateway_choice:
+      claude: anthropic
+      codex: none
+      omp: anthropic
+      opencode: anthropic
+      pi: anthropic
   personal:
     agent: pi
     config_dir_name: personal
 default_profile: work
 `
+
+func writeSplitTestConfig(t *testing.T, configDir, configYAML string) {
+	t.Helper()
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.RemoveAll(filepath.Join(configDir, "profiles"))
+	_ = os.Remove(filepath.Join(configDir, "sandbox.yaml"))
+	_ = os.Remove(filepath.Join(configDir, "provisioning.yaml"))
+	_ = os.Remove(filepath.Join(configDir, "config.yaml"))
+
+	var raw map[string]any
+	if err := yaml.Unmarshal([]byte(configYAML), &raw); err == nil && raw != nil {
+		if profs, ok := raw["profiles"].(map[string]any); ok {
+			if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, val := range profs {
+				b, err := yaml.Marshal(val)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(configDir, "profiles", name+".yaml"), b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			delete(raw, "profiles")
+		}
+		sbx := map[string]any{}
+		for _, k := range []string{"capabilities", "sandboxes", "custom_guards", "guard_types", "never_allow", "never_allow_env", "scrub_env"} {
+			if v, ok := raw[k]; ok {
+				sbx[k] = v
+				delete(raw, k)
+			}
+		}
+		if len(sbx) > 0 {
+			b, err := yaml.Marshal(sbx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(configDir, "sandbox.yaml"), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		prov := map[string]any{}
+		for _, k := range []string{"plugins", "mcp_servers", "hooks"} {
+			if v, ok := raw[k]; ok {
+				prov[k] = v
+				delete(raw, k)
+			}
+		}
+		if len(prov) > 0 {
+			b, err := yaml.Marshal(prov)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(configDir, "provisioning.yaml"), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(raw) > 0 {
+			b, err := yaml.Marshal(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(configYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // selectionEnv isolates HOME and the config, writes configYAML and
 // makes the working directory a git repository with an origin remote.
@@ -44,9 +125,7 @@ default_profile: work
 func selectionEnv(t *testing.T, configYAML string) string {
 	t.Helper()
 	dir := isolatedConfigDir(t)
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(configYAML), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), configYAML)
 	repo := filepath.Join(dir, "repo")
 	for _, args := range [][]string{{"init", "-q", repo}, {"-C", repo, "remote", "add", "origin", "git@github.com:org/repo.git"}} {
 		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
@@ -119,25 +198,24 @@ func TestWhich_HonorsSavedPreferenceAndFlags(t *testing.T) {
 	path := selectionEnv(t, selectionTestConfig)
 	if err := prefs.Update(path, func(f *prefs.File) error {
 		f.Set(prefs.Key{Profile: "work", Remote: "github.com/org/repo"},
-			prefs.Preference{Harness: "pi", LegacyCredentials: prefs.Selection("openai")})
+			prefs.Preference{Harness: "pi", Gateway: map[string]string{"pi": "openai"}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	got := runSelectionJSON(t, whichCmd())
-	if got["agent_name"] != "pi" || got["agent_source"] != "preference" || got["credential_source"] != "preference" {
-		t.Errorf("saved preference not applied: agent %v from %v, credentials from %v", got["agent_name"], got["agent_source"], got["credential_source"])
+	if got["agent_name"] != "pi" || got["agent_source"] != "preference" {
+		t.Errorf("saved preference not applied: agent %v from %v", got["agent_name"], got["agent_source"])
 	}
-	if c := choiceFor(got, "pi"); c != "openai" {
-		t.Errorf("pi choice = %v, want the saved openai", c)
+	if c, src := choiceFor(got, "pi"), choiceSourceFor(got, "pi"); c != "openai" || src != "repo" {
+		t.Errorf("pi choice = %v from %v, want saved openai from repo", c, src)
 	}
 
-	// --gateway <gw> sets the gateway choice only; plain credentials keep
-	// the saved selection.
+	// --gateway <gw> sets the gateway choice only.
 	got = runSelectionJSON(t, whichCmd(), "--agent", "claude", "--gateway", "anthropic")
-	if got["agent_name"] != "claude" || got["agent_source"] != "flag" || got["credential_source"] != "preference" {
-		t.Errorf("flags did not win: agent %v from %v, credentials from %v", got["agent_name"], got["agent_source"], got["credential_source"])
+	if got["agent_name"] != "claude" || got["agent_source"] != "flag" {
+		t.Errorf("flags did not win: agent %v from %v", got["agent_name"], got["agent_source"])
 	}
 	if c, src := choiceFor(got, "claude"), choiceSourceFor(got, "claude"); c != "anthropic" || src != "flag" {
 		t.Errorf("claude choice = %v from %v, want anthropic from flag", c, src)
@@ -302,8 +380,8 @@ func writeProjectConfig(t *testing.T, body string, trusted bool) {
 
 func TestWhichStatus_UntrustedProjectConfigContributesNothing(t *testing.T) {
 	selectionEnv(t, strings.Replace(selectionTestConfig,
-		"anthropic: {backend: age, store: work, key: anthropic_api_key}",
-		"anthropic: {backend: age, store: work, key: anthropic_api_key, harnesses: [claude]}", 1))
+		"anthropic: {preset: anthropic, store: work, key: anthropic_api_key}",
+		"anthropic: {preset: anthropic, store: work, key: anthropic_api_key, agents: [claude]}", 1))
 	writeProjectConfig(t, "agent: pi\nprofile: personal\n", false)
 
 	for name, cmd := range map[string]*cobra.Command{"which": whichCmd(), "status": statusCmd()} {

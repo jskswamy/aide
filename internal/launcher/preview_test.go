@@ -47,7 +47,7 @@ func TestPreviewSessionEnv_NamedContext_UsesThatProfile(t *testing.T) {
 	homeDir := t.TempDir()
 
 	writeMinimalConfig(t, configDir, `
-contexts:
+profiles:
   work:
     agent: gemini
     match:
@@ -83,7 +83,7 @@ func TestPreviewSessionEnv_UnknownContextName_ReturnsError(t *testing.T) {
 	homeDir := t.TempDir()
 
 	writeMinimalConfig(t, configDir, `
-contexts:
+profiles:
   work:
     agent: claude
     match:
@@ -137,7 +137,7 @@ func TestPreviewSessionEnv_CapsIncludeAutoIncludedCcstatusline(t *testing.T) {
 	}
 
 	writeMinimalConfig(t, configDir, `
-contexts:
+profiles:
   work:
     agent: claude
     capabilities:
@@ -166,7 +166,7 @@ func TestPreviewSessionEnv_AgentOverride(t *testing.T) {
 	homeDir := t.TempDir()
 
 	writeMinimalConfig(t, configDir, `
-contexts:
+profiles:
   work:
     agent: claude
     match:
@@ -194,7 +194,7 @@ func TestPreviewSessionEnv_IncludesRTKEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeMinimalConfig(t, configDir, `
-contexts:
+profiles:
   work:
     agent: claude
     match:
@@ -225,7 +225,7 @@ func TestPreviewSessionEnv_RTKFromExtendingCapability(t *testing.T) {
 capabilities:
   my-rtk:
     extends: rtk
-contexts:
+profiles:
   work:
     agent: claude
     capabilities: [my-rtk]

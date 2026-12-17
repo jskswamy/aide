@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,12 +17,12 @@ default_profile: work
 profiles:
   work:
     agent: claude
-    secret: work
-    env:
-      OPENROUTER_API_KEY: "{{ .secrets.openrouter_api_key }}"
-    credentials:
-      anthropic: {backend: age, store: work, key: anthropic_api_key}
-    default_credentials: [anthropic]
+    gateways:
+      anthropic: {preset: anthropic, store: work, key: anthropic_api_key}
+      openrouter: {preset: openrouter, store: work, key: openrouter_api_key}
+    gateway_choice:
+      claude: anthropic
+      pi: openrouter
 `
 
 // runJSON runs a which/status command with --format json against
@@ -41,12 +40,7 @@ func runJSONWith(t *testing.T, cmd *cobra.Command, cfgBody string) map[string]an
 	t.Setenv("HOME", t.TempDir())
 	t.Chdir(t.TempDir())
 	cfgDir := filepath.Join(xdg, "aide")
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, cfgBody)
 	output.RegisterFlag(cmd)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
@@ -93,8 +87,8 @@ profiles:
   work:
     agent: claude
     gateways:
-      corp: {url: "https://llm.corp/v1", store: work, key: corp, harnesses: [claude, pi]}
-      ollama: {url: "http://127.0.0.1:11434", harnesses: [pi]}
+      corp: {url: "https://llm.corp/v1", store: work, key: corp, agents: [claude, pi]}
+      ollama: {url: "http://127.0.0.1:11434", agents: [pi]}
     gateway_choice:
       claude: corp
       pi: corp
@@ -134,12 +128,7 @@ func TestWhich_HumanShowsGatewayBlockAndSummary(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	t.Setenv("HOME", t.TempDir())
 	t.Chdir(t.TempDir())
-	if err := os.MkdirAll(filepath.Join(xdg, "aide"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(xdg, "aide", "config.yaml"), []byte(gatewayVisibilityConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(xdg, "aide"), gatewayVisibilityConfig)
 	cmd := whichCmd()
 	output.RegisterFlag(cmd)
 	var out bytes.Buffer

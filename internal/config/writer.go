@@ -16,11 +16,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ErrNeedsGatewayMigration reports a write of a config whose gateways
-// are still in the legacy form; gatewaymigrate.Apply upgrades it with
-// backups.
-var ErrNeedsGatewayMigration = errors.New("refusing to write config: its gateways must be migrated first (run 'aide config migrate --write')")
-
 // ErrConfigNotLoaded reports a write attempted with the placeholder
 // Config that stands in for a config that failed to load. Writing it
 // would replace the user's file with an empty config.
@@ -156,12 +151,6 @@ func WriteConfigWithRollback(cfg *Config, configPath string, homeDir string) (re
 	}
 	if !filepath.IsAbs(configPath) {
 		return nil, fmt.Errorf("writing config: config path must be an absolute path (got %q; set HOME or XDG_CONFIG_HOME)", configPath)
-	}
-	if cfg.LegacyMonolithic {
-		return nil, ErrLegacyMonolithicConfig
-	}
-	if cfg.NeedsGatewayMigration {
-		return nil, ErrNeedsGatewayMigration
 	}
 
 	if err := ValidateForWrite(cfg, homeDir); err != nil {
@@ -341,11 +330,6 @@ func validateConfigStruct(cfg *Config, home, what string) error {
 	return nil
 }
 
-func writeIfChanged(path string, kind schemas.Kind, data []byte, same func(existing []byte) bool) error {
-	_, err := writeIfChangedWithUndo(path, kind, data, same)
-	return err
-}
-
 func writeIfChangedWithUndo(path string, kind schemas.Kind, data []byte, same func(existing []byte) bool) (func() error, error) {
 	existing, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -363,8 +347,7 @@ func writeIfChangedWithUndo(path string, kind schemas.Kind, data []byte, same fu
 
 		existingModeline, hadModeline := schemas.ExtractModeline(existing)
 		if same != nil {
-			mergedSrc := bytes.ReplaceAll(existing, []byte("harnesses:"), []byte("agents:"))
-			data = yamlnode.Merge(mergedSrc, data)
+			data = yamlnode.Merge(existing, data)
 		}
 		if hadModeline {
 			data = schemas.EnsureModelineLine(data, existingModeline)
@@ -433,9 +416,6 @@ func sameStructYAML[T any](want []byte) func([]byte) bool {
 
 func sameProfileYAML(name string, want []byte) func([]byte) bool {
 	return func(existing []byte) bool {
-		if bytes.Contains(existing, []byte("harnesses:")) {
-			return false
-		}
 		dec := yaml.NewDecoder(bytes.NewReader(existing))
 		var node yaml.Node
 		if dec.Decode(&node) != nil {

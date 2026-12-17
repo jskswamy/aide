@@ -16,13 +16,7 @@ func worktreeWriteFixture(t *testing.T) (mainDir, wtDir string) {
 	configHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configHome)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	if err := os.MkdirAll(filepath.Join(configHome, "aide"), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configHome, "aide", "config.yaml"),
-		[]byte("profiles:\n  work:\n    agent: claude\ndefault_profile: work\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(configHome, "aide"), "profiles:\n  work:\n    agent: claude\ndefault_profile: work\n")
 	if err := os.WriteFile(filepath.Join(mainDir, ".aide.yaml"),
 		[]byte("capabilities: [go]\nsandbox:\n  writable_extra: [build]\n"), 0o600); err != nil {
 		t.Fatal(err)

@@ -4,7 +4,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -15,19 +14,14 @@ func TestEnvList_JSONFormat(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	cfgDir := filepath.Join(xdg, "aide")
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfgYAML := `
-contexts:
+profiles:
   work:
     agent: claude
     env:
       FOO: bar
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, cfgYAML)
 
 	cmd := envCmd()
 	output.RegisterFlag(cmd)

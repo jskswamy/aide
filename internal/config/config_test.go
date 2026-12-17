@@ -14,22 +14,21 @@ func TestLoad_FullConfig(t *testing.T) {
 	configDir := t.TempDir()
 	projectDir := t.TempDir()
 
-	configYAML := `agents:
+	configYAML := `default_profile: personal
+agents:
   claude:
     binary: claude
-contexts:
-  personal:
-    agent: claude
-    env:
-      KEY: value
-    mcp_servers: [git]
-  work:
-    agent: claude
-    env:
-      KEY: work-value
-default_context: personal
 `
 	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(configYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "profiles", "personal.yaml"), []byte("agent: claude\nenv:\n  KEY: value\nmcp_servers: [git]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "profiles", "work.yaml"), []byte("agent: claude\nenv:\n  KEY: work-value\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -38,8 +37,8 @@ default_context: personal
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	if len(cfg.Contexts) != 2 {
-		t.Errorf("expected 2 contexts, got %d", len(cfg.Contexts))
+	if len(cfg.Contexts) < 2 {
+		t.Errorf("expected at least 2 contexts, got %d", len(cfg.Contexts))
 	}
 	if _, ok := cfg.Contexts["personal"]; !ok {
 		t.Error("expected 'personal' context")
@@ -57,11 +56,10 @@ func TestLoad_WithProjectOverride(t *testing.T) {
 	projectDir := t.TempDir()
 
 	// Global config
-	configYAML := `agent: claude
-env:
-  KEY: global-value
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(configYAML), 0644); err != nil {
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "profiles", "default.yaml"), []byte("agent: claude\nenv:\n  KEY: global-value\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -98,9 +96,10 @@ func TestLoad_ProjectOverrideOnlyAgent(t *testing.T) {
 	configDir := t.TempDir()
 	projectDir := t.TempDir()
 
-	configYAML := `agent: claude
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(configYAML), 0644); err != nil {
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "profiles", "default.yaml"), []byte("agent: claude\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -181,9 +180,10 @@ func TestLoad_NoProjectOverride(t *testing.T) {
 	configDir := t.TempDir()
 	projectDir := t.TempDir()
 
-	configYAML := `agent: claude
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(configYAML), 0644); err != nil {
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "profiles", "default.yaml"), []byte("agent: claude\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -229,9 +229,10 @@ func TestLoad_ProjectOverrideInParentDir(t *testing.T) {
 	}
 
 	// Write global config
-	configYAML := `agent: claude
-`
-	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(configYAML), 0644); err != nil {
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "profiles", "default.yaml"), []byte("agent: claude\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -506,7 +507,7 @@ config_dir_name: work
 gateways:
   remote-keyless:
     url: https://example.com
-    harnesses: [claude]
+    agents: [claude]
 `
 	if err := os.WriteFile(filepath.Join(configDir, "profiles", "work.yaml"), []byte(profileYAML), 0o600); err != nil {
 		t.Fatal(err)

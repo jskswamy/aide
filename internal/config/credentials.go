@@ -40,23 +40,21 @@ type CredentialBinding struct {
 	Capabilities []string `yaml:"capabilities,omitempty"`
 }
 
-// UnmarshalYAML decodes a credential binding, accepting both agents:
-// and the legacy harnesses: key.
+// UnmarshalYAML decodes a credential binding, rejecting the retired
+// harnesses: key fail-closed.
 func (b *CredentialBinding) UnmarshalYAML(node *yaml.Node) error {
-	type raw CredentialBinding
-	type plain struct {
-		raw             `yaml:",inline"`
-		LegacyHarnesses []string `yaml:"harnesses,omitempty"`
+	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
+		node = node.Content[0]
 	}
-	var p plain
-	if err := node.Decode(&p); err != nil {
-		return err
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if node.Content[i].Value == "harnesses" {
+				return fmt.Errorf("harnesses: retired in v4.0.0; use agents: (line %d)", node.Content[i].Line)
+			}
+		}
 	}
-	*b = CredentialBinding(p.raw)
-	if len(b.Harnesses) == 0 && len(p.LegacyHarnesses) > 0 {
-		b.Harnesses = p.LegacyHarnesses
-	}
-	return nil
+	type plain CredentialBinding
+	return node.Decode((*plain)(b))
 }
 
 // CredentialRoute is how one harness reaches a binding's provider: the
@@ -100,34 +98,31 @@ func (b CredentialBinding) Route(name, agent string) (CredentialRoute, bool) {
 }
 
 // builtinCredentialEnv maps built-in binding names to the env vars
-// their harnesses conventionally read.
+// their agents conventionally read. Only non-gateway Gemini key remains built-in.
 var builtinCredentialEnv = map[string][]string{
-	"anthropic":  {"ANTHROPIC_API_KEY"},
-	"codex":      {"CODEX_API_KEY"},
-	"gemini":     {"GEMINI_API_KEY"},
-	"openai":     {"OPENAI_API_KEY"},
-	"openrouter": {"OPENROUTER_API_KEY"},
+	"gemini": {"GEMINI_API_KEY"},
 }
 
 // builtinCredentialURLs maps built-in provider names to their canonical
 // upstream API endpoints.
 var builtinCredentialURLs = map[string]string{
-	"anthropic":  "https://api.anthropic.com",
-	"codex":      "https://api.openai.com",
-	"gemini":     "https://generativelanguage.googleapis.com",
-	"openai":     "https://api.openai.com",
-	"openrouter": "https://openrouter.ai/api",
+	"gemini": "https://generativelanguage.googleapis.com",
 }
 
 // builtinCredentialHarnesses maps built-in provider names to the
-// harnesses that natively read their default environment variable when
-// neither harnesses: nor for: is set on the binding.
+// agents that natively read their default environment variable when
+// neither agents: nor for: is set on the binding.
 var builtinCredentialHarnesses = map[string][]string{
-	"anthropic":  {"claude", "pi", "omp", "opencode"},
-	"codex":      {"codex"},
-	"gemini":     {"gemini", "pi", "omp", "opencode"},
-	"openai":     {"pi", "omp", "opencode", "codex"},
-	"openrouter": {"pi", "omp", "opencode", "codex"},
+	"gemini": {"gemini", "pi", "omp", "opencode"},
+}
+
+// retiredBuiltinCredentials lists the LLM provider names that used to be
+// built-in credentials and were retired in v4.0.0 in favor of gateways:.
+var retiredBuiltinCredentials = map[string]bool{
+	"anthropic":  true,
+	"codex":      true,
+	"openai":     true,
+	"openrouter": true,
 }
 
 // IsBuiltinCredential reports whether name has built-in env names.
@@ -257,15 +252,11 @@ var ErrInvalidCredentials = errors.New("invalid credentials")
 
 var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// validateCredentials checks every profile's credential bindings and
-// that the default selection has no clash.
+// validateCredentials checks every profile's gateways, credential bindings,
+// provider-setting isolation, and default route clashes.
 func (c *Config) validateCredentials() error {
-	section := "profiles"
-	if !c.ProfileSchema {
-		section = "contexts"
-	}
 	for _, name := range sortedKeys(c.Contexts) {
-		at := fmt.Sprintf("%s.%s", section, name)
+		at := fmt.Sprintf("profiles.%s", name)
 		orig := c.Contexts[name]
 		if err := ValidateGateways(at, orig, c.NeverAllowEnv); err != nil {
 			return err
@@ -275,11 +266,10 @@ func (c *Config) validateCredentials() error {
 				return fmt.Errorf("%w: %s: credentials.%s: %s", ErrInvalidCredentials, at, cred, err)
 			}
 		}
-		// What became a gateway is checked as one; the credentials a
-		// launch injects by default must not clash. Provider settings the
-		// conversion left (CheckNoProviderSettings) fail only that
-		// profile's launch, so the config still loads and migrates.
-		if err := checkRouteClashes(ConvertLegacy(orig).Apply(orig).Residual()); err != nil {
+		if err := CheckNoProviderSettings(orig); err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrInvalidCredentials, at, err)
+		}
+		if err := checkRouteClashes(orig); err != nil {
 			return fmt.Errorf("%w: %s: %s", ErrInvalidCredentials, at, err)
 		}
 	}
@@ -296,10 +286,11 @@ func ProviderSettingError(name string) error {
 	return nil
 }
 
-// CheckNoProviderSettings rejects a provider endpoint, switch or key
-// that ctx (a profile after Residual) still carries in credentials: or
-// env: because no gateway could express it. A hand edit of the profile
-// leaves it; the launch of that profile alone fails.
+// CheckNoProviderSettings rejects a provider endpoint, switch or secret key
+// in env:, or a credential binding that sets a provider endpoint/switch or
+// routes a gateway-preset key to a gateway-capable agent (claude, codex, pi,
+// omp, opencode). Built-in credentials.gemini, env-only agent bindings, and
+// plain non-LLM credentials remain valid.
 func CheckNoProviderSettings(ctx Context) error {
 	for _, k := range slices.Sorted(maps.Keys(ctx.Env)) {
 		if err := ProviderSettingError(k); err != nil {
@@ -307,7 +298,7 @@ func CheckNoProviderSettings(ctx Context) error {
 		}
 		if envscrub.IsProviderSecretName(k) {
 			return fmt.Errorf("env: %s holds a provider key, which aide does not pass through env:; edit the profile by hand: "+
-				"remove env.%s and put the key in a secret store, as credentials: with env: [%s] and harnesses: [<harness>]", k, k, k)
+				"remove env.%s and put the key in a secret store, as a gateway (aide gateway add) or credentials: with env: [%s] and agents: [<agent>]", k, k, k)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(ctx.Credentials)) {
@@ -319,6 +310,34 @@ func CheckNoProviderSettings(ctx Context) error {
 		for _, k := range names {
 			if err := ProviderSettingError(k); err != nil {
 				return fmt.Errorf("credentials.%s: %w", name, err)
+			}
+		}
+		if len(b.For) > 0 {
+			for _, h := range slices.Sorted(maps.Keys(b.For)) {
+				canon := canonicalHarness(h)
+				if !slices.Contains(DefaultGatewayHarnesses, canon) {
+					continue
+				}
+				r, ok := b.Route(name, canon)
+				if !ok {
+					continue
+				}
+				for _, e := range r.Env {
+					if p, isPreset := GatewayPresetByShellVar(e); isPreset {
+						return fmt.Errorf("credentials.%s: for.%s.env routes gateway-preset key %s to gateway-capable agent %s; retired in v4.0.0 — configure gateways: instead (e.g. 'aide gateway add %s')", name, h, e, canon, p.Name)
+					}
+				}
+			}
+			continue
+		}
+		for _, gh := range DefaultGatewayHarnesses {
+			if !b.AllowsHarness(gh) {
+				continue
+			}
+			for _, e := range b.EnvNames(name) {
+				if p, isPreset := GatewayPresetByShellVar(e); isPreset {
+					return fmt.Errorf("credentials.%s: env routes gateway-preset key %s to gateway-capable agent %s; retired in v4.0.0 — configure gateways: instead (e.g. 'aide gateway add %s')", name, e, gh, p.Name)
+				}
 			}
 		}
 	}
@@ -342,7 +361,7 @@ func checkRouteClashes(ctx Context) error {
 			for _, e := range append(r.Env, slices.Sorted(maps.Keys(r.Set))...) {
 				if other, dup := setBy[e]; dup && other != name {
 					return fmt.Errorf("default_credentials %q and %q both set %s for %s; "+
-						"keep one in default_credentials: or route them to different harnesses with for", other, name, e, d.Name)
+						"keep one in default_credentials: or route them to different agents with for", other, name, e, d.Name)
 				}
 				setBy[e] = name
 			}
@@ -366,6 +385,9 @@ func isValidSecretStoreRef(s string) bool {
 }
 
 func validateBinding(name string, b CredentialBinding) error {
+	if retiredBuiltinCredentials[name] {
+		return fmt.Errorf("retired built-in LLM credential in v4.0.0; configure a gateway under gateways: instead (e.g. 'aide gateway add %s')", name)
+	}
 	keyless := b.Keyless()
 	if !keyless {
 		if b.Backend != CredentialBackendAge {
@@ -383,7 +405,7 @@ func validateBinding(name string, b CredentialBinding) error {
 	}
 	if len(b.For) > 0 {
 		if len(b.Env) > 0 || len(b.Harnesses) > 0 {
-			return errors.New("for: replaces env: and harnesses: (move them into for.<harness>.env)")
+			return errors.New("for: replaces env: and agents: (move them into for.<agent>.env)")
 		}
 		return validateRoutes(name, b)
 	}
@@ -392,7 +414,7 @@ func validateBinding(name string, b CredentialBinding) error {
 			return errors.New("env: needs a key (set backend, store and key)")
 		}
 		if len(b.Capabilities) == 0 {
-			return errors.New("a binding without store and key needs for.<harness>.set or capabilities")
+			return errors.New("a binding without store and key needs for.<agent>.set or capabilities")
 		}
 	} else if !IsBuiltinCredential(name) {
 		builtins := strings.Join(slices.Sorted(maps.Keys(builtinCredentialEnv)), ", ")
@@ -400,7 +422,7 @@ func validateBinding(name string, b CredentialBinding) error {
 			return fmt.Errorf("env: is required for a custom credential (built-in names: %s)", builtins)
 		}
 		if len(b.Harnesses) == 0 {
-			return fmt.Errorf("harnesses: is required for a custom credential (built-in names: %s)", builtins)
+			return fmt.Errorf("agents: is required for a custom credential (built-in names: %s)", builtins)
 		}
 	}
 	for _, e := range b.Env {
@@ -410,7 +432,7 @@ func validateBinding(name string, b CredentialBinding) error {
 	}
 	for _, h := range b.Harnesses {
 		if _, ok := harness.Lookup(h); !ok {
-			return fmt.Errorf("harnesses: %q is not a known harness", h)
+			return fmt.Errorf("agents: %q is not a known agent", h)
 		}
 	}
 	return nil
@@ -423,7 +445,7 @@ func validateRoutes(name string, b CredentialBinding) error {
 		r := b.For[h]
 		at := "for." + h
 		if _, ok := harness.Lookup(h); !ok {
-			return fmt.Errorf("%s: %q is not a known harness", at, h)
+			return fmt.Errorf("%s: %q is not a known agent", at, h)
 		}
 		switch {
 		case keyless && len(r.Env) > 0:
@@ -447,7 +469,7 @@ func validateRoutes(name string, b CredentialBinding) error {
 		effect = effect || len(r.Set) > 0
 	}
 	if keyless && !effect {
-		return errors.New("a binding without store and key needs for.<harness>.set or capabilities")
+		return errors.New("a binding without store and key needs for.<agent>.set or capabilities")
 	}
 	return nil
 }
@@ -512,76 +534,8 @@ func (c *Config) CredentialScrubNames() []string {
 	return slices.Sorted(maps.Keys(seen))
 }
 
-// ErrLegacyCredentialEnv reports a provider credential in env: or
-// repository config that cannot be translated.
+// ErrLegacyCredentialEnv reports a provider credential in repository config.
 var ErrLegacyCredentialEnv = errors.New("provider credential in env")
-
-// LegacyCredential is a provider credential env: entry translated in
-// memory into an implicit binding.
-type LegacyCredential struct {
-	Name    string // implicit binding name
-	EnvVar  string
-	Binding CredentialBinding
-}
-
-// legacySecretRef matches a value that is exactly one secret reference.
-var legacySecretRef = regexp.MustCompile(`^\s*\{\{\s*(?:\.secrets\.(\w+)|index\s+\.secrets\s+"(\w+)")\s*\}\}\s*$`)
-
-// implicitCredentials moves ctx's provider credential env: entries
-// into implicit credential bindings that are selected by default, for
-// the conversion to turn into gateways. An entry translates only when
-// its value is a single {{ .secrets.<key> }} reference and store (the
-// profile's own secret: store) is set; anything else is an error and
-// ctx stays as it is.
-func implicitCredentials(ctx Context, store string) (Context, []LegacyCredential, error) {
-	var legacy []LegacyCredential
-	for _, k := range slices.Sorted(maps.Keys(ctx.Env)) {
-		if !envscrub.IsProviderSecretName(k) {
-			continue
-		}
-		name := LegacyBindingName(k)
-		if owner := bindingFor(ctx, k); owner != "" {
-			return ctx, nil, fmt.Errorf("%w: %s duplicates credentials.%s", ErrLegacyCredentialEnv, k, owner)
-		}
-		if _, taken := ctx.Credentials[name]; taken {
-			return ctx, nil, fmt.Errorf("%w: %s cannot become credential %q, which credentials: defines", ErrLegacyCredentialEnv, k, name)
-		}
-		m := legacySecretRef.FindStringSubmatch(ctx.Env[k])
-		if m == nil || store == "" {
-			return ctx, nil, fmt.Errorf("%w: %s is not a single {{ .secrets.<key> }} reference of the profile's secret: store", ErrLegacyCredentialEnv, k)
-		}
-		legacy = append(legacy, LegacyCredential{
-			Name:    name,
-			EnvVar:  k,
-			Binding: CredentialBinding{Backend: CredentialBackendAge, Store: store, Key: m[1] + m[2], Env: []string{k}},
-		})
-	}
-	if len(legacy) == 0 {
-		return ctx, nil, nil
-	}
-	ctx.Env = maps.Clone(ctx.Env)
-	ctx.Credentials = maps.Clone(ctx.Credentials)
-	if ctx.Credentials == nil {
-		ctx.Credentials = map[string]CredentialBinding{}
-	}
-	ctx.DefaultCredentials = slices.Clone(ctx.DefaultCredentials)
-	for _, l := range legacy {
-		delete(ctx.Env, l.EnvVar)
-		ctx.Credentials[l.Name] = l.Binding
-		ctx.DefaultCredentials = append(ctx.DefaultCredentials, l.Name)
-	}
-	return ctx, legacy, nil
-}
-
-// bindingFor returns the name of ctx's binding that injects envVar.
-func bindingFor(ctx Context, envVar string) string {
-	for _, name := range slices.Sorted(maps.Keys(ctx.Credentials)) {
-		if slices.Contains(ctx.Credentials[name].EnvNames(name), envVar) {
-			return name
-		}
-	}
-	return ""
-}
 
 // LegacyBindingName is the built-in name injecting exactly envVar, or
 // envVar lowercased.

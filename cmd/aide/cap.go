@@ -586,7 +586,7 @@ func capCreateCmd() *cobra.Command {
 
 			cfg.Capabilities[name] = capDef
 
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 
@@ -667,7 +667,7 @@ func capEditCmd() *cobra.Command {
 
 			cfg.Capabilities[name] = capDef
 
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 
@@ -748,7 +748,7 @@ func capEnableCmd() *cobra.Command {
 					)
 				}
 				cfg.Contexts[ctxName] = ctx
-				if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+				if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 					return err
 				}
 				if err := executePreparedRestart(cmd, prep); err != nil {
@@ -878,7 +878,7 @@ func capDisableCmd() *cobra.Command {
 					)
 				}
 				cfg.Contexts[ctxName] = ctx
-				if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+				if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 					return err
 				}
 				if err := executePreparedRestart(cmd, prep); err != nil {
@@ -1029,7 +1029,7 @@ Examples:
 						return fmt.Errorf("path %q not found in never_allow", entry)
 					}
 				}
-				if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+				if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 					return fmt.Errorf("writing config: %w", err)
 				}
 				if envMode {
@@ -1055,7 +1055,7 @@ Examples:
 				}
 				cfg.NeverAllow = append(cfg.NeverAllow, entry)
 			}
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 			if envMode {

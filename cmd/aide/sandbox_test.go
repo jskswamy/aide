@@ -251,9 +251,7 @@ func TestSandboxTest_ProfileUsesItsOwnClaudeConfigDir(t *testing.T) {
 		"  verify-a:\n    agent: claude\n    config_dir_name: verify-a\n" +
 		"  verify-b:\n    agent: claude\n    config_dir_name: verify-b\n" +
 		"default_profile: verify-a\n"
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(yaml), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), yaml)
 
 	out, err := runSandboxCmd(t, "test", "--profile", "verify-b")
 	if err != nil {
@@ -277,9 +275,7 @@ func TestSandboxTest_AgentAliasGetsHarnessModule(t *testing.T) {
 		"profiles:\n" +
 		"  verify-b:\n    agent: work-claude\n    config_dir_name: verify-b\n" +
 		"default_profile: verify-b\n"
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(yaml), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), yaml)
 
 	out, err := runSandboxCmd(t, "test", "--profile", "verify-b")
 	if err != nil {

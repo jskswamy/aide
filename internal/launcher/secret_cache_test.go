@@ -404,9 +404,12 @@ func TestLaunch_InitialInteractivePTYDecryptsWithYubiKeyModal(t *testing.T) {
 
 	cwd := t.TempDir()
 	writeMinimalConfig(t, configDir, fmt.Sprintf(`
+agents:
+  my-agent:
+    binary: /usr/local/bin/my-agent
 profiles:
   work:
-    agent: /usr/local/bin/my-agent
+    agent: my-agent
     sandbox: false
     secret: %s
     env:

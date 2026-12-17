@@ -18,14 +18,12 @@ func TestHookListEmpty(t *testing.T) {
 	fakeProvReset(t)
 	dir := isolatedConfigDir(t)
 	cwd, _ := os.Getwd()
-	body := "contexts:\n" +
+	body := "profiles:\n" +
 		"  work:\n" +
 		"    agent: fakeagent\n" +
 		"    match:\n" +
 		"      - path: " + cwd + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), body)
 
 	var buf bytes.Buffer
 	cmd := hookListCmd()
@@ -49,20 +47,15 @@ func TestHookList_JSONFormat(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	t.Setenv("HOME", xdg)
 	cfgDir := filepath.Join(xdg, "aide")
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfgYAML := `
-contexts:
+profiles:
   work:
     agent: claude
 hooks:
   pre_tool:
     - command: "echo hi"
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, cfgYAML)
 
 	cmd := hookListCmd()
 	output.RegisterFlag(cmd)
@@ -128,10 +121,8 @@ func TestHookAddRejectsMetacharacters(t *testing.T) {
 	fakeProvReset(t)
 	dir := isolatedConfigDir(t)
 	cwd, _ := os.Getwd()
-	body := "contexts:\n  work:\n    agent: fakeagent\n    match:\n      - path: " + cwd + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	body := "profiles:\n  work:\n    agent: fakeagent\n    match:\n      - path: " + cwd + "\n"
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), body)
 
 	cmd := hookAddCmd()
 	cmd.SetArgs([]string{"--event", "pre_tool", "--command", "rtk hook; rm -rf ~"})

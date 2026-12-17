@@ -103,7 +103,7 @@ profiles:
         url: https://gw.example
         store: work
         key: anthropic_api_key
-        harnesses: [claude, codex]
+        agents: [claude, codex]
 default_profile: work
 `)
 

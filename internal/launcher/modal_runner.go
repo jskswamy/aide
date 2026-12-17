@@ -808,7 +808,6 @@ func (r *launcherModalRunner) createCustomCapability(home, runtimeDir string, sp
 		cfg.Capabilities = make(map[string]config.CapabilityDef)
 	}
 	cfg.Capabilities[name] = def
-	cfg.ProfileSchema = true
 	if err := config.WriteConfigTo(cfg, filepath.Join(r.launcher.configDir(), "config.yaml")); err != nil {
 		return capability.Capability{}, err
 	}

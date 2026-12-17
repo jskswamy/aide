@@ -111,32 +111,6 @@ func EvaluateDoctor(opts DoctorOptions) doctor.Report {
 	cfg = cfg.Clone()
 
 	configFindings := doctor.ConfigChecks(cfg, lookPath)
-	if cfg.LegacyMonolithic {
-		configFindings = append(configFindings, doctor.Finding{
-			ID:       "config.legacy-layout",
-			Subject:  "config.yaml",
-			Severity: doctor.SeverityWarning,
-			Message:  "config uses the legacy single-file layout; split into modular files for editing and full feature support",
-			Fix: doctor.Fix{
-				Argv:        []string{"aide", "config", "migrate", "--write"},
-				SideEffects: []string{"splits config.yaml into modular config, sandbox, provisioning, and profile files"},
-				Steps:       []string{"Run: aide config migrate --write"},
-			},
-		})
-	}
-	if cfg.NeedsGatewayMigration {
-		configFindings = append(configFindings, doctor.Finding{
-			ID:       "config.gateway-migration",
-			Subject:  "gateways",
-			Severity: doctor.SeverityWarning,
-			Message:  "config contains legacy gateway declarations that should be migrated to per-harness gateway_choice",
-			Fix: doctor.Fix{
-				Argv:        []string{"aide", "config", "migrate", "--write"},
-				SideEffects: []string{"migrates legacy gateways in profile configs"},
-				Steps:       []string{"Run: aide config migrate --write"},
-			},
-		})
-	}
 	if home != "" {
 		if f, ok := checkSkillshareDrift(cfg, home); ok {
 			configFindings = append(configFindings, f)
@@ -155,7 +129,6 @@ func EvaluateDoctor(opts DoctorOptions) doctor.Report {
 	}
 	r := doctor.NewReport(opts.Version, dir, findings)
 	r.InsideSandbox = inside
-	r.LegacyLayout, r.GatewayMigration = cfg.LegacyMonolithic, cfg.NeedsGatewayMigration
 	return r
 }
 

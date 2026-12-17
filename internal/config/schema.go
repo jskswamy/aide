@@ -52,30 +52,6 @@ type Config struct {
 	// no determinable anchor.
 	ProjectConfigWarnings []string `yaml:"-"`
 
-	// ProfileSchema is true when the file declared profiles: /
-	// default_profile: rather than the legacy contexts: /
-	// default_context:. Both load into Contexts/DefaultContext;
-	// MarshalYAML writes the schema the file was loaded in, so saves
-	// never convert a file implicitly.
-	ProfileSchema bool `yaml:"-"`
-
-	// LegacyMonolithic is true when config.yaml was loaded from disk and
-	// still contains inline profiles/contexts, sandbox settings, or
-	// provisioning settings (or uses the legacy contexts: schema).
-	// WriteConfigTo refuses LegacyMonolithic configs until migrated.
-	LegacyMonolithic bool `yaml:"-"`
-
-	// LegacyRenames records, per profile, harness then old name to the
-	// gateway that now serves it after ConvertLegacyGateways. Derived
-	// at load, never serialized.
-	LegacyRenames map[string]map[string]map[string]string `yaml:"-"`
-
-	// NeedsGatewayMigration is true when a profile still has a legacy
-	// gateway (base_url:), which Load translates in memory only.
-	// WriteConfigTo refuses such a config until gatewaymigrate.Apply
-	// has rewritten it.
-	NeedsGatewayMigration bool `yaml:"-"`
-
 	// SynthesizedDefault is true when cfg.Contexts["default"] was synthesized
 	// in memory during Load because profiles/default.yaml did not exist on disk.
 	SynthesizedDefault bool `yaml:"-"`
@@ -147,17 +123,6 @@ type Context struct {
 	// GatewayChoice is the gateway each harness uses: "<gw>", "none",
 	// or absent for unset.
 	GatewayChoice map[string]string `yaml:"gateway_choice,omitempty"`
-	// DerivedChoice is the choice per harness that the legacy default
-	// rules make, ConvertedCredentials and ConvertedEnv the credentials:
-	// names and env: keys that became gateways. All derived at load by
-	// ConvertLegacy and never serialized (see Residual).
-	DerivedChoice        map[string]string `yaml:"-"`
-	ConvertedCredentials []string          `yaml:"-"`
-	ConvertedEnv         []string          `yaml:"-"`
-	// MovedCredentials are env: provider keys no gateway can carry
-	// (gemini, a key with no preset) that become credentials: entries,
-	// selected by default, so they keep being injected.
-	MovedCredentials []LegacyCredential `yaml:"-"`
 	// MCPServers retains the v1 list-of-names form for the per-context
 	// selection of which MCP servers (declared at the top level) are
 	// enabled in this context. The v2 ContextOverride[MCPServer]

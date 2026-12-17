@@ -68,7 +68,7 @@ func TestContextPluginsOverrideInheritsDefault(t *testing.T) {
 	y := `
 plugins:
   steveyegge/beads: [beads]
-contexts:
+profiles:
   default:
     agent: claude
 `
@@ -86,7 +86,7 @@ func TestContextPluginsOverrideExcludeExtra(t *testing.T) {
 	y := `
 plugins:
   steveyegge/beads: [beads]
-contexts:
+profiles:
   prod:
     agent: claude
     plugins:
@@ -168,7 +168,7 @@ func TestContextPluginsExcludePathMustResolve(t *testing.T) {
 	y := `
 plugins:
   steveyegge/beads: [beads]
-contexts:
+profiles:
   ci:
     agent: claude
     plugins:
@@ -187,7 +187,7 @@ func TestContextPluginsOverrideOnly(t *testing.T) {
 plugins:
   a/b: [b]
   c/d: [d]
-contexts:
+profiles:
   ci:
     agent: claude
     plugins:
@@ -210,7 +210,7 @@ hooks:
   pre_tool:
     - command: global-guard
       name: guard
-contexts:
+profiles:
   personal:
     agent: claude
     hooks:
@@ -241,7 +241,7 @@ hooks:
       name: guard
     - command: audit-log
       name: audit
-contexts:
+profiles:
   personal:
     agent: claude
     hooks:
@@ -263,7 +263,7 @@ hooks:
   pre_tool:
     - command: global-guard
       name: guard
-contexts:
+profiles:
   work:
     agent: claude
     hooks:
@@ -288,7 +288,7 @@ func TestValidateHooksUnnamedHooksIgnored(t *testing.T) {
 hooks:
   pre_tool:
     - command: unnamed-hook
-contexts:
+profiles:
   personal:
     agent: claude
     hooks:

@@ -350,14 +350,12 @@ func TestPluginList_ShowsMarketplaceColumn(t *testing.T) {
 		"    - beads\n" +
 		"  jskswamy/claude-plugins:\n" +
 		"    - craft\n" +
-		"contexts:\n" +
+		"profiles:\n" +
 		"  work:\n" +
 		"    agent: fakeagent\n" +
 		"    match:\n" +
 		"      - path: " + cwd + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), body)
 	theFakeProv.InstalledMarkets = []provision.Marketplace{
 		{Key: "steveyegge/beads", Source: "github:steveyegge/beads", Name: "beads-marketplace"},
 		{Key: "extra-org/extra-marketplace", Source: "github:extra-org/extra-marketplace", Name: "extra-marketplace"},

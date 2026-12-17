@@ -40,17 +40,14 @@ func TestLooksLikeClaudeStatuslineJSON_RejectsEmptyOrInvalid(t *testing.T) {
 func writeContextMatchingCWD(t *testing.T, dir, contextName, agent string) {
 	t.Helper()
 	var b strings.Builder
-	b.WriteString("contexts:\n  ")
+	b.WriteString("profiles:\n  ")
 	b.WriteString(contextName)
 	b.WriteString(":\n    agent: ")
 	b.WriteString(agent)
 	b.WriteString("\n    match:\n      - path: ")
 	b.WriteString(dir)
 	b.WriteString("\n")
-	path := filepath.Join(dir, "xdg", "aide", "config.yaml")
-	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), b.String())
 }
 
 func TestContextAgentForCWD_ResolvesFromMatchingContext(t *testing.T) {

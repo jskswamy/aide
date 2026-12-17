@@ -509,8 +509,8 @@ func TestAccessUndo_PreservedOnReadOnlyAndFailedMutation(t *testing.T) {
 		Deps:         deps,
 	})
 	roCfg := roModel.state.draftConfig().Clone()
-	roCfg.LegacyMonolithic = true
 	roModel.state.stage = newConfigStage(roCfg, configDir)
+	roModel.state.stage.readOnlyReason = "Configuration is read-only"
 	roModel.state.syncCfgFromStage()
 	_ = roModel.syncAllViews()
 
@@ -660,8 +660,8 @@ func TestToolEditorUndo_PreservedOnReadOnlyAndFailedMutation(t *testing.T) {
 		Deps:         deps,
 	})
 	roCfg := roModel.state.draftConfig().Clone()
-	roCfg.LegacyMonolithic = true
 	roModel.state.stage = newConfigStage(roCfg, configDir)
+	roModel.state.stage.readOnlyReason = "Configuration is read-only"
 	roModel.state.syncCfgFromStage()
 	_ = roModel.syncAllViews()
 	roModel.tools.editor.OpenEdit("corp-tool", false, "default")

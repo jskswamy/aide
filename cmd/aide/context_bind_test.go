@@ -135,16 +135,14 @@ func TestContextBind_ScopeOrg_AndSubgroup(t *testing.T) {
 func TestContextBind_SameFolder_DifferentContext_NonTTY_Errors(t *testing.T) {
 	dir := isolatedConfigDir(t)
 	// "work" already covers this folder; try to bind the same path to "personal".
-	var b strings.Builder
-	b.WriteString("contexts:\n")
-	b.WriteString("  work:\n")
-	b.WriteString("    agent: claude\n")
-	b.WriteString("    match:\n")
-	b.WriteString("      - path: " + dir + "\n")
-	b.WriteString("  personal:\n")
-	b.WriteString("    agent: claude\n")
-	b.WriteString("    match: []\n")
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(b.String()), 0o644); err != nil {
+	cfgDir := filepath.Join(dir, "xdg", "aide")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte("agent: claude\nmatch:\n  - path: "+dir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "personal.yaml"), []byte("agent: claude\nmatch: []\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err := runContextBind(t, "personal", "--scope", "path")
@@ -155,13 +153,11 @@ func TestContextBind_SameFolder_DifferentContext_NonTTY_Errors(t *testing.T) {
 
 func TestContextBind_SameFolder_SameContext_IsNoop(t *testing.T) {
 	dir := isolatedConfigDir(t)
-	var b strings.Builder
-	b.WriteString("contexts:\n")
-	b.WriteString("  work:\n")
-	b.WriteString("    agent: claude\n")
-	b.WriteString("    match:\n")
-	b.WriteString("      - path: " + dir + "\n")
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(b.String()), 0o644); err != nil {
+	cfgDir := filepath.Join(dir, "xdg", "aide")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte("agent: claude\nmatch:\n  - path: "+dir+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runContextBind(t, "work", "--scope", "path")

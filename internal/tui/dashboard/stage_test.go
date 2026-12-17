@@ -23,7 +23,6 @@ func boolPtr(v bool) *bool { return &v }
 
 func sampleStageConfig() *config.Config {
 	return &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "default",
 		Agents: map[string]config.AgentDef{
 			"claude": {Binary: "claude"},
@@ -158,16 +157,6 @@ func TestConfigStage_ReadOnlyGating(t *testing.T) {
 			name:           "FailedLoad placeholder",
 			cfg:            config.FailedLoad(errors.New("yaml syntax boom")),
 			wantReasonPart: "yaml syntax boom",
-		},
-		{
-			name:           "LegacyMonolithic",
-			cfg:            &config.Config{LegacyMonolithic: true},
-			wantReasonPart: "Run 'aide config migrate --write' to edit",
-		},
-		{
-			name:           "NeedsGatewayMigration",
-			cfg:            &config.Config{NeedsGatewayMigration: true},
-			wantReasonPart: "Run 'aide config migrate --write' to edit",
 		},
 	}
 

@@ -18,19 +18,18 @@ func writeListConfig(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	cfgDir := filepath.Join(xdg, "aide")
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfgYAML := `
-default_context: work
-contexts:
-  work:
-    agent: claude
-    secret: personal
-    match:
-      - path: /repo
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	profYAML := `agent: claude
+secret: personal
+match:
+  - path: /repo
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte(profYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -78,15 +77,22 @@ func checkListJSON(t *testing.T, stdout string) {
 	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal: %v\noutput: %s", err, buf.String())
 	}
-	if len(got) != 1 {
-		t.Fatalf("got %d entries, want 1: %+v", len(got), got)
+	var work *contextEntry
+	for i := range got {
+		if got[i].Name == "work" {
+			work = &got[i]
+		} else if got[i].Name != "default" || got[i].Default {
+			t.Errorf("unexpected extra entry: %+v", got[i])
+		}
 	}
-	e := got[0]
-	if e.Name != "work" || !e.Default || e.Agent != "claude" || e.Secret != "personal" {
-		t.Errorf("entry = %+v", e)
+	if work == nil {
+		t.Fatalf("missing work entry in %+v", got)
 	}
-	if len(e.Match) != 1 || e.Match[0].Path != "/repo" {
-		t.Errorf("Match = %+v", e.Match)
+	if !work.Default || work.Agent != "claude" || work.Secret != "personal" {
+		t.Errorf("entry = %+v", *work)
+	}
+	if len(work.Match) != 1 || work.Match[0].Path != "/repo" {
+		t.Errorf("Match = %+v", work.Match)
 	}
 }
 

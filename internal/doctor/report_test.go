@@ -39,7 +39,6 @@ func TestConfigChecks_SkipsSecretMissingInsideSandbox(t *testing.T) {
 	t.Setenv("AIDE_SANDBOX", "on")
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		Contexts: map[string]config.Context{

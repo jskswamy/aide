@@ -17,7 +17,7 @@ func TestSandboxPiManagedPreviewPreservesGuardEnv(t *testing.T) {
 			gitConfig := filepath.Join(home, "guard-config", "gitconfig")
 			testfixture.Write(t, gitConfig, "[user]\nname = Fixture\n", 0600)
 			cfg := fmt.Sprintf("agents:\n  pi:\n    binary: %s\nprofiles:\n  work:\n    agent: pi\n    config_dir_name: work\n    env:\n      GIT_CONFIG_GLOBAL: %s\ndefault_profile: work\n", f.Launcher, gitConfig)
-			testfixture.Write(t, filepath.Join(home, "xdg", "aide", "config.yaml"), cfg, 0600)
+			writeSplitTestConfig(t, filepath.Join(home, "xdg", "aide"), cfg)
 			out, err := runSandboxCmd(t, command)
 			if err != nil || !strings.Contains(out, gitConfig) {
 				t.Fatalf("guard override lost in preview: %v\n%s", err, out)
@@ -32,7 +32,7 @@ func TestSandboxPiManagedPreview(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/invalid=%v", command, invalid), func(t *testing.T) {
 				home := isolatedConfigDir(t)
 				f := testfixture.At(t, home, filepath.Join(home, ".pi", "agent"))
-				testfixture.Write(t, filepath.Join(home, "xdg", "aide", "config.yaml"), fmt.Sprintf("agents:\n  pi:\n    binary: %s\nprofiles:\n  work:\n    agent: pi\n    config_dir_name: work\ndefault_profile: work\n", f.Launcher), 0600)
+				writeSplitTestConfig(t, filepath.Join(home, "xdg", "aide"), fmt.Sprintf("agents:\n  pi:\n    binary: %s\nprofiles:\n  work:\n    agent: pi\n    config_dir_name: work\ndefault_profile: work\n", f.Launcher))
 				if invalid {
 					testfixture.Write(t, filepath.Join(f.Root, "managed-install.json"), "{", 0600)
 				}

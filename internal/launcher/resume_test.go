@@ -118,7 +118,7 @@ profiles:
         url: https://gw.example
         store: work
         key: anthropic_api_key
-        harnesses: [claude, pi]
+        agents: [claude, pi]
 default_profile: default
 `)
 
@@ -599,9 +599,7 @@ profiles:
   custom:
     agent: my-claude
 `
-	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeMinimalConfig(t, configDir, cfgYAML)
 
 	cwd := filepath.Join(home, "proj")
 	if err := os.MkdirAll(cwd, 0o700); err != nil {
@@ -698,9 +696,7 @@ profiles:
   default:
     agent: aider
 `
-	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeMinimalConfig(t, configDir, cfgYAML)
 	cwd := filepath.Join(home, "repo")
 	if err := os.MkdirAll(cwd, 0o700); err != nil {
 		t.Fatal(err)
@@ -795,9 +791,7 @@ profiles:
   default:
     agent: aider
 `
-	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeMinimalConfig(t, configDir, cfgYAML)
 	cwd := filepath.Join(home, "repo")
 	if err := os.MkdirAll(cwd, 0o700); err != nil {
 		t.Fatal(err)

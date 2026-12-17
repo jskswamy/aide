@@ -102,7 +102,7 @@ func MatchesBaseURL(cat *CachedCatalogue, baseURL string) bool {
 }
 
 // CacheModels reads cached catalogues under a home directory to pick
-// the model a gateway starts on (see gatewaymigrate.CacheReader).
+// the model a gateway starts on.
 type CacheModels string
 
 // DefaultModel is DefaultModelID of the cached catalogue, or "".

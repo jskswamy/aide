@@ -14,50 +14,6 @@ import (
 	"github.com/jskswamy/aide/internal/session"
 )
 
-func TestEvaluateDoctor_LegacyLayoutAndGatewayMigration(t *testing.T) {
-	home := t.TempDir()
-	repo := filepath.Join(home, "repo")
-	cfgDir := filepath.Join(home, ".config", "aide")
-	_ = os.MkdirAll(repo, 0o755)
-	_ = os.MkdirAll(cfgDir, 0o755)
-
-	cfg := &config.Config{
-		ProfileSchema:         true,
-		DefaultContext:        "work",
-		LegacyMonolithic:      true,
-		NeedsGatewayMigration: true,
-		Agents:                map[string]config.AgentDef{"claude": {Binary: "claude"}},
-		Contexts:              map[string]config.Context{"work": {Agent: "claude"}},
-	}
-
-	rep := EvaluateDoctor(DoctorOptions{
-		Version:   "test",
-		CWD:       repo,
-		HomeDir:   home,
-		ConfigDir: cfgDir,
-		Config:    cfg,
-		LookPath:  func(s string) (string, error) { return "/usr/bin/" + s, nil },
-	})
-
-	var gotLegacy, gotGW *doctor.Finding
-	for i := range rep.Findings {
-		f := &rep.Findings[i]
-		switch f.ID {
-		case "config.legacy-layout":
-			gotLegacy = f
-		case "config.gateway-migration":
-			gotGW = f
-		}
-	}
-	wantArgv := []string{"aide", "config", "migrate", "--write"}
-	if gotLegacy == nil || !slices.Equal(gotLegacy.Fix.Argv, wantArgv) {
-		t.Errorf("config.legacy-layout = %+v, want Fix.Argv %v", gotLegacy, wantArgv)
-	}
-	if gotGW == nil || !slices.Equal(gotGW.Fix.Argv, wantArgv) {
-		t.Errorf("config.gateway-migration = %+v, want Fix.Argv %v", gotGW, wantArgv)
-	}
-}
-
 func TestEvaluateDoctor_ProvisionDriftAndNeverSynced(t *testing.T) {
 	home := t.TempDir()
 	repo := filepath.Join(home, "repo")
@@ -73,7 +29,6 @@ func TestEvaluateDoctor_ProvisionDriftAndNeverSynced(t *testing.T) {
 
 	// 1. Zero desired items and no state -> must NOT emit provision.never-synced.
 	cleanCfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		Contexts:       map[string]config.Context{"work": {Agent: "claude"}},
@@ -134,7 +89,6 @@ func TestEvaluateDoctor_ProvisionUnsupportedCapability(t *testing.T) {
 	_ = os.MkdirAll(stateDir, 0o755)
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"hermes": {Binary: "hermes"}},
 		Plugins: config.PluginMap{
@@ -178,7 +132,6 @@ func TestEvaluateDoctor_SkillshareTargetsDrifted(t *testing.T) {
 	t.Setenv("SKILLSHARE_CONFIG", ssPath)
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		Contexts: map[string]config.Context{
@@ -241,7 +194,6 @@ func TestEvaluateDoctor_EditorFileOnConfigAndProjectParseFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		ProfileSchema:     true,
 		DefaultContext:    "work",
 		ProjectConfigPath: projFile,
 		ProjectConfigErr:  errors.New("parsing " + projFile + ": yaml: line 4: bad syntax"),
@@ -271,7 +223,6 @@ func TestEvaluateDoctor_OwnedByHereDeduplication(t *testing.T) {
 	_ = os.MkdirAll(cfgDir, 0o755)
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents: map[string]config.AgentDef{
 			"claude": {Binary: "missing-claude"},
@@ -327,7 +278,6 @@ func TestEvaluateDoctor_LiveStateAndStagedOverrides(t *testing.T) {
 	_ = os.MkdirAll(cfgDir, 0o755)
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		Contexts: map[string]config.Context{
@@ -385,7 +335,6 @@ func TestEvaluateDoctor_StagedValidateWithConfigVars(t *testing.T) {
 	_ = os.MkdirAll(customCfgDir, 0o755)
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		NeverAllow:     []string{"{{ .project_root }}/secrets"},
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
@@ -456,7 +405,6 @@ func TestEvaluateDoctor_LiveAndStagedSandboxBaseAndExtraDenied(t *testing.T) {
 
 	// 1. LiveState unguard evaluated against sb.Config (not nil).
 	cfgGuards := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		Contexts: map[string]config.Context{
@@ -492,7 +440,6 @@ func TestEvaluateDoctor_LiveAndStagedSandboxBaseAndExtraDenied(t *testing.T) {
 
 	// 2. LiveState and Staged ExtraDenied conflicting with base capability ~/go.
 	cfgGo := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		Contexts: map[string]config.Context{
@@ -539,7 +486,6 @@ func TestEvaluateDoctor_MergedCompositionWarnings(t *testing.T) {
 	// Base profile has herdr; staged adds bivouac -> must report active herdr
 	// interaction, NOT "herdr multiplexer control stays blocked".
 	cfgHerdr := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		Contexts: map[string]config.Context{
@@ -579,7 +525,6 @@ func TestEvaluateDoctor_MergedCompositionWarnings(t *testing.T) {
 	// Base profile has local-services; live adds network -> must report
 	// local-services + unrestricted network interaction.
 	cfgLocal := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		Contexts: map[string]config.Context{
@@ -623,10 +568,11 @@ func TestEvaluateDoctor_InsideSandboxSkipsHostDeniedSecretAndProvisionChecks(t *
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	t.Setenv("AIDE_SANDBOX", "on")
 
-	_ = os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("profiles:\n  work:\n    agent: claude\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755)
+	_ = os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: work\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte("agent: claude\n"), 0o600)
 
 	cfg := &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "work",
 		Agents:         map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		MCPServers:     config.MCPServerMap{"fs": {Command: "npx", Args: []string{"server"}}},
@@ -697,7 +643,6 @@ func TestEvaluateDoctor_ProjectParseFailedRestrictsEditorFile(t *testing.T) {
 	// (no fallback to unvalidated fallbackProj).
 	wantProj := filepath.Join(repo, config.ProjectConfigFileName)
 	cfgOther := &config.Config{
-		ProfileSchema:     true,
 		DefaultContext:    "work",
 		Agents:            map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		Contexts:          map[string]config.Context{"work": {Agent: "claude"}},
@@ -718,7 +663,6 @@ func TestEvaluateDoctor_ProjectParseFailedRestrictsEditorFile(t *testing.T) {
 	// (a) Crafted .git gitdir: error string referencing an external .aide.yaml -> EditorFile == "".
 	craftedErr := errors.New("loading project config /Users/victim/other-repo/.aide.yaml: (line 42): bad syntax")
 	cfgCrafted := &config.Config{
-		ProfileSchema:     true,
 		DefaultContext:    "work",
 		Agents:            map[string]config.AgentDef{"claude": {Binary: "claude"}},
 		Contexts:          map[string]config.Context{"work": {Agent: "claude"}},
@@ -743,7 +687,13 @@ func TestEvaluateDoctor_ProjectParseFailedRestrictsEditorFile(t *testing.T) {
 	if err := os.WriteFile(outsideFile, []byte("capabilities: [not\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("schema: 2\nagents:\n  claude:\n    binary: claude\nprofiles:\n  work:\n    agent: claude\n"), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("agents:\n  claude:\n    binary: claude\ndefault_profile: work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outsideFile, wantProj); err != nil {

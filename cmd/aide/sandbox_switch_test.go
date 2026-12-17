@@ -13,9 +13,7 @@ func TestSandboxShowAndTest_ProviderSwitchOpensCapability(t *testing.T) {
 	dir := isolatedConfigDir(t)
 	yaml := "profiles:\n  cloud:\n    agent: claude\n    gateways:\n      aws:\n        preset: bedrock\n        region: eu-west-1\n" +
 		"    gateway_choice:\n      claude: aws\ndefault_profile: cloud\n"
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(yaml), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), yaml)
 	if err := os.Mkdir(filepath.Join(dir, ".aws"), 0o700); err != nil {
 		t.Fatal(err)
 	}

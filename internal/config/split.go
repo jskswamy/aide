@@ -12,22 +12,28 @@ import (
 )
 
 var (
-	// ErrDuplicateConfigSection reports that a config section (sandbox or
-	// provisioning) is defined in both config.yaml and its dedicated split file.
-	ErrDuplicateConfigSection = errors.New("config section defined in multiple files")
-
-	// ErrDuplicateProfile reports that a profile is defined both inline in
-	// config.yaml and in profiles/<name>.yaml.
-	ErrDuplicateProfile = errors.New("profile defined in multiple files")
-
-	// ErrLegacyMonolithicConfig reports an attempt to write a config that was
-	// loaded from a legacy single-file config.yaml before migration.
-	ErrLegacyMonolithicConfig = errors.New("refusing to write config: legacy single-file config must be migrated first (run 'aide config migrate --write')")
-
 	// ErrInvalidProfileFilename reports a profile name that is not a valid
 	// identifier for profiles/<name>.yaml.
 	ErrInvalidProfileFilename = errors.New("invalid profile filename")
 )
+
+const v4UpgradeHint = "retired in v4.0.0; migrate with an aide v3.x binary ('aide config migrate --write') or update your config per the v4.0.0 release notes"
+
+var validCoreConfigKeys = []string{
+	"default_profile", "agents", "preferences", "mux", "statusline", "usage",
+}
+
+func isRetiredCoreConfigKey(k string) bool {
+	switch k {
+	case keyContexts, keyDefaultContext, keyProfiles,
+		"agent", "secret", "env", "match",
+		"profile", "profile_dir", "sandbox", "yolo",
+		"credentials", "default_credentials", "gateways", "gateway_choice",
+		"config_dir_name", "config_dir", "config_dirs":
+		return true
+	}
+	return slices.Contains(validSandboxFileKeys, k) || slices.Contains(validProvisioningFileKeys, k)
+}
 
 // SandboxFile holds the security, guard, and capability fields stored in
 // ~/.config/aide/sandbox.yaml.
@@ -87,18 +93,6 @@ type CoreConfig struct {
 	Usage          *UsageConfig                    `yaml:"usage,omitempty"`
 }
 
-func (c *Config) hasInlineSandbox() bool {
-	return !c.extractSandboxFile().IsEmpty()
-}
-
-func (c *Config) hasInlineProvisioning() bool {
-	return !c.extractProvisioningFile().IsEmpty()
-}
-
-func (c *Config) hasInlineProfiles() bool {
-	return len(c.Contexts) > 0
-}
-
 func (c *Config) extractSandboxFile() SandboxFile {
 	return SandboxFile{
 		Capabilities:  c.Capabilities,
@@ -135,34 +129,11 @@ func (c *Config) extractCoreConfig() CoreConfig {
 }
 
 // loadSplitFiles loads sandbox.yaml, provisioning.yaml, and profiles/*.yaml
-// from configDir and merges them into cfg, checking for duplicate definitions
-// against what config.yaml already declared.
-func loadSplitFiles(configDir string, cfg *Config, configExisted bool, rawBytes []byte) error {
-	var rootKeys []string
-	if configExisted {
-		var doc yaml.Node
-		if err := yaml.Unmarshal(rawBytes, &doc); err == nil {
-			rootKeys = mappingKeys(&doc)
-		}
-	}
-	usedLegacyContextKeys := slices.Contains(rootKeys, keyContexts) || slices.Contains(rootKeys, keyDefaultContext)
-	if configExisted {
-		if !usedLegacyContextKeys {
-			cfg.ProfileSchema = true
-		}
-		if usedLegacyContextKeys || cfg.hasInlineProfiles() || cfg.hasInlineSandbox() || cfg.hasInlineProvisioning() {
-			cfg.LegacyMonolithic = true
-		}
-	} else {
-		cfg.ProfileSchema = true
-	}
-
+// from configDir and merges them into cfg.
+func loadSplitFiles(configDir string, cfg *Config) error {
 	// 1. Load sandbox.yaml if present
 	sbxPath := filepath.Join(configDir, "sandbox.yaml")
 	if data, err := os.ReadFile(sbxPath); err == nil {
-		if cfg.hasInlineSandbox() {
-			return fmt.Errorf("%w: sandbox settings are defined in both config.yaml and sandbox.yaml; run 'aide config migrate --write' to consolidate", ErrDuplicateConfigSection)
-		}
 		var node yaml.Node
 		if err := yaml.Unmarshal(data, &node); err != nil {
 			return fmt.Errorf("parsing %s: %w", sbxPath, err)
@@ -188,9 +159,6 @@ func loadSplitFiles(configDir string, cfg *Config, configExisted bool, rawBytes 
 	// 2. Load provisioning.yaml if present
 	provPath := filepath.Join(configDir, "provisioning.yaml")
 	if data, err := os.ReadFile(provPath); err == nil {
-		if cfg.hasInlineProvisioning() {
-			return fmt.Errorf("%w: provisioning settings are defined in both config.yaml and provisioning.yaml; run 'aide config migrate --write' to consolidate", ErrDuplicateConfigSection)
-		}
 		var node yaml.Node
 		if err := yaml.Unmarshal(data, &node); err != nil {
 			return fmt.Errorf("parsing %s: %w", provPath, err)
@@ -214,10 +182,6 @@ func loadSplitFiles(configDir string, cfg *Config, configExisted bool, rawBytes 
 		name := strings.TrimSuffix(filepath.Base(pFile), ".yaml")
 		if !gatewayIdentRE.MatchString(name) {
 			return fmt.Errorf("%w %s: profile name %q must be letters, digits, '-' or '_'", ErrInvalidProfileFilename, pFile, name)
-		}
-		if _, exists := cfg.Contexts[name]; exists {
-			return fmt.Errorf("%w: profile %q is defined in both config.yaml and profiles/%s.yaml; run 'aide config migrate --write' to consolidate",
-				ErrDuplicateProfile, name, name)
 		}
 		data, err := os.ReadFile(pFile)
 		if err != nil {
@@ -244,6 +208,9 @@ func loadSplitFiles(configDir string, cfg *Config, configExisted bool, rawBytes 
 func checkAllowedKeys(doc *yaml.Node, allowed []string, path string) error {
 	for _, k := range mappingKeys(doc) {
 		if !slices.Contains(allowed, k) {
+			if slices.Equal(allowed, validCoreConfigKeys) && isRetiredCoreConfigKey(k) {
+				return fmt.Errorf("parsing %s: key %q was %s (allowed: %s)", path, k, v4UpgradeHint, strings.Join(allowed, ", "))
+			}
 			return fmt.Errorf("parsing %s: unknown or misplaced key %q (allowed: %s)", path, k, strings.Join(allowed, ", "))
 		}
 	}

@@ -23,11 +23,11 @@ func TestGolden_ValidateOK(t *testing.T) {
 agents:
   claude: {binary: golden-claude}
 profiles:
-  work:
+  default:
     agent: claude
     match:
       - path: ~/repo
-default_profile: work
+default_profile: default
 `)
 	home, _ := os.UserHomeDir()
 	fakeAgentBin(t, home, "golden-claude")

@@ -111,7 +111,7 @@ func TestLaunch_WarnsWhenRtkProfileDirIsRefused(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(rtk.DataDir(home, runtime.GOOS)) })
 
 	configDir := t.TempDir()
-	writeMinimalConfig(t, configDir, "agents:\n  my-agent:\n    binary: /usr/local/bin/my-agent\ncontexts:\n  default:\n    agent: my-agent\ndefault_context: default\npreferences:\n  show_info: false\n")
+	writeMinimalConfig(t, configDir, "agents:\n  my-agent:\n    binary: /usr/local/bin/my-agent\nprofiles:\n  default:\n    agent: my-agent\ndefault_profile: default\npreferences:\n  show_info: false\n")
 	var stderr bytes.Buffer
 	var env []string
 	mockExec := mocks.NewMockExecer(gomock.NewController(t))

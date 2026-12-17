@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,18 +17,13 @@ func TestWhichCmd_JSONFormat(t *testing.T) {
 	t.Chdir(proj)
 
 	cfgDir := filepath.Join(xdg, "aide")
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfgYAML := `
-default_context: work
-contexts:
+default_profile: work
+profiles:
   work:
     agent: claude
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, cfgYAML)
 
 	cmd := whichCmd()
 	output.RegisterFlag(cmd)
@@ -63,18 +57,13 @@ func TestWhichCmd_DefaultSandboxNotReportedDisabled(t *testing.T) {
 	t.Chdir(proj)
 
 	cfgDir := filepath.Join(xdg, "aide")
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfgYAML := `
-default_context: work
-contexts:
+default_profile: work
+profiles:
   work:
     agent: claude
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, cfgYAML)
 
 	cmd := whichCmd()
 	output.RegisterFlag(cmd)
@@ -107,19 +96,14 @@ func TestWhichCmd_AgentOverrideReportsFinalAgentProfileDir(t *testing.T) {
 	t.Chdir(proj)
 
 	cfgDir := filepath.Join(xdg, "aide")
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfgYAML := `
-default_context: work
-contexts:
+default_profile: work
+profiles:
   work:
     agent: claude
-    profile: work
+    config_dir_name: work
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, cfgYAML)
 
 	cmd := whichCmd()
 	output.RegisterFlag(cmd)

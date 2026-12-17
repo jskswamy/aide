@@ -310,7 +310,7 @@ func runAdopt(out io.Writer, in io.Reader, contextName string, yes bool) error {
 		}
 	}
 
-	if err := saveConfigWithMigrationPrompt(nil, env.cfg); err != nil {
+	if err := config.WriteConfigTo(env.cfg, config.FilePath()); err != nil {
 		return fmt.Errorf("writing config: %w", err)
 	}
 

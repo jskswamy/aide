@@ -206,7 +206,7 @@ profiles:
     agent: codex
     config_dir_name: work
     credentials:
-      corp: {backend: age, store: `+store+`, key: openai_api_key, env: [CORP_LLM_KEY], harnesses: [codex]}
+      corp: {backend: age, store: `+store+`, key: openai_api_key, env: [CORP_LLM_KEY], agents: [codex]}
     default_credentials: [corp]
 default_profile: work
 `, "", "", true)

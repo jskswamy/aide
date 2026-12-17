@@ -75,11 +75,11 @@ func TestCapShow_DisplaysResolvedSymlinkTarget(t *testing.T) {
 
 	configHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configHome)
-	aideCfg := filepath.Join(configHome, "aide", "config.yaml")
+	aideCfg := filepath.Join(configHome, "aide", "sandbox.yaml")
 	if err := os.MkdirAll(filepath.Dir(aideCfg), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	yaml := "version: 2\ncapabilities:\n  custom-foo:\n    description: \"foo bar\"\n    readable:\n      - " + linkPath + "\n"
+	yaml := "capabilities:\n  custom-foo:\n    description: \"foo bar\"\n    readable:\n      - " + linkPath + "\n"
 	if err := os.WriteFile(aideCfg, []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -116,11 +116,11 @@ func TestCapShow_WarnsOnOutsideHomeResolution(t *testing.T) {
 
 	configHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configHome)
-	aideCfg := filepath.Join(configHome, "aide", "config.yaml")
+	aideCfg := filepath.Join(configHome, "aide", "sandbox.yaml")
 	if err := os.MkdirAll(filepath.Dir(aideCfg), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	yaml := "version: 2\ncapabilities:\n  out-of-home:\n    description: \"escapes\"\n    readable:\n      - " + linkPath + "\n"
+	yaml := "capabilities:\n  out-of-home:\n    description: \"escapes\"\n    readable:\n      - " + linkPath + "\n"
 	if err := os.WriteFile(aideCfg, []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -329,15 +329,13 @@ func TestCapConsentList_ProjectFlag(t *testing.T) {
 func TestCapAudit_ReflectsProjectOverrideDisabledCapability(t *testing.T) {
 	dir := isolatedConfigDir(t)
 
-	configYAML := `default_context: work
-contexts:
+	configYAML := `default_profile: work
+profiles:
   work:
     agent: claude
     capabilities: [ssh]
 `
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(configYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), configYAML)
 	if err := os.WriteFile(filepath.Join(dir, ".aide.yaml"), []byte("disabled_capabilities: [ssh]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -396,15 +394,13 @@ func TestCapListStatus_Precedence(t *testing.T) {
 func TestCapList_ShowsStatusColumn(t *testing.T) {
 	dir := isolatedConfigDir(t)
 
-	configYAML := `default_context: work
-contexts:
+	configYAML := `default_profile: work
+profiles:
   work:
     agent: claude
     capabilities: [clipboard]
 `
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(configYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), configYAML)
 	if err := os.WriteFile(filepath.Join(dir, ".aide.yaml"), []byte("disabled_capabilities: [docker]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -461,8 +457,8 @@ contexts:
 func TestCapList_ContextFlagSkipsProjectOverride(t *testing.T) {
 	dir := isolatedConfigDir(t)
 
-	configYAML := `default_context: other
-contexts:
+	configYAML := `default_profile: other
+profiles:
   other:
     agent: claude
     capabilities: []
@@ -470,9 +466,7 @@ contexts:
     agent: claude
     capabilities: [clipboard]
 `
-	if err := os.WriteFile(filepath.Join(dir, "xdg", "aide", "config.yaml"), []byte(configYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(dir, "xdg", "aide"), configYAML)
 	if err := os.WriteFile(filepath.Join(dir, ".aide.yaml"), []byte("disabled_capabilities: [clipboard]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

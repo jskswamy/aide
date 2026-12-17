@@ -211,7 +211,8 @@ func TestSync_MCPSecretTemplate_NoSecretsFileErrors(t *testing.T) {
     command: github-mcp-server
     env:
       TOKEN: "{{ .secrets.api_key }}"
-contexts:
+default_profile: work
+profiles:
   work:
     agent: fakeagent
     match:
@@ -219,10 +220,7 @@ contexts:
     mcp_servers:
       - github
 `, cwd)
-	cfgPath := filepath.Join(home, "xdg", "aide", "config.yaml")
-	if err := os.WriteFile(cfgPath, []byte(yaml), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(home, "xdg", "aide"), yaml)
 
 	out, err := runSyncCmd(t, "", "--profile", "work", "--plan")
 	if err == nil {
@@ -283,7 +281,8 @@ func TestSync_PersistsSecretsHash(t *testing.T) {
     command: github-mcp-server
     env:
       TOKEN: "{{ .secrets.anthropic_api_key }}"
-contexts:
+default_profile: work
+profiles:
   work:
     agent: fakeagent
     secret: %s
@@ -292,10 +291,7 @@ contexts:
     mcp_servers:
       - github
 `, encFile, cwd)
-	cfgPath := filepath.Join(home, "xdg", "aide", "config.yaml")
-	if err := os.WriteFile(cfgPath, []byte(yaml), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(home, "xdg", "aide"), yaml)
 
 	out, err := runSyncCmd(t, "", "--profile", "work", "--yes")
 	if err != nil {
@@ -377,7 +373,8 @@ func setupSecretGateFixture(t *testing.T, secretsBytes []byte, installedTokenVal
     command: github-mcp-server
     env:
       TOKEN: "{{ .secrets.token }}"
-contexts:
+default_profile: work
+profiles:
   work:
     agent: fakeagent
     secret: %s
@@ -386,10 +383,9 @@ contexts:
     mcp_servers:
       - github
 `, secretsPath, cwd)
-	cfgPath := filepath.Join(home, "xdg", "aide", "config.yaml")
-	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	cfgDir := filepath.Join(home, "xdg", "aide")
+	writeSplitTestConfig(t, cfgDir, cfgYAML)
+	cfgPath := filepath.Join(cfgDir, "config.yaml")
 
 	installedEnv := map[string]string{}
 	if hasInstalledKey {
@@ -478,14 +474,14 @@ func TestSync_DecryptsWhenSecretsFileChanged(t *testing.T) {
 
 func TestSync_DecryptsWhenConfigChanged(t *testing.T) {
 	home, _ := setupSecretGateFixture(t, dummySOPSCiphertext(t, "v1"), "already-correct-token", true)
-	// Change config.yaml (add an unrelated declared plugin) without
+	// Change provisioning.yaml (add an unrelated declared plugin) without
 	// touching the secrets file.
-	cfgPath := filepath.Join(home, "xdg", "aide", "config.yaml")
-	data, err := os.ReadFile(cfgPath)
+	provPath := filepath.Join(home, "xdg", "aide", "provisioning.yaml")
+	data, err := os.ReadFile(provPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfgPath, append(data, []byte("plugins:\n  extra: \"extra@1.0\"\n")...), 0o644); err != nil {
+	if err := os.WriteFile(provPath, append(data, []byte("plugins:\n  extra: \"extra@1.0\"\n")...), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

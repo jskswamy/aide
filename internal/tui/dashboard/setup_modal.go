@@ -944,7 +944,6 @@ func (m setupModal) proposedConfig() *config.Config {
 		}
 	}
 	return &config.Config{
-		ProfileSchema:  true,
 		DefaultContext: "default",
 		Agents:         agentsMap,
 		Contexts: map[string]config.Context{
@@ -991,16 +990,6 @@ func (m *setupModal) refreshDiff() {
 }
 
 func (m setupModal) applyOnboarding() (setupModal, tea.Cmd) {
-	if m.state.cfg != nil {
-		if m.state.cfg.LegacyMonolithic {
-			m.errMsg = "existing config uses legacy layout; run 'aide config migrate --write' first"
-			return m, nil
-		}
-		if m.state.cfg.NeedsGatewayMigration {
-			m.errMsg = "existing config needs migration; run 'aide config migrate --write' first"
-			return m, nil
-		}
-	}
 	if config.HasConfigFiles(m.state.configDir) && !m.forceOverwrite {
 		m.errMsg = "Existing configuration found — press f to allow backup & reset, or press Esc to edit your existing profiles."
 		return m, nil

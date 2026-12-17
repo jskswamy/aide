@@ -33,10 +33,10 @@ sandbox: false
 gateways:
   gw-a:
     url: http://127.0.0.1:18081
-    harnesses: [claude]
+    agents: [claude]
   gw-b:
     url: http://127.0.0.1:18082
-    harnesses: [claude]
+    agents: [claude]
 gateway_choice:
   claude: gw-a
 `

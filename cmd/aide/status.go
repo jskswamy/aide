@@ -56,15 +56,6 @@ func initCmd() *cobra.Command {
 			// Check existing config across all split files (not just config.yaml).
 			hasExisting := config.HasConfigFiles(configDir)
 			if hasExisting && !force {
-				cwd, _ := os.Getwd()
-				if loaded, loadErr := config.Load(configDir, cwd); loadErr == nil {
-					if loaded.LegacyMonolithic {
-						return fmt.Errorf("existing config uses legacy single-file layout in %s\nRun 'aide config migrate --write' to migrate, or use --force to back up and overwrite", configDir)
-					}
-					if loaded.NeedsGatewayMigration {
-						return fmt.Errorf("existing config needs gateway migration in %s\nRun 'aide config migrate --write' to migrate, or use --force to back up and overwrite", configDir)
-					}
-				}
 				return fmt.Errorf("config already exists in %s\nUse --force to overwrite (creates full backup in %s)", configDir, filepath.Join(stateDir, "backups"))
 			}
 
@@ -190,14 +181,13 @@ func initCmd() *cobra.Command {
 				agentsMap[agentName] = config.AgentDef{Binary: agentName}
 			}
 			cfg := &config.Config{
-				ProfileSchema:  true,
 				DefaultContext: "default",
 				Agents:         agentsMap,
 				Contexts: map[string]config.Context{
 					"default": defaultCtx,
 				},
 			}
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 
@@ -463,7 +453,7 @@ Examples:
 				}
 				cfg.Contexts[contextName] = ctx
 
-				if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+				if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 					return fmt.Errorf("writing config: %w", err)
 				}
 
@@ -538,7 +528,7 @@ Examples:
 				cfg.DefaultContext = config.DefaultProfileName
 			}
 
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 

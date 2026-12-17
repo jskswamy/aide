@@ -58,7 +58,6 @@ func addProfileSubcommands(cmd *cobra.Command) {
 	cmd.AddCommand(contextSetSecretCmd())
 	cmd.AddCommand(contextRemoveSecretCmd())
 	cmd.AddCommand(withProfileArgCompletion(contextSetDefaultCmd()))
-	cmd.AddCommand(profileMigrateCmd())
 }
 
 // withProfileArgCompletion completes an existing profile name as the
@@ -240,7 +239,7 @@ Examples:
 				return nil
 			}
 
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 			fmt.Fprintf(out, "Bound this folder to profile %q (matched %s)\n", name, finalDesc)
@@ -506,7 +505,7 @@ func runCreateWizard(cmd *cobra.Command, prefilledName string, opts createOption
 		cfg.DefaultContext = config.DefaultProfileName
 	}
 
-	if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+	if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 		return fmt.Errorf("writing config: %w", err)
 	}
 
@@ -567,7 +566,7 @@ func contextRenameCmd() *cobra.Command {
 				cfg.DefaultContext = newName
 			}
 
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 
@@ -603,7 +602,7 @@ func contextRemoveCmd() *cobra.Command {
 				cfg.DefaultContext = config.DefaultProfileName
 				cfg.SynthesizedDefaultContext = false
 			}
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 
@@ -657,7 +656,7 @@ func contextSetSecretCmd() *cobra.Command {
 			ctx.Secret = secretName
 			cfg.Contexts[ctxName] = ctx
 
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Set secret %q on profile %q\n", secretName, ctxName)
@@ -699,7 +698,7 @@ func contextRemoveSecretCmd() *cobra.Command {
 			ctx.Secret = ""
 			cfg.Contexts[ctxName] = ctx
 
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Removed secret %q from profile %q\n", oldSecret, ctxName)
@@ -755,7 +754,7 @@ profile is used.`,
 			if ctxName == config.DefaultProfileName {
 				cfg.SynthesizedDefault = false
 			}
-			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
+			if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
 

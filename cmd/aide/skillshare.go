@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -121,6 +122,18 @@ func runSkillshareTargets(out io.Writer, cfg *config.Config, home, path string, 
 		fmt.Fprintln(out, "Run `skillshare sync` to install your resources into these dirs.")
 	}
 	return nil
+}
+
+// backupPath is <path>.bak, or a timestamped name when that exists,
+// so an earlier backup is never overwritten.
+func backupPath(path string) (string, error) {
+	backup := path + ".bak"
+	if _, err := os.Lstat(backup); errors.Is(err, os.ErrNotExist) {
+		return backup, nil
+	} else if err != nil {
+		return "", fmt.Errorf("checking backup %s: %w", backup, err)
+	}
+	return path + ".bak-" + time.Now().UTC().Format("20060102T150405Z"), nil
 }
 
 func printSkillshareTargets(out io.Writer, path string, res *skillshare.Result) error {

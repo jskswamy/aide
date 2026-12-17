@@ -15,12 +15,17 @@ const skillshareAideConfig = `profiles:
   work:
     agent: claude
     config_dir_name: work
-    credentials:
+    gateways:
       anthropic:
-        backend: age
+        preset: anthropic
         store: test-secrets
         key: anthropic_api_key
-    default_credentials: [anthropic]
+    gateway_choice:
+      claude: anthropic
+      pi: anthropic
+      omp: anthropic
+      opencode: anthropic
+      codex: none
     env:
       CONTEXT7_TOKEN: "%s"
   personal:
@@ -65,9 +70,7 @@ func skillshareFixture(t *testing.T) (*config.Config, string, string, []string) 
 		t.Fatal(err)
 	}
 	aideCfg := strings.Replace(skillshareAideConfig, "%s", store["context7_token"], 1)
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(aideCfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, aideCfg)
 	cfg, err := config.Load(cfgDir, home)
 	if err != nil {
 		t.Fatal(err)

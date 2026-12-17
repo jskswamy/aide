@@ -229,7 +229,6 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 		showInfo := ShowInfoAlways
 		enabled := true
 		cfg := &Config{
-			ProfileSchema:  true,
 			DefaultContext: "work",
 			Agents:         map[string]AgentDef{"claude": {Binary: "claude", Icon: "🤖"}},
 			Preferences:    &Preferences{ShowInfo: &showInfo, InfoStyle: "compact", InfoDetail: "normal", Yolo: &yolo, Prefix: "ctrl+b", Bindings: &KeyBindings{Menu: "m", Reload: "r"}, TUIKey: "ctrl+]"},
@@ -493,6 +492,36 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 			name: "config mux unknown property on entry",
 			kind: schemas.KindConfig,
 			yaml: "mux:\n  rex:\n    bogus: true\n",
+		},
+		{
+			name: "config retired contexts key disallowed",
+			kind: schemas.KindConfig,
+			yaml: "contexts:\n  work:\n    agent: claude\n",
+		},
+		{
+			name: "config retired default_context key disallowed",
+			kind: schemas.KindConfig,
+			yaml: "default_context: work\n",
+		},
+		{
+			name: "config retired profiles key disallowed",
+			kind: schemas.KindConfig,
+			yaml: "profiles:\n  work:\n    agent: claude\n",
+		},
+		{
+			name: "profile retired profile key disallowed",
+			kind: schemas.KindProfile,
+			yaml: "agent: claude\nprofile: work\n",
+		},
+		{
+			name: "profile retired profile_dir key disallowed",
+			kind: schemas.KindProfile,
+			yaml: "agent: claude\nprofile_dir: ~/.claude-work\n",
+		},
+		{
+			name: "profile retired gateway base_url and harnesses disallowed",
+			kind: schemas.KindProfile,
+			yaml: "agent: claude\ngateways:\n  corp:\n    base_url: https://gw.example.com\n    harnesses: [claude]\n",
 		},
 	}
 	for _, tc := range negativeCases {

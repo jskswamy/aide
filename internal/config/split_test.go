@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,12 +22,6 @@ func TestLoad_SplitLayout(t *testing.T) {
 	cfg, err := Load(dir, "")
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
-	}
-	if cfg.LegacyMonolithic {
-		t.Error("expected LegacyMonolithic = false for split layout")
-	}
-	if !cfg.ProfileSchema {
-		t.Error("expected ProfileSchema = true for split layout")
 	}
 	if cfg.DefaultContext != "work" {
 		t.Errorf("DefaultContext = %q, want work", cfg.DefaultContext)
@@ -55,72 +48,119 @@ func TestLoad_SplitLayoutWithoutConfigYAML(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if cfg.LegacyMonolithic || !cfg.ProfileSchema {
-		t.Errorf("LegacyMonolithic=%v ProfileSchema=%v, want false/true", cfg.LegacyMonolithic, cfg.ProfileSchema)
-	}
 	if cfg.Contexts["work"].Agent != "claude" {
 		t.Errorf("work agent = %q, want claude", cfg.Contexts["work"].Agent)
 	}
 }
 
-func TestLoad_DetectsLegacyMonolithic(t *testing.T) {
-	cases := map[string]string{
-		"inline profiles":     "profiles:\n  work:\n    agent: claude\n",
-		"inline contexts":     "contexts:\n  work:\n    agent: claude\n",
-		"inline capabilities": "default_profile: work\ncapabilities:\n  foo:\n    readable: [~/a]\n",
-		"inline plugins":      "default_profile: work\nplugins:\n  a/b: [c]\n",
-		"default_context key": "default_context: work\n",
+func TestLoad_RejectsRetiredKeysInConfigYAML(t *testing.T) {
+	// Even with a launchable agent on PATH, checkAllowedKeys must reject retired
+	// v1-v3 keys BEFORE ensureBuiltinDefault() runs.
+	binDir := t.TempDir()
+	writeFile(t, filepath.Join(binDir, "claude"), "#!/bin/sh\n")
+	t.Setenv("PATH", binDir)
+
+	cases := map[string]struct {
+		body string
+		key  string
+	}{
+		"contexts":        {"contexts:\n  work:\n    agent: claude\n", "contexts"},
+		"default_context": {"default_context: work\n", "default_context"},
+		"profiles":        {"profiles:\n  work:\n    agent: claude\n", "profiles"},
+		"never_allow":     {"never_allow: [~/.ssh]\n", "never_allow"},
+		"never_allow_env": {"never_allow_env: [SECRET]\n", "never_allow_env"},
+		"scrub_env":       {"scrub_env: [FOO]\n", "scrub_env"},
+		"sandboxes":       {"sandboxes:\n  s: {}\n", "sandboxes"},
+		"capabilities":    {"capabilities:\n  foo:\n    readable: [~/a]\n", "capabilities"},
+		"custom_guards":   {"custom_guards:\n  g:\n    paths: [~/.g]\n", "custom_guards"},
+		"guard_types":     {"guard_types:\n  g:\n    behavior: deny-write\n", "guard_types"},
+		"plugins":         {"plugins:\n  a/b: [c]\n", "plugins"},
+		"mcp_servers":     {"mcp_servers:\n  s:\n    command: echo\n", "mcp_servers"},
+		"hooks":           {"hooks:\n  pre_tool: []\n", "hooks"},
+		"v1 agent":        {"agent: claude\n", "agent"},
+		"v1 secret":       {"secret: work\n", "secret"},
+		"v1 env":          {"env:\n  FOO: bar\n", "env"},
+		"v1 match":        {"match:\n  - path: ~/src\n", "match"},
 	}
-	for name, body := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFile(t, filepath.Join(dir, "config.yaml"), body)
-			cfg, err := Load(dir, "")
-			if err != nil {
-				t.Fatalf("Load() error = %v", err)
+			cfgPath := filepath.Join(dir, "config.yaml")
+			writeFile(t, cfgPath, tc.body)
+			_, err := Load(dir, "")
+			if err == nil {
+				t.Fatalf("Load() succeeded for retired key %q, want error", tc.key)
 			}
-			if !cfg.LegacyMonolithic {
-				t.Errorf("expected LegacyMonolithic = true for %s", name)
+			for _, want := range []string{cfgPath, tc.key, "v4.0.0", "aide config migrate --write"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q missing %q", err, want)
+				}
 			}
 		})
 	}
 }
 
-func TestLoad_RejectsDuplicatesBetweenConfigAndSplitFiles(t *testing.T) {
-	t.Run("duplicate profile", func(t *testing.T) {
-		dir := t.TempDir()
-		writeFile(t, filepath.Join(dir, "config.yaml"), "profiles:\n  work:\n    agent: claude\n")
-		if err := os.MkdirAll(filepath.Join(dir, "profiles"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		writeFile(t, filepath.Join(dir, "profiles", "work.yaml"), "agent: claude\n")
-		_, err := Load(dir, "")
-		if !errors.Is(err, ErrDuplicateProfile) {
-			t.Fatalf("Load() error = %v, want ErrDuplicateProfile", err)
-		}
-	})
-	t.Run("duplicate sandbox section", func(t *testing.T) {
-		dir := t.TempDir()
-		writeFile(t, filepath.Join(dir, "config.yaml"), "never_allow: [~/.ssh]\n")
-		writeFile(t, filepath.Join(dir, "sandbox.yaml"), "never_allow: [~/.aws]\n")
-		_, err := Load(dir, "")
-		if !errors.Is(err, ErrDuplicateConfigSection) {
-			t.Fatalf("Load() error = %v, want ErrDuplicateConfigSection", err)
-		}
-	})
-	t.Run("duplicate provisioning section", func(t *testing.T) {
-		dir := t.TempDir()
-		writeFile(t, filepath.Join(dir, "config.yaml"), "plugins:\n  a/b: [c]\n")
-		writeFile(t, filepath.Join(dir, "provisioning.yaml"), "plugins:\n  d/e: [f]\n")
-		_, err := Load(dir, "")
-		if !errors.Is(err, ErrDuplicateConfigSection) {
-			t.Fatalf("Load() error = %v, want ErrDuplicateConfigSection", err)
-		}
-	})
+func TestLoad_RejectsUnknownKeyInConfigYAML(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	writeFile(t, cfgPath, "totally_unknown_key: true\n")
+	_, err := Load(dir, "")
+	if err == nil {
+		t.Fatal("Load() succeeded for unknown key, want error")
+	}
+	if !strings.Contains(err.Error(), "totally_unknown_key") || strings.Contains(err.Error(), "v4.0.0") {
+		t.Errorf("error %q should name key without v4.0.0 retired hint", err)
+	}
+}
+
+func TestLoad_RejectsRetiredKeysInProfileYAML(t *testing.T) {
+	cases := map[string]struct {
+		body string
+		want []string
+	}{
+		"profile": {
+			body: "agent: claude\nprofile: work\n",
+			want: []string{"profile:", "config_dir_name:", "v4.0.0"},
+		},
+		"profile_dir": {
+			body: "agent: claude\nprofile_dir: ~/.claude-work\n",
+			want: []string{"profile_dir:", "config_dir:", "v4.0.0"},
+		},
+		"gateway base_url": {
+			body: "agent: claude\ngateways:\n  corp:\n    base_url: https://gw.example.com\n    store: work\n    key: k\n",
+			want: []string{"base_url:", "url:", "v4.0.0"},
+		},
+		"gateway harnesses": {
+			body: "agent: claude\ngateways:\n  corp:\n    url: https://gw.example.com\n    store: work\n    key: k\n    harnesses: [claude]\n",
+			want: []string{"harnesses:", "agents:", "v4.0.0"},
+		},
+		"credential harnesses": {
+			body: "agent: claude\ncredentials:\n  github:\n    backend: age\n    store: work\n    key: gh\n    env: [GITHUB_TOKEN]\n    harnesses: [claude]\n",
+			want: []string{"harnesses:", "agents:", "v4.0.0"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, "profiles"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(dir, "profiles", "work.yaml"), tc.body)
+			_, err := Load(dir, "")
+			if err == nil {
+				t.Fatalf("Load() succeeded for %s, want error", name)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q missing %q", err, w)
+				}
+			}
+		})
+	}
 }
 
 func TestLoad_RejectsMisplacedKeysInSplitFiles(t *testing.T) {
-	t.Run("contexts key in profile file", func(t *testing.T) {
+	t.Run("retired config_dir_name hint in profile file", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(dir, "profiles"), 0o755); err != nil {
 			t.Fatal(err)

@@ -62,7 +62,7 @@ func runScopedMutation(out io.Writer, global bool, contextName string, m scopedM
 			)
 		}
 		cfg.Contexts[ctxName] = ctx
-		if err := saveConfigWithMigrationPrompt(nil, cfg); err != nil {
+		if err := config.WriteConfigTo(cfg, config.FilePath()); err != nil {
 			return fmt.Errorf("writing config: %w", err)
 		}
 		if m.postGlobalWrite != nil {

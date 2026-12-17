@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,13 +12,64 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// loadYAML writes body as config.yaml in a fresh dir and loads it with
-// an empty project dir and HOME pointed at a temp dir.
+// loadYAML splits a test YAML document into config.yaml, sandbox.yaml,
+// provisioning.yaml, and profiles/<name>.yaml in a fresh dir and loads it.
 func loadYAML(t *testing.T, body string) (*Config, error) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	configDir := t.TempDir()
-	writeFile(t, filepath.Join(configDir, "config.yaml"), body)
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(body), &doc); err != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		writeFile(t, filepath.Join(configDir, "config.yaml"), body)
+		return Load(configDir, t.TempDir())
+	}
+	root := doc.Content[0]
+	core := &yaml.Node{Kind: yaml.MappingNode}
+	sbx := &yaml.Node{Kind: yaml.MappingNode}
+	prov := &yaml.Node{Kind: yaml.MappingNode}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		k, v := root.Content[i], root.Content[i+1]
+		switch {
+		case k.Value == "profiles" && v.Kind == yaml.MappingNode:
+			if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for j := 0; j+1 < len(v.Content); j += 2 {
+				b, err := yaml.Marshal(v.Content[j+1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(configDir, "profiles", v.Content[j].Value+".yaml"), string(b))
+			}
+		case slices.Contains(validSandboxFileKeys, k.Value):
+			sbx.Content = append(sbx.Content, k, v)
+		case slices.Contains(validProvisioningFileKeys, k.Value):
+			prov.Content = append(prov.Content, k, v)
+		default:
+			core.Content = append(core.Content, k, v)
+		}
+	}
+	if len(core.Content) > 0 {
+		b, err := yaml.Marshal(core)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(configDir, "config.yaml"), string(b))
+	}
+	if len(sbx.Content) > 0 {
+		b, err := yaml.Marshal(sbx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(configDir, "sandbox.yaml"), string(b))
+	}
+	if len(prov.Content) > 0 {
+		b, err := yaml.Marshal(prov)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(configDir, "provisioning.yaml"), string(b))
+	}
 	return Load(configDir, t.TempDir())
 }
 
@@ -25,29 +77,6 @@ func writeFile(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestLoad_LegacyContextsKeepNativeDirAssociations(t *testing.T) {
-	cfg, err := loadYAML(t, `contexts:
-  work:
-    agent: claude
-    profile: acme
-    profile_dir: ~/.claude-acme
-default_context: work
-`)
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	ctx := cfg.Contexts["work"]
-	if ctx.Profile != "acme" || ctx.ProfileDir != "~/.claude-acme" {
-		t.Errorf("native dir association = %q/%q, want acme/~/.claude-acme", ctx.Profile, ctx.ProfileDir)
-	}
-	if cfg.DefaultContext != "work" {
-		t.Errorf("DefaultContext = %q, want work", cfg.DefaultContext)
-	}
-	if cfg.ProfileSchema {
-		t.Error("ProfileSchema = true for a contexts: file")
 	}
 }
 
@@ -79,46 +108,6 @@ default_profile: personal
 	if cfg.DefaultContext != "personal" {
 		t.Errorf("DefaultContext = %q, want personal", cfg.DefaultContext)
 	}
-	if !cfg.ProfileSchema {
-		t.Error("ProfileSchema = false for a profiles: file")
-	}
-}
-
-func TestLoad_MixedDeclarationsFail(t *testing.T) {
-	cases := map[string]struct {
-		body string
-		keys []string
-	}{
-		"both maps": {
-			body: "contexts:\n  a: {agent: claude}\nprofiles:\n  b: {agent: claude}\n",
-			keys: []string{"contexts:", "profiles:"},
-		},
-		"both defaults": {
-			body: "default_context: a\ndefault_profile: a\n",
-			keys: []string{"default_context:", "default_profile:"},
-		},
-		"new default with legacy map": {
-			body: "contexts:\n  a: {agent: claude}\ndefault_profile: a\n",
-			keys: []string{"contexts:", "default_profile:"},
-		},
-		"legacy default with new map": {
-			body: "profiles:\n  a: {agent: claude}\ndefault_context: a\n",
-			keys: []string{"profiles:", "default_context:"},
-		},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, err := loadYAML(t, tc.body)
-			if !errors.Is(err, ErrMixedProfileDeclarations) {
-				t.Fatalf("Load() error = %v, want ErrMixedProfileDeclarations", err)
-			}
-			for _, k := range tc.keys {
-				if !strings.Contains(err.Error(), k) {
-					t.Errorf("error %q does not name %s", err, k)
-				}
-			}
-		})
-	}
 }
 
 func TestLoad_ProfilesRejectNestedLegacyDirKeys(t *testing.T) {
@@ -132,24 +121,12 @@ func TestLoad_ProfilesRejectNestedLegacyDirKeys(t *testing.T) {
 			if err == nil {
 				t.Fatal("Load() succeeded, want error")
 			}
-			for _, want := range []string{"work", legacy, replacement} {
+			for _, want := range []string{"work", legacy, replacement, "v4.0.0"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not mention %s", err, want)
 				}
 			}
 		})
-	}
-}
-
-func TestLoad_ContextsRejectProfileOnlyDirKeys(t *testing.T) {
-	_, err := loadYAML(t, "contexts:\n  work:\n    agent: claude\n    config_dir_name: acme\n")
-	if err == nil {
-		t.Fatal("Load() succeeded, want error")
-	}
-	for _, want := range []string{"config_dir_name:", "profiles:", "profile:"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q does not mention %s", err, want)
-		}
 	}
 }
 
@@ -162,11 +139,6 @@ func TestWriteConfig_KeepsLoadedSchema(t *testing.T) {
 			body:  "profiles:\n  work:\n    agent: claude\n    config_dir_name: acme\n    config_dir: ~/.claude-acme\n    config_dirs:\n      codex: ~/.codex-acme\n    sandbox:\n      profile: strict\ndefault_profile: work\n",
 			want:  []string{"profiles:", "default_profile: work", "config_dir_name: acme", "config_dir: ~/.claude-acme", "profile: strict", "codex: ~/.codex-acme"},
 			avoid: []string{"contexts:", "default_context:", "profile: acme", "profile_dir:"},
-		},
-		"contexts": {
-			body:  "contexts:\n  work:\n    agent: claude\n    profile: acme\ndefault_context: work\n",
-			want:  []string{"contexts:", "default_context: work", "profile: acme"},
-			avoid: []string{"profiles:", "default_profile:", "config_dir"},
 		},
 	}
 	for name, tc := range cases {
@@ -222,9 +194,11 @@ func TestLoad_ProfilesSharingResolvedDirFail(t *testing.T) {
 			t.Setenv("HOME", home)
 			a, b := setup(t, home)
 			configDir := t.TempDir()
-			writeFile(t, filepath.Join(configDir, "config.yaml"), "profiles:\n"+
-				"  a:\n    agent: claude\n    config_dir_name: a\n    config_dir: "+a+"\n"+
-				"  b:\n    agent: claude\n    config_dir_name: b\n    config_dir: "+b+"\n")
+			if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(configDir, "profiles", "a.yaml"), "agent: claude\nconfig_dir_name: a\nconfig_dir: "+a+"\n")
+			writeFile(t, filepath.Join(configDir, "profiles", "b.yaml"), "agent: claude\nconfig_dir_name: b\nconfig_dir: "+b+"\n")
 			_, err := Load(configDir, t.TempDir())
 			if !errors.Is(err, ErrProfileDirAlias) {
 				t.Fatalf("Load() error = %v, want ErrProfileDirAlias", err)
@@ -239,15 +213,15 @@ func TestLoad_ProfilesSharingResolvedDirFail(t *testing.T) {
 }
 
 func TestLoad_CrossAgentProfilesSharingDirExplainConfigDirsRemedy(t *testing.T) {
-	_, err := loadYAML(t, "contexts:\n"+
-		"  work-claude:\n    agent: claude\n    profile: work\n"+
-		"  work-codex:\n    agent: codex\n    profile: work\n")
+	_, err := loadYAML(t, "profiles:\n"+
+		"  work-claude:\n    agent: claude\n    config_dir_name: work\n"+
+		"  work-codex:\n    agent: codex\n    config_dir_name: work\n")
 	if !errors.Is(err, ErrProfileDirAlias) {
 		t.Fatalf("Load() error = %v, want ErrProfileDirAlias", err)
 	}
 	for _, want := range []string{
 		`"work-claude" (agent claude)`, `"work-codex" (agent codex)`, "--agent", "merge",
-		`profile: work-codex, config_dirs: {codex: ~/.codex-work} on "work-codex"`,
+		`config_dir_name: work-codex, config_dirs: {codex: ~/.codex-work} on "work-codex"`,
 		`config_dirs: {codex: ~/.codex-work-claude} on "work-claude"`,
 	} {
 		if !strings.Contains(err.Error(), want) {
@@ -259,9 +233,9 @@ func TestLoad_CrossAgentProfilesSharingDirExplainConfigDirsRemedy(t *testing.T) 
 	}
 
 	// Following the suggested remedy loads and keeps both logins.
-	cfg, err := loadYAML(t, "contexts:\n"+
-		"  work-claude:\n    agent: claude\n    profile: work\n    config_dirs: {codex: ~/.codex-work-claude}\n"+
-		"  work-codex:\n    agent: codex\n    profile: work-codex\n    config_dirs: {codex: ~/.codex-work}\n")
+	cfg, err := loadYAML(t, "profiles:\n"+
+		"  work-claude:\n    agent: claude\n    config_dir_name: work\n    config_dirs: {codex: ~/.codex-work-claude}\n"+
+		"  work-codex:\n    agent: codex\n    config_dir_name: work-codex\n    config_dirs: {codex: ~/.codex-work}\n")
 	if err != nil {
 		t.Fatalf("remedied config: Load() error = %v", err)
 	}
@@ -315,30 +289,32 @@ func TestLoad_ExistingDirsComparedByIdentity(t *testing.T) {
 	mkdir(t, filepath.Join(home, "real"))
 	symlink(t, filepath.Join(home, "real"), filepath.Join(home, "link"))
 	configDir := t.TempDir()
-	writeFile(t, filepath.Join(configDir, "config.yaml"), "profiles:\n"+
-		"  a:\n    agent: claude\n    config_dir_name: a\n    config_dir: ~/real\n"+
-		"  b:\n    agent: claude\n    config_dir_name: b\n    config_dir: ~/link\n")
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(configDir, "profiles", "a.yaml"), "agent: claude\nconfig_dir_name: a\nconfig_dir: ~/real\n")
+	writeFile(t, filepath.Join(configDir, "profiles", "b.yaml"), "agent: claude\nconfig_dir_name: b\nconfig_dir: ~/link\n")
 	if _, err := Load(configDir, t.TempDir()); !errors.Is(err, ErrProfileDirAlias) {
 		t.Fatalf("Load() error = %v, want ErrProfileDirAlias", err)
 	}
 }
 
-func TestLoad_ContextsEntryErrorNamesEntry(t *testing.T) {
-	_, err := loadYAML(t, "contexts:\n  work:\n    agent: claude\n    config_dir: ~/x\n")
-	if err == nil || !strings.Contains(err.Error(), "contexts.work") {
-		t.Fatalf("Load() error = %v, want it to name contexts.work", err)
+func TestLoad_ProfileEntryErrorNamesEntry(t *testing.T) {
+	_, err := loadYAML(t, "profiles:\n  work:\n    agent: claude\n    bogus: 1\n")
+	if err == nil || !strings.Contains(err.Error(), "profiles.work") {
+		t.Fatalf("Load() error = %v, want it to name profiles.work", err)
 	}
 }
 
-func TestLoad_LegacyContextsSharingNativeDirFail(t *testing.T) {
-	_, err := loadYAML(t, "contexts:\n"+
-		"  a:\n    agent: claude\n    profile: shared\n"+
-		"  b:\n    agent: claude\n    profile: shared\n")
+func TestLoad_ProfilesSharingNativeDirFail(t *testing.T) {
+	_, err := loadYAML(t, "profiles:\n"+
+		"  a:\n    agent: claude\n    config_dir_name: shared\n"+
+		"  b:\n    agent: claude\n    config_dir_name: shared\n")
 	if !errors.Is(err, ErrProfileDirAlias) {
 		t.Fatalf("Load() error = %v, want ErrProfileDirAlias", err)
 	}
 	if !strings.Contains(err.Error(), "config_dirs") {
-		t.Errorf("legacy guidance should use legacy key names: %v", err)
+		t.Errorf("guidance should mention config_dirs: %v", err)
 	}
 }
 
@@ -355,7 +331,10 @@ func TestLoad_DistinctProfileDirsPass(t *testing.T) {
 func TestLoad_ProjectConfigMayReferenceProfile(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	configDir, projectDir := t.TempDir(), t.TempDir()
-	writeFile(t, filepath.Join(configDir, "config.yaml"), "profiles:\n  work:\n    agent: claude\n")
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(configDir, "profiles", "work.yaml"), "agent: claude\n")
 	writeFile(t, filepath.Join(projectDir, ProjectConfigFileName), "profile: work\n")
 	cfg, err := Load(configDir, projectDir)
 	if err != nil {
@@ -372,7 +351,10 @@ func TestLoad_ProjectConfigMayReferenceProfile(t *testing.T) {
 func TestLoad_ProjectConfigUnknownProfileLoads(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	configDir, projectDir := t.TempDir(), t.TempDir()
-	writeFile(t, filepath.Join(configDir, "config.yaml"), "profiles:\n  work:\n    agent: claude\n")
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(configDir, "profiles", "work.yaml"), "agent: claude\n")
 	writeFile(t, filepath.Join(projectDir, ProjectConfigFileName), "profile: nope\n")
 	cfg, err := Load(configDir, projectDir)
 	if err != nil {
@@ -401,7 +383,10 @@ func TestLoad_ProjectConfigDefiningProfileFails(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			configDir, projectDir := t.TempDir(), t.TempDir()
-			writeFile(t, filepath.Join(configDir, "config.yaml"), "profiles:\n  work:\n    agent: claude\n")
+			if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(configDir, "profiles", "work.yaml"), "agent: claude\n")
 			writeFile(t, filepath.Join(projectDir, ProjectConfigFileName), body)
 			_, err := Load(configDir, projectDir)
 			if !errors.Is(err, ErrProfileNotProjectScoped) {

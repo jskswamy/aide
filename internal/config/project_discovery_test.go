@@ -154,7 +154,11 @@ func TestDiscoverProject_OutsideGit(t *testing.T) {
 func writeGlobal(t *testing.T) string {
 	t.Helper()
 	configDir := t.TempDir()
-	writeFile(t, filepath.Join(configDir, "config.yaml"), "profiles:\n  work:\n    agent: claude\ndefault_profile: work\n")
+	writeFile(t, filepath.Join(configDir, "config.yaml"), "default_profile: work\n")
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(configDir, "profiles", "work.yaml"), "agent: claude\n")
 	return configDir
 }
 

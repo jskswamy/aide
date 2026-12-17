@@ -55,13 +55,13 @@ func TestInitCmd_WritesModularSplitConfig(t *testing.T) {
 		t.Errorf("profiles/default.yaml missing agent: claude:\n%s", profBytes)
 	}
 
-	// Loading the initialized config must not be LegacyMonolithic and must allow immediate WriteConfigTo.
+	// Loading the initialized config must succeed and allow immediate WriteConfigTo.
 	cfg, err := config.Load(cfgDir, dir)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	if cfg.LegacyMonolithic {
-		t.Errorf("cfg.LegacyMonolithic = true after aide init, want false")
+	if err := config.ValidateForWrite(cfg, dir); err != nil {
+		t.Errorf("ValidateForWrite after aide init = %v, want nil", err)
 	}
 	if got := cfg.Contexts["default"].Profile; got != "" {
 		t.Errorf("default profile config_dir_name = %q, want empty (unisolated)", got)

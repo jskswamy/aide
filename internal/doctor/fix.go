@@ -17,10 +17,6 @@ func FixRefusal(r Report) error {
 		return errors.New("--fix refused: running inside an aide sandbox, which cannot write the config; run aide doctor --fix in a separate terminal")
 	case r.Directory == nil || r.Directory.Profile == "":
 		return errors.New("--fix refused: the config does not load")
-	case r.LegacyLayout:
-		return errors.New("--fix refused: the config uses the legacy single-file layout; run aide config migrate first")
-	case r.GatewayMigration:
-		return errors.New("--fix refused: a gateway migration is pending; run aide once to migrate first")
 	}
 	return nil
 }

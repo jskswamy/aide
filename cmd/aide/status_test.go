@@ -24,18 +24,13 @@ func TestStatusCmd_JSONFormat(t *testing.T) {
 	t.Chdir(proj)
 
 	cfgDir := filepath.Join(xdg, "aide")
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfgYAML := `
-default_context: work
-contexts:
+default_profile: work
+profiles:
   work:
     agent: claude
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, cfgYAML)
 
 	cmd := statusCmd()
 	output.RegisterFlag(cmd)
@@ -70,21 +65,16 @@ func TestStatusCmd_AgentOverrideValidatesProfileAgainstFinalAgent(t *testing.T) 
 	t.Chdir(proj)
 
 	cfgDir := filepath.Join(xdg, "aide")
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfgYAML := `
-default_context: work
-contexts:
+default_profile: work
+profiles:
   work:
     agent: claude
-    profile: work
+    config_dir_name: work
     env:
       PI_CODING_AGENT_DIR: /elsewhere
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, cfgYAML)
 
 	cmd := statusCmd()
 	output.RegisterFlag(cmd)
@@ -112,12 +102,7 @@ func TestStatusCmd_ShowsSkillshareReadPaths(t *testing.T) {
 	if err := os.MkdirAll(skills, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(xdg, "aide"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(xdg, "aide", "config.yaml"), []byte("default_context: work\ncontexts:\n  work:\n    agent: claude\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, filepath.Join(xdg, "aide"), "default_profile: work\nprofiles:\n  work:\n    agent: claude\n")
 
 	cmd := statusCmd()
 	output.RegisterFlag(cmd)

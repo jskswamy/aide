@@ -264,11 +264,10 @@ func profileCredentials(cfg *config.Config, rc *aidectx.ResolvedContext) (config
 			}
 		}
 	}
-	res := rc.Context.Residual()
-	if err := config.CheckNoProviderSettings(res); err != nil {
+	if err := config.CheckNoProviderSettings(rc.Context); err != nil {
 		return config.Context{}, fmt.Errorf("%w: %s: %s", config.ErrInvalidCredentials, label, err)
 	}
-	return res, nil
+	return rc.Context, nil
 }
 
 func activeProjectOverrides(cfg *config.Config) []config.ProjectLayer {

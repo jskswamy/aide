@@ -62,7 +62,9 @@ func TestMakePrepareSwitch_MultiHopSecretScrubAndFreshCleanup(t *testing.T) {
 	proj := t.TempDir()
 	cfgDir := filepath.Join(home, ".config", "aide")
 	_ = os.MkdirAll(cfgDir, 0o700)
-	_ = os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\nsandbox:\n  disabled: true\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o700)
+	_ = os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\nsandbox: false\n"), 0o600)
 
 	// Fake agent binaries on PATH so ResolveAgentBinary/LookPath succeed.
 	binDir := t.TempDir()
@@ -273,7 +275,7 @@ func TestPrepareGeneration_PostSwitchRestartDropsOldLaunchGateway(t *testing.T) 
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\nagents:\n  claude:\n    binary: claude\n  codex:\n    binary: codex\n"), 0o600)
-	_ = os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\nsandbox: false\ngateways:\n  claude-only:\n    url: http://127.0.0.1:18080\n    harnesses: [claude]\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\nsandbox: false\ngateways:\n  claude-only:\n    url: http://127.0.0.1:18080\n    agents: [claude]\n"), 0o600)
 
 	binDir := t.TempDir()
 	for _, name := range []string{"claude", "codex"} {

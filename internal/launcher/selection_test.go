@@ -86,20 +86,17 @@ func TestSelectHarness_UnknownSavedHarnessFails(t *testing.T) {
 }
 
 func TestSelectCredentials_Precedence(t *testing.T) {
-	saved := prefs.Preference{LegacyCredentials: prefs.Selection("openrouter")}
-	defaults := []string{"anthropic"}
+	defaults := []string{"gemini"}
 	tests := []struct {
 		name       string
 		in         SelectionInputs
 		want       []string
 		wantSource string
 	}{
-		{"flag replaces saved and default", SelectionInputs{Credentials: []string{"openai"}, CredentialsSet: true, Saved: saved}, []string{"openai"}, SourceFlag},
-		{"explicit empty flag", SelectionInputs{CredentialsSet: true, Saved: saved}, []string{}, SourceFlag},
-		{"login injects nothing", SelectionInputs{Auth: AuthLogin, Saved: saved}, []string{}, SourceAuthLogin},
-		{"saved replaces default", SelectionInputs{Saved: saved}, []string{"openrouter"}, SourcePreference},
-		{"saved explicit empty", SelectionInputs{Saved: prefs.Preference{LegacyCredentials: prefs.Selection()}}, []string{}, SourcePreference},
-		{"profile default", SelectionInputs{}, []string{"anthropic"}, SourceProfile},
+		{"flag replaces default", SelectionInputs{Credentials: []string{"github"}, CredentialsSet: true}, []string{"github"}, SourceFlag},
+		{"explicit empty flag", SelectionInputs{CredentialsSet: true}, []string{}, SourceFlag},
+		{"login injects nothing", SelectionInputs{Auth: AuthLogin}, []string{}, SourceAuthLogin},
+		{"profile default", SelectionInputs{}, []string{"gemini"}, SourceProfile},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -278,12 +275,12 @@ profiles:
   work:
     agent: claude
     credentials:
-      anthropic: {backend: age, store: %[1]s, key: anthropic_api_key}
-      openai: {backend: age, store: %[1]s, key: openai_api_key, harnesses: [claude, pi]}
-    default_credentials: [anthropic]
+      github: {backend: age, store: %[1]s, key: anthropic_api_key, env: [GITHUB_TOKEN], agents: [claude, pi]}
+      corp: {backend: age, store: %[1]s, key: openai_api_key, env: [CORP_TOKEN], agents: [claude, pi]}
+    default_credentials: [github]
 default_profile: work
 `, store)
-	l := &Launcher{PrefsPath: prefsPath, Profile: "work", Credentials: []string{"openai"}, CredentialsSet: true, Auth: AuthAPI}
+	l := &Launcher{PrefsPath: prefsPath, Profile: "work", Credentials: []string{"corp"}, CredentialsSet: true, Auth: AuthAPI}
 	if _, _, err := selectionLaunch(t, cfg, cwd, l, "pi"); err != nil {
 		t.Fatalf("Launch() error = %v", err)
 	}
@@ -296,57 +293,33 @@ default_profile: work
 	}
 }
 
-func TestLauncher_CredentialSelectionReplacesSavedAndDefault(t *testing.T) {
+func TestLauncher_CredentialSelectionReplacesDefault(t *testing.T) {
 	store, values := fixtureStore(t)
 	t.Setenv("HOME", t.TempDir())
 	cwd := t.TempDir()
 	gitRepo(t, cwd, "git@github.com:org/repo.git")
 	prefsPath := filepath.Join(t.TempDir(), "preferences.json")
-	key := prefs.Key{Profile: "work", Remote: "github.com/org/repo"}
 	cfg := fmt.Sprintf(`
 profiles:
   work:
     agent: claude
     credentials:
-      anthropic: {backend: age, store: %[1]s, key: anthropic_api_key}
-      openai: {backend: age, store: %[1]s, key: openai_api_key, harnesses: [claude]}
-    default_credentials: [anthropic]
+      github: {backend: age, store: %[1]s, key: anthropic_api_key, env: [GITHUB_TOKEN], agents: [claude]}
+      corp: {backend: age, store: %[1]s, key: openai_api_key, env: [CORP_TOKEN], agents: [claude]}
+    default_credentials: [github]
 default_profile: work
 `, store)
 
-	// Saved selection replaces the profile default.
-	savePreference(t, prefsPath, key, prefs.Preference{LegacyCredentials: prefs.Selection("openai")})
-	env, _, err := selectionLaunch(t, cfg, cwd, &Launcher{PrefsPath: prefsPath}, "")
+	// A launch selection replaces the profile default.
+	env, _, err := selectionLaunch(t, cfg, cwd, &Launcher{PrefsPath: prefsPath, Credentials: []string{"corp"}, CredentialsSet: true}, "")
 	if err != nil {
 		t.Fatalf("Launch() error = %v", err)
 	}
-	if _, ok := envValue(env, "ANTHROPIC_API_KEY"); ok {
-		t.Error("saved selection unioned with the profile default")
+	if _, ok := envValue(env, "GITHUB_TOKEN"); ok {
+		t.Error("--credential unioned with the profile default")
 	}
-	if got, _ := envValue(env, "OPENAI_API_KEY"); got != values["openai_api_key"] {
-		t.Error("saved selection not injected")
-	}
-
-	// A launch selection replaces the saved one.
-	env, _, err = selectionLaunch(t, cfg, cwd, &Launcher{PrefsPath: prefsPath, Credentials: []string{"anthropic"}, CredentialsSet: true}, "")
-	if err != nil {
-		t.Fatalf("Launch() error = %v", err)
-	}
-	if _, ok := envValue(env, "OPENAI_API_KEY"); ok {
-		t.Error("--credential unioned with the saved selection")
-	}
-	if got, _ := envValue(env, "ANTHROPIC_API_KEY"); got != values["anthropic_api_key"] {
+	if got, _ := envValue(env, "CORP_TOKEN"); got != values["openai_api_key"] {
 		t.Error("--credential selection not injected")
-	}
-
-	// An explicitly empty saved selection injects nothing.
-	savePreference(t, prefsPath, key, prefs.Preference{LegacyCredentials: prefs.Selection()})
-	env, _, err = selectionLaunch(t, cfg, cwd, &Launcher{PrefsPath: prefsPath}, "")
-	if err != nil {
-		t.Fatalf("Launch() error = %v", err)
-	}
-	if _, ok := envValue(env, "ANTHROPIC_API_KEY"); ok {
-		t.Error("explicitly empty saved selection fell back to the profile default")
 	}
 }
 
@@ -369,8 +342,8 @@ profiles:
     config_dir_name: work
     secret: work
     credentials:
-      anthropic: {backend: age, store: work, key: k}
-    default_credentials: [anthropic]
+      gemini: {backend: age, store: work, key: k}
+    default_credentials: [gemini]
 default_profile: work
 `
 	_, _, err := selectionLaunch(t, cfg, cwd, &Launcher{PrefsPath: prefsPath}, "")

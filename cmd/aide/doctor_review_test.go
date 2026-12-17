@@ -38,13 +38,13 @@ func TestDoctorReview_RedundantRuleFromProjectFileTargetsProject(t *testing.T) {
 func TestDoctorReview_CredentialBindingKeyMissing(t *testing.T) {
 	selectionEnv(t, `
 agents:
-  claude: {binary: claude}
+  gemini: {binary: gemini}
 profiles:
   work:
-    agent: claude
+    agent: gemini
     credentials:
-      anthropic: {backend: age, store: creds, key: anthropic_api_key}
-    default_credentials: [anthropic]
+      gemini: {backend: age, store: creds, key: gemini_api_key}
+    default_credentials: [gemini]
 default_profile: work
 `)
 	path := config.ResolveSecretPath("creds")
@@ -104,12 +104,6 @@ func TestDoctorReview_TrustStepNamesTheFile(t *testing.T) {
 	last := steps[len(steps)-1]
 	if !strings.HasPrefix(last, "Run: aide trust ") || !strings.HasSuffix(last, filepath.Join("repo", ".aide.yaml")) {
 		t.Errorf("last step = %q, want aide trust with the file's path", last)
-	}
-}
-
-func TestDoctorReview_NoMigrationNudgeForDoctor(t *testing.T) {
-	if shouldNudgeForCmd(doctorCmd()) {
-		t.Error("aide doctor must not run the migration reminder, which writes state")
 	}
 }
 

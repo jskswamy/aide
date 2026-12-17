@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -14,11 +13,6 @@ import (
 
 // Profile schema errors. Callers branch with errors.Is.
 var (
-	// ErrMixedProfileDeclarations: one config file uses both the
-	// profiles:/default_profile: keys and the legacy
-	// contexts:/default_context: keys.
-	ErrMixedProfileDeclarations = errors.New("config mixes profiles: and contexts: declarations")
-
 	// ErrProfileNotProjectScoped: .aide.yaml tried to define a profile
 	// or its native config dir. Project scope may only reference an
 	// existing profile by name.
@@ -50,29 +44,17 @@ var projectDefiningKeys = []string{
 	"match", "credentials", "default_credentials", "secret", "gateways",
 }
 
-// UnmarshalYAML decodes either profile schema. A profiles: file sets
-// ProfileSchema so writers keep that shape; mixing schemas fails.
+// UnmarshalYAML decodes a Config using the profiles:/default_profile: keys,
+// rejecting retired contexts:/default_context: keys fail-closed.
 func (c *Config) UnmarshalYAML(node *yaml.Node) error {
-	if err := rejectProfileDirKeysInContexts(yamlnode.Value(node, keyContexts)); err != nil {
-		return err
+	for _, k := range mappingKeys(node) {
+		if k == keyContexts || k == keyDefaultContext {
+			return fmt.Errorf("%s: %s", k, v4UpgradeHint)
+		}
 	}
 	type plain Config
 	if err := node.Decode((*plain)(c)); err != nil {
 		return err
-	}
-	keys := mappingKeys(node)
-	newKeys := presentKeys(keys, keyProfiles, keyDefaultProfile)
-	legacyKeys := presentKeys(keys, keyContexts, keyDefaultContext)
-	if len(newKeys) > 0 && len(legacyKeys) > 0 {
-		return fmt.Errorf("%w: found %s together with %s; use one schema: "+
-			"rename contexts: to profiles: and default_context: to default_profile: "+
-			"(inside each profile, profile: becomes config_dir_name: and profile_dir: becomes config_dir:), "+
-			"or keep only the legacy keys",
-			ErrMixedProfileDeclarations, strings.Join(legacyKeys, " and "), strings.Join(newKeys, " and "))
-	}
-	if len(newKeys) == 0 {
-		c.applyDefaultProfileDirs()
-		return nil
 	}
 	var raw struct {
 		Profiles       yaml.Node `yaml:"profiles"`
@@ -87,12 +69,11 @@ func (c *Config) UnmarshalYAML(node *yaml.Node) error {
 	}
 	c.Contexts = profiles
 	c.DefaultContext = raw.DefaultProfile
-	c.ProfileSchema = true
 	c.applyDefaultProfileDirs()
 	return nil
 }
 
-// MarshalYAML writes the schema the config was loaded in.
+// MarshalYAML writes Config using the profiles:/default_profile: keys.
 func (c Config) MarshalYAML() (interface{}, error) {
 	if len(c.Contexts) > 0 {
 		cloned := make(map[string]Context, len(c.Contexts))
@@ -107,9 +88,6 @@ func (c Config) MarshalYAML() (interface{}, error) {
 		c.Contexts = cloned
 	}
 	type plain Config
-	if !c.ProfileSchema {
-		return plain(c), nil
-	}
 	var node yaml.Node
 	if err := node.Encode(plain(c)); err != nil {
 		return nil, err
@@ -179,7 +157,7 @@ func DecodeProfileYAML(name string, node *yaml.Node) (Context, error) {
 		for _, k := range profileDirKeys {
 			switch key {
 			case k[1]:
-				return Context{}, fmt.Errorf("profiles.%s: %s: is a contexts: key; under profiles: use %s: (line %d)",
+				return Context{}, fmt.Errorf("profiles.%s: %s: retired in v4.0.0; use %s: (line %d)",
 					name, k[1], k[0], entry.Content[j].Line)
 			case k[0]:
 				renamed := *entry.Content[j]
@@ -218,27 +196,6 @@ func EncodeProfileYAML(name string, ctx Context) ([]byte, error) {
 	return yamlnode.Marshal(&node)
 }
 
-// rejectProfileDirKeysInContexts fails when a contexts: entry uses a
-// key that only profiles: entries accept.
-func rejectProfileDirKeysInContexts(contexts *yaml.Node) error {
-	if contexts == nil {
-		return nil
-	}
-	for i := 0; i+1 < len(contexts.Content); i += 2 {
-		entry := contexts.Content[i+1]
-		for j := 0; j+1 < len(entry.Content); j += 2 {
-			key := entry.Content[j]
-			for _, k := range profileDirKeys {
-				if key.Value == k[0] {
-					return fmt.Errorf("contexts.%s: %s: belongs to profiles: entries; under contexts: use %s: (line %d)",
-						contexts.Content[i].Value, k[0], k[1], key.Line)
-				}
-			}
-		}
-	}
-	return nil
-}
-
 // UnmarshalYAML decodes .aide.yaml, rejecting keys that would define
 // a profile. This is structural and independent of trust.
 func (p *ProjectOverride) UnmarshalYAML(node *yaml.Node) error {
@@ -264,18 +221,6 @@ func mappingKeys(node *yaml.Node) []string {
 		keys = append(keys, node.Content[i].Value)
 	}
 	return keys
-}
-
-// presentKeys returns, in argument order, which of want appear in keys
-// rendered as "key:".
-func presentKeys(keys []string, want ...string) []string {
-	var out []string
-	for _, w := range want {
-		if slices.Contains(keys, w) {
-			out = append(out, w+":")
-		}
-	}
-	return out
 }
 
 func renameKey(node *yaml.Node, from, to string) {

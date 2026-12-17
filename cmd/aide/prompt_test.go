@@ -68,18 +68,13 @@ func TestPromptCmd_JSONFormat(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	cfgDir := filepath.Join(xdg, "aide")
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfgYAML := `
-default_context: work
-contexts:
+default_profile: work
+profiles:
   work:
     agent: claude
 `
-	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeSplitTestConfig(t, cfgDir, cfgYAML)
 	t.Chdir(t.TempDir())
 
 	cmd := promptCmd()
@@ -115,9 +110,7 @@ func TestPromptCmd_GatewaySegmentStatesAndPassiveZeroWrites(t *testing.T) {
 
 	writeCfg := func(t *testing.T, yamlText string) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(yamlText), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeSplitTestConfig(t, cfgDir, yamlText)
 	}
 	runPrompt := func(t *testing.T, args ...string) string {
 		t.Helper()
@@ -138,8 +131,8 @@ agents:
   my-claude:
     binary: claude
     icon: "🤖"
-default_context: work
-contexts:
+default_profile: work
+profiles:
   work:
     agent: my-claude
     gateways:
@@ -162,8 +155,8 @@ contexts:
 	writeCfg(t, `
 preferences:
   prompt_gateway: true
-default_context: work
-contexts:
+default_profile: work
+profiles:
   work:
     agent: claude
     gateways:
@@ -185,8 +178,8 @@ contexts:
 	writeCfg(t, `
 preferences:
   prompt_gateway: true
-default_context: work
-contexts:
+default_profile: work
+profiles:
   work:
     agent: claude
 `)
@@ -198,8 +191,8 @@ contexts:
 	writeCfg(t, `
 preferences:
   prompt_gateway: true
-default_context: work
-contexts:
+default_profile: work
+profiles:
   work:
     agent: gemini
 `)

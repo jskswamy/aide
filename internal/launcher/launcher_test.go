@@ -34,7 +34,7 @@ func repoTestdataDir(t *testing.T) string {
 	return filepath.Join(filepath.Dir(thisFile), "..", "..", "testdata")
 }
 
-// writeMinimalConfig writes a config.yaml to the given configDir.
+// writeMinimalConfig writes modular split config files to configDir.
 // If content uses shorthand top-level profile fields (agent, env, secret,
 // sandbox, yolo) without contexts/profiles, it wraps them into a default profile.
 func writeMinimalConfig(t *testing.T, configDir string, content string) {
@@ -42,6 +42,11 @@ func writeMinimalConfig(t *testing.T, configDir string, content string) {
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	_ = os.RemoveAll(filepath.Join(configDir, "profiles"))
+	_ = os.Remove(filepath.Join(configDir, "sandbox.yaml"))
+	_ = os.Remove(filepath.Join(configDir, "provisioning.yaml"))
+	_ = os.Remove(filepath.Join(configDir, "config.yaml"))
+
 	var raw map[string]any
 	if err := yaml.Unmarshal([]byte(content), &raw); err == nil && raw != nil {
 		_, hasContexts := raw["contexts"]
@@ -62,10 +67,61 @@ func writeMinimalConfig(t *testing.T, configDir string, content string) {
 				}
 				raw["profiles"] = map[string]any{"default": prof}
 				raw["default_profile"] = "default"
-				if b, err := yaml.Marshal(raw); err == nil {
-					content = string(b)
+			}
+		}
+		if hasContexts || hasProfiles || raw["default_profile"] != nil || raw["agents"] != nil ||
+			raw["capabilities"] != nil || raw["sandboxes"] != nil || raw["never_allow"] != nil ||
+			raw["never_allow_env"] != nil || raw["scrub_env"] != nil || raw["custom_guards"] != nil ||
+			raw["guard_types"] != nil || raw["plugins"] != nil || raw["mcp_servers"] != nil || raw["hooks"] != nil {
+			if profs, ok := raw["profiles"].(map[string]any); ok {
+				if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				for name, val := range profs {
+					if b, err := yaml.Marshal(val); err == nil {
+						if err := os.WriteFile(filepath.Join(configDir, "profiles", name+".yaml"), b, 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				delete(raw, "profiles")
+			}
+			sbx := map[string]any{}
+			for _, k := range []string{"capabilities", "sandboxes", "custom_guards", "guard_types", "never_allow", "never_allow_env", "scrub_env"} {
+				if v, ok := raw[k]; ok {
+					sbx[k] = v
+					delete(raw, k)
 				}
 			}
+			if len(sbx) > 0 {
+				if b, err := yaml.Marshal(sbx); err == nil {
+					if err := os.WriteFile(filepath.Join(configDir, "sandbox.yaml"), b, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			prov := map[string]any{}
+			for _, k := range []string{"plugins", "mcp_servers", "hooks"} {
+				if v, ok := raw[k]; ok {
+					prov[k] = v
+					delete(raw, k)
+				}
+			}
+			if len(prov) > 0 {
+				if b, err := yaml.Marshal(prov); err == nil {
+					if err := os.WriteFile(filepath.Join(configDir, "provisioning.yaml"), b, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if len(raw) > 0 {
+				if b, err := yaml.Marshal(raw); err == nil {
+					if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), b, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			return
 		}
 	}
 	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(content), 0o600); err != nil {
@@ -408,10 +464,10 @@ agents:
     binary: /usr/local/bin/claude
   codex:
     binary: /usr/local/bin/codex
-contexts:
+profiles:
   default:
     agent: claude
-default_context: default
+default_profile: default
 `)
 
 	ctrl := gomock.NewController(t)
@@ -481,11 +537,11 @@ agents:
     binary: claude
   pi:
     binary: pi
-contexts:
+profiles:
   work:
     agent: claude
-    profile: work
-default_context: work
+    config_dir_name: work
+default_profile: work
 `, "pi")
 
 	got, ok := envValue(env, "PI_CODING_AGENT_DIR")
@@ -540,13 +596,13 @@ agents:
     binary: claude
   pi:
     binary: pi
-contexts:
+profiles:
   work:
     agent: claude
-    profile: work
+    config_dir_name: work
     env:
       CLAUDE_CONFIG_DIR: /elsewhere
-default_context: work
+default_profile: work
 `, "pi")
 
 	if v, ok := envValue(env, "CLAUDE_CONFIG_DIR"); ok {
@@ -570,13 +626,13 @@ agents:
     binary: claude
   pi:
     binary: pi
-contexts:
+profiles:
   work:
     agent: claude
-    profile: work
+    config_dir_name: work
     env:
       PI_CODING_AGENT_DIR: /elsewhere
-default_context: work
+default_profile: work
 `)
 	l := &Launcher{
 		Execer:    mocks.NewMockExecer(gomock.NewController(t)),
@@ -592,16 +648,17 @@ func TestLauncher_ContextResolutionError(t *testing.T) {
 	configDir := t.TempDir()
 	cwd := t.TempDir()
 
-	// Full config with no default context and no matching rules.
+	// Full config with an explicit unknown default_profile and no matching rules.
 	writeMinimalConfig(t, configDir, `
 agents:
   claude:
     binary: /usr/local/bin/claude
-contexts:
+profiles:
   work:
     agent: claude
     match:
       - remote: "github.com/company/*"
+default_profile: nonexistent
 `)
 
 	ctrl := gomock.NewController(t)
@@ -1073,10 +1130,10 @@ agents:
     binary: claude
   codex:
     binary: codex
-contexts:
+profiles:
   default:
     agent: claude
-default_context: default
+default_profile: default
 `)
 
 	ctrl := gomock.NewController(t)
@@ -1317,7 +1374,7 @@ func TestLaunch_BannerShowsAgentBinaryUnderSandbox(t *testing.T) {
 func TestLaunch_ShowInfoFalse(t *testing.T) {
 	configDir := t.TempDir()
 	cwd := t.TempDir()
-	writeMinimalConfig(t, configDir, "agents:\n  my-agent:\n    binary: /usr/local/bin/my-agent\ncontexts:\n  default:\n    agent: my-agent\ndefault_context: default\npreferences:\n  show_info: false\n")
+	writeMinimalConfig(t, configDir, "agents:\n  my-agent:\n    binary: /usr/local/bin/my-agent\nprofiles:\n  default:\n    agent: my-agent\ndefault_profile: default\npreferences:\n  show_info: false\n")
 
 	var stderrBuf bytes.Buffer
 	ctrl := gomock.NewController(t)
@@ -1590,11 +1647,11 @@ func TestLauncher_ContextLevelYolo(t *testing.T) {
 agents:
   claude:
     binary: claude
-contexts:
+profiles:
   work:
     agent: claude
     yolo: true
-default_context: work
+default_profile: work
 `)
 
 	var stderrBuf bytes.Buffer
@@ -1643,7 +1700,7 @@ default_context: work
 func TestLaunch_ResolveFlagOverridesShowInfoFalse(t *testing.T) {
 	configDir := t.TempDir()
 	cwd := t.TempDir()
-	writeMinimalConfig(t, configDir, "agents:\n  my-agent:\n    binary: /usr/local/bin/my-agent\ncontexts:\n  default:\n    agent: my-agent\ndefault_context: default\npreferences:\n  show_info: false\n")
+	writeMinimalConfig(t, configDir, "agents:\n  my-agent:\n    binary: /usr/local/bin/my-agent\nprofiles:\n  default:\n    agent: my-agent\ndefault_profile: default\npreferences:\n  show_info: false\n")
 
 	var stderrBuf bytes.Buffer
 	ctrlRF := gomock.NewController(t)
@@ -1782,13 +1839,16 @@ func TestLauncher_RemoteNameRuleSetsProfileEnv(t *testing.T) {
 	}
 
 	writeMinimalConfig(t, configDir, `
-contexts:
+agents:
+  my-agent:
+    binary: /usr/local/bin/my-agent
+profiles:
   origin-rule:
-    agent: /usr/local/bin/my-agent
+    agent: my-agent
     match:
       - remote: github.com/upstream/repo
   upstream-rule:
-    agent: /usr/local/bin/my-agent
+    agent: my-agent
     match:
       - remote: github.com/upstream/repo
         remote_name: upstream

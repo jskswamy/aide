@@ -39,7 +39,7 @@ func launchDir(t *testing.T, h string, ctx config.Context, home string) string {
 
 func TestPlanTargets_ConfigDirsMatchLaunchDirs(t *testing.T) {
 	home := testHome(t)
-	cfg := &config.Config{ProfileSchema: true, Contexts: map[string]config.Context{
+	cfg := &config.Config{Contexts: map[string]config.Context{
 		"work": {Agent: "claude", Profile: "work"},
 		"oss": {Agent: "codex", Profile: "oss", ConfigDirs: map[string]string{
 			"codex":  "~/state/codex-oss",
@@ -69,7 +69,7 @@ func TestPlanTargets_ConfigDirsMatchLaunchDirs(t *testing.T) {
 
 func TestPlanTargets_DefaultDirsAreSkipped(t *testing.T) {
 	home := testHome(t)
-	cfg := &config.Config{ProfileSchema: true, Contexts: map[string]config.Context{
+	cfg := &config.Config{Contexts: map[string]config.Context{
 		"personal": {Agent: "claude"},
 		"adopted":  {Agent: "claude", Profile: "adopted", ConfigDirs: map[string]string{"claude": "~/.claude", "pi": "~/.pi/agent"}},
 	}}
@@ -93,7 +93,7 @@ func TestPlanTargets_DefaultDirsAreSkipped(t *testing.T) {
 
 func TestPlanTargets_SharedDirIsSkippedForEveryUser(t *testing.T) {
 	home := testHome(t)
-	cfg := &config.Config{ProfileSchema: true, Contexts: map[string]config.Context{
+	cfg := &config.Config{Contexts: map[string]config.Context{
 		"one": {Agent: "claude", Profile: "one", ProfileDir: "~/one", ConfigDirs: map[string]string{"pi": "~/one-pi"}},
 	}}
 
@@ -112,7 +112,7 @@ func TestPlanTargets_SharedDirIsSkippedForEveryUser(t *testing.T) {
 
 func TestPlanTargets_UnsupportedHarnessReportedSeparately(t *testing.T) {
 	home := testHome(t)
-	cfg := &config.Config{ProfileSchema: true, Contexts: map[string]config.Context{
+	cfg := &config.Config{Contexts: map[string]config.Context{
 		"cp": {Agent: "copilot", Profile: "cp"},
 	}}
 
@@ -139,7 +139,7 @@ func skipText(skips []Skip) string {
 }
 
 func TestPlanTargets_OmpSupported(t *testing.T) {
-	cfg := &config.Config{ProfileSchema: true, Contexts: map[string]config.Context{
+	cfg := &config.Config{Contexts: map[string]config.Context{
 		"o": {Agent: "omp", Profile: "o"},
 	}}
 
@@ -154,7 +154,7 @@ func TestPlanTargets_OmpSupported(t *testing.T) {
 }
 
 func TestPlanTargets_EnvPinnedDirIsNotCalledDefault(t *testing.T) {
-	cfg := &config.Config{ProfileSchema: true, Contexts: map[string]config.Context{
+	cfg := &config.Config{Contexts: map[string]config.Context{
 		"legacy": {Agent: "claude", Env: map[string]string{"CLAUDE_CONFIG_DIR": "~/.claude-legacy"}},
 	}}
 

@@ -101,10 +101,9 @@ func TestConfigSubcommandsPreserved(t *testing.T) {
 
 	cfgCmd := configCmd()
 	wantSubs := map[string]bool{
-		"show":    false,
-		"edit":    false,
-		"migrate": false,
-		"schema":  false,
+		"show":   false,
+		"edit":   false,
+		"schema": false,
 	}
 	for _, sub := range cfgCmd.Commands() {
 		if _, ok := wantSubs[sub.Name()]; ok {

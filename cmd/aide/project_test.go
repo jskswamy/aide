@@ -43,7 +43,7 @@ func TestProjectSet_SavesHarnessAndCredentialsWithoutTouchingRepoOrConfig(t *tes
 		t.Fatalf("project set: %v\n%s", err, out)
 	}
 	p, ok := savedFor(t, path, "work")
-	if !ok || p.Harness != "pi" || p.LegacyCredentials != nil || p.Gateway["pi"] != "openai" {
+	if !ok || p.Harness != "pi" || p.Gateway["pi"] != "openai" {
 		t.Errorf("saved = %+v, %v", p, ok)
 	}
 	if !strings.Contains(out, "github.com/org/repo") || !strings.Contains(out, `"work"`) {
@@ -78,7 +78,7 @@ func TestProjectSet_GatewayNoneSavesPerHarnessChoice(t *testing.T) {
 		t.Fatalf("project set: %v\n%s", err, out)
 	}
 	p, ok := savedFor(t, path, "work")
-	if !ok || p.Gateway["pi"] != "none" || p.LegacyCredentials != nil {
+	if !ok || p.Gateway["pi"] != "none" {
 		t.Errorf("saved = %+v, want gateway pi=none", p)
 	}
 	if out, err := runProject(t, "set", "--auth", "login", "--agent", "claude"); err != nil {
@@ -155,8 +155,8 @@ func TestProjectClear_ClearsFieldsIndependently(t *testing.T) {
 		t.Fatalf("project clear: %v\n%s", err, out)
 	}
 	p, ok := savedFor(t, path, "work")
-	if !ok || p.Harness != "pi" || p.LegacyCredentials != nil {
-		t.Errorf("after clear --gateway = %+v, want harness kept and credentials unset", p)
+	if !ok || p.Harness != "pi" || len(p.Gateway) != 0 {
+		t.Errorf("after clear --gateway = %+v, want harness kept and gateway unset", p)
 	}
 	if out, err := runProject(t, "clear"); err != nil {
 		t.Fatalf("project clear: %v\n%s", err, out)
@@ -190,9 +190,10 @@ func TestProjectShow_JSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _ = runProject(t, "show", "--format", "json")
+	got = map[string]any{}
 	_ = json.Unmarshal([]byte(out), &got)
-	if v, ok := got["credentials"]; !ok || v != nil {
-		t.Errorf("unset credentials = %#v, want null", v)
+	if _, hasGW := got["gateway"]; hasGW {
+		t.Errorf("cleared gateway still present in JSON: %#v", got["gateway"])
 	}
 }
 

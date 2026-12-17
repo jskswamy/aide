@@ -68,8 +68,8 @@ func TestDetectAmbientProviderKeys(t *testing.T) {
 		t.Errorf("detectAmbientProviderKeys(wildcard permitted) = %v, want %v", gotWild, wantWild)
 	}
 
-	// If ANTHROPIC_API_KEY is already bound in ctx.Credentials, it is excluded.
-	ctx.Credentials["anthropic"] = config.CredentialBinding{Backend: "age", Store: "work", Key: "anthropic_api_key"}
+	// If ANTHROPIC_API_KEY is already covered by ctx.Gateways, it is excluded.
+	ctx.Gateways["anthropic"] = config.GatewayConfig{Preset: "anthropic", Store: "work", Key: "anthropic_api_key"}
 	if got := detectAmbientProviderKeys(environ, ctx, []string{"AWS_BEARER_TOKEN_BEDROCK"}, "claude", true); len(got) != 0 {
 		t.Errorf("expected no ambient keys when anthropic is already bound, got %v", got)
 	}
@@ -114,15 +114,16 @@ func TestAmbientKeys_NonInteractiveScrubNotice(t *testing.T) {
 		t.Errorf("expected scrub notice to be suppressed when --credential is set, got:\n%s", stderrCredSet)
 	}
 
-	// Suppressed when a credential binding is active.
-	store, _ := fixtureStore(t)
+	// Suppressed when a gateway is active.
+	fakeGatewayStore(t)
 	boundCfg := `
 profiles:
   work:
     agent: claude
-    credentials:
-      anthropic: {backend: age, store: ` + store + `, key: anthropic_api_key}
-    default_credentials: [anthropic]
+    gateways:
+      anthropic: {preset: anthropic, store: work, key: corp_token}
+    gateway_choice:
+      claude: anthropic
 default_profile: work
 `
 	_, stderrBound, err := selectionLaunch(t, boundCfg, cwd, &Launcher{Interactive: false}, "")

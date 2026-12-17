@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/jskswamy/aide/internal/fsutil"
@@ -56,44 +55,32 @@ func (k Key) Validate() error {
 
 // Preference is what is saved for one repository. Gateway is the
 // per-harness gateway choice: "" or absent is unset, "none" is the
-// harness's own login, anything else a gateway name. LegacyCredentials
-// is a version 1 credential selection kept until it is translated (see
-// gatewaymigrate.TranslatePreference): nil is unset; a non-nil empty
-// one is an explicit selection of no credentials.
+// harness's own login, anything else a gateway name.
 type Preference struct {
-	Harness           string            `json:"agent,omitempty"`
-	Gateway           map[string]string `json:"gateway,omitempty"`
-	LegacyCredentials *[]string         `json:"credentials,omitempty"`
+	Harness string            `json:"agent,omitempty"`
+	Gateway map[string]string `json:"gateway,omitempty"`
 }
 
-// UnmarshalJSON decodes a preference and accepts the legacy "harness"
-// key when "agent" is absent.
+// UnmarshalJSON decodes a preference and rejects retired v1 keys
+// ("credentials", "harness") fail-closed.
 func (p *Preference) UnmarshalJSON(data []byte) error {
-	type plain Preference
-	var raw struct {
-		plain
-		LegacyHarness string `json:"harness,omitempty"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
 		return err
 	}
-	*p = Preference(raw.plain)
-	if p.Harness == "" && raw.LegacyHarness != "" {
-		p.Harness = raw.LegacyHarness
+	if _, hasCreds := keys["credentials"]; hasCreds {
+		return fmt.Errorf(`legacy "credentials" key was retired in v4.0.0; migrate with an aide v3.x binary or %s`, resetHint)
 	}
-	return nil
-}
-
-// Selection returns names as an explicit credential selection, empty
-// when names is empty.
-func Selection(names ...string) *[]string {
-	s := append([]string{}, names...)
-	return &s
+	if _, hasHarness := keys["harness"]; hasHarness {
+		return fmt.Errorf(`legacy "harness" key was retired in v4.0.0; use "agent" or %s`, resetHint)
+	}
+	type plain Preference
+	return json.Unmarshal(data, (*plain)(p))
 }
 
 // IsZero reports a preference with nothing set.
 func (p Preference) IsZero() bool {
-	return p.Harness == "" && len(p.Gateway) == 0 && p.LegacyCredentials == nil
+	return p.Harness == "" && len(p.Gateway) == 0
 }
 
 // File is the on-disk preferences document: profile name, then
@@ -134,7 +121,8 @@ func DefaultPath(homeDir string) string {
 }
 
 // Load reads the preferences file at path. A missing file is an empty
-// document. A file from a newer aide fails with ErrUnsupportedVersion.
+// document. A file from an unsupported version (including retired version 1)
+// fails with ErrUnsupportedVersion.
 func Load(path string) (*File, error) {
 	data, err := os.ReadFile(path) // #nosec G304 -- path is aide's own state file
 	if err != nil {
@@ -143,40 +131,33 @@ func Load(path string) (*File, error) {
 		}
 		return nil, fmt.Errorf("reading preferences %s: %w", path, err)
 	}
+	var header struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return nil, fmt.Errorf("%w: %s: %v; %s", ErrCorrupt, path, err, resetHint)
+	}
+	if header.Version < 1 {
+		return nil, fmt.Errorf("%w: %s has no version, so it is not an aide preferences file; %s", ErrCorrupt, path, resetHint)
+	}
+	if header.Version == 1 {
+		return nil, fmt.Errorf("%w: %s has version 1 (retired in v4.0.0); migrate with an aide v3.x binary or %s",
+			ErrUnsupportedVersion, path, resetHint)
+	}
+	if header.Version > Version {
+		return nil, fmt.Errorf("%w: %s has version %d, this aide supports %d; upgrade aide, or %s",
+			ErrUnsupportedVersion, path, header.Version, Version, resetHint)
+	}
 	var f File
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, fmt.Errorf("%w: %s: %v; %s", ErrCorrupt, path, err, resetHint)
-	}
-	if f.Version < 1 {
-		return nil, fmt.Errorf("%w: %s has no version, so it is not an aide preferences file; %s", ErrCorrupt, path, resetHint)
-	}
-	if f.Version > Version {
-		return nil, fmt.Errorf("%w: %s has version %d, this aide supports %d; upgrade aide, or %s",
-			ErrUnsupportedVersion, path, f.Version, Version, resetHint)
 	}
 	f.Version = Version
 	return &f, nil
 }
 
-// Save writes f to path atomically. A version 1 file it replaces is
-// first backed up under <dir of path>/migrations/<UTC timestamp>/.
+// Save writes f to path atomically.
 func Save(path string, f *File) error {
-	return SaveBackingUpTo(path, f, filepath.Join(filepath.Dir(path), "migrations", time.Now().UTC().Format("20060102T150405Z")))
-}
-
-// SaveBackingUpTo is Save with the folder a replaced version 1 file is
-// backed up into.
-func SaveBackingUpTo(path string, f *File, backupRoot string) error {
-	if raw, err := os.ReadFile(path); err == nil { // #nosec G304 -- path is aide's own state file
-		var v struct {
-			Version int `json:"version"`
-		}
-		if json.Unmarshal(raw, &v) == nil && v.Version == 1 {
-			if _, err := fsutil.BackupToDir(path, backupRoot, filepath.Base(path)); err != nil {
-				return err
-			}
-		}
-	}
 	f.Version = Version
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {

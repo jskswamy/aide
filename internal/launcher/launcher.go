@@ -26,8 +26,6 @@ import (
 	"github.com/jskswamy/aide/internal/diag"
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/gateway"
-	"github.com/jskswamy/aide/internal/gatewaymigrate"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/prefs"
 	"github.com/jskswamy/aide/internal/sandbox"
@@ -438,23 +436,6 @@ func (l *Launcher) configDir() string {
 	return config.Dir()
 }
 
-// migrateGateways upgrades the legacy gateways of cfg on disk, with
-// backups, printing the summary. A failure never stops the launch:
-// aide runs from the in-memory translation and says so.
-func (l *Launcher) migrateGateways(cfg *config.Config) {
-	home, err := os.UserHomeDir()
-	if err != nil || cfg.LegacyMonolithic { // a single-file config is split first, by aide config migrate --write
-		return
-	}
-	res, err := gatewaymigrate.Migrate(cfg, gateway.CacheModels(home), l.configDir(), filepath.Dir(l.prefsPath(home)))
-	switch {
-	case err != nil:
-		fmt.Fprintf(l.stderr(), "aide: warning: could not migrate gateway config (%v); running from its in-memory translation. Retry with: aide config migrate --write\n", err)
-	case res.Summary != "":
-		fmt.Fprint(l.stderr(), res.Summary)
-	}
-}
-
 // Launch resolves context, decrypts secrets, resolves templates, creates
 // a runtime directory, applies sandbox policy, and execs the agent binary.
 func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, cleanEnv bool, resolve bool, withCaps []string, withoutCaps []string) error {
@@ -469,9 +450,6 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-	if cfg.NeedsGatewayMigration {
-		l.migrateGateways(cfg)
-	}
 	if err := l.ensureDefaultProfileOnDisk(cfg, agentOverride); err != nil {
 		return err
 	}
@@ -484,9 +462,6 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("resolving home directory: %w", err)
-	}
-	if f, ok := l.stderr().(*os.File); ok {
-		config.MaybeNudgeMigration(cfg, l.stderr(), term.IsTerminal(int(f.Fd())), homeDir, time.Now())
 	}
 
 	// Preserve Launcher struct fields across calls when --resume supplies defaults.
@@ -1471,13 +1446,9 @@ func warnLegacyCredentialEnv(w io.Writer, label string, env map[string]string, c
 		label, strings.Join(names, ", "))
 }
 
-// profileLabel names a resolved profile for messages: `profile "x"`,
-// or `profile (context) "x"` when the config uses legacy contexts:.
-func profileLabel(cfg *config.Config, name string) string {
-	if cfg.ProfileSchema {
-		return fmt.Sprintf("profile %q", name)
-	}
-	return fmt.Sprintf("profile (context) %q", name)
+// profileLabel names a resolved profile for messages: `profile "x"`.
+func profileLabel(_ *config.Config, name string) string {
+	return fmt.Sprintf("profile %q", name)
 }
 
 // mergeEnv adds resolved env vars on top of base env, replacing any
@@ -1572,12 +1543,8 @@ func (l *Launcher) trustStore() *trust.Store {
 }
 
 // ensureDefaultProfileOnDisk materializes config.yaml and profiles/default.yaml
-// when "default" is missing on disk (SynthesizedDefault or absent) and cfg is
-// not a legacy single-file config.
+// when "default" is missing on disk (SynthesizedDefault or absent).
 func (l *Launcher) ensureDefaultProfileOnDisk(cfg *config.Config, agentOverride string) error {
-	if cfg.LegacyMonolithic || cfg.NeedsGatewayMigration { // a failed gateway migration must not stop the launch
-		return nil
-	}
 	if _, hasDefault := cfg.Contexts[config.DefaultProfileName]; hasDefault && !cfg.SynthesizedDefault {
 		return nil
 	}

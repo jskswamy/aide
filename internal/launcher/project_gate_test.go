@@ -14,6 +14,8 @@ import (
 )
 
 const gateConfigYAML = "profiles:\n  work:\n    agent: claude\ndefault_profile: work\n"
+const gateCoreConfigYAML = "default_profile: work\n"
+const gateProfileWorkYAML = "agent: claude\n"
 
 // worktreeGateFixture is a real linked worktree whose main checkout
 // grants go and a writable build dir, and whose own file grants python.
@@ -37,7 +39,11 @@ func writeGateFile(t *testing.T, path, body string) {
 func loadGateConfig(t *testing.T, cwd string) *config.Config {
 	t.Helper()
 	configDir := t.TempDir()
-	writeGateFile(t, filepath.Join(configDir, "config.yaml"), gateConfigYAML)
+	if err := os.MkdirAll(filepath.Join(configDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeGateFile(t, filepath.Join(configDir, "config.yaml"), gateCoreConfigYAML)
+	writeGateFile(t, filepath.Join(configDir, "profiles", "work.yaml"), gateProfileWorkYAML)
 	cfg, err := config.Load(configDir, cwd)
 	if err != nil {
 		t.Fatal(err)

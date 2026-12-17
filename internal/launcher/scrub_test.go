@@ -67,13 +67,13 @@ func TestLauncher_ScrubsInheritedCredentials(t *testing.T) {
 agents:
   claude:
     binary: claude
-contexts:
+profiles:
   work:
     agent: claude
     env:
       FOO: bar
       GOOGLE_CLOUD_PROJECT: from-context
-default_context: work
+default_profile: work
 `, "")
 
 	for _, k := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE"} {
@@ -192,11 +192,11 @@ func TestLauncher_CapabilityEnvAllowReadmitsCloudVariables(t *testing.T) {
 agents:
   claude:
     binary: claude
-contexts:
+profiles:
   work:
     agent: claude
     capabilities: [aws]
-default_context: work
+default_profile: work
 `, "")
 
 	if v, _ := envValue(env, "AWS_PROFILE"); v != "prod" {
@@ -223,13 +223,13 @@ agents:
 capabilities:
   gemini:
     env_allow: [GEMINI_API_KEY, ANTHROPIC_*]
-contexts:
+profiles:
   work:
     agent: claude
     capabilities: [gemini]
     sandbox:
       clean_env: `+cleanEnv+`
-default_context: work
+default_profile: work
 `, "")
 
 			if v, _ := envValue(env, "GEMINI_API_KEY"); v != "gem-secret-val" {
@@ -250,11 +250,11 @@ scrub_env: [GEMINI_API_KEY]
 capabilities:
   gemini:
     env_allow: [GEMINI_API_KEY]
-contexts:
+profiles:
   work:
     agent: claude
     capabilities: [gemini]
-default_context: work
+default_profile: work
 `, "")
 	if v, ok := envValue(env, "GEMINI_API_KEY"); ok {
 		t.Errorf("GEMINI_API_KEY re-admitted despite scrub_env: %q", v)
@@ -269,12 +269,12 @@ func TestLauncher_SandboxEnvAllowSuppressesFalseAmbientScrubNotice(t *testing.T)
 agents:
   claude:
     binary: claude
-contexts:
+profiles:
   work:
     agent: claude
     sandbox:
       env_allow: [ANTHROPIC_API_KEY]
-default_context: work
+default_profile: work
 `, "")
 
 	if v, _ := envValue(env, "ANTHROPIC_API_KEY"); v != "sk-ant-permitted" {
@@ -290,12 +290,12 @@ agents:
   claude:
     binary: claude
 scrub_env: [ANTHROPIC_API_KEY]
-contexts:
+profiles:
   work:
     agent: claude
     sandbox:
       env_allow: [ANTHROPIC_API_KEY]
-default_context: work
+default_profile: work
 `, "")
 	if v, ok := envValue(envScrub, "ANTHROPIC_API_KEY"); ok {
 		t.Errorf("ANTHROPIC_API_KEY should be scrubbed by scrub_env, got %q", v)
@@ -314,11 +314,11 @@ agents:
   claude:
     binary: claude
 scrub_env: [AWS_PROFILE]
-contexts:
+profiles:
   work:
     agent: claude
     capabilities: [aws]
-default_context: work
+default_profile: work
 `, "")
 
 	if v, ok := envValue(env, "AWS_PROFILE"); ok {
@@ -328,8 +328,7 @@ default_context: work
 
 func TestLauncher_LegacyCredentialWarningNamesProfile(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	for name, tc := range map[string]struct{ yaml, want string }{
-		"profiles": {`
+	_, stderr := launchCapturingEnvAndStderr(t, `
 agents:
   claude:
     binary: claude
@@ -339,25 +338,9 @@ profiles:
     env:
       GOOGLE_CLOUD_PROJECT: x
 default_profile: work
-`, `profile "work"`},
-		"contexts": {`
-agents:
-  claude:
-    binary: claude
-contexts:
-  work:
-    agent: claude
-    env:
-      GOOGLE_CLOUD_PROJECT: x
-default_context: work
-`, `profile (context) "work"`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, stderr := launchCapturingEnvAndStderr(t, tc.yaml, "")
-			if !strings.Contains(stderr, "warning: "+tc.want+" ") {
-				t.Errorf("warning does not name %s; stderr:\n%s", tc.want, stderr)
-			}
-		})
+`, "")
+	if !strings.Contains(stderr, `warning: profile "work" `) {
+		t.Errorf("warning does not name profile \"work\"; stderr:\n%s", stderr)
 	}
 }
 
@@ -386,10 +369,10 @@ func TestLauncher_AzureCapabilityReadmitsServicePrincipal(t *testing.T) {
 agents:
   claude:
     binary: claude
-contexts:
+profiles:
   work:
     agent: claude`+tc.caps+`
-default_context: work
+default_profile: work
 `, "")
 		for k, v := range sp {
 			got, ok := envValue(env, k)

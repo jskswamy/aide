@@ -16,15 +16,23 @@ import (
 func driftTestConfig(t *testing.T, dir string, contextName string, plugins []string) (*config.Config, string) {
 	t.Helper()
 	cfgPath := filepath.Join(dir, "config.yaml")
-	body := "agents:\n  claude:\n    binary: claude\ncontexts:\n  " + contextName + ":\n    agent: claude\n"
+	if err := os.WriteFile(cfgPath, []byte("agents:\n  claude:\n    binary: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "profiles", contextName+".yaml"), []byte("agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if len(plugins) > 0 {
-		body += "plugins:\n"
+		body := "plugins:\n"
 		for _, p := range plugins {
 			body += "  " + p + ": ~\n"
 		}
-	}
-	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
+		if err := os.WriteFile(filepath.Join(dir, "provisioning.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cfg, err := config.Load(dir, dir)
 	if err != nil {
@@ -53,7 +61,9 @@ func TestDriftPerContextHash(t *testing.T) {
 		t.Errorf("expected DriftNone immediately after sync, got %v", got)
 	}
 
-	_ = os.WriteFile(cfgPath, []byte("agents:\n  claude:\n    binary: claude\ncontexts:\n  alpha:\n    agent: claude\n  beta:\n    agent: claude\n"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "profiles", "beta.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg2, err := config.Load(dir, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -73,8 +83,11 @@ func TestDriftPerContextHash(t *testing.T) {
 func TestDriftPerContextIsolatedFromOtherContexts(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
-	body := "agents:\n  claude:\n    binary: claude\ncontexts:\n  default:\n    agent: claude\n  prod:\n    agent: claude\nplugins:\n  jskswamy/aide: ~\n"
-	_ = os.WriteFile(cfgPath, []byte(body), 0o600)
+	_ = os.WriteFile(cfgPath, []byte("agents:\n  claude:\n    binary: claude\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(dir, "profiles"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "profiles", "default.yaml"), []byte("agent: claude\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "profiles", "prod.yaml"), []byte("agent: claude\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "provisioning.yaml"), []byte("plugins:\n  jskswamy/aide: ~\n"), 0o600)
 	cfg, err := config.Load(dir, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -135,10 +148,10 @@ func TestDriftShortfallWhenManagedSetIncomplete(t *testing.T) {
 func TestDriftShortfallWhenHookNotSynced(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
-	body := "agents:\n  claude:\n    binary: claude\ncontexts:\n  alpha:\n    agent: claude\nhooks:\n  pre_tool:\n    - command: rtk hook claude\n"
-	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	_ = os.WriteFile(cfgPath, []byte("agents:\n  claude:\n    binary: claude\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(dir, "profiles"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "profiles", "alpha.yaml"), []byte("agent: claude\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "provisioning.yaml"), []byte("hooks:\n  pre_tool:\n    - command: rtk hook claude\n"), 0o600)
 	cfg, err := config.Load(dir, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -198,10 +211,10 @@ func TestDriftStatusAgentDirHookNoFalsePositive(t *testing.T) {
 
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
-	body := "agents:\n  claude:\n    binary: claude\ncontexts:\n  alpha:\n    agent: claude\nhooks:\n  pre_tool:\n    - command: \"{agent_dir}/hooks/my-hook\"\n"
-	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	_ = os.WriteFile(cfgPath, []byte("agents:\n  claude:\n    binary: claude\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(dir, "profiles"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "profiles", "alpha.yaml"), []byte("agent: claude\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "provisioning.yaml"), []byte("hooks:\n  pre_tool:\n    - command: \"{agent_dir}/hooks/my-hook\"\n"), 0o600)
 	cfg, err := config.Load(dir, dir)
 	if err != nil {
 		t.Fatal(err)

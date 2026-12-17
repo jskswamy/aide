@@ -11,7 +11,6 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/gatewaymigrate"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/prefs"
 	"github.com/jskswamy/aide/internal/provision"
@@ -156,7 +155,7 @@ func (r Resolution) PassiveChoice() Choice {
 	if r.Config == nil || r.RC == nil {
 		return Choice{}
 	}
-	c, _, _ := ResolveChoice(r.Config, r.RC.Name, r.RC.Context.Residual(), r.Config.HarnessOf(r.RC.Context.Agent), r.Inputs, nil)
+	c, _, _ := ResolveChoice(r.Config, r.RC.Name, r.RC.Context, r.Config.HarnessOf(r.RC.Context.Agent), r.Inputs, nil)
 	return c
 }
 
@@ -276,23 +275,20 @@ func SelectHarness(cfg *config.Config, rc *aidectx.ResolvedContext, in Selection
 
 // ResolveChoice decides which gateway harnessName launches with, by
 // precedence: --gateway (or --auth login, which is --gateway none),
-// the repository preference, the profile's gateway_choice (or, for
-// legacy gateways, the choice today's default rule makes), no
-// candidates, then asking. ctx is the profile with its legacy
-// credentials translated. Harnesses without a gateway reach resolve to
+// the repository preference, the profile's gateway_choice, no
+// candidates, then asking. Harnesses without a gateway reach resolve to
 // the zero Choice. A stored choice naming a gateway that is not marked
 // for harnessName is reported in notices and treated as unset. When
 // choices are unset, a multi harness starts on its own default; a slot
 // harness asks through ask, or exits 78 when ask reports ErrNoTerminal;
 // with a nil ask (which, status, prompt: passive preview) it stays
 // unset and never asks or fails.
-func ResolveChoice(cfg *config.Config, profile string, ctx config.Context, harnessName string, in SelectionInputs, ask ChoicePrompter) (Choice, []string, error) {
+func ResolveChoice(_ *config.Config, profile string, ctx config.Context, harnessName string, in SelectionInputs, ask ChoicePrompter) (Choice, []string, error) {
 	d, ok := harness.Lookup(harnessName)
 	if !ok || d.Reach == harness.ReachNone {
 		return Choice{}, nil, nil
 	}
 	candidates := ctx.GatewayCandidates(harnessName)
-	allRenames := cfg.LegacyRenames[profile]
 	var notices []string
 	// stored reports whether a saved choice v applies; a stale one is
 	// noted and skipped.
@@ -311,29 +307,24 @@ func ResolveChoice(cfg *config.Config, profile string, ctx config.Context, harne
 		return Choice{Value: gatewayNone, Source: SourceFlag}, nil, nil
 	}
 	if in.GatewaySet {
-		v, err := flagChoice(ctx, harnessName, []string{in.GatewayOverride}, allRenames[harnessName], candidates)
+		v, err := flagChoice(ctx, harnessName, []string{in.GatewayOverride}, candidates)
 		if err != nil {
 			return Choice{}, nil, err
 		}
 		return Choice{Value: v, Source: SourceFlag}, nil, nil
 	}
 	if in.CredentialsSet {
-		v, err := flagChoice(ctx, harnessName, in.Credentials, allRenames[harnessName], candidates)
+		v, err := flagChoice(ctx, harnessName, in.Credentials, candidates)
 		if err != nil {
 			return Choice{}, nil, err
 		}
 		return Choice{Value: v, Source: SourceFlag}, nil, nil
 	}
-	rec, translated := gatewaymigrate.TranslatePreference(in.Saved, ctx, allRenames)
-	notices = append(notices, translated...)
-	if v := rec.Gateway[harnessName]; stored(v, "the saved repository preference") {
+	if v := in.Saved.Gateway[harnessName]; stored(v, "the saved repository preference") {
 		return Choice{Value: v, Source: SourceRepo}, notices, nil
 	}
 	if v := ctx.GatewayChoice[harnessName]; stored(v, fmt.Sprintf("profile %q gateway_choice", profile)) {
 		return Choice{Value: v, Source: SourceProfile}, notices, nil
-	}
-	if v := ctx.DerivedChoice[harnessName]; v != "" {
-		return Choice{Value: v, Source: SourceProfile, Derived: true}, notices, nil
 	}
 	if len(candidates) == 0 {
 		return Choice{Value: gatewayNone, Source: SourceNoCandidates}, notices, nil
@@ -363,17 +354,13 @@ func ResolveChoice(cfg *config.Config, profile string, ctx config.Context, harne
 const gatewayNone = "none"
 
 // flagChoice reads the gateway out of a --gateway selection: "none", or
-// a gateway (renamed for the harness through renames, old name to
-// new) that serves it. Names of ordinary credentials are not gateways
-// and are left to credential planning; a selection with no gateway in
-// it replaces the defaults with none.
-func flagChoice(ctx config.Context, harnessName string, names []string, renames map[string]string, candidates []string) (string, error) {
+// a gateway that serves harnessName. Names of ordinary credentials are not
+// gateways and are left to credential planning; a selection with no gateway
+// in it replaces the defaults with none.
+func flagChoice(ctx config.Context, harnessName string, names []string, candidates []string) (string, error) {
 	for _, n := range names {
 		if n == gatewayNone {
 			return gatewayNone, nil
-		}
-		if to, ok := renames[n]; ok {
-			n = to
 		}
 		if slices.Contains(candidates, n) {
 			return n, nil
@@ -392,16 +379,13 @@ func flagChoice(ctx config.Context, harnessName string, names []string, renames 
 }
 
 // SelectCredentials sets the credential selection by precedence:
-// --credential, then the saved repository selection, then
-// profileDefault. A selection replaces the lower ones; it never unions
-// with them, and there is no ambient fallback. --auth login selects
-// nothing; what it displaces is kept for the "not injecting" note.
+// --credential, then profileDefault. A selection replaces the lower ones;
+// it never unions with them, and there is no ambient fallback. --auth login
+// selects nothing; what it displaces is kept for the "not injecting" note.
 func (s *Selection) SelectCredentials(in SelectionInputs, profileDefault []string) {
 	switch {
 	case in.CredentialsSet:
 		s.requested, s.CredentialSource = in.Credentials, SourceFlag
-	case in.Saved.LegacyCredentials != nil:
-		s.requested, s.CredentialSource = *in.Saved.LegacyCredentials, SourcePreference
 	default:
 		s.requested, s.CredentialSource = profileDefault, SourceProfile
 	}

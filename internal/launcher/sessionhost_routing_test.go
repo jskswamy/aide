@@ -175,7 +175,7 @@ profiles:
         url: https://gw.example
         store: work
         key: anthropic_api_key
-        harnesses: [claude, codex]
+        agents: [claude, codex]
 default_profile: work
 `)
 
@@ -472,7 +472,7 @@ profiles:
         url: https://gw.example
         store: work
         key: anthropic_api_key
-        harnesses: [claude]
+        agents: [claude]
     gateway_choice:
       claude: none
     credentials:
@@ -898,11 +898,11 @@ profiles:
       claude-gw:
         url: http://127.0.0.1:18081
         requires_token: false
-        harnesses: [claude]
+        agents: [claude]
       codex-gw:
         url: http://127.0.0.1:18082
         requires_token: false
-        harnesses: [codex]
+        agents: [codex]
     gateway_choice:
       claude: claude-gw
       codex: codex-gw
@@ -944,11 +944,11 @@ profiles:
       claude-gw:
         url: http://127.0.0.1:18081
         requires_token: false
-        harnesses: [claude]
+        agents: [claude]
       codex-gw:
         url: http://127.0.0.1:18082
         requires_token: false
-        harnesses: [codex]
+        agents: [codex]
     gateway_choice:
       claude: claude-gw
       codex: codex-gw

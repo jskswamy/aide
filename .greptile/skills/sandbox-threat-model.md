@@ -1,7 +1,7 @@
 # Agent Sandbox Threat-Model Sweep and Design Decisions Skill
 
 Use this skill whenever a Pull Request modifies any security-critical boundary or package in `aide`, including:
-- `pkg/seatbelt/`, `internal/sandbox/`, `internal/capability/`
+- `pkg/seatbelt/`, `internal/sandbox/`, `internal/capability/`, `internal/fsutil/`
 - `internal/gateway/`, `internal/gatewaymigrate/`, `internal/config/gateway_preset.go`
 - `internal/secrets/`, `internal/envscrub/`, `internal/redact/`, `internal/launcher/`
 - `internal/trust/`, `internal/consent/`
@@ -15,7 +15,7 @@ Use this skill whenever a Pull Request modifies any security-critical boundary o
 
 Every security-relevant change is evaluated across the five boundaries below. The sandboxed agent must never gain access to host resources, credentials, or untrusted capabilities without explicit user consent.
 
-1. **Boundary 1 -- OS Sandbox (`pkg/seatbelt/`, `internal/sandbox/`, `internal/capability/`):**
+1. **Boundary 1 -- OS Sandbox (`pkg/seatbelt/`, `internal/sandbox/`, `internal/capability/`, `internal/fsutil/`):**
    - macOS Seatbelt profile generation and Linux Landlock + seccomp + bubblewrap enforcement (`DD-33`).
    - High-severity vectors (score 4-5): missing `(deny default)` baseline (`DD-27`), deny rules emitted before allow rules (`DD-26`), capability rules applied after `never_allow` (`DD-30`), mid-session permission escalation (`DD-31`), `filepath.EvalSymlinks` or `os.Getenv` operands emitted into rules without a trusted prefix or `ExistsOrUnderHome` validation check, and behavioral enforcement gaps between `_darwin.go` and `_linux.go`.
 2. **Boundary 2 -- Credential-Injecting Gateway (`internal/gateway/`, `internal/gatewaymigrate/`, `internal/config/gateway_preset.go`):**

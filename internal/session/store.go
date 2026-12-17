@@ -29,8 +29,7 @@ func ValidateSessionID(id string) error {
 // DefaultSessionsDir returns $XDG_STATE_HOME/aide/sessions (defaulting to
 // <homeDir>/.local/state/aide/sessions) without falling back to legacy paths.
 func DefaultSessionsDir(homeDir string) string {
-	stateHome := fsutil.XDG(os.Getenv("XDG_STATE_HOME"), homeDir, ".local/state")
-	return filepath.Join(stateHome, "aide", "sessions")
+	return filepath.Join(fsutil.StateDir(homeDir), "sessions")
 }
 
 // Store manages persisted session files in a directory.

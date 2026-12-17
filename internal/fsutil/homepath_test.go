@@ -175,3 +175,69 @@ func TestConfigHomeFrom(t *testing.T) {
 		}
 	})
 }
+
+func TestDataHome(t *testing.T) {
+	t.Run("with XDG_DATA_HOME", func(t *testing.T) {
+		t.Setenv("XDG_DATA_HOME", "/custom/data")
+		if got := fsutil.DataHome(); got != "/custom/data" {
+			t.Errorf("DataHome() = %q, want /custom/data", got)
+		}
+	})
+
+	t.Run("ignores relative XDG_DATA_HOME", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_DATA_HOME", "relative/data")
+		if got, want := fsutil.DataHome(), filepath.Join(home, ".local", "share"); got != want {
+			t.Errorf("DataHome() = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestDataHomeFrom(t *testing.T) {
+	errNoHome := errors.New("no home")
+	errFn := func() (string, error) { return "", errNoHome }
+	relFn := func() (string, error) { return "relative/home", nil }
+
+	t.Run("trims whitespace around absolute XDG_DATA_HOME", func(t *testing.T) {
+		if got := fsutil.DataHomeFrom("  /custom/xdg/  ", "", errFn, errFn); got != "/custom/xdg" {
+			t.Errorf("DataHomeFrom() = %q, want /custom/xdg", got)
+		}
+	})
+
+	t.Run("relative XDG falls back to trimmed homeFn", func(t *testing.T) {
+		home := t.TempDir()
+		got := fsutil.DataHomeFrom("relative/xdg", "", func() (string, error) { return " " + home + " ", nil }, errFn)
+		want := filepath.Join(home, ".local", "share")
+		if got != want {
+			t.Errorf("DataHomeFrom() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("falls back to explicit envHome when homeFn fails", func(t *testing.T) {
+		home := t.TempDir()
+		got := fsutil.DataHomeFrom("", " "+home+" ", errFn, errFn)
+		want := filepath.Join(home, ".local", "share")
+		if got != want {
+			t.Errorf("DataHomeFrom() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("falls back to passwdHomeFn when homeFn and envHome fail", func(t *testing.T) {
+		home := t.TempDir()
+		got := fsutil.DataHomeFrom("", "", errFn, func() (string, error) { return " " + home + " ", nil })
+		want := filepath.Join(home, ".local", "share")
+		if got != want {
+			t.Errorf("DataHomeFrom() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("returns empty when all resolvers fail or return non-absolute paths", func(t *testing.T) {
+		if got := fsutil.DataHomeFrom("", "", errFn, errFn); got != "" {
+			t.Errorf("DataHomeFrom(all error) = %q, want empty", got)
+		}
+		if got := fsutil.DataHomeFrom("relative/xdg", "relative/env", relFn, relFn); got != "" {
+			t.Errorf("DataHomeFrom(all relative) = %q, want empty", got)
+		}
+	})
+}

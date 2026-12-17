@@ -62,39 +62,54 @@ func XDG(value, home, def string) string {
 	return filepath.Join(home, filepath.FromSlash(def))
 }
 
+func passwdHome() (string, error) {
+	u, err := user.Current()
+	if err != nil {
+		return "", err
+	}
+	return u.HomeDir, nil
+}
+
 // ConfigHome returns the base config directory: an absolute $XDG_CONFIG_HOME,
 // else ~/.config on all platforms (including macOS, where CLI tools
 // conventionally use ~/.config), or "" when no absolute root can be resolved.
 func ConfigHome() string {
-	return ConfigHomeFrom(os.Getenv("XDG_CONFIG_HOME"), os.Getenv("HOME"), os.UserHomeDir, func() (string, error) {
-		u, err := user.Current()
-		if err != nil {
-			return "", err
-		}
-		return u.HomeDir, nil
-	})
+	return ConfigHomeFrom(os.Getenv("XDG_CONFIG_HOME"), os.Getenv("HOME"), os.UserHomeDir, passwdHome)
 }
 
 // ConfigHomeFrom resolves the base config directory from explicit inputs and
 // resolver functions, returning "" when no absolute root can be resolved.
 func ConfigHomeFrom(xdgConfigHome, envHome string, homeFn, passwdHomeFn func() (string, error)) string {
-	if trimmed := strings.TrimSpace(xdgConfigHome); trimmed != "" && filepath.IsAbs(trimmed) {
+	return xdgHomeFrom(xdgConfigHome, envHome, homeFn, passwdHomeFn, ".config")
+}
+
+// DataHome returns the base data directory: an absolute $XDG_DATA_HOME,
+// else ~/.local/share, or "" when no absolute root can be resolved.
+func DataHome() string {
+	return DataHomeFrom(os.Getenv("XDG_DATA_HOME"), os.Getenv("HOME"), os.UserHomeDir, passwdHome)
+}
+
+// DataHomeFrom resolves the base data directory from explicit inputs and
+// resolver functions, returning "" when no absolute root can be resolved.
+func DataHomeFrom(xdgDataHome, envHome string, homeFn, passwdHomeFn func() (string, error)) string {
+	return xdgHomeFrom(xdgDataHome, envHome, homeFn, passwdHomeFn, ".local", "share")
+}
+
+func xdgHomeFrom(xdgVal, envHome string, homeFn, passwdHomeFn func() (string, error), rel ...string) string {
+	if trimmed := strings.TrimSpace(xdgVal); trimmed != "" && filepath.IsAbs(trimmed) {
 		return filepath.Clean(trimmed)
 	}
-	if homeFn != nil {
-		if home, err := homeFn(); err == nil {
-			if trimmed := strings.TrimSpace(home); trimmed != "" && filepath.IsAbs(trimmed) {
-				return filepath.Join(filepath.Clean(trimmed), ".config")
-			}
+	for _, resolve := range []func() (string, error){
+		homeFn,
+		func() (string, error) { return envHome, nil },
+		passwdHomeFn,
+	} {
+		if resolve == nil {
+			continue
 		}
-	}
-	if trimmed := strings.TrimSpace(envHome); trimmed != "" && filepath.IsAbs(trimmed) {
-		return filepath.Join(filepath.Clean(trimmed), ".config")
-	}
-	if passwdHomeFn != nil {
-		if h, err := passwdHomeFn(); err == nil {
-			if trimmed := strings.TrimSpace(h); trimmed != "" && filepath.IsAbs(trimmed) {
-				return filepath.Join(filepath.Clean(trimmed), ".config")
+		if home, err := resolve(); err == nil {
+			if trimmed := strings.TrimSpace(home); trimmed != "" && filepath.IsAbs(trimmed) {
+				return filepath.Join(append([]string{filepath.Clean(trimmed)}, rel...)...)
 			}
 		}
 	}

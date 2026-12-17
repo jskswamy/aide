@@ -1074,8 +1074,8 @@ internal/
   status/                 # Secret-free status.Snapshot types shared across CLI, HUD, and modal
   trust/
     trust.go              # Content-addressed trust store (canonical parent path)
-    approvalstore.go      # Content-addressed JSON approval store (consent/capability persistence)
-    hash.go               # Content-addressed SHA-256 hashing for files and slices
+    approvalstore.go      # Content-addressed file-backed approval store (trust, deny, and consent persistence)
+    hash.go               # Version-tagged, length-prefixed SHA-256 HashBuilder (trust, consent, changeset)
   tui/                    # Shared BubbleTea v2 primitives, DirInput SuggestionSource, Theme
     modal/                # Mid-session Quick Menu (Ctrl+] / Ctrl+B m, 'O' for settings)
     dashboard/            # 9-route SPA settings & First-Run Setup dashboard (aide config)

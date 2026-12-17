@@ -3,10 +3,8 @@ package trust
 import (
 	"errors"
 	"os"
-	"os/user"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/jskswamy/aide/internal/fsutil"
@@ -57,39 +55,15 @@ func (s *ApprovalStore) Sub(name string) *ApprovalStore {
 // XDG_DATA_HOME is unset or relative), or "" when no absolute root can be
 // resolved. Aggregates should nest their namespaces underneath this root.
 func DefaultRoot() string {
-	return defaultRootFrom(os.Getenv("XDG_DATA_HOME"), os.Getenv("HOME"), os.UserHomeDir, func() (string, error) {
-		u, err := user.Current()
-		if err != nil {
-			return "", err
-		}
-		return u.HomeDir, nil
-	})
-}
-
-func defaultRootFrom(xdgDataHome, envHome string, homeFn, passwdHomeFn func() (string, error)) string {
-	if xdg := strings.TrimSpace(xdgDataHome); xdg != "" && filepath.IsAbs(xdg) {
-		return filepath.Join(filepath.Clean(xdg), "aide")
-	}
-	for _, resolve := range []func() (string, error){
-		homeFn,
-		func() (string, error) { return envHome, nil },
-		passwdHomeFn,
-	} {
-		if resolve == nil {
-			continue
-		}
-		if home, err := resolve(); err == nil {
-			if trimmed := strings.TrimSpace(home); trimmed != "" && filepath.IsAbs(trimmed) {
-				return filepath.Join(filepath.Clean(trimmed), ".local", "share", "aide")
-			}
-		}
+	if dataHome := fsutil.DataHome(); dataHome != "" {
+		return filepath.Join(dataHome, "aide")
 	}
 	return ""
 }
 
 // Has reports whether a record with the given key exists.
 func (s *ApprovalStore) Has(key string) bool {
-	if s.validateBaseDir() != nil {
+	if s.validateBaseDir() != nil || key == "" {
 		return false
 	}
 	_, err := os.Stat(filepath.Join(s.baseDir, key))
@@ -111,10 +85,13 @@ func (s *ApprovalStore) Add(key string, body []byte) error {
 	return fsutil.AtomicWrite(filepath.Join(s.baseDir, key), body)
 }
 
-// Remove deletes the record for key. Missing keys are a no-op.
+// Remove deletes the record for key. Missing or empty keys are a no-op.
 func (s *ApprovalStore) Remove(key string) error {
 	if err := s.validateBaseDir(); err != nil {
 		return err
+	}
+	if key == "" {
+		return nil
 	}
 	err := os.Remove(filepath.Join(s.baseDir, key))
 	if errors.Is(err, os.ErrNotExist) {
@@ -127,6 +104,9 @@ func (s *ApprovalStore) Remove(key string) error {
 func (s *ApprovalStore) Read(key string) (ApprovalRecord, error) {
 	if err := s.validateBaseDir(); err != nil {
 		return ApprovalRecord{}, err
+	}
+	if key == "" {
+		return ApprovalRecord{}, os.ErrNotExist
 	}
 	path := filepath.Join(s.baseDir, key)
 	body, err := os.ReadFile(path)

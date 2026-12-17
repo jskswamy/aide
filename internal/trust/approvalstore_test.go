@@ -106,10 +106,25 @@ func TestApprovalStore_Add_Idempotent(t *testing.T) {
 	}
 }
 
-func TestApprovalStore_Add_EmptyKey(t *testing.T) {
+func TestApprovalStore_EmptyKeyGuards(t *testing.T) {
 	s := NewApprovalStore(t.TempDir())
 	if err := s.Add("", []byte("x")); err == nil {
 		t.Errorf("Add with empty key returned nil error; want error")
+	}
+	if err := s.Add("keep", []byte("ok")); err != nil {
+		t.Fatalf("Add keep: %v", err)
+	}
+	if s.Has("") {
+		t.Errorf("Has(\"\") = true; want false")
+	}
+	if err := s.Remove(""); err != nil {
+		t.Errorf("Remove(\"\") = %v; want nil", err)
+	}
+	if !s.Has("keep") {
+		t.Errorf("Remove(\"\") affected store contents")
+	}
+	if _, err := s.Read(""); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Read(\"\") error = %v; want os.ErrNotExist", err)
 	}
 }
 
@@ -193,55 +208,6 @@ func TestDefaultRoot(t *testing.T) {
 			t.Errorf("XDG_DATA_HOME=%q: DefaultRoot() = %q, want %q", value, got, want)
 		}
 	}
-}
-
-func TestDefaultRootFrom_FailClosedAndPrecedence(t *testing.T) {
-	errNoHome := errors.New("no home")
-	errFn := func() (string, error) { return "", errNoHome }
-	relFn := func() (string, error) { return "relative/home", nil }
-
-	t.Run("absolute XDG_DATA_HOME wins even with unset HOME", func(t *testing.T) {
-		got := defaultRootFrom("  /xdg/data/  ", "", errFn, errFn)
-		if got != "/xdg/data/aide" {
-			t.Errorf("defaultRootFrom() = %q, want /xdg/data/aide", got)
-		}
-	})
-
-	t.Run("relative XDG_DATA_HOME falls back to homeFn", func(t *testing.T) {
-		home := t.TempDir()
-		got := defaultRootFrom("relative/data", "", func() (string, error) { return " " + home + " ", nil }, errFn)
-		want := filepath.Join(home, ".local", "share", "aide")
-		if got != want {
-			t.Errorf("defaultRootFrom() = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("falls back to envHome when homeFn fails", func(t *testing.T) {
-		home := t.TempDir()
-		got := defaultRootFrom("", " "+home+" ", errFn, errFn)
-		want := filepath.Join(home, ".local", "share", "aide")
-		if got != want {
-			t.Errorf("defaultRootFrom() = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("falls back to passwdHomeFn when homeFn and envHome fail", func(t *testing.T) {
-		home := t.TempDir()
-		got := defaultRootFrom("", "", errFn, func() (string, error) { return " " + home + " ", nil })
-		want := filepath.Join(home, ".local", "share", "aide")
-		if got != want {
-			t.Errorf("defaultRootFrom() = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("returns empty when all resolvers fail or are relative", func(t *testing.T) {
-		if got := defaultRootFrom("", "", errFn, errFn); got != "" {
-			t.Errorf("defaultRootFrom(all error) = %q, want empty", got)
-		}
-		if got := defaultRootFrom("relative/xdg", "relative/env", relFn, relFn); got != "" {
-			t.Errorf("defaultRootFrom(all relative) = %q, want empty", got)
-		}
-	})
 }
 
 func TestApprovalStore_FailClosedOnNonAbsoluteBaseDir(t *testing.T) {

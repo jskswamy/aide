@@ -46,8 +46,7 @@ func SandboxProfileBaseDir(homeDir string) string {
 			return os.TempDir()
 		}
 	}
-	stateHome := fsutil.XDG(os.Getenv("XDG_STATE_HOME"), homeDir, ".local/state")
-	return filepath.Join(stateHome, "aide", "runtime")
+	return filepath.Join(fsutil.StateDir(homeDir), "runtime")
 }
 
 // NewSandboxProfileDir creates a per-PID directory under SandboxProfileBaseDir

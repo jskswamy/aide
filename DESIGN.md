@@ -981,7 +981,7 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
   `w` (with pinned privilege-widening warnings, secret-key notices, external-edit
   conflict checks, and two-phase rollback-safe writes), while
   `secrets.PrepareKeysWithUI`, `DecryptSecretsWithUI`, `LoadSecretsMapWithUI`,
-  `RotateWithUI`, and single-pass `EditSession` (`PrepareEditWithUI` /
+  `RotateKeysWithUI`, and single-pass `EditSession` (`PrepareEditWithUI` /
   `CommitWithUI`) route age-plugin prompts through `internal/tui/yubikey`
   (`filippo.io/age/plugin.ClientUI` + SOPS `KeyServiceServer`) on interactive
   non-JSON TTY runs and fail fast with `NonTTYClientUI` headlessly.
@@ -1252,11 +1252,16 @@ prompts (social engineering attack surface).
 ### Secrets & Portability Decisions
 
 ### DD-4: Sops as Go Library, Not CLI
-**Decision:** Use `github.com/getsops/sops/v3/decrypt` for in-process decryption.
-**Why:** Removes `sops` binary as a runtime dependency. 79+ projects already
-import it (FluxCD, Terragrunt, etc.). The `decrypt.File()` API is clean.
+**Decision:** Use `github.com/getsops/sops/v3` (`stores/yaml` + a custom
+`keyservice.KeyServiceServer` embedding `keyservice.Server` in
+`internal/secrets/clientui.go`) for multi-backend KMS/Vault/PGP/age/YubiKey
+decryption without `sops/v3/decrypt` or process-wide `os.Setenv`.
+**Why:** Removes `sops` binary as a runtime dependency while routing age-plugin
+prompts through `filippo.io/age/plugin.ClientUI` instead of `/dev/tty` or
+global environment mutation, preserving full SOPS KMS/Vault/PGP/age support.
 `sops` CLI is still useful for encrypting secrets but not needed at runtime.
-**Alternatives considered:** Shelling out to `sops exec-env` (adds runtime dep).
+**Alternatives considered:** Shelling out to `sops exec-env` (adds runtime dep),
+or `sops/v3/decrypt` with `SOPS_AGE_KEY` env mutation (racy, blocks `/dev/tty`).
 
 ### DD-6: Single XDG Directory (No Config/Data Split)
 **Decision:** Keep everything under `$XDG_CONFIG_HOME/aide/` - config.yaml AND
@@ -1427,12 +1432,12 @@ resolved against a secrets map at launch time.
 Only ~5 lines to do manually, but the library handles more edge cases.
 **Alternatives considered:** Manual `os.Getenv("XDG_CONFIG_HOME")` with fallback.
 
-### DD-8: MCP Aggregator Support
-**Decision:** Support MCP aggregators (like 1mcp) as a first-class concept.
-**Why:** Starting N individual MCP servers per agent launch is wasteful. Tools
-like 1mcp aggregate multiple servers behind a single proxy. aide generates the
-aggregator's config and points the agent at it.
-**Fallback:** If no aggregator configured, generate native per-agent MCP config.
+### DD-8: MCP Aggregator Support (Superseded / Retired)
+**Status:** Superseded and retired. The dead `config.MCPAggregator` type has
+been removed; MCP servers are provisioned directly via per-harness native
+configs and `skillshare`.
+**Original Decision:** Support MCP aggregators (like 1mcp) as a first-class concept,
+generating aggregator config or falling back to native per-agent MCP config.
 
 ### DD-9: MCP Servers Need Secrets
 **Decision:** MCP server definitions support env vars with template syntax,
@@ -1488,7 +1493,7 @@ Complete context names, agent names, secrets file names.
 **Why:** Gives users consistent pane targeting and conflict-free one-command keybinding/bridge installation regardless of which terminal multiplexer they run.
 
 ### DD-40: Shared BubbleTea TUI (`modal/` + `dashboard/` + `statusview/` + `doctorview/` + `launchhud/` + `usageview/` + `yubikey/`)
-**Decision:** Share BubbleTea/Bubbles/Lipgloss v2 primitives (`internal/tui`, including `tui.PropertySheet` and `tui.DirInput` backed by bounded `SuggestionSource` implementations `HostEnvKeySource` for key-only host env suggestions and `PathSegmentSource` for filesystem segments) across the 5-tab Mid-Session Quick Menu (`internal/tui/modal`), the 9-route SPA Config & Setup Dashboard (`internal/tui/dashboard` via `aide config`, `aide setup`, `aide init --ui`, and modal `O`), the shared Status & Doctor views (`internal/tui/statusview` and `internal/tui/doctorview`), the inline Pre-Spawn Launch HUD (`internal/tui/launchhud`), the Shared 4-View Usage Dashboard (`internal/tui/usageview` embedded by TTY `aide usage`, SPA `Usage & Cost`, and Quick Menu `Usage`), and the universal hardware-key layer (`internal/tui/yubikey`), honoring `NO_COLOR`, `colorprofile.Env`, and standard terminal-palette `lipgloss.ANSIColor` indices without sending terminal OSC 11 stdin queries. Inside `dashboard/`, 9 sidebar routes split cleanly into `PROFILE (<active>)` (`Overview`, `General & Auto-Switch`, `Tools & Integrations`, `AI Providers & Keys`, `Access & Isolation`), `ALL PROFILES` (`Always Blocked`, `Isolation Presets`), and `SYSTEM` (`Health & Sync`, `Usage & Cost`), driven with mux-safe single-key shortcuts (`p` switcher, `:` palette, `w` Review & Save, `/` filter, `Tab`/`h`/`l` focus, `j`/`k` move, `[`/`]` sub-tabs/categories, `c`/`e`/`R` full-canvas capability drill-down editing and reset in `Tools & Integrations`, `a`/`A` allow RO/RW, `x` block, `e` inline edit, `Space` permission toggle, `d` remove, `u` undo, and `C` clean-env default in `Access & Isolation` & `Isolation Presets`, `a` block folder, `v` block variable, `e` inline edit, `d` remove, and `u` undo in `Always Blocked`, `Esc` strict unwind, and `b` collapsible drawer under 88 columns) plus a 3-step `First-Run Setup` modal and `SandboxPolicy.EnvAllow`/`EnvDeny` (`PREFIX_*` wildcards, trailing `/**` subtree rules). All SPA edits stage in `configStage` and commit atomically on `w` (pinned privilege-widening and secret-key warnings, external-edit conflict checks, two-phase rollback-safe write), while the aligned 5-tab Quick Menu (`1:Tools & Folders`, `2:Agent & Provider`, `3:Usage`, `4:Sessions`, `5:Status` (`Status & Health`)) adapts across `40×12`, `80×24`, `120×34`, and `180×45` breakpoints with `SIGWINCH` reflow, uses `capability.IsHighAccess` `[High Access]` risk badges, confirmation `Security Notice` banners, explicit per-grant scope labels (`this session only`, `.aide.yaml`, `profile`), and expanded `ConfigChanged` disk-snapshot detection on return from `O`. All interactive secret decryption, loading, recipient rotation, and editing (`secrets.PrepareKeysWithUI`, `DecryptSecretsWithUI`, `LoadSecretsMapWithUI`, `RotateWithUI`, single-pass `EditSession`) route plugin PIN/touch prompts into `internal/tui/yubikey` (with an embedded `yubikey.Modal` inside the Quick Menu that pauses `ValidateTimeout`, fail-fast `NonTTYClientUI` on headless paths, and `secret_cache.go` across restarts).
+**Decision:** Share BubbleTea/Bubbles/Lipgloss v2 primitives (`internal/tui`, including `tui.PropertySheet` and `tui.DirInput` backed by bounded `SuggestionSource` implementations `HostEnvKeySource` for key-only host env suggestions and `PathSegmentSource` for filesystem segments) across the 5-tab Mid-Session Quick Menu (`internal/tui/modal`), the 9-route SPA Config & Setup Dashboard (`internal/tui/dashboard` via `aide config`, `aide setup`, `aide init --ui`, and modal `O`), the shared Status & Doctor views (`internal/tui/statusview` and `internal/tui/doctorview`), the inline Pre-Spawn Launch HUD (`internal/tui/launchhud`), the Shared 4-View Usage Dashboard (`internal/tui/usageview` embedded by TTY `aide usage`, SPA `Usage & Cost`, and Quick Menu `Usage`), and the universal hardware-key layer (`internal/tui/yubikey`), honoring `NO_COLOR`, `colorprofile.Env`, and standard terminal-palette `lipgloss.ANSIColor` indices without sending terminal OSC 11 stdin queries. Inside `dashboard/`, 9 sidebar routes split cleanly into `PROFILE (<active>)` (`Overview`, `General & Auto-Switch`, `Tools & Integrations`, `AI Providers & Keys`, `Access & Isolation`), `ALL PROFILES` (`Always Blocked`, `Isolation Presets`), and `SYSTEM` (`Health & Sync`, `Usage & Cost`), driven with mux-safe single-key shortcuts (`p` switcher, `:` palette, `w` Review & Save, `/` filter, `Tab`/`h`/`l` focus, `j`/`k` move, `[`/`]` sub-tabs/categories, `c`/`e`/`R` full-canvas capability drill-down editing and reset in `Tools & Integrations`, `a`/`A` allow RO/RW, `x` block, `e` inline edit, `Space` permission toggle, `d` remove, `u` undo, and `C` clean-env default in `Access & Isolation` & `Isolation Presets`, `a` block folder, `v` block variable, `e` inline edit, `d` remove, and `u` undo in `Always Blocked`, `Esc` strict unwind, and `b` collapsible drawer under 88 columns) plus a 3-step `First-Run Setup` modal and `SandboxPolicy.EnvAllow`/`EnvDeny` (`PREFIX_*` wildcards, trailing `/**` subtree rules). All SPA edits stage in `configStage` and commit atomically on `w` (pinned privilege-widening and secret-key warnings, external-edit conflict checks, two-phase rollback-safe write), while the aligned 5-tab Quick Menu (`1:Tools & Folders`, `2:Agent & Provider`, `3:Usage`, `4:Sessions`, `5:Status` (`Status & Health`)) adapts across `40×12`, `80×24`, `120×34`, and `180×45` breakpoints with `SIGWINCH` reflow, uses `capability.IsHighAccess` `[High Access]` risk badges, confirmation `Security Notice` banners, explicit per-grant scope labels (`this session only`, `.aide.yaml`, `profile`), and expanded `ConfigChanged` disk-snapshot detection on return from `O`. All interactive secret decryption, loading, recipient rotation, and editing (`secrets.PrepareKeysWithUI`, `DecryptSecretsWithUI`, `LoadSecretsMapWithUI`, `RotateKeysWithUI`, single-pass `EditSession`) route plugin PIN/touch prompts into `internal/tui/yubikey` (with an embedded `yubikey.Modal` inside the Quick Menu that pauses `ValidateTimeout`, fail-fast `NonTTYClientUI` on headless paths, and `secret_cache.go` across restarts).
 **Why:** Avoids multiplexer `Ctrl+*` prefix collisions, `huh` form-lifecycle quirks, terminal OSC query interference inside `sessionhost`, secret-value exposure in env pickers, and `/dev/tty`-blocking external pinentry prompts across CLI, dashboard, and mid-session restarts.
 
 ### DD-41: Built-In Cross-Harness Conversation Transfer (`internal/handoff`)

@@ -67,7 +67,7 @@
         "internal/launcher/**"
       ],
       "severity": "high",
-      "rule": "Decrypt in-process via sops/v3/decrypt only (DD-4). Write runtime artifacts only to $XDG_RUNTIME_DIR/aide-<pid>/ (0700 dir, 0600 files) with cleanup on exit and signals (SIGTERM, SIGINT, SIGQUIT, SIGHUP, DD-10). Scrub never_allow_env before exec.Command (internal/launcher/ is the sole agent exec point)."
+      "rule": "Decrypt in-process via internal/secrets ClientUI keyservice (getsops/sops/v3 stores/yaml + keyservice.Server, never shelling out or mutating process env; DD-4). Write runtime artifacts only to $XDG_RUNTIME_DIR/aide-<pid>/ (0700 dir, 0600 files) with cleanup on exit and signals (SIGTERM, SIGINT, SIGQUIT, SIGHUP, DD-10). Scrub never_allow_env before exec.Command (internal/launcher/ is the sole agent exec point)."
     },
     {
       "id": "trust-gate-before-project-config",

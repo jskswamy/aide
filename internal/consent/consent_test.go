@@ -2,6 +2,7 @@ package consent
 
 import (
 	"errors"
+	"os"
 	"testing"
 )
 
@@ -171,5 +172,35 @@ func TestList_PrefixIsolation_FooVsFoobar(t *testing.T) {
 	}
 	if len(gs) != 1 || gs[0].ProjectRoot != "/foo" {
 		t.Errorf("List(/foo) returned %v; want exactly one grant for /foo (not /foobar)", gs)
+	}
+}
+
+func TestStore_FailClosedOnNonAbsoluteBaseDir(t *testing.T) {
+	ev := Evidence{Variants: []string{"uv"}, Matches: []MarkerMatch{{Kind: "file", Target: "uv.lock", Matched: true}}}
+	for _, baseDir := range []string{"", "relative-consent-dir"} {
+		cwd := t.TempDir()
+		t.Chdir(cwd)
+
+		s := NewStore(baseDir)
+		if got := s.Check("/proj", "python", ev); got != NotGranted {
+			t.Errorf("baseDir=%q Check() = %v, want NotGranted", baseDir, got)
+		}
+		if err := s.Grant(Grant{ProjectRoot: "/proj", Capability: "python", Variants: []string{"uv"}, Evidence: ev}); err == nil {
+			t.Errorf("baseDir=%q Grant() = nil, want error", baseDir)
+		}
+		if err := s.Revoke("/proj", "python"); err == nil {
+			t.Errorf("baseDir=%q Revoke() = nil, want error", baseDir)
+		}
+		if _, err := s.List("/proj"); err == nil {
+			t.Errorf("baseDir=%q List() = nil, want error", baseDir)
+		}
+
+		entries, err := os.ReadDir(cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("baseDir=%q created CWD entries: %v", baseDir, entries)
+		}
 	}
 }

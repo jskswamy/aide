@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jskswamy/aide/internal/approvalstore"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/provision"
@@ -221,7 +220,7 @@ func TestConfigSchemaStamp_ProjectTrustWriteFailure(t *testing.T) {
 	}
 
 	// Make the trust store directory read-only so restoring trust fails after stamping.
-	trustDir := filepath.Join(approvalstore.DefaultRoot(), "trust")
+	trustDir := filepath.Join(trust.DefaultRoot(), "trust")
 	if err := os.Chmod(trustDir, 0o500); err != nil {
 		t.Fatal(err)
 	}

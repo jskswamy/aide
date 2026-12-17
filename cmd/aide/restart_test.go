@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/creack/pty"
-	"github.com/jskswamy/aide/internal/approvalstore"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/trust"
@@ -320,7 +319,7 @@ func TestRestartFlags_InvalidHMAC_NoCreateNoTrustAndRollback(t *testing.T) {
 		if _, statErr := os.Stat(projFile); !os.IsNotExist(statErr) {
 			t.Fatalf("%v left .aide.yaml on disk after 403", cmdArgs)
 		}
-		trustDir := filepath.Join(approvalstore.DefaultRoot(), "trust")
+		trustDir := filepath.Join(trust.DefaultRoot(), "trust")
 		if entries, rerr := os.ReadDir(trustDir); rerr == nil && len(entries) != 0 {
 			t.Fatalf("%v created trust entries on 403: %v", cmdArgs, entries)
 		}

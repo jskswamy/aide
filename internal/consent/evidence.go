@@ -1,14 +1,14 @@
 // Package consent stores user approvals of auto-detected toolchain
 // variant selections. It is a sibling aggregate to the trust package
 // within the User Approval bounded context. Storage mechanics are
-// reused via internal/approvalstore.
+// reused via trust.ApprovalStore.
 package consent
 
 import (
 	"sort"
 	"strings"
 
-	"github.com/jskswamy/aide/internal/hashutil"
+	"github.com/jskswamy/aide/internal/trust"
 )
 
 // MarkerMatch records a single detection marker and whether it matched
@@ -44,7 +44,7 @@ func (e Evidence) Digest() string {
 		return !matches[i].Matched && matches[j].Matched
 	})
 
-	b := hashutil.New("v1").Field(strings.Join(variants, ","))
+	b := trust.NewHashBuilder("v1").Field(strings.Join(variants, ","))
 	for _, m := range matches {
 		b.Field(m.Kind).Field(m.Target)
 		if m.Matched {

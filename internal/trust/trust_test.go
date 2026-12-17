@@ -144,7 +144,7 @@ func TestStatusString(t *testing.T) {
 }
 
 func TestDefaultStore(t *testing.T) {
-	// DefaultStore now delegates baseDir to approvalstore.DefaultRoot();
+	// DefaultStore delegates baseDir to DefaultRoot();
 	// we observe its behavior via the public Trust/Check API, with the
 	// XDG root redirected to a temp dir for hermeticity.
 	t.Run("with XDG_DATA_HOME", func(t *testing.T) {
@@ -203,5 +203,34 @@ func TestStore_Namespaces_TrustAndDeny(t *testing.T) {
 	}
 	if len(denyEntries) != 1 {
 		t.Errorf("deny/ entry count = %d, want 1", len(denyEntries))
+	}
+}
+
+func TestStore_FailClosedOnNonAbsoluteBaseDir(t *testing.T) {
+	for _, baseDir := range []string{"", "relative-trust-dir"} {
+		cwd := t.TempDir()
+		t.Chdir(cwd)
+
+		s := NewStore(baseDir)
+		if got := s.Check("/project/.aide.yaml", []byte("caps")); got != Untrusted {
+			t.Errorf("baseDir=%q Check() = %v, want Untrusted", baseDir, got)
+		}
+		if err := s.Trust("/project/.aide.yaml", []byte("caps")); err == nil {
+			t.Errorf("baseDir=%q Trust() = nil, want error", baseDir)
+		}
+		if err := s.Deny("/project/.aide.yaml"); err == nil {
+			t.Errorf("baseDir=%q Deny() = nil, want error", baseDir)
+		}
+		if err := s.Untrust("/project/.aide.yaml", []byte("caps")); err == nil {
+			t.Errorf("baseDir=%q Untrust() = nil, want error", baseDir)
+		}
+
+		entries, err := os.ReadDir(cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("baseDir=%q created CWD entries: %v", baseDir, entries)
+		}
 	}
 }

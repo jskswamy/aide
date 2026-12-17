@@ -14,7 +14,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/hashutil"
+	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -419,7 +419,7 @@ func (cs ChangeSet) Apply(st State) (State, error) {
 // Hash computes a deterministic, canonical 64-char hex SHA-256 digest of cs
 // suitable for HMAC confirmation proofs across JSON round-trips.
 func (cs ChangeSet) Hash() string {
-	b := hashutil.New("changeset-v1")
+	b := trust.NewHashBuilder("changeset-v1")
 	writeSortedStrings(b, cs.WithCaps)
 	writeSortedStrings(b, cs.WithoutCaps)
 
@@ -482,7 +482,7 @@ func optBoolStr(v *bool) string {
 	return "false"
 }
 
-func writeSortedStrings(b *hashutil.Builder, items []string) {
+func writeSortedStrings(b *trust.HashBuilder, items []string) {
 	norm := dedupSortedStrings(items)
 	b.Field(strconv.Itoa(len(norm)))
 	for _, s := range norm {
@@ -490,7 +490,7 @@ func writeSortedStrings(b *hashutil.Builder, items []string) {
 	}
 }
 
-func writeSortedInts(b *hashutil.Builder, nums []int) {
+func writeSortedInts(b *trust.HashBuilder, nums []int) {
 	norm := dedupSortedInts(nums)
 	b.Field(strconv.Itoa(len(norm)))
 	for _, n := range norm {

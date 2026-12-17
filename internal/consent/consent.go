@@ -7,8 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jskswamy/aide/internal/approvalstore"
-	"github.com/jskswamy/aide/internal/hashutil"
+	"github.com/jskswamy/aide/internal/trust"
 )
 
 // Status is the consent state for a (project, capability, variants,
@@ -71,18 +70,18 @@ type Grant struct {
 
 // Store persists grants under XDG_DATA_HOME/aide/consent/.
 type Store struct {
-	set *approvalstore.Store
+	set *trust.ApprovalStore
 }
 
 // NewStore creates a consent store rooted at baseDir. baseDir should
 // be the XDG-shared aide root; the store nests into consent/.
 func NewStore(baseDir string) *Store {
-	return &Store{set: approvalstore.NewStore(baseDir).Sub("consent")}
+	return &Store{set: trust.NewApprovalStore(baseDir).Sub("consent")}
 }
 
-// DefaultStore returns a Store under approvalstore.DefaultRoot().
+// DefaultStore returns a Store under trust.DefaultRoot().
 func DefaultStore() *Store {
-	return NewStore(approvalstore.DefaultRoot())
+	return NewStore(trust.DefaultRoot())
 }
 
 // Hash computes the content-addressed key for a grant. The
@@ -92,7 +91,7 @@ func DefaultStore() *Store {
 func Hash(projectRoot, capability string, variants []string, evidenceDigest string) string {
 	sorted := append([]string(nil), variants...)
 	sort.Strings(sorted)
-	return hashutil.New("consent-v1").
+	return trust.NewHashBuilder("consent-v1").
 		Field(projectRoot).
 		Field(capability).
 		Field(strings.Join(sorted, ",")).

@@ -176,7 +176,7 @@ func runCapConsent(t *testing.T, projectDir string, args ...string) string {
 
 func seedConsent(t *testing.T, _, project string) {
 	t.Helper()
-	// approvalstore.DefaultRoot looks under XDG_DATA_HOME/aide
+	// trust.DefaultRoot looks under XDG_DATA_HOME/aide
 	store := consent.DefaultStore()
 	err := store.Grant(consent.Grant{
 		ProjectRoot: project,

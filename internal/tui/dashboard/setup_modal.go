@@ -21,7 +21,6 @@ import (
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/yubikey"
@@ -794,7 +793,7 @@ func (m *setupModal) populateRecipients() {
 		if m.selectedRecip == "" && i == 0 {
 			m.selectedRecip = r.PublicKey
 		}
-		shortSource := homepath.Tilde(r.Source, m.state.homeDir)
+		shortSource := fsutil.Tilde(r.Source, m.state.homeDir)
 		badge := shortSource
 		if r.Label != "" && strings.Contains(shortSource, "/") {
 			badge = filepath.Base(shortSource)
@@ -958,7 +957,7 @@ func (m setupModal) proposedConfig() *config.Config {
 
 func (m *setupModal) refreshDiff() {
 	var lines []tui.DiffLine
-	cfgPath := tui.MiddleEllipsizePath(homepath.Tilde(m.state.configPath, m.state.homeDir), 42)
+	cfgPath := tui.MiddleEllipsizePath(fsutil.Tilde(m.state.configPath, m.state.homeDir), 42)
 	if m.state.configExists {
 		kind := tui.DiffWarning
 		detail := "exists — press f to allow full-directory backup & reset"
@@ -970,7 +969,7 @@ func (m *setupModal) refreshDiff() {
 	} else {
 		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "config", Label: cfgPath, Detail: "new modular config"})
 	}
-	profPath := tui.MiddleEllipsizePath(homepath.Tilde(config.ProfileFilePath(m.state.configDir, "default"), m.state.homeDir), 42)
+	profPath := tui.MiddleEllipsizePath(fsutil.Tilde(config.ProfileFilePath(m.state.configDir, "default"), m.state.homeDir), 42)
 	lines = append(lines, tui.DiffLine{
 		Kind:    tui.DiffAdded,
 		Section: "profile",
@@ -980,7 +979,7 @@ func (m *setupModal) refreshDiff() {
 	if m.gwConfigured && m.gwName != "" {
 		detail := "preset=" + nonEmpty(m.gwPreset, "custom")
 		if len(m.gwSecretValue) > 0 {
-			secPath := tui.MiddleEllipsizePath(homepath.Tilde(filepath.Join(m.state.configDir, "secrets", m.gwStore+".enc.yaml"), m.state.homeDir), 42)
+			secPath := tui.MiddleEllipsizePath(fsutil.Tilde(filepath.Join(m.state.configDir, "secrets", m.gwStore+".enc.yaml"), m.state.homeDir), 42)
 			lines = append(lines, tui.DiffLine{
 				Kind:    tui.DiffAdded,
 				Section: "secret",
@@ -1324,7 +1323,7 @@ func (m setupModal) renderStepBody(maxW, availH int) []string {
 			case secrets.SourceEnvKey:
 				idDesc = "Vault key loaded from environment"
 			case secrets.SourceEnvKeyFile, secrets.SourceDefaultFile:
-				idDesc = "Local Vault Key: " + tui.MiddleEllipsizePath(homepath.Tilde(m.ageIdentity.KeyData, m.state.homeDir), max(maxW-20, 24))
+				idDesc = "Local Vault Key: " + tui.MiddleEllipsizePath(fsutil.Tilde(m.ageIdentity.KeyData, m.state.homeDir), max(maxW-20, 24))
 			}
 		}
 		for _, wl := range wrapPathOrText("Vault: "+idDesc, maxW, maxW) {

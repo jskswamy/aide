@@ -10,8 +10,8 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/envscrub"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/ui"
 )
 
@@ -72,13 +72,13 @@ func PlanCredentials(profile string, ctx config.Context, harnessName string, sel
 	case "", AuthAPI:
 		auth = AuthAPI
 	case AuthLogin:
-		return CredentialPlan{Auth: AuthLogin, Ignored: sliceutil.Dedup(selection)}, nil
+		return CredentialPlan{Auth: AuthLogin, Ignored: fsutil.Dedup(selection)}, nil
 	default:
 		return CredentialPlan{}, fmt.Errorf("unknown auth mode %q (use %s or %s)", auth, AuthAPI, AuthLogin)
 	}
 	plan := CredentialPlan{Auth: auth}
 	injectedBy := map[string]string{}
-	for _, name := range sliceutil.Dedup(selection) {
+	for _, name := range fsutil.Dedup(selection) {
 		b, ok := ctx.Credentials[name]
 		if !ok {
 			defined := "none"

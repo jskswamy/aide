@@ -12,7 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
@@ -230,7 +230,7 @@ func (p *policyPanel) syncFolders(cfg *config.Config, pol *config.SandboxPolicy)
 		for _, np := range cfg.NeverAllow {
 			items = append(items, tui.ListItem{
 				ID:    "locked:na:" + np,
-				Title: homepath.Tilde(np, p.state.homeDir),
+				Title: fsutil.Tilde(np, p.state.homeDir),
 				Badge: "BLOCKED · All Profiles (locked)",
 				Meta:  ruleListMeta{kind: ruleItemLockedFolder, value: np},
 			})
@@ -250,7 +250,7 @@ func (p *policyPanel) syncFolders(cfg *config.Config, pol *config.SandboxPolicy)
 		}
 		items = append(items, tui.ListItem{
 			ID:    idPrefix + rawPath,
-			Title: homepath.Tilde(rawPath, p.state.homeDir),
+			Title: fsutil.Tilde(rawPath, p.state.homeDir),
 			Badge: badge,
 			Meta:  ruleListMeta{kind: kind, value: rawPath},
 		})
@@ -602,7 +602,7 @@ func (p *policyPanel) openFolderComposer(perm folderRulePerm, orig *ruleListMeta
 		cp := *orig
 		p.editOrig = &cp
 		spec.IsEdit = true
-		spec.InitialValue = homepath.Tilde(orig.value, p.state.homeDir)
+		spec.InitialValue = fsutil.Tilde(orig.value, p.state.homeDir)
 	} else {
 		p.editOrig = nil
 	}
@@ -938,21 +938,21 @@ func replaceRuleOnPolicy(pol *config.SandboxPolicy, orig ruleListMeta, domain ru
 
 // accessModel drives the Access & Isolation route (`profile/access`).
 type accessModel struct {
-	state          *dashboardState
-	theme          tui.Theme
-	modeSel        tui.Selector
-	modeFocused    bool
-	hideAllCursors bool
-	lastProfile    string
-	panel          policyPanel
-	scroll         scrollState
+	state                  *dashboardState
+	theme                  tui.Theme
+	modeSel                tui.Selector
+	modeFocused            bool
+	hideAllCursors         bool
+	lastProfile            string
+	panel                  policyPanel
+	scroll                 scrollState
 	errMsg                 string
 	warnMsg                string
 	infoMsg                string
 	cachedLandlockOverlaps []string
 	zonePrefix             string
-	width          int
-	height         int
+	width                  int
+	height                 int
 }
 
 func newAccessModel(state *dashboardState, theme tui.Theme) accessModel {
@@ -1504,7 +1504,7 @@ func (m accessModel) toggleSelectedFolderPerm(activeProfile string) accessModel 
 	}
 	if newLabel != "" {
 		forkMsg := m.infoMsg
-		upd := fmt.Sprintf("Updated %q -> %s", homepath.Tilde(val, m.state.homeDir), newLabel)
+		upd := fmt.Sprintf("Updated %q -> %s", fsutil.Tilde(val, m.state.homeDir), newLabel)
 		if forkMsg != "" {
 			m.infoMsg = forkMsg + " · " + upd
 		} else {
@@ -1874,7 +1874,7 @@ func computeUnenforcedLandlockDenies(cfg *config.Config, _ config.Context, pol *
 				wClean := strings.TrimSuffix(filepath.Clean(w), "/")
 				dClean := filepath.Clean(d)
 				if dClean == wClean || strings.HasPrefix(dClean, wClean+"/") {
-					conflicts = append(conflicts, homepath.Tilde(dClean, homeDir))
+					conflicts = append(conflicts, fsutil.Tilde(dClean, homeDir))
 					break
 				}
 			}

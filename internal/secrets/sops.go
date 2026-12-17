@@ -6,7 +6,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 // parseFlatSecretsYAML unmarshals a flat YAML mapping into string values,
@@ -41,7 +41,7 @@ func parseFlatSecretsYAML(plaintext []byte) (map[string]string, error) {
 // If relative, joins with <configHome>/aide/secrets/ and fails closed if no
 // absolute config root can be determined.
 func resolveSecretsPath(filePath string) (string, error) {
-	return resolveSecretsPathFrom(filePath, homepath.ConfigHome())
+	return resolveSecretsPathFrom(filePath, fsutil.ConfigHome())
 }
 
 func resolveSecretsPathFrom(filePath, cfgHome string) (string, error) {

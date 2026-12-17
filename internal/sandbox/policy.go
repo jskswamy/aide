@@ -11,8 +11,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/envscrub"
-	"github.com/jskswamy/aide/internal/homepath"
-	"github.com/jskswamy/aide/internal/sliceutil"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -49,7 +48,7 @@ func PolicyFromConfig(
 		"project_root": p.ProjectRoot,
 		"runtime_dir":  p.RuntimeDir,
 		"home":         p.HomeDir,
-		"config_dir":   filepath.Join(homepath.XDG(os.Getenv("XDG_CONFIG_HOME"), p.HomeDir, ".config"), "aide"),
+		"config_dir":   filepath.Join(fsutil.XDG(os.Getenv("XDG_CONFIG_HOME"), p.HomeDir, ".config"), "aide"),
 	}
 
 	policy := defaults // copy
@@ -77,7 +76,7 @@ func PolicyFromConfig(
 		if err != nil {
 			return nil, nil, err
 		}
-		policy.ExtraDenied = sliceutil.Dedup(append(policy.ExtraDenied, validateAndFilterPaths(extra, &warnings)...))
+		policy.ExtraDenied = fsutil.Dedup(append(policy.ExtraDenied, validateAndFilterPaths(extra, &warnings)...))
 	}
 
 	// --- ExtraWritable from writable + writable_extra ---
@@ -93,7 +92,7 @@ func PolicyFromConfig(
 		if err != nil {
 			return nil, nil, err
 		}
-		policy.ExtraWritable = sliceutil.Dedup(append(policy.ExtraWritable, validateAndFilterPaths(extra, &warnings)...))
+		policy.ExtraWritable = fsutil.Dedup(append(policy.ExtraWritable, validateAndFilterPaths(extra, &warnings)...))
 	}
 
 	// --- ExtraReadable from readable + readable_extra ---
@@ -109,7 +108,7 @@ func PolicyFromConfig(
 		if err != nil {
 			return nil, nil, err
 		}
-		policy.ExtraReadable = sliceutil.Dedup(append(policy.ExtraReadable, validateAndFilterPaths(extra, &warnings)...))
+		policy.ExtraReadable = fsutil.Dedup(append(policy.ExtraReadable, validateAndFilterPaths(extra, &warnings)...))
 	}
 
 	if cfg.Network != nil && cfg.Network.Mode != "" {
@@ -222,7 +221,7 @@ func resolveGuards(cfg *config.SandboxPolicy) ([]string, []string, error) {
 	}
 
 	// Deduplicate while preserving order
-	guardNames = sliceutil.Dedup(guardNames)
+	guardNames = fsutil.Dedup(guardNames)
 
 	return guardNames, warnings, nil
 }

@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"slices"
 
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/provision/skillshare"
 	"github.com/jskswamy/aide/internal/rtk"
 )
@@ -51,9 +51,9 @@ const (
 // (`aide cap list`, `aide cap audit` in cmd/aide) — keeping what those
 // commands report in sync with what a real launch actually grants.
 func AutoInclude(capNames, excluded []string, homeDir string, getenv func(string) string) []string {
-	_, err := os.Stat(homepath.Expand(ccstatuslineSettingsPath, homeDir))
+	_, err := os.Stat(fsutil.ExpandHome(ccstatuslineSettingsPath, homeDir))
 	capNames = autoInclude(capNames, excluded, "ccstatusline", err == nil)
-	_, err = os.Stat(homepath.Expand(bivouacConfigDir, homeDir))
+	_, err = os.Stat(fsutil.ExpandHome(bivouacConfigDir, homeDir))
 	capNames = autoInclude(capNames, excluded, "bivouac", err == nil)
 	capNames = autoInclude(capNames, excluded, "ponytail", ponytailInstalled(homeDir))
 	_, err = os.Stat(rtk.DataDir(homeDir, runtime.GOOS))
@@ -69,9 +69,9 @@ func autoInclude(capNames, excluded []string, name string, installed bool) []str
 }
 
 func ponytailInstalled(homeDir string) bool {
-	if _, err := os.Stat(homepath.Expand(ponytailConfigDir, homeDir)); err == nil {
+	if _, err := os.Stat(fsutil.ExpandHome(ponytailConfigDir, homeDir)); err == nil {
 		return true
 	}
-	m, _ := filepath.Glob(homepath.Expand(ponytailPluginGlob, homeDir))
+	m, _ := filepath.Glob(fsutil.ExpandHome(ponytailPluginGlob, homeDir))
 	return len(m) > 0
 }

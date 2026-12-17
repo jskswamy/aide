@@ -25,17 +25,16 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/diag"
 	"github.com/jskswamy/aide/internal/envscrub"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/gatewaymigrate"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/prefs"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/sessionhost"
-	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
@@ -63,7 +62,7 @@ func (s *SyscallExecer) Exec(binary string, args []string, env []string) error {
 }
 
 func xdgConfigDir(homeDir string) string {
-	return filepath.Join(homepath.XDG(os.Getenv("XDG_CONFIG_HOME"), homeDir, ".config"), "aide")
+	return filepath.Join(fsutil.XDG(os.Getenv("XDG_CONFIG_HOME"), homeDir, ".config"), "aide")
 }
 
 // applyNeverAllowToPolicy resolves neverAllow template paths and adds them to
@@ -84,7 +83,7 @@ func applyNeverAllowToPolicy(policy *sandbox.Policy, neverAllow []string, homeDi
 		resolvedNever = neverAllow
 	}
 	for _, na := range resolvedNever {
-		expanded := filepath.Clean(homepath.Expand(na, homeDir))
+		expanded := filepath.Clean(fsutil.ExpandHome(na, homeDir))
 		if !slices.Contains(policy.ExtraDenied, expanded) {
 			policy.ExtraDenied = append(policy.ExtraDenied, expanded)
 		}
@@ -184,7 +183,7 @@ func assembleLaunchEnv(in launchEnvSpec) (launchEnvResult, error) {
 	}
 	filteredCapAllow := stripMatchingEnvPatterns(in.CapOverrides.EnvAllow, envDeny)
 	effectiveSbAllow := stripMatchingEnvPatterns(sbAllow, envDeny)
-	mergedEnvAllow := sliceutil.Dedup(append(effectiveSbAllow, filteredCapAllow...))
+	mergedEnvAllow := fsutil.Dedup(append(effectiveSbAllow, filteredCapAllow...))
 
 	permitted := slices.Clone(mergedEnvAllow)
 	for _, b := range in.CredPlan.Bindings {
@@ -735,7 +734,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 			delete(resolvedEnv, k)
 			continue
 		}
-		resolvedEnv[k] = homepath.Expand(v, homeDir)
+		resolvedEnv[k] = fsutil.ExpandHome(v, homeDir)
 	}
 
 	var sessionSecretEnv map[string]string
@@ -746,7 +745,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 				strings.HasPrefix(k, "AIDE_") {
 				continue
 			}
-			resolvedEnv[k] = homepath.Expand(v, homeDir)
+			resolvedEnv[k] = fsutil.ExpandHome(v, homeDir)
 		}
 		if len(activeState.SessionSecretRefs) > 0 {
 			sessionSecretEnv = make(map[string]string, len(activeState.SessionSecretRefs))
@@ -1783,7 +1782,7 @@ func mergeResumeCaps(resumedWith, resumedWithout, cliWith, cliWithout []string) 
 			mergedWith = append(mergedWith, c)
 		}
 	}
-	mergedWith = sliceutil.Dedup(append(mergedWith, cliWith...))
+	mergedWith = fsutil.Dedup(append(mergedWith, cliWith...))
 
 	var mergedWithout []string
 	for _, c := range resumedWithout {
@@ -1791,7 +1790,7 @@ func mergeResumeCaps(resumedWith, resumedWithout, cliWith, cliWithout []string) 
 			mergedWithout = append(mergedWithout, c)
 		}
 	}
-	mergedWithout = sliceutil.Dedup(append(mergedWithout, cliWithout...))
+	mergedWithout = fsutil.Dedup(append(mergedWithout, cliWithout...))
 	return mergedWith, mergedWithout
 }
 
@@ -1896,10 +1895,10 @@ func applySessionSandboxOverrides(cfg *config.SandboxPolicy, st *session.State, 
 	if cfg == nil {
 		cfg = &config.SandboxPolicy{}
 	}
-	cfg.ReadableExtra = sliceutil.Dedup(append(cfg.ReadableExtra, extraReadable...))
-	cfg.WritableExtra = sliceutil.Dedup(append(cfg.WritableExtra, extraWritable...))
-	cfg.DeniedExtra = sliceutil.Dedup(append(cfg.DeniedExtra, st.ExtraDenied...))
-	cfg.Unguard = sliceutil.Dedup(append(cfg.Unguard, st.Unguard...))
+	cfg.ReadableExtra = fsutil.Dedup(append(cfg.ReadableExtra, extraReadable...))
+	cfg.WritableExtra = fsutil.Dedup(append(cfg.WritableExtra, extraWritable...))
+	cfg.DeniedExtra = fsutil.Dedup(append(cfg.DeniedExtra, st.ExtraDenied...))
+	cfg.Unguard = fsutil.Dedup(append(cfg.Unguard, st.Unguard...))
 
 	if st.NetworkMode != "" || st.UnrestrictedNetwork || len(st.AllowPorts) > 0 {
 		if cfg.Network == nil {

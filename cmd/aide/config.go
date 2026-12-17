@@ -14,9 +14,9 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
-	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
@@ -141,7 +141,7 @@ func runStandaloneDashboard(cmd *cobra.Command, initialRoute dashboard.Route, op
 
 	return runDashboard(ctx, dashboard.Config{
 		ConfigDir:      config.Dir(),
-		StateDir:       statedir.Dir(homeDir),
+		StateDir:       fsutil.StateDir(homeDir),
 		CWD:            cwd,
 		HomeDir:        homeDir,
 		Version:        version,
@@ -172,14 +172,14 @@ func cmdDashboardDeps(profileHint string) dashboard.Deps {
 				CWD:       cwd,
 				HomeDir:   homeDir,
 				ConfigDir: configDir,
-				StateDir:  statedir.Dir(homeDir),
+				StateDir:  fsutil.StateDir(homeDir),
 				Profile:   profileHint,
 			}), nil
 		},
 		RunDoctorFix: doctor.RunFixCommand,
 		LoadRecentDiagnose: func(_, _ string) *status.DiagnoseSummary {
 			home, _ := os.UserHomeDir()
-			return launcher.ScanRecentDiagnose(statedir.CacheRoot(home), time.Now())
+			return launcher.ScanRecentDiagnose(fsutil.CacheRoot(home), time.Now())
 		},
 	}
 }

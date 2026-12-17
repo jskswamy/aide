@@ -8,7 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/pathguard"
 )
 
@@ -16,13 +16,13 @@ import (
 // else ~/.config/skillshare. It holds config.yaml (unless
 // $SKILLSHARE_CONFIG moves it) and the default skills/ and agents/.
 func ConfigDir(home string, getenv func(string) string) string {
-	return filepath.Join(homepath.XDG(getenv("XDG_CONFIG_HOME"), home, ".config"), "skillshare")
+	return filepath.Join(fsutil.XDG(getenv("XDG_CONFIG_HOME"), home, ".config"), "skillshare")
 }
 
 // stateDir is Skillshare's state dir: $XDG_STATE_HOME/skillshare, else
 // ~/.local/state/skillshare.
 func stateDir(home string, getenv func(string) string) string {
-	return filepath.Join(homepath.XDG(getenv("XDG_STATE_HOME"), home, ".local/state"), "skillshare")
+	return filepath.Join(fsutil.XDG(getenv("XDG_STATE_HOME"), home, ".local/state"), "skillshare")
 }
 
 // Installed reports whether Skillshare is set up for this user: its

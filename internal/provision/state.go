@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/statedir"
 )
 
 // StateVersion is the current managed.json schema version. Bump on
@@ -138,10 +137,10 @@ func SaveState(path string, st *ManagedState) error {
 }
 
 // DefaultStatePath returns managed.json in aide's state directory
-// ($XDG_STATE_HOME/aide or ~/.local/state/aide; see statedir.Path)
+// ($XDG_STATE_HOME/aide or ~/.local/state/aide; see fsutil.StatePath)
 // given a home directory. Caller is responsible for HOME resolution.
 func DefaultStatePath(homeDir string) string {
-	return statedir.Path(homeDir, "managed.json")
+	return fsutil.StatePath(homeDir, "managed.json")
 }
 
 // RehashConfig moves every profile whose recorded config_hash is

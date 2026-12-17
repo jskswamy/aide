@@ -10,9 +10,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/session"
-	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -346,7 +345,7 @@ func (e *toolEditorModel) syncLists() {
 
 	var folderItems []tui.ListItem
 	appendFolderRow := func(id string, source toolRuleSource, perm folderRulePerm, rawPath string) {
-		title := homepath.Tilde(rawPath, e.state.homeDir)
+		title := fsutil.Tilde(rawPath, e.state.homeDir)
 		st := lookupPath(rawPath)
 		permStr := folderPermBadgeLabel(perm)
 		var badge string
@@ -470,7 +469,7 @@ func resolveInheritedCapabilityGrants(cfg *config.Config, def config.CapabilityD
 		deny = append(deny, rc.Deny...)
 		envAllow = append(envAllow, rc.EnvAllow...)
 	}
-	return sliceutil.Dedup(readable), sliceutil.Dedup(writable), sliceutil.Dedup(deny), sliceutil.Dedup(envAllow)
+	return fsutil.Dedup(readable), fsutil.Dedup(writable), fsutil.Dedup(deny), fsutil.Dedup(envAllow)
 }
 
 func (e *toolEditorModel) syncAdvancedSheet(cfg *config.Config, def config.CapabilityDef, hasUserDef bool) {
@@ -967,7 +966,7 @@ func renameCapabilityReferences(draft *config.Config, oldName, newName string) {
 		}
 		if changed {
 			slices.Sort(ctx.Capabilities)
-			ctx.Capabilities = sliceutil.Dedup(ctx.Capabilities)
+			ctx.Capabilities = fsutil.Dedup(ctx.Capabilities)
 			draft.Contexts[pname] = ctx
 		}
 	}
@@ -1010,7 +1009,7 @@ func (e *toolEditorModel) openFolderComposer(perm folderRulePerm, orig *toolFold
 		cp := *orig
 		e.editOrigFolder = &cp
 		spec.IsEdit = true
-		spec.InitialValue = homepath.Tilde(orig.rawPath, e.state.homeDir)
+		spec.InitialValue = fsutil.Tilde(orig.rawPath, e.state.homeDir)
 		spec.InitialFolderPerm = orig.perm
 	} else {
 		e.editOrigFolder = nil
@@ -1147,7 +1146,7 @@ func (e *toolEditorModel) applyEnvComposerSubmit(res ruleComposerResult) {
 				if !replaced && !slices.Contains(next, val) {
 					next = append(next, val)
 				}
-				cur.EnvAllow = sliceutil.Dedup(next)
+				cur.EnvAllow = fsutil.Dedup(next)
 			} else if !slices.Contains(cur.EnvAllow, val) {
 				cur.EnvAllow = append(slices.Clone(cur.EnvAllow), val)
 			}
@@ -1341,7 +1340,7 @@ func (e *toolEditorModel) cycleSelectedFolderPerm() {
 	}
 	e.undoPrevName = ""
 	e.errMsg, e.warnMsg = "", ""
-	e.infoMsg = fmt.Sprintf("Updated %s -> %s", homepath.Tilde(meta.rawPath, e.state.homeDir), folderPermBadgeLabel(nextPerm))
+	e.infoMsg = fmt.Sprintf("Updated %s -> %s", fsutil.Tilde(meta.rawPath, e.state.homeDir), folderPermBadgeLabel(nextPerm))
 	e.syncLists()
 	_ = e.folderList.SelectByID(customFolderItemID(nextPerm, meta.rawPath))
 	e.syncFolderScroll()
@@ -1384,7 +1383,7 @@ func (e *toolEditorModel) deleteSelectedRow() {
 		}
 		e.undoPrevName = ""
 		e.errMsg, e.warnMsg = "", ""
-		e.infoMsg = fmt.Sprintf("Removed %s (press u to undo)", homepath.Tilde(meta.rawPath, e.state.homeDir))
+		e.infoMsg = fmt.Sprintf("Removed %s (press u to undo)", fsutil.Tilde(meta.rawPath, e.state.homeDir))
 		e.syncLists()
 		e.syncFolderScroll()
 		return

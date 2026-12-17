@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/session"
 )
 
@@ -28,19 +28,9 @@ type RuntimeDir struct {
 
 // NewRuntimeDir creates a new runtime directory at
 // $XDG_RUNTIME_DIR/aide-<pid>/ with mode 0700.
-// Falls back to os.TempDir() if XDG_RUNTIME_DIR is not set.
+// Falls back to os.TempDir() if XDG_RUNTIME_DIR is not a valid directory.
 func NewRuntimeDir() (*RuntimeDir, error) {
-	base := os.Getenv("XDG_RUNTIME_DIR")
-	if base == "" {
-		base = os.TempDir()
-	} else if info, err := os.Lstat(base); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		// Canonicalize symlinked XDG_RUNTIME_DIR while leaving system /var/folders
-		// and os.TempDir() prefixes intact (handled natively by Seatbelt guards).
-		if resolved, rerr := filepath.EvalSymlinks(base); rerr == nil && resolved != "" {
-			base = resolved
-		}
-	}
-	return newRuntimeDirIn(base)
+	return newRuntimeDirIn(fsutil.RuntimeBaseDir())
 }
 
 // SandboxProfileBaseDir returns the aide-owned base directory for per-PID
@@ -56,7 +46,7 @@ func SandboxProfileBaseDir(homeDir string) string {
 			return os.TempDir()
 		}
 	}
-	stateHome := homepath.XDG(os.Getenv("XDG_STATE_HOME"), homeDir, ".local/state")
+	stateHome := fsutil.XDG(os.Getenv("XDG_STATE_HOME"), homeDir, ".local/state")
 	return filepath.Join(stateHome, "aide", "runtime")
 }
 
@@ -181,10 +171,7 @@ func (r *RuntimeDir) RegisterSignalHandlers(extra ...*RuntimeDir) context.Cancel
 // $XDG_STATE_HOME/aide/sessions. Called on startup to handle SIGKILL and
 // direct-exec edge cases.
 func CleanStale() error {
-	base := os.Getenv("XDG_RUNTIME_DIR")
-	if base == "" {
-		base = os.TempDir()
-	}
+	base := fsutil.RuntimeBaseDir()
 	err := CleanStaleIn(base)
 	if home, herr := os.UserHomeDir(); herr == nil && home != "" {
 		sbBase := SandboxProfileBaseDir(home)

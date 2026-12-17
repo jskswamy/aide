@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jskswamy/aide/internal/epermparse"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 const (
@@ -96,7 +96,7 @@ func (w *epermWatcher) inspectLineLocked(rawLine, homeDir string) (string, bool,
 		return "", false, false
 	}
 
-	cleanPath := epermparse.CleanValidPath(homepath.Expand(rawPath, homeDir))
+	cleanPath := epermparse.CleanValidPath(fsutil.ExpandHome(rawPath, homeDir))
 	if cleanPath == "" {
 		return "", false, false
 	}

@@ -7,7 +7,6 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/homepath"
 )
 
 // Scope is where a sandbox block lives, which decides the command that
@@ -131,7 +130,7 @@ func resolveRule(rule, home, base string) (resolved, bool) {
 	if strings.Contains(rule, "{{") {
 		return resolved{}, false
 	}
-	p := homepath.Expand(rule, home)
+	p := fsutil.ExpandHome(rule, home)
 	if !filepath.IsAbs(p) {
 		if base == "" {
 			return resolved{}, false

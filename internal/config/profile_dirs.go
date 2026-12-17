@@ -12,7 +12,6 @@ import (
 
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 )
 
 // ErrProfileDirAlias reports that two profiles resolve to the same native harness
@@ -47,7 +46,7 @@ type dirUse struct {
 // config dir. Paths are tilde-expanded against home.
 func (c Context) NativeConfigDir(h, home string) string {
 	if dir := c.ConfigDirs[h]; dir != "" {
-		return homepath.Expand(dir, home)
+		return fsutil.ExpandHome(dir, home)
 	}
 	if !c.SelectsConfigDir() {
 		if d, ok := harness.Lookup(h); ok {
@@ -82,11 +81,11 @@ func (c Context) LaunchConfigDir(h, home string, _ func(string) string) string {
 		return ""
 	}
 	if v := c.Env[d.ProfileEnvKey]; v != "" {
-		return homepath.Expand(v, home)
+		return fsutil.ExpandHome(v, home)
 	}
 	if c.Sandbox == nil || (!c.Sandbox.Disabled && c.Sandbox.ProfileName != "none") {
 		if v := harnessSandboxEnv(d, home)[d.ProfileEnvKey]; v != "" {
-			return homepath.Expand(v, home)
+			return fsutil.ExpandHome(v, home)
 		}
 	}
 	return d.DefaultDir(home)
@@ -120,7 +119,7 @@ func (c *Config) validateConfigDirs(home string) error {
 					ErrInvalidConfigDirs, section, name, h, strings.Join(profileHarnesses(), ", "))
 			}
 			raw := ctx.ConfigDirs[h]
-			dir := homepath.Expand(raw, home)
+			dir := fsutil.ExpandHome(raw, home)
 			if raw == "" || !filepath.IsAbs(dir) || !fsutil.IsUnderDir(dir, home) || filepath.Clean(dir) == filepath.Clean(home) {
 				return fmt.Errorf("%w: %s.%s: config_dirs.%s: %q must be a dir under $HOME",
 					ErrInvalidConfigDirs, section, name, h, raw)
@@ -157,7 +156,7 @@ func (c *Config) validateProfileDirs(home string) error {
 			ctx := c.Contexts[name]
 			if d.DefaultConfigDir != "" && (pinsGlobalDir(ctx, d, home) || envPinsGlobalDir(ctx, d, home)) {
 				return fmt.Errorf("%w: profile %q cannot use %s's global default config dir %s; use an isolated per-profile directory (e.g. ~/.%s-%s) instead; move the path of any other harness dir variable from env: into config_dirs: by hand, then set config_dir_name",
-					ErrProfileDirAlias, name, h, homepath.Tilde(d.DefaultDir(home), home), h, configDirName(name))
+					ErrProfileDirAlias, name, h, fsutil.Tilde(d.DefaultDir(home), home), h, configDirName(name))
 			}
 			dir, global := ctx.NativeConfigDir(h, home), false
 			switch {
@@ -246,7 +245,7 @@ func (c *Config) isolateNativeDirs(home string) {
 		// pi and omp share one variable: it is global when it names either default.
 		for _, key := range slices.Sorted(maps.Keys(ctx.Env)) {
 			v := ctx.Env[key]
-			dir := homepath.Expand(v, home)
+			dir := fsutil.ExpandHome(v, home)
 			var users []harness.Descriptor
 			global := false
 			for _, d := range harness.All() {
@@ -328,7 +327,7 @@ func envPinsGlobalDir(ctx Context, d harness.Descriptor, home string) bool {
 		return false
 	}
 	v, ok := ctx.Env[d.ProfileEnvKey]
-	return ok && sameDirPath(homepath.Expand(v, home), d.DefaultDir(home))
+	return ok && sameDirPath(fsutil.ExpandHome(v, home), d.DefaultDir(home))
 }
 
 // onGlobalDir reports whether ctx runs harness d from its default dir:
@@ -339,7 +338,7 @@ func onGlobalDir(ctx Context, d harness.Descriptor, home string) bool {
 		return false
 	}
 	v, redirected := ctx.Env[d.ProfileEnvKey]
-	return !redirected || home != "" && sameDirPath(homepath.Expand(v, home), d.DefaultDir(home))
+	return !redirected || home != "" && sameDirPath(fsutil.ExpandHome(v, home), d.DefaultDir(home))
 }
 
 // envDir is the dir ctx's env: sets d's dir variable to, or "" when
@@ -349,7 +348,7 @@ func envDir(ctx Context, d harness.Descriptor, home string) string {
 	v := ctx.Env[d.ProfileEnvKey]
 	// A templated value ({{ .ProjectRoot }}) resolves per launch, so
 	// there is no one dir to compare at load.
-	dir := homepath.Expand(v, home)
+	dir := fsutil.ExpandHome(v, home)
 	if ctx.SelectsConfigDir() || v == "" || strings.Contains(v, "{{") || !filepath.IsAbs(dir) || onGlobalDir(ctx, d, home) {
 		return ""
 	}
@@ -424,13 +423,13 @@ func (c *Config) profileDirAliasError(h, a, b, dir, home string) error {
 		return fmt.Errorf("%w: profile %q pins %s's config dir to %s, its global login, which profile %q also uses because it "+
 			"selects no config dir, so the two would share one %s login while %q looks isolated. Keep the global login for one "+
 			"of them: give %q its own %s: (it will need a fresh %s login there), or remove the pin from %q",
-			ErrProfileDirAlias, pinned, h, homepath.Tilde(dir, home), global, h, pinned, global, nameKey, h, pinned)
+			ErrProfileDirAlias, pinned, h, fsutil.Tilde(dir, home), global, h, pinned, global, nameKey, h, pinned)
 	}
 	ha, okA := profileHarness(c.HarnessOf(ctxA.Agent))
 	hb, okB := profileHarness(c.HarnessOf(ctxB.Agent))
 	var msg strings.Builder
 	fmt.Fprintf(&msg, "profiles %q (agent %s) and %q (agent %s) both resolve %s's config dir to %s",
-		a, ctxA.Agent, b, ctxB.Agent, h, homepath.Tilde(dir, home))
+		a, ctxA.Agent, b, ctxB.Agent, h, fsutil.Tilde(dir, home))
 	switch {
 	case ha != h || hb != h:
 		fmt.Fprintf(&msg, "; any profile can launch any harness (--agent %s), so both would use the same %s login", h, h)
@@ -439,12 +438,12 @@ func (c *Config) profileDirAliasError(h, a, b, dir, home string) error {
 			// own but keeps its login, and a moves off b's login dir.
 			fmt.Fprintf(&msg, ". To keep both logins, merge the two profiles into one, or separate them with "+
 				"%s: %s, config_dirs: {%s: %s} on %q and config_dirs: {%s: %s} on %q",
-				nameKey, b, hb, homepath.Tilde(ctxB.NativeConfigDir(hb, home), home), b,
-				hb, homepath.Tilde(harness.ProfileConfigDir(hb, a, "", home), home), a)
+				nameKey, b, hb, fsutil.Tilde(ctxB.NativeConfigDir(hb, home), home), b,
+				hb, fsutil.Tilde(harness.ProfileConfigDir(hb, a, "", home), home), a)
 		} else {
 			fmt.Fprintf(&msg, ". To keep both logins, merge the two profiles into one, or add a config_dirs entry "+
 				"for %s to one of them so it no longer resolves to %s, leaving each existing login dir in place",
-				h, homepath.Tilde(dir, home))
+				h, fsutil.Tilde(dir, home))
 		}
 	default:
 		fmt.Fprintf(&msg, ", so they would share one %s login. Merge the two profiles into one, or give one of them "+

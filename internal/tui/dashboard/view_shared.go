@@ -8,8 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/homepath"
-	"github.com/jskswamy/aide/internal/sliceutil"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -115,7 +114,7 @@ func (m *blockedModel) SyncFromState() {
 			}
 			items = append(items, tui.ListItem{
 				ID:    "folder:" + np,
-				Title: homepath.Tilde(np, m.state.homeDir),
+				Title: fsutil.Tilde(np, m.state.homeDir),
 				Badge: badge,
 				Meta:  blockedEntryMeta{kind: blockedEntryFolder, value: np},
 			})
@@ -356,7 +355,7 @@ func (m blockedModel) openEditSelected() (blockedModel, tea.Cmd) {
 		spec.Domain = ruleDomainFolder
 		spec.AllowedFolderPerms = []folderRulePerm{permBlocked}
 		spec.InitialFolderPerm = permBlocked
-		spec.InitialValue = homepath.Tilde(meta.value, m.state.homeDir)
+		spec.InitialValue = fsutil.Tilde(meta.value, m.state.homeDir)
 	}
 	m.composer.Open(m.state, spec)
 	m.syncHideCursors()
@@ -392,7 +391,7 @@ func (m *blockedModel) applyComposerResult(res ruleComposerResult) {
 					if !replaced && !slices.Contains(next, val) {
 						next = append(next, val)
 					}
-					draft.NeverAllow = sliceutil.Dedup(next)
+					draft.NeverAllow = fsutil.Dedup(next)
 				} else {
 					next := slices.Clone(draft.NeverAllowEnv)
 					replaced := false
@@ -406,7 +405,7 @@ func (m *blockedModel) applyComposerResult(res ruleComposerResult) {
 					if !replaced && !slices.Contains(next, val) {
 						next = append(next, val)
 					}
-					draft.NeverAllowEnv = sliceutil.Dedup(next)
+					draft.NeverAllowEnv = fsutil.Dedup(next)
 				}
 				return nil
 			}
@@ -873,7 +872,7 @@ func (m *presetsModel) toggleSelectedFolderPerm() {
 		return
 	}
 	if newLabel != "" {
-		m.infoMsg = fmt.Sprintf("Updated %q -> %s", homepath.Tilde(val, m.state.homeDir), newLabel)
+		m.infoMsg = fmt.Sprintf("Updated %q -> %s", fsutil.Tilde(val, m.state.homeDir), newLabel)
 		m.SyncFromState()
 		m.panel.selectRuleByValue(ruleDomainFolder, PolarityAllow, nowWrite, val)
 		m.syncPresetRightScroll()

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/usage"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -1237,7 +1237,7 @@ func humanizeProjectFolder(folder, homeDir string) string {
 			}
 		}
 	}
-	return homepath.Tilde(folder, homeDir)
+	return fsutil.Tilde(folder, homeDir)
 }
 
 func cleanSessionTitle(raw string) string {

@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/jskswamy/aide/internal/doctor"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/sessionhost"
-	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/modal"
@@ -30,28 +30,28 @@ func (r *launcherModalRunner) runDefaultDashboard(ctx context.Context, req sessi
 	}
 
 	return dashboard.Run(ctx, dashboard.Config{
-		ConfigDir:    r.launcher.configDir(),
-		StateDir:     req.StateDir,
-		CWD:          r.cwd,
-		ProjectRoot:  r.projectRoot,
-		HomeDir:      home,
-		Version:      r.launcher.Version,
+		ConfigDir:      r.launcher.configDir(),
+		StateDir:       req.StateDir,
+		CWD:            r.cwd,
+		ProjectRoot:    r.projectRoot,
+		HomeDir:        home,
+		Version:        r.launcher.Version,
 		Cols:           req.Cols,
 		Rows:           req.Rows,
 		InitialRoute:   initialRoute,
 		OpenSetupModal: false,
 		Embedded:       true,
 		UseAltScreen:   false,
-		Input:        req.Input,
-		Output:       req.Output,
-		ResizeCh:     req.ResizeCh,
-		ProfileHint:  req.SessionState.Profile,
+		Input:          req.Input,
+		Output:         req.Output,
+		ResizeCh:       req.ResizeCh,
+		ProfileHint:    req.SessionState.Profile,
 		Deps: dashboard.Deps{
 			TrustStore:   r.launcher.trustStore(),
 			LoadDoctor:   r.loadDoctorForDashboard,
 			RunDoctorFix: doctor.RunFixCommand,
 			LoadRecentDiagnose: func(_, _ string) *status.DiagnoseSummary {
-				return ScanRecentDiagnose(statedir.CacheRoot(home), time.Now())
+				return ScanRecentDiagnose(fsutil.CacheRoot(home), time.Now())
 			},
 		},
 	})

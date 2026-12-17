@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/homepath"
 )
 
 var uuidCanonicalRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -30,7 +29,7 @@ func ValidateSessionID(id string) error {
 // DefaultSessionsDir returns $XDG_STATE_HOME/aide/sessions (defaulting to
 // <homeDir>/.local/state/aide/sessions) without falling back to legacy paths.
 func DefaultSessionsDir(homeDir string) string {
-	stateHome := homepath.XDG(os.Getenv("XDG_STATE_HOME"), homeDir, ".local/state")
+	stateHome := fsutil.XDG(os.Getenv("XDG_STATE_HOME"), homeDir, ".local/state")
 	return filepath.Join(stateHome, "aide", "sessions")
 }
 

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/homepath"
 )
 
 // Store is a content-addressed set backed by a directory of files.
@@ -46,7 +45,7 @@ func (s *Store) Sub(name string) *Store {
 // namespaces underneath this root.
 func DefaultRoot() string {
 	home, _ := os.UserHomeDir()
-	return filepath.Join(homepath.XDG(os.Getenv("XDG_DATA_HOME"), home, ".local/share"), "aide")
+	return filepath.Join(fsutil.XDG(os.Getenv("XDG_DATA_HOME"), home, ".local/share"), "aide")
 }
 
 // Has reports whether a record with the given key exists.

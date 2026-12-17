@@ -15,8 +15,6 @@ import (
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/hashutil"
-	"github.com/jskswamy/aide/internal/homepath"
-	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -299,11 +297,11 @@ func (cs ChangeSet) Apply(st State) (State, error) {
 
 	// Capabilities: WithCaps adds and removes from WithoutCaps; WithoutCaps adds and removes from WithCaps.
 	if len(cs.WithCaps) > 0 {
-		next.WithCaps = sliceutil.Dedup(append(next.WithCaps, cs.WithCaps...))
+		next.WithCaps = fsutil.Dedup(append(next.WithCaps, cs.WithCaps...))
 		next.WithoutCaps = removeFromSlice(next.WithoutCaps, cs.WithCaps)
 	}
 	if len(cs.WithoutCaps) > 0 {
-		next.WithoutCaps = sliceutil.Dedup(append(next.WithoutCaps, cs.WithoutCaps...))
+		next.WithoutCaps = fsutil.Dedup(append(next.WithoutCaps, cs.WithoutCaps...))
 		next.WithCaps = removeFromSlice(next.WithCaps, cs.WithoutCaps)
 		for _, c := range cs.WithoutCaps {
 			delete(next.Variants, c)
@@ -319,7 +317,7 @@ func (cs ChangeSet) Apply(st State) (State, error) {
 			if len(v) == 0 {
 				delete(next.Variants, k)
 			} else {
-				next.Variants[k] = sliceutil.Dedup(v)
+				next.Variants[k] = fsutil.Dedup(v)
 			}
 		}
 	}
@@ -332,18 +330,18 @@ func (cs ChangeSet) Apply(st State) (State, error) {
 
 	// Paths.
 	if len(cs.ExtraReadable) > 0 {
-		next.ExtraReadable = sliceutil.Dedup(append(next.ExtraReadable, cs.ExtraReadable...))
+		next.ExtraReadable = fsutil.Dedup(append(next.ExtraReadable, cs.ExtraReadable...))
 	}
 	if len(cs.ExtraWritable) > 0 {
-		next.ExtraWritable = sliceutil.Dedup(append(next.ExtraWritable, cs.ExtraWritable...))
+		next.ExtraWritable = fsutil.Dedup(append(next.ExtraWritable, cs.ExtraWritable...))
 	}
 	if len(cs.ExtraDenied) > 0 {
-		next.ExtraDenied = sliceutil.Dedup(append(next.ExtraDenied, cs.ExtraDenied...))
+		next.ExtraDenied = fsutil.Dedup(append(next.ExtraDenied, cs.ExtraDenied...))
 	}
 
 	// Guards.
 	if len(cs.Unguard) > 0 {
-		next.Unguard = sliceutil.Dedup(append(next.Unguard, cs.Unguard...))
+		next.Unguard = fsutil.Dedup(append(next.Unguard, cs.Unguard...))
 	}
 	if len(cs.Reguard) > 0 {
 		reguardSet := expandGuardSet(cs.Reguard)
@@ -654,7 +652,7 @@ func pathContainmentVariantsWithVars(raw string, vars PathVars) []string {
 		expanded = strings.NewReplacer(pairs...).Replace(expanded)
 	}
 	expanded = normalizeContainmentPattern(expanded)
-	cleaned := filepath.Clean(homepath.Expand(expanded, vars.Home))
+	cleaned := filepath.Clean(fsutil.ExpandHome(expanded, vars.Home))
 	variants := []string{cleaned}
 	if nearest := fsutil.ResolveNearest(cleaned); nearest != "" && !slices.Contains(variants, nearest) {
 		variants = append(variants, nearest)

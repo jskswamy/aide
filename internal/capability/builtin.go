@@ -3,7 +3,7 @@ package capability
 import (
 	"runtime"
 
-	"github.com/jskswamy/aide/internal/sliceutil"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 // builtins holds all built-in capability definitions.
@@ -611,14 +611,14 @@ func mergeCapability(base, user Capability) Capability {
 	if user.NetworkMode != "" {
 		out.NetworkMode = user.NetworkMode
 	}
-	out.Combines = sliceutil.Dedup(append(base.Combines, user.Combines...))
-	out.Unguard = sliceutil.Dedup(append(base.Unguard, user.Unguard...))
-	out.Readable = sliceutil.Dedup(append(base.Readable, user.Readable...))
-	out.Writable = sliceutil.Dedup(append(base.Writable, user.Writable...))
-	out.Deny = sliceutil.Dedup(append(base.Deny, user.Deny...))
-	out.EnvAllow = sliceutil.Dedup(append(base.EnvAllow, user.EnvAllow...))
-	out.EnableGuard = sliceutil.Dedup(append(base.EnableGuard, user.EnableGuard...))
-	out.Allow = sliceutil.Dedup(append(base.Allow, user.Allow...))
-	out.Ports = sliceutil.Dedup(append(base.Ports, user.Ports...))
+	out.Combines = fsutil.Dedup(append(base.Combines, user.Combines...))
+	out.Unguard = fsutil.Dedup(append(base.Unguard, user.Unguard...))
+	out.Readable = fsutil.Dedup(append(base.Readable, user.Readable...))
+	out.Writable = fsutil.Dedup(append(base.Writable, user.Writable...))
+	out.Deny = fsutil.Dedup(append(base.Deny, user.Deny...))
+	out.EnvAllow = fsutil.Dedup(append(base.EnvAllow, user.EnvAllow...))
+	out.EnableGuard = fsutil.Dedup(append(base.EnableGuard, user.EnableGuard...))
+	out.Allow = fsutil.Dedup(append(base.Allow, user.Allow...))
+	out.Ports = fsutil.Dedup(append(base.Ports, user.Ports...))
 	return out
 }

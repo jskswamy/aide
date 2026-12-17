@@ -17,12 +17,11 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/display"
 	"github.com/jskswamy/aide/internal/envscrub"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
-	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 	"github.com/spf13/cobra"
@@ -237,7 +236,7 @@ func sandboxShowCmd() *cobra.Command {
 			blockedEnv = append(blockedEnv, launcher.ScrubNames(cfg, homeDir)...)
 			blockedEnv = append(blockedEnv, policy.EnvDeny...)
 			var effectiveEnvAllow []string
-			for _, pat := range sliceutil.Dedup(append(slices.Clone(policy.EnvAllow), capOverrides.EnvAllow...)) {
+			for _, pat := range fsutil.Dedup(append(slices.Clone(policy.EnvAllow), capOverrides.EnvAllow...)) {
 				if !envscrub.IsValidEnvPattern(pat) || envscrub.MatchesPinnedPattern(pat) {
 					continue
 				}
@@ -415,7 +414,7 @@ func previewPolicyEnv(ctxEnv map[string]string, homeDir string) []string {
 		if _, seen := envMap[k]; !seen {
 			order = append(order, k)
 		}
-		envMap[k] = homepath.Expand(ctxEnv[k], homeDir)
+		envMap[k] = fsutil.ExpandHome(ctxEnv[k], homeDir)
 	}
 	out := make([]string, 0, len(order))
 	for _, k := range order {
@@ -463,10 +462,10 @@ func preparePiSandboxPreview(policy *sandbox.Policy, cfg *config.Config, rc *aid
 		}
 	}
 	for key, value := range rc.Context.Env {
-		previewEnv[key] = homepath.Expand(value, policy.HomeDir)
+		previewEnv[key] = fsutil.ExpandHome(value, policy.HomeDir)
 	}
 	for key, value := range resolved {
-		previewEnv[key] = homepath.Expand(value, policy.HomeDir)
+		previewEnv[key] = fsutil.ExpandHome(value, policy.HomeDir)
 	}
 	policy.Env = nil
 	for key, value := range previewEnv {
@@ -599,7 +598,7 @@ func sandboxCreateCmd() *cobra.Command {
 					if p == "" {
 						continue
 					}
-					expanded := homepath.Expand(p, "")
+					expanded := fsutil.ExpandHome(p, "")
 					if _, err := os.Stat(expanded); err != nil {
 						fmt.Fprintf(out, "  ⚠ %s does not exist (added anyway)\n", p)
 					} else {
@@ -619,7 +618,7 @@ func sandboxCreateCmd() *cobra.Command {
 					if p == "" {
 						continue
 					}
-					expanded := homepath.Expand(p, "")
+					expanded := fsutil.ExpandHome(p, "")
 					if _, err := os.Stat(expanded); err != nil {
 						fmt.Fprintf(out, "  ⚠ %s does not exist (added anyway)\n", p)
 					} else {
@@ -724,7 +723,7 @@ func sandboxEditCmd() *cobra.Command {
 			}
 
 			for _, p := range addWritable {
-				expanded := homepath.Expand(p, "")
+				expanded := fsutil.ExpandHome(p, "")
 				if _, err := os.Stat(expanded); err != nil {
 					fmt.Fprintf(out, "  ⚠ %s does not exist (added anyway)\n", p)
 				}
@@ -732,7 +731,7 @@ func sandboxEditCmd() *cobra.Command {
 			}
 
 			for _, p := range addDenied {
-				expanded := homepath.Expand(p, "")
+				expanded := fsutil.ExpandHome(p, "")
 				if _, err := os.Stat(expanded); err != nil {
 					fmt.Fprintf(out, "  ⚠ %s does not exist (added anyway)\n", p)
 				}
@@ -748,7 +747,7 @@ func sandboxEditCmd() *cobra.Command {
 			}
 
 			for _, p := range addReadable {
-				expanded := homepath.Expand(p, "")
+				expanded := fsutil.ExpandHome(p, "")
 				if _, err := os.Stat(expanded); err != nil {
 					fmt.Fprintf(out, "  ⚠ %s does not exist (added anyway)\n", p)
 				}
@@ -760,13 +759,13 @@ func sandboxEditCmd() *cobra.Command {
 			}
 
 			if len(addEnvAllow) > 0 {
-				sp.EnvAllow = sliceutil.Dedup(append(sp.EnvAllow, addEnvAllow...))
+				sp.EnvAllow = fsutil.Dedup(append(sp.EnvAllow, addEnvAllow...))
 			}
 			for _, p := range removeEnvAllow {
 				sp.EnvAllow = display.RemoveFromSlice(sp.EnvAllow, p)
 			}
 			if len(addEnvDeny) > 0 {
-				sp.EnvDeny = sliceutil.Dedup(append(sp.EnvDeny, addEnvDeny...))
+				sp.EnvDeny = fsutil.Dedup(append(sp.EnvDeny, addEnvDeny...))
 			}
 			for _, p := range removeEnvDeny {
 				sp.EnvDeny = display.RemoveFromSlice(sp.EnvDeny, p)
@@ -1002,13 +1001,13 @@ func sandboxDenyCmd() *cobra.Command {
 			}
 			apply := func(sp *config.SandboxPolicy) {
 				if envMode {
-					sp.EnvDeny = sliceutil.Dedup(append(sp.EnvDeny, target))
+					sp.EnvDeny = fsutil.Dedup(append(sp.EnvDeny, target))
 				} else {
 					sp.DeniedExtra = append(sp.DeniedExtra, target)
 				}
 			}
 			if err := runSandboxAddEntry(cmd, global, contextName, target, listName, envMode, restart, uiBridgeStdin, targetFlags, apply, func(c *session.ChangeSet) {
-				c.ExtraDenied = sliceutil.Dedup(append(c.ExtraDenied, target))
+				c.ExtraDenied = fsutil.Dedup(append(c.ExtraDenied, target))
 			}); err != nil {
 				return err
 			}
@@ -1071,7 +1070,7 @@ func sandboxAllowCmd() *cobra.Command {
 			apply := func(sp *config.SandboxPolicy) {
 				switch listName {
 				case "env_allow":
-					sp.EnvAllow = sliceutil.Dedup(append(sp.EnvAllow, target))
+					sp.EnvAllow = fsutil.Dedup(append(sp.EnvAllow, target))
 				case "writable_extra":
 					sp.WritableExtra = append(sp.WritableExtra, target)
 				default:
@@ -1080,9 +1079,9 @@ func sandboxAllowCmd() *cobra.Command {
 			}
 			if err := runSandboxAddEntry(cmd, global, contextName, target, listName, envMode, restart, uiBridgeStdin, targetFlags, apply, func(c *session.ChangeSet) {
 				if write {
-					c.ExtraWritable = sliceutil.Dedup(append(c.ExtraWritable, target))
+					c.ExtraWritable = fsutil.Dedup(append(c.ExtraWritable, target))
 				} else {
-					c.ExtraReadable = sliceutil.Dedup(append(c.ExtraReadable, target))
+					c.ExtraReadable = fsutil.Dedup(append(c.ExtraReadable, target))
 				}
 			}); err != nil {
 				return err

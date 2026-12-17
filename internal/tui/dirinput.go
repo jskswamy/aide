@@ -10,7 +10,7 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 const (
@@ -124,7 +124,7 @@ func SuggestPathEntries(rawInput, homeDir, cwd string, maxItems int, includeFile
 func expandDirPath(p, homeDir, cwd string) string {
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		if homeDir != "" {
-			return filepath.Clean(homepath.Expand(p, homeDir))
+			return filepath.Clean(fsutil.ExpandHome(p, homeDir))
 		}
 		return p
 	}
@@ -212,8 +212,8 @@ type DirInput struct {
 	selIdx            int
 	dirExists         bool
 	errMsg            string
-	Validate      func(val string) error
-	suggestionSrc SuggestionSource
+	Validate          func(val string) error
+	suggestionSrc     SuggestionSource
 }
 
 // NewDirInput constructs a DirInput rooted at homeDir and cwd.

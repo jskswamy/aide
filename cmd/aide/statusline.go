@@ -10,12 +10,12 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/provision"
 	claudeprov "github.com/jskswamy/aide/internal/provision/agents/claude"
-	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -566,7 +566,7 @@ func evaluateStatuslineIssues(cfg *config.Config, cwd, profile, agent string) in
 		CWD:       cwd,
 		HomeDir:   homeDir,
 		ConfigDir: config.Dir(),
-		StateDir:  statedir.Dir(homeDir),
+		StateDir:  fsutil.StateDir(homeDir),
 		Profile:   profile,
 		Config:    cfg.Clone(),
 		Inputs:    launcher.SelectionInputs{Agent: agent},

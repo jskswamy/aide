@@ -21,16 +21,15 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/diag"
 	"github.com/jskswamy/aide/internal/envscrub"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/handoff"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/sessionhost"
-	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -392,7 +391,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 			delete(resolvedEnv, k)
 			continue
 		}
-		resolvedEnv[k] = homepath.Expand(v, homeDir)
+		resolvedEnv[k] = fsutil.ExpandHome(v, homeDir)
 	}
 
 	for k, v := range candidate.SessionEnv {
@@ -401,7 +400,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 			strings.HasPrefix(k, "AIDE_") {
 			continue
 		}
-		resolvedEnv[k] = homepath.Expand(v, homeDir)
+		resolvedEnv[k] = fsutil.ExpandHome(v, homeDir)
 	}
 
 	var sessionSecretEnv map[string]string
@@ -923,7 +922,7 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 		}
 		harnessConfigDir := ""
 		if dir := launchConfigDir(harnessName, rc.Context, homeDir, os.Getenv); dir != "" {
-			harnessConfigDir = homepath.Tilde(dir, homeDir)
+			harnessConfigDir = fsutil.Tilde(dir, homeDir)
 		}
 
 		var inheritedGrants []string
@@ -1085,12 +1084,12 @@ func (l *Launcher) makePersistScope(cwd string) func(ctx context.Context, prev, 
 
 func applyChangeSetToProjectOverride(po *config.ProjectOverride, cs *session.ChangeSet) {
 	if len(cs.WithCaps) > 0 {
-		po.Capabilities = sliceutil.Dedup(append(po.Capabilities, cs.WithCaps...))
+		po.Capabilities = fsutil.Dedup(append(po.Capabilities, cs.WithCaps...))
 		po.DisabledCapabilities = removeStrings(po.DisabledCapabilities, cs.WithCaps)
 	}
 	if len(cs.WithoutCaps) > 0 {
 		po.Capabilities = removeStrings(po.Capabilities, cs.WithoutCaps)
-		po.DisabledCapabilities = sliceutil.Dedup(append(po.DisabledCapabilities, cs.WithoutCaps...))
+		po.DisabledCapabilities = fsutil.Dedup(append(po.DisabledCapabilities, cs.WithoutCaps...))
 	}
 	if len(cs.Variants) > 0 {
 		if po.CapabilityVariants == nil {
@@ -1100,7 +1099,7 @@ func applyChangeSetToProjectOverride(po *config.ProjectOverride, cs *session.Cha
 			if len(v) == 0 {
 				delete(po.CapabilityVariants, k)
 			} else {
-				po.CapabilityVariants[k] = sliceutil.Dedup(v)
+				po.CapabilityVariants[k] = fsutil.Dedup(v)
 			}
 		}
 	}
@@ -1133,7 +1132,7 @@ func applyChangeSetToContext(pctx *config.Context, cs *session.ChangeSet, profil
 		return fmt.Errorf("profile scope does not support capability_variants; use session or project scope")
 	}
 	if len(cs.WithCaps) > 0 {
-		pctx.Capabilities = sliceutil.Dedup(append(pctx.Capabilities, cs.WithCaps...))
+		pctx.Capabilities = fsutil.Dedup(append(pctx.Capabilities, cs.WithCaps...))
 	}
 	if len(cs.WithoutCaps) > 0 {
 		pctx.Capabilities = removeStrings(pctx.Capabilities, cs.WithoutCaps)
@@ -1193,16 +1192,16 @@ func hasSandboxMutations(cs *session.ChangeSet) bool {
 
 func applyChangeSetToSandboxPolicy(sp *config.SandboxPolicy, cs *session.ChangeSet) {
 	if len(cs.ExtraReadable) > 0 {
-		sp.ReadableExtra = sliceutil.Dedup(append(sp.ReadableExtra, cs.ExtraReadable...))
+		sp.ReadableExtra = fsutil.Dedup(append(sp.ReadableExtra, cs.ExtraReadable...))
 	}
 	if len(cs.ExtraWritable) > 0 {
-		sp.WritableExtra = sliceutil.Dedup(append(sp.WritableExtra, cs.ExtraWritable...))
+		sp.WritableExtra = fsutil.Dedup(append(sp.WritableExtra, cs.ExtraWritable...))
 	}
 	if len(cs.ExtraDenied) > 0 {
-		sp.DeniedExtra = sliceutil.Dedup(append(sp.DeniedExtra, cs.ExtraDenied...))
+		sp.DeniedExtra = fsutil.Dedup(append(sp.DeniedExtra, cs.ExtraDenied...))
 	}
 	if len(cs.Unguard) > 0 {
-		sp.Unguard = sliceutil.Dedup(append(sp.Unguard, cs.Unguard...))
+		sp.Unguard = fsutil.Dedup(append(sp.Unguard, cs.Unguard...))
 	}
 	if len(cs.Reguard) > 0 {
 		sp.Unguard = removeStrings(sp.Unguard, cs.Reguard)

@@ -14,7 +14,7 @@ import (
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/status"
@@ -157,11 +157,11 @@ func (m StatusModel) buildDoctorView(rep doctor.Report, snap *status.Snapshot) d
 		}
 	}
 	dv := doctorview.New(doctorview.Config{
-		Mode:           doctorview.ModeEmbeddedModal,
-		Theme:          m.theme,
-		Report:         rep,
-		RecentDiagnose: recent,
-		ActiveProfile:  profile,
+		Mode:            doctorview.ModeEmbeddedModal,
+		Theme:           m.theme,
+		Report:          rep,
+		RecentDiagnose:  recent,
+		ActiveProfile:   profile,
 		HideHeader:      true,
 		OnStageModalFix: m.stageOrRouteDoctorFinding,
 		OnOpenRoute: func(f doctor.Finding) tea.Cmd {
@@ -194,7 +194,7 @@ func (m StatusModel) stageOrRouteDoctorFinding(f doctor.Finding) (bool, tea.Cmd)
 			}
 			if rev, ok := m.resolveTrustReviewForPath(rawPath); ok {
 				if err := m.draft.StageTrustApproval(rev); err == nil {
-					disp := homepath.Tilde(rev.Path, m.draft.HomeDir)
+					disp := fsutil.Tilde(rev.Path, m.draft.HomeDir)
 					info := fmt.Sprintf("Staged trust for %s — press A to apply & restart", disp)
 					return true, func() tea.Msg { return statusDraftChangedMsg{info: info} }
 				}
@@ -241,7 +241,7 @@ func (m StatusModel) resolveTrustReviewForPath(rawPath string) (TrustFileReview,
 	if m.draft != nil {
 		homeDir = m.draft.HomeDir
 	}
-	absTarget := homepath.Expand(rawPath, homeDir)
+	absTarget := fsutil.ExpandHome(rawPath, homeDir)
 	canonicalTarget := canonicalTrustPath(absTarget)
 
 	reviews := m.trustReviews
@@ -254,10 +254,10 @@ func (m StatusModel) resolveTrustReviewForPath(rawPath string) (TrustFileReview,
 		}
 	}
 	for _, rev := range reviews {
-		revCanonical := canonicalTrustPath(homepath.Expand(rev.Path, homeDir))
+		revCanonical := canonicalTrustPath(fsutil.ExpandHome(rev.Path, homeDir))
 		if rev.Path == rawPath || rev.Path == absTarget || rev.Path == canonicalTarget ||
 			(canonicalTarget != "" && revCanonical == canonicalTarget) ||
-			homepath.Tilde(rev.Path, homeDir) == rawPath {
+			fsutil.Tilde(rev.Path, homeDir) == rawPath {
 			if rev.SHA256 == "" || len(rev.RawBytes) == 0 {
 				enrichTrustReview(&rev, homeDir)
 			}
@@ -301,7 +301,7 @@ func isTrustApprovalStaged(approvals map[string]TrustApproval, rawPath, homeDir 
 	if _, ok := approvals[rawPath]; ok {
 		return true
 	}
-	abs := homepath.Expand(rawPath, homeDir)
+	abs := fsutil.ExpandHome(rawPath, homeDir)
 	if _, ok := approvals[abs]; ok {
 		return true
 	}
@@ -310,7 +310,7 @@ func isTrustApprovalStaged(approvals map[string]TrustApproval, rawPath, homeDir 
 		return true
 	}
 	for k := range approvals {
-		if canonicalTrustPath(homepath.Expand(k, homeDir)) == canonical {
+		if canonicalTrustPath(fsutil.ExpandHome(k, homeDir)) == canonical {
 			return true
 		}
 	}

@@ -21,13 +21,11 @@ import (
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/provision/skillshare"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
-	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -273,7 +271,7 @@ func checkSkillshareDrift(cfg *config.Config, home string) (doctor.Finding, bool
 	if merr != nil || !res.Changed {
 		return doctor.Finding{}, false
 	}
-	disp := homepath.Tilde(ssPath, home)
+	disp := fsutil.Tilde(ssPath, home)
 	return doctor.Finding{
 		ID:       "skillshare.targets-drifted",
 		Subject:  disp,
@@ -650,7 +648,7 @@ func resolveProvisionStatePath(stateDir, homeDir string) string {
 	if homeDir != "" {
 		statePath = provision.DefaultStatePath(homeDir)
 	}
-	if stateDir != "" && (homeDir == "" || filepath.Clean(stateDir) != filepath.Clean(statedir.Dir(homeDir))) {
+	if stateDir != "" && (homeDir == "" || filepath.Clean(stateDir) != filepath.Clean(fsutil.StateDir(homeDir))) {
 		statePath = filepath.Join(stateDir, "managed.json")
 	}
 	return statePath
@@ -1046,7 +1044,7 @@ func doctorRedundantAllows(cfg, applied *config.Config, profile, home string) []
 			continue
 		}
 		base, _ := config.CheckoutRoot(filepath.Dir(l.Path))
-		s := doctor.Scope{Profile: profile, Inherited: l.Source == config.LayerInherited, Source: homepath.Tilde(l.Path, home), Base: base}
+		s := doctor.Scope{Profile: profile, Inherited: l.Source == config.LayerInherited, Source: fsutil.Tilde(l.Path, home), Base: base}
 		out = append(out, doctor.RedundantAllows(raw.Sandbox, home, s)...)
 	}
 	return out
@@ -1096,9 +1094,9 @@ func doctorDeniedCapabilityPaths(profile string, caps []capability.ResolvedCapab
 	var out []doctor.Finding
 	for _, c := range caps {
 		for _, p := range append(slices.Clone(c.Readable), c.Writable...) {
-			path := homepath.Expand(p, home)
+			path := fsutil.ExpandHome(p, home)
 			for _, d := range denied {
-				if fsutil.IsUnderDir(path, homepath.Expand(d, home)) {
+				if fsutil.IsUnderDir(path, fsutil.ExpandHome(d, home)) {
 					out = append(out, doctor.Finding{
 						ID:       "capability.path-denied",
 						Subject:  c.Name + ":" + p,

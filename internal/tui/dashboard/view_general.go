@@ -9,8 +9,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -211,7 +211,7 @@ func (m *generalModel) SyncFromState(activeProfile string) {
 	ruleItems := make([]tui.ListItem, 0, len(ctx.Match))
 	for i, r := range ctx.Match {
 		kind := "Folder"
-		val := homepath.Tilde(r.Path, m.state.homeDir)
+		val := fsutil.Tilde(r.Path, m.state.homeDir)
 		if r.Remote != "" {
 			kind = "Git Repo"
 			val = r.Remote
@@ -288,7 +288,7 @@ func (m *generalModel) runMatchTest() {
 		return
 	}
 	rc, err := aidectx.Resolve(cfg, m.state.cwd, aidectx.GitRemotes(m.state.cwd))
-	dir := homepath.Tilde(m.state.cwd, m.state.homeDir)
+	dir := fsutil.Tilde(m.state.cwd, m.state.homeDir)
 	if err != nil {
 		m.matchTestText = fmt.Sprintf("Test Current Folder (%s): error — %v", dir, err)
 		return
@@ -474,7 +474,7 @@ func (m *generalModel) editSelectedRule(activeProfile string) {
 		m.state.requestModal(openMatchModalMsg{isGit: true, editIdx: idx, initial: r.Remote})
 		return
 	}
-	m.state.requestModal(openMatchModalMsg{isGit: false, editIdx: idx, initial: homepath.Tilde(r.Path, m.state.homeDir)})
+	m.state.requestModal(openMatchModalMsg{isGit: false, editIdx: idx, initial: fsutil.Tilde(r.Path, m.state.homeDir)})
 }
 
 const (

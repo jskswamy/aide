@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/jskswamy/aide/internal/envscrub"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/pkg/seatbelt"
@@ -284,7 +284,7 @@ func (p PathSegmentSource) classifyPathModeWithChecker(rawPath string, allowAnce
 	if base, ok := seatbelt.SplitSubtreePath(checkTarget); ok {
 		checkTarget = base
 	}
-	expanded := homepath.Expand(checkTarget, home)
+	expanded := fsutil.ExpandHome(checkTarget, home)
 	if expanded != "" && !filepath.IsAbs(expanded) {
 		expanded = filepath.Join(cwd, expanded)
 	}

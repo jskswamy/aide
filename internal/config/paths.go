@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 const appName = "aide"
@@ -13,7 +13,7 @@ const appName = "aide"
 
 // DirFrom returns the aide config directory under the given absolute base,
 // or "" if base is not an absolute path.
-// Production callers pass homepath.ConfigHome(); tests pass a temp dir.
+// Production callers pass fsutil.ConfigHome(); tests pass a temp dir.
 func DirFrom(base string) string {
 	if !filepath.IsAbs(base) {
 		return ""
@@ -71,19 +71,19 @@ func ResolveSecretPathFrom(base, secret string) string {
 // $XDG_CONFIG_HOME/aide/ (typically ~/.config/aide/)
 // Everything lives here: config.yaml and secrets/ (DD-6).
 func Dir() string {
-	return DirFrom(homepath.ConfigHome())
+	return DirFrom(fsutil.ConfigHome())
 }
 
 // SecretsDir returns the directory for encrypted secrets files.
 // $XDG_CONFIG_HOME/aide/secrets/
 func SecretsDir() string {
-	return SecretsDirFrom(homepath.ConfigHome())
+	return SecretsDirFrom(fsutil.ConfigHome())
 }
 
 // FilePath returns the path to the global config file.
 // $XDG_CONFIG_HOME/aide/config.yaml
 func FilePath() string {
-	return FilePathFrom(homepath.ConfigHome())
+	return FilePathFrom(fsutil.ConfigHome())
 }
 
 // ProjectConfigFileName is the per-project override filename.
@@ -94,5 +94,5 @@ const ProjectConfigFileName = ".aide.yaml"
 // Otherwise, resolve relative to SecretsDir().
 // Bare names (e.g. "work") get ".enc.yaml" appended automatically.
 func ResolveSecretPath(secret string) string {
-	return ResolveSecretPathFrom(homepath.ConfigHome(), secret)
+	return ResolveSecretPathFrom(fsutil.ConfigHome(), secret)
 }

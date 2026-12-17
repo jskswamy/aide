@@ -1,4 +1,4 @@
-package homepath_test
+package fsutil_test
 
 import (
 	"errors"
@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
-func TestExpandWithExplicitHome(t *testing.T) {
+func TestExpandHomeWithExplicitHome(t *testing.T) {
 	cases := []struct {
 		name string
 		in   string
@@ -27,30 +27,30 @@ func TestExpandWithExplicitHome(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := homepath.Expand(tc.in, tc.home)
+			got := fsutil.ExpandHome(tc.in, tc.home)
 			if got != tc.want {
-				t.Errorf("Expand(%q, %q) = %q, want %q", tc.in, tc.home, got, tc.want)
+				t.Errorf("ExpandHome(%q, %q) = %q, want %q", tc.in, tc.home, got, tc.want)
 			}
 		})
 	}
 }
 
-func TestExpandFallsBackToUserHomeDir(t *testing.T) {
+func TestExpandHomeFallsBackToUserHomeDir(t *testing.T) {
 	want, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("os.UserHomeDir unavailable")
 	}
-	got := homepath.Expand("~/foo", "")
+	got := fsutil.ExpandHome("~/foo", "")
 	if got != want+"/foo" {
-		t.Errorf("Expand(~/foo, \"\") = %q, want %q", got, want+"/foo")
+		t.Errorf("ExpandHome(~/foo, \"\") = %q, want %q", got, want+"/foo")
 	}
-	got = homepath.Expand("~", "")
+	got = fsutil.ExpandHome("~", "")
 	if got != want {
-		t.Errorf("Expand(~, \"\") = %q, want %q", got, want)
+		t.Errorf("ExpandHome(~, \"\") = %q, want %q", got, want)
 	}
 }
 
-func TestCollapse(t *testing.T) {
+func TestCollapseHome(t *testing.T) {
 	cases := []struct {
 		name string
 		in   string
@@ -65,9 +65,9 @@ func TestCollapse(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := homepath.Collapse(tc.in, tc.home)
+			got := fsutil.CollapseHome(tc.in, tc.home)
 			if got != tc.want {
-				t.Errorf("Collapse(%q, %q) = %q, want %q", tc.in, tc.home, got, tc.want)
+				t.Errorf("CollapseHome(%q, %q) = %q, want %q", tc.in, tc.home, got, tc.want)
 			}
 		})
 	}
@@ -86,7 +86,7 @@ func TestTilde(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := homepath.Tilde(tc.path, tc.home); got != tc.want {
+			if got := fsutil.Tilde(tc.path, tc.home); got != tc.want {
 				t.Errorf("Tilde(%q, %q) = %q, want %q", tc.path, tc.home, got, tc.want)
 			}
 		})
@@ -103,7 +103,7 @@ func TestXDG(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := homepath.XDG(tc.value, "/home/u", ".local/state"); got != tc.want {
+			if got := fsutil.XDG(tc.value, "/home/u", ".local/state"); got != tc.want {
 				t.Errorf("XDG(%q) = %q, want %q", tc.value, got, tc.want)
 			}
 		})
@@ -113,7 +113,7 @@ func TestXDG(t *testing.T) {
 func TestConfigHome(t *testing.T) {
 	t.Run("with XDG_CONFIG_HOME", func(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", "/custom/config")
-		if got := homepath.ConfigHome(); got != "/custom/config" {
+		if got := fsutil.ConfigHome(); got != "/custom/config" {
 			t.Errorf("ConfigHome() = %q, want /custom/config", got)
 		}
 	})
@@ -122,7 +122,7 @@ func TestConfigHome(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_CONFIG_HOME", "relative/config")
-		if got, want := homepath.ConfigHome(), filepath.Join(home, ".config"); got != want {
+		if got, want := fsutil.ConfigHome(), filepath.Join(home, ".config"); got != want {
 			t.Errorf("ConfigHome() = %q, want %q", got, want)
 		}
 	})
@@ -134,14 +134,14 @@ func TestConfigHomeFrom(t *testing.T) {
 	relFn := func() (string, error) { return "relative/home", nil }
 
 	t.Run("trims whitespace around absolute XDG_CONFIG_HOME", func(t *testing.T) {
-		if got := homepath.ConfigHomeFrom("  /custom/xdg/  ", "", errFn, errFn); got != "/custom/xdg" {
+		if got := fsutil.ConfigHomeFrom("  /custom/xdg/  ", "", errFn, errFn); got != "/custom/xdg" {
 			t.Errorf("ConfigHomeFrom() = %q, want /custom/xdg", got)
 		}
 	})
 
 	t.Run("relative XDG falls back to trimmed homeFn", func(t *testing.T) {
 		home := t.TempDir()
-		got := homepath.ConfigHomeFrom("relative/xdg", "", func() (string, error) { return " " + home + " ", nil }, errFn)
+		got := fsutil.ConfigHomeFrom("relative/xdg", "", func() (string, error) { return " " + home + " ", nil }, errFn)
 		want := filepath.Join(home, ".config")
 		if got != want {
 			t.Errorf("ConfigHomeFrom() = %q, want %q", got, want)
@@ -150,7 +150,7 @@ func TestConfigHomeFrom(t *testing.T) {
 
 	t.Run("falls back to explicit envHome when homeFn fails", func(t *testing.T) {
 		home := t.TempDir()
-		got := homepath.ConfigHomeFrom("", " "+home+" ", errFn, errFn)
+		got := fsutil.ConfigHomeFrom("", " "+home+" ", errFn, errFn)
 		want := filepath.Join(home, ".config")
 		if got != want {
 			t.Errorf("ConfigHomeFrom() = %q, want %q", got, want)
@@ -159,7 +159,7 @@ func TestConfigHomeFrom(t *testing.T) {
 
 	t.Run("falls back to passwdHomeFn when homeFn and envHome fail", func(t *testing.T) {
 		home := t.TempDir()
-		got := homepath.ConfigHomeFrom("", "", errFn, func() (string, error) { return " " + home + " ", nil })
+		got := fsutil.ConfigHomeFrom("", "", errFn, func() (string, error) { return " " + home + " ", nil })
 		want := filepath.Join(home, ".config")
 		if got != want {
 			t.Errorf("ConfigHomeFrom() = %q, want %q", got, want)
@@ -167,10 +167,10 @@ func TestConfigHomeFrom(t *testing.T) {
 	})
 
 	t.Run("returns empty when all resolvers fail or return non-absolute paths", func(t *testing.T) {
-		if got := homepath.ConfigHomeFrom("", "", errFn, errFn); got != "" {
+		if got := fsutil.ConfigHomeFrom("", "", errFn, errFn); got != "" {
 			t.Errorf("ConfigHomeFrom(all error) = %q, want empty", got)
 		}
-		if got := homepath.ConfigHomeFrom("relative/xdg", "relative/env", relFn, relFn); got != "" {
+		if got := fsutil.ConfigHomeFrom("relative/xdg", "relative/env", relFn, relFn); got != "" {
 			t.Errorf("ConfigHomeFrom(all relative) = %q, want empty", got)
 		}
 	})

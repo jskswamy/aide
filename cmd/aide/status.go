@@ -19,10 +19,10 @@ import (
 	"filippo.io/age/plugin"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/secrets"
-	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
@@ -51,7 +51,7 @@ func initCmd() *cobra.Command {
 				return fmt.Errorf("cannot resolve aide config/secrets directory: set HOME or XDG_CONFIG_HOME")
 			}
 			homeDir, _ := os.UserHomeDir()
-			stateDir := statedir.Dir(homeDir)
+			stateDir := fsutil.StateDir(homeDir)
 
 			// Check existing config across all split files (not just config.yaml).
 			hasExisting := config.HasConfigFiles(configDir)
@@ -300,7 +300,7 @@ func buildStatusSnapshot(cmd *cobra.Command, sf *selectionFlags, resolveSecrets 
 		CWD:       env.CWD(),
 		HomeDir:   homeDir,
 		ConfigDir: config.Dir(),
-		StateDir:  statedir.Dir(homeDir),
+		StateDir:  fsutil.StateDir(homeDir),
 		Profile:   sf.profile,
 		Inputs:    inputs,
 	}

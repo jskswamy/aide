@@ -10,8 +10,8 @@ import (
 
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
 )
@@ -54,13 +54,13 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 		})
 	}
 	for _, p := range cs.ExtraReadable {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "read", Label: homepath.Tilde(p, d.HomeDir), Detail: grantScopeLabel(scope, "path")})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "read", Label: fsutil.Tilde(p, d.HomeDir), Detail: grantScopeLabel(scope, "path")})
 	}
 	for _, p := range cs.ExtraWritable {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "write", Label: homepath.Tilde(p, d.HomeDir), Detail: grantScopeLabel(scope, "path")})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "write", Label: fsutil.Tilde(p, d.HomeDir), Detail: grantScopeLabel(scope, "path")})
 	}
 	for _, p := range cs.ExtraDenied {
-		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "deny", Label: homepath.Tilde(p, d.HomeDir), Detail: grantScopeLabel(scope, "path")})
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "deny", Label: fsutil.Tilde(p, d.HomeDir), Detail: grantScopeLabel(scope, "path")})
 	}
 	for _, g := range cs.Unguard {
 		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "guard", Label: g, Detail: "unguard, " + grantScopeLabel(scope, "guard")})
@@ -146,7 +146,7 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 		lines = append(lines, tui.DiffLine{
 			Kind:    tui.DiffWarning,
 			Section: "trust",
-			Label:   tui.SanitizeText(homepath.Tilde(p, d.HomeDir)),
+			Label:   tui.SanitizeText(fsutil.Tilde(p, d.HomeDir)),
 			Detail:  "approve .aide.yaml on apply",
 		})
 	}
@@ -160,7 +160,7 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 		lines = append(lines, tui.DiffLine{
 			Kind:    tui.DiffModified,
 			Section: "agent-dir",
-			Label:   homepath.Tilde(grant.Path, d.HomeDir),
+			Label:   fsutil.Tilde(grant.Path, d.HomeDir),
 			Detail:  action + ", " + grantScopeLabel(scope, "agent-dir"),
 		})
 	}

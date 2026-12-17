@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/jskswamy/aide/internal/diag"
-	"github.com/jskswamy/aide/internal/statedir"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 // diagExecerFactory builds the runner. Tests override.
@@ -53,7 +53,7 @@ func (l *Launcher) runDiagnose(binary string, args, env []string, extraFiles []*
 	}
 
 	body := diag.Markdown(report)
-	w := &diag.Writer{CacheDir: statedir.DiagnoseDir("")}
+	w := &diag.Writer{CacheDir: fsutil.DiagnoseDir("")}
 	path, werr := w.Write(body, l.stderr())
 
 	fmt.Fprint(l.stderr(), diag.Summary(report))

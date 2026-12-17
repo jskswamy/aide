@@ -10,11 +10,10 @@ import (
 
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -372,7 +371,7 @@ func (d *DraftState) SetVariants(capName string, variants []string) error {
 		}
 		cleaned = append(cleaned, v)
 	}
-	cleaned = sliceutil.Dedup(cleaned)
+	cleaned = fsutil.Dedup(cleaned)
 	if len(cleaned) == 0 {
 		delete(d.ChangeSet.Variants, capName)
 		if len(d.ChangeSet.Variants) == 0 {
@@ -514,7 +513,7 @@ func expandPathForGrant(p, home string) string {
 	if home == "" {
 		return p
 	}
-	return homepath.Expand(p, home)
+	return fsutil.ExpandHome(p, home)
 }
 
 // IsGuardAlways reports whether name (or any guard expanded from name) is an
@@ -933,9 +932,9 @@ func (d *DraftState) UnstageTrustApproval(path string) bool {
 		delete(d.TrustApprovals, path)
 		removed = true
 	}
-	targetCanon := canonicalTrustPath(homepath.Expand(path, d.HomeDir))
+	targetCanon := canonicalTrustPath(fsutil.ExpandHome(path, d.HomeDir))
 	for k := range d.TrustApprovals {
-		if k == path || (targetCanon != "" && canonicalTrustPath(homepath.Expand(k, d.HomeDir)) == targetCanon) {
+		if k == path || (targetCanon != "" && canonicalTrustPath(fsutil.ExpandHome(k, d.HomeDir)) == targetCanon) {
 			delete(d.TrustApprovals, k)
 			removed = true
 		}

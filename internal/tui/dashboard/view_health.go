@@ -18,7 +18,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/doctor"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/trust"
@@ -50,29 +50,29 @@ type healthModel struct {
 	deps  Deps
 	theme tui.Theme
 
-	tab           HealthTab
-	docLoaded     bool
-	docLoading    bool
+	tab             HealthTab
+	docLoaded       bool
+	docLoading      bool
 	syncLoaded      bool
 	syncLoading     bool
 	syncProfile     string
 	forceSecrets    bool
 	showIgnoredSync bool
 	resolvedPref    string
-	snap          ProvisionSnapshot
-	diffView      tui.DiffView
-	report        doctor.Report
-	docView       doctorview.Model
-	confirmKind   healthConfirmKind
-	prefsSheet    tui.PropertySheet
-	ykVisible     bool
-	ykModal       yubikey.Modal
-	errMsg        string
-	infoMsg       string
-	zonePrefix    string
-	activeProfile string
-	width         int
-	height        int
+	snap            ProvisionSnapshot
+	diffView        tui.DiffView
+	report          doctor.Report
+	docView         doctorview.Model
+	confirmKind     healthConfirmKind
+	prefsSheet      tui.PropertySheet
+	ykVisible       bool
+	ykModal         yubikey.Modal
+	errMsg          string
+	infoMsg         string
+	zonePrefix      string
+	activeProfile   string
+	width           int
+	height          int
 }
 
 type editorDisabledMsg struct {
@@ -1224,7 +1224,7 @@ func defaultLoadProvisionPlanWithUITrust(_ context.Context, cwd, configDir, home
 		if strings.Contains(v, "{{") {
 			continue
 		}
-		envMap[k] = homepath.Expand(v, homeDir)
+		envMap[k] = fsutil.ExpandHome(v, homeDir)
 	}
 	harnessName := cfg.HarnessOf(ctxCfg.Agent)
 	pCtx, err := provision.ResolveContext(profile, harnessName, ctxCfg, homeDir, aidectx.ProjectRoot(cwd), envMap)

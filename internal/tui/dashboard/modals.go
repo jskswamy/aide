@@ -11,9 +11,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/gatewaypreset"
-	"github.com/jskswamy/aide/internal/homepath"
-	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -205,7 +204,7 @@ func (m *Model) openMatchModal(req openMatchModalMsg) {
 	m.ruleInput.SetSuggestionSource(nil)
 	m.ruleInput.Validate = aidectx.ValidatePathPattern
 	m.pushModal(modalMatchInput)
-	_ = m.ruleInput.Focus("Folder Pattern: ", homepath.Tilde(m.state.cwd, m.state.homeDir))
+	_ = m.ruleInput.Focus("Folder Pattern: ", fsutil.Tilde(m.state.cwd, m.state.homeDir))
 	if req.editIdx >= 0 && strings.TrimSpace(req.initial) != "" {
 		m.ruleInput.SetValue(req.initial)
 	}
@@ -1595,7 +1594,7 @@ func splitCSV(raw string) []string {
 			out = append(out, t)
 		}
 	}
-	return sliceutil.Dedup(out)
+	return fsutil.Dedup(out)
 }
 
 func defaultGatewaySecretKey(name string) string {

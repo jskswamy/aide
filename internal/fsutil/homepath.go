@@ -1,7 +1,4 @@
-// Package homepath centralizes "~" / "$HOME" path conventions so that
-// every package agrees on lone-tilde acceptance, trailing-slash semantics,
-// and the fallback to os.UserHomeDir.
-package homepath
+package fsutil
 
 import (
 	"os"
@@ -9,23 +6,22 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 )
 
-// Expand replaces a leading "~" or "~/" in path with home.
+// ExpandHome replaces a leading "~" or "~/" in path with home.
 //
 // Trailing slashes are preserved by using string concatenation instead of
 // filepath.Join (gitdir: prefix matching depends on this). When home is
 // empty, os.UserHomeDir is consulted; if that fails, path is returned
 // unchanged. Lone "~" expands to home; "~user" forms are not expanded.
-func Expand(path, home string) string {
+func ExpandHome(path, home string) string {
 	return seatbelt.ExpandHome(path, home)
 }
 
-// Collapse rewrites occurrences of home in s with "~" (inverse of Expand).
+// CollapseHome rewrites occurrences of home in s with "~" (inverse of ExpandHome).
 // An empty home is a no-op so call sites need not branch.
-func Collapse(s, home string) string {
+func CollapseHome(s, home string) string {
 	if home == "" {
 		return s
 	}
@@ -35,7 +31,7 @@ func Collapse(s, home string) string {
 // Tilde shows a path below home as ~/<rel>, as users write it; home
 // itself and paths outside it are returned unchanged.
 func Tilde(path, home string) string {
-	if home == "" || !fsutil.IsUnderDir(path, home) || filepath.Clean(path) == filepath.Clean(home) {
+	if home == "" || !IsUnderDir(path, home) || filepath.Clean(path) == filepath.Clean(home) {
 		return path
 	}
 	if rel, err := filepath.Rel(home, path); err == nil {

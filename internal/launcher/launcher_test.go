@@ -184,7 +184,7 @@ env:
 // to the child agent. Claude's CLAUDE_CONFIG_DIR (and similar agent env
 // vars) don't tilde-expand themselves, so an unexpanded value means the
 // agent reads the wrong (or missing) config dir. The aide provisioning
-// path expands via homepath.Expand; Launch must do the same.
+// path expands via fsutil.ExpandHome; Launch must do the same.
 func TestLauncher_TildeExpandsEnvValues(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -241,7 +241,7 @@ default_profile: work
 		t.Errorf("ABSOLUTE = %q, want unchanged", got)
 	}
 
-	// homepath.Expand only expands leading "~/"; embedded tildes pass through.
+	// fsutil.ExpandHome only expands leading "~/"; embedded tildes pass through.
 	if got, _ := envValue(capturedEnv, "EMBEDDED"); got != "prefix-~/not-expanded" {
 		t.Errorf("EMBEDDED = %q, want unchanged (only leading ~/ expands)", got)
 	}

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 var terminalBrowserDirRe = regexp.MustCompile(`^terminal-browser-(dev-)?[0-9a-f]{8}$`)
@@ -18,8 +18,8 @@ func TerminalBrowserHashedDirs(homeDir string, getenv func(string) string) (data
 	if getenv == nil {
 		getenv = func(string) string { return "" }
 	}
-	dataHome := homepath.XDG(getenv("XDG_DATA_HOME"), homeDir, ".local/share")
-	stateHome := homepath.XDG(getenv("XDG_STATE_HOME"), homeDir, ".local/state")
+	dataHome := fsutil.XDG(getenv("XDG_DATA_HOME"), homeDir, ".local/share")
+	stateHome := fsutil.XDG(getenv("XDG_STATE_HOME"), homeDir, ".local/state")
 	runtimeHome := stateHome
 	if rt := getenv("XDG_RUNTIME_DIR"); rt != "" && filepath.IsAbs(rt) {
 		runtimeHome = filepath.Clean(rt)

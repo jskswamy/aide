@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/secrets"
@@ -88,19 +89,6 @@ func defaultSecretsSignalExit(sig os.Signal) {
 	os.Exit(1)
 }
 
-func secretsStagingBaseDir() string {
-	base := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR"))
-	if base == "" || !filepath.IsAbs(base) {
-		return os.TempDir()
-	}
-	if info, err := os.Lstat(base); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		if resolved, rerr := filepath.EvalSymlinks(base); rerr == nil && resolved != "" {
-			base = resolved
-		}
-	}
-	return base
-}
-
 func ensurePrivateDir(dirPath string) error {
 	info, err := os.Lstat(dirPath)
 	switch {
@@ -153,7 +141,7 @@ func startStagingSignalWatcher(sigCh <-chan os.Signal, stop func(), wipe func(),
 // XDG_RUNTIME_DIR is unset) and registers signal cleanup for SIGINT, SIGTERM,
 // SIGQUIT, and SIGHUP so plaintext YAML never lingers after an interrupt.
 func prepareSecretsStagingDir() (stagingDir string, cleanup func(), err error) {
-	pidDir := filepath.Join(secretsStagingBaseDir(), fmt.Sprintf("aide-%d", os.Getpid()))
+	pidDir := filepath.Join(fsutil.RuntimeBaseDir(), fmt.Sprintf("aide-%d", os.Getpid()))
 	if err := ensurePrivateDir(pidDir); err != nil {
 		return "", func() {}, err
 	}

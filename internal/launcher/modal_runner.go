@@ -19,14 +19,13 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/envscrub"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/sessionhost"
-	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
@@ -185,7 +184,7 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 			StateDir:    req.StateDir,
 			ConfigDir:   r.launcher.configDir(),
 			LoadUsage:   modal.DefaultUsageLoader(req.StateDir, r.launcher.configDir(), home),
-			RunDiagnose: modal.DefaultDiagnoseWriter(statedir.DiagnoseDir(home), req.BuildDiagnose),
+			RunDiagnose: modal.DefaultDiagnoseWriter(fsutil.DiagnoseDir(home), req.BuildDiagnose),
 		},
 		Sessions: modal.SessionsDeps{
 			SelfPID:  req.HostPID,
@@ -266,7 +265,7 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 				return next, nil
 			},
 			RunDiagnose: func(dctx context.Context) (string, error) {
-				dr, derr := modal.DefaultDiagnoseWriter(statedir.DiagnoseDir(home), req.BuildDiagnose)(dctx)
+				dr, derr := modal.DefaultDiagnoseWriter(fsutil.DiagnoseDir(home), req.BuildDiagnose)(dctx)
 				if derr != nil {
 					return "", derr
 				}
@@ -506,11 +505,11 @@ func (r *launcherModalRunner) listTrustReviews(_ context.Context) ([]modal.Trust
 	reviews := make([]modal.TrustFileReview, 0, len(cfg.ProjectLayers))
 	for _, layer := range cfg.ProjectLayers {
 		fc := store.CheckContents(layer.Path, layer.Contents)
-		display := homepath.Collapse(fc.Path, r.homeDir)
+		display := fsutil.CollapseHome(fc.Path, r.homeDir)
 		ti := buildTrustInfo(display, layer.Source, layer.Override)
 		target := ""
 		if fc.Target != "" {
-			target = homepath.Collapse(fc.Target, r.homeDir)
+			target = fsutil.CollapseHome(fc.Target, r.homeDir)
 		}
 		reviews = append(reviews, modal.TrustFileReview{
 			Path:      fc.Path,
@@ -682,7 +681,7 @@ func ResolveProvisionContext(
 			if strings.Contains(v, "{{") {
 				continue
 			}
-			envMap[k] = homepath.Expand(v, homeDir)
+			envMap[k] = fsutil.ExpandHome(v, homeDir)
 		}
 	}
 	harnessName := cfg.HarnessOf(ctxCfg.Agent)
@@ -789,7 +788,7 @@ func (r *launcherModalRunner) createCustomCapability(home, runtimeDir string, sp
 
 	storedPath := rawPath
 	if home != "" {
-		storedPath = homepath.Tilde(homepath.Expand(rawPath, home), home)
+		storedPath = fsutil.Tilde(fsutil.ExpandHome(rawPath, home), home)
 	}
 	desc := strings.TrimSpace(spec.Description)
 	if desc == "" {

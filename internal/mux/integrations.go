@@ -13,7 +13,6 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/sessionctl"
 )
 
@@ -109,11 +108,11 @@ func resolveOptions(opts Options) (resolvedOpts, error) {
 	}
 	cfgHome := opts.ConfigHome
 	if cfgHome == "" {
-		cfgHome = homepath.XDG(getenv("XDG_CONFIG_HOME"), home, ".config")
+		cfgHome = fsutil.XDG(getenv("XDG_CONFIG_HOME"), home, ".config")
 	}
 	stateDir := opts.StateDir
 	if stateDir == "" {
-		stateHome := homepath.XDG(getenv("XDG_STATE_HOME"), home, ".local/state")
+		stateHome := fsutil.XDG(getenv("XDG_STATE_HOME"), home, ".local/state")
 		stateDir = filepath.Join(stateHome, "aide")
 	}
 	return resolvedOpts{

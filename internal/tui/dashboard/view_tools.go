@@ -10,7 +10,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -1019,10 +1019,10 @@ func (m toolsModel) renderInspectorBlocks(cfg *config.Config, activeProfile stri
 			blocks = append(blocks, bodyBlock{lines: warnLines})
 		}
 		var detLines []string
-		detLines = appendFieldWrapped(detLines, m.theme, "Read-only folders: ", nonEmpty(strings.Join(homepath.TildeSlice(res.Readable, m.state.homeDir), ", "), "(none)"), w)
-		detLines = appendFieldWrapped(detLines, m.theme, "Writable folders:  ", nonEmpty(strings.Join(homepath.TildeSlice(res.Writable, m.state.homeDir), ", "), "(none)"), w)
+		detLines = appendFieldWrapped(detLines, m.theme, "Read-only folders: ", nonEmpty(strings.Join(fsutil.TildeSlice(res.Readable, m.state.homeDir), ", "), "(none)"), w)
+		detLines = appendFieldWrapped(detLines, m.theme, "Writable folders:  ", nonEmpty(strings.Join(fsutil.TildeSlice(res.Writable, m.state.homeDir), ", "), "(none)"), w)
 		if len(res.Deny) > 0 {
-			detLines = appendFieldWrapped(detLines, m.theme, "Blocked folders:   ", strings.Join(homepath.TildeSlice(res.Deny, m.state.homeDir), ", "), w)
+			detLines = appendFieldWrapped(detLines, m.theme, "Blocked folders:   ", strings.Join(fsutil.TildeSlice(res.Deny, m.state.homeDir), ", "), w)
 		}
 		detLines = appendFieldWrapped(detLines, m.theme, "Allowed env vars:  ", nonEmpty(strings.Join(res.EnvAllow, ", "), "(none)"), w)
 		if len(res.Ports) > 0 {

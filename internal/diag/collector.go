@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/redact"
 )
 
@@ -135,7 +135,7 @@ func Post(r Report, in PostInput) Report {
 	r.ExitCode = in.ExitCode
 	r.Signal = in.Signal
 	r.Runtime = in.Runtime
-	r.StderrTail = homepath.Collapse(in.StderrTail, in.HomeDir)
+	r.StderrTail = fsutil.CollapseHome(in.StderrTail, in.HomeDir)
 	r.StderrTruncated = int(in.StderrTruncated)
 	return r
 }
@@ -169,7 +169,7 @@ func BuildGeneration(in GenerationInput) GenerationReport {
 		ExitCode:         in.ExitCode,
 		Signal:           in.Signal,
 		Runtime:          in.Runtime,
-		OutputTail:       homepath.Collapse(in.OutputTail, in.HomeDir),
+		OutputTail:       fsutil.CollapseHome(in.OutputTail, in.HomeDir),
 		StderrTruncated:  int(in.StderrTruncated),
 		Denials:          append([]Denial(nil), in.Denials...),
 		TraceUnavailable: in.TraceUnavailable,

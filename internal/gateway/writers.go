@@ -18,7 +18,6 @@ import (
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/yamlnode"
 	"gopkg.in/yaml.v3"
 )
@@ -94,7 +93,7 @@ func harnessTarget(ctx config.Context, harnessName, home, gwName string) (harnes
 		return nil, "", "", err
 	}
 	if d, ok := harness.Lookup(harnessName); ok && ctx.Name != "" && !config.IsDefaultProfile(ctx.Name) && fsutil.SameDir(d.DefaultDir(home), dir) {
-		return nil, "", "", fmt.Errorf("%w: profile %q, %s dir %s; set its dir variable aside: config_dir_name or config_dirs in the profile instead of env", ErrSharedNativeDir, ctx.Name, harnessName, homepath.Tilde(dir, home))
+		return nil, "", "", fmt.Errorf("%w: profile %q, %s dir %s; set its dir variable aside: config_dir_name or config_dirs in the profile instead of env", ErrSharedNativeDir, ctx.Name, harnessName, fsutil.Tilde(dir, home))
 	}
 	path := hf.path(ctx, dir, home, gwName)
 	if _, ok := hf.(openCodeFile); ok {
@@ -1079,7 +1078,7 @@ type openCodeCompat struct {
 
 func (openCodeFile) path(ctx config.Context, dir, home, _ string) string {
 	if v := ctx.Env["OPENCODE_CONFIG"]; v != "" {
-		return homepath.Expand(v, home)
+		return fsutil.ExpandHome(v, home)
 	}
 	return filepath.Join(dir, "opencode.jsonc")
 }

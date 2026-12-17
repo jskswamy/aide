@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/piinstall"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/pkg/seatbelt/modules"
@@ -29,7 +29,7 @@ func PrepareAgentSandbox(policy *sandbox.Policy, cfg *config.Config, harnessName
 	var private []string
 	add := func(path string) {
 		if path != "" && filepath.Clean(path) != filepath.Join(home, ".pi", "agent") {
-			private = append(private, homepath.Expand(path, home))
+			private = append(private, fsutil.ExpandHome(path, home))
 		}
 	}
 	for _, rel := range modules.SensitiveHomeDirs() {

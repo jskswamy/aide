@@ -18,9 +18,9 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/envscrub"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/prefs"
 	"github.com/jskswamy/aide/internal/ui"
 )
@@ -308,7 +308,7 @@ func (l *Launcher) syncGateway(w io.Writer, rc *aidectx.ResolvedContext, ctx con
 	if refreshed {
 		verb = "synced %d models"
 	}
-	fmt.Fprintf(w, "aide: "+verb+" for gateway %q -> %s\n", len(cat.Models), name, homepath.Tilde(st.FilePath, homeDir))
+	fmt.Fprintf(w, "aide: "+verb+" for gateway %q -> %s\n", len(cat.Models), name, fsutil.Tilde(st.FilePath, homeDir))
 }
 
 // gatewayInfo is gw's endpoint and key location for display, by name
@@ -383,7 +383,7 @@ func EnrichBannerHarnessesAndGateways(
 	data.Harness = harnessName
 	data.GatewayChoices = BuildGatewayViews(rc, choices)
 	if dir := launchConfigDir(harnessName, rc.Context, homeDir, os.Getenv); dir != "" {
-		data.HarnessConfigDir = homepath.Tilde(dir, homeDir)
+		data.HarnessConfigDir = fsutil.Tilde(dir, homeDir)
 	}
 
 	// Populate other installed profile-capable harnesses when the
@@ -405,7 +405,7 @@ func EnrichBannerHarnessesAndGateways(
 			}
 			opt := ui.HarnessOption{Name: d.Name}
 			if dir := launchConfigDir(d.Name, rc.Context, homeDir, os.Getenv); dir != "" {
-				opt.ConfigDir = homepath.Tilde(dir, homeDir)
+				opt.ConfigDir = fsutil.Tilde(dir, homeDir)
 			}
 			data.AvailableHarnesses = append(data.AvailableHarnesses, opt)
 		}
@@ -439,7 +439,7 @@ func EnrichBannerHarnessesAndGateways(
 				}
 				st := gateway.InspectHarness(rc.Context, c.Name, gw, cat, harnessName, homeDir)
 				if st.FilePath != "" {
-					c.TargetFile = homepath.Tilde(st.FilePath, homeDir)
+					c.TargetFile = fsutil.Tilde(st.FilePath, homeDir)
 				}
 				c.TargetSync = string(st.State)
 			}

@@ -16,7 +16,6 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/provision"
 )
 
@@ -134,7 +133,7 @@ func planTarget(profile, agent string, ctx config.Context, home string) (Target,
 		return Target{}, &Skip{Profile: profile, Agent: agent, Reason: err.Error()}
 	}
 	dir := env[d.ProfileEnvKey]
-	shown := homepath.Tilde(dir, home)
+	shown := fsutil.Tilde(dir, home)
 	if fsutil.SameDir(dir, d.DefaultDir(home)) {
 		return Target{}, &Skip{Profile: profile, Agent: agent,
 			Reason: fmt.Sprintf("%s is %s's default dir, which Skillshare's plain %s target covers", shown, agent, agent)}

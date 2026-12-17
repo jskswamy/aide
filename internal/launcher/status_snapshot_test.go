@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/ui"
@@ -569,7 +569,7 @@ default_profile: work
 	}
 
 	look := func(s string) (string, error) { return "/usr/bin/" + s, nil }
-	cliStateDir := statedir.Dir(home)
+	cliStateDir := fsutil.StateDir(home)
 
 	snap, err := BuildStatusSnapshot(SnapshotOptions{
 		CWD:       repo,

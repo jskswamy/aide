@@ -13,7 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/capability"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
@@ -177,7 +177,7 @@ func (m *PermissionsModel) StartCreateCapFromEPERM(sugg EPERMSuggestion) tea.Cmd
 	if m.draft != nil {
 		homeDir = m.draft.HomeDir
 	}
-	tildePath := homepath.Tilde(grantPath, homeDir)
+	tildePath := fsutil.Tilde(grantPath, homeDir)
 	slug := SuggestCapabilityName(grantPath, m.registry)
 	pathLabel := "Readable path: "
 	if sugg.Write {
@@ -704,14 +704,14 @@ func (m *PermissionsModel) toggleSelectedPathMode() {
 		}
 		targetID = string(PathKindWrite) + ":" + meta.path
 		m.errMsg = ""
-		m.infoMsg = "Upgraded to writable: " + homepath.Tilde(meta.path, m.draft.HomeDir)
+		m.infoMsg = "Upgraded to writable: " + fsutil.Tilde(meta.path, m.draft.HomeDir)
 	case PathKindWrite:
 		if meta.staged {
 			_ = m.draft.RemoveStagedPath(PathKindWrite, meta.path)
 			_ = m.draft.AddPath(PathKindRead, meta.path)
 			targetID = string(PathKindRead) + ":" + meta.path
 			m.errMsg = ""
-			m.infoMsg = "Downgraded to read-only: " + homepath.Tilde(meta.path, m.draft.HomeDir)
+			m.infoMsg = "Downgraded to read-only: " + fsutil.Tilde(meta.path, m.draft.HomeDir)
 		} else {
 			m.errMsg = "Baseline writable path cannot be downgraded to RO in session scope (press d or x to deny)"
 			return
@@ -720,7 +720,7 @@ func (m *PermissionsModel) toggleSelectedPathMode() {
 		if meta.staged {
 			_ = m.draft.RemoveStagedPath(PathKindDeny, meta.path)
 			m.errMsg = ""
-			m.infoMsg = "Unstaged deny: " + homepath.Tilde(meta.path, m.draft.HomeDir)
+			m.infoMsg = "Unstaged deny: " + fsutil.Tilde(meta.path, m.draft.HomeDir)
 		}
 	}
 	m.Refresh()
@@ -746,7 +746,7 @@ func (m *PermissionsModel) removeSelectedPath() {
 			m.draft.RemoveStagedPath(ref.kind, ref.path)
 		}
 		m.errMsg = ""
-		m.infoMsg = "Unstaged pending change(s): " + homepath.Tilde(meta.path, m.draft.HomeDir)
+		m.infoMsg = "Unstaged pending change(s): " + fsutil.Tilde(meta.path, m.draft.HomeDir)
 		m.Refresh()
 		m.pathList.SelectByID(sel.ID)
 		return
@@ -913,7 +913,7 @@ func (m *PermissionsModel) handleInputSubmit(key, val string) {
 		if err == nil {
 			info = session.CheckGuardPathWarning(val, false, m.draft.EffectiveActiveGuards(), m.draft.PathVars())
 			if info == "" {
-				info = "Staged +read: " + homepath.Tilde(val, m.draft.HomeDir)
+				info = "Staged +read: " + fsutil.Tilde(val, m.draft.HomeDir)
 			}
 		}
 	case permInputWritePath:
@@ -921,13 +921,13 @@ func (m *PermissionsModel) handleInputSubmit(key, val string) {
 		if err == nil {
 			info = session.CheckGuardPathWarning(val, true, m.draft.EffectiveActiveGuards(), m.draft.PathVars())
 			if info == "" {
-				info = "Staged +write: " + homepath.Tilde(val, m.draft.HomeDir)
+				info = "Staged +write: " + fsutil.Tilde(val, m.draft.HomeDir)
 			}
 		}
 	case permInputDenyPath:
 		err = m.draft.AddPath(PathKindDeny, val)
 		if err == nil {
-			info = "Staged +deny: " + homepath.Tilde(val, m.draft.HomeDir)
+			info = "Staged +deny: " + fsutil.Tilde(val, m.draft.HomeDir)
 		}
 	case permInputPort:
 		var p int
@@ -956,7 +956,7 @@ func (m *PermissionsModel) handleInputSubmit(key, val string) {
 		pathVal := strings.TrimSpace(val)
 		descPath := pathVal
 		if m.draft.HomeDir != "" {
-			descPath = homepath.Tilde(homepath.Expand(pathVal, m.draft.HomeDir), m.draft.HomeDir)
+			descPath = fsutil.Tilde(fsutil.ExpandHome(pathVal, m.draft.HomeDir), m.draft.HomeDir)
 		}
 		spec := CustomCapabilitySpec{
 			Name:        name,
@@ -1034,7 +1034,7 @@ func (m *PermissionsModel) selectPathByCanonical(rawPath string) bool {
 	if m.draft != nil {
 		homeDir = m.draft.HomeDir
 	}
-	wantKey := canonicalTreePathKey(homepath.Tilde(strings.TrimSpace(rawPath), homeDir))
+	wantKey := canonicalTreePathKey(fsutil.Tilde(strings.TrimSpace(rawPath), homeDir))
 	if wantKey == "" {
 		return false
 	}
@@ -1394,7 +1394,7 @@ func (m PermissionsModel) renderSelectedPathDesc(maxW int) []string {
 		if m.draft != nil {
 			homeDir = m.draft.HomeDir
 		}
-		fullTitle = homepath.Tilde(meta.path, homeDir)
+		fullTitle = fsutil.Tilde(meta.path, homeDir)
 		switch meta.kind {
 		case PathKindRead:
 			modeDesc = "Read-only sandbox path mount"
@@ -1418,13 +1418,13 @@ func (m PermissionsModel) renderNetworkModeDesc(mode, line1, line2 string, maxW 
 func formatCapGrantsSummary(c capability.Capability, homeDir string) string {
 	var parts []string
 	if len(c.Writable) > 0 {
-		parts = append(parts, "rw: "+strings.Join(homepath.TildeSlice(c.Writable, homeDir), ", "))
+		parts = append(parts, "rw: "+strings.Join(fsutil.TildeSlice(c.Writable, homeDir), ", "))
 	}
 	if len(c.Readable) > 0 {
-		parts = append(parts, "ro: "+strings.Join(homepath.TildeSlice(c.Readable, homeDir), ", "))
+		parts = append(parts, "ro: "+strings.Join(fsutil.TildeSlice(c.Readable, homeDir), ", "))
 	}
 	if len(c.Deny) > 0 {
-		parts = append(parts, "deny: "+strings.Join(homepath.TildeSlice(c.Deny, homeDir), ", "))
+		parts = append(parts, "deny: "+strings.Join(fsutil.TildeSlice(c.Deny, homeDir), ", "))
 	}
 	if len(c.EnvAllow) > 0 {
 		parts = append(parts, "env: "+strings.Join(c.EnvAllow, ", "))
@@ -1606,7 +1606,7 @@ func (m PermissionsModel) buildPathEntries() []pathEntry {
 		if locked {
 			id = "locked:" + p
 		}
-		display := homepath.Tilde(p, m.draft.HomeDir)
+		display := fsutil.Tilde(p, m.draft.HomeDir)
 		entries = append(entries, pathEntry{
 			id:      id,
 			display: display,

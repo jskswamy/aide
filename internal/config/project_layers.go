@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/jskswamy/aide/internal/envscrub"
-	"github.com/jskswamy/aide/internal/sliceutil"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/trust"
 )
 
@@ -143,9 +143,9 @@ func MergeProjectOverrides(base, top *ProjectOverride) *ProjectOverride {
 	if len(top.MCPServers) > 0 {
 		out.MCPServers = slices.Clone(top.MCPServers)
 	}
-	caps := sliceutil.Dedup(append(slices.Clone(base.Capabilities), top.Capabilities...))
+	caps := fsutil.Dedup(append(slices.Clone(base.Capabilities), top.Capabilities...))
 	out.Capabilities = without(caps, top.DisabledCapabilities)
-	disabled := sliceutil.Dedup(append(without(base.DisabledCapabilities, top.Capabilities), top.DisabledCapabilities...))
+	disabled := fsutil.Dedup(append(without(base.DisabledCapabilities, top.Capabilities), top.DisabledCapabilities...))
 	out.DisabledCapabilities = disabled
 	if len(base.CapabilityVariants)+len(top.CapabilityVariants) > 0 {
 		out.CapabilityVariants = make(map[string][]string)
@@ -207,7 +207,7 @@ func SanitizeProjectEnvAllow(patterns []string) []string {
 		}
 		out = append(out, p)
 	}
-	return sliceutil.Dedup(out)
+	return fsutil.Dedup(out)
 }
 
 func mergeSandboxPolicies(base, top *SandboxPolicy) *SandboxPolicy {
@@ -226,13 +226,13 @@ func mergeSandboxPolicies(base, top *SandboxPolicy) *SandboxPolicy {
 		return out
 	}
 	out := CloneSandboxPolicy(base)
-	out.WritableExtra = sliceutil.Dedup(append(out.WritableExtra, top.WritableExtra...))
-	out.ReadableExtra = sliceutil.Dedup(append(out.ReadableExtra, top.ReadableExtra...))
-	out.DeniedExtra = sliceutil.Dedup(append(out.DeniedExtra, top.DeniedExtra...))
-	out.GuardsExtra = sliceutil.Dedup(append(out.GuardsExtra, top.GuardsExtra...))
-	out.Unguard = sliceutil.Dedup(append(out.Unguard, top.Unguard...))
-	out.Allow = sliceutil.Dedup(append(out.Allow, top.Allow...))
-	out.EnvDeny = sliceutil.Dedup(append(out.EnvDeny, top.EnvDeny...))
+	out.WritableExtra = fsutil.Dedup(append(out.WritableExtra, top.WritableExtra...))
+	out.ReadableExtra = fsutil.Dedup(append(out.ReadableExtra, top.ReadableExtra...))
+	out.DeniedExtra = fsutil.Dedup(append(out.DeniedExtra, top.DeniedExtra...))
+	out.GuardsExtra = fsutil.Dedup(append(out.GuardsExtra, top.GuardsExtra...))
+	out.Unguard = fsutil.Dedup(append(out.Unguard, top.Unguard...))
+	out.Allow = fsutil.Dedup(append(out.Allow, top.Allow...))
+	out.EnvDeny = fsutil.Dedup(append(out.EnvDeny, top.EnvDeny...))
 	out.EnvAllow = SanitizeProjectEnvAllow(append(out.EnvAllow, top.EnvAllow...))
 	if len(top.Writable) > 0 {
 		out.Writable = slices.Clone(top.Writable)

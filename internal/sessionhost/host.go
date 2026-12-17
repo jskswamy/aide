@@ -28,12 +28,12 @@ import (
 	"golang.org/x/term"
 
 	"github.com/jskswamy/aide/internal/diag"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/osc"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/internal/statedir"
 )
 
 // HostState represents the session host supervisor state machine.
@@ -2554,7 +2554,7 @@ func (h *Host) writeDiagnoseReport(finalGen *genHandle) {
 	}
 
 	body := diag.Markdown(report)
-	w := &diag.Writer{CacheDir: statedir.DiagnoseDir(h.cfg.HomeDir)}
+	w := &diag.Writer{CacheDir: fsutil.DiagnoseDir(h.cfg.HomeDir)}
 	path, werr := w.Write(body, h.stderr)
 
 	fmt.Fprint(h.stderr, diag.Summary(report))

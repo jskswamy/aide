@@ -15,7 +15,6 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/pkg/seatbelt/modules"
 )
 
@@ -215,7 +214,7 @@ func protectedDirs(cfg *config.Config, home string, getenv func(string) string) 
 	for _, rel := range modules.SensitiveHomeDirs() {
 		add(filepath.Join(home, filepath.FromSlash(rel)))
 	}
-	add(config.DirFrom(homepath.XDG(getenv("XDG_CONFIG_HOME"), home, ".config")))
+	add(config.DirFrom(fsutil.XDG(getenv("XDG_CONFIG_HOME"), home, ".config")))
 	all := harness.All()
 	for _, d := range all {
 		add(d.DefaultDir(home))
@@ -231,7 +230,7 @@ func protectedDirs(cfg *config.Config, home string, getenv func(string) string) 
 			}
 			for _, key := range d.ConfigEnvKeys {
 				if v := ctx.Env[key]; v != "" && !strings.Contains(v, "{{") {
-					add(homepath.Expand(v, home))
+					add(fsutil.ExpandHome(v, home))
 				}
 			}
 		}

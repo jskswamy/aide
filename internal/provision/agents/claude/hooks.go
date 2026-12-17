@@ -12,7 +12,6 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/provision"
 )
 
@@ -475,7 +474,7 @@ func ReconcileClaudeStatusline(cfg *config.Config, homeDir string) error {
 				if strings.Contains(v, "{{") {
 					continue
 				}
-				envMap[k] = homepath.Expand(v, homeDir)
+				envMap[k] = fsutil.ExpandHome(v, homeDir)
 			}
 		}
 		pCtx, err := provision.ResolveContext(profileName, "claude", ctxCfg, homeDir, "", envMap)

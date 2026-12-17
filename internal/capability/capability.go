@@ -10,8 +10,6 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/homepath"
-	"github.com/jskswamy/aide/internal/sliceutil"
 )
 
 // Capability defines a task-oriented permission bundle.
@@ -244,15 +242,15 @@ func mergeChild(parent *ResolvedCapability, child *Capability) *ResolvedCapabili
 	return &ResolvedCapability{
 		Name:                child.Name,
 		Sources:             append([]string{child.Name}, parent.Sources...),
-		Unguard:             sliceutil.Dedup(append(parent.Unguard, child.Unguard...)),
-		Readable:            sliceutil.Dedup(append(parent.Readable, child.Readable...)),
-		Writable:            sliceutil.Dedup(append(parent.Writable, child.Writable...)),
-		Deny:                sliceutil.Dedup(append(parent.Deny, child.Deny...)),
-		EnvAllow:            sliceutil.Dedup(append(parent.EnvAllow, child.EnvAllow...)),
-		EnableGuard:         sliceutil.Dedup(append(parent.EnableGuard, child.EnableGuard...)),
-		Allow:               sliceutil.Dedup(append(parent.Allow, child.Allow...)),
+		Unguard:             fsutil.Dedup(append(parent.Unguard, child.Unguard...)),
+		Readable:            fsutil.Dedup(append(parent.Readable, child.Readable...)),
+		Writable:            fsutil.Dedup(append(parent.Writable, child.Writable...)),
+		Deny:                fsutil.Dedup(append(parent.Deny, child.Deny...)),
+		EnvAllow:            fsutil.Dedup(append(parent.EnvAllow, child.EnvAllow...)),
+		EnableGuard:         fsutil.Dedup(append(parent.EnableGuard, child.EnableGuard...)),
+		Allow:               fsutil.Dedup(append(parent.Allow, child.Allow...)),
 		NetworkMode:         networkMode,
-		Ports:               sliceutil.Dedup(append(parent.Ports, child.Ports...)),
+		Ports:               fsutil.Dedup(append(parent.Ports, child.Ports...)),
 		AllowedMultiplexers: slices.Clone(parent.AllowedMultiplexers),
 	}
 }
@@ -279,10 +277,10 @@ func MergeSelectedVariants(rc *ResolvedCapability, selected []Variant) *Resolved
 		if v.Name != "" {
 			out.Sources = append(out.Sources, rc.Name+"/"+v.Name)
 		}
-		out.Readable = sliceutil.Dedup(append(out.Readable, v.Readable...))
-		out.Writable = sliceutil.Dedup(append(out.Writable, v.Writable...))
-		out.EnvAllow = sliceutil.Dedup(append(out.EnvAllow, v.EnvAllow...))
-		out.EnableGuard = sliceutil.Dedup(append(out.EnableGuard, v.EnableGuard...))
+		out.Readable = fsutil.Dedup(append(out.Readable, v.Readable...))
+		out.Writable = fsutil.Dedup(append(out.Writable, v.Writable...))
+		out.EnvAllow = fsutil.Dedup(append(out.EnvAllow, v.EnvAllow...))
+		out.EnableGuard = fsutil.Dedup(append(out.EnableGuard, v.EnableGuard...))
 	}
 	return &out
 }
@@ -295,16 +293,16 @@ func mergeAdditive(a, b *ResolvedCapability) *ResolvedCapability {
 	return &ResolvedCapability{
 		Name:                a.Name,
 		Sources:             append(a.Sources, b.Sources...),
-		Unguard:             sliceutil.Dedup(append(a.Unguard, b.Unguard...)),
-		Readable:            sliceutil.Dedup(append(a.Readable, b.Readable...)),
-		Writable:            sliceutil.Dedup(append(a.Writable, b.Writable...)),
-		Deny:                sliceutil.Dedup(append(a.Deny, b.Deny...)),
-		EnvAllow:            sliceutil.Dedup(append(a.EnvAllow, b.EnvAllow...)),
-		EnableGuard:         sliceutil.Dedup(append(a.EnableGuard, b.EnableGuard...)),
-		Allow:               sliceutil.Dedup(append(a.Allow, b.Allow...)),
+		Unguard:             fsutil.Dedup(append(a.Unguard, b.Unguard...)),
+		Readable:            fsutil.Dedup(append(a.Readable, b.Readable...)),
+		Writable:            fsutil.Dedup(append(a.Writable, b.Writable...)),
+		Deny:                fsutil.Dedup(append(a.Deny, b.Deny...)),
+		EnvAllow:            fsutil.Dedup(append(a.EnvAllow, b.EnvAllow...)),
+		EnableGuard:         fsutil.Dedup(append(a.EnableGuard, b.EnableGuard...)),
+		Allow:               fsutil.Dedup(append(a.Allow, b.Allow...)),
 		NetworkMode:         networkMode,
-		Ports:               sliceutil.Dedup(append(a.Ports, b.Ports...)),
-		AllowedMultiplexers: sliceutil.Dedup(append(a.AllowedMultiplexers, b.AllowedMultiplexers...)),
+		Ports:               fsutil.Dedup(append(a.Ports, b.Ports...)),
+		AllowedMultiplexers: fsutil.Dedup(append(a.AllowedMultiplexers, b.AllowedMultiplexers...)),
 	}
 }
 
@@ -395,7 +393,7 @@ func checkCyclesIn(paths []string, wrapErr func(p string, cause error) error) er
 // paths use; the filesystem-layer primitive deliberately stays pure
 // and takes already-resolved paths.
 func capabilityCheckCycle(path string) error {
-	return fsutil.CheckSymlinkCycle(homepath.Expand(path, ""))
+	return fsutil.CheckSymlinkCycle(fsutil.ExpandHome(path, ""))
 }
 
 // ToSandboxOverrides merges all capabilities into sandbox policy fields.
@@ -431,14 +429,14 @@ func (cs *Set) ToSandboxOverrides() SandboxOverrides {
 		o.EnvAllow = filtered
 	}
 
-	o.Unguard = sliceutil.Dedup(o.Unguard)
-	o.ReadableExtra = sliceutil.Dedup(o.ReadableExtra)
-	o.WritableExtra = sliceutil.Dedup(o.WritableExtra)
-	o.DeniedExtra = sliceutil.Dedup(o.DeniedExtra)
-	o.EnvAllow = sliceutil.Dedup(o.EnvAllow)
-	o.EnableGuard = sliceutil.Dedup(o.EnableGuard)
-	o.Allow = sliceutil.Dedup(o.Allow)
-	o.AllowedMultiplexers = sliceutil.Dedup(o.AllowedMultiplexers)
+	o.Unguard = fsutil.Dedup(o.Unguard)
+	o.ReadableExtra = fsutil.Dedup(o.ReadableExtra)
+	o.WritableExtra = fsutil.Dedup(o.WritableExtra)
+	o.DeniedExtra = fsutil.Dedup(o.DeniedExtra)
+	o.EnvAllow = fsutil.Dedup(o.EnvAllow)
+	o.EnableGuard = fsutil.Dedup(o.EnableGuard)
+	o.Allow = fsutil.Dedup(o.Allow)
+	o.AllowedMultiplexers = fsutil.Dedup(o.AllowedMultiplexers)
 
 	return o
 }

@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/ui"
 )
@@ -82,20 +82,20 @@ func (l *Launcher) applyTrustGate(cfg *config.Config) (ProjectGate, error) {
 	for i := range cfg.ProjectLayers {
 		layer := &cfg.ProjectLayers[i]
 		fc := store.CheckContents(layer.Path, layer.Contents)
-		display := homepath.Collapse(fc.Path, homeDir)
+		display := fsutil.CollapseHome(fc.Path, homeDir)
 		layer.Rejected = fc.Status != trust.Trusted
 		switch fc.Status {
 		case trust.Trusted:
 		case trust.Denied:
 			ti := ui.TrustInfo{Status: "denied", Path: display, Source: layer.Source}
 			if fc.Target != "" {
-				ti.Target = homepath.Collapse(fc.Target, homeDir)
+				ti.Target = fsutil.CollapseHome(fc.Target, homeDir)
 			}
 			gate.Files = append(gate.Files, ti)
 		default:
 			ti := buildTrustInfo(display, layer.Source, layer.Override)
 			if fc.Target != "" {
-				ti.Target = homepath.Collapse(fc.Target, homeDir)
+				ti.Target = fsutil.CollapseHome(fc.Target, homeDir)
 			}
 			if l.promptProjectTrust {
 				originNote := ""
@@ -255,7 +255,7 @@ func inheritedGrants(layers []config.ProjectLayer, merged *config.ProjectOverrid
 	if local != nil && local.Override != nil {
 		localSb = local.Override.Sandbox
 	}
-	src := homepath.Collapse(inh.Path, homeDir)
+	src := fsutil.CollapseHome(inh.Path, homeDir)
 	var out []ui.InheritedGrant
 	add := func(kind, value string) {
 		out = append(out, ui.InheritedGrant{Kind: kind, Value: value, Source: src})

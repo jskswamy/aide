@@ -18,7 +18,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/diag"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/usageview"
 	"github.com/jskswamy/aide/internal/usage"
@@ -580,7 +580,7 @@ func (m UsageModel) buildDiagnosticsLines(maxW int) []string {
 		if len(m.draft.NeverAllow) > 0 {
 			var shortNever []string
 			for _, p := range m.draft.NeverAllow {
-				shortNever = append(shortNever, homepath.Tilde(p, m.draft.HomeDir))
+				shortNever = append(shortNever, fsutil.Tilde(p, m.draft.HomeDir))
 			}
 			appendWrappedField("Never-Allow Paths: ", strings.Join(shortNever, ", "), m.theme.Text)
 		}

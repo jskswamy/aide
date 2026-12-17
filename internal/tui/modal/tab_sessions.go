@@ -11,7 +11,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/mux"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
@@ -330,7 +330,7 @@ func (m SessionsModel) buildBodyLines(maxW int) []string {
 			cwd = mt.ProjectRoot
 		}
 		if home != "" && cwd != "" {
-			cwd = homepath.Tilde(cwd, home)
+			cwd = fsutil.Tilde(cwd, home)
 		}
 		cwd = tui.SanitizeText(cwd)
 		if cwd != "" {

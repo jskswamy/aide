@@ -15,8 +15,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/trust"
@@ -189,7 +189,7 @@ func enrichTrustReview(rev *TrustFileReview, homeDir string) {
 	}
 	readPath := rev.Path
 	if homeDir != "" {
-		readPath = homepath.Expand(rev.Path, homeDir)
+		readPath = fsutil.ExpandHome(rev.Path, homeDir)
 	}
 	if len(rev.RawBytes) == 0 {
 		if raw, err := os.ReadFile(readPath); err == nil { // #nosec G304 -- user's .aide.yaml reviewed in modal
@@ -254,7 +254,7 @@ func nonEmptyTrustLines(s string) []string {
 
 func defaultListSecretKeys(store string) ([]string, error) {
 	home, _ := os.UserHomeDir()
-	cfgDir := homepath.XDG(os.Getenv("XDG_CONFIG_HOME"), home, ".config")
+	cfgDir := fsutil.XDG(os.Getenv("XDG_CONFIG_HOME"), home, ".config")
 	path := filepath.Join(cfgDir, "aide", "secrets", store+".enc.yaml")
 	names, ok := secrets.KeyNames(path)
 	if !ok {
@@ -1758,7 +1758,7 @@ func (m RuntimeModel) overviewUntrustedSummary() (names []string, firstSummary s
 	for _, rev := range m.trustReviews {
 		if rev.Status != "trusted" {
 			if !isTrustApprovalStaged(m.draft.TrustApprovals, rev.Path, m.draft.HomeDir) {
-				names = append(names, tui.SanitizeText(homepath.Tilde(rev.Path, m.draft.HomeDir)))
+				names = append(names, tui.SanitizeText(fsutil.Tilde(rev.Path, m.draft.HomeDir)))
 				if firstSummary == "" && rev.Summary != "" {
 					firstSummary = tui.SanitizeText(rev.Summary)
 				}
@@ -2217,7 +2217,7 @@ func (m RuntimeModel) buildTrustItems() []tui.ListItem {
 		}
 		items = append(items, tui.ListItem{
 			ID:          rev.Path,
-			Title:       tui.SanitizeText(homepath.Tilde(rev.Path, homeDir)),
+			Title:       tui.SanitizeText(fsutil.Tilde(rev.Path, homeDir)),
 			Description: tui.SanitizeText(rev.Summary),
 			Badge:       badge,
 			Selected:    approved || rev.Status == "trusted",

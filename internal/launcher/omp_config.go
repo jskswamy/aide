@@ -9,7 +9,6 @@ import (
 
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/pkg/seatbelt/modules"
 )
@@ -60,7 +59,7 @@ func prepareOMPSandboxDirs(policy *sandbox.Policy, goos string) error {
 	var override string
 	for _, e := range policy.Env {
 		if val, ok := strings.CutPrefix(e, "PI_CODING_AGENT_DIR="); ok && val != "" {
-			override = homepath.Expand(val, home)
+			override = fsutil.ExpandHome(val, home)
 		}
 	}
 	var dirs []string

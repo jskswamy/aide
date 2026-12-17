@@ -11,10 +11,10 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/gatewaymigrate"
 	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/prefs"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/ui"
@@ -219,8 +219,8 @@ func (l *Launcher) ResolveSelection(cfg *config.Config, cwd, homeDir string, in 
 					res.Notices = append(res.Notices, fmt.Sprintf(
 						"profile %q now uses %s; delete legacy directory %s if you no longer need it",
 						config.DefaultProfileName,
-						homepath.Tilde(d.DefaultDir(homeDir), homeDir),
-						homepath.Tilde(legacyDir, homeDir),
+						fsutil.Tilde(d.DefaultDir(homeDir), homeDir),
+						fsutil.Tilde(legacyDir, homeDir),
 					))
 				}
 			}

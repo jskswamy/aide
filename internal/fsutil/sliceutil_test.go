@@ -1,10 +1,10 @@
-package sliceutil_test
+package fsutil_test
 
 import (
 	"reflect"
 	"testing"
 
-	"github.com/jskswamy/aide/internal/sliceutil"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 func TestDedupString(t *testing.T) {
@@ -22,7 +22,7 @@ func TestDedupString(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := sliceutil.Dedup(tc.in)
+			got := fsutil.Dedup(tc.in)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("Dedup(%v) = %v, want %v", tc.in, got, tc.want)
 			}
@@ -31,12 +31,12 @@ func TestDedupString(t *testing.T) {
 }
 
 func TestDedupInt(t *testing.T) {
-	got := sliceutil.Dedup([]int{1, 2, 1, 3, 2})
+	got := fsutil.Dedup([]int{1, 2, 1, 3, 2})
 	want := []int{1, 2, 3}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Dedup ints = %v, want %v", got, want)
 	}
-	if got := sliceutil.Dedup([]int(nil)); got != nil {
+	if got := fsutil.Dedup([]int(nil)); got != nil {
 		t.Errorf("Dedup(nil ints) = %v, want nil", got)
 	}
 }

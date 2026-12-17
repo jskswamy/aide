@@ -9,7 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/statedir"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/tui"
 	"golang.org/x/term"
 )
@@ -116,7 +116,7 @@ func normalizeConfig(cfg Config) Config {
 		}
 	}
 	if cfg.StateDir == "" && cfg.HomeDir != "" {
-		cfg.StateDir = statedir.Dir(cfg.HomeDir)
+		cfg.StateDir = fsutil.StateDir(cfg.HomeDir)
 	}
 	if cfg.Input == nil {
 		cfg.Input = os.Stdin

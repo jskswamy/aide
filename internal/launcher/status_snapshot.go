@@ -20,15 +20,13 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/display"
 	"github.com/jskswamy/aide/internal/envscrub"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/internal/sliceutil"
-	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/ui"
@@ -78,11 +76,11 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 	}
 	stateDir := opts.StateDir
 	if stateDir == "" && homeDir != "" {
-		stateDir = statedir.Dir(homeDir)
+		stateDir = fsutil.StateDir(homeDir)
 	}
 	cacheDir := opts.CacheDir
 	if cacheDir == "" {
-		cacheDir = statedir.CacheRoot(homeDir)
+		cacheDir = fsutil.CacheRoot(homeDir)
 	}
 
 	cfg := opts.Config
@@ -125,8 +123,8 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 			inputs.GatewayOverride = st.Gateway
 			inputs.GatewaySet = true
 		}
-		withCaps = sliceutil.Dedup(append(slices.Clone(st.WithCaps), withCaps...))
-		withoutCaps = sliceutil.Dedup(append(slices.Clone(st.WithoutCaps), withoutCaps...))
+		withCaps = fsutil.Dedup(append(slices.Clone(st.WithCaps), withCaps...))
+		withoutCaps = fsutil.Dedup(append(slices.Clone(st.WithoutCaps), withoutCaps...))
 		unrestricted = unrestricted || st.UnrestrictedNetwork || st.NetworkMode == "unrestricted"
 		variantsOverride = st.Variants
 		sessionYolo = st.AutoApprove
@@ -163,7 +161,7 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 				strings.HasPrefix(k, "AIDE_") {
 				continue
 			}
-			envCopy[k] = homepath.Expand(v, homeDir)
+			envCopy[k] = fsutil.ExpandHome(v, homeDir)
 		}
 		rc.Context.Env = envCopy
 	}
@@ -414,7 +412,7 @@ func populateSnapshotEnvItems(
 	}
 	var resolvedCaps []capability.ResolvedCapability
 	if resolvedCapSet != nil {
-		neverAllowEnv = sliceutil.Dedup(append(neverAllowEnv, resolvedCapSet.NeverAllowEnv...))
+		neverAllowEnv = fsutil.Dedup(append(neverAllowEnv, resolvedCapSet.NeverAllowEnv...))
 		resolvedCaps = resolvedCapSet.Capabilities
 		snap.NeverAllowPaths = slices.Clone(resolvedCapSet.NeverAllow)
 	}
@@ -501,7 +499,7 @@ func buildProjectLayerStatuses(cfg *config.Config, gate ProjectGate, homeDir str
 		}
 		out = append(out, status.ProjectLayerStatus{
 			Layer:  l.Source,
-			Path:   homepath.Tilde(l.Path, homeDir),
+			Path:   fsutil.Tilde(l.Path, homeDir),
 			State:  state,
 			Target: target,
 		})
@@ -862,7 +860,7 @@ func previewPolicyEnvSlice(ctxEnv map[string]string, homeDir string) []string {
 		if _, seen := envMap[k]; !seen {
 			order = append(order, k)
 		}
-		envMap[k] = homepath.Expand(ctxEnv[k], homeDir)
+		envMap[k] = fsutil.ExpandHome(ctxEnv[k], homeDir)
 	}
 	out := make([]string, 0, len(order))
 	for _, k := range order {
@@ -914,12 +912,12 @@ func normalizeSnapshotExtraPath(raw, homeDir string) (displayPath, normKey strin
 	}
 	expanded := trimmed
 	if homeDir != "" {
-		expanded = homepath.Expand(trimmed, homeDir)
+		expanded = fsutil.ExpandHome(trimmed, homeDir)
 	}
 	cleaned := filepath.Clean(expanded)
 	displayPath = cleaned
 	if homeDir != "" {
-		displayPath = homepath.Tilde(cleaned, homeDir)
+		displayPath = fsutil.Tilde(cleaned, homeDir)
 	}
 	return displayPath, cleaned
 }

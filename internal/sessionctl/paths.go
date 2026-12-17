@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"syscall"
 
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 const (
@@ -27,7 +27,7 @@ const (
 // DefaultStateDir returns $XDG_STATE_HOME/aide (defaulting to
 // <homeDir>/.local/state/aide).
 func DefaultStateDir(homeDir string) string {
-	stateHome := homepath.XDG(os.Getenv("XDG_STATE_HOME"), homeDir, ".local/state")
+	stateHome := fsutil.XDG(os.Getenv("XDG_STATE_HOME"), homeDir, ".local/state")
 	return filepath.Join(stateHome, "aide")
 }
 

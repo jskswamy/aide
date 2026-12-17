@@ -1,4 +1,4 @@
-package statedir
+package fsutil
 
 import (
 	"os"
@@ -6,41 +6,41 @@ import (
 	"testing"
 )
 
-func TestPathDefaultsToLocalState(t *testing.T) {
+func TestStatePathDefaultsToLocalState(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "")
 	home := t.TempDir()
-	got := Path(home, "managed.json")
+	got := StatePath(home, "managed.json")
 	want := filepath.Join(home, ".local", "state", "aide", "managed.json")
 	if got != want {
-		t.Fatalf("Path = %q, want %q", got, want)
+		t.Fatalf("StatePath = %q, want %q", got, want)
 	}
 }
 
-func TestPathHonorsXDGStateHome(t *testing.T) {
+func TestStatePathHonorsXDGStateHome(t *testing.T) {
 	home := t.TempDir()
 	xdg := filepath.Join(t.TempDir(), "state")
 	t.Setenv("XDG_STATE_HOME", xdg)
-	got := Path(home, "preferences.json")
+	got := StatePath(home, "preferences.json")
 	want := filepath.Join(xdg, "aide", "preferences.json")
 	if got != want {
-		t.Fatalf("Path = %q, want %q", got, want)
+		t.Fatalf("StatePath = %q, want %q", got, want)
 	}
 }
 
-func TestPathIgnoresRelativeXDGStateHome(t *testing.T) {
+func TestStatePathIgnoresRelativeXDGStateHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", "relative/state")
-	got := Path(home, "managed.json")
+	got := StatePath(home, "managed.json")
 	want := filepath.Join(home, ".local", "state", "aide", "managed.json")
 	if got != want {
-		t.Fatalf("Path = %q, want %q (relative XDG_STATE_HOME must be ignored)", got, want)
+		t.Fatalf("StatePath = %q, want %q (relative XDG_STATE_HOME must be ignored)", got, want)
 	}
 }
 
 // A state file already at the old default stays in use when
 // XDG_STATE_HOME points elsewhere and holds no file yet, so setting
 // the variable never orphans ownership or preferences.
-func TestPathFallsBackToExistingLegacyFile(t *testing.T) {
+func TestStatePathFallsBackToExistingLegacyFile(t *testing.T) {
 	home := t.TempDir()
 	legacy := filepath.Join(home, ".local", "state", "aide", "managed.json")
 	if err := os.MkdirAll(filepath.Dir(legacy), 0o750); err != nil {
@@ -51,8 +51,8 @@ func TestPathFallsBackToExistingLegacyFile(t *testing.T) {
 	}
 	xdg := filepath.Join(t.TempDir(), "state")
 	t.Setenv("XDG_STATE_HOME", xdg)
-	if got := Path(home, "managed.json"); got != legacy {
-		t.Fatalf("Path = %q, want legacy %q", got, legacy)
+	if got := StatePath(home, "managed.json"); got != legacy {
+		t.Fatalf("StatePath = %q, want legacy %q", got, legacy)
 	}
 
 	// Once the XDG location holds the file, it wins.
@@ -63,14 +63,14 @@ func TestPathFallsBackToExistingLegacyFile(t *testing.T) {
 	if err := os.WriteFile(moved, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := Path(home, "managed.json"); got != moved {
-		t.Fatalf("Path = %q, want %q", got, moved)
+	if got := StatePath(home, "managed.json"); got != moved {
+		t.Fatalf("StatePath = %q, want %q", got, moved)
 	}
 }
 
-func TestDirHonorsXDGStateHomeWithoutLegacyFallback(t *testing.T) {
+func TestStateDirHonorsXDGStateHomeWithoutLegacyFallback(t *testing.T) {
 	home := t.TempDir()
-	// Even when a legacy ~/.local/state/aide exists, Dir honors XDG_STATE_HOME.
+	// Even when a legacy ~/.local/state/aide exists, StateDir honors XDG_STATE_HOME.
 	legacyDir := filepath.Join(home, ".local", "state", "aide")
 	if err := os.MkdirAll(legacyDir, 0o750); err != nil {
 		t.Fatal(err)
@@ -78,15 +78,15 @@ func TestDirHonorsXDGStateHomeWithoutLegacyFallback(t *testing.T) {
 	xdg := filepath.Join(t.TempDir(), "state")
 	t.Setenv("XDG_STATE_HOME", xdg)
 
-	got := Dir(home)
+	got := StateDir(home)
 	want := filepath.Join(xdg, "aide")
 	if got != want {
-		t.Fatalf("Dir = %q, want %q", got, want)
+		t.Fatalf("StateDir = %q, want %q", got, want)
 	}
 
 	t.Setenv("XDG_STATE_HOME", "")
-	if got := Dir(home); got != legacyDir {
-		t.Fatalf("Dir (unset XDG) = %q, want %q", got, legacyDir)
+	if got := StateDir(home); got != legacyDir {
+		t.Fatalf("StateDir (unset XDG) = %q, want %q", got, legacyDir)
 	}
 }
 

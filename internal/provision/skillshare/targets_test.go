@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/provision"
 )
 
@@ -55,7 +55,7 @@ func TestPlanTargets_ConfigDirsMatchLaunchDirs(t *testing.T) {
 	}
 	for _, tg := range plan.Targets {
 		dir := launchDir(t, tg.Agent, cfg.Contexts[tg.Profile], home)
-		if got := homepath.Expand(tg.ConfigDir, home); got != dir {
+		if got := fsutil.ExpandHome(tg.ConfigDir, home); got != dir {
 			t.Errorf("%s: config_dir %s expands to %s, launch uses %s", tg.Name, tg.ConfigDir, got, dir)
 		}
 		if !strings.HasPrefix(tg.ConfigDir, "~/") {

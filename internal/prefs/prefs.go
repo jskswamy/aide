@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/statedir"
 )
 
 // Version is the preferences file format this aide reads and writes.
@@ -129,9 +128,9 @@ func (f *File) Set(k Key, p Preference) {
 }
 
 // DefaultPath is the preferences file under aide's state directory,
-// beside provisioning state (see statedir.Path).
+// beside provisioning state (see fsutil.StatePath).
 func DefaultPath(homeDir string) string {
-	return statedir.Path(homeDir, "preferences.json")
+	return fsutil.StatePath(homeDir, "preferences.json")
 }
 
 // Load reads the preferences file at path. A missing file is an empty

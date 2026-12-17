@@ -4,7 +4,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 // SuggestForPath returns capability names that would grant access to the given path.
@@ -21,7 +21,7 @@ func SuggestForPath(path string, registry map[string]Capability) []string {
 
 func matchesAnyPath(path string, paths []string, home string) bool {
 	for _, p := range paths {
-		expanded := homepath.Expand(p, home)
+		expanded := fsutil.ExpandHome(p, home)
 		if strings.HasPrefix(path, expanded) {
 			return true
 		}

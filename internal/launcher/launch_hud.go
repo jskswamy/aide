@@ -14,11 +14,11 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/doctor"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/ui"
@@ -153,7 +153,7 @@ func (l *Launcher) buildLaunchSnapshot(in launchSnapshotInput) *status.Snapshot 
 	}
 
 	snap.LiveSessions = discoverLiveSessions(stateDir, nil)
-	snap.RecentDiagnose = scanRecentDiagnose(statedir.CacheRoot(in.HomeDir), time.Now())
+	snap.RecentDiagnose = scanRecentDiagnose(fsutil.CacheRoot(in.HomeDir), time.Now())
 	snap.PostureAlerts = buildPostureAlerts(snap)
 	return snap
 }
@@ -331,7 +331,7 @@ func (l *Launcher) buildPreLaunchDashboardConfig(cwd, projectRoot, homeDir, prof
 			},
 			RunDoctorFix: doctor.RunFixCommand,
 			LoadRecentDiagnose: func(_, _ string) *status.DiagnoseSummary {
-				return ScanRecentDiagnose(statedir.CacheRoot(homeDir), time.Now())
+				return ScanRecentDiagnose(fsutil.CacheRoot(homeDir), time.Now())
 			},
 		},
 	}

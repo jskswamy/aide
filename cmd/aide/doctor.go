@@ -14,9 +14,9 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
-	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/doctorview"
@@ -96,7 +96,7 @@ To explain a run that already failed, use aide --diagnose.`,
 
 			if err := output.Emit(cmd.OutOrStdout(), format, r, func(w io.Writer) error {
 				home, _ := os.UserHomeDir()
-				recent := launcher.ScanRecentDiagnose(statedir.CacheRoot(home), time.Now())
+				recent := launcher.ScanRecentDiagnose(fsutil.CacheRoot(home), time.Now())
 				return doctorview.RenderStatic(w, r, recent, staticThemeForWriter(w), terminalWidth(w))
 			}); err != nil {
 				return err
@@ -124,7 +124,7 @@ func defaultRunDoctorTUI(cmd *cobra.Command, sf *selectionFlags, initial doctor.
 	}
 	rep := initial
 	home, _ := os.UserHomeDir()
-	cacheDir := statedir.CacheRoot(home)
+	cacheDir := fsutil.CacheRoot(home)
 	activeProfile := ""
 	if sf != nil {
 		activeProfile = sf.profile
@@ -229,7 +229,7 @@ func runDoctor(cmd *cobra.Command, sf *selectionFlags) doctor.Report {
 		CWD:       env.CWD(),
 		HomeDir:   home,
 		ConfigDir: config.Dir(),
-		StateDir:  statedir.Dir(home),
+		StateDir:  fsutil.StateDir(home),
 		Profile:   profile,
 		Inputs:    inputs,
 		ConfigErr: loadErr,

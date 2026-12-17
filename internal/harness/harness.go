@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/modules"
 )
@@ -575,7 +575,7 @@ var descriptors = []Descriptor{
 		YoloSupported:    true,
 		YoloFlag:         "--auto",
 		Icon:             "🔷",
-		Reach: ReachMulti,
+		Reach:            ReachMulti,
 		ManagementArgs: append(slices.Clone(commonManagementArgs),
 			"models", "stats", "session", "db", "export", "debug", "pr",
 		),
@@ -673,7 +673,7 @@ func Lookup(name string) (Descriptor, bool) {
 // ~/.<harness>-<name>.
 func ProfileConfigDir(harness, name, override, home string) string {
 	if override != "" {
-		return homepath.Expand(override, home)
+		return fsutil.ExpandHome(override, home)
 	}
 	return filepath.Join(home, fmt.Sprintf(".%s-%s", harness, name))
 }

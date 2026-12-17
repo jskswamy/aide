@@ -19,16 +19,16 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"filippo.io/age/plugin"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
-	"filippo.io/age/plugin"
 
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/gateway"
 	"github.com/jskswamy/aide/internal/gatewaypreset"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/prefs"
@@ -378,7 +378,7 @@ Examples:
 				}
 				restoreSecret = restore
 				fmt.Fprintf(out, "✓ Encrypted token into %s (key: %s)\n",
-					homepath.Tilde(config.ResolveSecretPath(gw.Store), home), gw.Key)
+					fsutil.Tilde(config.ResolveSecretPath(gw.Store), home), gw.Key)
 			}
 
 			cfg.Contexts[profileName] = ctx
@@ -390,7 +390,7 @@ Examples:
 					return secrets.NewManager(secretsDir, "").DeleteKeyWithUI(old.Store, secretsDir, old.Key, ui)
 				})
 			}
-			fmt.Fprintf(out, "✓ Saved gateway %q under profile %q in %s\n", name, profileName, homepath.Tilde(config.FilePath(), home))
+			fmt.Fprintf(out, "✓ Saved gateway %q under profile %q in %s\n", name, profileName, fsutil.Tilde(config.FilePath(), home))
 
 			res, err := gateway.Sync(context.Background(), gateway.SyncOptions{
 				ProfileName: profileName, Profile: ctx, GatewayName: name, Gateway: gw,
@@ -1052,14 +1052,14 @@ func gatewayRemoveCmd(profile *string) *cobra.Command {
 			if err := saveConfigWithMigrationPrompt(cmd, cfg); err != nil {
 				return fmt.Errorf("writing config: %w", err)
 			}
-			fmt.Fprintf(out, "✓ Removed gateway %q from profile %q in %s\n", name, profileName, homepath.Tilde(config.FilePath(), home))
+			fmt.Fprintf(out, "✓ Removed gateway %q from profile %q in %s\n", name, profileName, fsutil.Tilde(config.FilePath(), home))
 			if len(clearedChoices) > 0 {
 				fmt.Fprintf(out, "! Cleared the gateway choice for %s on profile %q; choose another with: aide gateway use <name|none> --agent <a> --profile %s\n",
 					strings.Join(clearedChoices, ", "), profileName, profileName)
 			}
 
 			if gw.RequiresToken() {
-				storePath := homepath.Tilde(config.ResolveSecretPath(gw.Store), home)
+				storePath := fsutil.Tilde(config.ResolveSecretPath(gw.Store), home)
 				switch user := secretUser(cfg, gw.Store, gw.Key); {
 				case keepSecret:
 					fmt.Fprintf(out, "- Kept secret key %q in %s (--keep-secret)\n", gw.Key, storePath)
@@ -1080,7 +1080,7 @@ func gatewayRemoveCmd(profile *string) *cobra.Command {
 				return err
 			}
 			cachePath, _ := gateway.CachePath(home, profileName, name)
-			fmt.Fprintf(out, "✓ Removed cache %s\n", homepath.Tilde(cachePath, home))
+			fmt.Fprintf(out, "✓ Removed cache %s\n", fsutil.Tilde(cachePath, home))
 
 			for _, h := range gw.EffectiveHarnesses() {
 				dir, _ := gateway.HarnessConfigDir(ctx, h, home)
@@ -1089,9 +1089,9 @@ func gatewayRemoveCmd(profile *string) *cobra.Command {
 				case err != nil:
 					fmt.Fprintf(out, "  ✗ %-9s %v\n", h, err)
 				case !removed:
-					fmt.Fprintf(out, "  - %-9s skipped %s (no entry for %q)\n", h, homepath.Tilde(dir, home), name)
+					fmt.Fprintf(out, "  - %-9s skipped %s (no entry for %q)\n", h, fsutil.Tilde(dir, home), name)
 				default:
-					fmt.Fprintf(out, "  ✓ %-9s removed provider %q in %s\n", h, name, homepath.Tilde(dir, home))
+					fmt.Fprintf(out, "  ✓ %-9s removed provider %q in %s\n", h, name, fsutil.Tilde(dir, home))
 				}
 			}
 			reconcileProfileHarnesses(updated, profileName, "", home)
@@ -1478,10 +1478,10 @@ func applyGatewayEdit(syncCtx context.Context, cmd *cobra.Command, out, errOut i
 		restoreSecret = restore
 		if keyOrStoreChanged && !tokenChanged {
 			fmt.Fprintf(out, "✓ Migrated secret key %q → %q in %s\n",
-				oldGW.Key, newGW.Key, homepath.Tilde(config.ResolveSecretPath(newGW.Store), home))
+				oldGW.Key, newGW.Key, fsutil.Tilde(config.ResolveSecretPath(newGW.Store), home))
 		} else {
 			fmt.Fprintf(out, "✓ Encrypted token into %s (key: %s)\n",
-				homepath.Tilde(config.ResolveSecretPath(newGW.Store), home), newGW.Key)
+				fsutil.Tilde(config.ResolveSecretPath(newGW.Store), home), newGW.Key)
 		}
 	}
 
@@ -1491,10 +1491,10 @@ func applyGatewayEdit(syncCtx context.Context, cmd *cobra.Command, out, errOut i
 	}
 	if newName != oldName {
 		fmt.Fprintf(out, "✓ Renamed gateway %q → %q under profile %q in %s\n",
-			oldName, newName, profileName, homepath.Tilde(config.FilePath(), home))
+			oldName, newName, profileName, fsutil.Tilde(config.FilePath(), home))
 	} else {
 		fmt.Fprintf(out, "✓ Updated gateway %q under profile %q in %s\n",
-			newName, profileName, homepath.Tilde(config.FilePath(), home))
+			newName, profileName, fsutil.Tilde(config.FilePath(), home))
 	}
 
 	if keyOrStoreChanged && secretUser(cfg, oldGW.Store, oldGW.Key) == "" {
@@ -1529,7 +1529,7 @@ func applyGatewayEdit(syncCtx context.Context, cmd *cobra.Command, out, errOut i
 			return err
 		}
 		cachePath, _ := gateway.CachePath(home, profileName, newName)
-		fmt.Fprintf(out, "✓ Cached %d LLM models -> %s\n", len(verifiedCat.Models), homepath.Tilde(cachePath, home))
+		fmt.Fprintf(out, "✓ Cached %d LLM models -> %s\n", len(verifiedCat.Models), fsutil.Tilde(cachePath, home))
 		materializeGatewayFromCache(out, updatedCtx, newName, newGW, verifiedCat, home)
 	} else if gateway.MatchesBaseURL(oldCat, newGW.BaseURL) {
 		oldCachePath, _ := gateway.CachePath(home, profileName, oldName)
@@ -1541,7 +1541,7 @@ func applyGatewayEdit(syncCtx context.Context, cmd *cobra.Command, out, errOut i
 		if newName != oldName {
 			newCachePath, _ := gateway.CachePath(home, profileName, newName)
 			fmt.Fprintf(out, "✓ Moved cache %s → %s\n",
-				homepath.Tilde(oldCachePath, home), homepath.Tilde(newCachePath, home))
+				fsutil.Tilde(oldCachePath, home), fsutil.Tilde(newCachePath, home))
 		}
 		materializeGatewayFromCache(out, updatedCtx, newName, newGW, oldCat, home)
 	}
@@ -1960,7 +1960,7 @@ func printHarnessStatuses(w io.Writer, statuses []gateway.HarnessFileStatus, hom
 				detail += ", " + st.Detail
 			}
 		}
-		fmt.Fprintf(tw, "  %s %s\t%s\t(%s)\n", mark, st.Harness, homepath.Tilde(st.FilePath, home), detail)
+		fmt.Fprintf(tw, "  %s %s\t%s\t(%s)\n", mark, st.Harness, fsutil.Tilde(st.FilePath, home), detail)
 	}
 	_ = tw.Flush()
 }
@@ -2034,7 +2034,7 @@ func printGatewayList(w io.Writer, entries []GatewayListEntry, cfg *config.Confi
 		if e.Kind != "switch" {
 			fmt.Fprintf(w, "    Refresh TTL:  %s\n", e.RefreshTTL)
 			fmt.Fprintf(w, "    Cache:        %s\n", cacheSummary(e))
-			fmt.Fprintf(w, "                  %s\n", homepath.Tilde(e.CachePath, home))
+			fmt.Fprintf(w, "                  %s\n", fsutil.Tilde(e.CachePath, home))
 		}
 		fmt.Fprintln(w, "    Agents:")
 		gw := cfg.Contexts[e.Profile].Gateways[e.Gateway]
@@ -2051,7 +2051,7 @@ func printGatewayList(w io.Writer, entries []GatewayListEntry, cfg *config.Confi
 			}
 			targetFile := st.FilePath
 			if targetFile != "-" {
-				targetFile = homepath.Tilde(targetFile, home)
+				targetFile = fsutil.Tilde(targetFile, home)
 			}
 			fmt.Fprintf(tw, "      %s\t%s\t%s\t%s\n", st.Harness, envVar, targetFile, status)
 		}

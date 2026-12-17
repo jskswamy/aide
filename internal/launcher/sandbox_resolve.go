@@ -9,9 +9,8 @@ import (
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/sandbox"
-	"github.com/jskswamy/aide/internal/sliceutil"
 )
 
 // SandboxInputs are what the capability and sandbox step reads besides
@@ -75,7 +74,7 @@ func ResolveSandbox(cfg *config.Config, rc *aidectx.ResolvedContext, in SandboxI
 	if res.Config != nil {
 		res.ConfigWritable = append([]string{}, res.Config.WritableExtra...)
 		res.ConfigReadable = append([]string{}, res.Config.ReadableExtra...)
-		res.ConfigDenied = sliceutil.Dedup(append(slices.Clone(res.Config.Denied), res.Config.DeniedExtra...))
+		res.ConfigDenied = fsutil.Dedup(append(slices.Clone(res.Config.Denied), res.Config.DeniedExtra...))
 	}
 
 	opts := in.Variants
@@ -100,7 +99,7 @@ func ResolveSandbox(cfg *config.Config, rc *aidectx.ResolvedContext, in SandboxI
 	}
 	sandbox.ApplyOverrides(&res.Config, res.Overrides)
 	if len(cfg.NeverAllow) > 0 && !res.Disabled && len(capNames) == 0 {
-		res.Overrides.DeniedExtra = sliceutil.Dedup(append(res.Overrides.DeniedExtra, cfg.NeverAllow...))
+		res.Overrides.DeniedExtra = fsutil.Dedup(append(res.Overrides.DeniedExtra, cfg.NeverAllow...))
 		sandbox.ApplyOverrides(&res.Config, config.SandboxOverrides{DeniedExtra: cfg.NeverAllow})
 	}
 
@@ -125,7 +124,7 @@ func ResolveSandbox(cfg *config.Config, rc *aidectx.ResolvedContext, in SandboxI
 func PreviewGetenv(env map[string]string, home string) func(string) string {
 	return func(k string) string {
 		if v, ok := env[k]; ok && !strings.Contains(v, "{{") {
-			return homepath.Expand(v, home)
+			return fsutil.ExpandHome(v, home)
 		}
 		return os.Getenv(k)
 	}

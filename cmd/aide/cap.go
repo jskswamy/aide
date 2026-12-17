@@ -19,11 +19,9 @@ import (
 	"github.com/jskswamy/aide/internal/display"
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
-	"github.com/jskswamy/aide/internal/sliceutil"
 	"github.com/jskswamy/aide/internal/trust"
 )
 
@@ -278,7 +276,7 @@ func resolvePathEntries(items []string, home string) []capPathEntry {
 	entries := make([]capPathEntry, 0, len(items))
 	for _, p := range items {
 		entry := capPathEntry{Declared: p}
-		expanded := homepath.Expand(p, home)
+		expanded := fsutil.ExpandHome(p, home)
 		resolved, changed, underHome := fsutil.ResolveWidening(expanded, home)
 		if changed {
 			entry.Resolved = resolved
@@ -583,7 +581,7 @@ func capCreateCmd() *cobra.Command {
 				Readable:    readable,
 				Writable:    writable,
 				Deny:        deny,
-				EnvAllow:    sliceutil.Dedup(envAllow),
+				EnvAllow:    fsutil.Dedup(envAllow),
 			}
 
 			cfg.Capabilities[name] = capDef
@@ -657,7 +655,7 @@ func capEditCmd() *cobra.Command {
 			capDef.Readable = append(capDef.Readable, addReadable...)
 			capDef.Writable = append(capDef.Writable, addWritable...)
 			capDef.Deny = append(capDef.Deny, addDeny...)
-			capDef.EnvAllow = sliceutil.Dedup(append(capDef.EnvAllow, addEnvAllow...))
+			capDef.EnvAllow = fsutil.Dedup(append(capDef.EnvAllow, addEnvAllow...))
 
 			// Apply removals
 			for _, r := range removeDeny {
@@ -802,7 +800,7 @@ func capEnableCmd() *cobra.Command {
 			var cs *session.ChangeSet
 			if prep != nil && (!rb.snap.existed || !rb.wasTrusted) {
 				cs = mergeRestartChangeSet(prep, func(c *session.ChangeSet) {
-					c.WithCaps = sliceutil.Dedup(append(c.WithCaps, capNames...))
+					c.WithCaps = fsutil.Dedup(append(c.WithCaps, capNames...))
 				})
 			}
 			if err := executePreparedRestartWithChangeSet(cmd, prep, cs); err != nil {
@@ -935,7 +933,7 @@ func capDisableCmd() *cobra.Command {
 				}
 				if len(sessionWithout) > 0 {
 					cs = mergeRestartChangeSet(prep, func(c *session.ChangeSet) {
-						c.WithoutCaps = sliceutil.Dedup(append(c.WithoutCaps, sessionWithout...))
+						c.WithoutCaps = fsutil.Dedup(append(c.WithoutCaps, sessionWithout...))
 					})
 				}
 			}

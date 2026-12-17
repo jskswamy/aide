@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 // SyncOptions is one gateway sync: which gateway, on which profile,
@@ -75,7 +75,7 @@ func Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		return nil, err
 	}
 	cachePath, _ := CachePath(opts.HomeDir, opts.ProfileName, opts.GatewayName)
-	fmt.Fprintf(progress, "✓ Cached %d LLM models in %s\n", len(models), homepath.Tilde(cachePath, opts.HomeDir))
+	fmt.Fprintf(progress, "✓ Cached %d LLM models in %s\n", len(models), fsutil.Tilde(cachePath, opts.HomeDir))
 
 	res := &SyncResult{Catalogue: cat}
 	for _, h := range opts.Gateway.EffectiveHarnesses() {

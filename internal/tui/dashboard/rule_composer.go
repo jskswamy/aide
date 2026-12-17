@@ -12,7 +12,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/envscrub"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
@@ -37,7 +37,7 @@ func pathExistenceBadge(rawPath, homeDir, cwd string) (label string, missing boo
 		home, _ = os.UserHomeDir()
 	}
 
-	expanded := homepath.Expand(normalizeDollarHomePrefix(trimmed), home)
+	expanded := fsutil.ExpandHome(normalizeDollarHomePrefix(trimmed), home)
 	if expanded != "" && !filepath.IsAbs(expanded) && cwd != "" {
 		expanded = filepath.Join(cwd, expanded)
 	}
@@ -78,7 +78,7 @@ func pathExistenceBadge(rawPath, homeDir, cwd string) (label string, missing boo
 
 // normalizeDollarHomePrefix converts a leading $HOME or ${HOME} variable prefix
 // into canonical tilde syntax (~ or ~/...) so submitted folder rules match
-// downstream homepath.Expand, never_allow, and aide-control checks.
+// downstream fsutil.ExpandHome, never_allow, and aide-control checks.
 func normalizeDollarHomePrefix(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	switch {
@@ -572,7 +572,7 @@ func validateComposerFolderRule(src PathSegmentSource, raw string, pol RulePolar
 		if base, ok := seatbelt.SplitSubtreePath(checkTarget); ok {
 			checkTarget = base
 		}
-		exp := homepath.Expand(checkTarget, homeDir)
+		exp := fsutil.ExpandHome(checkTarget, homeDir)
 		if exp != "" && !filepath.IsAbs(exp) {
 			exp = filepath.Join(cwd, exp)
 		}

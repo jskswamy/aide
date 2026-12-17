@@ -15,7 +15,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/statedir"
 	"github.com/jskswamy/aide/internal/yamlnode"
 	"github.com/jskswamy/aide/schemas"
 )
@@ -435,7 +434,7 @@ func MaybeNudgeMigration(cfg *Config, errOut io.Writer, isTTY bool, homeDir stri
 	if cfg == nil || !cfg.LegacyMonolithic || !isTTY || homeDir == "" {
 		return
 	}
-	stateFile := statedir.Path(homeDir, "migrate-nudge.json")
+	stateFile := fsutil.StatePath(homeDir, "migrate-nudge.json")
 	if data, err := os.ReadFile(stateFile); err == nil {
 		var st migrateNudgeState
 		if json.Unmarshal(data, &st) == nil && !st.LastNudgedAt.IsZero() && now.Sub(st.LastNudgedAt) < migrateNudgeCooldown {

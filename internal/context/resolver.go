@@ -10,8 +10,7 @@ import (
 
 	"github.com/gobwas/glob"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/homepath"
-	"github.com/jskswamy/aide/internal/sliceutil"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 // ResolvedContext holds the result of context resolution.
@@ -256,14 +255,14 @@ func applyProjectOverride(rc *ResolvedContext, po *config.ProjectOverride, sandb
 			inline := rc.Context.Sandbox.Inline
 
 			// Additive fields (append + dedup)
-			inline.DeniedExtra = sliceutil.Dedup(append(inline.DeniedExtra, po.Sandbox.DeniedExtra...))
-			inline.ReadableExtra = sliceutil.Dedup(append(inline.ReadableExtra, po.Sandbox.ReadableExtra...))
-			inline.WritableExtra = sliceutil.Dedup(append(inline.WritableExtra, po.Sandbox.WritableExtra...))
-			inline.GuardsExtra = sliceutil.Dedup(append(inline.GuardsExtra, po.Sandbox.GuardsExtra...))
-			inline.Unguard = sliceutil.Dedup(append(inline.Unguard, po.Sandbox.Unguard...))
-			inline.EnvDeny = sliceutil.Dedup(append(inline.EnvDeny, po.Sandbox.EnvDeny...))
+			inline.DeniedExtra = fsutil.Dedup(append(inline.DeniedExtra, po.Sandbox.DeniedExtra...))
+			inline.ReadableExtra = fsutil.Dedup(append(inline.ReadableExtra, po.Sandbox.ReadableExtra...))
+			inline.WritableExtra = fsutil.Dedup(append(inline.WritableExtra, po.Sandbox.WritableExtra...))
+			inline.GuardsExtra = fsutil.Dedup(append(inline.GuardsExtra, po.Sandbox.GuardsExtra...))
+			inline.Unguard = fsutil.Dedup(append(inline.Unguard, po.Sandbox.Unguard...))
+			inline.EnvDeny = fsutil.Dedup(append(inline.EnvDeny, po.Sandbox.EnvDeny...))
 			if sanitizedAllow := config.SanitizeProjectEnvAllow(po.Sandbox.EnvAllow); len(sanitizedAllow) > 0 {
-				inline.EnvAllow = sliceutil.Dedup(append(inline.EnvAllow, sanitizedAllow...))
+				inline.EnvAllow = fsutil.Dedup(append(inline.EnvAllow, sanitizedAllow...))
 			}
 
 			// Replace-if-set fields
@@ -303,7 +302,7 @@ func applyProjectOverride(rc *ResolvedContext, po *config.ProjectOverride, sandb
 	}
 	// Capabilities: additive merge, then subtract disabled
 	if len(po.Capabilities) > 0 || len(po.DisabledCapabilities) > 0 {
-		merged := sliceutil.Dedup(append(rc.Context.Capabilities, po.Capabilities...))
+		merged := fsutil.Dedup(append(rc.Context.Capabilities, po.Capabilities...))
 		rc.Context.Capabilities = subtractStrings(merged, po.DisabledCapabilities)
 	}
 	// Env: merge additively, override wins on conflict
@@ -367,7 +366,7 @@ func scoreRule(rule *config.MatchRule, cwd string, remotes RemoteLookup) int {
 //     the user is at the root of the pattern's scope (e.g., cwd is
 //     /work and pattern is /work/*)
 func scorePathRule(pattern string, cwd string) int {
-	expanded := homepath.Expand(pattern, "")
+	expanded := fsutil.ExpandHome(pattern, "")
 
 	// Try exact match first (works even if pattern has no glob chars)
 	absPattern, _ := filepath.Abs(expanded)
@@ -482,7 +481,7 @@ func ValidatePathPattern(pattern string) error {
 		return fmt.Errorf("path rule cannot be empty")
 	}
 	if strings.ContainsAny(p, "*?[{") {
-		expanded := homepath.Expand(p, "")
+		expanded := fsutil.ExpandHome(p, "")
 		if _, err := glob.Compile(expanded, filepath.Separator); err != nil {
 			return fmt.Errorf("invalid path glob %q: %w", p, err)
 		}

@@ -1,8 +1,4 @@
-// Package sliceutil holds generic slice helpers that were previously
-// re-implemented per package. Stdlib-equivalent operations (Contains,
-// Clone) are intentionally absent — callers should use slices.Contains
-// and slices.Clone directly.
-package sliceutil
+package fsutil
 
 // Dedup returns a new slice with duplicates removed in first-seen order.
 // An empty or nil input returns nil so callers can compare against nil

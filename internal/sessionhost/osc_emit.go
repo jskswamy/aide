@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/osc"
 	"github.com/jskswamy/aide/internal/session"
 )
@@ -303,7 +303,7 @@ func (h *Host) EmitStageClear() {
 // (and an OSC 777 desktop/in-app notification when running inside a multiplexer)
 // for a sandbox denial observed in child PTY output.
 func (h *Host) EmitEPERMBlocked(deniedPath string, writeDenied bool) {
-	tildePath := homepath.Tilde(deniedPath, h.cfg.HomeDir)
+	tildePath := fsutil.Tilde(deniedPath, h.cfg.HomeDir)
 	mode := "read"
 	if writeDenied {
 		mode = "write"

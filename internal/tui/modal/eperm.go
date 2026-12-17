@@ -11,7 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/epermparse"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
@@ -231,7 +231,7 @@ func buildEPERMSuggestion(
 }
 
 func normalizeEPERMPath(raw, homeDir string) string {
-	return epermparse.CleanValidPath(homepath.Expand(raw, homeDir))
+	return epermparse.CleanValidPath(fsutil.ExpandHome(raw, homeDir))
 }
 
 func inferGrantPath(cleanPath string) string {
@@ -294,7 +294,7 @@ func longestMatchingPrefixLen(cleanPath string, paths []string, homeDir string) 
 	best := 0
 	sep := string(filepath.Separator)
 	for _, p := range paths {
-		rawExp := homepath.Expand(p, homeDir)
+		rawExp := fsutil.ExpandHome(p, homeDir)
 		if rawExp == "" {
 			continue
 		}
@@ -379,7 +379,7 @@ func (r EPERMScanResult) StagedActionWithRegistry(draft *DraftState, registry ma
 		if path == "" {
 			return ""
 		}
-		return homepath.Tilde(path, homeDir)
+		return fsutil.Tilde(path, homeDir)
 	}
 	grantPath := p.GrantPath
 	if grantPath == "" {
@@ -530,7 +530,7 @@ func (r EPERMScanResult) RenderCompactWarning(theme tui.Theme, width int, homeDi
 	if r.Primary.Write {
 		mode = "write"
 	}
-	p := tui.SanitizeText(homepath.Tilde(r.Primary.Path, homeDir))
+	p := tui.SanitizeText(fsutil.Tilde(r.Primary.Path, homeDir))
 	wrapped := wrapStringClean(fmt.Sprintf("! EPERM (%s): %s", mode, p), max(width, 20))
 	for i, wl := range wrapped {
 		wrapped[i] = theme.StatusWarn.Render(wl)
@@ -554,7 +554,7 @@ func (r EPERMScanResult) RenderBannerWithZones(theme tui.Theme, width int, alrea
 		if p == "" {
 			return ""
 		}
-		return tui.SanitizeText(homepath.Tilde(p, homeDir))
+		return tui.SanitizeText(fsutil.Tilde(p, homeDir))
 	}
 	if r.Primary == nil {
 		blocked := r.Suggestions[0]

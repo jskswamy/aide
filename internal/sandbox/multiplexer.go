@@ -9,7 +9,7 @@ import (
 	"syscall"
 
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/pathguard"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
@@ -117,7 +117,7 @@ func resolveMultiplexerGrants(mux string, cfg *config.Config, home string, geten
 	switch mux {
 	case "rex":
 		addDir(filepath.Join(home, "Library", "Application Support", "rex"))
-		addDir(filepath.Join(homepath.XDG(getenv("XDG_STATE_HOME"), home, ".local/state"), "rex"))
+		addDir(filepath.Join(fsutil.XDG(getenv("XDG_STATE_HOME"), home, ".local/state"), "rex"))
 		addDir(filepath.Join(home, ".local", "state", "rex"))
 		addRuntimeGlobs("rex")
 		if rexSrv := getenv("REX_SERVER"); rexSrv != "" {
@@ -134,7 +134,7 @@ func resolveMultiplexerGrants(mux string, cfg *config.Config, home string, geten
 		}
 
 	case "herdr":
-		addDir(filepath.Join(homepath.XDG(getenv("XDG_STATE_HOME"), home, ".local/state"), "herdr"))
+		addDir(filepath.Join(fsutil.XDG(getenv("XDG_STATE_HOME"), home, ".local/state"), "herdr"))
 		addDir(filepath.Join(home, ".local", "state", "herdr"))
 		addRuntimeGlobs("herdr")
 		if herdrSock := getenv("HERDR_SOCKET_PATH"); herdrSock != "" {
@@ -165,7 +165,7 @@ func resolveMultiplexerGrants(mux string, cfg *config.Config, home string, geten
 		}
 
 	case "wezterm":
-		addDir(filepath.Join(homepath.XDG(getenv("XDG_DATA_HOME"), home, ".local/share"), "wezterm"))
+		addDir(filepath.Join(fsutil.XDG(getenv("XDG_DATA_HOME"), home, ".local/share"), "wezterm"))
 		addDir(filepath.Join(home, ".local", "share", "wezterm"))
 		addRuntimeGlobs("wezterm")
 		if wezSock := getenv("WEZTERM_UNIX_SOCKET"); wezSock != "" {

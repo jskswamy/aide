@@ -17,7 +17,7 @@ import "github.com/jskswamy/aide/pkg/seatbelt"
 // the audit display will silently diverge from the actual sandbox.
 //
 // The function is pure: it does NOT tilde-expand path. Callers
-// passing user-supplied "~/..." strings must run homepath.Expand
+// passing user-supplied "~/..." strings must run fsutil.ExpandHome
 // first. This keeps fsutil free of path-semantics dependencies,
 // matching the convention established by CheckSymlinkCycle and
 // ResolveOrSelf.

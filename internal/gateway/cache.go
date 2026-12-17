@@ -11,7 +11,6 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/statedir"
 )
 
 // CachePath is the catalogue file for gatewayName on profile:
@@ -24,7 +23,7 @@ func CachePath(homeDir, profile, gatewayName string) (string, error) {
 	if !config.IsGatewayName(gatewayName) {
 		return "", fmt.Errorf("gateway cache: gateway name %q is not a safe path segment", gatewayName)
 	}
-	return statedir.Path(homeDir, filepath.Join("gateways", profile, gatewayName+".json")), nil
+	return fsutil.StatePath(homeDir, filepath.Join("gateways", profile, gatewayName+".json")), nil
 }
 
 // ReadCache returns the cached catalogue, or nil and no error when

@@ -7,7 +7,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/pathguard"
 )
 
@@ -88,7 +88,7 @@ func resolveTerminalBrowserGrants(cfg *config.Config, home string, getenv func(s
 	}
 
 	// 3. Config directory (read-only).
-	configDir := filepath.Join(homepath.XDG(getenv("XDG_CONFIG_HOME"), home, ".config"), "terminal-browser")
+	configDir := filepath.Join(fsutil.XDG(getenv("XDG_CONFIG_HOME"), home, ".config"), "terminal-browser")
 	if override := getenv("TERMINAL_BROWSER_CONFIG_DIR"); override != "" && filepath.IsAbs(override) {
 		configDir = override
 	}

@@ -11,7 +11,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/jskswamy/aide/internal/fsutil"
-	"github.com/jskswamy/aide/internal/homepath"
 	"github.com/jskswamy/aide/internal/yamlnode"
 )
 
@@ -263,4 +262,4 @@ func encode(doc *yaml.Node) ([]byte, error) {
 	return out, nil
 }
 
-func expand(p, home string) string { return homepath.Expand(p, home) }
+func expand(p, home string) string { return fsutil.ExpandHome(p, home) }

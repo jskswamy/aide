@@ -12,7 +12,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/doctor"
-	"github.com/jskswamy/aide/internal/homepath"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/tui"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -370,7 +370,7 @@ func (m overviewModel) buildRows(activeProfile string) ([]overviewRow, []profile
 			}
 			ruleParts = append(ruleParts, ruleLabel)
 		} else {
-			ruleParts = append(ruleParts, homepath.Tilde(r.Path, m.state.homeDir))
+			ruleParts = append(ruleParts, fsutil.Tilde(r.Path, m.state.homeDir))
 		}
 	}
 	rulesVal := nonEmpty(strings.Join(ruleParts, ", "), "none")
@@ -498,7 +498,7 @@ func (m *overviewModel) runTestLaunch(activeProfile string, issues []profileHeal
 		issueSuffix = fmt.Sprintf(" — ! %d item(s) need attention (press f to fix)", len(issues))
 	}
 	rc, err := aidectx.Resolve(cfg, m.state.cwd, aidectx.GitRemotes(m.state.cwd))
-	dirLabel := homepath.Tilde(m.state.cwd, m.state.homeDir)
+	dirLabel := fsutil.Tilde(m.state.cwd, m.state.homeDir)
 	if err != nil {
 		m.launchText = fmt.Sprintf("Launch cmd: aide --profile %s (current folder %s: %v)%s", activeProfile, dirLabel, err, issueSuffix)
 		return

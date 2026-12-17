@@ -92,7 +92,7 @@ Flag any violation of these decisions from `DESIGN.md` as a `Must fix` finding u
   - `DD-31`: No mid-session permission escalation; sandbox policy is immutable after launch.
   - `DD-33`: Linux sandbox enforces Landlock + seccomp + bubblewrap fallback with parity against Darwin policy semantics.
 - **Secrets & Environment (`DD-4, DD-6, DD-10, DD-11, DD-13, DD-17`):**
-  - `DD-4`: Decrypt in-process via `sops/v3/decrypt` Go library; never shell out to `sops` CLI at runtime.
+  - `DD-4`: Decrypt in-process via `internal/secrets/clientui.go` (`getsops/sops/v3` `stores/yaml` + `keyservice.Server` with `plugin.ClientUI`, without `sops/v3/decrypt` or process-wide `os.Setenv`); never shell out to `sops` CLI at runtime.
   - `DD-6`: Single XDG config directory (`$XDG_CONFIG_HOME/aide/`).
   - `DD-10`: Ephemeral runtime files live in `$XDG_RUNTIME_DIR/aide-<pid>/` (`0700`) and are wiped on exit and signals.
   - `DD-11`: Secrets are optional; literal env values without `{{ }}` pass through.

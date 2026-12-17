@@ -27,10 +27,13 @@ func RotateKeysWithUI(storePath string, addKeys, removeKeys []string, ui *plugin
 		return err
 	}
 
+	trimmedAdd := make([]string, 0, len(addKeys))
 	for _, k := range addKeys {
-		if err := ValidateRecipient(k); err != nil {
+		trimmed := strings.TrimSpace(k)
+		if err := ValidateRecipient(trimmed); err != nil {
 			return err
 		}
+		trimmedAdd = append(trimmedAdd, trimmed)
 	}
 	removeSet := make(map[string]bool, len(removeKeys))
 	for _, k := range removeKeys {
@@ -53,25 +56,36 @@ func RotateKeysWithUI(storePath string, addKeys, removeKeys []string, ui *plugin
 		}
 	}
 
-	target := make([]string, 0, len(existing)+len(addKeys))
-	targetSet := make(map[string]bool, len(existing)+len(addKeys))
+	target := make([]string, 0, len(existing)+len(trimmedAdd))
+	targetSet := make(map[string]bool, len(existing)+len(trimmedAdd))
 	for _, r := range existing {
-		if removeSet[r] || targetSet[r] {
+		trimmed := strings.TrimSpace(r)
+		if removeSet[trimmed] || targetSet[trimmed] {
 			continue
 		}
-		targetSet[r] = true
-		target = append(target, r)
-	}
-	for _, k := range addKeys {
-		trimmed := strings.TrimSpace(k)
-		if targetSet[trimmed] {
-			continue
+		if err := ValidateRecipient(trimmed); err != nil {
+			return err
 		}
 		targetSet[trimmed] = true
 		target = append(target, trimmed)
 	}
+	for _, k := range trimmedAdd {
+		if targetSet[k] {
+			continue
+		}
+		targetSet[k] = true
+		target = append(target, k)
+	}
 	if len(target) == 0 {
 		return fmt.Errorf("cannot remove all recipients. At least one age key must remain")
+	}
+	for _, r := range target {
+		if _, err := parseRecipientWithUI(r, ui); err != nil {
+			return err
+		}
+	}
+	if sameRecipientSet(existing, target) {
+		return nil
 	}
 
 	return rotateTreeWithUI(storePath, preHash, tree, target, ui)
@@ -91,28 +105,6 @@ func loadEncryptedTreeRegular(storePath string) (sops.Tree, [32]byte, error) {
 		return sops.Tree{}, [32]byte{}, fmt.Errorf("failed to load encrypted file: %w", err)
 	}
 	return tree, preHash, nil
-}
-
-func normalizeAndValidateRecipients(recipients []string, ui *plugin.ClientUI) ([]string, error) {
-	normalized := make([]string, 0, len(recipients))
-	seen := make(map[string]bool, len(recipients))
-	for _, r := range recipients {
-		trimmed := strings.TrimSpace(r)
-		if err := ValidateRecipient(trimmed); err != nil {
-			return nil, err
-		}
-		if _, err := parseRecipientWithUI(trimmed, ui); err != nil {
-			return nil, err
-		}
-		if !seen[trimmed] {
-			seen[trimmed] = true
-			normalized = append(normalized, trimmed)
-		}
-	}
-	if len(normalized) == 0 {
-		return nil, fmt.Errorf("cannot remove all recipients. At least one age key must remain")
-	}
-	return normalized, nil
 }
 
 func ageRecipientsFromTree(tree sops.Tree) []string {
@@ -145,17 +137,7 @@ func sameRecipientSet(a, b []string) bool {
 	return true
 }
 
-func rotateTreeWithUI(storePath string, preHash [32]byte, tree sops.Tree, recipients []string, ui *plugin.ClientUI) error {
-	normalized, err := normalizeAndValidateRecipients(recipients, ui)
-	if err != nil {
-		return err
-	}
-
-	existing := ageRecipientsFromTree(tree)
-	if sameRecipientSet(existing, normalized) {
-		return nil
-	}
-
+func rotateTreeWithUI(storePath string, preHash [32]byte, tree sops.Tree, target []string, ui *plugin.ClientUI) error {
 	restoreLogs := suppressSopsLogs()
 	defer restoreLogs()
 
@@ -175,8 +157,8 @@ func rotateTreeWithUI(storePath string, preHash [32]byte, tree sops.Tree, recipi
 	// target age recipients into the first key group without calling
 	// sopsage.MasterKeyFromRecipient (which hardcodes /dev/tty for plugins).
 	var updatedKeyGroups []sops.KeyGroup
-	ageMasters := make(sops.KeyGroup, 0, len(normalized))
-	for _, r := range normalized {
+	ageMasters := make(sops.KeyGroup, 0, len(target))
+	for _, r := range target {
 		ageMasters = append(ageMasters, &sopsage.MasterKey{Recipient: r})
 	}
 	for i, kg := range tree.Metadata.KeyGroups {

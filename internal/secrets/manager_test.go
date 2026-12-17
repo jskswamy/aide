@@ -61,6 +61,45 @@ func setMockWriteEditor(t *testing.T, mgr *Manager, newContent []byte) {
 	mgr.editor = mockEditor
 }
 
+// createViaEditorForTest exercises the PrepareCreateTemp -> Editor().Run ->
+// CreateFromContentWithUI flow used by the CLI.
+func createViaEditorForTest(t *testing.T, mgr *Manager, name, secretsDir, agePublicKey string, ui *plugin.ClientUI) error {
+	t.Helper()
+	tmpFile, cleanup, err := mgr.PrepareCreateTemp(name, secretsDir)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	if err := mgr.Editor().Run(resolveEditor(), []string{tmpFile}, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		return fmt.Errorf("editor exited with error: %w", err)
+	}
+
+	content, err := os.ReadFile(tmpFile)
+	if err != nil {
+		return fmt.Errorf("failed to read edited file: %w", err)
+	}
+	defer clear(content)
+
+	return mgr.CreateFromContentWithUI(name, secretsDir, agePublicKey, content, ui)
+}
+
+// editViaEditorForTest exercises the PrepareEditWithUI -> RunEditor ->
+// CommitWithUI flow used by the CLI.
+func editViaEditorForTest(t *testing.T, mgr *Manager, name, secretsDir string, ui *plugin.ClientUI) (EditResult, error) {
+	t.Helper()
+	sess, err := mgr.PrepareEditWithUI(name, secretsDir, ui)
+	if err != nil {
+		return EditResult{}, err
+	}
+	defer sess.Close()
+
+	if err := sess.RunEditor(os.Stdin, os.Stdout, os.Stderr); err != nil {
+		return EditResult{}, err
+	}
+	return sess.CommitWithUI(ui)
+}
+
 // testAgePublicKey returns the public key from testdata.
 func testAgePublicKey(t *testing.T) string {
 	t.Helper()
@@ -236,7 +275,7 @@ func TestCreate_TempFileCleanup(t *testing.T) {
 	// Even after an error (invalid YAML), runtime dir should be clean.
 	nested := []byte("parent:\n  child: value\n")
 	setMockWriteEditor(t, mgr, nested)
-	_ = mgr.CreateWithUI("cleanup-test", secretsDir, pubKey, nil)
+	_ = createViaEditorForTest(t, mgr, "cleanup-test", secretsDir, pubKey, nil)
 
 	// Check no temp files remain in runtime dir.
 	entries, err := os.ReadDir(runtimeDir)
@@ -310,12 +349,12 @@ func TestEdit_ValidContent(t *testing.T) {
 	// Edit with new content that adds a key via mock EditorRunner.
 	newContent := []byte("api_key: sk-test-12345\ndb_password: supersecret\nnew_key: new-value\n")
 	setMockWriteEditor(t, mgr, newContent)
-	res, err := mgr.EditWithUI("edit-test", secretsDir, nil)
+	res, err := editViaEditorForTest(t, mgr, "edit-test", secretsDir, nil)
 	if err != nil {
-		t.Fatalf("EditWithUI failed: %v", err)
+		t.Fatalf("editViaEditorForTest failed: %v", err)
 	}
 	if !res.Changed || len(res.Added) != 1 || res.Added[0] != "new_key" {
-		t.Errorf("EditWithUI result = %+v, want Changed=true Added=[new_key]", res)
+		t.Errorf("editViaEditorForTest result = %+v, want Changed=true Added=[new_key]", res)
 	}
 
 	// Decrypt and verify the new content.
@@ -336,7 +375,7 @@ func TestEdit_FileNotFound(t *testing.T) {
 	mgr, tmpDir := testCreateManager(t)
 	secretsDir := filepath.Join(tmpDir, "secrets")
 
-	_, err := mgr.EditWithUI("nonexistent", secretsDir, nil)
+	_, err := editViaEditorForTest(t, mgr, "nonexistent", secretsDir, nil)
 	if err == nil {
 		t.Fatal("expected error for nonexistent file, got nil")
 	}
@@ -379,11 +418,11 @@ func TestEdit_PreservesRecipients(t *testing.T) {
 		t.Fatalf("failed to list recipients before: %v", err)
 	}
 
-	// Edit the file via EditWithUI.
+	// Edit the file via EditSession.
 	newContent := []byte("api_key: updated\n")
 	setMockWriteEditor(t, mgr, newContent)
-	if _, err := mgr.EditWithUI("preserve-test", secretsDir, nil); err != nil {
-		t.Fatalf("EditWithUI failed: %v", err)
+	if _, err := editViaEditorForTest(t, mgr, "preserve-test", secretsDir, nil); err != nil {
+		t.Fatalf("editViaEditorForTest failed: %v", err)
 	}
 
 	// Get recipients after edit.
@@ -428,7 +467,7 @@ func TestEdit_TempFileCleanup(t *testing.T) {
 	// Edit with invalid YAML to trigger an error; temp should still be cleaned.
 	invalidContent := []byte("parent:\n  child: nested\n")
 	setMockWriteEditor(t, mgr, invalidContent)
-	_, _ = mgr.EditWithUI("cleanup-edit", secretsDir, nil)
+	_, _ = editViaEditorForTest(t, mgr, "cleanup-edit", secretsDir, nil)
 
 	// Check no temp files remain in runtime dir.
 	entries, err := os.ReadDir(runtimeDir)
@@ -574,7 +613,7 @@ func TestEdit_InvalidYAMLRejected(t *testing.T) {
 	// Edit with nested YAML (non-flat) should be rejected.
 	nestedContent := []byte("parent:\n  child: nested\n")
 	setMockWriteEditor(t, mgr, nestedContent)
-	_, err = mgr.EditWithUI("invalid-edit", secretsDir, nil)
+	_, err = editViaEditorForTest(t, mgr, "invalid-edit", secretsDir, nil)
 	if err == nil {
 		t.Fatal("expected error for non-flat YAML, got nil")
 	}
@@ -616,9 +655,9 @@ func TestCreate_WithMockEditor(t *testing.T) {
 
 	t.Setenv("EDITOR", "fake-editor")
 	mgr := NewManagerWithEditor(secretsDir, runtimeDir, mockEditor)
-	err = mgr.CreateWithUI("test", secretsDir, pubKey, nil)
+	err = createViaEditorForTest(t, mgr, "test", secretsDir, pubKey, nil)
 	if err != nil {
-		t.Fatalf("CreateWithUI() error = %v", err)
+		t.Fatalf("createViaEditorForTest() error = %v", err)
 	}
 
 	// Verify encrypted file was created.
@@ -658,9 +697,9 @@ func TestCreate_EditorError(t *testing.T) {
 
 	t.Setenv("EDITOR", "fake-editor")
 	mgr := NewManagerWithEditor(secretsDir, runtimeDir, mockEditor)
-	err = mgr.CreateWithUI("test", secretsDir, identity.Recipient().String(), nil)
+	err = createViaEditorForTest(t, mgr, "test", secretsDir, identity.Recipient().String(), nil)
 	if err == nil {
-		t.Fatal("CreateWithUI() expected error when editor fails")
+		t.Fatal("createViaEditorForTest() expected error when editor fails")
 	}
 	if !strings.Contains(err.Error(), "editor exited with error") {
 		t.Errorf("unexpected error message: %v", err)
@@ -691,9 +730,9 @@ func TestCreate_EditorEmptyContent(t *testing.T) {
 
 	t.Setenv("EDITOR", "fake-editor")
 	mgr := NewManagerWithEditor(secretsDir, runtimeDir, mockEditor)
-	err = mgr.CreateWithUI("test", secretsDir, identity.Recipient().String(), nil)
+	err = createViaEditorForTest(t, mgr, "test", secretsDir, identity.Recipient().String(), nil)
 	if err == nil {
-		t.Fatal("CreateWithUI() expected error for empty content")
+		t.Fatal("createViaEditorForTest() expected error for empty content")
 	}
 	if !strings.Contains(err.Error(), "no secrets entered") {
 		t.Errorf("unexpected error: %v", err)
@@ -740,8 +779,8 @@ func TestEdit_WithMockEditor(t *testing.T) {
 			return os.WriteFile(args[0], []byte("new_key: new_value\n"), 0o600)
 		})
 
-	if _, err := mgr.EditWithUI("test", secretsDir, nil); err != nil {
-		t.Fatalf("EditWithUI() error = %v", err)
+	if _, err := editViaEditorForTest(t, mgr, "test", secretsDir, nil); err != nil {
+		t.Fatalf("editViaEditorForTest() error = %v", err)
 	}
 
 	// Verify the file was re-encrypted by decrypting it
@@ -755,7 +794,7 @@ func TestEdit_WithMockEditor(t *testing.T) {
 }
 
 func TestCreate_InvalidNameViaCreate(t *testing.T) {
-	// Test that CreateWithUI rejects invalid names early.
+	// Test that PrepareCreateTemp rejects invalid names early.
 	tmpDir := t.TempDir()
 	runtimeDir := filepath.Join(tmpDir, "runtime")
 	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
@@ -763,9 +802,9 @@ func TestCreate_InvalidNameViaCreate(t *testing.T) {
 	}
 	mgr := NewManager("", runtimeDir)
 
-	err := mgr.CreateWithUI("", filepath.Join(tmpDir, "secrets"), "age1fake", nil)
+	err := createViaEditorForTest(t, mgr, "", filepath.Join(tmpDir, "secrets"), "age1fake", nil)
 	if err == nil {
-		t.Fatal("expected error for empty name in CreateWithUI, got nil")
+		t.Fatal("expected error for empty name in createViaEditorForTest, got nil")
 	}
 	if !strings.Contains(err.Error(), "invalid secrets name") {
 		t.Errorf("unexpected error: %v", err)
@@ -773,7 +812,7 @@ func TestCreate_InvalidNameViaCreate(t *testing.T) {
 }
 
 func TestCreate_AlreadyExistsViaCreate(t *testing.T) {
-	// Test that CreateWithUI rejects already-existing file.
+	// Test that PrepareCreateTemp rejects already-existing file.
 	tmpDir := t.TempDir()
 	secretsDir := filepath.Join(tmpDir, "secrets")
 	runtimeDir := filepath.Join(tmpDir, "runtime")
@@ -791,9 +830,9 @@ func TestCreate_AlreadyExistsViaCreate(t *testing.T) {
 	}
 
 	mgr := NewManager(secretsDir, runtimeDir)
-	err := mgr.CreateWithUI("existing", secretsDir, "age1fake", nil)
+	err := createViaEditorForTest(t, mgr, "existing", secretsDir, "age1fake", nil)
 	if err == nil {
-		t.Fatal("expected error for existing file in CreateWithUI, got nil")
+		t.Fatal("expected error for existing file in createViaEditorForTest, got nil")
 	}
 	if !strings.Contains(err.Error(), "already exists") {
 		t.Errorf("unexpected error: %v", err)
@@ -801,13 +840,13 @@ func TestCreate_AlreadyExistsViaCreate(t *testing.T) {
 }
 
 func TestEdit_InvalidNameViaEdit(t *testing.T) {
-	// Test that EditWithUI rejects invalid names early.
+	// Test that PrepareEditWithUI rejects invalid names early.
 	tmpDir := t.TempDir()
 	mgr := NewManager("", tmpDir)
 
-	_, err := mgr.EditWithUI("../bad-name", filepath.Join(tmpDir, "secrets"), nil)
+	_, err := editViaEditorForTest(t, mgr, "../bad-name", filepath.Join(tmpDir, "secrets"), nil)
 	if err == nil {
-		t.Fatal("expected error for invalid name in EditWithUI, got nil")
+		t.Fatal("expected error for invalid name in editViaEditorForTest, got nil")
 	}
 	if !strings.Contains(err.Error(), "invalid secrets name") {
 		t.Errorf("unexpected error: %v", err)
@@ -815,7 +854,7 @@ func TestEdit_InvalidNameViaEdit(t *testing.T) {
 }
 
 func TestEdit_FileNotFoundViaEdit(t *testing.T) {
-	// Test that EditWithUI returns error for non-existent file.
+	// Test that PrepareEditWithUI returns error for non-existent file.
 	tmpDir := t.TempDir()
 	secretsDir := filepath.Join(tmpDir, "secrets")
 	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
@@ -823,9 +862,9 @@ func TestEdit_FileNotFoundViaEdit(t *testing.T) {
 	}
 	mgr := NewManager(secretsDir, tmpDir)
 
-	_, err := mgr.EditWithUI("nonexistent", secretsDir, nil)
+	_, err := editViaEditorForTest(t, mgr, "nonexistent", secretsDir, nil)
 	if err == nil {
-		t.Fatal("expected error for nonexistent file in EditWithUI, got nil")
+		t.Fatal("expected error for nonexistent file in editViaEditorForTest, got nil")
 	}
 	if !strings.Contains(err.Error(), "not found") {
 		t.Errorf("unexpected error: %v", err)
@@ -840,12 +879,12 @@ func TestSecureTempDir_InvalidBaseDir(t *testing.T) {
 	}
 }
 
-func TestEditWithUI_EmptyName(t *testing.T) {
+func TestEditSession_EmptyName(t *testing.T) {
 	tmpDir := t.TempDir()
 	mgr := NewManager("", tmpDir)
 
-	if _, err := mgr.EditWithUI("", filepath.Join(tmpDir, "secrets"), nil); err == nil {
-		t.Fatal("expected error for empty name in EditWithUI, got nil")
+	if _, err := editViaEditorForTest(t, mgr, "", filepath.Join(tmpDir, "secrets"), nil); err == nil {
+		t.Fatal("expected error for empty name in editViaEditorForTest, got nil")
 	}
 }
 
@@ -900,26 +939,26 @@ func TestSecureTempDir(t *testing.T) {
 	})
 }
 
-func TestEditWithUI_EmptyContent(t *testing.T) {
+func TestEditSession_EmptyContent(t *testing.T) {
 	mgr, tmpDir := testCreateManager(t)
 	secretsDir := filepath.Join(tmpDir, "secrets")
 	if err := mgr.CreateFromContentWithUI("test", secretsDir, testAgePublicKey(t), []byte("api_key: val\n"), nil); err != nil {
 		t.Fatal(err)
 	}
 	setMockWriteEditor(t, mgr, []byte(""))
-	if _, err := mgr.EditWithUI("test", secretsDir, nil); err == nil {
+	if _, err := editViaEditorForTest(t, mgr, "test", secretsDir, nil); err == nil {
 		t.Fatal("expected error for empty content")
 	}
 }
 
-func TestEditWithUI_NestedYAML(t *testing.T) {
+func TestEditSession_NestedYAML(t *testing.T) {
 	mgr, tmpDir := testCreateManager(t)
 	secretsDir := filepath.Join(tmpDir, "secrets")
 	if err := mgr.CreateFromContentWithUI("test", secretsDir, testAgePublicKey(t), []byte("api_key: val\n"), nil); err != nil {
 		t.Fatal(err)
 	}
 	setMockWriteEditor(t, mgr, []byte("key:\n  nested: val\n"))
-	if _, err := mgr.EditWithUI("test", secretsDir, nil); err == nil {
+	if _, err := editViaEditorForTest(t, mgr, "test", secretsDir, nil); err == nil {
 		t.Fatal("expected error for nested YAML")
 	}
 }
@@ -1231,7 +1270,7 @@ func TestEncryptWithKeyGroupsWithServices_SingleEncryptCall(t *testing.T) {
 	}
 }
 
-func TestManager_EditWithUI_SinglePassDecryptAndDiff(t *testing.T) {
+func TestManager_EditSession_SinglePassDecryptAndDiff(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockEditor := smocks.NewMockEditorRunner(ctrl)
 
@@ -1275,7 +1314,7 @@ func TestManager_EditWithUI_SinglePassDecryptAndDiff(t *testing.T) {
 		t.Fatalf("CreateFromContentWithUI(): %v", err)
 	}
 
-	// Reset log and counters before EditWithUI so we count strictly what EditWithUI invokes.
+	// Reset log and counters before edit so we count strictly what edit invokes.
 	_ = os.Remove(logPath)
 	pinCalls.Store(0)
 	confirmCalls.Store(0)
@@ -1287,9 +1326,9 @@ func TestManager_EditWithUI_SinglePassDecryptAndDiff(t *testing.T) {
 			return os.WriteFile(args[0], []byte("keep_key: v1\nadded_key: v3\n"), 0o600)
 		})
 
-	res, err := mgr.EditWithUI("singlepass", secretsDir, ui)
+	res, err := editViaEditorForTest(t, mgr, "singlepass", secretsDir, ui)
 	if err != nil {
-		t.Fatalf("EditWithUI(): %v", err)
+		t.Fatalf("editViaEditorForTest(): %v", err)
 	}
 	if !res.Changed {
 		t.Error("expected Changed=true")
@@ -1321,15 +1360,15 @@ func TestManager_EditWithUI_SinglePassDecryptAndDiff(t *testing.T) {
 	mockEditor.EXPECT().
 		Run(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nil)
-	resNoop, err := mgr.EditWithUI("singlepass", secretsDir, ui)
+	resNoop, err := editViaEditorForTest(t, mgr, "singlepass", secretsDir, ui)
 	if err != nil {
-		t.Fatalf("EditWithUI(noop): %v", err)
+		t.Fatalf("editViaEditorForTest(noop): %v", err)
 	}
 	if resNoop.Changed {
 		t.Error("expected Changed=false for unchanged edit")
 	}
 	if pinCalls.Load() != 1 || confirmCalls.Load() != 0 {
-		t.Errorf("noop EditWithUI prompts: pin=%d confirm=%d, want 1 and 0", pinCalls.Load(), confirmCalls.Load())
+		t.Errorf("noop editViaEditorForTest prompts: pin=%d confirm=%d, want 1 and 0", pinCalls.Load(), confirmCalls.Load())
 	}
 }
 

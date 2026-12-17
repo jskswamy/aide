@@ -1061,8 +1061,10 @@ internal/
     linux.go              # Linux Landlock + seccomp + bwrap (/run narrowing, memfds)
     policy.go             # Policy resolution from config
   secrets/
-    sops.go               # Sops decryption (library-based)
-    manager.go            # Secrets lifecycle (create, edit, rotate)
+    clientui.go           # ClientUI SOPS keyservice encryption/decryption (DD-4)
+    sops.go               # Flat secrets YAML parsing & path resolution
+    manager.go            # Secrets lifecycle (create, edit, set/delete keys)
+    rotate.go             # Age recipient rotation (RotateKeysWithUI)
     age.go                # Age key discovery
   session/                # SessionState (sessions/<uuid>.json), GC, --resume, ChangeSet
   sessionctl/             # ctl/<pid>/{meta.json,api.sock}, peer-PID ancestry, ui-bridge.key HMAC
@@ -1079,8 +1081,9 @@ internal/
     usageview/            # Shared 4-view usage dashboard & pure-Go chart renderers
     yubikey/              # Shared in-TUI YubiKey / age-plugin PIN & touch modal/runner
   ui/
-    banner.go             # Startup banner rendering
-    formatter.go          # Output formatting
+    banner.go             # Credential summary, icon sanitization & provenance tags
+    gateway_view.go       # Per-harness gateway summary & source labels
+    types.go              # Shared BannerData & JSON output structs
   usage/
     usage.go              # Backend env/profile scoping and passthrough runner (ccusage)
     report.go             # Canonical Report parser & single-pass ccusage --sections + blocks fetcher

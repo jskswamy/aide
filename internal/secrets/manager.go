@@ -84,29 +84,6 @@ func (m *Manager) PrepareCreateTemp(name, secretsDir string) (tmpFile string, cl
 	return tmpFile, cleanup, nil
 }
 
-// CreateWithUI creates a new encrypted secrets file by opening $EDITOR and
-// routing any encryption confirmation/plugin prompts through ui.
-func (m *Manager) CreateWithUI(name, secretsDir, agePublicKey string, ui *plugin.ClientUI) error {
-	tmpFile, cleanup, err := m.PrepareCreateTemp(name, secretsDir)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	editorBin := resolveEditor()
-	if err := m.Editor().Run(editorBin, []string{tmpFile}, os.Stdin, os.Stdout, os.Stderr); err != nil {
-		return fmt.Errorf("editor exited with error: %w", err)
-	}
-
-	content, err := os.ReadFile(tmpFile) // #nosec G304 -- temp file owned by current user
-	if err != nil {
-		return fmt.Errorf("failed to read edited file: %w", err)
-	}
-	defer clear(content)
-
-	return m.CreateFromContentWithUI(name, secretsDir, agePublicKey, content, ui)
-}
-
 // CreateFromContentWithUI creates an encrypted secrets file from plaintext
 // YAML content using uiKeyServiceServer bound to ui (never /dev/tty) and writes
 // atomically without following symlinks.
@@ -425,21 +402,6 @@ func diffKeySets(before map[string]bool, after map[string][]byte) EditResult {
 	sort.Strings(added)
 	sort.Strings(removed)
 	return EditResult{Added: added, Removed: removed}
-}
-
-// EditWithUI runs a single-pass decrypt -> $EDITOR -> re-encrypt cycle
-// routing any plugin prompts through ui and returning the added/removed key diff.
-func (m *Manager) EditWithUI(name, secretsDir string, ui *plugin.ClientUI) (EditResult, error) {
-	sess, err := m.PrepareEditWithUI(name, secretsDir, ui)
-	if err != nil {
-		return EditResult{}, err
-	}
-	defer sess.Close()
-
-	if err := sess.RunEditor(os.Stdin, os.Stdout, os.Stderr); err != nil {
-		return EditResult{}, err
-	}
-	return sess.CommitWithUI(ui)
 }
 
 // encryptWithKeyGroupsWithServices encrypts plaintext YAML content using sops

@@ -36,6 +36,7 @@ func runSandboxCmdFormat(t *testing.T, args ...string) (string, error) {
 }
 
 func TestSandboxList_JSONFormat(t *testing.T) {
+	_ = isolatedConfigDir(t)
 	out, err := runSandboxCmdFormat(t, "list", "--format", "json")
 	if err != nil {
 		t.Fatalf("execute: %v\noutput: %s", err, out)

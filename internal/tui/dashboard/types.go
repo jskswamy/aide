@@ -254,6 +254,7 @@ type Config struct {
 	ForceInit      bool // Legacy compatibility alias for ForceOverwrite.
 	Embedded       bool
 	UseAltScreen   bool
+	NoColor        *bool // Optional explicit NO_COLOR override; nil reads os.Getenv("NO_COLOR").
 	Input          io.Reader
 	Output         io.Writer
 	ResizeCh       <-chan [2]int

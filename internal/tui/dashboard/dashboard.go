@@ -296,7 +296,7 @@ type Model struct {
 func NewModel(cfg Config) Model {
 	tui.EnsureZoneManager()
 	cfg = normalizeConfig(cfg)
-	theme := buildDashboardTheme()
+	theme := buildDashboardTheme(cfg.NoColor)
 	state := newDashboardState(cfg)
 
 	activeProf := resolveInitialActiveProfile(state.draftConfig(), cfg.ProfileHint, cfg.CWD)

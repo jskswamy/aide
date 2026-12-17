@@ -47,6 +47,8 @@ func Run(ctx context.Context, cfg Config) error {
 	prof := tui.EnvColorProfile()
 	if m.theme.NoColor {
 		prof = colorprofile.Ascii
+	} else if cfg.NoColor != nil && prof < colorprofile.ANSI {
+		prof = colorprofile.ANSI
 	}
 
 	opts := []tea.ProgramOption{
@@ -142,6 +144,6 @@ func normalizeConfig(cfg Config) Config {
 	return cfg
 }
 
-func buildDashboardTheme() tui.Theme {
-	return tui.DefaultTheme()
+func buildDashboardTheme(noColor *bool) tui.Theme {
+	return tui.NewTheme(tui.ThemeOptions{NoColor: noColor})
 }

@@ -47,6 +47,7 @@ func assertPopupCleanAtSize(t *testing.T, label, raw string, cols, rows int, noC
 }
 
 func TestUXOverhaul_AllPopupsZeroEllipsisAndScrollAtThreeWidths(t *testing.T) {
+	t.Parallel()
 	home, configDir, deps := setupHeavyLayoutTestConfig(t)
 	for _, sub := range []string{"alpha-dir", "beta-dir", "gamma-dir", "delta-dir"} {
 		if err := os.MkdirAll(filepath.Join(home, sub), 0o755); err != nil {
@@ -66,14 +67,6 @@ func TestUXOverhaul_AllPopupsZeroEllipsisAndScrollAtThreeWidths(t *testing.T) {
 
 	widths := [][2]int{{80, 24}, {120, 34}, {180, 45}}
 	for _, noColor := range []bool{false, true} {
-		if noColor {
-			t.Setenv("NO_COLOR", "1")
-			t.Setenv("COLORTERM", "")
-		} else {
-			t.Setenv("NO_COLOR", "")
-			t.Setenv("COLORTERM", "truecolor")
-			t.Setenv("TERM", "xterm-256color")
-		}
 		mode := "color"
 		if noColor {
 			mode = "nocolor"
@@ -81,135 +74,139 @@ func TestUXOverhaul_AllPopupsZeroEllipsisAndScrollAtThreeWidths(t *testing.T) {
 
 		for _, sz := range widths {
 			tag := mode + "-" + strconv.Itoa(sz[0]) + "x" + strconv.Itoa(sz[1])
+			t.Run(tag, func(t *testing.T) {
+				t.Parallel()
+				nc := noColor
 
-			// 1. New Custom Tool ('c') and Customize Built-In Tool ('e' on aws) in full-canvas editor.
-			var mTools tea.Model = dashboard.NewModel(dashboard.Config{
-				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
-				InitialRoute: dashboard.RouteProfileTools, Output: io.Discard, Deps: deps,
-			})
-			mTools = runModelCmd(t, mTools, mTools.Init())
-			mTools = pressKey(t, mTools, tea.KeyPressMsg{Code: 'c', Text: "c"})
-			pNewTool := assertPopupCleanAtSize(t, tag+"-new-tool", mTools.View().Content, sz[0], sz[1], noColor)
-			for _, want := range []string{"Tools & Integrations › New Custom Tool", "Name:", "Description:"} {
-				if !strings.Contains(pNewTool, want) {
-					t.Fatalf("%s new-tool missing %q:\n%s", tag, want, pNewTool)
+				// 1. New Custom Tool ('c') and Customize Built-In Tool ('e' on aws) in full-canvas editor.
+				var mTools tea.Model = dashboard.NewModel(dashboard.Config{
+					ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+					InitialRoute: dashboard.RouteProfileTools, NoColor: &nc, Output: io.Discard, Deps: deps,
+				})
+				mTools = runModelCmd(t, mTools, mTools.Init())
+				mTools = pressKey(t, mTools, tea.KeyPressMsg{Code: 'c', Text: "c"})
+				pNewTool := assertPopupCleanAtSize(t, tag+"-new-tool", mTools.View().Content, sz[0], sz[1], noColor)
+				for _, want := range []string{"Tools & Integrations › New Custom Tool", "Name:", "Description:"} {
+					if !strings.Contains(pNewTool, want) {
+						t.Fatalf("%s new-tool missing %q:\n%s", tag, want, pNewTool)
+					}
 				}
-			}
-			assertVisualInvariantsForView(t, tag+"-new-tool-inv", mustDashboardModel(t, mTools), sz[0], sz[1], noColor)
-			mTools = pressKey(t, mTools, tea.KeyPressMsg{Code: tea.KeyEsc})
-			mTools = pressKey(t, mTools, tea.KeyPressMsg{Code: 'e', Text: "e"})
-			pCustBuiltin := assertPopupCleanAtSize(t, tag+"-customize-builtin", mTools.View().Content, sz[0], sz[1], noColor)
-			if !strings.Contains(pCustBuiltin, "Customize Built-In:") {
-				t.Fatalf("%s customize-builtin missing title:\n%s", tag, pCustBuiltin)
-			}
-			assertVisualInvariantsForView(t, tag+"-customize-builtin-inv", mustDashboardModel(t, mTools), sz[0], sz[1], noColor)
-			mTools = pressKey(t, mTools, tea.KeyPressMsg{Code: 'a', Text: "a"})
-			pComposer := assertPopupCleanAtSize(t, tag+"-customize-composer", mTools.View().Content, sz[0], sz[1], noColor)
-			if !strings.Contains(pComposer, "+ Add Folder") {
-				t.Fatalf("%s customize-composer missing + Add Folder:\n%s", tag, pComposer)
-			}
-			assertVisualInvariantsForView(t, tag+"-customize-composer-inv", mustDashboardModel(t, mTools), sz[0], sz[1], noColor)
-
-			// 2. Add AI Provider ('a') scrolled all the way down to Custom Endpoint, plus Set API Key ('k').
-			var mProv tea.Model = dashboard.NewModel(dashboard.Config{
-				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
-				InitialRoute: dashboard.RouteProfileProviders, Output: io.Discard, Deps: deps,
-			})
-			mProv = runModelCmd(t, mProv, mProv.Init())
-			mProv = pressKey(t, mProv, tea.KeyPressMsg{Code: 'a', Text: "a"})
-			for range 20 {
-				if strings.Contains(stripDashboardANSI(mProv.View().Content), "▸ Custom Endpoint") {
-					break
+				assertVisualInvariantsForView(t, tag+"-new-tool-inv", mustDashboardModel(t, mTools), sz[0], sz[1], noColor)
+				mTools = pressKey(t, mTools, tea.KeyPressMsg{Code: tea.KeyEsc})
+				mTools = pressKey(t, mTools, tea.KeyPressMsg{Code: 'e', Text: "e"})
+				pCustBuiltin := assertPopupCleanAtSize(t, tag+"-customize-builtin", mTools.View().Content, sz[0], sz[1], noColor)
+				if !strings.Contains(pCustBuiltin, "Customize Built-In:") {
+					t.Fatalf("%s customize-builtin missing title:\n%s", tag, pCustBuiltin)
 				}
-				mProv = pressKey(t, mProv, tea.KeyPressMsg{Code: 'j', Text: "j"})
-			}
-			pAddProv := assertPopupCleanAtSize(t, tag+"-add-provider-bottom", mProv.View().Content, sz[0], sz[1], noColor)
-			if !strings.Contains(pAddProv, "▸ Custom Endpoint") || !strings.Contains(pAddProv, "j/k:select") {
-				t.Fatalf("%s add-provider bottomclipped cursor or footer:\n%s", tag, pAddProv)
-			}
-			mProv = pressKey(t, mProv, tea.KeyPressMsg{Code: tea.KeyEsc})
-			mProv = pressKey(t, mProv, tea.KeyPressMsg{Code: 'k', Text: "k"})
-			pTok := assertPopupCleanAtSize(t, tag+"-set-api-key", mProv.View().Content, sz[0], sz[1], noColor)
-			if !strings.Contains(pTok, "Set API Key") {
-				t.Fatalf("%s set-api-key missing title:\n%s", tag, pTok)
-			}
+				assertVisualInvariantsForView(t, tag+"-customize-builtin-inv", mustDashboardModel(t, mTools), sz[0], sz[1], noColor)
+				mTools = pressKey(t, mTools, tea.KeyPressMsg{Code: 'a', Text: "a"})
+				pComposer := assertPopupCleanAtSize(t, tag+"-customize-composer", mTools.View().Content, sz[0], sz[1], noColor)
+				if !strings.Contains(pComposer, "+ Add Folder") {
+					t.Fatalf("%s customize-composer missing + Add Folder:\n%s", tag, pComposer)
+				}
+				assertVisualInvariantsForView(t, tag+"-customize-composer-inv", mustDashboardModel(t, mTools), sz[0], sz[1], noColor)
 
-			// 3. Access & Isolation inline folder composer ('a'): Ctrl+T switches Read-Only <-> Read & Write, active directory suggestions stay clean & bounded across 3 widths, single Esc closes when untouched.
-			var mAcc tea.Model = dashboard.NewModel(dashboard.Config{
-				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
-				InitialRoute: dashboard.RouteProfileAccess, Output: io.Discard, Deps: deps,
+				// 2. Add AI Provider ('a') scrolled all the way down to Custom Endpoint, plus Set API Key ('k').
+				var mProv tea.Model = dashboard.NewModel(dashboard.Config{
+					ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+					InitialRoute: dashboard.RouteProfileProviders, NoColor: &nc, Output: io.Discard, Deps: deps,
+				})
+				mProv = runModelCmd(t, mProv, mProv.Init())
+				mProv = pressKey(t, mProv, tea.KeyPressMsg{Code: 'a', Text: "a"})
+				for range 20 {
+					if strings.Contains(stripDashboardANSI(mProv.View().Content), "▸ Custom Endpoint") {
+						break
+					}
+					mProv = pressKey(t, mProv, tea.KeyPressMsg{Code: 'j', Text: "j"})
+				}
+				pAddProv := assertPopupCleanAtSize(t, tag+"-add-provider-bottom", mProv.View().Content, sz[0], sz[1], noColor)
+				if !strings.Contains(pAddProv, "▸ Custom Endpoint") || !strings.Contains(pAddProv, "j/k:select") {
+					t.Fatalf("%s add-provider bottomclipped cursor or footer:\n%s", tag, pAddProv)
+				}
+				mProv = pressKey(t, mProv, tea.KeyPressMsg{Code: tea.KeyEsc})
+				mProv = pressKey(t, mProv, tea.KeyPressMsg{Code: 'k', Text: "k"})
+				pTok := assertPopupCleanAtSize(t, tag+"-set-api-key", mProv.View().Content, sz[0], sz[1], noColor)
+				if !strings.Contains(pTok, "Set API Key") {
+					t.Fatalf("%s set-api-key missing title:\n%s", tag, pTok)
+				}
+
+				// 3. Access & Isolation inline folder composer ('a'): Ctrl+T switches Read-Only <-> Read & Write, active directory suggestions stay clean & bounded across 3 widths, single Esc closes when untouched.
+				var mAcc tea.Model = dashboard.NewModel(dashboard.Config{
+					ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+					InitialRoute: dashboard.RouteProfileAccess, NoColor: &nc, Output: io.Discard, Deps: deps,
+				})
+				mAcc = runModelCmd(t, mAcc, mAcc.Init())
+				mAcc = pressKey(t, mAcc, tea.KeyPressMsg{Code: 'a', Text: "a"})
+				pAllow := assertPopupCleanAtSize(t, tag+"-allow-folder", mAcc.View().Content, sz[0], sz[1], noColor)
+				if !strings.Contains(pAllow, "+ Add Folder") || !strings.Contains(pAllow, "[Read-Only]") {
+					t.Fatalf("%s allow-folder composer missing + Add Folder or [Read-Only]:\n%s", tag, pAllow)
+				}
+				mAcc = pressKey(t, mAcc, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+				if !strings.Contains(stripDashboardANSI(mAcc.View().Content), "[Read & Write]") {
+					t.Fatalf("%s Ctrl+T did not toggle to [Read & Write]:\n%s", tag, stripDashboardANSI(mAcc.View().Content))
+				}
+				mAccSuggest := typeAndPump(t, mAcc, "~/")
+				pAccSuggest := assertPopupCleanAtSize(t, tag+"-access-composer-suggest", mAccSuggest.View().Content, sz[0], sz[1], noColor)
+				if !strings.Contains(pAccSuggest, "alpha-dir") || !strings.Contains(pAccSuggest, "▎ Folder Rules") {
+					t.Fatalf("%s access composer with suggestions should show alpha-dir and keep Folder Rules list visible:\n%s", tag, pAccSuggest)
+				}
+				assertVisualInvariantsForView(t, tag+"-access-composer-inv", mustDashboardModel(t, mAccSuggest), sz[0], sz[1], noColor)
+
+				mAcc = pressKey(t, mAcc, tea.KeyPressMsg{Code: tea.KeyEsc})
+				if strings.Contains(stripDashboardANSI(mAcc.View().Content), "+ Add Folder") {
+					t.Fatalf("%s untouched inline folder composer should close on first Esc:\n%s", tag, stripDashboardANSI(mAcc.View().Content))
+				}
+
+				// 3b. Always Blocked inline folder composer ('a') with active directory suggestions across 3 widths (Color + NO_COLOR).
+				var mBlk tea.Model = dashboard.NewModel(dashboard.Config{
+					ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+					InitialRoute: dashboard.RouteSharedBlocked, NoColor: &nc, Output: io.Discard, Deps: deps,
+				})
+				mBlk = runModelCmd(t, mBlk, mBlk.Init())
+				mBlk = pressKey(t, mBlk, tea.KeyPressMsg{Code: 'a', Text: "a"})
+				mBlk = typeAndPump(t, mBlk, "~/")
+				pBlkSuggest := assertPopupCleanAtSize(t, tag+"-blocked-composer-suggest", mBlk.View().Content, sz[0], sz[1], noColor)
+				if !strings.Contains(pBlkSuggest, "+ Block Folder") || !strings.Contains(pBlkSuggest, "alpha-dir") || !strings.Contains(pBlkSuggest, "▎ Global Always-Blocked Rules") {
+					t.Fatalf("%s blocked composer with suggestions missing expected parts:\n%s", tag, pBlkSuggest)
+				}
+				assertVisualInvariantsForView(t, tag+"-blocked-composer-inv", mustDashboardModel(t, mBlk), sz[0], sz[1], noColor)
+
+				// 3c. Isolation Presets right-pane inline folder composer ('Enter' -> 'a' + "~/") across 3 widths (both narrow stacked and wide split-pane).
+				var mPrs tea.Model = dashboard.NewModel(dashboard.Config{
+					ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
+					InitialRoute: dashboard.RouteSharedPresets, NoColor: &nc, Output: io.Discard, Deps: deps,
+				})
+				mPrs = runModelCmd(t, mPrs, mPrs.Init())
+				mPrs = pressKey(t, mPrs, tea.KeyPressMsg{Code: tea.KeyEnter}) // focus right pane
+				mPrs = pressKey(t, mPrs, tea.KeyPressMsg{Code: 'a', Text: "a"})
+				mPrs = typeAndPump(t, mPrs, "~/")
+				pPrsSuggest := assertPopupCleanAtSize(t, tag+"-presets-composer-suggest", mPrs.View().Content, sz[0], sz[1], noColor)
+				if !strings.Contains(pPrsSuggest, "+ Add Folder") || !strings.Contains(pPrsSuggest, "alpha-dir") {
+					t.Fatalf("%s presets composer with suggestions missing expected parts:\n%s", tag, pPrsSuggest)
+				}
+				assertVisualInvariantsForView(t, tag+"-presets-composer-inv", mustDashboardModel(t, mPrs), sz[0], sz[1], noColor)
+
+				// 4. Switch Profile ('p') -> Create New Profile ('n') -> cycle Agent via Right arrow.
+				mProf := pressKey(t, mAcc, tea.KeyPressMsg{Code: 'p', Text: "p"})
+				_ = assertPopupCleanAtSize(t, tag+"-switch-profile", mProf.View().Content, sz[0], sz[1], noColor)
+				mProf = pressKey(t, mProf, tea.KeyPressMsg{Code: 'n', Text: "n"})
+				pNewProf := assertPopupCleanAtSize(t, tag+"-new-profile", mProf.View().Content, sz[0], sz[1], noColor)
+				if !strings.Contains(pNewProf, "Create New Profile") {
+					t.Fatalf("%s new-profile missing title:\n%s", tag, pNewProf)
+				}
+				mProf = pressKey(t, mProf, tea.KeyPressMsg{Code: tea.KeyTab})
+				mProf = pressKey(t, mProf, tea.KeyPressMsg{Code: tea.KeyRight})
+				if !strings.Contains(stripDashboardANSI(mProf.View().Content), "codex") {
+					t.Fatalf("%s Right arrow on Agent field did not cycle to codex:\n%s", tag, stripDashboardANSI(mProf.View().Content))
+				}
+
+				// 5. Command Palette (':') — Setup Wizard is no longer row #1.
+				mCmd := pressKey(t, mAcc, tea.KeyPressMsg{Code: ':', Text: ":"})
+				pCmd := assertPopupCleanAtSize(t, tag+"-command-palette", mCmd.View().Content, sz[0], sz[1], noColor)
+				if strings.Contains(pCmd, "▸ Run First-Run Setup Wizard") {
+					t.Fatalf("%s Command Palette still highlights First-Run Setup Wizard as first item:\n%s", tag, pCmd)
+				}
 			})
-			mAcc = runModelCmd(t, mAcc, mAcc.Init())
-			mAcc = pressKey(t, mAcc, tea.KeyPressMsg{Code: 'a', Text: "a"})
-			pAllow := assertPopupCleanAtSize(t, tag+"-allow-folder", mAcc.View().Content, sz[0], sz[1], noColor)
-			if !strings.Contains(pAllow, "+ Add Folder") || !strings.Contains(pAllow, "[Read-Only]") {
-				t.Fatalf("%s allow-folder composer missing + Add Folder or [Read-Only]:\n%s", tag, pAllow)
-			}
-			mAcc = pressKey(t, mAcc, tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
-			if !strings.Contains(stripDashboardANSI(mAcc.View().Content), "[Read & Write]") {
-				t.Fatalf("%s Ctrl+T did not toggle to [Read & Write]:\n%s", tag, stripDashboardANSI(mAcc.View().Content))
-			}
-			mAccSuggest := typeAndPump(t, mAcc, "~/")
-			pAccSuggest := assertPopupCleanAtSize(t, tag+"-access-composer-suggest", mAccSuggest.View().Content, sz[0], sz[1], noColor)
-			if !strings.Contains(pAccSuggest, "alpha-dir") || !strings.Contains(pAccSuggest, "▎ Folder Rules") {
-				t.Fatalf("%s access composer with suggestions should show alpha-dir and keep Folder Rules list visible:\n%s", tag, pAccSuggest)
-			}
-			assertVisualInvariantsForView(t, tag+"-access-composer-inv", mustDashboardModel(t, mAccSuggest), sz[0], sz[1], noColor)
-
-			mAcc = pressKey(t, mAcc, tea.KeyPressMsg{Code: tea.KeyEsc})
-			if strings.Contains(stripDashboardANSI(mAcc.View().Content), "+ Add Folder") {
-				t.Fatalf("%s untouched inline folder composer should close on first Esc:\n%s", tag, stripDashboardANSI(mAcc.View().Content))
-			}
-
-			// 3b. Always Blocked inline folder composer ('a') with active directory suggestions across 3 widths (Color + NO_COLOR).
-			var mBlk tea.Model = dashboard.NewModel(dashboard.Config{
-				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
-				InitialRoute: dashboard.RouteSharedBlocked, Output: io.Discard, Deps: deps,
-			})
-			mBlk = runModelCmd(t, mBlk, mBlk.Init())
-			mBlk = pressKey(t, mBlk, tea.KeyPressMsg{Code: 'a', Text: "a"})
-			mBlk = typeAndPump(t, mBlk, "~/")
-			pBlkSuggest := assertPopupCleanAtSize(t, tag+"-blocked-composer-suggest", mBlk.View().Content, sz[0], sz[1], noColor)
-			if !strings.Contains(pBlkSuggest, "+ Block Folder") || !strings.Contains(pBlkSuggest, "alpha-dir") || !strings.Contains(pBlkSuggest, "▎ Global Always-Blocked Rules") {
-				t.Fatalf("%s blocked composer with suggestions missing expected parts:\n%s", tag, pBlkSuggest)
-			}
-			assertVisualInvariantsForView(t, tag+"-blocked-composer-inv", mustDashboardModel(t, mBlk), sz[0], sz[1], noColor)
-
-			// 3c. Isolation Presets right-pane inline folder composer ('Enter' -> 'a' + "~/") across 3 widths (both narrow stacked and wide split-pane).
-			var mPrs tea.Model = dashboard.NewModel(dashboard.Config{
-				ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
-				InitialRoute: dashboard.RouteSharedPresets, Output: io.Discard, Deps: deps,
-			})
-			mPrs = runModelCmd(t, mPrs, mPrs.Init())
-			mPrs = pressKey(t, mPrs, tea.KeyPressMsg{Code: tea.KeyEnter}) // focus right pane
-			mPrs = pressKey(t, mPrs, tea.KeyPressMsg{Code: 'a', Text: "a"})
-			mPrs = typeAndPump(t, mPrs, "~/")
-			pPrsSuggest := assertPopupCleanAtSize(t, tag+"-presets-composer-suggest", mPrs.View().Content, sz[0], sz[1], noColor)
-			if !strings.Contains(pPrsSuggest, "+ Add Folder") || !strings.Contains(pPrsSuggest, "alpha-dir") {
-				t.Fatalf("%s presets composer with suggestions missing expected parts:\n%s", tag, pPrsSuggest)
-			}
-			assertVisualInvariantsForView(t, tag+"-presets-composer-inv", mustDashboardModel(t, mPrs), sz[0], sz[1], noColor)
-
-			// 4. Switch Profile ('p') -> Create New Profile ('n') -> cycle Agent via Right arrow.
-			mProf := pressKey(t, mAcc, tea.KeyPressMsg{Code: 'p', Text: "p"})
-			_ = assertPopupCleanAtSize(t, tag+"-switch-profile", mProf.View().Content, sz[0], sz[1], noColor)
-			mProf = pressKey(t, mProf, tea.KeyPressMsg{Code: 'n', Text: "n"})
-			pNewProf := assertPopupCleanAtSize(t, tag+"-new-profile", mProf.View().Content, sz[0], sz[1], noColor)
-			if !strings.Contains(pNewProf, "Create New Profile") {
-				t.Fatalf("%s new-profile missing title:\n%s", tag, pNewProf)
-			}
-			mProf = pressKey(t, mProf, tea.KeyPressMsg{Code: tea.KeyTab})
-			mProf = pressKey(t, mProf, tea.KeyPressMsg{Code: tea.KeyRight})
-			if !strings.Contains(stripDashboardANSI(mProf.View().Content), "codex") {
-				t.Fatalf("%s Right arrow on Agent field did not cycle to codex:\n%s", tag, stripDashboardANSI(mProf.View().Content))
-			}
-
-			// 5. Command Palette (':') — Setup Wizard is no longer row #1.
-			mCmd := pressKey(t, mAcc, tea.KeyPressMsg{Code: ':', Text: ":"})
-			pCmd := assertPopupCleanAtSize(t, tag+"-command-palette", mCmd.View().Content, sz[0], sz[1], noColor)
-			if strings.Contains(pCmd, "▸ Run First-Run Setup Wizard") {
-				t.Fatalf("%s Command Palette still highlights First-Run Setup Wizard as first item:\n%s", tag, pCmd)
-			}
 		}
 	}
 }

@@ -896,6 +896,7 @@ func containsString(haystack []string, needle string) bool {
 }
 
 func TestToolEditor_FullCanvasLifecycleBuiltInGuardAnd3Widths(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	configDir := filepath.Join(home, ".config", "aide")
 	setupTwoProfileTestConfig(t, configDir, "", "", "capabilities:\n  - k8s\n")
@@ -1093,19 +1094,12 @@ func TestToolEditor_FullCanvasLifecycleBuiltInGuardAnd3Widths(t *testing.T) {
 	// 5. Visual invariants on Screen 2 across 80x24, 120x34, and 180x45 (Color and NO_COLOR=1), composer closed & open with path suggestions.
 	widths := [][2]int{{80, 24}, {120, 34}, {180, 45}}
 	for _, noColor := range []bool{false, true} {
-		if noColor {
-			t.Setenv("NO_COLOR", "1")
-			t.Setenv("COLORTERM", "")
-		} else {
-			t.Setenv("NO_COLOR", "")
-			t.Setenv("COLORTERM", "truecolor")
-			t.Setenv("TERM", "xterm-256color")
-		}
 		modeLbl := "color"
 		if noColor {
 			modeLbl = "nocolor"
 		}
 		for _, sz := range widths {
+			nc := noColor
 			var ed tea.Model = dashboard.NewModel(dashboard.Config{
 				ConfigDir:    configDir,
 				CWD:          home,
@@ -1114,6 +1108,7 @@ func TestToolEditor_FullCanvasLifecycleBuiltInGuardAnd3Widths(t *testing.T) {
 				Rows:         sz[1],
 				ProfileHint:  "work",
 				InitialRoute: dashboard.RouteProfileTools,
+				NoColor:      &nc,
 				Output:       io.Discard,
 				Deps:         testStubDeps(),
 			})

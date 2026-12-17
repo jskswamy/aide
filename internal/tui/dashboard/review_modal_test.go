@@ -1233,7 +1233,7 @@ func TestRunContextCancelZeroesSecretsAndAbortsCommit(t *testing.T) {
 	}
 
 	// Verify setupModal.gwSecretValue byte-slice zeroing on cancel, error, and completion.
-	om := newSetupModal(newDashboardState(Config{ConfigDir: cfgDir, CWD: cfgDir, HomeDir: cfgDir}), deps, buildDashboardTheme(), false)
+	om := newSetupModal(newDashboardState(Config{ConfigDir: cfgDir, CWD: cfgDir, HomeDir: cfgDir}), deps, buildDashboardTheme(nil), false)
 	om.gwSecretValue = []byte("sk-onboard-secret")
 	backing := om.gwSecretValue
 	om.clearSecretValue()

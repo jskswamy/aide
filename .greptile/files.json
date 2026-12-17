@@ -8,7 +8,6 @@
         "internal/sandbox/**",
         "internal/capability/**",
         "internal/gateway/**",
-        "internal/gatewaymigrate/**",
         "internal/secrets/**",
         "internal/envscrub/**",
         "internal/redact/**",
@@ -104,7 +103,6 @@
       "description": "Credential-injecting gateway proxy architecture, auth modes, and routing invariants.",
       "scope": [
         "internal/gateway/**",
-        "internal/gatewaymigrate/**",
         "internal/config/gateway_preset.go"
       ]
     },

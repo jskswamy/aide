@@ -1373,7 +1373,7 @@ func TestTier1_F32_CtrlOHandsOffToStandaloneDashboard(t *testing.T) {
 }
 
 // ============================================================================
-// F33: Standalone TUI (aide config, aide setup, aide init --ui)
+// F33: Standalone TUI (aide config, aide config setup, aide init --ui)
 // ============================================================================
 
 func TestTier1_F33_AideConfigOpensFiveAreaDashboardAndQuitsOnQ(t *testing.T) {
@@ -1537,7 +1537,7 @@ func TestTier1_F35_CLIReferenceCoversAllNewCommandsAndFlags(t *testing.T) {
 		"--restart",
 		"aide mux",
 		"aide config",
-		"aide setup",
+		"aide config setup",
 		"--ui",
 		"--no-ui",
 		"--compact",

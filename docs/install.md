@@ -118,6 +118,11 @@ one, set `VERSION` as above. Homebrew users run `brew upgrade
 jskswamy/tap/aide`; Nix users run `nix profile upgrade`. A source build is
 upgraded by pulling and running `make build` again.
 
-After an upgrade, aide migrates older config formats on the next launch and
-keeps a backup first. See
-[Upgrading from earlier gateways](configuration.md#upgrading-from-earlier-gateways).
+If you are upgrading from an unmigrated `v1`–`v3` configuration (using
+`contexts:`, a monolithic `config.yaml`, `base_url:`, `harnesses:`, or
+gateway-capable providers under `credentials:`), run
+`aide config migrate --write` with an `aide v3.x` binary before
+upgrading, or update your YAML files per
+[Upgrading from v1–v3 configurations](profiles.md#upgrading-from-v1v3-configurations).
+Rex users should also run `aide doctor --fix` (or `aide mux rex install`)
+after upgrading to refresh `$XDG_CONFIG_HOME/rex/aide.lua`.

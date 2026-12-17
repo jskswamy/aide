@@ -41,9 +41,8 @@ $ aide --auto-approve
 
 This injects the agent-specific approval flag (for example,
 `--dangerously-skip-permissions` for Claude or `--approve-for-me` for
-Codex). `--yolo` is kept as an alias. To enable it for a profile, set
-`yolo: true` in the profile file. Use `--no-auto-approve` (or `--no-yolo`)
-to override a config-level setting.
+Codex). To enable it for a profile, set `yolo: true` in the profile file.
+Use `--no-auto-approve` to override a config-level setting.
 
 aide's `sandbox:` policy is enforced by its OS sandbox and is not translated
 into Codex's separate `--sandbox` option. Pass native Codex options after
@@ -51,9 +50,9 @@ into Codex's separate `--sandbox` option. Pass native Codex options after
 
 ## First-Time Setup
 
-Run `aide config` (or `aide init --ui`, or `aide setup` in an interactive terminal) to launch the interactive settings UI and guided 3-step First-Run Setup. It handles agent selection, age/YubiKey setup and initial API key encryption, profile match rules, tools & integrations (`c`/`e`/`R` for drill-down capability editing), folder/environment isolation rules, global Always Blocked ceilings and isolation presets, health & sync checks, and `ccusage` spend reporting using mux-safe single-key shortcuts (`p`, `:`, `w`, `Tab`/`h`/`l`, `j`/`k`, `[`/`]`, `a`/`A`/`x`/`e`/`d`/`u` for inline rule add/edit/remove/undo, `C` for clean-env defaults, `a`/`v` for `Always Blocked` folder/env blocks, `Esc`, and `b` for the narrow `<88`-column drawer).
+Run `aide config` (or `aide config setup`, or `aide init --ui`) to launch the interactive settings UI and guided 3-step First-Run Setup. It handles agent selection, age/YubiKey setup and initial API key encryption, profile match rules, tools & integrations (`c`/`e`/`R` for drill-down capability editing), folder/environment isolation rules, global Always Blocked ceilings and isolation presets, health & sync checks, and `ccusage` spend reporting using mux-safe single-key shortcuts (`p`, `:`, `w`, `Tab`/`h`/`l`, `j`/`k`, `[`/`]`, `a`/`A`/`x`/`e`/`d`/`u` for inline rule add/edit/remove/undo, `C` for clean-env defaults, `a`/`v` for `Always Blocked` folder/env blocks, `Esc`, and `b` for the narrow `<88`-column drawer).
 
-In non-interactive scripts, `aide setup` prints the legacy deprecation hint pointing to `aide profile bind` and `aide profile create` (see [CLI Reference](cli-reference.md#aide-setup)). During an interactive agent session, press `Ctrl+B m` (configurable via `preferences.prefix` / `preferences.bindings`) or `Ctrl+]` (`preferences.tui_key`) to open the Mid-Session Quick Menu (or press `O` inside it to open full settings), or use `aide --resume` to resume a previous session.
+During an interactive agent session, press `Ctrl+B m` (configurable via `preferences.prefix` / `preferences.bindings`) or `Ctrl+]` (`preferences.tui_key`) to open the Mid-Session Quick Menu (or press `O` inside it to open full settings), or use `aide --resume` to resume a previous session.
 
 ```
 $ cd ~/work/myproject

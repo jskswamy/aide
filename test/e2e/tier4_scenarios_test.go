@@ -1211,7 +1211,7 @@ default_credentials: [api]
 	}
 }
 
-// Scenario 14: Modal Ctrl+O handoff to Standalone Dashboard + direct aide init --ui, aide setup, aide config.
+// Scenario 14: Modal Ctrl+O handoff to Standalone Dashboard + direct aide init --ui, aide config setup, aide config.
 func TestTier4_Scenario14_ModalCtrlOHandoffAndStandaloneOnboardingTUI(t *testing.T) {
 	t.Parallel()
 

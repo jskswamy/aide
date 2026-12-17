@@ -81,55 +81,33 @@ Result (Linux): PASS / FAIL / N/A    Notes:
 
 ### S2. Back up your aide config
 
-The steps add throwaway profiles to your real config
-(`~/.config/aide/config.yaml`, or `$XDG_CONFIG_HOME/aide/config.yaml`
-when that is set). Keep a copy so you can restore it at the end.
+The steps add throwaway profiles under `~/.config/aide/profiles/`
+(or `$XDG_CONFIG_HOME/aide/profiles/`) and optionally a temporary
+`agents:` entry in `~/.config/aide/config.yaml`. Keep a copy of
+`config.yaml` so you can restore it at the end.
 
 ```sh
-cp -f ~/.config/aide/config.yaml ~/.config/aide/config.yaml.before-verify \
-  || echo "no config yet; S4 deletes the file instead of restoring it"
+mkdir -p ~/.config/aide/profiles
+cp -f ~/.config/aide/config.yaml ~/.config/aide/config.yaml.before-verify 2>/dev/null \
+  || echo "no config.yaml yet; S4 deletes the file instead of restoring it"
 ```
 
 ### S3. Add two test profiles
 
-Check which schema your config uses:
-
-```sh
-grep -nE '^(profiles|contexts):' ~/.config/aide/config.yaml
-```
-
-- **`profiles:`** (or no config file yet): use the snippets in this
-  checklist as written.
-- **`contexts:`**: either convert first (recommended), or keep
-  `contexts:` and translate the snippets:
-  - Convert: run `aide profile migrate`, read the preview, then
-    `aide profile migrate --write`. Check that the file now starts its
-    entries with `profiles:` (`grep -n '^profiles:'` as above), that
-    `config.yaml.bak` was written, and that `aide which` still shows
-    the profile you normally use. S4 restores your original file.
-  - Keep `contexts:`: wherever a snippet here says
-    `config_dir_name: <name>`, write `profile: <name>` instead (the
-    legacy spelling of the same field); every other field is the same.
-    `config_dir_name:` under `contexts:` is rejected with
-    `config_dir_name: belongs to profiles: entries`.
-
-Add these two entries **inside your existing `profiles:` (or
-`contexts:`) mapping**, indented like your other entries. Do not paste
-a second `profiles:` key. If you have no config file yet, add a first
-line `profiles:` above them.
+Create `~/.config/aide/profiles/verify-a.yaml` and
+`~/.config/aide/profiles/verify-b.yaml`:
 
 ```yaml
-  verify-a:
-    agent: claude
-    config_dir_name: verify-a      # contexts: users write  profile: verify-a
-  verify-b:
-    agent: claude
-    config_dir_name: verify-b      # contexts: users write  profile: verify-b
+# ~/.config/aide/profiles/verify-a.yaml
+agent: claude
+config_dir_name: verify-a
 ```
 
-Every later snippet that shows `verify-a:` replaces the verify-a entry
-above; snippets that start with an indented field (such as `env:`) are
-added inside the verify-a entry.
+```yaml
+# ~/.config/aide/profiles/verify-b.yaml
+agent: claude
+config_dir_name: verify-b
+```
 
 Create a scratch project directory for the runs:
 
@@ -141,7 +119,6 @@ Expected: `aide which --profile verify-a` loads without error and
 shows `CLAUDE_CONFIG_DIR` pointing at `~/.claude-verify-a`.
 
 ```text
-Schema used: profiles / contexts (kept) / contexts (migrated)
 Result (macOS): PASS / FAIL / N/A    Notes:
 Result (Linux): PASS / FAIL / N/A    Notes:
 ```
@@ -154,8 +131,7 @@ if [ -f ~/.config/aide/config.yaml.before-verify ]; then
 else
   rm -f ~/.config/aide/config.yaml   # there was none before S3
 fi
-# If S3's aide profile migrate --write created config.yaml.bak, delete
-# it by hand once you have confirmed it is that copy.
+rm -f ~/.config/aide/profiles/verify-a.yaml ~/.config/aide/profiles/verify-b.yaml
 rm -rf ~/aide-verify
 ```
 
@@ -239,8 +215,8 @@ security dump-keychain 2>/dev/null | grep '"svce"' | grep -i claude | tee /tmp/c
 Sign in each profile with a different account:
 
 ```sh
-aide --profile verify-a --auth login    # /login with account A, then /status, then /exit
-aide --profile verify-b --auth login    # /login with account B, then /status, then /exit
+aide --profile verify-a --gateway none    # /login with account A, then /status, then /exit
+aide --profile verify-b --gateway none    # /login with account B, then /status, then /exit
 ```
 
 Expected:
@@ -376,9 +352,8 @@ inside the session without printing it:
 | --- | --- | --- | --- |
 | a | `aide --profile verify-a` | API key in use (approve it when Claude asks), account A's login marked unused | more than 0 |
 | b | `aide --profile verify-a --gateway none` | account A's claude.ai login | 0 |
-| c | `aide --profile verify-a --auth login` (deprecated alias of `--gateway none`) | account A's claude.ai login | 0 |
-| d | `ANTHROPIC_API_KEY=sk-ant-not-real aide --profile verify-b` | account B's login | 0 |
-| e | `CLAUDE_CODE_OAUTH_TOKEN=not-real ANTHROPIC_AUTH_TOKEN=not-real aide --profile verify-b` | account B's login | `!printenv CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN \| wc -c` is 0 |
+| c | `ANTHROPIC_API_KEY=sk-ant-not-real aide --profile verify-b` | account B's login | 0 |
+| d | `CLAUDE_CODE_OAUTH_TOKEN=not-real ANTHROPIC_AUTH_TOKEN=not-real aide --profile verify-b` | account B's login | `!printenv CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN \| wc -c` is 0 |
 
 Also confirm that case a did not store the key in verify-b: relaunch
 verify-b and check `/status` still shows account B's login.
@@ -436,7 +411,7 @@ aide cannot scrub `apiKeyHelper`; it prints a note instead.
 cp -f ~/.claude-verify-a/settings.json /tmp/verify-a-settings.bak 2>/dev/null || true
 jq '. + {"apiKeyHelper": "echo sk-ant-not-real-helper"}' /tmp/verify-a-settings.bak 2>/dev/null \
   > ~/.claude-verify-a/settings.json || echo '{"apiKeyHelper": "echo sk-ant-not-real-helper"}' > ~/.claude-verify-a/settings.json
-aide --profile verify-a --auth login
+aide --profile verify-a --gateway none
 ```
 
 Expected:
@@ -592,8 +567,8 @@ Result (Linux): PASS / FAIL / N/A    Notes:
 After recording results, sign out and remove the test state:
 
 ```sh
-aide --profile verify-a --auth login    # /logout, then /exit
-aide --profile verify-b --auth login    # /logout, then /exit
+aide --profile verify-a --gateway none    # /logout, then /exit
+aide --profile verify-b --gateway none    # /logout, then /exit
 rm -rf ~/.claude-verify-a ~/.claude-verify-b ~/.claude-verify-a.lock ~/.claude-verify-b.lock
 rm -f ~/.config/aide/secrets/verify.enc.yaml   # the C5 store, if you created one
 ```
@@ -631,7 +606,7 @@ Anthropic subscription through Pi; do not use one here. `<p>` below is
 the provider id you chose (`github-copilot`, `openai-codex`, ...).
 
 aide passes arguments after `--` to Pi, so `aide --profile verify-a
---auth login -- auth check --provider <p> --json` runs Pi's own
+--gateway none -- auth check --provider <p> --json` runs Pi's own
 credential check inside the profile's sandbox without starting a
 session.
 
@@ -650,12 +625,15 @@ Pi version (macOS):           (Linux):
 Replace the two S3 entries with:
 
 ```yaml
-  verify-a:
-    agent: pi
-    config_dir_name: verify-a      # contexts: users write  profile: verify-a
-  verify-b:
-    agent: pi
-    config_dir_name: verify-b      # contexts: users write  profile: verify-b
+# ~/.config/aide/profiles/verify-a.yaml
+agent: pi
+config_dir_name: verify-a
+```
+
+```yaml
+# ~/.config/aide/profiles/verify-b.yaml
+agent: pi
+config_dir_name: verify-b
 ```
 
 Note the state of the default Pi dir so you can tell later whether a
@@ -695,8 +673,8 @@ Result (Linux): PASS / FAIL / N/A    Notes:
 ### P2. Separate native logins
 
 ```sh
-aide --profile verify-a --auth login    # /login, provider <p>, account A; then exit Pi
-aide --profile verify-b --auth login    # /login, provider <p>, account B; then exit Pi
+aide --profile verify-a --gateway none    # /login, provider <p>, account A; then exit Pi
+aide --profile verify-b --gateway none    # /login, provider <p>, account B; then exit Pi
 ```
 
 Then:
@@ -705,8 +683,8 @@ Then:
 ls -la ~/.pi-verify-a/auth.json ~/.pi-verify-b/auth.json       # expect both, mode -rw-------
 jq -r 'keys[]' ~/.pi-verify-a/auth.json ~/.pi-verify-b/auth.json
 for p in verify-a verify-b; do jq -r '."<p>".refresh' ~/.pi-$p/auth.json | shasum -a 256; done   # expect two different hashes
-aide --profile verify-a --auth login -- auth check --provider <p> --json   # expect "status":"ready"
-aide --profile verify-b --auth login -- auth check --provider <p> --json   # expect "status":"ready"
+aide --profile verify-a --gateway none -- auth check --provider <p> --json   # expect "status":"ready"
+aide --profile verify-b --gateway none -- auth check --provider <p> --json   # expect "status":"ready"
 ls -la ~/.pi/agent; shasum -a 256 ~/.pi/agent/auth.json 2>/dev/null       # compare with /tmp/pi-global-before.txt
 ```
 
@@ -751,7 +729,7 @@ for p in verify-a verify-b; do shasum -a 256 ~/.pi-$p/auth.json; done
 cp -f ~/.pi-verify-a/auth.json /tmp/verify-a-auth.bak
 jq '."<p>".expires = 0' /tmp/verify-a-auth.bak > ~/.pi-verify-a/auth.json
 chmod 600 ~/.pi-verify-a/auth.json
-aide --profile verify-a --auth login -- auth check --provider <p> --json   # expect "status":"ready"
+aide --profile verify-a --gateway none -- auth check --provider <p> --json   # expect "status":"ready"
 jq '."<p>".expires' ~/.pi-verify-a/auth.json                               # expect a future timestamp (ms)
 for p in verify-a verify-b; do shasum -a 256 ~/.pi-$p/auth.json; done      # only verify-a's changes
 ```
@@ -762,7 +740,7 @@ lock:
 ```sh
 jq '."<p>".expires = 0' ~/.pi-verify-a/auth.json > /tmp/verify-a-auth.exp && \
   cp -f /tmp/verify-a-auth.exp ~/.pi-verify-a/auth.json && chmod 600 ~/.pi-verify-a/auth.json
-for i in 1 2; do aide --profile verify-a --auth login -- auth check --provider <p> --json & done; wait
+for i in 1 2; do aide --profile verify-a --gateway none -- auth check --provider <p> --json & done; wait
 jq empty ~/.pi-verify-a/auth.json && echo valid-json
 ls -la ~/.pi-verify-a | grep -c 'auth.json.lock'                           # expect 0 once both exit
 ```
@@ -889,8 +867,8 @@ SH
 chmod +x ~/aide-verify/bin/pi
 ```
 
-Add to the config, at the top level (next to `profiles:` or
-`contexts:`; merge into an existing `agents:` mapping if you have one).
+Add to `~/.config/aide/config.yaml` at the top level (merge into an
+existing `agents:` mapping if you have one).
 The path must be absolute (`~` is not expanded there); print it with
 `echo "$HOME/aide-verify/bin/pi"`:
 
@@ -956,8 +934,8 @@ Result (Linux): PASS / FAIL / N/A    Notes:
 ### P9. Pi cleanup
 
 ```sh
-aide --profile verify-a --auth login    # /logout for each provider, then exit Pi
-aide --profile verify-b --auth login    # /logout, then exit Pi
+aide --profile verify-a --gateway none    # /logout for each provider, then exit Pi
+aide --profile verify-b --gateway none    # /logout, then exit Pi
 rm -rf ~/.pi-verify-a ~/.pi-verify-b ~/aide-verify/bin ~/aide-verify/repo
 ```
 
@@ -995,7 +973,7 @@ account B), and an OpenAI API key for X7. On a machine without a
 browser, add `--device-auth` to `login`.
 
 aide passes arguments after `--` to Codex, so
-`aide --profile verify-a --auth login -- login status` runs Codex's
+`aide --profile verify-a --gateway none -- login status` runs Codex's
 own check inside the profile's sandbox.
 
 Record the Codex version:
@@ -1013,12 +991,15 @@ Codex version (macOS):           (Linux):
 Replace the two S3 entries with:
 
 ```yaml
-  verify-a:
-    agent: codex
-    config_dir_name: verify-a      # contexts: users write  profile: verify-a
-  verify-b:
-    agent: codex
-    config_dir_name: verify-b      # contexts: users write  profile: verify-b
+# ~/.config/aide/profiles/verify-a.yaml
+agent: codex
+config_dir_name: verify-a
+```
+
+```yaml
+# ~/.config/aide/profiles/verify-b.yaml
+agent: codex
+config_dir_name: verify-b
 ```
 
 Note the global state:
@@ -1059,10 +1040,10 @@ Result (Linux): PASS / FAIL / N/A    Notes:
 
 ```sh
 for p in verify-a verify-b; do echo 'cli_auth_credentials_store = "file"' > ~/.codex-$p/config.toml; done
-aide --profile verify-a --auth login -- login     # sign in as account A
-aide --profile verify-b --auth login -- login     # sign in as account B
-aide --profile verify-a --auth login -- login status
-aide --profile verify-b --auth login -- login status
+aide --profile verify-a --gateway none -- login     # sign in as account A
+aide --profile verify-b --gateway none -- login     # sign in as account B
+aide --profile verify-a --gateway none -- login status
+aide --profile verify-b --gateway none -- login status
 ls -la ~/.codex-verify-a/auth.json ~/.codex-verify-b/auth.json     # expect both, mode -rw-------
 for p in verify-a verify-b; do jq -r '.tokens.account_id' ~/.codex-$p/auth.json | shasum -a 256; done   # expect two different hashes
 shasum -a 256 ~/.codex/auth.json 2>/dev/null      # compare with /tmp/codex-global-before.txt
@@ -1082,13 +1063,13 @@ Result (Linux): PASS / FAIL / N/A    Notes:
 
 ```sh
 for p in verify-a verify-b; do
-  aide --profile $p --auth login -- logout
+  aide --profile $p --gateway none -- logout
   echo 'cli_auth_credentials_store = "keyring"' > ~/.codex-$p/config.toml
 done
-aide --profile verify-a --auth login -- login     # account A
-aide --profile verify-b --auth login -- login     # account B
-aide --profile verify-a --auth login -- login status
-aide --profile verify-b --auth login -- login status
+aide --profile verify-a --gateway none -- login     # account A
+aide --profile verify-b --gateway none -- login     # account B
+aide --profile verify-a --gateway none -- login status
+aide --profile verify-b --gateway none -- login status
 ls ~/.codex-verify-a/auth.json ~/.codex-verify-b/auth.json 2>&1   # expect: no such file
 security dump-keychain 2>/dev/null | grep -A4 '"svce".*Codex'      # macOS: compare with the X0 list
 secret-tool search --all service 'Codex Auth' 2>&1 | grep -E 'label|attribute'   # Linux
@@ -1110,11 +1091,11 @@ Result (Linux): PASS / FAIL / N/A    Notes:
 
 ```sh
 for p in verify-a verify-b; do
-  aide --profile $p --auth login -- logout
+  aide --profile $p --gateway none -- logout
   echo 'cli_auth_credentials_store = "auto"' > ~/.codex-$p/config.toml
 done
-aide --profile verify-a --auth login -- login     # account A
-aide --profile verify-b --auth login -- login     # account B
+aide --profile verify-a --gateway none -- login     # account A
+aide --profile verify-b --gateway none -- login     # account B
 ls ~/.codex-verify-a/auth.json ~/.codex-verify-b/auth.json 2>&1
 ```
 
@@ -1203,9 +1184,8 @@ printing it by asking Codex to run `printenv CODEX_API_KEY | wc -c`:
 | Case | Command | Expected auth | Expected `wc -c` |
 | --- | --- | --- | --- |
 | a | `aide --profile verify-a -- exec "say hi"` | API key (usage appears on the key's project) | more than 0 |
-| b | `aide --profile verify-a --auth login` (deprecated alias of `--gateway none`) | account A's ChatGPT login | 0 |
-| c | `aide --profile verify-a --gateway none` | account A's ChatGPT login | 0 |
-| d | `CODEX_API_KEY=sk-not-real OPENAI_API_KEY=sk-not-real aide --profile verify-b` | account B's ChatGPT login | 0 for both names |
+| b | `aide --profile verify-a --gateway none` | account A's ChatGPT login | 0 |
+| c | `CODEX_API_KEY=sk-not-real OPENAI_API_KEY=sk-not-real aide --profile verify-b` | account B's ChatGPT login | 0 for both names |
 
 Also note whether interactive Codex (not `exec`) in case a uses the
 key or the login; Codex documents `CODEX_API_KEY` for `exec`.
@@ -1237,7 +1217,7 @@ break the file and check the note:
 ```sh
 cp -f ~/.codex-verify-a/config.toml /tmp/verify-a-config.bak
 echo 'broken = [' >> ~/.codex-verify-a/config.toml
-aide --profile verify-a --auth login -- login status
+aide --profile verify-a --gateway none -- login status
 cp -f /tmp/verify-a-config.bak ~/.codex-verify-a/config.toml
 ```
 
@@ -1284,8 +1264,8 @@ agents:
 
 ```sh
 cd ~/aide-verify
-CORP_LLM_KEY=not-real aide --profile verify-a --auth login
-CORP_LLM_KEY=not-real aide --profile verify-b --auth login
+CORP_LLM_KEY=not-real aide --profile verify-a --gateway none
+CORP_LLM_KEY=not-real aide --profile verify-b --gateway none
 ```
 
 Expected for verify-a: `CODEX_HOME=<home>/.codex-verify-a`, an empty
@@ -1326,8 +1306,8 @@ Result (Linux): PASS / FAIL / N/A    Notes:
 ### X11. Codex cleanup
 
 ```sh
-aide --profile verify-a --auth login -- logout
-aide --profile verify-b --auth login -- logout
+aide --profile verify-a --gateway none -- logout
+aide --profile verify-b --gateway none -- logout
 rm -rf ~/.codex-verify-a ~/.codex-verify-b ~/aide-verify/bin
 ```
 

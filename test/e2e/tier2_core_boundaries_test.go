@@ -2836,23 +2836,24 @@ func TestTier2_V4_RetiredFlagsAndCommandsExitNonZero(t *testing.T) {
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 
 	cases := []struct {
-		name string
-		args []string
+		name            string
+		args            []string
+		wantUnknownFlag bool
 	}{
-		{"retired flag --context", []string{"--context", "default"}},
-		{"retired flag --auth", []string{"--auth", "default"}},
-		{"retired flag --yolo", []string{"--yolo"}},
-		{"retired flag --no-yolo", []string{"--no-yolo"}},
-		{"retired flag --harness", []string{"--harness", "claude"}},
-		{"retired flag --harnesses", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--harnesses", "claude", "--no-auth"}},
-		{"retired flag --token-stdin", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--token-stdin"}},
-		{"retired flag --token-env", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--token-env", "GW_TOK"}},
-		{"retired flag --ttl", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--ttl", "1h", "--no-auth"}},
-		{"retired flag --store", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--store", "work", "--no-auth"}},
-		{"retired cmd context", []string{"context"}},
-		{"retired cmd use", []string{"use"}},
-		{"retired cmd setup", []string{"setup"}},
-		{"retired cmd config migrate", []string{"config", "migrate"}},
+		{"retired flag --context", []string{"--context", "default"}, true},
+		{"retired flag --auth", []string{"--auth", "default"}, true},
+		{"retired flag --yolo", []string{"--yolo"}, true},
+		{"retired flag --no-yolo", []string{"--no-yolo"}, true},
+		{"retired flag --harness", []string{"--harness", "claude"}, true},
+		{"retired flag --harnesses", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--harnesses", "claude", "--no-auth"}, true},
+		{"retired flag --token-stdin", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--token-stdin"}, true},
+		{"retired flag --token-env", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--token-env", "GW_TOK"}, true},
+		{"retired flag --ttl", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--ttl", "1h", "--no-auth"}, true},
+		{"retired flag --store", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--store", "work", "--no-auth"}, true},
+		{"retired cmd context", []string{"context"}, false},
+		{"retired cmd use", []string{"use"}, false},
+		{"retired cmd setup", []string{"setup"}, false},
+		{"retired cmd config migrate", []string{"config", "migrate"}, false},
 	}
 
 	for _, tc := range cases {
@@ -2860,6 +2861,9 @@ func TestTier2_V4_RetiredFlagsAndCommandsExitNonZero(t *testing.T) {
 			stdout, stderr, code := env.runAide(t, env.Root, tc.args...)
 			if code == 0 {
 				t.Errorf("aide %v exited 0, want non-zero (stdout=%q stderr=%q)", tc.args, stdout, stderr)
+			}
+			if tc.wantUnknownFlag && !strings.Contains(stderr, "unknown flag") {
+				t.Errorf("aide %v stderr missing \"unknown flag\": %q", tc.args, stderr)
 			}
 			if strings.Contains(stderr, "panic:") || strings.Contains(stdout, "panic:") {
 				t.Errorf("aide %v panicked:\nstdout=%s\nstderr=%s", tc.args, stdout, stderr)

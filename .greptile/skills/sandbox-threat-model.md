@@ -2,7 +2,7 @@
 
 Use this skill whenever a Pull Request modifies any security-critical boundary or package in `aide`, including:
 - `pkg/seatbelt/`, `internal/sandbox/`, `internal/capability/`, `internal/fsutil/`
-- `internal/gateway/`, `internal/gatewaymigrate/`, `internal/config/gateway_preset.go`
+- `internal/gateway/`, `internal/config/gateway_preset.go`
 - `internal/secrets/`, `internal/envscrub/`, `internal/redact/`, `internal/launcher/`
 - `internal/trust/`, `internal/consent/`
 - `internal/provision/`, `internal/harness/`, `internal/piinstall/`
@@ -18,7 +18,7 @@ Every security-relevant change is evaluated across the five boundaries below. Th
 1. **Boundary 1 -- OS Sandbox (`pkg/seatbelt/`, `internal/sandbox/`, `internal/capability/`, `internal/fsutil/`):**
    - macOS Seatbelt profile generation and Linux Landlock + seccomp + bubblewrap enforcement (`DD-33`).
    - High-severity vectors (score 4-5): missing `(deny default)` baseline (`DD-27`), deny rules emitted before allow rules (`DD-26`), capability rules applied after `never_allow` (`DD-30`), mid-session permission escalation (`DD-31`), `filepath.EvalSymlinks` or `os.Getenv` operands emitted into rules without a trusted prefix or `ExistsOrUnderHome` validation check, and behavioral enforcement gaps between `_darwin.go` and `_linux.go`.
-2. **Boundary 2 -- Credential-Injecting Gateway (`internal/gateway/`, `internal/gatewaymigrate/`, `internal/config/gateway_preset.go`):**
+2. **Boundary 2 -- Credential-Injecting Gateway (`internal/gateway/`, `internal/config/gateway_preset.go`):**
    - Local HTTP proxy that holds real upstream provider credentials while exposing a scoped proxy endpoint to the sandboxed agent.
    - High-severity vectors (score 4-5): real upstream API keys or tokens leaking into agent-visible environment variables, HTTP response headers/bodies, error strings, logs, or statuslines; SSRF or unvalidated upstream host routing that sends real credentials to an attacker-controlled URL; unclosed HTTP response bodies or orphaned listeners; data races on shared gateway state.
 3. **Boundary 3 -- Ephemeral Secrets & Environment Scrubbing (`internal/secrets/`, `internal/envscrub/`, `internal/redact/`, `internal/launcher/`):**
@@ -98,10 +98,10 @@ Flag any violation of these decisions from `DESIGN.md` as a `Must fix` finding u
   - `DD-11`: Secrets are optional; literal env values without `{{ }}` pass through.
   - `DD-13`: Age key discovery order: YubiKey -> `$SOPS_AGE_KEY` -> `$SOPS_AGE_KEY_FILE` -> default key file.
   - `DD-17`: Inherit shell environment by default; `--clean-env` is opt-in isolation.
-- **Profiles, Contexts, & Trust (`DD-5, DD-7, DD-12, DD-16, DD-18, DD-24, DD-32`):**
-  - `DD-5`: Env, secrets, and MCP selection belong on contexts/profiles, not agent binary definitions.
+- **Profiles & Trust (`DD-5, DD-7, DD-12, DD-16, DD-18, DD-24, DD-32`):**
+  - `DD-5`: Env, secrets, and MCP selection belong on profiles, not agent binary definitions.
   - `DD-7` & `DD-24`: Built-in default profile fallback when no custom profile is configured.
-  - `DD-12`: Minimal flat config format remains supported.
+  - `DD-12`: Split modular layout (`config.yaml`, `sandbox.yaml`, `provisioning.yaml`, `profiles/*.yaml`) enforced fail-closed at `config.Load` (`v4.0.0` sunsets legacy flat/monolithic `contexts:` schemas).
   - `DD-16`: All CLI arguments after `aide`'s flags forward directly to the agent.
   - `DD-18`: Project root resolves by walking up to `.git/` (falling back to `cwd`).
   - `DD-32`: `.aide.yaml` is untrusted by default, gated by content-addressed SHA-256 approval, with path-based deny.

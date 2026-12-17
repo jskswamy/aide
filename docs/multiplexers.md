@@ -60,7 +60,11 @@ collides with a Rex built-in or with a binding in your `init.lua`; pass
 `--force` to install anyway. The fields are under
 [Multiplexer Integrations](configuration.md#multiplexer-integrations-mux).
 
-The install also registers aide as a trusted resume source in Rex.
+The install also registers aide as a trusted resume source in Rex. If an older
+`$XDG_CONFIG_HOME/rex/aide.lua` still contains retired `v3` CLI flags
+(`--context`, `--auth`, `--yolo`, `--no-yolo`), `aide doctor` reports
+`mux.rex.stale_flags`; run `aide doctor --fix` or `aide mux rex install` to
+refresh it.
 
 ## Keys
 

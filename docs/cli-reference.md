@@ -25,7 +25,6 @@ sandbox policy.
 | `--agent <name>` | | Override which agent (harness) to launch, for this run only |
 | `--profile <name>` | | Use this profile instead of the one matched for the directory |
 | `--gateway <name\|none>` | | Use this gateway for this run (one value; `none` is the harness's own login); replaces the saved choice. A plain `credentials:` binding name selects that binding instead |
-| `--auth <mode>` | | Deprecated: `--auth login` is `--gateway none` |
 | `--with <caps>` | | Activate capabilities for this session (e.g., `--with k8s,docker`) |
 | `--without <caps>` | | Disable profile capabilities for this session |
 | `--auto-approve` | false | Run agent without permission checks (the sandbox still applies) |
@@ -132,7 +131,6 @@ and returns immediately without blocking).
 | `--profile <name>` | Inspect this profile instead of the directory-matched profile |
 | `--agent <name>` | Report as if launched with `--agent` (agent and profile directory) |
 | `--gateway <name\|none>` | Preview with this gateway choice (or `none` for harness login) |
-| `--auth <mode>` | Deprecated: use `--gateway none` instead of `--auth login` |
 
 Inside the interactive `aide status` TUI:
 - `j`/`k` navigate sections (`Posture Alerts`, `Routing & Identity`, `Project & Worktree`, `Isolation & Guards`, `Tools & Capabilities`, `Environment & Secrets`, `Live Sessions`, `Recent Crash`).
@@ -312,8 +310,6 @@ for any marked `claude` or `codex` whose choice was unset, unless
 `--default` or `--default-for <a>` makes the new gateway the choice. It
 fetches `/v1/models` and syncs the agent files. The key is read from a
 hidden prompt, `--key-stdin` or `--from-env`, never from a flag value.
-`--token-stdin`, `--token-env`, `--ttl`, `--store` and `--harnesses` remain
-as deprecated aliases; `--no-credentials` is removed.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -367,8 +363,8 @@ aide gateway use [<name|none>] --agent <a> [--repo] [--unset] [--restart]
 
 Sets the choice for one agent in the profile (or this repository with
 `--repo`). `none` is the agent's own login and `--unset` removes the
-choice (`--harness` is a deprecated alias for `--agent`). On a terminal
-without a name it shows the picker, with nothing preselected.
+choice. On a terminal without a name it shows the picker, with nothing
+preselected.
 
 | Flag | Description |
 |------|-------------|
@@ -389,10 +385,10 @@ aide gateway use none --agent codex --repo
 ### aide gateway edit
 
 ```
-aide gateway edit [<name>] [--name <new>] [--url <url>] [--ttl <dur>] [--agents <list>] [--rotate-token] [--token-stdin] [--token-env <var>] [--store <name>] [--key <name>] [--age-key <key>] [--force] [--profile <name>]
+aide gateway edit [<name>] [--name <new>] [--url <url>] [--refresh-ttl <dur>] [--agents <list>] [--rotate-token] [--key-stdin] [--from-env[=VAR]] [--secret-store <name>] [--key <name>] [--age-key <key>] [--force] [--profile <name>]
 ```
 
-Updates a custom gateway in place. With no flags on a terminal, it walks
+Updates a gateway in place. With no flags on a terminal, it walks
 each field with its current value as the default. `--name <new>` renames
 a gateway (there is no `rename`), migrating its key, cache, choices and
 agent entries.
@@ -401,12 +397,12 @@ agent entries.
 |------|-------------|
 | `--name <new>` | Rename the gateway |
 | `--url <url>` | New base URL (`https://`, or `http://` for localhost only) |
-| `--ttl <dur>` | New launch-time model refresh interval |
+| `--refresh-ttl <dur>` | New launch-time model refresh interval |
 | `--agents <list>` | Comma-separated agents to configure, or `all` |
 | `--rotate-token` | Prompt for a new bearer token and re-sync models |
-| `--token-stdin` | Read a new bearer token from stdin |
-| `--token-env <var>` | Read a new bearer token from this environment variable |
-| `--store <name>` | Move the token to this secret store |
+| `--key-stdin` | Read a new bearer token from stdin |
+| `--from-env[=VAR]` | Read a new bearer token from `VAR` (bare `--from-env` reads the preset's usual variable) |
+| `--secret-store <name>` | Move the token to this secret store |
 | `--key <name>` | Secret key name inside the store |
 | `--age-key <key>` | `age1...` recipient for a new secret store |
 | `--force` | Overwrite an existing unclaimed secret key in the target store |
@@ -473,8 +469,7 @@ Changes only the fields it names and checks them the way a launch would
 (agent known and supported by the profile's config dir, credentials
 defined in the profile and allowed for the agent). `--gateway none` saves
 the agent's own login; `--agent` says which agent the gateway applies to
-(or uses the saved default agent). `--no-credentials` is removed;
-`--auth login` is the deprecated form of `--gateway none`.
+(or uses the saved default agent).
 
 | Flag | Description |
 |------|-------------|
@@ -622,7 +617,6 @@ fix (excluding `[WIDENS ACCESS]` fixes), and `Enter` to jump to the owning
 | `--fix` | Run each finding's fix command, asking before each one (static CLI mode) |
 | `--no-ui` | Print static diagnostic report without launching the interactive TUI |
 | `-i`, `--ui` | Force the interactive doctor TUI (requires TTY stdin and stdout; cannot combine with `--fix`) |
-| `--auth <mode>` | Deprecated: use `--gateway none` instead of `--auth login` |
 
 It changes nothing until you confirm a fix, and never decrypts secrets. It
 exits non-zero (`exit 1`) whenever unfixed error findings remain at exit
@@ -630,13 +624,14 @@ exits non-zero (`exit 1`) whenever unfixed error findings remain at exit
 `aide validate` does. By default inside an aide session (`AIDE_SANDBOX=on`), `aide doctor`
 skips the interactive TUI and emits a non-blocking static report (passing `-i`/`--ui`
 on a TTY opens the read-only TUI with fixes disabled, and `--format json` emits JSON).
+It also checks `$XDG_CONFIG_HOME/rex/aide.lua` for retired `v3` CLI flags
+(`mux.rex.stale_flags`) and suggests `aide mux rex install` to refresh it.
 
 `--fix` offers each finding's command one at a time, shows what it changes
 and its side effects (and whether it widens what the agent can reach), and
 runs it only after a yes. Without a terminal it runs nothing. After each fix
 the checks run again; the first failing fix stops the run. `--fix` refuses to
-run inside an aide session, when the config does not load, on the legacy
-single-file layout, or while a gateway migration is pending. The report then
+run inside an aide session or when the config does not load. The report then
 lists each fix as `ran`, `failed`, `skipped` or `not-run`.
 
 `--format json` prints the report with a `schema_version` for scripts and the
@@ -668,31 +663,6 @@ modal (requires a TTY on stdin and stdout).
 aide init --force
 aide init --ui
 ```
-
----
-
-## Deprecated commands
-
-`aide setup` and `aide use` are hidden and deprecated. Use
-[`aide profile bind`](#aide-profile-bind) to bind a directory to a profile,
-[`aide profile create`](#aide-profile-create) to create one, and
-`aide config` for the interactive dashboard. In non-interactive runs both
-commands print a deprecation notice pointing to those commands.
-
-### aide setup
-
-On an interactive terminal (TTY on both stdin and stdout), opens the
-interactive settings UI (`aide config`) on the 3-step First-Run
-Setup modal. Otherwise prints the deprecation notice.
-
-### aide use
-
-```
-aide use [agent] [--match <pattern>] [--profile <name>] [--secret <name>] [--sandbox <profile>]
-```
-
-Binds the current directory to an agent or profile. Replace it with
-`aide profile bind` (existing profile) or `aide profile create` (new profile).
 
 ---
 
@@ -939,11 +909,8 @@ aide cap consent revoke python
 
 ## aide profile
 
-Manages profiles. Earlier releases called them contexts: `aide context
-<subcommand>` still works as a deprecated alias (it prints `aide context
-is deprecated; use aide profile (same subcommands)` to stderr), and
-`--context <name>` still works on every command that took it, as a
-hidden, deprecated alias of `--profile <name>`.
+Manages profiles. See [Profiles](profiles.md) for isolation rules and
+[Upgrading from v1–v3 configurations](profiles.md#upgrading-from-v1v3-configurations).
 
 ### aide profile list
 
@@ -1030,26 +997,6 @@ Removes the secret from a profile. Warns if env vars reference secret templates.
 ```
 aide profile remove-secret --profile work
 ```
-
-### aide profile migrate
-
-```
-aide profile migrate [--write]
-```
-
-Converts `config.yaml` from `contexts:` to `profiles:`. Without `--write`
-it prints the converted file and a summary; nothing is written. With
-`--write` it keeps the original as `config.yaml.bak` (or
-`config.yaml.bak-<timestamp>` when that exists), writes the new file
-atomically and updates provisioning state so the rewrite is not reported
-as drift. `.aide.yaml` is never changed. A `contexts:` section using YAML anchors, aliases or merge keys is
-refused; expand it by hand first.
-
-| Flag | Description |
-|------|-------------|
-| `--write` | Write the migrated config (default: preview only) |
-
-See [Profiles § Migrating from contexts](profiles.md#migrating-from-contexts-and-monolithic-configyaml).
 
 ### aide profile set-default
 
@@ -1855,27 +1802,6 @@ Validates the config after saving.
 aide config edit
 ```
 
-### aide config migrate
-
-```
-aide config migrate [--write]
-```
-
-Also converts legacy gateways (`base_url:`), LLM provider credentials, `env:` provider
-switches and endpoints, and `default_credentials:` into `gateways:` plus an explicit `gateway_choice:`;
-backups go to `~/.local/state/aide/migrations/<UTC-timestamp>/`. aide does this
-on its own at the next launch or config write; on a read-only config it prints
-a hint to run this command. Splits a single-file `config.yaml` (upgrading `contexts:` to `profiles:` if needed) into the modular layout (`config.yaml`, `sandbox.yaml`, `provisioning.yaml`, and `profiles/<name>.yaml`). Without `--write` it prints the preview of each file and a summary; nothing is written. With `--write` it backs up the original as `config.yaml.bak` (or `config.yaml.bak-<timestamp>`), writes the split files atomically, and updates provisioning state (`managed.json`) so the split is not reported as drift.
-
-| Flag | Description |
-|------|-------------|
-| `--write` | Write the split config files (default: preview only) |
-
-```
-aide config migrate
-aide config migrate --write
-```
-
 ### aide config schema
 
 Inspect, export, or stamp embedded JSON Schemas (Draft 2020-12) for `aide`'s five YAML configuration file shapes (`config`, `profile`, `sandbox`, `provisioning`, `project`).
@@ -2101,8 +2027,8 @@ open the mid-session Quick Menu to review and confirm staged changes.
 | `--unguard <guards>` | Default guards to disable |
 | `--reguard <guards>` | Default guards to re-enable |
 | `--gateway <name\|none>` | LLM gateway name (or `'none'`) |
-| `--agent <name>` | Target agent/harness name (alias `--harness`) |
-| `--transfer <mode>` | Conversation handling on harness switch: `transfer` (carry scrubbed context) or `fresh` (start blank); requires `--harness` / `--agent`; defaults to `preferences.harness_switch` (`transfer`) |
+| `--agent <name>` | Target agent/harness name |
+| `--transfer <mode>` | Conversation handling on harness switch: `transfer` (carry scrubbed context) or `fresh` (start blank); requires `--agent`; defaults to `preferences.harness_switch` (`transfer`) |
 | `--auto-approve` | Enable or disable agent auto-approve (`--auto-approve=true\|false`) |
 | `--scope <scope>` | Where changes apply: `session`, `project`, or `profile` |
 | `--open-tui` | Open the mid-session Quick Menu to review staged changes |

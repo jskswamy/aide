@@ -16,7 +16,7 @@ When a PR changes behavior or public contracts in a source path below, verify th
 | `internal/config/` (new/modified YAML struct tag, `.aide.yaml` field, profile schema, or validation rule) | `docs/configuration.md` and/or `docs/profiles.md` |
 | `internal/capability/` (new/modified built-in capability, `extends`/`combines`, or capability effect) | `docs/capabilities.md` |
 | `internal/sandbox/` or `pkg/seatbelt/` (new/modified guard, default policy, Linux Landlock/seccomp/bwrap behavior, or Seatbelt public API) | `docs/sandbox.md` (and `DESIGN.md` if `DD-*` invariants change) |
-| `internal/gateway/`, `internal/gatewaymigrate/`, `internal/config/gateway_preset.go` (proxy routing, auth flags, provider presets, or credential migration) | `docs/designs/gateway-redesign.md`, `docs/configuration.md`, or `docs/cli-reference.md` |
+| `internal/gateway/`, `internal/config/gateway_preset.go` (proxy routing, auth flags, provider presets, or gateway credentials) | `docs/designs/gateway-redesign.md`, `docs/configuration.md`, or `docs/cli-reference.md` |
 | `internal/provision/`, `internal/harness/`, `internal/piinstall/` (agent provisioning, skillshare sync, or isolated harness layout) | `docs/provisioning.md`, `docs/skillshare.md`, or `docs/profiles.md` |
 | `internal/secrets/`, `internal/envscrub/` (secret resolution, SOPS/Age key order, template variables, or `--clean-env` / `never_allow_env`) | `docs/secrets.md` and/or `docs/environment.md` |
 | Architectural boundaries, new `internal/` or `pkg/` packages, or changes to `DD-1` through `DD-33` | `DESIGN.md` |

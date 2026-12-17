@@ -15,7 +15,7 @@ aide splits its global configuration by concern under `~/.config/aide/` (or `$XD
 └── secrets/            # Age-encrypted secret stores (<name>.enc.yaml)
 ```
 
-Only `config.yaml` and the files for sections you actually use need to exist on disk. To split an existing single-file `config.yaml` into this modular layout, run `aide config migrate` (preview) and `aide config migrate --write`.
+Only `config.yaml` and the files for sections you actually use need to exist on disk. `config.yaml` is validated fail-closed at load time against the six allowed top-level keys (`default_profile`, `agents`, `preferences`, `mux`, `statusline`, `usage`); retired `v1`–`v3` keys (`contexts:`, `default_context:`, or inline sandbox/provisioning blocks) fail with an upgrade hint. See [Upgrading from v1–v3 configurations](profiles.md#upgrading-from-v1v3-configurations).
 
 To override settings for a specific project, place a `.aide.yaml` file in the project root. aide walks up from the current directory and stops at the git root when searching for this file.
 
@@ -411,11 +411,12 @@ in your shell cannot reach an agent that did not select it.
 LLM endpoints and keys (hosted providers, company gateways, cloud
 switches) are [gateways](#gateways); `credentials:` is for plain
 environment-variable secrets such as `GITHUB_TOKEN`, for env-only
-harnesses (`gemini`, `aider`, `goose`, `amp`) and for the built-in
+harnesses (`gemini`, `aider`, `goose`, `amp`, `agy`, `copilot`, `cursor-agent`) and for the built-in
 `gemini` key, which is also injected into `pi`, `omp` and `opencode`
 (and skipped there while a gateway is chosen for that harness).
-Provider credentials written the old way are migrated to gateways (see
-[Upgrading from earlier gateways](#upgrading-from-earlier-gateways)).
+Retired built-in gateway bindings (`anthropic`, `openai`, `openrouter`,
+`codex`) under `credentials:` are rejected at load time in `v4.0.0`;
+configure them under `gateways:` instead.
 `default_credentials:` names the bindings a launch injects when nothing
 else selects (`--gateway <binding>` replaces it); a binding it leaves out is
 never decrypted or injected. Each binding refers to one key in an
@@ -438,12 +439,12 @@ credentials:
     key: gemini_api_key
 ```
 
-- The built-in names and the variable each sets are `gemini`
-  (`GEMINI_API_KEY`) and, for a binding that is migrated rather than
-  kept, `anthropic`, `openai`, `openrouter` and `codex`. `env:` on a
-  built-in replaces its variable names.
+- The only built-in `credentials:` name is `gemini` (`GEMINI_API_KEY`);
+  `env:` on it replaces its variable names. Retired built-in gateway
+  names (`anthropic`, `openai`, `openrouter`, `codex`) under
+  `credentials:` are rejected at load time in `v4.0.0` (use `gateways:`).
 - Any other name is custom and must list `env:` and `agents:` (`harnesses:`
-  is accepted as a legacy alias). `agents:` matches the agent an `agents:`
+  is rejected in `v4.0.0`). `agents:` matches the agent an `agents:`
   entry runs (`my-claude` with `binary: claude` is `claude`).
 - A binding cannot set `PATH`, `HOME` and other process essentials,
   `AIDE_*`, `SOPS_AGE_KEY*`, `OSC7577_TOKEN`, or an agent config-dir variable such as
@@ -469,9 +470,12 @@ credentials:
   serving the same agent set the same variable.
 - A provider endpoint (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, ...) or
   switch (`CLAUDE_CODE_USE_BEDROCK`, ...) set in `credentials:` or in a
-  profile's `env:` is refused with a pointer to `aide gateway add`, and
-  so is a provider key in `env:`. Only a hand edit can leave one after
-  the migration. `aide env set` refuses the same names.
+  profile's `env:` is refused at load time with a pointer to `aide gateway add`,
+  and so is a gateway-preset provider key targeting gateway-capable harnesses
+  (`claude`, `codex`, `pi`, `omp`, `opencode`). Env-only harnesses (`gemini`,
+  `aider`, `goose`, `amp`, `agy`, `copilot`, `cursor-agent`) and plain non-LLM
+  `credentials:` bindings stay valid. `aide env set` refuses provider endpoints,
+  switches, and gateway-preset keys.
 - `.aide.yaml` cannot declare `credentials:`, and a provider
   credential, selector or endpoint in its `env:` stops the launch.
 
@@ -560,7 +564,7 @@ launch uses a gateway only when you chose it:
 
 | Order | Source | Set with |
 | :--- | :--- | :--- |
-| 1 | `--gateway <name\|none>` for this run (`--auth login` is a deprecated alias for `--gateway none`) | the flag |
+| 1 | `--gateway <name\|none>` for this run | the flag |
 | 2 | Repository preference | `aide gateway use <name\|none> --agent <a> --repo`, or `aide project set --gateway <name\|none> --agent <a>` |
 | 3 | The profile's `gateway_choice:` | `aide gateway use <name\|none> --agent <a>` |
 | 4 | No gateway marked for the agent | the agent's own login |
@@ -665,9 +669,7 @@ url.
 | `--age-key`, `--generate-age-key` | the discovered identity | Recipient for a new store; create an identity without a terminal |
 | `--force` | off | Replace a same-name gateway with another URL, or overwrite a store key no gateway owns |
 
-`--token-stdin`, `--token-env`, `--ttl`, `--store` and `--harnesses`
-still work as deprecated aliases and print a notice. `--no-credentials`
-is removed. Running `add` again with the same name and URL replaces the
+Running `add` again with the same name and URL replaces the
 key, which is how you rotate it.
 
 ### What each agent gets
@@ -691,69 +693,26 @@ Pi and omp; `OPENCODE_CONFIG_CONTENT` for OpenCode, which yields to a
 value you set yourself unless `--gateway` is passed). Comments in
 `opencode.jsonc` and `config.toml` are not preserved on rewrite.
 
-### Upgrading from earlier gateways
+### Fail-closed v4.0.0 schema validation
 
-On the first launch or config-writing command after upgrading, aide
-migrates a legacy profile: `base_url:` gateways, LLM provider
-`credentials:` (`anthropic`, `openai`, `codex`, `openrouter`, and custom
-ones that set `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`), keyless
-`bedrock`/`vertex` bindings, `env:` provider switches, an `env:`
-`ANTHROPIC_BASE_URL` with its key, and `default_credentials:` become
-`gateways:` entries plus an explicit `gateway_choice:` (`default_credentials:`
-keeps the plain credentials that stay), so the launch
-uses the same endpoint and key as before. `gemini`, an `env:` key no
-gateway preset serves (it moves under `credentials:`, still injected by
-default) and credentials for other tools (`GITHUB_TOKEN`) stay under
-`credentials:`. What a gateway
-cannot express exactly (a route that sets another variable beside the
-endpoint, a remote keyless Claude endpoint, an `env:` provider endpoint
-with no key, an `OPENAI_BASE_URL` in `env:`, an `ANTHROPIC_API_KEY` sent to a custom
-URL: a gateway you add with `--url` sends its key as a bearer token, so
-such keys are not converted automatically) is not converted: the config
-still loads, but launching that profile fails with a hint to edit it by
-hand (`aide gateway add` for the gateway, then remove the old entry). It
-backs up the YAML and `preferences.json` under
-`~/.local/state/aide/migrations/<UTC-timestamp>/` first and prints a
-one-time summary, highlighting any choice inherited from the old
-alphabetical rule. Read-only commands (`aide prompt`, `aide statusline`,
-completion) never write; they translate in memory. On a read-only
-config (a Nix dotfile) aide runs from the in-memory translation and
-hints at `aide config migrate`, which previews the change and applies
-it with `--write`. Downgrading means restoring the backups.
+`v4.0.0` validates configuration and state files fail-closed at load time instead
+of running in-memory `v1`–`v3` converters:
 
-Things that change:
+- **`config.yaml`:** Only `default_profile`, `agents`, `preferences`, `mux`,
+  `statusline`, and `usage` are accepted. Retired `contexts:`,
+  `default_context:`, `profiles:`, or monolithic inline `sandbox.yaml` /
+  `provisioning.yaml` keys fail with an upgrade hint.
+- **`profiles/<name>.yaml`:** Retired `base_url:`, `harnesses:`, `profile:`,
+  `profile_dir:`, and `credentials.{anthropic,openai,openrouter,codex}` keys
+  (plus `env:` provider endpoints/switches and gateway-harness preset keys) fail
+  at load time. Use `url:`, `agents:`, `config_dir_name:`, `config_dir:`, and
+  `gateways:`.
+- **`~/.local/state/aide/preferences.json`:** Only `version: 2` (`"agent"` and
+  `"gateway"` keys) is accepted; `version: 1` or legacy `"credentials"` /
+  `"harness"` keys are rejected.
 
-- Harness entries are renamed `<name>` to `aide-<name>`. A model
-  remembered in the harness's own state that names `<name>/<model>`
-  must be picked again in `/model`.
-- Startup pins aide wrote (OpenCode `model`, Codex `model_provider`)
-  become the harness's `gateway_choice` and are removed; pins you set
-  yourself are kept.
-- `openrouter` served Codex only through the built-in default set and
-  its preset speaks the OpenAI chat API, so it loses that mark and the
-  migration summary notes it.
-- A named profile never writes harness files into the harness's native
-  dir (`~/.claude`, `~/.codex`): a profile whose `env:` pinned a dir
-  variable to the native dir is moved to its own `config_dir_name`, and
-  a custom in-home path moves to `config_dirs:`. Gateway writers fail
-  with a shared-native-dir error rather than touch the native files.
-- `gateway remove` clears the profile and repository choices that named
-  the gateway and says which.
-- A legacy gateway that reached Codex only through the omitted
-  `harnesses:` default while another gateway claimed Codex loses that
-  mark; where Codex did use it, `codex` stays on the same gateway and
-  aide routes Codex to `<url>/v1` with `wire_api = "responses"`. Any
-  already-split `<name>-codex` sibling sharing the same URL and secret
-  binding is collapsed back into `<name>`. A custom credential that set
-  `OPENAI_BASE_URL` for both `codex` and another harness becomes a
-  single `openai-responses` gateway.
-- `aide status` reads key names from the store without decrypting, so
-  it no longer needs your age key.
-- `aide gateway rename` is not a command; use
-  `aide gateway edit <name> --name <new>`.
-- A migrated credential keeps its name as the gateway name, so
-  `aide gateway use <name> --agent <a>` and `--gateway <name>` select
-  it.
+See [Upgrading from v1–v3 configurations](profiles.md#upgrading-from-v1v3-configurations)
+for migration instructions.
 
 ### Refresh at launch
 
@@ -775,8 +734,9 @@ all of this.
   set the agent's choice in the profile, or in this repository's
   preferences with `--repo`. Without a name on a terminal it shows the
   picker. `none` is the agent's own login.
-- `aide gateway edit [<name>] [--name <new>] [--url <url>] [--ttl <ttl>]`:
-  change a gateway in place (see `--help` for key rotation flags); a
+- `aide gateway edit [<name>] [--name <new>] [--url <url>] [--refresh-ttl <dur>]`:
+  change a gateway in place (also accepts `--agents`, `--rotate-token`,
+  `--key-stdin`, `--from-env[=VAR]`, `--secret-store`, and `--key`); a
   rename migrates its secret key, cache, choices, repository
   preferences and agent entries.
 - `aide gateway sync [<name>]`: fetch now, whatever the TTL, and update
@@ -901,7 +861,7 @@ The top-level `preferences:` block controls the startup display and mid-session 
   - `config:` `"u"` - open the interactive `aide config` settings UI directly (also reachable via uppercase `O` inside the Quick Menu)
 - `tui_key:` (string, default `"ctrl+]"`). Direct single-key hotkey that opens the mid-session Quick Menu during interactive `sessionhost` launches. Must match `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$` with no surrounding whitespace (for example `"ctrl+]"`, `"ctrl+k"`, `"ctrl+a"`..`"ctrl+z"`, `"ctrl+["`, `"ctrl+\\"`, `"ctrl+^"`, `"ctrl+_"`), validated at config load/save.
 - `reload_key:` (string, default `"ctrl+\\"`). Direct hotkey or 2-key chord that triggers a silent hot-reload of the active session (applying any staged changes or reloading config without opening the modal or printing the restarting banner). Must match `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])(>([Cc][Tt][Rr][Ll]\+)?([A-Za-z\[\\\]\^_]))?$` with no surrounding whitespace, either a single control key (`"ctrl+\\"`, `"ctrl+r"`) or a 2-key combination (`"ctrl+]>r"`, `"ctrl+a>ctrl+r"`). Setting `tui_key` to `"ctrl+\\"` without setting `reload_key` disables the default `reload_key` instead of conflicting, whereas setting both in the same `preferences` block to the same single key is rejected by validation.
-- `harness_switch:` (`transfer` | `fresh`, default `"transfer"`). Default conversation behavior when switching harnesses mid-session via the Quick Menu (`Ctrl+B h` opens `Agent & Provider` -> Harness directly; toggle with `t`) or `aide session stage|apply --harness <target>`. `"transfer"` extracts turns from the source harness's last native compaction boundary (or pre-kill terminal viewport fallback), omits raw tool-output blobs, scrubs credentials and in-memory runtime secrets, writes an ephemeral `$AIDE_RUNTIME_DIR/handoff-<rand>.md` (`0600`), and delivers it via verified target CLI flags (passive silent attachment on `claude`/`pi`/`omp`/`aider`, interactive passive catch-up prompt on `opencode`/`agy`/`gemini`/`codex`/`copilot`, or path notice on `goose`/`amp`/`cursor-agent`). `"fresh"` starts the target harness blank. Overridable per switch via `t` in the Quick Menu or `--transfer <transfer|fresh>` on the CLI.
+- `harness_switch:` (`transfer` | `fresh`, default `"transfer"`). Default conversation behavior when switching harnesses mid-session via the Quick Menu (`Ctrl+B h` opens `Agent & Provider` -> Harness directly; toggle with `t`) or `aide session stage|apply --agent <target>`. `"transfer"` extracts turns from the source harness's last native compaction boundary (or pre-kill terminal viewport fallback), omits raw tool-output blobs, scrubs credentials and in-memory runtime secrets, writes an ephemeral `$AIDE_RUNTIME_DIR/handoff-<rand>.md` (`0600`), and delivers it via verified target CLI flags (passive silent attachment on `claude`/`pi`/`omp`/`aider`, interactive passive catch-up prompt on `opencode`/`agy`/`gemini`/`codex`/`copilot`, or path notice on `goose`/`amp`/`cursor-agent`). `"fresh"` starts the target harness blank. Overridable per switch via `t` in the Quick Menu or `--transfer <transfer|fresh>` on the CLI.
 
 Override any of these per-project in `.aide.yaml` under a `preferences:` key (including `preferences.prefix`, `preferences.bindings`, `preferences.tui_key`, `preferences.reload_key`, and `preferences.harness_switch`).
 
@@ -1137,9 +1097,9 @@ aide sync                                               # write to agent config
 
 ```
 aide config                           # open interactive settings UI
+aide config setup                     # open interactive settings UI on First-Run Setup
 aide config show                      # print all global config files
 aide config edit                      # open $VISUAL / $EDITOR on config.yaml, validate after save (refuses inside AIDE_SANDBOX=on)
-aide config migrate [--write]         # split a single-file config.yaml into modular files
 aide config schema show <kind>        # print an embedded JSON Schema to stdout
 aide config schema export [--dir]     # export all JSON Schemas locally
 aide config schema stamp [flags]      # add yaml-language-server $schema headers to existing files
@@ -1147,7 +1107,7 @@ aide config schema stamp [flags]      # add yaml-language-server $schema headers
 
 ### Interactive Settings UI (`aide config`)
 
-`aide config` (also launched via `aide setup`, `aide init --ui`, or `O` inside the mid-session Quick Menu) opens an interactive terminal settings UI organized into three sidebar groups:
+`aide config` (also launched via `aide config setup`, `aide init --ui`, or `O` inside the mid-session Quick Menu) opens an interactive terminal settings UI organized into three sidebar groups:
 
 - **`PROFILE (<active>)`**: `Overview` (`profile/overview`), `General & Auto-Switch` (`profile/general`), `Tools & Integrations` (`profile/tools`, built-in/custom capabilities with `c` `+ New Custom`, `e` full-canvas capability drill-down editor / built-in overrides, and `R` reset), `AI Providers & Keys` (`profile/providers`, masked API token entry), and `Access & Isolation` (`profile/access`, mode selector `Standard | preset:<name> | Custom | Disabled` plus `[Folders] [Environment] [Protections]` sub-tabs).
 - **`ALL PROFILES`**: `Always Blocked` (`shared/blocked`, managing `never_allow` folders and `never_allow_env` env keys/wildcards) and `Isolation Presets` (`shared/presets`, shared `sandboxes:` with `Used by:` counts).

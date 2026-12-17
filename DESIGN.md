@@ -823,14 +823,14 @@ aide provides detailed, actionable error messages:
 ```bash
 aide                    # Auto-resolve profile and launch agent
 aide --agent claude     # Override agent selection
-aide --profile work     # Override profile (deprecated alias: --context)
+aide --profile work     # Override profile
 aide --resolve          # Verbose: show resolution steps before launching
 aide -v                 # Print version, commit, and build timestamp and exit
 aide --clean-env        # Launch agent with clean environment (only aide-injected vars)
 aide which              # Show resolved profile, match reasoning, sandbox/capability posture, and available harnesses/gateways
 aide validate           # Validate config without launching
 aide init               # Create ~/.config/aide/config.yaml (add --ui for wizard)
-aide config             # Open 9-route interactive SPA settings dashboard (aide setup opens it on TTY)
+aide config             # Open 9-route interactive SPA settings dashboard (or aide config setup)
 aide profile list       # List all configured profiles
 aide agents list        # List all configured and detected agents
 aide completion bash    # Generate shell completions
@@ -875,19 +875,18 @@ aide untrust                     # Remove trust
 aide status                      # Current profile + capabilities + sandbox
 aide --with k8s,docker           # Session-scoped capabilities
 aide --without docker            # Exclude capability for session
-aide --auto-approve              # Auto-approve agent actions (deprecated alias: --yolo)
+aide --auto-approve              # Auto-approve agent actions
 ```
 
 ### First-Run Setup (`internal/tui/dashboard`)
 
-`aide init --ui` (or `aide config`, or `aide setup` on an interactive TTY) opens
+`aide init --ui` (or `aide config`, or `aide config setup`) opens
 the 9-route SPA Configuration Dashboard (`internal/tui/dashboard`) with a
 3-step **First-Run Setup** modal for initial onboarding:
 
 1. **Choose Your AI Agent:** Auto-detects launchable harnesses on `PATH`
 2. **Protect Your API Keys:** Discovers existing age identities (`age-plugin-yubikey` hardware tokens, env vars, or key files), generates a local vault key or accepts manual `age1...` recipients, and optionally saves an initial AI provider & API key (Skip allowed via `Esc`/`S`)
 3. **Review & Confirm:** Previews pending writes, enforces the existing-config backup guard (requiring `--force` before overwriting), and routes age/YubiKey prompts through the in-TUI `yubikey.Modal`
-(In non-TTY scripts, `aide setup` prints a deprecation notice and delegates to `aide profile bind` or `aide profile create`.)
 
 ## Runtime Session Control, `libghostty-vt` TUI & Multiplexer Architecture
 
@@ -961,7 +960,7 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
   (including flat `tui.PropertySheet` editing, `tui.DirInput` with bounded
   `ReadDir(256)` `SuggestionSource`, and extracted `internal/tui/yubikey`
   PIN/touch modals) powering `internal/tui/modal`, `internal/tui/dashboard`
-  (`aide config`, `aide setup`, `aide init --ui`, `O` modal handoff), and
+  (`aide config`, `aide config setup`, `aide init --ui`, `O` modal handoff), and
   the shared 4-view Usage dashboard (`internal/tui/usageview` embedded by
   interactive TTY `aide usage`, `aide config` `Usage & Cost`, and `modal`
   `Usage`) with `NO_COLOR`, `colorprofile.Env`, and standard ANSI palette
@@ -1007,7 +1006,7 @@ cmd/
     session.go            # aide session {list|inspect|stage|apply|discard|open}
     restart.go            # aide restart + --restart confirmation helpers
     mux.go                # aide mux native multiplexer integrations
-    config.go             # aide config (9-route interactive SPA + show/edit/migrate/schema)
+    config.go             # aide config (9-route interactive SPA + show/edit/setup/schema)
     status.go             # aide status & aide which (canonical status.Snapshot output)
     doctor.go             # aide doctor (canonical EvaluateDoctor CLI/TUI & --fix)
     statusline.go         # aide statusline (per-agent statusline renderer & --install/--remove)
@@ -1021,6 +1020,7 @@ internal/
     audit.go              # Composition & bivouac/mux warnings
   config/
     config.go             # Config loading, merging, normalization
+    split.go              # Split-layout keys (validCoreConfigKeys) & fail-closed checkAllowedKeys
     schema.go             # Config types and validation (incl. preferences.prefix/bindings/tui_key/reload_key, mux)
     paths.go              # XDG path resolution (fail-closed stdlib)
     gateway_preset.go     # Built-in gateway presets, wire protocols, and switch specs
@@ -1330,20 +1330,15 @@ context makes the data flow explicit.
 **Decision:** Synthesize the built-in `default` profile when `profiles/default.yaml` is absent and run every launch through the full launcher pipeline (sandbox, credential scrub, trust gate). `default` is always unisolated (`~/.claude`, `~/.codex`, etc.).
 **Why:** Zero-config launches now get the same OS-native sandboxing and credential scrubbing as configured launches while still working out of the box with existing native agent logins.
 
-### DD-12: Minimal Config Format
-**Decision:** Flat config (no `agents`/`contexts` keys) is treated as a single
-default context. Agent name implies binary name.
-**Why:** A user with one agent and one context shouldn't need 20+ lines of YAML.
-`agent: claude` + `env:` + `secret:` is the minimal viable config.
-Multi-context uses the full format. Similar to how docker-compose handles
-single vs multi-service.
+### DD-12: Split Modular Config Format & Fail-Closed v4 Validation (Supersedes Flat Root Config)
+**Decision:** `v4.0.0` sunsets legacy flat root `config.yaml` (`agent:`, `secret:`, `env:`) and monolithic `contexts:`/`default_context:` schemas behind fail-closed `checkAllowedKeys` validation (`validCoreConfigKeys`: `default_profile`, `agents`, `preferences`, `mux`, `statusline`, `usage`). Each profile under `profiles/<name>.yaml` uses a flat schema (`agent:`, `env:`, `secret:`, etc. without an outer `profiles:` wrapper), and zero-config launches use the synthesized built-in `default` profile (`DD-7`).
+**Why:** Removing multi-era `v1`–`v3` converters eliminates ~8,000 LOC of migration shims while preventing unmigrated configs from silently unmarshaling into an empty config and launching an unsandboxed `default` profile.
 
 ### DD-16: Forward All Remaining CLI Args to Agent
 **Decision:** Everything after aide's own flags is forwarded to the agent binary.
-e.g., `aide --context work --model opus -p "fix bug"` becomes `claude --model opus -p "fix bug"`.
+e.g., `aide --profile work -- --model opus -p "fix bug"` becomes `claude --model opus -p "fix bug"`.
 **Why:** aide is a transparent wrapper. Users should interact with agents normally
-and aide just ensures the right env/context. No `--` separator required - aide
-consumes its known flags and passes the rest.
+and aide just ensures the right env/profile. No `--` separator required before agent flags in simple invocations — aide consumes its known flags and passes the rest (or `--` explicitly ends aide flag parsing).
 
 ### DD-18: Project Root = Git Root
 **Decision:** Walk up from cwd to find `.git/`. That directory is the project root.
@@ -1353,7 +1348,7 @@ sandbox writable paths, and `{{ .project_root }}` template variable.
 **Behavior:** `git rev-parse --show-toplevel` or manual walk-up.
 
 ### DD-24: Default Profile Fallback
-**Decision:** `default_profile` defaults to `"default"` when unset. Creating custom profiles via `aide profile create` or `aide use` leaves `default` as the fallback unless changed with `aide profile set-default`.
+**Decision:** `default_profile` defaults to `"default"` when unset. Creating custom profiles via `aide profile create` or `aide profile bind` leaves `default` as the fallback unless changed with `aide profile set-default`.
 **Why:** Preserves the unisolated `default` profile as the global fallback when no match rules apply, rather than hijacking unmatched directories into a newly created custom profile.
 
 ### DD-32: Trust Gate for .aide.yaml
@@ -1418,7 +1413,7 @@ Landlock unavailable (rejected - silently runs unsandboxed).
 
 ### DD-1: CLI Framework - Cobra
 **Decision:** Use `github.com/spf13/cobra` for CLI.
-**Why:** Subcommands (which, init, setup, secrets, contexts, agents) map naturally.
+**Why:** Subcommands (`which`, `init`, `config`, `secrets`, `profile`, `agents`) map naturally.
 Built-in help generation. Most popular Go CLI framework.
 **Alternatives considered:** urfave/cli (lighter but less ecosystem), stdlib flag
 (too manual for this many subcommands).
@@ -1505,7 +1500,7 @@ Complete context names, agent names, secrets file names.
 **Why:** Gives users consistent pane targeting and conflict-free one-command keybinding/bridge installation regardless of which terminal multiplexer they run.
 
 ### DD-40: Shared BubbleTea TUI (`modal/` + `dashboard/` + `statusview/` + `doctorview/` + `launchhud/` + `usageview/` + `yubikey/`)
-**Decision:** Share BubbleTea/Bubbles/Lipgloss v2 primitives (`internal/tui`, including `tui.PropertySheet` and `tui.DirInput` backed by bounded `SuggestionSource` implementations `HostEnvKeySource` for key-only host env suggestions and `PathSegmentSource` for filesystem segments) across the 5-tab Mid-Session Quick Menu (`internal/tui/modal`), the 9-route SPA Config & Setup Dashboard (`internal/tui/dashboard` via `aide config`, `aide setup`, `aide init --ui`, and modal `O`), the shared Status & Doctor views (`internal/tui/statusview` and `internal/tui/doctorview`), the inline Pre-Spawn Launch HUD (`internal/tui/launchhud`), the Shared 4-View Usage Dashboard (`internal/tui/usageview` embedded by TTY `aide usage`, SPA `Usage & Cost`, and Quick Menu `Usage`), and the universal hardware-key layer (`internal/tui/yubikey`), honoring `NO_COLOR`, `colorprofile.Env`, and standard terminal-palette `lipgloss.ANSIColor` indices without sending terminal OSC 11 stdin queries. Inside `dashboard/`, 9 sidebar routes split cleanly into `PROFILE (<active>)` (`Overview`, `General & Auto-Switch`, `Tools & Integrations`, `AI Providers & Keys`, `Access & Isolation`), `ALL PROFILES` (`Always Blocked`, `Isolation Presets`), and `SYSTEM` (`Health & Sync`, `Usage & Cost`), driven with mux-safe single-key shortcuts (`p` switcher, `:` palette, `w` Review & Save, `/` filter, `Tab`/`h`/`l` focus, `j`/`k` move, `[`/`]` sub-tabs/categories, `c`/`e`/`R` full-canvas capability drill-down editing and reset in `Tools & Integrations`, `a`/`A` allow RO/RW, `x` block, `e` inline edit, `Space` permission toggle, `d` remove, `u` undo, and `C` clean-env default in `Access & Isolation` & `Isolation Presets`, `a` block folder, `v` block variable, `e` inline edit, `d` remove, and `u` undo in `Always Blocked`, `Esc` strict unwind, and `b` collapsible drawer under 88 columns) plus a 3-step `First-Run Setup` modal and `SandboxPolicy.EnvAllow`/`EnvDeny` (`PREFIX_*` wildcards, trailing `/**` subtree rules). All SPA edits stage in `configStage` and commit atomically on `w` (pinned privilege-widening and secret-key warnings, external-edit conflict checks, two-phase rollback-safe write), while the aligned 5-tab Quick Menu (`1:Tools & Folders`, `2:Agent & Provider`, `3:Usage`, `4:Sessions`, `5:Status` (`Status & Health`)) adapts across `40×12`, `80×24`, `120×34`, and `180×45` breakpoints with `SIGWINCH` reflow, uses `capability.IsHighAccess` `[High Access]` risk badges, confirmation `Security Notice` banners, explicit per-grant scope labels (`this session only`, `.aide.yaml`, `profile`), and expanded `ConfigChanged` disk-snapshot detection on return from `O`. All interactive secret decryption, loading, recipient rotation, and editing (`secrets.PrepareKeysWithUI`, `DecryptSecretsWithUI`, `LoadSecretsMapWithUI`, `RotateKeysWithUI`, single-pass `EditSession`) route plugin PIN/touch prompts into `internal/tui/yubikey` (with an embedded `yubikey.Modal` inside the Quick Menu that pauses `ValidateTimeout`, fail-fast `NonTTYClientUI` on headless paths, and `secret_cache.go` across restarts).
+**Decision:** Share BubbleTea/Bubbles/Lipgloss v2 primitives (`internal/tui`, including `tui.PropertySheet` and `tui.DirInput` backed by bounded `SuggestionSource` implementations `HostEnvKeySource` for key-only host env suggestions and `PathSegmentSource` for filesystem segments) across the 5-tab Mid-Session Quick Menu (`internal/tui/modal`), the 9-route SPA Config & Setup Dashboard (`internal/tui/dashboard` via `aide config`, `aide config setup`, `aide init --ui`, and modal `O`), the shared Status & Doctor views (`internal/tui/statusview` and `internal/tui/doctorview`), the inline Pre-Spawn Launch HUD (`internal/tui/launchhud`), the Shared 4-View Usage Dashboard (`internal/tui/usageview` embedded by TTY `aide usage`, SPA `Usage & Cost`, and Quick Menu `Usage`), and the universal hardware-key layer (`internal/tui/yubikey`), honoring `NO_COLOR`, `colorprofile.Env`, and standard terminal-palette `lipgloss.ANSIColor` indices without sending terminal OSC 11 stdin queries. Inside `dashboard/`, 9 sidebar routes split cleanly into `PROFILE (<active>)` (`Overview`, `General & Auto-Switch`, `Tools & Integrations`, `AI Providers & Keys`, `Access & Isolation`), `ALL PROFILES` (`Always Blocked`, `Isolation Presets`), and `SYSTEM` (`Health & Sync`, `Usage & Cost`), driven with mux-safe single-key shortcuts (`p` switcher, `:` palette, `w` Review & Save, `/` filter, `Tab`/`h`/`l` focus, `j`/`k` move, `[`/`]` sub-tabs/categories, `c`/`e`/`R` full-canvas capability drill-down editing and reset in `Tools & Integrations`, `a`/`A` allow RO/RW, `x` block, `e` inline edit, `Space` permission toggle, `d` remove, `u` undo, and `C` clean-env default in `Access & Isolation` & `Isolation Presets`, `a` block folder, `v` block variable, `e` inline edit, `d` remove, and `u` undo in `Always Blocked`, `Esc` strict unwind, and `b` collapsible drawer under 88 columns) plus a 3-step `First-Run Setup` modal and `SandboxPolicy.EnvAllow`/`EnvDeny` (`PREFIX_*` wildcards, trailing `/**` subtree rules). All SPA edits stage in `configStage` and commit atomically on `w` (pinned privilege-widening and secret-key warnings, external-edit conflict checks, two-phase rollback-safe write), while the aligned 5-tab Quick Menu (`1:Tools & Folders`, `2:Agent & Provider`, `3:Usage`, `4:Sessions`, `5:Status` (`Status & Health`)) adapts across `40×12`, `80×24`, `120×34`, and `180×45` breakpoints with `SIGWINCH` reflow, uses `capability.IsHighAccess` `[High Access]` risk badges, confirmation `Security Notice` banners, explicit per-grant scope labels (`this session only`, `.aide.yaml`, `profile`), and expanded `ConfigChanged` disk-snapshot detection on return from `O`. All interactive secret decryption, loading, recipient rotation, and editing (`secrets.PrepareKeysWithUI`, `DecryptSecretsWithUI`, `LoadSecretsMapWithUI`, `RotateKeysWithUI`, single-pass `EditSession`) route plugin PIN/touch prompts into `internal/tui/yubikey` (with an embedded `yubikey.Modal` inside the Quick Menu that pauses `ValidateTimeout`, fail-fast `NonTTYClientUI` on headless paths, and `secret_cache.go` across restarts).
 **Why:** Avoids multiplexer `Ctrl+*` prefix collisions, `huh` form-lifecycle quirks, terminal OSC query interference inside `sessionhost`, secret-value exposure in env pickers, and `/dev/tty`-blocking external pinentry prompts across CLI, dashboard, and mid-session restarts.
 
 ### DD-41: Built-In Cross-Harness Conversation Transfer (`internal/handoff`)

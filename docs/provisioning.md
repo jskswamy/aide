@@ -323,9 +323,7 @@ Schema (abbreviated):
 ```
 
 Version 1 files keyed the same entries under `contexts`; aide still reads
-them and writes version 2 on the next sync. `aide profile migrate --write`
-updates `config_hash` for profiles synced against the old `config.yaml`,
-so converting the file is not reported as drift. A file from a newer
+them and writes version 2 on the next sync. A file from a newer
 aide stops with `unsupported provisioning state version` and is left
 alone.
 

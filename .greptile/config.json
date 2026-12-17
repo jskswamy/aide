@@ -51,7 +51,6 @@
       "id": "gateway-credential-and-proxy-isolation",
       "scope": [
         "internal/gateway/**",
-        "internal/gatewaymigrate/**",
         "internal/config/gateway_preset.go"
       ],
       "severity": "high",

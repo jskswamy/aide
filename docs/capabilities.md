@@ -654,15 +654,15 @@ Detailed report with mixed sources (`aide which -v --with vault --without docker
 Status › infra
 ────────────────────────────────────────────────────────────────────────────
 ▎ Posture Alerts
-  ⚠ AUTO-APPROVE (--yolo) is enabled - agent executes without confirmation
-    → Pass --no-yolo or set yolo: false
+  ⚠ AUTO-APPROVE (--auto-approve) is enabled - agent executes without confirmation
+    → Pass --no-auto-approve or set yolo: false
 
 ▎ Routing & Identity
   Profile        infra [match]
   Match          remote match: github.com/acme/infra
   Agent          claude → /usr/local/bin/claude
   Harness        claude (~/.claude-infra)
-  Auto-Approve   ON (--yolo)
+  Auto-Approve   ON (--auto-approve)
 
 ▎ Isolation & Guards
   Tier           primary (Seatbelt)

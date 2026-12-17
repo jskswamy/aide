@@ -126,7 +126,9 @@ aide gateway edit corp --rotate-token
 ```
 
 This asks for the new key, replaces the stored one and syncs the models
-again. `--token-stdin` and `--token-env` read the new key without a prompt.
+again. `--key-stdin` and `--from-env` (bare `--from-env` on a preset
+gateway auto-detects its usual variable; `--from-env=VAR` sets an explicit
+variable) read the new key without a prompt.
 Running `aide gateway add` again with the same name and URL also replaces
 the key.
 

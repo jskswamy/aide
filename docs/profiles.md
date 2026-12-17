@@ -288,39 +288,22 @@ on macOS and Linux; the steps and their status are in
 To install skills and other Skillshare resources into each profile's
 own config dirs, see [Skillshare](skillshare.md).
 
-## Migrating from contexts and monolithic config.yaml
+## Upgrading from v1–v3 configurations
 
-Upgrading also migrates legacy gateways (`base_url:`) and the gateway names in `default_credentials:` to `gateways:` plus `gateway_choice:` on the first launch or config write, with backups under `~/.local/state/aide/migrations/`; `aide config migrate` previews it. See [Gateways](configuration.md#upgrading-from-earlier-gateways).
+In `v4.0.0`, aide enforces the modular file layout (`config.yaml`,
+`sandbox.yaml`, `provisioning.yaml`, and `profiles/<name>.yaml`) and
+rejects retired `v1`–`v3` YAML keys (`contexts:`, `default_context:`,
+monolithic inline sections in `config.yaml`, and `profile:`,
+`profile_dir:`, `base_url:`, `harnesses:`, or legacy gateway provider
+entries under `credentials:` in profile files) at load time.
 
-`aide config migrate` previews splitting a single-file `config.yaml` (upgrading `contexts:` to `profiles:` if needed) into the modular file layout (`config.yaml`, `sandbox.yaml`, `provisioning.yaml`, and `profiles/<name>.yaml`) without writing anything; `aide config migrate --write` writes the split files and keeps the original as `config.yaml.bak`. The split extracts each profile into its own flat `~/.config/aide/profiles/<name>.yaml` file, moves sandbox/guard/capability settings to `sandbox.yaml`, and moves plugins/MCP servers/hooks to `provisioning.yaml`. When mutating commands (`aide profile`, `aide gateway`, `aide sandbox`, `aide cap`, `aide hook`, `aide env`, `aide adopt`) run against a legacy single-file `config.yaml` on an interactive terminal, aide prompts to migrate before saving.
-
-`aide profile migrate` renames a legacy `contexts:` config to `profiles:` and prints a preview; pass `--write` to apply it. Unlike `aide config migrate`, it does not split `config.yaml` into separate files. The migration:
-
-- `contexts:` becomes `profiles:` and `default_context:` becomes
-  `default_profile:`. Profile names stay the same.
-- Inside each profile `profile:` becomes `config_dir_name:` and
-  `profile_dir:` becomes `config_dir:`, so every login dir stays where
-  it is.
-- Provider keys templated into `env:` from the profile's `secret:`
-  store become gateways (for the providers a gateway preset serves)
-  or `credentials:` bindings.
-- A named profile never writes harness files into the harness's native
-  dir. A native-dir pin in `env:` is dropped, a custom in-home path moves
-  to `config_dirs:`, and `config_dir_name` is derived from the profile
-  name. A dir variable that is templated, relative or outside `$HOME`
-  blocks isolation: the profile fails to load with a hint to edit it by
-  hand.
-- aide refuses to launch a profile that shares a global login with
-  another profile; give all but one of them a `config_dir_name:`.
-- A section that uses YAML anchors, aliases or merge keys is refused;
-  expand it by hand and re-run.
-- Provisioning state is updated so the rewrite is not reported as
-  drift. `.aide.yaml` files are never changed, and a launch never
-  rewrites the config.
-
-`aide context ...` still works as a deprecated alias of `aide profile
-...` (it prints a notice on stderr), and `--context` still works
-wherever it did, as a deprecated alias of `--profile`.
+If you have an unmigrated `v1`–`v3` configuration, run
+`aide config migrate --write` with an `aide v3.x` binary before
+upgrading, or update your YAML files manually per the `v4.0.0` release
+notes (moving `contexts:` entries into flat `profiles/<name>.yaml` files,
+renaming `profile:`/`profile_dir:`/`base_url:`/`harnesses:` to
+`config_dir_name:`/`config_dir:`/`url:`/`agents:`, and moving
+gateway-capable providers from `credentials:` into `gateways:`).
 
 ## Default Profile
 

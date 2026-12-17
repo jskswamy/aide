@@ -208,7 +208,7 @@ On interactive terminals, `aide` runs a lightweight supervisor around the agent 
 
 ### Interactive settings (`aide config`, `aide init --ui`) and `aide usage`
 
-Run `aide config` (or `aide init --ui`, or `aide setup` on an interactive terminal, or press `O` inside the Quick Menu) to open the interactive settings UI and guided 3-step First-Run Setup covering profiles, match rules, tools, AI providers, folder/env/protection isolation, Always Blocked rules, isolation presets, health/sync/mux preferences (including `show_info` and `statusline.enabled`), and cross-profile usage reporting.
+Run `aide config` (or `aide config setup`, `aide init --ui`, or press `O` inside the Quick Menu) to open the interactive settings UI and guided 3-step First-Run Setup covering profiles, match rules, tools, AI providers, folder/env/protection isolation, Always Blocked rules, isolation presets, health/sync/mux preferences (including `show_info` and `statusline.enabled`), and cross-profile usage reporting.
 
 Run bare `aide usage` on an interactive terminal to open the 4-view usage dashboard (overview KPIs, trend charts and calendar heatmap, agent/model/profile breakdown, and searchable sessions). Pass `--raw`, pipe output, or pass explicit subcommands like `aide usage daily` for plain-text output.
 
@@ -436,7 +436,7 @@ aide gateway use corp --agent claude --profile work  # choose it; aide never pic
 aide --gateway none                        # this launch uses Claude's own login
 ```
 
-The key is stored age-encrypted, each agent's config gets an `aide-<name>` entry that names a variable and never the key, and `gateway_choice:` records which gateway each agent uses. By default a custom gateway serves all five gateway agents (`claude`, `pi`, `omp`, `opencode`, `codex`); pass `--agents` to restrict it. Adding a gateway never changes how existing launches authenticate. When `claude` or `codex` has gateways marked and no choice, aide opens a picker on a terminal and exits with code `78` in a script. Upgrading migrates older gateway config automatically (with backups; preview with `aide config migrate`). See [Gateways in docs/configuration.md](docs/configuration.md#gateways).
+The key is stored age-encrypted, each agent's config gets an `aide-<name>` entry that names a variable and never the key, and `gateway_choice:` records which gateway each agent uses. By default a custom gateway serves all five gateway agents (`claude`, `pi`, `omp`, `opencode`, `codex`); pass `--agents` to restrict it. Adding a gateway never changes how existing launches authenticate. When `claude` or `codex` has gateways marked and no choice, aide opens a picker on a terminal and exits with code `78` in a script. See [Gateways in docs/configuration.md](docs/configuration.md#gateways).
 
 ## Secrets
 

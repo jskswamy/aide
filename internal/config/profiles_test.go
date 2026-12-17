@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -483,8 +482,8 @@ func TestLoad_DefaultProfileConfigDirName(t *testing.T) {
 	if got := cfg.Contexts["explicit"].Profile; got != "custom" {
 		t.Errorf("explicit.Profile = %q, want custom", got)
 	}
-	if got := cfg.Contexts["redirected"]; got.Profile != "redirected" || got.ConfigDirs["claude"] != "~/.claude-r" || len(got.Env) != 0 {
-		t.Errorf("redirected = %+v, want its env: dir isolated into config_dirs", got)
+	if got := cfg.Contexts["redirected"]; got.Profile != "" || got.Env["CLAUDE_CONFIG_DIR"] != "~/.claude-r" {
+		t.Errorf("redirected = %+v, want Profile empty and env CLAUDE_CONFIG_DIR preserved", got)
 	}
 	if got := cfg.Contexts["nonprofile"].Profile; got != "" {
 		t.Errorf("nonprofile.Profile = %q, want empty for harness without profile support", got)
@@ -670,30 +669,5 @@ func TestDefaultProfile_NativeConfigDirLockAndStripping(t *testing.T) {
 		if strings.Contains(out, forbidden) {
 			t.Errorf("EncodeProfileYAML(default) still contains %q:\n%s", forbidden, out)
 		}
-	}
-}
-
-// A named profile whose env: pins a harness dir to the native one loads
-// isolated: the pin goes, config_dir_name is the profile name and a
-// custom path moves to config_dirs. The default profile is untouched.
-func TestLoad_IsolatesEnvPinnedNativeDirs(t *testing.T) {
-	cfg, err := loadYAML(t, "profiles:\n  work:\n    agent: claude\n    env:\n"+
-		"      CLAUDE_CONFIG_DIR: ~/.claude\n      PI_CODING_AGENT_DIR: ~/custom-pi\n      KEEP: me\n"+
-		"  plain:\n    agent: claude\n")
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	got := cfg.Contexts["work"]
-	if got.Profile != "work" || got.ConfigDirs["pi"] != "~/custom-pi" || got.ConfigDirs["omp"] != "~/custom-pi" || len(got.ConfigDirs) != 2 {
-		t.Errorf("work = profile %q, config_dirs %v", got.Profile, got.ConfigDirs)
-	}
-	if len(got.Env) != 1 || got.Env["KEEP"] != "me" {
-		t.Errorf("work env = %v, want only KEEP", got.Env)
-	}
-	if want := []string{"CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"}; !slices.Equal(got.IsolatedEnv, want) {
-		t.Errorf("IsolatedEnv = %v, want %v", got.IsolatedEnv, want)
-	}
-	if !cfg.NeedsGatewayMigration || got.Name != "work" || len(cfg.Contexts["plain"].IsolatedEnv) != 0 {
-		t.Errorf("NeedsGatewayMigration = %v, Name = %q", cfg.NeedsGatewayMigration, got.Name)
 	}
 }

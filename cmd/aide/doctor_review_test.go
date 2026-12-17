@@ -171,7 +171,7 @@ profiles:
   work:
     agent: claude
     gateways:
-      corp: {base_url: "https://llm.corp.example", no_auth: true, agents: [claude]}
+      corp: {url: "https://llm.corp.example", no_auth: true, agents: [claude]}
     gateway_choice: {claude: corp}
 default_profile: work
 `)

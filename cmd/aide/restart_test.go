@@ -32,10 +32,10 @@ func setupMutateRestartFixture(t *testing.T) (home, cfgHome, stateDir, repoDir s
 sandbox: false
 gateways:
   gw-a:
-    base_url: http://127.0.0.1:18081
+    url: http://127.0.0.1:18081
     harnesses: [claude]
   gw-b:
-    base_url: http://127.0.0.1:18082
+    url: http://127.0.0.1:18082
     harnesses: [claude]
 gateway_choice:
   claude: gw-a

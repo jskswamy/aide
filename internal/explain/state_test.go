@@ -188,8 +188,9 @@ func TestStateFromConfig_ShowsGatewaysWithoutCredentials(t *testing.T) {
 			"work": {
 				Agent: "claude",
 				Gateways: map[string]config.GatewayConfig{
-					"corp":   {BaseURL: "https://user:pw@llm.corp/v1?token=sk-secret", Store: "work", Key: "corp"},
-					"ollama": {BaseURL: "http://127.0.0.1:11434"},
+					"corp":       {URL: "https://user:pw@llm.corp/v1?token=sk-secret", Store: "work", Key: "corp"},
+					"ollama":     {URL: "http://127.0.0.1:11434"},
+					"openrouter": {Preset: "openrouter", Store: "work", Key: "or_key"},
 				},
 				GatewayChoice: map[string]string{"claude": "corp"},
 			},
@@ -197,7 +198,7 @@ func TestStateFromConfig_ShowsGatewaysWithoutCredentials(t *testing.T) {
 	}
 	st := StateFromConfig(cfg)
 	got := strings.Join(st.Contexts[0].Gateways, ", ")
-	if got != "corp (https://llm.corp; work/corp), ollama (http://127.0.0.1:11434; keyless)" {
+	if got != "corp (https://llm.corp; work/corp), ollama (http://127.0.0.1:11434; keyless), openrouter (https://openrouter.ai; work/or_key)" {
 		t.Errorf("gateways = %q", got)
 	}
 	if strings.Contains(got, "pw") || strings.Contains(got, "sk-secret") {

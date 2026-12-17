@@ -637,13 +637,13 @@ func TestEvaluateDoctor_InsideSandboxSkipsHostDeniedSecretAndProvisionChecks(t *
 				MCPServers: []string{"fs"},
 				Gateways: map[string]config.GatewayConfig{
 					"corp": {
-						BaseURL:   "https://gw.example.com",
+						URL:       "https://gw.example.com",
 						Store:     "missing-store",
 						Key:       "api_key",
 						Harnesses: []string{"claude"},
 					},
 					"bad": {
-						BaseURL:   "http://insecure.example.com",
+						URL:       "http://insecure.example.com",
 						Store:     "missing-store",
 						Key:       "api_key",
 						Harnesses: []string{"claude"},

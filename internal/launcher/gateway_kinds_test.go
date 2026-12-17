@@ -81,7 +81,7 @@ func TestPlanProfileCredentials_ProviderSwitchOpensItsCapability(t *testing.T) {
 	rc := &aidectx.ResolvedContext{Name: "work", Context: config.Context{
 		Agent:         "claude",
 		GatewayChoice: map[string]string{"claude": "aws"},
-		ConvertedGateways: map[string]config.GatewayConfig{
+		Gateways: map[string]config.GatewayConfig{
 			"aws": {Preset: "bedrock", Region: "eu-west-1"},
 		},
 	}}

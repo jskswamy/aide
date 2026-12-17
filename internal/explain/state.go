@@ -73,21 +73,14 @@ func contextState(name string, ctx config.Context) ContextState {
 // gatewaySummaries describes ctx's gateways without credentials: the
 // URL is reduced to scheme and host, the key to its store/key location.
 func gatewaySummaries(ctx config.Context) []string {
-	gws := ctx.ConvertedGateways
-	if len(gws) == 0 {
-		gws = ctx.Gateways
-	}
 	var out []string
-	for _, name := range slices.Sorted(maps.Keys(gws)) {
-		gw := gws[name]
+	for _, name := range slices.Sorted(maps.Keys(ctx.Gateways)) {
+		gw := ctx.Gateways[name]
 		where := "keyless"
 		if gw.Key != "" {
 			where = gw.Store + "/" + gw.Key
 		}
-		raw := gw.URL
-		if raw == "" {
-			raw = gw.BaseURL
-		}
+		raw := gw.EndpointURL()
 		host := "?"
 		if u, err := url.Parse(raw); err == nil && u.Host != "" {
 			host = u.Scheme + "://" + u.Host

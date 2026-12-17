@@ -54,7 +54,7 @@ func TestFetchModels_OpenAIFormat(t *testing.T) {
 		{"id":"gpt-5","object":"model","owned_by":"openai","context_window":400000,"max_tokens":32768},
 		{"id":"claude-sonnet-4-5","display_name":"Claude Sonnet 4.5","owned_by":"anthropic","context_length":200000,"max_output_tokens":16384,"api_key":"upstream-secret"}
 	]}`)
-	models, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{BaseURL: srv.URL + "/v1/"}), testToken)
+	models, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{URL: srv.URL + "/v1/"}), testToken)
 	if err != nil {
 		t.Fatalf("FetchModels() error = %v", err)
 	}
@@ -85,7 +85,7 @@ func TestFetchModels_LiteLLMFormat(t *testing.T) {
 		{"id":"opus","name":"duplicate"},
 		{"name":"no id"}
 	]`)
-	models, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{BaseURL: srv.URL}), testToken)
+	models, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{URL: srv.URL}), testToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestFetchModels_Sanitizes(t *testing.T) {
 		{"id":"evil\u001b]52;c;Zm9v\u0007-model","display_name":"\u001b[31mRed\u009b","owned_by":"%s"},
 		{"id":"%s"}
 	]}`, long, long))
-	models, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{BaseURL: srv.URL}), testToken)
+	models, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{URL: srv.URL}), testToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestFetchModels_CapsModelCount(t *testing.T) {
 	}
 	b.WriteString(`]}`)
 	srv, _ := modelsServer(t, b.String())
-	models, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{BaseURL: srv.URL}), testToken)
+	models, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{URL: srv.URL}), testToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestFetchModels_CapsModelCount(t *testing.T) {
 func TestFetchModels_RejectsOversizedResponse(t *testing.T) {
 	big := `{"data":[{"id":"a","pad":"` + strings.Repeat("x", MaxModelsResponseBytes) + `"}]}`
 	srv, _ := modelsServer(t, big)
-	_, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{BaseURL: srv.URL}), testToken)
+	_, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{URL: srv.URL}), testToken)
 	if err == nil || !strings.Contains(err.Error(), "MiB") {
 		t.Fatalf("err = %v, want a size-limit error", err)
 	}
@@ -161,7 +161,7 @@ func TestFetchModels_HTTPErrorHidesToken(t *testing.T) {
 		http.Error(w, "nope", http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	_, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{BaseURL: srv.URL}), testToken)
+	_, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{URL: srv.URL}), testToken)
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("err = %v, want HTTP 401", err)
 	}
@@ -172,7 +172,7 @@ func TestFetchModels_HTTPErrorHidesToken(t *testing.T) {
 
 func TestFetchModels_OmitsAuthorizationWhenTokenEmpty(t *testing.T) {
 	srv, req := modelsServer(t, `{"data":[{"id":"m1"}]}`)
-	if _, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{BaseURL: srv.URL}), ""); err != nil {
+	if _, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{URL: srv.URL}), ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := req.Header.Get("Authorization"); got != "" {
@@ -185,7 +185,7 @@ func TestFetchModels_UnauthorizedIsTyped(t *testing.T) {
 		http.Error(w, "nope", http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	_, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{BaseURL: srv.URL}), testToken)
+	_, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{URL: srv.URL}), testToken)
 	if !errors.Is(err, ErrUnauthorized) || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("err = %v, want ErrUnauthorized mentioning 401", err)
 	}
@@ -199,7 +199,7 @@ func TestFetchModels_ForbiddenIsTyped(t *testing.T) {
 		http.Error(w, "nope", http.StatusForbidden)
 	}))
 	defer srv.Close()
-	_, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{BaseURL: srv.URL}), testToken)
+	_, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{URL: srv.URL}), testToken)
 	if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("err = %v, want ErrForbidden mentioning 403", err)
 	}
@@ -210,7 +210,7 @@ func TestFetchModels_OtherHTTPErrorUnchanged(t *testing.T) {
 		http.Error(w, "down", http.StatusBadGateway)
 	}))
 	defer srv.Close()
-	_, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{BaseURL: srv.URL}), testToken)
+	_, err := FetchModels(context.Background(), nil, Endpoint(config.GatewayConfig{URL: srv.URL}), testToken)
 	if err == nil || errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "502") {
 		t.Fatalf("err = %v, want untyped HTTP 502", err)
 	}
@@ -230,7 +230,7 @@ func TestFetchModels_RejectsCrossOriginRedirect(t *testing.T) {
 	}))
 	defer srv.Close()
 	// A caller-supplied client without redirect checks is hardened too.
-	_, err := FetchModels(context.Background(), &http.Client{}, Endpoint(config.GatewayConfig{BaseURL: srv.URL}), testToken)
+	_, err := FetchModels(context.Background(), &http.Client{}, Endpoint(config.GatewayConfig{URL: srv.URL}), testToken)
 	if err == nil || !strings.Contains(err.Error(), "redirect") {
 		t.Fatalf("err = %v, want a redirect error", err)
 	}
@@ -331,7 +331,7 @@ func newFixture(t *testing.T) fixture {
 	return fixture{
 		home: home,
 		ctx:  config.Context{Agent: "claude", Profile: "work", GatewayChoice: map[string]string{"claude": "corp"}},
-		gw:   config.GatewayConfig{BaseURL: "https://gw.example.com/v1", Store: "work", Key: "corp_token"},
+		gw:   config.GatewayConfig{URL: "https://gw.example.com/v1", Store: "work", Key: "corp_token"},
 		cat: &CachedCatalogue{SchemaVersion: CurrentCacheSchemaVersion, Profile: "work", Gateway: "corp", BaseURL: "https://gw.example.com", FetchedAt: time.Now(),
 			Models: []Model{
 				{ID: "claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", Provider: "anthropic", ContextWindow: 200000, MaxOutputTokens: 16384},
@@ -467,7 +467,7 @@ func TestMaterialize_Claude(t *testing.T) {
 
 	// Another gateway has its own file, so removing it leaves corp alone.
 	other := f.gw
-	other.BaseURL = "https://other.example.com"
+	other.URL = "https://other.example.com"
 	if removed, err := RemoveFromHarness(f.ctx, "other", other, "claude", f.home); err != nil || removed {
 		t.Errorf("RemoveFromHarness(other) = %v, %v; want false", removed, err)
 	}
@@ -762,7 +762,7 @@ func TestMaterialize_OMP(t *testing.T) {
 
 	// Removing with a different URL leaves the entry untouched.
 	otherGW := f.gw
-	otherGW.BaseURL = "https://other.example.com"
+	otherGW.URL = "https://other.example.com"
 	if removed, err := RemoveFromHarness(f.ctx, "corp", otherGW, "omp", f.home); err != nil || removed {
 		t.Fatalf("RemoveFromHarness(mismatched URL) = %v, %v", removed, err)
 	}
@@ -1178,7 +1178,7 @@ func TestSync(t *testing.T) {
 	f := newFixture(t)
 	f.mkdirs(t, "claude", "pi")
 	srv, _ := modelsServer(t, `{"data":[{"id":"m1","owned_by":"x"},{"id":"m2"}]}`)
-	f.gw.BaseURL = srv.URL
+	f.gw.URL = srv.URL
 	f.gw.Harnesses = nil
 	var progress bytes.Buffer
 	res, err := Sync(context.Background(), SyncOptions{
@@ -1223,7 +1223,7 @@ func TestSync_PrefetchSkipsFetch(t *testing.T) {
 		http.Error(w, "down", http.StatusBadGateway)
 	}))
 	defer srv.Close()
-	f.gw.BaseURL = srv.URL
+	f.gw.URL = srv.URL
 	var progress bytes.Buffer
 	res, err := Sync(context.Background(), SyncOptions{
 		ProfileName: "work", Profile: f.ctx, GatewayName: "corp", Gateway: f.gw,
@@ -1256,7 +1256,7 @@ func TestSync_PrefetchNilModels(t *testing.T) {
 		http.Error(w, "down", http.StatusBadGateway)
 	}))
 	defer srv.Close()
-	f.gw.BaseURL = srv.URL
+	f.gw.URL = srv.URL
 	res, err := Sync(context.Background(), SyncOptions{
 		ProfileName: "work", Profile: f.ctx, GatewayName: "corp", Gateway: f.gw,
 		HomeDir: f.home, Prefetch: true, Models: nil,
@@ -1273,8 +1273,8 @@ func TestSync_ClaudeOnlyForDefaultGateway(t *testing.T) {
 	f := newFixture(t)
 	f.mkdirs(t, "claude", "pi")
 	srv, _ := modelsServer(t, `{"data":[{"id":"m1"}]}`)
-	alpha := config.GatewayConfig{BaseURL: srv.URL, Store: "work", Key: "alpha_token"}
-	beta := config.GatewayConfig{BaseURL: strings.Replace(srv.URL, "127.0.0.1", "localhost", 1), Store: "work", Key: "beta_token"}
+	alpha := config.GatewayConfig{URL: srv.URL, Store: "work", Key: "alpha_token"}
+	beta := config.GatewayConfig{URL: strings.Replace(srv.URL, "127.0.0.1", "localhost", 1), Store: "work", Key: "beta_token"}
 	f.ctx.Gateways = map[string]config.GatewayConfig{"alpha": alpha, "beta": beta}
 
 	res, err := Sync(context.Background(), SyncOptions{
@@ -1302,7 +1302,7 @@ func TestSync_FetchErrorWritesNothing(t *testing.T) {
 		http.Error(w, "down", http.StatusBadGateway)
 	}))
 	defer srv.Close()
-	f.gw.BaseURL = srv.URL
+	f.gw.URL = srv.URL
 	_, err := Sync(context.Background(), SyncOptions{
 		ProfileName: "work", Profile: f.ctx, GatewayName: "corp", Gateway: f.gw, Token: testToken, HomeDir: f.home,
 	})
@@ -1318,9 +1318,9 @@ func TestRemoveFromHarness_LeavesOtherURLsEntries(t *testing.T) {
 	f := newFixture(t)
 	f.gw.API = "openai-responses"
 	other := f.gw
-	other.BaseURL = "https://someone-else.example.com"
+	other.URL = "https://someone-else.example.com"
 	otherCat := *f.cat
-	otherCat.BaseURL = other.BaseURL
+	otherCat.BaseURL = other.URL
 	for _, h := range []string{"pi", "opencode", "codex"} {
 		f.mkdirs(t, h)
 		if _, err := MaterializeHarness(f.ctx, "corp", other, &otherCat, h, f.home, false); err != nil {
@@ -1365,7 +1365,7 @@ func TestMaterializeHarness_OpenCodeHonorsOPENCODE_CONFIG(t *testing.T) {
 func TestInspectHarness_StandbyGatewayNilCacheDoesNotPanic(t *testing.T) {
 	f := newFixture(t)
 	f.mkdirs(t, "claude")
-	standby := config.GatewayConfig{BaseURL: f.gw.BaseURL, Store: "work", Key: "standby_token"}
+	standby := config.GatewayConfig{URL: f.gw.URL, Store: "work", Key: "standby_token"}
 	f.ctx.Gateways = map[string]config.GatewayConfig{"corp": f.gw, "standby": standby}
 	f.ctx.DefaultCredentials = []string{"corp"}
 
@@ -1383,23 +1383,46 @@ func TestMatchesBaseURL_AndInspectHarnessURLMismatch(t *testing.T) {
 	if !MatchesBaseURL(f.cat, "https://gw.example.com/v1/") {
 		t.Fatal("expected normalized URLs to match")
 	}
-	if MatchesBaseURL(f.cat, "https://other.example.com") || MatchesBaseURL(nil, f.gw.BaseURL) {
+	if MatchesBaseURL(f.cat, "https://other.example.com") || MatchesBaseURL(nil, f.gw.URL) {
 		t.Fatal("expected mismatched or nil catalogue to return false")
 	}
 	if _, err := MaterializeHarness(f.ctx, "corp", f.gw, f.cat, "pi", f.home, false); err != nil {
 		t.Fatal(err)
 	}
-	f.gw.BaseURL = "https://new-gw.example.com"
+	f.gw.URL = "https://new-gw.example.com"
 	st := InspectHarness(f.ctx, "corp", f.gw, f.cat, "pi", f.home)
 	if st.State != StateStale || st.Detail != "base URL changed — run: aide gateway sync" {
 		t.Fatalf("InspectHarness(pi) = %+v, want stale base URL changed", st)
 	}
-	// Claude must also not report synced when cat.BaseURL mismatches gw.BaseURL.
+	// Claude must also not report synced when cat.BaseURL mismatches gw.URL.
 	standbyCtx := f.ctx
 	standbyCtx.GatewayChoice = map[string]string{"claude": "other"}
 	stClaude := InspectHarness(standbyCtx, "corp", f.gw, f.cat, "claude", f.home)
 	if stClaude.State == StateSynced {
 		t.Fatalf("InspectHarness(claude standby) = %+v, should not be synced on URL mismatch", stClaude)
+	}
+}
+
+func TestPresetGatewayEmptyURLMatchesCacheAndInspectsSynced(t *testing.T) {
+	f := newFixture(t)
+	f.mkdirs(t, "pi")
+	presetGW := config.GatewayConfig{Preset: "openrouter", Store: "work", Key: "or_key"}
+	cat := &CachedCatalogue{
+		SchemaVersion: CurrentCacheSchemaVersion,
+		Profile:       "work",
+		Gateway:       "or",
+		BaseURL:       "https://openrouter.ai/api",
+		FetchedAt:     time.Now(),
+		Models:        []Model{{ID: "openai/gpt-5", DisplayName: "GPT-5"}},
+	}
+	if !MatchesBaseURL(cat, Endpoint(presetGW).BaseURL) {
+		t.Fatalf("preset Endpoint(%+v).BaseURL=%q did not match cache BaseURL=%q", presetGW, Endpoint(presetGW).BaseURL, cat.BaseURL)
+	}
+	if st, err := MaterializeHarness(f.ctx, "or", presetGW, cat, "pi", f.home, false); err != nil || st.State != StateSynced {
+		t.Fatalf("MaterializeHarness() = %+v, %v", st, err)
+	}
+	if st := InspectHarness(f.ctx, "or", presetGW, cat, "pi", f.home); st.State != StateSynced {
+		t.Fatalf("InspectHarness() = %+v, want StateSynced for preset with empty URL", st)
 	}
 }
 

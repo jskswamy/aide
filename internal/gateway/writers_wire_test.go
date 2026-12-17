@@ -111,7 +111,6 @@ func TestWriters_StaleWhenWireChanges(t *testing.T) {
 	f := newFixture(t)
 	f.mkdirs(t, "pi", "omp", "opencode")
 	f.cat.BaseURL = "https://gw.example.com"
-	f.gw.URL = f.gw.BaseURL
 	chat := f.gw
 	chat.API = "openai-chat"
 	for _, h := range []string{"pi", "omp", "opencode"} {

@@ -60,7 +60,7 @@ func (c LegacyConversion) NeedsMigration() bool {
 // the converted gateways, the choice they derive and the entries that
 // left credentials: and env:. Nothing it sets is serialized.
 func (c LegacyConversion) Apply(ctx Context) Context {
-	ctx.ConvertedGateways, ctx.DerivedChoice = c.Gateways, c.Choice
+	ctx.Gateways, ctx.DerivedChoice = c.Gateways, c.Choice
 	ctx.ConvertedCredentials, ctx.ConvertedEnv, ctx.MovedCredentials = c.Credentials, c.Env, c.Moved
 	if len(c.Renames) > 0 && len(ctx.GatewayChoice) > 0 {
 		cloned := false
@@ -117,15 +117,39 @@ func ConvertLegacyGateways(ctx Context) (gateways map[string]GatewayConfig, rena
 // codex is listed in its harnesses: or default_credentials: selects it
 // for Codex. Credentials are converted by convertCredential.
 func ConvertLegacy(ctx Context) LegacyConversion {
+	if len(ctx.ConvertedCredentials) > 0 || len(ctx.ConvertedEnv) > 0 {
+		orig := maps.Clone(ctx.Gateways)
+		for k, gw := range orig {
+			if slices.Contains(ctx.ConvertedCredentials, k) {
+				delete(orig, k)
+				continue
+			}
+			if sw := gw.SwitchSpec(); sw != nil {
+				allInEnv := len(sw.Env) > 0
+				for ek := range sw.Env {
+					if !slices.Contains(ctx.ConvertedEnv, ek) {
+						allInEnv = false
+						break
+					}
+				}
+				if allInEnv {
+					delete(orig, k)
+					continue
+				}
+			}
+			if slices.Contains(ctx.ConvertedEnv, "ANTHROPIC_BASE_URL") &&
+				(k == LegacyBindingName("ANTHROPIC_AUTH_TOKEN") || k == LegacyBindingName("ANTHROPIC_API_KEY")) {
+				delete(orig, k)
+			}
+		}
+		ctx.Gateways = orig
+	}
 	cv := &converter{ctx: ctx, LegacyConversion: LegacyConversion{Gateways: map[string]GatewayConfig{}}}
 	cv.ctx2 = ctx
 	if t, l, err := implicitCredentials(ctx, ctx.Secret); err == nil {
 		cv.ctx2, cv.implicit = t, l
 	}
-	cv.synth, cv.err = synthesizeGatewayCredentials(cv.ctx2)
-	if cv.err != nil {
-		cv.synth = cv.ctx2
-	}
+	cv.synth = cv.ctx2
 	cv.taken = slices.Sorted(maps.Keys(ctx.Gateways))
 	cv.gateways()
 	cv.envSwitch()
@@ -187,35 +211,8 @@ func (cv *converter) markConverted(name string) {
 }
 
 func (cv *converter) gateways() {
-	ctx, gateways := cv.ctx, cv.Gateways
-	for _, old := range slices.Sorted(maps.Keys(ctx.Gateways)) {
-		gw := ctx.Gateways[old]
-		if !gw.IsLegacy() {
-			gateways[old] = gw
-			continue
-		}
-		cv.Legacy = true
-		cv.markConverted(old)
-		name := old
-		if reservedGatewayName(old) {
-			name = cv.unique(reservedBase(old))
-		}
-		cv.made = append(cv.made, name)
-		served := gw.EffectiveHarnesses()
-		codexUsed := slices.Contains(gw.Harnesses, "codex") || slices.Contains(DefaultCredentialsForHarness(cv.synth, "codex"), old)
-		conv := gw
-		conv.BaseURL, conv.URL, conv.NoAuth = "", gw.BaseURL, gw.Key == ""
-		conv.API, conv.Preset = apiAnthropicMessages, "" // converted gateways are custom url+api
-		conv.Harnesses = slices.Clone(served)
-		if !codexUsed {
-			conv.Harnesses = slices.DeleteFunc(conv.Harnesses, func(h string) bool { return h == "codex" })
-		}
-		gateways[name] = conv
-		for _, h := range conv.Harnesses {
-			if name != old {
-				cv.rename(h, old, name)
-			}
-		}
+	for _, old := range slices.Sorted(maps.Keys(cv.ctx.Gateways)) {
+		cv.Gateways[old] = cv.ctx.Gateways[old]
 	}
 	cv.collapseCodexSiblings()
 }
@@ -234,7 +231,7 @@ func (cv *converter) collapseCodexSiblings() {
 		if !hasBase || base.Preset != "" || sib.Preset != "" ||
 			base.API != apiAnthropicMessages || sib.API != apiOpenAIResponses ||
 			!slices.Equal(sib.Harnesses, []string{"codex"}) ||
-			NormalizeGatewayBaseURL(sib.endpointURL()) != NormalizeGatewayBaseURL(base.endpointURL()) ||
+			NormalizeGatewayBaseURL(sib.EndpointURL()) != NormalizeGatewayBaseURL(base.EndpointURL()) ||
 			sib.Store != base.Store || sib.Key != base.Key || sib.NoAuth != base.NoAuth {
 			continue
 		}
@@ -263,48 +260,6 @@ func reservedGatewayName(name string) bool {
 	return n == "none" || strings.HasPrefix(n, "aide-")
 }
 
-// GatewayKeyVar is the variable that carries gateway name's key into a
-// launch and that harness files name as the key's source.
-func GatewayKeyVar(name string) string {
-	return "AIDE_GW_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_KEY"
-}
-
-// ChoiceIsUnset reports whether harness has no explicit gateway choice.
-func (c Context) ChoiceIsUnset(harness string) bool { return c.GatewayChoice[harness] == "" }
-
-// GatewayCandidates returns, sorted, the gateways of ctx marked for
-// harness h, in the converted (one API per gateway) form.
-func (c Context) GatewayCandidates(h string) []string {
-	var out []string
-	for _, name := range slices.Sorted(maps.Keys(c.ConvertedGateways)) {
-		if slices.Contains(c.ConvertedGateways[name].EffectiveHarnesses(), h) {
-			out = append(out, name)
-		}
-	}
-	return out
-}
-
-// ValidateGatewayChoices reports gateway_choice entries that name a
-// gateway that is missing or does not serve the harness. Stale choices
-// are reported, never fatal, so the config stays editable.
-func ValidateGatewayChoices(ctx Context) []string {
-	var out []string
-	for _, h := range slices.Sorted(maps.Keys(ctx.GatewayChoice)) {
-		choice := ctx.GatewayChoice[h]
-		if choice == "" || choice == "none" {
-			continue
-		}
-		gw, ok := ctx.ConvertedGateways[choice]
-		switch {
-		case !ok:
-			out = append(out, fmt.Sprintf("gateway_choice.%s: gateway %q is not defined", h, choice))
-		case !slices.Contains(gw.EffectiveHarnesses(), h):
-			out = append(out, fmt.Sprintf("gateway_choice.%s: gateway %q does not serve %s", h, choice, h))
-		}
-	}
-	return out
-}
-
 // translateLegacyGateways fills each context's derived fields (see
 // LegacyConversion.Apply) and the config's LegacyRenames. Nothing it
 // sets is serialized.
@@ -318,16 +273,6 @@ func (c *Config) translateLegacyGateways() {
 				c.LegacyRenames = map[string]map[string]map[string]string{}
 			}
 			c.LegacyRenames[name] = conv.Renames
-		}
-	}
-}
-
-// warnStaleGatewayChoices warns about stale gateway_choice entries
-// without failing Load.
-func (c *Config) warnStaleGatewayChoices() {
-	for _, name := range sortedKeys(c.Contexts) {
-		for _, msg := range ValidateGatewayChoices(c.Contexts[name]) {
-			fmt.Fprintf(loadWarnings, "aide: warning: profile %q: %s\n", name, msg)
 		}
 	}
 }

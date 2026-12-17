@@ -13,7 +13,7 @@ import (
 )
 
 func ctxWith(gws map[string]config.GatewayConfig) config.Context {
-	return config.Context{ConvertedGateways: gws, Credentials: map[string]config.CredentialBinding{"github": {}}}
+	return config.Context{Gateways: gws, Credentials: map[string]config.CredentialBinding{"github": {}}}
 }
 
 func TestTranslatePreference(t *testing.T) {
@@ -72,30 +72,6 @@ func TestTranslatePreference(t *testing.T) {
 	}
 }
 
-const legacyProfile = `agent: claude
-config_dir_name: work
-credentials:
-  github: {backend: age, store: work, key: gh, env: [GITHUB_TOKEN], harnesses: [claude]}
-default_credentials: [corp]
-gateways:
-  corp:
-    base_url: https://gw.example.com
-    store: work
-    key: corp_token
-    harnesses: [claude, pi]
-  alpha:
-    base_url: https://alpha.example.com
-    store: work
-    key: alpha_token
-    harnesses: [opencode, codex]
-`
-
-type fakeCaches map[string]string
-
-func (f fakeCaches) DefaultModel(profile, gw string) string { return f[profile+"/"+gw] }
-
-func (f fakeCaches) PinnedModel(_ config.Context, gw string) string { return f["pin/"+gw] }
-
 func loadLegacy(t *testing.T, body string) (cfgDir string, cfg *config.Config) {
 	t.Helper()
 	cfgDir = writeLegacy(t, body)
@@ -121,58 +97,6 @@ func writeLegacy(t *testing.T, body string) (cfgDir string) {
 		t.Fatal(err)
 	}
 	return cfgDir
-}
-
-func TestPlanGatewayMigration(t *testing.T) {
-	_, cfg := loadLegacy(t, legacyProfile)
-	if !cfg.NeedsGatewayMigration {
-		t.Fatal("legacy gateways must flag the config")
-	}
-	plan, err := PlanGatewayMigration(cfg, fakeCaches{"work/corp": "claude-sonnet-4-5"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Contexts["work"].Gateways["corp"].BaseURL == "" || !cfg.NeedsGatewayMigration {
-		t.Error("planning changed the loaded config")
-	}
-	got := plan.Config.Contexts["work"]
-	if plan.Config.NeedsGatewayMigration {
-		t.Error("the planned config is still flagged")
-	}
-	if got.GatewayChoice["claude"] != "corp" || got.GatewayChoice["pi"] != "corp" || got.GatewayChoice["opencode"] != "alpha" || got.GatewayChoice["codex"] != "alpha" {
-		t.Errorf("gateway_choice = %v", got.GatewayChoice)
-	}
-	if len(got.DefaultCredentials) != 0 || got.Credentials["github"].Key != "gh" {
-		t.Errorf("default_credentials = %v, credentials = %v; the gateway name goes, plain credentials stay opt-in", got.DefaultCredentials, got.Credentials)
-	}
-	if got.Gateways["corp"].API != "anthropic-messages" || got.Gateways["corp"].Model != "claude-sonnet-4-5" ||
-		got.Gateways["alpha"].API != "anthropic-messages" || got.Gateways["alpha"].URL != "https://alpha.example.com" ||
-		!slices.Equal(got.Gateways["alpha"].Harnesses, []string{"opencode", "codex"}) {
-		t.Errorf("gateways = %+v", got.Gateways)
-	}
-	if _, ok := got.Gateways["alpha-codex"]; ok {
-		t.Errorf("unexpected alpha-codex sibling in %+v", got.Gateways)
-	}
-	var inherited bool
-	for _, n := range plan.Notes {
-		inherited = inherited || strings.Contains(n, "opencode now uses gateway \"alpha\", inherited from the old sorted gateway order")
-		if strings.Contains(n, `claude now uses`) {
-			t.Errorf("a choice named in default_credentials is not inherited: %s", n)
-		}
-	}
-	if !inherited {
-		t.Errorf("notes = %v, want opencode flagged as inherited", plan.Notes)
-	}
-}
-
-func TestPlanNotesCodexLostWithUseCommand(t *testing.T) {
-	// alpha claims codex, so corp (every harness by default) loses it.
-	_, cfg := loadLegacy(t, strings.NewReplacer("default_credentials: [corp]\n", "", "    harnesses: [claude, pi]\n", "").Replace(legacyProfile))
-	plan, _ := PlanGatewayMigration(cfg, nil)
-	want := "profile \"work\": gateway \"corp\" no longer serves codex"
-	if len(plan.Notes) == 0 || !strings.Contains(strings.Join(plan.Notes, "\n"), want) {
-		t.Errorf("notes = %v, want %q", plan.Notes, want)
-	}
 }
 
 func TestPlanCollapsesExistingCodexSibling(t *testing.T) {
@@ -212,89 +136,6 @@ gateways:
 	}
 	if got.GatewayChoice["codex"] != "corp" {
 		t.Errorf("gateway_choice.codex = %q, want corp", got.GatewayChoice["codex"])
-	}
-}
-
-func TestApplyBacksUpWritesAndIsIdempotent(t *testing.T) {
-	cfgDir, cfg := loadLegacy(t, legacyProfile)
-	state := t.TempDir()
-	prefsPath := filepath.Join(state, "preferences.json")
-	if err := os.WriteFile(prefsPath, []byte(`{"version":1,"profiles":{"work":{"github.com/o/r":{"harness":"pi","credentials":["corp"]}}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	res, err := Migrate(cfg, nil, cfgDir, state)
-	if err != nil || res.ReadOnly {
-		t.Fatalf("Migrate() = %+v, %v", res, err)
-	}
-	for _, f := range []string{"config.yaml.bak", "profiles/work.yaml.bak", "preferences.json.bak"} {
-		if _, err := os.Stat(filepath.Join(res.BackupDir, f)); err != nil {
-			t.Errorf("missing backup %s: %v", f, err)
-		}
-	}
-	if !strings.Contains(res.Summary, res.BackupDir) || !strings.Contains(res.Summary, "inherited") {
-		t.Errorf("summary = %q", res.Summary)
-	}
-	if cfg.NeedsGatewayMigration || cfg.Contexts["work"].GatewayChoice["claude"] != "corp" {
-		t.Error("Migrate must leave cfg as the migrated config")
-	}
-	loaded, err := config.Load(cfgDir, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.NeedsGatewayMigration || loaded.Contexts["work"].GatewayChoice["pi"] != "corp" || loaded.Contexts["work"].GatewayChoice["codex"] != "alpha" {
-		t.Errorf("reloaded = %+v", loaded.Contexts["work"])
-	}
-	pf, err := prefs.Load(prefsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p, _ := pf.Get(prefs.Key{Profile: "work", Remote: "github.com/o/r"}); p.LegacyCredentials != nil || p.Gateway["pi"] != "corp" {
-		t.Errorf("preference = %+v, want translated to a pi choice", p)
-	}
-	// A second run changes nothing and backs up nothing.
-	res2, err := Migrate(loaded, nil, cfgDir, state)
-	if err != nil || res2.BackupDir != "" || res2.Summary != "" {
-		t.Errorf("second Migrate() = %+v, %v", res2, err)
-	}
-}
-
-func TestApplyReadOnlyConfigDirKeepsInMemoryTranslation(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root bypasses chmod 0o500 directory permissions")
-	}
-	cfgDir, cfg := loadLegacy(t, legacyProfile)
-	for _, d := range []string{filepath.Join(cfgDir, "profiles"), cfgDir} {
-		if err := os.Chmod(d, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(d, 0o700) })
-	}
-	state := t.TempDir()
-	res, err := Migrate(cfg, nil, cfgDir, state)
-	if err != nil || !res.ReadOnly || !strings.Contains(res.Summary, "aide config migrate") || !strings.HasSuffix(res.Summary, "\n") {
-		t.Fatalf("Migrate() = %+v, %v; want a read-only result with the hint", res, err)
-	}
-	if _, err := os.Stat(filepath.Join(state, "migrations")); !os.IsNotExist(err) {
-		t.Errorf("a read-only dir left backups behind: %v", err)
-	}
-	if !cfg.NeedsGatewayMigration {
-		t.Error("cfg must stay as loaded when nothing was written")
-	}
-	if b, _ := os.ReadFile(filepath.Join(cfgDir, "profiles", "work.yaml")); !strings.Contains(string(b), "base_url") {
-		t.Error("the read-only config changed")
-	}
-}
-
-// The model OpenCode pins to a gateway becomes its model, ahead of the
-// catalogue default.
-func TestPlanGatewayMigration_PinnedModelWins(t *testing.T) {
-	_, cfg := loadLegacy(t, legacyProfile)
-	plan, err := PlanGatewayMigration(cfg, fakeCaches{"work/alpha": "claude-sonnet-4-5", "pin/alpha": "claude-opus-4"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := plan.Config.Contexts["work"].Gateways["alpha"].Model; got != "claude-opus-4" {
-		t.Errorf("alpha model = %q, want the pinned claude-opus-4", got)
 	}
 }
 
@@ -392,53 +233,6 @@ func TestApplyPersistsProviderCredentialsOnce(t *testing.T) {
 	}
 	if res2, err := Migrate(loaded, nil, cfgDir, state); err != nil || res2.BackupDir != "" {
 		t.Errorf("second Migrate() = %+v, %v", res2, err)
-	}
-}
-
-func TestMigrateIsolatesEnvPinnedNativeDir(t *testing.T) {
-	cfgDir, cfg := loadLegacy(t, "agent: claude\nenv:\n  CLAUDE_CONFIG_DIR: ~/.claude\n  PI_CODING_AGENT_DIR: ~/custom-pi\n")
-	res, err := Migrate(cfg, nil, cfgDir, t.TempDir())
-	if err != nil || res.ReadOnly || res.BackupDir == "" {
-		t.Fatalf("Migrate() = %+v, %v", res, err)
-	}
-	if !strings.Contains(res.Summary, "profile \"work\": CLAUDE_CONFIG_DIR") {
-		t.Errorf("summary lacks the isolation note:\n%s", res.Summary)
-	}
-	body, _ := os.ReadFile(filepath.Join(cfgDir, "profiles", "work.yaml"))
-	if strings.Contains(string(body), "CLAUDE_CONFIG_DIR") || !strings.Contains(string(body), "omp: ~/custom-pi") {
-		t.Errorf("migrated profile:\n%s", body)
-	}
-	loaded, err := config.Load(cfgDir, "")
-	if err != nil {
-		t.Fatalf("the migrated config must load: %v", err)
-	}
-	got := loaded.Contexts["work"]
-	if loaded.NeedsGatewayMigration || got.Profile != "work" || got.ConfigDirs["omp"] != "~/custom-pi" || len(got.IsolatedEnv) != 0 {
-		t.Errorf("reloaded = %+v (needs migration %v)", got, loaded.NeedsGatewayMigration)
-	}
-}
-
-// A named profile whose env: only pins a custom dir is isolated too, so
-// every harness it runs has its own dir; the migration persists the
-// same result the in-memory translation has.
-func TestMigrateIsolatesCustomEnvPin(t *testing.T) {
-	cfgDir, cfg := loadLegacy(t, "agent: claude\nenv:\n  CLAUDE_CONFIG_DIR: ~/claude-work\n")
-	home, _ := os.UserHomeDir()
-	before := cfg.Contexts["work"]
-	if dir := before.LaunchConfigDir("pi", home, nil); dir != filepath.Join(home, ".pi-work") {
-		t.Errorf("pi dir before migration = %q, want ~/.pi-work", dir)
-	}
-	if _, err := Migrate(cfg, nil, cfgDir, t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := config.Load(cfgDir, "")
-	if err != nil {
-		t.Fatalf("the migrated config must load: %v", err)
-	}
-	got := loaded.Contexts["work"]
-	if loaded.NeedsGatewayMigration || got.Profile != "work" || got.ConfigDirs["claude"] != "~/claude-work" || len(got.Env) != 0 ||
-		got.LaunchConfigDir("pi", home, nil) != filepath.Join(home, ".pi-work") {
-		t.Errorf("reloaded = %+v (needs migration %v)", got, loaded.NeedsGatewayMigration)
 	}
 }
 

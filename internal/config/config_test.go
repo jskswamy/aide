@@ -505,7 +505,7 @@ func TestLoadQuiet_SkipsStderrGuardsAndEmptyProjectDir(t *testing.T) {
 config_dir_name: work
 gateways:
   remote-keyless:
-    base_url: https://example.com
+    url: https://example.com
     harnesses: [claude]
 `
 	if err := os.WriteFile(filepath.Join(configDir, "profiles", "work.yaml"), []byte(profileYAML), 0o600); err != nil {

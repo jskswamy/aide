@@ -110,10 +110,7 @@ func (m *providersModel) SyncFromState(activeProfile string) {
 	for _, name := range gwNames {
 		gw := ctx.Gateways[name]
 		presetLabel := nonEmpty(gw.Preset, "Custom Endpoint")
-		u := nonEmpty(gw.URL, gw.BaseURL)
-		if p, found := config.LookupGatewayPreset(gw.Preset); found && u == "" {
-			u = p.BaseURL
-		}
+		u := gw.EndpointURL()
 		st := providerKeyState(m.state, gw)
 		keyStates[name] = st
 		keyStatus := providerKeyStateLabel(st)
@@ -228,7 +225,6 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 						g.Store = ""
 						g.Key = ""
 						g.URL = ""
-						g.BaseURL = ""
 						g.NoAuth = false
 						g.API = ""
 						if p.Switch == nil || p.Switch.RegionEnv == "" {
@@ -244,14 +240,12 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 						g.Project = ""
 						g.NoAuth = true
 						g.URL = p.BaseURL
-						g.BaseURL = p.BaseURL
 						g.API = string(p.API)
 					case config.GatewayKindStaticKey:
 						g.Region = ""
 						g.Project = ""
 						g.NoAuth = false
 						g.URL = p.BaseURL
-						g.BaseURL = p.BaseURL
 						g.API = string(p.API)
 						if g.Store == "" {
 							g.Store = nonEmpty(ctx.Secret, "default")
@@ -305,10 +299,7 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 	)
 
 	if !isSwitch {
-		urlVal := nonEmpty(gw.URL, gw.BaseURL)
-		if urlVal == "" && isPreset {
-			urlVal = presetObj.BaseURL
-		}
+		urlVal := gw.EndpointURL()
 		effNoAuth := gw.NoAuth || (isPreset && presetObj.Kind == config.GatewayKindKeylessLoopback)
 		apiVal := nonEmpty(gw.API, "(auto)")
 		if gw.API == "" && isPreset && presetObj.API != "" {
@@ -326,7 +317,6 @@ func (m *providersModel) syncEditSheet(activeProfile string) {
 					trimmed := strings.TrimSpace(val)
 					return mutateGW(func(g *config.GatewayConfig) error {
 						g.URL = trimmed
-						g.BaseURL = trimmed
 						return nil
 					})
 				},

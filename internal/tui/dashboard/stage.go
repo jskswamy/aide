@@ -1608,7 +1608,7 @@ func validateProfileGateways(cfg *config.Config) []ValidationError {
 		}
 
 		for _, gwName := range slices.Sorted(maps.Keys(ctx.Gateways)) {
-			gw := ctx.Gateways[gwName].WithBaseURL()
+			gw := ctx.Gateways[gwName]
 			if gw.NoAuth && !gw.IsLoopback() && gw.SwitchSpec() == nil {
 				errs = append(errs, ValidationError{
 					Entity:  entity,

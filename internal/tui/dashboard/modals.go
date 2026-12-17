@@ -1014,10 +1014,9 @@ func (m Model) applyAddProviderChoice(idx int, presets []config.GatewayPreset) (
 			name = nextUniqueName(ctx.Gateways, p.Name)
 		}
 		gw = config.GatewayConfig{
-			Preset:  p.Name,
-			URL:     p.BaseURL,
-			BaseURL: p.BaseURL,
-			API:     string(p.API),
+			Preset: p.Name,
+			URL:    p.BaseURL,
+			API:    string(p.API),
 		}
 		switch p.Kind {
 		case config.GatewayKindKeylessLoopback:

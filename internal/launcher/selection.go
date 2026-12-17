@@ -1,7 +1,6 @@
 package launcher
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -345,8 +344,8 @@ func ResolveChoice(cfg *config.Config, profile string, ctx config.Context, harne
 	}
 	options := make([]ui.PickerOption, len(candidates))
 	for i, name := range candidates {
-		gw := ctx.ConvertedGateways[name]
-		options[i] = ui.PickerOption{Name: name, URL: cmp.Or(gw.URL, gw.BaseURL), Store: gw.Store, Key: gw.Key}
+		gw := ctx.Gateways[name]
+		options[i] = ui.PickerOption{Name: name, URL: gw.EndpointURL(), Store: gw.Store, Key: gw.Key}
 	}
 	v, saved, err := ask(harnessName, profile, options)
 	if errors.Is(err, ErrNoTerminal) || errors.Is(err, ui.ErrPickerAborted) {
@@ -379,9 +378,9 @@ func flagChoice(ctx config.Context, harnessName string, names []string, renames 
 		if slices.Contains(candidates, n) {
 			return n, nil
 		}
-		if _, known := ctx.ConvertedGateways[n]; known {
+		if _, known := ctx.Gateways[n]; known {
 			return "", fmt.Errorf("%w: gateway %q does not serve %s (marked for: %s)", ErrCredentialIncompatible, n, harnessName,
-				strings.Join(ctx.ConvertedGateways[n].EffectiveHarnesses(), ", "))
+				strings.Join(ctx.Gateways[n].EffectiveHarnesses(), ", "))
 		}
 		if _, isCredential := ctx.Credentials[n]; !isCredential {
 			if _, isPreset := config.LookupGatewayPreset(n); isPreset {
@@ -414,9 +413,8 @@ func (s *Selection) SelectCredentials(in SelectionInputs, profileDefault []strin
 }
 
 func isGatewayName(ctx config.Context, name string) bool {
-	_, converted := ctx.ConvertedGateways[name]
 	_, declared := ctx.Gateways[name]
-	return converted || declared
+	return declared
 }
 
 // dropGatewayNames removes from the credential selection the names that

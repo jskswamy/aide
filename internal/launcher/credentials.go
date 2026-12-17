@@ -407,17 +407,9 @@ func SetBannerCredentials(data *ui.BannerData, plan CredentialPlan) {
 	}
 }
 
-// launchGateways returns ctx's converted gateways in the form key
-// routes and harness-file writers read, with the endpoint in BaseURL.
+// launchGateways returns ctx's gateways map.
 func launchGateways(ctx config.Context) map[string]config.GatewayConfig {
-	out := make(map[string]config.GatewayConfig, len(ctx.ConvertedGateways))
-	for name, gw := range ctx.ConvertedGateways {
-		if gw.URL != "" {
-			gw.BaseURL = gw.URL
-		}
-		out[name] = gw
-	}
-	return out
+	return ctx.Gateways
 }
 
 // gatewayBindings plans the gateways harnessName injects: a slot

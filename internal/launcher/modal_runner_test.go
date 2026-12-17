@@ -803,10 +803,10 @@ profiles:
     sandbox: false
     gateways:
       keep:
-        base_url: https://keep.example.test
+        url: https://keep.example.test
         requires_token: false
       removed:
-        base_url: https://removed.example.test
+        url: https://removed.example.test
         requires_token: false
   other:
     agent: claude
@@ -840,7 +840,7 @@ profiles:
     sandbox: false
     gateways:
       keep:
-        base_url: https://keep.example.test
+        url: https://keep.example.test
         requires_token: false
   other:
     agent: claude

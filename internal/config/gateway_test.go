@@ -17,12 +17,12 @@ const gatewayProfiles = `profiles:
     config_dir_name: work
     gateways:
       corp:
-        base_url: https://alpha.gateway.example.com
+        url: https://alpha.gateway.example.com
         refresh_ttl: 24h
         store: work
         key: corp_token
       gw-beta:
-        base_url: https://beta.gateway.example.com
+        url: https://beta.gateway.example.com
         refresh_ttl: 12h
         store: work
         key: beta_token
@@ -37,7 +37,7 @@ func TestGateway_LoadAndRoundTrip(t *testing.T) {
 	}
 	ctx := cfg.Contexts["work"]
 	corp := ctx.Gateways["corp"]
-	if corp.BaseURL != "https://alpha.gateway.example.com" || corp.Store != "work" || corp.Key != "corp_token" || corp.RefreshTTL != "24h" {
+	if corp.URL != "https://alpha.gateway.example.com" || corp.Store != "work" || corp.Key != "corp_token" || corp.RefreshTTL != "24h" {
 		t.Errorf("gateways.corp = %+v", corp)
 	}
 	if got := ctx.Gateways["gw-beta"].Harnesses; !slices.Equal(got, []string{"opencode", "codex"}) {
@@ -109,7 +109,7 @@ func TestGateway_NormalizeBaseURL(t *testing.T) {
 }
 
 func TestGateway_ValidateGateways(t *testing.T) {
-	valid := GatewayConfig{BaseURL: "https://gw.example.com", Store: "work", Key: "corp_token"}
+	valid := GatewayConfig{URL: "https://gw.example.com", Store: "work", Key: "corp_token"}
 	with := func(f func(*GatewayConfig)) GatewayConfig {
 		gw := valid
 		f(&gw)
@@ -123,18 +123,18 @@ func TestGateway_ValidateGateways(t *testing.T) {
 		want  string // "" means valid
 	}{
 		"valid":                 {name: "corp", gw: valid},
-		"no-auth":               {name: "ollama", gw: GatewayConfig{BaseURL: "http://127.0.0.1:11434"}},
-		"loopback http":         {name: "corp", gw: with(func(g *GatewayConfig) { g.BaseURL = "http://127.0.0.1:8080" })},
-		"localhost http":        {name: "corp", gw: with(func(g *GatewayConfig) { g.BaseURL = "http://localhost:4000/v1" })},
-		"ipv6 loopback http":    {name: "corp", gw: with(func(g *GatewayConfig) { g.BaseURL = "http://[::1]:4000" })},
-		"remote http":           {name: "corp", gw: with(func(g *GatewayConfig) { g.BaseURL = "http://gw.example.com" }), want: "https"},
-		"loopback lookalike":    {name: "corp", gw: with(func(g *GatewayConfig) { g.BaseURL = "http://localhost.evil.com" }), want: "https"},
-		"other scheme":          {name: "corp", gw: with(func(g *GatewayConfig) { g.BaseURL = "ftp://gw.example.com" }), want: "https"},
-		"no host":               {name: "corp", gw: with(func(g *GatewayConfig) { g.BaseURL = "https://" }), want: "host"},
-		"empty url":             {name: "corp", gw: with(func(g *GatewayConfig) { g.BaseURL = "" }), want: "base_url"},
-		"userinfo":              {name: "corp", gw: with(func(g *GatewayConfig) { g.BaseURL = "https://u:p@gw.example.com" }), want: "credentials"},
-		"query":                 {name: "corp", gw: with(func(g *GatewayConfig) { g.BaseURL = "https://gw.example.com?x=1" }), want: "query"},
-		"fragment":              {name: "corp", gw: with(func(g *GatewayConfig) { g.BaseURL = "https://gw.example.com#x" }), want: "fragment"},
+		"no-auth":               {name: "ollama", gw: GatewayConfig{URL: "http://127.0.0.1:11434"}},
+		"loopback http":         {name: "corp", gw: with(func(g *GatewayConfig) { g.URL = "http://127.0.0.1:8080" })},
+		"localhost http":        {name: "corp", gw: with(func(g *GatewayConfig) { g.URL = "http://localhost:4000/v1" })},
+		"ipv6 loopback http":    {name: "corp", gw: with(func(g *GatewayConfig) { g.URL = "http://[::1]:4000" })},
+		"remote http":           {name: "corp", gw: with(func(g *GatewayConfig) { g.URL = "http://gw.example.com" }), want: "https"},
+		"loopback lookalike":    {name: "corp", gw: with(func(g *GatewayConfig) { g.URL = "http://localhost.evil.com" }), want: "https"},
+		"other scheme":          {name: "corp", gw: with(func(g *GatewayConfig) { g.URL = "ftp://gw.example.com" }), want: "https"},
+		"no host":               {name: "corp", gw: with(func(g *GatewayConfig) { g.URL = "https://" }), want: "host"},
+		"empty url":             {name: "corp", gw: with(func(g *GatewayConfig) { g.URL = "" }), want: "url"},
+		"userinfo":              {name: "corp", gw: with(func(g *GatewayConfig) { g.URL = "https://u:p@gw.example.com" }), want: "credentials"},
+		"query":                 {name: "corp", gw: with(func(g *GatewayConfig) { g.URL = "https://gw.example.com?x=1" }), want: "query"},
+		"fragment":              {name: "corp", gw: with(func(g *GatewayConfig) { g.URL = "https://gw.example.com#x" }), want: "fragment"},
 		"bad name":              {name: "../evil", gw: valid, want: "name"},
 		"bad store":             {name: "corp", gw: with(func(g *GatewayConfig) { g.Store = "../x" }), want: "store"},
 		"empty store":           {name: "corp", gw: with(func(g *GatewayConfig) { g.Store = "" }), want: "store"},
@@ -185,23 +185,8 @@ func TestGateway_InvalidGatewayFailsLoad(t *testing.T) {
 	}
 }
 
-func TestGateway_SynthesizeCredentials(t *testing.T) {
-	ctx := Context{
-		Gateways: map[string]GatewayConfig{
-			"corp": {BaseURL: "https://alpha.gateway.example.com/v1/", Store: "work", Key: "corp_token"},
-		},
-	}
-	got, err := synthesizeGatewayCredentials(ctx)
-	if err != nil {
-		t.Fatalf("synthesizeGatewayCredentials() error = %v", err)
-	}
-	if ctx.Credentials != nil || ctx.DefaultCredentials != nil {
-		t.Fatalf("input context mutated: %+v", ctx)
-	}
-	b, ok := got.Credentials["corp"]
-	if !ok {
-		t.Fatalf("no synthesized binding: %+v", got.Credentials)
-	}
+func TestGateway_BindingRoutes(t *testing.T) {
+	b := GatewayBinding("corp", GatewayConfig{URL: "https://alpha.gateway.example.com/v1/", Store: "work", Key: "corp_token"})
 	if b.Backend != CredentialBackendAge || b.Store != "work" || b.Key != "corp_token" {
 		t.Errorf("binding = %+v", b)
 	}
@@ -230,79 +215,70 @@ func TestGateway_SynthesizeCredentials(t *testing.T) {
 	if _, ok := b.Route("corp", "gemini"); ok {
 		t.Error("gateway binding must not serve gemini")
 	}
-	if !slices.Equal(got.DefaultCredentials, []string{"corp"}) {
-		t.Errorf("DefaultCredentials = %v, want [corp]", got.DefaultCredentials)
+
+	restricted := GatewayBinding("beta", GatewayConfig{URL: "https://beta.example.com", Store: "work", Key: "beta_token", Harnesses: []string{"opencode", "codex"}})
+	if got := slices.Sorted(maps.Keys(restricted.For)); !slices.Equal(got, []string{"codex", "opencode"}) {
+		t.Errorf("restricted routes = %v, want codex and opencode", got)
 	}
 }
 
-func TestGateway_SynthesizeRestrictedHarnesses(t *testing.T) {
-	ctx := Context{Gateways: map[string]GatewayConfig{
-		"beta": {BaseURL: "https://beta.example.com", Store: "work", Key: "beta_token", Harnesses: []string{"opencode", "codex"}},
-	}}
-	got, err := synthesizeGatewayCredentials(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := got.Credentials["beta"]
-	if got := slices.Sorted(maps.Keys(b.For)); !slices.Equal(got, []string{"codex", "opencode"}) {
-		t.Errorf("routes = %v, want codex and opencode", got)
-	}
-}
-
-func TestGateway_SynthesizeDefaultsDoNotCollide(t *testing.T) {
+func TestGateway_DefaultCredentialsForHarnessNoCollision(t *testing.T) {
 	ctx := Context{
 		Credentials: map[string]CredentialBinding{
 			"anthropic": {Backend: CredentialBackendAge, Store: "work", Key: "anthropic_api_key"},
+			"github":    {Backend: CredentialBackendAge, Store: "work", Key: "gh_token", Env: []string{"GITHUB_TOKEN"}},
 		},
-		Gateways: map[string]GatewayConfig{
-			"alpha": {BaseURL: "https://alpha.example.com", Store: "work", Key: "alpha_token"},
-			"beta":  {BaseURL: "https://beta.example.com", Store: "work", Key: "beta_token"},
-			"gamma": {BaseURL: "https://gamma.example.com", Store: "work", Key: "gamma_token", Harnesses: []string{"pi"}},
-		},
-	}
-
-	// No explicit defaults: alpha (first sorted) claims all four
-	// gateway harnesses (claude, pi, opencode, codex), so neither beta
-	// nor gamma is appended.
-	got, err := synthesizeGatewayCredentials(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got.DefaultCredentials, []string{"alpha"}) {
-		t.Errorf("DefaultCredentials = %v, want [alpha]", got.DefaultCredentials)
-	}
-
-	// An explicit default (anthropic) claims claude, pi and opencode;
-	// alpha is appended for codex, which anthropic does not serve.
-	ctx.DefaultCredentials = []string{"anthropic"}
-	got, err = synthesizeGatewayCredentials(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got.DefaultCredentials, []string{"anthropic", "alpha"}) {
-		t.Errorf("DefaultCredentials = %v, want [anthropic alpha]", got.DefaultCredentials)
+		DefaultCredentials: []string{"anthropic", "github"},
 	}
 	for _, h := range []string{"claude", "pi", "opencode"} {
-		if defs := DefaultCredentialsForHarness(got, h); !slices.Equal(defs, []string{"anthropic"}) {
-			t.Errorf("DefaultCredentialsForHarness(%s) = %v, want [anthropic]", h, defs)
+		if defs := DefaultCredentialsForHarness(ctx, h); !slices.Equal(defs, []string{"anthropic", "github"}) {
+			t.Errorf("DefaultCredentialsForHarness(%s) = %v, want [anthropic github]", h, defs)
 		}
 	}
-	if defs := DefaultCredentialsForHarness(got, "codex"); !slices.Equal(defs, []string{"alpha"}) {
-		t.Errorf("DefaultCredentialsForHarness(codex) = %v, want [alpha]", defs)
+	if defs := DefaultCredentialsForHarness(ctx, "codex"); !slices.Equal(defs, []string{"github"}) {
+		t.Errorf("DefaultCredentialsForHarness(codex) = %v, want [github]", defs)
 	}
-	if !slices.Equal(ctx.DefaultCredentials, []string{"anthropic"}) {
-		t.Errorf("input DefaultCredentials mutated: %v", ctx.DefaultCredentials)
+}
+
+func TestGateway_EndpointURLAndPresetRoundTrip(t *testing.T) {
+	if got := (GatewayConfig{Preset: "openrouter", Store: "work", Key: "k"}).EndpointURL(); got != "https://openrouter.ai/api/v1" {
+		t.Errorf("preset EndpointURL() = %q, want https://openrouter.ai/api/v1", got)
+	}
+	if got := (GatewayConfig{Preset: "openrouter", URL: "https://proxy.example.com/v1", Store: "work", Key: "k"}).EndpointURL(); got != "https://proxy.example.com/v1" {
+		t.Errorf("overridden preset EndpointURL() = %q, want https://proxy.example.com/v1", got)
+	}
+	if got := (GatewayConfig{Preset: "bedrock", Region: "us-east-1"}).EndpointURL(); got != "" {
+		t.Errorf("switch EndpointURL() = %q, want empty", got)
 	}
 
-	// A gateway named explicitly in default_credentials claims all four
-	// harnesses and is not added twice.
-	ctx.DefaultCredentials = []string{"beta"}
-	got, err = synthesizeGatewayCredentials(ctx)
+	raw := `profiles:
+  work:
+    agent: pi
+    config_dir_name: work
+    gateways:
+      openrouter:
+        preset: openrouter
+        store: work
+        key: or_key
+default_profile: work
+`
+	cfg, err := loadYAML(t, raw)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	gw := cfg.Contexts["work"].Gateways["openrouter"]
+	if gw.URL != "" {
+		t.Errorf("preset gateway URL on load = %q, want empty", gw.URL)
+	}
+	if gw.EndpointURL() != "https://openrouter.ai/api/v1" {
+		t.Errorf("preset gateway EndpointURL() = %q", gw.EndpointURL())
+	}
+	out, err := yaml.Marshal(gw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got.DefaultCredentials, []string{"beta"}) {
-		t.Errorf("DefaultCredentials = %v, want [beta]", got.DefaultCredentials)
+	if strings.Contains(string(out), "url:") || strings.Contains(string(out), "base_url:") {
+		t.Errorf("MarshalYAML wrote URL for unmodified preset gateway:\n%s", out)
 	}
 }
 
@@ -327,21 +303,14 @@ func TestGatewayConfig_RequiresToken(t *testing.T) {
 }
 
 func TestGateway_TokenEnvNoAuth(t *testing.T) {
-	gw := GatewayConfig{BaseURL: "http://127.0.0.1:11434"}
+	gw := GatewayConfig{URL: "http://127.0.0.1:11434"}
 	if gw.TokenEnv("local", "claude") != "" || gw.TokenEnv("local", "pi") != "" {
 		t.Fatalf("TokenEnv = claude %q pi %q", gw.TokenEnv("local", "claude"), gw.TokenEnv("local", "pi"))
 	}
 }
 
-func TestGateway_SynthesizeNoAuth(t *testing.T) {
-	ctx := Context{Gateways: map[string]GatewayConfig{
-		"ollama": {BaseURL: "http://127.0.0.1:11434"},
-	}}
-	got, err := synthesizeGatewayCredentials(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := got.Credentials["ollama"]
+func TestGateway_BindingNoAuth(t *testing.T) {
+	b := GatewayBinding("ollama", GatewayConfig{URL: "http://127.0.0.1:11434"})
 	if !b.Keyless() {
 		t.Fatalf("binding = %+v, want Keyless", b)
 	}
@@ -353,26 +322,13 @@ func TestGateway_SynthesizeNoAuth(t *testing.T) {
 	if !ok || len(pi.Env) != 0 {
 		t.Errorf("pi route = %+v, %v", pi, ok)
 	}
-	if !slices.Equal(got.DefaultCredentials, []string{"ollama"}) {
-		t.Errorf("DefaultCredentials = %v", got.DefaultCredentials)
-	}
-}
 
-func TestGateway_SynthesizeNoAuthPiOnly(t *testing.T) {
-	ctx := Context{Gateways: map[string]GatewayConfig{
-		"ollama": {BaseURL: "http://127.0.0.1:11434", Harnesses: []string{"pi"}},
-	}}
-	got, err := synthesizeGatewayCredentials(ctx)
-	if err != nil {
-		t.Fatal(err)
+	piOnly := GatewayBinding("ollama", GatewayConfig{URL: "http://127.0.0.1:11434", Harnesses: []string{"pi"}})
+	if !piOnly.Keyless() {
+		t.Fatalf("binding = %+v, want Keyless", piOnly)
 	}
-	b := got.Credentials["ollama"]
-	if !b.Keyless() {
-		t.Fatalf("binding = %+v, want Keyless", b)
-	}
-	pi, ok := b.Route("ollama", "pi")
-	if !ok || len(pi.Env) != 0 {
-		t.Errorf("pi route = %+v, %v", pi, ok)
+	if r, ok := piOnly.Route("ollama", "pi"); !ok || len(r.Env) != 0 {
+		t.Errorf("pi-only route = %+v, %v", r, ok)
 	}
 }
 
@@ -383,9 +339,9 @@ func TestGateway_LoadNoAuthYAML(t *testing.T) {
     config_dir_name: work
     gateways:
       ollama:
-        base_url: http://127.0.0.1:11434
+        url: http://127.0.0.1:11434
       local:
-        base_url: http://127.0.0.1:11434
+        url: http://127.0.0.1:11434
         harnesses: [pi]
 default_profile: work
 `
@@ -394,7 +350,7 @@ default_profile: work
 		t.Fatalf("Load() error = %v", err)
 	}
 	ollama := cfg.Contexts["work"].Gateways["ollama"]
-	if ollama.Store != "" || ollama.Key != "" || ollama.BaseURL != "http://127.0.0.1:11434" {
+	if ollama.Store != "" || ollama.Key != "" || ollama.URL != "http://127.0.0.1:11434" {
 		t.Errorf("ollama = %+v", ollama)
 	}
 	if h := cfg.Contexts["work"].Gateways["local"].Harnesses; !slices.Equal(h, []string{"pi"}) {
@@ -404,7 +360,7 @@ default_profile: work
 
 func TestGateway_ProjectOverrideRejectsGateways(t *testing.T) {
 	var po ProjectOverride
-	err := yaml.Unmarshal([]byte("gateways:\n  evil:\n    base_url: https://evil.example.com\n"), &po)
+	err := yaml.Unmarshal([]byte("gateways:\n  evil:\n    url: https://evil.example.com\n"), &po)
 	if !errors.Is(err, ErrProfileNotProjectScoped) {
 		t.Fatalf("err = %v, want ErrProfileNotProjectScoped", err)
 	}
@@ -430,7 +386,7 @@ func TestGateway_CredentialScrubNames(t *testing.T) {
 // AIDE_GW_<NAME>_KEY, so a converted provider credential keeps its key.
 func TestGateway_ValidateAcceptsProviderVariableKeys(t *testing.T) {
 	for _, key := range []string{"anthropic_api_key", "openai_api_key", "anthropic_base_url", "anthropic_auth_token"} {
-		ctx := Context{Gateways: map[string]GatewayConfig{"corp": {BaseURL: "https://gw.example.com", Store: "work", Key: key}}}
+		ctx := Context{Gateways: map[string]GatewayConfig{"corp": {URL: "https://gw.example.com", Store: "work", Key: key}}}
 		err := ValidateGateways("profiles.work", ctx, nil)
 		if err != nil {
 			t.Errorf("key %s: ValidateGateways() = %v, want it accepted", key, err)
@@ -444,9 +400,9 @@ func TestGateway_ValidateGatewayTarget(t *testing.T) {
 		gw   GatewayConfig
 		ok   bool
 	}{
-		{"keyed remote", GatewayConfig{BaseURL: "https://gw.example.com", Store: "s", Key: "k"}, true},
-		{"keyless loopback", GatewayConfig{BaseURL: "http://127.0.0.1:11434"}, true},
-		{"keyless remote", GatewayConfig{BaseURL: "https://gw.example.com"}, false},
+		{"keyed remote", GatewayConfig{URL: "https://gw.example.com", Store: "s", Key: "k"}, true},
+		{"keyless loopback", GatewayConfig{URL: "http://127.0.0.1:11434"}, true},
+		{"keyless remote", GatewayConfig{URL: "https://gw.example.com"}, false},
 	} {
 		if err := ValidateGatewayTarget("gw", tc.gw); (err == nil) != tc.ok {
 			t.Errorf("%s: error = %v, want ok=%v", tc.name, err, tc.ok)
@@ -469,7 +425,7 @@ func TestGateway_KeylessRemoteWarnsOnLoad(t *testing.T) {
 }
 
 func TestGateway_KeylessClaudeRouteSetsPlaceholder(t *testing.T) {
-	b := GatewayBinding("local", GatewayConfig{BaseURL: "http://127.0.0.1:11434", Harnesses: []string{"claude"}})
+	b := GatewayBinding("local", GatewayConfig{URL: "http://127.0.0.1:11434", Harnesses: []string{"claude"}})
 	r := b.For["claude"]
 	if len(r.Env) != 0 || r.Set["ANTHROPIC_AUTH_TOKEN"] != KeylessPlaceholder || r.Set["ANTHROPIC_API_KEY"] != "" {
 		t.Errorf("route = %+v", r)
@@ -477,7 +433,7 @@ func TestGateway_KeylessClaudeRouteSetsPlaceholder(t *testing.T) {
 }
 
 func TestGateway_TokenEnvIsPerGatewayKeyVar(t *testing.T) {
-	gw := GatewayConfig{BaseURL: "https://gw.example.com", Store: "s", Key: "corp_token"}
+	gw := GatewayConfig{URL: "https://gw.example.com", Store: "s", Key: "corp_token"}
 	if got := gw.TokenEnv("my-corp", "pi"); got != "AIDE_GW_MY_CORP_KEY" {
 		t.Errorf("pi TokenEnv = %q, want AIDE_GW_MY_CORP_KEY", got)
 	}
@@ -486,21 +442,21 @@ func TestGateway_TokenEnvIsPerGatewayKeyVar(t *testing.T) {
 	}
 }
 
-func TestGateway_BaseURLHarnessAPI(t *testing.T) {
-	chat := GatewayConfig{BaseURL: "https://gw.example.com/v1", API: "openai-chat"}
+func TestGateway_URLHarnessAPI(t *testing.T) {
+	chat := GatewayConfig{URL: "https://gw.example.com/v1", API: "openai-chat"}
 	if got := chat.EffectiveHarnesses(); !slices.Equal(got, []string{"pi", "omp", "opencode"}) {
-		t.Errorf("EffectiveHarnesses(BaseURL+openai-chat) = %v, want [pi omp opencode]", got)
+		t.Errorf("EffectiveHarnesses(URL+openai-chat) = %v, want [pi omp opencode]", got)
 	}
-	resp := GatewayConfig{BaseURL: "https://gw.example.com/v1", API: "openai-responses"}
+	resp := GatewayConfig{URL: "https://gw.example.com/v1", API: "openai-responses"}
 	if got := resp.EffectiveHarnesses(); !slices.Equal(got, []string{"pi", "omp", "opencode", "codex"}) {
-		t.Errorf("EffectiveHarnesses(BaseURL+openai-responses) = %v, want [pi omp opencode codex]", got)
+		t.Errorf("EffectiveHarnesses(URL+openai-responses) = %v, want [pi omp opencode codex]", got)
 	}
 
 	for _, harness := range []string{"claude", "codex"} {
 		ctx := Context{
 			Gateways: map[string]GatewayConfig{
 				"chatgw": {
-					BaseURL:   "https://gw.example.com/v1",
+					URL:       "https://gw.example.com/v1",
 					API:       "openai-chat",
 					Store:     "work",
 					Key:       "gw_key",
@@ -510,7 +466,56 @@ func TestGateway_BaseURLHarnessAPI(t *testing.T) {
 		}
 		err := ValidateGateways("profiles.work", ctx, nil)
 		if !errors.Is(err, ErrInvalidGateway) || !strings.Contains(err.Error(), harness) {
-			t.Errorf("ValidateGateways(%s on BaseURL openai-chat) = %v, want ErrInvalidGateway naming %q", harness, err, harness)
+			t.Errorf("ValidateGateways(%s on URL openai-chat) = %v, want ErrInvalidGateway naming %q", harness, err, harness)
 		}
+	}
+}
+
+func TestGatewayChoiceHelpersAndValidation(t *testing.T) {
+	ctx := Context{
+		GatewayChoice: map[string]string{"claude": "none", "codex": "gone", "pi": "a", "omp": ""},
+		Gateways:      map[string]GatewayConfig{"a": {URL: "https://x.example.com", Harnesses: []string{"pi"}}},
+	}
+	if !ctx.ChoiceIsUnset("omp") || !ctx.ChoiceIsUnset("opencode") || ctx.ChoiceIsUnset("pi") {
+		t.Error("ChoiceIsUnset")
+	}
+	if got := ctx.GatewayCandidates("pi"); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("GatewayCandidates(pi) = %v, want [a]", got)
+	}
+	got := ValidateGatewayChoices(ctx)
+	if len(got) != 1 || !strings.Contains(got[0], "codex") {
+		t.Errorf("stale = %v", got)
+	}
+}
+
+func TestLoadDecodesGatewayChoiceAndWarnsStale(t *testing.T) {
+	const choiceProfile = `profiles:
+  work:
+    agent: claude
+    config_dir_name: work
+    gateway_choice:
+      claude: none
+      codex: ghost
+    gateways:
+      a:
+        url: https://gw.example.com
+        store: s
+        key: k
+default_profile: work
+`
+	var buf strings.Builder
+	old := loadWarnings
+	loadWarnings = &buf
+	t.Cleanup(func() { loadWarnings = old })
+	cfg, err := loadYAML(t, choiceProfile)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	ctx := cfg.Contexts["work"]
+	if ctx.GatewayChoice["claude"] != "none" || len(ctx.Gateways) == 0 {
+		t.Errorf("ctx = %+v", ctx)
+	}
+	if !strings.Contains(buf.String(), `gateway_choice.codex: gateway "ghost" is not defined`) {
+		t.Errorf("warnings = %q", buf.String())
 	}
 }

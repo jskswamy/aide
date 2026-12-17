@@ -93,10 +93,11 @@ profiles:
   work:
     agent: claude
     gateways:
-      corp: {base_url: "https://llm.corp/v1", store: work, key: corp, harnesses: [claude, pi]}
-      ollama: {base_url: "http://127.0.0.1:11434", harnesses: [pi]}
+      corp: {url: "https://llm.corp/v1", store: work, key: corp, harnesses: [claude, pi]}
+      ollama: {url: "http://127.0.0.1:11434", harnesses: [pi]}
     gateway_choice:
       claude: corp
+      pi: corp
 `
 
 func TestWhichAndStatus_JSONGatewayChoices(t *testing.T) {

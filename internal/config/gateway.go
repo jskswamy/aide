@@ -21,10 +21,6 @@ import (
 // Launches inject its key through the harness's gateway choice
 // (gateway_choice:); nothing is duplicated on disk.
 type GatewayConfig struct {
-	// BaseURL is the legacy single URL; URL and API replace it, and
-	// the loader translates one into the other in memory (see
-	// ConvertLegacyGateways).
-	BaseURL    string   `yaml:"base_url,omitempty" json:"base_url,omitempty"`
 	Preset     string   `yaml:"preset,omitempty" json:"preset,omitempty"`
 	URL        string   `yaml:"url,omitempty" json:"url,omitempty"`
 	API        string   `yaml:"api,omitempty" json:"api,omitempty"`
@@ -38,10 +34,8 @@ type GatewayConfig struct {
 	Harnesses  []string `yaml:"agents,omitempty" json:"agents,omitempty"`
 }
 
-// UnmarshalYAML decodes a gateway and mirrors a new-form url: into
-// BaseURL, the field launch code and validation read; a legacy entry
-// has base_url: and no url:. Both agents: and the legacy harnesses: key
-// populate Harnesses.
+// UnmarshalYAML decodes a gateway. Both agents: and the legacy harnesses:
+// key populate Harnesses.
 func (gw *GatewayConfig) UnmarshalYAML(node *yaml.Node) error {
 	type raw GatewayConfig
 	type plain struct {
@@ -56,38 +50,19 @@ func (gw *GatewayConfig) UnmarshalYAML(node *yaml.Node) error {
 	if len(gw.Harnesses) == 0 && len(p.LegacyHarnesses) > 0 {
 		gw.Harnesses = p.LegacyHarnesses
 	}
-	if gw.URL != "" && gw.BaseURL == "" {
-		gw.BaseURL = gw.URL
-	}
 	return nil
 }
 
-// WithBaseURL returns gw with its url: mirrored into BaseURL, the form
-// launch code and validation read.
-func (gw GatewayConfig) WithBaseURL() GatewayConfig {
-	if gw.BaseURL == "" {
-		gw.BaseURL = gw.URL
-	}
-	return gw
-}
-
-// MarshalYAML always writes the new form: url: and api:, never
-// base_url:. BaseURL, which edits change, wins over a stale URL; a
-// gateway still in its legacy form is written as an Anthropic Messages
-// gateway.
+// MarshalYAML always writes url: and api: (setting api: anthropic-messages
+// when url: is set without an explicit api:), keeping URL empty on disk
+// for unmodified preset gateways.
 func (gw GatewayConfig) MarshalYAML() (any, error) {
 	type plain GatewayConfig
-	gw.URL = cmp.Or(gw.BaseURL, gw.URL)
 	if gw.URL != "" && gw.API == "" {
 		gw.API = apiAnthropicMessages
 	}
-	gw.BaseURL = ""
 	return plain(gw), nil
 }
-
-// IsLegacy reports whether gw is in the legacy single-URL form that
-// ConvertLegacyGateways translates.
-func (gw GatewayConfig) IsLegacy() bool { return gw.BaseURL != "" && gw.URL == "" }
 
 // DefaultGatewayHarnesses are the harnesses a gateway serves when its
 // harnesses: list is omitted: the profile-capable harnesses that accept
@@ -141,7 +116,7 @@ func (gw GatewayConfig) EffectiveHarnesses() []string {
 	if p, ok := gw.ResolvedPreset(); ok {
 		return slices.Clone(p.Harnesses)
 	}
-	if cmp.Or(gw.BaseURL, gw.URL) == "" {
+	if gw.URL == "" {
 		return slices.Clone(DefaultGatewayHarnesses)
 	}
 	api := GatewayAPI(cmp.Or(gw.API, apiAnthropicMessages))
@@ -179,18 +154,20 @@ func (gw GatewayConfig) TTL() time.Duration {
 // RequiresToken reports whether gw stores a bearer secret.
 func (gw GatewayConfig) RequiresToken() bool { return gw.Key != "" }
 
-// endpointURL is gw's url, or its preset's when it sets none.
-func (gw GatewayConfig) endpointURL() string {
-	u := cmp.Or(gw.BaseURL, gw.URL)
-	if p, ok := gw.ResolvedPreset(); ok {
-		u = cmp.Or(u, p.BaseURL)
+// EndpointURL returns gw's URL when non-empty, else its resolved preset's BaseURL.
+func (gw GatewayConfig) EndpointURL() string {
+	if gw.URL != "" {
+		return gw.URL
 	}
-	return u
+	if p, ok := gw.ResolvedPreset(); ok {
+		return p.BaseURL
+	}
+	return ""
 }
 
 // IsLoopback reports whether gw's url is localhost, 127.0.0.1, or ::1.
 func (gw GatewayConfig) IsLoopback() bool {
-	u, err := url.Parse(gw.endpointURL())
+	u, err := url.Parse(gw.EndpointURL())
 	if err != nil {
 		return false
 	}
@@ -206,8 +183,7 @@ func (gw GatewayConfig) ResolvedPreset() (GatewayPreset, bool) {
 	if !ok {
 		return p, false
 	}
-	u := cmp.Or(gw.BaseURL, gw.URL)
-	if p.Kind == GatewayKindProviderSwitch || u == "" || NormalizeGatewayBaseURL(u) == NormalizeGatewayBaseURL(p.BaseURL) {
+	if p.Kind == GatewayKindProviderSwitch || gw.URL == "" || NormalizeGatewayBaseURL(gw.URL) == NormalizeGatewayBaseURL(p.BaseURL) {
 		return p, true
 	}
 	return GatewayPreset{}, false
@@ -249,7 +225,7 @@ func ValidateGatewayTarget(name string, gw GatewayConfig) error {
 		return nil
 	}
 	return fmt.Errorf("gateway %q: %s is keyless but not on localhost, 127.0.0.1 or ::1; give it a token, "+
-		"point it at loopback, or remove it with: aide gateway remove %s", name, gw.BaseURL, name)
+		"point it at loopback, or remove it with: aide gateway remove %s", name, gw.EndpointURL(), name)
 }
 
 // IsGatewayName reports whether name is a valid gateway name, safe to
@@ -326,7 +302,7 @@ func validateGateway(name string, gw GatewayConfig, ctx Context, neverAllowEnv [
 // validateEndpointAuth checks the url of a gateway that is not a
 // provider switch, and that its store and key are given together.
 func validateEndpointAuth(gw GatewayConfig, neverAllowEnv []string) error {
-	if err := checkGatewayURL(gw.endpointURL()); err != nil {
+	if err := checkGatewayURL(gw.EndpointURL()); err != nil {
 		return err
 	}
 	if gw.Region != "" || gw.Project != "" {
@@ -355,7 +331,7 @@ func validateEndpointAuth(gw GatewayConfig, neverAllowEnv []string) error {
 // (and project) its preset needs and no key or url of its own.
 func validateSwitch(gw GatewayConfig, preset string, sw *GatewaySwitchSpec) error {
 	switch {
-	case gw.Store != "" || gw.Key != "" || gw.NoAuth || gw.URL != "" || gw.BaseURL != "":
+	case gw.Store != "" || gw.Key != "" || gw.NoAuth || gw.URL != "":
 		return fmt.Errorf("preset %s is a provider switch: it takes no store, key, url or no_auth (cloud credentials come from the %s capability)", preset, sw.Capability)
 	case sw.RequireRegion && gw.Region == "":
 		return fmt.Errorf("region: is required for preset %s", preset)
@@ -394,7 +370,7 @@ func checkHarnessAPI(gw GatewayConfig, isPreset bool) error {
 	if !slices.Contains([]GatewayAPI{GatewayAPIAnthropicMessages, GatewayAPIOpenAIChat, GatewayAPIOpenAIResponses}, api) {
 		return fmt.Errorf("api: %q is not anthropic-messages, openai-chat or openai-responses", gw.API)
 	}
-	if cmp.Or(gw.BaseURL, gw.URL) == "" && !isPreset {
+	if gw.URL == "" && !isPreset {
 		return nil
 	}
 	for _, h := range gw.EffectiveHarnesses() {
@@ -413,21 +389,21 @@ func checkHarnessAPI(gw GatewayConfig, isPreset bool) error {
 // embedded credentials, query strings and fragments.
 func checkGatewayURL(raw string) error {
 	if raw == "" {
-		return errors.New("base_url: is required")
+		return errors.New("url: is required")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("base_url: %v", err)
+		return fmt.Errorf("url: %v", err)
 	}
 	switch {
 	case u.User != nil:
-		return errors.New("base_url: must not embed credentials; the token comes from store and key")
+		return errors.New("url: must not embed credentials; the token comes from store and key")
 	case u.RawQuery != "" || u.ForceQuery:
-		return errors.New("base_url: must not carry a query string")
+		return errors.New("url: must not carry a query string")
 	case u.Fragment != "":
-		return errors.New("base_url: must not carry a fragment")
+		return errors.New("url: must not carry a fragment")
 	case u.Hostname() == "":
-		return fmt.Errorf("base_url: %q has no host", raw)
+		return fmt.Errorf("url: %q has no host", raw)
 	}
 	switch u.Scheme {
 	case "https":
@@ -437,7 +413,7 @@ func checkGatewayURL(raw string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("base_url: %q must use https (http is allowed only for localhost, 127.0.0.1 and ::1)", raw)
+	return fmt.Errorf("url: %q must use https (http is allowed only for localhost, 127.0.0.1 and ::1)", raw)
 }
 
 func isLoopbackHost(host string) bool {
@@ -484,10 +460,7 @@ func GatewayBinding(name string, gw GatewayConfig) CredentialBinding {
 		}
 		return CredentialBinding{For: map[string]CredentialRoute{"claude": {Set: set}}, Capabilities: []string{sw.Capability}}
 	}
-	baseURL := gw.BaseURL
-	if p, ok := gw.ResolvedPreset(); ok && baseURL == "" {
-		baseURL = p.BaseURL
-	}
+	baseURL := gw.EndpointURL()
 	routes := map[string]CredentialRoute{}
 	for _, h := range gw.EffectiveHarnesses() {
 		if h == "claude" {
@@ -523,49 +496,56 @@ func GatewayBinding(name string, gw GatewayConfig) CredentialBinding {
 	return b
 }
 
-// synthesizeGatewayCredentials, used only to translate a legacy profile in
-// memory, returns ctx with a credential binding
-// per gateway, named after the gateway. A gateway is appended to
-// DefaultCredentials whenever at least one of its target harnesses is
-// not already claimed by an earlier default credential (or earlier
-// gateway in sorted order). DefaultCredentialsForHarness resolves the
-// effective default list per harness.
-// ctx is not modified and nothing is written, so the bindings never
-// reach config.yaml.
-func synthesizeGatewayCredentials(ctx Context) (Context, error) {
-	if len(ctx.Gateways) == 0 {
-		return ctx, nil
-	}
-	ctx.Credentials = maps.Clone(ctx.Credentials)
-	if ctx.Credentials == nil {
-		ctx.Credentials = map[string]CredentialBinding{}
-	}
-	ctx.DefaultCredentials = slices.Clone(ctx.DefaultCredentials)
-	names := slices.Sorted(maps.Keys(ctx.Gateways))
-	for _, name := range names {
-		if _, taken := ctx.Credentials[name]; taken {
-			return ctx, fmt.Errorf("%w: gateways.%s: credentials.%s already exists", ErrInvalidGateway, name, name)
+// GatewayKeyVar is the variable that carries gateway name's key into a
+// launch and that harness files name as the key's source.
+func GatewayKeyVar(name string) string {
+	return "AIDE_GW_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_KEY"
+}
+
+// ChoiceIsUnset reports whether harness has no explicit gateway choice.
+func (c Context) ChoiceIsUnset(harness string) bool { return c.GatewayChoice[harness] == "" }
+
+// GatewayCandidates returns, sorted, the gateways of ctx marked for
+// harness h.
+func (c Context) GatewayCandidates(h string) []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(c.Gateways)) {
+		if slices.Contains(c.Gateways[name].EffectiveHarnesses(), h) {
+			out = append(out, name)
 		}
-		ctx.Credentials[name] = GatewayBinding(name, ctx.Gateways[name])
 	}
-	for _, name := range names {
-		if slices.Contains(ctx.DefaultCredentials, name) {
+	return out
+}
+
+// ValidateGatewayChoices reports gateway_choice entries that name a
+// gateway that is missing or does not serve the harness. Stale choices
+// are reported, never fatal, so the config stays editable.
+func ValidateGatewayChoices(ctx Context) []string {
+	var out []string
+	for _, h := range slices.Sorted(maps.Keys(ctx.GatewayChoice)) {
+		choice := ctx.GatewayChoice[h]
+		if choice == "" || choice == "none" {
 			continue
 		}
-		candidate := ctx
-		candidate.DefaultCredentials = append(slices.Clone(ctx.DefaultCredentials), name)
-		servesAny := false
-		for _, h := range ctx.Gateways[name].EffectiveHarnesses() {
-			if slices.Contains(DefaultCredentialsForHarness(candidate, h), name) {
-				servesAny = true
-				break
-			}
-		}
-		if servesAny {
-			ctx.DefaultCredentials = candidate.DefaultCredentials
+		gw, ok := ctx.Gateways[choice]
+		switch {
+		case !ok:
+			out = append(out, fmt.Sprintf("gateway_choice.%s: gateway %q is not defined", h, choice))
+		case !slices.Contains(gw.EffectiveHarnesses(), h):
+			out = append(out, fmt.Sprintf("gateway_choice.%s: gateway %q does not serve %s", h, choice, h))
 		}
 	}
-	return ctx, nil
+	return out
+}
+
+// warnStaleGatewayChoices warns about stale gateway_choice entries
+// without failing Load.
+func (c *Config) warnStaleGatewayChoices() {
+	for _, name := range sortedKeys(c.Contexts) {
+		for _, msg := range ValidateGatewayChoices(c.Contexts[name]) {
+			fmt.Fprintf(loadWarnings, "aide: warning: profile %q: %s\n", name, msg)
+		}
+	}
 }
 
 // DefaultCredentialsForHarness returns the ordered slice of default

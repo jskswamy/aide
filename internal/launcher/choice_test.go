@@ -21,7 +21,7 @@ import (
 func choiceCtx(choice map[string]string) config.Context {
 	return config.Context{
 		GatewayChoice: choice,
-		ConvertedGateways: map[string]config.GatewayConfig{
+		Gateways: map[string]config.GatewayConfig{
 			"a": {URL: "https://a.example.com", API: "anthropic-messages", Store: "s", Key: "k", Harnesses: []string{"claude", "pi"}},
 			"b": {URL: "https://b.example.com", API: "anthropic-messages", NoAuth: true, Harnesses: []string{"claude"}},
 			"c": {URL: "https://c.example.com/v1", API: "openai-responses", Store: "s", Key: "k", Harnesses: []string{"codex"}},
@@ -79,10 +79,12 @@ func TestResolveChoice_Precedence(t *testing.T) {
 }
 
 func TestResolveChoice_LegacyDerivedLosesToExplicitChoice(t *testing.T) {
-	ctx := config.Context{Gateways: map[string]config.GatewayConfig{
-		"corp": {BaseURL: "https://corp.example.com", Store: "s", Key: "k", Harnesses: []string{"claude"}},
-	}}
-	ctx = config.ConvertLegacy(ctx).Apply(ctx)
+	ctx := config.Context{
+		Gateways: map[string]config.GatewayConfig{
+			"corp": {URL: "https://corp.example.com", Store: "s", Key: "k", Harnesses: []string{"claude"}},
+		},
+		DerivedChoice: map[string]string{"claude": "corp"},
+	}
 	got, _, _ := ResolveChoice(&config.Config{}, "work", ctx, "claude", SelectionInputs{}, nil)
 	if got.Value != "corp" || !got.Derived || got.Source != SourceProfile {
 		t.Errorf("legacy choice = %+v, want derived corp", got)
@@ -252,12 +254,12 @@ profiles:
     config_dir_name: work
     gateways:
       alpha:
-        base_url: %[1]s
+        url: %[1]s
         store: work
         key: corp_token
         model: alpha-model
       beta:
-        base_url: %[1]s
+        url: %[1]s
         store: work
         key: beta_token
         harnesses: [claude, pi]
@@ -286,7 +288,7 @@ profiles:
 		}
 	})
 	t.Run("codex starts on the same gateway", func(t *testing.T) {
-		env, args, _ := launchGatewayArgs(t, t.TempDir(), cfg(""), "codex", "")
+		env, args, _ := launchGatewayArgs(t, t.TempDir(), cfg("    gateway_choice:\n      codex: alpha\n"), "codex", "")
 		if !slices.Contains(args, "model_provider=aide-alpha") {
 			t.Errorf("codex args = %v, want aide-alpha as model_provider", args)
 		}
@@ -342,7 +344,7 @@ profiles:
     config_dir_name: work
     gateways:
       alpha:
-        base_url: %s
+        url: %s
         store: work
         key: corp_token
         model: alpha-model
@@ -364,12 +366,13 @@ default_profile: work
 }
 
 func TestResolveChoice_SavedNonGatewaySelectionIsNone(t *testing.T) {
-	ctx := config.Context{Gateways: map[string]config.GatewayConfig{
-		"corp": {BaseURL: "https://corp.example.com", Store: "s", Key: "k", Harnesses: []string{"claude"}},
-	}}
-	ctx = config.ConvertLegacy(ctx).Apply(ctx)
-	ctx.Agent = "claude"
-	ctx.Credentials = map[string]config.CredentialBinding{"anthropic": {Store: "s", Key: "ak"}}
+	ctx := config.Context{
+		Agent: "claude",
+		Gateways: map[string]config.GatewayConfig{
+			"corp": {URL: "https://corp.example.com", Store: "s", Key: "k", Harnesses: []string{"claude"}},
+		},
+		Credentials: map[string]config.CredentialBinding{"anthropic": {Store: "s", Key: "ak"}},
+	}
 	in := SelectionInputs{Saved: prefs.Preference{Harness: "claude", LegacyCredentials: prefs.Selection("anthropic")}}
 	got, _, err := ResolveChoice(&config.Config{}, "work", ctx, "claude", in, nil)
 	if err != nil || got.Value != "none" || got.Source != SourceRepo {

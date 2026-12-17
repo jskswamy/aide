@@ -188,8 +188,8 @@ func TestGatewayCmd_AddWithTokenStdin(t *testing.T) {
 		t.Fatal(err)
 	}
 	gw := loaded.Contexts["work"].Gateways["corp"]
-	want := config.GatewayConfig{BaseURL: e.srv.URL, RefreshTTL: "24h", Store: "work", Key: "corp_token"}
-	if gw.BaseURL != want.BaseURL || gw.RefreshTTL != want.RefreshTTL || gw.Store != want.Store || gw.Key != want.Key ||
+	want := config.GatewayConfig{URL: e.srv.URL, RefreshTTL: "24h", Store: "work", Key: "corp_token"}
+	if gw.URL != want.URL || gw.RefreshTTL != want.RefreshTTL || gw.Store != want.Store || gw.Key != want.Key ||
 		strings.Join(gw.Harnesses, ",") != "claude,pi,omp,opencode,codex" || gw.API != "anthropic-messages" {
 		t.Errorf("gateways.corp = %+v, want %+v serving every harness", gw, want)
 	}
@@ -258,8 +258,8 @@ func TestGatewayCmd_AddPromptsForURLOnTTY(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gw, ok := loaded.Contexts["work"].Gateways["localhost"]; !ok || gw.BaseURL != url {
-		t.Errorf("gateways.localhost = %+v, ok=%v, want BaseURL %s", gw, ok, url)
+	if gw, ok := loaded.Contexts["work"].Gateways["localhost"]; !ok || gw.URL != url {
+		t.Errorf("gateways.localhost = %+v, ok=%v, want URL %s", gw, ok, url)
 	}
 }
 
@@ -327,7 +327,7 @@ func TestGatewayCmd_AddNoAuthProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	gw := loaded.Contexts["work"].Gateways["ollama"]
-	if gw.Store != "" || gw.Key != "" || gw.BaseURL != srv.URL {
+	if gw.Store != "" || gw.Key != "" || gw.URL != srv.URL {
 		t.Errorf("gateways.ollama = %+v", gw)
 	}
 	if e.store(t, "work") != nil {
@@ -659,7 +659,7 @@ func TestGatewayCmd_RemoveNoAuthSkipsSecret(t *testing.T) {
 	if strings.Contains(out, "Deleted secret") {
 		t.Errorf("deleted a secret:\n%s", out)
 	}
-	if gw := loadedGateway(t, e, "ollama"); gw.BaseURL != "" {
+	if gw := loadedGateway(t, e, "ollama"); gw.URL != "" {
 		t.Error("gateway still in config")
 	}
 }
@@ -1513,8 +1513,8 @@ func TestGatewayCmd_EditPreSaveVerificationAndURLMismatchCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := loaded.Contexts["work"].Gateways["work-gw"].BaseURL; got != gateway.NormalizeBaseURL(e.srv.URL) {
-		t.Errorf("BaseURL after failed edit = %q, want unchanged %q", got, e.srv.URL)
+	if got := loaded.Contexts["work"].Gateways["work-gw"].URL; got != gateway.NormalizeBaseURL(e.srv.URL) {
+		t.Errorf("URL after failed edit = %q, want unchanged %q", got, e.srv.URL)
 	}
 	if cat, _ := gateway.ReadCache(e.home, "work", "work-gw"); cat == nil || !gateway.MatchesBaseURL(cat, e.srv.URL) {
 		t.Errorf("cache after failed edit = %+v, want intact cache for %s", cat, e.srv.URL)
@@ -1722,7 +1722,7 @@ const remoteKeylessConfig = `profiles:
     config_dir_name: work
     gateways:
       corp:
-        base_url: https://gw.example.com
+        url: https://gw.example.com
         harnesses: [claude]
 default_profile: work
 `
@@ -1919,7 +1919,7 @@ func TestGatewayCmd_AddProviderSwitchSavesNoKey(t *testing.T) {
 		t.Fatalf("add: %v\n%s", err, out)
 	}
 	gw := loadedGateway(t, e, "bedrock")
-	if gw.Preset != "bedrock" || gw.Region != "us-east-1" || gw.URL != "" || gw.BaseURL != "" || gw.Store != "" || gw.Key != "" {
+	if gw.Preset != "bedrock" || gw.Region != "us-east-1" || gw.URL != "" || gw.Store != "" || gw.Key != "" {
 		t.Errorf("gateway = %+v", gw)
 	}
 }
@@ -2078,4 +2078,53 @@ func TestGatewayCmd_AddVertexSwitchAndSync(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestGatewayCmd_PresetEmptyURLSyncListAndUse(t *testing.T) {
+	e := newGatewayEnv(t)
+	routeToTestServer(t, e.srv)
+	t.Setenv("OPENROUTER_API_KEY", gwCmdToken)
+	if err := os.MkdirAll(filepath.Join(e.home, ".pi-work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runGateway(t, "", "add", "--from-env=OPENROUTER_API_KEY", "--profile", "work"); err != nil {
+		t.Fatalf("add: %v\n%s", err, out)
+	}
+
+	// Simulate an unmodified preset gateway on disk with empty url:.
+	profPath := filepath.Join(e.xdg, "aide", "profiles", "work.yaml")
+	rawProf, err := os.ReadFile(profPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutURL := strings.Replace(string(rawProf), "    url: https://openrouter.ai/api/v1\n", "", 1)
+	if err := os.WriteFile(profPath, []byte(withoutURL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if gw := loadedGateway(t, e, "openrouter"); gw.URL != "" || gw.EndpointURL() != "https://openrouter.ai/api/v1" {
+		t.Fatalf("reloaded preset gateway = %+v (EndpointURL=%q)", gw, gw.EndpointURL())
+	}
+
+	if out, err := runGateway(t, "", "sync", "openrouter", "--profile", "work"); err != nil {
+		t.Fatalf("sync preset without url: %v\n%s", err, out)
+	}
+	jsonOut, err := runGateway(t, "", "list", "--profile", "work", "--format", "json")
+	if err != nil {
+		t.Fatalf("list: %v\n%s", err, jsonOut)
+	}
+	var entries []GatewayListEntry
+	if err := json.Unmarshal([]byte(jsonOut), &entries); err != nil {
+		t.Fatalf("unmarshal list: %v\n%s", err, jsonOut)
+	}
+	if len(entries) != 1 || entries[0].BaseURL != "https://openrouter.ai/api/v1" || entries[0].ModelCount != 2 || entries[0].Expired {
+		t.Fatalf("list entry = %+v, want BaseURL=https://openrouter.ai/api/v1, ModelCount=2, Expired=false", entries)
+	}
+
+	_ = os.Remove(filepath.Join(e.home, ".pi-work", "models.json"))
+	if out, err := runGateway(t, "", "use", "openrouter", "--agent", "pi", "--profile", "work"); err != nil {
+		t.Fatalf("use preset without url: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(e.home, ".pi-work", "models.json")); err != nil {
+		t.Fatalf("gateway use did not materialize pi models.json from warm cache for preset without url: %v", err)
+	}
 }

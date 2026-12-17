@@ -29,7 +29,7 @@ func TestLaunchMigratesLegacyGateways(t *testing.T) {
 		}
 	}
 	write("config.yaml", "agents:\n  claude: {binary: claude}\ndefault_profile: work\n")
-	write("profiles/work.yaml", "agent: claude\nconfig_dir_name: work\ngateways:\n  corp:\n    base_url: http://127.0.0.1:1\n    harnesses: [claude]\n")
+	write("profiles/work.yaml", "agent: claude\nconfig_dir_name: work\nenv:\n  CLAUDE_CODE_USE_BEDROCK: \"1\"\n  AWS_REGION: us-east-1\n")
 
 	mockExec := mocks.NewMockExecer(gomock.NewController(t))
 	mockExec.EXPECT().Exec(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).MaxTimes(1)
@@ -45,7 +45,7 @@ func TestLaunchMigratesLegacyGateways(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.NeedsGatewayMigration || cfg.Contexts["work"].GatewayChoice["claude"] != "corp" {
+	if cfg.NeedsGatewayMigration || cfg.Contexts["work"].GatewayChoice["claude"] != "bedrock" {
 		t.Errorf("work after launch = %+v", cfg.Contexts["work"])
 	}
 	backups, _ := filepath.Glob(filepath.Join(home, ".local", "state", "aide", "migrations", "*", "profiles", "work.yaml.bak"))

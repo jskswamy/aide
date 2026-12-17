@@ -740,8 +740,10 @@ profiles:
     agent: claude
     gateways:
       local:
-        base_url: %s
+        url: %s
         harnesses: [claude]
+    gateway_choice:
+      claude: local
 default_profile: work
 %s`
 

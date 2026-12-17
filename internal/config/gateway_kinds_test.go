@@ -29,12 +29,12 @@ func TestGatewayBinding_ClaudeKeyHeader(t *testing.T) {
 			set: map[string]string{"ANTHROPIC_BASE_URL": "https://api.anthropic.com"},
 		},
 		"bearer preset": {
-			gw:  keyed(GatewayConfig{Preset: "openrouter-anthropic", BaseURL: "https://openrouter.ai/api"}),
+			gw:  keyed(GatewayConfig{Preset: "openrouter-anthropic", URL: "https://openrouter.ai/api"}),
 			env: "ANTHROPIC_AUTH_TOKEN", emptied: "ANTHROPIC_API_KEY",
 			set: map[string]string{"ANTHROPIC_BASE_URL": "https://openrouter.ai/api"},
 		},
 		"custom url on the anthropic preset stays bearer": {
-			gw:  keyed(GatewayConfig{Preset: "anthropic", BaseURL: "https://proxy.example.com/v1"}),
+			gw:  keyed(GatewayConfig{Preset: "anthropic", URL: "https://proxy.example.com/v1"}),
 			env: "ANTHROPIC_AUTH_TOKEN", emptied: "ANTHROPIC_API_KEY",
 			set: map[string]string{"ANTHROPIC_BASE_URL": "https://proxy.example.com"},
 		},
@@ -108,7 +108,7 @@ func TestValidateGateways_Kinds(t *testing.T) {
 		"switch with no_auth":             {gw: GatewayConfig{Preset: "bedrock", Region: "r", NoAuth: true}, want: "no_auth"},
 		"switch with a url":               {gw: GatewayConfig{Preset: "bedrock", Region: "r", URL: "https://evil.example.com"}, want: "url"},
 		"switch marked for pi":            {gw: GatewayConfig{Preset: "bedrock", Region: "r", Harnesses: []string{"pi"}}, want: "bedrock"},
-		"legacy gateway keeps every mark": {gw: GatewayConfig{BaseURL: "https://gw.example.com", Harnesses: []string{"claude", "codex"}}},
+		"custom url keeps every mark":       {gw: GatewayConfig{URL: "https://gw.example.com", Harnesses: []string{"claude", "codex"}}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -133,7 +133,7 @@ func TestEffectiveHarnesses_FollowThePresetAndWireProtocol(t *testing.T) {
 		"custom chat":      {GatewayConfig{URL: "https://gw.example.com/v1", API: "openai-chat"}, []string{"pi", "omp", "opencode"}},
 		"custom responses": {GatewayConfig{URL: "https://gw.example.com/v1", API: "openai-responses"}, []string{"pi", "omp", "opencode", "codex"}},
 		"custom messages":  {GatewayConfig{URL: "https://gw.example.com"}, DefaultGatewayHarnesses},
-		"legacy base_url":  {GatewayConfig{BaseURL: "https://gw.example.com"}, DefaultGatewayHarnesses},
+		"custom url":       {GatewayConfig{URL: "https://gw.example.com"}, DefaultGatewayHarnesses},
 	}
 	for name, c := range cases {
 		if got := c.gw.EffectiveHarnesses(); !slices.Equal(got, c.want) {

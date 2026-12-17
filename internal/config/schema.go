@@ -147,9 +147,6 @@ type Context struct {
 	// GatewayChoice is the gateway each harness uses: "<gw>", "none",
 	// or absent for unset.
 	GatewayChoice map[string]string `yaml:"gateway_choice,omitempty"`
-	// ConvertedGateways is Gateways in the one-API-per-gateway form,
-	// derived at load and never serialized.
-	ConvertedGateways map[string]GatewayConfig `yaml:"-"`
 	// DerivedChoice is the choice per harness that the legacy default
 	// rules make, ConvertedCredentials and ConvertedEnv the credentials:
 	// names and env: keys that became gateways. All derived at load by
@@ -187,9 +184,6 @@ type Context struct {
 	// Name is the profile's own name, set at load; gateway writers use it
 	// to refuse a native dir shared with other profiles.
 	Name string `yaml:"-"`
-	// IsolatedEnv lists the env: dir variables isolateNativeDirs removed
-	// from a named profile that pinned a native dir; migration writes that.
-	IsolatedEnv []string `yaml:"-"`
 }
 
 // MarshalYAML emits the Context with mcp_servers/plugins serialized

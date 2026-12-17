@@ -277,9 +277,7 @@ func (cs ChangeSet) ValidateWithConfigVars(cfg *config.Config, profileName strin
 
 	if cs.Gateway != "" && cs.Gateway != "none" && profileName != "" {
 		if ctx, ok := cfg.Contexts[profileName]; ok {
-			_, inRaw := ctx.Gateways[cs.Gateway]
-			_, inConv := ctx.ConvertedGateways[cs.Gateway]
-			if !inRaw && !inConv {
+			if _, inRaw := ctx.Gateways[cs.Gateway]; !inRaw {
 				return fmt.Errorf("session: profile %q has no gateway %q", profileName, cs.Gateway)
 			}
 		}

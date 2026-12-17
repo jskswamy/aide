@@ -273,7 +273,7 @@ func TestPrepareGeneration_PostSwitchRestartDropsOldLaunchGateway(t *testing.T) 
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\nagents:\n  claude:\n    binary: claude\n  codex:\n    binary: codex\n"), 0o600)
-	_ = os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\nsandbox: false\ngateways:\n  claude-only:\n    base_url: http://127.0.0.1:18080\n    harnesses: [claude]\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\nsandbox: false\ngateways:\n  claude-only:\n    url: http://127.0.0.1:18080\n    harnesses: [claude]\n"), 0o600)
 
 	binDir := t.TempDir()
 	for _, name := range []string{"claude", "codex"} {

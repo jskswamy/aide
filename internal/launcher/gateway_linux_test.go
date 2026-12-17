@@ -43,9 +43,11 @@ profiles:
       CODEX_HOME: ~/.codex-custom
     gateways:
       corp:
-        base_url: ` + gs.URL + `
+        url: ` + gs.URL + `
         store: default
         key: corp_token
+    gateway_choice:
+      claude: corp
 default_profile: default
 `
 	env, _ := launchGateway(t, home, cfg, "claude", "")

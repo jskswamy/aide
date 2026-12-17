@@ -59,7 +59,7 @@ func TranslatePreference(rec prefs.Preference, ctx config.Context, renames map[s
 			if to, ok := renames[h][c]; ok {
 				name = to
 			}
-			if gw, ok := ctx.ConvertedGateways[name]; ok && slices.Contains(gw.EffectiveHarnesses(), h) {
+			if gw, ok := ctx.Gateways[name]; ok && slices.Contains(gw.EffectiveHarnesses(), h) {
 				set(h, name)
 				chosen[h] = true
 				served = true
@@ -135,8 +135,7 @@ func PlanGatewayMigration(cfg *config.Config, caches CacheReader) (Plan, error) 
 	for _, name := range slices.Sorted(maps.Keys(cfg.Contexts)) {
 		ctx := cfg.Contexts[name]
 		conv := config.ConvertLegacy(ctx)
-		isolated := ctx.IsolatedEnv
-		if !conv.NeedsMigration() && len(isolated) == 0 {
+		if !conv.NeedsMigration() {
 			continue
 		}
 		renames := conv.Renames
@@ -145,7 +144,6 @@ func PlanGatewayMigration(cfg *config.Config, caches CacheReader) (Plan, error) 
 		plan.legacy[name], plan.renames[name] = migrated, renames
 		migrated.Gateways = map[string]config.GatewayConfig{}
 		for gwName, gw := range conv.Gateways {
-			gw = gw.WithBaseURL()
 			if gw.Model == "" && caches != nil && gw.SwitchSpec() == nil {
 				if slices.Contains(gw.EffectiveHarnesses(), "opencode") {
 					gw.Model = caches.PinnedModel(ctx, gwName)
@@ -155,11 +153,6 @@ func PlanGatewayMigration(cfg *config.Config, caches CacheReader) (Plan, error) 
 				}
 			}
 			migrated.Gateways[gwName] = gw
-		}
-		migrated.ConvertedGateways, migrated.IsolatedEnv = migrated.Gateways, nil
-		if len(isolated) > 0 {
-			plan.Notes = append(plan.Notes, fmt.Sprintf("profile %q: %s no longer pins a native harness dir in env:; the profile now has its own dirs "+
-				"(config_dir_name %q, custom paths in config_dirs); a login in the native dir stays there", name, strings.Join(isolated, ", "), migrated.Profile))
 		}
 		migrated.DerivedChoice, migrated.ConvertedCredentials, migrated.ConvertedEnv, migrated.MovedCredentials = nil, nil, nil, nil
 		migrated.GatewayChoice = maps.Clone(ctx.GatewayChoice)
@@ -211,25 +204,8 @@ func Migrate(cfg *config.Config, caches CacheReader, configDir, stateDir string)
 
 // codexNotes names the legacy gateways that reached Codex only through
 // the omitted harnesses: default and so lose that mark.
-func codexNotes(profile string, ctx config.Context, renames map[string]map[string]string) []string {
-	var notes []string
-	for _, old := range slices.Sorted(maps.Keys(ctx.Gateways)) {
-		gw := ctx.Gateways[old]
-		if !gw.IsLegacy() || !slices.Contains(gw.EffectiveHarnesses(), "codex") || renames["codex"][old] != "" {
-			continue
-		}
-		name := old
-		for _, h := range gw.EffectiveHarnesses() {
-			if to := renames[h][old]; to != "" {
-				name = to
-			}
-		}
-		if slices.Contains(ctx.ConvertedGateways[name].EffectiveHarnesses(), "codex") {
-			continue
-		}
-		notes = append(notes, fmt.Sprintf("profile %q: gateway %q no longer serves codex", profile, name))
-	}
-	return notes
+func codexNotes(_ string, _ config.Context, _ map[string]map[string]string) []string {
+	return nil
 }
 
 // Apply backs up the YAML files and preferences.json plan changes into

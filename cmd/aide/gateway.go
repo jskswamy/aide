@@ -243,7 +243,7 @@ Examples:
 				ttl = "" // a switch has no models to refresh
 			}
 			gw := config.GatewayConfig{
-				BaseURL:    gateway.NormalizeBaseURL(rawURL),
+				URL:        gateway.NormalizeBaseURL(rawURL),
 				Model:      model,
 				Preset:     preset.Name,
 				API:        api,
@@ -255,10 +255,13 @@ Examples:
 				Project:    project,
 			}
 			// Non-Anthropic wire protocols keep their exact URL as url+api.
-			newForm := isSwitch || (api != "" && api != string(config.GatewayAPIAnthropicMessages))
-			if newForm && !isSwitch {
-				gw.BaseURL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
-				gw.URL = gw.BaseURL
+			switch {
+			case isSwitch:
+				gw.URL = ""
+			case api != "" && api != string(config.GatewayAPIAnthropicMessages):
+				gw.URL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
+			case api == "":
+				gw.API = string(config.GatewayAPIAnthropicMessages)
 			}
 			if isSwitch && (tokenStdin || fromEnv != "" || noAuth) {
 				return fmt.Errorf("preset %s is a provider switch: it takes no key; drop --key-stdin, --from-env and --no-auth", preset.Name)
@@ -269,7 +272,7 @@ Examples:
 			old, hadOld := ctx.Gateways[name]
 			if hadOld && !force && (!isSwitch || old.SwitchSpec() == nil) && gateway.Endpoint(old).BaseURL != gateway.Endpoint(gw).BaseURL {
 				return fmt.Errorf("profile %q already has gateway %q for %s; pass --force to replace it (and its token), or give this one another name",
-					profileName, name, old.BaseURL)
+					profileName, name, old.EndpointURL())
 			}
 
 			if isSwitch {
@@ -298,8 +301,8 @@ Examples:
 			if err != nil {
 				return err
 			}
-			if newForm && !isSwitch && !isPreset && token == "" && gw.Key == "" {
-				gw.NoAuth = true // conversion, which sets it for the legacy form, is skipped
+			if !isSwitch && !isPreset && token == "" && gw.Key == "" {
+				gw.NoAuth = true
 				ctx.Gateways[name] = gw
 			}
 			if token != "" {
@@ -318,25 +321,11 @@ Examples:
 				}
 			}
 
-			// Normalize the new gateway into its url+api form before saving.
-			converted, _ := config.ConvertLegacyGateways(config.Context{Gateways: ctx.Gateways, DefaultCredentials: []string{name}})
-			if newForm {
-				converted = map[string]config.GatewayConfig{name: gw}
+			if len(gw.Harnesses) == 0 && !isSwitch {
+				gw.Harnesses = gw.EffectiveHarnesses()
 			}
-			var added []string
-			for _, k := range slices.Sorted(maps.Keys(converted)) {
-				if _, saved := cfg.Contexts[profileName].Gateways[k]; k == name || !saved {
-					ctx.Gateways[k] = converted[k].WithBaseURL()
-					if k == name && gw.Preset != "" {
-						// conversion makes gateways custom; the added one keeps its preset
-						c := ctx.Gateways[k]
-						c.Preset = gw.Preset
-						ctx.Gateways[k] = c
-					}
-					added = append(added, k)
-				}
-			}
-			gw = ctx.Gateways[name]
+			ctx.Gateways[name] = gw
+			added := []string{name}
 			for _, h := range defaultFor {
 				if !slices.ContainsFunc(added, func(k string) bool { return slices.Contains(ctx.Gateways[k].EffectiveHarnesses(), h) }) {
 					return fmt.Errorf("--default-for %s: gateway %q does not serve %s", h, name, h)
@@ -701,7 +690,7 @@ and prompts, with nothing preselected.`,
 			fmt.Fprintf(out, "✓ Set the gateway for %s on profile %q to %q\n", harnessName, profileName, name)
 			if gw, isGw := ctx.Gateways[name]; isGw {
 				home := userHomeDir()
-				if cat, err := gateway.ReadCache(home, profileName, name); err == nil && gateway.MatchesBaseURL(cat, gw.BaseURL) {
+				if cat, err := gateway.ReadCache(home, profileName, name); err == nil && gateway.MatchesBaseURL(cat, gateway.Endpoint(gw).BaseURL) {
 					materializeGatewayFromCache(out, ctx, name, gw, cat, home)
 				}
 			}
@@ -840,7 +829,11 @@ value as the default.`,
 					newName = strings.TrimSpace(flagName)
 				}
 				if cmd.Flags().Changed("url") {
-					newGW.BaseURL = gateway.NormalizeBaseURL(rawURL)
+					if newGW.API == "" || newGW.API == string(config.GatewayAPIAnthropicMessages) {
+						newGW.URL = gateway.NormalizeBaseURL(rawURL)
+					} else {
+						newGW.URL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
+					}
 				}
 				if cmd.Flags().Changed("ttl") {
 					newGW.RefreshTTL = strings.TrimSpace(ttl)
@@ -854,7 +847,7 @@ value as the default.`,
 				if cmd.Flags().Changed("key") {
 					newGW.Key = strings.TrimSpace(key)
 				}
-				urlChanged := gateway.NormalizeBaseURL(newGW.BaseURL) != gateway.NormalizeBaseURL(oldGW.BaseURL)
+				urlChanged := gateway.Endpoint(newGW).BaseURL != gateway.Endpoint(oldGW).BaseURL
 				willPromptTTY := (rotateToken && !hasNonInteractiveToken) || (!wantTokenRotate && cmd.Flags().Changed("url") && urlChanged && stdinIsTTY())
 				if willPromptTTY {
 					fmt.Fprintf(cmd.ErrOrStderr(), "Editing gateway %q on profile %q\n", oldName, profileName)
@@ -872,11 +865,17 @@ value as the default.`,
 				if err != nil {
 					return err
 				}
-				editedURL, err := promptFieldDefault(cmd, reader, "Gateway base URL", oldGW.BaseURL)
+				editedURL, err := promptFieldDefault(cmd, reader, "Gateway base URL", oldGW.EndpointURL())
 				if err != nil {
 					return err
 				}
-				newGW.BaseURL = gateway.NormalizeBaseURL(editedURL)
+				if editedURL != oldGW.EndpointURL() || oldGW.URL != "" {
+					if newGW.API == "" || newGW.API == string(config.GatewayAPIAnthropicMessages) {
+						newGW.URL = gateway.NormalizeBaseURL(editedURL)
+					} else {
+						newGW.URL = strings.TrimRight(strings.TrimSpace(editedURL), "/")
+					}
+				}
 				editedTTL, err := promptFieldDefault(cmd, reader, "Refresh TTL", cmp.Or(oldGW.RefreshTTL, "24h"))
 				if err != nil {
 					return err
@@ -899,7 +898,7 @@ value as the default.`,
 			}
 
 			if !wantTokenRotate && newName == oldName &&
-				gateway.NormalizeBaseURL(newGW.BaseURL) == gateway.NormalizeBaseURL(oldGW.BaseURL) &&
+				gateway.Endpoint(newGW).BaseURL == gateway.Endpoint(oldGW).BaseURL &&
 				cmp.Or(newGW.RefreshTTL, "24h") == cmp.Or(oldGW.RefreshTTL, "24h") &&
 				newGW.Store == oldGW.Store &&
 				newGW.Key == oldGW.Key &&
@@ -1177,7 +1176,7 @@ func resolveEditableGatewayTarget(cmd *cobra.Command, reader *bufio.Reader, cfg 
 		}
 		rows := make([]string, len(names))
 		for i, n := range names {
-			rows[i] = n + "\t" + ctx.Gateways[n].BaseURL
+			rows[i] = n + "\t" + ctx.Gateways[n].EndpointURL()
 		}
 		ans, idx, err := promptNumbered(cmd.ErrOrStderr(), reader, fmt.Sprintf("Custom gateways on profile %q:", profileName), rows, "Select gateway to edit [1]: ")
 		if err != nil {
@@ -1205,7 +1204,7 @@ func resolveEditableGatewayTarget(cmd *cobra.Command, reader *bufio.Reader, cfg 
 			choices = append(choices, editableGatewayChoice{
 				profile: p,
 				gateway: g,
-				baseURL: ctx.Gateways[g].BaseURL,
+				baseURL: ctx.Gateways[g].EndpointURL(),
 			})
 		}
 	}
@@ -1255,7 +1254,7 @@ func resolveEditableGatewayTarget(cmd *cobra.Command, reader *bufio.Reader, cfg 
 			}
 			rows := make([]string, len(matches))
 			for i, p := range matches {
-				rows[i] = p + "\t" + cfg.Contexts[p].Gateways[name].BaseURL
+				rows[i] = p + "\t" + cfg.Contexts[p].Gateways[name].EndpointURL()
 			}
 			ans, idx, err := promptNumbered(cmd.ErrOrStderr(), reader, fmt.Sprintf("Gateway %q exists on multiple profiles:", name), rows, "Select profile to edit [1]: ")
 			if err != nil {
@@ -1391,7 +1390,7 @@ func applyGatewayEdit(syncCtx context.Context, cmd *cobra.Command, out, errOut i
 			return fmt.Errorf("invalid gateway name %q (must match [a-zA-Z0-9][a-zA-Z0-9_-]*)", newName)
 		}
 		if existing, exists := ctx.Gateways[newName]; exists {
-			return fmt.Errorf("profile %q already has gateway %q for %s", profileName, newName, existing.BaseURL)
+			return fmt.Errorf("profile %q already has gateway %q for %s", profileName, newName, existing.EndpointURL())
 		}
 		if _, exists := ctx.Credentials[newName]; exists {
 			return fmt.Errorf("profile %q already has credential %q", profileName, newName)
@@ -1419,7 +1418,7 @@ func applyGatewayEdit(syncCtx context.Context, cmd *cobra.Command, out, errOut i
 	}
 
 	keyOrStoreChanged := newGW.Store != oldGW.Store || newGW.Key != oldGW.Key
-	urlChanged := gateway.NormalizeBaseURL(newGW.BaseURL) != gateway.NormalizeBaseURL(oldGW.BaseURL)
+	urlChanged := gateway.Endpoint(newGW).BaseURL != gateway.Endpoint(oldGW).BaseURL
 	needsLiveSync := tokenChanged || urlChanged
 
 	if keyOrStoreChanged && newGW.RequiresToken() && !force {
@@ -1444,8 +1443,8 @@ func applyGatewayEdit(syncCtx context.Context, cmd *cobra.Command, out, errOut i
 		if syncCtx == nil {
 			syncCtx = context.Background()
 		}
-		base := gateway.NormalizeBaseURL(newGW.BaseURL)
 		ep := gateway.Endpoint(newGW)
+		base := gateway.NormalizeBaseURL(ep.BaseURL)
 		fmt.Fprintf(out, "→ Fetching models from %s...\n", ep.ModelsURL())
 		fctx, cancel := context.WithTimeout(syncCtx, gateway.DefaultFetchTimeout)
 		models, err := gateway.FetchModels(fctx, nil, ep, activeToken)
@@ -1530,10 +1529,10 @@ func applyGatewayEdit(syncCtx context.Context, cmd *cobra.Command, out, errOut i
 		cachePath, _ := gateway.CachePath(home, profileName, newName)
 		fmt.Fprintf(out, "✓ Cached %d LLM models -> %s\n", len(verifiedCat.Models), fsutil.Tilde(cachePath, home))
 		materializeGatewayFromCache(out, updatedCtx, newName, newGW, verifiedCat, home)
-	} else if gateway.MatchesBaseURL(oldCat, newGW.BaseURL) {
+	} else if gateway.MatchesBaseURL(oldCat, gateway.Endpoint(newGW).BaseURL) {
 		oldCachePath, _ := gateway.CachePath(home, profileName, oldName)
 		oldCat.Gateway = newName
-		oldCat.BaseURL = newGW.BaseURL
+		oldCat.BaseURL = gateway.NormalizeBaseURL(gateway.Endpoint(newGW).BaseURL)
 		if err := gateway.WriteCache(home, oldCat); err != nil {
 			return err
 		}
@@ -1575,7 +1574,7 @@ func reconcileProfileHarnesses(ctx config.Context, profileName, skipGateway, hom
 		}
 		gw := ctx.Gateways[g]
 		cat, err := gateway.ReadCache(home, profileName, g)
-		if err != nil || !gateway.MatchesBaseURL(cat, gw.BaseURL) {
+		if err != nil || !gateway.MatchesBaseURL(cat, gateway.Endpoint(gw).BaseURL) {
 			continue
 		}
 		for _, h := range []string{"claude", "codex"} {

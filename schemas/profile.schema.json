@@ -234,11 +234,6 @@
           "type": "string",
           "description": "Gateway base URL."
         },
-        "base_url": {
-          "type": "string",
-          "description": "Deprecated legacy gateway base URL (prefer 'url' + 'api').",
-          "deprecated": true
-        },
         "api": {
           "description": "Wire protocol spoken by the gateway.",
           "anyOf": [

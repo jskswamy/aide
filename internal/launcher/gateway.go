@@ -255,7 +255,7 @@ func (l *Launcher) ensureGatewaySynced(rc *aidectx.ResolvedContext, harnessName,
 func (l *Launcher) syncGateway(w io.Writer, rc *aidectx.ResolvedContext, ctx config.Context, name, token, harnessName, homeDir string) {
 	gw := ctx.Gateways[name]
 	ttl := gw.TTL()
-	base := gateway.NormalizeBaseURL(gw.BaseURL)
+	base := gateway.NormalizeBaseURL(gateway.Endpoint(gw).BaseURL)
 	cat, err := gateway.ReadCache(homeDir, rc.Name, name)
 	if err != nil || !gateway.MatchesBaseURL(cat, base) {
 		cat = nil // unreadable, or cached for a base_url since changed
@@ -433,7 +433,7 @@ func EnrichBannerHarnessesAndGateways(
 			}
 			if homeDir != "" && info.Kind != "switch" {
 				cat, _ := gateway.ReadCache(homeDir, rc.Name, c.Name)
-				if gateway.MatchesBaseURL(cat, gw.BaseURL) {
+				if gateway.MatchesBaseURL(cat, gateway.Endpoint(gw).BaseURL) {
 					c.ModelCount = len(cat.Models)
 					c.ModelAge = gateway.FormatAge(time.Since(cat.FetchedAt))
 				}

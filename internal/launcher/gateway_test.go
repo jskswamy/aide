@@ -63,9 +63,12 @@ profiles:
   work:
     agent: pi
     config_dir_name: work
+    gateway_choice:
+      claude: corp
+      codex: corp
     gateways:
       corp:
-        base_url: %s
+        url: %s
         store: work
         key: corp_token
 default_profile: work
@@ -173,7 +176,7 @@ profiles:
     config_dir_name: work
     gateways:
       corp:
-        base_url: %s
+        url: %s
 default_profile: work
 `, gs.URL)
 	_, stderr := launchGateway(t, home, cfg, "pi", AuthAPI)
@@ -320,7 +323,7 @@ func TestLauncher_GatewayCredentialSwitchRewritesClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := strings.Replace(gatewayConfig(gs.URL), "default_profile: work", fmt.Sprintf(`      gw-beta:
-        base_url: %s
+        url: %s
         store: work
         key: beta_token
 default_profile: work`, betaURL), 1)
@@ -388,7 +391,7 @@ func TestApplyClaudeGatewaySettings(t *testing.T) {
 		Name:    "work",
 		Profile: "work",
 		Gateways: map[string]config.GatewayConfig{
-			"corp":    {BaseURL: "https://gw.example.com", Store: "work", Key: "corp_token"},
+			"corp":    {URL: "https://gw.example.com", Store: "work", Key: "corp_token"},
 			"bedrock": {Preset: "bedrock", Region: "us-east-1"},
 		},
 	}
@@ -420,7 +423,7 @@ func TestApplyClaudeGatewaySettings(t *testing.T) {
 	// Stale settings file from a previous URL is not injected when the gateway URL changed.
 	movedCtx := ctx
 	movedCtx.Gateways = map[string]config.GatewayConfig{
-		"corp": {BaseURL: "https://new-gw.example.com", Store: "work", Key: "corp_token"},
+		"corp": {URL: "https://new-gw.example.com", Store: "work", Key: "corp_token"},
 	}
 	got, _ = l.applyGatewayChoice("work", "claude", movedCtx, Choice{Value: "corp"}, home, []string{"-p", "hi"})
 	if len(got) != 2 || got[0] != "-p" {
@@ -449,5 +452,68 @@ func TestApplyClaudeGatewaySettings(t *testing.T) {
 	got, _ = l.applyGatewayChoice("work", "claude", ctx, Choice{Value: "bedrock"}, home, []string{"-p", "hi"})
 	if len(got) != 2 || got[0] != "-p" {
 		t.Errorf("provider switch injected flags: %v", got)
+	}
+}
+
+func TestPresetGatewayEmptyURL_MatchesWarmCacheAndEnrichesBanner(t *testing.T) {
+	home := t.TempDir()
+	seedGatewayCache(t, home, "or", "https://openrouter.ai/api", time.Minute, "openai/gpt-5", "anthropic/claude-sonnet-4")
+	configDir := t.TempDir()
+	writeMinimalConfig(t, configDir, `
+profiles:
+  work:
+    agent: pi
+    config_dir_name: work
+    gateways:
+      or:
+        preset: openrouter
+        store: work
+        key: corp_token
+    gateway_choice:
+      pi: or
+default_profile: work
+`)
+	cfg, err := config.Load(configDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Contexts["work"].Gateways["or"].URL; got != "" {
+		t.Fatalf("preset gateway URL on disk = %q, want empty", got)
+	}
+	rc := &aidectx.ResolvedContext{Name: "work", Context: cfg.Contexts["work"]}
+	_, plan, err := PlanProfileCredentials(cfg, rc, SelectionInputs{}, &Selection{})
+	if err != nil {
+		t.Fatalf("PlanProfileCredentials: %v", err)
+	}
+	data := &ui.BannerData{}
+	SetBannerCredentials(data, plan)
+	if data.AuthMode != "api" {
+		t.Errorf("SetBannerCredentials AuthMode = %q, want api", data.AuthMode)
+	}
+	EnrichBannerHarnessesAndGateways(data, cfg, rc, "pi", home, nil, map[string]ResolvedChoice{
+		"pi": {Choice: Choice{Value: "or", Source: SourceProfile}},
+	})
+	if len(data.Credentials) != 1 || data.Credentials[0].URL != "https://openrouter.ai/api/v1" || data.Credentials[0].ModelCount != 2 || data.Credentials[0].ModelAge == "" {
+		t.Fatalf("banner credential for preset gateway = %+v, want URL=https://openrouter.ai/api/v1, ModelCount=2, non-empty ModelAge", data.Credentials)
+	}
+
+	// Warm launch materializes Pi's models.json from the matched cache without hitting the network.
+	fakeGatewayStore(t)
+	t.Setenv("HOME", home)
+	ctrl := gomock.NewController(t)
+	mockExec := mocks.NewMockExecer(ctrl)
+	mockExec.EXPECT().Exec(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).MaxTimes(1)
+	var stderr bytes.Buffer
+	l := &Launcher{
+		Execer:    mockExec,
+		ConfigDir: configDir,
+		Stderr:    &stderr,
+		LookPath:  func(file string) (string, error) { return "/usr/local/bin/" + file, nil },
+	}
+	if err := l.Launch(t.TempDir(), "pi", nil, false, false, nil, nil); err != nil {
+		t.Fatalf("Launch() error = %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), `materialized 2 cached models for gateway "or"`) {
+		t.Errorf("expected warm cache materialization for preset gateway, stderr:\n%s", stderr.String())
 	}
 }

@@ -7,8 +7,8 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 )
 
-func TestEndpoint_LegacyGatewayUnchanged(t *testing.T) {
-	got := Endpoint(config.GatewayConfig{BaseURL: "https://gw.example.com/v1/"})
+func TestEndpoint_CustomGatewayWithoutAPIDefaultsToAnthropic(t *testing.T) {
+	got := Endpoint(config.GatewayConfig{URL: "https://gw.example.com/v1/"})
 	want := EndpointSpec{BaseURL: "https://gw.example.com", API: config.GatewayAPIAnthropicMessages, Header: config.GatewayHeaderBearer}
 	if got != want {
 		t.Errorf("Endpoint() = %+v, want %+v", got, want)
@@ -75,7 +75,7 @@ func TestEndpoint_ResolvesPresetAndCustom(t *testing.T) {
 			EndpointSpec{BaseURL: "https://api.openai.com/v1", API: config.GatewayAPIOpenAIResponses, Header: config.GatewayHeaderBearer}},
 		{"preset anthropic x-api-key", config.GatewayConfig{Preset: "anthropic", URL: "https://api.anthropic.com/"},
 			EndpointSpec{BaseURL: "https://api.anthropic.com", API: config.GatewayAPIAnthropicMessages, Header: config.GatewayHeaderXAPIKey}},
-		{"preset with other url is custom", config.GatewayConfig{Preset: "openrouter-anthropic", BaseURL: "https://proxy.example.com"},
+		{"preset with other url is custom", config.GatewayConfig{Preset: "openrouter-anthropic", URL: "https://proxy.example.com"},
 			EndpointSpec{BaseURL: "https://proxy.example.com", API: config.GatewayAPIAnthropicMessages, Header: config.GatewayHeaderBearer}},
 		{"preset zai keeps path", config.GatewayConfig{Preset: "zai"},
 			EndpointSpec{BaseURL: "https://api.z.ai/api/paas/v4", API: config.GatewayAPIOpenAIChat, Header: config.GatewayHeaderBearer}},

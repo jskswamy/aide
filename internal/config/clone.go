@@ -49,7 +49,6 @@ func (ctx Context) Clone() Context {
 	out.DefaultCredentials = slices.Clone(ctx.DefaultCredentials)
 	out.Gateways = cloneGateways(ctx.Gateways)
 	out.GatewayChoice = maps.Clone(ctx.GatewayChoice)
-	out.ConvertedGateways = cloneGateways(ctx.ConvertedGateways)
 	out.DerivedChoice = maps.Clone(ctx.DerivedChoice)
 	out.ConvertedCredentials = slices.Clone(ctx.ConvertedCredentials)
 	out.ConvertedEnv = slices.Clone(ctx.ConvertedEnv)
@@ -61,7 +60,6 @@ func (ctx Context) Clone() Context {
 	out.Capabilities = slices.Clone(ctx.Capabilities)
 	out.Plugins = cloneContextOverride(ctx.Plugins, clonePluginEntry)
 	out.Hooks = cloneHooksOverride(ctx.Hooks)
-	out.IsolatedEnv = slices.Clone(ctx.IsolatedEnv)
 	return out
 }
 

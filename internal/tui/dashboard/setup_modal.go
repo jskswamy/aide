@@ -899,7 +899,6 @@ func (m setupModal) buildGatewayConfig() (string, config.GatewayConfig) {
 	gw := config.GatewayConfig{
 		Preset:  m.gwPreset,
 		URL:     m.gwURL,
-		BaseURL: m.gwURL,
 		Region:  m.gwRegion,
 		Project: m.gwProject,
 		Store:   m.gwStore,

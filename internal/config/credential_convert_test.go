@@ -503,7 +503,7 @@ profiles:
 		t.Fatalf("Load() error = %v", err)
 	}
 	ctx := cfg.Contexts["work"]
-	if g := ctx.ConvertedGateways["local"]; !g.NoAuth || g.URL != "http://127.0.0.1:4000" || !slices.Equal(g.Harnesses, []string{"claude"}) {
+	if g := ctx.Gateways["local"]; !g.NoAuth || g.URL != "http://127.0.0.1:4000" || !slices.Equal(g.Harnesses, []string{"claude"}) {
 		t.Errorf("gateway = %+v, want a no_auth gateway on the same endpoint for claude", g)
 	}
 	if ctx.DerivedChoice["claude"] != "local" || len(ctx.Residual().Credentials) != 0 {

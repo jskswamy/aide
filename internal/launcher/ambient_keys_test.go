@@ -41,7 +41,7 @@ func TestDetectAmbientProviderKeys(t *testing.T) {
 			"gemini": {Backend: "age", Store: "work", Key: "gemini_api_key"},
 		},
 		Gateways: map[string]config.GatewayConfig{
-			"litellm": {BaseURL: "https://gw.example.com", Store: "work", Key: "litellm_key"},
+			"litellm": {URL: "https://gw.example.com", Store: "work", Key: "litellm_key"},
 		},
 	}
 

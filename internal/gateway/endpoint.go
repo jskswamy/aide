@@ -28,7 +28,7 @@ type EndpointSpec struct {
 // defaults to anthropic-messages).
 func Endpoint(gw config.GatewayConfig) EndpointSpec {
 	ep := EndpointSpec{
-		BaseURL: cmp.Or(gw.BaseURL, gw.URL),
+		BaseURL: gw.URL,
 		API:     config.GatewayAPI(cmp.Or(gw.API, string(config.GatewayAPIAnthropicMessages))),
 		Header:  config.GatewayHeaderBearer,
 		Keyless: gw.NoAuth,

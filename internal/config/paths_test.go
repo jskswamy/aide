@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -125,5 +126,91 @@ func TestConfigHome_IgnoresRelativeXDGConfigHome(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "relative/config")
 	if got, want := configHome(), filepath.Join(home, ".config"); got != want {
 		t.Errorf("configHome() = %q, want %q", got, want)
+	}
+}
+
+func TestDirFrom_RejectsNonAbs(t *testing.T) {
+	for _, base := range []string{"", "relative/path", "."} {
+		if got := DirFrom(base); got != "" {
+			t.Errorf("DirFrom(%q) = %q, want empty", base, got)
+		}
+		if got := SecretsDirFrom(base); got != "" {
+			t.Errorf("SecretsDirFrom(%q) = %q, want empty", base, got)
+		}
+		if got := FilePathFrom(base); got != "" {
+			t.Errorf("FilePathFrom(%q) = %q, want empty", base, got)
+		}
+		if got := ResolveSecretPathFrom(base, "work"); got != "" {
+			t.Errorf("ResolveSecretPathFrom(%q, \"work\") = %q, want empty", base, got)
+		}
+	}
+	if got := ResolveSecretPathFrom("", "/abs/work.enc.yaml"); got != "/abs/work.enc.yaml" {
+		t.Errorf("ResolveSecretPathFrom(\"\", \"/abs/work.enc.yaml\") = %q, want /abs/work.enc.yaml", got)
+	}
+}
+
+func TestConfigHome_FailClosed(t *testing.T) {
+	errNoHome := errors.New("no home")
+	errFn := func() (string, error) { return "", errNoHome }
+	relFn := func() (string, error) { return "relative/home", nil }
+
+	t.Run("absolute XDG_CONFIG_HOME wins when HOME unset", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		t.Setenv("XDG_CONFIG_HOME", "/custom/xdg")
+		if got := configHome(); got != "/custom/xdg" {
+			t.Errorf("configHome() = %q, want /custom/xdg", got)
+		}
+	})
+
+	t.Run("relative XDG_CONFIG_HOME falls back to home/.config even when HOME env unset if homeFn succeeds", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		home := t.TempDir()
+		got := configHomeFrom("relative/xdg", func() (string, error) { return home, nil }, errFn)
+		want := filepath.Join(home, ".config")
+		if got != want {
+			t.Errorf("configHomeFrom() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("falls back to absolute HOME env when homeFn fails", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		got := configHomeFrom("", errFn, errFn)
+		want := filepath.Join(home, ".config")
+		if got != want {
+			t.Errorf("configHomeFrom() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("falls back to passwdHomeFn when homeFn and HOME fail", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		home := t.TempDir()
+		got := configHomeFrom("", errFn, func() (string, error) { return home, nil })
+		want := filepath.Join(home, ".config")
+		if got != want {
+			t.Errorf("configHomeFrom() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("returns empty when all resolvers fail or return non-absolute paths", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		if got := configHomeFrom("", errFn, errFn); got != "" {
+			t.Errorf("configHomeFrom(all error) = %q, want empty", got)
+		}
+		t.Setenv("HOME", "relative/env")
+		if got := configHomeFrom("relative/xdg", relFn, relFn); got != "" {
+			t.Errorf("configHomeFrom(all relative) = %q, want empty", got)
+		}
+	})
+}
+
+func TestLoad_RejectsNonAbs(t *testing.T) {
+	for _, dir := range []string{"", "relative/dir", "."} {
+		if _, err := Load(dir, ""); err == nil || !strings.Contains(err.Error(), "absolute") {
+			t.Errorf("Load(%q, \"\") = %v, want error mentioning absolute", dir, err)
+		}
+		if _, err := LoadQuiet(dir, ""); err == nil || !strings.Contains(err.Error(), "absolute") {
+			t.Errorf("LoadQuiet(%q, \"\") = %v, want error mentioning absolute", dir, err)
+		}
 	}
 }

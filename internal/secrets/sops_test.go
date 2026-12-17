@@ -272,7 +272,10 @@ func mapKeys(m map[string]string) []string {
 
 func TestResolveSecretsPath(t *testing.T) {
 	t.Run("absolute path", func(t *testing.T) {
-		got := resolveSecretsPath("/absolute/path/secrets.enc.yaml")
+		got, err := resolveSecretsPath("/absolute/path/secrets.enc.yaml")
+		if err != nil {
+			t.Fatalf("resolveSecretsPath() error = %v", err)
+		}
 		if got != "/absolute/path/secrets.enc.yaml" {
 			t.Errorf("resolveSecretsPath() = %q, want absolute path unchanged", got)
 		}
@@ -280,8 +283,24 @@ func TestResolveSecretsPath(t *testing.T) {
 
 	t.Run("relative path with XDG", func(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", "/custom/config")
-		got := resolveSecretsPath("work.enc.yaml")
+		got, err := resolveSecretsPath("work.enc.yaml")
+		if err != nil {
+			t.Fatalf("resolveSecretsPath() error = %v", err)
+		}
 		want := "/custom/config/aide/secrets/work.enc.yaml"
+		if got != want {
+			t.Errorf("resolveSecretsPath() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("absolute XDG_CONFIG_HOME with unset HOME", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		t.Setenv("XDG_CONFIG_HOME", "/custom/xdg")
+		got, err := resolveSecretsPath("work.enc.yaml")
+		if err != nil {
+			t.Fatalf("resolveSecretsPath() error = %v", err)
+		}
+		want := "/custom/xdg/aide/secrets/work.enc.yaml"
 		if got != want {
 			t.Errorf("resolveSecretsPath() = %q, want %q", got, want)
 		}
@@ -289,7 +308,10 @@ func TestResolveSecretsPath(t *testing.T) {
 
 	t.Run("relative path without XDG", func(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", "")
-		got := resolveSecretsPath("personal.enc.yaml")
+		got, err := resolveSecretsPath("personal.enc.yaml")
+		if err != nil {
+			t.Fatalf("resolveSecretsPath() error = %v", err)
+		}
 		if !strings.HasSuffix(got, ".config/aide/secrets/personal.enc.yaml") {
 			t.Errorf("resolveSecretsPath() = %q, want suffix .config/aide/secrets/personal.enc.yaml", got)
 		}
@@ -300,8 +322,24 @@ func TestResolveSecretsPath(t *testing.T) {
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_CONFIG_HOME", "rel/config")
 		want := filepath.Join(home, ".config", "aide", "secrets", "work.enc.yaml")
-		if got := resolveSecretsPath("work.enc.yaml"); got != want {
+		got, err := resolveSecretsPath("work.enc.yaml")
+		if err != nil {
+			t.Fatalf("resolveSecretsPath() error = %v", err)
+		}
+		if got != want {
 			t.Errorf("resolveSecretsPath() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("fail closed when all home resolvers fail", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		errNoHome := func() (string, error) { return "", errors.New("no home") }
+		got, err := resolveSecretsPathFrom("work.enc.yaml", "", errNoHome, errNoHome)
+		if err == nil {
+			t.Fatalf("expected error, got path %q", got)
+		}
+		if strings.Contains(got, "~") {
+			t.Errorf("must not fall back to ~, got %q", got)
 		}
 	})
 }

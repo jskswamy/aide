@@ -14,7 +14,11 @@ func LoadSecretsMapWithUI(storePath string, ui *plugin.ClientUI) (map[string]str
 	if strings.TrimSpace(storePath) == "" {
 		return nil, fmt.Errorf("decrypting secrets: store path cannot be empty")
 	}
-	raw, err := DecryptSecretsWithUI(resolveSecretsPath(storePath), ui)
+	resolvedPath, err := resolveSecretsPath(storePath)
+	if err != nil {
+		return nil, fmt.Errorf("decrypting secrets: %w", err)
+	}
+	raw, err := DecryptSecretsWithUI(resolvedPath, ui)
 	if err != nil {
 		return nil, fmt.Errorf("decrypting secrets: %w", err)
 	}

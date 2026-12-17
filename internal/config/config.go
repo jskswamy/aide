@@ -69,6 +69,9 @@ func LoadQuiet(configDir, projectDir string) (*Config, error) {
 }
 
 func load(configDir, projectDir string, quiet bool) (*Config, error) {
+	if !filepath.IsAbs(configDir) {
+		return nil, fmt.Errorf("loading global config: config directory must be an absolute path (got %q; set HOME or XDG_CONFIG_HOME)", configDir)
+	}
 	globalPath := filepath.Join(configDir, "config.yaml")
 	var (
 		cfg           *Config

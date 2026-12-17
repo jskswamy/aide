@@ -154,6 +154,9 @@ func WriteConfigWithRollback(cfg *Config, configPath string, homeDir string) (re
 	if cfg == nil {
 		return nil, fmt.Errorf("%w: nil config", ErrConfigNotLoaded)
 	}
+	if !filepath.IsAbs(configPath) {
+		return nil, fmt.Errorf("writing config: config path must be an absolute path (got %q; set HOME or XDG_CONFIG_HOME)", configPath)
+	}
 	if cfg.LegacyMonolithic {
 		return nil, ErrLegacyMonolithicConfig
 	}

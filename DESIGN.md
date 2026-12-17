@@ -1022,7 +1022,7 @@ internal/
   config/
     config.go             # Config loading, merging, normalization
     schema.go             # Config types and validation (incl. preferences.prefix/bindings/tui_key/reload_key, mux)
-    paths.go              # XDG path resolution (via adrg/xdg)
+    paths.go              # XDG path resolution (fail-closed stdlib)
     template.go           # text/template resolution for env vars
   context/
     resolver.go           # Context matching engine
@@ -1122,7 +1122,6 @@ flake.nix                 # Offline-reproducible libghostty-vt derivation & devS
 ## Dependencies
 
 - `filippo.io/age` for age encryption/decryption primitives
-- `github.com/adrg/xdg` for XDG base directory resolution
 - `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2`, `github.com/charmbracelet/colorprofile`, `github.com/lrstanley/bubblezone/v2` for the modal and standalone TUI (`tui.PropertySheet` replaces `huh`)
 - `github.com/creack/pty` for pass-through PTY supervision in `sessionhost`
 - `github.com/fatih/color` for colored terminal output
@@ -1429,11 +1428,19 @@ resolved against a secrets map at launch time.
 **Alternatives considered:** Simple string replace (less flexible), envsubst-style
 `$VAR` syntax (different from established config patterns).
 
-### DD-3: XDG Resolution - adrg/xdg Library
-**Decision:** Use `github.com/adrg/xdg` for XDG directory resolution.
-**Why:** Planning to open-source; library handles cross-platform edge cases.
-Only ~5 lines to do manually, but the library handles more edge cases.
-**Alternatives considered:** Manual `os.Getenv("XDG_CONFIG_HOME")` with fallback.
+### DD-3: XDG Resolution - Fail-Closed Stdlib XDG/Home Resolution
+**Decision:** Resolve `$XDG_CONFIG_HOME` and `~/.config` directly with the Go
+standard library (`os`, `os/user`, `path/filepath`), failing closed when no
+absolute base directory can be determined, rather than using `github.com/adrg/xdg`.
+**Why:** `adrg/xdg` defaults to `~/Library/Application Support` on macOS, whereas
+CLI tools conventionally use `~/.config` on all platforms, so `aide` already
+bypassed it. Replacing it with fail-closed stdlib lookup (`$XDG_CONFIG_HOME` if
+absolute -> `os.UserHomeDir()` -> absolute `$HOME` -> `user.Current().HomeDir`
+-> `""` / explicit error) removes an unnecessary direct dependency and prevents
+relative-path fallbacks into CWD.
+**Alternatives considered:** Retaining `github.com/adrg/xdg` as a fallback when
+`os.UserHomeDir()` fails; rejected because `adrg/xdg` caches process-start env
+and falls back to non-`~/.config` OS directories.
 
 ### DD-8: MCP Aggregator Support (Superseded / Retired)
 **Status:** Superseded and retired. The dead `config.MCPAggregator` type has

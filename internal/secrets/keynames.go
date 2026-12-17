@@ -13,7 +13,11 @@ import (
 // in clear), excluding the sops metadata key. known is false when the
 // file is unreadable or in another format.
 func KeyNames(filePath string) (names []string, known bool) {
-	data, err := os.ReadFile(resolveSecretsPath(filePath))
+	resolvedPath, err := resolveSecretsPath(filePath)
+	if err != nil {
+		return nil, false
+	}
+	data, err := os.ReadFile(resolvedPath)
 	if err != nil {
 		return nil, false
 	}

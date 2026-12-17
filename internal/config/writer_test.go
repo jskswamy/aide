@@ -1264,3 +1264,33 @@ func TestValidateForWrite_SecretAndStoreNames(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteConfigTo_RejectsNonAbs(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	cfg := &Config{
+		ProfileSchema:  true,
+		DefaultContext: "work",
+		Agents:         map[string]AgentDef{"claude": {Binary: "claude"}},
+		Contexts:       map[string]Context{"work": {Agent: "claude"}},
+	}
+
+	for _, badPath := range []string{"", "relative/config.yaml", "config.yaml"} {
+		err := WriteConfigTo(cfg, badPath)
+		if err == nil || !strings.Contains(err.Error(), "absolute") {
+			t.Errorf("WriteConfigTo(cfg, %q) = %v, want error mentioning absolute", badPath, err)
+		}
+		if _, err := WriteConfigWithRollback(cfg, badPath, cwd); err == nil || !strings.Contains(err.Error(), "absolute") {
+			t.Errorf("WriteConfigWithRollback(cfg, %q) = %v, want error mentioning absolute", badPath, err)
+		}
+	}
+
+	entries, err := os.ReadDir(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("WriteConfigTo created unexpected files in CWD: %v", entries)
+	}
+}

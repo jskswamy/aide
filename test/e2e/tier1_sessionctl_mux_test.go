@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1178,11 +1179,11 @@ func TestTier1_F24_GatewayUseWithRestartFlag(t *testing.T) {
 sandbox: false
 gateways:
   gw-a:
-    base_url: http://127.0.0.1:18081
-    harnesses: [claude]
+    url: http://127.0.0.1:18081
+    agents: [claude]
   gw-b:
-    base_url: http://127.0.0.1:18082
-    harnesses: [claude]
+    url: http://127.0.0.1:18082
+    agents: [claude]
 gateway_choice:
   claude: gw-a
 `)
@@ -1241,7 +1242,7 @@ func TestTier1_F25_RexInstallWritesValidLuaAndBridgeKey(t *testing.T) {
 	}
 }
 
-func TestTier1_F25_RexLuaContainsResumeTrustRuleAnd16PreservedFlags(t *testing.T) {
+func TestTier1_F25_RexLuaContainsResumeTrustRuleAnd12PreservedFlags(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
 	muxIsolationPaths(t, env)
@@ -1257,14 +1258,19 @@ func TestTier1_F25_RexLuaContainsResumeTrustRuleAnd16PreservedFlags(t *testing.T
 	}
 
 	requiredFlags := []string{
-		"--with", "--without", "--variant", "--profile", "--context",
-		"--agent", "--gateway", "--auth", "--auto-approve", "--no-auto-approve",
-		"--yolo", "--no-yolo", "--clean-env", "--unrestricted-network",
+		"--with", "--without", "--variant", "--profile",
+		"--agent", "--gateway", "--auto-approve", "--no-auto-approve",
+		"--clean-env", "--unrestricted-network",
 		"-N", "--ignore-project-config",
 	}
 	for _, flag := range requiredFlags {
 		if !strings.Contains(lua, flag) {
 			t.Errorf("aide.lua missing preserved flag %q", flag)
+		}
+	}
+	for _, retired := range []string{"--context", "--auth", "--yolo", "--no-yolo"} {
+		if strings.Contains(lua, fmt.Sprintf("[%q]", retired)) {
+			t.Errorf("aide.lua unexpectedly contains retired flag %q", retired)
 		}
 	}
 }
@@ -1641,5 +1647,75 @@ func TestTier1_F26_KittyWindowTargetingAndIntegration(t *testing.T) {
 	}
 	if markers := findMuxAideMarkers(t, env, "kitty"); len(markers) != 0 {
 		t.Errorf("aide mux kitty remove left integration markers behind: %v", markers)
+	}
+}
+
+func TestTier1_F25_DoctorDetectsStaleRexFlagsAndClearsAfterInstall(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	muxIsolationPaths(t, env)
+	env.installStub(t, stubSpec{Name: "claude"})
+	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+
+	luaPath := filepath.Join(env.ConfigHome, "rex", "aide.lua")
+	if err := os.MkdirAll(filepath.Dir(luaPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleLua := "rex.set(\"resume.trust.aide\", {\n  flags = {\n    [\"--context\"] = { \"keep\", values = 1 },\n    [\"--yolo\"] = \"keep\",\n  },\n})\n"
+	if err := os.WriteFile(luaPath, []byte(staleLua), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	type doctorReport struct {
+		Findings []struct {
+			ID       string `json:"id"`
+			Severity string `json:"severity"`
+			Fix      struct {
+				Argv []string `json:"argv"`
+			} `json:"fix"`
+		} `json:"findings"`
+	}
+
+	stdout, stderr, code := env.runAide(t, env.Root, "doctor", "--format", "json")
+	if code != 0 {
+		t.Fatalf("aide doctor --format json failed (%d): stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	var rep doctorReport
+	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+		t.Fatalf("decode doctor json: %v\n%s", err, stdout)
+	}
+	foundStale := false
+	for _, f := range rep.Findings {
+		if f.ID == "mux.rex.stale_flags" {
+			foundStale = true
+			if f.Severity != "warning" {
+				t.Errorf("mux.rex.stale_flags severity = %q, want warning", f.Severity)
+			}
+			if !slices.Equal(f.Fix.Argv, []string{"aide", "mux", "rex", "install"}) {
+				t.Errorf("mux.rex.stale_flags fix.argv = %v, want [aide mux rex install]", f.Fix.Argv)
+			}
+		}
+	}
+	if !foundStale {
+		t.Fatalf("expected mux.rex.stale_flags finding in doctor output, got: %+v", rep.Findings)
+	}
+
+	if out, errOut, ic := env.runAide(t, env.Root, "mux", "rex", "install"); ic != 0 {
+		t.Fatalf("aide mux rex install failed (%d): stdout=%q stderr=%q", ic, out, errOut)
+	}
+
+	stdout2, stderr2, code2 := env.runAide(t, env.Root, "doctor", "--format", "json")
+	if code2 != 0 {
+		t.Fatalf("aide doctor --format json after install failed (%d): stdout=%q stderr=%q", code2, stdout2, stderr2)
+	}
+	var rep2 doctorReport
+	if err := json.Unmarshal([]byte(stdout2), &rep2); err != nil {
+		t.Fatalf("decode doctor json after install: %v\n%s", err, stdout2)
+	}
+	for _, f := range rep2.Findings {
+		if f.ID == "mux.rex.stale_flags" {
+			t.Fatalf("mux.rex.stale_flags still reported after aide mux rex install: %+v", f)
+		}
 	}
 }

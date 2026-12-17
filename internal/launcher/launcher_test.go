@@ -1312,8 +1312,8 @@ agent: vim
 	if err == nil {
 		t.Fatal("expected error for unsupported yolo agent, got nil")
 	}
-	if !strings.Contains(err.Error(), "--yolo not supported") {
-		t.Errorf("expected '--yolo not supported' error, got: %v", err)
+	if !strings.Contains(err.Error(), "--auto-approve not supported") {
+		t.Errorf("expected '--auto-approve not supported' error, got: %v", err)
 	}
 }
 
@@ -1633,7 +1633,7 @@ yolo: true
 	if err == nil {
 		t.Fatal("expected error for unsupported yolo agent")
 	}
-	if !strings.Contains(err.Error(), "--yolo not supported") {
+	if !strings.Contains(err.Error(), "--auto-approve not supported") {
 		t.Errorf("expected unsupported agent error, got: %v", err)
 	}
 }

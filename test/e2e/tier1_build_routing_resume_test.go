@@ -888,13 +888,13 @@ func TestTier1_F6_DiagnoseRedactsSecretsFromReport(t *testing.T) {
 	env.writeProfile(t, "default", `agent: claude
 sandbox: false
 credentials:
-  anthropic:
+  diag_token:
     backend: age
     store: diagstore
     key: anthropic_key
-    env: [ANTHROPIC_API_KEY]
+    env: [DIAG_API_TOKEN]
     agents: [claude]
-default_credentials: [anthropic]
+default_credentials: [diag_token]
 `)
 
 	_, stderr, code := env.runAide(t, env.Root, "--diagnose", "--agent", "claude",
@@ -910,8 +910,8 @@ default_credentials: [anthropic]
 	if strings.Contains(body, secretVal) {
 		t.Errorf("diagnose report leaked secret value %q:\n%s", secretVal, body)
 	}
-	if !strings.Contains(body, "## Secrets wiring") || !strings.Contains(body, "ANTHROPIC_API_KEY") {
-		t.Errorf("diagnose report missing redacted ANTHROPIC_API_KEY in Secrets wiring:\n%s", body)
+	if !strings.Contains(body, "## Secrets wiring") || !strings.Contains(body, "DIAG_API_TOKEN") {
+		t.Errorf("diagnose report missing redacted DIAG_API_TOKEN in Secrets wiring:\n%s", body)
 	}
 	if !strings.Contains(body, "<redacted:") {
 		t.Errorf("diagnose report missing <redacted:N> argv redaction:\n%s", body)

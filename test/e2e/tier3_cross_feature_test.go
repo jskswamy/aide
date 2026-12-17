@@ -541,7 +541,7 @@ credentials:
     store: work
     key: api_tok
     env: [PAIR09_API_KEY]
-    harnesses: [%s]
+    agents: [%s]
 default_credentials: [tok]
 `, tc.harness, tc.harness))
 
@@ -1422,11 +1422,11 @@ func TestTier3_Pair_23_F22_F24_RestartFlagsEnforceBridgeProofAndExit78(t *testin
 sandbox: false
 gateways:
   gw-a:
-    base_url: http://127.0.0.1:18301
-    harnesses: [claude]
+    url: http://127.0.0.1:18301
+    agents: [claude]
   gw-b:
-    base_url: http://127.0.0.1:18302
-    harnesses: [claude]
+    url: http://127.0.0.1:18302
+    agents: [claude]
 gateway_choice:
   claude: gw-a
 `)
@@ -1908,7 +1908,8 @@ func TestTier3_Pair_30_F28_F17_Tab1AndStageRejectAideControlAndNeverAllow(t *tes
 	forbiddenDir := filepath.Join(env.Root, "forbidden-vault")
 	_ = os.MkdirAll(forbiddenDir, 0o755)
 	env.installStub(t, stubSpec{Name: "claude", EmitStdout: "P30_READY", KeepAlive: true, EchoStdin: true})
-	env.writeGlobalConfig(t, fmt.Sprintf("default_profile: default\nnever_allow: [%q]\nagents:\n  claude:\n    binary: claude\n", forbiddenDir))
+	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeSandboxConfig(t, fmt.Sprintf("never_allow: [%q]\n", forbiddenDir))
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 
 	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 30, 100, "--agent", "claude")
@@ -1988,15 +1989,15 @@ credentials:
     store: work
     key: api_key
     env: [PAIR31_TOKEN]
-    harnesses: [claude]
+    agents: [claude]
 default_credentials: [api]
 gateways:
   gw-a:
-    base_url: http://127.0.0.1:18311
-    harnesses: [claude]
+    url: http://127.0.0.1:18311
+    agents: [claude]
   gw-b:
-    base_url: http://127.0.0.1:18312
-    harnesses: [claude]
+    url: http://127.0.0.1:18312
+    agents: [claude]
 gateway_choice:
   claude: gw-a
 `)
@@ -2171,7 +2172,7 @@ credentials:
     store: work
     key: api_tok
     env: [PAIR33_API_TOK]
-    harnesses: [claude]
+    agents: [claude]
 default_credentials: [api]
 `)
 
@@ -2247,7 +2248,7 @@ credentials:
     store: work
     key: api_tok
     env: [PAIR34_SECRET_VAR]
-    harnesses: [claude]
+    agents: [claude]
 default_credentials: [api]
 `)
 
@@ -2656,11 +2657,11 @@ func TestTier3_Pair_40_F12_F29_Tab2GatewaySwitchVsHarnessSwitchResume(t *testing
 sandbox: false
 gateways:
   gw-a:
-    base_url: http://127.0.0.1:18401
-    harnesses: [claude, codex]
+    url: http://127.0.0.1:18401
+    agents: [claude, codex]
   gw-b:
-    base_url: http://127.0.0.1:18402
-    harnesses: [claude, codex]
+    url: http://127.0.0.1:18402
+    agents: [claude, codex]
 gateway_choice:
   claude: gw-a
 `)

@@ -97,22 +97,22 @@ func cmdContext(cmd *cobra.Command) context.Context {
 }
 
 type changeSetFlags struct {
-	withCaps     []string
-	withoutCaps  []string
-	variants     []string
-	allowRead    []string
-	allowWrite   []string
-	allowDeny    []string
-	network      string
-	allowPorts   []int
-	portsAlias   []int
-	unguard      []string
-	reguard      []string
+	withCaps    []string
+	withoutCaps []string
+	variants    []string
+	allowRead   []string
+	allowWrite  []string
+	allowDeny   []string
+	network     string
+	allowPorts  []int
+	portsAlias  []int
+	unguard     []string
+	reguard     []string
 	gateway     string
 	agent       string
 	transfer    string
-	autoApprove  bool
-	scope        string
+	autoApprove bool
+	scope       string
 }
 
 func (f *changeSetFlags) register(cmd *cobra.Command) {

@@ -443,8 +443,8 @@ func TestTier1_F29_Tab2RendersAutoApproveGatewayAndEnvControls(t *testing.T) {
 sandbox: false
 gateways:
   gw-one:
-    base_url: http://127.0.0.1:18101
-    harnesses: [claude]
+    url: http://127.0.0.1:18101
+    agents: [claude]
 gateway_choice:
   claude: gw-one
 `)
@@ -483,11 +483,11 @@ func TestTier1_F29_Tab2ShowsMultipleGatewaysAndActiveRoute(t *testing.T) {
 sandbox: false
 gateways:
   gw-alpha:
-    base_url: http://127.0.0.1:18111
-    harnesses: [claude]
+    url: http://127.0.0.1:18111
+    agents: [claude]
   gw-beta:
-    base_url: http://127.0.0.1:18112
-    harnesses: [claude]
+    url: http://127.0.0.1:18112
+    agents: [claude]
 gateway_choice:
   claude: gw-alpha
 `)
@@ -525,11 +525,11 @@ func TestTier1_F29_Tab2GatewaySwitchPreservesResumeIDAcrossRestart(t *testing.T)
 sandbox: false
 gateways:
   gw-alpha:
-    base_url: http://127.0.0.1:18121
-    harnesses: [claude]
+    url: http://127.0.0.1:18121
+    agents: [claude]
   gw-beta:
-    base_url: http://127.0.0.1:18122
-    harnesses: [claude]
+    url: http://127.0.0.1:18122
+    agents: [claude]
 gateway_choice:
   claude: gw-alpha
 `)
@@ -1452,18 +1452,18 @@ func TestTier1_F33_AideInitUIOpensOnboardingWizard(t *testing.T) {
 	}
 }
 
-func TestTier1_F33_AideSetupOpensDashboardOnTTY(t *testing.T) {
+func TestTier1_F33_AideConfigSetupOpensDashboardOnTTY(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\n")
 
-	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "setup")
+	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "config", "setup")
 	if !waitForCondition(10*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
 		return strings.Contains(plain, "first-run setup") || strings.Contains(plain, "overview")
 	}) {
-		t.Fatalf("aide setup did not launch dashboard on TTY:\n%s", stripANSI(sess.Snapshot()))
+		t.Fatalf("aide config setup did not launch dashboard on TTY:\n%s", stripANSI(sess.Snapshot()))
 	}
 
 	_ = sess.WriteBytes([]byte{0x1B})
@@ -1471,7 +1471,7 @@ func TestTier1_F33_AideSetupOpensDashboardOnTTY(t *testing.T) {
 	_ = sess.WriteBytes([]byte("q"))
 	code, err := sess.WaitExit(10 * time.Second)
 	if err != nil || code != 0 {
-		t.Fatalf("aide setup quit exited %d (err=%v)", code, err)
+		t.Fatalf("aide config setup quit exited %d (err=%v)", code, err)
 	}
 }
 

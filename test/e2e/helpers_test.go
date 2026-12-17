@@ -283,6 +283,19 @@ func (e *e2eEnv) writeProfile(t *testing.T, name, content string) string {
 	return p
 }
 
+func (e *e2eEnv) writeSandboxConfig(t *testing.T, content string) string {
+	t.Helper()
+	dir := e.configDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir %q: %v", dir, err)
+	}
+	p := filepath.Join(dir, "sandbox.yaml")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %q: %v", p, err)
+	}
+	return p
+}
+
 func (e *e2eEnv) writeProjectConfig(t *testing.T, dir, content string) string {
 	t.Helper()
 	p := filepath.Join(dir, ".aide.yaml")

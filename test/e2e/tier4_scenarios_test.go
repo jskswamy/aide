@@ -911,7 +911,7 @@ credentials:
     store: work
     key: api_tok
     env: [S11_API_TOK]
-    harnesses: [claude]
+    agents: [claude]
 default_credentials: [api]
 `)
 
@@ -1017,11 +1017,11 @@ func TestTier4_Scenario12_GatewaySwitchResumesVsHarnessSwitchFreshConversation(t
 sandbox: false
 gateways:
   gw-a:
-    base_url: http://127.0.0.1:18201
-    harnesses: [claude, codex]
+    url: http://127.0.0.1:18201
+    agents: [claude, codex]
   gw-b:
-    base_url: http://127.0.0.1:18202
-    harnesses: [claude, codex]
+    url: http://127.0.0.1:18202
+    agents: [claude, codex]
 gateway_choice:
   claude: gw-a
 `)
@@ -1138,7 +1138,7 @@ credentials:
     store: work
     key: secret_key
     env: [SECRET_VAR]
-    harnesses: [claude]
+    agents: [claude]
 default_credentials: [api]
 `)
 
@@ -1278,24 +1278,24 @@ func TestTier4_Scenario14_ModalCtrlOHandoffAndStandaloneOnboardingTUI(t *testing
 		t.Fatalf("aide init --ui exited %d (err=%v)", code, err)
 	}
 
-	// Part C: aide setup & aide config navigating to Usage & Cost.
+	// Part C: aide config setup & aide config navigating to Usage & Cost.
 	envC := newE2EEnv(t)
 	installCCUsageStub(t, envC, ccusageStubSpec{DailyCost: 3.21, InputTokens: 800, OutputTokens: 200})
 	envC.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	envC.writeProfile(t, "default", "agent: claude\n")
 
-	setupUI := startPTY(t, aideBin, envC.envSlice(), envC.Root, 32, 110, "setup")
+	setupUI := startPTY(t, aideBin, envC.envSlice(), envC.Root, 32, 110, "config", "setup")
 	if !waitForCondition(10*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(setupUI.Snapshot()))
 		return strings.Contains(plain, "first-run setup") || strings.Contains(plain, "overview")
 	}) {
-		t.Fatalf("aide setup did not render dashboard")
+		t.Fatalf("aide config setup did not render dashboard")
 	}
 	_ = setupUI.WriteBytes([]byte{0x1B})
 	time.Sleep(100 * time.Millisecond)
 	_ = setupUI.WriteBytes([]byte("q"))
 	if code, err := setupUI.WaitExit(10 * time.Second); err != nil || code != 0 {
-		t.Fatalf("aide setup exited %d (err=%v)", code, err)
+		t.Fatalf("aide config setup exited %d (err=%v)", code, err)
 	}
 
 	ui := startPTY(t, aideBin, envC.envSlice(), envC.Root, 32, 110, "config")
@@ -1813,7 +1813,7 @@ credentials:
     store: work
     key: api_tok
     env: [S20_API_TOK]
-    harnesses: [claude]
+    agents: [claude]
 default_credentials: [api]
 `)
 

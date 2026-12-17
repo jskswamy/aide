@@ -2158,7 +2158,7 @@ func TestGatewayCmd_EditFromEnv(t *testing.T) {
 		expectedToken.Store(gwCmdToken)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			tok, _ := expectedToken.Load().(string)
-		want := "Bearer " + tok
+			want := "Bearer " + tok
 			if r.Header.Get("Authorization") != want {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return

@@ -580,8 +580,8 @@ func TestZeroConfigLaunch_YoloUnsupportedAgent(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for unsupported yolo agent")
 	}
-	if !strings.Contains(err.Error(), "--yolo not supported") {
-		t.Errorf("expected '--yolo not supported' error, got: %v", err)
+	if !strings.Contains(err.Error(), "--auto-approve not supported") {
+		t.Errorf("expected '--auto-approve not supported' error, got: %v", err)
 	}
 }
 

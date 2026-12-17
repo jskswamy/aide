@@ -839,4 +839,27 @@ func TestEvaluateDoctor_RexStaleFlags(t *testing.T) {
 			t.Fatalf("expected EACCES under AIDE_SANDBOX=on to be ignored, got %+v", f)
 		}
 	})
+
+	t.Run("falls back to ~/.config/rex/aide.lua when XDG_CONFIG_HOME is unset", func(t *testing.T) {
+		home, repo, cfgDir, _, cfg := newEnv(t)
+		t.Setenv("XDG_CONFIG_HOME", "")
+		luaPath := filepath.Join(home, ".config", "rex", "aide.lua")
+		if err := os.MkdirAll(filepath.Dir(luaPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(luaPath, []byte(`["--context"] = "keep"`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		rep := EvaluateDoctor(DoctorOptions{
+			CWD: repo, HomeDir: home, ConfigDir: cfgDir, Config: cfg, LookPath: look,
+		})
+		f := findStale(rep)
+		if f == nil {
+			t.Fatalf("expected mux.rex.stale_flags via ~/.config fallback, got %+v", rep.Findings)
+		}
+		if f.Subject != "~/.config/rex/aide.lua" {
+			t.Errorf("Subject = %q, want %q", f.Subject, "~/.config/rex/aide.lua")
+		}
+	})
 }

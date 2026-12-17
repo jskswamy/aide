@@ -1379,7 +1379,7 @@ func ApplyYoloArgs(agentName string, extraArgs []string) ([]string, error) {
 		}
 	}
 	return nil, fmt.Errorf(
-		"--yolo not supported for agent %q. Supported agents: %s",
+		"--auto-approve not supported for agent %q. Supported agents: %s",
 		agentName, strings.Join(supported, ", "),
 	)
 }

@@ -34,7 +34,7 @@ gateways:
     url: https://corp-gw.example.invalid/v1
     store: work
     key: gw_key
-    harnesses: [claude]
+    agents: [claude]
 `)
 
 	sess := startPTY(t, aideBin, env.envSlice(), repoDir, 24, 80, "--profile", "work", "--gateway", "corp")
@@ -114,7 +114,7 @@ gateways:
     url: https://corp-gw.example.invalid/v1
     store: work
     key: plain_key
-    harnesses: [claude]
+    agents: [claude]
 gateway_choice:
   claude: none
 credentials:
@@ -388,12 +388,12 @@ gateways:
     url: https://corp-gw.example.invalid/v1
     store: work
     key: gw_key
-    harnesses: [claude, codex]
+    agents: [claude, codex]
   other:
     url: https://other-gw.example.invalid/v1
     store: work
     key: gw_key
-    harnesses: [claude, codex]
+    agents: [claude, codex]
 `)
 
 		sess := startPTY(t, aideBin, env.envSlice(), repoDir, 24, 80, "--profile", "work", "--gateway", "corp", "--agent", "claude")
@@ -501,7 +501,7 @@ gateways:
     url: https://corp-gw.example.invalid/v1
     store: work
     key: gw_corp
-    harnesses: [claude]
+    agents: [claude]
 `)
 
 		sess := startPTY(t, aideBin, env.envSlice(), repoDir, 24, 80, "--profile", "work", "--gateway", "corp")
@@ -744,7 +744,8 @@ func TestTier5_StageControl_NeverAllowProjectRootTemplate(t *testing.T) {
 	env := newE2EEnv(t)
 	repoDir := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
 	env.installStub(t, stubSpec{Name: "claude", EmitStdout: "T5_NA_READY", KeepAlive: true, EchoStdin: true})
-	env.writeGlobalConfig(t, "default_profile: default\nnever_allow:\n  - \"{{ .project_root }}/topsecret\"\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeSandboxConfig(t, "never_allow:\n  - \"{{ .project_root }}/topsecret\"\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 
 	sess := startPTY(t, aideBin, env.envSlice(), repoDir, 24, 80)

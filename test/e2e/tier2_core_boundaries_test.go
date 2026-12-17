@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -783,13 +786,13 @@ func TestTier2_F6_DiagnoseMultiGenerationRestartTelemetry(t *testing.T) {
 	env.writeProfile(t, "default", `agent: claude
 sandbox: false
 credentials:
-  openai:
+  diag_key:
     backend: age
     store: diagstore
     key: openai_key
-    env: [OPENAI_API_KEY]
+    env: [DIAG_API_KEY]
     agents: [claude]
-default_credentials: [openai]
+default_credentials: [diag_key]
 `)
 
 	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 24, 80, "--diagnose", "--agent", "claude", "--", "--api-key="+secretVal)
@@ -826,8 +829,8 @@ default_credentials: [openai]
 	if strings.Contains(body, secretVal) {
 		t.Errorf("diagnose report leaked secret across restart:\n%s", body)
 	}
-	if !strings.Contains(body, "OPENAI_API_KEY") || !strings.Contains(body, "<redacted:") {
-		t.Errorf("diagnose report missing redacted OPENAI_API_KEY / argv marker:\n%s", body)
+	if !strings.Contains(body, "DIAG_API_KEY") || !strings.Contains(body, "<redacted:") {
+		t.Errorf("diagnose report missing redacted DIAG_API_KEY / argv marker:\n%s", body)
 	}
 }
 
@@ -2797,5 +2800,115 @@ func TestTier2_F19_NoSessionHostStillScrubsMuxEnvVars(t *testing.T) {
 		if _, ok := log.Env[k]; ok {
 			t.Errorf("mux env %s leaked under --no-session-host", k)
 		}
+	}
+}
+
+// ============================================================================
+// v4.0.0 legacy sunset fail-closed & retired CLI surface E2E coverage
+// ============================================================================
+
+func TestTier2_V4_UnmigratedContextsConfigFailsClosed(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	env.installStub(t, stubSpec{Name: "claude"})
+	env.writeGlobalConfig(t, "default_context: work\ncontexts:\n  work:\n    agent: claude\n")
+
+	for _, args := range [][]string{
+		{"validate"},
+		{"status", "--no-ui"},
+		{"--agent", "claude"},
+	} {
+		stdout, stderr, code := env.runAide(t, env.Root, args...)
+		if code == 0 {
+			t.Errorf("aide %v unexpectedly succeeded on legacy contexts: config (stdout=%q stderr=%q)", args, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "v4.0.0") {
+			t.Errorf("aide %v stderr missing v4.0.0 upgrade hint: %q", args, stderr)
+		}
+	}
+}
+
+func TestTier2_V4_RetiredFlagsAndCommandsExitNonZero(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	env.installStub(t, stubSpec{Name: "claude"})
+	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"retired flag --context", []string{"--context", "default"}},
+		{"retired flag --auth", []string{"--auth", "default"}},
+		{"retired flag --yolo", []string{"--yolo"}},
+		{"retired flag --no-yolo", []string{"--no-yolo"}},
+		{"retired flag --harness", []string{"--harness", "claude"}},
+		{"retired flag --harnesses", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--harnesses", "claude", "--no-auth"}},
+		{"retired flag --token-stdin", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--token-stdin"}},
+		{"retired flag --token-env", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--token-env", "GW_TOK"}},
+		{"retired flag --ttl", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--ttl", "1h", "--no-auth"}},
+		{"retired flag --store", []string{"gateway", "add", "corp", "--url", "http://127.0.0.1:18080", "--store", "work", "--no-auth"}},
+		{"retired cmd context", []string{"context"}},
+		{"retired cmd use", []string{"use"}},
+		{"retired cmd setup", []string{"setup"}},
+		{"retired cmd config migrate", []string{"config", "migrate"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, code := env.runAide(t, env.Root, tc.args...)
+			if code == 0 {
+				t.Errorf("aide %v exited 0, want non-zero (stdout=%q stderr=%q)", tc.args, stdout, stderr)
+			}
+			if strings.Contains(stderr, "panic:") || strings.Contains(stdout, "panic:") {
+				t.Errorf("aide %v panicked:\nstdout=%s\nstderr=%s", tc.args, stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestTier2_V4_GatewayEditFromEnvUpdatesSecret(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	logFile := filepath.Join(env.Root, "claude.log")
+	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile, EmitStdout: "GW_EDIT_OK"})
+	seedSopsStore(t, env, "default", "seed_key", "seed-val")
+	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
+
+	var expectedTok atomic.Value
+	initTok := syntheticSecret("gw-init")
+	rotatedTok := syntheticSecret("gw-rotated")
+	expectedTok.Store(initTok)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		want, _ := expectedTok.Load().(string)
+		if r.Header.Get("Authorization") != "Bearer "+want {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"m1"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	env.ExtraEnv["GW_E2E_INIT_TOK"] = initTok
+	if out, errOut, code := env.runAide(t, env.Root, "gateway", "add", "corp", "--url", srv.URL, "--from-env=GW_E2E_INIT_TOK", "--agents", "claude", "--profile", "default"); code != 0 {
+		t.Fatalf("gateway add --from-env failed (%d): stdout=%q stderr=%q", code, out, errOut)
+	}
+
+	expectedTok.Store(rotatedTok)
+	env.ExtraEnv["GW_E2E_ROTATED_TOK"] = rotatedTok
+	if out, errOut, code := env.runAide(t, env.Root, "gateway", "edit", "corp", "--from-env=GW_E2E_ROTATED_TOK", "--profile", "default"); code != 0 {
+		t.Fatalf("gateway edit --from-env failed (%d): stdout=%q stderr=%q", code, out, errOut)
+	}
+
+	if out, errOut, code := env.runAide(t, env.Root, "--profile", "default", "--gateway", "corp", "--agent", "claude"); code != 0 {
+		t.Fatalf("launch after gateway edit failed (%d): stdout=%q stderr=%q", code, out, errOut)
+	}
+	log := parseStubLog(t, logFile)
+	if log.Env["ANTHROPIC_AUTH_TOKEN"] != rotatedTok {
+		t.Errorf("ANTHROPIC_AUTH_TOKEN = %q, want rotated token %q", log.Env["ANTHROPIC_AUTH_TOKEN"], rotatedTok)
 	}
 }

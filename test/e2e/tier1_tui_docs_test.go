@@ -1,6 +1,8 @@
 package e2e_test
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -1231,19 +1233,40 @@ func TestTier1_F32_ConfirmingHumanRestartGateRestartsChild(t *testing.T) {
 func TestTier1_F32_EscRestoresChildVTOutputEmittedDuringModalOpen(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
-	triggerFile := filepath.Join(env.Root, "emit-trigger")
-	doneFile := filepath.Join(env.Root, "emit-done")
+	trigger1File := filepath.Join(env.Root, "emit-trigger-1")
+	trigger2File := filepath.Join(env.Root, "emit-trigger-2")
+	b0 := base64.StdEncoding.EncodeToString([]byte("claude"))
+	b1 := base64.StdEncoding.EncodeToString([]byte("--session"))
+	argv1 := b0 + "," + b1 + "," + base64.StdEncoding.EncodeToString([]byte("vt-barrier-1"))
+	argv2 := b0 + "," + b1 + "," + base64.StdEncoding.EncodeToString([]byte("vt-barrier-2"))
 	script := fmt.Sprintf(`#!/bin/sh
+emit_osc() {
+  ts=$(date +%%s)
+  body="pid=$$:time=$ts:argv=$1"
+  mac=''
+  if command -v openssl >/dev/null 2>&1; then
+    mac=$(printf '%%s:%%s' "$body" "$OSC7577_TOKEN" | openssl dgst -sha256 -r | awk '{print $1}')
+  elif command -v shasum >/dev/null 2>&1; then
+    mac=$(printf '%%s:%%s' "$body" "$OSC7577_TOKEN" | shasum -a 256 | awk '{print $1}')
+  elif command -v sha256sum >/dev/null 2>&1; then
+    mac=$(printf '%%s:%%s' "$body" "$OSC7577_TOKEN" | sha256sum | awk '{print $1}')
+  fi
+  if [ -n "$mac" ]; then
+    printf '\033]7577;%%s:mac=%%s\033\\' "$body" "$mac"
+  fi
+}
 printf 'BEFORE_MODAL\n'
 while IFS= read -r line; do
   if [ "$line" = "BG_BURST" ]; then
     while [ ! -f %s ]; do sleep 0.01; done
     printf 'DURING_MODAL_VT_LINE\n'
-    : > %s
+    emit_osc %s
+    while [ ! -f %s ]; do sleep 0.01; done
+    emit_osc %s
   fi
   [ "$line" = "QUIT" ] && break
 done
-`, shellQuote(triggerFile), shellQuote(doneFile))
+`, shellQuote(trigger1File), shellQuote(argv1), shellQuote(trigger2File), shellQuote(argv2))
 	if err := os.WriteFile(filepath.Join(env.BinDir, "claude"), []byte(script), 0o755); err != nil {
 		t.Fatalf("write claude script: %v", err)
 	}
@@ -1254,23 +1277,37 @@ done
 	if _, ok := sess.WaitForOutput("BEFORE_MODAL", 10*time.Second); !ok {
 		t.Fatalf("claude did not start")
 	}
+	_, metaPath := waitForCtlMeta(t, env, sess.cmd.Process.Pid, 5*time.Second)
+	hasMetaSessionID := func(want string) bool {
+		raw, rerr := os.ReadFile(metaPath)
+		if rerr != nil {
+			return false
+		}
+		var m ctlMeta
+		return json.Unmarshal(raw, &m) == nil && m.HarnessSessionID == want
+	}
 
 	_ = sess.WriteBytes([]byte("BG_BURST\n"))
 	_ = sess.WriteBytes([]byte{0x1D}) // Enter ModalOpen before DURING_MODAL_VT_LINE fires
 	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
 		t.Fatalf("modal did not open")
 	}
-	if err := os.WriteFile(triggerFile, nil, 0o600); err != nil {
-		t.Fatalf("write trigger file: %v", err)
+	// Two-phase OSC 7577 barrier through outputPump: seeing vt-barrier-1 proves
+	// outputPump read the chunk containing DURING_MODAL_VT_LINE, and releasing
+	// trigger2File -> seeing vt-barrier-2 proves outputPump completed a full
+	// forwardChildOutput -> shadowVT.WriteAndShouldEmit cycle before the next Read.
+	if err := os.WriteFile(trigger1File, nil, 0o600); err != nil {
+		t.Fatalf("write trigger1 file: %v", err)
 	}
-	if !waitForCondition(5*time.Second, func() bool {
-		_, err := os.Stat(doneFile)
-		return err == nil
-	}) {
-		t.Fatalf("stub did not emit DURING_MODAL_VT_LINE after trigger")
+	if !waitForCondition(5*time.Second, func() bool { return hasMetaSessionID("vt-barrier-1") }) {
+		t.Fatalf("sessionhost did not process first OSC 7577 barrier after DURING_MODAL_VT_LINE")
 	}
-	// Brief yield so sessionhost's PTY output pump ingests the emitted line into shadowVT.
-	time.Sleep(50 * time.Millisecond)
+	if err := os.WriteFile(trigger2File, nil, 0o600); err != nil {
+		t.Fatalf("write trigger2 file: %v", err)
+	}
+	if !waitForCondition(5*time.Second, func() bool { return hasMetaSessionID("vt-barrier-2") }) {
+		t.Fatalf("sessionhost did not complete shadowVT write before second OSC 7577 barrier")
+	}
 
 	snapBeforeEsc := sess.Snapshot()
 	idxAlt := strings.LastIndex(snapBeforeEsc, "\x1b[?1049h")

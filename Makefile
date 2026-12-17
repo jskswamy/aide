@@ -24,6 +24,9 @@ HOST_GOOS         := $(shell go env GOOS)
 HOST_GOARCH       := $(shell go env GOARCH)
 LIBGHOSTTY_PREFIX := $(CURDIR)/.cache/libghostty-vt/$(HOST_GOOS)-$(HOST_GOARCH)
 LIBGHOSTTY_LIB    := $(LIBGHOSTTY_PREFIX)/lib/libghostty-vt.a
+LIBGHOSTTY_HDR    := $(LIBGHOSTTY_PREFIX)/include/ghostty/vt.h
+LIBGHOSTTY_PC     := $(LIBGHOSTTY_PREFIX)/lib/pkgconfig/libghostty-vt-static.pc
+LIBGHOSTTY_CACHE  := $(LIBGHOSTTY_LIB) $(LIBGHOSTTY_HDR) $(LIBGHOSTTY_PC)
 
 PKG_CONFIG_DIRS := $(LIBGHOSTTY_PREFIX)/lib/pkgconfig
 ifeq ($(shell command -v pkg-config >/dev/null 2>&1 && echo yes),yes)
@@ -56,10 +59,16 @@ libghostty-vt: ## Build static libghostty-vt for the host platform
 $(LIBGHOSTTY_LIB):
 	./scripts/build-libghostty-vt.sh
 
+$(LIBGHOSTTY_HDR): | $(LIBGHOSTTY_LIB)
+	@test -f $@ || ./scripts/build-libghostty-vt.sh
+
+$(LIBGHOSTTY_PC): | $(LIBGHOSTTY_HDR)
+	@test -f $@ || ./scripts/build-libghostty-vt.sh
+
 all: build vet ## Build, vet, and test
 	$(CGO_ENV) AIDE_E2E_BIN=$(CURDIR)/bin/aide go test -race ./...
 
-build: $(LIBGHOSTTY_LIB) ## Build the aide binary to bin/aide
+build: $(LIBGHOSTTY_CACHE) ## Build the aide binary to bin/aide
 	$(CGO_ENV) go build -ldflags "$(LDFLAGS)" -o bin/aide ./cmd/aide
 
 # Install via goreleaser so the binary matches release artifacts. Refuses to
@@ -95,10 +104,10 @@ install-dev: libghostty-vt ## Install quickly without goreleaser (dev iteration)
 
 UNIT_PKGS = $(shell go list ./... | grep -v '/test/e2e$$')
 
-test/unit: $(LIBGHOSTTY_LIB) ## Run all tests with race detector
+test/unit: $(LIBGHOSTTY_CACHE) ## Run all tests with race detector
 	$(CGO_ENV) go test -race ./...
 
-test/unit-only: $(LIBGHOSTTY_LIB) ## Run unit tests (excluding test/e2e) with race detector
+test/unit-only: $(LIBGHOSTTY_CACHE) ## Run unit tests (excluding test/e2e) with race detector
 	$(CGO_ENV) go test -race $(UNIT_PKGS)
 
 export E2E_RUN
@@ -109,19 +118,19 @@ test/e2e: build ## Run E2E tests reusing freshly built bin/aide (optional E2E_RU
 		$(CGO_ENV) AIDE_E2E_BIN=$(CURDIR)/bin/aide go test -race ./test/e2e; \
 	fi
 
-test/race: $(LIBGHOSTTY_LIB) ## Run tests with race detector (alias for test/unit)
+test/race: $(LIBGHOSTTY_CACHE) ## Run tests with race detector (alias for test/unit)
 	$(CGO_ENV) go test -race ./...
 
-test/coverage: $(LIBGHOSTTY_LIB) ## Run unit tests with coverage and enforce thresholds
+test/coverage: $(LIBGHOSTTY_CACHE) ## Run unit tests with coverage and enforce thresholds
 	$(CGO_ENV) go test -race -coverprofile=coverage.out $(UNIT_PKGS)
 	@test -x $(GOBIN)/go-test-coverage || GOBIN=$(GOBIN) go install github.com/vladopajic/go-test-coverage/v2@v2.19.0
 	$(GOBIN)/go-test-coverage --config .testcoverage.yml
 
-test/sandbox: $(LIBGHOSTTY_LIB) ## Run Linux sandbox unit tests (no integration tag)
+test/sandbox: $(LIBGHOSTTY_CACHE) ## Run Linux sandbox unit tests (no integration tag)
 	$(CGO_ENV) go test -race ./internal/sandbox/ -v \
 		-run "TestDetect|TestCompute|TestPlatform|TestDeriveGrantedPathSet|TestDerivePortPolicy"
 
-test/integration: $(LIBGHOSTTY_LIB) ## Run integration tests (requires -tags integration)
+test/integration: $(LIBGHOSTTY_CACHE) ## Run integration tests (requires -tags integration)
 	$(CGO_ENV) go test -tags integration ./...
 
 devcontainer-build: ## Build the Linux devcontainer image
@@ -140,13 +149,13 @@ test/all: all test/linux  ## Run everything: native tests + Linux container test
 
 # ── Quality ───────────────────────────────────────────────────────────────────
 
-vet: $(LIBGHOSTTY_LIB) ## Run go vet
+vet: $(LIBGHOSTTY_CACHE) ## Run go vet
 	$(CGO_ENV) go vet ./...
 
 generate: ## Regenerate mocks and other generated code
 	go generate ./...
 
-lint: $(LIBGHOSTTY_LIB) ## Run golangci-lint
+lint: $(LIBGHOSTTY_CACHE) ## Run golangci-lint
 	@if command -v golangci-lint >/dev/null 2>&1; then \
 		$(CGO_ENV) golangci-lint run ./...; \
 	else \
@@ -155,7 +164,7 @@ lint: $(LIBGHOSTTY_LIB) ## Run golangci-lint
 
 # ── Security ──────────────────────────────────────────────────────────────────
 
-security/gosec: $(LIBGHOSTTY_LIB) ## Run gosec scan (SARIF=1 for CI output)
+security/gosec: $(LIBGHOSTTY_CACHE) ## Run gosec scan (SARIF=1 for CI output)
 	@if ! command -v gosec >/dev/null 2>&1; then \
 		echo "gosec not installed, skipping security scan"; \
 	elif [ -z "$(GOSEC_EXCLUDE)" ]; then \
@@ -165,7 +174,7 @@ security/gosec: $(LIBGHOSTTY_LIB) ## Run gosec scan (SARIF=1 for CI output)
 		$(CGO_ENV) gosec -exclude=$(GOSEC_EXCLUDE) $(GOSEC_SARIF) ./...; \
 	fi
 
-security/vuln: $(LIBGHOSTTY_LIB) ## Run govulncheck for known CVEs
+security/vuln: $(LIBGHOSTTY_CACHE) ## Run govulncheck for known CVEs
 	@test -x $(GOBIN)/govulncheck || GOBIN=$(GOBIN) go install golang.org/x/vuln/cmd/govulncheck@latest
 	$(CGO_ENV) $(GOBIN)/govulncheck ./...
 

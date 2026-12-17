@@ -265,6 +265,9 @@ func HasConfigFiles(configDir string) bool {
 // Non-NotExist errors (e.g., unreadable profiles/ directory) are returned
 // explicitly so BackupConfigDir and HasConfigFiles never silently skip profiles.
 func enumerateConfigFiles(configDir string) ([]string, error) {
+	if !filepath.IsAbs(configDir) {
+		return nil, fmt.Errorf("config directory must be an absolute path (got %q; set HOME or XDG_CONFIG_HOME)", configDir)
+	}
 	var rels []string
 	for _, name := range []string{"config.yaml", "sandbox.yaml", "provisioning.yaml"} {
 		_, err := os.Lstat(filepath.Join(configDir, name))
@@ -289,6 +292,9 @@ func enumerateConfigFiles(configDir string) ([]string, error) {
 // "provisioning.yaml", and sorted "profiles/*.yaml" (excluding hidden files
 // and *.bak* backups).
 func SplitRelativePaths(configDir string) []string {
+	if !filepath.IsAbs(configDir) {
+		return nil
+	}
 	var out []string
 	for _, name := range []string{"sandbox.yaml", "provisioning.yaml"} {
 		if _, err := os.Stat(filepath.Join(configDir, name)); err == nil {

@@ -64,6 +64,9 @@ func (m *Manager) Editor() EditorRunner {
 // not already exist, and writes the editor template to a 0o700 temp file,
 // returning the temp file path and cleanup function.
 func (m *Manager) PrepareCreateTemp(name, secretsDir string) (tmpFile string, cleanup func(), err error) {
+	if err := validateSecretsDir(secretsDir); err != nil {
+		return "", func() {}, err
+	}
 	if err := validateName(name); err != nil {
 		return "", func() {}, err
 	}
@@ -88,6 +91,9 @@ func (m *Manager) PrepareCreateTemp(name, secretsDir string) (tmpFile string, cl
 // YAML content using uiKeyServiceServer bound to ui (never /dev/tty) and writes
 // atomically without following symlinks.
 func (m *Manager) CreateFromContentWithUI(name, secretsDir, agePublicKey string, content []byte, ui *plugin.ClientUI) error {
+	if err := validateSecretsDir(secretsDir); err != nil {
+		return err
+	}
 	if err := validateName(name); err != nil {
 		return err
 	}
@@ -126,6 +132,15 @@ func ValidateCreateContent(content []byte) error {
 		return err
 	}
 	return validateFlatYAML(content)
+}
+
+// validateSecretsDir ensures secretsDir is an absolute path so Manager
+// operations never resolve or write into CWD when HOME/XDG_CONFIG_HOME are unset.
+func validateSecretsDir(secretsDir string) error {
+	if !filepath.IsAbs(secretsDir) {
+		return fmt.Errorf("secrets directory must be an absolute path (got %q; set HOME or XDG_CONFIG_HOME)", secretsDir)
+	}
+	return nil
 }
 
 // validateName checks that a secrets name is safe for use as a filename.
@@ -255,6 +270,9 @@ func (s *EditSession) Close() {
 // using ui, stages the plaintext YAML into a 0o700 temp directory, and
 // returns an EditSession for editing and single-pass CommitWithUI.
 func (m *Manager) PrepareEditWithUI(name, secretsDir string, ui *plugin.ClientUI) (*EditSession, error) {
+	if err := validateSecretsDir(secretsDir); err != nil {
+		return nil, err
+	}
 	if err := validateName(name); err != nil {
 		return nil, err
 	}
@@ -503,6 +521,9 @@ func (m *Manager) secureTempDir(prefix string) (string, func(), error) {
 // single decrypt/encrypt pass, routing all hardware-key / plugin prompts
 // through ui and writing atomically without following symlinks.
 func (m *Manager) SetKeysWithUI(storeName, secretsDir string, kv map[string][]byte, explicitAgePubKey string, ui *plugin.ClientUI) error {
+	if err := validateSecretsDir(secretsDir); err != nil {
+		return err
+	}
 	if err := validateName(storeName); err != nil {
 		return err
 	}
@@ -572,6 +593,9 @@ func (m *Manager) SetKeyWithUI(storeName, secretsDir, key string, value []byte, 
 // through ui (never /dev/tty) using symlink-safe atomic writes, returning a
 // restore closure that rolls back the store file (or removes it when created).
 func (m *Manager) ReplaceKeyWithUI(storeName, secretsDir, key, value, explicitAgePubKey string, ui *plugin.ClientUI) (restore func() error, err error) {
+	if err := validateSecretsDir(secretsDir); err != nil {
+		return nil, err
+	}
 	if err := validateName(storeName); err != nil {
 		return nil, err
 	}
@@ -600,6 +624,9 @@ func (m *Manager) ReplaceKeyWithUI(storeName, secretsDir, key, value, explicitAg
 // DeleteKeyWithUI removes key from storeName under secretsDir, routing any
 // plugin prompts through ui and never staging plaintext on disk.
 func (m *Manager) DeleteKeyWithUI(storeName, secretsDir, key string, ui *plugin.ClientUI) error {
+	if err := validateSecretsDir(secretsDir); err != nil {
+		return err
+	}
 	if err := validateName(storeName); err != nil {
 		return err
 	}

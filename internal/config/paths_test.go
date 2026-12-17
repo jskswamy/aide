@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,38 +69,26 @@ func TestResolveSecretPathFrom_Absolute(t *testing.T) {
 	}
 }
 
-func TestConfigHome(t *testing.T) {
-	t.Run("with XDG_CONFIG_HOME", func(t *testing.T) {
-		t.Setenv("XDG_CONFIG_HOME", "/custom/config")
-		got := configHome()
-		if got != "/custom/config" {
-			t.Errorf("configHome() = %q, want /custom/config", got)
-		}
-	})
-
-	t.Run("without XDG_CONFIG_HOME", func(t *testing.T) {
-		t.Setenv("XDG_CONFIG_HOME", "")
-		got := configHome()
-		if got == "" {
-			t.Error("configHome() returned empty string")
-		}
-	})
-}
-
 func TestConvenienceWrappers(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/custom/config")
 
+	t.Run("Dir", func(t *testing.T) {
+		if got := Dir(); got != "/custom/config/aide" {
+			t.Errorf("Dir() = %q, want /custom/config/aide", got)
+		}
+	})
+
 	t.Run("SecretsDir", func(t *testing.T) {
 		got := SecretsDir()
-		if got == "" {
-			t.Error("SecretsDir() returned empty string")
+		if got != "/custom/config/aide/secrets" {
+			t.Errorf("SecretsDir() = %q, want /custom/config/aide/secrets", got)
 		}
 	})
 
 	t.Run("FilePath", func(t *testing.T) {
 		got := FilePath()
-		if got == "" {
-			t.Error("FilePath() returned empty string")
+		if got != "/custom/config/aide/config.yaml" {
+			t.Errorf("FilePath() = %q, want /custom/config/aide/config.yaml", got)
 		}
 	})
 
@@ -118,15 +105,6 @@ func TestConvenienceWrappers(t *testing.T) {
 			t.Errorf("got %q, want suffix work.enc.yaml", got)
 		}
 	})
-}
-
-func TestConfigHome_IgnoresRelativeXDGConfigHome(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", "relative/config")
-	if got, want := configHome(), filepath.Join(home, ".config"); got != want {
-		t.Errorf("configHome() = %q, want %q", got, want)
-	}
 }
 
 func TestDirFrom_RejectsNonAbs(t *testing.T) {
@@ -147,61 +125,6 @@ func TestDirFrom_RejectsNonAbs(t *testing.T) {
 	if got := ResolveSecretPathFrom("", "/abs/work.enc.yaml"); got != "/abs/work.enc.yaml" {
 		t.Errorf("ResolveSecretPathFrom(\"\", \"/abs/work.enc.yaml\") = %q, want /abs/work.enc.yaml", got)
 	}
-}
-
-func TestConfigHome_FailClosed(t *testing.T) {
-	errNoHome := errors.New("no home")
-	errFn := func() (string, error) { return "", errNoHome }
-	relFn := func() (string, error) { return "relative/home", nil }
-
-	t.Run("absolute XDG_CONFIG_HOME wins when HOME unset", func(t *testing.T) {
-		t.Setenv("HOME", "")
-		t.Setenv("XDG_CONFIG_HOME", "/custom/xdg")
-		if got := configHome(); got != "/custom/xdg" {
-			t.Errorf("configHome() = %q, want /custom/xdg", got)
-		}
-	})
-
-	t.Run("relative XDG_CONFIG_HOME falls back to home/.config even when HOME env unset if homeFn succeeds", func(t *testing.T) {
-		t.Setenv("HOME", "")
-		home := t.TempDir()
-		got := configHomeFrom("relative/xdg", func() (string, error) { return home, nil }, errFn)
-		want := filepath.Join(home, ".config")
-		if got != want {
-			t.Errorf("configHomeFrom() = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("falls back to absolute HOME env when homeFn fails", func(t *testing.T) {
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		got := configHomeFrom("", errFn, errFn)
-		want := filepath.Join(home, ".config")
-		if got != want {
-			t.Errorf("configHomeFrom() = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("falls back to passwdHomeFn when homeFn and HOME fail", func(t *testing.T) {
-		t.Setenv("HOME", "")
-		home := t.TempDir()
-		got := configHomeFrom("", errFn, func() (string, error) { return home, nil })
-		want := filepath.Join(home, ".config")
-		if got != want {
-			t.Errorf("configHomeFrom() = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("returns empty when all resolvers fail or return non-absolute paths", func(t *testing.T) {
-		t.Setenv("HOME", "")
-		if got := configHomeFrom("", errFn, errFn); got != "" {
-			t.Errorf("configHomeFrom(all error) = %q, want empty", got)
-		}
-		t.Setenv("HOME", "relative/env")
-		if got := configHomeFrom("relative/xdg", relFn, relFn); got != "" {
-			t.Errorf("configHomeFrom(all relative) = %q, want empty", got)
-		}
-	})
 }
 
 func TestLoad_RejectsNonAbs(t *testing.T) {

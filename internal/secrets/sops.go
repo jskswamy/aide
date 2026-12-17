@@ -2,12 +2,11 @@ package secrets
 
 import (
 	"fmt"
-	"os"
-	"os/user"
 	"path/filepath"
-	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/jskswamy/aide/internal/homepath"
 )
 
 // parseFlatSecretsYAML unmarshals a flat YAML mapping into string values,
@@ -42,47 +41,15 @@ func parseFlatSecretsYAML(plaintext []byte) (map[string]string, error) {
 // If relative, joins with <configHome>/aide/secrets/ and fails closed if no
 // absolute config root can be determined.
 func resolveSecretsPath(filePath string) (string, error) {
-	return resolveSecretsPathFrom(filePath, os.Getenv("XDG_CONFIG_HOME"), os.UserHomeDir, func() (string, error) {
-		u, err := user.Current()
-		if err != nil {
-			return "", err
-		}
-		return u.HomeDir, nil
-	})
+	return resolveSecretsPathFrom(filePath, homepath.ConfigHome())
 }
 
-func resolveSecretsPathFrom(filePath, xdgConfigHome string, homeFn, passwdHomeFn func() (string, error)) (string, error) {
+func resolveSecretsPathFrom(filePath, cfgHome string) (string, error) {
 	if filepath.IsAbs(filePath) {
 		return filePath, nil
 	}
-	cfgHome := resolveConfigHomeFrom(xdgConfigHome, homeFn, passwdHomeFn)
-	if cfgHome == "" {
+	if cfgHome == "" || !filepath.IsAbs(cfgHome) {
 		return "", fmt.Errorf("resolving secrets path %q: cannot determine config directory (set HOME or XDG_CONFIG_HOME)", filePath)
 	}
 	return filepath.Join(cfgHome, "aide", "secrets", filePath), nil
-}
-
-func resolveConfigHomeFrom(xdgConfigHome string, homeFn, passwdHomeFn func() (string, error)) string {
-	if trimmed := strings.TrimSpace(xdgConfigHome); trimmed != "" && filepath.IsAbs(trimmed) {
-		return filepath.Clean(trimmed)
-	}
-	var homeErr error
-	if homeFn != nil {
-		home, err := homeFn()
-		if err == nil && filepath.IsAbs(home) {
-			return filepath.Join(home, ".config")
-		}
-		homeErr = err
-	}
-	if homeFn == nil || homeErr != nil {
-		if envHome := strings.TrimSpace(os.Getenv("HOME")); envHome != "" && filepath.IsAbs(envHome) {
-			return filepath.Join(envHome, ".config")
-		}
-	}
-	if passwdHomeFn != nil {
-		if h, err := passwdHomeFn(); err == nil && filepath.IsAbs(h) {
-			return filepath.Join(h, ".config")
-		}
-	}
-	return ""
 }

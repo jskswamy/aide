@@ -1,7 +1,9 @@
 package homepath_test
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jskswamy/aide/internal/homepath"
@@ -106,4 +108,70 @@ func TestXDG(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConfigHome(t *testing.T) {
+	t.Run("with XDG_CONFIG_HOME", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", "/custom/config")
+		if got := homepath.ConfigHome(); got != "/custom/config" {
+			t.Errorf("ConfigHome() = %q, want /custom/config", got)
+		}
+	})
+
+	t.Run("ignores relative XDG_CONFIG_HOME", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", "relative/config")
+		if got, want := homepath.ConfigHome(), filepath.Join(home, ".config"); got != want {
+			t.Errorf("ConfigHome() = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestConfigHomeFrom(t *testing.T) {
+	errNoHome := errors.New("no home")
+	errFn := func() (string, error) { return "", errNoHome }
+	relFn := func() (string, error) { return "relative/home", nil }
+
+	t.Run("trims whitespace around absolute XDG_CONFIG_HOME", func(t *testing.T) {
+		if got := homepath.ConfigHomeFrom("  /custom/xdg/  ", "", errFn, errFn); got != "/custom/xdg" {
+			t.Errorf("ConfigHomeFrom() = %q, want /custom/xdg", got)
+		}
+	})
+
+	t.Run("relative XDG falls back to trimmed homeFn", func(t *testing.T) {
+		home := t.TempDir()
+		got := homepath.ConfigHomeFrom("relative/xdg", "", func() (string, error) { return " " + home + " ", nil }, errFn)
+		want := filepath.Join(home, ".config")
+		if got != want {
+			t.Errorf("ConfigHomeFrom() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("falls back to explicit envHome when homeFn fails", func(t *testing.T) {
+		home := t.TempDir()
+		got := homepath.ConfigHomeFrom("", " "+home+" ", errFn, errFn)
+		want := filepath.Join(home, ".config")
+		if got != want {
+			t.Errorf("ConfigHomeFrom() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("falls back to passwdHomeFn when homeFn and envHome fail", func(t *testing.T) {
+		home := t.TempDir()
+		got := homepath.ConfigHomeFrom("", "", errFn, func() (string, error) { return " " + home + " ", nil })
+		want := filepath.Join(home, ".config")
+		if got != want {
+			t.Errorf("ConfigHomeFrom() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("returns empty when all resolvers fail or return non-absolute paths", func(t *testing.T) {
+		if got := homepath.ConfigHomeFrom("", "", errFn, errFn); got != "" {
+			t.Errorf("ConfigHomeFrom(all error) = %q, want empty", got)
+		}
+		if got := homepath.ConfigHomeFrom("relative/xdg", "relative/env", relFn, relFn); got != "" {
+			t.Errorf("ConfigHomeFrom(all relative) = %q, want empty", got)
+		}
+	})
 }

@@ -1415,3 +1415,40 @@ func TestManager_ReplaceKeyWithUI_PluginAndRestore(t *testing.T) {
 		t.Errorf("expected store removed on restore, stat err = %v", err)
 	}
 }
+
+func TestManager_RejectsNonAbsSecretsDir(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	// Place a dummy file in CWD so any CWD fallback would hit an existing file.
+	if err := os.WriteFile(filepath.Join(cwd, "default.enc.yaml"), []byte("dummy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager("", t.TempDir())
+	pubKey := testAgePublicKey(t)
+
+	for _, badDir := range []string{"", ".", "rel/secrets"} {
+		if _, cleanup, err := mgr.PrepareCreateTemp("default", badDir); err == nil {
+			cleanup()
+			t.Errorf("PrepareCreateTemp(%q) = nil, want error", badDir)
+		}
+		if err := mgr.CreateFromContentWithUI("other", badDir, pubKey, []byte("k: v\n"), nil); err == nil {
+			t.Errorf("CreateFromContentWithUI(%q) = nil, want error", badDir)
+		}
+		if _, err := mgr.PrepareEditWithUI("default", badDir, nil); err == nil {
+			t.Errorf("PrepareEditWithUI(%q) = nil, want error", badDir)
+		}
+		if err := mgr.SetKeysWithUI("default", badDir, map[string][]byte{"k": []byte("v")}, pubKey, nil); err == nil {
+			t.Errorf("SetKeysWithUI(%q) = nil, want error", badDir)
+		}
+		if _, err := mgr.ReplaceKeyWithUI("default", badDir, "k", "v", pubKey, nil); err == nil {
+			t.Errorf("ReplaceKeyWithUI(%q) = nil, want error", badDir)
+		}
+		if err := mgr.DeleteKeyWithUI("default", badDir, "k", nil); err == nil {
+			t.Errorf("DeleteKeyWithUI(%q) = nil, want error", badDir)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cwd, "other.enc.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("CreateFromContentWithUI touched CWD! stat err = %v", err)
+	}
+}

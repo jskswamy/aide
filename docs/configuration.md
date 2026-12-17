@@ -1137,7 +1137,7 @@ aide sync                                               # write to agent config
 
 ```
 aide config                           # open interactive settings UI
-aide config show                      # print all global config files (with YAML syntax highlighting on TTY)
+aide config show                      # print all global config files
 aide config edit                      # open $VISUAL / $EDITOR on config.yaml, validate after save (refuses inside AIDE_SANDBOX=on)
 aide config migrate [--write]         # split a single-file config.yaml into modular files
 aide config schema show <kind>        # print an embedded JSON Schema to stdout

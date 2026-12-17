@@ -90,3 +90,25 @@ func TestRuleIntent_UtilityConstructors(t *testing.T) {
 		})
 	}
 }
+
+func TestSectionCommentSanitizesNewlines(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rule Rule
+	}{
+		{"SectionAllow", SectionAllow("foo\n(allow default)\r\nbar\x00baz")},
+		{"SectionDeny", SectionDeny("foo\r(allow default)\nbar\x00baz")},
+		{"directComment", Rule{intent: Allow, comment: "raw\n(allow default)\r\nend"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.rule.String()
+			lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+			if len(lines) != 1 || !strings.HasPrefix(lines[0], ";; ") {
+				t.Fatalf("expected single comment line, got %q", got)
+			}
+			if strings.ContainsAny(lines[0], "\r\n\x00") {
+				t.Fatalf("comment line still contains control chars: %q", lines[0])
+			}
+		})
+	}
+}

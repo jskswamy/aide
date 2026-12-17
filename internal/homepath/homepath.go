@@ -4,6 +4,8 @@
 package homepath
 
 import (
+	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 
@@ -62,4 +64,43 @@ func XDG(value, home, def string) string {
 		return value
 	}
 	return filepath.Join(home, filepath.FromSlash(def))
+}
+
+// ConfigHome returns the base config directory: an absolute $XDG_CONFIG_HOME,
+// else ~/.config on all platforms (including macOS, where CLI tools
+// conventionally use ~/.config), or "" when no absolute root can be resolved.
+func ConfigHome() string {
+	return ConfigHomeFrom(os.Getenv("XDG_CONFIG_HOME"), os.Getenv("HOME"), os.UserHomeDir, func() (string, error) {
+		u, err := user.Current()
+		if err != nil {
+			return "", err
+		}
+		return u.HomeDir, nil
+	})
+}
+
+// ConfigHomeFrom resolves the base config directory from explicit inputs and
+// resolver functions, returning "" when no absolute root can be resolved.
+func ConfigHomeFrom(xdgConfigHome, envHome string, homeFn, passwdHomeFn func() (string, error)) string {
+	if trimmed := strings.TrimSpace(xdgConfigHome); trimmed != "" && filepath.IsAbs(trimmed) {
+		return filepath.Clean(trimmed)
+	}
+	if homeFn != nil {
+		if home, err := homeFn(); err == nil {
+			if trimmed := strings.TrimSpace(home); trimmed != "" && filepath.IsAbs(trimmed) {
+				return filepath.Join(filepath.Clean(trimmed), ".config")
+			}
+		}
+	}
+	if trimmed := strings.TrimSpace(envHome); trimmed != "" && filepath.IsAbs(trimmed) {
+		return filepath.Join(filepath.Clean(trimmed), ".config")
+	}
+	if passwdHomeFn != nil {
+		if h, err := passwdHomeFn(); err == nil {
+			if trimmed := strings.TrimSpace(h); trimmed != "" && filepath.IsAbs(trimmed) {
+				return filepath.Join(filepath.Clean(trimmed), ".config")
+			}
+		}
+	}
+	return ""
 }

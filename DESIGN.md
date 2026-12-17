@@ -1124,9 +1124,7 @@ flake.nix                 # Offline-reproducible libghostty-vt derivation & devS
 - `filippo.io/age` for age encryption/decryption primitives
 - `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2`, `github.com/charmbracelet/colorprofile`, `github.com/lrstanley/bubblezone/v2` for the modal and standalone TUI (`tui.PropertySheet` replaces `huh`)
 - `github.com/creack/pty` for pass-through PTY supervision in `sessionhost`
-- `github.com/fatih/color` for colored terminal output
 - `github.com/getsops/sops/v3` for in-process secret decryption
-- `github.com/go-git/go-git/v5` for pure-Go git operations (remote detection, project root)
 - `github.com/gobwas/glob` for glob matching
 - `github.com/landlock-lsm/go-landlock` for Linux Landlock sandboxing
 - `github.com/spf13/cobra` for CLI framework

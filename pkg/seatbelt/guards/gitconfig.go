@@ -1,12 +1,12 @@
 package guards
 
 import (
-	"bytes"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
-	gitconfig "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 )
 
@@ -41,7 +41,18 @@ func (r *GitConfigResult) AllPaths() []string {
 	return out
 }
 
-const maxIncludeDepth = 10
+const (
+	maxIncludeDepth   = 10
+	maxTotalIncludes  = 64
+	maxGitConfigBytes = 1 << 20 // 1 MiB
+)
+
+type includeState struct {
+	inStack     map[string]bool
+	total       int
+	totalWarned bool
+	depthWarned bool
+}
 
 // ParseGitConfigWithEnv parses git configuration files, honouring GIT_CONFIG_GLOBAL
 // and GIT_CONFIG_SYSTEM environment variables when provided via envLookup.
@@ -70,8 +81,10 @@ func ParseGitConfigWithEnv(homeDir, projectRoot string, envLookup func(string) (
 	result.ExcludesFile = ResolveSymlink(filepath.Join(homeDir, ".gitignore"))
 	result.AttributesFile = ResolveSymlink(filepath.Join(homeDir, ".config", "git", "attributes"))
 
+	rootPath := globalConfig
 	parsed := parseConfigFile(globalConfig)
 	if parsed == nil {
+		rootPath = xdgConfig
 		parsed = parseConfigFile(xdgConfig)
 	}
 	if parsed == nil {
@@ -79,121 +92,131 @@ func ParseGitConfigWithEnv(homeDir, projectRoot string, envLookup func(string) (
 		return result
 	}
 
-	if val := configValue(parsed, "core", "", "excludesFile"); val != "" {
-		result.ExcludesFile = ResolveSymlink(seatbelt.ExpandHome(val, homeDir))
+	state := &includeState{
+		inStack: map[string]bool{rootPath: true},
 	}
-	if val := configValue(parsed, "core", "", "attributesFile"); val != "" {
-		result.AttributesFile = ResolveSymlink(seatbelt.ExpandHome(val, homeDir))
-	}
-	extractGPGConfig(parsed, result)
-
-	resolveIncludes(parsed, homeDir, projectRoot, result, 0)
+	applyGitConfig(parsed, filepath.Dir(rootPath), homeDir, projectRoot, result, 0, state)
 	return result
 }
 
-func parseConfigFile(path string) *gitconfig.Config {
-	data, err := os.ReadFile(path)
+func parseConfigFile(path string) *gitConfig {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxGitConfigBytes {
+		return nil
+	}
+
+	f, err := os.Open(path) // #nosec G304 -- git config path resolved and validated by caller
 	if err != nil {
 		return nil
 	}
-	cfg := gitconfig.New()
-	decoder := gitconfig.NewDecoder(bytes.NewReader(data))
-	if err := decoder.Decode(cfg); err != nil {
+	defer func() { _ = f.Close() }()
+
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxGitConfigBytes {
+		return nil
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, maxGitConfigBytes+1))
+	if err != nil || len(data) > maxGitConfigBytes {
+		return nil
+	}
+	cfg, err := parseGitConfigINI(data)
+	if err != nil {
 		return nil
 	}
 	return cfg
 }
 
-func configValue(cfg *gitconfig.Config, section, subsection, key string) string {
-	s := cfg.Section(section)
-	if s == nil {
-		return ""
+// safeResolveGitPath expands ~ and resolves relative paths against baseDir,
+// rejecting empty, control-character, or ..-escaping relative paths.
+func safeResolveGitPath(rawPath, baseDir, homeDir string) (string, bool) {
+	if rawPath == "" || strings.ContainsAny(rawPath, "\x00\r\n") {
+		return "", false
 	}
-	if subsection != "" {
-		ss := s.Subsection(subsection)
-		if ss == nil {
-			return ""
+	p := seatbelt.ExpandHome(rawPath, homeDir)
+	if !filepath.IsAbs(p) {
+		if baseDir == "" {
+			return "", false
 		}
-		return ss.Option(key)
+		cleanBase := filepath.Clean(baseDir)
+		joined := filepath.Clean(filepath.Join(cleanBase, p))
+		rel, err := filepath.Rel(cleanBase, joined)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", false
+		}
+		p = joined
 	}
-	return s.Option(key)
+	return ResolveSymlink(p), true
 }
 
-func resolveIncludes(cfg *gitconfig.Config, homeDir, projectRoot string, result *GitConfigResult, depth int) {
-	if depth >= maxIncludeDepth {
-		result.Warnings = append(result.Warnings, "max include depth reached")
-		return
-	}
-
-	includeSection := cfg.Section("include")
-	if includeSection != nil {
-		for _, opt := range includeSection.Options {
-			if opt.Key == "path" {
-				path := seatbelt.ExpandHome(opt.Value, homeDir)
-				if !filepath.IsAbs(path) {
-					path = filepath.Join(homeDir, path)
-				}
-				resolved := ResolveSymlink(path)
-				result.ConfigFiles = append(result.ConfigFiles, resolved)
-				if parsed := parseConfigFile(resolved); parsed != nil {
-					extractCoreOverrides(parsed, homeDir, result)
-					resolveIncludes(parsed, homeDir, projectRoot, result, depth+1)
-				}
+func applyGitConfig(cfg *gitConfig, fileDir, homeDir, projectRoot string, result *GitConfigResult, depth int, state *includeState) {
+	for _, e := range cfg.Entries {
+		switch {
+		case !e.HasSubsection && e.Section == "core" && e.Key == "excludesfile" && e.HasValue && e.Value != "":
+			if p, ok := safeResolveGitPath(e.Value, fileDir, homeDir); ok {
+				result.ExcludesFile = p
+			}
+		case !e.HasSubsection && e.Section == "core" && e.Key == "attributesfile" && e.HasValue && e.Value != "":
+			if p, ok := safeResolveGitPath(e.Value, fileDir, homeDir); ok {
+				result.AttributesFile = p
+			}
+		case !e.HasSubsection && e.Section == "commit" && e.Key == "gpgsign":
+			switch {
+			case !e.HasValue:
+				result.GPGSign = true
+			case strings.EqualFold(e.Value, "true"), e.Value == "1", strings.EqualFold(e.Value, "yes"), strings.EqualFold(e.Value, "on"):
+				result.GPGSign = true
+			case strings.EqualFold(e.Value, "false"), e.Value == "0", strings.EqualFold(e.Value, "no"), strings.EqualFold(e.Value, "off"), e.Value == "":
+				result.GPGSign = false
+			}
+		case !e.HasSubsection && e.Section == "gpg" && e.Key == "program" && e.HasValue && e.Value != "":
+			result.GPGProgram = e.Value
+		case !e.HasSubsection && e.Section == "gpg" && e.Key == "format" && e.HasValue && e.Value != "":
+			result.GPGFormat = e.Value
+		case !e.HasSubsection && e.Section == "user" && e.Key == "signingkey" && e.HasValue && e.Value != "":
+			result.SigningKey = e.Value
+		case !e.HasSubsection && e.Section == "include" && e.Key == "path" && e.HasValue && e.Value != "":
+			processInclude(e.Value, fileDir, homeDir, projectRoot, result, depth, state)
+		case e.HasSubsection && e.Section == "includeif" && e.Key == "path" && e.HasValue && e.Value != "":
+			if evaluateIncludeCondition(e.Subsection, projectRoot, homeDir) {
+				processInclude(e.Value, fileDir, homeDir, projectRoot, result, depth, state)
 			}
 		}
 	}
-
-	for _, ss := range cfg.Section("includeIf").Subsections {
-		if !evaluateIncludeCondition(ss.Name, projectRoot, homeDir) {
-			continue
-		}
-		path := ss.Option("path")
-		if path == "" {
-			continue
-		}
-		path = seatbelt.ExpandHome(path, homeDir)
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(homeDir, path)
-		}
-		resolved := ResolveSymlink(path)
-		result.ConfigFiles = append(result.ConfigFiles, resolved)
-		if parsed := parseConfigFile(resolved); parsed != nil {
-			extractCoreOverrides(parsed, homeDir, result)
-			resolveIncludes(parsed, homeDir, projectRoot, result, depth+1)
-		}
-	}
 }
 
-// extractCoreOverrides checks an included config for core.excludesFile,
-// core.attributesFile, commit.gpgsign, and gpg.program, updating the
-// result with last-one-wins semantics matching git's actual behavior.
-// Without this, values set in included configs (via [include] or
-// [includeIf]) would be missed.
-func extractCoreOverrides(cfg *gitconfig.Config, homeDir string, result *GitConfigResult) {
-	if val := configValue(cfg, "core", "", "excludesFile"); val != "" {
-		result.ExcludesFile = ResolveSymlink(seatbelt.ExpandHome(val, homeDir))
+func processInclude(rawPath, fileDir, homeDir, projectRoot string, result *GitConfigResult, depth int, state *includeState) {
+	resolved, ok := safeResolveGitPath(rawPath, fileDir, homeDir)
+	if !ok {
+		return
 	}
-	if val := configValue(cfg, "core", "", "attributesFile"); val != "" {
-		result.AttributesFile = ResolveSymlink(seatbelt.ExpandHome(val, homeDir))
+	if state.inStack[resolved] {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("include cycle detected: %s", resolved))
+		return
 	}
-	extractGPGConfig(cfg, result)
-}
-
-// extractGPGConfig checks for commit.gpgsign, gpg.program, gpg.format, and user.signingkey.
-// Uses last-one-wins semantics matching git: values in included configs override earlier ones.
-func extractGPGConfig(cfg *gitconfig.Config, result *GitConfigResult) {
-	if val := configValue(cfg, "commit", "", "gpgsign"); strings.EqualFold(val, "true") {
-		result.GPGSign = true
+	if state.total >= maxTotalIncludes {
+		if !state.totalWarned {
+			result.Warnings = append(result.Warnings, "max total includes reached")
+			state.totalWarned = true
+		}
+		return
 	}
-	if val := configValue(cfg, "gpg", "", "program"); val != "" {
-		result.GPGProgram = val
+	if depth >= maxIncludeDepth {
+		if !state.depthWarned {
+			result.Warnings = append(result.Warnings, "max include depth reached")
+			state.depthWarned = true
+		}
+		return
 	}
-	if val := configValue(cfg, "gpg", "", "format"); val != "" {
-		result.GPGFormat = val
+	state.total++
+	incCfg := parseConfigFile(resolved)
+	if incCfg == nil {
+		return
 	}
-	if val := configValue(cfg, "user", "", "signingkey"); val != "" {
-		result.SigningKey = val
-	}
+	result.ConfigFiles = append(result.ConfigFiles, resolved)
+	state.inStack[resolved] = true
+	applyGitConfig(incCfg, filepath.Dir(resolved), homeDir, projectRoot, result, depth+1, state)
+	delete(state.inStack, resolved)
 }
 
 func evaluateIncludeCondition(condition, projectRoot, homeDir string) bool {

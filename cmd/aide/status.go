@@ -47,6 +47,9 @@ func initCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			configPath := config.FilePath()
 			configDir := config.Dir()
+			if configPath == "" || configDir == "" {
+				return fmt.Errorf("cannot resolve aide config/secrets directory: set HOME or XDG_CONFIG_HOME")
+			}
 			homeDir, _ := os.UserHomeDir()
 			stateDir := statedir.Dir(homeDir)
 

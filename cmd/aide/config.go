@@ -191,6 +191,9 @@ func configShowCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			configPath := config.FilePath()
+			if configPath == "" {
+				return fmt.Errorf("cannot resolve aide config/secrets directory: set HOME or XDG_CONFIG_HOME")
+			}
 			configDir := filepath.Dir(configPath)
 			data, err := os.ReadFile(configPath)
 			splitRels := config.SplitRelativePaths(configDir)
@@ -258,6 +261,9 @@ func configEditCmd() *cobra.Command {
 				return fmt.Errorf("cannot launch editor inside an aide sandbox (AIDE_SANDBOX=on); run 'aide config edit' in a separate terminal")
 			}
 			configPath := config.FilePath()
+			if configPath == "" {
+				return fmt.Errorf("cannot resolve aide config/secrets directory: set HOME or XDG_CONFIG_HOME")
+			}
 			if _, err := os.Stat(configPath); os.IsNotExist(err) {
 				return fmt.Errorf("no config file found. Run `aide init` to create one")
 			}

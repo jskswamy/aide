@@ -331,15 +331,15 @@ func TestResolveSecretsPath(t *testing.T) {
 		}
 	})
 
-	t.Run("fail closed when all home resolvers fail", func(t *testing.T) {
-		t.Setenv("HOME", "")
-		errNoHome := func() (string, error) { return "", errors.New("no home") }
-		got, err := resolveSecretsPathFrom("work.enc.yaml", "", errNoHome, errNoHome)
-		if err == nil {
-			t.Fatalf("expected error, got path %q", got)
-		}
-		if strings.Contains(got, "~") {
-			t.Errorf("must not fall back to ~, got %q", got)
+	t.Run("fail closed when config home cannot be determined", func(t *testing.T) {
+		for _, cfgHome := range []string{"", "relative/config", "."} {
+			got, err := resolveSecretsPathFrom("work.enc.yaml", cfgHome)
+			if err == nil {
+				t.Fatalf("resolveSecretsPathFrom(%q) expected error, got path %q", cfgHome, got)
+			}
+			if strings.Contains(got, "~") {
+				t.Errorf("must not fall back to ~, got %q", got)
+			}
 		}
 	})
 }

@@ -1835,7 +1835,7 @@ aide config setup
 aide config show
 ```
 
-Prints the contents of all existing global config files (`config.yaml`, `sandbox.yaml`, `provisioning.yaml`, and `profiles/*.yaml`) with their paths as headers and YAML syntax highlighting when stdout is a terminal.
+Prints the contents of all existing global config files (`config.yaml`, `sandbox.yaml`, `provisioning.yaml`, and `profiles/*.yaml`) with their paths as headers.
 
 ```
 aide config show
@@ -1865,7 +1865,7 @@ Also converts legacy gateways (`base_url:`), LLM provider credentials, `env:` pr
 switches and endpoints, and `default_credentials:` into `gateways:` plus an explicit `gateway_choice:`;
 backups go to `~/.local/state/aide/migrations/<UTC-timestamp>/`. aide does this
 on its own at the next launch or config write; on a read-only config it prints
-a hint to run this command. Splits a single-file `config.yaml` (upgrading `contexts:` to `profiles:` if needed) into the modular layout (`config.yaml`, `sandbox.yaml`, `provisioning.yaml`, and `profiles/<name>.yaml`). Without `--write` it prints the preview of each file (with YAML syntax highlighting on a terminal) and a summary; nothing is written. With `--write` it backs up the original as `config.yaml.bak` (or `config.yaml.bak-<timestamp>`), writes the split files atomically, and updates provisioning state (`managed.json`) so the split is not reported as drift.
+a hint to run this command. Splits a single-file `config.yaml` (upgrading `contexts:` to `profiles:` if needed) into the modular layout (`config.yaml`, `sandbox.yaml`, `provisioning.yaml`, and `profiles/<name>.yaml`). Without `--write` it prints the preview of each file and a summary; nothing is written. With `--write` it backs up the original as `config.yaml.bak` (or `config.yaml.bak-<timestamp>`), writes the split files atomically, and updates provisioning state (`managed.json`) so the split is not reported as drift.
 
 | Flag | Description |
 |------|-------------|

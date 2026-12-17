@@ -148,3 +148,23 @@ func TestLoad_RejectsMisplacedKeysInSplitFiles(t *testing.T) {
 		}
 	})
 }
+
+func TestSplitRelativePathsAndEnumerate_RejectsNonAbsolute(t *testing.T) {
+	// Even if CWD contains split config files, empty or relative configDir must
+	// return nil from SplitRelativePaths and fail closed in enumerateConfigFiles/HasConfigFiles.
+	cwd := t.TempDir()
+	writeFile(t, filepath.Join(cwd, "sandbox.yaml"), "never_allow: [~/.ssh]\n")
+	t.Chdir(cwd)
+
+	for _, dir := range []string{"", ".", "relative/dir"} {
+		if got := SplitRelativePaths(dir); got != nil {
+			t.Errorf("SplitRelativePaths(%q) = %v, want nil", dir, got)
+		}
+		if _, err := enumerateConfigFiles(dir); err == nil {
+			t.Errorf("enumerateConfigFiles(%q) = nil, want error", dir)
+		}
+		if !HasConfigFiles(dir) {
+			t.Errorf("HasConfigFiles(%q) = false, want true (fail closed)", dir)
+		}
+	}
+}

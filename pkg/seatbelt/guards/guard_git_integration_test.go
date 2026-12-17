@@ -392,3 +392,112 @@ func TestGuard_GitIntegration_GrantsCredentialManagerConfig(t *testing.T) {
 		t.Errorf("Readable = %v, want %s", got.Readable, gcm)
 	}
 }
+
+func TestGuard_GitIntegration_SBPLInjectionPrevented(t *testing.T) {
+	t.Run("double quote in excludesFile is safely SBPL-quoted", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Craft a value containing an escaped quote that tries to inject an SBPL rule.
+		cfg := "[core]\n\texcludesFile = \"~/evil\\\") (allow file-write* (subpath \\\"/\\\")) (literal \\\"x\"\n"
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{HomeDir: home})
+		output := renderTestRules(res.Rules)
+		if strings.Contains(output, `evil")`) || strings.Contains(output, "\n(allow file-write*") {
+			t.Fatalf("crafted quote broke out of SBPL string literal:\n%s", output)
+		}
+		// The injected quotes must appear escaped inside the single (literal "...") arg.
+		if !strings.Contains(output, `evil\") (allow file-write* (subpath \"/\")) (literal \"x"`) {
+			t.Fatalf("expected SBPL-escaped quotes in output, got:\n%s", output)
+		}
+	})
+
+	t.Run("newline in excludesFile is skipped from Rules and Readable", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Escaped \n produces a literal newline in the parsed value, or raw \n/\r fails parse.
+		cfg := "[core]\n\texcludesFile = \"~/evil\\n(allow file-write* (subpath \\\"/\\\"))\"\n"
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{HomeDir: home})
+		output := renderTestRules(res.Rules)
+		if strings.Contains(output, "evil") {
+			t.Fatalf("newline-containing path must not appear in SBPL output:\n%s", output)
+		}
+		for _, r := range res.Readable {
+			if strings.Contains(r, "evil") {
+				t.Fatalf("newline-containing path must not appear in Readable: %v", res.Readable)
+			}
+		}
+	})
+
+	t.Run("symlinked user.signingkey with newline does not emit uncommented allow default", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		sshDir := filepath.Join(home, ".ssh")
+		if err := os.MkdirAll(sshDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cleanKey := filepath.Join(sshDir, "id_ed25519_clean")
+		if err := os.WriteFile(cleanKey, []byte("priv"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cleanKey+".pub", []byte("ssh-ed25519 AAAA"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Symlink whose name itself contains "\n(allow default)" resolving to a clean key:
+		// previously bypassed QuoteSBPL and injected an uncommented line via SectionAllow.
+		evilLink := filepath.Join(sshDir, "key\n(allow default)")
+		if err := os.Symlink(cleanKey, evilLink); err != nil {
+			t.Fatal(err)
+		}
+		cfg := "[gpg]\n\tformat = ssh\n[user]\n\tsigningkey = \"~/.ssh/key\\n(allow default)\"\n"
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{HomeDir: home})
+		output := renderTestRules(res.Rules)
+		for _, line := range strings.Split(output, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, ";;") {
+				continue
+			}
+			if strings.Contains(trimmed, "(allow default)") {
+				t.Fatalf("emitted uncommented (allow default) line %q in:\n%s", line, output)
+			}
+		}
+		for _, r := range res.Readable {
+			if r == cleanKey || r == cleanKey+".pub" {
+				t.Fatalf("rejected signingkey must not populate Readable: %v", res.Readable)
+			}
+		}
+	})
+
+	t.Run("newline in HomeDir skips empty HomeSubpath for credential manager", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home\n(allow default)")
+		gcm := filepath.Join(home, ".config", "git-credential-manager")
+		if err := os.MkdirAll(gcm, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{HomeDir: home})
+		output := renderTestRules(res.Rules)
+		if strings.Contains(output, "(allow file-read* )") {
+			t.Fatalf("empty HomeSubpath must not emit malformed rule:\n%s", output)
+		}
+		if slices.Contains(res.Readable, gcm) {
+			t.Fatalf("empty HomeSubpath must not add %q to Readable: %v", gcm, res.Readable)
+		}
+	})
+}

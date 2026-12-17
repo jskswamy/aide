@@ -169,11 +169,21 @@ func AllowRule(text string) Rule { return Rule{intent: Allow, lines: text} }
 // DenyRule creates a rule with Deny intent.
 func DenyRule(text string) Rule { return Rule{intent: Deny, lines: text} }
 
+var commentSanitizer = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\x00", "")
+
+func sanitizeComment(s string) string {
+	return commentSanitizer.Replace(s)
+}
+
 // SectionAllow creates a section header comment with Allow intent.
-func SectionAllow(name string) Rule { return Rule{intent: Allow, comment: "--- " + name + " ---"} }
+func SectionAllow(name string) Rule {
+	return Rule{intent: Allow, comment: "--- " + sanitizeComment(name) + " ---"}
+}
 
 // SectionDeny creates a section header comment with Deny intent.
-func SectionDeny(name string) Rule { return Rule{intent: Deny, comment: "--- " + name + " ---"} }
+func SectionDeny(name string) Rule {
+	return Rule{intent: Deny, comment: "--- " + sanitizeComment(name) + " ---"}
+}
 
 // Intent returns the rule's intent, which determines sort order in the rendered profile.
 func (r Rule) Intent() RuleIntent {
@@ -184,7 +194,7 @@ func (r Rule) Intent() RuleIntent {
 func (r Rule) String() string {
 	var b strings.Builder
 	if r.comment != "" {
-		fmt.Fprintf(&b, ";; %s\n", r.comment)
+		fmt.Fprintf(&b, ";; %s\n", sanitizeComment(r.comment))
 	}
 	if r.lines != "" {
 		b.WriteString(r.lines)

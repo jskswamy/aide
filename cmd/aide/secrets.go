@@ -267,6 +267,9 @@ func secretsCreateCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			secretsDir := config.SecretsDir()
+			if secretsDir == "" {
+				return fmt.Errorf("cannot resolve aide config/secrets directory: set HOME or XDG_CONFIG_HOME")
+			}
 			recipient, err := secrets.ResolveRecipient(ageKey, bufio.NewReader(cmd.InOrStdin()), cmd.OutOrStdout(), isInputTTY(cmd), false)
 			if err != nil {
 				return err
@@ -292,6 +295,9 @@ func secretsEditCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			secretsDir := config.SecretsDir()
+			if secretsDir == "" {
+				return fmt.Errorf("cannot resolve aide config/secrets directory: set HOME or XDG_CONFIG_HOME")
+			}
 			out := cmd.OutOrStdout()
 
 			stagingDir, stageCleanup, err := prepareSecretsStagingDir()
@@ -364,6 +370,9 @@ func secretsKeysCmd() *cobra.Command {
 
 			name := args[0]
 			filePath := config.ResolveSecretPath(name + ".enc.yaml")
+			if filePath == "" {
+				return fmt.Errorf("cannot resolve aide config/secrets directory: set HOME or XDG_CONFIG_HOME")
+			}
 
 			if _, err := os.Stat(filePath); os.IsNotExist(err) {
 				return fmt.Errorf("secrets/%s.enc.yaml not found", name)
@@ -405,6 +414,9 @@ func secretsListCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			secretsDir := config.SecretsDir()
+			if secretsDir == "" {
+				return fmt.Errorf("cannot resolve aide config/secrets directory: set HOME or XDG_CONFIG_HOME")
+			}
 			paths, err := filepath.Glob(filepath.Join(secretsDir, "*.enc.yaml"))
 			if err != nil {
 				return fmt.Errorf("scanning secrets directory: %w", err)
@@ -491,6 +503,9 @@ func secretsRotateCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			filePath := config.ResolveSecretPath(name + ".enc.yaml")
+			if filePath == "" {
+				return fmt.Errorf("cannot resolve aide config/secrets directory: set HOME or XDG_CONFIG_HOME")
+			}
 			if err := runSecretActionWithCmd(cmd, "Rotating Recipients", func(ui *plugin.ClientUI) error {
 				return secrets.RotateKeysWithUI(filePath, addKeys, removeKeys, ui)
 			}); err != nil {

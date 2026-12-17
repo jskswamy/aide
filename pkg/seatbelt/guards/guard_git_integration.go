@@ -47,12 +47,13 @@ func (g *gitIntegrationGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 	// use it work.
 	gcmDir := filepath.Join(home, ".config", "git-credential-manager")
 	if dirExists(gcmDir) {
-		result.Rules = append(result.Rules,
-			seatbelt.SectionAllow("Git Credential Manager config (read-only)"),
-			seatbelt.AllowRule(fmt.Sprintf("(allow file-read* %s)",
-				seatbelt.HomeSubpath(home, ".config/git-credential-manager"))),
-		)
-		result.Readable = append(result.Readable, gcmDir)
+		if sub := seatbelt.HomeSubpath(home, ".config/git-credential-manager"); sub != "" {
+			result.Rules = append(result.Rules,
+				seatbelt.SectionAllow("Git Credential Manager config (read-only)"),
+				seatbelt.AllowRule(fmt.Sprintf("(allow file-read* %s)", sub)),
+			)
+			result.Readable = append(result.Readable, gcmDir)
+		}
 	}
 
 	allPaths := gcResult.AllPaths()
@@ -61,19 +62,29 @@ func (g *gitIntegrationGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 	}
 
 	var pathExprs []string
+	var readablePaths []string
 	for _, p := range allPaths {
-		pathExprs = append(pathExprs, fmt.Sprintf(`    (literal "%s")`, p))
+		q, ok := seatbelt.QuoteSBPL(p)
+		if !ok {
+			result.Skipped = append(result.Skipped,
+				fmt.Sprintf("git-integration: skipped path with invalid SBPL characters: %q", p))
+			continue
+		}
+		pathExprs = append(pathExprs, fmt.Sprintf("    (literal %s)", q))
+		readablePaths = append(readablePaths, p)
 	}
 
-	result.Rules = append(result.Rules,
-		seatbelt.SectionAllow("Git configuration (read-only)"),
-		seatbelt.AllowRule(fmt.Sprintf("(allow file-read*\n%s)", strings.Join(pathExprs, "\n"))),
-	)
-	// Mirror the read-only grant into the structured field so the Linux
-	// Landlock backend (which does not parse the Seatbelt s-expression above)
-	// grants the same git config files. Without this, git inside the sandbox
-	// fails to read ~/.gitconfig and ~/.config/git/* with EACCES.
-	result.Readable = append(result.Readable, allPaths...)
+	if len(pathExprs) > 0 {
+		result.Rules = append(result.Rules,
+			seatbelt.SectionAllow("Git configuration (read-only)"),
+			seatbelt.AllowRule(fmt.Sprintf("(allow file-read*\n%s)", strings.Join(pathExprs, "\n"))),
+		)
+		// Mirror the read-only grant into the structured field so the Linux
+		// Landlock backend (which does not parse the Seatbelt s-expression above)
+		// grants the same git config files. Without this, git inside the sandbox
+		// fails to read ~/.gitconfig and ~/.config/git/* with EACCES.
+		result.Readable = append(result.Readable, readablePaths...)
+	}
 
 	// GPG signing support: if commit.gpgsign is enabled in any config,
 	// allow access to ~/.gnupg for signing commits. GPG needs read+write
@@ -83,18 +94,20 @@ func (g *gitIntegrationGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 		if val, ok := ctx.EnvLookup("GNUPGHOME"); ok && val != "" {
 			gnupgHome = val
 		}
-		result.Rules = append(result.Rules,
-			seatbelt.SectionAllow("GPG signing for git commits (read-write)"),
-			seatbelt.AllowRule(fmt.Sprintf("(allow file-read* file-write*\n    %s)",
-				seatbelt.HomeSubpath(home, ".gnupg"))),
-		)
-		result.Writable = append(result.Writable, gnupgHome)
+		if sub := seatbelt.HomeSubpath(home, ".gnupg"); sub != "" {
+			result.Rules = append(result.Rules,
+				seatbelt.SectionAllow("GPG signing for git commits (read-write)"),
+				seatbelt.AllowRule(fmt.Sprintf("(allow file-read* file-write*\n    %s)", sub)),
+			)
+			result.Writable = append(result.Writable, gnupgHome)
+		}
 		// GPG agent unix socket for passphrase caching
-		result.Rules = append(result.Rules,
-			seatbelt.SectionAllow("GPG agent socket"),
-			seatbelt.AllowRule(fmt.Sprintf(`(allow network-outbound
-    (remote unix-socket (path-literal "%s/S.gpg-agent")))`, gnupgHome)),
-		)
+		if sockQ, ok := seatbelt.QuoteSBPL(filepath.Join(gnupgHome, "S.gpg-agent")); ok {
+			result.Rules = append(result.Rules,
+				seatbelt.SectionAllow("GPG agent socket"),
+				seatbelt.AllowRule(fmt.Sprintf("(allow network-outbound\n    (remote unix-socket (path-literal %s)))", sockQ)),
+			)
+		}
 	}
 
 	// SSH commit signing: when gpg.format=ssh, git invokes ssh-keygen -Y sign
@@ -119,13 +132,19 @@ func addSSHSigningRules(result *seatbelt.GuardResult, home, signingKey string) {
 	// known_hosts is needed for ssh host verification on `git push`. Write
 	// access supports TOFU: first connect to a new host writes the host key.
 	knownHosts := filepath.Join(home, ".ssh", "known_hosts")
-	result.Rules = append(result.Rules,
-		seatbelt.SectionAllow("SSH known_hosts for git push (read-write for TOFU)"),
-		seatbelt.AllowRule(fmt.Sprintf(`(allow file-read* file-write*
-    (literal "%s"))`, knownHosts)),
-	)
-	result.Writable = append(result.Writable, knownHosts)
+	if khQ, ok := seatbelt.QuoteSBPL(knownHosts); ok {
+		result.Rules = append(result.Rules,
+			seatbelt.SectionAllow("SSH known_hosts for git push (read-write for TOFU)"),
+			seatbelt.AllowRule(fmt.Sprintf("(allow file-read* file-write*\n    (literal %s))", khQ)),
+		)
+		result.Writable = append(result.Writable, knownHosts)
+	}
 
+	if strings.ContainsAny(signingKey, "\x00\r\n") {
+		result.Skipped = append(result.Skipped, fmt.Sprintf(
+			"git-integration: user.signingkey %q contains invalid characters — skipped", signingKey))
+		return
+	}
 	signingKey = strings.TrimSpace(signingKey)
 	if signingKey == "" {
 		result.Skipped = append(result.Skipped,
@@ -161,11 +180,16 @@ func addSSHSigningRules(result *seatbelt.GuardResult, home, signingKey string) {
 	}
 
 	priv, pub := splitSigningKeyPaths(resolved)
+	privQ, privOK := seatbelt.QuoteSBPL(priv)
+	pubQ, pubOK := seatbelt.QuoteSBPL(pub)
+	if !privOK || !pubOK {
+		result.Skipped = append(result.Skipped, fmt.Sprintf(
+			"git-integration: user.signingkey %q contains invalid SBPL characters — skipped", signingKey))
+		return
+	}
 	result.Rules = append(result.Rules,
-		seatbelt.SectionAllow(fmt.Sprintf("SSH commit signing key (read-only) — auto-granted because gpg.format=ssh, user.signingkey=%s", signingKey)),
-		seatbelt.AllowRule(fmt.Sprintf(`(allow file-read*
-    (literal "%s")
-    (literal "%s"))`, priv, pub)),
+		seatbelt.SectionAllow(fmt.Sprintf("SSH commit signing key (read-only) — auto-granted because gpg.format=ssh, user.signingkey=%q", signingKey)),
+		seatbelt.AllowRule(fmt.Sprintf("(allow file-read*\n    (literal %s)\n    (literal %s))", privQ, pubQ)),
 	)
 	result.Readable = append(result.Readable, priv, pub)
 }

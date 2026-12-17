@@ -1,10 +1,12 @@
 package guards_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
@@ -476,8 +478,21 @@ func TestParseGitConfig_MaxIncludeDepth(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Build a 12-file chain: c0 (.gitconfig) -> c1 -> ... -> c11.
+	// maxIncludeDepth = 10 stops before opening c11.
+	c11 := filepath.Join(home, "c11")
+	if err := os.WriteFile(c11, []byte("[user]\n\tname = Eleven\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := 10; i >= 1; i-- {
+		next := filepath.Join(home, fmt.Sprintf("c%d", i+1))
+		p := filepath.Join(home, fmt.Sprintf("c%d", i))
+		if err := os.WriteFile(p, []byte("[include]\n\tpath = "+next+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	gitconfig := filepath.Join(home, ".gitconfig")
-	if err := os.WriteFile(gitconfig, []byte("[include]\n\tpath = ~/.gitconfig\n"), 0o644); err != nil {
+	if err := os.WriteFile(gitconfig, []byte("[include]\n\tpath = "+filepath.Join(home, "c1")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -485,6 +500,9 @@ func TestParseGitConfig_MaxIncludeDepth(t *testing.T) {
 	if result.Err != nil {
 		t.Fatalf("should not error: %v", result.Err)
 	}
+
+	assertContains(t, result.ConfigFiles, filepath.Join(home, "c10"))
+	assertNotContains(t, result.ConfigFiles, c11)
 
 	hasDepthWarning := false
 	for _, w := range result.Warnings {
@@ -494,8 +512,174 @@ func TestParseGitConfig_MaxIncludeDepth(t *testing.T) {
 		}
 	}
 	if !hasDepthWarning {
-		t.Error("expected max include depth warning")
+		t.Errorf("expected max include depth warning, got %v", result.Warnings)
 	}
+}
+
+func TestParseGitConfig_IncludeCycleAndFanOut(t *testing.T) {
+	t.Run("self include cycle detected", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitconfig := filepath.Join(home, ".gitconfig")
+		if err := os.WriteFile(gitconfig, []byte("[include]\n\tpath = ~/.gitconfig\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		result := guards.ParseGitConfigWithEnv(home, "", nil)
+		hasCycleWarning := false
+		for _, w := range result.Warnings {
+			if strings.Contains(w, "include cycle") {
+				hasCycleWarning = true
+				break
+			}
+		}
+		if !hasCycleWarning {
+			t.Errorf("expected include cycle warning, got %v", result.Warnings)
+		}
+	})
+
+	t.Run("fan-out budget stops at 64 total includes", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var sb strings.Builder
+		sb.WriteString("[include]\n")
+		for i := 0; i < 70; i++ {
+			incPath := filepath.Join(home, fmt.Sprintf("inc-%02d", i))
+			if err := os.WriteFile(incPath, []byte("[user]\n\tname = X\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sb.WriteString("\tpath = " + incPath + "\n")
+		}
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(sb.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		result := guards.ParseGitConfigWithEnv(home, "", nil)
+		hasBudgetWarning := false
+		for _, w := range result.Warnings {
+			if strings.Contains(w, "max total includes") {
+				hasBudgetWarning = true
+				break
+			}
+		}
+		if !hasBudgetWarning {
+			t.Errorf("expected max total includes warning, got %v", result.Warnings)
+		}
+		assertNotContains(t, result.ConfigFiles, filepath.Join(home, "inc-69"))
+	})
+
+	t.Run("oversized config (>1 MiB) fails closed", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		oversized := "[commit]\n\tgpgsign = true\n# " + strings.Repeat("a", (1<<20)+100) + "\n"
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(oversized), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		result := guards.ParseGitConfigWithEnv(home, "", nil)
+		if result.GPGSign {
+			t.Error("expected oversized gitconfig to fail closed without enabling GPGSign")
+		}
+		if len(result.Warnings) == 0 {
+			t.Error("expected warning on oversized gitconfig")
+		}
+	})
+
+	t.Run("FIFO config path skipped before open without blocking", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fifoPath := filepath.Join(home, "fifo.conf")
+		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(
+			"[include]\n\tpath = "+fifoPath+"\n[commit]\n\tgpgsign = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		result := guards.ParseGitConfigWithEnv(home, "", nil)
+		assertNotContains(t, result.ConfigFiles, fifoPath)
+		if !result.GPGSign {
+			t.Error("expected settings after FIFO include to still be applied")
+		}
+	})
+
+	t.Run("settings after depth-limited include are still applied", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c11 := filepath.Join(home, "c11")
+		if err := os.WriteFile(c11, []byte("[gpg]\n\tformat = ssh\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// c10 sits at maxIncludeDepth (10): its [include] to c11 is skipped,
+		// but the [commit] setting after that [include] must still apply.
+		c10 := filepath.Join(home, "c10")
+		if err := os.WriteFile(c10, []byte("[include]\n\tpath = "+c11+"\n[commit]\n\tgpgsign = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for i := 9; i >= 1; i-- {
+			next := filepath.Join(home, fmt.Sprintf("c%d", i+1))
+			p := filepath.Join(home, fmt.Sprintf("c%d", i))
+			if err := os.WriteFile(p, []byte("[include]\n\tpath = "+next+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(
+			"[include]\n\tpath = "+filepath.Join(home, "c1")+"\n[gpg]\n\tprogram = gpg-after\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		result := guards.ParseGitConfigWithEnv(home, "", nil)
+		assertNotContains(t, result.ConfigFiles, c11)
+		if !result.GPGSign {
+			t.Error("expected gpgsign=true after depth-limited include in c10 to be applied")
+		}
+		if result.GPGProgram != "gpg-after" {
+			t.Errorf("expected GPGProgram=gpg-after in root config, got %q", result.GPGProgram)
+		}
+	})
+
+	t.Run("settings after fan-out-limited include are still applied", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var sb strings.Builder
+		sb.WriteString("[include]\n")
+		for i := 0; i < 66; i++ {
+			incPath := filepath.Join(home, fmt.Sprintf("inc-%02d", i))
+			if err := os.WriteFile(incPath, []byte("[user]\n\tname = X\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sb.WriteString("\tpath = " + incPath + "\n")
+		}
+		sb.WriteString("[commit]\n\tgpgsign = true\n[core]\n\texcludesFile = ~/after-fanout\n")
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(sb.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		result := guards.ParseGitConfigWithEnv(home, "", nil)
+		assertNotContains(t, result.ConfigFiles, filepath.Join(home, "inc-65"))
+		if !result.GPGSign {
+			t.Error("expected gpgsign=true after fan-out-limited include to be applied")
+		}
+		wantExcludes := resolvedPath(filepath.Join(home, "after-fanout"))
+		if result.ExcludesFile != wantExcludes {
+			t.Errorf("expected ExcludesFile=%q after fan-out-limited include, got %q", wantExcludes, result.ExcludesFile)
+		}
+	})
 }
 
 func TestParseGitConfig_CorruptedConfigFallback(t *testing.T) {
@@ -557,6 +741,246 @@ func TestParseGitConfigWithEnv_XDGConfigHome(t *testing.T) {
 	// The default XDG path under home must NOT appear when XDG_CONFIG_HOME overrides it.
 	defaultXDG := filepath.Join(home, ".config", "git", "config")
 	assertNotContains(t, result.ConfigFiles, defaultXDG)
+}
+
+func TestParseGitConfig_ValuelessIncludePathIgnored(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Value-less [include]\n\tpath must NOT grant $HOME/true.
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[include]\n\tpath\n[includeIf \"gitdir:~/work/\"]\n\tpath\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	projectRoot := filepath.Join(home, "work", "repo")
+	if err := os.MkdirAll(filepath.Join(projectRoot, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.ParseGitConfigWithEnv(home, projectRoot, nil)
+	assertNotContains(t, result.ConfigFiles, filepath.Join(home, "true"))
+}
+
+func TestParseGitConfig_GPGSignValuelessAndReset(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Value-less commit.gpgsign implies true.
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[commit]\n\tgpgsign\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := guards.ParseGitConfigWithEnv(home, "", nil); !res.GPGSign {
+		t.Fatal("expected GPGSign=true for value-less commit.gpgsign")
+	}
+
+	// Later gpgsign = false in same file resets earlier true.
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[commit]\n\tgpgsign = yes\n\tgpgsign = false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := guards.ParseGitConfigWithEnv(home, "", nil); res.GPGSign {
+		t.Fatal("expected GPGSign=false when reset in same file")
+	}
+
+	// Included file can also reset gpgsign = false after top-level true.
+	inc := filepath.Join(home, ".gitconfig-disable")
+	if err := os.WriteFile(inc, []byte("[commit]\n\tgpgsign = off\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[commit]\n\tgpgsign = on\n[include]\n\tpath = ~/.gitconfig-disable\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := guards.ParseGitConfigWithEnv(home, "", nil); res.GPGSign {
+		t.Fatal("expected GPGSign=false when reset in included config")
+	}
+}
+
+func TestParseGitConfig_InterleavedIncludesAndMultiPathIncludeIf(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	projectRoot := filepath.Join(home, "work", "repo")
+	if err := os.MkdirAll(filepath.Join(projectRoot, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	incA := filepath.Join(home, ".gitconfig-a")
+	incB := filepath.Join(home, ".gitconfig-b")
+	incC := filepath.Join(home, ".gitconfig-c")
+	if err := os.WriteFile(incA, []byte("[gpg]\n\tprogram = gpg-a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(incB, []byte("[gpg]\n\tprogram = gpg-b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(incC, []byte("[gpg]\n\tprogram = gpg-c\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// [include] comes after [includeIf] with two path entries; incC must win last-one-wins.
+	content := "[includeIf \"gitdir:~/work/\"]\n\tpath = " + incA + "\n\tpath = " + incB + "\n[include]\n\tpath = " + incC + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.ParseGitConfigWithEnv(home, projectRoot, nil)
+	assertContains(t, result.ConfigFiles, incA)
+	assertContains(t, result.ConfigFiles, incB)
+	assertContains(t, result.ConfigFiles, incC)
+	if result.GPGProgram != "gpg-c" {
+		t.Fatalf("expected interleaved [include] after [includeIf] to win, got GPGProgram=%q", result.GPGProgram)
+	}
+}
+
+func TestParseGitConfig_LegacyDotSubsectionBOMLineContAndEscapes(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	projectRoot := filepath.Join(home, "work", "repo")
+	if err := os.MkdirAll(filepath.Join(projectRoot, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	workCfg := filepath.Join(home, ".gitconfig-work")
+	if err := os.WriteFile(workCfg, []byte("[core]\n\texcludesFile = \"~/my \\\nignores\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// UTF-8 BOM + legacy [remote.Origin] dot header + [includeIf "gitdir:~/work/"] + quoted escapes.
+	mainCfg := "\xEF\xBB\xBF[remote.Origin]\n\turl = git@example.com:org/repo.git\n[includeIf \"gitdir:~/work/\"]\n\tpath = \"" + workCfg + "\"\n[user]\n\tsigningkey = \"key\\t1\"\n"
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(mainCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.ParseGitConfigWithEnv(home, projectRoot, nil)
+	assertContains(t, result.ConfigFiles, workCfg)
+	wantExcludes := resolvedPath(filepath.Join(home, "my ignores"))
+	if result.ExcludesFile != wantExcludes {
+		t.Fatalf("expected ExcludesFile=%q, got %q", wantExcludes, result.ExcludesFile)
+	}
+	if result.SigningKey != "key\t1" {
+		t.Fatalf("expected SigningKey=%q, got %q", "key\t1", result.SigningKey)
+	}
+}
+
+func TestParseGitConfig_MalformedSyntaxFailsClosed(t *testing.T) {
+	malformed := []struct {
+		name string
+		data string
+	}{
+		{"key before section", "excludesFile = /etc/passwd\n[core]\n\texcludesFile = ~/.gitignore\n"},
+		{"unclosed section", "[core\n\texcludesFile = /etc/passwd\n"},
+		{"trailing garbage after section", "[core] garbage\n\texcludesFile = /etc/passwd\n"},
+		{"raw newline in subsection", "[includeIf \"gitdir:~/work/\n\"]\n\tpath = /etc/passwd\n"},
+		{"unclosed quote in value", "[core]\n\texcludesFile = \"/etc/passwd\n"},
+		{"unknown escape in value", "[core]\n\texcludesFile = \\z\n"},
+	}
+
+	for _, tc := range malformed {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			home := filepath.Join(tmp, "home")
+			if err := os.MkdirAll(home, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(tc.data), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			result := guards.ParseGitConfigWithEnv(home, "", nil)
+			if result.ExcludesFile != filepath.Join(home, ".gitignore") {
+				t.Fatalf("expected default ExcludesFile on malformed config, got %q", result.ExcludesFile)
+			}
+			if len(result.Warnings) == 0 {
+				t.Fatal("expected warning when malformed config fails closed")
+			}
+		})
+	}
+}
+
+func TestParseGitConfig_InOrderEvaluationAndSubsectionIsolation(t *testing.T) {
+	t.Run("top-level setting after include overrides included value", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		inc := filepath.Join(home, ".gitconfig-enable")
+		if err := os.WriteFile(inc, []byte("[commit]\n\tgpgsign = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mainCfg := "[include]\n\tpath = ~/.gitconfig-enable\n[commit]\n\tgpgsign = false\n"
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(mainCfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := guards.ParseGitConfigWithEnv(home, "", nil)
+		if res.GPGSign {
+			t.Fatal("expected top-level gpgsign=false after [include] to override included true")
+		}
+	})
+
+	t.Run("empty subsections do not collide with section-only keys", func(t *testing.T) {
+		tmp := t.TempDir()
+		home := filepath.Join(tmp, "home")
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		trap := filepath.Join(home, ".gitconfig-trap")
+		if err := os.WriteFile(trap, []byte("[user]\n\tname = Trap\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg := "[include \"\"]\n\tpath = " + trap + "\n[include.]\n\tpath = " + trap + "\n[commit \"\"]\n\tgpgsign = true\n[core \"\"]\n\texcludesFile = /etc/passwd\n"
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := guards.ParseGitConfigWithEnv(home, "", nil)
+		assertNotContains(t, res.ConfigFiles, trap)
+		if res.GPGSign {
+			t.Error("[commit \"\"] must not enable GPGSign")
+		}
+		if res.ExcludesFile != filepath.Join(home, ".gitignore") {
+			t.Errorf("[core \"\"] must not override ExcludesFile, got %q", res.ExcludesFile)
+		}
+	})
+}
+
+func TestParseGitConfig_RelativePathValidationAndIncludeVerification(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	cfgDir := filepath.Join(home, ".config", "git")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	validRel := filepath.Join(cfgDir, "work.conf")
+	if err := os.WriteFile(validRel, []byte("[user]\n\tname = Work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(tmp, "outside.conf")
+	if err := os.WriteFile(outsideFile, []byte("[commit]\n\tgpgsign = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nonGitConfig := filepath.Join(home, "not-a-gitconfig")
+	if err := os.WriteFile(nonGitConfig, []byte("root:x:0:0:root:/root:/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Relative include within cfgDir is allowed; .. escape and non-gitconfig targets are rejected.
+	mainCfg := "[include]\n\tpath = work.conf\n\tpath = ../../../outside.conf\n\tpath = ~/not-a-gitconfig\n\tpath = ~/does-not-exist\n[core]\n\texcludesFile = ../../escaped-ignore\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "config"), []byte(mainCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := guards.ParseGitConfigWithEnv(home, "", nil)
+	assertContains(t, res.ConfigFiles, validRel)
+	assertNotContains(t, res.ConfigFiles, outsideFile)
+	assertNotContains(t, res.ConfigFiles, nonGitConfig)
+	assertNotContains(t, res.ConfigFiles, filepath.Join(home, "does-not-exist"))
+	if res.GPGSign {
+		t.Error("escaped relative include must not be parsed")
+	}
+	if res.ExcludesFile != filepath.Join(home, ".gitignore") {
+		t.Errorf("escaped relative excludesFile must be rejected, got %q", res.ExcludesFile)
+	}
 }
 
 func resolvedPath(p string) string {

@@ -143,6 +143,9 @@ func configSchemaStampCmd() *cobra.Command {
 
 			cfgDir := config.Dir()
 			cfgPath := config.FilePath()
+			if cfgDir == "" || cfgPath == "" {
+				return fmt.Errorf("cannot resolve aide config/secrets directory: set HOME or XDG_CONFIG_HOME")
+			}
 
 			var targets []targetFile
 			var globalRels []string
@@ -226,7 +229,11 @@ func configSchemaStampCmd() *cobra.Command {
 
 func resolveSchemaExportDir(dir string) (string, error) {
 	if dir == "" {
-		dir = filepath.Join(config.Dir(), "schemas")
+		cfgDir := config.Dir()
+		if cfgDir == "" {
+			return "", fmt.Errorf("cannot resolve aide config/secrets directory: set HOME or XDG_CONFIG_HOME")
+		}
+		dir = filepath.Join(cfgDir, "schemas")
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {

@@ -1,8 +1,6 @@
 package usage
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -10,25 +8,22 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/harness"
+	"github.com/jskswamy/aide/internal/transcript"
 )
 
 const (
 	maxMetaJSONLBytes   = 64 * 1024
 	maxIndexFileBytes   = 8 * 1024 * 1024
-	maxSessionTitleRune = 120
 	maxMetaFilesScanned = 2000
 	maxMetaEnrichTime   = 2 * time.Second
 )
-
-var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 
 type sessionMetaDirs struct {
 	claudeDirs     []string
@@ -112,65 +107,19 @@ func addMetaDir(dst *[]string, seen map[string]bool, raw string) {
 
 // validateSessionID reports whether id is a safe single path-segment token.
 func validateSessionID(id string) bool {
-	if id == "" || id == "." || id == ".." || len(id) > 256 || strings.HasPrefix(id, "-") {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if c < 0x20 || c == 0x7f || c == '/' || c == '\\' {
-			return false
-		}
-	}
-	return true
+	return harness.IsValidSessionToken(id)
 }
 
 // sanitizeSessionTitle strips ANSI escapes and control characters, collapses
-// whitespace to a single line, and truncates to maxSessionTitleRune runes.
+// whitespace to a single line, and truncates to transcript.MaxTitleRunes runes.
 func sanitizeSessionTitle(raw string) string {
-	s := ansiEscapeRe.ReplaceAllString(raw, "")
-	var b strings.Builder
-	b.Grow(min(len(s), maxSessionTitleRune*2))
-	prevSpace := true
-	runes := 0
-	for _, r := range s {
-		if r == '\r' || r == '\n' || r == '\t' || unicode.IsSpace(r) {
-			if !prevSpace && runes < maxSessionTitleRune {
-				b.WriteByte(' ')
-				runes++
-				prevSpace = true
-			}
-			continue
-		}
-		if r < 0x20 || r == 0x7f || !unicode.IsPrint(r) {
-			continue
-		}
-		if runes >= maxSessionTitleRune {
-			break
-		}
-		b.WriteRune(r)
-		runes++
-		prevSpace = false
-	}
-	return strings.TrimSpace(b.String())
+	return transcript.SanitizeTitle(raw)
 }
 
 // sanitizeControlChars strips ANSI escape sequences and non-printable/control
 // runes (including ESC, BEL, CR, LF, C1 controls) from untrusted usage data.
 func sanitizeControlChars(raw string) string {
-	s := ansiEscapeRe.ReplaceAllString(raw, "")
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == '\t' {
-			b.WriteByte(' ')
-			continue
-		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || !unicode.IsPrint(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimSpace(b.String())
+	return transcript.SanitizeControlChars(raw)
 }
 
 func sanitizeStringSlice(items []string) []string {
@@ -193,11 +142,7 @@ func sanitizeStringSlice(items []string) []string {
 // runes (including CR/LF/BEL) from an untrusted session folder path while
 // preserving legitimate spaces, then normalizes with filepath.Clean.
 func sanitizeSessionPath(raw string) string {
-	cleaned := sanitizeControlChars(raw)
-	if cleaned == "" {
-		return ""
-	}
-	return filepath.Clean(cleaned)
+	return transcript.SanitizePath(raw)
 }
 
 type enrichBudget struct {
@@ -294,19 +239,11 @@ func makeRemainingSet(need map[string][]int) map[string]struct{} {
 }
 
 func readSafeRegularBounded(root *os.Root, relPath string, maxBytes int64) ([]byte, error) {
-	info, err := root.Lstat(relPath)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, os.ErrInvalid
-	}
-	f, err := root.OpenFile(relPath, openReadNonBlockFlags, 0)
+	f, _, err := transcript.OpenRegularInRoot(root, relPath)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	finfo, err := f.Stat()
-	if err != nil || !finfo.Mode().IsRegular() {
-		return nil, os.ErrInvalid
-	}
 	return io.ReadAll(io.LimitReader(f, maxBytes))
 }
 
@@ -425,43 +362,8 @@ func enrichClaudeSessions(budget *enrichBudget, need map[string][]int, claudeDir
 }
 
 func parseClaudeJSONLMeta(raw []byte) sessionMeta {
-	var project, customTitle, summary, firstPrompt, slug string
-	scanJSONLLines(raw, func(line []byte) bool {
-		var rec struct {
-			Type        string `json:"type"`
-			CWD         string `json:"cwd"`
-			CustomTitle string `json:"customTitle"`
-			Summary     string `json:"summary"`
-			Slug        string `json:"slug"`
-			Message     struct {
-				Role    string          `json:"role"`
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(line, &rec) != nil {
-			return true
-		}
-		if project == "" && strings.TrimSpace(rec.CWD) != "" {
-			project = strings.TrimSpace(rec.CWD)
-		}
-		if customTitle == "" {
-			customTitle = sanitizeSessionTitle(rec.CustomTitle)
-		}
-		if summary == "" {
-			summary = sanitizeSessionTitle(rec.Summary)
-		}
-		if slug == "" {
-			slug = sanitizeSessionTitle(rec.Slug)
-		}
-		if firstPrompt == "" && (rec.Type == "user" || rec.Message.Role == "user") {
-			firstPrompt = extractContentText(rec.Message.Content)
-		}
-		return project == "" || customTitle == ""
-	})
-	return sessionMeta{
-		project: project,
-		title:   firstNonEmptyTitle(customTitle, summary, firstPrompt, slug),
-	}
+	e := transcript.ParseClaudeJSONLMeta(raw, nil, nil)
+	return sessionMeta{project: e.Workspace, title: e.Title}
 }
 
 func enrichPiSessions(budget *enrichBudget, need map[string][]int, piDirs []string) map[string]sessionMeta {
@@ -528,40 +430,8 @@ func enrichPiSessions(budget *enrichBudget, need map[string][]int, piDirs []stri
 }
 
 func parsePiJSONLMeta(raw []byte) sessionMeta {
-	var project, infoName, firstPrompt string
-	scanJSONLLines(raw, func(line []byte) bool {
-		var rec struct {
-			Type    string `json:"type"`
-			CWD     string `json:"cwd"`
-			Name    string `json:"name"`
-			Message struct {
-				Role    string          `json:"role"`
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(line, &rec) != nil {
-			return true
-		}
-		switch rec.Type {
-		case "session":
-			if project == "" && strings.TrimSpace(rec.CWD) != "" {
-				project = strings.TrimSpace(rec.CWD)
-			}
-		case "session_info":
-			if infoName == "" {
-				infoName = sanitizeSessionTitle(rec.Name)
-			}
-		case "message":
-			if firstPrompt == "" && rec.Message.Role == "user" {
-				firstPrompt = extractContentText(rec.Message.Content)
-			}
-		}
-		return project == "" || infoName == ""
-	})
-	return sessionMeta{
-		project: project,
-		title:   firstNonEmptyTitle(infoName, firstPrompt),
-	}
+	e := transcript.ParsePiJSONLMeta("pi", raw, nil, nil)
+	return sessionMeta{project: e.Workspace, title: e.Title}
 }
 
 func enrichCodexSessions(budget *enrichBudget, need map[string][]int, codexDirs []string) map[string]sessionMeta {
@@ -645,41 +515,8 @@ func walkCodexLevel(budget *enrichBudget, root *os.Root, relDir string, depth in
 }
 
 func parseCodexJSONLMeta(raw []byte) sessionMeta {
-	var project, firstPrompt string
-	scanJSONLLines(raw, func(line []byte) bool {
-		var rec struct {
-			Type    string `json:"type"`
-			Payload struct {
-				Type    string          `json:"type"`
-				CWD     string          `json:"cwd"`
-				Role    string          `json:"role"`
-				Message string          `json:"message"`
-				Content json.RawMessage `json:"content"`
-			} `json:"payload"`
-		}
-		if json.Unmarshal(line, &rec) != nil {
-			return true
-		}
-		switch rec.Type {
-		case "session_meta":
-			if project == "" && strings.TrimSpace(rec.Payload.CWD) != "" {
-				project = strings.TrimSpace(rec.Payload.CWD)
-			}
-		case "event_msg":
-			if firstPrompt == "" && rec.Payload.Type == "user_message" {
-				firstPrompt = sanitizeSessionTitle(rec.Payload.Message)
-			}
-		case "response_item":
-			if firstPrompt == "" && rec.Payload.Role == "user" {
-				firstPrompt = extractContentText(rec.Payload.Content)
-			}
-		}
-		return project == "" || firstPrompt == ""
-	})
-	return sessionMeta{
-		project: project,
-		title:   firstPrompt,
-	}
+	e := transcript.ParseCodexJSONLMeta(raw, nil, nil)
+	return sessionMeta{project: e.Workspace, title: e.Title}
 }
 
 // matchSessionIDFromFilename performs O(1) direct lookups against remaining
@@ -695,50 +532,6 @@ func matchSessionIDFromFilename(fileName string, remaining map[string]struct{}) 
 			cand := stem[i+1:]
 			if _, ok := remaining[cand]; ok {
 				return cand
-			}
-		}
-	}
-	return ""
-}
-
-func scanJSONLLines(raw []byte, fn func(line []byte) bool) {
-	sc := bufio.NewScanner(bytes.NewReader(raw))
-	sc.Buffer(make([]byte, 0, 8*1024), maxMetaJSONLBytes)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		if !fn(line) {
-			return
-		}
-	}
-}
-
-func extractContentText(raw json.RawMessage) string {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return ""
-	}
-	if trimmed[0] == '"' {
-		var s string
-		if json.Unmarshal(trimmed, &s) == nil {
-			return sanitizeSessionTitle(s)
-		}
-		return ""
-	}
-	if trimmed[0] == '[' {
-		var parts []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(trimmed, &parts) == nil {
-			for _, p := range parts {
-				if p.Type == "text" || p.Type == "input_text" || p.Type == "" {
-					if clean := sanitizeSessionTitle(p.Text); clean != "" {
-						return clean
-					}
-				}
 			}
 		}
 	}

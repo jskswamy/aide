@@ -1,12 +1,16 @@
 // Package handoff builds secret-scrubbed, symlink-safe conversation handoff
 // files when switching between coding-agent harnesses mid-session.
 //
-// It imports only internal/harness and the Go standard library so it remains
-// a small, testable leaf package with no dependency on config, launcher, or
-// sessionhost.
+// It imports only internal/harness, internal/transcript, and the Go standard
+// library so it remains a small, testable leaf package with no dependency on
+// config, launcher, or sessionhost.
 package handoff
 
-import "time"
+import (
+	"time"
+
+	"github.com/jskswamy/aide/internal/transcript"
+)
 
 const (
 	// MaxFileBytes caps the rendered handoff file size (~40k tokens) so even
@@ -16,16 +20,12 @@ const (
 	// MaxInputBytes caps any single source transcript read to bound host memory.
 	MaxInputBytes = 32 * 1024 * 1024
 
-	// maxJSONLLineBytes skips pathological single JSONL lines (e.g. giant
-	// base64 payloads) without aborting the rest of the transcript.
-	maxJSONLLineBytes = 8 * 1024 * 1024
-
 	// MinExactSecretLen is the minimum length of runtime secret values used
 	// for exact-substring scrubbing.
-	MinExactSecretLen = 8
+	MinExactSecretLen = transcript.MinExactSecretLen
 
 	// RedactedPlaceholder replaces scrubbed credential values.
-	RedactedPlaceholder = "[REDACTED]"
+	RedactedPlaceholder = transcript.RedactedPlaceholder
 
 	// HandoffPrefix is the filename prefix created inside $AIDE_RUNTIME_DIR.
 	HandoffPrefix = "handoff-"

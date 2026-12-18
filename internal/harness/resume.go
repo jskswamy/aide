@@ -606,7 +606,10 @@ func readRuntimeSessionID(env map[string]string) (string, error) {
 	return id, nil
 }
 
-func isValidSessionToken(id string) bool {
+// IsValidSessionToken reports whether id is a safe single path-segment native
+// session token (accepting UUIDs, OpenCode ses_* IDs, and timestamped Pi/OMP
+// tokens while rejecting path separators, control chars, and leading dashes).
+func IsValidSessionToken(id string) bool {
 	if id == "" || id == "." || id == ".." || len(id) > 256 || strings.HasPrefix(id, "-") {
 		return false
 	}
@@ -618,6 +621,8 @@ func isValidSessionToken(id string) bool {
 	}
 	return true
 }
+
+func isValidSessionToken(id string) bool { return IsValidSessionToken(id) }
 
 // ClaudeConfigDir returns Claude Code's config directory from env or $HOME/.claude.
 func ClaudeConfigDir(env map[string]string) string {
@@ -631,8 +636,24 @@ func ClaudeConfigDir(env map[string]string) string {
 	return filepath.Join(home, ".claude")
 }
 
+// ClaudeProjectsDirForRoot returns Claude Code's projects directory under root.
+func ClaudeProjectsDirForRoot(root string) string {
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, "projects")
+}
+
 // PiSessionsDir returns Pi's sessions directory from env or $HOME/.pi/agent/sessions.
 func PiSessionsDir(env map[string]string) string { return piSessionsDir(env) }
+
+// PiSessionsDirForRoot returns Pi's or OMP's sessions directory under root.
+func PiSessionsDirForRoot(root string) string {
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, "sessions")
+}
 
 // OMPSessionsDir returns OMP's sessions directory from env or $HOME/.omp/agent/sessions.
 func OMPSessionsDir(env map[string]string) string { return ompSessionsDir(env) }
@@ -640,8 +661,24 @@ func OMPSessionsDir(env map[string]string) string { return ompSessionsDir(env) }
 // CodexSessionsDir returns Codex's sessions directory from env or $HOME/.codex/sessions.
 func CodexSessionsDir(env map[string]string) string { return codexSessionsDir(env) }
 
+// CodexSessionsDirForRoot returns Codex's sessions directory under root.
+func CodexSessionsDirForRoot(root string) string {
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, "sessions")
+}
+
 // GeminiTmpDir returns Gemini's tmp directory from env or $HOME/.gemini/tmp.
 func GeminiTmpDir(env map[string]string) string { return geminiTmpDir(env) }
+
+// AgyDataDir returns Antigravity's data directory under home ($HOME/.gemini/antigravity-cli).
+func AgyDataDir(home string) string {
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli")
+}
 
 // AgyBrainDir returns Antigravity's brain directory from env ($HOME/.gemini/antigravity-cli/brain).
 func AgyBrainDir(env map[string]string) string {

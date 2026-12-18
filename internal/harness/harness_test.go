@@ -434,3 +434,85 @@ func TestIsManagementInvocation(t *testing.T) {
 		}
 	}
 }
+
+func TestEligibleForProfile(t *testing.T) {
+	allProfiles := map[string]bool{
+		"claude":   true,
+		"codex":    true,
+		"omp":      true,
+		"opencode": true,
+		"pi":       true,
+	}
+	for _, d := range harness.All() {
+		wantDefault := allProfiles[d.Name] || d.Name == "agy"
+		wantNamed := allProfiles[d.Name]
+		for _, prof := range []string{"", "default"} {
+			if got := d.EligibleForProfile(prof); got != wantDefault {
+				t.Errorf("%s.EligibleForProfile(%q) = %v, want %v", d.Name, prof, got, wantDefault)
+			}
+		}
+		for _, prof := range []string{"work", "personal"} {
+			if got := d.EligibleForProfile(prof); got != wantNamed {
+				t.Errorf("%s.EligibleForProfile(%q) = %v, want %v", d.Name, prof, got, wantNamed)
+			}
+		}
+	}
+}
+
+func TestIsValidSessionToken(t *testing.T) {
+	valid := []string{
+		"550e8400-e29b-41d4-a716-446655440000",
+		"ses_01JABC123456",
+		"2026-12-17T10-00-00Z_abc123",
+	}
+	for _, id := range valid {
+		if !harness.IsValidSessionToken(id) {
+			t.Errorf("IsValidSessionToken(%q) = false, want true", id)
+		}
+	}
+	invalid := []string{
+		"",
+		".",
+		"..",
+		"-flag",
+		"../escape",
+		"a/b",
+		`a\b`,
+		"bad\nid",
+		"bad\x00id",
+		"bad\x7fid",
+		strings.Repeat("a", 257),
+	}
+	for _, id := range invalid {
+		if harness.IsValidSessionToken(id) {
+			t.Errorf("IsValidSessionToken(%q) = true, want false", id)
+		}
+	}
+}
+
+func TestSessionDirForRootHelpers(t *testing.T) {
+	if got := harness.ClaudeProjectsDirForRoot("/tmp/claude-work"); got != filepath.Join("/tmp/claude-work", "projects") {
+		t.Errorf("ClaudeProjectsDirForRoot = %q", got)
+	}
+	if got := harness.ClaudeProjectsDirForRoot(""); got != "" {
+		t.Errorf("ClaudeProjectsDirForRoot empty = %q", got)
+	}
+	if got := harness.CodexSessionsDirForRoot("/tmp/codex-work"); got != filepath.Join("/tmp/codex-work", "sessions") {
+		t.Errorf("CodexSessionsDirForRoot = %q", got)
+	}
+	if got := harness.CodexSessionsDirForRoot(""); got != "" {
+		t.Errorf("CodexSessionsDirForRoot empty = %q", got)
+	}
+	if got := harness.PiSessionsDirForRoot("/tmp/pi-work"); got != filepath.Join("/tmp/pi-work", "sessions") {
+		t.Errorf("PiSessionsDirForRoot = %q", got)
+	}
+	if got := harness.PiSessionsDirForRoot(""); got != "" {
+		t.Errorf("PiSessionsDirForRoot empty = %q", got)
+	}
+	if got := harness.AgyDataDir("/home/alice"); got != filepath.Join("/home/alice", ".gemini", "antigravity-cli") {
+		t.Errorf("AgyDataDir = %q", got)
+	}
+	if got := harness.AgyDataDir(""); got != "" {
+		t.Errorf("AgyDataDir empty = %q", got)
+	}
+}

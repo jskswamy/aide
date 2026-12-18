@@ -41,10 +41,10 @@ func TestParseGitConfigINI(t *testing.T) {
 			},
 		},
 		{
-			name:  "legacy dot subsection splits on first dot preserving subsection case",
+			name:  "legacy dot subsection splits on first dot and lowercases subsection per git-config(1)",
 			input: "[Section.Sub.Name]\n\tKey = val\n",
 			want: []gitConfigEntry{
-				{Section: "section", Subsection: "Sub.Name", HasSubsection: true, Key: "key", Value: "val", HasValue: true},
+				{Section: "section", Subsection: "sub.name", HasSubsection: true, Key: "key", Value: "val", HasValue: true},
 			},
 		},
 		{

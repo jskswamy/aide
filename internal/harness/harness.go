@@ -677,3 +677,18 @@ func ProfileConfigDir(harness, name, override, home string) string {
 	}
 	return filepath.Join(home, fmt.Sprintf(".%s-%s", harness, name))
 }
+
+// EligibleForProfile reports whether this harness participates in
+// profile-scoped headless queries and conversation discovery for profileName.
+// Profile-isolated v1 harnesses (claude, codex, omp, opencode, pi) are eligible
+// on every profile; agy is eligible only on the built-in default profile.
+func (d Descriptor) EligibleForProfile(profileName string) bool {
+	switch d.Name {
+	case "claude", "codex", "omp", "opencode", "pi":
+		return true
+	case "agy":
+		return profileName == "" || profileName == "default"
+	default:
+		return false
+	}
+}

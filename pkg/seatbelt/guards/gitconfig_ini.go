@@ -126,7 +126,7 @@ func (p *iniParser) parseSectionHeader() error {
 				return errors.New("gitconfig: empty section name")
 			}
 			p.curSection = strings.ToLower(before)
-			p.curSubsection = after
+			p.curSubsection = strings.ToLower(after)
 			p.curHasSubsection = true
 		} else {
 			p.curSection = strings.ToLower(rawSec)
@@ -396,4 +396,55 @@ func isKeyStartChar(c byte) bool {
 
 func isKeyChar(c byte) bool {
 	return isKeyStartChar(c) || (c >= '0' && c <= '9') || c == '-'
+}
+
+// ErrUnresolvedGitConfig is returned by ParseGitConfigRemotes when a git
+// config file uses dynamic directives (include, includeIf, url.*.insteadOf,
+// url.*.pushInsteadOf) that require full git config evaluation.
+var ErrUnresolvedGitConfig = errors.New("gitconfig: unresolved dynamic directive")
+
+// ParseGitConfigRemotes parses git-config(1) INI bytes using the hardened
+// parser and returns a map of remote name -> trimmed url (first entry wins,
+// matching `git remote get-url`). It fails closed on dynamic git config
+// directives (`include`, `includeIf`, `url.<base>.insteadOf`,
+// `url.<base>.pushInsteadOf`) that cannot be resolved without evaluating
+// external files or global git config.
+func ParseGitConfigRemotes(data []byte) (map[string]string, error) {
+	cfg, err := parseGitConfigINI(data)
+	if err != nil {
+		return nil, err
+	}
+	remotes := make(map[string]string)
+	for _, e := range cfg.Entries {
+		if e.Section == "include" || e.Section == "includeif" {
+			return nil, fmt.Errorf("%w: unsupported %s directive in pure-Go remote reader", ErrUnresolvedGitConfig, e.Section)
+		}
+		if e.Section == "url" && (e.Key == "insteadof" || e.Key == "pushinsteadof") {
+			return nil, fmt.Errorf("%w: unsupported url.%s rewrite in pure-Go remote reader", ErrUnresolvedGitConfig, e.Key)
+		}
+		if e.Section == "remote" && e.HasSubsection && e.Key == "url" && e.HasValue {
+			if u := strings.TrimSpace(e.Value); u != "" {
+				if _, exists := remotes[e.Subsection]; !exists {
+					remotes[e.Subsection] = u
+				}
+			}
+		}
+	}
+	return remotes, nil
+}
+
+// ParseGitConfigWorktree parses git-config(1) INI bytes and returns the
+// effective single-valued core.worktree path (last entry wins), or "" if unset.
+func ParseGitConfigWorktree(data []byte) (string, error) {
+	cfg, err := parseGitConfigINI(data)
+	if err != nil {
+		return "", err
+	}
+	worktree := ""
+	for _, e := range cfg.Entries {
+		if e.Section == "core" && !e.HasSubsection && e.Key == "worktree" && e.HasValue {
+			worktree = strings.TrimSpace(e.Value)
+		}
+	}
+	return worktree, nil
 }

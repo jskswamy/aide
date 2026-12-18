@@ -15,6 +15,9 @@ on:
       e2e-run:
         type: string
         default: ""
+      e2e-bin-artifact:
+        type: string
+        default: ""
       integration:
         type: boolean
         default: false
@@ -30,28 +33,29 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: ./.github/actions/setup-go-cache
         with:
-          go-version-file: go.mod
-
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
+          save-gocache: ${{ !inputs.integration && inputs.e2e-run == '' }}
+          cache-scope: ${{ inputs.integration && 'sandbox' || (inputs.e2e-run != '' && 'e2e' || 'unit') }}
 
       - name: Install Linux packages
         if: startsWith(inputs.runner, 'ubuntu')
         run: sudo apt-get update -q && sudo apt-get install -y bubblewrap pkg-config
 
-      - uses: actions/cache@v6.1.0
-        with:
-          path: .cache
-          key: libghostty-vt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-libghostty-vt.sh') }}
+      - uses: ./.github/actions/setup-libghostty
 
       - uses: actions/cache@v6.1.0
         if: ${{ !inputs.integration && inputs.coverage }}
         with:
           path: .gobin
-          key: gobin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile', 'go.mod') }}
+          key: gobin-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile', 'go.mod', '.github/workflows/_test.yml') }}
+
+      - name: Download prebuilt aide binary for E2E
+        if: ${{ !inputs.integration && inputs.e2e-run != '' && inputs.e2e-bin-artifact != '' }}
+        uses: actions/download-artifact@v7.0.0
+        with:
+          name: ${{ inputs.e2e-bin-artifact }}
+          path: bin
 
       - name: Run tests
         if: ${{ !inputs.integration && !inputs.coverage && !inputs.unit-only && inputs.e2e-run == '' }}
@@ -61,8 +65,16 @@ jobs:
         if: ${{ !inputs.integration && !inputs.coverage && inputs.unit-only && inputs.e2e-run == '' }}
         run: make test/unit-only
 
+      - name: Run E2E tests (prebuilt binary)
+        if: ${{ !inputs.integration && inputs.e2e-run != '' && inputs.e2e-bin-artifact != '' }}
+        env:
+          E2E_RUN: ${{ inputs.e2e-run }}
+        run: |
+          chmod +x bin/aide
+          AIDE_E2E_BIN="$PWD/bin/aide" go test -race ./test/e2e -run "$E2E_RUN"
+
       - name: Run E2E tests
-        if: ${{ !inputs.integration && inputs.e2e-run != '' }}
+        if: ${{ !inputs.integration && inputs.e2e-run != '' && inputs.e2e-bin-artifact == '' }}
         env:
           E2E_RUN: ${{ inputs.e2e-run }}
         run: make test/e2e
@@ -74,7 +86,7 @@ jobs:
       - name: Check generated mocks are up to date
         if: ${{ !inputs.integration && inputs.coverage }}
         run: |
-          test -x .gobin/mockgen || GOBIN="$PWD/.gobin" go install go.uber.org/mock/mockgen@latest
+          test -x .gobin/mockgen || GOBIN="$PWD/.gobin" go install go.uber.org/mock/mockgen@v0.6.0
           PATH="$PWD/.gobin:$PATH" make generate
           if ! git diff --quiet -- '*/mocks/'; then
             echo "::error::Generated mocks are out of date. Run 'make generate' and commit."

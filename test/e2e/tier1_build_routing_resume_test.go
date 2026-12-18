@@ -379,10 +379,21 @@ func TestTier1_F3_ReleaseWorkflowRunsOnMacOS15WithZig(t *testing.T) {
 
 func TestTier1_F3_ReusableCIWorkflowsEnableZigAndCGo(t *testing.T) {
 	t.Parallel()
+	action := mustReadFile(t, filepath.Join(repoRoot, ".github", "actions", "setup-libghostty", "action.yml"))
+	if !strings.Contains(action, "mlugg/setup-zig") {
+		t.Errorf("setup-libghostty/action.yml missing mlugg/setup-zig")
+	}
+	if !strings.Contains(action, "0.17.1") {
+		t.Errorf("setup-libghostty/action.yml missing zig version 0.17.1")
+	}
+
 	for _, name := range []string{"_test.yml", "checks.yml", "_gosec.yml", "_govulncheck.yml"} {
 		raw := mustReadFile(t, filepath.Join(repoRoot, ".github", "workflows", name))
+		if strings.Contains(raw, "./.github/actions/setup-libghostty") {
+			continue
+		}
 		if !strings.Contains(raw, "mlugg/setup-zig") {
-			t.Errorf("%s missing mlugg/setup-zig", name)
+			t.Errorf("%s missing mlugg/setup-zig or ./.github/actions/setup-libghostty", name)
 		}
 		if !strings.Contains(raw, "0.17.1") {
 			t.Errorf("%s missing zig version 0.17.1", name)

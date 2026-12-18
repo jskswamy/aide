@@ -1,0 +1,55 @@
+name: Setup Go with rolling GOCACHE
+description: Installs Go, caches GOMODCACHE by go.sum, and restores/saves a rolling per-commit GOCACHE in GitHub Actions cache for fast incremental builds and cached test results.
+
+inputs:
+  save-gocache:
+    description: Whether to save updated GOCACHE at job completion (set true on primary build/test jobs; false on shards to avoid redundant uploads)
+    required: false
+    default: "false"
+  cache-scope:
+    description: Scope prefix for GOCACHE key (e.g. unit, build, lint)
+    required: false
+    default: "default"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7.0.0
+      with:
+        go-version-file: go.mod
+        cache: false
+
+    - name: Resolve Go cache paths
+      id: go-env
+      shell: bash
+      run: |
+        echo "gomodcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+        echo "gocache=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Go modules (GOMODCACHE)
+      uses: actions/cache@v6.1.0
+      with:
+        path: ${{ steps.go-env.outputs.gomodcache }}
+        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+        restore-keys: |
+          gomod-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Cache Go build/test cache (rolling read-write)
+      if: inputs.save-gocache == 'true'
+      uses: actions/cache@v6.1.0
+      with:
+        path: ${{ steps.go-env.outputs.gocache }}
+        key: gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-scope }}-${{ github.sha }}
+        restore-keys: |
+          gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-scope }}-
+          gocache-v1-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Restore Go build/test cache (read-only)
+      if: inputs.save-gocache != 'true'
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ${{ steps.go-env.outputs.gocache }}
+        key: gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-scope }}-${{ github.sha }}
+        restore-keys: |
+          gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-scope }}-
+          gocache-v1-${{ runner.os }}-${{ runner.arch }}-

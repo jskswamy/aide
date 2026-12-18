@@ -1,0 +1,38 @@
+name: Setup libghostty-vt
+description: Restores cached static libghostty-vt artifacts and only installs Zig / builds from source on cache miss.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache libghostty-vt
+      id: libghostty-cache
+      uses: actions/cache@v6.1.0
+      with:
+        path: .cache/libghostty-vt
+        key: libghostty-vt-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-libghostty-vt.sh') }}
+
+    - name: Setup Zig (cache miss only)
+      if: steps.libghostty-cache.outputs.cache-hit != 'true'
+      uses: mlugg/setup-zig@v2
+      with:
+        version: 0.17.1
+
+    - name: Build static libghostty-vt (cache miss only)
+      if: steps.libghostty-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: ./scripts/build-libghostty-vt.sh
+
+    - name: Export CGo environment for libghostty-vt
+      shell: bash
+      run: |
+        goos="$(go env GOOS)"
+        goarch="$(go env GOARCH)"
+        pkg_dir="${GITHUB_WORKSPACE}/.cache/libghostty-vt/${goos}-${goarch}/lib/pkgconfig"
+        {
+          echo "CGO_ENABLED=1"
+          echo "PKG_CONFIG_PATH=${pkg_dir}${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
+          echo "PKG_CONFIG_PATH_FOR_TARGET=${pkg_dir}${PKG_CONFIG_PATH_FOR_TARGET:+:${PKG_CONFIG_PATH_FOR_TARGET}}"
+        } >> "$GITHUB_ENV"
+        if [[ "${goos}" == "darwin" && -z "${SDKROOT:-}" && -x /usr/bin/clang ]]; then
+          echo "CC=/usr/bin/clang" >> "$GITHUB_ENV"
+        fi

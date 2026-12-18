@@ -1176,6 +1176,68 @@ func openCodeModelEqual(a, b openCodeModel) bool {
 	return true
 }
 
+// WriteOpenCodeGatewayConfig writes the OpenCode provider entry for gwName
+// into dstPath (which must already exist, e.g. with MCP/tool settings). When
+// srcPath is non-empty and readable, it copies only the gateway's cached models
+// map and a matching "model" pin so plugins and user MCP servers are never
+// imported into an isolated scratch config.
+func WriteOpenCodeGatewayConfig(dstPath, srcPath, gwName string, gw config.GatewayConfig) error {
+	var cat CachedCatalogue
+	id := ProviderID(gwName)
+	var modelPin string
+	if srcPath != "" {
+		if srcDoc, err := fsutil.ReadJSONCRawMap(srcPath); err == nil {
+			var p openCodeProvider
+			if ok, jerr := jsonEntry(srcDoc, "providers", id, &p); jerr == nil && ok && len(p.Models) > 0 {
+				for mid, m := range p.Models {
+					gm := Model{ID: mid, DisplayName: m.Name}
+					if m.Limit != nil {
+						gm.ContextWindow = m.Limit.Context
+						gm.MaxOutputTokens = m.Limit.Output
+					}
+					if m.Capabilities != nil && m.Capabilities.Reasoning != nil {
+						gm.Reasoning = m.Capabilities.Reasoning.Supported
+					}
+					if m.Cost != nil {
+						gm.Cost = &ModelCost{
+							InputPerMtok:  m.Cost.Input,
+							OutputPerMtok: m.Cost.Output,
+						}
+						if m.Cost.Cache != nil {
+							gm.Cost.CacheReadPerMtok = m.Cost.Cache.Read
+							gm.Cost.CacheWritePerMtok = m.Cost.Cache.Write
+						}
+					}
+					cat.Models = append(cat.Models, gm)
+				}
+			}
+			var pin string
+			if raw, ok := srcDoc["model"]; ok && json.Unmarshal(raw, &pin) == nil {
+				if strings.HasPrefix(pin, id+"/") {
+					modelPin = pin
+				}
+			}
+		}
+	}
+	if err := (openCodeFile{}).write(dstPath, gwName, gw, &cat); err != nil {
+		return err
+	}
+	if modelPin == "" && len(cat.Models) > 0 {
+		modelPin = id + "/" + cat.Models[0].ID
+	}
+	if modelPin != "" {
+		doc, err := fsutil.ReadJSONCRawMap(dstPath)
+		if err != nil {
+			return err
+		}
+		if raw, err := json.Marshal(modelPin); err == nil {
+			doc["model"] = raw
+			return fsutil.WriteJSON(dstPath, doc)
+		}
+	}
+	return nil
+}
+
 func (openCodeFile) write(path, gwName string, gw config.GatewayConfig, cat *CachedCatalogue) error {
 	doc, err := fsutil.ReadJSONCRawMap(path)
 	if err != nil {

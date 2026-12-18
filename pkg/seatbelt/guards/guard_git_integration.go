@@ -98,20 +98,21 @@ func (g *gitIntegrationGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 	// signing commits. GPG needs read+write (trustdb lock files,
 	// random_seed) and agent socket access.
 	if gcResult.GPGSign {
-		gnupgHome := resolveGNUPGHome(home, ctx.EnvLookup, &result.Skipped)
-		if subQ, ok := seatbelt.QuoteSBPL(gnupgHome); ok {
-			result.Rules = append(result.Rules,
-				seatbelt.SectionAllow("GPG signing for git commits (read-write)"),
-				seatbelt.AllowRule(fmt.Sprintf("(allow file-read* file-write*\n    (subpath %s))", subQ)),
-			)
-			result.Writable = append(result.Writable, gnupgHome)
-		}
-		// GPG agent unix socket for passphrase caching
-		if sockQ, ok := seatbelt.QuoteSBPL(filepath.Join(gnupgHome, "S.gpg-agent")); ok {
-			result.Rules = append(result.Rules,
-				seatbelt.SectionAllow("GPG agent socket"),
-				seatbelt.AllowRule(fmt.Sprintf("(allow network-outbound\n    (remote unix-socket (path-literal %s)))", sockQ)),
-			)
+		if gnupgHome := resolveGNUPGHome(home, ctx.EnvLookup, &result.Skipped); gnupgHome != "" {
+			if subQ, ok := seatbelt.QuoteSBPL(gnupgHome); ok {
+				result.Rules = append(result.Rules,
+					seatbelt.SectionAllow("GPG signing for git commits (read-write)"),
+					seatbelt.AllowRule(fmt.Sprintf("(allow file-read* file-write*\n    (subpath %s))", subQ)),
+				)
+				result.Writable = append(result.Writable, gnupgHome)
+			}
+			// GPG agent unix socket for passphrase caching
+			if sockQ, ok := seatbelt.QuoteSBPL(filepath.Join(gnupgHome, "S.gpg-agent")); ok {
+				result.Rules = append(result.Rules,
+					seatbelt.SectionAllow("GPG agent socket"),
+					seatbelt.AllowRule(fmt.Sprintf("(allow network-outbound\n    (remote unix-socket (path-literal %s)))", sockQ)),
+				)
+			}
 		}
 	}
 
@@ -231,17 +232,48 @@ func splitSigningKeyPaths(path string) (priv, pub string) {
 	return path, path + ".pub"
 }
 
-// resolveGNUPGHome returns the validated GNUPGHOME directory under home, or
-// falls back to ~/.gnupg with a skipped warning when GNUPGHOME is invalid,
-// relative, contains control characters, or resolves outside home.
+// validateGNUPGDir verifies that raw is an absolute, non-broken path whose
+// resolved target is strictly inside home (never home itself) and safe to
+// quote in SBPL.
+func validateGNUPGDir(raw, home string) (string, bool) {
+	if !filepath.IsAbs(raw) || isBrokenSymlink(raw) {
+		return "", false
+	}
+	resolved := ResolveSymlink(raw)
+	if !pathUnderHome(resolved, home) || seatbelt.ResolveNearest(resolved) == seatbelt.ResolveNearest(home) {
+		return "", false
+	}
+	if _, ok := seatbelt.QuoteSBPL(resolved); !ok {
+		return "", false
+	}
+	return resolved, true
+}
+
+// resolveGNUPGHome returns the validated GNUPGHOME directory strictly inside
+// home, or falls back to validated ~/.gnupg when GNUPGHOME is unset or invalid.
+// If the fallback ~/.gnupg itself resolves to home, outside home, or is a
+// broken symlink, it records a skipped warning and returns "" (fail closed).
 func resolveGNUPGHome(home string, envLookup func(string) (string, bool), skipped *[]string) string {
-	defaultDir := ResolveSymlink(filepath.Join(home, ".gnupg"))
-	if envLookup == nil {
+	defaultPath := filepath.Join(home, ".gnupg")
+	defaultDir, defaultOK := validateGNUPGDir(defaultPath, home)
+	fallback := func() string {
+		if !defaultOK {
+			if skipped != nil {
+				*skipped = append(*skipped, fmt.Sprintf(
+					"git-integration: default %q resolves to HOME, outside HOME, or is broken — skipping GPG grant",
+					defaultPath))
+			}
+			return ""
+		}
 		return defaultDir
+	}
+
+	if envLookup == nil {
+		return fallback()
 	}
 	val, ok := envLookup("GNUPGHOME")
 	if !ok || val == "" {
-		return defaultDir
+		return fallback()
 	}
 	reject := func() string {
 		if skipped != nil {
@@ -249,7 +281,7 @@ func resolveGNUPGHome(home string, envLookup func(string) (string, bool), skippe
 				"git-integration: GNUPGHOME %q is invalid or resolves outside HOME — falling back to ~/.gnupg",
 				val))
 		}
-		return defaultDir
+		return fallback()
 	}
 	if strings.ContainsAny(val, "\x00\r\n") {
 		return reject()
@@ -259,14 +291,8 @@ func resolveGNUPGHome(home string, envLookup func(string) (string, bool), skippe
 		return reject()
 	}
 	expanded := seatbelt.ExpandHome(trimmed, home)
-	if !filepath.IsAbs(expanded) || isBrokenSymlink(expanded) {
-		return reject()
-	}
-	resolved := ResolveSymlink(expanded)
-	if !pathUnderHome(resolved, home) || seatbelt.ResolveNearest(resolved) == seatbelt.ResolveNearest(home) {
-		return reject()
-	}
-	if _, ok := seatbelt.QuoteSBPL(resolved); !ok {
+	resolved, ok := validateGNUPGDir(expanded, home)
+	if !ok {
 		return reject()
 	}
 	return resolved

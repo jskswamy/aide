@@ -100,7 +100,7 @@ func TestParseGitConfigINI(t *testing.T) {
 		{name: "unclosed section", input: "[core\n", wantErr: true},
 		{name: "invalid char in section", input: "[core!]\n", wantErr: true},
 		{name: "space before section name", input: "[ core]\n", wantErr: true},
-		{name: "trailing garbage after section", input: "[core] foo\n", wantErr: true},
+		{name: "trailing garbage after section", input: "[core] 123foo\n", wantErr: true},
 		{name: "raw newline in subsection quote", input: "[includeIf \"gitdir:~/\nwork/\"]\n", wantErr: true},
 		{name: "backslash raw newline in subsection quote", input: "[includeIf \"gitdir:~/\\\n\"]\n", wantErr: true},
 		{name: "bare carriage return in unquoted value", input: "[core]\n\tkey = a\rb\n", wantErr: true},

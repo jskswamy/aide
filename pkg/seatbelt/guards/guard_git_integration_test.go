@@ -357,6 +357,68 @@ func TestGuard_GitIntegration_GNUPGHomeValidation(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("default ~/.gnupg symlink to HOME skipped", func(t *testing.T) {
+		_, home := setupHome(t)
+		if err := os.Symlink(home, filepath.Join(home, ".gnupg")); err != nil {
+			t.Fatal(err)
+		}
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{HomeDir: home})
+		if len(res.Writable) != 0 {
+			t.Errorf("expected no Writable grant when ~/.gnupg links to HOME, got %v", res.Writable)
+		}
+		rendered := renderTestRules(res.Rules)
+		if strings.Contains(rendered, "file-write*") || strings.Contains(rendered, "S.gpg-agent") {
+			t.Errorf("must not emit GPG write or socket rule when ~/.gnupg links to HOME:\n%s", rendered)
+		}
+		if len(res.Skipped) == 0 {
+			t.Error("expected warning in Skipped when ~/.gnupg links to HOME")
+		}
+	})
+
+	t.Run("default ~/.gnupg symlink outside HOME skipped", func(t *testing.T) {
+		tmp, home := setupHome(t)
+		outside := filepath.Join(tmp, "outside-gnupg")
+		if err := os.MkdirAll(outside, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(home, ".gnupg")); err != nil {
+			t.Fatal(err)
+		}
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{HomeDir: home})
+		if len(res.Writable) != 0 {
+			t.Errorf("expected no Writable grant when ~/.gnupg links outside HOME, got %v", res.Writable)
+		}
+		rendered := renderTestRules(res.Rules)
+		if strings.Contains(rendered, "file-write*") || strings.Contains(rendered, "outside-gnupg") || strings.Contains(rendered, "S.gpg-agent") {
+			t.Errorf("must not emit GPG rules when ~/.gnupg links outside HOME:\n%s", rendered)
+		}
+		if len(res.Skipped) == 0 {
+			t.Error("expected warning in Skipped when ~/.gnupg links outside HOME")
+		}
+	})
+
+	t.Run("rejected GNUPGHOME does not fall back to unsafe ~/.gnupg symlink", func(t *testing.T) {
+		tmp, home := setupHome(t)
+		outside := filepath.Join(tmp, "outside-fallback")
+		if err := os.MkdirAll(outside, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(home, ".gnupg")); err != nil {
+			t.Fatal(err)
+		}
+		res := guards.GitIntegrationGuard().Rules(&seatbelt.Context{
+			HomeDir: home,
+			Env:     []string{"GNUPGHOME=/etc"},
+		})
+		if len(res.Writable) != 0 {
+			t.Errorf("expected no Writable grant when both GNUPGHOME and ~/.gnupg are unsafe, got %v", res.Writable)
+		}
+		rendered := renderTestRules(res.Rules)
+		if strings.Contains(rendered, "file-write*") || strings.Contains(rendered, "outside-fallback") || strings.Contains(rendered, "S.gpg-agent") {
+			t.Errorf("must not emit GPG rules when fallback ~/.gnupg is unsafe:\n%s", rendered)
+		}
+	})
 }
 
 func TestGuard_GitIntegration_NoGPGWhenNotConfigured(t *testing.T) {

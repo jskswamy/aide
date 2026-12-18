@@ -157,8 +157,8 @@ func (p *iniParser) parseSectionHeader() error {
 	}
 
 	p.skipHorizWS()
+	p.hasSection = true
 	if p.pos >= n {
-		p.hasSection = true
 		return nil
 	}
 	switch p.src[p.pos] {
@@ -173,9 +173,10 @@ func (p *iniParser) parseSectionHeader() error {
 	case '#', ';':
 		p.skipToEOL()
 	default:
-		return fmt.Errorf("gitconfig: trailing character %q after section header", p.src[p.pos])
+		// git-config(1) allows a setting (or another section header) on the
+		// same line after ']', e.g. `[commit] gpgsign = true`. Leave p.pos
+		// here so parse() processes it in the newly opened section.
 	}
-	p.hasSection = true
 	return nil
 }
 

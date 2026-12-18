@@ -861,6 +861,38 @@ func TestParseGitConfig_LegacyDotSubsectionBOMLineContAndEscapes(t *testing.T) {
 	}
 }
 
+func TestParseGitConfig_CompactSectionHeaderInlineSetting(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	extraPath := filepath.Join(home, ".gitconfig.local")
+	if err := os.WriteFile(extraPath, []byte("[gpg] format = ssh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	content := strings.Join([]string{
+		"[commit] gpgsign = true",
+		"[user] signingkey = ~/.ssh/id_ed25519",
+		"[include] path = ~/.gitconfig.local",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.ParseGitConfigWithEnv(home, "", nil)
+	if !result.GPGSign {
+		t.Error("expected GPGSign=true from compact `[commit] gpgsign = true` header")
+	}
+	if result.SigningKey != "~/.ssh/id_ed25519" {
+		t.Errorf("expected SigningKey=%q, got %q", "~/.ssh/id_ed25519", result.SigningKey)
+	}
+	if result.GPGFormat != "ssh" {
+		t.Errorf("expected GPGFormat=%q from included compact header, got %q", "ssh", result.GPGFormat)
+	}
+}
+
 func TestParseGitConfig_MalformedSyntaxFailsClosed(t *testing.T) {
 	malformed := []struct {
 		name string
@@ -868,7 +900,7 @@ func TestParseGitConfig_MalformedSyntaxFailsClosed(t *testing.T) {
 	}{
 		{"key before section", "excludesFile = /etc/passwd\n[core]\n\texcludesFile = ~/.gitignore\n"},
 		{"unclosed section", "[core\n\texcludesFile = /etc/passwd\n"},
-		{"trailing garbage after section", "[core] garbage\n\texcludesFile = /etc/passwd\n"},
+		{"trailing garbage after section", "[core] 123garbage\n\texcludesFile = /etc/passwd\n"},
 		{"raw newline in subsection", "[includeIf \"gitdir:~/work/\n\"]\n\tpath = /etc/passwd\n"},
 		{"unclosed quote in value", "[core]\n\texcludesFile = \"/etc/passwd\n"},
 		{"unknown escape in value", "[core]\n\texcludesFile = \\z\n"},

@@ -3243,3 +3243,29 @@ func TestHost_ModalOpen_FlushesShadowVTPlainOnChildExit(t *testing.T) {
 		t.Fatalf("expected WHILE_MODAL_EXITED flushed after \\x1b[?1049l; altExit=%d flushed=%d out=%q", altExitIdx, flushedIdx, out)
 	}
 }
+
+func TestRelaunchTargetError_Formatting(t *testing.T) {
+	valid := RelaunchTarget{
+		TargetCWD:        "/tmp/repo-b",
+		Profile:          "work",
+		Harness:          "opencode",
+		HarnessSessionID: "ses_123",
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid.Validate() unexpected error: %v", err)
+	}
+	err := &RelaunchTargetError{Target: valid}
+	if !strings.Contains(err.Error(), "/tmp/repo-b") || !strings.Contains(err.Error(), "opencode:ses_123") {
+		t.Errorf("unexpected RelaunchTargetError.Error() = %q", err.Error())
+	}
+	for _, bad := range []RelaunchTarget{
+		{TargetCWD: "relative/path", Profile: "work", Harness: "claude", HarnessSessionID: "abc"},
+		{TargetCWD: "/tmp/repo\x1b[31m", Profile: "work", Harness: "claude", HarnessSessionID: "abc"},
+		{TargetCWD: "/tmp/repo", Profile: "work", Harness: "claude", HarnessSessionID: "--dangerously-skip-permissions"},
+		{TargetCWD: "/tmp/repo", Profile: "work", Harness: "agy", HarnessSessionID: "550e8400-e29b-41d4-a716-446655440000"},
+	} {
+		if bad.Validate() == nil {
+			t.Errorf("expected Validate() error for %+v", bad)
+		}
+	}
+}

@@ -105,3 +105,44 @@ func TestResolveResume(t *testing.T) {
 		t.Error("expected fail-closed error on corrupt UUID session file")
 	}
 }
+
+func TestResolveResumeForHarness(t *testing.T) {
+	store := NewStore(t.TempDir())
+	repoB := t.TempDir()
+	now := time.Now().UTC()
+
+	st, err := NewState(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.CWD = repoB
+	st.ProjectRoot = repoB
+	st.Agent = "opencode"
+	st.Harness = "opencode"
+	st.HarnessSessionID = "ses_01JABC123"
+	st.ExtraEnvAllow = []string{"RUST_LOG"}
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+
+	// Exact harness match recovers Repo B's session.State.
+	res, err := ResolveResumeForHarness(store, "ses_01JABC123", repoB, "opencode")
+	if err != nil || res.Mode != ResumeModeSession || res.State == nil || res.State.AideSessionID != st.AideSessionID {
+		t.Fatalf("ResolveResumeForHarness exact = (%+v, %v), want ResumeModeSession %q", res, err, st.AideSessionID)
+	}
+	// Empty harnessName matches any harness with matching CWD + HarnessSessionID.
+	resAny, err := ResolveResumeForHarness(store, "ses_01JABC123", repoB, "")
+	if err != nil || resAny.Mode != ResumeModeSession {
+		t.Fatalf("ResolveResumeForHarness empty harness = (%+v, %v), want ResumeModeSession", resAny, err)
+	}
+	// Wrong harness falls back to ResumeModeHarnessID.
+	resWrong, err := ResolveResumeForHarness(store, "ses_01JABC123", repoB, "claude")
+	if err != nil || resWrong.Mode != ResumeModeHarnessID {
+		t.Fatalf("ResolveResumeForHarness wrong harness = (%+v, %v), want ResumeModeHarnessID", resWrong, err)
+	}
+	// Plain empty value preserves ResolveResume behavior.
+	resPlain, err := ResolveResumeForHarness(store, "", repoB, "opencode")
+	if err != nil || resPlain.Mode != ResumeModeSession {
+		t.Fatalf("ResolveResumeForHarness empty value = (%+v, %v), want ResumeModeSession", resPlain, err)
+	}
+}

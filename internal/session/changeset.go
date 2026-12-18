@@ -12,6 +12,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/trust"
@@ -31,6 +32,13 @@ const (
 	ScopeProfile Scope = "profile"
 )
 
+// ResumeTarget identifies a same-directory conversation to resume directly
+// (same-harness or cross-harness) without building a handoff summary.
+type ResumeTarget struct {
+	Harness          string `json:"harness"`
+	HarnessSessionID string `json:"harness_session_id"`
+}
+
 // ChangeSet describes staged permission or runtime changes for a session.
 type ChangeSet struct {
 	WithCaps            []string             `json:"with_caps,omitempty"`
@@ -39,6 +47,8 @@ type ChangeSet struct {
 	ExtraReadable       []string             `json:"extra_readable,omitempty"`
 	ExtraWritable       []string             `json:"extra_writable,omitempty"`
 	ExtraDenied         []string             `json:"extra_denied,omitempty"`
+	EnvAllow            []string             `json:"env_allow,omitempty"`
+	UnsetEnvAllow       []string             `json:"unset_env_allow,omitempty"`
 	NetworkMode         string               `json:"network_mode,omitempty"`
 	UnrestrictedNetwork *bool                `json:"unrestricted_network,omitempty"`
 	AllowPorts          []int                `json:"allow_ports,omitempty"`
@@ -48,6 +58,7 @@ type ChangeSet struct {
 	Gateway             string               `json:"gateway,omitempty"`
 	Harness             string               `json:"harness,omitempty"`
 	TransferMode        string               `json:"transfer_mode,omitempty"` // "" (inherit config), "transfer", or "fresh"
+	ResumeTarget        *ResumeTarget        `json:"resume_target,omitempty"`
 	Scope               Scope                `json:"scope,omitempty"`
 	SessionEnv          map[string]string    `json:"session_env,omitempty"`
 	UnsetSessionEnv     []string             `json:"unset_session_env,omitempty"`
@@ -64,6 +75,8 @@ func (cs ChangeSet) IsEmpty() bool {
 		len(cs.ExtraReadable) == 0 &&
 		len(cs.ExtraWritable) == 0 &&
 		len(cs.ExtraDenied) == 0 &&
+		len(cs.EnvAllow) == 0 &&
+		len(cs.UnsetEnvAllow) == 0 &&
 		cs.NetworkMode == "" &&
 		cs.UnrestrictedNetwork == nil &&
 		len(cs.AllowPorts) == 0 &&
@@ -73,6 +86,7 @@ func (cs ChangeSet) IsEmpty() bool {
 		cs.Gateway == "" &&
 		cs.Harness == "" &&
 		cs.TransferMode == "" &&
+		cs.ResumeTarget == nil &&
 		len(cs.SessionEnv) == 0 &&
 		len(cs.UnsetSessionEnv) == 0 &&
 		len(cs.SessionSecretRefs) == 0 &&
@@ -139,6 +153,39 @@ func (cs ChangeSet) Validate() error {
 	for _, p := range cs.ExtraDenied {
 		if p == "" || hasControlOrNUL(p) {
 			return fmt.Errorf("session: invalid extra_denied path %q", p)
+		}
+	}
+	projectScoped := cs.Scope == ScopeProject
+	envAllowSet := make(map[string]bool, len(cs.EnvAllow))
+	for _, pat := range cs.EnvAllow {
+		if err := envscrub.ValidateEnvAllowPattern(pat, projectScoped); err != nil {
+			return fmt.Errorf("session: invalid env_allow pattern %q: %w", pat, err)
+		}
+		envAllowSet[pat] = true
+	}
+	for _, pat := range cs.UnsetEnvAllow {
+		if !envscrub.IsValidEnvPattern(pat) {
+			return fmt.Errorf("session: invalid unset_env_allow pattern %q", pat)
+		}
+		if envAllowSet[pat] {
+			return fmt.Errorf("session: env_allow pattern %q cannot appear in both env_allow and unset_env_allow", pat)
+		}
+	}
+
+	if cs.ResumeTarget != nil {
+		if cs.Scope != "" && cs.Scope != ScopeSession {
+			return fmt.Errorf("session: resume_target requires session scope, got %q", cs.Scope)
+		}
+		if cs.ResumeTarget.Harness == "" || hasControlOrNUL(cs.ResumeTarget.Harness) {
+			return errors.New("session: resume_target requires a valid harness")
+		}
+		if !harness.IsValidSessionToken(cs.ResumeTarget.HarnessSessionID) {
+			return fmt.Errorf("session: invalid resume_target session ID %q", cs.ResumeTarget.HarnessSessionID)
+		}
+		withoutRT := cs
+		withoutRT.ResumeTarget = nil
+		if !withoutRT.IsEmpty() {
+			return errors.New("session: resume_target is mutually exclusive with other changeset fields")
 		}
 	}
 
@@ -266,6 +313,23 @@ func (cs ChangeSet) ValidateWithConfigVars(cfg *config.Config, profileName strin
 		}
 	}
 
+	if len(cfg.NeverAllowEnv) > 0 {
+		for _, pat := range cs.EnvAllow {
+			for _, blocked := range cfg.NeverAllowEnv {
+				if envscrub.PatternsOverlap(pat, blocked) {
+					return fmt.Errorf("session: env_allow pattern %q is blocked by never_allow_env %q", pat, blocked)
+				}
+			}
+		}
+	}
+
+	if cs.ResumeTarget != nil {
+		d, ok := harness.Lookup(cfg.HarnessOf(cs.ResumeTarget.Harness))
+		if !ok || !d.Launchable() || !d.EligibleForProfile(profileName) {
+			return fmt.Errorf("session: resume_target harness %q is not eligible for profile %q", cs.ResumeTarget.Harness, profileName)
+		}
+	}
+
 	if cs.Harness != "" {
 		if _, configured := cfg.Agents[cs.Harness]; !configured {
 			hName := cfg.HarnessOf(cs.Harness)
@@ -336,6 +400,12 @@ func (cs ChangeSet) Apply(st State) (State, error) {
 	if len(cs.ExtraDenied) > 0 {
 		next.ExtraDenied = fsutil.Dedup(append(next.ExtraDenied, cs.ExtraDenied...))
 	}
+	if len(cs.UnsetEnvAllow) > 0 {
+		next.ExtraEnvAllow = removeFromSlice(next.ExtraEnvAllow, cs.UnsetEnvAllow)
+	}
+	if len(cs.EnvAllow) > 0 {
+		next.ExtraEnvAllow = fsutil.Dedup(append(next.ExtraEnvAllow, cs.EnvAllow...))
+	}
 
 	// Guards.
 	if len(cs.Unguard) > 0 {
@@ -384,6 +454,13 @@ func (cs ChangeSet) Apply(st State) (State, error) {
 			next.Gateway = ""
 		}
 		next.UserArgs = nil
+	}
+	if cs.ResumeTarget != nil {
+		next.Agent = cs.ResumeTarget.Harness
+		next.Harness = cs.ResumeTarget.Harness
+		next.HarnessSessionID = cs.ResumeTarget.HarnessSessionID
+		next.UserArgs = nil
+		next.Gateway = ""
 	}
 
 	// Session env: unset first, then merge.
@@ -438,6 +515,8 @@ func (cs ChangeSet) Hash() string {
 	writeSortedStrings(b, cs.ExtraReadable)
 	writeSortedStrings(b, cs.ExtraWritable)
 	writeSortedStrings(b, cs.ExtraDenied)
+	writeSortedStrings(b, cs.EnvAllow)
+	writeSortedStrings(b, cs.UnsetEnvAllow)
 	b.Field(cs.NetworkMode)
 	b.Field(optBoolStr(cs.UnrestrictedNetwork))
 	writeSortedInts(b, cs.AllowPorts)
@@ -447,6 +526,13 @@ func (cs ChangeSet) Hash() string {
 	b.Field(cs.Gateway)
 	b.Field(cs.Harness)
 	b.Field(cs.TransferMode)
+	if cs.ResumeTarget != nil {
+		b.Field(cs.ResumeTarget.Harness)
+		b.Field(cs.ResumeTarget.HarnessSessionID)
+	} else {
+		b.Field("")
+		b.Field("")
+	}
 	b.Field(string(cs.Scope))
 
 	envKeys := slices.Sorted(maps.Keys(cs.SessionEnv))
@@ -820,6 +906,7 @@ func controlPlaneProtectedPaths(vars PathVars) (rwProtected, woDirs, woFiles []s
 	if vars.Home != "" {
 		rwProtected = append(rwProtected,
 			filepath.Join(vars.Home, ".local", "state", "aide"),
+			filepath.Join(vars.Home, ".local", "run", "aide"),
 			filepath.Join(vars.Home, ".config", "aide", "secrets"),
 		)
 		woDirs = append(woDirs,

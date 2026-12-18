@@ -2,13 +2,16 @@ package sessionhost
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
@@ -26,7 +29,61 @@ const (
 	ModalOutcomeRestart
 	// ModalOutcomeOpenDashboard requests launching the standalone dashboard.
 	ModalOutcomeOpenDashboard
+	// ModalOutcomeRelaunchTarget exits sessionhost cleanly (leaving the origin
+	// repo's session.State untouched) so Launcher.Launch relaunches in TargetCWD.
+	ModalOutcomeRelaunchTarget
 )
+
+// RelaunchTarget identifies a cross-directory conversation to continue in a
+// new Launcher.Launch iteration.
+type RelaunchTarget struct {
+	TargetCWD        string
+	Profile          string
+	Harness          string
+	HarnessSessionID string
+}
+
+// Validate checks that rt carries an absolute control-free TargetCWD, a
+// launchable profile-eligible Harness, a safe native session token, and a
+// control-free Profile name.
+func (rt RelaunchTarget) Validate() error {
+	if !filepath.IsAbs(rt.TargetCWD) || hasControlOrNUL(rt.TargetCWD) {
+		return fmt.Errorf("sessionhost: invalid relaunch target_cwd %q", rt.TargetCWD)
+	}
+	if rt.Harness == "" || hasControlOrNUL(rt.Harness) {
+		return errors.New("sessionhost: relaunch target requires a valid harness")
+	}
+	if hasControlOrNUL(rt.Profile) {
+		return fmt.Errorf("sessionhost: invalid relaunch profile %q", rt.Profile)
+	}
+	if !harness.IsValidSessionToken(rt.HarnessSessionID) {
+		return fmt.Errorf("sessionhost: invalid relaunch session ID %q", rt.HarnessSessionID)
+	}
+	if d, ok := harness.Lookup(rt.Harness); !ok || !d.Launchable() || !d.EligibleForProfile(rt.Profile) {
+		return fmt.Errorf("sessionhost: relaunch harness %q is not eligible for profile %q", rt.Harness, rt.Profile)
+	}
+	return nil
+}
+
+func hasControlOrNUL(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// RelaunchTargetError is returned by Host.Run when the user selects a
+// cross-directory conversation from the modal so Launcher.Launch can
+// re-anchor iteratively without mutating the origin repository's session state.
+type RelaunchTargetError struct {
+	Target RelaunchTarget
+}
+
+func (e *RelaunchTargetError) Error() string {
+	return fmt.Sprintf("sessionhost: relaunch target %s (%s:%s)", e.Target.TargetCWD, e.Target.Harness, e.Target.HarnessSessionID)
+}
 
 // ModalRequest carries the snapshot and callbacks passed to a ModalRunner.
 type ModalRequest struct {
@@ -55,12 +112,13 @@ type ModalRequest struct {
 
 // ModalResult captures the user's decision when the modal closes.
 type ModalResult struct {
-	Outcome       ModalOutcome
-	TargetSection string
-	ChangeSet     *session.ChangeSet
-	ForwardBytes  []byte
-	BeforeRestart func(ctx context.Context) (rollback func(), err error)
-	AfterRestart  func(ctx context.Context) error
+	Outcome        ModalOutcome
+	TargetSection  string
+	ChangeSet      *session.ChangeSet
+	RelaunchTarget *RelaunchTarget
+	ForwardBytes   []byte
+	BeforeRestart  func(ctx context.Context) (rollback func(), err error)
+	AfterRestart   func(ctx context.Context) error
 }
 
 // ModalRunner runs the interactive mid-session modal inside the host-managed

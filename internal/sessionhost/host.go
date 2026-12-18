@@ -196,6 +196,8 @@ type Host struct {
 	preLaunchIDs     []string
 	hostExiting      bool
 	restartPreparing bool
+	runCancel        context.CancelFunc
+	relaunchErr      *RelaunchTargetError
 	generations      []diag.GenerationReport
 	metaSeq          uint64
 
@@ -374,6 +376,9 @@ func Run(cfg Config) error {
 func (h *Host) Run(ctx context.Context) error {
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
+	h.stateMu.Lock()
+	h.runCancel = runCancel
+	h.stateMu.Unlock()
 	hostLifeCtx, hostLifeCancel := context.WithCancel(runCtx)
 	defer hostLifeCancel()
 
@@ -472,7 +477,13 @@ func (h *Host) Run(ctx context.Context) error {
 		defer loopWG.Done()
 		h.signalLoop(runCtx, sigCh, rawSigCh)
 	}()
-	go h.stdinLoop(runCtx)
+	if h.stdin != nil {
+		loopWG.Add(1)
+		go func() {
+			defer loopWG.Done()
+			h.stdinLoop(runCtx)
+		}()
+	}
 
 	finalGen, err := h.waitLoop(runCtx, gen)
 	if err == nil && runCtx.Err() == nil && !h.outerDisconnected.Load() && h.isRawTTY() {
@@ -490,6 +501,14 @@ func (h *Host) Run(ctx context.Context) error {
 	h.closeActiveModal()
 	h.restoreTerm()
 	bgWG.Wait()
+
+	h.stateMu.Lock()
+	relErr := h.relaunchErr
+	h.stateMu.Unlock()
+	if relErr != nil {
+		h.closeControlServer()
+		return relErr
+	}
 
 	if err != nil {
 		h.closeControlServer()
@@ -717,7 +736,8 @@ func (h *Host) requestRestart(
 		}
 	}()
 
-	switchingHarness := cs != nil && cs.Harness != "" && cs.Harness != prevState.Harness
+	resumeTarget := cs != nil && cs.ResumeTarget != nil
+	switchingHarness := !resumeTarget && cs != nil && cs.Harness != "" && cs.Harness != prevState.Harness
 	csForPrep := cs
 	if !switchingHarness && cs != nil && cs.Harness != "" {
 		copyCS := *cs
@@ -725,12 +745,14 @@ func (h *Host) requestRestart(
 		copyCS.TransferMode = ""
 		csForPrep = &copyCS
 	}
-	if trackedID := h.latestTrackedSessionID(ctx, prevSpec, prevGen); trackedID != "" {
-		prevState.HarnessSessionID = trackedID
-	}
-	if prevState.HarnessSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc {
-		if discovered, derr := h.discoverSessionIDForGen(ctx, prevSpec, prevGen.started); derr == nil && discovered != "" {
-			prevState.HarnessSessionID = discovered
+	if !resumeTarget {
+		if trackedID := h.latestTrackedSessionID(ctx, prevSpec, prevGen); trackedID != "" {
+			prevState.HarnessSessionID = trackedID
+		}
+		if prevState.HarnessSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc {
+			if discovered, derr := h.discoverSessionIDForGen(ctx, prevSpec, prevGen.started); derr == nil && discovered != "" {
+				prevState.HarnessSessionID = discovered
+			}
 		}
 	}
 
@@ -755,7 +777,7 @@ func (h *Host) requestRestart(
 	if err != nil {
 		return false, err
 	}
-	if !switchingHarness && nextSpec != nil && prevState.Harness != "" && nextSpec.State.Harness != "" && nextSpec.State.Harness != prevState.Harness {
+	if !resumeTarget && !switchingHarness && nextSpec != nil && prevState.Harness != "" && nextSpec.State.Harness != "" && nextSpec.State.Harness != prevState.Harness {
 		switchingHarness = true
 		if h.vt != nil {
 			preKillVT, _ = h.vt.SnapshotPlain()
@@ -847,7 +869,8 @@ func (h *Host) requestRestart(
 	// Re-check $AIDE_RUNTIME_DIR/session_id in case a hook updated it while prevGen was shutting down.
 	// On a harness switch, capture the final source session ID first, clear the stale file, and
 	// delegate post-exit handoff/rebuild via PrepareSwitch (non-fatal fallback to nextSpec).
-	if switchingHarness {
+	switch {
+	case switchingHarness:
 		transferCtx, transferCancel := context.WithTimeout(h.lifeContext(), 8*time.Second)
 		defer transferCancel()
 
@@ -900,7 +923,15 @@ func (h *Host) requestRestart(
 				}
 			}
 		}
-	} else {
+	case resumeTarget:
+		cleanStaleHandoffFiles(h.cfg.RuntimeDir, nextSpec.HandoffFile)
+		// Unlink stale runtime session_id file AFTER prevGen has exited so stop
+		// hooks cannot rewrite it and post-restart tracking does not overwrite
+		// cs.ResumeTarget.HarnessSessionID.
+		if h.cfg.RuntimeDir != "" {
+			_ = os.Remove(filepath.Join(h.cfg.RuntimeDir, "session_id"))
+		}
+	default:
 		cleanStaleHandoffFiles(h.cfg.RuntimeDir, nextSpec.HandoffFile)
 		if trackedID := h.latestTrackedSessionID(ctx, prevSpec, prevGen); trackedID != "" && trackedID != nextSpec.State.HarnessSessionID {
 			candidate = nextSpec.State.Clone()
@@ -919,7 +950,7 @@ func (h *Host) requestRestart(
 	}
 
 	// If no harness session ID was captured while running, attempt post-exit discovery.
-	if !switchingHarness && nextSpec.State.HarnessSessionID == "" && nextSpec.HasHarnessDesc {
+	if !resumeTarget && !switchingHarness && nextSpec.State.HarnessSessionID == "" && nextSpec.HasHarnessDesc {
 		if discovered, derr := h.discoverSessionIDForGen(ctx, nextSpec, prevGen.started); derr == nil && discovered != "" {
 			candidate = nextSpec.State.Clone()
 			candidate.HarnessSessionID = discovered
@@ -1474,6 +1505,10 @@ func isValidTrackedSessionID(id string) bool {
 }
 
 func (h *Host) stdinLoop(ctx context.Context) {
+	h.stdinLoopWithReader(ctx, h.stdin)
+}
+
+func (h *Host) stdinLoopWithReader(ctx context.Context, r io.Reader) {
 	h.stateMu.Lock()
 	filter := h.filter
 	if filter == nil {
@@ -1483,11 +1518,15 @@ func (h *Host) stdinLoop(ctx context.Context) {
 	h.stateMu.Unlock()
 	buf := make([]byte, 4096)
 
+	stdinFile, _ := r.(*os.File)
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		n, err := h.stdin.Read(buf)
+		if stdinFile != nil && !pollStdinReady(ctx, stdinFile) {
+			return
+		}
+		n, err := r.Read(buf)
 		if ctx.Err() != nil {
 			return
 		}
@@ -2079,6 +2118,28 @@ func (h *Host) openModalWithTarget(ctx context.Context, action HotkeyAction, ini
 			}
 			fmt.Fprintf(h.stderr, "aide: restart failed: %v\n", rerr)
 			_ = h.restoreVTFromModalStates(ms, true)
+			return
+		}
+		if err == nil && res.Outcome == ModalOutcomeRelaunchTarget && res.RelaunchTarget != nil {
+			if verr := res.RelaunchTarget.Validate(); verr != nil {
+				h.modalMu.Unlock()
+				fmt.Fprintf(h.stderr, "aide: invalid relaunch target: %v\n", verr)
+				_ = h.restoreVTFromModal(ms)
+				return
+			}
+			h.activeModal = nil
+			h.stdoutMu.Lock()
+			h.exitModalAltScreenLocked()
+			h.stdoutMu.Unlock()
+			h.modalMu.Unlock()
+
+			h.stateMu.Lock()
+			h.relaunchErr = &RelaunchTargetError{Target: *res.RelaunchTarget}
+			cancel := h.runCancel
+			h.stateMu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
 			return
 		}
 		h.modalMu.Unlock()

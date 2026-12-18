@@ -77,6 +77,40 @@ func ResolveResume(store *Store, idOrLatest, cwd string) (ResumeResolution, erro
 	}, nil
 }
 
+// ResolveResumeForHarness resolves value for cwd, calling ResolveResume first
+// and—only when value != "" and ResolveResume returned ResumeModeHarnessID—
+// scanning store.List() for the newest persisted State matching cwd,
+// HarnessSessionID == value, and (harnessName == "" || Harness == harnessName).
+// Plain CLI `aide --resume` (value == "") is unaffected.
+func ResolveResumeForHarness(store *Store, value, cwd, harnessName string) (ResumeResolution, error) {
+	res, err := ResolveResume(store, value, cwd)
+	if err != nil || value == "" || res.Mode != ResumeModeHarnessID || store == nil {
+		return res, err
+	}
+	states, lerr := store.List()
+	if lerr != nil {
+		return res, nil
+	}
+	for i := range states {
+		st := &states[i]
+		if !samePath(st.CWD, cwd) {
+			continue
+		}
+		if st.HarnessSessionID != value {
+			continue
+		}
+		if harnessName != "" && st.Harness != harnessName {
+			continue
+		}
+		cp := st.Clone()
+		return ResumeResolution{
+			Mode:  ResumeModeSession,
+			State: &cp,
+		}, nil
+	}
+	return res, nil
+}
+
 func samePath(a, b string) bool {
 	if a == "" || b == "" {
 		return false

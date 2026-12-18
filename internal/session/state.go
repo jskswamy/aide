@@ -81,6 +81,7 @@ type State struct {
 	ExtraReadable       []string             `json:"extra_readable,omitempty"`
 	ExtraWritable       []string             `json:"extra_writable,omitempty"`
 	ExtraDenied         []string             `json:"extra_denied,omitempty"`
+	ExtraEnvAllow       []string             `json:"extra_env_allow,omitempty"`
 	UnrestrictedNetwork bool                 `json:"unrestricted_network,omitempty"`
 	NetworkMode         string               `json:"network_mode,omitempty"`
 	AllowPorts          []int                `json:"allow_ports,omitempty"`
@@ -115,6 +116,7 @@ func (s State) Clone() State {
 	out.ExtraReadable = slices.Clone(s.ExtraReadable)
 	out.ExtraWritable = slices.Clone(s.ExtraWritable)
 	out.ExtraDenied = slices.Clone(s.ExtraDenied)
+	out.ExtraEnvAllow = slices.Clone(s.ExtraEnvAllow)
 	out.AllowPorts = slices.Clone(s.AllowPorts)
 	out.Unguard = slices.Clone(s.Unguard)
 	out.UserArgs = slices.Clone(s.UserArgs)
@@ -211,6 +213,11 @@ func (s State) Validate() error {
 	for _, p := range s.ExtraDenied {
 		if p == "" || hasControlOrNUL(p) {
 			return fmt.Errorf("session: invalid extra_denied path %q", p)
+		}
+	}
+	for _, pat := range s.ExtraEnvAllow {
+		if err := envscrub.ValidateEnvAllowPattern(pat, false); err != nil {
+			return fmt.Errorf("session: invalid extra_env_allow pattern %q: %w", pat, err)
 		}
 	}
 	if err := validateUnguardNames(s.Unguard); err != nil {

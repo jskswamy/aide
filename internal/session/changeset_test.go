@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jskswamy/aide/internal/config"
 )
@@ -678,6 +679,79 @@ func TestChangeSetValidateAndApply_RejectsControlChars(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestChangeSet_LocalRunAideControlPlaneAndEnvAllowAndResumeTarget(t *testing.T) {
+	home := t.TempDir()
+	checker := NewControlPlaneChecker(PathVars{Home: home})
+	runPath := filepath.Join(home, ".local", "run", "aide", "hq-1", "s")
+	if err := checker.Check(runPath, false); err == nil {
+		t.Errorf("expected ~/.local/run/aide read blocked by NewControlPlaneChecker")
+	}
+	if err := checker.Check(runPath, true); err == nil {
+		t.Errorf("expected ~/.local/run/aide write blocked by NewControlPlaneChecker")
+	}
+
+	// EnvAllow + UnsetEnvAllow hashing and DD-43 validation.
+	cs1 := ChangeSet{EnvAllow: []string{"RUST_LOG", "MY_APP_*"}, Scope: ScopeSession}
+	cs2 := ChangeSet{EnvAllow: []string{"MY_APP_*", "RUST_LOG"}, Scope: ScopeSession}
+	if cs1.Hash() != cs2.Hash() {
+		t.Error("ChangeSet.Hash must be order-independent for EnvAllow")
+	}
+	cfg := &config.Config{NeverAllowEnv: []string{"CORP_*"}}
+	if err := (ChangeSet{EnvAllow: []string{"CORP_TOKEN"}}).ValidateWithConfig(cfg, "work"); err == nil {
+		t.Error("expected never_allow_env to block CORP_TOKEN")
+	}
+	if err := (ChangeSet{EnvAllow: []string{"AWS_PROFILE"}, Scope: ScopeProject}).Validate(); err == nil {
+		t.Error("expected ScopeProject to reject cloud credential AWS_PROFILE")
+	}
+
+	// ResumeTarget exclusivity, token validation, EligibleForProfile, and Apply.
+	rtCS := ChangeSet{
+		ResumeTarget: &ResumeTarget{Harness: "opencode", HarnessSessionID: "ses_01JXYZ"},
+	}
+	if err := rtCS.ValidateWithConfig(cfg, "work"); err != nil {
+		t.Fatalf("valid ResumeTarget failed ValidateWithConfig: %v", err)
+	}
+	if err := (ChangeSet{
+		ResumeTarget: &ResumeTarget{Harness: "agy", HarnessSessionID: "550e8400-e29b-41d4-a716-446655440000"},
+	}).ValidateWithConfig(cfg, "work"); err == nil {
+		t.Error("expected agy ResumeTarget rejected on named profile work")
+	}
+	if err := (ChangeSet{
+		ResumeTarget: &ResumeTarget{Harness: "claude", HarnessSessionID: "../escape"},
+	}).Validate(); err == nil {
+		t.Error("expected invalid session token rejected")
+	}
+	if err := (ChangeSet{
+		WithCaps:     []string{"docker"},
+		ResumeTarget: &ResumeTarget{Harness: "claude", HarnessSessionID: "550e8400-e29b-41d4-a716-446655440000"},
+	}).Validate(); err == nil {
+		t.Error("expected ResumeTarget + WithCaps rejected as mutually exclusive")
+	}
+	if err := (ChangeSet{
+		Scope:        ScopeProject,
+		ResumeTarget: &ResumeTarget{Harness: "claude", HarnessSessionID: "550e8400-e29b-41d4-a716-446655440000"},
+	}).Validate(); err == nil {
+		t.Error("expected ResumeTarget with ScopeProject rejected")
+	}
+
+	base, err := NewState(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.CWD = "/tmp/repo"
+	base.ProjectRoot = "/tmp/repo"
+	base.Harness = "claude"
+	base.Gateway = "anthropic"
+	base.UserArgs = []string{"--model", "opus"}
+	next, err := rtCS.Apply(base)
+	if err != nil {
+		t.Fatalf("Apply(ResumeTarget) error: %v", err)
+	}
+	if next.Agent != "opencode" || next.Harness != "opencode" || next.HarnessSessionID != "ses_01JXYZ" || next.Gateway != "" || len(next.UserArgs) != 0 {
+		t.Errorf("unexpected Apply(ResumeTarget) state: %+v", next)
 	}
 }
 

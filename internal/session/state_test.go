@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -211,5 +212,56 @@ func TestStateValidate_RejectsSecretUserArgsAndPreservesAgent(t *testing.T) {
 	}
 	if got.Agent != "my-claude" {
 		t.Errorf("roundtrip Agent = %q, want my-claude", got.Agent)
+	}
+}
+
+func TestState_ExtraEnvAllow_RoundTripAndValidate(t *testing.T) {
+	st, err := NewState(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.CWD = "/tmp/repo"
+	st.ProjectRoot = "/tmp/repo"
+	st.Harness = "claude"
+
+	// Empty ExtraEnvAllow must omit the JSON key for backwards compatibility.
+	emptyRaw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(emptyRaw), "extra_env_allow") {
+		t.Errorf("empty ExtraEnvAllow must be omitted from JSON: %s", emptyRaw)
+	}
+
+	// Non-empty ExtraEnvAllow round-trips and clones cleanly.
+	st.ExtraEnvAllow = []string{"MY_APP_*", "RUST_LOG"}
+	if err := st.Validate(); err != nil {
+		t.Fatalf("Validate() unexpected error: %v", err)
+	}
+	cloned := st.Clone()
+	cloned.ExtraEnvAllow[0] = "MUTATED"
+	if st.ExtraEnvAllow[0] != "MY_APP_*" {
+		t.Error("Clone aliased ExtraEnvAllow slice")
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got State
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ExtraEnvAllow) != 2 || got.ExtraEnvAllow[0] != "MY_APP_*" {
+		t.Errorf("roundtrip ExtraEnvAllow = %v", got.ExtraEnvAllow)
+	}
+
+	// Pinned/invalid pattern rejected by Validate().
+	st.ExtraEnvAllow = []string{"OSC7577_TOKEN"}
+	if err := st.Validate(); err == nil {
+		t.Error("expected Validate() error for pinned key in ExtraEnvAllow")
+	}
+	st.ExtraEnvAllow = []string{"bad-pattern!"}
+	if err := st.Validate(); err == nil {
+		t.Error("expected Validate() error for invalid syntax in ExtraEnvAllow")
 	}
 }

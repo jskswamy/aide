@@ -1744,7 +1744,7 @@ block agent startup.
 ## aide config
 
 ```
-aide config [section] [--section <name>] [--tab <name>] [--area <name>] [--profile <name>]
+aide config [section] [--section <name>] [--tab <name>] [--area <name>] [--profile <name>] [--agent <name>]
 ```
 
 With no subcommand, opens the full-screen interactive settings UI and
@@ -1754,14 +1754,16 @@ both stdin and stdout; exits `1` in non-TTY runs.
 
 | Section / Flag | Description |
 |----------------|-------------|
-| `[section]` | Optional positional section: `overview` (`home`/`auto`, default), `setup` (`onboarding`/`onboard`/`init`/`1`), `general` (`profiles`/`profile`/`agents`/`2`), `tools` (`capabilities`/`cap`/`caps`/`3`), `providers` (`gateways`/`gateway`/`secrets`/`vault`), `access` (`sandbox`/`isolation`), `blocked` (`never-allow`), `presets` (`sandboxes`), `health` (`provision`/`provisioning`/`sync`/`doctor`/`keys`/`mux`/`preferences`/`4`), `usage` (`5`/`spend`/`cost`) |
+| `[section]` | Optional positional section: `overview` (`home`/`auto`, default), `chat` (`ask`/`assistant`), `setup` (`onboarding`/`onboard`/`init`/`1`), `general` (`profiles`/`profile`/`agents`/`2`), `tools` (`capabilities`/`cap`/`caps`/`3`), `providers` (`gateways`/`gateway`/`secrets`/`vault`), `access` (`sandbox`/`isolation`), `blocked` (`never-allow`), `presets` (`sandboxes`), `health` (`provision`/`provisioning`/`sync`/`doctor`/`keys`/`mux`/`preferences`/`4`), `usage` (`5`/`spend`/`cost`) |
 | `--section <name>` | Initial section (equivalent to positional `[section]`) |
 | `--tab <name>` | Alias for `--section` |
 | `--area <name>` | Alias for `--section` |
 | `--profile <name>` | Initial profile to focus |
+| `--agent <name>` | Override agent/harness used by **Ask Agent** chat |
 
 ```
 aide config
+aide config chat
 aide config general --profile work
 aide config --tab usage
 aide config tools
@@ -1772,6 +1774,8 @@ aide config providers
 aide config health
 aide config setup
 ```
+
+Open the profile-bound configuration chat from `aide config chat` (or click **[? Ask Agent]** in the top bar / **Ask Agent** in the sidebar, or press `?` anywhere) and from the in-session `Ctrl+]` modal via Tab `6` (**6 Ask Agent**) or global `?`. Inside chat, press `Ctrl+S` to cycle apply scope (`session`/`project`/`profile` when unlocked) and `Ctrl+D` to toggle redacted query details even while typing. Chat binds to the active profile's effective harness (or `--agent` / active session harness), pre-warms persistent ACP sessions (`agy acp`) while you type (reused across turns, tab switches, and `Esc`/reopen cycles up to a 5-minute idle TTL, torn down on profile switch, config edit/reload, or exit), and stages granular sandbox permissions (`readable`, `writable`, `deny`, `network_mode`, `allow_ports`, `env_allow`, `unguard`), additive new custom capabilities (staged until confirm/save in both `aide config` and `Ctrl+]`), and active-profile `match` rules / default `agent` (`aide config` only) through Go-side hard ceilings (`never_allow`, control-plane, `$HOME` root write).
 
 ### aide config show
 
@@ -2019,6 +2023,8 @@ open the mid-session Quick Menu to review and confirm staged changes.
 | `--allow-read <paths>` | Extra readable paths to allow |
 | `--allow-write <paths>` | Extra writable paths to allow |
 | `--allow-deny <paths>` | Extra paths to deny |
+| `--env-allow <patterns>` | Environment variable names or patterns (`NAME`, `PREFIX_*`) to allow |
+| `--unset-env-allow <patterns>` | Environment variable allow entries to remove |
 | `--network <mode>` | Network mode (`outbound`, `none`, or `unrestricted`) |
 | `--allow-port <ports>` | Allowed outbound TCP ports (alias `--port`) |
 | `--unguard <guards>` | Default guards to disable |
@@ -2060,19 +2066,38 @@ Clears any staged changes on the target session and emits `OSC 7501`
 aide session open [target-flags] [--tab <tab>] [--section <section>] [--format human|json]
 ```
 
-Opens the target session's in-pane 5-tab modal directly on a specific tab and
+Opens the target session's in-pane 6-tab modal directly on a specific tab and
 optional sub-section via `POST /v1/open-modal` on the host-only `sessionctl`
 Unix socket (returns `opened: false` cleanly if the modal is already open or
 restarting).
 
 | Flag | Description |
 |------|-------------|
-| `--tab <tab>` | Modal tab to open: `permissions` (`tools`, `caps`, `sandbox`), `runtime` (`agent`, `provider`, `gateway`), `usage`, `sessions`, `status` (`posture`), or `doctor` (`health`, which opens `status` on `health`) |
-| `--section <section>` | Sub-section within the target tab (e.g. `capabilities`, `paths`, `guards`, `network`, `harness`, `posture`, `health`, `diagnostics`) |
+| `--tab <tab>` | Modal tab to open: `permissions` (`tools`, `caps`, `sandbox`), `runtime` (`agent`, `provider`, `gateway`), `usage`, `sessions`, `status` (`posture`), `doctor` (`health`, which opens `status` on `health`), or `ask` (`chat`, `assistant`) |
+| `--section <section>` | Sub-section within the target tab (e.g. `capabilities`, `paths`, `guards`, `network`, `harness`, `active`, `history`, `posture`, `health`, `diagnostics`) |
 
 Used by multiplexer integrations (`aide mux <name>`) and external scripts to
-jump directly to `5:Status › Posture & Live` or `5:Status › Health & Doctor`
-inside an active `aide` pane.
+jump directly to `5:Status › Posture & Live`, `5:Status › Health & Doctor`, or
+`4:Sessions › History` inside an active `aide` pane.
+
+### aide session history
+
+```
+aide session history [--profile <name>] [--agent <name>]
+```
+
+Opens the interactive profile-scoped cross-harness conversation search TUI
+(`convsearch`) across eligible harnesses (`claude`, `codex`, `pi`, `omp`,
+`opencode`, and `agy` on the built-in `default` profile). Press `/` for instant
+local multi-token filtering or `?` for agent-assisted natural-language search.
+Selecting a conversation re-anchors to its workspace directory (if different
+from the current working directory) and launches the conversation's harness
+resuming that session ID.
+
+| Flag | Description |
+|------|-------------|
+| `--profile <name>` | Profile to search (defaults to the resolved profile for the current directory) |
+| `--agent <name>` | Override agent/harness used for agent-assisted conversation search |
 
 ---
 

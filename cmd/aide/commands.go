@@ -41,6 +41,7 @@ func registerCommands(rootCmd *cobra.Command) {
 	rootCmd.AddCommand(explainCmd())
 	rootCmd.AddCommand(statuslineCmd())
 	rootCmd.AddCommand(sandboxApplyCmd())
+	rootCmd.AddCommand(mcpBridgeCmd())
 	rootCmd.AddCommand(usageCmd())
 	rootCmd.AddCommand(rtkCmd())
 	rootCmd.AddCommand(sessionCmd())

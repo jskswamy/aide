@@ -442,7 +442,116 @@ func (l *Launcher) configDir() string {
 
 // Launch resolves context, decrypts secrets, resolves templates, creates
 // a runtime directory, applies sandbox policy, and execs the agent binary.
+type launchLoopState struct {
+	secretCache   *sessionSecretCache
+	secretProfile string
+}
+
+// Launch resolves configuration, sandbox policy, and credentials for cwd,
+// launches the selected agent (or sessionhost), and iteratively re-anchors
+// when sessionhost returns a cross-directory *RelaunchTargetError.
 func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, cleanEnv bool, resolve bool, withCaps []string, withoutCaps []string) error {
+	origProfile := l.Profile
+	origVariants := l.VariantOverrides
+	origResume := l.Resume
+	origResumeSet := l.ResumeSet
+	origCreds := l.Credentials
+	origCredsSet := l.CredentialsSet
+	origYolo := l.Yolo
+	origNoYolo := l.NoYolo
+	origUnrestricted := l.UnrestrictedNetwork
+	origAutoYes := l.AutoYes
+	origSkipHUD := l.skipLaunchHUD
+	origConfigDir := l.ConfigDir
+	origPrefsPath := l.PrefsPath
+	defer func() {
+		l.Profile = origProfile
+		l.VariantOverrides = origVariants
+		l.Resume = origResume
+		l.ResumeSet = origResumeSet
+		l.Credentials = origCreds
+		l.CredentialsSet = origCredsSet
+		l.Yolo = origYolo
+		l.NoYolo = origNoYolo
+		l.UnrestrictedNetwork = origUnrestricted
+		l.AutoYes = origAutoYes
+		l.skipLaunchHUD = origSkipHUD
+		l.ConfigDir = origConfigDir
+		l.PrefsPath = origPrefsPath
+	}()
+
+	var ls launchLoopState
+	defer func() {
+		if ls.secretCache != nil {
+			ls.secretCache.Close()
+		}
+	}()
+
+	curCWD := cwd
+	curAgent := agentOverride
+	curExtraArgs := extraArgs
+	curWithCaps := withCaps
+	curWithoutCaps := withoutCaps
+
+	for {
+		err := l.launchOnce(curCWD, curAgent, curExtraArgs, cleanEnv, resolve, curWithCaps, curWithoutCaps, &ls)
+		var relErr *sessionhost.RelaunchTargetError
+		if !errors.As(err, &relErr) {
+			return err
+		}
+		rel := relErr.Target
+		if verr := rel.Validate(); verr != nil {
+			return fmt.Errorf("relaunch target validation: %w", verr)
+		}
+		if l.ConfigDir != "" {
+			if abs, aerr := filepath.Abs(l.ConfigDir); aerr == nil {
+				l.ConfigDir = abs
+			}
+		}
+		if l.PrefsPath != "" {
+			if abs, aerr := filepath.Abs(l.PrefsPath); aerr == nil {
+				l.PrefsPath = abs
+			}
+		}
+		relHome, _ := os.UserHomeDir()
+		relCfg, cerr := config.LoadQuiet(l.configDir(), "")
+		if cerr != nil {
+			return fmt.Errorf("relaunch config load: %w", cerr)
+		}
+		resolvedTargetCWD, verr := ValidateContinuationWorkspace(relCfg, l.configDir(), rel.Profile, rel.TargetCWD, relHome)
+		if verr != nil {
+			return fmt.Errorf("relaunch target workspace: %w", verr)
+		}
+		rel.TargetCWD = resolvedTargetCWD
+		if rel.Profile != ls.secretProfile && ls.secretCache != nil {
+			ls.secretCache.Close()
+			ls.secretCache = nil
+			ls.secretProfile = ""
+		}
+		if cherr := os.Chdir(rel.TargetCWD); cherr != nil {
+			return fmt.Errorf("relaunch target directory %q: %w", rel.TargetCWD, cherr)
+		}
+		fmt.Fprintf(l.stderr(), "aide: switching to %s (%s); your shell will return to %s when this session exits\n", rel.TargetCWD, rel.Harness, cwd)
+		curCWD = rel.TargetCWD
+		curAgent = rel.Harness
+		curExtraArgs = nil
+		curWithCaps = nil
+		curWithoutCaps = nil
+		l.VariantOverrides = nil
+		l.Credentials = nil
+		l.CredentialsSet = false
+		l.Yolo = false
+		l.NoYolo = false
+		l.UnrestrictedNetwork = false
+		l.AutoYes = false
+		l.Profile = rel.Profile
+		l.Resume = rel.HarnessSessionID
+		l.ResumeSet = true
+		l.skipLaunchHUD = true
+	}
+}
+
+func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []string, cleanEnv bool, resolve bool, withCaps []string, withoutCaps []string, ls *launchLoopState) error {
 	// Capture outer OSC7577_TOKEN and multiplexer pane identifiers into host memory
 	// before env scrubbing strips them.
 	outerToken := os.Getenv("OSC7577_TOKEN")
@@ -487,7 +596,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 			return errors.New("cannot resume session: state directory is unset or relative (set HOME or XDG_STATE_HOME)")
 		}
 		var rerr error
-		rr, rerr = session.ResolveResume(store, l.Resume, cwd)
+		rr, rerr = session.ResolveResumeForHarness(store, l.Resume, cwd, cfg.HarnessOf(agentOverride))
 		if rerr != nil {
 			return rerr
 		}
@@ -603,8 +712,21 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		fmt.Fprintf(l.stderr(), "aide: note: %s has no credential for %s (%s: other harnesses only); %s uses its own login\n",
 			profileLabel(rc.Name), cfg.HarnessOf(agentName), strings.Join(credPlan.Skipped, ", "), cfg.HarnessOf(agentName))
 	}
-	secretCache := newSessionSecretCache()
-	defer secretCache.Close()
+	var secretCache *sessionSecretCache
+	if ls != nil && ls.secretCache != nil && ls.secretProfile == rc.Name {
+		secretCache = ls.secretCache
+	} else {
+		if ls != nil && ls.secretCache != nil {
+			ls.secretCache.Close()
+		}
+		secretCache = newSessionSecretCache()
+		if ls != nil {
+			ls.secretCache = secretCache
+			ls.secretProfile = rc.Name
+		} else {
+			defer secretCache.Close()
+		}
+	}
 	interactiveSecrets := l.Interactive && !l.ForceNonTTYSecrets &&
 		(l.StdinIsTTY == nil || l.StdinIsTTY()) &&
 		yubikey.IsInteractiveTerminal(l.stdinReaderOrFile(), l.stdoutWriterOrFile())
@@ -787,7 +909,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	}
 	sandboxCfg, sbDisabled := sbRes.Config, sbRes.Disabled
 	if sessionActive && activeState != nil && !sbDisabled {
-		sandboxCfg = applySessionSandboxOverrides(sandboxCfg, activeState, l.UnrestrictedNetwork, cfg.NeverAllow, session.PathVars{
+		sandboxCfg = applySessionSandboxOverridesWithEnv(sandboxCfg, activeState, l.UnrestrictedNetwork, cfg.NeverAllow, cfg.NeverAllowEnv, session.PathVars{
 			Home:        homeDir,
 			ConfigDir:   xdgConfigDir(homeDir),
 			ProjectRoot: projectRoot,
@@ -1046,7 +1168,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 			}
 			if hudRes.Outcome == launchhud.OutcomeOpenConfig {
 				cols, rows = terminalDimensions(outW)
-				dashCfg := l.buildPreLaunchDashboardConfig(cwd, projectRoot, homeDir, rc.Name, cols, rows)
+				dashCfg := l.buildPreLaunchDashboardConfig(cwd, projectRoot, homeDir, rc.Name, snap.Harness, cols, rows)
 				if derr := l.runPreLaunchDashboard(context.Background(), dashCfg); derr != nil {
 					cleanup()
 					return derr
@@ -1150,7 +1272,8 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 
 		modalRunner := l.ModalRunner
 		if modalRunner == nil {
-			modalRunner = l.newModalRunner(cwd, homeDir, projectRoot)
+			boundCtx := overlayContextGateway(rc.Context, harnessName, initialState.Gateway)
+			modalRunner = l.newModalRunnerWithBoundCache(cwd, homeDir, projectRoot, rc.Name, boundCtx, harnessName, initialSpec.SecretValues, initialSpec.Env, true)
 		}
 
 		handoffMem := &handoffMemory{}
@@ -1197,6 +1320,22 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		}
 		if mr, ok := modalRunner.(*launcherModalRunner); ok {
 			shCfg.ModalRunnerWithAction = mr.RunWithAction
+			basePrepGen := shCfg.PrepareGeneration
+			shCfg.PrepareGeneration = func(pctx context.Context, candidate session.State, cs *session.ChangeSet, gen int) (*sessionhost.GenerationSpec, error) {
+				spec, perr := basePrepGen(pctx, candidate, cs, gen)
+				if perr == nil && spec != nil {
+					mr.refreshFromGenerationSpec(spec)
+				}
+				return spec, perr
+			}
+			basePrepSwitch := shCfg.PrepareSwitch
+			shCfg.PrepareSwitch = func(pctx context.Context, req sessionhost.SwitchRequest) (*sessionhost.GenerationSpec, string, error) {
+				spec, notice, serr := basePrepSwitch(pctx, req)
+				if serr == nil && spec != nil {
+					mr.refreshFromGenerationSpec(spec)
+				}
+				return spec, notice, serr
+			}
 		}
 		runner := l.SessionHostRunner
 		if runner == nil {
@@ -1858,10 +1997,27 @@ func applySessionResumeArgs(desc harness.Descriptor, hasDesc bool, rr session.Re
 }
 
 func applySessionSandboxOverrides(cfg *config.SandboxPolicy, st *session.State, unrestrictedFlag bool, neverAllow []string, vars session.PathVars) *config.SandboxPolicy {
+	return applySessionSandboxOverridesWithEnv(cfg, st, unrestrictedFlag, neverAllow, nil, vars)
+}
+
+func applySessionSandboxOverridesWithEnv(cfg *config.SandboxPolicy, st *session.State, unrestrictedFlag bool, neverAllow, neverAllowEnv []string, vars session.PathVars) *config.SandboxPolicy {
 	extraReadable := session.FilterNeverAllowPathsWithVars(st.ExtraReadable, neverAllow, vars)
 	extraWritable := session.FilterNeverAllowPathsWithVars(st.ExtraWritable, neverAllow, vars)
+	var extraEnvAllow []string
+	for _, pat := range st.ExtraEnvAllow {
+		blocked := false
+		for _, deny := range neverAllowEnv {
+			if envscrub.PatternsOverlap(pat, deny) {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			extraEnvAllow = append(extraEnvAllow, pat)
+		}
+	}
 	hasOverrides := len(extraReadable) > 0 || len(extraWritable) > 0 ||
-		len(st.ExtraDenied) > 0 || len(st.Unguard) > 0 ||
+		len(st.ExtraDenied) > 0 || len(st.Unguard) > 0 || len(extraEnvAllow) > 0 ||
 		st.NetworkMode != "" || st.UnrestrictedNetwork || len(st.AllowPorts) > 0
 	if !hasOverrides {
 		return cfg
@@ -1873,6 +2029,7 @@ func applySessionSandboxOverrides(cfg *config.SandboxPolicy, st *session.State, 
 	cfg.WritableExtra = fsutil.Dedup(append(cfg.WritableExtra, extraWritable...))
 	cfg.DeniedExtra = fsutil.Dedup(append(cfg.DeniedExtra, st.ExtraDenied...))
 	cfg.Unguard = fsutil.Dedup(append(cfg.Unguard, st.Unguard...))
+	cfg.EnvAllow = fsutil.Dedup(append(cfg.EnvAllow, extraEnvAllow...))
 
 	if st.NetworkMode != "" || st.UnrestrictedNetwork || len(st.AllowPorts) > 0 {
 		if cfg.Network == nil {

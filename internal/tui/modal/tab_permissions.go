@@ -93,6 +93,8 @@ type PermissionsModel struct {
 	zonePrefix     string
 }
 
+type permChatConfirmedMsg struct{}
+
 // NewPermissionsModel creates Tab 1's sub-model backed by draft and registry.
 func NewPermissionsModel(draft *DraftState, registry map[string]capability.Capability, theme tui.Theme) PermissionsModel {
 	tui.EnsureZoneManager()
@@ -419,6 +421,8 @@ func (m PermissionsModel) Update(msg tea.Msg) (PermissionsModel, tea.Cmd) {
 		case "s":
 			m.cycleScope()
 			return m, nil
+		case "?":
+			return m, func() tea.Msg { return openAskTabMsg{} }
 		}
 	}
 
@@ -471,6 +475,9 @@ func (m PermissionsModel) updateMouse(mm tea.MouseMsg) (PermissionsModel, tea.Cm
 		if zone.Get(m.zonePrefix + "scope-sel").InBounds(mc) {
 			m.cycleScope()
 			return m, nil
+		}
+		if zone.Get(m.zonePrefix + "ask-agent").InBounds(mc) {
+			return m, func() tea.Msg { return openAskTabMsg{} }
 		}
 		for i := range int(permSecCount) {
 			if zone.Get(m.zonePrefix + "sec-" + strconv.Itoa(i)).InBounds(mc) {
@@ -1106,7 +1113,11 @@ func (m PermissionsModel) View(width, height int) string {
 	if inputView == "" || maxH >= 10 {
 		headerLines = append(headerLines, m.renderSectionTabs(maxW))
 	}
-	subHead := renderSubheadingBar(m.theme, m.sectionHeadingTitle(maxW, false), "", maxW)
+	askBadge := "[?: Ask Agent]"
+	if zone.DefaultManager != nil && m.zonePrefix != "" {
+		askBadge = zone.Mark(m.zonePrefix+"ask-agent", askBadge)
+	}
+	subHead := renderSubheadingBar(m.theme, m.sectionHeadingTitle(maxW, false), askBadge, maxW)
 	headerLines = append(headerLines, splitAllLines([]string{subHead})...)
 	if inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH {
 		headerLines = append(headerLines, splitAllLines([]string{scopeBar})...)
@@ -1304,11 +1315,11 @@ func (m PermissionsModel) sectionHeadingTitle(maxW int, compact bool) string {
 func (m PermissionsModel) sectionFooterLines(maxW int) []string {
 	switch m.section {
 	case permSecCaps:
-		return renderWrappedKeyHints(m.theme, "space:toggle  v:variants  /:filter  s:scope  ←/→:sec", maxW)
+		return renderWrappedKeyHints(m.theme, "space:toggle  ?:ask agent  v:variants  /:filter  s:scope  ←/→:sec", maxW)
 	case permSecPaths:
-		return renderWrappedKeyHints(m.theme, "space:RO/RW  a:read  w:write  x:deny  d:rm  /:filter  s:scope  ←/→:sec", maxW)
+		return renderWrappedKeyHints(m.theme, "space:RO/RW  ?:ask agent  a:read  w:write  x:deny  d:rm  /:filter  s:scope  ←/→:sec", maxW)
 	case permSecGuards:
-		return renderWrappedKeyHints(m.theme, "space:toggle  [always, locked]  /:filter  s:scope  ←/→:sec", maxW)
+		return renderWrappedKeyHints(m.theme, "space:toggle  ?:ask agent  [always, locked]  /:filter  s:scope  ←/→:sec", maxW)
 	case permSecNetwork:
 		effMode := "outbound"
 		if m.draft != nil {
@@ -1316,11 +1327,11 @@ func (m PermissionsModel) sectionFooterLines(maxW int) []string {
 		}
 		switch effMode {
 		case "unrestricted":
-			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  p:add port  s:scope  ←/→:sec", maxW)
+			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  ?:ask agent  p:add port  s:scope  ←/→:sec", maxW)
 		case "none":
-			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  s:scope  ←/→:sec", maxW)
+			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  ?:ask agent  s:scope  ←/→:sec", maxW)
 		default:
-			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  p:add port  d:rm port  s:scope  ←/→:sec", maxW)
+			return renderWrappedKeyHints(m.theme, "↑/↓:nav  space/m:mode  ?:ask agent  p:add port  d:rm port  s:scope  ←/→:sec", maxW)
 		}
 	default:
 		return nil

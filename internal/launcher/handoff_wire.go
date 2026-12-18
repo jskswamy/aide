@@ -146,6 +146,11 @@ func (l *Launcher) makePrepareSwitchWithCache(
 		// Always unlink prior handoff-*.md files on every harness switch.
 		_ = handoff.CleanDir(rtDirPath)
 
+		if req.ChangeSet != nil && req.ChangeSet.ResumeTarget != nil {
+			mem.clear()
+			return nil, "", nil
+		}
+
 		mode := ""
 		if req.ChangeSet != nil {
 			mode = req.ChangeSet.TransferMode

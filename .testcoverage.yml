@@ -23,6 +23,12 @@ override:
     path: internal/secrets
   - threshold: 80
     path: internal/config
+  - threshold: 80
+    path: ^internal/transcript$
+  - threshold: 80
+    path: ^internal/session$
+  - threshold: 80
+    path: ^internal/agentquery$
   - threshold: 50
     path: internal/ui
 

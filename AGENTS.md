@@ -26,7 +26,7 @@ make security/vuln    # Run govulncheck for known CVEs
    - Config schema or profile changes in `internal/config/` must update `docs/configuration.md` or `docs/profiles.md`.
    - Capability or sandbox guard changes in `internal/capability/` or `internal/sandbox/` must update `docs/capabilities.md` or `docs/sandbox.md`.
    - Provisioning or skillshare changes in `internal/provision/` must update `docs/provisioning.md` or `docs/skillshare.md`.
-   - Architecture or `DD-1..DD-43` changes must update `DESIGN.md`.
+   - Architecture or `DD-1..DD-45` changes must update `DESIGN.md`.
    - Any TUI changes in `internal/tui/` must follow `docs/tui-design-system.md` (use shared `internal/tui` primitives, Option B zero-background palette, `▸ ` cursor, aligned badges, bottom-pinned footers, and 3-width visual invariant tests).
 3. **Pull Requests & Rebase-Only Merge**:
    - When opening a Pull Request against `main` (`gh pr create --fill`), keep commits atomic (`git rebase -i --autosquash origin/main`) and rebased onto `main`. Never merge with GitHub's merge buttons; a maintainer merges by commenting `/merge` on the PR (see CONTRIBUTING.md "Pull Requests").

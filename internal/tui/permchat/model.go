@@ -1,0 +1,1584 @@
+// Package permchat implements the shared BubbleTea Permission Assistant
+// sub-model used by both `aide config` (Profile scope) and `Ctrl+]` (Session /
+// Project / Profile scopes).
+package permchat
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	zone "github.com/lrstanley/bubblezone/v2"
+
+	"github.com/jskswamy/aide/internal/agentquery"
+	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/tui"
+)
+
+// SuggestionChip is a zero-LLM permission suggestion derived from project
+// marker detection (DetectProject) or observed sandbox EPERM denials.
+type SuggestionChip struct {
+	ID     string
+	Kind   session.ProposalItemKind
+	Value  string
+	Source string // "detected" or "eperm"
+	Reason string
+}
+
+// ConfirmResult carries the user-approved permission items and target scope
+// back to the embedding host (`dashboard` or `modal`).
+type ConfirmResult struct {
+	Scope              session.Scope
+	Proposal           session.ValidatedProposal
+	Selected           []session.ValidatedProposalItem
+	RequiresPresetFork bool
+}
+
+// ConfirmMsg is emitted when the user confirms selected permission grants.
+type ConfirmMsg struct {
+	Result ConfirmResult
+}
+
+// CloseMsg is emitted when the user dismisses the permission assistant.
+type CloseMsg struct{}
+
+// AskFunc executes a single permission-advisor query. When nil, Model falls
+// back to Config.Session.
+type AskFunc func(ctx context.Context, prompt string, scope session.Scope, airGapConsented bool) (agentquery.AskResult, error)
+
+// Config configures a permchat.Model instance.
+type Config struct {
+	Theme               tui.Theme
+	ProfileName         string
+	Harness             string
+	ProjectRoot         string
+	HomeDir             string
+	Config              *config.Config
+	PathVars            session.PathVars
+	DefaultScope         session.Scope
+	LockScope            bool
+	AllowPresetFork      bool
+	AllowProfileSettings bool
+	Embedded             bool
+	ActiveGuards         []string
+	DetectedSuggestions []SuggestionChip
+	Session             *agentquery.Session
+	AskFunc             AskFunc
+	Width               int
+	Height              int
+}
+
+type focusMode int
+
+const (
+	modePrompt focusMode = iota
+	modeChecklist
+	modeAirGapConfirm
+)
+
+type askDoneMsg struct {
+	chatID uint64
+	seq    uint64
+	res    agentquery.AskResult
+	err    error
+}
+
+type spinTickMsg struct {
+	chatID uint64
+	seq    uint64
+}
+
+type warmDoneMsg struct {
+	res agentquery.WarmResult
+	err error
+}
+
+// IsAsyncMsg reports whether msg is an internal permchat async message
+// (pre-warm completion, query completion, or spinner tick) that should be
+// routed back to the permchat model even when another tab/route is active.
+func IsAsyncMsg(msg tea.Msg) bool {
+	switch msg.(type) {
+	case warmDoneMsg, askDoneMsg, spinTickMsg:
+		return true
+	default:
+		return false
+	}
+}
+
+var spinFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+type checklistItemMeta struct {
+	Item session.ValidatedProposalItem
+}
+
+type chatTurn struct {
+	User      string
+	Assistant string
+	Tools     []agentquery.ToolCallDiag
+	Err       string
+}
+
+// Model is the shared BubbleTea v2 Permission Assistant sub-model.
+type Model struct {
+	cfg           Config
+	theme         tui.Theme
+	scope         session.Scope
+	mode          focusMode
+	promptInput   textinput.Model
+	checklist     tui.FilterList
+	width         int
+	height        int
+	inFlight      bool
+	chatID        uint64
+	askSeq        uint64
+	askStarted    time.Time
+	spinFrame     int
+	cancelFn      context.CancelFunc
+	pendingPrompt string
+	activeUser    string
+	turns         []chatTurn
+	chatScroll    int
+	airGapTarget  string
+	airGapConsent bool
+
+	lastProposal *session.SandboxProposal
+	outOfScope   []string
+	validated    session.ValidatedProposal
+	userToggles  map[string]bool // itemKey -> explicit user toggle state
+	sourceByKey  map[string]string
+	lastDiag     *agentquery.HelperDiag
+	showDetails  bool
+	errMsg       string
+	infoMsg      string
+	zonePrefix   string
+}
+
+var permchatZoneSeq uint64
+
+// New constructs a permchat.Model initialized with any zero-LLM suggestion chips.
+func New(cfg Config) Model {
+	tui.EnsureZoneManager()
+	scope := cfg.DefaultScope
+	if scope == "" {
+		if cfg.LockScope {
+			scope = session.ScopeProfile
+		} else {
+			scope = session.ScopeSession
+		}
+	}
+	w := cfg.Width
+	if w <= 0 {
+		w = 80
+	}
+	h := cfg.Height
+	if h <= 0 {
+		h = 20
+	}
+
+	ti := textinput.New()
+	ti.Prompt = "? "
+	ti.Placeholder = "Describe what you need (e.g. \"run docker and read ~/.kube\")"
+	cfg.Theme.ApplyTextInputStyles(&ti)
+	ti.Focus()
+
+	fl := tui.NewFilterList(cfg.Theme, nil)
+	fl.HideDescription = true
+	fl.EmptyText = "(no permission suggestions yet — ask the agent above)"
+
+	m := Model{
+		cfg:         cfg,
+		theme:       cfg.Theme,
+		scope:       scope,
+		mode:        modePrompt,
+		promptInput: ti,
+		checklist:   fl,
+		width:       w,
+		height:      h,
+		userToggles: make(map[string]bool),
+		sourceByKey: make(map[string]string),
+		chatID:      atomic.AddUint64(&permchatZoneSeq, 1),
+		zonePrefix:  fmt.Sprintf("permchat-%d-", atomic.AddUint64(&permchatZoneSeq, 1)),
+	}
+	m.rebuildProposal()
+	if !m.canAskLLM() && len(m.validated.Items) > 0 {
+		m.mode = modeChecklist
+		m.promptInput.Blur()
+	}
+	m.SetSize(w, h)
+	return m
+}
+
+// Init satisfies tea.Model.
+func (m Model) Init() tea.Cmd {
+	return nil
+}
+
+// SetSize updates the sub-model viewport dimensions.
+func (m *Model) SetSize(w, h int) {
+	newW := max(w, 20)
+	newH := max(h, 8)
+	widthChanged := newW != m.width
+	m.width = newW
+	m.height = newH
+	tui.FitTextInputWidth(&m.promptInput, m.width)
+	gw, gh := m.grantsPaneDims(m.width, max(m.height-5, 2))
+	listH := max(gh-5, 2)
+	m.checklist.SetSize(gw, listH)
+	if widthChanged && len(m.validated.Items) > 0 {
+		m.rebuildProposal()
+	}
+}
+
+// SetError displays an inline error banner without clearing chat or checklist state.
+func (m *Model) SetError(msg string) {
+	m.errMsg = strings.TrimSpace(msg)
+	if m.errMsg != "" {
+		m.infoMsg = ""
+	}
+}
+
+func (m Model) grantsPaneDims(w, bodyH int) (int, int) {
+	switch {
+	case w >= 96:
+		leftW := max((w-3)*58/100, 32)
+		return max(w-3-leftW, 24), bodyH
+	case w >= 60:
+		chatH := max(bodyH*55/100, 3)
+		return w, max(bodyH-chatH, 2)
+	default:
+		return w, max(bodyH-1, 1)
+	}
+}
+
+func (m Model) visibleGrantCount() int {
+	n := 0
+	for _, li := range m.checklist.Items() {
+		if !li.NonSelectable {
+			n++
+		}
+	}
+	return n
+}
+
+// Scope returns the currently selected target scope.
+func (m Model) Scope() session.Scope {
+	return m.scope
+}
+
+// InFlight reports whether an Ask() query is currently executing.
+func (m Model) InFlight() bool {
+	return m.inFlight
+}
+
+// Validated returns the latest Go-validated proposal.
+func (m Model) Validated() session.ValidatedProposal {
+	return m.validated
+}
+
+// IsCapturingInput reports whether the sub-model is actively consuming text
+// input or a modal confirmation prompt (suppressing parent global hotkeys).
+func (m Model) IsCapturingInput() bool {
+	if m.mode == modePrompt || m.mode == modeAirGapConfirm {
+		return true
+	}
+	return m.checklist.IsFiltering()
+}
+
+// Cancel terminates any in-flight Ask() context without emitting messages
+// and bumps askSeq so any racing askDoneMsg/spinTickMsg is ignored.
+func (m *Model) Cancel() {
+	if m.cancelFn != nil {
+		m.cancelFn()
+		m.cancelFn = nil
+	}
+	if m.inFlight {
+		m.askSeq++
+	}
+	m.inFlight = false
+	m.pendingPrompt = ""
+}
+
+// HandleEsc unwinds one layer of state inside permchat. It returns true when
+// Esc was consumed internally and false when the parent should close permchat.
+func (m *Model) HandleEsc() bool {
+	if m.showDetails {
+		m.showDetails = false
+		return true
+	}
+	if m.mode == modeAirGapConfirm {
+		m.mode = modePrompt
+		m.pendingPrompt = ""
+		m.airGapTarget = ""
+		m.infoMsg = "Air-gap network override cancelled"
+		m.promptInput.Focus()
+		return true
+	}
+	if m.inFlight {
+		m.Cancel()
+		m.infoMsg = "Query cancelled"
+		return true
+	}
+	if m.checklist.IsFiltering() || m.checklist.FilterValue() != "" {
+		m.checklist.ClearFilter()
+		return true
+	}
+	if m.mode == modePrompt {
+		if m.promptInput.Value() != "" {
+			m.promptInput.SetValue("")
+			return true
+		}
+		if len(m.validated.Items) > 0 {
+			m.mode = modeChecklist
+			m.promptInput.Blur()
+			return true
+		}
+	}
+	return false
+}
+
+// CloseSession cancels any in-flight Ask() and tears down the persistent
+// helper process, MCP socket, and scratch directories.
+func (m *Model) CloseSession() {
+	m.Cancel()
+	m.airGapConsent = false
+	if m.cfg.Session != nil {
+		m.cfg.Session.Close()
+	}
+}
+
+// WarmCmd returns a BubbleTea command that pre-warms the persistent helper
+// process in the background while the user types (no-op for Tier 2 CLIs).
+func (m Model) WarmCmd() tea.Cmd {
+	sess := m.cfg.Session
+	if sess == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		res, err := sess.Warm(context.Background())
+		return warmDoneMsg{res: res, err: err}
+	}
+}
+
+// SelectedItems returns all currently checked, non-blocked validated items.
+func (m Model) SelectedItems() []session.ValidatedProposalItem {
+	var out []session.ValidatedProposalItem
+	for _, li := range m.checklist.Items() {
+		if li.Locked || !li.Selected {
+			continue
+		}
+		if meta, ok := li.Meta.(checklistItemMeta); ok && meta.Item.Status != session.Blocked {
+			out = append(out, meta.Item)
+		}
+	}
+	return out
+}
+
+func (m Model) canAskLLM() bool {
+	return m.cfg.AskFunc != nil || m.cfg.Session != nil
+}
+
+// Update handles BubbleTea messages for the permission assistant.
+func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.SetSize(msg.Width, msg.Height)
+		return m, nil
+
+	case spinTickMsg:
+		if !m.inFlight || msg.chatID != m.chatID || msg.seq != m.askSeq {
+			return m, nil
+		}
+		m.spinFrame = (m.spinFrame + 1) % len(spinFrames)
+		return m, spinTickCmd(m.chatID, m.askSeq)
+
+	case warmDoneMsg:
+		if msg.res.NeedsAirGapConsent && m.mode == modePrompt && !m.inFlight {
+			m.mode = modeAirGapConfirm
+			m.airGapTarget = msg.res.AirGapTarget
+			m.promptInput.Blur()
+		}
+		return m, nil
+
+	case askDoneMsg:
+		if msg.chatID != m.chatID || msg.seq != m.askSeq {
+			return m, nil
+		}
+		if m.cancelFn != nil {
+			m.cancelFn()
+			m.cancelFn = nil
+		}
+		m.inFlight = false
+		var turnTools []agentquery.ToolCallDiag
+		if msg.res.Diag != nil {
+			diagCopy := *msg.res.Diag
+			m.lastDiag = &diagCopy
+			turnTools = slices.Clone(msg.res.Diag.ToolCalls)
+		}
+		if msg.err != nil {
+			if m.activeUser != "" {
+				m.turns = append(m.turns, chatTurn{User: m.activeUser, Tools: turnTools, Err: msg.err.Error()})
+				m.activeUser = ""
+				m.chatScroll = 0
+			}
+			m.errMsg = msg.err.Error()
+			m.infoMsg = ""
+			return m, nil
+		}
+		if msg.res.NeedsAirGapConsent {
+			m.mode = modeAirGapConfirm
+			m.airGapTarget = msg.res.AirGapTarget
+			m.promptInput.Blur()
+			m.errMsg = ""
+			m.infoMsg = ""
+			return m, nil
+		}
+		m.errMsg = ""
+		m.pendingPrompt = ""
+		answer := strings.TrimSpace(msg.res.Text)
+		if m.activeUser != "" {
+			m.turns = append(m.turns, chatTurn{
+				User:      m.activeUser,
+				Assistant: answer,
+				Tools:     turnTools,
+			})
+			m.activeUser = ""
+			m.chatScroll = 0
+		}
+		m.outOfScope = slices.Clone(msg.res.OutOfScopeNotes)
+		if msg.res.Proposal != nil {
+			pCopy := *msg.res.Proposal
+			m.lastProposal = &pCopy
+			m.rebuildProposal()
+		}
+		switch {
+		case msg.res.Proposal != nil && m.visibleGrantCount() > 0:
+			m.mode = modeChecklist
+			m.promptInput.Blur()
+			m.promptInput.Placeholder = "Ask a follow-up or press Tab to review grants..."
+			m.infoMsg = fmt.Sprintf("Proposed %d permission item(s) — review details and press Enter to stage", m.visibleGrantCount())
+		case answer != "":
+			m.mode = modePrompt
+			m.promptInput.Focus()
+			m.promptInput.Placeholder = "Reply to agent..."
+			m.infoMsg = ""
+		default:
+			m.infoMsg = "No additional permissions proposed"
+		}
+		return m, nil
+
+	case tea.MouseWheelMsg:
+		return m.handleMouseWheel(msg)
+
+	case tea.MouseClickMsg:
+		return m.handleMouseClick(msg)
+
+	case tea.KeyPressMsg:
+		return m.handleKey(msg)
+	}
+
+	if m.mode == modePrompt {
+		var cmd tea.Cmd
+		m.promptInput, cmd = m.promptInput.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m Model) handleMouseWheel(mw tea.MouseWheelMsg) (Model, tea.Cmd) {
+	if m.mode == modeAirGapConfirm {
+		return m, nil
+	}
+	inGrants := zone.DefaultManager != nil && m.zonePrefix != "" && zone.Get(m.zonePrefix+"grants-pane").InBounds(mw)
+	if inGrants && m.visibleGrantCount() > 0 {
+		var cmd tea.Cmd
+		m.checklist, _, cmd = m.checklist.Update(mw)
+		return m, cmd
+	}
+	const scrollStep = 3
+	switch mw.Button {
+	case tea.MouseWheelUp:
+		m.chatScroll = m.clampChatScroll(m.chatScroll + scrollStep)
+	case tea.MouseWheelDown:
+		m.chatScroll = max(m.chatScroll-scrollStep, 0)
+	default:
+	}
+	return m, nil
+}
+
+func (m Model) handleMouseClick(mc tea.MouseClickMsg) (Model, tea.Cmd) {
+	if m.mode == modeAirGapConfirm || mc.Button != tea.MouseLeft || zone.DefaultManager == nil || m.zonePrefix == "" {
+		return m, nil
+	}
+	if zone.Get(m.zonePrefix+"grants-pane").InBounds(mc) && m.visibleGrantCount() > 0 {
+		m.mode = modeChecklist
+		m.promptInput.Blur()
+		var toggled *tui.ListItem
+		var cmd tea.Cmd
+		m.checklist, toggled, cmd = m.checklist.Update(mc)
+		m.recordToggle(toggled)
+		return m, cmd
+	}
+	if zone.Get(m.zonePrefix + "chat-pane").InBounds(mc) {
+		m.mode = modePrompt
+		if !m.inFlight {
+			m.promptInput.Focus()
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
+	if km.Code == tea.KeyEsc {
+		if m.HandleEsc() {
+			return m, nil
+		}
+		m.Cancel()
+		return m, func() tea.Msg { return CloseMsg{} }
+	}
+
+	if m.mode == modeAirGapConfirm {
+		switch strings.ToLower(km.String()) {
+		case "y":
+			m.airGapConsent = true
+			m.mode = modePrompt
+			prompt := m.pendingPrompt
+			m.pendingPrompt = ""
+			if strings.TrimSpace(prompt) == "" {
+				m.promptInput.Focus()
+				if m.cfg.Session != nil {
+					m.cfg.Session.SetAirGapConsented(true)
+				}
+				return m, m.WarmCmd()
+			}
+			return m.startAsk(prompt)
+		case "n":
+			m.mode = modePrompt
+			m.pendingPrompt = ""
+			m.airGapTarget = ""
+			m.infoMsg = "Air-gap network override cancelled"
+			m.promptInput.Focus()
+			return m, nil
+		}
+		return m, nil
+	}
+
+	// Global Ctrl+S (cycle scope) and Ctrl+D (toggle redacted query details)
+	// work in every mode—including while typing in modePrompt or inFlight.
+	switch km.String() {
+	case "ctrl+s":
+		if !m.cfg.LockScope {
+			m.scope = nextScope(m.scope)
+			m.rebuildProposal()
+			m.infoMsg = fmt.Sprintf("Target scope set to %s", m.scope)
+		}
+		return m, nil
+	case "ctrl+d":
+		if m.lastDiag != nil {
+			m.showDetails = !m.showDetails
+		}
+		return m, nil
+	}
+
+	if m.inFlight {
+		switch km.Code {
+		case tea.KeyPgUp:
+			m.chatScroll = m.clampChatScroll(m.chatScroll + 4)
+		case tea.KeyPgDown:
+			m.chatScroll = max(m.chatScroll-4, 0)
+		default:
+			if km.String() == "d" && m.lastDiag != nil {
+				m.showDetails = !m.showDetails
+			}
+		}
+		return m, nil
+	}
+
+	if m.mode == modePrompt {
+		switch km.Code {
+		case tea.KeyPgUp:
+			m.chatScroll = m.clampChatScroll(m.chatScroll + 4)
+			return m, nil
+		case tea.KeyPgDown:
+			m.chatScroll = max(m.chatScroll-4, 0)
+			return m, nil
+		case tea.KeyTab, tea.KeyDown:
+			if m.visibleGrantCount() > 0 {
+				m.mode = modeChecklist
+				m.promptInput.Blur()
+			}
+			return m, nil
+		case tea.KeyEnter:
+			prompt := strings.TrimSpace(m.promptInput.Value())
+			if prompt == "" {
+				if len(m.validated.Items) > 0 {
+					m.mode = modeChecklist
+					m.promptInput.Blur()
+				}
+				return m, nil
+			}
+			if !m.canAskLLM() {
+				m.errMsg = "Agent query is unavailable in this mode; toggle detected suggestions below"
+				return m, nil
+			}
+			m.promptInput.SetValue("")
+			return m.startAsk(prompt)
+		}
+		var cmd tea.Cmd
+		m.promptInput, cmd = m.promptInput.Update(km)
+		return m, cmd
+	}
+
+	// modeChecklist
+	if m.checklist.IsFiltering() {
+		var toggled *tui.ListItem
+		var cmd tea.Cmd
+		m.checklist, toggled, cmd = m.checklist.Update(km)
+		m.recordToggle(toggled)
+		return m, cmd
+	}
+
+	switch km.String() {
+	case "tab", "i", "?":
+		m.mode = modePrompt
+		m.promptInput.Focus()
+		return m, nil
+	case "s":
+		if !m.cfg.LockScope {
+			m.scope = nextScope(m.scope)
+			m.rebuildProposal()
+			m.infoMsg = fmt.Sprintf("Target scope set to %s", m.scope)
+		}
+		return m, nil
+	case "d":
+		if m.lastDiag != nil {
+			m.showDetails = !m.showDetails
+		}
+		return m, nil
+	case "enter", "a":
+		selected := m.SelectedItems()
+		if len(selected) == 0 {
+			m.errMsg = "Select at least one permission item with Space before staging"
+			return m, nil
+		}
+		res := ConfirmResult{
+			Scope:              m.scope,
+			Proposal:           m.validated,
+			Selected:           selected,
+			RequiresPresetFork: anyRequiresPresetFork(selected),
+		}
+		return m, func() tea.Msg { return ConfirmMsg{Result: res} }
+	}
+
+	var toggled *tui.ListItem
+	var cmd tea.Cmd
+	m.checklist, toggled, cmd = m.checklist.Update(km)
+	m.recordToggle(toggled)
+	return m, cmd
+}
+
+func (m *Model) recordToggle(toggled *tui.ListItem) {
+	if toggled == nil || toggled.Locked {
+		return
+	}
+	m.userToggles[toggled.ID] = toggled.Selected
+}
+
+func (m Model) startAsk(prompt string) (Model, tea.Cmd) {
+	m.Cancel()
+	m.askSeq++
+	chatID := m.chatID
+	seq := m.askSeq
+	m.inFlight = true
+	m.askStarted = time.Now()
+	m.pendingPrompt = prompt
+	m.activeUser = prompt
+	m.chatScroll = 0
+	m.errMsg = ""
+	m.infoMsg = ""
+	m.spinFrame = 0
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelFn = cancel
+
+	scope := m.scope
+	airGap := m.airGapConsent
+	askFn := m.cfg.AskFunc
+	sess := m.cfg.Session
+
+	askCmd := func() tea.Msg {
+		defer cancel()
+		if askFn != nil {
+			res, err := askFn(ctx, prompt, scope, airGap)
+			return askDoneMsg{chatID: chatID, seq: seq, res: res, err: err}
+		}
+		sess.SetScope(scope)
+		sess.SetAirGapConsented(airGap)
+		res, err := sess.Ask(ctx, prompt)
+		return askDoneMsg{chatID: chatID, seq: seq, res: res, err: err}
+	}
+	return m, tea.Batch(askCmd, spinTickCmd(chatID, seq))
+}
+
+func spinTickCmd(chatID, seq uint64) tea.Cmd {
+	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg {
+		return spinTickMsg{chatID: chatID, seq: seq}
+	})
+}
+
+func nextScope(s session.Scope) session.Scope {
+	switch s {
+	case session.ScopeSession:
+		return session.ScopeProject
+	case session.ScopeProject:
+		return session.ScopeProfile
+	default:
+		return session.ScopeSession
+	}
+}
+
+func anyRequiresPresetFork(items []session.ValidatedProposalItem) bool {
+	for _, it := range items {
+		if it.RequiresPresetFork {
+			return true
+		}
+	}
+	return false
+}
+
+func proposalItemKey(kind session.ProposalItemKind, val string) string {
+	return string(kind) + ":" + val
+}
+
+func (m *Model) rebuildProposal() {
+	combined := session.SandboxProposal{}
+	if m.lastProposal != nil {
+		combined = *m.lastProposal
+	}
+
+	m.sourceByKey = make(map[string]string, len(m.cfg.DetectedSuggestions))
+	seen := make(map[string]bool)
+	markProposal := func(p *session.SandboxProposal) {
+		for _, c := range p.Capabilities {
+			seen[proposalItemKey(session.ProposalKindCapability, strings.TrimSpace(c))] = true
+		}
+		for _, r := range p.Readable {
+			seen[proposalItemKey(session.ProposalKindReadable, strings.TrimSpace(r))] = true
+		}
+		for _, w := range p.Writable {
+			seen[proposalItemKey(session.ProposalKindWritable, strings.TrimSpace(w))] = true
+		}
+		for _, d := range p.Deny {
+			seen[proposalItemKey(session.ProposalKindDeny, strings.TrimSpace(d))] = true
+		}
+		if p.NetworkMode != "" {
+			seen[proposalItemKey(session.ProposalKindNetworkMode, strings.TrimSpace(p.NetworkMode))] = true
+		}
+		for _, pt := range p.AllowPorts {
+			seen[proposalItemKey(session.ProposalKindAllowPort, strconv.Itoa(pt))] = true
+		}
+		for _, e := range p.EnvAllow {
+			seen[proposalItemKey(session.ProposalKindEnvAllow, strings.TrimSpace(e))] = true
+		}
+		for _, u := range p.Unguard {
+			seen[proposalItemKey(session.ProposalKindUnguard, strings.TrimSpace(u))] = true
+		}
+	}
+	markProposal(&combined)
+
+	for _, chip := range m.cfg.DetectedSuggestions {
+		val := strings.TrimSpace(chip.Value)
+		if val == "" {
+			continue
+		}
+		key := proposalItemKey(chip.Kind, val)
+		if chip.Source != "" {
+			m.sourceByKey[key] = chip.Source
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		switch chip.Kind {
+		case session.ProposalKindCapability:
+			combined.Capabilities = append(combined.Capabilities, val)
+		case session.ProposalKindReadable:
+			combined.Readable = append(combined.Readable, val)
+		case session.ProposalKindWritable:
+			combined.Writable = append(combined.Writable, val)
+		case session.ProposalKindDeny:
+			combined.Deny = append(combined.Deny, val)
+		case session.ProposalKindNetworkMode:
+			if combined.NetworkMode == "" {
+				combined.NetworkMode = val
+			}
+		case session.ProposalKindAllowPort:
+			if port, err := strconv.Atoi(val); err == nil && port > 0 {
+				combined.AllowPorts = append(combined.AllowPorts, port)
+			}
+		case session.ProposalKindEnvAllow:
+			combined.EnvAllow = append(combined.EnvAllow, val)
+		case session.ProposalKindUnguard:
+			combined.Unguard = append(combined.Unguard, val)
+		case session.ProposalKindNewCapability, session.ProposalKindMatchRule, session.ProposalKindDefaultAgent:
+			// Not sourced from zero-LLM suggestion chips.
+		}
+	}
+
+	opts := session.ValidateOptions{
+		AllowPresetFork:      m.cfg.AllowPresetFork,
+		AllowProfileSettings: m.cfg.AllowProfileSettings,
+		ActiveGuards:         m.cfg.ActiveGuards,
+	}
+	m.validated = session.ValidateProposal(combined, m.scope, m.cfg.Config, m.cfg.ProfileName, m.cfg.PathVars, opts)
+
+	// Collapse duplicate attach rows for newly created capabilities into one
+	// atomic `[ ] Create & attach capability: <name> [global def + <scope>]` row.
+	newCapNames := map[string]bool{}
+	for _, it := range m.validated.Items {
+		if it.Kind == session.ProposalKindNewCapability && it.Status != session.Blocked {
+			newCapNames[it.Value] = true
+		}
+	}
+
+	var newCapItems, sandboxItems, profileItems []tui.ListItem
+	grantsW, _ := m.grantsPaneDims(m.width, max(m.height-5, 2))
+	titleMaxW := max(grantsW-18, 12)
+	for _, it := range m.validated.Items {
+		if it.Kind == session.ProposalKindCapability && newCapNames[it.Value] {
+			continue
+		}
+		key := proposalItemKey(it.Kind, it.Value)
+		title := formatItemTitle(it, titleMaxW)
+		badge := formatItemBadge(it, m.sourceByKey[key], grantsW)
+		desc := formatItemDesc(it)
+
+		selected := it.Status == session.SelectableChecked
+		if prev, ok := m.userToggles[key]; ok && it.Status != session.Blocked {
+			selected = prev
+		}
+		locked := it.Status == session.Blocked
+		if locked {
+			selected = false
+		}
+
+		li := tui.ListItem{
+			ID:          key,
+			Title:       title,
+			Description: desc,
+			Badge:       badge,
+			Checkable:   true,
+			Selected:    selected,
+			Locked:      locked,
+			SearchText:  string(it.Kind) + " " + it.Value + " " + badge + " " + desc,
+			Meta:        checklistItemMeta{Item: it},
+		}
+		switch it.Kind {
+		case session.ProposalKindNewCapability:
+			newCapItems = append(newCapItems, li)
+		case session.ProposalKindMatchRule, session.ProposalKindDefaultAgent:
+			profileItems = append(profileItems, li)
+		case session.ProposalKindCapability, session.ProposalKindReadable, session.ProposalKindWritable,
+			session.ProposalKindDeny, session.ProposalKindNetworkMode, session.ProposalKindAllowPort,
+			session.ProposalKindEnvAllow, session.ProposalKindUnguard:
+			sandboxItems = append(sandboxItems, li)
+		}
+	}
+
+	groupCount := 0
+	for _, g := range [][]tui.ListItem{newCapItems, sandboxItems, profileItems} {
+		if len(g) > 0 {
+			groupCount++
+		}
+	}
+	items := make([]tui.ListItem, 0, len(newCapItems)+len(sandboxItems)+len(profileItems)+groupCount)
+	appendGroup := func(id, header string, grp []tui.ListItem) {
+		if len(grp) == 0 {
+			return
+		}
+		if groupCount > 1 {
+			items = append(items, tui.ListItem{
+				ID:            "hdr:" + id,
+				Title:         "── " + header,
+				NonSelectable: true,
+			})
+		}
+		items = append(items, grp...)
+	}
+	appendGroup("new_caps", "New Capabilities", newCapItems)
+	appendGroup("sandbox", "Sandbox & Paths", sandboxItems)
+	appendGroup("profile", "Profile Settings", profileItems)
+	m.checklist.SetItems(items)
+}
+
+func formatItemTitle(it session.ValidatedProposalItem, maxW int) string {
+	val := it.Value
+	switch it.Kind {
+	case session.ProposalKindNewCapability:
+		return "+ tool: " + val
+	case session.ProposalKindMatchRule:
+		return "match: " + tui.MiddleEllipsizePath(val, maxW)
+	case session.ProposalKindDefaultAgent:
+		return "agent: " + val
+	case session.ProposalKindReadable, session.ProposalKindWritable, session.ProposalKindDeny:
+		val = tui.MiddleEllipsizePath(val, maxW)
+	case session.ProposalKindCapability, session.ProposalKindNetworkMode, session.ProposalKindAllowPort, session.ProposalKindEnvAllow, session.ProposalKindUnguard:
+	}
+	return fmt.Sprintf("%s: %s", kindLabel(it.Kind), val)
+}
+
+func kindLabel(k session.ProposalItemKind) string {
+	switch k {
+	case session.ProposalKindCapability:
+		return "tool"
+	case session.ProposalKindReadable:
+		return "read"
+	case session.ProposalKindWritable:
+		return "write"
+	case session.ProposalKindDeny:
+		return "deny"
+	case session.ProposalKindNetworkMode:
+		return "network"
+	case session.ProposalKindAllowPort:
+		return "port"
+	case session.ProposalKindEnvAllow:
+		return "env"
+	case session.ProposalKindUnguard:
+		return "unguard"
+	default:
+		return string(k)
+	}
+}
+
+func formatItemBadge(it session.ValidatedProposalItem, source string, paneW int) string {
+	var parts []string
+	if it.Kind == session.ProposalKindNewCapability && it.Status != session.Blocked {
+		parts = append(parts, "+global")
+	}
+	switch source {
+	case "eperm":
+		parts = append(parts, "EPERM")
+	case "detected":
+		parts = append(parts, "Detected")
+	}
+	switch it.Status {
+	case session.Blocked:
+		parts = append(parts, "Blocked")
+	case session.SelectableUnchecked:
+		if it.HighAccess {
+			if it.Kind == session.ProposalKindNewCapability && paneW < 64 {
+				parts = append(parts, "High")
+			} else {
+				parts = append(parts, "High Access")
+			}
+		}
+	case session.SelectableChecked:
+	}
+	if it.RequiresPresetFork {
+		parts = append(parts, "Preset Fork")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatItemDesc(it session.ValidatedProposalItem) string {
+	var out []string
+	if it.Status == session.Blocked && it.BlockReason != "" {
+		out = append(out, "Blocked: "+tui.SanitizeText(it.BlockReason))
+	}
+	if it.Kind == session.ProposalKindNewCapability && it.NewCapability != nil {
+		var rules []string
+		if len(it.NewCapability.Writable) > 0 {
+			rules = append(rules, "write:"+strings.Join(it.NewCapability.Writable, ","))
+		}
+		if len(it.NewCapability.Readable) > 0 {
+			rules = append(rules, "read:"+strings.Join(it.NewCapability.Readable, ","))
+		}
+		if len(it.NewCapability.Deny) > 0 {
+			rules = append(rules, "deny:"+strings.Join(it.NewCapability.Deny, ","))
+		}
+		if len(it.NewCapability.EnvAllow) > 0 {
+			rules = append(rules, "env:"+strings.Join(it.NewCapability.EnvAllow, ","))
+		}
+		if len(rules) > 0 {
+			out = append(out, tui.SanitizeText(strings.Join(rules, "  ")))
+		}
+	}
+	if it.Warning != "" {
+		out = append(out, "Note: "+tui.SanitizeText(it.Warning))
+	}
+	if it.RequiresPresetFork {
+		out = append(out, "Detaches profile from named sandbox preset into an inline sandbox copy")
+	}
+	return strings.Join(out, " | ")
+}
+
+// View renders the permission assistant cleanly within width x height.
+func (m Model) View() string {
+	w := max(m.width, 20)
+	h := max(m.height, 8)
+
+	lines := m.renderTopChrome(w)
+
+	// Footer pinned to bottom
+	footer := m.renderFooter(w)
+	footerLines := strings.Split(footer, "\n")
+
+	bodyH := max(h-len(lines)-len(footerLines), 2)
+	var bodyLines []string
+	switch {
+	case w >= 96:
+		// Option A Wide: Responsive Split-Pane (Conversation left ~58%, Proposed Grants right ~42%).
+		leftW := max((w-3)*58/100, 32)
+		rightW := max(w-3-leftW, 24)
+		leftLines := m.renderChatPane(leftW, bodyH)
+		rightLines := m.renderGrantsPane(rightW, bodyH)
+		if zone.DefaultManager != nil && m.zonePrefix != "" {
+			leftBlock := zone.Mark(m.zonePrefix+"chat-pane", padLinesToBlock(leftLines, leftW, bodyH))
+			rightBlock := zone.Mark(m.zonePrefix+"grants-pane", padLinesToBlock(rightLines, rightW, bodyH))
+			divLines := make([]string, bodyH)
+			sep := " " + m.theme.Muted.Render("│") + " "
+			for i := range divLines {
+				divLines[i] = sep
+			}
+			joined := lipgloss.JoinHorizontal(lipgloss.Top, leftBlock, strings.Join(divLines, "\n"), rightBlock)
+			bodyLines = strings.Split(joined, "\n")
+		} else {
+			bodyLines = tui.RenderSplitPane(m.theme, leftLines, rightLines, leftW, rightW, bodyH)
+		}
+	case w >= 60:
+		// Option A Medium: Clean Stacked (Conversation above, Proposed Grants below).
+		chatH := max(bodyH*55/100, 3)
+		grantsH := max(bodyH-chatH, 2)
+		chatLines := m.renderChatPane(w, chatH)
+		grantLines := m.renderGrantsPane(w, grantsH)
+		if zone.DefaultManager != nil && m.zonePrefix != "" {
+			bodyLines = append(bodyLines, strings.Split(zone.Mark(m.zonePrefix+"chat-pane", padLinesToBlock(chatLines, w, chatH)), "\n")...)
+			bodyLines = append(bodyLines, strings.Split(zone.Mark(m.zonePrefix+"grants-pane", padLinesToBlock(grantLines, w, grantsH)), "\n")...)
+		} else {
+			bodyLines = append(bodyLines, chatLines...)
+			bodyLines = append(bodyLines, grantLines...)
+		}
+	default:
+		// Option A Narrow (<60 cols, e.g. 40x12): Tabbed [Chat] / Grants (N).
+		chatActive := m.mode != modeChecklist
+		visCount := m.visibleGrantCount()
+		var pillHints []string
+		if visCount > 0 {
+			pillHints = []string{"(Tab)"}
+		}
+		pills := tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
+			Names:  []string{"Chat", fmt.Sprintf("Grants (%d)", visCount)},
+			Active: boolToInt(!chatActive),
+			Hints:  pillHints,
+		}, w)
+		bodyLines = append(bodyLines, pills)
+		innerH := max(bodyH-1, 1)
+		if chatActive {
+			chatLines := m.renderChatPane(w, innerH)
+			if zone.DefaultManager != nil && m.zonePrefix != "" {
+				bodyLines = append(bodyLines, strings.Split(zone.Mark(m.zonePrefix+"chat-pane", padLinesToBlock(chatLines, w, innerH)), "\n")...)
+			} else {
+				bodyLines = append(bodyLines, chatLines...)
+			}
+		} else {
+			grantLines := m.renderGrantsPane(w, innerH)
+			if zone.DefaultManager != nil && m.zonePrefix != "" {
+				bodyLines = append(bodyLines, strings.Split(zone.Mark(m.zonePrefix+"grants-pane", padLinesToBlock(grantLines, w, innerH)), "\n")...)
+			} else {
+				bodyLines = append(bodyLines, grantLines...)
+			}
+		}
+	}
+	lines = append(lines, bodyLines...)
+
+	for len(lines) < h-len(footerLines) {
+		lines = append(lines, "")
+	}
+	if len(lines) > h-len(footerLines) {
+		lines = lines[:max(h-len(footerLines), 0)]
+	}
+	lines = append(lines, footerLines...)
+
+	// Final width clamp to guarantee zero overflow at 40x12.
+	for i, l := range lines {
+		if lipgloss.Width(l) > w {
+			lines[i] = tui.Truncate(l, w)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func padLinesToBlock(lines []string, w, h int) string {
+	out := make([]string, h)
+	for i := range h {
+		var l string
+		if i < len(lines) {
+			l = lines[i]
+		}
+		lw := lipgloss.Width(l)
+		if lw > w {
+			l = tui.Truncate(l, w)
+		} else if lw < w {
+			l += strings.Repeat(" ", w-lw)
+		}
+		out[i] = l
+	}
+	return strings.Join(out, "\n")
+}
+
+func (m Model) renderTopChrome(w int) []string {
+	var lines []string
+
+	title := "Ask Agent · Permissions"
+	if m.cfg.Harness != "" && w >= 50 {
+		title += " (" + tui.SanitizeText(m.cfg.Harness) + ")"
+	}
+	lines = append(lines, tui.RenderHeading(m.theme, title, w)...)
+
+	var scopeText string
+	if m.cfg.LockScope {
+		scopeText = fmt.Sprintf("Scope: %s (profile-locked)", m.scope)
+	} else {
+		scopeHint := "s"
+		if m.mode == modePrompt {
+			scopeHint = "Ctrl+S"
+		}
+		scopeText = fmt.Sprintf("Scope (%s): %s", scopeHint, formatScopeChoices(m.scope))
+	}
+	if m.cfg.ProfileName != "" {
+		scopeText += " · Profile: " + tui.SanitizeText(m.cfg.ProfileName)
+	}
+	if m.cfg.Session != nil {
+		switch m.cfg.Session.WarmState() {
+		case agentquery.WarmIdle:
+		case agentquery.WarmWarming:
+			scopeText += " · warming " + tui.SanitizeText(m.cfg.Harness) + "…"
+		case agentquery.WarmReady:
+			scopeText += " · ready"
+		}
+	}
+	lines = append(lines, m.theme.Muted.Render(tui.Truncate(scopeText, w)))
+
+	switch {
+	case m.mode == modeAirGapConfirm:
+		b := tui.Banner{
+			Level:   tui.BannerWarn,
+			Message: fmt.Sprintf("Profile uses network: none. Allow one-shot query to %s?", tui.SanitizeText(m.airGapTarget)),
+			Hint:    "y:allow  n:cancel",
+		}
+		lines = append(lines, strings.Split(b.Render(m.theme, w), "\n")...)
+	case m.errMsg != "":
+		hint := ""
+		if m.lastDiag != nil {
+			hint = "Ctrl+D:details"
+			if m.mode == modeChecklist {
+				hint = "d:details"
+			}
+		}
+		b := tui.Banner{
+			Level:   tui.BannerError,
+			Message: m.errMsg,
+			Hint:    hint,
+		}
+		lines = append(lines, strings.Split(b.Render(m.theme, w), "\n")...)
+	case m.infoMsg != "":
+		b := tui.Banner{
+			Level:   tui.BannerInfo,
+			Message: m.infoMsg,
+		}
+		lines = append(lines, strings.Split(b.Render(m.theme, w), "\n")...)
+	}
+
+	if len(m.outOfScope) > 0 {
+		note := strings.Join(m.outOfScope, "; ")
+		b := tui.Banner{
+			Level:   tui.BannerWarn,
+			Message: "Out of scope: " + note,
+		}
+		lines = append(lines, strings.Split(b.Render(m.theme, w), "\n")...)
+	}
+
+	if m.showDetails && m.lastDiag != nil {
+		lines = append(lines, m.renderDiagDrawer(w)...)
+	}
+	return lines
+}
+
+func (m Model) chatPaneDims() (chatW, chatH, transcriptH int) {
+	w := max(m.width, 20)
+	h := max(m.height, 8)
+	topLines := m.renderTopChrome(w)
+	footerLines := strings.Split(m.renderFooter(w), "\n")
+	bodyH := max(h-len(topLines)-len(footerLines), 2)
+
+	switch {
+	case w >= 96:
+		chatW = max((w-3)*58/100, 32)
+		chatH = bodyH
+	case w >= 60:
+		chatW = w
+		chatH = max(bodyH*55/100, 3)
+	default:
+		chatW = w
+		chatH = max(bodyH-1, 1)
+	}
+	headerH := 0
+	if chatH >= 4 {
+		headerH = 1
+	}
+	transcriptH = max(chatH-headerH-1, 0)
+	return chatW, chatH, transcriptH
+}
+
+func (m Model) clampChatScroll(target int) int {
+	if target <= 0 {
+		return 0
+	}
+	chatW, _, transcriptH := m.chatPaneDims()
+	logLines := m.buildTranscriptLines(chatW)
+	maxScroll := max(len(logLines)-transcriptH, 0)
+	return min(target, maxScroll)
+}
+
+func (m Model) renderChatPane(w, h int) []string {
+	logLines := m.buildTranscriptLines(w)
+	headerH := 0
+	if h >= 4 {
+		headerH = 1
+	}
+	transcriptH := max(h-headerH-1, 0)
+
+	var out []string
+	if headerH > 0 {
+		hint := ""
+		if len(logLines) > transcriptH && transcriptH > 0 {
+			maxScroll := len(logLines) - transcriptH
+			scroll := min(max(m.chatScroll, 0), maxScroll)
+			above := maxScroll - scroll
+			switch {
+			case w >= 42 && scroll > 0:
+				hint = fmt.Sprintf("↑%d ↓%d · Scroll/PgUp", above, scroll)
+			case w >= 38 && above > 0:
+				hint = fmt.Sprintf("↑%d · Scroll/PgUp", above)
+			case w >= 28:
+				hint = "↑↓ Scroll"
+			}
+		} else if (m.mode == modePrompt || m.inFlight) && w >= 38 {
+			hint = "PgUp/PgDn"
+		}
+		out = append(out, tui.RenderSubheadingWithRight(m.theme, "Conversation", hint, w)...)
+	}
+
+	// Build prompt input line (pinned at bottom of chat pane).
+	var inputLine string
+	if m.inFlight {
+		spin := spinFrames[m.spinFrame%len(spinFrames)]
+		elapsed := max(int(time.Since(m.askStarted).Seconds()), 0)
+		stage := ""
+		if m.cfg.Session != nil {
+			stage = m.cfg.Session.Live().Stage
+		}
+		waitLine := fmt.Sprintf("%s Asking %s (%ds)", spin, tui.SanitizeText(m.cfg.Harness), elapsed)
+		if stage != "" {
+			waitLine += " — " + tui.SanitizeText(stage)
+		} else {
+			waitLine += "..."
+		}
+		inputLine = m.theme.StatusInfo.Render(tui.Truncate(waitLine, w))
+	} else {
+		pi := m.promptInput
+		tui.FitTextInputWidth(&pi, w)
+		pv := tui.Truncate(pi.View(), w)
+		if m.mode == modePrompt {
+			inputLine = m.theme.Cursor.Render(pv)
+		} else {
+			inputLine = m.theme.Muted.Render(pv)
+		}
+	}
+
+	if transcriptH > 0 {
+		if len(logLines) > transcriptH {
+			maxScroll := len(logLines) - transcriptH
+			scroll := min(max(m.chatScroll, 0), maxScroll)
+			start := maxScroll - scroll
+			logLines = logLines[start : start+transcriptH]
+		}
+		out = append(out, logLines...)
+		for len(out) < h-1 {
+			out = append(out, "")
+		}
+	}
+	if len(out) < h {
+		out = append(out, inputLine)
+	}
+	if len(out) > h {
+		out = out[:h]
+	}
+	return out
+}
+
+func (m Model) buildTranscriptLines(w int) []string {
+	var lines []string
+	harnessLabel := tui.SanitizeText(m.cfg.Harness)
+	if harnessLabel == "" {
+		harnessLabel = "agent"
+	}
+
+	if len(m.turns) == 0 && !m.inFlight {
+		hint := "Ask the agent what permissions you need, or press Tab to toggle detected grants."
+		for _, wl := range tui.WrapPathOrText(hint, w, w) {
+			lines = append(lines, m.theme.Muted.Render(wl))
+		}
+		return lines
+	}
+
+	for _, t := range m.turns {
+		userPrefix := "You: "
+		for i, wl := range tui.WrapPathOrText(tui.SanitizeText(t.User), max(w-len(userPrefix), 8), w) {
+			if i == 0 {
+				lines = append(lines, m.theme.Cursor.Render(userPrefix)+m.theme.Text.Render(wl))
+			} else {
+				lines = append(lines, m.theme.Text.Render("  "+wl))
+			}
+		}
+		for _, tc := range t.Tools {
+			mark := "✓"
+			st := m.theme.StatusOK
+			if tc.Status != "ok" {
+				mark = "!"
+				st = m.theme.StatusWarn
+			}
+			lines = append(lines, st.Render(tui.Truncate(fmt.Sprintf("  %s %s", mark, tui.SanitizeText(tc.Name)), w)))
+		}
+		if t.Err != "" {
+			for _, wl := range tui.WrapPathOrText("Error: "+tui.SanitizeText(t.Err), w, w) {
+				lines = append(lines, m.theme.StatusErr.Render(wl))
+			}
+		} else if t.Assistant != "" {
+			lines = append(lines, renderAssistantMarkdown(m.theme, harnessLabel, t.Assistant, w, false)...)
+		}
+		lines = append(lines, "")
+	}
+
+	// Render live streaming turn when inFlight.
+	if m.inFlight {
+		if m.activeUser != "" {
+			userPrefix := "You: "
+			for i, wl := range tui.WrapPathOrText(tui.SanitizeText(m.activeUser), max(w-len(userPrefix), 8), w) {
+				if i == 0 {
+					lines = append(lines, m.theme.Cursor.Render(userPrefix)+m.theme.Text.Render(wl))
+				} else {
+					lines = append(lines, m.theme.Text.Render("  "+wl))
+				}
+			}
+		}
+		var live agentquery.LiveSnapshot
+		if m.cfg.Session != nil {
+			live = m.cfg.Session.Live()
+		}
+		spin := spinFrames[m.spinFrame%len(spinFrames)]
+		for _, tc := range live.Tools {
+			switch tc.Status {
+			case "ok":
+				lines = append(lines, m.theme.StatusOK.Render(tui.Truncate("  ✓ "+tui.SanitizeText(tc.Name), w)))
+			case "error":
+				lines = append(lines, m.theme.StatusErr.Render(tui.Truncate("  ! "+tui.SanitizeText(tc.Name), w)))
+			default:
+				lines = append(lines, m.theme.StatusInfo.Render(tui.Truncate("  "+spin+" "+tui.SanitizeText(tc.Name)+"...", w)))
+			}
+		}
+		if liveText := strings.TrimSpace(live.Text); liveText != "" {
+			lines = append(lines, renderAssistantMarkdown(m.theme, harnessLabel, liveText, w, true)...)
+		} else if live.Stage != "" {
+			lines = append(lines, m.theme.Muted.Render(tui.Truncate("  "+spin+" "+tui.SanitizeText(live.Stage), w)))
+		}
+	}
+	return lines
+}
+
+func (m Model) renderGrantsPane(w, h int) []string {
+	var out []string
+	visCount := m.visibleGrantCount()
+	if h >= 4 {
+		hint := "Tab:focus"
+		if m.mode == modeChecklist {
+			hint = "Space:toggle"
+		}
+		if w < 32 {
+			hint = ""
+		}
+		out = append(out, tui.RenderSubheadingWithRight(m.theme, fmt.Sprintf("Proposed Grants (%d)", visCount), hint, w)...)
+	}
+	detailLines := m.renderSelectedGrantDetail(w, min(4, max(h-len(out)-3, 0)))
+	listH := max(h-len(out)-len(detailLines), 1)
+	cl := m.checklist
+	cl.SetSize(w, listH)
+	cl.HideCursor = m.mode != modeChecklist
+	listView := cl.View()
+	if listView != "" {
+		for _, ll := range strings.Split(listView, "\n") {
+			if len(out) < h-len(detailLines) {
+				out = append(out, tui.Truncate(ll, w))
+			}
+		}
+	}
+	for len(out) < h-len(detailLines) {
+		out = append(out, "")
+	}
+	out = append(out, detailLines...)
+	if len(out) > h {
+		out = out[:h]
+	}
+	return out
+}
+
+func (m Model) renderSelectedGrantDetail(w, maxH int) []string {
+	if maxH < 2 || m.visibleGrantCount() == 0 {
+		return nil
+	}
+	sel, ok := m.checklist.SelectedItem()
+	if !ok || sel.NonSelectable {
+		return nil
+	}
+	meta, ok := sel.Meta.(checklistItemMeta)
+	if !ok {
+		return nil
+	}
+	it := meta.Item
+	var out []string
+	out = append(out, m.theme.Muted.Render(strings.Repeat("─", max(w, 1))))
+
+	var head string
+	switch it.Kind {
+	case session.ProposalKindNewCapability:
+		sc := string(m.scope)
+		if sc == "" {
+			sc = string(session.ScopeSession)
+		}
+		head = fmt.Sprintf("New tool %s (global + %s · High Access)", tui.SanitizeText(it.Value), sc)
+	default:
+		head = fmt.Sprintf("%s: %s", kindLabel(it.Kind), tui.SanitizeText(it.Value))
+	}
+	out = append(out, m.theme.Title.Render(tui.Truncate(head, w)))
+
+	desc := formatItemDesc(it)
+	if desc != "" && len(out) < maxH {
+		st := m.theme.StatusInfo
+		if it.Status == session.Blocked {
+			st = m.theme.StatusErr
+		} else if it.Warning != "" || it.RequiresPresetFork {
+			st = m.theme.StatusWarn
+		}
+		for _, wl := range tui.WrapPathOrText(desc, w, w) {
+			if len(out) >= maxH {
+				break
+			}
+			out = append(out, st.Render(tui.Truncate(wl, w)))
+		}
+	}
+	return out
+}
+
+func (m Model) renderDiagDrawer(w int) []string {
+	d := m.lastDiag
+	var out []string
+	out = append(out, tui.RenderSubheading(m.theme, "Query Details (redacted)", w)...)
+	meta := fmt.Sprintf("harness=%s exit=%d dur=%s tools=%d",
+		tui.SanitizeText(d.Harness), d.ExitCode, d.Duration.Round(time.Millisecond), len(d.ToolCalls))
+	out = append(out, m.theme.Muted.Render(tui.Truncate(meta, w)))
+	if len(d.ToolCalls) > 0 {
+		var calls []string
+		for _, tc := range d.ToolCalls {
+			calls = append(calls, fmt.Sprintf("%s(%s)", tui.SanitizeText(tc.Name), tui.SanitizeText(tc.Status)))
+		}
+		out = append(out, m.theme.Muted.Render(tui.Truncate("calls: "+strings.Join(calls, ", "), w)))
+	}
+	if strings.TrimSpace(d.StderrTail) != "" {
+		tail := tui.SanitizeText(strings.TrimSpace(d.StderrTail))
+		out = append(out, m.theme.Muted.Render(tui.Truncate("stderr: "+tail, w)))
+	}
+	return out
+}
+
+func (m Model) renderFooter(w int) string {
+	var hints []string
+	narrow := w < 50
+	switch {
+	case m.mode == modeAirGapConfirm:
+		hints = []string{"y:allow", "n:cancel", "esc:back"}
+	case m.inFlight:
+		hints = []string{"esc:cancel"}
+		if m.lastDiag != nil {
+			hints = append(hints, "ctrl+d:details")
+		}
+	case m.mode == modePrompt:
+		if narrow {
+			hints = []string{"Ent:ask"}
+			if m.visibleGrantCount() > 0 {
+				hints = append(hints, "Tab:grants")
+			}
+			if !m.cfg.Embedded {
+				hints = append(hints, "Esc:back")
+			}
+		} else {
+			hints = []string{"enter:ask"}
+			if m.visibleGrantCount() > 0 {
+				hints = append(hints, "tab:checklist")
+			}
+			if !m.cfg.LockScope {
+				hints = append(hints, "ctrl+s:scope")
+			}
+			if !m.cfg.Embedded {
+				hints = append(hints, "esc:back")
+			}
+		}
+	default:
+		if narrow {
+			hints = []string{"Spc:tog", "Ent:stage", "Tab:ask"}
+			if !m.cfg.Embedded {
+				hints = append(hints, "Esc:close")
+			}
+		} else {
+			hints = []string{"space:toggle", "enter:stage"}
+			if !m.cfg.LockScope {
+				hints = append(hints, "s:scope")
+			}
+			hints = append(hints, "/:filter", "tab:ask")
+			if m.lastDiag != nil {
+				hints = append(hints, "d:details")
+			}
+			if !m.cfg.Embedded {
+				hints = append(hints, "esc:close")
+			}
+		}
+	}
+	return tui.RenderKeyHints(m.theme, strings.Join(hints, "  "), w)
+}
+
+func formatScopeChoices(active session.Scope) string {
+	scopes := []session.Scope{session.ScopeSession, session.ScopeProject, session.ScopeProfile}
+	parts := make([]string, len(scopes))
+	for i, s := range scopes {
+		if s == active {
+			parts[i] = "[" + string(s) + "]"
+		} else {
+			parts[i] = string(s)
+		}
+	}
+	return strings.Join(parts, " · ")
+}

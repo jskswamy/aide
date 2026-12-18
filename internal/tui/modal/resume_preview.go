@@ -62,6 +62,20 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 	for _, p := range cs.ExtraDenied {
 		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "deny", Label: fsutil.Tilde(p, d.HomeDir), Detail: grantScopeLabel(scope, "path")})
 	}
+	for _, pat := range cs.EnvAllow {
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffAdded, Section: "env-allow", Label: pat, Detail: grantScopeLabel(scope, "env-allow")})
+	}
+	for _, pat := range cs.UnsetEnvAllow {
+		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "env-allow", Label: pat, Detail: grantScopeLabel(scope, "env-allow")})
+	}
+	if cs.ResumeTarget != nil {
+		lines = append(lines, tui.DiffLine{
+			Kind:    tui.DiffModified,
+			Section: "resume",
+			Label:   fmt.Sprintf("%s:%s", cs.ResumeTarget.Harness, cs.ResumeTarget.HarnessSessionID),
+			Detail:  "continue conversation, this session only",
+		})
+	}
 	for _, g := range cs.Unguard {
 		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "guard", Label: g, Detail: "unguard, " + grantScopeLabel(scope, "guard")})
 	}
@@ -213,16 +227,33 @@ func BuildResumePreview(baseline session.State, cs *session.ChangeSet) ResumePre
 // command and transfer behavior using defaultTransferMode when cs.TransferMode
 // is empty.
 func BuildResumePreviewWithDefault(baseline session.State, cs *session.ChangeSet, defaultTransferMode string) ResumePreview {
+	aideCmd := "aide --resume"
+	if baseline.AideSessionID != "" {
+		aideCmd = "aide --resume " + baseline.AideSessionID
+	}
+
+	if cs != nil && cs.ResumeTarget != nil && cs.ResumeTarget.Harness != "" && cs.ResumeTarget.HarnessSessionID != "" {
+		rt := cs.ResumeTarget
+		harnessCmd := rt.Harness
+		if d, ok := harness.Lookup(rt.Harness); ok {
+			if rargs := d.Resume.ResumeIDArgs(rt.HarnessSessionID); len(rargs) > 0 {
+				harnessCmd = d.Name + " " + strings.Join(rargs, " ")
+			}
+		}
+		return ResumePreview{
+			Command:          fmt.Sprintf("%s (%s)", aideCmd, harnessCmd),
+			AideCmd:          aideCmd,
+			HarnessCmd:       harnessCmd,
+			Harness:          rt.Harness,
+			HarnessSessionID: rt.HarnessSessionID,
+		}
+	}
+
 	target := baseline.Harness
 	switching := false
 	if cs != nil && cs.Harness != "" && cs.Harness != baseline.Harness {
 		target = cs.Harness
 		switching = true
-	}
-
-	aideCmd := "aide --resume"
-	if baseline.AideSessionID != "" {
-		aideCmd = "aide --resume " + baseline.AideSessionID
 	}
 
 	if switching {

@@ -470,6 +470,16 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 					m.OpenNewCustomEditor(activeProfile)
 					return m, nil
 				}
+				if zone.Get(m.zonePrefix + "ask-agent").InBounds(mm) {
+					if m.state.isReadOnly() {
+						m.errMsg = m.state.stage.ReadOnlyReason()
+						return m, nil
+					}
+					m.errMsg = ""
+					m.infoMsg = ""
+					m.state.requestModal(openPermChatMsg{})
+					return m, nil
+				}
 				if zone.Get(m.zonePrefix + "edit-tool").InBounds(mm) {
 					m.openEditToolEditor(activeProfile)
 					return m, nil
@@ -557,6 +567,15 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 		case "enter", "i":
 			m.toggleDetailsForCurrentLayout(activeProfile)
 			return m, nil
+		case "?":
+			if m.state.isReadOnly() {
+				m.errMsg = m.state.stage.ReadOnlyReason()
+				return m, nil
+			}
+			m.errMsg = ""
+			m.infoMsg = ""
+			m.state.requestModal(openPermChatMsg{})
+			return m, nil
 		case "D":
 			m.deleteSelectedCustom(activeProfile)
 			return m, nil
@@ -608,7 +627,7 @@ func (m toolsModel) Update(msg tea.Msg, activeProfile string) (toolsModel, tea.C
 	return m, cmd
 }
 
-const toolsHints = "j/k:move  Space:toggle  e:edit  Enter/i:folders & env  /:search  [/]:category  c:+new custom  D:delete custom"
+const toolsHints = "j/k:move  Space:toggle  ?:ask agent  e:edit  Enter/i:folders & env  /:search  [/]:category  c:+new custom  D:delete custom"
 
 type toolsPaneDims struct {
 	top         []bodyBlock
@@ -632,11 +651,18 @@ func (m toolsModel) topHeaderBlocks(activeProfile string, maxW, maxH int) []body
 		top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(wl)}})
 	}
 
+	askBtn := m.theme.KeyBadge.Render("[?: Ask Agent]")
 	newBtn := m.theme.KeyBadge.Render("[+ New Custom (c)]")
 	if m.theme.NoColor {
+		askBtn = "[?: Ask Agent]"
 		newBtn = "[+ New Custom (c)]"
 	}
-	btnW := lipgloss.Width(newBtn)
+	if zone.DefaultManager != nil {
+		askBtn = zone.Mark(m.zonePrefix+"ask-agent", askBtn)
+		newBtn = zone.Mark(m.zonePrefix+"new-custom", newBtn)
+	}
+	actionsBtn := askBtn + " " + newBtn
+	btnW := lipgloss.Width(actionsBtn)
 
 	pills := tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
 		ZonePrefix:   m.zonePrefix,
@@ -647,10 +673,7 @@ func (m toolsModel) topHeaderBlocks(activeProfile string, maxW, maxH int) []body
 		Hints:        []string{"([/])"},
 	}, max(maxW-btnW-2, 24))
 	if lipgloss.Width(pills)+2+btnW <= maxW {
-		if zone.DefaultManager != nil {
-			newBtn = zone.Mark(m.zonePrefix+"new-custom", newBtn)
-		}
-		top = append(top, bodyBlock{lines: []string{joinLR(pills, newBtn, maxW)}})
+		top = append(top, bodyBlock{lines: []string{joinLR(pills, actionsBtn, maxW)}})
 	} else {
 		fullPills := tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
 			ZonePrefix:   m.zonePrefix,
@@ -661,7 +684,7 @@ func (m toolsModel) topHeaderBlocks(activeProfile string, maxW, maxH int) []body
 			Hints:        []string{"([/])"},
 		}, maxW)
 		top = append(top, bodyBlock{lines: []string{fullPills}})
-		top = append(top, bodyBlock{lines: []string{tui.Truncate(newBtn, maxW)}, zoneID: m.zonePrefix + "new-custom"})
+		top = append(top, bodyBlock{lines: []string{tui.Truncate(actionsBtn, maxW)}})
 	}
 
 	if m.errMsg != "" {

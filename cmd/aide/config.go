@@ -38,6 +38,7 @@ func configCmd() *cobra.Command {
 	var tabFlag string
 	var areaFlag string
 	var profileFlag string
+	var agentFlag string
 
 	cmd := &cobra.Command{
 		Use:          "config [section]",
@@ -53,14 +54,15 @@ func configCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return runStandaloneDashboard(cmd, route, openSetup, false, profileFlag)
+			return runStandaloneDashboardWithAgent(cmd, route, openSetup, false, profileFlag, agentFlag)
 		},
 	}
 
-	cmd.Flags().StringVar(&sectionFlag, "section", "", "Initial section (overview, general, tools, providers, access, blocked, presets, health, usage, setup)")
+	cmd.Flags().StringVar(&sectionFlag, "section", "", "Initial section (overview, chat, general, tools, providers, access, blocked, presets, health, usage, setup)")
 	cmd.Flags().StringVar(&tabFlag, "tab", "", "Alias for --section")
 	cmd.Flags().StringVar(&areaFlag, "area", "", "Alias for --section")
 	cmd.Flags().StringVar(&profileFlag, "profile", "", "Initial profile to focus")
+	cmd.Flags().StringVar(&agentFlag, "agent", "", "Override agent/harness used by Ask Agent chat")
 
 	cmd.AddCommand(configShowCmd())
 	cmd.AddCommand(configEditCmd())
@@ -98,6 +100,8 @@ func resolveDashboardSectionFlags(positional, sectionFlag, tabFlag, areaFlag str
 		return "", false, nil
 	case "auto", "home", "overview", "profile/overview":
 		return dashboard.RouteProfileOverview, false, nil
+	case "chat", "ask", "assistant", "profile/chat":
+		return dashboard.RouteProfileChat, false, nil
 	case "1", "onboard", "onboarding", "init", "setup":
 		return dashboard.RouteProfileOverview, true, nil
 	case "2", "profile", "profiles", "agents", "general", "profile/general":
@@ -117,11 +121,15 @@ func resolveDashboardSectionFlags(positional, sectionFlag, tabFlag, areaFlag str
 	case "5", "usage", "spend", "cost", "system/usage":
 		return dashboard.RouteSystemUsage, false, nil
 	default:
-		return "", false, fmt.Errorf("unknown dashboard section %q (valid: overview, general, tools, providers, access, blocked, presets, health, usage, setup)", raw)
+		return "", false, fmt.Errorf("unknown dashboard section %q (valid: overview, chat, general, tools, providers, access, blocked, presets, health, usage, setup)", raw)
 	}
 }
 
 func runStandaloneDashboard(cmd *cobra.Command, initialRoute dashboard.Route, openSetupModal, forceOverwrite bool, profileHint string) error {
+	return runStandaloneDashboardWithAgent(cmd, initialRoute, openSetupModal, forceOverwrite, profileHint, "")
+}
+
+func runStandaloneDashboardWithAgent(cmd *cobra.Command, initialRoute dashboard.Route, openSetupModal, forceOverwrite bool, profileHint, agentOverride string) error {
 	inFile, inOK := cmd.InOrStdin().(*os.File)
 	outFile, outOK := cmd.OutOrStdout().(*os.File)
 	if !inOK || !outOK || !isInteractiveTerminal(inFile) || !isInteractiveTerminal(outFile) {
@@ -153,11 +161,14 @@ func runStandaloneDashboard(cmd *cobra.Command, initialRoute dashboard.Route, op
 		Input:          inFile,
 		Output:         outFile,
 		ProfileHint:    profileHint,
+		AgentOverride:  strings.TrimSpace(agentOverride),
 		Deps:           cmdDashboardDeps(profileHint),
 	})
 }
 
 func cmdDashboardDeps(profileHint string) dashboard.Deps {
+	homeDir, _ := os.UserHomeDir()
+	agentQueryFn, postureFn := launcher.DashboardQueryDeps(config.Dir(), homeDir, nil, nil)
 	return dashboard.Deps{
 		LoadDoctor: func(_ context.Context, cwd, configDir, homeDir string) (doctor.Report, error) {
 			if configDir == "" {
@@ -180,6 +191,8 @@ func cmdDashboardDeps(profileHint string) dashboard.Deps {
 			home, _ := os.UserHomeDir()
 			return launcher.ScanRecentDiagnose(fsutil.CacheRoot(home), time.Now())
 		},
+		AgentQuery:     agentQueryFn,
+		PostureBuilder: postureFn,
 	}
 }
 

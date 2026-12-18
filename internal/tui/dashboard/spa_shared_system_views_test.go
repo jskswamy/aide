@@ -550,7 +550,7 @@ func TestSPAHealthDoctor_DirtyGuardFKeysSyncSAndReload(t *testing.T) {
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"}) // default -> work
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'h', Text: "h"})
-	for range 7 {
+	for range 8 {
 		cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'k', Text: "k"}) // back to Overview
 	}
 	if ovr := stripDashboardANSI(cur.View().Content); !strings.Contains(ovr, "codex") {

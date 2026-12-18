@@ -3,18 +3,23 @@ package dashboard
 import (
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/jskswamy/aide/internal/agentquery"
+	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/doctor"
 	claudeprov "github.com/jskswamy/aide/internal/provision/agents/claude"
+	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/doctorview"
+	"github.com/jskswamy/aide/internal/tui/permchat"
 	"github.com/jskswamy/aide/internal/tui/usageview"
 	"github.com/jskswamy/aide/internal/tui/yubikey"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -261,8 +266,12 @@ type Model struct {
 	health    healthModel
 	usage     usageModel
 
-	review     reviewModal
-	yubikey    yubikeyModal
+	review          reviewModal
+	permChat        *permchat.Model
+	warmChatSession *agentquery.Session
+	warmChatProfile  string
+	warmChatStageRev uint64
+	yubikey         yubikeyModal
 	saving     bool
 	commitSess *commitSession
 
@@ -349,6 +358,9 @@ func NewModel(cfg Config) Model {
 	}
 	_ = m.syncAllViews()
 	_ = m.usage.SetActive(m.route == RouteSystemUsage)
+	if m.route == RouteProfileChat {
+		_ = m.ensurePermChat()
+	}
 	m.propagateSize()
 	return m
 }
@@ -429,6 +441,10 @@ func (m Model) Init() tea.Cmd {
 		cmds = append(cmds, m.health.Init(m.activeProfile))
 	case RouteSystemUsage:
 		cmds = append(cmds, m.usage.Init())
+	case RouteProfileChat:
+		if m.permChat != nil {
+			cmds = append(cmds, m.permChat.WarmCmd())
+		}
 	case RouteProfileOverview, RouteProfileGeneral, RouteProfileTools,
 		RouteProfileProviders, RouteProfileAccess, RouteSharedBlocked, RouteSharedPresets:
 	}
@@ -641,8 +657,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// Emergency exit on Ctrl+C across all modals & views.
 	if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
+		m.closeWarmChatSession()
 		m.cancelCommitAndDrain()
 		return m, tea.Quit
+	}
+
+	// Route background permchat async events (pre-warm / streaming / spinner) even when another route is active.
+	if permchat.IsAsyncMsg(msg) && m.permChat != nil {
+		pm, cmd := m.permChat.Update(msg)
+		m.permChat = &pm
+		return m, cmd
 	}
 
 	// Review & Save / Conflict / Exit-on-dirty modal.
@@ -658,18 +682,60 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateTopModal(msg, topKind)
 	}
 
+	// Mouse clicks/wheels on top bar chrome, drawer, sidebar routes, or canvas.
+	if mm, ok := msg.(tea.MouseMsg); ok {
+		return m.handleSPAMouse(mm)
+	}
+
+	// Permission Assistant (`RouteProfileChat` full-canvas route).
+	if m.route == RouteProfileChat && m.permChat != nil {
+		switch pmsg := msg.(type) {
+		case permchat.CloseMsg:
+			// Keep warmed helper alive across Esc; move focus to sidebar so user can navigate freely.
+			m.permChat.Cancel()
+			m.focus = FocusSidebar
+			return m, nil
+		case permchat.ConfirmMsg:
+			// Validate/stage BEFORE tearing down chat so staging errors keep conversation intact.
+			if err := m.state.stage.StageProposal(m.activeProfile, pmsg.Result.Selected, pmsg.Result.RequiresPresetFork); err != nil {
+				m.permChat.SetError(err.Error())
+				return m, nil
+			}
+			m.closeWarmChatSession()
+			syncCmd := m.syncAllViews()
+			m.review.Open(reviewModeSave, m.state.stage, m.stageValidateDeps(), m.width, m.height)
+			return m, syncCmd
+		}
+		if m.focus == FocusCanvas {
+			if km, isKey := msg.(tea.KeyPressMsg); isKey && !m.permChat.IsCapturingInput() {
+				switch km.String() {
+				case "p", ":", "w", "q", "h", "left", "b":
+					// Fall through to SPA global shortcuts when not typing in prompt/filter.
+				default:
+					pm, cmd := m.permChat.Update(msg)
+					m.permChat = &pm
+					return m, cmd
+				}
+			} else {
+				pm, cmd := m.permChat.Update(msg)
+				m.permChat = &pm
+				return m, cmd
+			}
+		}
+	}
+
 	// Inline active input / filter inside the active route.
 	if m.isCanvasCapturingInput() {
 		if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "esc" {
-			_ = m.handleCanvasEsc()
+			if !m.handleCanvasEsc() && m.focus == FocusCanvas {
+				m.focus = FocusSidebar
+				if m.width < spaPinnedSidebarMinW {
+					m.drawerOpen = true
+				}
+			}
 			return m, nil
 		}
 		return m.updateActiveCanvas(msg)
-	}
-
-	// Mouse clicks on top bar chrome, drawer, sidebar routes, or canvas.
-	if mm, ok := msg.(tea.MouseMsg); ok {
-		return m.handleSPAMouse(mm)
 	}
 
 	if _, ok := msg.(tea.PasteMsg); ok {
@@ -703,6 +769,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.review.Open(reviewModeExitDirty, m.state.stage, m.stageValidateDeps(), m.width, m.height)
 			return m, nil
 		}
+		m.closeWarmChatSession()
 		return m, tea.Quit
 
 	case "p":
@@ -712,6 +779,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ":":
 		m.openCommandPalette()
 		return m, nil
+
+	case "?":
+		if m.state != nil && m.state.isReadOnly() {
+			m.setToastErr(m.state.stage.ReadOnlyReason())
+			return m, nil
+		}
+		return m, m.openPermChat()
 
 	case "w":
 		m.review.Open(reviewModeSave, m.state.stage, m.stageValidateDeps(), m.width, m.height)
@@ -824,6 +898,13 @@ func (m Model) handleSPAMouse(mm tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.openProfileSwitcher()
 			return m, nil
 		}
+		if zone.Get("spa-ask-agent").InBounds(mm) {
+			if m.state != nil && m.state.isReadOnly() {
+				m.setToastErr(m.state.stage.ReadOnlyReason())
+				return m, nil
+			}
+			return m, m.openPermChat()
+		}
 		if zone.Get("spa-cmd").InBounds(mm) {
 			m.openCommandPalette()
 			return m, nil
@@ -891,6 +972,134 @@ func (m *Model) handleModalOpenMsg(msg tea.Msg) bool {
 	return false
 }
 
+func (m *Model) closeWarmChatSession() {
+	if m.permChat != nil {
+		m.permChat.CloseSession()
+		m.permChat = nil
+	}
+	if m.warmChatSession != nil {
+		m.warmChatSession.Close()
+		m.warmChatSession = nil
+		m.warmChatProfile = ""
+	}
+}
+
+func (m *Model) openPermChat() tea.Cmd {
+	if m.state == nil || m.state.isReadOnly() {
+		return nil
+	}
+	m.route = RouteProfileChat
+	m.focus = FocusCanvas
+	if m.width < spaPinnedSidebarMinW {
+		m.drawerOpen = false
+	}
+	return m.ensurePermChat()
+}
+
+func (m *Model) ensurePermChat() tea.Cmd {
+	if m.state == nil || m.state.isReadOnly() {
+		return nil
+	}
+	curRev := m.state.stageRevision()
+	if m.permChat != nil && m.warmChatProfile == m.activeProfile && m.warmChatStageRev == curRev {
+		_, _, contentW, contentH := m.canvasDims()
+		m.permChat.SetSize(contentW, contentH)
+		return nil
+	}
+	cfg := m.state.draftConfig()
+	projectRoot := m.state.projectRoot
+	if projectRoot == "" {
+		projectRoot = m.state.cwd
+	}
+
+	var posture agentquery.PostureSnapshot
+	var detected []string
+	if m.state.deps.PostureBuilder != nil {
+		posture = m.state.deps.PostureBuilder(cfg, m.activeProfile, projectRoot, m.state.homeDir)
+		detected = posture.DetectedMarkers
+	} else {
+		harnessName := ""
+		if cfg != nil {
+			if ctx, ok := cfg.Contexts[m.activeProfile]; ok {
+				harnessName = cfg.HarnessOf(ctx.Agent)
+			}
+		}
+		if projectRoot != "" {
+			detected = capability.DetectProject(os.DirFS(projectRoot))
+		}
+		posture = agentquery.PostureSnapshot{
+			Profile:         m.activeProfile,
+			Harness:         harnessName,
+			ProjectRoot:     projectRoot,
+			DetectedMarkers: detected,
+		}
+	}
+	if override := strings.TrimSpace(m.cfg.AgentOverride); override != "" {
+		if cfg != nil {
+			posture.Harness = cfg.HarnessOf(override)
+		} else {
+			posture.Harness = override
+		}
+	}
+
+	var chips []permchat.SuggestionChip
+	for i, capName := range detected {
+		chips = append(chips, permchat.SuggestionChip{
+			ID:     fmt.Sprintf("det-%d", i),
+			Kind:   session.ProposalKindCapability,
+			Value:  capName,
+			Source: "detected",
+		})
+	}
+
+	var sess *agentquery.Session
+	if m.warmChatSession != nil && m.warmChatProfile == m.activeProfile && m.warmChatStageRev == curRev {
+		sess = m.warmChatSession
+		sess.UpdateLiveContext(cfg, session.ScopeProfile, posture, session.ValidateOptions{
+			AllowPresetFork:      true,
+			AllowProfileSettings: true,
+			ActiveGuards:         posture.ActiveGuards,
+		})
+	} else {
+		m.closeWarmChatSession()
+		if m.state.deps.AgentQuery != nil {
+			s, err := m.state.deps.AgentQuery(cfg, m.activeProfile, projectRoot, m.state.homeDir, posture)
+			if err != nil {
+				m.setToastErr(err.Error())
+			} else {
+				sess = s
+				m.warmChatSession = s
+				m.warmChatProfile = m.activeProfile
+				m.warmChatStageRev = curRev
+			}
+		}
+	}
+
+	_, _, contentW, contentH := m.canvasDims()
+	pm := permchat.New(permchat.Config{
+		Theme:                m.theme,
+		ProfileName:          m.activeProfile,
+		Harness:              posture.Harness,
+		ProjectRoot:          projectRoot,
+		HomeDir:              m.state.homeDir,
+		Config:               cfg,
+		PathVars:             session.PathVars{Home: m.state.homeDir, ProjectRoot: projectRoot, ConfigDir: m.state.configDir},
+		DefaultScope:         session.ScopeProfile,
+		LockScope:            true,
+		AllowPresetFork:      true,
+		AllowProfileSettings: true,
+		Embedded:             true,
+		ActiveGuards:         posture.ActiveGuards,
+		DetectedSuggestions:  chips,
+		Session:              sess,
+		Width:                contentW,
+		Height:               contentH,
+	})
+	m.permChat = &pm
+	m.warmChatStageRev = curRev
+	return pm.WarmCmd()
+}
+
 func (m *Model) clearTransientBanners() {
 	m.toast = ""
 	m.toastIsErr = false
@@ -927,6 +1136,8 @@ func (m *Model) activateRoute(r Route, focusCanvas bool) tea.Cmd {
 	switch r {
 	case RouteProfileOverview:
 		m.overview.SyncWithDoctor(m.activeProfile, m.doctorReportPtr())
+	case RouteProfileChat:
+		return m.ensurePermChat()
 	case RouteProfileGeneral:
 		m.general.SyncFromState(m.activeProfile)
 	case RouteProfileTools:
@@ -962,6 +1173,7 @@ func (m *Model) switchActiveProfile(target, toast string) tea.Cmd {
 			return nil
 		}
 	}
+	m.closeWarmChatSession()
 	m.activeProfile = target
 	m.ensureValidActiveProfile(target)
 	m.state.clearUndo()
@@ -1013,6 +1225,9 @@ func (m *Model) syncAllViews() tea.Cmd {
 
 func (m *Model) syncActiveProfileViews() tea.Cmd {
 	cmds := []tea.Cmd{m.syncAllViews()}
+	if m.route == RouteProfileChat {
+		cmds = append(cmds, m.ensurePermChat())
+	}
 	if m.route == RouteSystemHealth {
 		cmds = append(cmds, m.health.EnsureLoaded(m.activeProfile))
 	}
@@ -1023,6 +1238,7 @@ func (m *Model) syncActiveProfileViews() tea.Cmd {
 }
 
 func (m *Model) reloadAll(status string) tea.Cmd {
+	m.closeWarmChatSession()
 	m.state.reload()
 	m.state.statusMsg = status
 	m.state.errMsg = ""
@@ -1071,6 +1287,7 @@ func (m *Model) zeroPendingSecrets() {
 }
 
 func (m *Model) cancelCommitAndDrain() {
+	m.closeWarmChatSession()
 	sess := m.commitSess
 	if sess == nil && m.state != nil {
 		sess = m.state.activeCommit
@@ -1132,6 +1349,9 @@ func (m Model) handleReviewAction(act reviewAction, prevCmd tea.Cmd) (tea.Model,
 
 	case reviewActionClose:
 		m.review.Close()
+		if m.route == RouteProfileChat && m.permChat == nil {
+			return m, batchCmds(prevCmd, m.ensurePermChat())
+		}
 		return m, prevCmd
 
 	case reviewActionCommit:
@@ -1153,11 +1373,15 @@ func (m Model) handleReviewAction(act reviewAction, prevCmd tea.Cmd) (tea.Model,
 		syncCmd := m.syncAllViews()
 		switch after {
 		case reviewAfterExit:
+			m.closeWarmChatSession()
 			return m, tea.Quit
 		case reviewAfterReload:
 			return m, batchCmds(syncCmd, m.reloadAll("Discarded changes and reloaded configuration"))
 		default:
 			m.setToast("Discarded staged changes")
+			if m.route == RouteProfileChat && m.permChat == nil {
+				return m, batchCmds(syncCmd, m.ensurePermChat())
+			}
 			return m, syncCmd
 		}
 
@@ -1255,6 +1479,9 @@ func (m *Model) propagateSize() {
 	m.health.SetSize(contentW, bodyH)
 	m.usage.SetSize(contentW, bodyH)
 	m.review.SetSize(m.width, m.height)
+	if m.permChat != nil {
+		m.permChat.SetSize(contentW, bodyH)
+	}
 	m.yubikey.SetSize(m.width, m.height)
 	m.setup.SetSize(m.width, m.height)
 	m.profFilter.SetWidth(min(max(m.width-14, 16), 56))
@@ -1326,6 +1553,8 @@ func (m Model) isCanvasCapturingInput() bool {
 		return m.health.IsCapturingInput()
 	case RouteSystemUsage:
 		return m.usage.IsCapturingInput()
+	case RouteProfileChat:
+		return m.focus == FocusCanvas && m.permChat != nil && m.permChat.IsCapturingInput()
 	case RouteProfileOverview:
 		return false
 	default:
@@ -1350,7 +1579,7 @@ func (m Model) activeRouteConsumesHorizontal() bool {
 		return m.health.tab == HealthTabPrefs && isSheetCycleRow(m.health.prefsSheet)
 	case RouteProfileTools:
 		return m.tools.ConsumesHorizontal()
-	case RouteProfileOverview, RouteSharedBlocked, RouteSystemUsage:
+	case RouteProfileOverview, RouteProfileChat, RouteSharedBlocked, RouteSystemUsage:
 		return false
 	default:
 		return false
@@ -1395,6 +1624,8 @@ func (m *Model) handleCanvasEsc() bool {
 		return m.health.HandleEsc()
 	case RouteSystemUsage:
 		return m.usage.HandleEsc()
+	case RouteProfileChat:
+		return m.permChat != nil && m.permChat.HandleEsc()
 	case RouteProfileOverview:
 		return false
 	default:
@@ -1417,6 +1648,12 @@ func (m Model) updateActiveCanvas(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m.route {
 	case RouteProfileOverview:
 		m.overview, cmd = m.overview.Update(msg, m.activeProfile, docPtr)
+	case RouteProfileChat:
+		if m.permChat != nil {
+			var pm permchat.Model
+			pm, cmd = m.permChat.Update(msg)
+			m.permChat = &pm
+		}
 	case RouteProfileGeneral:
 		m.general, cmd = m.general.Update(msg, m.activeProfile)
 	case RouteProfileTools:
@@ -1438,6 +1675,9 @@ func (m Model) updateActiveCanvas(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.overview.SyncWithDoctor(m.activeProfile, docPtr)
 	}
 	if req := m.state.takeModalRequest(); req != nil {
+		if _, isChat := req.(openPermChatMsg); isChat {
+			return m, batchCmds(cmd, m.openPermChat())
+		}
 		m.handleModalOpenMsg(req)
 	}
 	return m, cmd
@@ -1654,6 +1894,18 @@ func (m Model) renderTopBar(maxW int) string {
 		savePill = zone.Mark("spa-save", savePill)
 	}
 
+	askText := "[? Ask Agent]"
+	askPill := m.theme.StatusInfo.Render(askText)
+	if m.route == RouteProfileChat && !m.theme.NoColor {
+		askPill = m.theme.TabActive.Padding(0, 0).Render(askText)
+	}
+	if m.theme.NoColor {
+		askPill = askText
+	}
+	if zone.DefaultManager != nil {
+		askPill = zone.Mark("spa-ask-agent", askPill)
+	}
+
 	cmdText := "[: Commands…]"
 	if maxW < spaPinnedSidebarMinW {
 		cmdText = "[:]"
@@ -1666,8 +1918,15 @@ func (m Model) renderTopBar(maxW int) string {
 	left := strings.Join(leftParts, " ")
 	leftW := lipgloss.Width(left)
 	saveW := lipgloss.Width(savePill)
+	centerBoth := askPill + "  " + cmdPill
+	centerBothW := lipgloss.Width(centerBoth)
 	cmdW := lipgloss.Width(cmdPill)
 
+	if leftW+1+centerBothW+1+saveW <= maxW {
+		gapL := max((maxW-leftW-centerBothW-saveW)/2, 1)
+		gapR := max(maxW-leftW-gapL-centerBothW-saveW, 1)
+		return tui.Truncate(left+strings.Repeat(" ", gapL)+centerBoth+strings.Repeat(" ", gapR)+savePill, maxW)
+	}
 	if leftW+1+cmdW+1+saveW <= maxW {
 		gapL := max((maxW-leftW-cmdW-saveW)/2, 1)
 		gapR := max(maxW-leftW-gapL-cmdW-saveW, 1)
@@ -1680,17 +1939,17 @@ func (m Model) renderTopBar(maxW int) string {
 }
 
 func (m Model) renderStatusBar(maxW int) string {
-	hints := "p:profile  ::commands  w:save  Tab/h/l:focus  j/k:move  Esc:back  q:quit"
+	hints := "?:ask agent  p:profile  ::commands  w:save  Tab/h/l:focus  j/k:move  Esc:back  q:quit"
 	if m.width < spaPinnedSidebarMinW {
-		hints = "p:prof  ::cmd  w:save  b:menu  q:quit"
+		hints = "?:ask  p:prof  ::cmd  w:save  b:menu  q:quit"
 	}
 	if m.cfg.Embedded {
-		hints = "p:profile  ::commands  w:save  Tab/h/l:focus  q:back to modal"
+		hints = "?:ask agent  p:profile  ::commands  w:save  Tab/h/l:focus  q:back to modal"
 		if m.width < spaPinnedSidebarMinW {
-			hints = "p:prof  w:save  b:menu  q:back to modal"
+			hints = "?:ask  p:prof  w:save  b:menu  q:back to modal"
 		}
 		if maxW < 46 {
-			hints = "b:menu  w:save  q:back to modal"
+			hints = "?:ask  b:menu  w:save  q:back to modal"
 		}
 	}
 	if m.toast != "" {
@@ -1841,6 +2100,8 @@ func (m Model) sidebarBadge(cfg *config.Config, r Route) string {
 			return fmt.Sprintf("!%d", len(m.overview.cachedIssues))
 		}
 		return "✓"
+	case RouteProfileChat:
+		return "?"
 	case RouteProfileOverview, RouteSystemUsage:
 	}
 	return ""
@@ -1867,6 +2128,13 @@ func (m Model) renderActiveCanvas(contentW, contentH int) string {
 	switch m.route {
 	case RouteProfileOverview:
 		return m.overview.View(contentW, contentH, m.activeProfile, docPtr)
+	case RouteProfileChat:
+		if m.permChat == nil {
+			return m.theme.Muted.Render("Ask Agent is unavailable in read-only mode.")
+		}
+		pm := *m.permChat
+		pm.SetSize(contentW, contentH)
+		return pm.View()
 	case RouteProfileGeneral:
 		return m.general.View(contentW, contentH, m.activeProfile)
 	case RouteProfileTools:

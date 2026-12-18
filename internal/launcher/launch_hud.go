@@ -308,7 +308,8 @@ func terminalDimensions(w io.Writer) (int, int) {
 	return 80, 24
 }
 
-func (l *Launcher) buildPreLaunchDashboardConfig(cwd, projectRoot, homeDir, profileHint string, cols, rows int) dashboard.Config {
+func (l *Launcher) buildPreLaunchDashboardConfig(cwd, projectRoot, homeDir, profileHint, agentOverride string, cols, rows int) dashboard.Config {
+	agentQueryFn, postureFn := DashboardQueryDeps(l.configDir(), homeDir, l.LookPath, nil)
 	return dashboard.Config{
 		ConfigDir:    l.configDir(),
 		StateDir:     sessionctl.DefaultStateDir(homeDir),
@@ -323,7 +324,8 @@ func (l *Launcher) buildPreLaunchDashboardConfig(cwd, projectRoot, homeDir, prof
 		UseAltScreen: true,
 		Input:        l.stdinReaderOrFile(),
 		Output:       l.hudOutputWriter(),
-		ProfileHint:  profileHint,
+		ProfileHint:   profileHint,
+		AgentOverride: agentOverride,
 		Deps: dashboard.Deps{
 			TrustStore: l.trustStore(),
 			LoadDoctor: func(_ context.Context, dcwd, dConfigDir, dHomeDir string) (doctor.Report, error) {
@@ -333,6 +335,8 @@ func (l *Launcher) buildPreLaunchDashboardConfig(cwd, projectRoot, homeDir, prof
 			LoadRecentDiagnose: func(_, _ string) *status.DiagnoseSummary {
 				return ScanRecentDiagnose(fsutil.CacheRoot(homeDir), time.Now())
 			},
+			AgentQuery:     agentQueryFn,
+			PostureBuilder: postureFn,
 		},
 	}
 }

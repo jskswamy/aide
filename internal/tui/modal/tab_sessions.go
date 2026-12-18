@@ -12,10 +12,20 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/mux"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/convsearch"
+)
+
+type sessionsSection int
+
+const (
+	sessionsSecActive sessionsSection = iota
+	sessionsSecHistory
+	sessionsSecCount
 )
 
 type sessionsLoadedMsg struct {
@@ -23,10 +33,11 @@ type sessionsLoadedMsg struct {
 	err     error
 }
 
-// SessionsModel is the read-only BubbleTea sub-model for Tab 4 (Active Sessions).
+// SessionsModel is the BubbleTea sub-model for Tab 4 (Sessions: Active & History).
 type SessionsModel struct {
 	deps           SessionsDeps
 	theme          tui.Theme
+	section        sessionsSection
 	loading        bool
 	entries        []SessionEntry
 	loadErr        string
@@ -34,6 +45,9 @@ type SessionsModel struct {
 	scrollOffset   int
 	sized          bool
 	lastRenderSize *atomic.Uint64
+	convSearch     *convsearch.Model
+	lastW          int
+	lastH          int
 }
 
 // NewSessionsModel creates Tab 4's sub-model backed by deps.
@@ -70,9 +84,102 @@ func (m *SessionsModel) SetTheme(theme tui.Theme) {
 	m.theme.ApplyViewportStyles(&m.viewport)
 }
 
-// IsCapturingInput reports false because Tab 4 is read-only.
+// IsCapturingInput reports whether the History sub-tab is actively capturing input.
 func (m SessionsModel) IsCapturingInput() bool {
+	if m.section == sessionsSecHistory && m.convSearch != nil {
+		return m.convSearch.IsCapturingInput()
+	}
 	return false
+}
+
+// CanConsumeEnter reports whether Enter should be routed to Tab 4 (History selection).
+func (m SessionsModel) CanConsumeEnter() bool {
+	if m.section == sessionsSecHistory && m.convSearch != nil {
+		return m.convSearch.CanConsumeEnter()
+	}
+	return false
+}
+
+// HandleEsc unwinds active History filter/search/confirm layers before closing modal.
+func (m *SessionsModel) HandleEsc() bool {
+	if m.section == sessionsSecHistory && m.convSearch != nil {
+		return m.convSearch.HandleEsc()
+	}
+	return false
+}
+
+// Cancel cancels any in-flight Gear 1 conversation search or OpenCode hydration
+// and tears down any persistent helper worker / ephemeral scratch credentials.
+func (m *SessionsModel) Cancel() {
+	if m.convSearch != nil {
+		m.convSearch.CloseSession()
+	}
+}
+
+// InHistorySection reports whether Tab 4 is currently displaying the History sub-tab.
+func (m SessionsModel) InHistorySection() bool {
+	return m.section == sessionsSecHistory
+}
+
+// SelectSection switches between "active" and "history" sub-tabs, lazily loading
+// History on first activation.
+func (m *SessionsModel) SelectSection(name string) tea.Cmd {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "history":
+		m.section = sessionsSecHistory
+		return m.ensureHistory()
+	case "active":
+		m.section = sessionsSecActive
+	}
+	return nil
+}
+
+func (m *SessionsModel) ensureHistory() tea.Cmd {
+	if m.convSearch != nil {
+		return nil
+	}
+	var profileName, currentCWD, homeDir, harnessName string
+	if m.deps.Draft != nil {
+		profileName = m.deps.Draft.Baseline.Profile
+		if m.deps.Draft.Inspect != nil && m.deps.Draft.Inspect.Meta.CWD != "" {
+			currentCWD = m.deps.Draft.Inspect.Meta.CWD
+		}
+		if currentCWD == "" {
+			currentCWD = m.deps.Draft.Baseline.CWD
+		}
+		if currentCWD == "" {
+			currentCWD = m.deps.Draft.ProjectRoot
+		}
+		if currentCWD == "" {
+			currentCWD = m.deps.Draft.Baseline.ProjectRoot
+		}
+		homeDir = m.deps.Draft.HomeDir
+		harnessName = m.deps.Draft.Baseline.Harness
+	}
+	w := max(m.lastW, 40)
+	h := max(m.lastH-2, 8)
+	var ranker *agentquery.Session
+	if m.deps.RankerSession != nil {
+		ranker = m.deps.RankerSession()
+	}
+	cs := convsearch.New(convsearch.Config{
+		Theme:         m.theme,
+		ProfileName:   profileName,
+		CurrentCWD:    currentCWD,
+		HomeDir:       homeDir,
+		StateDir:      m.deps.StateDir,
+		Harness:       harnessName,
+		Standalone:    false,
+		LoadLocal:     m.deps.LoadLocalHistory,
+		LoadOpenCode:  m.deps.LoadOpenCode,
+		DiscoverPeers: func() ([]sessionctl.Meta, error) { return m.deps.Discover(m.deps.StateDir) },
+		Session:       ranker,
+		Width:         w,
+		Height:        h,
+	})
+	cmd := cs.EnsureLoaded()
+	m.convSearch = &cs
+	return cmd
 }
 
 // Entries returns a copy of the currently loaded session entries.
@@ -95,8 +202,13 @@ func (m SessionsModel) Update(msg tea.Msg) (SessionsModel, tea.Cmd) {
 		m.sized = true
 		maxW := max(msg.Width, 20)
 		maxH := max(msg.Height, 4)
+		m.lastW = maxW
+		m.lastH = maxH
 		m.viewport.SetWidth(maxW)
 		m.viewport.SetHeight(max(maxH-2, 1))
+		if m.convSearch != nil {
+			m.convSearch.SetSize(maxW, max(maxH-2, 4))
+		}
 		m.scrollBy(0)
 		return m, nil
 	case sessionsLoadedMsg:
@@ -110,6 +222,27 @@ func (m SessionsModel) Update(msg tea.Msg) (SessionsModel, tea.Cmd) {
 		m.scrollBy(0)
 		return m, nil
 	case tea.KeyPressMsg:
+		if !m.IsCapturingInput() {
+			switch msg.String() {
+			case "[":
+				m.section = (m.section - 1 + sessionsSecCount) % sessionsSecCount
+				if m.section == sessionsSecHistory {
+					return m, m.ensureHistory()
+				}
+				return m, nil
+			case "]":
+				m.section = (m.section + 1) % sessionsSecCount
+				if m.section == sessionsSecHistory {
+					return m, m.ensureHistory()
+				}
+				return m, nil
+			}
+		}
+		if m.section == sessionsSecHistory && m.convSearch != nil {
+			cs, cmd := m.convSearch.Update(msg)
+			m.convSearch = &cs
+			return m, cmd
+		}
 		switch msg.String() {
 		case "up", "k":
 			m.scrollBy(-1)
@@ -127,6 +260,11 @@ func (m SessionsModel) Update(msg tea.Msg) (SessionsModel, tea.Cmd) {
 			return m, m.loadSessionsCmd()
 		}
 	case tea.MouseWheelMsg:
+		if m.section == sessionsSecHistory && m.convSearch != nil {
+			cs, cmd := m.convSearch.Update(msg)
+			m.convSearch = &cs
+			return m, cmd
+		}
 		switch msg.Button {
 		case tea.MouseWheelUp:
 			m.scrollBy(-1)
@@ -135,6 +273,12 @@ func (m SessionsModel) Update(msg tea.Msg) (SessionsModel, tea.Cmd) {
 		default:
 		}
 		return m, nil
+	default:
+		if m.convSearch != nil {
+			cs, cmd := m.convSearch.Update(msg)
+			m.convSearch = &cs
+			return m, cmd
+		}
 	}
 	return m, nil
 }
@@ -215,11 +359,30 @@ func (m SessionsModel) View(width, height int) string {
 	maxW := max(width, 20)
 	maxH := max(height, 4)
 
+	pills := tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
+		Names:  []string{"Active", "History"},
+		Active: int(m.section),
+		Hints:  []string{"([/])"},
+	}, maxW)
+
+	if m.section == sessionsSecHistory {
+		bodyH := max(maxH-1, 4)
+		var body string
+		if m.convSearch != nil {
+			cs := *m.convSearch
+			cs.SetSize(maxW, bodyH)
+			body = cs.View()
+		} else {
+			body = m.theme.Muted.Render("(loading conversation history...)")
+		}
+		return pills + "\n" + body
+	}
+
 	title := fmt.Sprintf("Active Sessions (%d)", len(m.entries))
-	footerLines := renderWrappedKeyHints(m.theme, "r:refresh  j/k:scroll  pgup/pgdn:page  (read-only)", maxW)
+	footerLines := renderWrappedKeyHints(m.theme, "[/]:Active/History  r:refresh  j/k:scroll  pgup/pgdn:page", maxW)
 	rendered := splitRenderedLines(m.buildBodyLines(maxW))
 
-	headerRows := 1
+	headerRows := 2
 	bodyH := max(maxH-headerRows-len(footerLines), 1)
 	if m.lastRenderSize != nil {
 		m.lastRenderSize.Store(packRenderSize(maxW, bodyH))
@@ -239,7 +402,7 @@ func (m SessionsModel) View(width, height int) string {
 		}
 	}
 
-	headerLines := splitAllLines([]string{renderSubheadingBar(m.theme, title, scrollInd, maxW)})
+	headerLines := splitAllLines([]string{pills, renderSubheadingBar(m.theme, title, scrollInd, maxW)})
 
 	if len(rendered) <= bodyH {
 		out := assembleModalLines(headerLines, rendered, footerLines, maxH)

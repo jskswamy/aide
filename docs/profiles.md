@@ -132,13 +132,16 @@ work (default)
   Match:  ~/work/*
 ```
 
-For interactive editing, run `aide config` and open the Switch Profile modal anytime with `p` (supporting `n`/`+` to create, `s`/`*` to set default, and `D` safe profile deletion with a `default_profile` replacement picker when deleting the current default). Profile-scoped routes split across five sidebar views under `PROFILE (<active>)`:
+For interactive editing, run `aide config` and open the Switch Profile modal anytime with `p` (supporting `n`/`+` to create, `s`/`*` to set default, and `D` safe profile deletion with a `default_profile` replacement picker when deleting the current default). Profile-scoped routes split across six sidebar views under `PROFILE (<active>)`:
 
-- **`Overview`**: Plain-English summary sheet and quick route jumps (`:`).
+- **`Overview`**: Plain-English summary sheet, `[? Ask Agent]` quick launch, and route jumps (`:`).
+- **`Ask Agent`**: Full-canvas, profile-bound configuration chat (`aide config chat [--agent <name>]`, or global `?` / top-bar `[? Ask Agent]`) for staging capabilities, custom tools, paths, env vars, guards, match rules, and default agent changes.
 - **`General & Auto-Switch`**: Default agent, native settings folder (`config_dir_name`), approval mode, default fallback toggle, and `Auto-Switch Match Rules` (with directory path autocomplete).
-- **`Tools & Integrations`**: Enable/disable built-in or custom capabilities (`+ New Custom`) on the active profile.
+- **`Tools & Integrations`**: Enable/disable built-in or custom capabilities (`+ New Custom`) on the active profile, or press `?` (`?:ask agent`) to open the profile-scoped Permission Assistant.
 - **`AI Providers & Keys`**: Configure providers/gateways, endpoints, and masked API key entry (routing hardware-key encryption through an in-TUI YubiKey PIN/touch modal).
-- **`Access & Isolation`**: Switch isolation posture (`Standard`, a shared preset under `Isolation Presets`, `Custom`, or `Disabled`) and manage `[Folders | Environment | Protections]`; editing rules on a `Standard` or preset-backed profile automatically detaches and forks a `Custom` copy in the staged draft with an info banner (reviewable in `w` before saving).
+- **`Access & Isolation`**: Switch isolation posture (`Standard`, a shared preset under `Isolation Presets`, `Custom`, or `Disabled`), press `?` (`?:ask agent`) for profile-scoped permission proposals, and manage `[Folders | Environment | Protections]`; editing rules on a `Standard` or preset-backed profile automatically detaches and forks a `Custom` copy in the staged draft with an info banner (reviewable in `w` before saving).
+
+Profile-scoped headless queries (`?:ask agent`) and cross-harness conversation search (`aide session history`, `Ctrl+]` `4:Sessions › History`) strictly respect profile isolation: `claude`, `codex`, `pi`, `omp`, and `opencode` are eligible on every profile, while `agy` is eligible on the built-in `default` profile only.
 
 Changes accumulate in the session draft until confirmed in the `w` Review & Save diff modal (which pins privilege-widening and secret-key warnings before saving).
 

@@ -126,6 +126,7 @@
         "name": "aide-control",
         "protected": [
           "$HOME/.local/state/aide",
+          "$HOME/.local/run/aide",
           "$HOME/xdg/aide/secrets",
           "$HOME/.config/aide/secrets"
         ]

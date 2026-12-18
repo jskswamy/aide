@@ -8,12 +8,14 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/status"
+	"github.com/jskswamy/aide/internal/transcript"
 	"github.com/jskswamy/aide/internal/usage"
 )
 
@@ -63,6 +65,7 @@ type DraftState struct {
 	Baseline           session.State
 	Inspect            *sessionctl.InspectResponse
 	CapabilityRegistry map[string]capability.Capability
+	StagedCapabilities map[string]session.NewCapabilitySpec
 	ChangeSet          session.ChangeSet
 	DirectoryGrants    []DirectoryGrantIntent
 	TrustApprovals     map[string]TrustApproval
@@ -121,11 +124,30 @@ type UsageDeps struct {
 
 // SessionsDeps provides injectable discovery and peer inspection for Tab 4.
 type SessionsDeps struct {
-	SelfPID     int
-	StateDir    string
-	Draft       *DraftState
-	Discover    func(stateDir string) ([]sessionctl.Meta, error)
-	InspectPeer func(ctx context.Context, sockPath string) (sessionctl.InspectResponse, error)
+	SelfPID          int
+	StateDir         string
+	Draft            *DraftState
+	Discover         func(stateDir string) ([]sessionctl.Meta, error)
+	InspectPeer      func(ctx context.Context, sockPath string) (sessionctl.InspectResponse, error)
+	LoadLocalHistory func(ctx context.Context) transcript.ListResult
+	LoadOpenCode     func(ctx context.Context) ([]transcript.SessionEntry, error)
+	RankerSession    func() *agentquery.Session
+}
+
+// RelaunchTarget describes a cross-directory conversation continuation request
+// returned by the modal when the user selects a history entry from another directory.
+type RelaunchTarget struct {
+	Profile          string
+	Harness          string
+	HarnessSessionID string
+	TargetCWD        string
+}
+
+// AgentQueryDeps provides injectable Permission Assistant hooks for Tab 1 (`?:ask agent`).
+type AgentQueryDeps struct {
+	Config  *config.Config
+	Harness string
+	Session func(scope session.Scope) (*agentquery.Session, agentquery.PostureSnapshot, error)
 }
 
 // StatusDeps provides injectable posture snapshot, live doctor, show_info, and
@@ -159,6 +181,7 @@ type Deps struct {
 	Usage                  UsageDeps
 	Sessions               SessionsDeps
 	Status                 StatusDeps
+	AgentQuery             AgentQueryDeps
 	ApproveTrust           func(ctx context.Context, approvals []TrustApproval) error
 	ApplyDirectoryGrants   func(ctx context.Context, grants []DirectoryGrantIntent) error
 	CreateCustomCapability func(ctx context.Context, spec CustomCapabilitySpec) (capability.Capability, error)

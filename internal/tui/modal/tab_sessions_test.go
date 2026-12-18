@@ -196,11 +196,13 @@ func TestSessionsModelScrollingAt60x10And40x12(t *testing.T) {
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	bottom := m.View(60, 10)
 	if !strings.Contains(bottom, "PID 1010") {
 		t.Fatalf("expected PID 1010 revealed after scrolling down:\n%s", bottom)
 	}
 
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})

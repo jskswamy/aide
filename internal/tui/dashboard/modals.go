@@ -783,6 +783,7 @@ func humanizePaletteGroup(g routeGroup, activeProfile string) string {
 
 func (m Model) commandPaletteItems() []paletteCmd {
 	items := []paletteCmd{
+		{id: "act:ask-agent", label: "Ask Agent to Configure Permissions", kbd: "?"},
 		{id: "act:save", label: "Review & Save Changes", kbd: "w"},
 		{id: "act:profile", label: "Switch Profile…", kbd: "p"},
 		{id: "act:newprof", label: "Create New Profile", kbd: ""},
@@ -835,6 +836,12 @@ func (m Model) runPaletteItem(it paletteCmd) (tea.Model, tea.Cmd) {
 	case "act:newprof":
 		m.openNewProfileModal()
 		return m, nil
+	case "act:ask-agent":
+		if m.state != nil && m.state.isReadOnly() {
+			m.setToastErr(m.state.stage.ReadOnlyReason())
+			return m, nil
+		}
+		return m, m.openPermChat()
 	case "act:save":
 		m.review.Open(reviewModeSave, m.state.stage, m.stageValidateDeps(), m.width, m.height)
 		return m, nil

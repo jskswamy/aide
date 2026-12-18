@@ -128,3 +128,13 @@ func TestConfigEdit_RefusesInsideSandbox(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+func TestCmdDashboardDeps_WiresQueryHooks(t *testing.T) {
+	deps := cmdDashboardDeps("default")
+	if deps.AgentQuery == nil {
+		t.Fatal("expected cmdDashboardDeps to wire non-nil AgentQuery")
+	}
+	if deps.PostureBuilder == nil {
+		t.Fatal("expected cmdDashboardDeps to wire non-nil PostureBuilder")
+	}
+}

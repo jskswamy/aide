@@ -2,6 +2,8 @@ package launcher
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -161,6 +163,43 @@ func (r *RuntimeDir) RegisterSignalHandlers(extra ...*RuntimeDir) context.Cancel
 	return cancel
 }
 
+// HeadlessQueryBaseDir returns the private 0700 parent directory (~/.local/run/aide)
+// for ephemeral per-Ask() headless query scratch directories and Unix sockets.
+func HeadlessQueryBaseDir(homeDir string) string {
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
+	}
+	return filepath.Join(homeDir, ".local", "run", "aide")
+}
+
+// NewHeadlessScratchDir creates a verified 0700 non-symlink hq-<pid>-<8hex>
+// directory under HeadlessQueryBaseDir(homeDir).
+func NewHeadlessScratchDir(homeDir string) (string, error) {
+	base := HeadlessQueryBaseDir(homeDir)
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", fmt.Errorf("create headless query dir %s: %w", base, err)
+	}
+	info, err := os.Lstat(base)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", fmt.Errorf("refusing non-directory or symlink headless query base %s", base)
+	}
+	if err := os.Chmod(base, 0o700); err != nil { // #nosec G302 -- directory requires 0o700 execute bit for traversal
+		return "", fmt.Errorf("chmod headless query dir %s: %w", base, err)
+	}
+	var rnd [4]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(base, fmt.Sprintf("hq-%d-%s", os.Getpid(), hex.EncodeToString(rnd[:])))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
 // CleanStale removes any leftover aide-* directories in $XDG_RUNTIME_DIR (or
 // os.TempDir()) and $XDG_STATE_HOME/aide/runtime/ that belong to processes
 // that no longer exist, and prunes expired/excess session files under
@@ -174,6 +213,12 @@ func CleanStale() error {
 		if sbBase != base {
 			if sbErr := CleanStaleIn(sbBase); sbErr != nil && err == nil {
 				err = sbErr
+			}
+		}
+		hqBase := HeadlessQueryBaseDir(home)
+		if hqBase != base && hqBase != sbBase {
+			if hqErr := CleanStaleIn(hqBase); hqErr != nil && err == nil {
+				err = hqErr
 			}
 		}
 		if sessDir := session.DefaultSessionsDir(home); sessDir != "" {
@@ -198,13 +243,9 @@ func CleanStaleIn(base string) error {
 			continue
 		}
 		name := entry.Name()
-		if !strings.HasPrefix(name, "aide-") {
+		pid, ok := parseStaleDirPID(name)
+		if !ok {
 			continue
-		}
-		pidStr := strings.TrimPrefix(name, "aide-")
-		pid, err := strconv.Atoi(pidStr)
-		if err != nil {
-			continue // not a valid aide runtime dir
 		}
 
 		if isProcessAlive(pid) {
@@ -218,6 +259,26 @@ func CleanStaleIn(base string) error {
 	}
 
 	return nil
+}
+
+// parseStaleDirPID extracts the owning PID from aide-<pid>, hq-<pid>-<hex>, or
+// hq-sb-<pid>-<hex> runtime directory names.
+func parseStaleDirPID(name string) (int, bool) {
+	if rest, ok := strings.CutPrefix(name, "aide-"); ok {
+		pid, err := strconv.Atoi(rest)
+		return pid, err == nil && pid > 0
+	}
+	for _, prefix := range []string{"hq-sb-", "hq-"} {
+		if rest, ok := strings.CutPrefix(name, prefix); ok {
+			pidPart, _, hasDash := strings.Cut(rest, "-")
+			if !hasDash {
+				return 0, false
+			}
+			pid, err := strconv.Atoi(pidPart)
+			return pid, err == nil && pid > 0
+		}
+	}
+	return 0, false
 }
 
 // isProcessAlive checks if a process with the given PID is still running.

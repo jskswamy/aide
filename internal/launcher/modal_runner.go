@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
@@ -27,6 +28,7 @@ import (
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/sessionhost"
 	"github.com/jskswamy/aide/internal/status"
+	"github.com/jskswamy/aide/internal/transcript"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
@@ -34,19 +36,182 @@ import (
 )
 
 type launcherModalRunner struct {
-	launcher    *Launcher
-	cwd         string
-	homeDir     string
-	projectRoot string
+	launcher             *Launcher
+	cwd                  string
+	homeDir              string
+	projectRoot          string
+	cacheMu              sync.RWMutex
+	secretValues         []string
+	resolvedEnv          map[string]string
+	boundProfile         string
+	boundSecret          string
+	boundSecretTemplates map[string]string
+	boundGatewayName     string
+	boundGateway         config.GatewayConfig
+	boundHasGateway      bool
+	boundChecked         bool
 }
 
 func (l *Launcher) newModalRunner(cwd, homeDir, projectRoot string) sessionhost.ModalRunner {
-	return &launcherModalRunner{
+	return l.newModalRunnerWithCache(cwd, homeDir, projectRoot, nil, nil)
+}
+
+func (l *Launcher) newModalRunnerWithCache(cwd, homeDir, projectRoot string, secretValues []string, envSlice []string) sessionhost.ModalRunner {
+	return l.newModalRunnerWithBoundCache(cwd, homeDir, projectRoot, "", config.Context{}, "", secretValues, envSlice, false)
+}
+
+func (l *Launcher) newModalRunnerWithBoundCache(
+	cwd, homeDir, projectRoot string,
+	boundProfile string,
+	boundCtx config.Context,
+	boundHarness string,
+	secretValues []string,
+	envSlice []string,
+	boundChecked bool,
+) sessionhost.ModalRunner {
+	mr := &launcherModalRunner{
 		launcher:    l,
 		cwd:         cwd,
 		homeDir:     homeDir,
 		projectRoot: projectRoot,
 	}
+	mr.setBoundCache(boundProfile, boundCtx, boundHarness, secretValues, envSlice, boundChecked)
+	return mr
+}
+
+func (r *launcherModalRunner) setBoundCache(
+	boundProfile string,
+	boundCtx config.Context,
+	boundHarness string,
+	secretValues []string,
+	envSlice []string,
+	boundChecked bool,
+) {
+	var resolved map[string]string
+	if len(envSlice) > 0 {
+		resolved = make(map[string]string, len(envSlice))
+		for _, kv := range envSlice {
+			if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
+				resolved[k] = v
+			}
+		}
+	}
+	gwName, gw, hasGW := selectedHelperGateway(boundCtx, boundHarness)
+	r.cacheMu.Lock()
+	defer r.cacheMu.Unlock()
+	r.secretValues = slices.Clone(secretValues)
+	r.resolvedEnv = resolved
+	r.boundProfile = boundProfile
+	r.boundSecret = boundCtx.Secret
+	r.boundSecretTemplates = extractSecretTemplates(boundCtx.Env)
+	r.boundGatewayName = gwName
+	r.boundGateway = gw
+	r.boundHasGateway = hasGW
+	r.boundChecked = boundChecked
+}
+
+func (r *launcherModalRunner) refreshFromGenerationSpec(spec *sessionhost.GenerationSpec) {
+	if r == nil || spec == nil {
+		return
+	}
+	var boundCtx config.Context
+	checked := false
+	if cfg, err := config.LoadQuiet(r.launcher.configDir(), r.cwd); err == nil && cfg != nil {
+		if ctx, ok := cfg.Contexts[spec.State.Profile]; ok {
+			boundCtx = overlayContextGateway(ctx, spec.State.Harness, spec.State.Gateway)
+			checked = true
+		}
+	}
+	r.setBoundCache(spec.State.Profile, boundCtx, spec.State.Harness, spec.SecretValues, spec.Env, checked)
+}
+
+func (r *launcherModalRunner) snapshotSecretValues() []string {
+	r.cacheMu.RLock()
+	defer r.cacheMu.RUnlock()
+	return slices.Clone(r.secretValues)
+}
+
+func (r *launcherModalRunner) resolvedEnvFor(cfg *config.Config, profileName, harnessName string) map[string]string {
+	r.cacheMu.RLock()
+	resolvedEnv := r.resolvedEnv
+	boundProfile := r.boundProfile
+	boundSecret := r.boundSecret
+	boundSecretTemplates := r.boundSecretTemplates
+	boundGatewayName := r.boundGatewayName
+	boundGateway := r.boundGateway
+	boundHasGateway := r.boundHasGateway
+	boundChecked := r.boundChecked
+	r.cacheMu.RUnlock()
+
+	env := scopedPreResolvedEnv(profileName, resolvedEnv)
+	if len(env) == 0 {
+		return nil
+	}
+	if boundProfile != "" && profileName != boundProfile {
+		return nil
+	}
+	if boundChecked && cfg != nil {
+		ctx, ok := cfg.Contexts[profileName]
+		if !ok {
+			return nil
+		}
+		if ctx.Secret != boundSecret || !maps.Equal(extractSecretTemplates(ctx.Env), boundSecretTemplates) {
+			return nil
+		}
+		gwName, gw, hasGW := selectedHelperGateway(ctx, harnessName)
+		if hasGW != boundHasGateway || gwName != boundGatewayName {
+			return nil
+		}
+		if hasGW && !sameGatewayCredentialBinding(gw, boundGateway) {
+			return nil
+		}
+	}
+	return env
+}
+
+func extractSecretTemplates(env map[string]string) map[string]string {
+	if len(env) == 0 {
+		return nil
+	}
+	var out map[string]string
+	for k, v := range env {
+		if isSecretTemplate(v) {
+			if out == nil {
+				out = make(map[string]string)
+			}
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func overlayContextGateway(ctx config.Context, harnessName, gatewayName string) config.Context {
+	gw := strings.TrimSpace(gatewayName)
+	if gw == "" || harnessName == "" {
+		return ctx
+	}
+	choices := maps.Clone(ctx.GatewayChoice)
+	if choices == nil {
+		choices = make(map[string]string, 1)
+	}
+	choices[harnessName] = gw
+	ctx.GatewayChoice = choices
+	return ctx
+}
+
+func overlayConfigGateway(cfg *config.Config, profileName, harnessName, gatewayName string) *config.Config {
+	if cfg == nil || strings.TrimSpace(gatewayName) == "" || profileName == "" || harnessName == "" {
+		return cfg
+	}
+	ctx, ok := cfg.Contexts[profileName]
+	if !ok {
+		return cfg
+	}
+	cp := *cfg
+	cloned := maps.Clone(cfg.Contexts)
+	cloned[profileName] = overlayContextGateway(ctx, harnessName, gatewayName)
+	cp.Contexts = cloned
+	return &cp
 }
 
 func (r *launcherModalRunner) Run(ctx context.Context, req sessionhost.ModalRequest) (sessionhost.ModalResult, error) {
@@ -193,7 +358,80 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 			InspectPeer: func(pctx context.Context, sockPath string) (sessionctl.InspectResponse, error) {
 				return sessionctl.NewClient(sockPath).Inspect(pctx)
 			},
+			LoadLocalHistory: func(hctx context.Context) transcript.ListResult {
+				cfg, cerr := config.LoadQuiet(r.launcher.configDir(), "")
+				if cerr != nil || cfg == nil {
+					return transcript.ListResult{}
+				}
+				prof := req.SessionState.Profile
+				return transcript.ListProfileSessions(hctx, transcript.ListOptions{
+					Config:       cfg,
+					ProfileName:  prof,
+					Context:      cfg.Contexts[prof],
+					HomeDir:      home,
+					ExactSecrets: r.snapshotSecretValues(),
+				})
+			},
+			LoadOpenCode: func(hctx context.Context) ([]transcript.SessionEntry, error) {
+				cfg, cerr := config.LoadQuiet(r.launcher.configDir(), "")
+				if cerr != nil || cfg == nil {
+					return nil, nil
+				}
+				prof := req.SessionState.Profile
+				opts := ProfileOpenCodeListOptions(cfg.Contexts[prof], home, r.snapshotSecretValues())
+				entries, lerr := transcript.ListOpenCodeSessions(hctx, opts)
+				if lerr != nil {
+					return nil, lerr
+				}
+				return transcript.FilterProfileSessions(cfg, prof, home, entries), nil
+			},
+			RankerSession: func() *agentquery.Session {
+				cfg, cerr := config.LoadQuiet(r.launcher.configDir(), "")
+				if cerr != nil || cfg == nil {
+					return nil
+				}
+				prof := req.SessionState.Profile
+				h := ResolveProfileHarness(cfg, prof, req.SessionState.Harness)
+				rankerCfg := overlayConfigGateway(cfg, prof, h, req.SessionState.Gateway)
+				return NewConversationRankerSessionWithEnv(rankerCfg, r.launcher.configDir(), prof, home, r.cwd, r.launcher.LookPath, r.snapshotSecretValues(), r.resolvedEnvFor(rankerCfg, prof, h), req.SessionState.Harness)
+			},
 		},
+		AgentQuery: func() modal.AgentQueryDeps {
+			cfg, _ := config.LoadQuiet(r.launcher.configDir(), "")
+			agentQueryFn, postureFn := r.dashboardQueryDeps(home)
+			prof := req.SessionState.Profile
+			boundHarness := ResolveProfileHarness(cfg, prof, req.SessionState.Harness)
+			cfg = overlayConfigGateway(cfg, prof, boundHarness, req.SessionState.Gateway)
+			return modal.AgentQueryDeps{
+				Config:  cfg,
+				Harness: boundHarness,
+				Session: func(scope session.Scope) (*agentquery.Session, agentquery.PostureSnapshot, error) {
+					if cfg == nil {
+						return nil, agentquery.PostureSnapshot{}, fmt.Errorf("config not loaded")
+					}
+					posture := postureFn(cfg, prof, r.projectRoot, home)
+					if boundHarness != "" {
+						posture.Harness = boundHarness
+					}
+					for _, ep := range req.ObservedEPERMs {
+						if ep.Path != "" {
+							posture.ObservedEPERMs = append(posture.ObservedEPERMs, ep.Path)
+						}
+					}
+					sess, serr := agentQueryFn(cfg, prof, r.projectRoot, home, posture)
+					if serr != nil {
+						return nil, posture, serr
+					}
+					// In Ctrl+], MatchRules and DefaultAgent remain aide-config-only.
+					sess.UpdateLiveContext(cfg, scope, posture, session.ValidateOptions{
+						AllowPresetFork:      false,
+						AllowProfileSettings: false,
+						ActiveGuards:         posture.ActiveGuards,
+					})
+					return sess, posture, nil
+				},
+			}
+		}(),
 		Status: modal.StatusDeps{
 			ShowInfoMode: initialShowInfo,
 			BuildSnapshot: func(_ context.Context, draft *modal.DraftState) *status.Snapshot {
@@ -342,6 +580,11 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 					return err
 				}
 			}
+			capRollback, err := r.persistStagedCapabilitiesWithRollback(draft.StagedCapabilities)
+			if err != nil {
+				return err
+			}
+			defer capRollback()
 			approvals := sortedTrustApprovals(draft.TrustApprovals)
 			rollback, err := r.approveTrustWithRollback(approvals)
 			if err != nil {
@@ -370,12 +613,35 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 		out.Outcome = sessionhost.ModalOutcomeForwardHotkey
 	case modal.OutcomeOpenDashboard:
 		out.Outcome = sessionhost.ModalOutcomeOpenDashboard
+	case modal.OutcomeRelaunchTarget:
+		out.Outcome = sessionhost.ModalOutcomeRelaunchTarget
+		if res.RelaunchTarget != nil {
+			out.RelaunchTarget = &sessionhost.RelaunchTarget{
+				Profile:          res.RelaunchTarget.Profile,
+				Harness:          res.RelaunchTarget.Harness,
+				HarnessSessionID: res.RelaunchTarget.HarnessSessionID,
+				TargetCWD:        res.RelaunchTarget.TargetCWD,
+			}
+		}
 	case modal.OutcomeRestart:
 		out.Outcome = sessionhost.ModalOutcomeRestart
-		if len(res.TrustApprovals) > 0 {
+		if len(res.StagedCapabilities) > 0 || len(res.TrustApprovals) > 0 {
+			stagedCaps := maps.Clone(res.StagedCapabilities)
 			approvals := slices.Clone(res.TrustApprovals)
 			out.BeforeRestart = func(_ context.Context) (func(), error) {
-				return r.approveTrustWithRollback(approvals)
+				capRollback, cerr := r.persistStagedCapabilitiesWithRollback(stagedCaps)
+				if cerr != nil {
+					return func() {}, cerr
+				}
+				trustRollback, terr := r.approveTrustWithRollback(approvals)
+				if terr != nil {
+					capRollback()
+					return func() {}, terr
+				}
+				return func() {
+					trustRollback()
+					capRollback()
+				}, nil
 			}
 		}
 		if res.ChangeSet != nil && res.ChangeSet.Scope != "" && res.ChangeSet.Scope != session.ScopeSession && len(res.DirectoryGrants) > 0 {
@@ -812,6 +1078,52 @@ func (r *launcherModalRunner) createCustomCapability(home, runtimeDir string, sp
 		return capability.Capability{}, err
 	}
 	return capability.FromConfigDefs(cfg.Capabilities)[name], nil
+}
+
+// persistStagedCapabilitiesWithRollback writes staged chat-proposed custom
+// capabilities via config.WriteConfigWithRollback (handling modular split
+// config files atomically) and returns a rollback closure restoring the exact
+// prior on-disk state if dry-run ValidateRestart or session restart fails.
+func (r *launcherModalRunner) persistStagedCapabilitiesWithRollback(staged map[string]session.NewCapabilitySpec) (func(), error) {
+	if len(staged) == 0 {
+		return func() {}, nil
+	}
+	cfgDir := r.launcher.configDir()
+	cfgPath := filepath.Join(cfgDir, "config.yaml")
+
+	cfg, err := config.Load(cfgDir, "")
+	if err != nil {
+		return func() {}, fmt.Errorf("loading config for staged capabilities: %w", err)
+	}
+	if cfg.Capabilities == nil {
+		cfg.Capabilities = make(map[string]config.CapabilityDef)
+	}
+	builtins := capability.Builtins()
+	for _, name := range slices.Sorted(maps.Keys(staged)) {
+		spec := staged[name]
+		if _, isBuiltin := builtins[name]; isBuiltin {
+			return func() {}, fmt.Errorf("capability %q is a built-in and cannot be overridden", name)
+		}
+		if _, exists := cfg.Capabilities[name]; exists {
+			return func() {}, fmt.Errorf("custom capability %q already exists", name)
+		}
+		cfg.Capabilities[name] = config.CapabilityDef{
+			Description: spec.Description,
+			Readable:    slices.Clone(spec.Readable),
+			Writable:    slices.Clone(spec.Writable),
+			Deny:        slices.Clone(spec.Deny),
+			EnvAllow:    slices.Clone(spec.EnvAllow),
+		}
+	}
+	home := r.homeDir
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	rb, err := config.WriteConfigWithRollback(cfg, cfgPath, home)
+	if err != nil {
+		return func() {}, err
+	}
+	return func() { _ = rb() }, nil
 }
 
 func snapshotModalDiskConfig(configDir, cwd, homeDir string, ts *trust.Store) map[string][32]byte {

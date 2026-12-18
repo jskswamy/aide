@@ -940,14 +940,18 @@ default_credentials: [api]
 		t.Fatalf("confirmation gate did not display staged k8s:\n%s", stripANSI(sess.Snapshot()))
 	}
 	confirmOff := len(sess.Snapshot())
-	_ = sess.WriteBytes([]byte("y\r"))
+	// 'y' starts apply validation immediately; sending "y\r" can queue a second
+	// validation right as the first fails, causing the following Esc to cancel
+	// the second validation instead of exiting the confirmation screen.
+	_ = sess.WriteBytes([]byte("y"))
 	if !waitForCondition(5*time.Second, func() bool {
 		snap := sess.Snapshot()
 		if len(snap) <= confirmOff {
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[confirmOff:]))
-		return strings.Contains(plain, "error") || strings.Contains(plain, "invalid") || strings.Contains(plain, "yaml")
+		hasErr := strings.Contains(plain, "error") || strings.Contains(plain, "invalid") || strings.Contains(plain, "yaml")
+		return hasErr && strings.Contains(plain, "n/esc:back")
 	}) {
 		t.Fatalf("confirmation did not report invalid .aide.yaml error:\n%s", stripANSI(sess.Snapshot()))
 	}

@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"filippo.io/age/plugin"
+	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/provision"
@@ -48,6 +49,8 @@ type Route string
 const (
 	// RouteProfileOverview displays a plain-English property sheet for the active profile.
 	RouteProfileOverview Route = "profile/overview"
+	// RouteProfileChat hosts the profile-bound Ask Agent configuration chat full-canvas.
+	RouteProfileChat Route = "profile/chat"
 	// RouteProfileGeneral configures the active profile's agent, settings folder, default status, and auto-switch rules.
 	RouteProfileGeneral Route = "profile/general"
 	// RouteProfileTools manages enabled built-in and custom tools & integrations.
@@ -137,6 +140,7 @@ type routeSpec struct {
 
 var spaRoutes = []routeSpec{
 	{id: RouteProfileOverview, group: routeGroupProfile, label: "Overview"},
+	{id: RouteProfileChat, group: routeGroupProfile, label: "Ask Agent"},
 	{id: RouteProfileGeneral, group: routeGroupProfile, label: "General & Auto-Switch"},
 	{id: RouteProfileTools, group: routeGroupProfile, label: "Tools & Integrations"},
 	{id: RouteProfileProviders, group: routeGroupProfile, label: "AI Providers & Keys"},
@@ -259,6 +263,7 @@ type Config struct {
 	Output         io.Writer
 	ResizeCh       <-chan [2]int
 	ProfileHint    string
+	AgentOverride  string // Optional --agent override for Ask Agent chat in aide config.
 	Deps           Deps
 }
 
@@ -290,6 +295,10 @@ type Deps struct {
 	LoadUsage         usage.LoadUsageFunc
 	LoadUsageProfiles usageview.LoadProfilesFunc
 	SetupUsage        func(cfg *config.Config, home string, in io.Reader, out io.Writer, force, interactive bool) error
+
+	// Permission Assistant (`?:ask agent`)
+	AgentQuery     func(cfg *config.Config, profileName, projectRoot, homeDir string, posture agentquery.PostureSnapshot) (*agentquery.Session, error)
+	PostureBuilder func(cfg *config.Config, profileName, projectRoot, homeDir string) agentquery.PostureSnapshot
 }
 
 type configReloadedMsg struct{}
@@ -369,3 +378,5 @@ type openTokenModalMsg struct {
 type openNewPresetModalMsg struct {
 	renameTarget string
 }
+
+type openPermChatMsg struct{}

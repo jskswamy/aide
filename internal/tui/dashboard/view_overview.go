@@ -624,27 +624,34 @@ func (m overviewModel) Update(msg tea.Msg, activeProfile string, docRep *doctor.
 	return m, nil
 }
 
-const overviewHints = "Enter:open  i:tools  a:access  R:dry-run  f:fix  PgUp/PgDn:scroll"
+const overviewHints = "?:ask agent  Enter:open  i:tools  a:access  R:dry-run  f:fix  PgUp/PgDn:scroll"
 
 func (m overviewModel) topHeaderBlocks(maxW, maxH int, activeProfile string, issues []profileHealthIssue) []bodyBlock {
 	var top []bodyBlock
 	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Overview › "+activeProfile, maxW)})
 
+	askBtn := m.theme.StatusInfo.Render("[? Ask Agent]")
+	if m.theme.NoColor {
+		askBtn = "[? Ask Agent]"
+	}
 	launchBtn := m.theme.StatusInfo.Render("[▶ Test / Launch]")
 	if m.theme.NoColor {
 		launchBtn = "[> Test / Launch]"
 	}
-	sub := "Summary for " + activeProfile + ". Press Enter on any row to edit, or R for a dry-run check."
-	if lipgloss.Width(sub)+2+lipgloss.Width(launchBtn) <= maxW {
-		if zone.DefaultManager != nil {
-			launchBtn = zone.Mark(m.zonePrefix+"launch", launchBtn)
-		}
-		top = append(top, bodyBlock{lines: []string{joinLR(m.theme.Muted.Render(sub), launchBtn, maxW)}})
+	actions := askBtn + "  " + launchBtn
+	if zone.DefaultManager != nil {
+		askBtn = zone.Mark("spa-ask-agent", askBtn)
+		launchBtn = zone.Mark(m.zonePrefix+"launch", launchBtn)
+		actions = askBtn + "  " + launchBtn
+	}
+	sub := "Summary for " + activeProfile + ". Press ? to configure with agent, or Enter on any row."
+	if lipgloss.Width(sub)+2+lipgloss.Width(actions) <= maxW {
+		top = append(top, bodyBlock{lines: []string{joinLR(m.theme.Muted.Render(sub), actions, maxW)}})
 	} else {
 		for _, wl := range wrapPathOrText(sub, maxW, maxW) {
 			top = append(top, bodyBlock{lines: []string{m.theme.Muted.Render(wl)}})
 		}
-		top = append(top, bodyBlock{lines: []string{launchBtn}, zoneID: m.zonePrefix + "launch"})
+		top = append(top, bodyBlock{lines: []string{actions}})
 	}
 
 	if len(issues) > 0 {

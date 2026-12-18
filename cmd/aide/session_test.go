@@ -17,8 +17,12 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/spf13/cobra"
 )
 
 type mockCtlController struct {
@@ -895,5 +899,260 @@ func TestSessionCommands_FailClosedWithoutHomeOrXDGStateHome(t *testing.T) {
 	var tf sessionTargetFlags
 	if _, _, err := tf.resolve(nil); err == nil {
 		t.Fatal("expected sessionTargetFlags.resolve to fail when HOME and XDG_STATE_HOME are unset")
+	}
+}
+
+func TestChangeSetFlags_EnvAllowAndFormatSummary(t *testing.T) {
+	var cf changeSetFlags
+	cmd := &cobra.Command{Use: "test"}
+	cf.register(cmd)
+	if err := cmd.ParseFlags([]string{"--env-allow", "FOO_VAR,BAR_*", "--unset-env-allow", "OLD_VAR"}); err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+	cs, err := cf.build(cmd)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if len(cs.EnvAllow) != 2 || cs.EnvAllow[0] != "FOO_VAR" || cs.EnvAllow[1] != "BAR_*" {
+		t.Fatalf("unexpected EnvAllow: %+v", cs.EnvAllow)
+	}
+	if len(cs.UnsetEnvAllow) != 1 || cs.UnsetEnvAllow[0] != "OLD_VAR" {
+		t.Fatalf("unexpected UnsetEnvAllow: %+v", cs.UnsetEnvAllow)
+	}
+	cs.ResumeTarget = &session.ResumeTarget{Harness: "codex", HarnessSessionID: "sess-123"}
+	summary := formatChangeSetSummary(&cs, "claude", "transfer", "")
+	for _, want := range []string{"+env=[FOO_VAR,BAR_*]", "-env=[OLD_VAR]", "resume=codex:sess-123"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("summary %q missing %q", summary, want)
+		}
+	}
+}
+
+func TestSessionHistoryCmd_ReanchorsAndLaunchesSelectedHarness(t *testing.T) {
+	home := t.TempDir()
+	xdg := filepath.Join(home, ".config")
+	cfgDir := filepath.Join(xdg, "aide")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte("agent: claude\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	targetDir := filepath.Join(home, "repo-b")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+
+	origPicker := runSessionHistoryPicker
+	origLaunch := runSessionHistoryLaunch
+	t.Cleanup(func() {
+		runSessionHistoryPicker = origPicker
+		runSessionHistoryLaunch = origLaunch
+	})
+
+	var pickedProfile string
+	runSessionHistoryPicker = func(_ *cobra.Command, _ *config.Config, _, _, _, profileName string, _ config.Context) (transcript.SessionEntry, bool, error) {
+		pickedProfile = profileName
+		return transcript.SessionEntry{
+			Harness:   "codex",
+			SessionID: "sess-codex-99",
+			Workspace: targetDir,
+		}, true, nil
+	}
+
+	var gotLauncher *launcher.Launcher
+	var gotCWD, gotAgent string
+	runSessionHistoryLaunch = func(l *launcher.Launcher, cwd, agentOverride string) error {
+		gotLauncher = l
+		gotCWD = cwd
+		gotAgent = agentOverride
+		return nil
+	}
+
+	cmd := sessionHistoryCmd()
+	var errBuf bytes.Buffer
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"--profile", "work"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("sessionHistoryCmd failed: %v", err)
+	}
+	if pickedProfile != "work" {
+		t.Fatalf("pickedProfile = %q, want work", pickedProfile)
+	}
+	if gotAgent != "codex" {
+		t.Fatalf("agentOverride = %q, want codex", gotAgent)
+	}
+	if !samePathForTest(gotCWD, targetDir) {
+		t.Fatalf("cwd = %q, want %q", gotCWD, targetDir)
+	}
+	if gotLauncher == nil || !gotLauncher.ResumeSet || gotLauncher.Resume != "sess-codex-99" || gotLauncher.Profile != "work" {
+		t.Fatalf("unexpected Launcher: %+v", gotLauncher)
+	}
+	if gotLauncher.Execer == nil || gotLauncher.ConsentStore == nil {
+		t.Fatalf("expected non-nil Execer and ConsentStore on Launcher, got Execer=%v ConsentStore=%v", gotLauncher.Execer, gotLauncher.ConsentStore)
+	}
+	if !strings.Contains(errBuf.String(), "Re-anchored to") {
+		t.Fatalf("expected shell-return re-anchor notice, got: %q", errBuf.String())
+	}
+}
+
+func TestSessionHistoryCmd_RejectsCrossProfileAndHomeWorkspace(t *testing.T) {
+	home := t.TempDir()
+	xdg := filepath.Join(home, ".config")
+	cfgDir := filepath.Join(xdg, "aide")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	corpDir := filepath.Join(home, "corp", "payments")
+	if err := os.MkdirAll(corpDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	corpYAML := fmt.Sprintf("agent: claude\nmatch:\n  - path: %q\n", filepath.Join(home, "corp")+"/**")
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "corp.yaml"), []byte(corpYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	startDir := filepath.Join(home, "personal-repo")
+	if err := os.MkdirAll(startDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := os.Chdir(startDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+
+	origPicker := runSessionHistoryPicker
+	origLaunch := runSessionHistoryLaunch
+	t.Cleanup(func() {
+		runSessionHistoryPicker = origPicker
+		runSessionHistoryLaunch = origLaunch
+	})
+	runSessionHistoryLaunch = func(*launcher.Launcher, string, string) error {
+		t.Fatal("runSessionHistoryLaunch must not be called when workspace validation fails")
+		return nil
+	}
+
+	symlinkToCorp := filepath.Join(startDir, "sneaky-link")
+	if err := os.Symlink(corpDir, symlinkToCorp); err != nil {
+		t.Fatal(err)
+	}
+	symlinkToRoot := filepath.Join(startDir, "root-link")
+	if err := os.Symlink("/", symlinkToRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, badWS := range []string{home, filepath.Dir(home), cfgDir, corpDir, symlinkToCorp, symlinkToRoot} {
+		runSessionHistoryPicker = func(*cobra.Command, *config.Config, string, string, string, string, config.Context) (transcript.SessionEntry, bool, error) {
+			return transcript.SessionEntry{
+				Harness:   "claude",
+				SessionID: "sess-claude-1",
+				Workspace: badWS,
+			}, true, nil
+		}
+		cmd := sessionHistoryCmd()
+		cmd.SetArgs([]string{"--profile", "default"})
+		if err := cmd.Execute(); err == nil {
+			t.Fatalf("expected sessionHistoryCmd to reject workspace %q for profile default", badWS)
+		}
+		curWD, _ := os.Getwd()
+		if !samePathForTest(curWD, startDir) {
+			t.Fatalf("os.Chdir occurred despite rejected workspace %q: cwd=%q want %q", badWS, curWD, startDir)
+		}
+	}
+}
+
+func samePathForTest(a, b string) bool {
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	if errA == nil && errB == nil {
+		return filepath.Clean(ra) == filepath.Clean(rb)
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+func TestSessionHistoryCmd_ResolvesIncludedGitRemoteSameAsLaunch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found on PATH")
+	}
+	home := t.TempDir()
+	xdg := filepath.Join(home, ".config")
+	cfgDir := filepath.Join(xdg, "aide")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	workYAML := "agent: claude\nmatch:\n  - remote: github.com/work-org/*\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte(workYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	repoDir := filepath.Join(home, "work-repo")
+	initCmd := exec.Command("git", "init", repoDir)
+	initCmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	incPath := filepath.Join(repoDir, ".git", "work-remote.inc")
+	if err := os.WriteFile(incPath, []byte("[remote \"origin\"]\n\turl = git@github.com:work-org/api.git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitCfg := "[core]\n\trepositoryformatversion = 0\n[include]\n\tpath = work-remote.inc\n"
+	if err := os.WriteFile(filepath.Join(repoDir, ".git", "config"), []byte(gitCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := os.Chdir(repoDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+
+	origPicker := runSessionHistoryPicker
+	t.Cleanup(func() { runSessionHistoryPicker = origPicker })
+
+	var pickedProfile string
+	runSessionHistoryPicker = func(_ *cobra.Command, _ *config.Config, _, _, _, profileName string, _ config.Context) (transcript.SessionEntry, bool, error) {
+		pickedProfile = profileName
+		return transcript.SessionEntry{}, false, nil
+	}
+
+	cmd := sessionHistoryCmd()
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("sessionHistoryCmd: %v", err)
+	}
+	if pickedProfile != "work" {
+		t.Fatalf("pickedProfile = %q, want work (must resolve included git remote identically to launch)", pickedProfile)
 	}
 }

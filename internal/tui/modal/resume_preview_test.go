@@ -175,3 +175,42 @@ func TestBuildChangeDiffAndFormatText(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildChangeDiffAndResumePreview_EnvAllowAndResumeTarget(t *testing.T) {
+	t.Parallel()
+	st := session.State{
+		AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
+		Harness:       "claude",
+	}
+	d := modal.NewDraftState(st, nil, nil, "/home/alice")
+	d.StageEnvAllow("FOO_*")
+	d.StageUnsetEnvAllow("OLD_VAR")
+	if !d.HasPendingChanges() || d.ChangeCount() != 2 {
+		t.Fatalf("expected 2 pending env-allow changes, got %d", d.ChangeCount())
+	}
+	diffText := modal.FormatChangeDiffText(d)
+	for _, want := range []string{"+ env-allow: FOO_*", "- env-allow: OLD_VAR"} {
+		if !strings.Contains(diffText, want) {
+			t.Errorf("diff missing %q:\n%s", want, diffText)
+		}
+	}
+
+	// SetResumeTarget is mutually exclusive with other ChangeSet fields and enforces session scope.
+	d.SetResumeTarget(&session.ResumeTarget{
+		Harness:          "opencode",
+		HarnessSessionID: "ses_abc123",
+	})
+	if !d.HasPendingChanges() || d.ChangeCount() != 1 {
+		t.Fatalf("expected 1 pending ResumeTarget change after mutual-exclusion reset, got %d", d.ChangeCount())
+	}
+	if err := d.SetScope(session.ScopeProject); err == nil {
+		t.Fatal("expected SetScope(ScopeProject) rejected when ResumeTarget is set")
+	}
+	if diffRT := modal.FormatChangeDiffText(d); !strings.Contains(diffRT, "~ resume: opencode:ses_abc123") {
+		t.Errorf("resume diff missing target:\n%s", diffRT)
+	}
+	prev := modal.BuildResumePreviewWithDefault(st, d.ChangeSetPtr(), "transfer")
+	if prev.Harness != "opencode" || prev.HarnessSessionID != "ses_abc123" || !strings.Contains(prev.HarnessCmd, "ses_abc123") {
+		t.Fatalf("unexpected ResumePreview: %+v", prev)
+	}
+}

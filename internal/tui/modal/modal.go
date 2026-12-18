@@ -24,6 +24,8 @@ import (
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/convsearch"
+	"github.com/jskswamy/aide/internal/tui/permchat"
 	"github.com/jskswamy/aide/internal/tui/usageview"
 	"github.com/jskswamy/aide/internal/tui/yubikey"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -41,6 +43,9 @@ const (
 	OutcomeRestart
 	// OutcomeOpenDashboard hands off temporarily to the standalone dashboard.
 	OutcomeOpenDashboard
+	// OutcomeRelaunchTarget exits the current host to re-anchor and resume a
+	// conversation in another directory within the same profile.
+	OutcomeRelaunchTarget
 )
 
 // Request configures and snapshots the state needed to run the mid-session modal.
@@ -85,10 +90,14 @@ type Result struct {
 	Outcome         Outcome
 	TargetRoute     string
 	ChangeSet       *session.ChangeSet
-	ForwardBytes    []byte
-	DirectoryGrants []DirectoryGrantIntent
-	TrustApprovals  []TrustApproval
+	RelaunchTarget  *RelaunchTarget
+	ForwardBytes       []byte
+	DirectoryGrants    []DirectoryGrantIntent
+	TrustApprovals     []TrustApproval
+	StagedCapabilities map[string]session.NewCapabilitySpec
 }
+
+type sessionsInitHistoryMsg struct{}
 
 type applySessionState struct {
 	mu       sync.Mutex
@@ -148,6 +157,7 @@ type Model struct {
 	usage    UsageModel
 	sessions SessionsModel
 	status   StatusModel
+	ask      AskModel
 
 	width  int
 	height int
@@ -240,6 +250,7 @@ func NewModel(req Request) Model {
 		{ID: "usage", Label: "Usage", Shortcut: "3"},
 		{ID: "sessions", Label: "Sessions", Shortcut: "4"},
 		{ID: "status", Label: "Status & Health", Shortcut: "5"},
+		{ID: "ask", Label: "Ask Agent", Shortcut: "6"},
 	}
 
 	dv := tui.NewDiffView(theme, nil)
@@ -256,6 +267,7 @@ func NewModel(req Request) Model {
 		usage:         NewUsageModel(draft, usageDeps, theme),
 		sessions:      NewSessionsModel(sessDeps, theme),
 		status:        NewStatusModel(draft, req.Deps, reg, len(eperm.Suggestions), theme),
+		ask:           NewAskModel(draft, req.Deps.AgentQuery, theme),
 		width:         w,
 		height:        h,
 		applyState:    &applySessionState{},
@@ -272,10 +284,15 @@ func NewModel(req Request) Model {
 		m.tabBar.SelectByID(req.InitialTab)
 	}
 	_ = m.usage.SetActive(m.tabBar.ActiveIndex() == 2)
+	if m.tabBar.ActiveIndex() == 5 {
+		_ = m.ask.EnsureOpen()
+	}
 	if req.InitialSection != "" {
 		switch m.tabBar.ActiveIndex() {
 		case 1:
 			m.rt.SelectSection(req.InitialSection)
+		case 3:
+			// History is lazily initialized via sessionsInitHistoryMsg in Init().
 		case 4:
 			m.status.SelectSection(req.InitialSection)
 		default:
@@ -301,6 +318,12 @@ func (m Model) Init() tea.Cmd {
 	}
 	if m.ActiveTabIndex() == 2 {
 		cmds = append(cmds, m.usage.Init())
+	}
+	if m.ActiveTabIndex() == 3 && strings.EqualFold(strings.TrimSpace(m.req.InitialSection), "history") {
+		cmds = append(cmds, func() tea.Msg { return sessionsInitHistoryMsg{} })
+	}
+	if m.ActiveTabIndex() == 5 && m.ask.chat != nil {
+		cmds = append(cmds, m.ask.chat.WarmCmd())
 	}
 	return tea.Batch(cmds...)
 }
@@ -487,6 +510,8 @@ func (m Model) activeTabIsCapturing() bool {
 		return m.sessions.IsCapturingInput()
 	case 4:
 		return m.status.IsCapturingInput()
+	case 5:
+		return m.ask.IsCapturingInput()
 	default:
 		return false
 	}
@@ -647,8 +672,64 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.forwardToActiveTab(msg)
 
+	case sessionsInitHistoryMsg:
+		return m, m.sessions.SelectSection("history")
+
+	case openAskTabMsg:
+		return m, m.selectTab(5)
+
+	case askTabCloseMsg:
+		return m, m.selectTab(0)
+
+	case permChatConfirmedMsg:
+		m.perm.Refresh()
+		m.rt.Refresh()
+		m.status.Refresh()
+		if m.canApply() {
+			m.enterConfirmation()
+		}
+		return m, nil
+
+	case convsearch.SelectMsg:
+		if msg.SameDir {
+			if m.draft != nil {
+				m.draft.SetResumeTarget(&session.ResumeTarget{
+					Harness:          msg.Entry.Harness,
+					HarnessSessionID: msg.Entry.SessionID,
+				})
+				m.enterConfirmation()
+			}
+			return m, nil
+		}
+		m.cancelActiveQueries()
+		profile := ""
+		if m.draft != nil {
+			profile = m.draft.Baseline.Profile
+		}
+		m.result = Result{
+			Outcome: OutcomeRelaunchTarget,
+			RelaunchTarget: &RelaunchTarget{
+				Profile:          profile,
+				Harness:          msg.Entry.Harness,
+				HarnessSessionID: msg.Entry.SessionID,
+				TargetCWD:        msg.Entry.Workspace,
+			},
+		}
+		return m, tea.Quit
+
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
+	}
+
+	if convsearch.IsAsyncMsg(msg) {
+		var cmd tea.Cmd
+		m.sessions, cmd = m.sessions.Update(msg)
+		return m, cmd
+	}
+	if permchat.IsAsyncMsg(msg) {
+		var cmd tea.Cmd
+		m.ask, cmd = m.ask.Update(msg)
+		return m, cmd
 	}
 
 	if m.confirming && m.applying && m.ykVisible {
@@ -676,6 +757,11 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.activeTabIsCapturing() {
+		if m.tabBar.ActiveIndex() == 5 && km.String() == "ctrl+c" {
+			m.cancelActiveQueries()
+			m.result = Result{Outcome: OutcomeClose}
+			return m, tea.Quit
+		}
 		return m.forwardToActiveTab(km)
 	}
 
@@ -684,10 +770,12 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.clearActiveTabFilter() {
 			return m, nil
 		}
+		m.cancelActiveQueries()
 		m.result = Result{Outcome: OutcomeClose}
 		return m, tea.Quit
 
 	case "ctrl+c":
+		m.cancelActiveQueries()
 		m.result = Result{Outcome: OutcomeClose}
 		return m, tea.Quit
 
@@ -771,6 +859,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.nextTab()
 		}
 	case "q":
+		m.cancelActiveQueries()
 		m.result = Result{Outcome: OutcomeClose}
 		return m, tea.Quit
 	case "1":
@@ -783,6 +872,13 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.selectTab(3)
 	case "5":
 		return m, m.selectTab(4)
+	case "6":
+		return m, m.selectTab(5)
+	case "?":
+		if m.tabBar.ActiveIndex() == 3 && m.sessions.InHistorySection() {
+			return m.forwardToActiveTab(km)
+		}
+		return m, m.selectTab(5)
 	}
 
 	m.infoMsg = ""
@@ -815,6 +911,9 @@ func (m Model) handleConfirmKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		m.confirming = false
 		m.confirmErr = ""
+		if m.draft != nil && m.draft.ChangeSet.ResumeTarget != nil {
+			m.draft.SetResumeTarget(nil)
+		}
 		return m, nil
 	case "enter":
 		return m.startApplyValidation()
@@ -825,6 +924,9 @@ func (m Model) handleConfirmKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "n", "N":
 		m.confirming = false
 		m.confirmErr = ""
+		if m.draft != nil && m.draft.ChangeSet.ResumeTarget != nil {
+			m.draft.SetResumeTarget(nil)
+		}
 		return m, nil
 	case "y", "Y":
 		return m.startApplyValidation()
@@ -845,6 +947,10 @@ func (m Model) handleConfirmKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) cycleConfirmScope() {
 	if m.draft == nil {
+		return
+	}
+	if m.draft.ChangeSet.ResumeTarget != nil {
+		m.infoMsg = "Conversation resume is always session-scoped"
 		return
 	}
 	next, info, skipped := cycleDraftScope(m.draft)
@@ -948,15 +1054,23 @@ func (m Model) finishApplyValidation(err error) (tea.Model, tea.Cmd) {
 		approvals = append(approvals, m.draft.TrustApprovals[k])
 	}
 	m.result = Result{
-		Outcome:         OutcomeRestart,
-		ChangeSet:       m.draft.ChangeSetPtr(),
-		DirectoryGrants: slices.Clone(m.draft.DirectoryGrants),
-		TrustApprovals:  approvals,
+		Outcome:            OutcomeRestart,
+		ChangeSet:          m.draft.ChangeSetPtr(),
+		DirectoryGrants:    slices.Clone(m.draft.DirectoryGrants),
+		TrustApprovals:     approvals,
+		StagedCapabilities: maps.Clone(m.draft.StagedCapabilities),
 	}
+	m.cancelActiveQueries()
 	return m, tea.Quit
 }
 
+func (m *Model) cancelActiveQueries() {
+	m.ask.CloseSession()
+	m.sessions.Cancel()
+}
+
 func (m *Model) cancelApplyAndDrain() {
+	m.cancelActiveQueries()
 	if m.applyState == nil {
 		return
 	}
@@ -982,6 +1096,7 @@ func (m Model) triggerOpenSettings() (tea.Model, tea.Cmd) {
 
 func (m Model) triggerOpenSettingsWithRoute(route string) (tea.Model, tea.Cmd) {
 	if m.req.Deps.OpenDashboard != nil {
+		m.cancelActiveQueries()
 		m.result = Result{Outcome: OutcomeOpenDashboard, TargetRoute: route}
 		return m, tea.Quit
 	}
@@ -1080,8 +1195,12 @@ func (m Model) activeTabCanConsumeEnter() bool {
 		return m.rt.CanConsumeEnter()
 	case 2:
 		return m.usage.CanConsumeEnter()
+	case 3:
+		return m.sessions.CanConsumeEnter()
 	case 4:
 		return m.status.CanConsumeEnter()
+	case 5:
+		return m.ask.CanConsumeEnter()
 	default:
 		return false
 	}
@@ -1095,8 +1214,12 @@ func (m *Model) clearActiveTabFilter() bool {
 		return m.rt.ClearActiveFilter()
 	case 2:
 		return m.usage.HandleEsc()
+	case 3:
+		return m.sessions.HandleEsc()
 	case 4:
 		return m.status.HandleEsc()
+	case 5:
+		return m.ask.HandleEsc()
 	default:
 		return false
 	}
@@ -1104,6 +1227,7 @@ func (m *Model) clearActiveTabFilter() bool {
 
 func (m *Model) refreshActiveTab() tea.Cmd {
 	usageCmd := m.usage.SetActive(m.tabBar.ActiveIndex() == 2)
+	var extraCmd tea.Cmd
 	switch m.tabBar.ActiveIndex() {
 	case 0:
 		m.perm.Refresh()
@@ -1111,7 +1235,15 @@ func (m *Model) refreshActiveTab() tea.Cmd {
 		m.rt.Refresh()
 	case 4:
 		m.status.Refresh()
+	case 5:
+		extraCmd = m.ask.EnsureOpen()
 	default:
+	}
+	if usageCmd != nil && extraCmd != nil {
+		return tea.Batch(usageCmd, extraCmd)
+	}
+	if extraCmd != nil {
+		return extraCmd
 	}
 	return usageCmd
 }
@@ -1135,6 +1267,8 @@ func (m Model) forwardToActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.perm.Refresh()
 			m.rt.Refresh()
 		}
+	case 5:
+		m.ask, cmd = m.ask.Update(msg)
 	default:
 	}
 	return m, cmd
@@ -1180,6 +1314,7 @@ func (m *Model) syncSubSizes() {
 	m.usage, _ = m.usage.Update(wsMsg)
 	m.sessions, _ = m.sessions.Update(wsMsg)
 	m.status, _ = m.status.Update(wsMsg)
+	m.ask, _ = m.ask.Update(wsMsg)
 
 	m.diffView.Wrap = true
 	m.syncConfirmDiffSize()
@@ -1285,7 +1420,7 @@ func (m Model) handleNavMouse(mc tea.MouseClickMsg) (int, bool) {
 	if mc.Button != tea.MouseLeft || zone.DefaultManager == nil || m.zonePrefix == "" {
 		return -1, false
 	}
-	for i := range 5 {
+	for i := range 6 {
 		if zone.Get(m.NavZoneID(i)).InBounds(mc) {
 			return i, true
 		}
@@ -1299,6 +1434,7 @@ func (m Model) navTabCounts() (permStaged, rtStaged, untrusted int, epermAlert b
 		cs := m.draft.ChangeSet
 		permStaged = len(cs.WithCaps) + len(cs.WithoutCaps) + len(cs.Variants) +
 			len(cs.ExtraReadable) + len(cs.ExtraWritable) + len(cs.ExtraDenied) +
+			len(cs.EnvAllow) + len(cs.UnsetEnvAllow) +
 			len(cs.Unguard) + len(cs.Reguard) + len(cs.AllowPorts)
 		if cs.NetworkMode != "" || cs.UnrestrictedNetwork != nil {
 			permStaged++
@@ -1340,12 +1476,17 @@ func (m Model) renderNavRail(innerW int) []string {
 	if maxW >= 90 {
 		statusLabel = "5 Status & Health"
 	}
+	askLabel := "6 Ask"
+	if maxW >= 115 || activeIdx == 5 {
+		askLabel = "6 Ask Agent"
+	}
 	entries := []navEntry{
 		{label: "1 Tools & Folders"},
 		{label: "2 Agent & Provider"},
 		{label: "3 Usage"},
 		{label: "4 Sessions"},
 		{label: statusLabel},
+		{label: askLabel},
 	}
 
 	formatStatusBadge := func(alertCount, stagedCount int) (string, bool) {
@@ -1438,6 +1579,7 @@ func (m Model) renderNavRail(innerW int) []string {
 	type labelMode int
 	const (
 		labelFull labelMode = iota
+		labelShortAsk
 		labelShortInactive
 		labelKeepSessions
 		labelTightInactive
@@ -1449,8 +1591,14 @@ func (m Model) renderNavRail(innerW int) []string {
 			}
 			switch idx {
 			case 0:
+				if mode == labelShortAsk {
+					return full
+				}
 				return "1 Tools"
 			case 1:
+				if mode == labelShortAsk {
+					return full
+				}
 				return "2 Agent"
 			case 2:
 				if mode == labelTightInactive {
@@ -1463,10 +1611,18 @@ func (m Model) renderNavRail(innerW int) []string {
 				}
 				return full
 			case 4:
-				if mode == labelKeepSessions || mode == labelTightInactive {
+				if mode == labelShortAsk {
+					return full
+				}
+				if mode == labelTightInactive {
 					return "5 Stat"
 				}
 				return "5 Status"
+			case 5:
+				if mode == labelKeepSessions || mode == labelTightInactive {
+					return "6?"
+				}
+				return "6 Ask"
 			default:
 				return full
 			}
@@ -1502,9 +1658,13 @@ func (m Model) renderNavRail(innerW int) []string {
 				sep  string
 				sepW int
 			}{
+				{labelShortAsk, " · ", 3},
+				{labelShortAsk, "  ", 2},
 				{labelShortInactive, " · ", 3},
+				{labelShortInactive, "  ", 2},
 				{labelKeepSessions, " · ", 3},
 				{labelKeepSessions, "  ", 2},
+				{labelKeepSessions, " ", 1},
 				{labelTightInactive, " · ", 3},
 				{labelTightInactive, "  ", 2},
 			}
@@ -1521,8 +1681,8 @@ func (m Model) renderNavRail(innerW int) []string {
 	}
 
 	if !fittedOneLine {
-		// Ultra-compact single-line numeric rail: "1 2 3 4 ▸ 5:Status !2"
-		shortActive := []string{"1:Tools", "2:Agent", "3:Usage", "4:Sess", "5:Status"}
+		// Ultra-compact single-line numeric rail: "1 2 3 4 5 ▸ 6:Ask"
+		shortActive := []string{"1:Tools", "2:Agent", "3:Usage", "4:Sess", "5:Status", "6:Ask"}
 		compactItems := make([]renderedItem, len(entries))
 		totalNumW := 0
 		for i, ent := range entries {
@@ -1697,6 +1857,8 @@ func (m Model) buildTabLines(innerW, innerH int) []string {
 		body = m.sessions.View(innerW, bodyH)
 	case 4:
 		body = m.status.View(innerW, bodyH)
+	case 5:
+		body = m.ask.View(innerW, bodyH)
 	default:
 	}
 
@@ -1949,9 +2111,11 @@ func (m Model) renderFooterLines(innerW int) []string {
 			{styled: stagedStyled, plain: stagedLabel, isRaw: true, width: lipgloss.Width(stagedLabel)},
 			{styled: markApply(applyText), plain: applyText, isRaw: true, width: lipgloss.Width(applyText)},
 		}
-		hint := "1-5:tabs  O:settings  Esc:close"
-		if maxW < 48 {
-			hint = "1-5:tabs  Esc:close"
+		hint := "1-6:tabs  O:settings  Esc:close"
+		if maxW >= 80 {
+			hint = "1-6:tabs  ?:ask  O:settings  Esc:close"
+		} else if maxW < 48 {
+			hint = "1-6:tabs  Esc:close"
 		}
 		segs = append(segs, buildHintSegs(hint)...)
 		return packSegs(segs)
@@ -1967,9 +2131,11 @@ func (m Model) renderFooterLines(innerW int) []string {
 			{styled: stagedStyled, plain: stagedLabel, width: lipgloss.Width(stagedLabel)},
 			{styled: markApply(restartText), plain: restartText, isRaw: true, width: lipgloss.Width(restartText)},
 		}
-		hint := "1-5:tabs  O:settings  Esc:close"
-		if maxW < 48 {
-			hint = "1-5:tabs  Esc:close"
+		hint := "1-6:tabs  O:settings  Esc:close"
+		if maxW >= 80 {
+			hint = "1-6:tabs  ?:ask  O:settings  Esc:close"
+		} else if maxW < 48 {
+			hint = "1-6:tabs  Esc:close"
 		}
 		segs = append(segs, buildHintSegs(hint)...)
 		return packSegs(segs)
@@ -1979,9 +2145,11 @@ func (m Model) renderFooterLines(innerW int) []string {
 	segs := []footerSeg{
 		{styled: stagedStyled, plain: stagedLabel, width: lipgloss.Width(stagedLabel)},
 	}
-	hint := "Enter:select  Tab:quick/next  1-5:tabs  O:settings  Esc:close"
-	if maxW < 48 {
-		hint = "1-5:tabs  O:cfg  Esc:close"
+	hint := "Enter:select  Tab:quick/next  1-6:tabs  O:settings  Esc:close"
+	if maxW >= 80 {
+		hint = "Enter:select  Tab:quick/next  1-6:tabs  ?:ask  O:settings  Esc:close"
+	} else if maxW < 48 {
+		hint = "1-6:tabs  O:cfg  Esc:close"
 	}
 	segs = append(segs, buildHintSegs(hint)...)
 	return packSegs(segs)

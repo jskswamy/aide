@@ -13,10 +13,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
+	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
@@ -279,6 +281,160 @@ func (s *configStage) Mutate(fn func(draft *config.Config) error) error {
 	s.revision++
 	s.recomputeDirty()
 	return nil
+}
+
+// StageProposal stages user-confirmed ScopeProfile permission items onto
+// profileName in draftCfg. When requiresPresetFork is true and the profile
+// references a custom named sandbox preset, the preset is detached into an
+// inline sandbox copy before applying sandbox mutations.
+func (s *configStage) StageProposal(profileName string, items []session.ValidatedProposalItem, requiresPresetFork bool) error {
+	if len(items) == 0 {
+		return nil
+	}
+	return s.Mutate(func(draft *config.Config) error {
+		if draft == nil {
+			return fmt.Errorf("config not loaded")
+		}
+		origCtx, ok := draft.Contexts[profileName]
+		if !ok {
+			return fmt.Errorf("profile %q not found", profileName)
+		}
+		ctx := origCtx.Clone()
+
+		needsSandbox := false
+		for _, it := range items {
+			if it.Status == session.Blocked || strings.TrimSpace(it.Value) == "" {
+				continue
+			}
+			switch it.Kind {
+			case session.ProposalKindReadable, session.ProposalKindWritable, session.ProposalKindDeny,
+				session.ProposalKindNetworkMode, session.ProposalKindAllowPort,
+				session.ProposalKindEnvAllow, session.ProposalKindUnguard:
+				needsSandbox = true
+			case session.ProposalKindCapability, session.ProposalKindNewCapability,
+				session.ProposalKindMatchRule, session.ProposalKindDefaultAgent:
+			}
+			if needsSandbox {
+				break
+			}
+		}
+
+		var pol *config.SandboxPolicy
+		if needsSandbox {
+			if isSandboxDisabled(ctx.Sandbox) {
+				return fmt.Errorf("profile %q isolation is Disabled — switch mode to Standard or Custom first", profileName)
+			}
+			if ctx.Sandbox == nil {
+				ctx.Sandbox = &config.SandboxRef{Inline: &config.SandboxPolicy{}}
+			} else if ctx.Sandbox.Inline == nil {
+				pname := ctx.Sandbox.ProfileName
+				if pname != "" && pname != "default" && pname != "none" {
+					if !requiresPresetFork {
+						return fmt.Errorf("profile %q uses named sandbox preset %q; preset fork confirmation required", profileName, pname)
+					}
+					if preset, exists := draft.Sandboxes[pname]; exists {
+						cloned := preset.Clone()
+						ctx.Sandbox.Inline = &cloned
+					} else {
+						ctx.Sandbox.Inline = &config.SandboxPolicy{}
+					}
+					ctx.Sandbox.ProfileName = ""
+				} else {
+					ctx.Sandbox.Inline = &config.SandboxPolicy{}
+					ctx.Sandbox.ProfileName = ""
+				}
+			}
+			pol = ctx.Sandbox.Inline
+		}
+
+		appendUnique := func(dst *[]string, v string) {
+			if !slices.Contains(*dst, v) {
+				*dst = append(*dst, v)
+			}
+		}
+
+		for _, it := range items {
+			if it.Status == session.Blocked {
+				continue
+			}
+			val := strings.TrimSpace(it.Value)
+			if val == "" {
+				continue
+			}
+			switch it.Kind {
+			case session.ProposalKindCapability:
+				appendUnique(&ctx.Capabilities, val)
+			case session.ProposalKindReadable:
+				appendUnique(&pol.ReadableExtra, val)
+			case session.ProposalKindWritable:
+				appendUnique(&pol.WritableExtra, val)
+			case session.ProposalKindDeny:
+				appendUnique(&pol.DeniedExtra, val)
+			case session.ProposalKindNetworkMode:
+				if pol.Network == nil {
+					pol.Network = &config.NetworkPolicy{}
+				}
+				pol.Network.Mode = val
+			case session.ProposalKindAllowPort:
+				port, err := strconv.Atoi(val)
+				if err != nil || port <= 0 || port > 65535 {
+					return fmt.Errorf("invalid port %q", val)
+				}
+				if pol.Network == nil {
+					pol.Network = &config.NetworkPolicy{}
+				}
+				if !slices.Contains(pol.Network.AllowPorts, port) {
+					pol.Network.AllowPorts = append(pol.Network.AllowPorts, port)
+				}
+			case session.ProposalKindEnvAllow:
+				appendUnique(&pol.EnvAllow, val)
+			case session.ProposalKindUnguard:
+				appendUnique(&pol.Unguard, val)
+			case session.ProposalKindNewCapability:
+				if it.NewCapability != nil {
+					if draft.Capabilities == nil {
+						draft.Capabilities = map[string]config.CapabilityDef{}
+					}
+					spec := it.NewCapability
+					draft.Capabilities[spec.Name] = config.CapabilityDef{
+						Description: spec.Description,
+						Readable:    slices.Clone(spec.Readable),
+						Writable:    slices.Clone(spec.Writable),
+						Deny:        slices.Clone(spec.Deny),
+						EnvAllow:    slices.Clone(spec.EnvAllow),
+					}
+					appendUnique(&ctx.Capabilities, spec.Name)
+				}
+			case session.ProposalKindMatchRule:
+				if it.MatchRule != nil {
+					mr := config.MatchRule{
+						Path:       it.MatchRule.Path,
+						Remote:     it.MatchRule.Remote,
+						RemoteName: it.MatchRule.RemoteName,
+					}
+					if it.MatchRule.Remove {
+						ctx.Match = aidectx.RemoveMatchRule(ctx.Match, mr)
+					} else {
+						exists := false
+						for _, existing := range ctx.Match {
+							if aidectx.RulesCollide(existing, mr) {
+								exists = true
+								break
+							}
+						}
+						if !exists {
+							ctx.Match = append(ctx.Match, mr)
+						}
+					}
+				}
+			case session.ProposalKindDefaultAgent:
+				ctx.Agent = val
+			}
+		}
+
+		draft.Contexts[profileName] = ctx
+		return nil
+	})
 }
 
 // StageSecret stages a copy of value for (store, key). An empty value unstages

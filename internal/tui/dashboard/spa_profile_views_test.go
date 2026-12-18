@@ -1332,3 +1332,68 @@ func TestSPAToolEditor_UndefinedCapabilityAdvancedToggleKeepsEditorOpen(t *testi
 		t.Fatalf("expected re-enabling undefined capability to stay open with enabled banner:\n%s", plain)
 	}
 }
+
+func TestProfileViews_AskAgentPermChatStagesIntoReviewModal(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "aide")
+	projectDir := filepath.Join(home, "goapp")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "go.mod"), []byte("module example.com/goapp\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeTestConfig(t, configDir)
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          projectDir,
+		ProjectRoot:  projectDir,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: dashboard.RouteProfileTools,
+		Deps:         testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+
+	// Verify 'G' still jumps in Tools list before pressing '?'.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'G', Text: "G"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'g', Text: "g"})
+
+	// Press '?' to open Permission Assistant overlay.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '?', Text: "?"})
+	plain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "Ask Agent") || !strings.Contains(plain, "profile-locked") {
+		t.Fatalf("expected Ask Agent profile-locked overlay on RouteProfileTools:\n%s", plain)
+	}
+	if !strings.Contains(plain, "tool: go") {
+		t.Fatalf("expected zero-LLM detected go capability chip:\n%s", plain)
+	}
+
+	// Press Enter to stage detected 'go' chip -> opens Review & Save modal.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "Review & Save") {
+		t.Fatalf("expected Review & Save modal after confirming permchat:\n%s", plain)
+	}
+
+	// Switch to RouteProfileAccess and verify '?' opens Ask Agent there too.
+	cur = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          projectDir,
+		ProjectRoot:  projectDir,
+		HomeDir:      home,
+		Cols:         120,
+		Rows:         34,
+		InitialRoute: dashboard.RouteProfileAccess,
+		Deps:         testStubDeps(),
+	})
+	cur = runModelCmd(t, cur, cur.Init())
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '?', Text: "?"})
+	plain = stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "Ask Agent") || !strings.Contains(plain, "profile-locked") {
+		t.Fatalf("expected Ask Agent overlay on RouteProfileAccess:\n%s", plain)
+	}
+}

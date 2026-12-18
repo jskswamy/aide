@@ -15,6 +15,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
+	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -1607,5 +1608,113 @@ func TestConfigStage_Validate_RejectsUnexpandedDollarHome(t *testing.T) {
 	validStage := newConfigStage(validCfg, cfgDir)
 	if errs := validStage.Validate(StageValidateDeps{HomeDir: home, ConfigDir: cfgDir}); len(errs) != 0 {
 		t.Fatalf("expected canonical tilde paths to pass validation, got: %+v", errs)
+	}
+}
+
+func TestConfigStage_StageProposal_PresetForkDisabledAndAtomic(t *testing.T) {
+	t.Parallel()
+	cfgDir := t.TempDir()
+
+	// 1. Named preset: rejected when requiresPresetFork=false, forked into inline copy when true without mutating shared preset.
+	cfg := sampleStageConfig()
+	cfg.Sandboxes = map[string]config.SandboxPolicy{
+		"corp": {ReadableExtra: []string{"/opt/corp"}},
+	}
+	w := cfg.Contexts["work"]
+	w.Sandbox = &config.SandboxRef{ProfileName: "corp"}
+	cfg.Contexts["work"] = w
+	stage := newConfigStage(cfg, cfgDir)
+
+	items := []session.ValidatedProposalItem{
+		{Kind: session.ProposalKindCapability, Value: "go", Status: session.SelectableChecked},
+		{Kind: session.ProposalKindReadable, Value: "/opt/extra", Status: session.SelectableChecked, RequiresPresetFork: true},
+		{Kind: session.ProposalKindReadable, Value: "~/.ssh", Status: session.Blocked},
+	}
+	if err := stage.StageProposal("work", items, false); err == nil {
+		t.Fatal("expected preset fork error when requiresPresetFork=false")
+	}
+	if stage.Dirty() {
+		t.Fatal("failed StageProposal must not mark stage dirty")
+	}
+	if err := stage.StageProposal("work", items, true); err != nil {
+		t.Fatalf("StageProposal with preset fork failed: %v", err)
+	}
+	gotWork := stage.Draft().Contexts["work"]
+	if gotWork.Sandbox == nil || gotWork.Sandbox.Inline == nil || gotWork.Sandbox.ProfileName != "" {
+		t.Fatalf("expected detached inline sandbox, got %+v", gotWork.Sandbox)
+	}
+	if !slices.Contains(gotWork.Sandbox.Inline.ReadableExtra, "/opt/corp") || !slices.Contains(gotWork.Sandbox.Inline.ReadableExtra, "/opt/extra") {
+		t.Fatalf("expected cloned preset + new path, got %v", gotWork.Sandbox.Inline.ReadableExtra)
+	}
+	if slices.Contains(gotWork.Sandbox.Inline.ReadableExtra, "~/.ssh") {
+		t.Fatalf("blocked item was staged")
+	}
+	if slices.Contains(stage.Draft().Sandboxes["corp"].ReadableExtra, "/opt/extra") {
+		t.Fatalf("shared preset 'corp' was mutated")
+	}
+
+	// 2. Disabled sandbox: refuses sandbox mutations cleanly.
+	cfgDis := sampleStageConfig()
+	wd := cfgDis.Contexts["work"]
+	wd.Sandbox = &config.SandboxRef{Disabled: true}
+	cfgDis.Contexts["work"] = wd
+	stageDis := newConfigStage(cfgDis, cfgDir)
+	if err := stageDis.StageProposal("work", []session.ValidatedProposalItem{
+		{Kind: session.ProposalKindReadable, Value: "/opt/extra", Status: session.SelectableChecked},
+	}, true); err == nil || !strings.Contains(err.Error(), "Disabled") {
+		t.Fatalf("expected Disabled sandbox error, got: %v", err)
+	}
+
+	// 3. Invalid port mid-batch must not partially mutate draftCfg.
+	stageAtom := newConfigStage(sampleStageConfig(), cfgDir)
+	if err := stageAtom.StageProposal("work", []session.ValidatedProposalItem{
+		{Kind: session.ProposalKindCapability, Value: "terraform", Status: session.SelectableChecked},
+		{Kind: session.ProposalKindAllowPort, Value: "not-a-port", Status: session.SelectableChecked},
+	}, true); err == nil {
+		t.Fatal("expected invalid port error")
+	}
+	if slices.Contains(stageAtom.Draft().Contexts["work"].Capabilities, "terraform") {
+		t.Fatal("partial mutation leaked into draftCfg after error")
+	}
+
+	// 4. Non-sandbox proposal items (NewCapability, MatchRule, DefaultAgent) stage cleanly even on Disabled sandbox.
+	if err := stageDis.StageProposal("work", []session.ValidatedProposalItem{
+		{
+			Kind:   session.ProposalKindNewCapability,
+			Value:  "deployctl",
+			Status: session.SelectableUnchecked,
+			NewCapability: &session.NewCapabilitySpec{
+				Name:        "deployctl",
+				Description: "Deploy CLI",
+				Writable:    []string{"~/.deployctl"},
+				EnvAllow:    []string{"DEPLOY_ENV"},
+			},
+		},
+		{
+			Kind:      session.ProposalKindMatchRule,
+			Value:     "+path:/work/new-repo",
+			Status:    session.SelectableUnchecked,
+			MatchRule: &session.MatchRuleProposal{Path: "/work/new-repo"},
+		},
+		{
+			Kind:   session.ProposalKindDefaultAgent,
+			Value:  "codex",
+			Status: session.SelectableUnchecked,
+		},
+	}, false); err != nil {
+		t.Fatalf("expected non-sandbox items to stage cleanly on disabled sandbox, got: %v", err)
+	}
+	draft := stageDis.Draft()
+	if _, ok := draft.Capabilities["deployctl"]; !ok {
+		t.Error("expected deployctl staged in draft.Capabilities")
+	}
+	if !slices.Contains(draft.Contexts["work"].Capabilities, "deployctl") {
+		t.Error("expected deployctl attached to work profile")
+	}
+	if draft.Contexts["work"].Agent != "codex" {
+		t.Errorf("expected work agent = codex, got %q", draft.Contexts["work"].Agent)
+	}
+	if len(draft.Contexts["work"].Match) == 0 || draft.Contexts["work"].Match[len(draft.Contexts["work"].Match)-1].Path != "/work/new-repo" {
+		t.Errorf("expected match rule staged on work, got %+v", draft.Contexts["work"].Match)
 	}
 }

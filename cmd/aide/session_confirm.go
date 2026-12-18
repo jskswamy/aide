@@ -17,6 +17,7 @@ import (
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/trust"
+	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/modal"
 	"github.com/spf13/cobra"
 )
@@ -106,6 +107,8 @@ type changeSetFlags struct {
 	allowRead   []string
 	allowWrite  []string
 	allowDeny   []string
+	envAllow      []string
+	unsetEnvAllow []string
 	network     string
 	allowPorts  []int
 	portsAlias  []int
@@ -125,6 +128,8 @@ func (f *changeSetFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringSliceVar(&f.allowRead, "allow-read", nil, "Extra readable paths to allow")
 	cmd.Flags().StringSliceVar(&f.allowWrite, "allow-write", nil, "Extra writable paths to allow")
 	cmd.Flags().StringSliceVar(&f.allowDeny, "allow-deny", nil, "Extra paths to deny")
+	cmd.Flags().StringSliceVar(&f.envAllow, "env-allow", nil, "Environment variable names or patterns to allow")
+	cmd.Flags().StringSliceVar(&f.unsetEnvAllow, "unset-env-allow", nil, "Environment variable allow entries to remove")
 	cmd.Flags().StringVar(&f.network, "network", "", "Network mode (outbound|none|unrestricted)")
 	cmd.Flags().IntSliceVar(&f.allowPorts, "allow-port", nil, "Allowed outbound TCP ports")
 	cmd.Flags().IntSliceVar(&f.portsAlias, "port", nil, "Alias for --allow-port")
@@ -172,6 +177,8 @@ func (f *changeSetFlags) build(cmd *cobra.Command) (session.ChangeSet, error) {
 		ExtraReadable: f.allowRead,
 		ExtraWritable: f.allowWrite,
 		ExtraDenied:   f.allowDeny,
+		EnvAllow:      f.envAllow,
+		UnsetEnvAllow: f.unsetEnvAllow,
 		NetworkMode:   f.network,
 		AllowPorts:    ports,
 		Unguard:       f.unguard,
@@ -507,6 +514,15 @@ func formatChangeSetSummary(cs *session.ChangeSet, currentHarness, defaultTransf
 	}
 	if len(cs.ExtraDenied) > 0 {
 		parts = append(parts, "+deny=["+strings.Join(cs.ExtraDenied, ",")+"]")
+	}
+	if len(cs.EnvAllow) > 0 {
+		parts = append(parts, "+env=["+tui.SanitizeText(strings.Join(cs.EnvAllow, ","))+"]")
+	}
+	if len(cs.UnsetEnvAllow) > 0 {
+		parts = append(parts, "-env=["+tui.SanitizeText(strings.Join(cs.UnsetEnvAllow, ","))+"]")
+	}
+	if cs.ResumeTarget != nil {
+		parts = append(parts, fmt.Sprintf("resume=%s:%s", tui.SanitizeText(cs.ResumeTarget.Harness), tui.SanitizeText(cs.ResumeTarget.HarnessSessionID)))
 	}
 	if cs.NetworkMode != "" {
 		parts = append(parts, "network="+cs.NetworkMode)

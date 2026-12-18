@@ -268,8 +268,8 @@ func TestSPANavigationAll9RoutesDrawerAndFocusUnwind(t *testing.T) {
 
 	// Walk all 9 routes down via 'j' while FocusSidebar is active.
 	expectedRoutes := dashboard.AllRoutes()
-	if len(expectedRoutes) != 9 {
-		t.Fatalf("AllRoutes count = %d, want 9", len(expectedRoutes))
+	if len(expectedRoutes) != 10 {
+		t.Fatalf("AllRoutes count = %d, want 10", len(expectedRoutes))
 	}
 	for i, want := range expectedRoutes {
 		if got := mustDashboardModel(t, cur).ActiveRoute(); got != want {

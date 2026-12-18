@@ -1345,6 +1345,15 @@ func (m accessModel) Update(msg tea.Msg, activeProfile string) (accessModel, tea
 		case "u":
 			m.performUndo(activeProfile)
 			return m, nil
+		case "?":
+			if m.state.isReadOnly() {
+				m.errMsg = m.state.stage.ReadOnlyReason()
+				return m, nil
+			}
+			m.errMsg = ""
+			m.infoMsg = ""
+			m.state.requestModal(openPermChatMsg{})
+			return m, nil
 		case " ", "space":
 			if m.panel.tab == AccessFolders {
 				return m.toggleSelectedFolderPerm(activeProfile), nil
@@ -1559,9 +1568,9 @@ func (m *accessModel) performUndo(activeProfile string) {
 }
 
 const (
-	accessFoldersHints     = "a:+allow  A:+write  x:+block  e:edit  Space:RO/RW  d:remove  u:undo  C:clean-env  m:mode  [/]:sub-tab  Esc:sidebar"
-	accessEnvHints         = "a:+allow  x:+block  e:edit  d:remove  u:undo  C:clean-env  m:mode  [/]:sub-tab  Esc:sidebar"
-	accessProtectionsHints = "Space:toggle  ←/→:cycle  e/Enter:edit  u:undo  m:mode  [/]:sub-tab  Esc:sidebar"
+	accessFoldersHints     = "a:+allow  A:+write  x:+block  e:edit  Space:RO/RW  ?:ask agent  d:remove  u:undo  C:clean-env  m:mode  [/]:sub-tab  Esc:sidebar"
+	accessEnvHints         = "a:+allow  x:+block  e:edit  ?:ask agent  d:remove  u:undo  C:clean-env  m:mode  [/]:sub-tab  Esc:sidebar"
+	accessProtectionsHints = "Space:toggle  ←/→:cycle  e/Enter:edit  ?:ask agent  u:undo  m:mode  [/]:sub-tab  Esc:sidebar"
 )
 
 func (m *accessModel) syncAccessListScroll(activeProfile string) {

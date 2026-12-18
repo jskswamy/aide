@@ -966,3 +966,19 @@ default_profile: default
 		t.Fatalf("Launch(--resume with nil store) error = %v, want explicit cannot resume session error", err)
 	}
 }
+
+func TestApplySessionSandboxOverridesWithEnv_FiltersNeverAllowEnv(t *testing.T) {
+	st := &session.State{
+		ExtraEnvAllow: []string{"RUST_LOG", "CORP_SECRET", "MY_APP_*"},
+	}
+	got := applySessionSandboxOverridesWithEnv(nil, st, false, nil, []string{"CORP_*"}, session.PathVars{})
+	if got == nil {
+		t.Fatal("expected non-nil SandboxPolicy")
+	}
+	if !slices.Contains(got.EnvAllow, "RUST_LOG") || !slices.Contains(got.EnvAllow, "MY_APP_*") {
+		t.Errorf("expected RUST_LOG and MY_APP_* in EnvAllow, got %v", got.EnvAllow)
+	}
+	if slices.Contains(got.EnvAllow, "CORP_SECRET") {
+		t.Errorf("CORP_SECRET must be filtered by never_allow_env: %v", got.EnvAllow)
+	}
+}

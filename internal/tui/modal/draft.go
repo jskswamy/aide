@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jskswamy/aide/internal/capability"
@@ -127,13 +128,14 @@ func NewDraftState(baseline session.State, inspect *sessionctl.InspectResponse, 
 	}
 
 	d := &DraftState{
-		Baseline:       baseCopy,
-		Inspect:        &inspCopy,
-		ChangeSet:      staged,
-		TrustApprovals: make(map[string]TrustApproval),
-		NeverAllow:     slices.Clone(inspCopy.Effective.NeverAllow),
-		HomeDir:        homeDir,
-		ProjectRoot:    projectRoot,
+		Baseline:           baseCopy,
+		Inspect:            &inspCopy,
+		ChangeSet:          staged,
+		StagedCapabilities: make(map[string]session.NewCapabilitySpec),
+		TrustApprovals:     make(map[string]TrustApproval),
+		NeverAllow:         slices.Clone(inspCopy.Effective.NeverAllow),
+		HomeDir:            homeDir,
+		ProjectRoot:        projectRoot,
 	}
 	d.syncDirectoryGrants()
 	return d
@@ -242,10 +244,16 @@ func (d *DraftState) SetScope(scope session.Scope) error {
 		d.syncDirectoryGrants()
 		return nil
 	case session.ScopeProject:
+		if d.ChangeSet.ResumeTarget != nil {
+			return errors.New("conversation resume is always session-scoped")
+		}
 		d.ChangeSet.Scope = session.ScopeProject
 		d.syncDirectoryGrants()
 		return nil
 	case session.ScopeProfile:
+		if d.ChangeSet.ResumeTarget != nil {
+			return errors.New("conversation resume is always session-scoped")
+		}
 		if len(d.ChangeSet.Variants) > 0 {
 			return errors.New("profile scope does not support capability variants; use session or project scope")
 		}
@@ -1047,6 +1055,7 @@ func (d *DraftState) Discard() {
 	}
 	d.ChangeSet = session.ChangeSet{}
 	d.DirectoryGrants = nil
+	d.StagedCapabilities = make(map[string]session.NewCapabilitySpec)
 	d.TrustApprovals = make(map[string]TrustApproval)
 }
 
@@ -1062,6 +1071,8 @@ func (d *DraftState) ChangeCount() int {
 		len(cs.ExtraReadable) +
 		len(cs.ExtraWritable) +
 		len(cs.ExtraDenied) +
+		len(cs.EnvAllow) +
+		len(cs.UnsetEnvAllow) +
 		len(cs.Unguard) +
 		len(cs.Reguard) +
 		len(cs.AllowPorts) +
@@ -1082,7 +1093,161 @@ func (d *DraftState) ChangeCount() int {
 	if cs.Harness != "" {
 		count++
 	}
+	if cs.ResumeTarget != nil {
+		count++
+	}
 	return count
+}
+
+// StageEnvAllow stages an environment variable allow pattern onto ChangeSet.
+func (d *DraftState) StageEnvAllow(pattern string) {
+	if d == nil {
+		return
+	}
+	pat := strings.TrimSpace(pattern)
+	if pat == "" {
+		return
+	}
+	d.ChangeSet.UnsetEnvAllow = removeString(d.ChangeSet.UnsetEnvAllow, pat)
+	if !slices.Contains(d.ChangeSet.EnvAllow, pat) {
+		d.ChangeSet.EnvAllow = append(d.ChangeSet.EnvAllow, pat)
+	}
+}
+
+// StageUnsetEnvAllow stages removal of an environment variable allow pattern.
+func (d *DraftState) StageUnsetEnvAllow(pattern string) {
+	if d == nil {
+		return
+	}
+	pat := strings.TrimSpace(pattern)
+	if pat == "" {
+		return
+	}
+	d.ChangeSet.EnvAllow = removeString(d.ChangeSet.EnvAllow, pat)
+	if !slices.Contains(d.ChangeSet.UnsetEnvAllow, pat) {
+		d.ChangeSet.UnsetEnvAllow = append(d.ChangeSet.UnsetEnvAllow, pat)
+	}
+}
+
+// SetResumeTarget stages a same-directory conversation continuation target
+// (always session-scoped and mutually exclusive with other ChangeSet fields).
+func (d *DraftState) SetResumeTarget(target *session.ResumeTarget) {
+	if d == nil {
+		return
+	}
+	if target == nil {
+		d.ChangeSet.ResumeTarget = nil
+		d.syncDirectoryGrants()
+		return
+	}
+	d.Discard()
+	cp := *target
+	d.ChangeSet.ResumeTarget = &cp
+	d.ChangeSet.Scope = session.ScopeSession
+	d.syncDirectoryGrants()
+}
+
+// StageProposal atomically stages user-confirmed permchat items into
+// DraftState.ChangeSet using validated draft mutators and synchronizes
+// DirectoryGrants.
+func (d *DraftState) StageProposal(scope session.Scope, items []session.ValidatedProposalItem) error {
+	if d == nil {
+		return errors.New("draft is nil")
+	}
+	// Work on a cloned staging copy so any validation error leaves d untouched.
+	tmp := *d
+	tmp.ChangeSet = cloneChangeSet(d.ChangeSet)
+	tmp.ChangeSet.ResumeTarget = nil
+	tmp.DirectoryGrants = slices.Clone(d.DirectoryGrants)
+	tmp.CapabilityRegistry = maps.Clone(d.CapabilityRegistry)
+	if tmp.CapabilityRegistry == nil {
+		tmp.CapabilityRegistry = make(map[string]capability.Capability)
+	}
+	tmp.StagedCapabilities = maps.Clone(d.StagedCapabilities)
+	if tmp.StagedCapabilities == nil {
+		tmp.StagedCapabilities = make(map[string]session.NewCapabilitySpec)
+	}
+
+	if scope != "" {
+		if err := tmp.SetScope(scope); err != nil {
+			return err
+		}
+	}
+	for _, it := range items {
+		if it.Status == session.Blocked {
+			continue
+		}
+		val := strings.TrimSpace(it.Value)
+		if val == "" {
+			continue
+		}
+		switch it.Kind {
+		case session.ProposalKindCapability:
+			if !tmp.IsCapabilityEffective(val) {
+				if err := tmp.AddCapability(val); err != nil {
+					return err
+				}
+			}
+		case session.ProposalKindReadable:
+			if err := tmp.AddPath(PathKindRead, val); err != nil {
+				return err
+			}
+		case session.ProposalKindWritable:
+			if err := tmp.AddPath(PathKindWrite, val); err != nil {
+				return err
+			}
+		case session.ProposalKindDeny:
+			if err := tmp.AddPath(PathKindDeny, val); err != nil {
+				return err
+			}
+		case session.ProposalKindNetworkMode:
+			if err := tmp.SetNetworkMode(val); err != nil {
+				return err
+			}
+		case session.ProposalKindAllowPort:
+			port, err := strconv.Atoi(val)
+			if err != nil || port <= 0 || port > 65535 {
+				return fmt.Errorf("invalid port %q", val)
+			}
+			if err := tmp.AddAllowPort(port); err != nil {
+				return err
+			}
+		case session.ProposalKindEnvAllow:
+			tmp.StageEnvAllow(val)
+		case session.ProposalKindUnguard:
+			if tmp.IsGuardEffective(val) {
+				if err := tmp.ToggleGuard(val); err != nil {
+					return err
+				}
+			}
+		case session.ProposalKindNewCapability:
+			if it.NewCapability != nil {
+				spec := *it.NewCapability
+				tmp.StagedCapabilities[spec.Name] = spec
+				tmp.CapabilityRegistry[spec.Name] = capability.Capability{
+					Name:        spec.Name,
+					Description: spec.Description,
+					Readable:    slices.Clone(spec.Readable),
+					Writable:    slices.Clone(spec.Writable),
+					Deny:        slices.Clone(spec.Deny),
+					EnvAllow:    slices.Clone(spec.EnvAllow),
+				}
+				if !tmp.IsCapabilityEffective(spec.Name) {
+					if err := tmp.AddCapability(spec.Name); err != nil {
+						return err
+					}
+				}
+			}
+		case session.ProposalKindMatchRule, session.ProposalKindDefaultAgent:
+			// MatchRule/DefaultAgent are aide-config-only.
+		}
+	}
+	tmp.syncDirectoryGrants()
+	d.ChangeSet = tmp.ChangeSet
+	d.DirectoryGrants = tmp.DirectoryGrants
+	d.CapabilityRegistry = tmp.CapabilityRegistry
+	d.StagedCapabilities = tmp.StagedCapabilities
+	return nil
 }
 
 // HasPendingChanges reports whether any ChangeSet mutations or trust approvals are staged.
@@ -1119,6 +1284,8 @@ func cloneChangeSet(cs session.ChangeSet) session.ChangeSet {
 	out.ExtraReadable = slices.Clone(cs.ExtraReadable)
 	out.ExtraWritable = slices.Clone(cs.ExtraWritable)
 	out.ExtraDenied = slices.Clone(cs.ExtraDenied)
+	out.EnvAllow = slices.Clone(cs.EnvAllow)
+	out.UnsetEnvAllow = slices.Clone(cs.UnsetEnvAllow)
 	out.AllowPorts = slices.Clone(cs.AllowPorts)
 	out.Unguard = slices.Clone(cs.Unguard)
 	out.Reguard = slices.Clone(cs.Reguard)
@@ -1143,6 +1310,10 @@ func cloneChangeSet(cs session.ChangeSet) session.ChangeSet {
 	if cs.AutoApprove != nil {
 		v := *cs.AutoApprove
 		out.AutoApprove = &v
+	}
+	if cs.ResumeTarget != nil {
+		rt := *cs.ResumeTarget
+		out.ResumeTarget = &rt
 	}
 	return out
 }

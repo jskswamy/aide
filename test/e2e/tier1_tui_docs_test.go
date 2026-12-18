@@ -1803,8 +1803,8 @@ func TestTier1_UnifiedStatus_ModalTab5StatusAndSessionOpen(t *testing.T) {
 	}{
 		{"2", []string{"overview", "gateways"}},
 		{"3", []string{"all profiles", "breakdown", "diagnostics"}},
-		{"4", []string{"active sessions", "(this)", "(read-only)"}},
-		{"1", []string{"caps", "network", "active tools"}},
+		{"4", []string{"active sessions", "(this)", "history"}},
+		{"1", []string{"caps", "network", "tools & integrations"}},
 		{"5", []string{"posture & live", "health & doctor", "diagnostics", "default", "disabled"}},
 	} {
 		offset := len(sess.Snapshot())

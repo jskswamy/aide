@@ -830,7 +830,7 @@ aide --clean-env        # Launch agent with clean environment (only aide-injecte
 aide which              # Show resolved profile, match reasoning, sandbox/capability posture, and available harnesses/gateways
 aide validate           # Validate config without launching
 aide init               # Create ~/.config/aide/config.yaml (add --ui for wizard)
-aide config             # Open 9-route interactive SPA settings dashboard (or aide config setup)
+aide config             # Open 10-route interactive SPA settings dashboard (or aide config chat/setup)
 aide profile list       # List all configured profiles
 aide agents list        # List all configured and detected agents
 aide completion bash    # Generate shell completions
@@ -881,7 +881,7 @@ aide --auto-approve              # Auto-approve agent actions
 ### First-Run Setup (`internal/tui/dashboard`)
 
 `aide init --ui` (or `aide config`, or `aide config setup`) opens
-the 9-route SPA Configuration Dashboard (`internal/tui/dashboard`) with a
+the 10-route SPA Configuration Dashboard (`internal/tui/dashboard`) with a
 3-step **First-Run Setup** modal for initial onboarding:
 
 1. **Choose Your AI Agent:** Auto-detects launchable harnesses on `PATH`
@@ -906,8 +906,8 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
   passes a literal prefix key through to the child) or `preferences.tui_key`
   (default `Ctrl+]`). Switches to alternate screen (`\x1b[?1049h`),
   keeps draining child PTY output into `vt`, scans recent output for
-  `EPERM` denials (`Tab` quick-stage), displays 5 tabs (`Tools & Folders`,
-  `Agent & Provider`, `Usage`, `Sessions`, `Status & Health`) with canonical
+  `EPERM` denials (`Tab` quick-stage), displays 6 tabs (`Tools & Folders`,
+  `Agent & Provider`, `Usage`, `Sessions`, `Status & Health`, `Ask Agent`) with canonical
   `capability.IsHighAccess(c, isCustom)` `[High Access]` risk badges,
   confirmation `Security Notice` warnings, explicit per-grant scope labels
   (`this session only`, `.aide.yaml`, `profile`), and an embedded
@@ -965,11 +965,11 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
   interactive TTY `aide usage`, `aide config` `Usage & Cost`, and `modal`
   `Usage`) with `NO_COLOR`, `colorprofile.Env`, and standard ANSI palette
   (`lipgloss.ANSIColor`) theming (without terminal OSC stdin queries).
-  `internal/tui/dashboard` implements a 9-route SPA (`Overview`, `General &
+  `internal/tui/dashboard` implements a 10-route SPA (`Overview`, `Ask Agent`, `General &
   Auto-Switch`, `Tools & Integrations`, `AI Providers & Keys`, `Access &
   Isolation` with `[Folders | Environment | Protections]`, `Always Blocked`,
   `Isolation Presets`, `Health & Sync` with `[Health | Sync | Preferences &
-  Mux]`, `Usage & Cost`) with mux-safe single-key shortcuts (`p`, `:`, `w`,
+  Mux]`, `Usage & Cost`) with mux-safe single-key shortcuts (`?`, `p`, `:`, `w`,
   `/`, `Tab`/`h`/`l`, `j`/`k`, `[`/`]`, `c`/`e` full-canvas capability
   drill-down editing in `Tools & Integrations`, `a`/`A` allow RO/RW, `x`
   block, `e` inline edit, `Space` permission toggle, `d` remove, `u` undo,
@@ -1003,15 +1003,17 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
 cmd/
   aide/
     main.go               # Entry point, cobra root command (--resume, --no-session-host)
-    session.go            # aide session {list|inspect|stage|apply|discard|open}
+    session.go            # aide session {list|inspect|stage|apply|discard|open|history}
     restart.go            # aide restart + --restart confirmation helpers
     mux.go                # aide mux native multiplexer integrations
-    config.go             # aide config (9-route interactive SPA + show/edit/setup/schema)
+    config.go             # aide config (10-route interactive SPA + show/edit/setup/schema)
+    mcp_bridge.go         # Hidden aide __mcp-bridge stdio-to-Unix-socket MCP relay
     status.go             # aide status & aide which (canonical status.Snapshot output)
     doctor.go             # aide doctor (canonical EvaluateDoctor CLI/TUI & --fix)
     statusline.go         # aide statusline (per-agent statusline renderer & --install/--remove)
     usage.go              # aide usage (standalone 4-view TUI, --refresh-cache worker, ccusage passthrough)
 internal/
+  agentquery/             # Host-backed MCP Unix-socket server, 6-harness adapters, persistent ACP worker
   capability/
     capability.go         # Capability types, resolution, inheritance
     builtin.go            # 37 built-in capability definitions (36 active + retired git-remote)
@@ -1046,7 +1048,8 @@ internal/
     doctor_eval.go        # Canonical EvaluateDoctor engine (doctor, config Health & Sync, modal)
     launch_hud.go         # Inline pre-spawn Launch HUD runner before Generation 1
     sessionhost_prepare.go # Per-generation policy/env/ExtraFiles preparation for restarts
-    dashboard_runner.go   # Bridges modal 'O' / HotkeyConfig to 9-route SPA dashboard
+    dashboard_runner.go   # Bridges modal 'O' / HotkeyConfig to 10-route SPA dashboard & query deps
+    readonly_spawner.go   # Profile-faithful ReadOnlyQuery sandboxed spawner for headless queries
     modal_runner.go       # Quick Menu request wiring, disk config snapshot diffing, trust rollback
     secret_cache.go       # In-memory session secret cache across sessionhost hot restarts
     rtk.go                # rtk session env and the profile dir created at launch
@@ -1072,13 +1075,16 @@ internal/
   sessionctl/             # ctl/<pid>/{meta.json,api.sock}, peer-PID ancestry, ui-bridge.key HMAC
   sessionhost/            # Pass-through PTY + shadow libghostty-vt supervisor
   status/                 # Secret-free status.Snapshot types shared across CLI, HUD, and modal
+  transcript/             # Unified symlink-safe transcript reader, secret scrubber, local Gear 0 search
   trust/
     trust.go              # Content-addressed trust store (canonical parent path)
     approvalstore.go      # Content-addressed file-backed approval store (trust, deny, and consent persistence)
     hash.go               # Version-tagged, length-prefixed SHA-256 HashBuilder (trust, consent, changeset)
   tui/                    # Shared BubbleTea v2 primitives, DirInput SuggestionSource, Theme
-    modal/                # Mid-session Quick Menu (Ctrl+] / Ctrl+B m, 'O' for settings)
-    dashboard/            # 9-route SPA settings & First-Run Setup dashboard (aide config)
+    modal/                # Mid-session 6-tab Quick Menu (Ctrl+] / Ctrl+B m, 'O' for settings, '?' Ask Agent)
+    dashboard/            # 10-route SPA settings & First-Run Setup dashboard (aide config)
+    permchat/             # Streaming split-pane Ask Agent configuration chat & grant review TUI
+    convsearch/           # Cross-harness profile conversation search TUI (Gear 0 local + Gear 1 MCP)
     statusview/           # Shared status summary & Posture & Live view renderer
     doctorview/           # Shared Health & Doctor findings list & fix view
     launchhud/            # Inline (AltScreen = false) pre-spawn Launch HUD model
@@ -1518,3 +1524,7 @@ Complete context names, agent names, secrets file names.
 ### DD-44: Unified `status.Snapshot` + `EvaluateDoctor`, Inline Pre-Spawn Launch HUD, `open-modal` RPC, & `$TMUX` Prefix Guard
 **Decision:** Consolidate `aide status`, `aide which`, the Pre-Spawn Launch HUD, and `sessionhost` live inspection onto one secret-free `status.Snapshot` builder (`BuildStatusSnapshot`, `DD-10` zero-decrypt on read-only paths and `sessionctl`) and one canonical `EvaluateDoctor` engine shared across `aide doctor`, `aide config` `Health & Sync`, and mid-session `5:Status › Health & Doctor` (separating safe batch `F` fixes from `WidensAccess` individual `f` confirmations, adding `$EDITOR` recovery for broken YAML, and degrading gracefully to non-blocking static output whenever `AIDE_SANDBOX=on`). Replace the vanishing `stderr` launch banner with an inline (`AltScreen = false`) Pre-Spawn `launchhud` running before Generation 1 spawns so `sessionhost` starts in `StatePassThrough` with zero trapped startup queries (`OSC 10/11`, `DSR`, `DA1`, Kitty) and forwards printable/paste type-ahead via `GenerationSpec.InitialInput`. Retain full-generation `EPERM` denials on `epermWatcher`, add host-only `POST /v1/open-modal` (`aide session open`) wired into `mux` Command Palette/keybindings (`aide_menu`, `aide_status`), disable implicit `ctrl+b` prefix under `$TMUX` unless `preferences.prefix` is explicitly set, and add `statusline.enabled` (global Claude `settings.json` reconciliation vs `.aide.yaml` render-only override) with TUI-grammar default rendering and `--module issues`.
 **Why:** Eliminates UI and diagnostic drift across CLI, dashboard, and mid-session modal, guarantees fast startup type-ahead and `tmux` compatibility, and keeps `statusline` consistent across all harnesses without mutating user-level settings from repository files.
+
+### DD-45: Profile-Scoped Headless Agent Queries, Permission Assistant (`permchat`), & Cross-Harness Conversation Search (`convsearch`)
+**Decision:** Consolidate pure-Go transcript reading, secret redaction, and compaction-aware turn extraction into `internal/transcript` (deduplicating `internal/handoff` and `internal/usage`), add `ReadOnlyQuery` OS sandbox isolation (`ReadOnlyWorkspace`, `ScratchDir`, `AllowUnixSockets`, `~/.local/run/aide` `aide-control` guard with per-query `<scratch>` carve-out, and `OpenCodeProbedOnlyModule`), and run headless queries via `internal/agentquery` over an authenticated host-backed Unix-socket MCP server (`<scratch>/s` `0600` + `PeerCredFromConn` + `IsDescendantOrSelf` + 256-bit `AIDE_MCP_BRIDGE_TOKEN` relayed by hidden `aide __mcp-bridge`) with disjoint `RolePermissionAdvisor` and `RoleConversationRanker` toolsets and warm-while-typing persistent `agy acp` workers (5-minute idle TTL). Expose `Ask Agent` (`internal/tui/permchat`, with markdown rendering, selected-grant detail panel, and `Ctrl+S`/`Ctrl+D` prompt shortcuts) as a dedicated `RouteProfileChat` (`aide config chat [--agent <name>]`, top-bar `[? Ask Agent]`, profile-locked with named preset fork detachment) and as Tab 6 (`6 Ask Agent`, global `?`, `aide session open --tab ask`) in the 6-tab `Ctrl+]` modal (bound to the active session harness with `Session`/`Project`/`Profile` scope and deferred custom capability rollback), with Go-side `session.ValidateProposal` ceiling enforcement (`SelectableChecked`, `SelectableUnchecked` `[High Access]`, `Blocked`) and inline one-shot air-gap consent under `network.mode: none`. Expose profile-scoped cross-harness conversation search (`internal/tui/convsearch`) via `aide session history [--profile <name>] [--agent <name>]` and `Ctrl+]` `4:Sessions › History` (lazy Gear 0 local scan + async OpenCode hydration + Gear 1 MCP ranking), continuing same-directory conversations via `ChangeSet.ResumeTarget` and cross-directory conversations via iterative `RelaunchTarget` re-anchoring while preserving same-profile secret cache.
+**Why:** Lets users discover required sandbox permissions and resume past conversations across harnesses (`claude`, `codex`, `pi`, `omp`, `opencode`, and `default`-profile-only `agy`) without weakening profile isolation, sandbox boundaries, or human-in-the-loop approval gates.

@@ -265,6 +265,8 @@ aide ships with 15 built-in guards across three tiers (13 active out of the box)
 
 The `git-remote` guard is retired: it only re-allowed outbound HTTPS, which the network rules already decide, so it never restricted git remotes. A config that still lists it loads and gets nothing; remove it with `aide sandbox unguard git-remote`. Git Credential Manager's config is now read by `git-integration`.
 
+**Headless Query Sandbox (`ReadOnlyQuery`)**: When `aide` spawns a short-lived headless agent query (Permission Assistant `?:ask agent` or Conversation Search `?`), `aide-control` denies `~/.local/run/aide` across normal sessions and grants only the query's isolated per-turn `<scratch>` directory and authenticated Unix MCP socket (`<scratch>/s`). The workspace is mounted read-only (or omitted for conversation ranking), caches/toolchains/keychain/git signing are downgraded to read-only, and `network.mode: none` requires explicit one-shot `[y/N]` consent before any outbound query.
+
 ### Guard commands
 
 These commands are available for power users who want to inspect or adjust guards directly:

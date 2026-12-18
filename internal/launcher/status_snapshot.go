@@ -303,7 +303,7 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 		if !sbRes.Disabled {
 			resolvedSandbox := sbRes.Config
 			if opts.LiveSession != nil {
-				resolvedSandbox = applySessionSandboxOverrides(resolvedSandbox, opts.LiveSession, opts.UnrestrictedNetwork, cfg.NeverAllow, session.PathVars{
+				resolvedSandbox = applySessionSandboxOverridesWithEnv(resolvedSandbox, opts.LiveSession, opts.UnrestrictedNetwork, cfg.NeverAllow, cfg.NeverAllowEnv, session.PathVars{
 					Home:        homeDir,
 					ConfigDir:   configDir,
 					ProjectRoot: projectRoot,
@@ -324,6 +324,9 @@ func BuildStatusSnapshot(opts SnapshotOptions) (*status.Snapshot, error) {
 			} else if pol != nil {
 				populateSnapshotFromPolicy(snap, pol)
 				snap.PreLaunchNotices = append(snap.PreLaunchNotices, pathWarnings...)
+			}
+			if resolvedSandbox != nil && len(resolvedSandbox.EnvAllow) > 0 {
+				snap.CredentialWarnings = fsutil.Dedup(append(snap.CredentialWarnings, capability.CredentialWarnings(resolvedSandbox.EnvAllow)...))
 			}
 		}
 	}

@@ -98,65 +98,20 @@ func resolveScopeFlag(flagVal, cwd, remote string, opts []bindScopeOption) (conf
 	return config.MatchRule{}, "", fmt.Errorf("invalid --scope %q for %s (valid scopes: %s)", flagVal, cwd, strings.Join(valid, ", "))
 }
 
-func effectiveRemoteName(r config.MatchRule) string {
-	if r.RemoteName == "" {
-		return aidectx.DefaultRemoteName
-	}
-	return r.RemoteName
-}
-
-// rulesCollide reports whether two match rules refer to the same repo or path.
-// Remote URLs are normalized via CanonicalizeRemotePattern so http/ssh/git variants
-// match; remotes without a host (local paths) are compared verbatim.
 func rulesCollide(a, b config.MatchRule) bool {
-	if a.Path != "" && b.Path != "" {
-		return a.Path == b.Path
-	}
-	if a.Remote != "" && b.Remote != "" {
-		return effectiveRemoteName(a) == effectiveRemoteName(b) &&
-			remoteIdentity(a.Remote) == remoteIdentity(b.Remote)
-	}
-	return false
+	return aidectx.RulesCollide(a, b)
 }
 
-// remoteIdentity is the canonicalized remote pattern, or the rule text itself
-// when it has no host to normalize.
 func remoteIdentity(remote string) string {
 	return aidectx.CanonicalizeRemotePattern(remote)
 }
 
-// remoteRuleCovers reports whether broad is a remote prefix glob ("<prefix>/*")
-// that strictly covers narrow on the same effective remote_name.
 func remoteRuleCovers(broad, narrow config.MatchRule) bool {
-	if broad.Remote == "" || narrow.Remote == "" {
-		return false
-	}
-	if effectiveRemoteName(broad) != effectiveRemoteName(narrow) {
-		return false
-	}
-	canonBroad := remoteIdentity(broad.Remote)
-	if !strings.HasSuffix(canonBroad, "/*") {
-		return false
-	}
-	canonNarrow := remoteIdentity(narrow.Remote)
-	if canonNarrow == canonBroad {
-		return false
-	}
-	prefix := strings.TrimSuffix(canonBroad, "*") // ends with "/"
-	return strings.HasPrefix(canonNarrow, prefix)
+	return aidectx.RemoteRuleCovers(broad, narrow)
 }
 
-// pruneSubsumedRemoteRules partitions rules into those kept and those pruned because
-// broad strictly covers them via remoteRuleCovers.
 func pruneSubsumedRemoteRules(rules []config.MatchRule, broad config.MatchRule) (kept, pruned []config.MatchRule) {
-	for _, r := range rules {
-		if remoteRuleCovers(broad, r) {
-			pruned = append(pruned, r)
-			continue
-		}
-		kept = append(kept, r)
-	}
-	return kept, pruned
+	return aidectx.PruneSubsumedRemoteRules(rules, broad)
 }
 
 type existingBind struct {
@@ -164,36 +119,16 @@ type existingBind struct {
 	rule    config.MatchRule
 }
 
-// findExistingBind returns the first context (other than skipCtx) whose match
-// rules collide with newRule, or nil if no collision is found.
 func findExistingBind(cfg *config.Config, skipCtx string, newRule config.MatchRule) *existingBind {
-	names := make([]string, 0, len(cfg.Contexts))
-	for ctxName := range cfg.Contexts {
-		if ctxName != skipCtx {
-			names = append(names, ctxName)
-		}
+	b := aidectx.FindExistingBind(cfg, skipCtx, newRule)
+	if b == nil {
+		return nil
 	}
-	sort.Strings(names)
-	for _, ctxName := range names {
-		ctx := cfg.Contexts[ctxName]
-		for _, r := range ctx.Match {
-			if rulesCollide(r, newRule) {
-				return &existingBind{ctxName, r}
-			}
-		}
-	}
-	return nil
+	return &existingBind{ctxName: b.Profile, rule: b.Rule}
 }
 
-// removeMatchRule returns rules with all entries that collide with target removed.
 func removeMatchRule(rules []config.MatchRule, target config.MatchRule) []config.MatchRule {
-	out := rules[:0:0]
-	for _, r := range rules {
-		if !rulesCollide(r, target) {
-			out = append(out, r)
-		}
-	}
-	return out
+	return aidectx.RemoveMatchRule(rules, target)
 }
 
 type promptIO struct {

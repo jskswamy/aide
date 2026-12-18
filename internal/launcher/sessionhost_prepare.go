@@ -129,7 +129,9 @@ func (l *Launcher) makePrepareGenerationWithCache(
 			return nil, ctx.Err()
 		}
 		var opts prepareGenerationOpts
-		if (cs == nil || cs.Harness == "") && mem != nil {
+		if cs != nil && cs.ResumeTarget != nil {
+			mem.clear()
+		} else if (cs == nil || cs.Harness == "") && mem != nil {
 			if prior, src := mem.get(); prior != "" {
 				opts.PriorBlock = prior
 				opts.SourceHarness = src
@@ -193,6 +195,8 @@ func (l *Launcher) prepareGenerationWithOpts(
 	leftOrigHarness := origHarness != "" && candidate.Harness != "" && candidate.Harness != origHarness
 	var agentForGen string
 	switch {
+	case cs != nil && cs.ResumeTarget != nil:
+		agentForGen = cs.ResumeTarget.Harness
 	case cs != nil && cs.Harness != "":
 		agentForGen = cs.Harness
 	case leftOrigHarness:
@@ -200,7 +204,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 	case origAgentOverride != "":
 		agentForGen = origAgentOverride
 	}
-	if ((cs != nil && cs.Harness != "") || leftOrigHarness) && (cs == nil || cs.Gateway == "") {
+	if ((cs != nil && (cs.Harness != "" || cs.ResumeTarget != nil)) || leftOrigHarness) && (cs == nil || cs.Gateway == "") {
 		// Clear inherited CLI --gateway flags after leaving the original harness
 		// so a single-harness launch gateway never breaks later restarts.
 		l2.Credentials = nil
@@ -231,7 +235,8 @@ func (l *Launcher) prepareGenerationWithOpts(
 	}
 
 	sel.prompt = nil
-	switchingHarness := (cs != nil && cs.Harness != "") || (candidate.Harness != "" && harnessName != candidate.Harness)
+	switchingHarness := (cs == nil || cs.ResumeTarget == nil) &&
+		((cs != nil && cs.Harness != "") || (candidate.Harness != "" && harnessName != cfg.HarnessOf(candidate.Harness)))
 	if (switchingHarness || (origHarness != "" && harnessName != origHarness)) && (cs == nil || cs.Gateway == "") {
 		inputs.Credentials = nil
 		inputs.CredentialsSet = false
@@ -447,7 +452,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 	}
 	sandboxCfg, sbDisabled := sbRes.Config, sbRes.Disabled
 	if !sbDisabled {
-		sandboxCfg = applySessionSandboxOverrides(sandboxCfg, &candidate, false, cfg.NeverAllow, session.PathVars{
+		sandboxCfg = applySessionSandboxOverridesWithEnv(sandboxCfg, &candidate, false, cfg.NeverAllow, cfg.NeverAllowEnv, session.PathVars{
 			Home:        homeDir,
 			ConfigDir:   xdgConfigDir(homeDir),
 			ProjectRoot: projectRoot,
@@ -751,7 +756,7 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 
 		sandboxCfg, sbDisabled := sbRes.Config, sbRes.Disabled
 		if !sbDisabled {
-			sandboxCfg = applySessionSandboxOverrides(sandboxCfg, &st, false, cfg.NeverAllow, session.PathVars{
+			sandboxCfg = applySessionSandboxOverridesWithEnv(sandboxCfg, &st, false, cfg.NeverAllow, cfg.NeverAllowEnv, session.PathVars{
 				Home:        homeDir,
 				ConfigDir:   xdgConfigDir(homeDir),
 				ProjectRoot: projectRoot,
@@ -783,6 +788,9 @@ func (l *Launcher) makeBuildInspect(cwd, homeDir, projectRoot, rtDirPath string)
 		var activeNames []string
 		var activeCaps []sessionctl.CapabilitySummary
 		var allEnvAllow []string
+		if sandboxCfg != nil {
+			allEnvAllow = append(allEnvAllow, sandboxCfg.EnvAllow...)
+		}
 		if sbRes.Caps != nil {
 			for _, rcap := range sbRes.Caps.Capabilities {
 				activeNames = append(activeNames, rcap.Name)
@@ -1178,6 +1186,8 @@ func hasSandboxMutations(cs *session.ChangeSet) bool {
 	return len(cs.ExtraReadable) > 0 ||
 		len(cs.ExtraWritable) > 0 ||
 		len(cs.ExtraDenied) > 0 ||
+		len(cs.EnvAllow) > 0 ||
+		len(cs.UnsetEnvAllow) > 0 ||
 		len(cs.Unguard) > 0 ||
 		len(cs.Reguard) > 0 ||
 		cs.NetworkMode != "" ||
@@ -1194,6 +1204,12 @@ func applyChangeSetToSandboxPolicy(sp *config.SandboxPolicy, cs *session.ChangeS
 	}
 	if len(cs.ExtraDenied) > 0 {
 		sp.DeniedExtra = fsutil.Dedup(append(sp.DeniedExtra, cs.ExtraDenied...))
+	}
+	if len(cs.UnsetEnvAllow) > 0 {
+		sp.EnvAllow = removeStrings(sp.EnvAllow, cs.UnsetEnvAllow)
+	}
+	if len(cs.EnvAllow) > 0 {
+		sp.EnvAllow = fsutil.Dedup(append(sp.EnvAllow, cs.EnvAllow...))
 	}
 	if len(cs.Unguard) > 0 {
 		sp.Unguard = fsutil.Dedup(append(sp.Unguard, cs.Unguard...))

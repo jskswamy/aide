@@ -21,6 +21,7 @@ import (
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
+	"github.com/jskswamy/aide/internal/transcript"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/modal"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -423,7 +424,7 @@ func TestModalOpenSettingsONilWiredDashboardAndGuards(t *testing.T) {
 	}()
 
 	// Wait for initial render, send resize, 'O', wait for modal re-entry render, then Esc.
-	if snap, ok := outBuf.waitFor(3*time.Second, func(s string) bool {
+	if snap, ok := outBuf.waitFor(10*time.Second, func(s string) bool {
 		return strings.Contains(stripModalANSI(s), "Esc:close")
 	}); !ok {
 		t.Fatalf("timed out waiting for initial modal render:\n%s", stripModalANSI(snap))
@@ -433,13 +434,13 @@ func TestModalOpenSettingsONilWiredDashboardAndGuards(t *testing.T) {
 	var reenterOff int
 	select {
 	case reenterOff = <-dashDoneOff:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("timed out waiting for OpenDashboard; dashCalls=%d", dashCalls.Load())
 	}
 	if dashCalls.Load() != 1 {
 		t.Fatalf("expected OpenDashboard called once, got %d", dashCalls.Load())
 	}
-	if snap, ok := outBuf.waitFor(3*time.Second, func(s string) bool {
+	if snap, ok := outBuf.waitFor(10*time.Second, func(s string) bool {
 		return len(s) > reenterOff && strings.Contains(stripModalANSI(s[reenterOff:]), "Esc:close")
 	}); !ok {
 		t.Fatalf("timed out waiting for modal re-entry render:\n%s", stripModalANSI(snap))
@@ -549,12 +550,21 @@ func TestModal_PrevTab_And_ConfirmKeyPaths(t *testing.T) {
 	req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
 	m := modal.NewModel(req)
 
-	// Shift+Tab from tab 0 wraps to tab 4 (Status); Left arrow moves back to tab 3 (Sessions).
+	// Shift+Tab from tab 0 wraps to tab 5 (Ask Agent); Esc returns to tab 0; '5' selects Status, then Left moves to tab 3 (Sessions).
 	m1, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
-	if mustModel(t, m1).ActiveTabIndex() != 4 {
-		t.Fatalf("ShiftTab active tab = %d, want 4", mustModel(t, m1).ActiveTabIndex())
+	if mustModel(t, m1).ActiveTabIndex() != 5 {
+		t.Fatalf("ShiftTab active tab = %d, want 5", mustModel(t, m1).ActiveTabIndex())
 	}
-	m2, _ := m1.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	m1Back, cmdBack := m1.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	for range 3 {
+		if cmdBack == nil {
+			break
+		}
+		m1Back, cmdBack = m1Back.Update(cmdBack())
+	}
+	// Jump to Tab 5 (Status, index 4) and verify Left moves back to tab 3 (Sessions).
+	mStatus, _ := m1Back.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
+	m2, _ := mStatus.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	if mustModel(t, m2).ActiveTabIndex() != 3 {
 		t.Fatalf("Left active tab = %d, want 3", mustModel(t, m2).ActiveTabIndex())
 	}
@@ -1076,9 +1086,15 @@ func TestModalCtrlOReloadStateRefreshesCapabilitiesAndGateways(t *testing.T) {
 		done <- res
 	}()
 
+	// Wait for initial render before sending 'O' so Bubble Tea input loop is ready under -race load.
+	if snap, ok := outBuf.waitFor(10*time.Second, func(s string) bool {
+		return strings.Contains(stripModalANSI(s), "Esc:close")
+	}); !ok {
+		t.Fatalf("timed out waiting for initial modal render:\n%s", stripModalANSI(snap))
+	}
 	// Trigger 'O' -> OpenDashboard -> ReloadState.
 	_, _ = inW.Write([]byte{'O'})
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for reloadCalls.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1086,7 +1102,7 @@ func TestModalCtrlOReloadStateRefreshesCapabilitiesAndGateways(t *testing.T) {
 		t.Fatalf("expected ReloadState called once after O, got %d", reloadCalls.Load())
 	}
 
-	deadline = time.Now().Add(3 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for (!strings.Contains(outBuf.String(), "aaa-custom-db") || !strings.Contains(outBuf.String(), "Config updated")) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1562,7 +1578,7 @@ func TestModalRun_ResizeHandoffAcrossOpenDashboard(t *testing.T) {
 		done <- res
 	}()
 
-	if snap, ok := outBuf.waitFor(3*time.Second, func(s string) bool {
+	if snap, ok := outBuf.waitFor(10*time.Second, func(s string) bool {
 		return strings.Contains(stripModalANSI(s), "Esc:close")
 	}); !ok {
 		t.Fatalf("timed out waiting for initial 80x24 modal render:\n%s", stripModalANSI(snap))
@@ -1571,7 +1587,7 @@ func TestModalRun_ResizeHandoffAcrossOpenDashboard(t *testing.T) {
 	// Resize to 120x34 while modal is open, wait for 120x34 layout, then open dashboard via 'O'.
 	offWide := len(outBuf.String())
 	sendResize(120, 34)
-	if snap, ok := outBuf.waitFor(3*time.Second, func(s string) bool {
+	if snap, ok := outBuf.waitFor(10*time.Second, func(s string) bool {
 		if len(s) <= offWide {
 			return false
 		}
@@ -1652,5 +1668,117 @@ func TestPermissionsListSanitizesEscapeAndControlSequences(t *testing.T) {
 		if strings.Contains(out, bad) {
 			t.Fatalf("PermissionsModel Paths view contains %q:\n%q", bad, out)
 		}
+	}
+}
+
+func TestModal_PermChatAndSessionsHistoryRelaunch(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	st := session.State{
+		AideSessionID: "550e8400-e29b-41d4-a716-446655440000",
+		Profile:       "work",
+		Harness:       "claude",
+		ProjectRoot:   "/work/repo-a",
+	}
+	insp := modal.NewInspectFromSessionState(st)
+	insp.Effective.SuggestedCaps = []sessionctl.CapabilitySummary{{Name: "go"}}
+
+	// 1. Tab 1 `?:ask agent` opens permchat and stages detected chip -> confirmation gate.
+	req := modal.Request{
+		Cols:         120,
+		Rows:         34,
+		SessionState: st,
+		Deps: modal.Deps{
+			Inspect: &insp,
+			HomeDir: home,
+		},
+	}
+	var cur tea.Model = modal.NewModel(req)
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	if !strings.Contains(stripModalANSI(cur.View().Content), "Ask Agent") {
+		t.Fatalf("expected Ask Agent overlay on Tab 1 '?'")
+	}
+	// Press Enter on zero-LLM detected 'go' chip -> emits permChatConfirmedMsg -> opens confirm gate.
+	var cmd tea.Cmd
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd != nil {
+		cur, cmd = cur.Update(cmd())
+		if cmd != nil {
+			cur, _ = cur.Update(cmd())
+		}
+	}
+	m, ok := cur.(modal.Model)
+	if !ok {
+		t.Fatalf("expected modal.Model, got %T", cur)
+	}
+	if !m.Draft().HasPendingChanges() {
+		t.Fatal("expected permchat confirmation to stage changes into DraftState")
+	}
+
+	// 2. Tab 4 Sessions `[`/`]` switches to History lazily and cross-dir selection returns OutcomeRelaunchTarget.
+	req2 := modal.Request{
+		Cols:           120,
+		Rows:           34,
+		InitialTab:     "sessions",
+		InitialSection: "history",
+		SessionState:   st,
+		Deps: modal.Deps{
+			Inspect: &insp,
+			HomeDir: home,
+			Sessions: modal.SessionsDeps{
+				Discover: func(_ string) ([]sessionctl.Meta, error) { return nil, nil },
+				LoadLocalHistory: func(_ context.Context) transcript.ListResult {
+					return transcript.ListResult{
+						Sessions: []transcript.SessionEntry{
+							{
+								Harness:   "codex",
+								SessionID: "sess-codex-77",
+								Workspace: "/work/repo-b",
+								Title:     "Cross-dir task",
+							},
+						},
+						ScannedHarnesses: 1,
+					}
+				},
+			},
+		},
+	}
+	var drainModalCmd func(m tea.Model, c tea.Cmd) tea.Model
+	drainModalCmd = func(m tea.Model, c tea.Cmd) tea.Model {
+		if c == nil {
+			return m
+		}
+		msg := c()
+		if msg == nil {
+			return m
+		}
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				m = drainModalCmd(m, sub)
+			}
+			return m
+		}
+		var next tea.Cmd
+		m, next = m.Update(msg)
+		return drainModalCmd(m, next)
+	}
+	var cur2 tea.Model = modal.NewModel(req2)
+	cur2 = drainModalCmd(cur2, cur2.Init())
+	// Press Enter once -> confirm panel, Enter twice -> SelectMsg -> OutcomeRelaunchTarget.
+	cur2, _ = cur2.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	cur2, cmd = cur2.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd != nil {
+		cur2, _ = cur2.Update(cmd())
+	}
+	m2, ok := cur2.(modal.Model)
+	if !ok {
+		t.Fatalf("expected modal.Model, got %T", cur2)
+	}
+	res := m2.Result()
+	if res.Outcome != modal.OutcomeRelaunchTarget || res.RelaunchTarget == nil {
+		t.Fatalf("expected OutcomeRelaunchTarget, got %+v", res)
+	}
+	if res.RelaunchTarget.Harness != "codex" || res.RelaunchTarget.HarnessSessionID != "sess-codex-77" || res.RelaunchTarget.TargetCWD != "/work/repo-b" {
+		t.Fatalf("unexpected RelaunchTarget: %+v", res.RelaunchTarget)
 	}
 }

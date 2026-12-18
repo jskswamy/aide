@@ -34,9 +34,17 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 
 	home := ctx.HomeDir
 	var writable []string
+	var readOnlyWorkspacePaths []string
 
 	if ctx.ProjectRoot != "" {
-		writable = append(writable, ctx.ProjectRoot)
+		if ctx.ReadOnlyWorkspace {
+			readOnlyWorkspacePaths = append(readOnlyWorkspacePaths, ctx.ProjectRoot)
+		} else {
+			writable = append(writable, ctx.ProjectRoot)
+		}
+	}
+	if ctx.ReadOnlyWorkspace && ctx.MainWorktree != "" && ctx.MainWorktree != ctx.ProjectRoot {
+		readOnlyWorkspacePaths = append(readOnlyWorkspacePaths, ctx.MainWorktree)
 	}
 	if ctx.RuntimeDir != "" {
 		writable = append(writable, ctx.RuntimeDir)
@@ -62,6 +70,22 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		rules = append(rules, seatbelt.AllowRule(
 			fmt.Sprintf("(allow file-read* file-write*\n    %s)", expr)))
 	}
+	if expr := buildRequireAny(readOnlyWorkspacePaths, home); expr != "" {
+		rules = append(rules,
+			seatbelt.SectionAllow("Workspace (read-only)"),
+			seatbelt.AllowRule(fmt.Sprintf("(allow file-read*\n    %s)", expr)),
+		)
+		// Explicitly deny writes to ReadOnlyWorkspace paths so broad temp grants
+		// (/tmp, /private/tmp, /var/folders) in SystemRuntimeGuard cannot make
+		// temp-directory repositories writable.
+		denyBody := expr
+		if ctx.ScratchDir != "" {
+			if sq, ok := seatbelt.QuoteSBPL(ctx.ScratchDir); ok {
+				denyBody = fmt.Sprintf("(require-all\n        %s\n        (require-not (subpath %s)))", expr, sq)
+			}
+		}
+		rules = append(rules, seatbelt.DenyRule(fmt.Sprintf("(deny file-write*\n    %s)", denyBody)))
+	}
 
 	// Scoped $HOME reads — narrow baseline only
 	if _, ok := seatbelt.QuoteSBPL(home); home != "" && ok {
@@ -84,14 +108,25 @@ func (g *filesystemGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 			)
 		}
 
-		rules = append(rules,
-			// Build caches (read-write)
-			seatbelt.SectionAllow("Build caches (read-write)"),
-			seatbelt.AllowRule(`(allow file-read* file-write*
+		if ctx.ReadOnlyWorkspace {
+			rules = append(rules,
+				seatbelt.SectionAllow("Build caches (read-only)"),
+				seatbelt.AllowRule(`(allow file-read*
     `+seatbelt.HomeSubpath(home, ".cache")+`
     `+seatbelt.HomeSubpath(home, "Library/Caches")+`
 )`),
-
+			)
+		} else {
+			rules = append(rules,
+				// Build caches (read-write)
+				seatbelt.SectionAllow("Build caches (read-write)"),
+				seatbelt.AllowRule(`(allow file-read* file-write*
+    `+seatbelt.HomeSubpath(home, ".cache")+`
+    `+seatbelt.HomeSubpath(home, "Library/Caches")+`
+)`),
+			)
+		}
+		rules = append(rules,
 			// Home directory listing and broad metadata traversal
 			seatbelt.SectionAllow("Home directory traversal"),
 			seatbelt.AllowRule(`(allow file-read-data

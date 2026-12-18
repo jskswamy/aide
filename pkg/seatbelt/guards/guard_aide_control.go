@@ -94,6 +94,44 @@ func (g *aideControlGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		addRWDir(filepath.Join(stateHome, "aide"), true)
 		addRWDir(ctx.HomePath(".local/state/aide"), true)
 
+		// Full read+write+socket deny: ~/.local/run/aide (headless query scratch/socket dir).
+		// When ctx.ScratchDir is set (ReadOnlyQuery) and every resolved variant is a strict
+		// descendant of ~/.local/run/aide, exempt only ctx.ScratchDir while keeping
+		// readdir/file-write* on the parent dir and all sibling hq-* subpaths/sockets denied.
+		runDir := ctx.HomePath(".local/run/aide")
+		runVariants := pathVariants(runDir)
+		scratchVariants := strictScratchDescendants(ctx.ScratchDir, runVariants)
+		var notScratchParts []string
+		for _, sv := range scratchVariants {
+			if q, ok := seatbelt.QuoteSBPL(sv); ok {
+				notScratchParts = append(notScratchParts, fmt.Sprintf("(require-not (subpath %s))", q))
+			}
+		}
+		if len(notScratchParts) == 0 {
+			addRWDir(runDir, true)
+		} else {
+			notClause := strings.Join(notScratchParts, " ")
+			for _, v := range runVariants {
+				if rwSeen[v] {
+					continue
+				}
+				rwSeen[v] = true
+				qv, ok := seatbelt.QuoteSBPL(v)
+				if !ok {
+					continue
+				}
+				result.Rules = append(result.Rules,
+					seatbelt.DenyRule(fmt.Sprintf(`(deny file-write* (literal %s))`, qv)),
+					seatbelt.DenyRule(fmt.Sprintf(`(deny file-read-data (require-all (subpath %s) %s))`, qv, notClause)),
+					seatbelt.DenyRule(fmt.Sprintf(`(deny file-write* (require-all (subpath %s) %s))`, qv, notClause)),
+					seatbelt.DenyRule(fmt.Sprintf(`(deny network-outbound (remote unix-socket (require-all (subpath %s) %s)))`, qv, notClause)),
+					seatbelt.DenyRule(fmt.Sprintf(`(deny network-bind (local unix-socket (require-all (subpath %s) %s)))`, qv, notClause)),
+				)
+				result.Protected = append(result.Protected, v)
+			}
+			result.Allowed = append(result.Allowed, scratchVariants...)
+		}
+
 		// Full read+write deny: $XDG_CONFIG_HOME/aide/secrets and ~/.config/aide/secrets.
 		addRWDir(filepath.Join(configHome, "aide", "secrets"), false)
 		addRWDir(ctx.HomePath(".config/aide/secrets"), false)
@@ -143,4 +181,32 @@ func pathVariants(p string) []string {
 		out = append(out, resolved)
 	}
 	return out
+}
+
+// strictScratchDescendants returns pathVariants(scratchDir) only when every
+// variant is a strict descendant of at least one runDir variant. Returns nil
+// otherwise so a malformed or escaping ScratchDir cannot neutralize the
+// ~/.local/run/aide deny.
+func strictScratchDescendants(scratchDir string, runVariants []string) []string {
+	if scratchDir == "" || len(runVariants) == 0 {
+		return nil
+	}
+	variants := pathVariants(scratchDir)
+	if len(variants) == 0 {
+		return nil
+	}
+	sep := string(filepath.Separator)
+	for _, sv := range variants {
+		ok := false
+		for _, rv := range runVariants {
+			if sv != rv && strings.HasPrefix(sv, rv+sep) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return nil
+		}
+	}
+	return variants
 }

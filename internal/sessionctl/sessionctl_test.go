@@ -1164,3 +1164,67 @@ func TestTimeFromStartTimestamp_MicrosSecondsAndJSONMarshal(t *testing.T) {
 		t.Fatalf("json.Marshal(InspectResponse) failed: %v", err)
 	}
 }
+
+func TestIsDescendantOrSelf_FailClosed(t *testing.T) {
+	// Tree: 1 -> 100 (root) -> 200 -> 300. Unrelated: 1 -> 900. Cycle: 400 -> 401 -> 400.
+	parents := map[int]int{
+		100: 1,
+		200: 100,
+		300: 200,
+		900: 1,
+		400: 401,
+		401: 400,
+	}
+	lookup := func(pid int) (int, error) {
+		p, ok := parents[pid]
+		if !ok {
+			return 0, errors.New("no such process")
+		}
+		return p, nil
+	}
+
+	if !IsDescendantOrSelf(100, 100, lookup) {
+		t.Error("self must return true")
+	}
+	if !IsDescendantOrSelf(300, 100, lookup) {
+		t.Error("verified descendant must return true")
+	}
+	for _, tc := range []struct {
+		name string
+		peer int
+		root int
+	}{
+		{"invalid-peer", 0, 100},
+		{"invalid-root", 300, 0},
+		{"unrelated", 900, 100},
+		{"lookup-error", 777, 100},
+		{"cycle", 400, 100},
+	} {
+		if IsDescendantOrSelf(tc.peer, tc.root, lookup) {
+			t.Errorf("%s: expected false (fail closed)", tc.name)
+		}
+	}
+
+	// Depth overflow (> 64 hops) must fail closed.
+	deepLookup := func(pid int) (int, error) { return pid - 1, nil }
+	if IsDescendantOrSelf(200, 100, deepLookup) {
+		t.Error("depth overflow (>64 hops) must return false")
+	}
+}
+
+func TestNormalizeModalTarget_SessionsHistory(t *testing.T) {
+	for _, tc := range []struct {
+		tab, sec         string
+		wantTab, wantSec string
+	}{
+		{"sessions", "history", "sessions", "history"},
+		{"sessions", "active", "sessions", "active"},
+		{"", "history", "sessions", "history"},
+	} {
+		gotTab, gotSec, err := NormalizeModalTarget(tc.tab, tc.sec)
+		if err != nil || gotTab != tc.wantTab || gotSec != tc.wantSec {
+			t.Errorf("NormalizeModalTarget(%q, %q) = (%q, %q, %v), want (%q, %q, nil)",
+				tc.tab, tc.sec, gotTab, gotSec, err, tc.wantTab, tc.wantSec)
+		}
+	}
+}

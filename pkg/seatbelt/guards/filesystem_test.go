@@ -784,3 +784,32 @@ func TestFilesystemGuard_XDGConfigHomeParity(t *testing.T) {
 		t.Errorf("relative XDG_CONFIG_HOME must be ignored:\n%s", outRel)
 	}
 }
+
+func TestGuard_Filesystem_ReadOnlyWorkspace(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, "repo")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scratch := filepath.Join(home, ".local", "run", "aide", "hq-1")
+	g := guards.FilesystemGuard()
+	res := g.Rules(&seatbelt.Context{
+		HomeDir:           home,
+		ProjectRoot:       proj,
+		ExtraWritable:     []string{scratch},
+		ReadOnlyWorkspace: true,
+	})
+	out := renderTestRules(res.Rules)
+	if !strings.Contains(out, "(allow file-read*\n    (subpath \""+proj+"\"))") {
+		t.Errorf("expected read-only ProjectRoot rule:\n%s", out)
+	}
+	if strings.Contains(out, "(allow file-read* file-write*\n    (subpath \""+proj+"\")") {
+		t.Errorf("ProjectRoot must not be writable in ReadOnlyWorkspace:\n%s", out)
+	}
+	if strings.Contains(out, "(allow file-read* file-write*\n    (subpath \""+filepath.Join(home, ".cache")+"\")") {
+		t.Errorf("~/.cache must not be writable in ReadOnlyWorkspace:\n%s", out)
+	}
+	if !strings.Contains(out, scratch) {
+		t.Errorf("expected ExtraWritable scratch %q preserved:\n%s", scratch, out)
+	}
+}

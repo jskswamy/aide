@@ -109,6 +109,9 @@ type Context struct {
 	AllowedMultiplexers []string // multiplexer names opted-in via capabilities (e.g. "rex", "tmux")
 	MuxDenied           []string // pre-scrub custom multiplexer socket paths denied by multiplexer guard
 	AllowNixDaemon      bool     // consumed by nix-toolchain guard (true when opt-in "nix" guard is active)
+	ReadOnlyWorkspace   bool     // when true, workspace/caches/node/keychain/git-signing are downgraded to read-only
+	ScratchDir          string   // private per-query scratch dir under ~/.local/run/aide exempted from aide-control deny
+	AllowUnixSockets    []string // unix socket paths allowed for outbound connect (e.g. <scratch>/s)
 }
 
 // HomePath returns homeDir joined with a relative path.

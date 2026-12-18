@@ -42,6 +42,9 @@ func (l *LinuxSandbox) Apply(cmd *exec.Cmd, policy Policy, runtimeDir string) (A
 	l.lastTier = &tier
 
 	if tier.Tier == TierUnavailable {
+		if policy.ReadOnlyWorkspace {
+			return ApplyResult{}, fmt.Errorf("sandbox: refusing read-only query without OS isolation: %s", tier.Reason)
+		}
 		fmt.Fprintf(os.Stderr, "aide: warning: OS-level sandboxing unavailable: %s\n", tier.Reason)
 		return ApplyResult{}, nil
 	}
@@ -181,7 +184,32 @@ func linuxLandlockGrantedPaths(policy Policy) GrantedPathSet {
 		}
 	}
 
-	gps.Readable, gps.ListableDirs = splitAroundDenied(gps.Readable, gps.Denied, gps.OriginGuard)
+	// Preserve verified ScratchDir readable grants across splitAroundDenied so
+	// aide-control's ~/.local/run/aide parent deny does not drop them while
+	// non-runDir denies (never_allow, ExtraDenied) still take effect.
+	scratchResolved, runDirVariants := verifiedScratchExemption(policy)
+	if scratchResolved == "" {
+		gps.Readable, gps.ListableDirs = splitAroundDenied(gps.Readable, gps.Denied, gps.OriginGuard)
+	} else {
+		var scratchReadable, otherReadable []string
+		for _, r := range gps.Readable {
+			if isSameOrDescendant(r, scratchResolved) {
+				scratchReadable = append(scratchReadable, r)
+			} else {
+				otherReadable = append(otherReadable, r)
+			}
+		}
+		var nonRunDenied []string
+		for _, d := range gps.Denied {
+			if !runDirVariants[d] {
+				nonRunDenied = append(nonRunDenied, d)
+			}
+		}
+		splitOther, listOther := splitAroundDenied(otherReadable, gps.Denied, gps.OriginGuard)
+		splitScratch, listScratch := splitAroundDenied(scratchReadable, nonRunDenied, gps.OriginGuard)
+		gps.Readable = append(splitOther, splitScratch...)
+		gps.ListableDirs = append(listOther, listScratch...)
+	}
 	return gps
 }
 
@@ -241,6 +269,9 @@ type landlockPolicyJSON struct {
 	ExtraAllow          []string                            `json:"ExtraAllow,omitempty"`
 	AllowedMultiplexers []string                            `json:"AllowedMultiplexers,omitempty"`
 	MuxDenied           []string                            `json:"MuxDenied,omitempty"`
+	ReadOnlyWorkspace   bool                                `json:"ReadOnlyWorkspace,omitempty"`
+	ScratchDir          string                              `json:"ScratchDir,omitempty"`
+	AllowUnixSockets    []string                            `json:"AllowUnixSockets,omitempty"`
 	AllowSubprocess     bool                                `json:"AllowSubprocess"`
 	CleanEnv            bool                                `json:"CleanEnv"`
 	EnvAllow            []string                            `json:"EnvAllow,omitempty"`
@@ -270,6 +301,9 @@ func policyToJSON(p Policy) (landlockPolicyJSON, error) {
 		ExtraAllow:          p.ExtraAllow,
 		AllowedMultiplexers: p.AllowedMultiplexers,
 		MuxDenied:           p.MuxDenied,
+		ReadOnlyWorkspace:   p.ReadOnlyWorkspace,
+		ScratchDir:          p.ScratchDir,
+		AllowUnixSockets:    p.AllowUnixSockets,
 		AllowSubprocess:     p.AllowSubprocess,
 		CleanEnv:            p.CleanEnv,
 		EnvAllow:            p.EnvAllow,
@@ -326,6 +360,9 @@ func policyFromJSON(j landlockPolicyJSON) Policy {
 		ExtraAllow:          j.ExtraAllow,
 		AllowedMultiplexers: j.AllowedMultiplexers,
 		MuxDenied:           j.MuxDenied,
+		ReadOnlyWorkspace:   j.ReadOnlyWorkspace,
+		ScratchDir:          j.ScratchDir,
+		AllowUnixSockets:    j.AllowUnixSockets,
 		AllowSubprocess:     j.AllowSubprocess,
 		CleanEnv:            j.CleanEnv,
 		EnvAllow:            j.EnvAllow,
@@ -503,17 +540,15 @@ func RunSandboxApply(policyFDStr string, agentCmd []string) error {
 	}
 
 	// Both the agent symlink and its resolved target must be readable for execve.
-	// When AllowSubprocess=false, Phase 2 re-execs the aide binary inside the
-	// new PID namespace; that binary must also be in the Landlock allow-list or
-	// ForkExec returns EACCES for non-/usr installs (e.g. ~/go/bin/aide).
+	// Unconditionally include the aide binary as well so both AllowSubprocess=false
+	// PID-namespace re-execs and AllowSubprocess=true headless `aide __mcp-bridge`
+	// invocations succeed for non-/usr installs (e.g. ~/go/bin/aide).
 	execPaths := collectAgentExecPaths(agentPath)
-	if !policy.AllowSubprocess {
-		aideBin, aerr := os.Executable()
-		if aerr != nil {
-			return fmt.Errorf("resolve aide executable path for Landlock allow-list: %w", aerr)
-		}
-		execPaths = append(execPaths, collectAgentExecPaths(filepath.Clean(aideBin))...)
+	aideBin, aerr := os.Executable()
+	if aerr != nil {
+		return fmt.Errorf("resolve aide executable path for Landlock allow-list: %w", aerr)
 	}
+	execPaths = append(execPaths, collectAgentExecPaths(filepath.Clean(aideBin))...)
 	rules := buildLandlockFSRules(gps, execPaths)
 
 	// Validate raw ports — DerivePortPolicy silently drops out-of-range values.
@@ -1049,7 +1084,41 @@ func (l *LinuxSandbox) applyBwrap(cmd *exec.Cmd, policy Policy, bwrapPath string
 	// Denied dirs get a read-only (0555) tmpfs, not just an empty one: a
 	// default-mode tmpfs is owner-writable, so a sandboxed process could
 	// still CREATE files inside a denied directory.
+	scratchResolved, runDirVariants := verifiedScratchExemption(policy)
+	var overlaidScratchParents []string
+	var remainingDenied []string
 	for _, p := range denied {
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if info.IsDir() && scratchResolved != "" && runDirVariants[p] && isStrictDescendant(scratchResolved, p) {
+			// Pass 1: mount writable tmpfs on ~/.local/run/aide so we can re-bind
+			// ScratchDir descendants underneath it, then remount the parent read-only.
+			bwrapArgs = append(bwrapArgs, "--tmpfs", p)
+			overlaidScratchParents = append(overlaidScratchParents, p)
+			continue
+		}
+		remainingDenied = append(remainingDenied, p)
+	}
+	if len(overlaidScratchParents) > 0 {
+		for _, w := range writable {
+			if isSameOrDescendant(w, scratchResolved) {
+				bwrapArgs = append(bwrapArgs, "--bind-try", w, w)
+			}
+		}
+		for _, r := range readable {
+			if isSameOrDescendant(r, scratchResolved) {
+				bwrapArgs = append(bwrapArgs, "--ro-bind-try", r, r)
+			}
+		}
+		for _, p := range overlaidScratchParents {
+			bwrapArgs = append(bwrapArgs, "--remount-ro", p)
+		}
+	}
+	// Pass 2: apply all remaining denies (including any nested denies inside
+	// ScratchDir) AFTER re-binding so nested denies stay on top.
+	for _, p := range remainingDenied {
 		info, err := os.Stat(p)
 		if err != nil {
 			continue

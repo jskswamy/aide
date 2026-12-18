@@ -30,32 +30,49 @@ func (g *nodeToolchainGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 	home := ctx.HomeDir
 
 	var result seatbelt.GuardResult
+	op := "file-read* file-write*"
+	if ctx.ReadOnlyWorkspace {
+		op = "file-read*"
+	}
+
+	npmBlock := "(allow " + op + "\n" +
+		"    " + seatbelt.HomeSubpath(home, ".npm") + "\n" +
+		"    " + seatbelt.HomeSubpath(home, ".config/npm") + "\n" +
+		"    " + seatbelt.HomeSubpath(home, ".cache/npm") + "\n" +
+		"    " + seatbelt.HomeSubpath(home, ".cache/node") + "\n" +
+		"    " + seatbelt.HomeSubpath(home, "Library/Caches/npm") + "\n"
+	if !ctx.ReadOnlyWorkspace {
+		npmBlock += "    " + seatbelt.HomeLiteral(home, ".npmrc") + "\n"
+	}
+	npmBlock += "    " + seatbelt.HomeSubpath(home, ".config/configstore") + "\n" +
+		"    " + seatbelt.HomeSubpath(home, ".node-gyp") + "\n" +
+		"    " + seatbelt.HomeSubpath(home, ".cache/node-gyp") + "\n)"
+
+	yarnBlock := "(allow " + op + "\n" +
+		"    " + seatbelt.HomeSubpath(home, ".yarn") + "\n"
+	if !ctx.ReadOnlyWorkspace {
+		yarnBlock += "    " + seatbelt.HomeLiteral(home, ".yarnrc") + "\n" +
+			"    " + seatbelt.HomeLiteral(home, ".yarnrc.yml") + "\n"
+	}
+	yarnBlock += "    " + seatbelt.HomeSubpath(home, ".config/yarn") + "\n" +
+		"    " + seatbelt.HomeSubpath(home, ".cache/yarn") + "\n" +
+		"    " + seatbelt.HomeSubpath(home, "Library/Caches/Yarn") + "\n)"
 
 	result.Rules = []seatbelt.Rule{
 		// Node version managers
 		seatbelt.SectionAllow("Node version managers"),
-		seatbelt.AllowRule(`(allow file-read* file-write*
+		seatbelt.AllowRule(`(allow ` + op + `
     ` + seatbelt.HomeSubpath(home, ".nvm") + `
     ` + seatbelt.HomeSubpath(home, ".fnm") + `
 )`),
 
 		// npm
 		seatbelt.SectionAllow("npm"),
-		seatbelt.AllowRule(`(allow file-read* file-write*
-    ` + seatbelt.HomeSubpath(home, ".npm") + `
-    ` + seatbelt.HomeSubpath(home, ".config/npm") + `
-    ` + seatbelt.HomeSubpath(home, ".cache/npm") + `
-    ` + seatbelt.HomeSubpath(home, ".cache/node") + `
-    ` + seatbelt.HomeSubpath(home, "Library/Caches/npm") + `
-    ` + seatbelt.HomeLiteral(home, ".npmrc") + `
-    ` + seatbelt.HomeSubpath(home, ".config/configstore") + `
-    ` + seatbelt.HomeSubpath(home, ".node-gyp") + `
-    ` + seatbelt.HomeSubpath(home, ".cache/node-gyp") + `
-)`),
+		seatbelt.AllowRule(npmBlock),
 
 		// pnpm
 		seatbelt.SectionAllow("pnpm"),
-		seatbelt.AllowRule(`(allow file-read* file-write*
+		seatbelt.AllowRule(`(allow ` + op + `
     ` + seatbelt.HomeSubpath(home, ".config/pnpm") + `
     ` + seatbelt.HomeSubpath(home, ".pnpm-state") + `
     ` + seatbelt.HomeSubpath(home, ".pnpm-store") + `
@@ -68,25 +85,18 @@ func (g *nodeToolchainGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 
 		// yarn
 		seatbelt.SectionAllow("yarn"),
-		seatbelt.AllowRule(`(allow file-read* file-write*
-    ` + seatbelt.HomeSubpath(home, ".yarn") + `
-    ` + seatbelt.HomeLiteral(home, ".yarnrc") + `
-    ` + seatbelt.HomeLiteral(home, ".yarnrc.yml") + `
-    ` + seatbelt.HomeSubpath(home, ".config/yarn") + `
-    ` + seatbelt.HomeSubpath(home, ".cache/yarn") + `
-    ` + seatbelt.HomeSubpath(home, "Library/Caches/Yarn") + `
-)`),
+		seatbelt.AllowRule(yarnBlock),
 
 		// corepack
 		seatbelt.SectionAllow("corepack"),
-		seatbelt.AllowRule(`(allow file-read* file-write*
+		seatbelt.AllowRule(`(allow ` + op + `
     ` + seatbelt.HomeSubpath(home, ".cache/node/corepack") + `
     ` + seatbelt.HomeSubpath(home, "Library/Caches/node/corepack") + `
 )`),
 
 		// Browser testing and tools
 		seatbelt.SectionAllow("Browser testing and tools"),
-		seatbelt.AllowRule(`(allow file-read* file-write*
+		seatbelt.AllowRule(`(allow ` + op + `
     ` + seatbelt.HomeSubpath(home, "Library/Caches/ms-playwright") + `
     ` + seatbelt.HomeSubpath(home, "Library/Caches/Cypress") + `
     ` + seatbelt.HomeSubpath(home, ".cache/puppeteer") + `
@@ -95,7 +105,7 @@ func (g *nodeToolchainGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 
 		// Prisma
 		seatbelt.SectionAllow("Prisma"),
-		seatbelt.AllowRule(`(allow file-read* file-write*
+		seatbelt.AllowRule(`(allow ` + op + `
     ` + seatbelt.HomeSubpath(home, ".cache/prisma") + `
     ` + seatbelt.HomeSubpath(home, "Library/Caches/prisma-nodejs") + `
     ` + seatbelt.HomeSubpath(home, "Library/Caches/checkpoint-nodejs") + `
@@ -104,7 +114,7 @@ func (g *nodeToolchainGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 
 		// Turborepo
 		seatbelt.SectionAllow("Turborepo"),
-		seatbelt.AllowRule(`(allow file-read* file-write*
+		seatbelt.AllowRule(`(allow ` + op + `
     ` + seatbelt.HomeSubpath(home, ".cache/turbo") + `
     ` + seatbelt.HomeSubpath(home, "Library/Caches/turbo") + `
     ` + seatbelt.HomeSubpath(home, "Library/Application Support/turborepo") + `
@@ -113,7 +123,7 @@ func (g *nodeToolchainGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 
 	// Linux Landlock equivalents: XDG/dotfile paths only — Library/... paths
 	// are macOS-specific and belong only in Rules above.
-	result.Writable = []string{
+	linuxPaths := []string{
 		// version managers
 		filepath.Join(home, ".nvm"),
 		filepath.Join(home, ".fnm"),
@@ -122,7 +132,6 @@ func (g *nodeToolchainGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		filepath.Join(home, ".config", "npm"),
 		filepath.Join(home, ".cache", "npm"),
 		filepath.Join(home, ".cache", "node"),
-		filepath.Join(home, ".npmrc"),
 		filepath.Join(home, ".config", "configstore"),
 		filepath.Join(home, ".node-gyp"),
 		filepath.Join(home, ".cache", "node-gyp"),
@@ -134,8 +143,6 @@ func (g *nodeToolchainGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		filepath.Join(home, ".local", "state", "pnpm"),
 		// yarn
 		filepath.Join(home, ".yarn"),
-		filepath.Join(home, ".yarnrc"),
-		filepath.Join(home, ".yarnrc.yml"),
 		filepath.Join(home, ".config", "yarn"),
 		filepath.Join(home, ".cache", "yarn"),
 		// corepack
@@ -146,6 +153,16 @@ func (g *nodeToolchainGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		filepath.Join(home, ".cache", "prisma"),
 		// Turborepo
 		filepath.Join(home, ".cache", "turbo"),
+	}
+	if ctx.ReadOnlyWorkspace {
+		result.Readable = linuxPaths
+	} else {
+		linuxPaths = append(linuxPaths,
+			filepath.Join(home, ".npmrc"),
+			filepath.Join(home, ".yarnrc"),
+			filepath.Join(home, ".yarnrc.yml"),
+		)
+		result.Writable = linuxPaths
 	}
 
 	return result

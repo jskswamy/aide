@@ -25,16 +25,33 @@ func (g *networkGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 	if ctx == nil {
 		return seatbelt.GuardResult{}
 	}
+	var rules []seatbelt.Rule
 	switch ctx.Network {
 	case "outbound":
-		return seatbelt.GuardResult{Rules: networkOutboundRules(ctx.AllowPorts, ctx.DenyPorts)}
+		rules = networkOutboundRules(ctx.AllowPorts, ctx.DenyPorts)
 	case "none":
-		return seatbelt.GuardResult{}
 	case "unrestricted", "":
-		return seatbelt.GuardResult{Rules: []seatbelt.Rule{seatbelt.AllowRule("(allow network*)")}}
+		rules = []seatbelt.Rule{seatbelt.AllowRule("(allow network*)")}
 	default:
 		return seatbelt.GuardResult{}
 	}
+	if len(ctx.AllowUnixSockets) > 0 && (ctx.Network == "none" || ctx.Network == "outbound") {
+		seen := make(map[string]bool, len(ctx.AllowUnixSockets)*2)
+		for _, sock := range ctx.AllowUnixSockets {
+			for _, v := range pathVariants(sock) {
+				if seen[v] {
+					continue
+				}
+				seen[v] = true
+				if q, ok := seatbelt.QuoteSBPL(v); ok {
+					rules = append(rules, seatbelt.AllowRule(
+						fmt.Sprintf(`(allow network-outbound (remote unix-socket (path-literal %s)))`, q),
+					))
+				}
+			}
+		}
+	}
+	return seatbelt.GuardResult{Rules: rules}
 }
 
 func networkOutboundRules(allowPorts, denyPorts []int) []seatbelt.Rule {
@@ -50,6 +67,10 @@ func networkOutboundRules(allowPorts, denyPorts []int) []seatbelt.Rule {
 func allowPortRules(ports []int) []seatbelt.Rule {
 	rules := []seatbelt.Rule{
 		seatbelt.AllowRule("(deny network-outbound)"),
+		// Permit macOS system DNS resolution via mDNSResponder when outbound
+		// TCP/UDP ports are restricted (getaddrinfo uses this Unix socket).
+		seatbelt.AllowRule(`(allow network-outbound (remote unix-socket (path-literal "/var/run/mDNSResponder")))`),
+		seatbelt.AllowRule(`(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))`),
 	}
 	for _, port := range ports {
 		rules = append(rules,

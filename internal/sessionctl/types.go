@@ -342,8 +342,10 @@ func NormalizeModalTarget(tab, section string) (string, string, error) {
 		if rawSec == "" {
 			rawSec = "health"
 		}
+	case "ask", "chat", "assistant":
+		normTab = "ask"
 	default:
-		return "", "", fmt.Errorf("unknown modal tab %q (valid: permissions, runtime, usage, sessions, status)", tab)
+		return "", "", fmt.Errorf("unknown modal tab %q (valid: permissions, runtime, usage, sessions, status, ask)", tab)
 	}
 
 	if rawSec == "" {
@@ -358,6 +360,8 @@ func NormalizeModalTarget(tab, section string) (string, string, error) {
 			normTab = "runtime"
 		case "posture", "health", "doctor", "diagnostics", "diag":
 			normTab = "status"
+		case "history":
+			normTab = "sessions"
 		default:
 			return "", "", fmt.Errorf("unknown modal section %q", section)
 		}
@@ -390,6 +394,15 @@ func NormalizeModalTarget(tab, section string) (string, string, error) {
 			normSec = "trust"
 		case "env", "sops":
 			normSec = "env"
+		default:
+			return "", "", fmt.Errorf("unknown section %q for tab %q", section, normTab)
+		}
+	case "sessions":
+		switch rawSec {
+		case "active":
+			normSec = "active"
+		case "history":
+			normSec = "history"
 		default:
 			return "", "", fmt.Errorf("unknown section %q for tab %q", section, normTab)
 		}

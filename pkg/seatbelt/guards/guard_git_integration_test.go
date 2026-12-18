@@ -877,3 +877,32 @@ func TestGuard_GitIntegration_SBPLInjectionPrevented(t *testing.T) {
 		}
 	})
 }
+
+func TestGuard_GitIntegration_ReadOnlyWorkspaceOmitsSigningWrites(t *testing.T) {
+	home := t.TempDir()
+	sshKey := filepath.Join(home, ".ssh", "id_ed25519")
+	if err := os.MkdirAll(filepath.Dir(sshKey), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sshKey, []byte("PRIVATE KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitconfig := "[commit]\n\tgpgsign = true\n[gpg]\n\tformat = ssh\n[user]\n\tsigningkey = " + sshKey + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(gitconfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := guards.GitIntegrationGuard().Rules(&seatbelt.Context{
+		HomeDir:           home,
+		ReadOnlyWorkspace: true,
+	})
+	if len(got.Writable) != 0 {
+		t.Errorf("expected empty Writable in ReadOnlyWorkspace, got %v", got.Writable)
+	}
+	if slices.Contains(got.Readable, sshKey) {
+		t.Errorf("private SSH signing key must not be in Readable in ReadOnlyWorkspace: %v", got.Readable)
+	}
+	out := renderTestRules(got.Rules)
+	if strings.Contains(out, "file-write*") || strings.Contains(out, ".gnupg") || strings.Contains(out, "known_hosts") || strings.Contains(out, "id_ed25519") {
+		t.Errorf("expected GPG, known_hosts, and SSH private signing key omitted in ReadOnlyWorkspace:\n%s", out)
+	}
+}

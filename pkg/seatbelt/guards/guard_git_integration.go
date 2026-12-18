@@ -95,9 +95,9 @@ func (g *gitIntegrationGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 
 	// GPG signing support: if commit.gpgsign is enabled in any config,
 	// allow access to ~/.gnupg (or validated GNUPGHOME under $HOME) for
-	// signing commits. GPG needs read+write (trustdb lock files,
-	// random_seed) and agent socket access.
-	if gcResult.GPGSign {
+	// signing commits. Omitted in ReadOnlyWorkspace so headless queries
+	// cannot access GPG signing keys or agent sockets.
+	if gcResult.GPGSign && !ctx.ReadOnlyWorkspace {
 		if gnupgHome := resolveGNUPGHome(home, ctx.EnvLookup, &result.Skipped); gnupgHome != "" {
 			if subQ, ok := seatbelt.QuoteSBPL(gnupgHome); ok {
 				result.Rules = append(result.Rules,
@@ -117,9 +117,9 @@ func (g *gitIntegrationGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 	}
 
 	// SSH commit signing: when gpg.format=ssh, git invokes ssh-keygen -Y sign
-	// which reads both the private signing key and its .pub sibling. Auto-grant
-	// read access (and known_hosts read+write for TOFU on first push).
-	if strings.EqualFold(gcResult.GPGFormat, "ssh") {
+	// which reads both the private signing key and its .pub sibling. Omitted in
+	// ReadOnlyWorkspace so headless queries cannot read private SSH signing keys.
+	if strings.EqualFold(gcResult.GPGFormat, "ssh") && !ctx.ReadOnlyWorkspace {
 		addSSHSigningRules(&result, home, gcResult.SigningKey)
 	}
 

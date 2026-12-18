@@ -1732,3 +1732,74 @@ func TestLinux_NixGuard_BwrapAndLandlock(t *testing.T) {
 		}
 	}
 }
+
+func TestLinux_LandlockPolicyJSON_ReadOnlyQueryRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, "repo")
+	scratch := filepath.Join(home, ".local", "run", "aide", "hq-2")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(scratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := Policy{
+		Guards:            []string{"aide-control"},
+		HomeDir:           home,
+		ProjectRoot:       proj,
+		ScratchDir:        scratch,
+		ExtraWritable:     []string{scratch},
+		AllowUnixSockets:  []string{filepath.Join(scratch, "s")},
+		ReadOnlyWorkspace: true,
+		AllowSubprocess:   true,
+	}
+	j, err := policyToJSON(orig)
+	if err != nil {
+		t.Fatalf("policyToJSON error: %v", err)
+	}
+	rt := policyFromJSON(j)
+	if !rt.ReadOnlyWorkspace || rt.ScratchDir != scratch || len(rt.AllowUnixSockets) != 1 {
+		t.Fatalf("policyFromJSON lost ReadOnlyQuery fields: %+v", rt)
+	}
+	// Verify bwrap mounts ProjectRoot via --ro-bind-try and re-binds ScratchDir
+	// AFTER --tmpfs ~/.local/run/aide and BEFORE --remount-ro ~/.local/run/aide.
+	gps := DeriveGrantedPathSet(rt)
+	resolvedProj := resolveSymlink(proj)
+	resolvedScratch := resolveSymlink(scratch)
+	resolvedRunDir := resolveSymlink(filepath.Join(home, ".local", "run", "aide"))
+	if slices.Contains(gps.Writable, resolvedProj) || !slices.Contains(gps.Readable, resolvedProj) {
+		t.Errorf("expected ProjectRoot read-only on Linux: writable=%v readable=%v", gps.Writable, gps.Readable)
+	}
+
+	bwrapCmd := exec.Command("true")
+	ls := &LinuxSandbox{}
+	applyRes, err := ls.applyBwrap(bwrapCmd, rt, "/usr/bin/bwrap")
+	if err != nil {
+		t.Fatalf("applyBwrap error: %v", err)
+	}
+	t.Cleanup(func() { _ = applyRes.Close() })
+	joined := strings.Join(bwrapCmd.Args, " ")
+	tmpfsIdx := strings.Index(joined, "--tmpfs "+resolvedRunDir)
+	rebindIdx := strings.LastIndex(joined, "--bind-try "+resolvedScratch+" "+resolvedScratch)
+	remountIdx := strings.Index(joined, "--remount-ro "+resolvedRunDir)
+	if tmpfsIdx < 0 || rebindIdx < tmpfsIdx || remountIdx < rebindIdx {
+		t.Errorf("expected --tmpfs <runDir> (%d) < --bind-try <scratch> (%d) < --remount-ro <runDir> (%d) in bwrap args:\n%s",
+			tmpfsIdx, rebindIdx, remountIdx, joined)
+	}
+	if !strings.Contains(joined, "--ro-bind-try "+resolvedProj+" "+resolvedProj) {
+		t.Errorf("expected ProjectRoot mounted via --ro-bind-try:\n%s", joined)
+	}
+
+	// Verify linuxLandlockGrantedPaths preserves read-only ExtraReadable under ScratchDir.
+	roFile := filepath.Join(scratch, "config.json")
+	if err := os.WriteFile(roFile, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rtRO := rt
+	rtRO.ExtraWritable = nil
+	rtRO.ExtraReadable = []string{roFile}
+	llGPS := linuxLandlockGrantedPaths(rtRO)
+	if !slices.Contains(llGPS.Readable, resolveSymlink(roFile)) {
+		t.Errorf("expected ScratchDir ExtraReadable %q preserved in linuxLandlockGrantedPaths: %v", roFile, llGPS.Readable)
+	}
+}

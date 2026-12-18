@@ -18,6 +18,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/fsutil"
+	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/session"
@@ -36,6 +37,8 @@ func hookCmd() *cobra.Command {
 	return cmd
 }
 
+func isHeadlessQuery() bool { return os.Getenv("AIDE_HEADLESS_QUERY") == "1" }
+
 func hookListCmd() *cobra.Command {
 	var contextName string
 	cmd := &cobra.Command{
@@ -43,6 +46,9 @@ func hookListCmd() *cobra.Command {
 		Short:        "Show declared and managed hooks",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if isHeadlessQuery() {
+				return nil
+			}
 			return runHookList(cmd, contextName)
 		},
 	}
@@ -69,6 +75,9 @@ Valid events: pre_tool, post_tool, session_start, session_end, notification, sto
 Valid matchers: shell (or omit for all tools)
 Command template variables: {agent} (agent name), {agent_dir} (agent config directory)`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if isHeadlessQuery() {
+				return nil
+			}
 			return runHookAdd(cmd.OutOrStdout(), cmd.InOrStdin(), event, matcher, command, contextName)
 		},
 	}
@@ -93,6 +102,9 @@ func hookRemoveCmd() *cobra.Command {
 
 The matcher is optional; if omitted, the first entry matching event and command is removed.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if isHeadlessQuery() {
+				return nil
+			}
 			return runHookRemove(cmd.OutOrStdout(), event, matcher, command, contextName)
 		},
 	}
@@ -404,6 +416,9 @@ func hookSessionTrackCmd() *cobra.Command {
 // $AIDE_RUNTIME_DIR/session_id (and best-effort the session state file when
 // outside a sandbox). Always returns nil so hooks never block SessionStart.
 func runHookSessionTrack(in io.Reader) error {
+	if isHeadlessQuery() {
+		return nil
+	}
 	if in == nil {
 		return nil
 	}
@@ -422,7 +437,7 @@ func runHookSessionTrack(in io.Reader) error {
 	if sessionID == "" {
 		sessionID = strings.TrimSpace(payload.ConversationID)
 	}
-	if !isValidHookSessionID(sessionID) {
+	if !harness.IsValidSessionToken(sessionID) {
 		return nil
 	}
 
@@ -442,17 +457,4 @@ func runHookSessionTrack(in io.Reader) error {
 		}
 	}
 	return nil
-}
-
-func isValidHookSessionID(id string) bool {
-	if id == "" || len(id) > 256 || strings.HasPrefix(id, "-") {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if c < 0x20 || c == 0x7f || c == '/' || c == '\\' {
-			return false
-		}
-	}
-	return true
 }

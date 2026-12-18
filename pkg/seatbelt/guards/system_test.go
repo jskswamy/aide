@@ -250,3 +250,18 @@ func fileReadDataRuleHas(policy, needle string) bool {
 	}
 	return false
 }
+
+func TestGuard_Keychain_ReadOnlyWorkspace(t *testing.T) {
+	home := "/Users/testuser"
+	normal := renderTestRules(guards.KeychainGuard().Rules(&seatbelt.Context{HomeDir: home}).Rules)
+	if !strings.Contains(normal, "file-write*") {
+		t.Errorf("expected file-write* in normal KeychainGuard:\n%s", normal)
+	}
+	ro := renderTestRules(guards.KeychainGuard().Rules(&seatbelt.Context{HomeDir: home, ReadOnlyWorkspace: true}).Rules)
+	if strings.Contains(ro, "file-write*") {
+		t.Errorf("expected file-write* omitted in ReadOnlyWorkspace KeychainGuard:\n%s", ro)
+	}
+	if !strings.Contains(ro, "com.apple.SecurityServer") || !strings.Contains(ro, "Library/Keychains") {
+		t.Errorf("expected Keychain read and Security Mach lookup preserved:\n%s", ro)
+	}
+}

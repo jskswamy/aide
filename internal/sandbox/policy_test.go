@@ -980,3 +980,43 @@ func assertSliceEqual(t *testing.T, got, want []string, name string) {
 		}
 	}
 }
+
+func TestReadOnlyWorkspace_DeriveGrantedPathSetAndContext(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, "repo")
+	scratch := filepath.Join(home, ".local", "run", "aide", "hq-1-abcd")
+	tmpDir := filepath.Join(scratch, "tmp")
+	sock := filepath.Join(scratch, "s")
+	for _, d := range []string{proj, tmpDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := Policy{
+		HomeDir:           home,
+		ProjectRoot:       proj,
+		TempDir:           tmpDir,
+		ScratchDir:        scratch,
+		ExtraWritable:     []string{scratch},
+		AllowUnixSockets:  []string{sock},
+		ReadOnlyWorkspace: true,
+		Network:           NetworkNone,
+		Guards:            guards.DefaultGuardNames(),
+	}
+	ctx := p.ToSeatbeltContext()
+	if !ctx.ReadOnlyWorkspace || ctx.ScratchDir != scratch || len(ctx.AllowUnixSockets) != 1 || ctx.AllowUnixSockets[0] != sock {
+		t.Fatalf("ToSeatbeltContext did not propagate ReadOnlyQuery fields: %+v", ctx)
+	}
+	gps := DeriveGrantedPathSet(p)
+	resolvedProj := resolveSymlink(proj)
+	resolvedScratch := resolveSymlink(scratch)
+	if slices.Contains(gps.Writable, resolvedProj) {
+		t.Errorf("ProjectRoot must not be Writable in ReadOnlyWorkspace: %v", gps.Writable)
+	}
+	if !slices.Contains(gps.Readable, resolvedProj) {
+		t.Errorf("ProjectRoot must be Readable in ReadOnlyWorkspace: %v", gps.Readable)
+	}
+	if !slices.Contains(gps.Writable, resolvedScratch) {
+		t.Errorf("ScratchDir must remain Writable despite ~/.local/run/aide deny: %v", gps.Writable)
+	}
+}

@@ -26,38 +26,53 @@ func IsProcessAlive(pid int) bool {
 // anywhere in its OS parent-PID ancestry chain. It fails closed (returns true)
 // on invalid PIDs, lookup errors, PPID cycles/self-loops, or depth exhaustion.
 func IsSelfOrDescendant(peerPID, aidePID int, parentLookup func(int) (int, error)) bool {
-	if peerPID <= 0 || aidePID <= 0 || peerPID == aidePID {
+	return hasAncestorOrSelf(peerPID, aidePID, 1024, true, parentLookup)
+}
+
+// IsDescendantOrSelf is the allow-polarity counterpart to IsSelfOrDescendant
+// for authorizing connections to a private helper socket (e.g. <scratch>/s).
+// It returns true ONLY when peerPID equals rootPID or has rootPID verified in
+// its OS parent-PID chain within 64 hops, failing closed (false) on invalid
+// PIDs, lookup errors, cycles, or depth exhaustion.
+func IsDescendantOrSelf(peerPID, rootPID int, parentLookup func(int) (int, error)) bool {
+	return hasAncestorOrSelf(peerPID, rootPID, 64, false, parentLookup)
+}
+
+func hasAncestorOrSelf(peerPID, targetPID, maxDepth int, failClosed bool, parentLookup func(int) (int, error)) bool {
+	if peerPID <= 0 || targetPID <= 0 {
+		return failClosed
+	}
+	if peerPID == targetPID {
 		return true
 	}
 	if parentLookup == nil {
 		parentLookup = ParentPID
 	}
 
-	const maxDepth = 1024
 	visited := make(map[int]bool, 16)
 	cur := peerPID
 	for range maxDepth {
 		if visited[cur] {
-			return true
+			return failClosed
 		}
 		visited[cur] = true
 
 		ppid, err := parentLookup(cur)
 		if err != nil {
-			return true
+			return failClosed
 		}
-		if ppid == aidePID {
+		if ppid == targetPID {
 			return true
 		}
 		if ppid <= 1 {
 			return false
 		}
 		if ppid == cur {
-			return true
+			return failClosed
 		}
 		cur = ppid
 	}
-	return true
+	return failClosed
 }
 
 func parseLinuxProcStat(stat string) (ppid int, startTicks int64, err error) {

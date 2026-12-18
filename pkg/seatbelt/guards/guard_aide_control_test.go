@@ -255,3 +255,66 @@ func TestAideControlGuard_RejectsControlCharsInXDGEnv(t *testing.T) {
 		})
 	}
 }
+
+func TestAideControlGuard_LocalRunAideAndScratchExemption(t *testing.T) {
+	home := t.TempDir()
+	runDir := filepath.Join(home, ".local", "run", "aide")
+	scratch := filepath.Join(runDir, "hq-123-deadbeef")
+
+	// Normal session: ~/.local/run/aide is fully read+write+socket denied.
+	normal := guards.AideControlGuard().Rules(&seatbelt.Context{HomeDir: home})
+	normalOut := renderTestRules(normal.Rules)
+	if !slices.Contains(normal.Protected, runDir) {
+		t.Errorf("expected %q in Protected, got %v", runDir, normal.Protected)
+	}
+	if !strings.Contains(normalOut, `(deny network-outbound (remote unix-socket (subpath "`+runDir+`")))`) {
+		t.Errorf("expected unix-socket deny for %q in normal session:\n%s", runDir, normalOut)
+	}
+
+	// ReadOnlyQuery session: ScratchDir is exempted while parent write and sibling subpaths stay denied.
+	ro := guards.AideControlGuard().Rules(&seatbelt.Context{HomeDir: home, ScratchDir: scratch})
+	roOut := renderTestRules(ro.Rules)
+	if !slices.Contains(ro.Allowed, scratch) {
+		t.Errorf("expected %q in Allowed, got %v", scratch, ro.Allowed)
+	}
+	if !strings.Contains(roOut, `(require-not (subpath "`+scratch+`"))`) {
+		t.Errorf("expected require-not scratch exemption:\n%s", roOut)
+	}
+	if !strings.Contains(roOut, `(deny file-write* (literal "`+runDir+`"))`) {
+		t.Errorf("expected parent runDir literal write deny:\n%s", roOut)
+	}
+
+	// Negative cases: ScratchDir equal to runDir, sibling prefix, outside runDir,
+	// or symlink escaping runDir must fall back to full deny with no Allowed entry.
+	escapeTarget := filepath.Join(home, "outside")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(escapeTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(runDir, "hq-escape")
+	if err := os.Symlink(escapeTarget, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []struct {
+		name string
+		path string
+	}{
+		{"equal-rundir", runDir},
+		{"sibling-prefix", filepath.Join(home, ".local", "run", "aide-evil")},
+		{"outside-rundir", escapeTarget},
+		{"escaping-symlink", escapeLink},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			res := guards.AideControlGuard().Rules(&seatbelt.Context{HomeDir: home, ScratchDir: bad.path})
+			if len(res.Allowed) != 0 {
+				t.Errorf("%s: expected empty Allowed, got %v", bad.name, res.Allowed)
+			}
+			out := renderTestRules(res.Rules)
+			if strings.Contains(out, "require-not") {
+				t.Errorf("%s: expected no require-not carve-out:\n%s", bad.name, out)
+			}
+		})
+	}
+}

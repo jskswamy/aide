@@ -204,6 +204,18 @@ type Policy struct {
 	// MuxDenied lists pre-scrub custom multiplexer socket paths to deny.
 	MuxDenied []string `json:"MuxDenied,omitempty"`
 
+	// ReadOnlyWorkspace downgrades ProjectRoot, MainWorktree, caches, node
+	// toolchain, keychain, and git signing to read-only for headless queries.
+	ReadOnlyWorkspace bool `json:"ReadOnlyWorkspace,omitempty"`
+
+	// ScratchDir is the private per-query scratch dir under ~/.local/run/aide
+	// exempted from aide-control's ~/.local/run/aide deny.
+	ScratchDir string `json:"ScratchDir,omitempty"`
+
+	// AllowUnixSockets lists unix socket paths allowed for outbound connect
+	// (e.g. <scratch>/s) under NetworkNone and NetworkOutbound.
+	AllowUnixSockets []string `json:"AllowUnixSockets,omitempty"`
+
 	// agentWritable preserves AgentModule-vouched writable paths across
 	// Linux policyToJSON -> policyFromJSON without conflating them with
 	// user ExtraWritable (which WriteDenied strips).
@@ -387,6 +399,9 @@ func (p *Policy) ToSeatbeltContext() *seatbelt.Context {
 		AllowedMultiplexers: p.AllowedMultiplexers,
 		MuxDenied:           p.MuxDenied,
 		AllowNixDaemon:      slices.Contains(p.Guards, "nix"),
+		ReadOnlyWorkspace:   p.ReadOnlyWorkspace,
+		ScratchDir:          p.ScratchDir,
+		AllowUnixSockets:    p.AllowUnixSockets,
 	}
 }
 
@@ -531,7 +546,30 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 
 	// Build writable set: policy runtime paths + user config.
 	writableSet := make(map[string]bool)
-	for _, p := range []string{policy.ProjectRoot, policy.RuntimeDir, policy.TempDir} {
+	readableSet := make(map[string]bool)
+	runtimeWritable := []string{policy.RuntimeDir, policy.TempDir}
+	if policy.ReadOnlyWorkspace {
+		for _, p := range []string{policy.ProjectRoot, policy.MainWorktree} {
+			if p == "" {
+				continue
+			}
+			resolved := resolveSymlink(p)
+			readableSet[resolved] = true
+			if origin[resolved] == "" {
+				origin[resolved] = "policy:readonly_workspace"
+			}
+		}
+		if policy.HomeDir != "" {
+			cacheDir := resolveSymlink(filepath.Join(policy.HomeDir, ".cache"))
+			readableSet[cacheDir] = true
+			if origin[cacheDir] == "" {
+				origin[cacheDir] = "policy:readonly_cache"
+			}
+		}
+	} else {
+		runtimeWritable = append([]string{policy.ProjectRoot}, runtimeWritable...)
+	}
+	for _, p := range runtimeWritable {
 		if p == "" {
 			continue
 		}
@@ -561,7 +599,6 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 	// Claude's ~/.config/aide/claude redirect) declare them through
 	// GuardResult.Writable / Readable so each grant is auditable in
 	// OriginGuard and bounded to the dir the agent actually needs.
-	readableSet := make(map[string]bool)
 	for _, expanded := range expandGlobs(policy.ExtraReadable) {
 		resolved := resolveSymlink(normalizeGrantedPath(expanded))
 		readableSet[resolved] = true
@@ -573,10 +610,34 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 		readableSet[p] = true
 	}
 
+	// Build scratch-exempted deny set: when policy.ScratchDir is a strict
+	// descendant of ~/.local/run/aide, exempt policy.ScratchDir (and subpaths
+	// like <scratch>/tmp) ONLY from aide-control's ~/.local/run/aide parent
+	// deny — never from never_allow or ExtraDenied.
+	scratchResolved, runDirVariants := verifiedScratchExemption(policy)
+	isDeniedFor := func(p string) bool {
+		if !isUnderDeniedTree(p, deniedSet) {
+			return false
+		}
+		if scratchResolved == "" || !isSameOrDescendant(p, scratchResolved) {
+			return true
+		}
+		// Check whether any non-runDir denied entry covers p.
+		for d := range deniedSet {
+			if runDirVariants[d] {
+				continue
+			}
+			if isSameOrDescendant(p, d) {
+				return true
+			}
+		}
+		return false
+	}
+
 	// Apply deny-wins: remove any path that is exactly denied or resides
 	// inside a denied directory subtree (prefix match with separator boundary).
 	for w := range writableSet {
-		if isUnderDeniedTree(w, deniedSet) {
+		if isDeniedFor(w) {
 			delete(writableSet, w)
 			continue
 		}
@@ -585,7 +646,7 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 		}
 	}
 	for r := range readableSet {
-		if isUnderDeniedTree(r, deniedSet) || writableSet[r] {
+		if isDeniedFor(r) || writableSet[r] {
 			delete(readableSet, r)
 		}
 	}
@@ -597,6 +658,40 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 		WriteDenied: sortedKeys(writeDeniedSet),
 		OriginGuard: origin,
 	}
+}
+
+// verifiedScratchExemption returns the resolved ScratchDir and ~/.local/run/aide
+// deny-path variants only when ScratchDir is a strict descendant of
+// ~/.local/run/aide AND no explicit ExtraDenied or NeverAllow entry covers
+// ScratchDir (so never_allow and user denies always remain the final ceiling).
+func verifiedScratchExemption(policy Policy) (string, map[string]bool) {
+	if policy.ScratchDir == "" || policy.HomeDir == "" {
+		return "", nil
+	}
+	runDirVariants := make(map[string]bool)
+	for _, v := range denyPathVariants(filepath.Join(policy.HomeDir, ".local", "run", "aide")) {
+		runDirVariants[v] = true
+	}
+	scratchResolved := resolveSymlink(policy.ScratchDir)
+	isDescendant := false
+	for rv := range runDirVariants {
+		if scratchResolved != rv && isSameOrDescendant(scratchResolved, rv) {
+			isDescendant = true
+			break
+		}
+	}
+	if !isDescendant {
+		return "", nil
+	}
+	// Never exempt ScratchDir if an explicit ExtraDenied or NeverAllow rule covers it.
+	for _, raw := range append(append([]string(nil), policy.ExtraDenied...), policy.NeverAllow...) {
+		for _, v := range denyPathVariants(raw) {
+			if isSameOrDescendant(scratchResolved, v) {
+				return "", nil
+			}
+		}
+	}
+	return scratchResolved, runDirVariants
 }
 
 // resolveSymlink wraps filepath.EvalSymlinks and never drops the path on

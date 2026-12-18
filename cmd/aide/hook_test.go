@@ -290,3 +290,16 @@ func TestHookSessionTrack_NoOpsSafely(t *testing.T) {
 		})
 	}
 }
+
+func TestHook_HeadlessQueryShortCircuit(t *testing.T) {
+	rtDir := t.TempDir()
+	t.Setenv("AIDE_RUNTIME_DIR", rtDir)
+	t.Setenv("AIDE_HEADLESS_QUERY", "1")
+
+	if err := runHookSessionTrack(strings.NewReader(`{"session_id":"should-not-write"}`)); err != nil {
+		t.Fatalf("runHookSessionTrack returned error: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rtDir, "session_id")); !os.IsNotExist(err) {
+		t.Errorf("expected no session_id written when AIDE_HEADLESS_QUERY=1")
+	}
+}

@@ -44,11 +44,10 @@ func OpenCodeAgent() seatbelt.Module {
 var openCodeProbedNames = []string{".claude", ".agents", ".opencode", "opencode.json", "opencode.jsonc"}
 
 // openCodeProbedPaths returns the paths the server must be able to open:
-// the home dir and each ancestor of projectRoot themselves, plus the
-// existing probed names inside each.
-func openCodeProbedPaths(home, projectRoot string) []string {
+// each root and its ancestors themselves, plus the existing probed names inside each.
+func openCodeProbedPaths(roots ...string) []string {
 	var dirs []string
-	for _, d := range []string{home, projectRoot} {
+	for _, d := range roots {
 		for ; d != "" && d != "." && !slices.Contains(dirs, d); d = filepath.Dir(d) {
 			dirs = append(dirs, d)
 			if d == filepath.Dir(d) {
@@ -66,6 +65,43 @@ func openCodeProbedPaths(home, projectRoot string) []string {
 		}
 	}
 	return out
+}
+
+// OpenCodeProbedOnlyModule returns a read-only seatbelt.Module for headless
+// ReadOnlyQuery OpenCode invocations. Its Rules emit only AllowLiteral
+// file-read-data grants over openCodeProbedPaths (with Writable: nil,
+// Readable: nil) so OpenCode's startup probe succeeds without mounting
+// writable ~/.config/opencode or ~/.local/share/opencode trees.
+func OpenCodeProbedOnlyModule(extraRoots ...string) seatbelt.Module {
+	return openCodeProbedOnlyModule{extraRoots: slices.Clone(extraRoots)}
+}
+
+type openCodeProbedOnlyModule struct {
+	extraRoots []string
+}
+
+func (m openCodeProbedOnlyModule) Name() string { return "OpenCode Probed-Only" }
+
+func (m openCodeProbedOnlyModule) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
+	if ctx == nil {
+		return seatbelt.GuardResult{}
+	}
+	roots := make([]string, 0, 2+len(m.extraRoots))
+	roots = append(roots, ctx.HomeDir, ctx.ProjectRoot)
+	roots = append(roots, m.extraRoots...)
+	r := seatbelt.GuardResult{
+		Rules: []seatbelt.Rule{seatbelt.SectionAllow("OpenCode skill discovery (read-only)")},
+	}
+	for _, p := range openCodeProbedPaths(roots...) {
+		r.Rules = append(r.Rules, seatbelt.AllowLiteral(p, "file-read-data"))
+	}
+	// OpenCode's standalone server binds an ephemeral loopback TCP port (127.0.0.1:0).
+	r.Rules = append(r.Rules,
+		seatbelt.AllowRule(`(allow network-bind (local tcp "localhost:*"))`),
+		seatbelt.AllowRule(`(allow network-inbound (local tcp "localhost:*"))`),
+		seatbelt.AllowRule(`(allow network-outbound (remote tcp "localhost:*"))`),
+	)
+	return r
 }
 
 type openCodeModule struct{ config, state seatbelt.Module }

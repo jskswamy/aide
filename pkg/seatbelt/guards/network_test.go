@@ -117,3 +117,28 @@ func TestGuard_Network_NilContext(t *testing.T) {
 		t.Errorf("expected nil rules for nil context, got %v", rules)
 	}
 }
+
+func TestGuard_Network_AllowUnixSockets(t *testing.T) {
+	sock := "/tmp/aide-hq/s"
+	for _, tc := range []struct {
+		name       string
+		network    string
+		allowPorts []int
+	}{
+		{"none", "none", nil},
+		{"outbound-with-allow-ports", "outbound", []int{5432}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := guards.NetworkGuard().Rules(&seatbelt.Context{
+				Network:          tc.network,
+				AllowPorts:       tc.allowPorts,
+				AllowUnixSockets: []string{sock},
+			})
+			out := renderTestRules(res.Rules)
+			want := `(allow network-outbound (remote unix-socket (path-literal "` + sock + `")))`
+			if !strings.Contains(out, want) {
+				t.Errorf("expected %q in output:\n%s", want, out)
+			}
+		})
+	}
+}

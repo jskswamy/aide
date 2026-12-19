@@ -3,7 +3,7 @@ package handoff
 import (
 	"regexp"
 
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 var closeFenceRE = regexp.MustCompile(`(?i)</\s*prior_conversation\s*>`)
@@ -11,7 +11,7 @@ var closeFenceRE = regexp.MustCompile(`(?i)</\s*prior_conversation\s*>`)
 // ScrubText redacts exact runtime secret values (length >= MinExactSecretLen)
 // and high-confidence credential patterns with RedactedPlaceholder.
 func ScrubText(s string, exactSecrets []string) string {
-	return transcript.ScrubText(s, exactSecrets)
+	return conversation.ScrubText(s, exactSecrets)
 }
 
 // EscapeFence neutralizes any literal closing </prior_conversation> tag inside

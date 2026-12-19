@@ -28,7 +28,6 @@ import (
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
-	"github.com/jskswamy/aide/internal/transcript"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 	"github.com/jskswamy/aide/pkg/seatbelt/modules"
 )
@@ -800,16 +799,13 @@ func seedOpenCodeScratchAuth(
 			srcDB = filepath.Join(launchCfgDir, "opencode.db")
 			fallbackAuth = filepath.Join(launchCfgDir, "auth.json")
 		}
-	} else if opts.HomeDir != "" && opts.HomeDir != string(filepath.Separator) {
-		ocDataDir := filepath.Join(fsutil.XDG(envMap["XDG_DATA_HOME"], opts.HomeDir, ".local/share"), "opencode")
-		if fsutil.IsUnderDir(ocDataDir, opts.HomeDir) {
-			srcDB = filepath.Join(ocDataDir, "opencode.db")
-			fallbackAuth = filepath.Join(ocDataDir, "auth.json")
-		}
+	} else if dbPath := ResolveOpenCodeDBPath(opts.Context, opts.HomeDir, envMap["XDG_DATA_HOME"]); dbPath != "" {
+		srcDB = dbPath
+		fallbackAuth = filepath.Join(filepath.Dir(dbPath), "auth.json")
 	}
 
 	if srcDB != "" && canReadHostAuth(srcDB) {
-		cleanDir, cleanUp, dirErr := transcript.PrepareIsolatedOpenCodeHostDir()
+		cleanDir, cleanUp, dirErr := prepareIsolatedOpenCodeHostDir()
 		if dirErr == nil {
 			defer cleanUp()
 			srcEnv := map[string]string{
@@ -829,11 +825,11 @@ func seedOpenCodeScratchAuth(
 			// #nosec G204 -- agentBin is resolved opencode executable; fixed read-only auth export flags.
 			expCmd := exec.CommandContext(exportCtx, agentBin, "auth", "export", "--standalone")
 			expCmd.Dir = cleanDir
-			expCmd.Env = transcript.BuildIsolatedOpenCodeHostEnv(srcEnv, selectsCfg, cleanDir)
+			expCmd.Env = buildIsolatedOpenCodeHostEnv(srcEnv, selectsCfg, cleanDir)
 			var out boundedAuthBuffer
 			out.max = maxScratchAuthFileBytes
 			expCmd.Stdout = &out
-			expErr := transcript.RunInProcessGroup(expCmd)
+			expErr := runInProcessGroup(expCmd)
 			cancelExport()
 
 			if expErr == nil {
@@ -855,7 +851,7 @@ func seedOpenCodeScratchAuth(
 						"XDG_CACHE_HOME=" + xdgCache,
 					}
 					impCmd.Stdin = bytes.NewReader(payload)
-					impErr := transcript.RunInProcessGroup(impCmd)
+					impErr := runInProcessGroup(impCmd)
 					cancelImport()
 					if impErr == nil {
 						_ = os.Chmod(scratchOCDB, 0o600)

@@ -25,7 +25,6 @@ import (
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionhost"
 	"github.com/jskswamy/aide/internal/status"
-	"github.com/jskswamy/aide/internal/transcript"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/modal"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
@@ -337,77 +336,17 @@ func NewConversationRankerSessionWithEnv(
 		ResolvedProfileEnv: scopedPreResolvedEnv(profileName, resolvedEnv),
 		ExactSecrets:       exactSecrets,
 	})
+	stores, _ := ProfileConversationStores(cfg, profileName, profileCtx, homeDir)
 	return agentquery.NewSession(agentquery.SessionConfig{
-		Role:          agentquery.RoleConversationRanker,
-		Harness:       harnessName,
-		ProfileName:   profileName,
-		Config:        cfg,
-		TranscriptEnv: ProfileTranscriptEnv(profileCtx, homeDir),
-		TranscriptEnvForHarness: func(targetHarness string) map[string]string {
-			return ProfileTranscriptEnvForHarness(profileCtx, targetHarness, homeDir)
-		},
+		Role:           agentquery.RoleConversationRanker,
+		Harness:        harnessName,
+		ProfileName:    profileName,
+		Config:         cfg,
+		Stores:         stores,
 		ExactSecrets:   exactSecrets,
 		ScratchBaseDir: HeadlessQueryBaseDir(homeDir),
 		Spawner:        spawner,
 	})
-}
-
-// ProfileTranscriptEnvForHarness builds a harness-specific transcript env map
-// so harnesses that share PI_CODING_AGENT_DIR (pi vs omp) each resolve their
-// own isolated profile directory without colliding.
-func ProfileTranscriptEnvForHarness(profileCtx config.Context, targetHarness, homeDir string) map[string]string {
-	env := ProfileTranscriptEnv(profileCtx, homeDir)
-	if profileCtx.SelectsConfigDir() && strings.EqualFold(strings.TrimSpace(targetHarness), "omp") {
-		if d := profileCtx.LaunchConfigDir("omp", homeDir, nil); d != "" {
-			env["PI_CODING_AGENT_DIR"] = d
-		}
-	}
-	return env
-}
-
-// ProfileTranscriptEnv builds the profile-scoped environment map used by
-// transcript.ExtractTurns and transcript.ListOpenCodeSessions, preserving base
-// host paths and injecting isolated harness config-dir overrides when the
-// profile selects a config dir.
-func ProfileTranscriptEnv(profileCtx config.Context, homeDir string) map[string]string {
-	env := make(map[string]string, 10)
-	for _, k := range []string{"PATH", "HOME", "TMPDIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME"} {
-		if v := os.Getenv(k); v != "" {
-			env[k] = v
-		}
-	}
-	if homeDir != "" {
-		env["HOME"] = homeDir
-	}
-	if profileCtx.SelectsConfigDir() {
-		if d := profileCtx.LaunchConfigDir("claude", homeDir, nil); d != "" {
-			env["CLAUDE_CONFIG_DIR"] = d
-		}
-		if d := profileCtx.LaunchConfigDir("codex", homeDir, nil); d != "" {
-			env["CODEX_HOME"] = d
-		}
-		if d := profileCtx.LaunchConfigDir("pi", homeDir, nil); d != "" {
-			env["PI_CODING_AGENT_DIR"] = d
-		}
-		if d := profileCtx.LaunchConfigDir("omp", homeDir, nil); d != "" {
-			env["OMP_CONFIG_DIR"] = d
-		}
-		if d := profileCtx.LaunchConfigDir("opencode", homeDir, nil); d != "" {
-			env["OPENCODE_CONFIG_DIR"] = d
-			env["OPENCODE_DB"] = d + "/opencode.db"
-		}
-	}
-	return env
-}
-
-// ProfileOpenCodeListOptions builds transcript.OpenCodeListOptions for
-// profileCtx with full base host allowlist keys and SelectsConfigDir fidelity.
-func ProfileOpenCodeListOptions(profileCtx config.Context, homeDir string, exactSecrets []string) transcript.OpenCodeListOptions {
-	return transcript.OpenCodeListOptions{
-		Env:              ProfileTranscriptEnv(profileCtx, homeDir),
-		SelectsConfigDir: profileCtx.SelectsConfigDir(),
-		ExactSecrets:     exactSecrets,
-	}
 }
 
 func resolveProfileSandboxPolicy(cfg *config.Config, profileName string) *config.SandboxPolicy {
@@ -512,6 +451,7 @@ func ValidateContinuationWorkspace(cfg *config.Config, configDir, profileName, t
 	}
 
 	var rc *aidectx.ResolvedContext
+	var remotes aidectx.RemoteLookup
 	var cleanCfg config.Config
 	if cfg != nil {
 		cleanCfg = *cfg
@@ -535,7 +475,7 @@ func ValidateContinuationWorkspace(cfg *config.Config, configDir, profileName, t
 				break
 			}
 		}
-		remotes := aidectx.RemoteLookup(func(string) string { return "" })
+		remotes = aidectx.RemoteLookup(func(string) string { return "" })
 		if hasRemoteRules {
 			effHome := cmp.Or(resolvedHome, homeDir)
 			effRemotes, _, gerr := aidectx.EffectiveGitRemotes(resolvedCWD, effHome, aidectx.HasDynamicAmbientGitConfig(effHome))
@@ -577,7 +517,124 @@ func ValidateContinuationWorkspace(cfg *config.Config, configDir, profileName, t
 			}
 		}
 	}
+
+	if cfg != nil {
+		if err := validateWorkspaceSandbox(&cleanCfg, resolvedCWD, remotes, profileName, pathVars); err != nil {
+			return "", err
+		}
+	}
 	return resolvedCWD, nil
+}
+
+func validateWorkspaceSandbox(
+	cleanCfg *config.Config,
+	resolvedCWD string,
+	remotes aidectx.RemoteLookup,
+	profileName string,
+	pathVars session.PathVars,
+) error {
+	targetRC, err := aidectx.ResolveSelected(cleanCfg, resolvedCWD, remotes, profileName)
+	if err != nil {
+		return fmt.Errorf("resolving profile %q for continuation workspace %q: %w", profileName, resolvedCWD, err)
+	}
+	projRoot := aidectx.ProjectRoot(resolvedCWD)
+	envLookup := PreviewGetenv(targetRC.Context.Env, pathVars.Home)
+	sbRes, err := ResolveSandbox(cleanCfg, targetRC, SandboxInputs{
+		ProjectRoot: projRoot,
+		HomeDir:     pathVars.Home,
+		Getenv:      envLookup,
+		Variants: sandbox.VariantSelectionOptions{
+			EnvLookup: envLookup,
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("resolving sandbox for continuation workspace %q: %w", resolvedCWD, err)
+	}
+	if sbRes.Disabled {
+		return nil
+	}
+
+	var sbCfg *config.SandboxPolicy
+	if sbRes.Config != nil {
+		cloned := sbRes.Config.Clone()
+		sbCfg = &cloned
+	} else {
+		sbCfg = &config.SandboxPolicy{}
+	}
+	if !slices.Contains(sbCfg.Unguard, "project-secrets") {
+		sbCfg.Unguard = append(sbCfg.Unguard, "project-secrets")
+	}
+
+	customDefs, err := config.CustomGuardDefs(cleanCfg)
+	if err != nil {
+		return fmt.Errorf("continuation workspace %q custom guards: %w", resolvedCWD, err)
+	}
+
+	placeholderRuntimeDir := filepath.Join(os.TempDir(), "aide-workspace-check")
+	policy, _, err := sandbox.PolicyFromConfigWithCustomGuards(sbCfg, sandbox.Paths{
+		ProjectRoot: projRoot,
+		RuntimeDir:  placeholderRuntimeDir,
+		HomeDir:     pathVars.Home,
+		TempDir:     os.TempDir(),
+		Env:         previewEnvSlice(targetRC.Context.Env, pathVars.Home),
+	}, customDefs)
+	if err != nil {
+		return fmt.Errorf("continuation workspace %q sandbox policy: %w", resolvedCWD, err)
+	}
+
+	guardPathVars := pathVars
+	guardPathVars.ProjectRoot = projRoot
+	guardPathVars.RuntimeDir = placeholderRuntimeDir
+	if len(policy.ExtraDenied) > 0 && session.MatchesPathContainedWithVars(resolvedCWD, policy.ExtraDenied, guardPathVars) {
+		return fmt.Errorf("continuation workspace %q is blocked by sandbox.denied", resolvedCWD)
+	}
+
+	for _, gr := range sandbox.EvaluateGuardsWithCustomGuards(policy, customDefs) {
+		if len(gr.Protected) == 0 {
+			continue
+		}
+		if !session.MatchesPathContainedWithVars(resolvedCWD, gr.Protected, guardPathVars) {
+			continue
+		}
+		if isAllowedByGuard(resolvedCWD, gr.Allowed) {
+			continue
+		}
+		return fmt.Errorf("continuation workspace %q is blocked by guard %q", resolvedCWD, gr.Name)
+	}
+	return nil
+}
+
+func previewEnvSlice(profileEnv map[string]string, home string) []string {
+	var resolved map[string]string
+	for k, v := range profileEnv {
+		if strings.Contains(v, "{{") {
+			continue
+		}
+		if resolved == nil {
+			resolved = make(map[string]string, len(profileEnv))
+		}
+		resolved[k] = fsutil.ExpandHome(v, home)
+	}
+	if len(resolved) == 0 {
+		return os.Environ()
+	}
+	return mergeEnv(os.Environ(), resolved)
+}
+
+func isAllowedByGuard(resolvedCWD string, allowed []string) bool {
+	for _, raw := range allowed {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		clean := filepath.Clean(raw)
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+			clean = filepath.Clean(resolved)
+		}
+		if resolvedCWD == clean {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveGatewayEndpoint(ctx config.Context, harnessName string) (string, int) {

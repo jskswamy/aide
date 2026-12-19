@@ -15,7 +15,7 @@ import (
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/status"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui/convsearch"
 	"github.com/jskswamy/aide/internal/usage"
 )
@@ -137,8 +137,7 @@ type SessionsDeps struct {
 	CurrentSession     *convsearch.CurrentSessionEntry
 	Discover           func(stateDir string) ([]sessionctl.Meta, error)
 	InspectPeer        func(ctx context.Context, sockPath string) (sessionctl.InspectResponse, error)
-	LoadLocalHistory   func(ctx context.Context) transcript.ListResult
-	LoadOpenCode       func(ctx context.Context) ([]transcript.SessionEntry, error)
+	LoadSessions       func(ctx context.Context) conversation.ListResult
 	ValidateWorkspace  func(targetCWD string) (string, error)
 	RankerSession      func() *agentquery.Session
 	AskFunc            convsearch.AskFunc

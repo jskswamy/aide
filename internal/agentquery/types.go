@@ -11,7 +11,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 const (
@@ -239,10 +239,8 @@ type SessionConfig struct {
 	PathVars        session.PathVars
 	ValidateOpts    session.ValidateOptions
 	Posture         PostureSnapshot
-	Sessions                []transcript.SessionEntry
-	TranscriptEnv           map[string]string
-	TranscriptEnvForHarness func(harness string) map[string]string
-	OpencodeBinary          string
+	Sessions                []conversation.Session
+	Stores                  map[string]conversation.Store
 	ExactSecrets    []string
 	AideBinary      string
 	ScratchBaseDir  string
@@ -389,9 +387,9 @@ func (s *Session) SetScope(scope session.Scope) {
 
 // SetSessions updates the in-memory profile session list queried by Role B's
 // search_conversations and get_conversation_turns MCP tools.
-func (s *Session) SetSessions(entries []transcript.SessionEntry) {
+func (s *Session) SetSessions(entries []conversation.Session) {
 	s.mu.Lock()
-	cp := make([]transcript.SessionEntry, len(entries))
+	cp := make([]conversation.Session, len(entries))
 	copy(cp, entries)
 	s.cfg.Sessions = cp
 	s.mu.Unlock()
@@ -429,7 +427,7 @@ func (s *Session) Live() LiveSnapshot {
 	copy(tools, s.liveTools)
 	return LiveSnapshot{
 		Stage: s.progress,
-		Text:  transcript.ScrubText(s.liveText, s.liveExactSecrets),
+		Text:  conversation.ScrubText(s.liveText, s.liveExactSecrets),
 		Tools: tools,
 	}
 }

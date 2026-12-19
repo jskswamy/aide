@@ -18,7 +18,7 @@ import (
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/status"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/statusview"
 )
@@ -28,23 +28,7 @@ const (
 	narrowBreakpoint     = 64
 )
 
-var (
-	reLocalCaveat     = regexp.MustCompile(`(?is)<local-command-caveat\b[^>]*>.*?(?:</local-command-caveat>|$)`)
-	reSystemReminder  = regexp.MustCompile(`(?is)<system-reminder\b[^>]*>.*?(?:</system-reminder>|$)`)
-	reCommandName     = regexp.MustCompile(`(?is)<command-name\b[^>]*>\s*([^<]+?)\s*</command-name>`)
-	reCommandMessage  = regexp.MustCompile(`(?is)<command-message\b[^>]*>\s*([^<]+?)\s*</command-message>`)
-	reSkillBlock      = regexp.MustCompile(`(?is)<skill\b[^>]*\bname=["']([^"']+)["'][^>]*>[\s\S]*?(?:</skill>|$)`)
-	reWrapperXMLTag   = regexp.MustCompile(`(?i)</?(?:local-command-[a-z-]+|system-reminder|command-name|command-message|command-args|skill|task-notification|task-id|tool-use-id|output-file|user_request|additional_metadata|user_settings_change|ephemeral_message|system_message|plan|environment_context|user_instructions|collaboration_mode|truncated|br)\b[^>]*>`)
-	reMDHeading       = regexp.MustCompile(`(?m)^[ \t]*#{1,6}[ \t]+`)
-	reMDCodeFenceLang = regexp.MustCompile("(?m)```[a-zA-Z0-9_+-]+(?:\\s+|$)")
-	reMDCodeFenceBare = regexp.MustCompile("```")
-	reMDLink          = regexp.MustCompile(`\[([^\[\]\n]+)\]\(([^()\s]+)\)`)
-	reMDDoubleCode    = regexp.MustCompile("``([^`]+)``")
-	reMDInlineCode    = regexp.MustCompile("`([^`]+)`")
-	reMDBold          = regexp.MustCompile(`\*\*([^\s*/](?:[^*]*[^\s*])?)\*\*`)
-	reUUIDSuffix      = regexp.MustCompile(`(?i)-of-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	reMultiSpace      = regexp.MustCompile(`\s+`)
-)
+var reUUIDSuffix = regexp.MustCompile(`(?i)-of-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type rowLineRange struct {
 	rowIdx int
@@ -147,54 +131,7 @@ func isUUIDLike(s string) bool {
 }
 
 func cleanConversationText(s string) string {
-	if strings.TrimSpace(s) == "" {
-		return ""
-	}
-	s = reLocalCaveat.ReplaceAllString(s, " ")
-	s = reSystemReminder.ReplaceAllString(s, " ")
-	s = reSkillBlock.ReplaceAllStringFunc(s, func(m string) string {
-		if sub := reSkillBlock.FindStringSubmatch(m); len(sub) == 2 {
-			return "/skill:" + strings.TrimSpace(sub[1]) + " "
-		}
-		return " "
-	})
-	hasCmdName := reCommandName.MatchString(s)
-	s = reCommandName.ReplaceAllStringFunc(s, func(m string) string {
-		if sub := reCommandName.FindStringSubmatch(m); len(sub) == 2 {
-			cmd := strings.TrimSpace(sub[1])
-			if cmd != "" && !strings.HasPrefix(cmd, "/") {
-				cmd = "/" + cmd
-			}
-			return cmd + " "
-		}
-		return " "
-	})
-	if hasCmdName {
-		s = reCommandMessage.ReplaceAllString(s, " ")
-	} else {
-		s = reCommandMessage.ReplaceAllStringFunc(s, func(m string) string {
-			if sub := reCommandMessage.FindStringSubmatch(m); len(sub) == 2 {
-				cmd := strings.TrimSpace(sub[1])
-				if cmd != "" && !strings.HasPrefix(cmd, "/") {
-					cmd = "/" + cmd
-				}
-				return cmd + " "
-			}
-			return " "
-		})
-	}
-	s = reWrapperXMLTag.ReplaceAllString(s, " ")
-	s = reMDHeading.ReplaceAllString(s, "")
-	s = reMDCodeFenceLang.ReplaceAllString(s, " ")
-	s = reMDCodeFenceBare.ReplaceAllString(s, " ")
-	s = reMDLink.ReplaceAllString(s, "$1")
-	s = reMDDoubleCode.ReplaceAllString(s, "$1")
-	s = reMDInlineCode.ReplaceAllString(s, "$1")
-	s = reMDBold.ReplaceAllString(s, "$1")
-	s = reMultiSpace.ReplaceAllString(s, " ")
-	s = tui.SanitizeText(s)
-	s = reMultiSpace.ReplaceAllString(s, " ")
-	return strings.TrimSpace(s)
+	return conversation.CleanSnippet(s, conversation.MaxSnippetRunes)
 }
 
 func displaySessionTitle(rawTitle, lastSnip, firstSnip, sessionID string) string {
@@ -1790,7 +1727,7 @@ func (m Model) provenanceSummary() string {
 	}
 	parts := []string{chatPart}
 	if m.truncated {
-		parts = append(parts, fmt.Sprintf("capped at %d", transcript.DefaultMaxFiles))
+		parts = append(parts, fmt.Sprintf("capped at %d", conversation.DefaultMaxSessions))
 	}
 	if len(m.skippedHarness) > 0 {
 		keys := make([]string, 0, len(m.skippedHarness))
@@ -1802,16 +1739,21 @@ func (m Model) provenanceSummary() string {
 			parts = append(parts, fmt.Sprintf("skipped %s: %s", k, m.skippedHarness[k]))
 		}
 	}
-	if m.openCodePending {
-		parts = append(parts, "opencode: loading")
-	} else if m.openCodeErr != "" {
-		parts = append(parts, "opencode: unavailable")
+	if len(m.warnings) > 0 {
+		keys := make([]string, 0, len(m.warnings))
+		for k := range m.warnings {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			parts = append(parts, fmt.Sprintf("%s: %s", k, conversation.SanitizeControlChars(m.warnings[k])))
+		}
 	}
 	return strings.Join(parts, " · ")
 }
 
 func (m Model) hasExtraProvenance() bool {
-	return !m.localPending && (m.truncated || len(m.skippedHarness) > 0 || m.openCodeErr != "")
+	return !m.localPending && (m.truncated || len(m.skippedHarness) > 0 || len(m.warnings) > 0)
 }
 
 func (m Model) footerHints(w int, hasHeaderSettings bool) []string {

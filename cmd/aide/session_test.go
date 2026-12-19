@@ -21,7 +21,7 @@ import (
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/spf13/cobra"
 )
 
@@ -961,9 +961,9 @@ func TestSessionHistoryCmd_ReanchorsAndLaunchesSelectedHarness(t *testing.T) {
 	})
 
 	var pickedProfile string
-	runSessionHistoryPicker = func(_ *cobra.Command, _ *config.Config, _, _, _, profileName string, _ config.Context) (transcript.SessionEntry, bool, error) {
+	runSessionHistoryPicker = func(_ *cobra.Command, _ *config.Config, _, _, _, profileName string, _ config.Context) (conversation.Session, bool, error) {
 		pickedProfile = profileName
-		return transcript.SessionEntry{
+		return conversation.Session{
 			Harness:   "codex",
 			SessionID: "sess-codex-99",
 			Workspace: targetDir,
@@ -1064,8 +1064,8 @@ func TestSessionHistoryCmd_RejectsCrossProfileAndHomeWorkspace(t *testing.T) {
 	}
 
 	for _, badWS := range []string{home, filepath.Dir(home), cfgDir, corpDir, symlinkToCorp, symlinkToRoot} {
-		runSessionHistoryPicker = func(*cobra.Command, *config.Config, string, string, string, string, config.Context) (transcript.SessionEntry, bool, error) {
-			return transcript.SessionEntry{
+		runSessionHistoryPicker = func(*cobra.Command, *config.Config, string, string, string, string, config.Context) (conversation.Session, bool, error) {
+			return conversation.Session{
 				Harness:   "claude",
 				SessionID: "sess-claude-1",
 				Workspace: badWS,
@@ -1143,9 +1143,9 @@ func TestSessionHistoryCmd_ResolvesIncludedGitRemoteSameAsLaunch(t *testing.T) {
 	t.Cleanup(func() { runSessionHistoryPicker = origPicker })
 
 	var pickedProfile string
-	runSessionHistoryPicker = func(_ *cobra.Command, _ *config.Config, _, _, _, profileName string, _ config.Context) (transcript.SessionEntry, bool, error) {
+	runSessionHistoryPicker = func(_ *cobra.Command, _ *config.Config, _, _, _, profileName string, _ config.Context) (conversation.Session, bool, error) {
 		pickedProfile = profileName
-		return transcript.SessionEntry{}, false, nil
+		return conversation.Session{}, false, nil
 	}
 
 	cmd := sessionHistoryCmd()

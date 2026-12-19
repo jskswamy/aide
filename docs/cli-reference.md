@@ -1865,7 +1865,7 @@ between prompt and grant checklist, `Shift+O` (`O`) for Manual Settings, and
 `Esc` to cancel/unwind/quit. Chat binds to the active profile's effective
 harness (or `--agent` / active session harness), warms the helper lazily only
 when the user focuses the prompt, blocks raw secret pastes via
-`transcript.ScrubText`, and enforces Go-side hard ceilings (`never_allow`,
+`conversation.ScrubText`, and enforces Go-side hard ceilings (`never_allow`,
 control-plane, `$HOME` root write).
 
 ### aide config show

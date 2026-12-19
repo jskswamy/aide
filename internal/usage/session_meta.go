@@ -2,25 +2,18 @@ package usage
 
 import (
 	"context"
-	"encoding/json"
-	"io"
-	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 const (
-	maxMetaJSONLBytes   = 64 * 1024
-	maxIndexFileBytes   = 8 * 1024 * 1024
 	maxMetaFilesScanned = 2000
 	maxMetaEnrichTime   = 2 * time.Second
 )
@@ -29,11 +22,6 @@ type sessionMetaDirs struct {
 	claudeDirs     []string
 	codexDirs      []string
 	piSessionsDirs []string
-}
-
-type sessionMeta struct {
-	project string
-	title   string
 }
 
 // resolveSessionMetaDirs collects the profile-authorized directories for local
@@ -111,15 +99,15 @@ func validateSessionID(id string) bool {
 }
 
 // sanitizeSessionTitle strips ANSI escapes and control characters, collapses
-// whitespace to a single line, and truncates to transcript.MaxTitleRunes runes.
+// whitespace to a single line, and truncates to conversation.MaxTitleRunes runes.
 func sanitizeSessionTitle(raw string) string {
-	return transcript.SanitizeTitle(raw)
+	return conversation.SanitizeTitle(raw)
 }
 
 // sanitizeControlChars strips ANSI escape sequences and non-printable/control
 // runes (including ESC, BEL, CR, LF, C1 controls) from untrusted usage data.
 func sanitizeControlChars(raw string) string {
-	return transcript.SanitizeControlChars(raw)
+	return conversation.SanitizeControlChars(raw)
 }
 
 func sanitizeStringSlice(items []string) []string {
@@ -142,29 +130,32 @@ func sanitizeStringSlice(items []string) []string {
 // runes (including CR/LF/BEL) from an untrusted session folder path while
 // preserving legitimate spaces, then normalizes with filepath.Clean.
 func sanitizeSessionPath(raw string) string {
-	return transcript.SanitizePath(raw)
+	return conversation.SanitizePath(raw)
 }
 
-type enrichBudget struct {
-	ctx            context.Context
-	remainingFiles int
-}
-
-func (b *enrichBudget) ok() bool {
-	return b.remainingFiles > 0 && (b.ctx == nil || b.ctx.Err() == nil)
-}
-
-func (b *enrichBudget) consume() bool {
-	if !b.ok() {
-		return false
+func normalizePiStoreRoots(piSessionsDirs []string) []string {
+	if len(piSessionsDirs) == 0 {
+		return nil
 	}
-	b.remainingFiles--
-	return true
+	seen := make(map[string]bool, len(piSessionsDirs))
+	out := make([]string, 0, len(piSessionsDirs))
+	for _, raw := range piSessionsDirs {
+		d := filepath.Clean(raw)
+		if filepath.Base(d) == "sessions" {
+			d = filepath.Dir(d)
+		}
+		if d == "" || d == "." || seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	return out
 }
 
 // enrichSessions fills missing Project and Title fields on sessions in place
-// using scoped local agent metadata stores, bounded by ctx and a fixed work
-// budget so large histories never stall refresh.lock.
+// using conversation.DefaultCatalog().LookupMeta, bounded by ctx, a shared
+// 2000-file budget, and a 2s deadline so large histories never stall refresh.lock.
 func enrichSessions(ctx context.Context, sessions []Session, dirs sessionMetaDirs) {
 	if len(sessions) == 0 {
 		return
@@ -177,7 +168,6 @@ func enrichSessions(ctx context.Context, sessions []Session, dirs sessionMetaDir
 	}
 	enrichCtx, cancel := context.WithTimeout(ctx, maxMetaEnrichTime)
 	defer cancel()
-	budget := &enrichBudget{ctx: enrichCtx, remainingFiles: maxMetaFilesScanned}
 
 	need := map[string]map[string][]int{}
 	for i := range sessions {
@@ -198,361 +188,37 @@ func enrichSessions(ctx context.Context, sessions []Session, dirs sessionMetaDir
 		need[ag][s.SessionID] = append(need[ag][s.SessionID], i)
 	}
 
-	applyMeta := func(idxs []int, m sessionMeta) {
-		cleanProj := sanitizeSessionPath(m.project)
-		for _, idx := range idxs {
-			if sessions[idx].Project == "" && cleanProj != "" {
-				sessions[idx].Project = cleanProj
-			}
-			if sessions[idx].Title == "" && m.title != "" {
-				sessions[idx].Title = m.title
-			}
-		}
-	}
+	cat := conversation.DefaultCatalog()
+	remaining := maxMetaFilesScanned
 
-	if claudeNeed := need["claude"]; len(claudeNeed) > 0 && len(dirs.claudeDirs) > 0 && budget.ok() {
-		resolved := enrichClaudeSessions(budget, claudeNeed, dirs.claudeDirs)
-		for id, m := range resolved {
-			applyMeta(claudeNeed[id], m)
+	lookupAndApply := func(agent string, roots []string) {
+		agentNeed := need[agent]
+		if len(agentNeed) == 0 || len(roots) == 0 || remaining <= 0 || enrichCtx.Err() != nil {
+			return
 		}
-	}
-	if piNeed := need["pi"]; len(piNeed) > 0 && len(dirs.piSessionsDirs) > 0 && budget.ok() {
-		resolved := enrichPiSessions(budget, piNeed, dirs.piSessionsDirs)
-		for id, m := range resolved {
-			applyMeta(piNeed[id], m)
+		ids := make(map[string]struct{}, len(agentNeed))
+		for id := range agentNeed {
+			ids[id] = struct{}{}
 		}
-	}
-	if codexNeed := need["codex"]; len(codexNeed) > 0 && len(dirs.codexDirs) > 0 && budget.ok() {
-		resolved := enrichCodexSessions(budget, codexNeed, dirs.codexDirs)
-		for id, m := range resolved {
-			applyMeta(codexNeed[id], m)
-		}
-	}
-}
-
-func makeRemainingSet(need map[string][]int) map[string]struct{} {
-	rem := make(map[string]struct{}, len(need))
-	for id := range need {
-		rem[id] = struct{}{}
-	}
-	return rem
-}
-
-func readSafeRegularBounded(root *os.Root, relPath string, maxBytes int64) ([]byte, error) {
-	f, _, err := transcript.OpenRegularInRoot(root, relPath)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	return io.ReadAll(io.LimitReader(f, maxBytes))
-}
-
-func enrichClaudeSessions(budget *enrichBudget, need map[string][]int, claudeDirs []string) map[string]sessionMeta {
-	resolved := make(map[string]sessionMeta, len(need))
-	remaining := makeRemainingSet(need)
-	for _, claudeDir := range claudeDirs {
-		if !budget.ok() || len(remaining) == 0 {
-			break
-		}
-		baseRoot, err := os.OpenRoot(claudeDir)
-		if err != nil {
-			continue
-		}
-		root, err := baseRoot.OpenRoot("projects")
-		_ = baseRoot.Close()
-		if err != nil {
-			continue
-		}
-		projEntries, err := fs.ReadDir(root.FS(), ".")
-		if err != nil {
-			_ = root.Close()
-			continue
-		}
-		// Pass 1: fast O(1) lookup via sessions-index.json per project dir.
-		for _, pe := range projEntries {
-			if !budget.ok() || len(remaining) == 0 {
-				break
-			}
-			if !pe.IsDir() || pe.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			if !budget.consume() {
-				break
-			}
-			raw, rErr := readSafeRegularBounded(root, path.Join(pe.Name(), "sessions-index.json"), maxIndexFileBytes)
-			if rErr != nil {
-				continue
-			}
-			var idx struct {
-				Entries []struct {
-					SessionID   string `json:"sessionId"`
-					ProjectPath string `json:"projectPath"`
-					CustomTitle string `json:"customTitle"`
-					Summary     string `json:"summary"`
-					FirstPrompt string `json:"firstPrompt"`
-				} `json:"entries"`
-			}
-			if json.Unmarshal(raw, &idx) != nil {
-				continue
-			}
-			for _, e := range idx.Entries {
-				if _, wanted := remaining[e.SessionID]; !wanted {
-					continue
-				}
-				m := resolved[e.SessionID]
-				if m.project == "" && strings.TrimSpace(e.ProjectPath) != "" {
-					m.project = strings.TrimSpace(e.ProjectPath)
-				}
-				if m.title == "" {
-					m.title = firstNonEmptyTitle(e.CustomTitle, e.Summary, e.FirstPrompt)
-				}
-				resolved[e.SessionID] = m
-				if m.project != "" && m.title != "" {
-					delete(remaining, e.SessionID)
-				}
-			}
-		}
-
-		// Pass 2: JSONL head scan for any still-missing project or title.
-		for _, pe := range projEntries {
-			if !budget.ok() || len(remaining) == 0 {
-				break
-			}
-			if !pe.IsDir() || pe.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			subEntries, err := fs.ReadDir(root.FS(), pe.Name())
-			if err != nil {
-				continue
-			}
-			for _, fe := range subEntries {
-				if !budget.ok() || len(remaining) == 0 {
-					break
-				}
-				if !fe.Type().IsRegular() {
-					continue
-				}
-				name := fe.Name()
-				if !strings.HasSuffix(name, ".jsonl") {
-					continue
-				}
-				id := strings.TrimSuffix(name, ".jsonl")
-				if _, wanted := remaining[id]; !wanted {
-					continue
-				}
-				if !budget.consume() {
-					break
-				}
-				raw, rErr := readSafeRegularBounded(root, path.Join(pe.Name(), name), maxMetaJSONLBytes)
-				if rErr != nil {
-					continue
-				}
-				m := mergeSessionMeta(resolved[id], parseClaudeJSONLMeta(raw))
-				if m.project != "" || m.title != "" {
-					resolved[id] = m
-					if m.project != "" && m.title != "" {
-						delete(remaining, id)
-					}
-				}
-			}
-		}
-		_ = root.Close()
-	}
-	return resolved
-}
-
-func parseClaudeJSONLMeta(raw []byte) sessionMeta {
-	e := transcript.ParseClaudeJSONLMeta(raw, nil, nil)
-	return sessionMeta{project: e.Workspace, title: e.Title}
-}
-
-func enrichPiSessions(budget *enrichBudget, need map[string][]int, piDirs []string) map[string]sessionMeta {
-	resolved := make(map[string]sessionMeta, len(need))
-	remaining := makeRemainingSet(need)
-	for _, piDir := range piDirs {
-		if !budget.ok() || len(remaining) == 0 {
-			break
-		}
-		root, err := os.OpenRoot(piDir)
-		if err != nil {
-			continue
-		}
-		projEntries, err := fs.ReadDir(root.FS(), ".")
-		if err != nil {
-			_ = root.Close()
-			continue
-		}
-		for _, pe := range projEntries {
-			if !budget.ok() || len(remaining) == 0 {
-				break
-			}
-			if !pe.IsDir() || pe.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			subEntries, err := fs.ReadDir(root.FS(), pe.Name())
-			if err != nil {
-				continue
-			}
-			for _, fe := range subEntries {
-				if !budget.ok() || len(remaining) == 0 {
-					break
-				}
-				if !fe.Type().IsRegular() {
-					continue
-				}
-				name := fe.Name()
-				if !strings.HasSuffix(name, ".jsonl") {
-					continue
-				}
-				id := matchSessionIDFromFilename(name, remaining)
-				if id == "" {
-					continue
-				}
-				if !budget.consume() {
-					break
-				}
-				raw, rErr := readSafeRegularBounded(root, path.Join(pe.Name(), name), maxMetaJSONLBytes)
-				if rErr != nil {
-					continue
-				}
-				m := mergeSessionMeta(resolved[id], parsePiJSONLMeta(raw))
-				if m.project != "" || m.title != "" {
-					resolved[id] = m
-					if m.project != "" && m.title != "" {
-						delete(remaining, id)
-					}
-				}
-			}
-		}
-		_ = root.Close()
-	}
-	return resolved
-}
-
-func parsePiJSONLMeta(raw []byte) sessionMeta {
-	e := transcript.ParsePiJSONLMeta("pi", raw, nil, nil)
-	return sessionMeta{project: e.Workspace, title: e.Title}
-}
-
-func enrichCodexSessions(budget *enrichBudget, need map[string][]int, codexDirs []string) map[string]sessionMeta {
-	resolved := make(map[string]sessionMeta, len(need))
-	remaining := makeRemainingSet(need)
-	for _, codexDir := range codexDirs {
-		if !budget.ok() || len(remaining) == 0 {
-			break
-		}
-		baseRoot, err := os.OpenRoot(codexDir)
-		if err != nil {
-			continue
-		}
-		root, err := baseRoot.OpenRoot("sessions")
-		_ = baseRoot.Close()
-		if err != nil {
-			continue
-		}
-		// Bounded depth-3 walk: YYYY/MM/DD/*.jsonl confined to root.FS().
-		walkCodexLevel(budget, root, ".", 0, func(relPath, fileName string) bool {
-			if len(remaining) == 0 {
-				return false
-			}
-			id := matchSessionIDFromFilename(fileName, remaining)
-			if id == "" {
-				return true
-			}
-			if !budget.consume() {
-				return false
-			}
-			raw, rErr := readSafeRegularBounded(root, relPath, maxMetaJSONLBytes)
-			if rErr != nil {
-				return true
-			}
-			m := mergeSessionMeta(resolved[id], parseCodexJSONLMeta(raw))
-			if m.project != "" || m.title != "" {
-				resolved[id] = m
-				if m.project != "" && m.title != "" {
-					delete(remaining, id)
-				}
-			}
-			return len(remaining) > 0
+		resolved, scanned, _ := cat.LookupMeta(enrichCtx, agent, conversation.Store{Roots: roots}, ids, conversation.MetaOptions{
+			MaxFilesScanned: remaining,
 		})
-		_ = root.Close()
-	}
-	return resolved
-}
-
-func walkCodexLevel(budget *enrichBudget, root *os.Root, relDir string, depth int, onFile func(relPath, name string) bool) bool {
-	if depth > 3 || !budget.ok() {
-		return false
-	}
-	entries, err := fs.ReadDir(root.FS(), relDir)
-	if err != nil {
-		return true
-	}
-	for _, e := range entries {
-		if !budget.ok() {
-			return false
-		}
-		if e.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		childRel := e.Name()
-		if relDir != "." && relDir != "" {
-			childRel = path.Join(relDir, e.Name())
-		}
-		if e.IsDir() {
-			if !walkCodexLevel(budget, root, childRel, depth+1, onFile) {
-				return false
-			}
-			continue
-		}
-		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".jsonl") {
-			if !onFile(childRel, e.Name()) {
-				return false
+		remaining -= scanned
+		for id, meta := range resolved {
+			cleanProj := sanitizeSessionPath(meta.Workspace)
+			cleanTitle := sanitizeSessionTitle(meta.Title)
+			for _, idx := range agentNeed[id] {
+				if sessions[idx].Project == "" && cleanProj != "" {
+					sessions[idx].Project = cleanProj
+				}
+				if sessions[idx].Title == "" && cleanTitle != "" {
+					sessions[idx].Title = cleanTitle
+				}
 			}
 		}
 	}
-	return true
-}
 
-func parseCodexJSONLMeta(raw []byte) sessionMeta {
-	e := transcript.ParseCodexJSONLMeta(raw, nil, nil)
-	return sessionMeta{project: e.Workspace, title: e.Title}
-}
-
-// matchSessionIDFromFilename performs O(1) direct lookups against remaining
-// by checking the full stem and separator-delimited suffixes ('_' / '-') rather
-// than scanning every requested ID.
-func matchSessionIDFromFilename(fileName string, remaining map[string]struct{}) string {
-	stem := strings.TrimSuffix(fileName, ".jsonl")
-	if _, ok := remaining[stem]; ok {
-		return stem
-	}
-	for i := 0; i < len(stem); i++ {
-		if stem[i] == '_' || stem[i] == '-' {
-			cand := stem[i+1:]
-			if _, ok := remaining[cand]; ok {
-				return cand
-			}
-		}
-	}
-	return ""
-}
-
-func firstNonEmptyTitle(candidates ...string) string {
-	for _, c := range candidates {
-		if clean := sanitizeSessionTitle(c); clean != "" && utf8.ValidString(clean) {
-			return clean
-		}
-	}
-	return ""
-}
-
-func mergeSessionMeta(base, next sessionMeta) sessionMeta {
-	if base.project == "" {
-		base.project = next.project
-	}
-	if base.title == "" {
-		base.title = next.title
-	}
-	return base
+	lookupAndApply("claude", dirs.claudeDirs)
+	lookupAndApply("pi", normalizePiStoreRoots(dirs.piSessionsDirs))
+	lookupAndApply("codex", dirs.codexDirs)
 }

@@ -2,7 +2,9 @@ package sandbox
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,7 +58,42 @@ func PolicyFromConfig(
 	cfg *config.SandboxPolicy,
 	p Paths,
 ) (*Policy, []string, error) {
+	return policyFromConfig(cfg, p, newGuardCatalog(true, nil), nil, true)
+}
+
+// PolicyFromConfigWithCustomGuards builds a sandbox.Policy using built-in
+// guards plus customDefs without reading from or mutating the process-global
+// custom guard registry. customDefs is treated as the complete custom-guard
+// set (nil or empty means no custom guards).
+func PolicyFromConfigWithCustomGuards(
+	cfg *config.SandboxPolicy,
+	p Paths,
+	customDefs map[string]guards.CustomGuardConfig,
+) (*Policy, []string, error) {
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(customDefs)) {
+		if err := guards.ValidateCustomGuard(name, customDefs[name]).Err(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, nil, fmt.Errorf("custom_guards: %w", err)
+	}
+	return policyFromConfig(cfg, p, newGuardCatalog(false, customDefs), customDefs, false)
+}
+
+func policyFromConfig(
+	cfg *config.SandboxPolicy,
+	p Paths,
+	catalog guardCatalog,
+	customDefs map[string]guards.CustomGuardConfig,
+	useGlobal bool,
+) (*Policy, []string, error) {
 	defaults := DefaultPolicy(p, p.Env)
+	if !useGlobal {
+		defaults.Guards = catalog.defaultNames()
+		defaults.CustomGuards = maps.Clone(customDefs)
+	}
 
 	if cfg == nil {
 		return &defaults, nil, nil
@@ -69,7 +106,7 @@ func PolicyFromConfig(
 	policy := defaults // copy
 
 	// --- Guard resolution ---
-	resolvedGuards, guardWarnings, err := resolveGuards(cfg)
+	resolvedGuards, guardWarnings, err := resolveGuardsWithCatalog(cfg, catalog)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -166,9 +203,15 @@ func PolicyFromConfig(
 	return &policy, warnings, nil
 }
 
-// resolveGuards resolves guard names from config fields.
-// Returns (nil, warnings, nil) if no guard config is specified (use defaults).
+// resolveGuards resolves guard names from config fields against the global
+// guard registry.
 func resolveGuards(cfg *config.SandboxPolicy) ([]string, []string, error) {
+	return resolveGuardsWithCatalog(cfg, newGuardCatalog(true, nil))
+}
+
+// resolveGuardsWithCatalog resolves guard names from config fields against catalog.
+// Returns (nil, warnings, nil) if no guard config is specified (use defaults).
+func resolveGuardsWithCatalog(cfg *config.SandboxPolicy, catalog guardCatalog) ([]string, []string, error) {
 	hasGuards := len(cfg.Guards) > 0
 	hasGuardsExtra := len(cfg.GuardsExtra) > 0
 	hasUnguard := len(cfg.Unguard) > 0
@@ -189,10 +232,10 @@ func resolveGuards(cfg *config.SandboxPolicy) ([]string, []string, error) {
 	switch {
 	case hasGuards:
 		// Always guards + listed guards (replaces default set)
-		alwaysNames := alwaysGuardNames()
+		alwaysNames := catalog.alwaysNames()
 		guardNames = append(guardNames, alwaysNames...)
 		for _, name := range cfg.Guards {
-			expanded := guards.ExpandGuardName(name)
+			expanded := catalog.expandName(name)
 			for _, n := range expanded {
 				if !slices.Contains(alwaysNames, n) {
 					guardNames = append(guardNames, n)
@@ -201,19 +244,19 @@ func resolveGuards(cfg *config.SandboxPolicy) ([]string, []string, error) {
 		}
 	case hasGuardsExtra:
 		// Default + extra
-		guardNames = append(guardNames, guards.DefaultGuardNames()...)
+		guardNames = append(guardNames, catalog.defaultNames()...)
 		for _, name := range cfg.GuardsExtra {
-			expanded := guards.ExpandGuardName(name)
+			expanded := catalog.expandName(name)
 			guardNames = append(guardNames, expanded...)
 		}
 	default:
 		// Only unguard specified -- start from defaults
-		guardNames = append(guardNames, guards.DefaultGuardNames()...)
+		guardNames = append(guardNames, catalog.defaultNames()...)
 	}
 
 	// Validate all guard names exist
 	for _, name := range guardNames {
-		if _, ok := guards.GuardByName(name); !ok {
+		if _, ok := catalog.lookup(name); !ok {
 			return nil, nil, fmt.Errorf("sandbox: unknown guard name %q", name)
 		}
 	}
@@ -221,9 +264,9 @@ func resolveGuards(cfg *config.SandboxPolicy) ([]string, []string, error) {
 	// Apply unguard
 	if hasUnguard {
 		for _, name := range cfg.Unguard {
-			expanded := guards.ExpandGuardName(name)
+			expanded := catalog.expandName(name)
 			for _, n := range expanded {
-				g, ok := guards.GuardByName(n)
+				g, ok := catalog.lookup(n)
 				if !ok {
 					return nil, nil, fmt.Errorf("sandbox: unknown guard name %q in unguard", n)
 				}
@@ -239,17 +282,6 @@ func resolveGuards(cfg *config.SandboxPolicy) ([]string, []string, error) {
 	guardNames = fsutil.Dedup(guardNames)
 
 	return guardNames, warnings, nil
-}
-
-// alwaysGuardNames returns names of all "always" type guards.
-func alwaysGuardNames() []string {
-	var names []string
-	for _, g := range guards.AllGuards() {
-		if g.Type() == "always" {
-			names = append(names, g.Name())
-		}
-	}
-	return names
 }
 
 // isGlobPattern reports whether path contains any glob metacharacters.

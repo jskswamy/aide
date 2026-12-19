@@ -4,15 +4,18 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/secrets"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
+	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
 
 func TestValidateContinuationWorkspace_RejectsFallbackForProfileWithMatchRules(t *testing.T) {
@@ -92,6 +95,202 @@ func TestValidateContinuationWorkspace_RejectsFallbackForProfileWithMatchRules(t
 	}
 }
 
+func TestValidateContinuationWorkspace_SandboxDeniedAndCustomGuards(t *testing.T) {
+	t.Cleanup(func() { _ = guards.SetCustomGuards(nil) })
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+	repo := filepath.Join(home, "repo")
+	repoGit := filepath.Join(repo, ".git", "hooks")
+	repoSub := filepath.Join(repo, "sub", "pkg")
+	repoSecret := filepath.Join(repo, ".secret")
+	parentDenied := filepath.Join(home, "restricted")
+	parentDeniedSub := filepath.Join(parentDenied, "proj")
+	clientRestricted := filepath.Join(home, "clients", "acme", "restricted")
+	clientOpen := filepath.Join(home, "clients", "acme", "open")
+	vault := filepath.Join(home, "vault")
+	vaultSecret := filepath.Join(vault, "private")
+	vaultPublic := filepath.Join(vault, "public")
+	vaultPublicLink := filepath.Join(home, "vault-public-link")
+	optinDir := filepath.Join(home, "team-optin")
+	globalStaleDir := filepath.Join(home, "global-stale")
+
+	for _, d := range []string{
+		cfgDir, repoGit, repoSub, repoSecret,
+		parentDeniedSub, clientRestricted, clientOpen,
+		vaultSecret, vaultPublic, optinDir, globalStaleDir,
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(vaultPublic, vaultPublicLink); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init %s: %v (%s)", repo, err, out)
+	}
+
+	// Register a stale global custom guard to ensure per-config evaluation
+	// neither leaks nor mutates process-global state.
+	if err := guards.SetCustomGuards(map[string]guards.CustomGuardConfig{
+		"global-stale": {Type: "default", Paths: []string{globalStaleDir}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		DefaultContext: config.DefaultProfileName,
+		GuardTypes: map[string]config.GuardType{
+			"team-policy": {Behavior: "opt-in"},
+		},
+		CustomGuards: map[string]config.CustomGuard{
+			"corp-vault": {
+				Type:    "default",
+				Paths:   []string{vault},
+				Allowed: []string{vaultPublicLink}, // symlinked Allowed carve-out
+			},
+			"team-optin": {
+				Type:  "team-policy",
+				Paths: []string{optinDir},
+			},
+		},
+		Contexts: map[string]config.Context{
+			config.DefaultProfileName: {
+				Name:  config.DefaultProfileName,
+				Agent: "claude",
+			},
+			// Matchless non-default profile: must evaluate its own sandbox via ResolveSelected.
+			"restricted-prof": {
+				Name:  "restricted-prof",
+				Agent: "claude",
+				Sandbox: &config.SandboxRef{
+					Inline: &config.SandboxPolicy{
+						Denied: []string{
+							parentDenied,
+							"~/clients/*/restricted",
+							"{{ .project_root }}/.secret",
+							"{{ .project_root }}/.git/hooks",
+							"{{ .runtime_dir }}/scratch-secret",
+						},
+					},
+				},
+			},
+			"optin-extra": {
+				Name:  "optin-extra",
+				Agent: "claude",
+				Sandbox: &config.SandboxRef{
+					Inline: &config.SandboxPolicy{
+						GuardsExtra: []string{"team-optin"},
+					},
+				},
+			},
+			"optin-cap": {
+				Name:         "optin-cap",
+				Agent:        "claude",
+				Capabilities: []string{"ssh"},
+			},
+			"unguard-cap": {
+				Name:  "unguard-cap",
+				Agent: "claude",
+				Sandbox: &config.SandboxRef{
+					Inline: &config.SandboxPolicy{
+						Unguard: []string{"corp-vault"},
+					},
+				},
+			},
+			"nosandbox": {
+				Name:    "nosandbox",
+				Agent:   "claude",
+				Sandbox: &config.SandboxRef{Disabled: true},
+			},
+		},
+	}
+
+	// 1. sandbox.denied parent tree and single-segment glob block on matchless non-default profile.
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, "restricted-prof", parentDeniedSub, home); err == nil || !strings.Contains(err.Error(), "sandbox.denied") {
+		t.Fatalf("expected parentDeniedSub blocked by sandbox.denied, got %v", err)
+	}
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, "restricted-prof", clientRestricted, home); err == nil || !strings.Contains(err.Error(), "sandbox.denied") {
+		t.Fatalf("expected clientRestricted blocked by glob sandbox.denied, got %v", err)
+	}
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, "restricted-prof", clientOpen, home); err != nil {
+		t.Fatalf("expected clientOpen allowed, got %v", err)
+	}
+
+	// 2. {{ .project_root }}/.secret and .git/hooks do NOT block repo root or subdirectory;
+	// targeting .secret directly IS blocked.
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, "restricted-prof", repo, home); err != nil {
+		t.Fatalf("expected repo root allowed despite denied subpaths, got %v", err)
+	}
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, "restricted-prof", repoSub, home); err != nil {
+		t.Fatalf("expected repo subdirectory allowed despite denied subpaths, got %v", err)
+	}
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, "restricted-prof", repoSecret, home); err == nil || !strings.Contains(err.Error(), "sandbox.denied") {
+		t.Fatalf("expected repo/.secret blocked directly, got %v", err)
+	}
+
+	// 3. Default custom guard blocks vault & vault/private even with no sandbox: block (sbRes.Config == nil),
+	// while symlinked Allowed carve-out allows vault/public.
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, config.DefaultProfileName, vaultSecret, home); err == nil || !strings.Contains(err.Error(), `guard "corp-vault"`) {
+		t.Fatalf("expected vaultSecret blocked by corp-vault, got %v", err)
+	}
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, config.DefaultProfileName, vaultPublic, home); err != nil {
+		t.Fatalf("expected symlinked Allowed carve-out vaultPublic allowed, got %v", err)
+	}
+
+	// 4. Stale global custom guard MUST NOT leak into per-config evaluation.
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, config.DefaultProfileName, globalStaleDir, home); err != nil {
+		t.Fatalf("expected global-stale NOT leaked into per-config validation, got %v", err)
+	}
+
+	// 5. Opt-in custom guard via guard_types is enforced via guards_extra;
+	// capability enable_guard ("ssh") resolves cleanly without error.
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, "optin-extra", optinDir, home); err == nil || !strings.Contains(err.Error(), `guard "team-optin"`) {
+		t.Fatalf("expected optinDir blocked via guards_extra, got %v", err)
+	}
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, "optin-cap", repo, home); err != nil {
+		t.Fatalf("expected repo allowed under capability enable_guard (ssh), got %v", err)
+	}
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, config.DefaultProfileName, optinDir, home); err != nil {
+		t.Fatalf("expected optinDir allowed when opt-in guard is inactive, got %v", err)
+	}
+
+	// 6. Unguard disables corp-vault.
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, "unguard-cap", vaultSecret, home); err != nil {
+		t.Fatalf("expected vaultSecret allowed under unguard-cap, got %v", err)
+	}
+
+	// 7. sandbox: false disables custom guard & sandbox.denied checks.
+	if _, err := ValidateContinuationWorkspace(cfg, cfgDir, "nosandbox", vaultSecret, home); err != nil {
+		t.Fatalf("expected vaultSecret allowed under sandbox:false, got %v", err)
+	}
+
+	// 8. Global registry must remain untouched.
+	if got := guards.CustomGuardConfigs(); len(got) != 1 || got["global-stale"].Type != "default" {
+		t.Fatalf("global registry mutated: %v", got)
+	}
+
+	// 9. Concurrent calls under -race must be safe.
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if idx%2 == 0 {
+				if _, err := ValidateContinuationWorkspace(cfg, cfgDir, "restricted-prof", repoSub, home); err != nil {
+					t.Errorf("concurrent allowed check failed: %v", err)
+				}
+			} else {
+				if _, err := ValidateContinuationWorkspace(cfg, cfgDir, "optin-extra", optinDir, home); err == nil {
+					t.Errorf("concurrent blocked check unexpectedly succeeded")
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
 type stubRankerSpawner struct {
 	prepareFn func(ctx context.Context, req agentquery.SpawnRequest) (*agentquery.SpawnSpec, error)
 }
@@ -145,7 +344,7 @@ func TestRankerPool_ReuseSwitchWarmAndClose(t *testing.T) {
 	}
 
 	// 2. Subsequent Ask("agy", ...) reuses the existing agy session without rebuilding.
-	res, err := pool.Ask(context.Background(), "agy", "find auth", []transcript.SessionEntry{{Harness: "agy", SessionID: "s1"}}, false)
+	res, err := pool.Ask(context.Background(), "agy", "find auth", []conversation.Session{{Harness: "agy", SessionID: "s1"}}, false)
 	if err != nil {
 		t.Fatalf("Ask(agy) unexpected error: %v", err)
 	}

@@ -20,7 +20,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 type rpcRequest struct {
@@ -521,7 +521,7 @@ func (st *mcpServerState) dispatchToolCall(ctx context.Context, id json.RawMessa
 		recordStatus("marshal_error")
 		return &rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32603, Message: "marshal error"}}
 	}
-	text := transcript.ScrubText(string(raw), exactSecrets)
+	text := conversation.ScrubText(string(raw), exactSecrets)
 	if len(text) > MaxMCPResponseBytes {
 		text = text[:MaxMCPResponseBytes]
 	}
@@ -550,20 +550,20 @@ type conversationSearchHit struct {
 	UpdatedAt        string `json:"updated_at,omitempty"`
 }
 
-func formatSearchHit(sc transcript.ScoredSession, exactSecrets []string) conversationSearchHit {
-	s := sc.Entry
+func formatSearchHit(sc conversation.ScoredSession, exactSecrets []string) conversationSearchHit {
+	s := sc.Session
 	ts := ""
 	if !s.UpdatedAt.IsZero() {
 		ts = s.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z")
 	}
 	return conversationSearchHit{
-		Harness:          transcript.ScrubText(s.Harness, exactSecrets),
-		SessionID:        transcript.ScrubText(s.SessionID, exactSecrets),
-		Workspace:        transcript.ScrubText(s.Workspace, exactSecrets),
-		Title:            transcript.ScrubText(s.Title, exactSecrets),
-		FirstUserSnippet: transcript.ScrubText(s.FirstUserSnippet, exactSecrets),
-		LastTurnSnippet:  transcript.ScrubText(s.LastTurnSnippet, exactSecrets),
-		MatchExcerpt:     transcript.ScrubText(sc.MatchExcerpt, exactSecrets),
+		Harness:          conversation.ScrubText(s.Harness, exactSecrets),
+		SessionID:        conversation.ScrubText(s.SessionID, exactSecrets),
+		Workspace:        conversation.ScrubText(s.Workspace, exactSecrets),
+		Title:            conversation.ScrubText(s.Title, exactSecrets),
+		FirstUserSnippet: conversation.ScrubText(s.FirstUserSnippet, exactSecrets),
+		LastTurnSnippet:  conversation.ScrubText(s.LastTurnSnippet, exactSecrets),
+		MatchExcerpt:     conversation.ScrubText(sc.MatchExcerpt, exactSecrets),
 		UpdatedAt:        ts,
 	}
 }
@@ -596,7 +596,7 @@ func (st *mcpServerState) handleSearchConversations(rawArgs json.RawMessage) any
 
 	hFilter := strings.ToLower(strings.TrimSpace(args.Harness))
 	pFilter := strings.ToLower(strings.TrimSpace(args.ProjectFilter))
-	pool := make([]transcript.SessionEntry, 0, len(cfg.Sessions))
+	pool := make([]conversation.Session, 0, len(cfg.Sessions))
 	for _, s := range cfg.Sessions {
 		if hFilter != "" && strings.ToLower(s.Harness) != hFilter {
 			continue
@@ -607,7 +607,7 @@ func (st *mcpServerState) handleSearchConversations(rawArgs json.RawMessage) any
 		pool = append(pool, s)
 	}
 
-	scored := transcript.ScoreSessions(pool, args.Query)
+	scored := conversation.Score(pool, args.Query)
 	if len(scored) > limit {
 		scored = scored[:limit]
 	}
@@ -670,15 +670,9 @@ func (st *mcpServerState) handleGetConversationTurns(ctx context.Context, rawArg
 	if maxTurns > 30 {
 		maxTurns = 30
 	}
-	txEnv := cfg.TranscriptEnv
-	if cfg.TranscriptEnvForHarness != nil {
-		txEnv = cfg.TranscriptEnvForHarness(args.Harness)
-	}
-	turns, err := transcript.ExtractTurns(ctx, transcript.ExtractRequest{
-		Harness:        args.Harness,
-		SessionID:      args.SessionID,
-		Env:            txEnv,
-		OpencodeBinary: cfg.OpencodeBinary,
+	store := cfg.Stores[strings.TrimSpace(args.Harness)]
+	turns, err := conversation.DefaultCatalog().ReadTurns(ctx, args.Harness, store, args.SessionID, conversation.ReadOptions{
+		ExactSecrets: exactSecrets,
 	})
 	if err != nil {
 		return nil, &rpcError{Code: -32603, Message: "failed to read conversation turns"}
@@ -689,7 +683,7 @@ func (st *mcpServerState) handleGetConversationTurns(ctx context.Context, rawArg
 	out := make([]scrubbedTurn, 0, len(turns))
 	budget := MaxMCPResponseBytes - 1024
 	for _, t := range turns {
-		clean := transcript.ScrubText(t.Text, exactSecrets)
+		clean := conversation.ScrubText(t.Text, exactSecrets)
 		if len(clean) > budget && budget > 0 {
 			clean = clean[:budget]
 		}
@@ -724,7 +718,7 @@ func (st *mcpServerState) filterKnownMatches(matches []ConversationMatch) []Conv
 		out = append(out, ConversationMatch{
 			Harness:   m.Harness,
 			SessionID: m.SessionID,
-			Reason:    transcript.SanitizeTitle(transcript.ScrubText(m.Reason, exactSecrets)),
+			Reason:    conversation.SanitizeTitle(conversation.ScrubText(m.Reason, exactSecrets)),
 		})
 	}
 	return out

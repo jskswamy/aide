@@ -21,7 +21,7 @@ import (
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/modal"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -1731,9 +1731,9 @@ func TestModal_PermChatAndSessionsHistoryRelaunch(t *testing.T) {
 			HomeDir: home,
 			Sessions: modal.SessionsDeps{
 				Discover: func(_ string) ([]sessionctl.Meta, error) { return nil, nil },
-				LoadLocalHistory: func(_ context.Context) transcript.ListResult {
-					return transcript.ListResult{
-						Sessions: []transcript.SessionEntry{
+				LoadSessions: func(_ context.Context) conversation.ListResult {
+					return conversation.ListResult{
+						Sessions: []conversation.Session{
 							{
 								Harness:   "codex",
 								SessionID: "sess-codex-77",
@@ -1741,7 +1741,7 @@ func TestModal_PermChatAndSessionsHistoryRelaunch(t *testing.T) {
 								Title:     "Cross-dir task",
 							},
 						},
-						ScannedHarnesses: 1,
+						ScannedProviders: 1,
 					}
 				},
 			},

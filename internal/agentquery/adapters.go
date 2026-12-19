@@ -21,7 +21,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/sandbox"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 // ErrQueryInFlight reports that another Ask() turn is already running on this Session.
@@ -171,7 +171,7 @@ func (s *Session) Ask(ctx context.Context, prompt string) (AskResult, error) {
 	exactSecrets = append(exactSecrets, spec.ExactSecrets...)
 	exactSecrets = append(exactSecrets, token)
 	if len(spec.ExactSecrets) > 0 {
-		scrubbedPrompt := transcript.ScrubText(fullPrompt, exactSecrets)
+		scrubbedPrompt := conversation.ScrubText(fullPrompt, exactSecrets)
 		if scrubbedPrompt != fullPrompt {
 			for i := range spec.Cmd.Args {
 				if spec.Cmd.Args[i] == fullPrompt {
@@ -234,15 +234,15 @@ func (s *Session) Ask(ctx context.Context, prompt string) (AskResult, error) {
 		Duration:   time.Since(start),
 		ToolCalls:  diagCalls,
 		ExitCode:   exitCode,
-		StderrTail: transcript.SanitizeControlChars(transcript.ScrubText(stderrBuf.String(), exactSecrets)),
+		StderrTail: conversation.SanitizeControlChars(conversation.ScrubText(stderrBuf.String(), exactSecrets)),
 	}
 
 	timedOut := parentCtx.Err() == nil && errors.Is(askCtx.Err(), context.DeadlineExceeded)
 	committed := (cfg.Role == RoleConversationRanker && len(matches) > 0) ||
 		(cfg.Role == RolePermissionAdvisor && proposal != nil)
-	finalText := transcript.ScrubText(text, exactSecrets)
+	finalText := conversation.ScrubText(text, exactSecrets)
 	if runErr != nil && timedOut && committed {
-		finalText = transcript.ScrubText(cmp.Or(strings.TrimSpace(text), strings.TrimSpace(s.Live().Text)), exactSecrets)
+		finalText = conversation.ScrubText(cmp.Or(strings.TrimSpace(text), strings.TrimSpace(s.Live().Text)), exactSecrets)
 		runErr = nil
 	}
 
@@ -250,7 +250,7 @@ func (s *Session) Ask(ctx context.Context, prompt string) (AskResult, error) {
 	s.lastDiag = diag
 	if runErr == nil {
 		s.appendHistoryLocked(DialogueTurn{
-			User:      transcript.ScrubText(prompt, exactSecrets),
+			User:      conversation.ScrubText(prompt, exactSecrets),
 			Assistant: finalText,
 		})
 	}
@@ -767,7 +767,7 @@ func buildRankerPromptEnvelope(cfg SessionConfig, history []DialogueTurn, prompt
 		"- Call select_conversations as soon as you identify the matches (each reason <= 12 words), then reply in 1-2 short sentences.\n")
 
 	if len(cfg.Sessions) > 0 {
-		scored := transcript.ScoreSessions(cfg.Sessions, prompt)
+		scored := conversation.Score(cfg.Sessions, prompt)
 		topCount := min(rankerPreInjectTopCandidates, len(scored))
 		seen := make(map[string]bool, topCount)
 		var candBuf strings.Builder
@@ -776,7 +776,7 @@ func buildRankerPromptEnvelope(cfg SessionConfig, history []DialogueTurn, prompt
 			candBuf.WriteString("\nPre-filtered top candidate conversations:\n")
 			for i := range topCount {
 				sc := scored[i]
-				key := sc.Entry.Harness + "\x00" + sc.Entry.SessionID
+				key := sc.Session.Harness + "\x00" + sc.Session.SessionID
 				seen[key] = true
 				hit := formatSearchHit(sc, exactSecrets)
 				raw, err := json.Marshal(hit)
@@ -806,11 +806,11 @@ func buildRankerPromptEnvelope(cfg SessionConfig, history []DialogueTurn, prompt
 				date = s.UpdatedAt.UTC().Format("2006-01-02")
 			}
 			line := fmt.Sprintf("- [%s | %s | %s | %s] %s\n",
-				transcript.SanitizeControlChars(transcript.ScrubText(s.Harness, exactSecrets)),
-				transcript.SanitizeControlChars(transcript.ScrubText(s.SessionID, exactSecrets)),
-				transcript.SanitizeControlChars(transcript.ScrubText(s.Workspace, exactSecrets)),
+				conversation.SanitizeControlChars(conversation.ScrubText(s.Harness, exactSecrets)),
+				conversation.SanitizeControlChars(conversation.ScrubText(s.SessionID, exactSecrets)),
+				conversation.SanitizeControlChars(conversation.ScrubText(s.Workspace, exactSecrets)),
 				date,
-				transcript.SanitizeTitle(transcript.ScrubText(s.Title, exactSecrets)),
+				conversation.SanitizeTitle(conversation.ScrubText(s.Title, exactSecrets)),
 			)
 			if candBuf.Len()+len(line)+64 > maxRankerCandidatesBytes {
 				break
@@ -830,9 +830,9 @@ func buildRankerPromptEnvelope(cfg SessionConfig, history []DialogueTurn, prompt
 		b.WriteString("\nPrior conversation:\n")
 		for _, t := range history {
 			b.WriteString("User: ")
-			b.WriteString(transcript.ScrubText(t.User, exactSecrets))
+			b.WriteString(conversation.ScrubText(t.User, exactSecrets))
 			b.WriteString("\nAssistant: ")
-			b.WriteString(transcript.ScrubText(t.Assistant, exactSecrets))
+			b.WriteString(conversation.ScrubText(t.Assistant, exactSecrets))
 			b.WriteString("\n")
 		}
 	}
@@ -983,7 +983,7 @@ func createAskScratchDir(baseDir string) (string, error) {
 func redactArgv(args []string, exactSecrets []string) []string {
 	out := make([]string, len(args))
 	for i, a := range args {
-		out[i] = transcript.ScrubText(a, exactSecrets)
+		out[i] = conversation.ScrubText(a, exactSecrets)
 	}
 	return out
 }

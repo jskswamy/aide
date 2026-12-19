@@ -1,24 +1,10 @@
-// Package transcript provides pure-Go, secret-scrubbed reading and profile-scoped
-// discovery of local agent conversation transcripts.
-package transcript
+package conversation
 
 import (
 	"cmp"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
-)
-
-const (
-	// MinExactSecretLen is the minimum length of an exact runtime secret value
-	// redacted by ScrubText to avoid corrupting short common words.
-	MinExactSecretLen = 8
-	// RedactedPlaceholder replaces scrubbed credentials and runtime secrets.
-	RedactedPlaceholder = "[REDACTED]"
-	// MaxTitleRunes caps sanitized single-line session titles.
-	MaxTitleRunes = 120
 )
 
 var (
@@ -37,17 +23,17 @@ var (
 	authHeaderRE    = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._+/=-]{16,}`)
 	credURLRE       = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`)
 	jwtRE           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)
-
-	ansiEscapeRE = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 )
 
-// ScrubText redacts exact runtime secret values (length >= MinExactSecretLen)
-// and high-confidence credential patterns with RedactedPlaceholder.
-func ScrubText(s string, exactSecrets []string) string {
-	if s == "" {
+// ScrubText redacts exact runtime secret values (byte length >= MinExactSecretLen,
+// sorted longest-first) and high-confidence credential patterns with
+// RedactedPlaceholder. Callers must invoke ScrubText on full untruncated text
+// before stripping markdown delimiters or truncating snippets/titles.
+func ScrubText(raw string, exactSecrets []string) string {
+	if raw == "" {
 		return ""
 	}
-	out := s
+	out := raw
 
 	// Scrub longest exact secrets first so shorter substrings cannot split
 	// longer tokens before full redaction.
@@ -87,71 +73,4 @@ func ScrubText(s string, exactSecrets []string) string {
 	out = credURLRE.ReplaceAllString(out, "$1"+RedactedPlaceholder+"@")
 	out = jwtRE.ReplaceAllString(out, RedactedPlaceholder)
 	return out
-}
-
-// SanitizeControlChars strips ANSI escape sequences and non-printable/control
-// runes (including ESC, BEL, CR, LF, C1 controls) from untrusted transcript text.
-func SanitizeControlChars(raw string) string {
-	s := ansiEscapeRE.ReplaceAllString(raw, "")
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == '\t' {
-			b.WriteByte(' ')
-			continue
-		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || !unicode.IsPrint(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimSpace(b.String())
-}
-
-// SanitizeSnippet strips ANSI escapes and control characters, collapses
-// whitespace to a single line, and truncates to maxRunes runes.
-func SanitizeSnippet(raw string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	s := ansiEscapeRE.ReplaceAllString(raw, "")
-	var b strings.Builder
-	b.Grow(min(len(s), maxRunes*2))
-	prevSpace := true
-	runes := 0
-	for _, r := range s {
-		if r == '\r' || r == '\n' || r == '\t' || unicode.IsSpace(r) {
-			if !prevSpace && runes < maxRunes {
-				b.WriteByte(' ')
-				runes++
-				prevSpace = true
-			}
-			continue
-		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || !unicode.IsPrint(r) {
-			continue
-		}
-		if runes >= maxRunes {
-			break
-		}
-		b.WriteRune(r)
-		runes++
-		prevSpace = false
-	}
-	return strings.TrimSpace(b.String())
-}
-
-// SanitizeTitle sanitizes a session title to a single line capped at MaxTitleRunes.
-func SanitizeTitle(raw string) string {
-	return SanitizeSnippet(raw, MaxTitleRunes)
-}
-
-// SanitizePath strips ANSI escapes and control characters from an untrusted
-// path while preserving legitimate spaces, then normalizes with filepath.Clean.
-func SanitizePath(raw string) string {
-	cleaned := SanitizeControlChars(raw)
-	if cleaned == "" {
-		return ""
-	}
-	return filepath.Clean(cleaned)
 }

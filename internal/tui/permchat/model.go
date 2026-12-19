@@ -20,7 +20,7 @@ import (
 	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/session"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui"
 )
 
@@ -666,7 +666,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 				}
 				return m, nil
 			}
-			if transcript.ScrubText(prompt, nil) != prompt {
+			if conversation.ScrubText(prompt, nil) != prompt {
 				m.promptInput.SetValue("")
 				m.errMsg = secretPasteWarning
 				m.infoMsg = ""

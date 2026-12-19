@@ -2,18 +2,21 @@ package handoff
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 func TestValidateSessionID(t *testing.T) {
-	for _, bad := range []string{"", ".", "..", "-flag", "a/b", `a\b`, "bad\nid", strings.Repeat("a", 257)} {
+	for _, bad := range []string{"", ".", "..", "-flag", "a/b", `a\b`, "bad\nid", strings.Repeat("a", 129)} {
 		if ValidateSessionID(bad) {
 			t.Errorf("ValidateSessionID(%q) = true, want false", bad)
 		}
@@ -32,8 +35,6 @@ func TestExtractClaude_CompactionBoundaryAndMultiMBLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	sid := "claude-sess-1"
-	// Include a >1 MiB line (larger than bufio.Scanner default 64 KiB), a compaction
-	// boundary with summary, a tool_use, and a tool_result (which must be omitted).
 	bigPayload := strings.Repeat("X", 200*1024)
 	lines := []string{
 		`{"type":"user","message":{"role":"user","content":"old pre-compaction question"}}`,
@@ -49,7 +50,7 @@ func TestExtractClaude_CompactionBoundaryAndMultiMBLine(t *testing.T) {
 	turns, err := extractTurns(context.Background(), Request{
 		SourceHarness:   "claude",
 		SourceSessionID: sid,
-		SourceEnv:       map[string]string{"CLAUDE_CONFIG_DIR": cfgDir},
+		SourceStore:     conversation.Store{Roots: []string{cfgDir}},
 	})
 	if err != nil {
 		t.Fatalf("extractTurns error: %v", err)
@@ -68,7 +69,7 @@ func TestExtractClaude_CompactionBoundaryAndMultiMBLine(t *testing.T) {
 	}
 }
 
-func TestExtractPiCodexAgyGeminiAider(t *testing.T) {
+func TestExtractPiCodexAgyGeminiAiderOpencode(t *testing.T) {
 	t.Run("pi compaction boundary", func(t *testing.T) {
 		piDir := t.TempDir()
 		sessDir := filepath.Join(piDir, "sessions", "--repo--")
@@ -86,7 +87,7 @@ func TestExtractPiCodexAgyGeminiAider(t *testing.T) {
 		turns, err := extractTurns(context.Background(), Request{
 			SourceHarness:   "pi",
 			SourceSessionID: sid,
-			SourceEnv:       map[string]string{"PI_CODING_AGENT_DIR": piDir},
+			SourceStore:     conversation.Store{Roots: []string{piDir}},
 		})
 		if err != nil || len(turns) != 3 {
 			t.Fatalf("pi turns = (%d, %v), want 3", len(turns), err)
@@ -112,7 +113,7 @@ func TestExtractPiCodexAgyGeminiAider(t *testing.T) {
 		turns, err := extractTurns(context.Background(), Request{
 			SourceHarness:   "codex",
 			SourceSessionID: sid,
-			SourceEnv:       map[string]string{"CODEX_HOME": codexHome},
+			SourceStore:     conversation.Store{Roots: []string{codexHome}},
 		})
 		if err != nil || len(turns) != 2 || turns[1].ToolNames[0] != "apply_patch" {
 			t.Fatalf("codex turns = (%+v, %v)", turns, err)
@@ -121,8 +122,9 @@ func TestExtractPiCodexAgyGeminiAider(t *testing.T) {
 
 	t.Run("agy transcript", func(t *testing.T) {
 		home := t.TempDir()
+		agyRoot := filepath.Join(home, ".gemini", "antigravity-cli")
 		sid := "11111111-2222-3333-4444-555555555555"
-		logDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", sid, ".system_generated", "logs")
+		logDir := filepath.Join(agyRoot, "brain", sid, ".system_generated", "logs")
 		_ = os.MkdirAll(logDir, 0o700)
 		lines := []string{
 			`{"type":"USER_INPUT","content":"hello agy"}`,
@@ -132,7 +134,7 @@ func TestExtractPiCodexAgyGeminiAider(t *testing.T) {
 		turns, err := extractTurns(context.Background(), Request{
 			SourceHarness:   "agy",
 			SourceSessionID: sid,
-			SourceEnv:       map[string]string{"HOME": home},
+			SourceStore:     conversation.Store{Roots: []string{agyRoot}},
 		})
 		if err != nil || len(turns) != 2 || turns[1].ToolNames[0] != "read_file" {
 			t.Fatalf("agy turns = (%+v, %v)", turns, err)
@@ -156,7 +158,7 @@ func TestExtractPiCodexAgyGeminiAider(t *testing.T) {
 		turns, err := extractTurns(context.Background(), Request{
 			SourceHarness:   "gemini",
 			SourceSessionID: sid,
-			SourceEnv:       map[string]string{"GEMINI_HOME": gemHome},
+			SourceStore:     conversation.Store{Roots: []string{gemHome}},
 		})
 		if err != nil || len(turns) != 2 || turns[1].ToolNames[0] != "grep" {
 			t.Fatalf("gemini turns = (%+v, %v)", turns, err)
@@ -175,7 +177,9 @@ func TestExtractPiCodexAgyGeminiAider(t *testing.T) {
 		started, _ := time.ParseInLocation("2006-01-02 15:04:05", "2026-12-01 12:00:00", time.Local)
 		turns, err := extractTurns(context.Background(), Request{
 			SourceHarness: "aider",
+			SourceSessionID: "aider-1",
 			ProjectRoot:   proj,
+			SourceStore:   conversation.Store{Roots: []string{proj}},
 			PrevStarted:   started,
 		})
 		if err != nil || len(turns) != 1 {
@@ -185,127 +189,44 @@ func TestExtractPiCodexAgyGeminiAider(t *testing.T) {
 			t.Fatalf("aider slice wrong: %q", turns[0].Text)
 		}
 	})
-}
 
-func TestExtractOpencode_AllowlistEnvIsolation(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell script fake binary")
-	}
-	dir := t.TempDir()
-	envDump := filepath.Join(dir, "env.txt")
-	fakeBin := filepath.Join(dir, "opencode")
-	script := `#!/bin/sh
-env > "` + envDump + `"
-printf '%s\n' '{"messages":[{"info":{"role":"user"},"parts":[{"type":"text","text":"build feature"}]},{"info":{"role":"assistant"},"parts":[{"type":"text","text":"done"},{"type":"tool","tool":"edit"}]}]}'
-`
-	if err := os.WriteFile(fakeBin, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("opencode sqlite v2", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "opencode.db")
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stmts := []string{
+			`CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER);`,
+			`CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, type TEXT, data TEXT);`,
+			`CREATE TABLE session_part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT);`,
+			`INSERT INTO session_v2 VALUES ('ses_abc', 'p1', NULL, 'Test', 1, 2, NULL);`,
+			`INSERT INTO session_message VALUES ('m1', 'ses_abc', 1, 'user', '{"text":"build feature"}');`,
+			`INSERT INTO session_message VALUES ('m2', 'ses_abc', 2, 'assistant', '{}');`,
+			`INSERT INTO session_part VALUES ('p1', 'm2', 'ses_abc', 1, 'text', '{"text":"done"}');`,
+			`INSERT INTO session_part VALUES ('p2', 'm2', 'ses_abc', 2, 'tool', '{"name":"edit"}');`,
+		}
+		for _, s := range stmts {
+			if _, err := db.Exec(s); err != nil {
+				_ = db.Close()
+				t.Fatal(err)
+			}
+		}
+		_ = db.Close()
 
-	turns, err := extractTurns(context.Background(), Request{
-		SourceHarness:   "opencode",
-		SourceSessionID: "ses_abc",
-		OpencodeBinary:  fakeBin,
-		SourceEnv: map[string]string{
-			"PATH":                os.Getenv("PATH"),
-			"HOME":                dir,
-			"OPENCODE_CONFIG_DIR": filepath.Join(dir, "oc-cfg"),
-			"OPENCODE_DB":         filepath.Join(dir, "oc-cfg", "opencode.db"),
-			"ANTHROPIC_API_KEY":   "sk-ant-should-never-leak",
-			"SOPS_AGE_KEY":        "AGE-SECRET-KEY-SHOULD-NOT-LEAK",
-		},
+		turns, err := extractTurns(context.Background(), Request{
+			SourceHarness:   "opencode",
+			SourceSessionID: "ses_abc",
+			SourceStore:     conversation.Store{DBPaths: []string{dbPath}},
+		})
+		if err != nil {
+			t.Fatalf("extractTurns(opencode) error: %v", err)
+		}
+		if len(turns) != 2 || len(turns[1].ToolNames) != 1 || turns[1].ToolNames[0] != "edit" {
+			t.Fatalf("opencode turns = %+v", turns)
+		}
 	})
-	if err != nil {
-		t.Fatalf("extractOpencode error: %v", err)
-	}
-	if len(turns) != 2 || turns[1].ToolNames[0] != "edit" {
-		t.Fatalf("opencode turns = %+v", turns)
-	}
-	dumped, err := os.ReadFile(envDump)
-	if err != nil {
-		t.Fatal(err)
-	}
-	envStr := string(dumped)
-	if !strings.Contains(envStr, "OPENCODE_DB="+filepath.Join(dir, "oc-cfg", "opencode.db")) {
-		t.Errorf("OPENCODE_DB missing from allowlist env: %s", envStr)
-	}
-	if strings.Contains(envStr, "ANTHROPIC_API_KEY") || strings.Contains(envStr, "SOPS_AGE_KEY") {
-		t.Errorf("secret leaked into opencode export env: %s", envStr)
-	}
-}
-
-func TestOpenSafeRegular_RejectsSymlinkEscapeAndFIFO(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix symlink/fifo test")
-	}
-	outside := t.TempDir()
-	secretFile := filepath.Join(outside, "ui-bridge.key")
-	_ = os.WriteFile(secretFile, []byte("top-secret-bridge-key"), 0o600)
-
-	rootDir := t.TempDir()
-	// 1. Symlink escape outside root must fail.
-	symPath := filepath.Join(rootDir, "evil.jsonl")
-	if err := os.Symlink(secretFile, symPath); err != nil {
-		t.Fatal(err)
-	}
-	if f, _, err := openSafeRegular(rootDir, "evil.jsonl"); err == nil {
-		_ = f.Close()
-		t.Fatal("openSafeRegular allowed symlink escape")
-	}
-
-	// 2. FIFO must fail immediately without blocking.
-	fifoPath := filepath.Join(rootDir, "hang.jsonl")
-	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		f, _, err := openSafeRegular(rootDir, "hang.jsonl")
-		if f != nil {
-			_ = f.Close()
-		}
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("openSafeRegular accepted FIFO")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("openSafeRegular blocked on FIFO")
-	}
-}
-
-type countingReader struct {
-	r     *strings.Reader
-	reads int
-}
-
-func (c *countingReader) Read(p []byte) (int, error) {
-	c.reads++
-	return c.r.Read(p)
-}
-
-func TestJSONLHeaderHasSessionID_StopsAfterFourRecordsAndHonorsCtx(t *testing.T) {
-	// 500 lines of 2 KiB each (~1 MiB); header check must stop after 4 records
-	// instead of reading the whole file.
-	var sb strings.Builder
-	for i := 0; i < 500; i++ {
-		sb.WriteString(`{"id":"other-session","pad":"` + strings.Repeat("x", 2000) + `"}` + "\n")
-	}
-	cr := &countingReader{r: strings.NewReader(sb.String())}
-	if jsonlHeaderHasSessionID(context.Background(), cr, "target-sid") {
-		t.Fatal("unexpected match")
-	}
-	if cr.reads > 2 {
-		t.Fatalf("jsonlHeaderHasSessionID read %d buffers (expected <= 2, stopping after 4 records)", cr.reads)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := findJSONLBySessionID(ctx, t.TempDir(), "target-sid"); err == nil {
-		t.Fatal("findJSONLBySessionID did not return context error")
-	}
 }
 
 func TestExtractTurns_OversizedJSONLUsesTailWindow(t *testing.T) {
@@ -325,8 +246,7 @@ func TestExtractTurns_OversizedJSONLUsesTailWindow(t *testing.T) {
 		_ = f.Close()
 		t.Fatal(err)
 	}
-	// Seek past MaxInputBytes (32 MiB) so the file is sparse and >32 MiB without allocating slowly.
-	const tailOffset = MaxInputBytes + 1024*1024
+	const tailOffset = 256*1024*1024 + 1024*1024
 	if _, err := f.Seek(tailOffset, 0); err != nil {
 		_ = f.Close()
 		t.Fatal(err)
@@ -342,18 +262,13 @@ func TestExtractTurns_OversizedJSONLUsesTailWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	info, err := os.Stat(p)
-	if err != nil || info.Size() <= MaxInputBytes {
-		t.Fatalf("expected file > %d bytes, got size=%v err=%v", MaxInputBytes, info.Size(), err)
-	}
-
 	turns, err := extractTurns(context.Background(), Request{
 		SourceHarness:   "claude",
 		SourceSessionID: sid,
-		SourceEnv:       map[string]string{"CLAUDE_CONFIG_DIR": cfgDir},
+		SourceStore:     conversation.Store{Roots: []string{cfgDir}},
 	})
 	if err != nil {
-		t.Fatalf("extractTurns on >32 MiB JSONL failed instead of tail-windowing: %v", err)
+		t.Fatalf("extractTurns on >256 MiB JSONL failed instead of tail-windowing: %v", err)
 	}
 	if len(turns) != 2 {
 		t.Fatalf("got %d turns (%+v), want 2 tail turns", len(turns), turns)

@@ -27,7 +27,7 @@ import (
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/status"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui"
 )
 
@@ -70,24 +70,22 @@ type CurrentSessionEntry struct {
 // SelectMsg is emitted when the user confirms an action (new, resume, handoff, or settings).
 type SelectMsg struct {
 	Action  LaunchAction
-	Entry   transcript.SessionEntry
+	Entry   conversation.Session
 	SameDir bool
 }
 
 // CloseMsg is emitted when the user dismisses convsearch at the top level.
 type CloseMsg struct{}
 
-// LoadLocalFunc loads Gear 0 local file-based sessions for the active profile.
-type LoadLocalFunc func(ctx context.Context) transcript.ListResult
-
-// LoadOpenCodeFunc asynchronously hydrates OpenCode sessions for the active profile.
-type LoadOpenCodeFunc func(ctx context.Context) ([]transcript.SessionEntry, error)
+// LoadSessionsFunc loads Gear 0 conversations across all eligible providers for
+// the active profile.
+type LoadSessionsFunc func(ctx context.Context) conversation.ListResult
 
 // DiscoverPeersFunc discovers live aide session hosts for collision warnings.
 type DiscoverPeersFunc func() ([]sessionctl.Meta, error)
 
 // AskFunc executes a lazy assistant-ranked search against the selected targetHarness.
-type AskFunc func(ctx context.Context, targetHarness, query string, entries []transcript.SessionEntry, airGapConsented bool) (agentquery.AskResult, error)
+type AskFunc func(ctx context.Context, targetHarness, query string, entries []conversation.Session, airGapConsented bool) (agentquery.AskResult, error)
 
 // Config configures a convsearch.Model instance.
 type Config struct {
@@ -107,8 +105,7 @@ type Config struct {
 	DefaultHarness     string
 	PinTargetHarness   bool
 	AllowEscLaunch     bool
-	LoadLocal          LoadLocalFunc
-	LoadOpenCode       LoadOpenCodeFunc
+	LoadSessions       LoadSessionsFunc
 	DiscoverPeers      DiscoverPeersFunc
 	Session            *agentquery.Session
 	AskFunc            AskFunc
@@ -149,7 +146,7 @@ type listRow struct {
 	kind             rowKind
 	id               string
 	zoneID           string
-	entry            transcript.SessionEntry
+	entry            conversation.Session
 	peer             *sessionctl.Meta
 	missing          bool
 	hName            string
@@ -184,7 +181,7 @@ type initLoadMsg struct{}
 // that must be routed back to convsearch even when its host tab is inactive.
 func IsAsyncMsg(msg tea.Msg) bool {
 	switch msg.(type) {
-	case initLoadMsg, localLoadedMsg, openCodeLoadedMsg, askDoneMsg, spinTickMsg, previewsWarmedMsg:
+	case initLoadMsg, localLoadedMsg, askDoneMsg, spinTickMsg, previewsWarmedMsg:
 		return true
 	default:
 		return false
@@ -197,15 +194,8 @@ type previewsWarmedMsg struct {
 
 type localLoadedMsg struct {
 	seq      uint64
-	res      transcript.ListResult
+	res      conversation.ListResult
 	peers    []sessionctl.Meta
-	wsExists map[string]bool
-}
-
-type openCodeLoadedMsg struct {
-	seq      uint64
-	entries  []transcript.SessionEntry
-	err      error
 	wsExists map[string]bool
 }
 
@@ -221,24 +211,21 @@ type spinTickMsg struct {
 
 var spinFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
-const maxWorkspaceProbes = 256
-
 // Model is the shared BubbleTea v2 Launchpad & Switch sub-model.
 type Model struct {
-	cfg             Config
-	theme           tui.Theme
-	mode            viewMode
-	width           int
-	height          int
-	loaded          bool
-	allSessions     []transcript.SessionEntry
-	scannedHarness  int
-	skippedHarness  map[string]string
-	truncated       bool
-	openCodePending bool
-	openCodeErr     string
-	peers           []sessionctl.Meta
-	wsExists        map[string]bool
+	cfg            Config
+	theme          tui.Theme
+	mode           viewMode
+	width          int
+	height         int
+	loaded         bool
+	allSessions    []conversation.Session
+	scannedHarness int
+	skippedHarness map[string]string
+	warnings       map[string]string
+	truncated      bool
+	peers          []sessionctl.Meta
+	wsExists       map[string]bool
 
 	availableHarnesses []string
 	defaultHarness     string
@@ -276,17 +263,15 @@ type Model struct {
 	askStarted        time.Time
 	askTargetHarness  string
 	localSeq          uint64
-	ocSeq             uint64
 	spinFrame         int
 	cancelAskFn       context.CancelFunc
 	cancelLocalFn     context.CancelFunc
-	cancelOCFn        context.CancelFunc
 	pendingPrompt     string
 	airGapTarget      string
 	airGapConsent     bool
 
 	confirmAction LaunchAction
-	confirmEntry  transcript.SessionEntry
+	confirmEntry  conversation.Session
 	confirmSame   bool
 	confirmPeer   *sessionctl.Meta
 
@@ -391,7 +376,7 @@ func New(cfg Config) Model {
 	m.ensurePreviewCached(m.targetHarness())
 	m.SetSize(w, h)
 	m.rebuildList()
-	if m.cfg.LoadLocal == nil {
+	if m.cfg.LoadSessions == nil {
 		m.applyInitialCursor()
 	}
 	m.ensurePreviewCached(m.targetHarness())
@@ -417,8 +402,8 @@ func (m Model) Init() tea.Cmd {
 	return func() tea.Msg { return initLoadMsg{} }
 }
 
-// EnsureLoaded schedules one-time async Gear 0 local discovery and async
-// OpenCode hydration off the UI thread. Safe to call repeatedly.
+// EnsureLoaded schedules one-time async Gear 0 conversation discovery off the
+// UI thread. Safe to call repeatedly.
 func (m *Model) EnsureLoaded() tea.Cmd {
 	if m.loaded {
 		return nil
@@ -426,15 +411,14 @@ func (m *Model) EnsureLoaded() tea.Cmd {
 	m.loaded = true
 
 	var cmds []tea.Cmd
-	if m.cfg.LoadLocal != nil || m.cfg.DiscoverPeers != nil || m.cfg.StateDir != "" {
+	if m.cfg.LoadSessions != nil || m.cfg.DiscoverPeers != nil || m.cfg.StateDir != "" {
 		m.localSeq++
 		seq := m.localSeq
 		m.localPending = true
 		ctx, cancel := context.WithCancel(context.Background())
 		m.cancelLocalFn = cancel
-		loadLocal := m.cfg.LoadLocal
+		loadSessions := m.cfg.LoadSessions
 		discoverPeers := m.cfg.DiscoverPeers
-		validateWS := m.cfg.ValidateWorkspace
 		stateDir := m.cfg.StateDir
 		var extraWS string
 		if m.cfg.CurrentSession != nil {
@@ -442,14 +426,13 @@ func (m *Model) EnsureLoaded() tea.Cmd {
 		}
 		cmds = append(cmds, func() tea.Msg {
 			defer cancel()
-			var res transcript.ListResult
-			if loadLocal != nil {
-				res = loadLocal(ctx)
+			var res conversation.ListResult
+			if loadSessions != nil {
+				res = loadSessions(ctx)
 			}
 			if ctx.Err() != nil {
 				return localLoadedMsg{seq: seq}
 			}
-			res.Sessions = filterAllowedWorkspaces(ctx, res.Sessions, validateWS)
 			var peers []sessionctl.Meta
 			if discoverPeers != nil {
 				if p, err := discoverPeers(); err == nil {
@@ -460,32 +443,12 @@ func (m *Model) EnsureLoaded() tea.Cmd {
 					peers = p
 				}
 			}
-			wsExists := probeWorkspaces(ctx, res.Sessions, extraWS)
+			wsExists := probeCurrentWorkspace(extraWS)
 			return localLoadedMsg{seq: seq, res: res, peers: peers, wsExists: wsExists}
 		})
 	} else {
 		m.rebuildList()
 		m.applyInitialCursor()
-	}
-
-	if m.cfg.LoadOpenCode != nil {
-		m.ocSeq++
-		seq := m.ocSeq
-		m.openCodePending = true
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		m.cancelOCFn = cancel
-		loadOC := m.cfg.LoadOpenCode
-		validateWS := m.cfg.ValidateWorkspace
-		cmds = append(cmds, func() tea.Msg {
-			defer cancel()
-			entries, err := loadOC(ctx)
-			var wsExists map[string]bool
-			if err == nil {
-				entries = filterAllowedWorkspaces(ctx, entries, validateWS)
-				wsExists = probeWorkspaces(ctx, entries, "")
-			}
-			return openCodeLoadedMsg{seq: seq, entries: entries, err: err, wsExists: wsExists}
-		})
 	}
 
 	if m.cfg.LaunchPreview != nil && len(m.availableHarnesses) > 1 {
@@ -519,63 +482,13 @@ func (m *Model) EnsureLoaded() tea.Cmd {
 	}
 }
 
-func filterAllowedWorkspaces(ctx context.Context, entries []transcript.SessionEntry, validate func(string) (string, error)) []transcript.SessionEntry {
-	if validate == nil || len(entries) == 0 {
-		return entries
+func probeCurrentWorkspace(ws string) map[string]bool {
+	ws = strings.TrimSpace(ws)
+	if ws == "" {
+		return nil
 	}
-	cache := make(map[string]bool)
-	kept := make([]transcript.SessionEntry, 0, len(entries))
-	for _, e := range entries {
-		if ctx != nil && ctx.Err() != nil {
-			break
-		}
-		ws := strings.TrimSpace(e.Workspace)
-		if ws == "" {
-			kept = append(kept, e)
-			continue
-		}
-		allowed, seen := cache[ws]
-		if !seen {
-			_, err := validate(ws)
-			allowed = err == nil
-			cache[ws] = allowed
-		}
-		if allowed {
-			kept = append(kept, e)
-		}
-	}
-	return kept
-}
-
-func probeWorkspaces(ctx context.Context, entries []transcript.SessionEntry, extra string) map[string]bool {
-	out := make(map[string]bool)
-	check := func(ws string) {
-		if len(out) >= maxWorkspaceProbes {
-			return
-		}
-		ws = strings.TrimSpace(ws)
-		if ws == "" {
-			return
-		}
-		if _, seen := out[ws]; seen {
-			return
-		}
-		info, err := os.Stat(ws)
-		out[ws] = err == nil && info.IsDir()
-	}
-	if extra != "" && (ctx == nil || ctx.Err() == nil) {
-		check(extra)
-	}
-	for _, e := range entries {
-		if ctx != nil && ctx.Err() != nil {
-			break
-		}
-		check(e.Workspace)
-		if len(out) >= maxWorkspaceProbes {
-			break
-		}
-	}
-	return out
+	info, err := os.Stat(ws)
+	return map[string]bool{ws: err == nil && info.IsDir()}
 }
 
 // SetSize updates viewport dimensions and keeps the active row visible.
@@ -778,15 +691,6 @@ func (m *Model) Cancel() {
 		m.loaded = false
 	}
 	m.localPending = false
-
-	if m.cancelOCFn != nil {
-		m.cancelOCFn()
-		m.cancelOCFn = nil
-	}
-	if m.openCodePending {
-		m.ocSeq++
-	}
-	m.openCodePending = false
 }
 
 func (m *Model) cancelAsk(restorePrompt bool) {
@@ -899,12 +803,22 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			m.cancelLocalFn = nil
 		}
 		m.localPending = false
-		m.scannedHarness += msg.res.ScannedHarnesses
-		if m.skippedHarness == nil {
-			m.skippedHarness = make(map[string]string, len(msg.res.SkippedHarnesses))
+		m.scannedHarness += msg.res.ScannedProviders
+		if m.skippedHarness == nil && len(msg.res.SkippedProviders) > 0 {
+			m.skippedHarness = make(map[string]string, len(msg.res.SkippedProviders))
 		}
-		for k, v := range msg.res.SkippedHarnesses {
+		for k, v := range msg.res.SkippedProviders {
 			m.skippedHarness[k] = v
+		}
+		if len(msg.res.Warnings) > 0 {
+			if m.warnings == nil {
+				m.warnings = make(map[string]string, len(msg.res.Warnings))
+			}
+			for k, v := range msg.res.Warnings {
+				if clean := conversation.SanitizeControlChars(v); clean != "" {
+					m.warnings[k] = clean
+				}
+			}
 		}
 		if msg.res.Truncated {
 			m.truncated = true
@@ -922,31 +836,6 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		if m.askQueuedForLocal && m.inFlight && m.pendingPrompt != "" {
 			m.askQueuedForLocal = false
 			return m.startAsk(m.pendingPrompt)
-		}
-		return m, nil
-
-	case openCodeLoadedMsg:
-		if msg.seq != m.ocSeq {
-			return m, nil
-		}
-		if m.cancelOCFn != nil {
-			m.cancelOCFn()
-			m.cancelOCFn = nil
-		}
-		m.openCodePending = false
-		if msg.err != nil {
-			m.openCodeErr = msg.err.Error()
-			return m, nil
-		}
-		m.mergeWSExists(msg.wsExists)
-		if len(msg.entries) > 0 {
-			m.mergeSessions(msg.entries)
-			if m.cfg.Session != nil {
-				m.cfg.Session.SetSessions(slices.Clone(m.allSessions))
-			}
-			m.scannedHarness++
-			m.maybeAutoWidenFolder()
-			m.rebuildList()
 		}
 		return m, nil
 
@@ -1600,7 +1489,7 @@ func (m *Model) maybeAutoWidenForRankedMatches() {
 	if len(m.rankedMatches) == 0 || m.folderScope != folderThis || m.canonCurrentCWD == "" {
 		return
 	}
-	byKey := make(map[string]transcript.SessionEntry, len(m.allSessions))
+	byKey := make(map[string]conversation.Session, len(m.allSessions))
 	for _, e := range m.allSessions {
 		byKey[sessionKey(e.Harness, e.SessionID)] = e
 	}
@@ -1953,8 +1842,8 @@ func (m *Model) mergeWSExists(extra map[string]bool) {
 	}
 }
 
-func (m *Model) mergeSessions(extra []transcript.SessionEntry) {
-	byKey := make(map[string]transcript.SessionEntry, len(m.allSessions)+len(extra))
+func (m *Model) mergeSessions(extra []conversation.Session) {
+	byKey := make(map[string]conversation.Session, len(m.allSessions)+len(extra))
 	for _, e := range m.allSessions {
 		byKey[sessionKey(e.Harness, e.SessionID)] = e
 	}
@@ -1965,11 +1854,11 @@ func (m *Model) mergeSessions(extra []transcript.SessionEntry) {
 		}
 		byKey[k] = e
 	}
-	merged := make([]transcript.SessionEntry, 0, len(byKey))
+	merged := make([]conversation.Session, 0, len(byKey))
 	for _, e := range byKey {
 		merged = append(merged, e)
 	}
-	slices.SortFunc(merged, func(a, b transcript.SessionEntry) int {
+	slices.SortFunc(merged, func(a, b conversation.Session) int {
 		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
 			return c
 		}
@@ -2001,9 +1890,9 @@ func (m *Model) rebuildList() {
 		m.lastFilterHarness = choices[0]
 	}
 
-	filtered := transcript.FilterSessions(m.allSessions, m.filterInput.Value())
+	filtered := conversation.Filter(m.allSessions, m.filterInput.Value())
 	if m.filterHarness != "" {
-		scoped := make([]transcript.SessionEntry, 0, len(filtered))
+		scoped := make([]conversation.Session, 0, len(filtered))
 		for _, e := range filtered {
 			if strings.EqualFold(e.Harness, m.filterHarness) {
 				scoped = append(scoped, e)
@@ -2012,7 +1901,7 @@ func (m *Model) rebuildList() {
 		filtered = scoped
 	}
 	if m.folderScope == folderThis && m.canonCurrentCWD != "" {
-		scoped := make([]transcript.SessionEntry, 0, len(filtered))
+		scoped := make([]conversation.Session, 0, len(filtered))
 		for _, e := range filtered {
 			if m.matchesFolder(e.Workspace) {
 				scoped = append(scoped, e)
@@ -2028,11 +1917,11 @@ func (m *Model) rebuildList() {
 	// If ranked matches exist, narrow to the matched entries in ranked order
 	// (Esc clears search ranking and restores the full list).
 	if len(m.rankedMatches) > 0 {
-		byKey := make(map[string]transcript.SessionEntry, len(filtered))
+		byKey := make(map[string]conversation.Session, len(filtered))
 		for _, e := range filtered {
 			byKey[sessionKey(e.Harness, e.SessionID)] = e
 		}
-		ordered := make([]transcript.SessionEntry, 0, len(m.rankedMatches))
+		ordered := make([]conversation.Session, 0, len(m.rankedMatches))
 		seen := make(map[string]bool, len(m.rankedMatches))
 		for _, rm := range m.rankedMatches {
 			k := sessionKey(rm.Harness, rm.SessionID)
@@ -2061,7 +1950,7 @@ func (m *Model) rebuildList() {
 	if cs := m.cfg.CurrentSession; cs != nil {
 		curHarness = strings.TrimSpace(cs.Harness)
 		curSessionID = strings.TrimSpace(cs.SessionID)
-		curEntry := transcript.SessionEntry{
+		curEntry := conversation.Session{
 			Harness:          cs.Harness,
 			SessionID:        cs.SessionID,
 			Workspace:        cs.Workspace,
@@ -2139,7 +2028,7 @@ func (m *Model) rebuildList() {
 	m.ensureCursorVisible()
 }
 
-func (m *Model) buildConfiguredRow(rowIdx int, kind rowKind, id string, entry transcript.SessionEntry, peer *sessionctl.Meta) listRow {
+func (m *Model) buildConfiguredRow(rowIdx int, kind rowKind, id string, entry conversation.Session, peer *sessionctl.Meta) listRow {
 	hName := tui.SanitizeText(cmp.Or(strings.TrimSpace(entry.Harness), "assistant"))
 	rawWS := strings.TrimSpace(entry.Workspace)
 	sameAsCWD := rawWS != "" && m.canonCurrentCWD != "" && m.sameDirCWD(rawWS)
@@ -2207,7 +2096,7 @@ func (m *Model) buildConfiguredRow(rowIdx int, kind rowKind, id string, entry tr
 	}
 }
 
-func (m *Model) cleanedSnippets(id string, entry transcript.SessionEntry) (userText, replyText string, hasDistinctReply bool) {
+func (m *Model) cleanedSnippets(id string, entry conversation.Session) (userText, replyText string, hasDistinctReply bool) {
 	if m.cleanSnippets != nil {
 		if c, ok := m.cleanSnippets[id]; ok &&
 			c.rawTitle == entry.Title &&
@@ -2279,7 +2168,7 @@ func (m *Model) computeFolderTag(entryWS string, sameAsCWD bool) string {
 	return ""
 }
 
-func (m *Model) findLivePeerCollision(entry transcript.SessionEntry) *sessionctl.Meta {
+func (m *Model) findLivePeerCollision(entry conversation.Session) *sessionctl.Meta {
 	for i := range m.peers {
 		p := m.peers[i]
 		if m.cfg.SelfPID > 0 && p.PID == m.cfg.SelfPID {

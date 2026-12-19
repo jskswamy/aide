@@ -759,10 +759,39 @@ func normalizeContainmentPattern(p string) string {
 	return trimmed
 }
 
-func pathContainmentVariantsWithVars(raw string, vars PathVars) []string {
+// MatchesPathContainedWithVars reports whether target matches or is contained
+// within any entry of denied (forward containment only), expanding template
+// variables in vars, ~, and single-segment globs via seatbelt.ExpandGlobs.
+// A denied subpath inside target does not match.
+func MatchesPathContainedWithVars(target string, denied []string, vars PathVars) bool {
+	if strings.TrimSpace(target) == "" || len(denied) == 0 {
+		return false
+	}
+	if vars.Home == "" {
+		vars.Home, _ = os.UserHomeDir()
+	}
+	targetVariants := targetPathVariantsWithVars(target, vars)
+	var expandedDenied []string
+	for _, raw := range denied {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		expanded := expandPathTemplateAndHome(raw, vars)
+		if expanded == "" {
+			continue
+		}
+		expandedDenied = append(expandedDenied, seatbelt.ExpandGlobs([]string{expanded})...)
+	}
+	if len(expandedDenied) == 0 {
+		return false
+	}
+	return matchesAnyProtectedPath(targetVariants, expandedDenied, vars)
+}
+
+func expandPathTemplateAndHome(raw string, vars PathVars) string {
 	trimmed := normalizeContainmentPattern(raw)
 	if trimmed == "" {
-		return nil
+		return ""
 	}
 	var pairs []string
 	if vars.Home != "" {
@@ -786,7 +815,15 @@ func pathContainmentVariantsWithVars(raw string, vars PathVars) []string {
 		expanded = strings.NewReplacer(pairs...).Replace(expanded)
 	}
 	expanded = normalizeContainmentPattern(expanded)
-	cleaned := filepath.Clean(fsutil.ExpandHome(expanded, vars.Home))
+	return fsutil.ExpandHome(expanded, vars.Home)
+}
+
+func pathContainmentVariantsWithVars(raw string, vars PathVars) []string {
+	expanded := expandPathTemplateAndHome(raw, vars)
+	if expanded == "" {
+		return nil
+	}
+	cleaned := filepath.Clean(expanded)
 	variants := []string{cleaned}
 	if nearest := fsutil.ResolveNearest(cleaned); nearest != "" && !slices.Contains(variants, nearest) {
 		variants = append(variants, nearest)

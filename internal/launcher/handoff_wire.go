@@ -14,6 +14,7 @@ import (
 	"github.com/jskswamy/aide/internal/handoff"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionhost"
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 type prepareGenerationOpts struct {
@@ -173,16 +174,25 @@ func (l *Launcher) makePrepareSwitchWithCache(
 		var srcEnv map[string]string
 		var srcArgs []string
 		var prevSecrets []string
+		var profileName string
 		if req.PrevSpec != nil {
 			prevHarness = req.PrevSpec.State.Harness
 			srcHarness = prevHarness
 			srcEnv = envSliceToMap(req.PrevSpec.Env)
 			srcArgs = req.PrevSpec.Args
 			prevSecrets = req.PrevSpec.SecretValues
+			profileName = req.PrevSpec.State.Profile
+		}
+		if candProf := cmp.Or(req.Candidate.Profile, origProfile); candProf != "" {
+			profileName = candProf
 		}
 		srcSessionID := req.SourceSessionID
 		vtFallback := req.VTFallback
 		prior, _ := mem.get()
+		var envLookup func(string) string
+		if len(srcEnv) > 0 {
+			envLookup = func(k string) string { return srcEnv[k] }
+		}
 
 		if isHandoffRT {
 			rt := req.ChangeSet.ResumeTarget
@@ -196,13 +206,10 @@ func (l *Launcher) makePrepareSwitchWithCache(
 				srcArgs = nil
 			}
 			if !samePrevHarness {
-				profileName := cmp.Or(req.Candidate.Profile, origProfile)
-				if profileName == "" && req.PrevSpec != nil {
-					profileName = req.PrevSpec.State.Profile
-				}
-				srcEnv = l.sourceTranscriptEnvForHandoff(cwd, homeDir, profileName, srcHarness)
+				envLookup = nil
 			}
 		}
+		srcStore := l.sourceStoreForHandoff(cwd, homeDir, projectRoot, profileName, srcHarness, srcArgs, envLookup)
 		var dstHarness string
 		var nextSecrets []string
 		var nextRuntimeDenied bool
@@ -218,8 +225,7 @@ func (l *Launcher) makePrepareSwitchWithCache(
 			SourceSessionID: srcSessionID,
 			RuntimeDir:      rtDirPath,
 			ProjectRoot:     projectRoot,
-			SourceEnv:       srcEnv,
-			SourceArgs:      srcArgs,
+			SourceStore:     srcStore,
 			PrevStarted:     req.PrevStarted,
 			VTFallback:      vtFallback,
 			PriorBlock:      prior,
@@ -273,18 +279,20 @@ func (l *Launcher) makePrepareSwitchWithCache(
 	}
 }
 
-func (l *Launcher) sourceTranscriptEnvForHandoff(cwd, homeDir, profileName, sourceHarness string) map[string]string {
+func (l *Launcher) sourceStoreForHandoff(cwd, homeDir, projectRoot, profileName, sourceHarness string, sourceArgs []string, envLookup func(string) string) conversation.Store {
+	var cfg *config.Config
 	var profileCtx config.Context
-	if cfg, err := config.Load(l.configDir(), cwd); err == nil {
+	if loaded, err := config.Load(l.configDir(), cwd); err == nil {
 		l2 := *l
 		l2.Interactive = false
 		l2.promptProjectTrust = false
 		l2.Prompter = nil
 		if l2.IgnoreProjectConfig {
-			cfg.DropProjectConfig()
-		} else if _, gerr := l2.applyTrustGate(cfg); gerr != nil {
-			cfg.DropProjectConfig()
+			loaded.DropProjectConfig()
+		} else if _, gerr := l2.applyTrustGate(loaded); gerr != nil {
+			loaded.DropProjectConfig()
 		}
+		cfg = loaded
 		if ctxCfg, ok := cfg.Contexts[profileName]; ok {
 			profileCtx = ctxCfg
 		} else if cfg.DefaultContext != "" {
@@ -293,7 +301,7 @@ func (l *Launcher) sourceTranscriptEnvForHandoff(cwd, homeDir, profileName, sour
 			}
 		}
 	}
-	return ProfileTranscriptEnvForHarness(profileCtx, sourceHarness, homeDir)
+	return ProfileStoreForHarness(cfg, l.configDir(), profileName, profileCtx, sourceHarness, projectRoot, homeDir, sourceArgs, envLookup)
 }
 
 func (l *Launcher) resolveDefaultHarnessSwitch(cwd string) string {

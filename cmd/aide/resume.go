@@ -19,7 +19,7 @@ import (
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/status"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/convsearch"
 	"github.com/jskswamy/aide/internal/tui/launchhud"
@@ -228,7 +228,7 @@ func resolveDirectResumeAction(
 	if token == "" {
 		return convsearch.LaunchAction{}, false, nil
 	}
-	listRes := transcript.ListProfileSessions(ctx, transcript.ListOptions{
+	listRes := launcher.ListProfileConversations(ctx, launcher.ProfileConversationsOptions{
 		Config:      cfg,
 		ProfileName: profileName,
 		Context:     profileCtx,
@@ -265,7 +265,7 @@ func resolveDirectResumeAction(
 		store := session.NewStore(filepath.Join(stateDir, "sessions"))
 		if st, err := store.Load(token); err == nil {
 			if st.Profile == "" || st.Profile == profileName {
-				entry := transcript.SessionEntry{
+				entry := conversation.Session{
 					Harness:   st.Harness,
 					SessionID: st.HarnessSessionID,
 					Workspace: st.CWD,
@@ -283,9 +283,9 @@ func resolveDirectResumeAction(
 	return convsearch.LaunchAction{}, false, nil
 }
 
-func filterEntriesInDir(entries []transcript.SessionEntry, cwd string) []transcript.SessionEntry {
+func filterEntriesInDir(entries []conversation.Session, cwd string) []conversation.Session {
 	cur := canonicalCleanDir(cwd)
-	var out []transcript.SessionEntry
+	var out []conversation.Session
 	for _, e := range entries {
 		if strings.TrimSpace(e.Workspace) != "" && canonicalCleanDir(e.Workspace) == cur {
 			out = append(out, e)
@@ -302,7 +302,7 @@ func canonicalCleanDir(p string) string {
 	return clean
 }
 
-func buildLaunchActionForEntry(e transcript.SessionEntry, targetHarness, cwd string) convsearch.LaunchAction {
+func buildLaunchActionForEntry(e conversation.Session, targetHarness, cwd string) convsearch.LaunchAction {
 	target := strings.TrimSpace(targetHarness)
 	if target == "" {
 		target = e.Harness
@@ -542,7 +542,7 @@ type standaloneConvSearchModel struct {
 	termW    int
 	termH    int
 	selected *convsearch.LaunchAction
-	entry    *transcript.SessionEntry
+	entry    *conversation.Session
 }
 
 func (m standaloneConvSearchModel) effectiveLayout() string {
@@ -707,22 +707,15 @@ func defaultLaunchpadPicker(cmd *cobra.Command, opts launchpadOptions) (convsear
 		ValidateWorkspace: func(targetCWD string) (string, error) {
 			return launcher.ValidateContinuationWorkspace(opts.Config, opts.ConfigDir, opts.ProfileName, targetCWD, opts.HomeDir)
 		},
-		LoadLocal: func(ctx context.Context) transcript.ListResult {
-			return transcript.ListProfileSessions(ctx, transcript.ListOptions{
+		LoadSessions: func(ctx context.Context) conversation.ListResult {
+			return launcher.ListProfileConversations(ctx, launcher.ProfileConversationsOptions{
 				Config:       opts.Config,
+				ConfigDir:    opts.ConfigDir,
 				ProfileName:  opts.ProfileName,
 				Context:      opts.ProfileCtx,
 				HomeDir:      opts.HomeDir,
 				ExactSecrets: rankerPool.ExactSecrets(),
 			})
-		},
-		LoadOpenCode: func(ctx context.Context) ([]transcript.SessionEntry, error) {
-			ocOpts := launcher.ProfileOpenCodeListOptions(opts.ProfileCtx, opts.HomeDir, rankerPool.ExactSecrets())
-			entries, lerr := transcript.ListOpenCodeSessions(ctx, ocOpts)
-			if lerr != nil {
-				return nil, lerr
-			}
-			return transcript.FilterProfileSessions(opts.Config, opts.ProfileName, opts.HomeDir, entries), nil
 		},
 		AskFunc:  rankerPool.Ask,
 		WarmFunc: rankerPool.Warm,

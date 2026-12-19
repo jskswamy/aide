@@ -19,7 +19,7 @@ import (
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/prefs"
 	"github.com/jskswamy/aide/internal/secrets"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 // RankerPoolOptions configures a thread-safe RankerPool managing at most one
@@ -140,7 +140,7 @@ func (p *RankerPool) acquire(targetHarness string) (*agentquery.Session, context
 func (p *RankerPool) Ask(
 	ctx context.Context,
 	targetHarness, query string,
-	entries []transcript.SessionEntry,
+	entries []conversation.Session,
 	airGapConsented bool,
 ) (agentquery.AskResult, error) {
 	sess, _, err := p.acquire(targetHarness)

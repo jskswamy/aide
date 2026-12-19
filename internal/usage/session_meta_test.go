@@ -30,8 +30,7 @@ func TestEnrichSessions_ClaudePiCodexAndSecurityGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	claudeJSONL := strings.Join([]string{
-		`{"type":"mode","cwd":"/Users/dev/nixos-config"}`,
-		`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Update flake inputs for macOS"}]}}`,
+		`{"type":"user","cwd":"/Users/dev/nixos-config","message":{"role":"user","content":[{"type":"text","text":"Update flake inputs for macOS"}]}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(claudeProj, "claude-jsonl-2.jsonl"), []byte(claudeJSONL), 0o600); err != nil {
 		t.Fatal(err)
@@ -241,7 +240,7 @@ func TestEnrichSessions_RejectsSymlinkSubrootAndSanitizesProject(t *testing.T) {
 	if err := os.MkdirAll(cleanProj, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cleanProj, "ansi-1.jsonl"), []byte(`{"type":"mode","cwd":"/Users/dev/\u001b]52;c;cHduZWQ=\u0007my repo\nspoof","customTitle":"Clean title"}`+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(cleanProj, "ansi-1.jsonl"), []byte(`{"type":"custom-title","cwd":"/Users/dev/\u001b]52;c;cHduZWQ=\u0007my repo\nspoof","customTitle":"Clean title"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

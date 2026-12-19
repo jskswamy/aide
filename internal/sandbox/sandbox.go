@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -912,13 +913,138 @@ func sortedKeys(m map[string]bool) []string {
 	return result
 }
 
+type guardCatalog struct {
+	all    []seatbelt.Guard
+	byName map[string]seatbelt.Guard
+}
+
+func newGuardCatalog(useGlobal bool, customDefs map[string]guards.CustomGuardConfig) guardCatalog {
+	var all []seatbelt.Guard
+	if useGlobal {
+		all = guards.AllGuards()
+	} else {
+		all = builtinGuardsSnapshot()
+		for _, name := range slices.Sorted(maps.Keys(customDefs)) {
+			all = append(all, guards.NewCustomGuard(name, customDefs[name]))
+		}
+	}
+	byName := make(map[string]seatbelt.Guard, len(all))
+	for _, g := range all {
+		byName[g.Name()] = g
+	}
+	return guardCatalog{all: all, byName: byName}
+}
+
+// builtinGuardsSnapshot returns only the built-in seatbelt guards, excluding
+// any custom guards currently registered in the process-global registry.
+func builtinGuardsSnapshot() []seatbelt.Guard {
+	before := guards.CustomGuardConfigs()
+	all := guards.AllGuards()
+	after := guards.CustomGuardConfigs()
+	out := make([]seatbelt.Guard, 0, len(all))
+	for _, g := range all {
+		name := g.Name()
+		if _, ok := before[name]; ok {
+			continue
+		}
+		if _, ok := after[name]; ok {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
+func (c guardCatalog) lookup(name string) (seatbelt.Guard, bool) {
+	g, ok := c.byName[name]
+	return g, ok
+}
+
+func (c guardCatalog) alwaysNames() []string {
+	var names []string
+	for _, g := range c.all {
+		if g.Type() == "always" {
+			names = append(names, g.Name())
+		}
+	}
+	return names
+}
+
+func (c guardCatalog) defaultNames() []string {
+	var names []string
+	for _, g := range c.all {
+		if g.Type() == "always" || g.Type() == "default" {
+			names = append(names, g.Name())
+		}
+	}
+	return names
+}
+
+func (c guardCatalog) expandName(name string) []string {
+	switch name {
+	case guards.RetiredGuardGitRemote:
+		return nil
+	case "all-default":
+		var names []string
+		for _, g := range c.all {
+			if g.Type() == "default" {
+				names = append(names, g.Name())
+			}
+		}
+		return names
+	default:
+		return []string{name}
+	}
+}
+
+func (c guardCatalog) resolveActive(names []string) []seatbelt.Guard {
+	buckets := make([][]seatbelt.Guard, 4)
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if seen[name] {
+			continue
+		}
+		g, ok := c.byName[name]
+		if !ok {
+			continue
+		}
+		seen[name] = true
+		idx := 3
+		switch g.Type() {
+		case "always":
+			idx = 0
+		case "default":
+			idx = 1
+		case "opt-in":
+			idx = 2
+		}
+		buckets[idx] = append(buckets[idx], g)
+	}
+	var out []seatbelt.Guard
+	for _, bucket := range buckets {
+		out = append(out, bucket...)
+	}
+	return out
+}
+
 // EvaluateGuards runs all guards from the policy and returns their diagnostics
 // without rendering a full profile. Used by the banner layer to show guard status.
 func EvaluateGuards(policy *Policy) []seatbelt.GuardResult {
+	return evaluateGuards(policy, newGuardCatalog(true, nil))
+}
+
+// EvaluateGuardsWithCustomGuards runs all guards from policy against built-in
+// guards plus customDefs without reading from or mutating the process-global
+// custom guard registry.
+func EvaluateGuardsWithCustomGuards(policy *Policy, customDefs map[string]guards.CustomGuardConfig) []seatbelt.GuardResult {
+	return evaluateGuards(policy, newGuardCatalog(false, customDefs))
+}
+
+func evaluateGuards(policy *Policy, catalog guardCatalog) []seatbelt.GuardResult {
 	if policy == nil {
 		return nil
 	}
-	activeGuards := guards.ResolveActiveGuards(policy.Guards)
+	activeGuards := catalog.resolveActive(policy.Guards)
 
 	ctx := policy.ToSeatbeltContext()
 

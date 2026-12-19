@@ -29,7 +29,7 @@ import (
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/sessionhost"
 	"github.com/jskswamy/aide/internal/status"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/convsearch"
@@ -430,32 +430,20 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 			InspectPeer: func(pctx context.Context, sockPath string) (sessionctl.InspectResponse, error) {
 				return sessionctl.NewClient(sockPath).Inspect(pctx)
 			},
-			LoadLocalHistory: func(hctx context.Context) transcript.ListResult {
+			LoadSessions: func(hctx context.Context) conversation.ListResult {
 				cfg, cerr := config.LoadQuiet(r.launcher.configDir(), "")
 				if cerr != nil || cfg == nil {
-					return transcript.ListResult{}
+					return conversation.ListResult{Sessions: []conversation.Session{}}
 				}
 				prof := req.SessionState.Profile
-				return transcript.ListProfileSessions(hctx, transcript.ListOptions{
+				return ListProfileConversations(hctx, ProfileConversationsOptions{
 					Config:       cfg,
+					ConfigDir:    r.launcher.configDir(),
 					ProfileName:  prof,
 					Context:      cfg.Contexts[prof],
 					HomeDir:      home,
 					ExactSecrets: r.snapshotSecretValues(),
 				})
-			},
-			LoadOpenCode: func(hctx context.Context) ([]transcript.SessionEntry, error) {
-				cfg, cerr := config.LoadQuiet(r.launcher.configDir(), "")
-				if cerr != nil || cfg == nil {
-					return nil, nil
-				}
-				prof := req.SessionState.Profile
-				opts := ProfileOpenCodeListOptions(cfg.Contexts[prof], home, r.snapshotSecretValues())
-				entries, lerr := transcript.ListOpenCodeSessions(hctx, opts)
-				if lerr != nil {
-					return nil, lerr
-				}
-				return transcript.FilterProfileSessions(cfg, prof, home, entries), nil
 			},
 			ValidateWorkspace: func(targetCWD string) (string, error) {
 				cfg, cerr := config.LoadQuiet(r.launcher.configDir(), "")

@@ -18,7 +18,7 @@ import (
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/status"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/ui"
 )
@@ -43,9 +43,9 @@ func pumpCmd(m Model, cmd tea.Cmd) Model {
 	return m
 }
 
-func sampleSessions() []transcript.SessionEntry {
+func sampleSessions() []conversation.Session {
 	now := time.Now()
-	return []transcript.SessionEntry{
+	return []conversation.Session{
 		{
 			Harness:          "claude",
 			SessionID:        "sess-claude-1",
@@ -116,50 +116,43 @@ func scanAndWaitZone(t *testing.T, rawView, id string) (string, *zone.ZoneInfo) 
 	return scanned, waitZone(t, id)
 }
 
-func TestConvSearch_Gear0FilterAndAsyncOpenCodeMerge(t *testing.T) {
+func TestConvSearch_Gear0FilterAndProvenanceWarnings(t *testing.T) {
 	now := time.Now()
+	sessions := append(sampleSessions(), conversation.Session{
+		Harness:   "opencode",
+		SessionID: "ses_abc123",
+		Workspace: "/work/gateway",
+		Title:     "OpenCode rate limiter refactor",
+		UpdatedAt: now.Add(-5 * time.Minute),
+	})
 	m := New(Config{
 		Theme:       tui.NewTheme(tui.ThemeOptions{}),
 		ProfileName: "work",
 		CurrentCWD:  "/work/billing",
 		HomeDir:     "/home/alice",
 		Standalone:  true,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{
-				Sessions:         sampleSessions(),
-				ScannedHarnesses: 2,
-				SkippedHarnesses: map[string]string{"agy": "default profile only"},
+		Width:       120,
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{
+				Sessions:         sessions,
+				ScannedProviders: 3,
+				SkippedProviders: map[string]string{"agy": "default profile only"},
+				Warnings:         map[string]string{"opencode": "schema mismatch"},
 				Truncated:        true,
 			}
-		},
-		LoadOpenCode: func(_ context.Context) ([]transcript.SessionEntry, error) {
-			return []transcript.SessionEntry{
-				{
-					Harness:   "opencode",
-					SessionID: "ses_abc123",
-					Workspace: "/work/gateway",
-					Title:     "OpenCode rate limiter refactor",
-					UpdatedAt: now.Add(-5 * time.Minute),
-				},
-			}, nil
 		},
 	})
 
 	loadCmd := m.EnsureLoaded()
-	if !m.Loaded() || !m.localPending || !m.openCodePending {
-		t.Fatal("expected loaded with pending local + OpenCode hydration")
+	if !m.Loaded() || !m.localPending {
+		t.Fatal("expected loaded with pending session discovery")
 	}
 	if loadCmd == nil {
 		t.Fatal("expected non-nil load cmd")
 	}
-	batch, ok := loadCmd().(tea.BatchMsg)
-	if !ok || len(batch) != 2 {
-		t.Fatalf("expected 2-cmd tea.BatchMsg (local + opencode), got %T", loadCmd())
-	}
-	// Deliver local scan result first.
-	m, _ = m.Update(batch[0]())
+	m, _ = m.Update(loadCmd())
 	if m.localPending {
-		t.Fatal("expected localPending=false after local scan completes")
+		t.Fatal("expected localPending=false after load completes")
 	}
 	// Default Folder filter is [This folder] (/work/billing).
 	if len(m.rows) != 1 || m.rows[0].id != "claude\x00sess-claude-1" {
@@ -168,17 +161,14 @@ func TestConvSearch_Gear0FilterAndAsyncOpenCodeMerge(t *testing.T) {
 	if !strings.Contains(m.View(), "skipped agy: default profile only") {
 		t.Fatalf("expected skipped agy provenance badge:\n%s", m.View())
 	}
-	if !strings.Contains(m.View(), "capped at 2000") {
+	if !strings.Contains(m.View(), "opencode: schema mismatch") {
+		t.Fatalf("expected provider warning provenance badge:\n%s", m.View())
+	}
+	if !strings.Contains(m.View(), "capped at 400") {
 		t.Fatalf("expected truncation badge:\n%s", m.View())
 	}
-
-	// Execute async OpenCode merge.
-	m, _ = m.Update(batch[1]())
-	if m.openCodePending {
-		t.Fatal("expected openCodePending=false after merge")
-	}
 	if len(m.allSessions) != 3 {
-		t.Fatalf("expected 3 merged sessions, got %d", len(m.allSessions))
+		t.Fatalf("expected 3 loaded sessions, got %d", len(m.allSessions))
 	}
 
 	// Toggle Folder (f) to [All] so cross-folder PKCE session is visible.
@@ -232,10 +222,10 @@ func TestConvSearch_Gear1RankingAndPeerCollisionConfirm(t *testing.T) {
 		DefaultHarness:     "claude",
 		AvailableHarnesses: []string{"claude", "codex"},
 		Standalone:         true,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{
 				Sessions:         sampleSessions(),
-				ScannedHarnesses: 2,
+				ScannedProviders: 2,
 			}
 		},
 		DiscoverPeers: func() ([]sessionctl.Meta, error) {
@@ -243,7 +233,7 @@ func TestConvSearch_Gear1RankingAndPeerCollisionConfirm(t *testing.T) {
 				{PID: 4242, Profile: "work", Harness: "codex", ProjectRoot: "/work/auth", HarnessSessionID: "sess-codex-2"},
 			}, nil
 		},
-		AskFunc: func(_ context.Context, targetHarness, _ string, _ []transcript.SessionEntry, _ bool) (agentquery.AskResult, error) {
+		AskFunc: func(_ context.Context, targetHarness, _ string, _ []conversation.Session, _ bool) (agentquery.AskResult, error) {
 			seenTarget = targetHarness
 			return agentquery.AskResult{
 				Matches: []agentquery.ConversationMatch{
@@ -326,22 +316,19 @@ func TestConvSearch_Gear1RankingAndPeerCollisionConfirm(t *testing.T) {
 }
 
 func TestConvSearch_InitCancelAndValidation(t *testing.T) {
-	// 1. Init() via BubbleTea value-receiver pattern populates live model and merges OpenCode.
+	// 1. Init() via BubbleTea value-receiver pattern schedules LoadSessions.
 	m := New(Config{
 		Theme:       tui.NewTheme(tui.ThemeOptions{}),
 		ProfileName: "work",
 		CurrentCWD:  "/work/billing",
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{
-				Sessions: []transcript.SessionEntry{
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{
+				Sessions: []conversation.Session{
 					{Harness: "claude", SessionID: "../bad-id", Workspace: "/work/a", Title: "Bad ID"},
 					{Harness: "agy", SessionID: "12345678-1234-1234-1234-1234567890ab", Workspace: "/work/b", Title: "Ineligible Agy"},
 				},
-				ScannedHarnesses: 2,
+				ScannedProviders: 2,
 			}
-		},
-		LoadOpenCode: func(_ context.Context) ([]transcript.SessionEntry, error) {
-			return []transcript.SessionEntry{{Harness: "opencode", SessionID: "ses_ok1", Workspace: "/work/c", Title: "OC"}}, nil
 		},
 	})
 	initCmd := m.Init()
@@ -349,22 +336,32 @@ func TestConvSearch_InitCancelAndValidation(t *testing.T) {
 		t.Fatal("expected non-nil Init cmd")
 	}
 	m, loadCmd := m.Update(initCmd())
-	if !m.Loaded() || !m.localPending || !m.openCodePending || loadCmd == nil {
-		t.Fatalf("expected live model scheduled via Init()->Update(): loaded=%v localPending=%v ocPending=%v", m.Loaded(), m.localPending, m.openCodePending)
+	if !m.Loaded() || !m.localPending || loadCmd == nil {
+		t.Fatalf("expected live model scheduled via Init()->Update(): loaded=%v localPending=%v", m.Loaded(), m.localPending)
 	}
-	batch, ok := loadCmd().(tea.BatchMsg)
-	if !ok || len(batch) != 2 {
-		t.Fatalf("expected 2-cmd batch from Init->EnsureLoaded, got %T", loadCmd())
-	}
-	m, _ = m.Update(batch[0]())
-
-	// Cancel drops stale OpenCode result.
-	staleOC := batch[1]()
+	// Cancel drops stale LoadSessions result.
+	stale := loadCmd()
 	m.Cancel()
-	m, _ = m.Update(staleOC)
-	if len(m.allSessions) != 2 {
-		t.Fatalf("expected stale OpenCode msg dropped after Cancel(), got %d sessions", len(m.allSessions))
+	m, _ = m.Update(stale)
+	if len(m.allSessions) != 0 {
+		t.Fatalf("expected stale load msg dropped after Cancel(), got %d sessions", len(m.allSessions))
 	}
+	// Re-run cleanly on a fresh model for Enter validation assertions.
+	m = New(Config{
+		Theme:       tui.NewTheme(tui.ThemeOptions{}),
+		ProfileName: "work",
+		CurrentCWD:  "/work/billing",
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{
+				Sessions: []conversation.Session{
+					{Harness: "claude", SessionID: "../bad-id", Workspace: "/work/a", Title: "Bad ID"},
+					{Harness: "agy", SessionID: "12345678-1234-1234-1234-1234567890ab", Workspace: "/work/b", Title: "Ineligible Agy"},
+				},
+				ScannedProviders: 2,
+			}
+		},
+	})
+	m, _ = m.Update(m.EnsureLoaded()())
 
 	// 2. Invalid SessionID is rejected on Enter.
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -392,8 +389,8 @@ func TestConvSearch_LaunchpadRowsCurrentHandoffAndInitialCursor(t *testing.T) {
 		DefaultHarness:     "claude",
 		AllowEscLaunch:     true,
 		Standalone:         true,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
 	})
 	mNew = pumpCmd(mNew, mNew.EnsureLoaded())
@@ -418,8 +415,8 @@ func TestConvSearch_LaunchpadRowsCurrentHandoffAndInitialCursor(t *testing.T) {
 		AvailableHarnesses: []string{"claude", "pi"},
 		DefaultHarness:     "claude",
 		Standalone:         true,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
 	})
 	mRes = pumpCmd(mRes, mRes.EnsureLoaded())
@@ -442,8 +439,8 @@ func TestConvSearch_LaunchpadRowsCurrentHandoffAndInitialCursor(t *testing.T) {
 		},
 		AvailableHarnesses: []string{"claude", "opencode"},
 		DefaultHarness:     "claude",
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
 	})
 	mSw = pumpCmd(mSw, mSw.EnsureLoaded())
@@ -528,8 +525,8 @@ func TestConvSearch_ToggleZeroHorizontalShiftAndAutoWiden(t *testing.T) {
 		DefaultHarness:     "claude",
 		Width:              100,
 		Height:             30,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
 	})
 	m = pumpCmd(m, m.EnsureLoaded())
@@ -592,10 +589,10 @@ func TestConvSearch_NonBlockingListDuringInFlightAskAndEscRestore(t *testing.T) 
 		AvailableHarnesses: []string{"claude", "codex"},
 		DefaultHarness:     "claude",
 		Standalone:         true,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
-		AskFunc: func(ctx context.Context, targetHarness, _ string, _ []transcript.SessionEntry, _ bool) (agentquery.AskResult, error) {
+		AskFunc: func(ctx context.Context, targetHarness, _ string, _ []conversation.Session, _ bool) (agentquery.AskResult, error) {
 			started <- targetHarness
 			<-ctx.Done()
 			cancelled.Store(true)
@@ -683,8 +680,8 @@ func TestConvSearch_FailClosedValidateWorkspace(t *testing.T) {
 		AvailableHarnesses: []string{"claude"},
 		DefaultHarness:     "claude",
 		Standalone:         true,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
 		ValidateWorkspace: func(ws string) (string, error) {
 			if reject {
@@ -719,13 +716,13 @@ func TestConvSearch_FiltersDisallowedWorkspacesOnLoad(t *testing.T) {
 		AvailableHarnesses: []string{"claude"},
 		DefaultHarness:     "claude",
 		Standalone:         true,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{
-				Sessions: []transcript.SessionEntry{
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{
+				Sessions: []conversation.Session{
 					{Harness: "claude", SessionID: "allowed-1", Workspace: "/work/billing", Title: "Allowed chat"},
 					{Harness: "claude", SessionID: "blocked-1", Workspace: "/Users/test/nixos-config", Title: "Blocked guard chat"},
 				},
-				ScannedHarnesses: 1,
+				ScannedProviders: 1,
 			}
 		},
 		ValidateWorkspace: func(ws string) (string, error) {
@@ -736,8 +733,15 @@ func TestConvSearch_FiltersDisallowedWorkspacesOnLoad(t *testing.T) {
 		},
 	})
 	m = pumpCmd(m, m.EnsureLoaded())
-	if len(m.allSessions) != 1 || m.allSessions[0].SessionID != "allowed-1" {
-		t.Fatalf("expected blocked workspace filtered out on load, got %+v", m.allSessions)
+	if len(m.allSessions) != 2 {
+		t.Fatalf("expected pre-filtered LoadSessions results retained, got %+v", m.allSessions)
+	}
+	// Toggle Folder (f) to [All] so blocked-1 is visible, then Enter must reject it.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.mode == modeConfirm || !strings.Contains(m.errMsg, "aide-control") {
+		t.Fatalf("expected blocked workspace rejected on Enter, got mode=%v err=%q", m.mode, m.errMsg)
 	}
 }
 
@@ -752,8 +756,8 @@ func TestConvSearch_HappyPathSingleEnterAllowEscLaunchAndSettings(t *testing.T) 
 		DefaultHarness:     "claude",
 		AllowEscLaunch:     true,
 		Standalone:         true,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
 	})
 	m = pumpCmd(m, m.EnsureLoaded())
@@ -815,8 +819,8 @@ func TestConvSearch_FilterOmniboxLiveNavAndMouseClick(t *testing.T) {
 		DefaultHarness:     "claude",
 		Width:              100,
 		Height:             30,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
 	})
 	m = pumpCmd(m, m.EnsureLoaded())
@@ -870,11 +874,11 @@ func TestConvSearch_FourWidthVisualInvariantsAndNoColor(t *testing.T) {
 				},
 				Width:  sz[0],
 				Height: sz[1],
-				LoadLocal: func(_ context.Context) transcript.ListResult {
-					return transcript.ListResult{
+				LoadSessions: func(_ context.Context) conversation.ListResult {
+					return conversation.ListResult{
 						Sessions:         sampleSessions(),
-						ScannedHarnesses: 2,
-						SkippedHarnesses: map[string]string{"agy": "default profile only"},
+						ScannedProviders: 2,
+						SkippedProviders: map[string]string{"agy": "default profile only"},
 					}
 				},
 			})
@@ -960,8 +964,8 @@ func TestConvSearch_EmbeddedSuppressesStandaloneHeaderAndTogglesStatusDrawer(t *
 		},
 		Width:  180,
 		Height: 45,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
 	})
 	m = pumpCmd(m, m.EnsureLoaded())
@@ -1084,15 +1088,15 @@ func TestConvSearch_AsyncCancellableLocalLoadDoesNotBlockUI(t *testing.T) {
 		ProfileName: "work",
 		CurrentCWD:  "/work/billing",
 		Standalone:  true,
-		LoadLocal: func(ctx context.Context) transcript.ListResult {
+		LoadSessions: func(ctx context.Context) conversation.ListResult {
 			loadCalled.Store(true)
 			close(started)
 			if ctx.Done() == nil {
-				return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 1}
+				return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 1}
 			}
 			<-ctx.Done()
 			ctxCancelled.Store(true)
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 1}
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 1}
 		},
 	})
 
@@ -1147,10 +1151,10 @@ func TestConvSearch_AskSubmittedWhileLocalPendingWaitsForSessions(t *testing.T) 
 		ProfileName: "work",
 		CurrentCWD:  "/work/billing",
 		Harness:     "claude",
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
-		AskFunc: func(_ context.Context, _, _ string, entries []transcript.SessionEntry, _ bool) (agentquery.AskResult, error) {
+		AskFunc: func(_ context.Context, _, _ string, entries []conversation.Session, _ bool) (agentquery.AskResult, error) {
 			seenCount = len(entries)
 			return agentquery.AskResult{}, nil
 		},
@@ -1188,14 +1192,14 @@ func TestConvSearch_CancelPendingLocalLoadAllowsReloadOnReturn(t *testing.T) {
 		ProfileName: "work",
 		CurrentCWD:  "/work/billing",
 		Harness:     "claude",
-		LoadLocal: func(ctx context.Context) transcript.ListResult {
+		LoadSessions: func(ctx context.Context) conversation.ListResult {
 			calls++
 			if calls == 1 {
 				// Simulate slow scan cancelled when user switches to Settings.
 				<-ctx.Done()
-				return transcript.ListResult{}
+				return conversation.ListResult{}
 			}
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
 	})
 	firstCmd := m.EnsureLoaded()
@@ -1234,10 +1238,10 @@ func TestConvSearch_AskFuncAirGapConsentAndResultPassthrough(t *testing.T) {
 		Harness:            "claude",
 		AvailableHarnesses: []string{"claude"},
 		DefaultHarness:     "claude",
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
-		AskFunc: func(_ context.Context, _, _ string, _ []transcript.SessionEntry, airGapConsented bool) (agentquery.AskResult, error) {
+		AskFunc: func(_ context.Context, _, _ string, _ []conversation.Session, airGapConsented bool) (agentquery.AskResult, error) {
 			seenConsent = append(seenConsent, airGapConsented)
 			if !airGapConsented {
 				return agentquery.AskResult{
@@ -1284,8 +1288,8 @@ func TestConvSearch_MouseGatedDuringConfirmModes(t *testing.T) {
 		Harness:            "claude",
 		AvailableHarnesses: []string{"claude", "codex"},
 		DefaultHarness:     "claude",
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
 	})
 	m = pumpCmd(m, m.EnsureLoaded())
@@ -1367,9 +1371,9 @@ func TestConvSearch_ClutterFreeChromeRowsAndCleaning(t *testing.T) {
 		},
 		Width:  120,
 		Height: 34,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{
-				Sessions: []transcript.SessionEntry{
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{
+				Sessions: []conversation.Session{
 					{
 						Harness:          "pi",
 						SessionID:        "12345678-1234-1234-1234-1234567890ab",
@@ -1390,7 +1394,7 @@ func TestConvSearch_ClutterFreeChromeRowsAndCleaning(t *testing.T) {
 						UpdatedAt:        now.Add(-3 * time.Hour),
 					},
 				},
-				ScannedHarnesses: 2,
+				ScannedProviders: 2,
 			}
 		},
 	})
@@ -1545,15 +1549,15 @@ func TestConvSearch_WorktreeAwareSameWorkspaceAndCleanEllipsis(t *testing.T) {
 		DefaultHarness:     "claude",
 		Width:              100,
 		Height:             16,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{
-				Sessions: []transcript.SessionEntry{
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{
+				Sessions: []conversation.Session{
 					{Harness: "claude", SessionID: "s-parent", Workspace: repoRoot, Title: longTitle, FirstUserSnippet: "parent prompt", UpdatedAt: now.Add(-5 * time.Minute)},
 					{Harness: "claude", SessionID: "s-wt-cur", Workspace: wtCur, Title: "Current worktree task", UpdatedAt: now.Add(-15 * time.Minute)},
 					{Harness: "codex", SessionID: "s-wt-sib", Workspace: wtSibling, Title: "Sibling worktree fix", UpdatedAt: now.Add(-40 * time.Minute)},
 					{Harness: "claude", SessionID: "s-other", Workspace: otherRepo, Title: "Unrelated repo chat", UpdatedAt: now.Add(-2 * time.Minute)},
 				},
-				ScannedHarnesses: 2,
+				ScannedProviders: 2,
 			}
 		},
 	})
@@ -1648,9 +1652,9 @@ func TestConvSearch_Option1BMultiLineWrappingAndCardClickHitbox(t *testing.T) {
 		DefaultHarness:     "claude",
 		Width:              80,
 		Height:             24,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{
-				Sessions: []transcript.SessionEntry{
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{
+				Sessions: []conversation.Session{
 					{
 						Harness:          "claude",
 						SessionID:        "sess-multi-1",
@@ -1661,7 +1665,7 @@ func TestConvSearch_Option1BMultiLineWrappingAndCardClickHitbox(t *testing.T) {
 						UpdatedAt:        now.Add(-12 * time.Minute),
 					},
 				},
-				ScannedHarnesses: 1,
+				ScannedProviders: 1,
 			}
 		},
 	})
@@ -1718,9 +1722,9 @@ func TestConvSearch_Option1BMultiLineWrappingAndCardClickHitbox(t *testing.T) {
 
 func TestConvSearch_LineAccurateScrollingScrollbarAndPositionIndicator(t *testing.T) {
 	now := time.Now()
-	sessions := make([]transcript.SessionEntry, 0, 14)
+	sessions := make([]conversation.Session, 0, 14)
 	for i := 1; i <= 14; i++ {
-		sessions = append(sessions, transcript.SessionEntry{
+		sessions = append(sessions, conversation.Session{
 			Harness:          "claude",
 			SessionID:        "sess-scroll-" + string(rune('a'+i-1)),
 			Workspace:        "/work/billing",
@@ -1741,8 +1745,8 @@ func TestConvSearch_LineAccurateScrollingScrollbarAndPositionIndicator(t *testin
 		DefaultHarness:     "claude",
 		Width:              80,
 		Height:             22,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sessions, ScannedHarnesses: 1}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sessions, ScannedProviders: 1}
 		},
 	})
 	m = pumpCmd(m, m.EnsureLoaded())
@@ -1831,10 +1835,10 @@ func TestConvSearch_AskNotesMarkdownRenderedInFeedAndClearedOnEsc(t *testing.T) 
 		DefaultHarness:     "claude",
 		Width:              100,
 		Height:             28,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
-		AskFunc: func(_ context.Context, _, _ string, _ []transcript.SessionEntry, _ bool) (agentquery.AskResult, error) {
+		AskFunc: func(_ context.Context, _, _ string, _ []conversation.Session, _ bool) (agentquery.AskResult, error) {
 			if returnMatches {
 				return agentquery.AskResult{
 					Text: mdNotes,
@@ -1920,7 +1924,7 @@ func pumpAskCmd(m Model, cmd tea.Cmd) Model {
 
 func TestConvSearch_SafeNativeResumeExplicitHandoffAndPinTargetHarness(t *testing.T) {
 	now := time.Now()
-	sessions := []transcript.SessionEntry{
+	sessions := []conversation.Session{
 		{
 			Harness:          "claude",
 			SessionID:        "sess-c1",
@@ -1950,8 +1954,8 @@ func TestConvSearch_SafeNativeResumeExplicitHandoffAndPinTargetHarness(t *testin
 		DefaultHarness:     "claude",
 		Width:              100,
 		Height:             28,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sessions, ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sessions, ScannedProviders: 2}
 		},
 	})
 	m = pumpCmd(m, m.EnsureLoaded())
@@ -2007,8 +2011,8 @@ func TestConvSearch_SafeNativeResumeExplicitHandoffAndPinTargetHarness(t *testin
 		PinTargetHarness:   true,
 		Width:              100,
 		Height:             24,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sessions, ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sessions, ScannedProviders: 2}
 		},
 	})
 	mPinned = pumpCmd(mPinned, mPinned.EnsureLoaded())
@@ -2036,10 +2040,10 @@ func TestConvSearch_FilterAutoAdvanceTabEscKeepFilterAndZeroJumpWideOmnibox(t *t
 		DefaultHarness:     "claude",
 		Width:              100,
 		Height:             28,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
-		AskFunc: func(_ context.Context, _, _ string, _ []transcript.SessionEntry, _ bool) (agentquery.AskResult, error) {
+		AskFunc: func(_ context.Context, _, _ string, _ []conversation.Session, _ bool) (agentquery.AskResult, error) {
 			return agentquery.AskResult{}, nil
 		},
 	})
@@ -2109,12 +2113,12 @@ func TestConvSearch_FromToggleRestrictedToPresentSessionsAndSynced(t *testing.T)
 		DefaultHarness:     "claude",
 		Width:              100,
 		Height:             24,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{
-				Sessions: []transcript.SessionEntry{
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{
+				Sessions: []conversation.Session{
 					{Harness: "codex", SessionID: "s-only-codex", Workspace: "/work/auth", Title: "Only codex chat", UpdatedAt: now},
 				},
-				ScannedHarnesses: 4,
+				ScannedProviders: 4,
 			}
 		},
 	})
@@ -2154,9 +2158,9 @@ func TestConvSearch_SelfPIDIgnoredHydratedCurrentSessionAndEmbeddedSingleConfirm
 		DefaultHarness:     "claude",
 		Width:              100,
 		Height:             24,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{
-				Sessions: []transcript.SessionEntry{
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{
+				Sessions: []conversation.Session{
 					{
 						Harness:          "claude",
 						SessionID:        "sess-claude-1",
@@ -2176,7 +2180,7 @@ func TestConvSearch_SelfPIDIgnoredHydratedCurrentSessionAndEmbeddedSingleConfirm
 						UpdatedAt:        now.Add(-30 * time.Minute),
 					},
 				},
-				ScannedHarnesses: 1,
+				ScannedProviders: 1,
 			}
 		},
 		DiscoverPeers: func() ([]sessionctl.Meta, error) {
@@ -2233,13 +2237,13 @@ func TestConvSearch_LiveProgressDecoupledSearchHarnessAndFriendlyTimeout(t *test
 		Standalone:         true,
 		Width:              120,
 		Height:             28,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sampleSessions(), ScannedHarnesses: 2}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
 		},
 		LiveFunc: func() agentquery.LiveSnapshot {
 			return liveSnap
 		},
-		AskFunc: func(_ context.Context, targetHarness, _ string, _ []transcript.SessionEntry, _ bool) (agentquery.AskResult, error) {
+		AskFunc: func(_ context.Context, targetHarness, _ string, _ []conversation.Session, _ bool) (agentquery.AskResult, error) {
 			seenTarget = targetHarness
 			return agentquery.AskResult{
 				Diag: &agentquery.HelperDiag{Harness: targetHarness, ExitCode: -1, Duration: 120 * time.Second},
@@ -2368,9 +2372,9 @@ func TestConvSearch_SlashAutoWidenOneEnterCrossFolderResumeAndWarmOnQuestionMark
 		DefaultHarness:     "agy",
 		Width:              110,
 		Height:             26,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{
-				Sessions: []transcript.SessionEntry{
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{
+				Sessions: []conversation.Session{
 					{
 						Harness:          "claude",
 						SessionID:        "sess-local-1",
@@ -2390,10 +2394,10 @@ func TestConvSearch_SlashAutoWidenOneEnterCrossFolderResumeAndWarmOnQuestionMark
 						UpdatedAt:        now.Add(-35 * time.Minute),
 					},
 				},
-				ScannedHarnesses: 2,
+				ScannedProviders: 2,
 			}
 		},
-		AskFunc: func(_ context.Context, _, _ string, _ []transcript.SessionEntry, _ bool) (agentquery.AskResult, error) {
+		AskFunc: func(_ context.Context, _, _ string, _ []conversation.Session, _ bool) (agentquery.AskResult, error) {
 			return agentquery.AskResult{}, nil
 		},
 		WarmFunc: func(targetHarness string) tea.Cmd {
@@ -2460,7 +2464,7 @@ func TestConvSearch_SlashAutoWidenOneEnterCrossFolderResumeAndWarmOnQuestionMark
 	}
 }
 
-func makeLargeSessionList(n int) []transcript.SessionEntry {
+func makeLargeSessionList(n int) []conversation.Session {
 	now := time.Now()
 	harnesses := []string{"claude", "codex", "pi", "opencode", "agy"}
 	workspaces := []string{
@@ -2470,11 +2474,11 @@ func makeLargeSessionList(n int) []transcript.SessionEntry {
 		"/work/billing/.worktrees/fix-retries",
 		"/work/platform/gateway",
 	}
-	out := make([]transcript.SessionEntry, 0, n)
+	out := make([]conversation.Session, 0, n)
 	for i := range n {
 		h := harnesses[i%len(harnesses)]
 		ws := workspaces[i%len(workspaces)]
-		out = append(out, transcript.SessionEntry{
+		out = append(out, conversation.Session{
 			Harness:          h,
 			SessionID:        fmt.Sprintf("sess-perf-%04d", i),
 			Workspace:        ws,
@@ -2506,8 +2510,8 @@ func TestConvSearch_ScrollLargeListFastAndConsistent(t *testing.T) {
 		},
 		Width:  120,
 		Height: 32,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sessions, ScannedHarnesses: 5}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sessions, ScannedProviders: 5}
 		},
 	})
 	m = pumpCmd(m, m.EnsureLoaded())
@@ -2592,8 +2596,8 @@ func BenchmarkConvSearchScroll_200Sessions(b *testing.B) {
 		},
 		Width:  120,
 		Height: 32,
-		LoadLocal: func(_ context.Context) transcript.ListResult {
-			return transcript.ListResult{Sessions: sessions, ScannedHarnesses: 5}
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sessions, ScannedProviders: 5}
 		},
 	})
 	m = pumpCmd(m, m.EnsureLoaded())

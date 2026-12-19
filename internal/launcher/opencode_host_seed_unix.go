@@ -1,48 +1,50 @@
 //go:build unix
 
-package transcript
+package launcher
 
 import (
-	"os"
 	"os/exec"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
-const (
-	// OpenReadNonBlockFlags opens read-only files with O_NONBLOCK so FIFOs cannot
-	// block callers before fstat verifies Mode().IsRegular().
-	OpenReadNonBlockFlags = os.O_RDONLY | syscall.O_NONBLOCK
-	cmdWaitDelay          = 300 * time.Millisecond
-)
+const opencodeHostCmdWaitDelay = 300 * time.Millisecond
 
-// configureProcessGroup puts cmd in its own process group so context
-// cancellation kills both the direct binary and any wrapper descendants
-// without hanging on inherited stdout pipes.
-func configureProcessGroup(cmd *exec.Cmd) {
+func configureHostProcessGroup(cmd *exec.Cmd) func() {
 	if cmd == nil {
-		return
+		return func() {}
 	}
+	var timer atomic.Pointer[time.Timer]
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.WaitDelay = cmdWaitDelay
+	cmd.WaitDelay = opencodeHostCmdWaitDelay
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
 		}
 		pid := cmd.Process.Pid
 		_ = syscall.Kill(-pid, syscall.SIGTERM)
-		time.AfterFunc(150*time.Millisecond, func() {
+		t := time.AfterFunc(150*time.Millisecond, func() {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 		})
+		if prev := timer.Swap(t); prev != nil {
+			prev.Stop()
+		}
 		return nil
+	}
+	return func() {
+		if t := timer.Swap(nil); t != nil {
+			t.Stop()
+		}
 	}
 }
 
-// RunInProcessGroup executes cmd in an isolated process group and reaps any
+// runInProcessGroup executes cmd in an isolated process group and reaps any
 // surviving background descendants (-pgid) via SIGTERM -> SIGKILL before returning.
-func RunInProcessGroup(cmd *exec.Cmd) error {
-	configureProcessGroup(cmd)
+func runInProcessGroup(cmd *exec.Cmd) error {
+	stopKillTimer := configureHostProcessGroup(cmd)
 	err := cmd.Run()
+	stopKillTimer()
 	if cmd != nil && cmd.Process != nil && cmd.Process.Pid > 0 {
 		pid := cmd.Process.Pid
 		if syscall.Kill(-pid, 0) != syscall.ESRCH {

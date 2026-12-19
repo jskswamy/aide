@@ -16,7 +16,7 @@ import (
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -456,7 +456,7 @@ var runSessionHistoryPicker = func(
 	cfg *config.Config,
 	cfgDir, homeDir, cwd, profileName string,
 	profileCtx config.Context,
-) (transcript.SessionEntry, bool, error) {
+) (conversation.Session, bool, error) {
 	agentOverride, _ := cmd.Flags().GetString("agent")
 	action, picked, err := runLaunchpadPicker(cmd, launchpadOptions{
 		Config:             cfg,
@@ -472,9 +472,9 @@ var runSessionHistoryPicker = func(
 		AllowEscLaunch:     false,
 	})
 	if err != nil || !picked {
-		return transcript.SessionEntry{}, false, err
+		return conversation.Session{}, false, err
 	}
-	return transcript.SessionEntry{
+	return conversation.Session{
 		Harness:   action.TargetHarness,
 		SessionID: action.SessionID,
 		Workspace: action.Workspace,

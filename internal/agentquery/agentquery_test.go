@@ -15,7 +15,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/session"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 func shortTempDir(t *testing.T) string {
@@ -41,7 +41,7 @@ func TestMCPServer_RoleSeparationBudgetScrubAndBridgeFraming(t *testing.T) {
 	cfg := SessionConfig{
 		Role:        RoleConversationRanker,
 		ProfileName: "work",
-		Sessions: []transcript.SessionEntry{
+		Sessions: []conversation.Session{
 			{
 				Harness:          "claude",
 				SessionID:        "sess-1",
@@ -180,7 +180,7 @@ func TestSessionAsk_RoleAProposalAirGapAndGrandchildReap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ask error: %v", err)
 	}
-	if strings.Contains(res.Text, secret) || !strings.Contains(res.Text, transcript.RedactedPlaceholder) {
+	if strings.Contains(res.Text, secret) || !strings.Contains(res.Text, conversation.RedactedPlaceholder) {
 		t.Errorf("expected scrubbed response text, got %q", res.Text)
 	}
 	diag := s.LastDiag()
@@ -345,8 +345,8 @@ func TestMCPServer_RoleAPostureProposalAndRoleBTurns(t *testing.T) {
 	cfgB := SessionConfig{
 		Role:          RoleConversationRanker,
 		ProfileName:   "default",
-		TranscriptEnv: map[string]string{"HOME": home},
-		Sessions:      []transcript.SessionEntry{{Harness: "claude", SessionID: "c-turn-1", Workspace: "/tmp/repo"}},
+		Stores:        map[string]conversation.Store{"claude": {Roots: []string{filepath.Join(home, ".claude")}}},
+		Sessions:      []conversation.Session{{Harness: "claude", SessionID: "c-turn-1", Workspace: "/tmp/repo"}},
 	}
 	srvB, err := newMCPSocketServer(sockB, tokB, cfgB, []string{secret})
 	if err != nil {
@@ -375,7 +375,7 @@ func TestMCPServer_RoleAPostureProposalAndRoleBTurns(t *testing.T) {
 	// Verify SetScope, SetSessions, SetAirGapConsented, JSONL output parsing, and 6-turn history cap.
 	sess := NewSession(cfgA)
 	sess.SetScope(session.ScopeProfile)
-	sess.SetSessions([]transcript.SessionEntry{{Harness: "claude", SessionID: "s1", Workspace: "/tmp/p"}})
+	sess.SetSessions([]conversation.Session{{Harness: "claude", SessionID: "s1", Workspace: "/tmp/p"}})
 	sess.SetAirGapConsented(true)
 	for i := range 8 {
 		sess.appendHistoryLocked(DialogueTurn{User: fmt.Sprintf("u%d", i), Assistant: fmt.Sprintf("a%d", i)})
@@ -809,7 +809,7 @@ func TestMCPServer_MultiWordTokenizedSearchRanking(t *testing.T) {
 		cfg: SessionConfig{
 			Role:        RoleConversationRanker,
 			ProfileName: "default",
-			Sessions: []transcript.SessionEntry{
+			Sessions: []conversation.Session{
 				{
 					Harness:          "claude",
 					SessionID:        "noise-snip",
@@ -878,7 +878,7 @@ func TestMCPServer_MultiWordTokenizedSearchRanking(t *testing.T) {
 	}
 
 	// Verify full all-token + contiguous match ranks #1 above single-token multi-field match.
-	st.cfg.Sessions = append(st.cfg.Sessions, transcript.SessionEntry{
+	st.cfg.Sessions = append(st.cfg.Sessions, conversation.Session{
 		Harness:          "agy",
 		SessionID:        "both-tokens",
 		Workspace:        "/Users/alice/source/nix-modules",
@@ -918,7 +918,7 @@ func TestMCPServer_CommitToolsGraceAfterSearchBudgetExhausted(t *testing.T) {
 		cfg: SessionConfig{
 			Role:        RoleConversationRanker,
 			ProfileName: "default",
-			Sessions: []transcript.SessionEntry{
+			Sessions: []conversation.Session{
 				{Harness: "claude", SessionID: "s-1", Workspace: "/repo", Title: "Nix flake"},
 				{Harness: "claude", SessionID: "s-2", Workspace: "/repo", Title: "Nix darwin"},
 			},
@@ -1006,7 +1006,7 @@ func TestMCPServer_CommitToolsGraceAfterSearchBudgetExhausted(t *testing.T) {
 
 func TestSessionAsk_TimeoutRecoversCommittedMatchesWhileEscStillCancels(t *testing.T) {
 	base := shortTempDir(t)
-	entries := []transcript.SessionEntry{
+	entries := []conversation.Session{
 		{Harness: "claude", SessionID: "sess-1", Workspace: "/repo", Title: "OAuth token rotation"},
 	}
 
@@ -1206,9 +1206,9 @@ func TestRankerPromptPreInjection_AndSharedMCPScorerExcerpt(t *testing.T) {
 	specSecret := "SPEC_SECRET_TOKEN_55667788"
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 
-	sessions := make([]transcript.SessionEntry, 0, 72)
+	sessions := make([]conversation.Session, 0, 72)
 	// Session matching only via middle-turn SearchBody + 1-edit typo ("openode" -> "opencode").
-	sessions = append(sessions, transcript.SessionEntry{
+	sessions = append(sessions, conversation.Session{
 		Harness:          "claude",
 		SessionID:        "mid-opencode",
 		Workspace:        "/repo/gateway",
@@ -1220,7 +1220,7 @@ func TestRankerPromptPreInjection_AndSharedMCPScorerExcerpt(t *testing.T) {
 	})
 	// 12 title/workspace keyword-matching sessions + 7 body-only sessions (20 total matches so top-15 cap is exercised while mid-opencode ranks in top 15).
 	for i := range 12 {
-		sessions = append(sessions, transcript.SessionEntry{
+		sessions = append(sessions, conversation.Session{
 			Harness:          "codex",
 			SessionID:        fmt.Sprintf("kw-%02d", i),
 			Workspace:        "/repo/opencode",
@@ -1230,7 +1230,7 @@ func TestRankerPromptPreInjection_AndSharedMCPScorerExcerpt(t *testing.T) {
 		})
 	}
 	for i := range 7 {
-		sessions = append(sessions, transcript.SessionEntry{
+		sessions = append(sessions, conversation.Session{
 			Harness:    "codex",
 			SessionID:  fmt.Sprintf("body-%02d", i),
 			Workspace:  "/repo/other",
@@ -1240,7 +1240,7 @@ func TestRankerPromptPreInjection_AndSharedMCPScorerExcerpt(t *testing.T) {
 		})
 	}
 	// Semantic-only session with zero keyword overlap for "login loop" + 52 catalog entries to test 50-item cap.
-	sessions = append(sessions, transcript.SessionEntry{
+	sessions = append(sessions, conversation.Session{
 		Harness:          "pi",
 		SessionID:        "semantic-cookie",
 		Workspace:        "/repo/auth",
@@ -1249,7 +1249,7 @@ func TestRankerPromptPreInjection_AndSharedMCPScorerExcerpt(t *testing.T) {
 		UpdatedAt:        now.Add(-30 * time.Minute),
 	})
 	for i := range 52 {
-		sessions = append(sessions, transcript.SessionEntry{
+		sessions = append(sessions, conversation.Session{
 			Harness:   "claude",
 			SessionID: fmt.Sprintf("cat-%02d", i),
 			Workspace: "/repo/misc",
@@ -1351,7 +1351,7 @@ func TestRankerPromptPreInjection_AndSharedMCPScorerExcerpt(t *testing.T) {
 	if strings.Contains(string(rawChildArg), cfgSecret) || strings.Contains(string(rawChildArg), specSecret) {
 		t.Errorf("secret leaked into child cmd.Args: %q", string(rawChildArg))
 	}
-	if !strings.Contains(string(rawChildArg), transcript.RedactedPlaceholder) {
+	if !strings.Contains(string(rawChildArg), conversation.RedactedPlaceholder) {
 		t.Errorf("expected redacted placeholder in child cmd.Args, got %q", string(rawChildArg))
 	}
 }

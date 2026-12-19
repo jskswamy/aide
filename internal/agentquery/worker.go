@@ -21,7 +21,7 @@ import (
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 // persistentWorker abstracts a long-lived, OS-sandboxed bidirectional stdio helper
@@ -639,7 +639,7 @@ func (s *Session) askViaPersistentWorker(
 		Duration:   time.Since(start),
 		ToolCalls:  diagCalls,
 		ExitCode:   exitCode,
-		StderrTail: transcript.SanitizeControlChars(transcript.ScrubText(stderrTail, exactSecrets)),
+		StderrTail: conversation.SanitizeControlChars(conversation.ScrubText(stderrTail, exactSecrets)),
 	}
 
 	if runErr != nil {
@@ -679,10 +679,10 @@ func (s *Session) askViaPersistentWorker(
 		committed := (cfg.Role == RoleConversationRanker && len(matches) > 0) ||
 			(cfg.Role == RolePermissionAdvisor && proposal != nil)
 		if timedOut && committed {
-			finalText := transcript.ScrubText(cmp.Or(strings.TrimSpace(text), liveTextSnap), exactSecrets)
+			finalText := conversation.ScrubText(cmp.Or(strings.TrimSpace(text), liveTextSnap), exactSecrets)
 			s.mu.Lock()
 			s.appendHistoryLocked(DialogueTurn{
-				User:      transcript.ScrubText(prompt, exactSecrets),
+				User:      conversation.ScrubText(prompt, exactSecrets),
 				Assistant: finalText,
 			})
 			s.mu.Unlock()
@@ -706,8 +706,8 @@ func (s *Session) askViaPersistentWorker(
 	s.mu.Lock()
 	s.lastDiag = diag
 	s.appendHistoryLocked(DialogueTurn{
-		User:      transcript.ScrubText(prompt, exactSecrets),
-		Assistant: transcript.ScrubText(text, exactSecrets),
+		User:      conversation.ScrubText(prompt, exactSecrets),
+		Assistant: conversation.ScrubText(text, exactSecrets),
 	})
 	if w.Turns() >= MaxWorkerTurns {
 		if s.worker == w {
@@ -721,7 +721,7 @@ func (s *Session) askViaPersistentWorker(
 	}
 
 	return AskResult{
-		Text:            transcript.ScrubText(text, exactSecrets),
+		Text:            conversation.ScrubText(text, exactSecrets),
 		Proposal:        proposal,
 		Validated:       validated,
 		OutOfScopeNotes: outOfScope,

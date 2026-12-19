@@ -11,7 +11,7 @@ import (
 	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui/convsearch"
 	"github.com/jskswamy/aide/internal/tui/modal"
 )
@@ -258,9 +258,9 @@ func TestModalInit_SwitchSectionTriggersEnsureLoaded(t *testing.T) {
 	req.InitialSection = "switch"
 	req.Deps.Sessions = modal.SessionsDeps{
 		AvailableHarnesses: []string{"claude"},
-		LoadLocalHistory: func(context.Context) transcript.ListResult {
+		LoadSessions: func(context.Context) conversation.ListResult {
 			loaded.Add(1)
-			return transcript.ListResult{}
+			return conversation.ListResult{}
 		},
 	}
 	m := modal.NewModel(req)
@@ -317,9 +317,9 @@ func TestModalTab2Switch_SingleConfirmSameDirDedupeSelfPIDAndActiveSectionClickG
 				{PID: 5555, Profile: req.SessionState.Profile, Harness: "claude", ProjectRoot: home, HarnessSessionID: "sess-live-1"},
 			}, nil
 		},
-		LoadLocalHistory: func(context.Context) transcript.ListResult {
-			return transcript.ListResult{
-				Sessions: []transcript.SessionEntry{
+		LoadSessions: func(context.Context) conversation.ListResult {
+			return conversation.ListResult{
+				Sessions: []conversation.Session{
 					{
 						Harness:          "claude",
 						SessionID:        "sess-live-1",
@@ -337,7 +337,7 @@ func TestModalTab2Switch_SingleConfirmSameDirDedupeSelfPIDAndActiveSectionClickG
 						LastTurnSnippet:  "query latency reduced",
 					},
 				},
-				ScannedHarnesses: 2,
+				ScannedProviders: 2,
 			}
 		},
 	}

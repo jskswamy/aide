@@ -24,7 +24,7 @@ override:
   - threshold: 80
     path: internal/config
   - threshold: 80
-    path: ^internal/transcript$
+    path: ^pkg/conversation$
   - threshold: 80
     path: ^internal/session$
   - threshold: 80

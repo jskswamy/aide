@@ -9,6 +9,52 @@ import (
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
 
+func TestCustomGuardDefs_DoesNotMutateGlobalRegistry(t *testing.T) {
+	t.Cleanup(func() { _ = guards.SetCustomGuards(nil) })
+	if err := guards.SetCustomGuards(map[string]guards.CustomGuardConfig{
+		"existing-global": {Type: "default", Paths: []string{"~/.config/existing"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &Config{
+		GuardTypes: map[string]GuardType{
+			"team-internal": {Behavior: "opt-in"},
+		},
+		CustomGuards: map[string]CustomGuard{
+			"audit-logs": {Type: "default", Paths: []string{"~/.config/audit"}},
+			"team-vault": {Type: "team-internal", Paths: []string{"~/.config/team-vault"}, Allowed: []string{"~/.config/team-vault/pub"}},
+		},
+	}
+
+	defs, err := CustomGuardDefs(cfg)
+	if err != nil {
+		t.Fatalf("CustomGuardDefs() error = %v", err)
+	}
+	if defs["audit-logs"].Type != "default" {
+		t.Errorf("audit-logs.Type = %q, want default", defs["audit-logs"].Type)
+	}
+	if defs["team-vault"].Type != "opt-in" {
+		t.Errorf("team-vault.Type = %q, want opt-in", defs["team-vault"].Type)
+	}
+	if got := guards.CustomGuardConfigs(); len(got) != 1 || got["existing-global"].Type != "default" {
+		t.Errorf("global registry mutated: %v", got)
+	}
+
+	if defs, err := CustomGuardDefs(nil); err != nil || defs != nil {
+		t.Errorf("CustomGuardDefs(nil) = (%v, %v), want (nil, nil)", defs, err)
+	}
+
+	invalid := &Config{
+		CustomGuards: map[string]CustomGuard{
+			"bad": {Type: "compliance", Paths: []string{"~/.x"}},
+		},
+	}
+	if _, err := CustomGuardDefs(invalid); err == nil || !strings.Contains(err.Error(), "guard") {
+		t.Errorf("CustomGuardDefs(invalid) error = %v, want guard error", err)
+	}
+}
+
 func TestLoad_RegistersCustomGuards(t *testing.T) {
 	t.Cleanup(func() { _ = guards.SetCustomGuards(nil) })
 	dir := t.TempDir()

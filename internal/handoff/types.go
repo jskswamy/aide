@@ -1,7 +1,7 @@
 // Package handoff builds secret-scrubbed, symlink-safe conversation handoff
 // files when switching between coding-agent harnesses mid-session.
 //
-// It imports only internal/harness, internal/transcript, and the Go standard
+// It imports only internal/harness, pkg/conversation, and the Go standard
 // library so it remains a small, testable leaf package with no dependency on
 // config, launcher, or sessionhost.
 package handoff
@@ -9,7 +9,7 @@ package handoff
 import (
 	"time"
 
-	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 const (
@@ -22,10 +22,10 @@ const (
 
 	// MinExactSecretLen is the minimum length of runtime secret values used
 	// for exact-substring scrubbing.
-	MinExactSecretLen = transcript.MinExactSecretLen
+	MinExactSecretLen = conversation.MinExactSecretLen
 
 	// RedactedPlaceholder replaces scrubbed credential values.
-	RedactedPlaceholder = transcript.RedactedPlaceholder
+	RedactedPlaceholder = conversation.RedactedPlaceholder
 
 	// HandoffPrefix is the filename prefix created inside $AIDE_RUNTIME_DIR.
 	HandoffPrefix = "handoff-"
@@ -48,15 +48,12 @@ type Request struct {
 	SourceSessionID string
 	RuntimeDir      string
 	ProjectRoot     string
-	SourceEnv       map[string]string
-	SourceArgs      []string
+	SourceStore     conversation.Store
 	PrevStarted     time.Time
 	VTFallback      string
 	PriorBlock      string
 	SecretValues    []string
 	Now             func() time.Time
-	// OpencodeBinary overrides the "opencode" binary name in tests.
-	OpencodeBinary string
 }
 
 // Result describes a completed handoff build.

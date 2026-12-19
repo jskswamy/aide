@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 // CaptureMode documents how aide discovers or tracks a harness's native session ID.
@@ -607,19 +609,9 @@ func readRuntimeSessionID(env map[string]string) (string, error) {
 }
 
 // IsValidSessionToken reports whether id is a safe single path-segment native
-// session token (accepting UUIDs, OpenCode ses_* IDs, and timestamped Pi/OMP
-// tokens while rejecting path separators, control chars, and leading dashes).
+// session token, delegating to conversation.IsValidSessionID.
 func IsValidSessionToken(id string) bool {
-	if id == "" || id == "." || id == ".." || len(id) > 256 || strings.HasPrefix(id, "-") {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if c < 0x20 || c == 0x7f || c == '/' || c == '\\' {
-			return false
-		}
-	}
-	return true
+	return conversation.IsValidSessionID(id)
 }
 
 func isValidSessionToken(id string) bool { return IsValidSessionToken(id) }
@@ -855,7 +847,10 @@ func ompSessionsDir(env map[string]string) string {
 	if sessDir := lookupEnv(env, "PI_CODING_AGENT_SESSION_DIR"); sessDir != "" {
 		return sessDir
 	}
-	agentDir := lookupEnv(env, "PI_CODING_AGENT_DIR")
+	agentDir := lookupEnv(env, "OMP_CONFIG_DIR")
+	if agentDir == "" {
+		agentDir = lookupEnv(env, "PI_CODING_AGENT_DIR")
+	}
 	if agentDir == "" {
 		home := resolveHome(env)
 		if home == "" {

@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/envscrub"
+	"github.com/jskswamy/aide/internal/fsutil"
 )
 
 // opensOpenCodeProfileDB reports whether an OpenCode launch with these
@@ -41,4 +43,29 @@ func openCodeProfileDB(env, blocked []string) (string, error) {
 		return "", fmt.Errorf("opencode profile database path is not absolute: %s", path)
 	}
 	return path, nil
+}
+
+// ResolveOpenCodeDBPath returns the profile-scoped OpenCode SQLite database
+// path without ever consulting ambient OPENCODE_DB in the unsandboxed host
+// process.
+//   - When profileCtx.SelectsConfigDir() is true, returns
+//     <LaunchConfigDir("opencode")>/opencode.db (matching openCodeProfileDB).
+//   - When false (shared profile), returns
+//     <XDG_DATA_HOME>/opencode/opencode.db verified under homeDir.
+func ResolveOpenCodeDBPath(profileCtx config.Context, homeDir, xdgDataHome string) string {
+	if profileCtx.SelectsConfigDir() {
+		dir := profileCtx.LaunchConfigDir("opencode", homeDir, nil)
+		if dir == "" || !filepath.IsAbs(dir) {
+			return ""
+		}
+		return filepath.Join(filepath.Clean(dir), "opencode.db")
+	}
+	if homeDir == "" || homeDir == string(filepath.Separator) {
+		return ""
+	}
+	ocDataDir := filepath.Join(fsutil.XDG(xdgDataHome, homeDir, ".local/share"), "opencode")
+	if !fsutil.IsUnderDir(ocDataDir, homeDir) {
+		return ""
+	}
+	return filepath.Join(ocDataDir, "opencode.db")
 }

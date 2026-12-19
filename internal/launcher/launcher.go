@@ -1443,14 +1443,15 @@ func (l *Launcher) buildStandaloneHandoff(
 	if runtimeDirDenied {
 		return "", "", "", extraArgs, fmt.Errorf("sandbox denies access to runtime dir %s", rtDirPath)
 	}
-	srcEnv := ProfileTranscriptEnvForHarness(profileCtx, srcHarness, homeDir)
+	srcRoot := cmp.Or(src.Workspace, projectRoot)
+	srcStore := ProfileStoreForHarness(nil, l.configDir(), "", profileCtx, srcHarness, srcRoot, homeDir, nil, nil)
 	hres, herr := handoff.Build(context.Background(), handoff.Request{
 		SourceHarness:   srcHarness,
 		TargetHarness:   targetHarness,
 		SourceSessionID: src.SessionID,
 		RuntimeDir:      rtDirPath,
-		ProjectRoot:     cmp.Or(src.Workspace, projectRoot),
-		SourceEnv:       srcEnv,
+		ProjectRoot:     srcRoot,
+		SourceStore:     srcStore,
 		SecretValues:    secretValues,
 	})
 	if herr != nil {

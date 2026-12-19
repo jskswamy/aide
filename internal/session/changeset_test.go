@@ -966,3 +966,61 @@ func TestResumeTarget_ThreeModesValidateHashAndApply(t *testing.T) {
 		t.Fatalf("unexpected handoff diff-harness state: %+v", nextHandoffDiff)
 	}
 }
+
+func TestMatchesPathContainedWithVars(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	secretSub := filepath.Join(repo, ".secret")
+	hooksDir := filepath.Join(repo, ".git", "hooks")
+	clientRestricted := filepath.Join(home, "clients", "acme", "restricted")
+	clientRestrictedSub := filepath.Join(clientRestricted, "nested")
+	clientOpen := filepath.Join(home, "clients", "acme", "open")
+	clientSibling := filepath.Join(home, "clients", "acme", "restricted-other")
+	runtimeDir := filepath.Join(home, "run")
+	runtimeSecret := filepath.Join(runtimeDir, "secret")
+	realDenied := filepath.Join(home, "real-denied")
+	linkToDenied := filepath.Join(home, "link-denied")
+
+	for _, d := range []string{secretSub, hooksDir, clientRestrictedSub, clientOpen, clientSibling, runtimeSecret, realDenied} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realDenied, linkToDenied); err != nil {
+		t.Fatal(err)
+	}
+
+	vars := PathVars{Home: home, ProjectRoot: repo, RuntimeDir: runtimeDir}
+
+	tests := []struct {
+		name   string
+		target string
+		denied []string
+		want   bool
+	}{
+		{"exact denied", clientRestricted, []string{"~/clients/acme/restricted"}, true},
+		{"descendant of denied", clientRestrictedSub, []string{"~/clients/acme/restricted"}, true},
+		{"sibling prefix not denied", clientSibling, []string{"~/clients/acme/restricted"}, false},
+		{"subpath inside target not matched (reverse)", repo, []string{"{{ .project_root }}/.secret", ".git/hooks"}, false},
+		{"exact subpath denied", secretSub, []string{"{{ .project_root }}/.secret"}, true},
+		{"glob matches exact", clientRestricted, []string{"~/clients/*/restricted"}, true},
+		{"glob matches descendant", clientRestrictedSub, []string{"~/clients/*/restricted"}, true},
+		{"glob with trailing subtree matches", clientRestrictedSub, []string{"~/clients/*/restricted/**"}, true},
+		{"glob does not match open sibling", clientOpen, []string{"~/clients/*/restricted"}, false},
+		{"unmatched glob returns false", clientOpen, []string{"~/clients/*/nope"}, false},
+		{"runtime_dir template expansion", runtimeSecret, []string{"{{ .runtime_dir }}/secret"}, true},
+		{"symlink target resolves to denied", linkToDenied, []string{realDenied}, true},
+		{"symlink denied matches real target", realDenied, []string{linkToDenied}, true},
+		{"empty target", "", []string{"~/clients"}, false},
+		{"empty denied", repo, nil, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MatchesPathContainedWithVars(tc.target, tc.denied, vars)
+			if got != tc.want {
+				t.Errorf("MatchesPathContainedWithVars(%q, %v) = %v, want %v", tc.target, tc.denied, got, tc.want)
+			}
+		})
+	}
+}

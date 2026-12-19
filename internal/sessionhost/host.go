@@ -506,6 +506,7 @@ func (h *Host) Run(ctx context.Context) error {
 	relErr := h.relaunchErr
 	h.stateMu.Unlock()
 	if relErr != nil {
+		h.syncTrackedSessionIDOnExit(finalGen)
 		h.closeControlServer()
 		return relErr
 	}
@@ -737,7 +738,9 @@ func (h *Host) requestRestart(
 	}()
 
 	resumeTarget := cs != nil && cs.ResumeTarget != nil
-	switchingHarness := !resumeTarget && cs != nil && cs.Harness != "" && cs.Harness != prevState.Harness
+	resumeFresh := resumeTarget && cs.ResumeTarget.Mode == session.ResumeModeFresh
+	resumeHandoff := resumeTarget && cs.ResumeTarget.Mode == session.ResumeModeCrossHarnessHandoff
+	switchingHarness := (!resumeTarget && cs != nil && cs.Harness != "" && cs.Harness != prevState.Harness) || resumeHandoff
 	csForPrep := cs
 	if !switchingHarness && cs != nil && cs.Harness != "" {
 		copyCS := *cs
@@ -839,10 +842,16 @@ func (h *Host) requestRestart(
 
 	if cs == nil || !cs.Quiet {
 		harnessLabel := nonEmpty(nextSpec.State.Harness, prevState.Harness)
-		if switchingHarness {
+		switch {
+		case switchingHarness:
 			srcLabel := nonEmpty(prevState.Harness, "agent")
+			if resumeHandoff && cs.ResumeTarget.SourceHarness != "" {
+				srcLabel = cs.ResumeTarget.SourceHarness
+			}
 			_, _ = h.writeStdout([]byte("\r\n↻ Switching " + srcLabel + " -> " + harnessLabel + "…\r\n"))
-		} else {
+		case resumeFresh:
+			_, _ = h.writeStdout([]byte("\r\n↻ Starting fresh " + harnessLabel + " conversation…\r\n"))
+		default:
 			_, _ = h.writeStdout([]byte("\r\n↻ Restarting " + harnessLabel + " with updated permissions…\r\n"))
 		}
 	}
@@ -992,7 +1001,7 @@ func (h *Host) requestRestart(
 	h.EmitEPERMClear()
 	h.stateMu.Unlock()
 
-	if switchingHarness && nextSpec.HasHarnessDesc && nextSpec.State.HarnessSessionID == "" {
+	if (switchingHarness || resumeFresh || resumeHandoff) && nextSpec.HasHarnessDesc && nextSpec.State.HarnessSessionID == "" {
 		snapCtx, snapCancel := context.WithTimeout(h.lifeContext(), time.Second)
 		ids := nextSpec.HarnessDesc.Resume.SnapshotSessionIDs(snapCtx, envSliceToMap(nextSpec.Env))
 		snapCancel()

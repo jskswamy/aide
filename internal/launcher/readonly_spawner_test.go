@@ -1293,3 +1293,98 @@ func TestReadOnlySpawner_OpenCodeWritesSelectedGatewayProviderAndModel(t *testin
 		t.Errorf("expected tok-opencode-gw in ExactSecrets, got %v", spec.ExactSecrets)
 	}
 }
+
+func TestIsNeutralDir(t *testing.T) {
+	home := t.TempDir()
+	homeParent := filepath.Dir(home)
+	normalRepo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(normalRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkToHome := filepath.Join(normalRepo, "home-link")
+	if err := os.Symlink(home, linkToHome); err != nil {
+		t.Fatal(err)
+	}
+	linkToTmp := filepath.Join(normalRepo, "tmp-link")
+	if err := os.Symlink("/tmp", linkToTmp); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		dir  string
+		want bool
+	}{
+		{"root", "/", true},
+		{"home", home, true},
+		{"home-parent", homeParent, true},
+		{"os-tempdir", os.TempDir(), true},
+		{"slash-tmp", "/tmp", true},
+		{"symlink-to-home", linkToHome, true},
+		{"symlink-to-tmp", linkToTmp, true},
+		{"normal-repo-in-home", normalRepo, false},
+		{"normal-subdir-in-tempdir", t.TempDir(), false},
+	}
+	if runtime.GOOS == "darwin" {
+		cases = append(cases, struct {
+			name string
+			dir  string
+			want bool
+		}{"private-tmp", "/private/tmp", true})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsNeutralDir(tc.dir, home); got != tc.want {
+				t.Errorf("IsNeutralDir(%q, %q) = %v, want %v", tc.dir, home, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadOnlySpawner_NeutralDirClearsProjectRoot(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	fakeBin := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkToTmp := filepath.Join(home, "tmp-alias")
+	if err := os.Symlink("/tmp", linkToTmp); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dir := range []string{"/", home, filepath.Dir(home), os.TempDir(), "/tmp", linkToTmp} {
+		capSB := &captureSandbox{}
+		sp := NewReadOnlySpawner(ReadOnlySpawnerOptions{
+			ProfileName: config.DefaultProfileName,
+			Context:     config.Context{Name: config.DefaultProfileName},
+			HomeDir:     home,
+			ProjectRoot: dir,
+			Sandbox:     capSB,
+			LookPath:    func(string) (string, error) { return fakeBin, nil },
+		})
+		spec, err := sp.Prepare(context.Background(), agentquery.SpawnRequest{
+			Role:        agentquery.RolePermissionAdvisor,
+			Harness:     "claude",
+			ProfileName: config.DefaultProfileName,
+			ProjectRoot: dir,
+			ScratchDir:  scratch,
+			SocketPath:  filepath.Join(scratch, "s"),
+			BridgeToken: "tok-neutral",
+			AideBinary:  fakeBin,
+			Prompt:      "hi",
+		})
+		if err != nil {
+			t.Fatalf("Prepare(%q) error: %v", dir, err)
+		}
+		for _, p := range spec.CleanupPaths {
+			_ = os.RemoveAll(p)
+		}
+		if capSB.policy.ProjectRoot != "" {
+			t.Errorf("Prepare(%q): policy.ProjectRoot = %q, want empty", dir, capSB.policy.ProjectRoot)
+		}
+		if spec.Cmd.Dir != scratch {
+			t.Errorf("Prepare(%q): cmd.Dir = %q, want scratch %q", dir, spec.Cmd.Dir, scratch)
+		}
+	}
+}

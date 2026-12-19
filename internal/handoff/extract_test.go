@@ -307,3 +307,58 @@ func TestJSONLHeaderHasSessionID_StopsAfterFourRecordsAndHonorsCtx(t *testing.T)
 		t.Fatal("findJSONLBySessionID did not return context error")
 	}
 }
+
+func TestExtractTurns_OversizedJSONLUsesTailWindow(t *testing.T) {
+	cfgDir := t.TempDir()
+	projDir := filepath.Join(cfgDir, "projects", "-Users-dev-huge")
+	if err := os.MkdirAll(projDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sid := "claude-huge-1"
+	p := filepath.Join(projDir, sid+".jsonl")
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := `{"type":"user","message":{"role":"user","content":"EARLY_TURN_BEFORE_WINDOW"}}` + "\n"
+	if _, err := f.WriteString(head); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	// Seek past MaxInputBytes (32 MiB) so the file is sparse and >32 MiB without allocating slowly.
+	const tailOffset = MaxInputBytes + 1024*1024
+	if _, err := f.Seek(tailOffset, 0); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	tail := "\n" +
+		`{"type":"user","message":{"role":"user","content":"TAIL_WINDOW_USER_TURN"}}` + "\n" +
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"TAIL_WINDOW_ASSISTANT_TURN"}]}}` + "\n"
+	if _, err := f.WriteString(tail); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(p)
+	if err != nil || info.Size() <= MaxInputBytes {
+		t.Fatalf("expected file > %d bytes, got size=%v err=%v", MaxInputBytes, info.Size(), err)
+	}
+
+	turns, err := extractTurns(context.Background(), Request{
+		SourceHarness:   "claude",
+		SourceSessionID: sid,
+		SourceEnv:       map[string]string{"CLAUDE_CONFIG_DIR": cfgDir},
+	})
+	if err != nil {
+		t.Fatalf("extractTurns on >32 MiB JSONL failed instead of tail-windowing: %v", err)
+	}
+	if len(turns) != 2 {
+		t.Fatalf("got %d turns (%+v), want 2 tail turns", len(turns), turns)
+	}
+	if !strings.Contains(turns[0].Text, "TAIL_WINDOW_USER_TURN") || !strings.Contains(turns[1].Text, "TAIL_WINDOW_ASSISTANT_TURN") {
+		t.Fatalf("unexpected tail turns: %+v", turns)
+	}
+}

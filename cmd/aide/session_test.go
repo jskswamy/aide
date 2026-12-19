@@ -1156,3 +1156,24 @@ func TestSessionHistoryCmd_ResolvesIncludedGitRemoteSameAsLaunch(t *testing.T) {
 		t.Fatalf("pickedProfile = %q, want work (must resolve included git remote identically to launch)", pickedProfile)
 	}
 }
+
+func TestNewInteractiveLauncher_SetsSharedRuntimeDeps(t *testing.T) {
+	l := newInteractiveLauncher(false)
+	if l.Execer == nil {
+		t.Fatal("expected Execer to be non-nil")
+	}
+	if l.ConsentStore == nil {
+		t.Fatal("expected ConsentStore to be non-nil")
+	}
+	if l.ForceNonTTYSecrets {
+		t.Fatal("expected ForceNonTTYSecrets=false")
+	}
+	if l.Version != version || l.Commit != commit || l.BuildDate != date {
+		t.Fatalf("build metadata mismatch: got (%q, %q, %q), want (%q, %q, %q)", l.Version, l.Commit, l.BuildDate, version, commit, date)
+	}
+
+	lJSON := newInteractiveLauncher(true)
+	if lJSON.Interactive || !lJSON.ForceNonTTYSecrets {
+		t.Fatalf("expected Interactive=false, ForceNonTTYSecrets=true when forceNonTTY=true; got (%v, %v)", lJSON.Interactive, lJSON.ForceNonTTYSecrets)
+	}
+}

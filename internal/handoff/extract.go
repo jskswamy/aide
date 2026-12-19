@@ -39,8 +39,10 @@ func openSafeRegular(rootDir, relPath string) (*os.File, os.FileInfo, error) {
 	return f, info, nil
 }
 
-// extractTurns delegates transcript extraction to internal/transcript with
-// handoff's strict MaxInputBytes cap.
+// extractTurns delegates transcript extraction to internal/transcript.
+// For JSONL harnesses, RejectOversized is false so transcripts larger than
+// MaxInputBytes stream their trailing window via openJSONLWindow instead of
+// failing handoff.
 func extractTurns(ctx context.Context, req Request) ([]Turn, error) {
 	rawTurns, err := transcript.ExtractTurns(ctx, transcript.ExtractRequest{
 		Harness:         req.SourceHarness,
@@ -51,7 +53,7 @@ func extractTurns(ctx context.Context, req Request) ([]Turn, error) {
 		PrevStarted:     req.PrevStarted,
 		OpencodeBinary:  req.OpencodeBinary,
 		MaxInputBytes:   MaxInputBytes,
-		RejectOversized: true,
+		RejectOversized: false,
 	})
 	if err != nil || len(rawTurns) == 0 {
 		return nil, err

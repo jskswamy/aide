@@ -221,6 +221,9 @@ func (s *readOnlySpawner) Prepare(ctx context.Context, req agentquery.SpawnReque
 	actualProjectRoot := ""
 	if pr := cmp.Or(req.ProjectRoot, opts.ProjectRoot); pr != "" {
 		actualProjectRoot = filepath.Clean(pr)
+		if IsNeutralDir(actualProjectRoot, opts.HomeDir) {
+			actualProjectRoot = ""
+		}
 	}
 	cmdDir := req.ScratchDir
 	if req.Role == agentquery.RolePermissionAdvisor && actualProjectRoot != "" {
@@ -589,6 +592,60 @@ func effectiveSandboxNetwork(sb *config.SandboxPolicy) string {
 func isLoopbackHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	return h == "127.0.0.1" || h == "::1" || h == "localhost"
+}
+
+// IsNeutralDir reports whether dir resolves (after filepath.Clean and
+// filepath.EvalSymlinks) to a neutral directory that must never be granted as
+// a read-only helper ProjectRoot: filesystem root (/), homeDir ($HOME), the
+// parent of homeDir (e.g. /Users), os.TempDir(), or /tmp (handling macOS
+// /tmp -> /private/tmp).
+func IsNeutralDir(dir, homeDir string) bool {
+	dirCands := canonicalNeutralCandidates(dir)
+	if len(dirCands) == 0 {
+		return false
+	}
+	for _, c := range dirCands {
+		if filepath.Dir(c) == c {
+			return true
+		}
+	}
+	var neutral []string
+	if strings.TrimSpace(homeDir) != "" {
+		homeCands := canonicalNeutralCandidates(homeDir)
+		neutral = append(neutral, homeCands...)
+		for _, hc := range homeCands {
+			if parent := filepath.Dir(hc); parent != hc {
+				neutral = append(neutral, canonicalNeutralCandidates(parent)...)
+			}
+		}
+	}
+	neutral = append(neutral, canonicalNeutralCandidates(os.TempDir())...)
+	neutral = append(neutral, canonicalNeutralCandidates("/tmp")...)
+	for _, c := range dirCands {
+		if slices.Contains(neutral, c) {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalNeutralCandidates(p string) []string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return nil
+	}
+	clean := filepath.Clean(p)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = filepath.Clean(abs)
+	}
+	out := []string{clean}
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		rc := filepath.Clean(resolved)
+		if rc != clean {
+			out = append(out, rc)
+		}
+	}
+	return out
 }
 
 func createHeadlessSBDir(homeDir string) (string, error) {

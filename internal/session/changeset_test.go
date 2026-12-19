@@ -788,3 +788,181 @@ func TestCheckControlPlanePath_TrimsWhitespaceXDGEnv(t *testing.T) {
 		t.Errorf("CheckGuardPathWarning(herdr) = %q, want multiplexer warning", got)
 	}
 }
+
+func TestResumeTarget_ThreeModesValidateHashAndApply(t *testing.T) {
+	cfg := &config.Config{}
+
+	// 1. Validate all 3 modes + rejection cases.
+	validCases := []struct {
+		name string
+		cs   ChangeSet
+	}{
+		{
+			name: "native",
+			cs:   ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeNative, Harness: "claude", HarnessSessionID: "sess-1"}},
+		},
+		{
+			name: "fresh empty session id",
+			cs:   ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeFresh, Harness: "claude"}},
+		},
+		{
+			name: "fresh with valid session id",
+			cs:   ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeFresh, Harness: "codex", HarnessSessionID: "sess-ignored"}},
+		},
+		{
+			name: "cross-harness handoff",
+			cs:   ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeCrossHarnessHandoff, Harness: "codex", SourceHarness: "claude", HarnessSessionID: "sess-src-1"}},
+		},
+		{
+			name: "same-harness handoff",
+			cs:   ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeCrossHarnessHandoff, Harness: "claude", SourceHarness: "claude", HarnessSessionID: "sess-src-1"}},
+		},
+	}
+	for _, tc := range validCases {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			if err := tc.cs.ValidateWithConfig(cfg, "work"); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name string
+		cs   ChangeSet
+	}{
+		{
+			name: "native empty session id",
+			cs:   ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeNative, Harness: "claude"}},
+		},
+		{
+			name: "handoff missing source harness",
+			cs:   ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeCrossHarnessHandoff, Harness: "codex", HarnessSessionID: "sess-1"}},
+		},
+		{
+			name: "handoff missing session id",
+			cs:   ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeCrossHarnessHandoff, Harness: "codex", SourceHarness: "claude"}},
+		},
+		{
+			name: "handoff invalid session id",
+			cs:   ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeCrossHarnessHandoff, Harness: "codex", SourceHarness: "claude", HarnessSessionID: "../escape"}},
+		},
+		{
+			name: "handoff control char source harness",
+			cs:   ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeCrossHarnessHandoff, Harness: "codex", SourceHarness: "claude\n", HarnessSessionID: "sess-1"}},
+		},
+		{
+			name: "fresh invalid session id",
+			cs:   ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeFresh, Harness: "claude", HarnessSessionID: "../escape"}},
+		},
+		{
+			name: "unknown mode",
+			cs:   ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeMode(99), Harness: "claude", HarnessSessionID: "sess-1"}},
+		},
+		{
+			name: "handoff mutually exclusive with Gateway",
+			cs:   ChangeSet{Gateway: "gw", ResumeTarget: &ResumeTarget{Mode: ResumeModeCrossHarnessHandoff, Harness: "codex", SourceHarness: "claude", HarnessSessionID: "sess-1"}},
+		},
+		{
+			name: "fresh mutually exclusive with WithCaps",
+			cs:   ChangeSet{WithCaps: []string{"k8s"}, ResumeTarget: &ResumeTarget{Mode: ResumeModeFresh, Harness: "claude"}},
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			if err := tc.cs.Validate(); err == nil {
+				t.Fatalf("expected Validate() error for %+v", tc.cs.ResumeTarget)
+			}
+		})
+	}
+
+	// Ineligible source_harness rejected by ValidateWithConfig.
+	ineligSrc := ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeCrossHarnessHandoff, Harness: "claude", SourceHarness: "agy", HarnessSessionID: "550e8400-e29b-41d4-a716-446655440000"}}
+	if err := ineligSrc.ValidateWithConfig(cfg, "work"); err == nil {
+		t.Fatal("expected ineligible source_harness agy rejected on profile work")
+	}
+
+	// 2. Hash determinism across JSON round-trip and distinctness across all fields.
+	csNative := ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeNative, Harness: "claude", HarnessSessionID: "s1"}}
+	csFresh := ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeFresh, Harness: "claude", HarnessSessionID: "s1"}}
+	csHandoffA := ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeCrossHarnessHandoff, Harness: "claude", HarnessSessionID: "s1", SourceHarness: "codex"}}
+	csHandoffB := ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeCrossHarnessHandoff, Harness: "claude", HarnessSessionID: "s1", SourceHarness: "pi"}}
+	hashes := map[string]string{
+		"nil":      (ChangeSet{}).Hash(),
+		"native":   csNative.Hash(),
+		"fresh":    csFresh.Hash(),
+		"handoffA": csHandoffA.Hash(),
+		"handoffB": csHandoffB.Hash(),
+	}
+	seen := make(map[string]string)
+	for k, h := range hashes {
+		if prev, dup := seen[h]; dup {
+			t.Fatalf("hash collision between %s and %s: %s", prev, k, h)
+		}
+		seen[h] = k
+	}
+	raw, err := json.Marshal(csHandoffA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded ChangeSet
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Hash() != csHandoffA.Hash() {
+		t.Fatalf("hash changed across JSON round-trip: %s vs %s", decoded.Hash(), csHandoffA.Hash())
+	}
+
+	// 3. Apply semantics: gateway preserved on same harness, cleared on different harness,
+	// and HarnessSessionID cleared for Fresh and CrossHarnessHandoff.
+	base, err := NewState(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.CWD = "/tmp/repo"
+	base.ProjectRoot = "/tmp/repo"
+	base.Agent = "claude"
+	base.Harness = "claude"
+	base.HarnessSessionID = "old-claude-sid"
+	base.Gateway = "anthropic-gw"
+	base.UserArgs = []string{"--model", "opus"}
+
+	nextNativeSame, err := (ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeNative, Harness: "claude", HarnessSessionID: "new-claude-sid"}}).Apply(base)
+	if err != nil {
+		t.Fatalf("Apply native same-harness: %v", err)
+	}
+	if nextNativeSame.Gateway != "anthropic-gw" || nextNativeSame.HarnessSessionID != "new-claude-sid" || len(nextNativeSame.UserArgs) != 0 {
+		t.Fatalf("unexpected native same-harness state: %+v", nextNativeSame)
+	}
+
+	nextFreshSame, err := (ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeFresh, Harness: "claude", HarnessSessionID: "should-be-cleared"}}).Apply(base)
+	if err != nil {
+		t.Fatalf("Apply fresh same-harness: %v", err)
+	}
+	if nextFreshSame.Gateway != "anthropic-gw" || nextFreshSame.HarnessSessionID != "" || len(nextFreshSame.UserArgs) != 0 {
+		t.Fatalf("unexpected fresh same-harness state: %+v", nextFreshSame)
+	}
+
+	nextFreshDiff, err := (ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeFresh, Harness: "codex"}}).Apply(base)
+	if err != nil {
+		t.Fatalf("Apply fresh diff-harness: %v", err)
+	}
+	if nextFreshDiff.Gateway != "" || nextFreshDiff.Harness != "codex" || nextFreshDiff.HarnessSessionID != "" {
+		t.Fatalf("unexpected fresh diff-harness state: %+v", nextFreshDiff)
+	}
+
+	nextHandoffSame, err := (ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeCrossHarnessHandoff, Harness: "claude", SourceHarness: "codex", HarnessSessionID: "foreign-codex-sid"}}).Apply(base)
+	if err != nil {
+		t.Fatalf("Apply handoff same-harness: %v", err)
+	}
+	if nextHandoffSame.Gateway != "anthropic-gw" || nextHandoffSame.Harness != "claude" || nextHandoffSame.HarnessSessionID != "" {
+		t.Fatalf("unexpected handoff same-harness state: %+v", nextHandoffSame)
+	}
+
+	nextHandoffDiff, err := (ChangeSet{ResumeTarget: &ResumeTarget{Mode: ResumeModeCrossHarnessHandoff, Harness: "codex", SourceHarness: "claude", HarnessSessionID: "foreign-claude-sid"}}).Apply(base)
+	if err != nil {
+		t.Fatalf("Apply handoff diff-harness: %v", err)
+	}
+	if nextHandoffDiff.Gateway != "" || nextHandoffDiff.Harness != "codex" || nextHandoffDiff.HarnessSessionID != "" {
+		t.Fatalf("unexpected handoff diff-harness state: %+v", nextHandoffDiff)
+	}
+}

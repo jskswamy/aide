@@ -32,11 +32,25 @@ const (
 	ScopeProfile Scope = "profile"
 )
 
-// ResumeTarget identifies a same-directory conversation to resume directly
-// (same-harness or cross-harness) without building a handoff summary.
+// ResumeTarget modes (reusing ResumeMode declared in resume.go; scoped to
+// ResumeTarget.Mode and distinct from ResumeResolution.Mode values).
+const (
+	// ResumeModeNative resumes the target harness's native session ID directly.
+	ResumeModeNative ResumeMode = 0
+	// ResumeModeFresh starts a fresh conversation without continuing or handing off.
+	ResumeModeFresh ResumeMode = 1
+	// ResumeModeCrossHarnessHandoff builds a handoff from SourceHarness/HarnessSessionID
+	// and starts the target harness with a fresh native session ID.
+	ResumeModeCrossHarnessHandoff ResumeMode = 2
+)
+
+// ResumeTarget identifies a same-directory conversation transition (native
+// resume, fresh conversation, or cross-harness handoff).
 type ResumeTarget struct {
-	Harness          string `json:"harness"`
-	HarnessSessionID string `json:"harness_session_id"`
+	Mode             ResumeMode `json:"mode,omitempty"`
+	Harness          string     `json:"harness"`
+	HarnessSessionID string     `json:"harness_session_id,omitempty"`
+	SourceHarness    string     `json:"source_harness,omitempty"`
 }
 
 // ChangeSet describes staged permission or runtime changes for a session.
@@ -179,8 +193,27 @@ func (cs ChangeSet) Validate() error {
 		if cs.ResumeTarget.Harness == "" || hasControlOrNUL(cs.ResumeTarget.Harness) {
 			return errors.New("session: resume_target requires a valid harness")
 		}
-		if !harness.IsValidSessionToken(cs.ResumeTarget.HarnessSessionID) {
-			return fmt.Errorf("session: invalid resume_target session ID %q", cs.ResumeTarget.HarnessSessionID)
+		if hasControlOrNUL(cs.ResumeTarget.SourceHarness) {
+			return errors.New("session: resume_target contains invalid source_harness")
+		}
+		switch cs.ResumeTarget.Mode {
+		case ResumeModeNative:
+			if !harness.IsValidSessionToken(cs.ResumeTarget.HarnessSessionID) {
+				return fmt.Errorf("session: invalid resume_target session ID %q", cs.ResumeTarget.HarnessSessionID)
+			}
+		case ResumeModeFresh:
+			if cs.ResumeTarget.HarnessSessionID != "" && !harness.IsValidSessionToken(cs.ResumeTarget.HarnessSessionID) {
+				return fmt.Errorf("session: invalid resume_target session ID %q", cs.ResumeTarget.HarnessSessionID)
+			}
+		case ResumeModeCrossHarnessHandoff:
+			if cs.ResumeTarget.SourceHarness == "" {
+				return errors.New("session: resume_target handoff requires a valid source_harness")
+			}
+			if !harness.IsValidSessionToken(cs.ResumeTarget.HarnessSessionID) {
+				return fmt.Errorf("session: invalid resume_target session ID %q", cs.ResumeTarget.HarnessSessionID)
+			}
+		default:
+			return fmt.Errorf("session: invalid resume_target mode %d", cs.ResumeTarget.Mode)
 		}
 		withoutRT := cs
 		withoutRT.ResumeTarget = nil
@@ -328,6 +361,12 @@ func (cs ChangeSet) ValidateWithConfigVars(cfg *config.Config, profileName strin
 		if !ok || !d.Launchable() || !d.EligibleForProfile(profileName) {
 			return fmt.Errorf("session: resume_target harness %q is not eligible for profile %q", cs.ResumeTarget.Harness, profileName)
 		}
+		if cs.ResumeTarget.Mode == ResumeModeCrossHarnessHandoff {
+			sd, sok := harness.Lookup(cfg.HarnessOf(cs.ResumeTarget.SourceHarness))
+			if !sok || !sd.EligibleForProfile(profileName) {
+				return fmt.Errorf("session: resume_target source_harness %q is not eligible for profile %q", cs.ResumeTarget.SourceHarness, profileName)
+			}
+		}
 	}
 
 	if cs.Harness != "" {
@@ -456,11 +495,18 @@ func (cs ChangeSet) Apply(st State) (State, error) {
 		next.UserArgs = nil
 	}
 	if cs.ResumeTarget != nil {
+		sameHarness := next.Harness == cs.ResumeTarget.Harness || next.Agent == cs.ResumeTarget.Harness
 		next.Agent = cs.ResumeTarget.Harness
 		next.Harness = cs.ResumeTarget.Harness
-		next.HarnessSessionID = cs.ResumeTarget.HarnessSessionID
+		if cs.ResumeTarget.Mode == ResumeModeFresh || cs.ResumeTarget.Mode == ResumeModeCrossHarnessHandoff {
+			next.HarnessSessionID = ""
+		} else {
+			next.HarnessSessionID = cs.ResumeTarget.HarnessSessionID
+		}
 		next.UserArgs = nil
-		next.Gateway = ""
+		if !sameHarness {
+			next.Gateway = ""
+		}
 	}
 
 	// Session env: unset first, then merge.
@@ -527,9 +573,13 @@ func (cs ChangeSet) Hash() string {
 	b.Field(cs.Harness)
 	b.Field(cs.TransferMode)
 	if cs.ResumeTarget != nil {
+		b.Field(strconv.Itoa(int(cs.ResumeTarget.Mode)))
 		b.Field(cs.ResumeTarget.Harness)
 		b.Field(cs.ResumeTarget.HarnessSessionID)
+		b.Field(cs.ResumeTarget.SourceHarness)
 	} else {
+		b.Field("")
+		b.Field("")
 		b.Field("")
 		b.Field("")
 	}

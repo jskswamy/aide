@@ -27,6 +27,7 @@ import (
 	"github.com/jskswamy/aide/internal/diag"
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/fsutil"
+	"github.com/jskswamy/aide/internal/handoff"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/prefs"
 	"github.com/jskswamy/aide/internal/sandbox"
@@ -322,6 +323,14 @@ func injectAideSessionEnv(
 	return mergeEnv(env, add)
 }
 
+// HandoffSource describes a standalone source conversation to transfer into
+// the target harness via handoff.Build on initial launch.
+type HandoffSource struct {
+	Harness   string
+	SessionID string
+	Workspace string
+}
+
 // Launcher orchestrates the full agent launch flow.
 type Launcher struct {
 	Execer              Execer
@@ -376,9 +385,10 @@ type Launcher struct {
 	// Session resume & state tracking (--resume). When SessionStore is nil,
 	// non-interactive non-resume launches skip session file creation to keep
 	// unit tests isolated.
-	Resume       string
-	ResumeSet    bool
-	SessionStore *session.Store
+	Resume        string
+	ResumeSet     bool
+	HandoffSource *HandoffSource
+	SessionStore  *session.Store
 
 	// Session host supervision (--no-session-host disables interactive PTY supervisor).
 	NoSessionHost            bool
@@ -455,6 +465,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 	origVariants := l.VariantOverrides
 	origResume := l.Resume
 	origResumeSet := l.ResumeSet
+	origHandoffSource := l.HandoffSource
 	origCreds := l.Credentials
 	origCredsSet := l.CredentialsSet
 	origYolo := l.Yolo
@@ -469,6 +480,7 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		l.VariantOverrides = origVariants
 		l.Resume = origResume
 		l.ResumeSet = origResumeSet
+		l.HandoffSource = origHandoffSource
 		l.Credentials = origCreds
 		l.CredentialsSet = origCredsSet
 		l.Yolo = origYolo
@@ -541,12 +553,19 @@ func (l *Launcher) Launch(cwd string, agentOverride string, extraArgs []string, 
 		l.Credentials = nil
 		l.CredentialsSet = false
 		l.Yolo = false
-		l.NoYolo = false
+		l.NoYolo = origNoYolo
 		l.UnrestrictedNetwork = false
 		l.AutoYes = false
 		l.Profile = rel.Profile
-		l.Resume = rel.HarnessSessionID
-		l.ResumeSet = true
+		var relHandoff *HandoffSource
+		if rel.HandoffSource != nil {
+			relHandoff = &HandoffSource{
+				Harness:   rel.HandoffSource.Harness,
+				SessionID: rel.HandoffSource.SessionID,
+				Workspace: rel.HandoffSource.Workspace,
+			}
+		}
+		l.applyRelaunchHandoff(relHandoff, rel.FreshSession, rel.HarnessSessionID)
 		l.skipLaunchHUD = true
 	}
 }
@@ -982,10 +1001,25 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 	var sandboxExtraFiles []*os.File
 	var applyRes sandbox.ApplyResult
 	var runtimeDirDenied bool
+	secretValues := collectSecretValues(credEnv, sessionSecretEnv, secretsMap)
+	var standaloneHandoffFile string
+	var standalonePriorBlock string
+	var standaloneSrcHarness string
 	defer func() { _ = applyRes.Close() }()
 	var policy *sandbox.Policy
 	if sbDisabled {
 		diagSandbox.Disabled = true
+		if l.HandoffSource != nil {
+			var herr error
+			standaloneHandoffFile, standalonePriorBlock, standaloneSrcHarness, extraArgs, herr = l.buildStandaloneHandoff(
+				rc.Context, harnessName, harnessDesc, hasHarnessDesc, projectRoot, rtDir.Path(), homeDir,
+				nil, false, secretValues, extraArgs,
+			)
+			if herr != nil {
+				cleanup()
+				return herr
+			}
+		}
 	}
 	if !sbDisabled {
 		tempDir := os.TempDir()
@@ -1000,6 +1034,17 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 		if policy != nil {
 			applyNeverAllowToPolicy(policy, cfg.NeverAllow, homeDir, projectRoot, rtDir.Path())
 			runtimeDirDenied = isPathDenied(rtDir.Path(), policy.ExtraDenied)
+			if l.HandoffSource != nil {
+				var herr error
+				standaloneHandoffFile, standalonePriorBlock, standaloneSrcHarness, extraArgs, herr = l.buildStandaloneHandoff(
+					rc.Context, harnessName, harnessDesc, hasHarnessDesc, projectRoot, rtDir.Path(), homeDir,
+					policy, runtimeDirDenied, secretValues, extraArgs,
+				)
+				if herr != nil {
+					cleanup()
+					return herr
+				}
+			}
 			// 12b. Propagate merged env, capability/sandbox EnvAllow, EnvDeny, and
 			// explicit keys so modules and FilterEnv preserve configured grants.
 			policy.Env = env
@@ -1263,8 +1308,9 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 			Prefix:           prefixCfg,
 			KeptCLIArgs:      keptCLIArgs,
 			DiagPre:          l.buildDiagPreInput(binary, args, env, dc),
-			SecretValues:     collectSecretValues(credEnv, sessionSecretEnv, secretsMap),
+			SecretValues:     secretValues,
 			RuntimeDirDenied: runtimeDirDenied,
+			HandoffFile:      standaloneHandoffFile,
 			InitialInput:     hudTypeAhead,
 		}
 		// Transfer ApplyRes ownership to sessionhost so Launch's defer does not close it early.
@@ -1277,6 +1323,9 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 		}
 
 		handoffMem := &handoffMemory{}
+		if standalonePriorBlock != "" {
+			handoffMem.set(standalonePriorBlock, standaloneSrcHarness)
+		}
 		stateDir := sessionctl.DefaultStateDir(homeDir)
 		shCfg := sessionhost.Config{
 			OuterToken:    outerToken,
@@ -1350,6 +1399,82 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 	execErr := l.Execer.Exec(binary, args, env)
 	runtime.KeepAlive(applyRes)
 	return execErr
+}
+
+// applyRelaunchHandoff clears any prior standalone HandoffSource and configures
+// resume/fresh/handoff fields for a cross-directory relaunch iteration.
+func (l *Launcher) applyRelaunchHandoff(src *HandoffSource, fresh bool, harnessSessionID string) {
+	l.HandoffSource = nil
+	if fresh {
+		l.Resume = ""
+		l.ResumeSet = false
+		return
+	}
+	if src != nil {
+		cp := *src
+		l.HandoffSource = &cp
+		l.Resume = ""
+		l.ResumeSet = false
+		return
+	}
+	l.Resume = harnessSessionID
+	l.ResumeSet = true
+}
+
+func (l *Launcher) buildStandaloneHandoff(
+	profileCtx config.Context,
+	targetHarness string,
+	targetDesc harness.Descriptor,
+	hasTargetDesc bool,
+	projectRoot, rtDirPath, homeDir string,
+	policy *sandbox.Policy,
+	runtimeDirDenied bool,
+	secretValues []string,
+	extraArgs []string,
+) (handoffFile, priorBlock, srcHarness string, outArgs []string, err error) {
+	src := l.HandoffSource
+	if src == nil {
+		return "", "", "", extraArgs, nil
+	}
+	srcHarness = strings.TrimSpace(src.Harness)
+	if src.SessionID != "" && !harness.IsValidSessionToken(src.SessionID) {
+		return "", "", "", extraArgs, fmt.Errorf("invalid handoff session ID %q", src.SessionID)
+	}
+	if runtimeDirDenied {
+		return "", "", "", extraArgs, fmt.Errorf("sandbox denies access to runtime dir %s", rtDirPath)
+	}
+	srcEnv := ProfileTranscriptEnvForHarness(profileCtx, srcHarness, homeDir)
+	hres, herr := handoff.Build(context.Background(), handoff.Request{
+		SourceHarness:   srcHarness,
+		TargetHarness:   targetHarness,
+		SourceSessionID: src.SessionID,
+		RuntimeDir:      rtDirPath,
+		ProjectRoot:     cmp.Or(src.Workspace, projectRoot),
+		SourceEnv:       srcEnv,
+		SecretValues:    secretValues,
+	})
+	if herr != nil {
+		return "", "", "", extraArgs, herr
+	}
+	if hres.Empty {
+		return "", "", "", extraArgs, nil
+	}
+	if policy != nil && isPathDenied(hres.HandoffFile, policy.ExtraDenied) {
+		_ = os.Remove(hres.HandoffFile)
+		return "", "", "", extraArgs, fmt.Errorf("sandbox denies access to handoff file %s", hres.HandoffFile)
+	}
+	handoffFile = hres.HandoffFile
+	priorBlock = hres.PriorBlock
+	outArgs = extraArgs
+	if hasTargetDesc && targetDesc.HandoffArgs != nil {
+		outArgs = append(outArgs, targetDesc.HandoffArgs(handoffFile, srcHarness)...)
+	} else {
+		fmt.Fprintf(l.stderr(), "aide: conversation handoff written to %s\n", handoffFile)
+	}
+	if hres.Truncated && hres.TurnCount > 0 {
+		fmt.Fprintf(l.stderr(), "aide: note: handoff trimmed to fit context budget (%d turns included)\n", hres.TurnCount)
+	}
+	return handoffFile, priorBlock, srcHarness, outArgs, nil
 }
 
 func resolvePrefixConfig(cfg *config.Config, prefs config.Preferences) sessionhost.PrefixConfig {

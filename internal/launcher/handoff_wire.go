@@ -12,6 +12,7 @@ import (
 
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/handoff"
+	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionhost"
 )
 
@@ -146,32 +147,61 @@ func (l *Launcher) makePrepareSwitchWithCache(
 		// Always unlink prior handoff-*.md files on every harness switch.
 		_ = handoff.CleanDir(rtDirPath)
 
-		if req.ChangeSet != nil && req.ChangeSet.ResumeTarget != nil {
+		isRT := req.ChangeSet != nil && req.ChangeSet.ResumeTarget != nil
+		isHandoffRT := isRT && req.ChangeSet.ResumeTarget.Mode == session.ResumeModeCrossHarnessHandoff
+		if isRT && !isHandoffRT {
 			mem.clear()
 			return nil, "", nil
 		}
 
 		mode := ""
-		if req.ChangeSet != nil {
+		if req.ChangeSet != nil && !isHandoffRT {
 			mode = req.ChangeSet.TransferMode
 		}
-		if mode == "" {
-			mode = l.resolveDefaultHarnessSwitch(cwd)
-		}
-		if mode == config.HarnessSwitchFresh {
-			mem.clear()
-			return nil, "", nil
+		if !isHandoffRT {
+			if mode == "" {
+				mode = l.resolveDefaultHarnessSwitch(cwd)
+			}
+			if mode == config.HarnessSwitchFresh {
+				mem.clear()
+				return nil, "", nil
+			}
 		}
 
+		var prevHarness string
 		var srcHarness string
 		var srcEnv map[string]string
 		var srcArgs []string
 		var prevSecrets []string
 		if req.PrevSpec != nil {
-			srcHarness = req.PrevSpec.State.Harness
+			prevHarness = req.PrevSpec.State.Harness
+			srcHarness = prevHarness
 			srcEnv = envSliceToMap(req.PrevSpec.Env)
 			srcArgs = req.PrevSpec.Args
 			prevSecrets = req.PrevSpec.SecretValues
+		}
+		srcSessionID := req.SourceSessionID
+		vtFallback := req.VTFallback
+		prior, _ := mem.get()
+
+		if isHandoffRT {
+			rt := req.ChangeSet.ResumeTarget
+			samePrevHarness := strings.EqualFold(strings.TrimSpace(rt.SourceHarness), strings.TrimSpace(prevHarness))
+			isActiveConv := samePrevHarness && rt.HarnessSessionID != "" && rt.HarnessSessionID == req.SourceSessionID
+			srcHarness = rt.SourceHarness
+			srcSessionID = rt.HarnessSessionID
+			if !isActiveConv {
+				prior = ""
+				vtFallback = ""
+				srcArgs = nil
+			}
+			if !samePrevHarness {
+				profileName := cmp.Or(req.Candidate.Profile, origProfile)
+				if profileName == "" && req.PrevSpec != nil {
+					profileName = req.PrevSpec.State.Profile
+				}
+				srcEnv = l.sourceTranscriptEnvForHandoff(cwd, homeDir, profileName, srcHarness)
+			}
 		}
 		var dstHarness string
 		var nextSecrets []string
@@ -182,18 +212,16 @@ func (l *Launcher) makePrepareSwitchWithCache(
 			nextRuntimeDenied = req.NextSpec.RuntimeDirDenied
 		}
 
-		prior, _ := mem.get()
-
 		res, err := handoff.Build(ctx, handoff.Request{
 			SourceHarness:   srcHarness,
 			TargetHarness:   dstHarness,
-			SourceSessionID: req.SourceSessionID,
+			SourceSessionID: srcSessionID,
 			RuntimeDir:      rtDirPath,
 			ProjectRoot:     projectRoot,
 			SourceEnv:       srcEnv,
 			SourceArgs:      srcArgs,
 			PrevStarted:     req.PrevStarted,
-			VTFallback:      req.VTFallback,
+			VTFallback:      vtFallback,
 			PriorBlock:      prior,
 			SecretValues:    slices.Concat(prevSecrets, nextSecrets),
 		})
@@ -243,6 +271,29 @@ func (l *Launcher) makePrepareSwitchWithCache(
 		}
 		return rebuilt, notice, nil
 	}
+}
+
+func (l *Launcher) sourceTranscriptEnvForHandoff(cwd, homeDir, profileName, sourceHarness string) map[string]string {
+	var profileCtx config.Context
+	if cfg, err := config.Load(l.configDir(), cwd); err == nil {
+		l2 := *l
+		l2.Interactive = false
+		l2.promptProjectTrust = false
+		l2.Prompter = nil
+		if l2.IgnoreProjectConfig {
+			cfg.DropProjectConfig()
+		} else if _, gerr := l2.applyTrustGate(cfg); gerr != nil {
+			cfg.DropProjectConfig()
+		}
+		if ctxCfg, ok := cfg.Contexts[profileName]; ok {
+			profileCtx = ctxCfg
+		} else if cfg.DefaultContext != "" {
+			if ctxCfg, ok := cfg.Contexts[cfg.DefaultContext]; ok {
+				profileCtx = ctxCfg
+			}
+		}
+	}
+	return ProfileTranscriptEnvForHarness(profileCtx, sourceHarness, homeDir)
 }
 
 func (l *Launcher) resolveDefaultHarnessSwitch(cwd string) string {

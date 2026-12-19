@@ -34,6 +34,14 @@ const (
 	ModalOutcomeRelaunchTarget
 )
 
+// HandoffSource identifies a prior conversation to transfer into the target
+// harness when relaunching cross-directory or cross-harness.
+type HandoffSource struct {
+	Harness   string
+	SessionID string
+	Workspace string
+}
+
 // RelaunchTarget identifies a cross-directory conversation to continue in a
 // new Launcher.Launch iteration.
 type RelaunchTarget struct {
@@ -41,11 +49,14 @@ type RelaunchTarget struct {
 	Profile          string
 	Harness          string
 	HarnessSessionID string
+	FreshSession     bool
+	HandoffSource    *HandoffSource
 }
 
 // Validate checks that rt carries an absolute control-free TargetCWD, a
-// launchable profile-eligible Harness, a safe native session token, and a
-// control-free Profile name.
+// launchable profile-eligible Harness, a safe native session token (unless
+// FreshSession or HandoffSource is set), a valid HandoffSource when present,
+// and a control-free Profile name.
 func (rt RelaunchTarget) Validate() error {
 	if !filepath.IsAbs(rt.TargetCWD) || hasControlOrNUL(rt.TargetCWD) {
 		return fmt.Errorf("sessionhost: invalid relaunch target_cwd %q", rt.TargetCWD)
@@ -56,7 +67,28 @@ func (rt RelaunchTarget) Validate() error {
 	if hasControlOrNUL(rt.Profile) {
 		return fmt.Errorf("sessionhost: invalid relaunch profile %q", rt.Profile)
 	}
-	if !harness.IsValidSessionToken(rt.HarnessSessionID) {
+	if rt.FreshSession && rt.HandoffSource != nil {
+		return errors.New("sessionhost: relaunch target cannot set both fresh_session and handoff_source")
+	}
+	if rt.HandoffSource != nil {
+		if rt.HandoffSource.Harness == "" || hasControlOrNUL(rt.HandoffSource.Harness) {
+			return errors.New("sessionhost: relaunch handoff_source requires a valid harness")
+		}
+		if !harness.IsValidSessionToken(rt.HandoffSource.SessionID) {
+			return fmt.Errorf("sessionhost: invalid relaunch handoff_source session ID %q", rt.HandoffSource.SessionID)
+		}
+		if rt.HandoffSource.Workspace != "" && (!filepath.IsAbs(rt.HandoffSource.Workspace) || hasControlOrNUL(rt.HandoffSource.Workspace)) {
+			return fmt.Errorf("sessionhost: invalid relaunch handoff_source workspace %q", rt.HandoffSource.Workspace)
+		}
+		if sd, ok := harness.Lookup(rt.HandoffSource.Harness); !ok || !sd.EligibleForProfile(rt.Profile) {
+			return fmt.Errorf("sessionhost: relaunch handoff_source harness %q is not eligible for profile %q", rt.HandoffSource.Harness, rt.Profile)
+		}
+	}
+	if rt.FreshSession || rt.HandoffSource != nil {
+		if rt.HarnessSessionID != "" && !harness.IsValidSessionToken(rt.HarnessSessionID) {
+			return fmt.Errorf("sessionhost: invalid relaunch session ID %q", rt.HarnessSessionID)
+		}
+	} else if !harness.IsValidSessionToken(rt.HarnessSessionID) {
 		return fmt.Errorf("sessionhost: invalid relaunch session ID %q", rt.HarnessSessionID)
 	}
 	if d, ok := harness.Lookup(rt.Harness); !ok || !d.Launchable() || !d.EligibleForProfile(rt.Profile) {

@@ -204,7 +204,8 @@ func (l *Launcher) prepareGenerationWithOpts(
 	case origAgentOverride != "":
 		agentForGen = origAgentOverride
 	}
-	if ((cs != nil && (cs.Harness != "" || cs.ResumeTarget != nil)) || leftOrigHarness) && (cs == nil || cs.Gateway == "") {
+	resumeSameHarness := cs != nil && cs.ResumeTarget != nil && (origHarness == "" || cfg.HarnessOf(cs.ResumeTarget.Harness) == origHarness)
+	if ((cs != nil && (cs.Harness != "" || (cs.ResumeTarget != nil && !resumeSameHarness))) || leftOrigHarness) && (cs == nil || cs.Gateway == "") {
 		// Clear inherited CLI --gateway flags after leaving the original harness
 		// so a single-harness launch gateway never breaks later restarts.
 		l2.Credentials = nil
@@ -301,10 +302,14 @@ func (l *Launcher) prepareGenerationWithOpts(
 		candidate.HarnessSessionID = ""
 	}
 	var extraArgs []string
+	freshStart := switchingHarness ||
+		(cs != nil && cs.ResumeTarget != nil &&
+			(cs.ResumeTarget.Mode == session.ResumeModeFresh || cs.ResumeTarget.Mode == session.ResumeModeCrossHarnessHandoff))
 	if hasHarnessDesc {
 		userArgs := harnessDesc.Resume.StripConflictingArgs(userArgsBase)
-		if switchingHarness {
-			// Mid-session harness switch starts a fresh conversation on the new harness.
+		if freshStart {
+			// Mid-session harness switch, fresh conversation, or cross-harness handoff
+			// starts a fresh conversation on the target harness.
 			seedID := uuid.NewString()
 			if seedArgs := harnessDesc.Resume.LaunchSeedArgs(seedID); len(seedArgs) > 0 {
 				extraArgs = slices.Concat(seedArgs, userArgs)

@@ -89,29 +89,21 @@ capture sandbox-deny events from the failed run.`,
 			format, ferr := output.FromCmd(cmd)
 			isJSON := ferr == nil && format == output.JSON
 
-			l := &launcher.Launcher{
-				Execer:              &launcher.SyscallExecer{},
-				Yolo:                autoApprove,
-				NoYolo:              noAutoApprove,
-				IgnoreProjectConfig: ignoreProjectConfig,
-				UnrestrictedNetwork: unrestrictedNetwork,
-				VariantOverrides:    variantOverrides,
-				AutoYes:             autoYes,
-				Interactive:         isInteractiveTerminal(os.Stdin) && isInteractiveTerminal(os.Stdout) && !isJSON,
-				ForceNonTTYSecrets:  isJSON,
-				ConsentStore:        consent.DefaultStore(),
-				Diagnose:            diagnose || diagnoseTrace,
-				DiagnoseTrace:       diagnoseTrace,
-				NoSessionHost:       noSessionHost,
-				Version:             version,
-				Commit:              commit,
-				BuildDate:           date,
-				Profile:             sf.profile,
-				Credentials:         sel.Credentials,
-				CredentialsSet:      sel.CredentialsSet,
-				Resume:              resumeID,
-				ResumeSet:           resumeSet,
-			}
+			l := newInteractiveLauncher(isJSON)
+			l.Yolo = autoApprove
+			l.NoYolo = noAutoApprove
+			l.IgnoreProjectConfig = ignoreProjectConfig
+			l.UnrestrictedNetwork = unrestrictedNetwork
+			l.VariantOverrides = variantOverrides
+			l.AutoYes = autoYes
+			l.Diagnose = diagnose || diagnoseTrace
+			l.DiagnoseTrace = diagnoseTrace
+			l.NoSessionHost = noSessionHost
+			l.Profile = sf.profile
+			l.Credentials = sel.Credentials
+			l.CredentialsSet = sel.CredentialsSet
+			l.Resume = resumeID
+			l.ResumeSet = resumeSet
 
 			return runLaunch(l, cwd, sf.agent, args, cleanEnv, resolve, withCaps, withoutCaps)
 		},
@@ -220,6 +212,21 @@ func parseVariantFlag(raw []string, activeCaps []string) (map[string][]string, e
 		out[capName] = append(out[capName], variant)
 	}
 	return out, nil
+}
+
+// newInteractiveLauncher returns a Launcher pre-populated with the standard
+// interactive runtime dependencies (Execer, Interactive TTY detection,
+// ConsentStore, and build metadata). Callers fill in command-specific flags.
+func newInteractiveLauncher(forceNonTTY bool) *launcher.Launcher {
+	return &launcher.Launcher{
+		Execer:             &launcher.SyscallExecer{},
+		Interactive:        isInteractiveTerminal(os.Stdin) && isInteractiveTerminal(os.Stdout) && !forceNonTTY,
+		ForceNonTTYSecrets: forceNonTTY,
+		ConsentStore:       consent.DefaultStore(),
+		Version:            version,
+		Commit:             commit,
+		BuildDate:          date,
+	}
 }
 
 // isInteractiveTerminal reports whether f is connected to a terminal (TTY).

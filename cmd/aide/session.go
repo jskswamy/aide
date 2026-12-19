@@ -12,7 +12,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/config"
-	"github.com/jskswamy/aide/internal/consent"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/launcher"
@@ -537,16 +536,11 @@ func sessionHistoryCmd() *cobra.Command {
 				}
 			}
 
-			l := &launcher.Launcher{
-				Execer:       &launcher.SyscallExecer{},
-				Interactive:  isInteractiveTerminal(os.Stdin) && isInteractiveTerminal(os.Stdout),
-				ConsentStore: consent.DefaultStore(),
-				ConfigDir:    cfgDir,
-				Profile:      profileName,
-				Resume:       selected.SessionID,
-				ResumeSet:    true,
-				Version:      version,
-			}
+			l := newInteractiveLauncher(false)
+			l.ConfigDir = cfgDir
+			l.Profile = profileName
+			l.Resume = selected.SessionID
+			l.ResumeSet = true
 			return runSessionHistoryLaunch(l, targetCWD, selected.Harness)
 		},
 	}

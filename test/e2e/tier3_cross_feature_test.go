@@ -442,7 +442,7 @@ func TestTier3_Pair_08_F9_F11_HotRestartThenNextDayAideResume(t *testing.T) {
 	}
 	logFile := filepath.Join(env.Root, "claude.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile, EmitStdout: "RST_RES_GEN", KeepAlive: true, EchoStdin: true})
-	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	env.writeProfile(t, "work", "agent: claude\nsandbox: false\n")
 
@@ -1783,27 +1783,27 @@ func TestTier3_Pair_28_F27_F28_EPERMTabQuickStageToTab1AndRestart(t *testing.T) 
 	}
 
 	tab2Off := len(sess.Snapshot())
-	_ = sess.WriteBytes([]byte("2"))
+	_ = sess.WriteBytes([]byte("4"))
 	if !waitForCondition(5*time.Second, func() bool {
 		snap := sess.Snapshot()
 		if len(snap) <= tab2Off {
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[tab2Off:]))
-		return strings.Contains(plain, "agent & provider")
+		return strings.Contains(plain, "runtime overview") || strings.Contains(plain, "agent & provider")
 	}) {
 		t.Fatalf("Tab 2 did not render before switching to Tab 1:\n%s", stripANSI(sess.Snapshot()))
 	}
 
 	tab1Off := len(sess.Snapshot())
-	_ = sess.WriteBytes([]byte("1"))
+	_ = sess.WriteBytes([]byte("3"))
 	if !waitForCondition(5*time.Second, func() bool {
 		snap := sess.Snapshot()
 		if len(snap) <= tab1Off {
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[tab1Off:]))
-		return strings.Contains(plain, "tools & folders") && strings.Contains(plain, "ssh")
+		return strings.Contains(plain, "active tools & integrations") && strings.Contains(plain, "ssh")
 	}) {
 		t.Fatalf("Tab 1 did not reflect quick-staged ssh:\n%s", stripANSI(sess.Snapshot()))
 	}
@@ -2017,7 +2017,7 @@ gateway_choice:
 	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
 		t.Fatalf("modal did not open")
 	}
-	_ = sess.WriteBytes([]byte("2"))
+	_ = sess.WriteBytes([]byte("4"))
 	if !waitForCondition(5*time.Second, func() bool {
 		return strings.Contains(stripANSI(sess.Snapshot()), "gw-b")
 	}) {
@@ -2091,7 +2091,7 @@ func TestTier3_Pair_32_F29_F9_Tab2UntrustedAideYAMLAndCorruptConfigAbort(t *test
 		t.Fatalf("modal did not open")
 	}
 	tab2Off := sess.SnapshotLen()
-	_ = sess.WriteBytes([]byte("2"))
+	_ = sess.WriteBytes([]byte("4"))
 	if !waitForCondition(5*time.Second, func() bool {
 		snap := sess.Snapshot()
 		if len(snap) <= tab2Off {
@@ -2162,7 +2162,7 @@ func TestTier3_Pair_33_F30_F6_Tab3CCUsageAndRedactedDiagnoseZeroRestart(t *testi
 		EchoStdin:  true,
 		ExitCode:   2,
 	})
-	env.writeGlobalConfig(t, "default_profile: work\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	env.writeProfile(t, "work", `agent: claude
 sandbox: false
@@ -2185,7 +2185,7 @@ default_credentials: [api]
 	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
 		t.Fatalf("modal did not open")
 	}
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := stripANSI(sess.Snapshot())
 		return strings.Contains(plain, "6.54") || strings.Contains(plain, "2400") || strings.Contains(plain, "2,400")
@@ -2236,7 +2236,7 @@ func TestTier3_Pair_34_F30_F21_Tab3InspectorMatchesLiveInspectAPI(t *testing.T) 
 	secretVal := syntheticSecret("pair34-hidden")
 	seedSopsStore(t, env, "work", "api_tok", secretVal)
 	env.installStub(t, stubSpec{Name: "claude", EmitStdout: "P34_LIVE", KeepAlive: true, EchoStdin: true})
-	env.writeGlobalConfig(t, "default_profile: work\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	env.writeProfile(t, "work", `agent: claude
 sandbox: false
@@ -2270,7 +2270,7 @@ default_credentials: [api]
 	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
 		t.Fatalf("modal did not open")
 	}
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 	if !waitForCondition(5*time.Second, func() bool {
 		snap := sess.Snapshot()
 		idxAlt := strings.LastIndex(snap, "\x1b[?1049h")
@@ -2345,7 +2345,9 @@ func TestTier3_Pair_35_F31_F20_Tab4ActiveSessionsWithDeadPIDAndPeerExit(t *testi
 	if _, ok := s1.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
 		t.Fatalf("modal #1 did not open")
 	}
-	_ = s1.WriteBytes([]byte("4"))
+	_ = s1.WriteBytes([]byte("2"))
+	time.Sleep(100 * time.Millisecond)
+	_ = s1.WriteBytes([]byte("["))
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(s1.Snapshot()))
 		return strings.Contains(plain, pid1) && strings.Contains(plain, pid2) &&
@@ -2371,7 +2373,9 @@ func TestTier3_Pair_35_F31_F20_Tab4ActiveSessionsWithDeadPIDAndPeerExit(t *testi
 	if _, ok := s1.WaitForOutputAfter("\x1b[?1049h", modal2Off, 5*time.Second); !ok {
 		t.Fatalf("modal #2 did not open")
 	}
-	_ = s1.WriteBytes([]byte("4"))
+	_ = s1.WriteBytes([]byte("2"))
+	time.Sleep(100 * time.Millisecond)
+	_ = s1.WriteBytes([]byte("["))
 	if !waitForCondition(5*time.Second, func() bool {
 		snap := s1.Snapshot()
 		idx := strings.LastIndex(snap, "\x1b[?1049h")
@@ -2492,7 +2496,7 @@ func TestTier3_Pair_37_F33_F10_StandaloneConfigAndCLICoexistWithSessions(t *test
 		t.Fatalf("write session file: %v", err)
 	}
 
-	ui := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "config")
+	ui := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "config", "--manual")
 	if !waitForCondition(10*time.Second, func() bool {
 		return strings.Contains(strings.ToLower(stripANSI(ui.Snapshot())), "overview")
 	}) {
@@ -2651,7 +2655,7 @@ func TestTier3_Pair_40_F12_F29_Tab2GatewaySwitchVsHarnessSwitchResume(t *testing
 	codexLog := filepath.Join(env.Root, "codex.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: claudeLog, EmitStdout: "P40_CLAUDE", KeepAlive: true, EchoStdin: true})
 	env.installStub(t, stubSpec{Name: "codex", LogFile: codexLog, EmitStdout: "P40_CODEX", KeepAlive: true, EchoStdin: true})
-	env.writeGlobalConfig(t, "default_profile: work\nagents:\n  claude:\n    binary: claude\n  codex:\n    binary: codex\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n  codex:\n    binary: codex\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	env.writeProfile(t, "work", `agent: claude
 sandbox: false
@@ -2681,7 +2685,7 @@ gateway_choice:
 	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
 		t.Fatalf("modal did not open")
 	}
-	_ = sess.WriteBytes([]byte("2"))
+	_ = sess.WriteBytes([]byte("4"))
 	enterA := sess.SnapshotLen()
 	_ = sess.WriteBytes([]byte("\r"))
 	if !waitForCondition(5*time.Second, func() bool {

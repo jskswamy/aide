@@ -16,6 +16,7 @@ import (
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/permchat"
+	zone "github.com/lrstanley/bubblezone/v2"
 )
 
 func TestChatFirstDefaultLandingAndZeroEagerWarm(t *testing.T) {
@@ -80,6 +81,12 @@ func TestChatFirstDefaultLandingAndZeroEagerWarm(t *testing.T) {
 	}
 	if strings.Contains(plain, "warming ") {
 		t.Fatalf("chat-first landing must NOT eagerly warm helper:\n%s", plain)
+	}
+	if strings.Contains(plain, "Shift+O:manual") {
+		t.Fatalf("chat-first status bar must not duplicate Shift+O:manual:\n%s", plain)
+	}
+	if !strings.Contains(plain, "tab:grants") {
+		t.Fatalf("chat-first status bar must include tab:grants:\n%s", plain)
 	}
 }
 
@@ -616,5 +623,155 @@ func TestChatFirstFourWidthVisualInvariants(t *testing.T) {
 				t.Fatalf("nc=%v size=%dx%d: missing compact [O: Settings] badge:\n%s", nc, sz[0], sz[1], plain)
 			}
 		}
+	}
+}
+
+func TestChatFirstFiltersAlreadyEnabledCapabilities(t *testing.T) {
+	t.Parallel()
+	noColor := true
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, "cfg")
+	projDir := filepath.Join(home, "repo")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\ncapabilities:\n  - go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte("agent: claude\nmatch:\n  - path: ~/other-repo\ncapabilities:\n  - go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	poPath := filepath.Join(projDir, ".aide.yaml")
+	poData := []byte("capabilities:\n  - docker\n")
+	if err := os.WriteFile(poPath, poData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts := trust.NewStore(t.TempDir())
+	canonPoPath, err := trust.CanonicalPath(poPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Trust(canonPoPath, poData); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := testStubDeps()
+	deps.TrustStore = ts
+	deps.PostureBuilder = func(_ *config.Config, profileName, projectRoot, _ string) agentquery.PostureSnapshot {
+		return agentquery.PostureSnapshot{
+			Profile:         profileName,
+			Harness:         "claude",
+			ProjectRoot:     projectRoot,
+			DetectedMarkers: []string{"go", "docker", "rust"},
+		}
+	}
+
+	// Matching profile ("default") -> project scope: both profile ("go") and .aide.yaml ("docker") filtered out.
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:   cfgDir,
+		CWD:         projDir,
+		ProjectRoot: projDir,
+		HomeDir:     home,
+		Cols:        120,
+		Rows:        36,
+		NoColor:     &noColor,
+		Output:      io.Discard,
+		Deps:        deps,
+	})
+	plain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(plain, "tool: rust") {
+		t.Fatalf("expected undetected-enabled tool rust to be proposed:\n%s", plain)
+	}
+	if strings.Contains(plain, "tool: go") || strings.Contains(plain, "tool: docker") {
+		t.Fatalf("expected already-enabled tools (go, docker) to be filtered out in project scope:\n%s", plain)
+	}
+
+	// Non-matching profile ("work") -> profile scope: "go" filtered, "docker" (only in .aide.yaml) still offered.
+	curWork := dashboard.NewModel(dashboard.Config{
+		ConfigDir:   cfgDir,
+		CWD:         projDir,
+		ProjectRoot: projDir,
+		ProfileHint: "work",
+		HomeDir:     home,
+		Cols:        120,
+		Rows:        36,
+		NoColor:     &noColor,
+		Output:      io.Discard,
+		Deps:        deps,
+	})
+	workPlain := stripDashboardANSI(curWork.View().Content)
+	if strings.Contains(workPlain, "tool: go") {
+		t.Fatalf("expected profile-enabled tool go to be filtered out in profile scope:\n%s", workPlain)
+	}
+	if !strings.Contains(workPlain, "tool: docker") || !strings.Contains(workPlain, "tool: rust") {
+		t.Fatalf("expected docker and rust to be proposed in profile scope:\n%s", workPlain)
+	}
+}
+
+func TestChatFirstProfileSwitchNonMatchingDefaultsToScopeProfileAndWideZone(t *testing.T) {
+	t.Parallel()
+	noColor := true
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, "cfg")
+	projDir := filepath.Join(home, "repo")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "work.yaml"), []byte("agent: claude\nmatch:\n  - path: ~/other-repo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var cur tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:   cfgDir,
+		CWD:         projDir,
+		ProjectRoot: projDir,
+		HomeDir:     home,
+		Cols:        120,
+		Rows:        36,
+		NoColor:     &noColor,
+		Output:      io.Discard,
+		Deps:        testStubDeps(),
+	})
+	initPlain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(initPlain, "[project] · profile") {
+		t.Fatalf("expected matching default profile to default to [project] · profile:\n%s", initPlain)
+	}
+
+	// Verify wide RenderLogoHeading path marks Profile (p): <name> with clickable "spa-profile" zone.
+	dashboard.WaitZoneForTest(t, "spa-profile")
+	zp := zone.Get("spa-profile")
+	if zp.IsZero() {
+		t.Fatalf("expected spa-profile zone in wide RenderLogoHeading chat header")
+	}
+	cur, _ = cur.Update(tea.MouseClickMsg{X: zp.StartX, Y: zp.StartY, Button: tea.MouseLeft})
+	modalPlain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(modalPlain, "Switch Profile") {
+		t.Fatalf("clicking wide-header Profile (p) zone did not open profile switcher:\n%s", modalPlain)
+	}
+
+	// Switch to non-matching profile "work" (sorted after "default").
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := mustDashboardModel(t, cur).ActiveProfile(); got != "work" {
+		t.Fatalf("ActiveProfile() = %q, want work", got)
+	}
+	afterPlain := stripDashboardANSI(cur.View().Content)
+	if !strings.Contains(afterPlain, "project · [profile]") {
+		t.Fatalf("expected non-matching profile switch to default scope to project · [profile]:\n%s", afterPlain)
 	}
 }

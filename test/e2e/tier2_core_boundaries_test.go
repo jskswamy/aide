@@ -2080,7 +2080,7 @@ func TestTier2_F15_OuterOSC7577PreservesKeptAideFlagsInArgv(t *testing.T) {
 	env := newE2EEnv(t)
 	env.ExtraEnv["OSC7577_TOKEN"] = syntheticToken(32)
 	env.installStub(t, stubSpec{Name: "claude"})
-	env.writeGlobalConfig(t, "default_profile: work\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	env.writeProfile(t, "work", "agent: claude\nsandbox: false\n")
 

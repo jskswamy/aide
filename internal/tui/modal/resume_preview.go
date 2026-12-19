@@ -69,12 +69,31 @@ func BuildChangeDiff(d *DraftState) []tui.DiffLine {
 		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "env-allow", Label: pat, Detail: grantScopeLabel(scope, "env-allow")})
 	}
 	if cs.ResumeTarget != nil {
-		lines = append(lines, tui.DiffLine{
-			Kind:    tui.DiffModified,
-			Section: "resume",
-			Label:   fmt.Sprintf("%s:%s", cs.ResumeTarget.Harness, cs.ResumeTarget.HarnessSessionID),
-			Detail:  "continue conversation, this session only",
-		})
+		rt := cs.ResumeTarget
+		switch rt.Mode {
+		case session.ResumeModeFresh:
+			lines = append(lines, tui.DiffLine{
+				Kind:    tui.DiffModified,
+				Section: "resume",
+				Label:   rt.Harness,
+				Detail:  "start fresh conversation, this session only",
+			})
+		case session.ResumeModeCrossHarnessHandoff:
+			label := fmt.Sprintf("%s -> %s", nonEmptyStr(rt.SourceHarness, "source"), rt.Harness)
+			lines = append(lines, tui.DiffLine{
+				Kind:    tui.DiffModified,
+				Section: "resume",
+				Label:   label,
+				Detail:  transferDetailForHarness(rt.Harness) + ", this session only",
+			})
+		default: // ResumeModeNative
+			lines = append(lines, tui.DiffLine{
+				Kind:    tui.DiffModified,
+				Section: "resume",
+				Label:   fmt.Sprintf("%s:%s", rt.Harness, rt.HarnessSessionID),
+				Detail:  "continue conversation, this session only",
+			})
+		}
 	}
 	for _, g := range cs.Unguard {
 		lines = append(lines, tui.DiffLine{Kind: tui.DiffRemoved, Section: "guard", Label: g, Detail: "unguard, " + grantScopeLabel(scope, "guard")})
@@ -232,20 +251,60 @@ func BuildResumePreviewWithDefault(baseline session.State, cs *session.ChangeSet
 		aideCmd = "aide --resume " + baseline.AideSessionID
 	}
 
-	if cs != nil && cs.ResumeTarget != nil && cs.ResumeTarget.Harness != "" && cs.ResumeTarget.HarnessSessionID != "" {
+	if cs != nil && cs.ResumeTarget != nil && cs.ResumeTarget.Harness != "" {
 		rt := cs.ResumeTarget
-		harnessCmd := rt.Harness
-		if d, ok := harness.Lookup(rt.Harness); ok {
-			if rargs := d.Resume.ResumeIDArgs(rt.HarnessSessionID); len(rargs) > 0 {
-				harnessCmd = d.Name + " " + strings.Join(rargs, " ")
+		switch rt.Mode {
+		case session.ResumeModeFresh:
+			harnessCmd := rt.Harness
+			if d, ok := harness.Lookup(rt.Harness); ok {
+				if seed := d.Resume.LaunchSeedArgs("<new-session-id>"); len(seed) > 0 {
+					harnessCmd = d.Name + " " + strings.Join(seed, " ")
+				} else {
+					harnessCmd = d.Name
+				}
 			}
-		}
-		return ResumePreview{
-			Command:          fmt.Sprintf("%s (%s)", aideCmd, harnessCmd),
-			AideCmd:          aideCmd,
-			HarnessCmd:       harnessCmd,
-			Harness:          rt.Harness,
-			HarnessSessionID: rt.HarnessSessionID,
+			return ResumePreview{
+				Command:           fmt.Sprintf("%s (%s — starts fresh conversation)", aideCmd, harnessCmd),
+				AideCmd:           aideCmd,
+				HarnessCmd:        harnessCmd,
+				Harness:           rt.Harness,
+				HarnessSessionID:  "",
+				FreshConversation: true,
+			}
+		case session.ResumeModeCrossHarnessHandoff:
+			harnessCmd := rt.Harness
+			if d, ok := harness.Lookup(rt.Harness); ok {
+				if seed := d.Resume.LaunchSeedArgs("<new-session-id>"); len(seed) > 0 {
+					harnessCmd = d.Name + " " + strings.Join(seed, " ")
+				} else {
+					harnessCmd = d.Name
+				}
+			}
+			detail := transferDetailForHarness(rt.Harness)
+			return ResumePreview{
+				Command:           fmt.Sprintf("%s (%s — %s)", aideCmd, harnessCmd, detail),
+				AideCmd:           aideCmd,
+				HarnessCmd:        harnessCmd,
+				Harness:           rt.Harness,
+				HarnessSessionID:  "",
+				FreshConversation: false,
+			}
+		default: // ResumeModeNative
+			if rt.HarnessSessionID != "" {
+				harnessCmd := rt.Harness
+				if d, ok := harness.Lookup(rt.Harness); ok {
+					if rargs := d.Resume.ResumeIDArgs(rt.HarnessSessionID); len(rargs) > 0 {
+						harnessCmd = d.Name + " " + strings.Join(rargs, " ")
+					}
+				}
+				return ResumePreview{
+					Command:          fmt.Sprintf("%s (%s)", aideCmd, harnessCmd),
+					AideCmd:          aideCmd,
+					HarnessCmd:       harnessCmd,
+					Harness:          rt.Harness,
+					HarnessSessionID: rt.HarnessSessionID,
+				}
+			}
 		}
 	}
 

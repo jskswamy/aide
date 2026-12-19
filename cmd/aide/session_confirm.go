@@ -522,7 +522,15 @@ func formatChangeSetSummary(cs *session.ChangeSet, currentHarness, defaultTransf
 		parts = append(parts, "-env=["+tui.SanitizeText(strings.Join(cs.UnsetEnvAllow, ","))+"]")
 	}
 	if cs.ResumeTarget != nil {
-		parts = append(parts, fmt.Sprintf("resume=%s:%s", tui.SanitizeText(cs.ResumeTarget.Harness), tui.SanitizeText(cs.ResumeTarget.HarnessSessionID)))
+		rt := cs.ResumeTarget
+		switch rt.Mode {
+		case session.ResumeModeFresh:
+			parts = append(parts, fmt.Sprintf("resume=fresh:%s", tui.SanitizeText(rt.Harness)))
+		case session.ResumeModeCrossHarnessHandoff:
+			parts = append(parts, fmt.Sprintf("handoff=%s->%s:%s", tui.SanitizeText(rt.SourceHarness), tui.SanitizeText(rt.Harness), tui.SanitizeText(rt.HarnessSessionID)))
+		default:
+			parts = append(parts, fmt.Sprintf("resume=%s:%s", tui.SanitizeText(rt.Harness), tui.SanitizeText(rt.HarnessSessionID)))
+		}
 	}
 	if cs.NetworkMode != "" {
 		parts = append(parts, "network="+cs.NetworkMode)

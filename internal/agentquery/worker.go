@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -158,15 +159,15 @@ func (w *acpPersistentWorker) Prompt(
 					continue
 				}
 				if msg.Method == "session/update" {
-					if onProgress != nil {
-						onProgress("streaming response...")
-					}
 					if txt := extractACPUpdateText(msg.Params); txt != "" {
 						if chunks.Len()+len(txt) <= maxChunkBytes {
 							chunks.WriteString(txt)
 						}
 						if onText != nil {
 							onText(txt)
+						}
+						if onProgress != nil && strings.TrimSpace(chunks.String()) != "" {
+							onProgress("streaming response...")
 						}
 					}
 					continue
@@ -608,45 +609,26 @@ func (s *Session) resetIdleTimerLocked() {
 }
 
 func (s *Session) askViaPersistentWorker(
-	ctx context.Context,
+	parentCtx context.Context,
+	askCtx context.Context,
 	w persistentWorker,
 	cfg SessionConfig,
 	historySnap []DialogueTurn,
 	prompt string,
 ) (AskResult, bool, error) {
 	w.BeginTurn(cfg)
+	exactSecrets := w.ExactSecrets()
 	promptText := prompt
 	if w.Turns() == 0 {
-		promptText = buildPromptEnvelope(cfg.Role, historySnap, prompt)
+		promptText = buildRankerPromptEnvelope(cfg, historySnap, prompt, exactSecrets)
 	}
 	start := time.Now()
 	s.setProgress("waiting for " + cfg.Harness + "...")
-	exactSecrets := w.ExactSecrets()
 	onText := func(chunk string) {
 		s.appendLiveText(chunk, exactSecrets)
 	}
 
-	text, exitCode, runErr := w.Prompt(ctx, promptText, cfg, s.setProgress, onText)
-	if runErr != nil {
-		// Unconditionally tear down worker on Esc cancel, crash, or timeout so
-		// stale stdio chunks can never corrupt Turn N+1.
-		s.mu.Lock()
-		if s.worker == w {
-			s.worker = nil
-			if s.idleTimer != nil {
-				s.idleTimer.Stop()
-				s.idleTimer = nil
-			}
-		}
-		s.mu.Unlock()
-		w.Close()
-		if ctx.Err() != nil {
-			return AskResult{}, false, ctx.Err()
-		}
-		// Signal caller to retry once via one-shot fallback.
-		return AskResult{}, true, runErr
-	}
-
+	text, exitCode, runErr := w.Prompt(askCtx, promptText, cfg, s.setProgress, onText)
 	diagCalls, proposal, validated, outOfScope, matches := w.CollectTurnState()
 	binPath, argv, envKeys, stderrTail := w.DiagMeta()
 	diag := &HelperDiag{
@@ -658,6 +640,67 @@ func (s *Session) askViaPersistentWorker(
 		ToolCalls:  diagCalls,
 		ExitCode:   exitCode,
 		StderrTail: transcript.SanitizeControlChars(transcript.ScrubText(stderrTail, exactSecrets)),
+	}
+
+	if runErr != nil {
+		// Unconditionally tear down worker on Esc cancel, crash, or timeout so
+		// stale stdio chunks can never corrupt Turn N+1.
+		liveTextSnap := strings.TrimSpace(s.Live().Text)
+		s.mu.Lock()
+		if s.worker == w {
+			s.worker = nil
+			if s.idleTimer != nil {
+				s.idleTimer.Stop()
+				s.idleTimer = nil
+			}
+		}
+		s.mu.Unlock()
+		w.Close()
+
+		// If an in-flight MCP RPC completed while w.Close() drained socket handlers,
+		// refresh turn state before deciding timeout recovery.
+		if len(matches) == 0 && proposal == nil {
+			lateCalls, lateProp, lateVal, lateNotes, lateMatches := w.CollectTurnState()
+			if len(lateCalls) > len(diag.ToolCalls) {
+				diag.ToolCalls = lateCalls
+			}
+			if len(lateMatches) > 0 || lateProp != nil {
+				proposal = lateProp
+				validated = lateVal
+				outOfScope = lateNotes
+				matches = lateMatches
+			}
+		}
+		s.mu.Lock()
+		s.lastDiag = diag
+		s.mu.Unlock()
+
+		timedOut := parentCtx.Err() == nil && errors.Is(askCtx.Err(), context.DeadlineExceeded)
+		committed := (cfg.Role == RoleConversationRanker && len(matches) > 0) ||
+			(cfg.Role == RolePermissionAdvisor && proposal != nil)
+		if timedOut && committed {
+			finalText := transcript.ScrubText(cmp.Or(strings.TrimSpace(text), liveTextSnap), exactSecrets)
+			s.mu.Lock()
+			s.appendHistoryLocked(DialogueTurn{
+				User:      transcript.ScrubText(prompt, exactSecrets),
+				Assistant: finalText,
+			})
+			s.mu.Unlock()
+			return AskResult{
+				Text:            finalText,
+				Proposal:        proposal,
+				Validated:       validated,
+				OutOfScopeNotes: outOfScope,
+				Matches:         matches,
+				Diag:            diag,
+			}, false, nil
+		}
+
+		if askCtx.Err() != nil {
+			return AskResult{Diag: diag}, false, askCtx.Err()
+		}
+		// Signal caller to retry once via one-shot fallback.
+		return AskResult{Diag: diag}, true, runErr
 	}
 
 	s.mu.Lock()

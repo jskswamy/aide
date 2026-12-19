@@ -1057,6 +1057,8 @@ func (d *DraftState) Discard() {
 	d.DirectoryGrants = nil
 	d.StagedCapabilities = make(map[string]session.NewCapabilitySpec)
 	d.TrustApprovals = make(map[string]TrustApproval)
+	d.PendingResume = nil
+	d.PendingDiscardCount = 0
 }
 
 // ChangeCount returns the number of discrete staged mutations and trust approvals.
@@ -1131,20 +1133,60 @@ func (d *DraftState) StageUnsetEnvAllow(pattern string) {
 
 // SetResumeTarget stages a same-directory conversation continuation target
 // (always session-scoped and mutually exclusive with other ChangeSet fields).
+// It never silently discards staged permission/runtime edits: if non-resume
+// changes are pending, it records target in PendingResume and PendingDiscardCount
+// so the modal can ask for explicit confirmation before calling
+// ConfirmPendingResume.
 func (d *DraftState) SetResumeTarget(target *session.ResumeTarget) {
 	if d == nil {
 		return
 	}
 	if target == nil {
 		d.ChangeSet.ResumeTarget = nil
+		d.PendingResume = nil
+		d.PendingDiscardCount = 0
 		d.syncDirectoryGrants()
 		return
 	}
-	d.Discard()
+	nonResume := d.ChangeCount()
+	if d.ChangeSet.ResumeTarget != nil {
+		nonResume--
+	}
 	cp := *target
+	if nonResume > 0 {
+		d.PendingResume = &cp
+		d.PendingDiscardCount = nonResume
+		return
+	}
+	d.PendingResume = nil
+	d.PendingDiscardCount = 0
 	d.ChangeSet.ResumeTarget = &cp
 	d.ChangeSet.Scope = session.ScopeSession
 	d.syncDirectoryGrants()
+}
+
+// ConfirmPendingResume explicitly discards any staged permission/runtime edits
+// and promotes PendingResume into ChangeSet.ResumeTarget (session-scoped).
+func (d *DraftState) ConfirmPendingResume() bool {
+	if d == nil || d.PendingResume == nil {
+		return false
+	}
+	cp := *d.PendingResume
+	d.Discard()
+	d.ChangeSet.ResumeTarget = &cp
+	d.ChangeSet.Scope = session.ScopeSession
+	d.syncDirectoryGrants()
+	return true
+}
+
+// CancelPendingResume clears any pending resume request without disturbing
+// staged permission/runtime edits.
+func (d *DraftState) CancelPendingResume() {
+	if d == nil {
+		return
+	}
+	d.PendingResume = nil
+	d.PendingDiscardCount = 0
 }
 
 // StageProposal atomically stages user-confirmed permchat items into

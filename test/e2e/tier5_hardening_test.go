@@ -25,7 +25,7 @@ func TestTier5_OSC7577_GatewayFlagRoundTrip(t *testing.T) {
 	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile, EmitStdout: "T5_GW_READY", KeepAlive: true, EchoStdin: true})
 	seedSopsStore(t, env, "work", "gw_key", syntheticSecret("gw-corp-token"))
 
-	env.writeGlobalConfig(t, "default_profile: work\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	env.writeProfile(t, "work", `agent: claude
 sandbox: false
@@ -105,7 +105,7 @@ func TestTier5_GatewayChoiceNone_PreservesDefaultCredentialsOnRestartAndResume(t
 	plainSecret := syntheticSecret("plain-cred")
 	seedSopsStore(t, env, "work", "plain_key", plainSecret)
 
-	env.writeGlobalConfig(t, "default_profile: work\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	env.writeProfile(t, "work", `agent: claude
 sandbox: false
@@ -192,7 +192,7 @@ func TestTier5_StageControl_Returns409DuringStateRestarting(t *testing.T) {
 	if err := os.WriteFile(stubPath, []byte(stubScript), 0o755); err != nil { // #nosec G306 -- executable test stub
 		t.Fatal(err)
 	}
-	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 
 	sess := startPTY(t, aideBin, env.envSlice(), repoDir, 24, 80)
@@ -312,7 +312,7 @@ func TestTier5_CapEnableRestartOnUntrustedProjectConfig(t *testing.T) {
 	env := newE2EEnv(t)
 	repoDir := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
 	env.installStub(t, stubSpec{Name: "claude", EmitStdout: "T5_CAP_READY", KeepAlive: true, EchoStdin: true})
-	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	// Pre-existing untrusted .aide.yaml (do NOT trust it).
 	env.writeProjectConfig(t, repoDir, "capabilities:\n  - docker\n")
@@ -492,7 +492,7 @@ gateways:
 		env.installStub(t, stubSpec{Name: "claude", LogFile: claudeLog, EmitStdout: "T5_NONE_READY", KeepAlive: true, EchoStdin: true})
 		seedSopsStore(t, env, "work", "gw_corp", syntheticSecret("gw-corp-token"))
 
-		env.writeGlobalConfig(t, "default_profile: work\nagents:\n  claude:\n    binary: claude\n")
+		env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n")
 		env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 		env.writeProfile(t, "work", `agent: claude
 sandbox: false
@@ -587,7 +587,7 @@ func TestTier5_ConcurrentApplyControl_NoDoubleRestart(t *testing.T) {
 	if err := os.WriteFile(stubPath, []byte(stubScript), 0o755); err != nil { // #nosec G306 -- executable test stub
 		t.Fatal(err)
 	}
-	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 
 	sess := startPTY(t, aideBin, env.envSlice(), repoDir, 24, 80)
@@ -744,7 +744,7 @@ func TestTier5_StageControl_NeverAllowProjectRootTemplate(t *testing.T) {
 	env := newE2EEnv(t)
 	repoDir := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
 	env.installStub(t, stubSpec{Name: "claude", EmitStdout: "T5_NA_READY", KeepAlive: true, EchoStdin: true})
-	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeSandboxConfig(t, "never_allow:\n  - \"{{ .project_root }}/topsecret\"\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 
@@ -823,7 +823,7 @@ func TestTier5_OSC7577_VariantReconcilesWithoutCapAndClearedVariant(t *testing.T
 		repoDir := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
 		logFile := filepath.Join(env.Root, "claude.log")
 		env.installStub(t, stubSpec{Name: "claude", LogFile: logFile, EmitStdout: "T5_VAR_READY", KeepAlive: true, EchoStdin: true})
-		env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+		env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: default\nagents:\n  claude:\n    binary: claude\n")
 		env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 
 		sess := startPTY(t, aideBin, env.envSlice(), repoDir, 24, 80, "--with", "python", "--variant", "python=uv")
@@ -885,7 +885,7 @@ func TestTier5_OSC7577_VariantReconcilesWithoutCapAndClearedVariant(t *testing.T
 		repoDir := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
 		logFile := filepath.Join(env.Root, "claude.log")
 		env.installStub(t, stubSpec{Name: "claude", LogFile: logFile, EmitStdout: "T5_CLR_READY", KeepAlive: true, EchoStdin: true})
-		env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+		env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: default\nagents:\n  claude:\n    binary: claude\n")
 		env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 
 		sess := startPTY(t, aideBin, env.envSlice(), repoDir, 24, 80, "--with", "python", "--variant", "python=uv")
@@ -966,7 +966,7 @@ func TestTier5_OSC7577_ProfileCapVariantResumesCleanly(t *testing.T) {
 	repoDir := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
 	logFile := filepath.Join(env.Root, "claude.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile, EmitStdout: "T5_PROF_VAR_READY", KeepAlive: true, EchoStdin: true})
-	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\ncapabilities:\n  - python\n")
 
 	sess := startPTY(t, aideBin, env.envSlice(), repoDir, 24, 80)

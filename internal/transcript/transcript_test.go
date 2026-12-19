@@ -399,7 +399,7 @@ func TestListProfileSessions_MultiHarnessAndHeadTail(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Claude sessions-index.json + >128 KiB JSONL (exercises ReadHeadTail head+tail split).
+	// Claude sessions-index.json + >320 KiB JSONL (exercises ReadHeadTail head+tail split).
 	claudeProj := filepath.Join(home, ".claude", "projects", "-ws")
 	if err := os.MkdirAll(claudeProj, 0o755); err != nil {
 		t.Fatal(err)
@@ -411,7 +411,7 @@ func TestListProfileSessions_MultiHarnessAndHeadTail(t *testing.T) {
 	var big strings.Builder
 	big.WriteString(`{"type":"user","cwd":` + mustJSON(t, ws) + `,"message":{"role":"user","content":"Start work"}}` + "\n")
 	pad := `{"type":"assistant","message":{"role":"assistant","content":"` + strings.Repeat("a", 2000) + `"}}` + "\n"
-	for range 80 {
+	for range 170 {
 		big.WriteString(pad)
 	}
 	big.WriteString(`{"type":"assistant","message":{"role":"assistant","content":"Final tail answer"}}` + "\n")
@@ -657,10 +657,12 @@ func TestScrubBeforeTruncation_PEMAndBoundarySecrets(t *testing.T) {
 		},
 	})
 	entry := ParseClaudeJSONLMeta(append(line, '\n'), nil, []string{boundarySecret})
-	for _, field := range []string{entry.Title, entry.FirstUserSnippet, entry.LastTurnSnippet} {
+	for _, field := range []string{entry.Title, entry.FirstUserSnippet, entry.LastTurnSnippet, entry.SearchBody} {
 		if strings.Contains(field, "SUPER_SECRET") || strings.Contains(field, "MIIEvQIBADAN") || strings.Contains(field, pemHeader) {
 			t.Errorf("secret leaked past truncation boundary: %q", field)
 		}
+	}
+	for _, field := range []string{entry.Title, entry.FirstUserSnippet, entry.LastTurnSnippet} {
 		if !strings.Contains(field, RedactedPlaceholder) {
 			t.Errorf("expected %s placeholder in scrubbed field, got %q", RedactedPlaceholder, field)
 		}
@@ -680,7 +682,7 @@ func TestListProfileSessions_DefaultWithoutExplicitDefaultContext(t *testing.T) 
 	rec, _ := json.Marshal(map[string]any{
 		"type":    "user",
 		"cwd":     ws,
-		"message": map[string]any{"role": "user", "content": "hello"},
+		"message": map[string]any{"role": "user", "content": "Check unbound repo status"},
 	})
 	if err := os.WriteFile(filepath.Join(claudeProj, "u1.jsonl"), append(rec, '\n'), 0o600); err != nil {
 		t.Fatal(err)
@@ -787,6 +789,9 @@ func TestFilterProfileSessions_DefaultAndNamedProfiles(t *testing.T) {
 				Name:  "work",
 				Match: []config.MatchRule{{Path: filepath.Join(home, "work") + "/**"}},
 			},
+			"sandbox-test": {
+				Name: "sandbox-test",
+			},
 		},
 	}
 	entries := []SessionEntry{
@@ -794,9 +799,13 @@ func TestFilterProfileSessions_DefaultAndNamedProfiles(t *testing.T) {
 		{Harness: "opencode", SessionID: "s2", Workspace: personalDir},
 		{Harness: "opencode", SessionID: "s3", Workspace: ""},
 	}
-	// Named profile returns entries unfiltered.
-	if got := FilterProfileSessions(cfg, "work", home, entries); len(got) != 3 {
-		t.Fatalf("named profile filter len = %d, want 3", len(got))
+	// Named profile with match rules keeps strictly matching workspaces only.
+	if got := FilterProfileSessions(cfg, "work", home, entries); len(got) != 1 || got[0].SessionID != "s1" {
+		t.Fatalf("named profile 'work' filter = %+v, want [s1]", got)
+	}
+	// Ad-hoc named profile without match rules rejects workspaces owned by other named profiles.
+	if got := FilterProfileSessions(cfg, "sandbox-test", home, entries); len(got) != 1 || got[0].SessionID != "s2" {
+		t.Fatalf("ad-hoc named profile 'sandbox-test' filter = %+v, want [s2]", got)
 	}
 	// Default profile drops work-owned and empty-workspace entries.
 	got := FilterProfileSessions(cfg, config.DefaultProfileName, home, entries)
@@ -806,6 +815,74 @@ func TestFilterProfileSessions_DefaultAndNamedProfiles(t *testing.T) {
 	// Empty slice short-circuits cleanly.
 	if empty := FilterProfileSessions(cfg, config.DefaultProfileName, home, nil); len(empty) != 0 {
 		t.Fatalf("expected nil/empty slice, got %+v", empty)
+	}
+}
+
+func TestListProfileSessions_NamedProfileSharedDirExcludesDefaultWorkspaces(t *testing.T) {
+	home := t.TempDir()
+	workBase := filepath.Join(home, "work")
+	workRepo := filepath.Join(workBase, "payments")
+	personalBase := filepath.Join(home, "personal")
+	personalRepo := filepath.Join(personalBase, "blog")
+	defaultRepo := filepath.Join(home, "scratch-unbound")
+	for _, d := range []string{workRepo, personalRepo, defaultRepo} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Shared ~/.claude/projects store (no config_dir set on "work").
+	claudeProj := filepath.Join(home, ".claude", "projects", "-shared")
+	if err := os.MkdirAll(claudeProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeClaude := func(id, cwd, prompt string) {
+		t.Helper()
+		rec, _ := json.Marshal(map[string]any{
+			"type":    "user",
+			"cwd":     cwd,
+			"message": map[string]any{"role": "user", "content": prompt},
+		})
+		if err := os.WriteFile(filepath.Join(claudeProj, id+".jsonl"), append(rec, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeClaude("work-sess", workRepo, "Update payments ledger")
+	writeClaude("personal-sess", personalRepo, "Publish blog draft")
+	writeClaude("default-sess", defaultRepo, "Quick unbound experiment")
+
+	cfg := &config.Config{
+		Contexts: map[string]config.Context{
+			"default": {Name: "default"},
+			"work": {
+				Name:  "work",
+				Match: []config.MatchRule{{Path: workBase + "/*"}},
+			},
+			"personal": {
+				Name:  "personal",
+				Match: []config.MatchRule{{Path: personalBase + "/*"}},
+			},
+		},
+	}
+
+	workRes := ListProfileSessions(context.Background(), ListOptions{
+		Config:      cfg,
+		ProfileName: "work",
+		Context:     cfg.Contexts["work"],
+		HomeDir:     home,
+	})
+	if len(workRes.Sessions) != 1 || workRes.Sessions[0].SessionID != "work-sess" {
+		t.Fatalf("work profile sessions = %+v, want strictly [work-sess] (default and personal workspaces must be excluded)", workRes.Sessions)
+	}
+
+	ocEntries := []SessionEntry{
+		{Harness: "opencode", SessionID: "oc-work", Workspace: workRepo, Title: "Work OC"},
+		{Harness: "opencode", SessionID: "oc-personal", Workspace: personalRepo, Title: "Personal OC"},
+		{Harness: "opencode", SessionID: "oc-default", Workspace: defaultRepo, Title: "Default OC"},
+	}
+	filteredOC := FilterProfileSessions(cfg, "work", home, ocEntries)
+	if len(filteredOC) != 1 || filteredOC[0].SessionID != "oc-work" {
+		t.Fatalf("FilterProfileSessions(work) = %+v, want strictly [oc-work]", filteredOC)
 	}
 }
 
@@ -991,5 +1068,666 @@ func TestTranscriptHelpers_LimitedWriterUniqueToolsAndContentBlocks(t *testing.T
 	}
 	if title := firstNonEmptyTitle("  ", "\x00\x01"); title != "" {
 		t.Fatalf("firstNonEmptyTitle(empty) = %q", title)
+	}
+}
+
+func TestReadHeadTail_ClaudeLargeAttachmentPreamble(t *testing.T) {
+	home := t.TempDir()
+	ws := filepath.Join(home, "repo")
+	claudeProj := filepath.Join(home, ".claude", "projects", "-repo")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(claudeProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate Claude Code v2.1+ writing ~80 KiB of attachment records before the first user turn.
+	var body strings.Builder
+	attPayload := strings.Repeat("x", 10*1024)
+	for i := range 8 {
+		rec, _ := json.Marshal(map[string]any{
+			"type": "attachment",
+			"cwd":  ws,
+			"slug": "noisy-preamble-slug",
+			"data": attPayload,
+			"seq":  i,
+		})
+		body.Write(rec)
+		body.WriteByte('\n')
+	}
+	userRec, _ := json.Marshal(map[string]any{
+		"type":    "user",
+		"cwd":     ws,
+		"message": map[string]any{"role": "user", "content": "Fix flaky integration test in CI"},
+	})
+	body.Write(userRec)
+	body.WriteByte('\n')
+
+	// Append enough trailing data to make the file > MetaHeadBytes+MetaHeadTailBytes
+	// so ReadHeadTail splits head (256 KiB) and tail (64 KiB).
+	filler, _ := json.Marshal(map[string]any{
+		"type":    "assistant",
+		"message": map[string]any{"role": "assistant", "content": strings.Repeat("b", 4000)},
+	})
+	for body.Len() < int(MetaHeadBytes+MetaHeadTailBytes)+4096 {
+		body.Write(filler)
+		body.WriteByte('\n')
+	}
+	lastRec, _ := json.Marshal(map[string]any{
+		"type":    "assistant",
+		"message": map[string]any{"role": "assistant", "content": "All CI checks green now"},
+	})
+	body.Write(lastRec)
+	body.WriteByte('\n')
+
+	p := filepath.Join(claudeProj, "att-session.jsonl")
+	if err := os.WriteFile(p, []byte(body.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	head, tail, err := ReadHeadTail(f, info.Size())
+	_ = f.Close()
+	if err != nil {
+		t.Fatalf("ReadHeadTail error: %v", err)
+	}
+	if int64(len(head)) != MetaHeadBytes {
+		t.Fatalf("len(head) = %d, want %d", len(head), MetaHeadBytes)
+	}
+	if len(tail) == 0 || int64(len(tail)) > MetaHeadTailBytes {
+		t.Fatalf("len(tail) = %d, want (0, %d]", len(tail), MetaHeadTailBytes)
+	}
+
+	meta := ParseClaudeJSONLMeta(head, tail, nil)
+	if meta.FirstUserSnippet != "Fix flaky integration test in CI" {
+		t.Errorf("FirstUserSnippet = %q, want real prompt past 80 KiB attachments", meta.FirstUserSnippet)
+	}
+	if meta.Title != "Fix flaky integration test in CI" {
+		t.Errorf("Title = %q, want real prompt instead of slug", meta.Title)
+	}
+	if meta.LastTurnSnippet != "All CI checks green now" {
+		t.Errorf("LastTurnSnippet = %q, want tail answer", meta.LastTurnSnippet)
+	}
+
+	res := ListProfileSessions(context.Background(), ListOptions{
+		ProfileName: config.DefaultProfileName,
+		Context:     config.Context{Name: config.DefaultProfileName},
+		HomeDir:     home,
+	})
+	if len(res.Sessions) != 1 || res.Sessions[0].Title != "Fix flaky integration test in CI" {
+		t.Fatalf("ListProfileSessions = %+v, want single session with recovered title", res.Sessions)
+	}
+}
+
+func TestParseMeta_SkipsWrapperBlocksAndUpgradesTrivialGreetings(t *testing.T) {
+	t.Run("claude", func(t *testing.T) {
+		head := strings.Join([]string{
+			mustJSON(t, map[string]any{"type": "user", "cwd": "/repo", "message": map[string]any{"role": "user", "content": "<local-command-caveat>Caveat: ignore this</local-command-caveat>"}}),
+			mustJSON(t, map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "<system-reminder>\ninternal context\n</system-reminder>"}}),
+			mustJSON(t, map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "Hi!"}}),
+			mustJSON(t, map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "Hello!!!!"}}),
+			mustJSON(t, map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "short"}}),
+			mustJSON(t, map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "<system-reminder>meta</system-reminder>\nRefactor transcript parser for readability"}}),
+			mustJSON(t, map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": "Sure, starting now"}}),
+		}, "\n")
+		meta := ParseClaudeJSONLMeta([]byte(head), nil, nil)
+		want := "Refactor transcript parser for readability"
+		if meta.FirstUserSnippet != want || meta.Title != want {
+			t.Fatalf("got FirstUserSnippet=%q Title=%q, want %q", meta.FirstUserSnippet, meta.Title, want)
+		}
+		if meta.LastTurnSnippet != "Sure, starting now" {
+			t.Errorf("LastTurnSnippet = %q, want assistant reply", meta.LastTurnSnippet)
+		}
+	})
+
+	t.Run("pi", func(t *testing.T) {
+		head := strings.Join([]string{
+			mustJSON(t, map[string]any{"type": "session", "id": "pi-wrap-1", "cwd": "/repo"}),
+			mustJSON(t, map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "<local-command-caveat>hidden</local-command-caveat>"}}),
+			mustJSON(t, map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "<system-reminder>hidden</system-reminder>"}}),
+			mustJSON(t, map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "test?"}}),
+			mustJSON(t, map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "Debug sandbox mount permissions"}}),
+		}, "\n")
+		meta := ParsePiJSONLMeta("pi", []byte(head), nil, nil)
+		want := "Debug sandbox mount permissions"
+		if meta.FirstUserSnippet != want || meta.Title != want {
+			t.Fatalf("got FirstUserSnippet=%q Title=%q, want %q", meta.FirstUserSnippet, meta.Title, want)
+		}
+	})
+
+	t.Run("greeting kept when no descriptive follow-up", func(t *testing.T) {
+		head := mustJSON(t, map[string]any{"type": "user", "cwd": "/repo", "message": map[string]any{"role": "user", "content": "Hey"}})
+		meta := ParseClaudeJSONLMeta([]byte(head), nil, nil)
+		if meta.FirstUserSnippet != "Hey" || meta.Title != "Hey" {
+			t.Fatalf("got FirstUserSnippet=%q Title=%q, want Hey", meta.FirstUserSnippet, meta.Title)
+		}
+	})
+}
+
+func TestListProfileSessions_FiltersZeroMessageGhostSessions(t *testing.T) {
+	home := t.TempDir()
+	ws := filepath.Join(home, "repo")
+	claudeProj := filepath.Join(home, ".claude", "projects", "-repo")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(claudeProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeLines := func(id string, lines ...map[string]any) {
+		t.Helper()
+		var buf strings.Builder
+		for _, rec := range lines {
+			buf.WriteString(mustJSON(t, rec))
+			buf.WriteByte('\n')
+		}
+		if err := os.WriteFile(filepath.Join(claudeProj, id+".jsonl"), []byte(buf.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Ghost: only last-prompt/mode/attachment records.
+	writeLines("ghost-empty",
+		map[string]any{"type": "mode", "cwd": ws},
+		map[string]any{"type": "last-prompt", "cwd": ws},
+		map[string]any{"type": "attachment", "cwd": ws, "data": strings.Repeat("z", 1024)},
+	)
+	// Ghost: only metadata with a random slug (no customTitle/summary/messages).
+	writeLines("ghost-slug",
+		map[string]any{"type": "mode", "cwd": ws, "slug": "wobbly-jumping-otter"},
+	)
+	// Ghost: UUID-like customTitle with no messages.
+	writeLines("ghost-uuid-title",
+		map[string]any{"type": "mode", "cwd": ws, "customTitle": "12345678-1234-1234-1234-123456789abc"},
+	)
+	// Ghost: customTitle equal to sessionID with no messages.
+	writeLines("ghost-id-title",
+		map[string]any{"type": "mode", "cwd": ws, "customTitle": "ghost-id-title"},
+	)
+	// Ghost: wrapper-only user message with no real content.
+	writeLines("ghost-wrapper",
+		map[string]any{"type": "user", "cwd": ws, "message": map[string]any{"role": "user", "content": "<local-command-caveat>only wrapper</local-command-caveat>"}},
+	)
+	// Kept: explicit non-UUID customTitle even before first message.
+	writeLines("kept-titled",
+		map[string]any{"type": "mode", "cwd": ws, "customTitle": "Architecture Notes Draft"},
+	)
+	// Kept: normal session with a real user message.
+	writeLines("kept-msg",
+		map[string]any{"type": "user", "cwd": ws, "message": map[string]any{"role": "user", "content": "Review PR changes"}},
+	)
+
+	res := ListProfileSessions(context.Background(), ListOptions{
+		ProfileName: config.DefaultProfileName,
+		Context:     config.Context{Name: config.DefaultProfileName},
+		HomeDir:     home,
+	})
+	var gotIDs []string
+	for _, s := range res.Sessions {
+		gotIDs = append(gotIDs, s.SessionID)
+	}
+	if len(gotIDs) != 2 {
+		t.Fatalf("got sessions %v, want [kept-msg kept-titled] (ghost sessions must be filtered)", gotIDs)
+	}
+	byID := map[string]bool{}
+	for _, id := range gotIDs {
+		byID[id] = true
+	}
+	if !byID["kept-msg"] || !byID["kept-titled"] {
+		t.Fatalf("got sessions %v, want kept-msg and kept-titled", gotIDs)
+	}
+}
+
+func TestListProfileSessions_FiltersTrivialPingShellAndInterruptedSessions(t *testing.T) {
+	home := t.TempDir()
+	ws := filepath.Join(home, "repo")
+	claudeProj := filepath.Join(home, ".claude", "projects", "-repo")
+	piDir := filepath.Join(home, ".pi", "agent", "sessions", "--repo--")
+	codexDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "19")
+	for _, d := range []string{ws, claudeProj, piDir, codexDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeClaude := func(id string, customTitle string, userTurns ...string) {
+		t.Helper()
+		var buf strings.Builder
+		if customTitle != "" {
+			buf.WriteString(mustJSON(t, map[string]any{"type": "mode", "cwd": ws, "customTitle": customTitle}))
+			buf.WriteByte('\n')
+		}
+		for _, u := range userTurns {
+			buf.WriteString(mustJSON(t, map[string]any{
+				"type":    "user",
+				"cwd":     ws,
+				"message": map[string]any{"role": "user", "content": u},
+			}))
+			buf.WriteByte('\n')
+			buf.WriteString(mustJSON(t, map[string]any{
+				"type":    "assistant",
+				"message": map[string]any{"role": "assistant", "content": "Ack"},
+			}))
+			buf.WriteByte('\n')
+		}
+		if err := os.WriteFile(filepath.Join(claudeProj, id+".jsonl"), []byte(buf.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Filtered trivial 1-turn / 2-turn ping, shell-paste, and interrupted sessions.
+	writeClaude("drop-hi", "", "hi")
+	writeClaude("drop-hello", "", "Hello!")
+	writeClaude("drop-ping", "", "ping")
+	writeClaude("drop-zsh", "", "/bin/zsh")
+	writeClaude("drop-bash", "", "/bin/bash")
+	writeClaude("drop-bare-zsh", "", "zsh")
+	writeClaude("drop-interrupted", "", "[Request interrupted by user]")
+	writeClaude("drop-hi-then-interrupted", "", "hey", "[Request interrupted by user]")
+
+	// Even when sessions-index.json records firstPrompt="hi" with empty customTitle/summary,
+	// it must NOT be treated as an explicit title.
+	idxBody := mustJSON(t, map[string]any{
+		"entries": []map[string]any{
+			{"sessionId": "drop-hi", "projectPath": ws, "customTitle": "", "summary": "", "firstPrompt": "hi"},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(claudeProj, "sessions-index.json"), []byte(idxBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Filtered 1-turn Pi and Codex ping sessions.
+	piDrop := strings.Join([]string{
+		mustJSON(t, map[string]any{"type": "session", "id": "drop-pi-hi", "cwd": ws}),
+		mustJSON(t, map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "/bin/sh"}}),
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(piDir, "2026-12-19_drop-pi-hi.jsonl"), []byte(piDrop), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexDrop := strings.Join([]string{
+		mustJSON(t, map[string]any{"type": "session_meta", "payload": map[string]any{"id": "drop-cx-hi", "cwd": ws}}),
+		mustJSON(t, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "user_message", "message": "hi"}}),
+		mustJSON(t, map[string]any{"type": "response_item", "payload": map[string]any{"role": "user", "content": "hi"}}),
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(codexDir, "rollout-drop-cx-hi.jsonl"), []byte(codexDrop), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Kept legitimate 1-turn task prompts, greeting+task 2-turn session, and explicitly titled session.
+	writeClaude("keep-aws-task", "", "create a file in ~/.config/aws/name.txt")
+	writeClaude("keep-doctor", "", "doctor")
+	writeClaude("keep-slash-skill", "", "/craft:shape")
+	writeClaude("keep-question", "", "what can you do?")
+	writeClaude("keep-hi-then-task", "", "hi", "Fix OAuth token refresh race")
+	writeClaude("keep-explicit-title", "Named Scratchpad", "hi")
+
+	res := ListProfileSessions(context.Background(), ListOptions{
+		ProfileName: config.DefaultProfileName,
+		Context:     config.Context{Name: config.DefaultProfileName},
+		HomeDir:     home,
+	})
+	got := map[string]SessionEntry{}
+	for _, s := range res.Sessions {
+		got[s.SessionID] = s
+	}
+	for _, dropped := range []string{
+		"drop-hi", "drop-hello", "drop-ping", "drop-zsh", "drop-bash",
+		"drop-bare-zsh", "drop-interrupted", "drop-hi-then-interrupted",
+		"drop-pi-hi", "drop-cx-hi",
+	} {
+		if _, exists := got[dropped]; exists {
+			t.Errorf("expected trivial ping/shell/interrupted session %q to be filtered out, got %+v", dropped, got[dropped])
+		}
+	}
+	for _, kept := range []string{
+		"keep-aws-task", "keep-doctor", "keep-slash-skill",
+		"keep-question", "keep-hi-then-task", "keep-explicit-title",
+	} {
+		if _, exists := got[kept]; !exists {
+			t.Errorf("expected legitimate session %q to be kept; got IDs=%v", kept, res.Sessions)
+		}
+	}
+	if got["keep-hi-then-task"].Title != "Fix OAuth token refresh race" {
+		t.Errorf("keep-hi-then-task Title = %q, want upgraded task prompt", got["keep-hi-then-task"].Title)
+	}
+}
+
+func TestMaxSnippetRunes_PreservesMultiLineCardLength(t *testing.T) {
+	if MaxSnippetRunes != 360 {
+		t.Fatalf("MaxSnippetRunes = %d, want 360", MaxSnippetRunes)
+	}
+	longPrompt := strings.Repeat("a", 450)
+	got := SanitizeSnippet(longPrompt, MaxSnippetRunes)
+	if n := len([]rune(got)); n != 360 {
+		t.Fatalf("SanitizeSnippet rune len = %d, want 360", n)
+	}
+}
+
+func TestCleanTurnText_PiAndCodexSkillBlocks(t *testing.T) {
+	skillBody := "References are relative to /Users/dev/.pi/agent/skills/sketch-note\n" + strings.Repeat("Excalidraw schema line\n", 500)
+
+	t.Run("pi closed 10KB skill block preserves trailing args", func(t *testing.T) {
+		prompt := `<skill name="sketch-note-excalidraw-format" location="/Users/dev/.pi/agent/skills/sketch-note/SKILL.md">` + skillBody + "</skill>\ndraw diagram"
+		head := strings.Join([]string{
+			mustJSON(t, map[string]any{"type": "session", "id": "pi-skill-1", "cwd": "/repo"}),
+			mustJSON(t, map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": prompt}}),
+		}, "\n")
+		meta := ParsePiJSONLMeta("pi", []byte(head), nil, nil)
+		want := "/skill:sketch-note-excalidraw-format draw diagram"
+		if meta.FirstUserSnippet != want || meta.LastTurnSnippet != want || meta.Title != want {
+			t.Fatalf("got First=%q Last=%q Title=%q, want %q", meta.FirstUserSnippet, meta.LastTurnSnippet, meta.Title, want)
+		}
+		if meta.LastTurnRole != "user" {
+			t.Errorf("LastTurnRole = %q, want user", meta.LastTurnRole)
+		}
+		for _, field := range []string{meta.Title, meta.FirstUserSnippet, meta.LastTurnSnippet} {
+			if strings.Contains(field, "References are relative to") {
+				t.Errorf("skill body leaked into field: %q", field)
+			}
+		}
+	})
+
+	t.Run("pi truncated unclosed skill block has zero body leak", func(t *testing.T) {
+		truncated := `<skill name="sketch-note-excalidraw-format" location="/Users/dev/.pi/agent/skills/sketch-note/SKILL.md">` + skillBody
+		head := strings.Join([]string{
+			mustJSON(t, map[string]any{"type": "session", "id": "pi-skill-trunc", "cwd": "/repo"}),
+			mustJSON(t, map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": truncated}}),
+		}, "\n")
+		meta := ParsePiJSONLMeta("pi", []byte(head), nil, nil)
+		want := "/skill:sketch-note-excalidraw-format"
+		if meta.FirstUserSnippet != want || meta.LastTurnSnippet != want {
+			t.Fatalf("got First=%q Last=%q, want %q", meta.FirstUserSnippet, meta.LastTurnSnippet, want)
+		}
+		if strings.Contains(meta.FirstUserSnippet, "References are relative to") || strings.Contains(meta.Title, "References are relative to") {
+			t.Errorf("truncated skill body leaked: %+v", meta)
+		}
+	})
+
+	t.Run("codex skill and environment wrappers", func(t *testing.T) {
+		codexSkill := "<skill>\n<name>code-review</name>\n<path>/Users/dev/.codex/skills/code-review/SKILL.md</path>\n" + skillBody + "</skill>\nreview auth handler"
+		head := strings.Join([]string{
+			mustJSON(t, map[string]any{"type": "session_meta", "payload": map[string]any{"id": "cx-skill-1", "cwd": "/repo"}}),
+			mustJSON(t, map[string]any{"type": "response_item", "payload": map[string]any{"role": "user", "content": "<environment_context><cwd>/repo</cwd></environment_context>"}}),
+			mustJSON(t, map[string]any{"type": "response_item", "payload": map[string]any{"role": "user", "content": "<user_instructions>Follow AGENTS.md</user_instructions>"}}),
+			mustJSON(t, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "user_message", "message": codexSkill}}),
+			mustJSON(t, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "agent_message", "message": "Reviewed 3 files"}}),
+		}, "\n")
+		meta := ParseCodexJSONLMeta([]byte(head), nil, nil)
+		wantFirst := "$code-review review auth handler"
+		if meta.FirstUserSnippet != wantFirst {
+			t.Fatalf("FirstUserSnippet = %q, want %q", meta.FirstUserSnippet, wantFirst)
+		}
+		if meta.LastTurnSnippet != "Reviewed 3 files" || meta.LastTurnRole != "assistant" {
+			t.Fatalf("got LastTurnSnippet=%q LastTurnRole=%q, want ('Reviewed 3 files', 'assistant')", meta.LastTurnSnippet, meta.LastTurnRole)
+		}
+
+		// Truncated unclosed Codex <skill>.
+		if got := SanitizeSnippet(cleanTurnText("<skill>\n<name>code-review</name>\n"+skillBody), MaxSnippetRunes); got != "$code-review" {
+			t.Errorf("unclosed codex skill = %q, want $code-review", got)
+		}
+	})
+}
+
+func TestParseAgyTranscriptMeta_StripsInjectedWrappersAndTracksRole(t *testing.T) {
+	userTurn := "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n" +
+		"<SYSTEM_MESSAGE>\nSessionStart hook payload\n</SYSTEM_MESSAGE>" +
+		"<USER_REQUEST>fix login</USER_REQUEST>" +
+		"<ADDITIONAL_METADATA>The current local time is: 2026-12-19T12:00:00Z</ADDITIONAL_METADATA>" +
+		"<USER_SETTINGS_CHANGE>model switched</USER_SETTINGS_CHANGE>" +
+		"<EPHEMERAL_MESSAGE>transient ui state</EPHEMERAL_MESSAGE>"
+
+	head := strings.Join([]string{
+		mustJSON(t, map[string]any{"type": "USER_INPUT", "cwd": "/repo", "content": "<SYSTEM_MESSAGE>pure system hook wakeup</SYSTEM_MESSAGE>"}),
+		mustJSON(t, map[string]any{"type": "USER_INPUT", "cwd": "/repo", "content": userTurn}),
+	}, "\n")
+	meta := ParseAgyTranscriptMeta([]byte(head), nil, nil)
+	if meta.FirstUserSnippet != "fix login" || meta.Title != "fix login" {
+		t.Fatalf("got FirstUserSnippet=%q Title=%q, want 'fix login'", meta.FirstUserSnippet, meta.Title)
+	}
+	if meta.LastTurnSnippet != "fix login" || meta.LastTurnRole != "user" {
+		t.Fatalf("got LastTurnSnippet=%q LastTurnRole=%q, want ('fix login', 'user')", meta.LastTurnSnippet, meta.LastTurnRole)
+	}
+
+	tail := mustJSON(t, map[string]any{
+		"type":    "PLANNER_RESPONSE",
+		"content": "<EPHEMERAL_MESSAGE>thinking</EPHEMERAL_MESSAGE>Patched OAuth session cookie handler",
+	})
+	metaWithReply := ParseAgyTranscriptMeta([]byte(head), []byte(tail), nil)
+	if metaWithReply.FirstUserSnippet != "fix login" {
+		t.Errorf("FirstUserSnippet = %q, want 'fix login'", metaWithReply.FirstUserSnippet)
+	}
+	if metaWithReply.LastTurnSnippet != "Patched OAuth session cookie handler" || metaWithReply.LastTurnRole != "assistant" {
+		t.Fatalf("got LastTurnSnippet=%q LastTurnRole=%q, want ('Patched OAuth session cookie handler', 'assistant')", metaWithReply.LastTurnSnippet, metaWithReply.LastTurnRole)
+	}
+}
+
+func TestParseClaudeJSONLMeta_SkipsMetaBlobsNotificationsAndPreservesLastTurnAndRole(t *testing.T) {
+	head := strings.Join([]string{
+		// Opening bare admin command (/model) + skill preamble isMeta + api-request-blob must not block real first prompt.
+		mustJSON(t, map[string]any{
+			"type":    "user",
+			"cwd":     "/repo",
+			"isMeta":  true,
+			"message": map[string]any{"role": "user", "content": "<local-command-caveat>Caveat: local commands</local-command-caveat>"},
+		}),
+		mustJSON(t, map[string]any{
+			"type":    "user",
+			"message": map[string]any{"role": "user", "content": "<command-message>model</command-message>\n<command-name>/model</command-name>\n<command-args></command-args>"},
+		}),
+		mustJSON(t, map[string]any{
+			"type":    "user",
+			"message": map[string]any{"role": "user", "content": "<local-command-stdout>Set model to sonnet</local-command-stdout><local-command-stderr>warn</local-command-stderr>"},
+		}),
+		mustJSON(t, map[string]any{
+			"type":    "api-request-blob",
+			"slug":    "poison-blob-slug",
+			"summary": "POISON_BLOB_SUMMARY",
+			"message": map[string]any{"role": "user", "content": "POISON_API_REQUEST_BLOB_USER_PROMPT"},
+		}),
+		mustJSON(t, map[string]any{
+			"type":    "user",
+			"isMeta":  true,
+			"message": map[string]any{"role": "user", "content": "POISON_IS_META_SKILL_BODY"},
+		}),
+		mustJSON(t, map[string]any{
+			"type":        "user",
+			"isSidechain": true,
+			"message":     map[string]any{"role": "user", "content": "POISON_SIDECHAIN_SUBAGENT_PROMPT"},
+		}),
+		// Real user prompt (via normalized slash command with args, avoiding duplicate /review).
+		mustJSON(t, map[string]any{
+			"type":    "user",
+			"message": map[string]any{"role": "user", "content": "<command-name>/review</command-name><command-message>review</command-message><command-args>auth token refresh</command-args>"},
+		}),
+		// Injected Claude skill body preamble even without isMeta: true.
+		mustJSON(t, map[string]any{
+			"type":    "user",
+			"message": map[string]any{"role": "user", "content": "  Base directory for this skill: /Users/dev/.claude/skills/review\n\n# Review Skill\n" + strings.Repeat("rule\n", 100)},
+		}),
+		mustJSON(t, map[string]any{
+			"type":    "assistant",
+			"message": map[string]any{"role": "assistant", "content": "Found race condition in refresh mutex"},
+		}),
+	}, "\n")
+
+	// Trailing noise: <task-notification>, [Request interrupted by user], bare /status, api-request-blob, isMeta, isSidechain.
+	tail := strings.Join([]string{
+		mustJSON(t, map[string]any{
+			"type":    "user",
+			"message": map[string]any{"role": "user", "content": "<task-notification>\n<task-id>bg-1</task-id>\n<status>completed</status>\n</task-notification>"},
+		}),
+		mustJSON(t, map[string]any{
+			"type":    "user",
+			"message": map[string]any{"role": "user", "content": "[Request interrupted by user]"},
+		}),
+		mustJSON(t, map[string]any{
+			"type":    "user",
+			"message": map[string]any{"role": "user", "content": "<command-name>/status</command-name><command-message>status</command-message><command-args></command-args>"},
+		}),
+		mustJSON(t, map[string]any{
+			"type":    "api-request-blob",
+			"message": map[string]any{"role": "assistant", "content": "POISON_TAIL_BLOB"},
+		}),
+		mustJSON(t, map[string]any{
+			"type":        "assistant",
+			"isSidechain": true,
+			"message":     map[string]any{"role": "assistant", "content": "POISON_TAIL_SIDECHAIN"},
+		}),
+	}, "\n")
+
+	meta := ParseClaudeJSONLMeta([]byte(head), []byte(tail), nil)
+	if meta.Workspace != "/repo" {
+		t.Errorf("Workspace = %q, want /repo", meta.Workspace)
+	}
+	wantFirst := "/review auth token refresh"
+	if meta.FirstUserSnippet != wantFirst || meta.Title != wantFirst {
+		t.Fatalf("got FirstUserSnippet=%q Title=%q, want %q", meta.FirstUserSnippet, meta.Title, wantFirst)
+	}
+	wantLast := "Found race condition in refresh mutex"
+	if meta.LastTurnSnippet != wantLast {
+		t.Fatalf("LastTurnSnippet = %q, want %q", meta.LastTurnSnippet, wantLast)
+	}
+	if meta.LastTurnRole != "assistant" {
+		t.Fatalf("LastTurnRole = %q, want assistant", meta.LastTurnRole)
+	}
+
+	// Appending a real follow-up user turn updates LastTurnSnippet and switches LastTurnRole to "user".
+	tailWithFollowUp := tail + "\n" + mustJSON(t, map[string]any{
+		"type":    "user",
+		"message": map[string]any{"role": "user", "content": "Patch the mutex lock order and run tests"},
+	})
+	metaUserLast := ParseClaudeJSONLMeta([]byte(head), []byte(tailWithFollowUp), nil)
+	if metaUserLast.LastTurnSnippet != "Patch the mutex lock order and run tests" || metaUserLast.LastTurnRole != "user" {
+		t.Fatalf("got LastTurnSnippet=%q LastTurnRole=%q, want user follow-up", metaUserLast.LastTurnSnippet, metaUserLast.LastTurnRole)
+	}
+}
+
+func TestAdminSlashCommands_TrivialFilteringAndUpgrade(t *testing.T) {
+	for _, cmd := range []string{"/clear", "/model", "/compact", "/login", "/logout", "/status", "/cost", "/doctor", "/help", "/exit"} {
+		if !isTrivialPingMessage(cmd) {
+			t.Errorf("expected bare admin command %q to be trivial", cmd)
+		}
+	}
+	for _, nonTrivial := range []string{"/model sonnet", "/compact keep auth context", "/craft:shape", "doctor"} {
+		if isTrivialPingMessage(nonTrivial) {
+			t.Errorf("expected %q NOT to be trivial", nonTrivial)
+		}
+	}
+
+	// Opening /clear upgrades FirstUserSnippet to subsequent real prompt.
+	lines := strings.Join([]string{
+		mustJSON(t, map[string]any{"type": "user", "cwd": "/repo", "message": map[string]any{"role": "user", "content": "/clear"}}),
+		mustJSON(t, map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "Investigate memory leak in worker pool"}}),
+	}, "\n")
+	meta := ParseClaudeJSONLMeta([]byte(lines), nil, nil)
+	if meta.FirstUserSnippet != "Investigate memory leak in worker pool" || meta.LastTurnRole != "user" {
+		t.Fatalf("got First=%q Role=%q, want upgraded prompt with user role", meta.FirstUserSnippet, meta.LastTurnRole)
+	}
+}
+
+func TestScoreSessions_SearchBodyMatchExcerptAndTypoTolerance(t *testing.T) {
+	middleSecret := "MIDDLE_TURN_LIVE_SECRET_991122"
+	padding := strings.Repeat("background context word ", 12)
+	claudeLines := strings.Join([]string{
+		mustJSON(t, map[string]any{"type": "user", "cwd": "/repo/infra", "message": map[string]any{"role": "user", "content": "Start gateway migration"}}),
+		mustJSON(t, map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": padding + "Rotated credentials for opencode gateway with " + middleSecret + " " + padding}}),
+		mustJSON(t, map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "Run final smoke checks"}}),
+		mustJSON(t, map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": "All smoke checks passed"}}),
+	}, "\n")
+	claudeEntry := ParseClaudeJSONLMeta([]byte(claudeLines), nil, []string{middleSecret})
+	claudeEntry.SessionID = "c-middle"
+
+	if strings.Contains(claudeEntry.SearchBody, middleSecret) {
+		t.Fatalf("live secret leaked into SearchBody: %q", claudeEntry.SearchBody)
+	}
+	if !strings.Contains(claudeEntry.SearchBody, "opencode") {
+		t.Fatalf("expected middle turn in SearchBody, got %q", claudeEntry.SearchBody)
+	}
+
+	// Verify Pi, Codex, and Agy parsers also populate bounded, scrubbed SearchBody.
+	piEntry := ParsePiJSONLMeta("pi", []byte(strings.Join([]string{
+		mustJSON(t, map[string]any{"type": "session", "id": "pi-mid", "cwd": "/repo/pi"}),
+		mustJSON(t, map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "Initial setup"}}),
+		mustJSON(t, map[string]any{"type": "message", "message": map[string]any{"role": "assistant", "content": "Configured Envoy sidecar proxy " + middleSecret}}),
+		mustJSON(t, map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "Wrap up"}}),
+	}, "\n")), nil, []string{middleSecret})
+	if strings.Contains(piEntry.SearchBody, middleSecret) || !strings.Contains(piEntry.SearchBody, "Envoy sidecar") {
+		t.Fatalf("unexpected Pi SearchBody: %q", piEntry.SearchBody)
+	}
+
+	codexEntry := ParseCodexJSONLMeta([]byte(strings.Join([]string{
+		mustJSON(t, map[string]any{"type": "session_meta", "payload": map[string]any{"id": "cx-mid", "cwd": "/repo/cx"}}),
+		mustJSON(t, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "user_message", "message": "Begin audit"}}),
+		mustJSON(t, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "agent_message", "message": "Inspected Dolt replication lag " + middleSecret}}),
+		mustJSON(t, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "agent_message", "message": "Done"}}),
+	}, "\n")), nil, []string{middleSecret})
+	if strings.Contains(codexEntry.SearchBody, middleSecret) || !strings.Contains(codexEntry.SearchBody, "Dolt replication") {
+		t.Fatalf("unexpected Codex SearchBody: %q", codexEntry.SearchBody)
+	}
+
+	agyEntry := ParseAgyTranscriptMeta([]byte(strings.Join([]string{
+		mustJSON(t, map[string]any{"type": "USER_INPUT", "cwd": "/repo/agy", "content": "Open dashboard"}),
+		mustJSON(t, map[string]any{"type": "PLANNER_RESPONSE", "content": "Patched Bubbletea viewport resize " + middleSecret}),
+		mustJSON(t, map[string]any{"type": "PLANNER_RESPONSE", "content": "Completed"}),
+	}, "\n")), nil, []string{middleSecret})
+	agyEntry.SessionID = "agy-mid"
+	if strings.Contains(agyEntry.SearchBody, middleSecret) || !strings.Contains(agyEntry.SearchBody, "Bubbletea viewport") {
+		t.Fatalf("unexpected Agy SearchBody: %q", agyEntry.SearchBody)
+	}
+
+	titleHit := SessionEntry{
+		Harness:          "codex",
+		SessionID:        "title-opencode",
+		Workspace:        "/repo/docs",
+		Title:            "Document opencode CLI flags",
+		FirstUserSnippet: "Write CLI reference",
+	}
+	sessions := []SessionEntry{claudeEntry, piEntry, codexEntry, agyEntry, titleHit}
+
+	// 1. 1-edit deletion typo ("openode" -> "opencode") matches both Title hit and middle-turn SearchBody hit,
+	//    ranking Title above SearchBody and populating MatchExcerpt ONLY on the SearchBody-only hit.
+	typoHits := ScoreSessions(sessions, "openode")
+	if len(typoHits) != 2 {
+		t.Fatalf("ScoreSessions('openode') len = %d (%+v), want 2", len(typoHits), typoHits)
+	}
+	if typoHits[0].Entry.SessionID != "title-opencode" || typoHits[0].MatchExcerpt != "" {
+		t.Errorf("expected title-opencode #1 with empty MatchExcerpt, got %+v", typoHits[0])
+	}
+	if typoHits[1].Entry.SessionID != "c-middle" || !strings.Contains(strings.ToLower(typoHits[1].MatchExcerpt), "opencode") {
+		t.Errorf("expected c-middle #2 with SearchBody MatchExcerpt containing 'opencode', got %+v", typoHits[1])
+	}
+	if len([]rune(typoHits[1].MatchExcerpt)) > MaxMatchExcerptRunes {
+		t.Errorf("MatchExcerpt rune len = %d, exceeds %d", len([]rune(typoHits[1].MatchExcerpt)), MaxMatchExcerptRunes)
+	}
+	if strings.Contains(typoHits[1].MatchExcerpt, middleSecret) {
+		t.Errorf("MatchExcerpt leaked secret: %q", typoHits[1].MatchExcerpt)
+	}
+
+	// 2. 1-edit adjacent transposition typo ("creden"+"tails" -> "credentials") matches middle turn.
+	transTypo := "creden" + "tails"
+	transHits := ScoreSessions(sessions, transTypo)
+	if len(transHits) != 1 || transHits[0].Entry.SessionID != "c-middle" || !strings.Contains(strings.ToLower(transHits[0].MatchExcerpt), "credentials") {
+		t.Fatalf("ScoreSessions(%q) = %+v, want c-middle with excerpt", transTypo, transHits)
+	}
+
+	// 3. UTF-8 and boundary unit checks on withinOneEdit.
+	if !withinOneEdit("überprüfung", "überprufung") || !withinOneEdit("überprüfung", "überprüfnug") {
+		t.Error("expected UTF-8 substitution/transposition to be within 1 edit")
+	}
+	if withinOneEdit("abc", "abd") {
+		t.Error("words shorter than 4 runes must not fuzzy-match")
+	}
+	if withinOneEdit("opencode", "openxxxx") {
+		t.Error("multi-edit mismatch must return false")
 	}
 }

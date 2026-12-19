@@ -162,6 +162,7 @@ type Model struct {
 	validated    session.ValidatedProposal
 	userToggles  map[string]bool // itemKey -> explicit user toggle state
 	sourceByKey  map[string]string
+	reasonByKey  map[string]string
 	lastDiag     *agentquery.HelperDiag
 	showDetails  bool
 	errMsg       string
@@ -219,6 +220,7 @@ func New(cfg Config) Model {
 		warmArmed:   !cfg.StartUnfocused,
 		userToggles: make(map[string]bool),
 		sourceByKey: make(map[string]string),
+		reasonByKey: make(map[string]string),
 		chatID:      atomic.AddUint64(&permchatZoneSeq, 1),
 		zonePrefix:  fmt.Sprintf("permchat-%d-", atomic.AddUint64(&permchatZoneSeq, 1)),
 	}
@@ -837,6 +839,7 @@ func (m *Model) rebuildProposal() {
 	}
 
 	m.sourceByKey = make(map[string]string, len(m.cfg.DetectedSuggestions))
+	m.reasonByKey = make(map[string]string, len(m.cfg.DetectedSuggestions))
 	seen := make(map[string]bool)
 	markProposal := func(p *session.SandboxProposal) {
 		for _, c := range p.Capabilities {
@@ -874,6 +877,9 @@ func (m *Model) rebuildProposal() {
 		key := proposalItemKey(chip.Kind, val)
 		if chip.Source != "" {
 			m.sourceByKey[key] = chip.Source
+		}
+		if r := strings.TrimSpace(chip.Reason); r != "" {
+			m.reasonByKey[key] = r
 		}
 		if seen[key] {
 			continue
@@ -1237,7 +1243,7 @@ func (m Model) renderTopChrome(w int) []string {
 		}
 		scopeText = fmt.Sprintf("Scope (%s): %s", scopeHint, formatScopeChoices(m.scope, allowed))
 	}
-	if m.cfg.ProfileName != "" {
+	if m.cfg.ProfileName != "" && !m.cfg.Embedded {
 		scopeText += " · Profile: " + tui.SanitizeText(m.cfg.ProfileName)
 	}
 	if m.cfg.Session != nil {
@@ -1392,6 +1398,28 @@ func (m Model) renderChatPane(w, h int) []string {
 		}
 	}
 
+	if len(m.turns) == 0 && !m.inFlight {
+		if transcriptH > 0 {
+			if len(logLines) > transcriptH {
+				logLines = logLines[:transcriptH]
+			}
+			out = append(out, logLines...)
+			if len(logLines) > 0 && len(out) < h-1 {
+				out = append(out, "")
+			}
+		}
+		if len(out) < h {
+			out = append(out, inputLine)
+		}
+		for len(out) < h {
+			out = append(out, "")
+		}
+		if len(out) > h {
+			out = out[:h]
+		}
+		return out
+	}
+
 	if transcriptH > 0 {
 		if len(logLines) > transcriptH {
 			maxScroll := len(logLines) - transcriptH
@@ -1421,7 +1449,7 @@ func (m Model) buildTranscriptLines(w int) []string {
 	}
 
 	if len(m.turns) == 0 && !m.inFlight {
-		hint := "Ask the agent what permissions you need, or press Tab to toggle detected grants."
+		hint := "Describe what tools or folders you need, or press Tab to review suggestions."
 		for _, wl := range tui.WrapPathOrText(hint, w, w) {
 			lines = append(lines, m.theme.Muted.Render(wl))
 		}
@@ -1543,45 +1571,55 @@ func (m Model) renderSelectedGrantDetail(w, maxH int) []string {
 	if maxH < 2 || m.visibleGrantCount() == 0 {
 		return nil
 	}
+	sel, ok := m.checklist.SelectedItem()
+	if !ok || sel.NonSelectable {
+		return nil
+	}
+	meta, isMeta := sel.Meta.(checklistItemMeta)
+	if !isMeta {
+		return nil
+	}
+	it := meta.Item
+	desc := formatItemDesc(it)
+	if desc == "" {
+		desc = m.reasonByKey[proposalItemKey(it.Kind, it.Value)]
+	}
+	if desc == "" {
+		return nil
+	}
+
 	out := make([]string, 0, maxH)
 	out = append(out, m.theme.Muted.Render(strings.Repeat("─", max(w, 1))))
 
-	sel, ok := m.checklist.SelectedItem()
-	if ok && !sel.NonSelectable {
-		if meta, isMeta := sel.Meta.(checklistItemMeta); isMeta {
-			it := meta.Item
-			var head string
-			switch it.Kind {
-			case session.ProposalKindNewCapability:
-				sc := string(m.scope)
-				if sc == "" {
-					sc = string(session.ScopeSession)
-				}
-				head = fmt.Sprintf("New tool %s (global + %s · High Access)", tui.SanitizeText(it.Value), sc)
-			default:
-				head = fmt.Sprintf("%s: %s", kindLabel(it.Kind), tui.SanitizeText(it.Value))
-			}
-			out = append(out, m.theme.Title.Render(tui.Truncate(head, w)))
+	var head string
+	switch it.Kind {
+	case session.ProposalKindNewCapability:
+		sc := string(m.scope)
+		if sc == "" {
+			sc = string(session.ScopeSession)
+		}
+		head = fmt.Sprintf("New tool %s (global + %s · High Access)", tui.SanitizeText(it.Value), sc)
+	default:
+		head = fmt.Sprintf("%s: %s", kindLabel(it.Kind), tui.SanitizeText(it.Value))
+	}
+	out = append(out, m.theme.Title.Render(tui.Truncate(head, w)))
 
-			desc := formatItemDesc(it)
-			if desc != "" && len(out) < maxH {
-				st := m.theme.StatusInfo
-				if it.Status == session.Blocked {
-					st = m.theme.StatusErr
-				} else if it.Warning != "" || it.RequiresPresetFork {
-					st = m.theme.StatusWarn
-				}
-				for _, wl := range tui.WrapPathOrText(desc, w, w) {
-					if len(out) >= maxH {
-						break
-					}
-					out = append(out, st.Render(tui.Truncate(wl, w)))
-				}
+	if len(out) < maxH {
+		st := m.theme.StatusInfo
+		if it.Status == session.Blocked {
+			st = m.theme.StatusErr
+		} else if it.Warning != "" || it.RequiresPresetFork {
+			st = m.theme.StatusWarn
+		}
+		for _, wl := range tui.WrapPathOrText(desc, w, w) {
+			if len(out) >= maxH {
+				break
 			}
+			out = append(out, st.Render(tui.Truncate(wl, w)))
 		}
 	}
-	// Lock detail box to exact maxH rows so moving across items never shifts
-	// the checklist height or bottom divider.
+	// Lock detail box to exact maxH rows so moving across items with
+	// descriptions never shifts the checklist height or bottom divider.
 	for len(out) < maxH {
 		out = append(out, "")
 	}

@@ -1312,8 +1312,8 @@ func TestTier1_F8_ModalBackdropShowsDimmedVTAndModalTabs(t *testing.T) {
 	if !ok {
 		t.Fatalf("modal did not open:\n%s", out)
 	}
-	if _, ok := sess.WaitForOutput("Tools & Folders", 5*time.Second); !ok {
-		t.Errorf("modal output missing Tools & Folders tab:\n%s", sess.Snapshot())
+	if _, ok := sess.WaitForOutput("3 Tools", 5*time.Second); !ok {
+		t.Errorf("modal output missing 3 Tools tab:\n%s", sess.Snapshot())
 	}
 	_ = sess.WriteBytes([]byte{0x1B})
 	_, _ = sess.WaitForOutput("\x1b[?1049l", 5*time.Second)

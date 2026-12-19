@@ -195,13 +195,29 @@ func TestBuildChangeDiffAndResumePreview_EnvAllowAndResumeTarget(t *testing.T) {
 		}
 	}
 
-	// SetResumeTarget is mutually exclusive with other ChangeSet fields and enforces session scope.
+	// SetResumeTarget never silently discards staged permission/runtime edits:
+	// it records PendingResume and PendingDiscardCount until confirmed or cancelled.
 	d.SetResumeTarget(&session.ResumeTarget{
 		Harness:          "opencode",
 		HarnessSessionID: "ses_abc123",
 	})
+	if d.ChangeCount() != 2 || d.PendingResume == nil || d.PendingDiscardCount != 2 {
+		t.Fatalf("expected non-silent pending resume preserving 2 staged changes, got count=%d pending=%+v discardCount=%d",
+			d.ChangeCount(), d.PendingResume, d.PendingDiscardCount)
+	}
+	d.CancelPendingResume()
+	if d.PendingResume != nil || d.ChangeCount() != 2 {
+		t.Fatalf("expected CancelPendingResume to preserve 2 staged changes, got count=%d pending=%+v", d.ChangeCount(), d.PendingResume)
+	}
+	d.SetResumeTarget(&session.ResumeTarget{
+		Harness:          "opencode",
+		HarnessSessionID: "ses_abc123",
+	})
+	if !d.ConfirmPendingResume() {
+		t.Fatal("expected ConfirmPendingResume() == true")
+	}
 	if !d.HasPendingChanges() || d.ChangeCount() != 1 {
-		t.Fatalf("expected 1 pending ResumeTarget change after mutual-exclusion reset, got %d", d.ChangeCount())
+		t.Fatalf("expected 1 pending ResumeTarget change after explicit confirm, got %d", d.ChangeCount())
 	}
 	if err := d.SetScope(session.ScopeProject); err == nil {
 		t.Fatal("expected SetScope(ScopeProject) rejected when ResumeTarget is set")
@@ -212,5 +228,68 @@ func TestBuildChangeDiffAndResumePreview_EnvAllowAndResumeTarget(t *testing.T) {
 	prev := modal.BuildResumePreviewWithDefault(st, d.ChangeSetPtr(), "transfer")
 	if prev.Harness != "opencode" || prev.HarnessSessionID != "ses_abc123" || !strings.Contains(prev.HarnessCmd, "ses_abc123") {
 		t.Fatalf("unexpected ResumePreview: %+v", prev)
+	}
+}
+
+func TestResumeTargetThreeModes_DiffAndPreview(t *testing.T) {
+	t.Parallel()
+	st := session.State{
+		AideSessionID:    "550e8400-e29b-41d4-a716-446655440000",
+		Harness:          "claude",
+		HarnessSessionID: "",
+		CWD:              "/tmp/proj",
+	}
+
+	// 1. Native resume
+	dNative := modal.NewDraftState(st, nil, nil, "/home/alice")
+	dNative.SetResumeTarget(&session.ResumeTarget{
+		Mode:             session.ResumeModeNative,
+		Harness:          "claude",
+		HarnessSessionID: "native-42",
+	})
+	diffNative := modal.FormatChangeDiffText(dNative)
+	if !strings.Contains(diffNative, "~ resume: claude:native-42 (continue conversation, this session only)") {
+		t.Fatalf("unexpected native diff:\n%s", diffNative)
+	}
+	prevNative := modal.BuildResumePreviewWithDefault(st, dNative.ChangeSetPtr(), "transfer")
+	if prevNative.FreshConversation || prevNative.Harness != "claude" || prevNative.HarnessSessionID != "native-42" || !strings.Contains(prevNative.HarnessCmd, "native-42") {
+		t.Fatalf("unexpected native preview: %+v", prevNative)
+	}
+
+	// 2. Fresh conversation (no trailing colon, no baseline ID, no stale "No conversation ID captured yet" warning)
+	dFresh := modal.NewDraftState(session.State{
+		AideSessionID:    st.AideSessionID,
+		Harness:          "claude",
+		HarnessSessionID: "old-claude-sid",
+		CWD:              st.CWD,
+	}, nil, nil, "/home/alice")
+	dFresh.SetResumeTarget(&session.ResumeTarget{
+		Mode:    session.ResumeModeFresh,
+		Harness: "claude",
+	})
+	diffFresh := modal.FormatChangeDiffText(dFresh)
+	if strings.Contains(diffFresh, "claude:") || !strings.Contains(diffFresh, "~ resume: claude (start fresh conversation, this session only)") {
+		t.Fatalf("unexpected fresh diff:\n%s", diffFresh)
+	}
+	prevFresh := modal.BuildResumePreviewWithDefault(st, dFresh.ChangeSetPtr(), "transfer")
+	if !prevFresh.FreshConversation || prevFresh.Harness != "claude" || prevFresh.HarnessSessionID != "" || strings.Contains(prevFresh.HarnessCmd, "old-claude-sid") || prevFresh.Warning != "" {
+		t.Fatalf("unexpected fresh preview: %+v", prevFresh)
+	}
+
+	// 3. Cross-harness handoff (shows source -> target, never passes source session ID to target ResumeIDArgs)
+	dHandoff := modal.NewDraftState(st, nil, nil, "/home/alice")
+	dHandoff.SetResumeTarget(&session.ResumeTarget{
+		Mode:             session.ResumeModeCrossHarnessHandoff,
+		Harness:          "codex",
+		SourceHarness:    "claude",
+		HarnessSessionID: "claude-src-77",
+	})
+	diffHandoff := modal.FormatChangeDiffText(dHandoff)
+	if strings.Contains(diffHandoff, "codex:claude-src-77") || !strings.Contains(diffHandoff, "~ resume: claude -> codex") {
+		t.Fatalf("unexpected handoff diff:\n%s", diffHandoff)
+	}
+	prevHandoff := modal.BuildResumePreviewWithDefault(st, dHandoff.ChangeSetPtr(), "transfer")
+	if prevHandoff.FreshConversation || prevHandoff.Harness != "codex" || prevHandoff.HarnessSessionID != "" || strings.Contains(prevHandoff.HarnessCmd, "claude-src-77") {
+		t.Fatalf("unexpected handoff preview: %+v", prevHandoff)
 	}
 }

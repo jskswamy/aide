@@ -151,15 +151,15 @@ func TestStatusTab_SectionsShowInfoScopeAndDoctorStaging(t *testing.T) {
 	if cmd := m.Init(); cmd != nil {
 		executeBatch(t, &m, cmd())
 	}
-	if m.ActiveTabIndex() != 4 {
-		t.Fatalf("ActiveTabIndex() = %d, want 4", m.ActiveTabIndex())
+	if m.ActiveTabIndex() != 5 {
+		t.Fatalf("ActiveTabIndex() = %d, want 5", m.ActiveTabIndex())
 	}
 
 	// Section 0: Posture & Live
 	v0 := stripModalANSI(m.View().Content)
-	for _, want := range []string{"Posture & Live", "Health & Doctor (2)", "Diagnostics", "5 Status & Health"} {
+	for _, want := range []string{"Posture & Live", "Health & Doctor (2)", "Diagnostics", "6 Health"} {
 		if !strings.Contains(v0, want) {
-			t.Fatalf("Tab 5 Section 0 missing %q:\n%s", want, v0)
+			t.Fatalf("Tab 6 Section 0 missing %q:\n%s", want, v0)
 		}
 	}
 
@@ -636,10 +636,10 @@ func TestCrossTab_TrustApprovalCanonicalSymlinkAndReloadFromDashboard(t *testing
 	}
 	pumpCmd(tm.Init())
 
-	// Before staging: Tab 2 nav rail shows !1 (untrusted).
+	// Before staging: Tab 4 (Provider/Runtime) nav rail shows !1 (untrusted).
 	beforeNav := stripModalANSI(tm.View().Content)
-	if !strings.Contains(beforeNav, "2 Agent & Provider") || !strings.Contains(beforeNav, "!1") {
-		t.Fatalf("expected !1 untrusted count on Tab 2 before approval:\n%s", beforeNav)
+	if !strings.Contains(beforeNav, "4 Provider") || !strings.Contains(beforeNav, "!1") {
+		t.Fatalf("expected !1 untrusted count on Tab 4 before approval:\n%s", beforeNav)
 	}
 
 	// Stage trust approval from Tab 5 on symlinked aliasYAML (stored under canonical key).
@@ -653,14 +653,14 @@ func TestCrossTab_TrustApprovalCanonicalSymlinkAndReloadFromDashboard(t *testing
 		t.Fatalf("expected 1 staged TrustApproval, got %+v", mustModel(t, tm).Draft().TrustApprovals)
 	}
 
-	// Cross-tab nav rail must clear !1 on Tab 2 and show ●1 staged!
+	// Cross-tab nav rail must clear !1 on Tab 4 (Provider) and show ●1 staged!
 	afterStageView := stripModalANSI(tm.View().Content)
-	if !strings.Contains(afterStageView, "2 Agent & Provider ●1") {
-		t.Fatalf("expected Tab 2 ●1 staged badge (without !1) after canonical Tab 5 trust approval:\n%s", afterStageView)
+	if !strings.Contains(afterStageView, "4 Provider ●1") {
+		t.Fatalf("expected Tab 4 ●1 staged badge (without !1) after canonical Tab 6 trust approval:\n%s", afterStageView)
 	}
 
-	// Switch to Tab 2 -> Trust section ('t') and unstage via Space.
-	tm, _ = tm.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	// Switch to Tab 4 -> Trust section ('t') and unstage via Space.
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 	tm, _ = tm.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
 	rtTrustView := stripModalANSI(tm.View().Content)
 	if !strings.Contains(rtTrustView, "APPROVED (staged)") {
@@ -670,8 +670,8 @@ func TestCrossTab_TrustApprovalCanonicalSymlinkAndReloadFromDashboard(t *testing
 	if len(mustModel(t, tm).Draft().TrustApprovals) != 0 {
 		t.Fatalf("expected Tab 2 unstage to clear canonical TrustApprovals, got %+v", mustModel(t, tm).Draft().TrustApprovals)
 	}
-	if vUnstaged := stripModalANSI(tm.View().Content); !strings.Contains(vUnstaged, "2 Agent & Provider !1") {
-		t.Fatalf("expected !1 untrusted badge restored on Tab 2 after unstaging in Tab 2:\n%s", vUnstaged)
+	if vUnstaged := stripModalANSI(tm.View().Content); !strings.Contains(vUnstaged, "4 Provider !1") {
+		t.Fatalf("expected !1 untrusted badge restored on Tab 4 after unstaging in Tab 4:\n%s", vUnstaged)
 	}
 
 	// Simulate trusting on disk in `aide config` and returning via ReloadFromDashboard.

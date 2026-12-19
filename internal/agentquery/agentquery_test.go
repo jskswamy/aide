@@ -3,6 +3,8 @@ package agentquery
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -65,7 +67,7 @@ func TestMCPServer_RoleSeparationBudgetScrubAndBridgeFraming(t *testing.T) {
 	}
 
 	// 2. Valid token + newline framing: initialize, tools/list, search_conversations,
-	//    select_conversations, forbidden Role A tool, and budget cap (> 6 calls).
+	//    select_conversations, forbidden Role A tool, and budget cap (> MaxRankerReadCalls calls).
 	t.Setenv(BridgeTokenEnvKey, tok)
 	reqs := []string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`,
@@ -73,10 +75,9 @@ func TestMCPServer_RoleSeparationBudgetScrubAndBridgeFraming(t *testing.T) {
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_conversations","arguments":{"query":"oauth"}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"select_conversations","arguments":{"matches":[{"harness":"claude","session_id":"sess-1","reason":"matched oauth"},{"harness":"claude","session_id":"unknown","reason":"ignore"}]}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"propose_sandbox_permissions","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"search_conversations","arguments":{"query":"oauth"}}}`,
-		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"search_conversations","arguments":{"query":"oauth"}}}`,
-		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"search_conversations","arguments":{"query":"oauth"}}}`,
-		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"search_conversations","arguments":{"query":"oauth"}}}`,
+	}
+	for i := range MaxRankerReadCalls {
+		reqs = append(reqs, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"search_conversations","arguments":{"query":"oauth"}}}`, 10+i))
 	}
 	var out bytes.Buffer
 	if err := RunStdioBridge(context.Background(), sock, strings.NewReader(strings.Join(reqs, "\n")+"\n"), &out); err != nil {
@@ -93,7 +94,7 @@ func TestMCPServer_RoleSeparationBudgetScrubAndBridgeFraming(t *testing.T) {
 		t.Errorf("expected Role B refusal of propose_sandbox_permissions:\n%s", body)
 	}
 	if !strings.Contains(body, `"tool call budget exceeded"`) {
-		t.Errorf("expected >6 tool calls to hit budget cap:\n%s", body)
+		t.Errorf("expected >%d tool calls to hit budget cap:\n%s", MaxRankerReadCalls, body)
 	}
 	if len(srv.state.matches) != 1 || srv.state.matches[0].SessionID != "sess-1" {
 		t.Errorf("expected 1 known match recorded, got %+v", srv.state.matches)
@@ -798,5 +799,559 @@ for line in sys.stdin:
 	}
 	if prepareCalls > 1 {
 		t.Errorf("cancelled cold ACP Ask fell through to one-shot Prepare (calls=%d)", prepareCalls)
+	}
+}
+
+func TestMCPServer_MultiWordTokenizedSearchRanking(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	st := &mcpServerState{
+		cfg: SessionConfig{
+			Role:        RoleConversationRanker,
+			ProfileName: "default",
+			Sessions: []transcript.SessionEntry{
+				{
+					Harness:          "claude",
+					SessionID:        "noise-snip",
+					Workspace:        "/Users/alice/source/webapp",
+					Title:            "Bump frontend dependencies",
+					FirstUserSnippet: "upgrade eslint config",
+					UpdatedAt:        now,
+				},
+				{
+					Harness:          "claude",
+					SessionID:        "noise-title",
+					Workspace:        "/Users/alice/source/api-server",
+					Title:            "Upgrade Go toolchain",
+					FirstUserSnippet: "bump go.mod",
+					UpdatedAt:        now.Add(-time.Hour),
+				},
+				{
+					Harness:          "claude",
+					SessionID:        "nix-target",
+					Workspace:        "/Users/alice/source/nix-modules",
+					Title:            "Update lock file",
+					FirstUserSnippet: "Update lock file for darwin hosts",
+					LastTurnSnippet:  "Ran nix update on flake.lock",
+					UpdatedAt:        now.Add(-2 * time.Hour),
+				},
+				{
+					Harness:          "codex",
+					SessionID:        "unrelated",
+					Workspace:        "/Users/alice/source/billing",
+					Title:            "Fix webhook retry",
+					FirstUserSnippet: "check stripe signature",
+					UpdatedAt:        now.Add(-3 * time.Hour),
+				},
+			},
+		},
+	}
+
+	resp := st.handleRPC(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_conversations","arguments":{"query":"nix upgrade"}}}`))
+	if resp == nil || resp.Error != nil {
+		t.Fatalf("search_conversations RPC failed: %+v", resp)
+	}
+	resMap, _ := resp.Result.(map[string]any)
+	content, _ := resMap["content"].([]map[string]any)
+	if len(content) != 1 {
+		t.Fatalf("unexpected MCP content blocks: %+v", resp.Result)
+	}
+	rawJSON, _ := content[0]["text"].(string)
+	var parsed conversationSearchResponse
+	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
+		t.Fatalf("unmarshal search payload %q: %v", rawJSON, err)
+	}
+	if parsed.RemainingSearchCalls != MaxRankerReadCalls-1 {
+		t.Errorf("remaining_search_calls = %d, want %d", parsed.RemainingSearchCalls, MaxRankerReadCalls-1)
+	}
+	if parsed.Note != "" {
+		t.Errorf("expected empty note when remaining_search_calls=%d, got %q", parsed.RemainingSearchCalls, parsed.Note)
+	}
+	if len(parsed.Matches) != 3 {
+		t.Fatalf("matches len = %d, want 3 (excluding unrelated): %+v", len(parsed.Matches), parsed.Matches)
+	}
+	if parsed.Matches[0].SessionID != "nix-target" {
+		t.Errorf("top match = %q, want nix-target ranked above 1-token partial noise (%+v)", parsed.Matches[0].SessionID, parsed.Matches)
+	}
+	if parsed.Matches[1].SessionID != "noise-title" || parsed.Matches[2].SessionID != "noise-snip" {
+		t.Errorf("unexpected partial noise order: %+v", parsed.Matches)
+	}
+
+	// Verify full all-token + contiguous match ranks #1 above single-token multi-field match.
+	st.cfg.Sessions = append(st.cfg.Sessions, transcript.SessionEntry{
+		Harness:          "agy",
+		SessionID:        "both-tokens",
+		Workspace:        "/Users/alice/source/nix-modules",
+		Title:            "Flake maintenance",
+		FirstUserSnippet: "upgrade home-manager inputs",
+	})
+	resp2 := st.handleRPC(context.Background(), []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_conversations","arguments":{"query":"nix upgrade"}}}`))
+	if resp2 == nil || resp2.Error != nil {
+		t.Fatalf("search_conversations RPC 2 failed: %+v", resp2)
+	}
+	resMap2, _ := resp2.Result.(map[string]any)
+	content2, _ := resMap2["content"].([]map[string]any)
+	if len(content2) != 1 {
+		t.Fatalf("unexpected MCP content blocks 2: %+v", resp2.Result)
+	}
+	rawJSON2, _ := content2[0]["text"].(string)
+	var parsed2 conversationSearchResponse
+	if err := json.Unmarshal([]byte(rawJSON2), &parsed2); err != nil {
+		t.Fatalf("unmarshal search payload 2: %v", err)
+	}
+	if len(parsed2.Matches) < 2 || parsed2.Matches[0].SessionID != "both-tokens" || parsed2.Matches[1].SessionID != "nix-target" {
+		t.Fatalf("expected all-token match first then nix-target, got %+v", parsed2.Matches)
+	}
+}
+
+func TestMCPServer_CommitToolsGraceAfterSearchBudgetExhausted(t *testing.T) {
+	t.Parallel()
+
+	// Role B: exhaust all MaxRankerReadCalls (5) search calls, verify Note appears when
+	// remaining_search_calls <= 1, verify extra search fails, and verify select_conversations
+	// still succeeds up to MaxCommitCallsGrace (2) times and is capped after.
+	if MaxRankerReadCalls != 5 || MaxCommitCallsGrace != 2 || DefaultAskTimeout != 120*time.Second {
+		t.Fatalf("unexpected ranker budget/timeout constants: read=%d grace=%d timeout=%s",
+			MaxRankerReadCalls, MaxCommitCallsGrace, DefaultAskTimeout)
+	}
+	stB := &mcpServerState{
+		cfg: SessionConfig{
+			Role:        RoleConversationRanker,
+			ProfileName: "default",
+			Sessions: []transcript.SessionEntry{
+				{Harness: "claude", SessionID: "s-1", Workspace: "/repo", Title: "Nix flake"},
+				{Harness: "claude", SessionID: "s-2", Workspace: "/repo", Title: "Nix darwin"},
+			},
+		},
+	}
+	for i := range MaxRankerReadCalls {
+		r := stB.handleRPC(context.Background(), []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"search_conversations","arguments":{"query":"nix"}}}`, i+1)))
+		if r == nil || r.Error != nil {
+			t.Fatalf("search call %d failed prematurely: %+v", i+1, r)
+		}
+		resMap, _ := r.Result.(map[string]any)
+		content, _ := resMap["content"].([]map[string]any)
+		rawJSON, _ := content[0]["text"].(string)
+		var parsed conversationSearchResponse
+		if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
+			t.Fatalf("unmarshal search call %d: %v", i+1, err)
+		}
+		wantRem := MaxRankerReadCalls - (i + 1)
+		if parsed.RemainingSearchCalls != wantRem {
+			t.Fatalf("call %d remaining_search_calls = %d, want %d", i+1, parsed.RemainingSearchCalls, wantRem)
+		}
+		if wantRem <= 1 {
+			if !strings.Contains(parsed.Note, "select_conversations") {
+				t.Errorf("call %d (remaining=%d) expected commit nudge Note, got %q", i+1, wantRem, parsed.Note)
+			}
+		} else if parsed.Note != "" {
+			t.Errorf("call %d (remaining=%d) expected empty Note, got %q", i+1, wantRem, parsed.Note)
+		}
+	}
+
+	// Next search_conversations call must be rejected with budget exceeded.
+	overSearch := stB.handleRPC(context.Background(), []byte(`{"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"search_conversations","arguments":{"query":"nix"}}}`))
+	if overSearch == nil || overSearch.Error == nil || !strings.Contains(overSearch.Error.Message, "tool call budget exceeded") {
+		t.Fatalf("expected search call %d to hit budget cap, got %+v", MaxRankerReadCalls+1, overSearch)
+	}
+
+	// Commit call #1 (select_conversations) MUST still succeed during grace window!
+	commit1 := stB.handleRPC(context.Background(), []byte(`{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"select_conversations","arguments":{"matches":[{"harness":"claude","session_id":"s-1","reason":"first"}]}}}`))
+	if commit1 == nil || commit1.Error != nil {
+		t.Fatalf("expected 1st grace select_conversations to succeed, got %+v", commit1)
+	}
+	// Commit call #2 (select_conversations) MUST also succeed (MaxCommitCallsGrace == 2).
+	commit2 := stB.handleRPC(context.Background(), []byte(`{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"select_conversations","arguments":{"matches":[{"harness":"claude","session_id":"s-2","reason":"refined"}]}}}`))
+	if commit2 == nil || commit2.Error != nil {
+		t.Fatalf("expected 2nd grace select_conversations to succeed, got %+v", commit2)
+	}
+	if len(stB.matches) != 1 || stB.matches[0].SessionID != "s-2" {
+		t.Fatalf("expected refined match s-2 recorded, got %+v", stB.matches)
+	}
+
+	// Commit call #3 (after MaxRankerReadCalls + MaxCommitCallsGrace) MUST be capped.
+	commit3 := stB.handleRPC(context.Background(), []byte(`{"jsonrpc":"2.0","id":103,"method":"tools/call","params":{"name":"select_conversations","arguments":{"matches":[]}}}`))
+	if commit3 == nil || commit3.Error == nil || !strings.Contains(commit3.Error.Message, "tool call budget exceeded") {
+		t.Fatalf("expected select_conversations beyond MaxRankerReadCalls+MaxCommitCallsGrace to be capped, got %+v", commit3)
+	}
+
+	// Role A: propose_sandbox_permissions also gets MaxCommitCallsGrace after MaxToolCallsPerTurn get_aide_posture calls.
+	stA := &mcpServerState{
+		cfg: SessionConfig{
+			Role:        RolePermissionAdvisor,
+			ProfileName: "default",
+			Scope:       session.ScopeSession,
+			Config:      &config.Config{},
+		},
+	}
+	for i := range MaxToolCallsPerTurn {
+		r := stA.handleRPC(context.Background(), []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"get_aide_posture","arguments":{}}}`, i+1)))
+		if r == nil || r.Error != nil {
+			t.Fatalf("get_aide_posture %d failed: %+v", i+1, r)
+		}
+	}
+	prop1 := stA.handleRPC(context.Background(), []byte(`{"jsonrpc":"2.0","id":201,"method":"tools/call","params":{"name":"propose_sandbox_permissions","arguments":{"summary":"Allow github","capabilities":["github"]}}}`))
+	if prop1 == nil || prop1.Error != nil {
+		t.Fatalf("expected grace propose_sandbox_permissions to succeed, got %+v", prop1)
+	}
+	prop2 := stA.handleRPC(context.Background(), []byte(`{"jsonrpc":"2.0","id":202,"method":"tools/call","params":{"name":"propose_sandbox_permissions","arguments":{"summary":"Allow github","capabilities":["github"]}}}`))
+	if prop2 == nil || prop2.Error != nil {
+		t.Fatalf("expected 2nd grace propose_sandbox_permissions to succeed, got %+v", prop2)
+	}
+	prop3 := stA.handleRPC(context.Background(), []byte(`{"jsonrpc":"2.0","id":203,"method":"tools/call","params":{"name":"propose_sandbox_permissions","arguments":{"summary":"Allow github","capabilities":["github"]}}}`))
+	if prop3 == nil || prop3.Error == nil || !strings.Contains(prop3.Error.Message, "tool call budget exceeded") {
+		t.Fatalf("expected propose_sandbox_permissions beyond grace cap to fail, got %+v", prop3)
+	}
+}
+
+func TestSessionAsk_TimeoutRecoversCommittedMatchesWhileEscStillCancels(t *testing.T) {
+	base := shortTempDir(t)
+	entries := []transcript.SessionEntry{
+		{Harness: "claude", SessionID: "sess-1", Workspace: "/repo", Title: "OAuth token rotation"},
+	}
+
+	// 1. Persistent ACP worker: calls search_conversations, emits non-text thought update
+	//    (must NOT clobber tool stage), commits select_conversations, streams partial text,
+	//    then hangs past AskTimeout -> recovers committed Matches + Text + Diag with err == nil!
+	acpCommitThenHang := `import os, sys, json, socket, time
+sock_path = os.environ["AIDE_TEST_SOCK"]
+token = os.environ["AIDE_MCP_BRIDGE_TOKEN"]
+marker_file = os.environ.get("AIDE_TEST_COMMITTED_FILE", "")
+
+def mcp_call(cid, name, args):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(sock_path)
+    f = s.makefile("rwb", buffering=0)
+    f.write(f"AUTH {token}\n".encode())
+    assert s.recv(16).startswith(b"OK")
+    req = json.dumps({"jsonrpc":"2.0","id":cid,"method":"tools/call","params":{"name":name,"arguments":args}}) + "\n"
+    f.write(req.encode())
+    line = b""
+    while not line.endswith(b"\n"):
+        ch = s.recv(4096)
+        if not ch:
+            break
+        line += ch
+    s.close()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    m, mid = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"s-timeout"}}), flush=True)
+    elif m == "session/prompt":
+        mcp_call(1, "search_conversations", {"query":"oauth"})
+        print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking..."}}}}), flush=True)
+        if marker_file:
+            with open(marker_file + ".thought", "w") as mf:
+                mf.write("1")
+            time.sleep(0.06)
+        mcp_call(2, "select_conversations", {"matches":[{"harness":"claude","session_id":"sess-1","reason":"OAuth token rotation"}]})
+        print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Found OAuth session"}}}}), flush=True)
+        if marker_file:
+            with open(marker_file, "w") as mf:
+                mf.write("1")
+        time.sleep(30)
+`
+	markerACP := filepath.Join(base, "acp-committed")
+	sessACP := NewSession(SessionConfig{
+		Role:           RoleConversationRanker,
+		Harness:        "agy",
+		ProfileName:    "default",
+		Sessions:       entries,
+		ScratchBaseDir: base,
+		AskTimeout:     350 * time.Millisecond,
+		Spawner: fakeSpawner{prepare: func(_ context.Context, req SpawnRequest) (*SpawnSpec, error) {
+			cmd := exec.Command("python3", "-u", "-c", acpCommitThenHang)
+			cmd.Env = append(os.Environ(),
+				"AIDE_TEST_SOCK="+req.SocketPath,
+				BridgeTokenEnvKey+"="+req.BridgeToken,
+				"AIDE_TEST_COMMITTED_FILE="+markerACP,
+			)
+			return &SpawnSpec{Harness: "agy", BinaryPath: "python3", Cmd: cmd, UseACP: true}, nil
+		}},
+	})
+	defer sessACP.Close()
+
+	// Observe live stage after agent_thought_chunk to verify tool stage isn't overwritten.
+	stageObserved := make(chan string, 1)
+	go func() {
+		deadline := time.Now().Add(300 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(markerACP + ".thought"); err == nil {
+				stageObserved <- sessACP.Live().Stage
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		stageObserved <- ""
+	}()
+
+	resACP, err := sessACP.Ask(context.Background(), "find oauth")
+	if err != nil {
+		t.Fatalf("expected ACP timeout after select_conversations to recover matches without error, got: %v", err)
+	}
+	if gotStage := <-stageObserved; gotStage != "calling search_conversations..." {
+		t.Errorf("expected agent_thought_chunk NOT to clobber tool stage, got %q", gotStage)
+	}
+	if len(resACP.Matches) != 1 || resACP.Matches[0].SessionID != "sess-1" {
+		t.Fatalf("expected recovered match sess-1, got %+v", resACP.Matches)
+	}
+	if resACP.Text != "Found OAuth session" {
+		t.Errorf("expected recovered streamed text, got %q", resACP.Text)
+	}
+	if resACP.Diag == nil || len(resACP.Diag.ToolCalls) != 2 || sessACP.LastDiag() == nil {
+		t.Errorf("expected populated Diag with 2 tool calls, got res.Diag=%+v lastDiag=%+v", resACP.Diag, sessACP.LastDiag())
+	}
+	if sessACP.WarmState() != WarmIdle || sessACP.WorkerPID() != 0 {
+		t.Errorf("expected timed-out persistent worker torn down, state=%s pid=%d", sessACP.WarmState(), sessACP.WorkerPID())
+	}
+
+	// 2. Explicit parent cancellation (Esc) AFTER select_conversations MUST still return context.Canceled!
+	markerEsc := filepath.Join(base, "acp-esc-committed")
+	sessEsc := NewSession(SessionConfig{
+		Role:           RoleConversationRanker,
+		Harness:        "agy",
+		ProfileName:    "default",
+		Sessions:       entries,
+		ScratchBaseDir: base,
+		AskTimeout:     5 * time.Second,
+		Spawner: fakeSpawner{prepare: func(_ context.Context, req SpawnRequest) (*SpawnSpec, error) {
+			cmd := exec.Command("python3", "-u", "-c", acpCommitThenHang)
+			cmd.Env = append(os.Environ(),
+				"AIDE_TEST_SOCK="+req.SocketPath,
+				BridgeTokenEnvKey+"="+req.BridgeToken,
+				"AIDE_TEST_COMMITTED_FILE="+markerEsc,
+			)
+			return &SpawnSpec{Harness: "agy", BinaryPath: "python3", Cmd: cmd, UseACP: true}, nil
+		}},
+	})
+	defer sessEsc.Close()
+
+	escCtx, escCancel := context.WithCancel(context.Background())
+	go func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(markerEsc); err == nil {
+				escCancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		escCancel()
+	}()
+	resEsc, err := sessEsc.Ask(escCtx, "find oauth then esc")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected parent Esc cancel to return context.Canceled even after commit, got res=%+v err=%v", resEsc, err)
+	}
+	if resEsc.Diag == nil || sessEsc.LastDiag() == nil {
+		t.Errorf("expected Diag attached even on Esc cancel, got res.Diag=%+v lastDiag=%+v", resEsc.Diag, sessEsc.LastDiag())
+	}
+
+	// 3. One-shot CLI path: timeout AFTER select_conversations recovers Matches + live Text + Diag;
+	//    timeout WITHOUT select_conversations returns DeadlineExceeded with Diag attached.
+	cliCommitThenHang := `import os, json, socket, time, sys
+sock_path = os.environ["AIDE_TEST_SOCK"]
+token = os.environ["AIDE_MCP_BRIDGE_TOKEN"]
+if os.environ.get("AIDE_DO_COMMIT") == "1":
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(sock_path)
+    s.sendall(f"AUTH {token}\n".encode())
+    assert s.recv(16).startswith(b"OK")
+    req = json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"select_conversations","arguments":{"matches":[{"harness":"claude","session_id":"sess-1","reason":"CLI commit"}]}}}) + "\n"
+    s.sendall(req.encode())
+    s.recv(4096)
+    s.close()
+    print(json.dumps({"type":"text","delta":"CLI summary note"}), flush=True)
+time.sleep(30)
+`
+	doCommit := "1"
+	sessCLI := NewSession(SessionConfig{
+		Role:           RoleConversationRanker,
+		Harness:        "claude",
+		ProfileName:    "default",
+		Sessions:       entries,
+		ScratchBaseDir: base,
+		AskTimeout:     250 * time.Millisecond,
+		Spawner: fakeSpawner{prepare: func(_ context.Context, req SpawnRequest) (*SpawnSpec, error) {
+			cmd := exec.Command("python3", "-u", "-c", cliCommitThenHang)
+			cmd.Env = append(os.Environ(),
+				"AIDE_TEST_SOCK="+req.SocketPath,
+				BridgeTokenEnvKey+"="+req.BridgeToken,
+				"AIDE_DO_COMMIT="+doCommit,
+			)
+			return &SpawnSpec{Harness: "claude", BinaryPath: "python3", Cmd: cmd}, nil
+		}},
+	})
+	resCLI, err := sessCLI.Ask(context.Background(), "find oauth cli")
+	if err != nil || len(resCLI.Matches) != 1 || resCLI.Matches[0].SessionID != "sess-1" || resCLI.Text != "CLI summary note" {
+		t.Fatalf("expected one-shot CLI timeout recovery, got res=%+v err=%v", resCLI, err)
+	}
+
+	doCommit = "0"
+	resCLINoCommit, err := sessCLI.Ask(context.Background(), "hang without commit")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded when no matches committed, got err=%v", err)
+	}
+	if resCLINoCommit.Diag == nil {
+		t.Fatalf("expected Diag attached on unrecovered timeout, got %+v", resCLINoCommit)
+	}
+}
+
+func TestRankerPromptPreInjection_AndSharedMCPScorerExcerpt(t *testing.T) {
+	t.Parallel()
+	cfgSecret := "CFG_SECRET_TOKEN_11223344"
+	specSecret := "SPEC_SECRET_TOKEN_55667788"
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+
+	sessions := make([]transcript.SessionEntry, 0, 72)
+	// Session matching only via middle-turn SearchBody + 1-edit typo ("openode" -> "opencode").
+	sessions = append(sessions, transcript.SessionEntry{
+		Harness:          "claude",
+		SessionID:        "mid-opencode",
+		Workspace:        "/repo/gateway",
+		Title:            "Gateway investigation " + cfgSecret,
+		FirstUserSnippet: "Check startup logs",
+		LastTurnSnippet:  "Restarted service " + specSecret,
+		SearchBody:       "Updated opencode standalone socket bridge with " + cfgSecret + " and " + specSecret,
+		UpdatedAt:        now,
+	})
+	// 12 title/workspace keyword-matching sessions + 7 body-only sessions (20 total matches so top-15 cap is exercised while mid-opencode ranks in top 15).
+	for i := range 12 {
+		sessions = append(sessions, transcript.SessionEntry{
+			Harness:          "codex",
+			SessionID:        fmt.Sprintf("kw-%02d", i),
+			Workspace:        "/repo/opencode",
+			Title:            fmt.Sprintf("Opencode task %02d", i),
+			FirstUserSnippet: "Run opencode tests",
+			UpdatedAt:        now.Add(-time.Duration(i+1) * time.Minute),
+		})
+	}
+	for i := range 7 {
+		sessions = append(sessions, transcript.SessionEntry{
+			Harness:    "codex",
+			SessionID:  fmt.Sprintf("body-%02d", i),
+			Workspace:  "/repo/other",
+			Title:      fmt.Sprintf("Follow-up task %02d", i),
+			SearchBody: "Checked opencode flags in middle turn",
+			UpdatedAt:  now.Add(-time.Duration(i+20) * time.Minute),
+		})
+	}
+	// Semantic-only session with zero keyword overlap for "login loop" + 52 catalog entries to test 50-item cap.
+	sessions = append(sessions, transcript.SessionEntry{
+		Harness:          "pi",
+		SessionID:        "semantic-cookie",
+		Workspace:        "/repo/auth",
+		Title:            "Fix 401 expired cookie " + cfgSecret,
+		FirstUserSnippet: "Browser redirects endlessly",
+		UpdatedAt:        now.Add(-30 * time.Minute),
+	})
+	for i := range 52 {
+		sessions = append(sessions, transcript.SessionEntry{
+			Harness:   "claude",
+			SessionID: fmt.Sprintf("cat-%02d", i),
+			Workspace: "/repo/misc",
+			Title:     fmt.Sprintf("Catalog item %02d", i),
+			UpdatedAt: now.Add(-time.Duration(i+40) * time.Minute),
+		})
+	}
+
+	cfg := SessionConfig{
+		Role:         RoleConversationRanker,
+		Harness:      "claude",
+		ProfileName:  "default",
+		Sessions:     sessions,
+		ExactSecrets: []string{cfgSecret},
+	}
+
+	// 1. Typo query ("openode") pre-injects top 15 candidates (including match_excerpt) + 50 compact catalog entries.
+	env := buildRankerPromptEnvelope(cfg, nil, "openode", []string{cfgSecret, specSecret})
+	const wantInstruction = "Pre-filtered candidate conversations from the active profile are included below. If the answer is clear from these candidates, call select_conversations IMMEDIATELY on Turn 1 without calling search_conversations! Only call search_conversations or get_conversation_turns if you need deeper turns."
+	if !strings.Contains(env, wantInstruction) {
+		t.Errorf("ranker prompt missing Turn-1 select_conversations instruction:\n%s", env)
+	}
+	if strings.Contains(env, cfgSecret) || strings.Contains(env, specSecret) {
+		t.Fatalf("live secret leaked into ranker prompt envelope:\n%s", env)
+	}
+	if !strings.Contains(env, `"session_id":"mid-opencode"`) || !strings.Contains(env, `"match_excerpt":`) {
+		t.Errorf("expected mid-opencode with match_excerpt in top candidates:\n%s", env)
+	}
+	topLines := 0
+	catalogLines := 0
+	for _, line := range strings.Split(env, "\n") {
+		if strings.HasPrefix(line, `{"harness":`) {
+			topLines++
+		} else if strings.HasPrefix(line, "- [") {
+			catalogLines++
+		}
+	}
+	if topLines != 15 {
+		t.Errorf("top scored candidates count = %d, want 15", topLines)
+	}
+	if catalogLines != 50 {
+		t.Errorf("compact catalog count = %d, want 50", catalogLines)
+	}
+
+	// 2. Zero-keyword-overlap semantic query ("login loop") still surfaces "Fix 401 expired cookie" in compact catalog.
+	semEnv := buildRankerPromptEnvelope(cfg, nil, "login loop", []string{cfgSecret, specSecret})
+	if !strings.Contains(semEnv, "- [pi | semantic-cookie | /repo/auth | 2026-12-19] Fix 401 expired cookie [REDACTED]") {
+		t.Errorf("expected semantic-cookie in compact 1-line catalog:\n%s", semEnv)
+	}
+
+	// 3. MCP handleSearchConversations uses shared ScoreSessions (1-edit typo + match_excerpt + secret scrubbing).
+	st := &mcpServerState{cfg: cfg, exactSecrets: []string{cfgSecret, specSecret}}
+	resp := st.handleRPC(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_conversations","arguments":{"query":"openode","harness":"claude"}}}`))
+	if resp == nil || resp.Error != nil {
+		t.Fatalf("search_conversations failed: %+v", resp)
+	}
+	resMap, _ := resp.Result.(map[string]any)
+	content, _ := resMap["content"].([]map[string]any)
+	rawJSON, _ := content[0]["text"].(string)
+	if strings.Contains(rawJSON, cfgSecret) || strings.Contains(rawJSON, specSecret) {
+		t.Fatalf("secret leaked in search_conversations payload: %s", rawJSON)
+	}
+	var parsed conversationSearchResponse
+	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
+		t.Fatalf("unmarshal search payload: %v", err)
+	}
+	if len(parsed.Matches) != 1 || parsed.Matches[0].SessionID != "mid-opencode" || !strings.Contains(parsed.Matches[0].MatchExcerpt, "opencode") {
+		t.Fatalf("expected mid-opencode with match_excerpt via MCP search_conversations, got %+v", parsed.Matches)
+	}
+
+	// 4. One-shot Session.Ask scrubs spec.ExactSecrets from cmd.Args prompt before child execution.
+	base := shortTempDir(t)
+	argOutFile := filepath.Join(base, "child-arg.txt")
+	askSess := NewSession(SessionConfig{
+		Role:           RoleConversationRanker,
+		Harness:        "claude",
+		ProfileName:    "default",
+		Sessions:       sessions[:1],
+		ExactSecrets:   []string{cfgSecret},
+		ScratchBaseDir: base,
+		Spawner: fakeSpawner{prepare: func(_ context.Context, req SpawnRequest) (*SpawnSpec, error) {
+			cmd := exec.Command("sh", "-c", `printf '%s' "$1" > "$2"; printf '{"result":"ok"}'`, "sh", req.Prompt, argOutFile)
+			return &SpawnSpec{
+				Harness:      "claude",
+				BinaryPath:   "/bin/sh",
+				Cmd:          cmd,
+				ExactSecrets: []string{specSecret},
+			}, nil
+		}},
+	})
+	res, err := askSess.Ask(context.Background(), "openode")
+	if err != nil || res.Text != "ok" {
+		t.Fatalf("Ask() = (%+v, %v), want ok", res, err)
+	}
+	rawChildArg, rerr := os.ReadFile(argOutFile)
+	if rerr != nil {
+		t.Fatalf("ReadFile(argOutFile): %v", rerr)
+	}
+	if strings.Contains(string(rawChildArg), cfgSecret) || strings.Contains(string(rawChildArg), specSecret) {
+		t.Errorf("secret leaked into child cmd.Args: %q", string(rawChildArg))
+	}
+	if !strings.Contains(string(rawChildArg), transcript.RedactedPlaceholder) {
+		t.Errorf("expected redacted placeholder in child cmd.Args, got %q", string(rawChildArg))
 	}
 }

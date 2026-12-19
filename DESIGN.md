@@ -830,7 +830,8 @@ aide --clean-env        # Launch agent with clean environment (only aide-injecte
 aide which              # Show resolved profile, match reasoning, sandbox/capability posture, and available harnesses/gateways
 aide validate           # Validate config without launching
 aide init               # Create ~/.config/aide/config.yaml (add --ui for wizard)
-aide config             # Open 10-route interactive SPA settings dashboard (or aide config chat/setup)
+aide config             # Open Chat-first config assistant (--manual for 9-route SPA, or <section>/setup)
+aide resume             # Resume or hand off recent conversations (-l / - / ID / query)
 aide profile list       # List all configured profiles
 aide agents list        # List all configured and detected agents
 aide completion bash    # Generate shell completions
@@ -880,8 +881,9 @@ aide --auto-approve              # Auto-approve agent actions
 
 ### First-Run Setup (`internal/tui/dashboard`)
 
-`aide init --ui` (or `aide config`, or `aide config setup`) opens
-the 10-route SPA Configuration Dashboard (`internal/tui/dashboard`) with a
+`aide init --ui` (or `aide config --manual`, or `aide config setup`) opens
+the 9-route SPA Configuration Dashboard (`internal/tui/dashboard`, decoupled from
+the default Chat-first `RouteProfileChat` landing) with a
 3-step **First-Run Setup** modal for initial onboarding:
 
 1. **Choose Your AI Agent:** Auto-detects launchable harnesses on `PATH`
@@ -906,14 +908,15 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
   passes a literal prefix key through to the child) or `preferences.tui_key`
   (default `Ctrl+]`). Switches to alternate screen (`\x1b[?1049h`),
   keeps draining child PTY output into `vt`, scans recent output for
-  `EPERM` denials (`Tab` quick-stage), displays 6 tabs (`Tools & Folders`,
-  `Agent & Provider`, `Usage`, `Sessions`, `Status & Health`, `Ask Agent`) with canonical
+  `EPERM` denials (`Tab` quick-stage), displays 6 tabs (`1 Ask`, `2 Switch`,
+  `3 Tools`, `4 Provider`, `5 Usage`, `6 Health`) dispatched by semantic tab ID
+  with canonical
   `capability.IsHighAccess(c, isCustom)` `[High Access]` risk badges,
   confirmation `Security Notice` warnings, explicit per-grant scope labels
   (`this session only`, `.aide.yaml`, `profile`), and an embedded
   `yubikey.Modal` (whose PIN/touch wait pauses the `ValidateTimeout`
-  deadline), supports single-key `O` handoff to the Standalone SPA Dashboard
-  (surfacing a `"Config updated"` restart banner and `A: Restart` action
+  deadline), supports single-key `Shift+O` (`O`) handoff to the Manual Settings
+  dashboard (surfacing a `"Config updated"` restart banner and `A: Restart` action
   when on-disk config or secret stores changed while settings were open), and
   restores child terminal state losslessly on `Esc` via `FormatterFormatVT`.
   While open, `openModal` pushes Kitty keyboard disambiguation (`\x1b[>1u`)
@@ -965,8 +968,9 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
   interactive TTY `aide usage`, `aide config` `Usage & Cost`, and `modal`
   `Usage`) with `NO_COLOR`, `colorprofile.Env`, and standard ANSI palette
   (`lipgloss.ANSIColor`) theming (without terminal OSC stdin queries).
-  `internal/tui/dashboard` implements a 10-route SPA (`Overview`, `Ask Agent`, `General &
-  Auto-Switch`, `Tools & Integrations`, `AI Providers & Keys`, `Access &
+  `internal/tui/dashboard` implements the default full-width Chat-first route
+  (`RouteProfileChat`) decoupled from the 9-route Manual Settings SPA (`Overview`,
+  `General & Auto-Switch`, `Tools & Integrations`, `AI Providers & Keys`, `Access &
   Isolation` with `[Folders | Environment | Protections]`, `Always Blocked`,
   `Isolation Presets`, `Health & Sync` with `[Health | Sync | Preferences &
   Mux]`, `Usage & Cost`) with mux-safe single-key shortcuts (`?`, `p`, `:`, `w`,
@@ -1002,11 +1006,12 @@ supervisor with three states (`PassThrough`, `ModalOpen`, `Restarting`):
 ```
 cmd/
   aide/
-    main.go               # Entry point, cobra root command (--resume, --no-session-host)
-    session.go            # aide session {list|inspect|stage|apply|discard|open|history}
+    main.go               # Entry point, cobra root command (bare Launchpad, --resume, --no-session-host)
+    resume.go             # aide resume (unified Launchpad & direct resume/handoff)
+    session.go            # aide session {list|inspect|stage|apply|discard|open} (history hidden/deprecated)
     restart.go            # aide restart + --restart confirmation helpers
     mux.go                # aide mux native multiplexer integrations
-    config.go             # aide config (10-route interactive SPA + show/edit/setup/schema)
+    config.go             # aide config (Chat-first default, --manual 9-route SPA + show/edit/setup/schema)
     mcp_bridge.go         # Hidden aide __mcp-bridge stdio-to-Unix-socket MCP relay
     status.go             # aide status & aide which (canonical status.Snapshot output)
     doctor.go             # aide doctor (canonical EvaluateDoctor CLI/TUI & --fix)
@@ -1047,8 +1052,9 @@ internal/
     status_snapshot.go    # Secret-free status.Snapshot builder (status, which, Launch HUD, modal)
     doctor_eval.go        # Canonical EvaluateDoctor engine (doctor, config Health & Sync, modal)
     launch_hud.go         # Inline pre-spawn Launch HUD runner before Generation 1
+    launch_preview.go     # Zero-SOPS read-only BuildLaunchPreview snapshot builder
     sessionhost_prepare.go # Per-generation policy/env/ExtraFiles preparation for restarts
-    dashboard_runner.go   # Bridges modal 'O' / HotkeyConfig to 10-route SPA dashboard & query deps
+    dashboard_runner.go   # Bridges modal Shift+O / HotkeyConfig to Manual Settings dashboard & query deps
     readonly_spawner.go   # Profile-faithful ReadOnlyQuery sandboxed spawner for headless queries
     modal_runner.go       # Quick Menu request wiring, disk config snapshot diffing, trust rollback
     secret_cache.go       # In-memory session secret cache across sessionhost hot restarts
@@ -1081,10 +1087,10 @@ internal/
     approvalstore.go      # Content-addressed file-backed approval store (trust, deny, and consent persistence)
     hash.go               # Version-tagged, length-prefixed SHA-256 HashBuilder (trust, consent, changeset)
   tui/                    # Shared BubbleTea v2 primitives, DirInput SuggestionSource, Theme
-    modal/                # Mid-session 6-tab Quick Menu (Ctrl+] / Ctrl+B m, 'O' for settings, '?' Ask Agent)
-    dashboard/            # 10-route SPA settings & First-Run Setup dashboard (aide config)
-    permchat/             # Streaming split-pane Ask Agent configuration chat & grant review TUI
-    convsearch/           # Cross-harness profile conversation search TUI (Gear 0 local + Gear 1 MCP)
+    modal/                # Mid-session 6-tab Quick Menu (Ctrl+] / Ctrl+B m, 1 Ask · 2 Switch · 3..6, Shift+O settings)
+    dashboard/            # Chat-first config assistant (RouteProfileChat) + 9-route Manual Settings SPA
+    permchat/             # Browse-first split-pane Ask / Config Assistant chat & grant review TUI
+    convsearch/           # Unified Launchpad & Switch TUI (bare aide, aide resume, Ctrl+] 2 Switch)
     statusview/           # Shared status summary & Posture & Live view renderer
     doctorview/           # Shared Health & Doctor findings list & fix view
     launchhud/            # Inline (AltScreen = false) pre-spawn Launch HUD model
@@ -1526,5 +1532,21 @@ Complete context names, agent names, secrets file names.
 **Why:** Eliminates UI and diagnostic drift across CLI, dashboard, and mid-session modal, guarantees fast startup type-ahead and `tmux` compatibility, and keeps `statusline` consistent across all harnesses without mutating user-level settings from repository files.
 
 ### DD-45: Profile-Scoped Headless Agent Queries, Permission Assistant (`permchat`), & Cross-Harness Conversation Search (`convsearch`)
-**Decision:** Consolidate pure-Go transcript reading, secret redaction, and compaction-aware turn extraction into `internal/transcript` (deduplicating `internal/handoff` and `internal/usage`), add `ReadOnlyQuery` OS sandbox isolation (`ReadOnlyWorkspace`, `ScratchDir`, `AllowUnixSockets`, `~/.local/run/aide` `aide-control` guard with per-query `<scratch>` carve-out, and `OpenCodeProbedOnlyModule`), and run headless queries via `internal/agentquery` over an authenticated host-backed Unix-socket MCP server (`<scratch>/s` `0600` + `PeerCredFromConn` + `IsDescendantOrSelf` + 256-bit `AIDE_MCP_BRIDGE_TOKEN` relayed by hidden `aide __mcp-bridge`) with disjoint `RolePermissionAdvisor` and `RoleConversationRanker` toolsets and warm-while-typing persistent `agy acp` workers (5-minute idle TTL). Expose `Ask Agent` (`internal/tui/permchat`, with markdown rendering, selected-grant detail panel, and `Ctrl+S`/`Ctrl+D` prompt shortcuts) as a dedicated `RouteProfileChat` (`aide config chat [--agent <name>]`, top-bar `[? Ask Agent]`, profile-locked with named preset fork detachment) and as Tab 6 (`6 Ask Agent`, global `?`, `aide session open --tab ask`) in the 6-tab `Ctrl+]` modal (bound to the active session harness with `Session`/`Project`/`Profile` scope and deferred custom capability rollback), with Go-side `session.ValidateProposal` ceiling enforcement (`SelectableChecked`, `SelectableUnchecked` `[High Access]`, `Blocked`) and inline one-shot air-gap consent under `network.mode: none`. Expose profile-scoped cross-harness conversation search (`internal/tui/convsearch`) via `aide session history [--profile <name>] [--agent <name>]` and `Ctrl+]` `4:Sessions › History` (lazy Gear 0 local scan + async OpenCode hydration + Gear 1 MCP ranking), continuing same-directory conversations via `ChangeSet.ResumeTarget` and cross-directory conversations via iterative `RelaunchTarget` re-anchoring while preserving same-profile secret cache.
+**Decision:** Consolidate pure-Go transcript reading, secret redaction, and compaction-aware turn extraction into `internal/transcript` (deduplicating `internal/handoff` and `internal/usage`), add `ReadOnlyQuery` OS sandbox isolation (`ReadOnlyWorkspace`, `ScratchDir`, `AllowUnixSockets`, `~/.local/run/aide` `aide-control` guard with per-query `<scratch>` carve-out, and `OpenCodeProbedOnlyModule`), and run headless queries via `internal/agentquery` over an authenticated host-backed Unix-socket MCP server (`<scratch>/s` `0600` + `PeerCredFromConn` + `IsDescendantOrSelf` + 256-bit `AIDE_MCP_BRIDGE_TOKEN` relayed by hidden `aide __mcp-bridge`) with disjoint `RolePermissionAdvisor` and `RoleConversationRanker` toolsets and warm-while-typing persistent `agy acp` workers (5-minute idle TTL). Expose `permchat` (with markdown rendering, path wrapping, selected-grant detail panel, unchecked `HighAccess` grants, and `Ctrl+S`/`Ctrl+D` shortcuts) via `RouteProfileChat` (`aide config`, `aide config chat [--agent <name>]`) and as Tab `1 Ask` (`Ctrl+]` modal, global `?`, `aide session open --tab ask`), with Go-side `session.ValidateProposal` ceiling enforcement (`SelectableChecked`, `SelectableUnchecked` `[High Access]`, `Blocked`) and inline one-shot air-gap consent under `network.mode: none`. Expose profile-scoped cross-harness conversation search (`internal/tui/convsearch`) via bare `aide`, `aide resume`, and `Ctrl+]` `2 Switch` (lazy Gear 0 local scan + async OpenCode hydration + Gear 1 MCP ranking on the selected target assistant). Superseded tab numbering and entry points are refined by DD-46–DD-49.
 **Why:** Lets users discover required sandbox permissions and resume past conversations across harnesses (`claude`, `codex`, `pi`, `omp`, `opencode`, and `default`-profile-only `agy`) without weakening profile isolation, sandbox boundaries, or human-in-the-loop approval gates.
+
+### DD-46: Front-Running Launchpad (`convsearch`) & Zero-SOPS `BuildLaunchPreview`
+**Decision:** Evolve `internal/tui/convsearch` in place into the unified Launchpad & Switch TUI shared by bare `aide` (`ShowNewRow: true`, `InitialCursor: 0`, `AllowEscLaunch: true`), top-level `aide resume [id|latest|-|query]` (`ShowNewRow: false`, `AllowEscLaunch: false`, hiding deprecated `aide session history`), and `Ctrl+]` Tab `2 Switch` (`Embedded: true`, Row 0 `+ New conversation`, Row 1 current active conversation). Populate the 1-line Launch Banner strip and Row 0 Launch Summary via `Launcher.BuildLaunchPreview(cwd, targetHarness)` without invoking SOPS decryption or spawning helpers. Enforce the `preferences.show_info` matrix on bare interactive TTY launches (`always` opens Launchpad, `warnings` opens only when alerts/notices exist, `off` launches directly), while explicit flags (`--agent`, `--resume`, `--resolve`, `--no-session-host`, `--format json`, `-- <args>`) retain inline `launchhud`.
+**Why:** Surfaces recent conversations, live per-assistant provider previews, and cross-assistant switching immediately on bare `aide` without adding SOPS/YubiKey prompts, eager helper spawns, or breaking non-interactive and explicit-flag workflows.
+
+### DD-47: Three-Mode `session.ResumeTarget`, JSONL Tail-Window Handoff, & Neutral-Dir Guard
+**Decision:** Extend `session.ResumeTarget` with `Mode` (`ResumeModeNative`, `ResumeModeFresh`, `ResumeModeCrossHarnessHandoff`) and `SourceHarness`, included across `ChangeSet.Validate`, `ChangeSet.Hash`, and `ChangeSet.Apply` (preserving eligible `Gateway`, never copying a foreign session ID into `next.HarnessSessionID`, and keeping `origNoYolo` across `RelaunchTargetError`). Route `ResumeModeCrossHarnessHandoff` through `sessionhost` `PrepareSwitch` even when `TargetHarness == prevState.Harness`, re-snapshot `preLaunchIDs` on both `Fresh` and `CrossHarnessHandoff`, and support standalone `Launcher.HandoffSource` with `ProfileTranscriptEnvForHarness` `SourceEnv` and `runtimeDirDenied`. Set `RejectOversized: false` for JSONL harnesses in `internal/handoff/extract.go` so transcripts exceeding 32 MiB stream their trailing window via `openJSONLWindow`. Enforce `IsNeutralDir` (canonicalized `/`, `$HOME`, parent of `$HOME`, `os.TempDir()`, and `/tmp`→`/private/tmp`) inside `ReadOnlySpawner.Prepare` (clearing `ProjectRoot`) and in `dashboard` (disabling `This folder` scope so `~/.aide.yaml` is never created).
+**Why:** Fixes cross-assistant out-of-tokens recovery (including large JSONL logs and mid-session switches), prevents silent `DraftState.Discard()` or foreign session ID corruption, and guarantees read-only helpers never receive `$HOME` or `/tmp` as a readable project root.
+
+### DD-48: Chat-First `aide config` & Decoupled 9-Route Manual Settings
+**Decision:** Remove `RouteProfileChat` from the manual settings sidebar and default standalone `aide config` (when `InitialRoute == "" && !Embedded && !Manual`) to full-width `RouteProfileChat` with zero eager `WarmCmd()` on open. Bind `Shift+O` (`O`) in Chat-first mode to open the 9-route Manual Settings dashboard and `?` in Manual Settings to return to Chat, sharing unsaved edits in `configStage`. Preserve Manual Settings directly for `aide config --manual`, explicit manual `[section]` args, `aide init --ui`, and `Ctrl+]` `Shift+O` (`Embedded: true`). Harden `permchat` with `StartUnfocused`, unchecked `HighAccess` grants, removal of the `'a'` approve alias, `Esc` prompt restore, Readline `Ctrl+D`, and `transcript.ScrubText` secret-paste rejection.
+**Why:** Makes conversational setup the primary `aide config` entry point without hiding manual controls, preventing accidental privilege grants or secret leakage into chat history, and avoiding unnecessary helper spawns on open.
+
+### DD-49: Semantic-ID `Ctrl+]` Modal Reorder & Browse-First `1 Ask`
+**Decision:** Refactor `internal/tui/modal` tab dispatch from positional numeric indices to semantic tab IDs (`"ask"`, `"switch"`, `"permissions"`, `"runtime"`, `"usage"`, `"status"`) in order `1 Ask · 2 Switch · 3 Tools · 4 Provider · 5 Usage · 6 Health` + `[Shift+O] Manual Settings`, updating `sessionctl.NormalizeModalTarget` (`"switch"` plus legacy `"sessions"`/`"session"`/`"history"` aliases) and forwarding `left`/`right` on `"switch"` to `convsearch`. Boot `1 Ask` with `StartUnfocused: true` (`IsCapturingInput() == false`, zero eager `WarmCmd()`) so `1–6`, `Shift+O`, `Tab` (EPERM quick-fix), and `Esc` (close modal, eliminating the `selectTab(0)` loop) work immediately; `?`, `i`, or `Enter` focuses typing. Prevent `DraftState.SetResumeTarget` from silently calling `d.Discard()` by confirming pending changes before switching, and `os.Stat` + `IsDir()` check continuation workspaces before terminating `sessionhost`.
+**Why:** Puts conversational help and cross-assistant switching one keystroke away inside running sessions while guaranteeing order-independent dispatch, safe tab switching, zero accidental draft loss, and zero eager helper overhead.

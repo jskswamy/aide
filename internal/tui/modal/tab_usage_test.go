@@ -79,19 +79,19 @@ func TestUsageModelLazyModalActivation(t *testing.T) {
 		t.Fatalf("expected 0 LoadUsage calls on Tab 1 Init(), got %d", loadCalls)
 	}
 
-	// Switching to Tab 3 via '3' triggers lazy load.
+	// Switching to Tab 5 (Usage) via '5' triggers lazy load.
 	var cur tea.Model = m1
 	var cmd tea.Cmd
-	cur, cmd = cur.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+	cur, cmd = cur.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
 	if cmd == nil {
-		t.Fatal("expected lazy LoadUsage tea.Cmd when switching to Tab 3")
+		t.Fatal("expected lazy LoadUsage tea.Cmd when switching to Tab 5")
 	}
 	cur, _ = cur.Update(cmd())
 	if loadCalls != 1 {
-		t.Fatalf("expected 1 LoadUsage call after switching to Tab 3, got %d", loadCalls)
+		t.Fatalf("expected 1 LoadUsage call after switching to Tab 5, got %d", loadCalls)
 	}
 	if !strings.Contains(cur.View().Content, "$4.56") {
-		t.Fatalf("expected Tab 3 view to render loaded spend:\n%s", cur.View().Content)
+		t.Fatalf("expected Tab 5 view to render loaded spend:\n%s", cur.View().Content)
 	}
 
 	// 2. Opening directly to Tab 3 (InitialTab: "usage" / Ctrl+B d) loads on Init().
@@ -736,11 +736,11 @@ func TestModalTab3_ForwardsUsageNavEnterAndConditionalD(t *testing.T) {
 		return mm
 	}
 
-	// 1. Pressing 'l' on Tab 3 switches Usage sub-view Overview -> Trends (stays on Tab 3).
+	// 1. Pressing 'l' on Tab 5 (Usage, idx 4) switches Usage sub-view Overview -> Trends (stays on Tab 5).
 	mdl, _ = mdl.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	m := mustModal(mdl)
-	if m.ActiveTabIndex() != 2 {
-		t.Fatalf("expected 'l' to stay on Tab 3, switched to tab %d", m.ActiveTabIndex())
+	if m.ActiveTabIndex() != 4 {
+		t.Fatalf("expected 'l' to stay on Tab 5 (idx 4), switched to tab %d", m.ActiveTabIndex())
 	}
 	if !strings.Contains(m.View().Content, "Trends: Daily") {
 		t.Fatalf("expected Trends view after 'l' on Tab 3:\n%s", m.View().Content)

@@ -39,7 +39,7 @@ Coding agents run shell commands, read files, and invoke external tools using yo
 With `aide`, your agent starts inside OS-enforced boundaries with no config required (using your default agent setup until you configure profiles; example below shows a configured `work` profile):
 
 ```bash
-aide    # agent launches sandboxed automatically
+aide --agent claude    # explicit launch shows the inline Launch HUD (bare aide opens the Launchpad)
 ```
 
 ```
@@ -178,9 +178,9 @@ cd ~/scratch && aide         # auto-detects agent on PATH, zero config
 
 Same command everywhere. aide resolves the right agent, credentials, and sandbox from your project directory.
 
-### Session visibility - Launch HUD, `aide status` / `aide which` / `aide doctor`, and `aide statusline`
+### Session visibility - Launchpad, `aide status` / `aide which` / `aide doctor`, and `aide statusline`
 
-- **Pre-Spawn Launch HUD:** On interactive launches, `aide` renders a compact inline startup card (`preferences.show_info: always | warnings | off`, `Ctrl+W` to cycle) showing your profile, provider, sandbox posture, and any alerts, and forwards printable or pasted type-ahead straight to the agent without dropping a character.
+- **Interactive Launchpad (bare `aide`) & `aide resume`:** On an interactive TTY without explicit `--agent`, `--resume`, or `-- <args>`, bare `aide` opens the unified Launchpad (`preferences.show_info: always | warnings | off`) with a top `Target Assistant (←/→)` bar, a 1-line zero-SOPS launch summary (`Matched`, `Sandbox`, `Tools`, `Alerts`), `/` local filter and `?` assistant search, `+ New conversation` (Row 0, press `Enter` to start immediately, `Esc` after unwinding filters/drawers or `Ctrl+C` to quit), and recent conversations across the active profile. Run `aide resume [id|latest|-|query]` to jump straight into recent conversations, hand off context into another assistant with `←`/`→`, or resume headless (`aide resume -l`, `aide resume -`). Explicit launch flags retain the inline pre-spawn Launch HUD (`Ctrl+W` to cycle) with type-ahead forwarding.
 - **Unified inspection & diagnostics:** Run `aide status` for the interactive split-pane status TUI (`--no-ui` or `--compact` for static output), `aide which` (`-v/--verbose` for full detail) for a fast compact profile summary, and `aide doctor` for the interactive diagnostic fixer (`--no-ui` or `--fix` for scripts; under `AIDE_SANDBOX=on`, defaults to non-blocking static output unless `-i`/`--ui` or `--format json` is passed).
 - **Live terminal statusline (`aide statusline`):** Renders across all supported harnesses (with first-class `statusline.enabled` toggle in Preferences & `.aide.yaml`, plus `--module issues` for active doctor issue counts):
 
@@ -202,13 +202,13 @@ aide work │ sandboxed · outbound │ bedrock │ k8s,docker │ ! 1 issues (C
 
 On interactive terminals, `aide` runs a lightweight supervisor around the agent (pass `--no-session-host` to disable):
 
-- **Press `Ctrl+]`** (or `Ctrl+B m` outside `$TMUX`; `Ctrl+B i` opens `5:Status` directly) to open the responsive 5-tab Quick Menu (`1:Tools & Folders`, `2:Agent & Provider`, `3:Usage`, `4:Sessions`, `5:Status` (`Status & Health`)) with `[High Access]` risk badges, explicit per-grant scope labels, embedded `Posture & Live` / `Health & Doctor` / `Diagnostics` sections, and `O` handoff to full settings. Inside `$TMUX`, `aide` automatically disables its implicit `Ctrl+B` prefix unless explicitly configured so `Ctrl+B d` never detaches tmux.
+- **Press `Ctrl+]`** (or `Ctrl+B m` outside `$TMUX`; `Ctrl+B i` opens `6:Health` directly) to open the responsive 6-tab Quick Menu (`1 Ask`, `2 Switch`, `3 Tools`, `4 Provider`, `5 Usage`, `6 Health`) with browse-first `1 Ask` (zero eager helper spawn), unified `2 Switch` (`+ New conversation`, current active session handoff, and past conversations), `[High Access]` risk badges, explicit per-grant scope labels, embedded `Posture & Live` / `Health & Doctor` / `Diagnostics` sections, and `Shift+O` handoff to Manual Settings. Inside `$TMUX`, `aide` automatically disables its implicit `Ctrl+B` prefix unless explicitly configured so `Ctrl+B d` never detaches tmux.
 - **Quick-stage denied paths**: `aide` tracks permission denials across the entire generation and lets you press `Tab` to stage the matching capability or path grant.
 - **Human-confirmed restart**: Running sandboxes are never weakened in place. Applying staged changes validates the policy (routing any YubiKey PIN/touch prompt inline inside the modal), asks for keyboard confirmation, and restarts the agent into a fresh sandbox via `aide --resume` across all 12 supported agents (`libghostty-vt` terminal shadow restores child output cleanly).
 
 ### Interactive settings (`aide config`, `aide init --ui`) and `aide usage`
 
-Run `aide config` (or `aide config setup`, `aide init --ui`, or press `O` inside the Quick Menu) to open the interactive settings UI and guided 3-step First-Run Setup covering profiles, match rules, tools, AI providers, folder/env/protection isolation, Always Blocked rules, isolation presets, health/sync/mux preferences (including `show_info` and `statusline.enabled`), and cross-profile usage reporting.
+Run `aide config` to open directly into the full-width Chat-first configuration assistant (lazy helper startup, `Shift+O` to switch to Manual Settings, `?` to return to Chat). Run `aide config --manual` (or `aide config <section>`, `aide config setup`, `aide init --ui`, or press `Shift+O` inside the Quick Menu) to open the 9-route Manual Settings dashboard and guided 3-step First-Run Setup covering profiles, match rules, tools, AI providers, folder/env/protection isolation, Always Blocked rules, isolation presets, health/sync/mux preferences (including `show_info` and `statusline.enabled`), and cross-profile usage reporting.
 
 Run bare `aide usage` on an interactive terminal to open the 4-view usage dashboard (overview KPIs, trend charts and calendar heatmap, agent/model/profile breakdown, and searchable sessions). Pass `--raw`, pipe output, or pass explicit subcommands like `aide usage daily` for plain-text output.
 

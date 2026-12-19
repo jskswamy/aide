@@ -394,9 +394,25 @@ func (st *mcpServerState) toolsForRole() []map[string]any {
 	}
 }
 
+func isCommitToolForRole(role Role, name string) bool {
+	switch role {
+	case RolePermissionAdvisor:
+		return name == "propose_sandbox_permissions"
+	case RoleConversationRanker:
+		return name == "select_conversations"
+	default:
+		return false
+	}
+}
+
 func (st *mcpServerState) dispatchToolCall(ctx context.Context, id json.RawMessage, name string, rawArgs json.RawMessage) *rpcResponse {
 	st.mu.Lock()
-	if st.toolCalls >= MaxToolCallsPerTurn {
+	readCap := maxReadCallsForRole(st.cfg.Role)
+	callLimit := readCap
+	if isCommitToolForRole(st.cfg.Role, name) {
+		callLimit += MaxCommitCallsGrace
+	}
+	if st.toolCalls >= callLimit {
 		st.diagCalls = append(st.diagCalls, ToolCallDiag{Name: name, Status: "budget_exceeded"})
 		st.mu.Unlock()
 		return &rpcResponse{
@@ -521,6 +537,43 @@ func (st *mcpServerState) dispatchToolCall(ctx context.Context, id json.RawMessa
 	}
 }
 
+const readBudgetNearlyReachedNote = "Read budget nearly reached — call select_conversations next with your ranked matches."
+
+type conversationSearchHit struct {
+	Harness          string `json:"harness"`
+	SessionID        string `json:"session_id"`
+	Workspace        string `json:"workspace"`
+	Title            string `json:"title"`
+	FirstUserSnippet string `json:"first_user_snippet,omitempty"`
+	LastTurnSnippet  string `json:"last_turn_snippet,omitempty"`
+	MatchExcerpt     string `json:"match_excerpt,omitempty"`
+	UpdatedAt        string `json:"updated_at,omitempty"`
+}
+
+func formatSearchHit(sc transcript.ScoredSession, exactSecrets []string) conversationSearchHit {
+	s := sc.Entry
+	ts := ""
+	if !s.UpdatedAt.IsZero() {
+		ts = s.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	return conversationSearchHit{
+		Harness:          transcript.ScrubText(s.Harness, exactSecrets),
+		SessionID:        transcript.ScrubText(s.SessionID, exactSecrets),
+		Workspace:        transcript.ScrubText(s.Workspace, exactSecrets),
+		Title:            transcript.ScrubText(s.Title, exactSecrets),
+		FirstUserSnippet: transcript.ScrubText(s.FirstUserSnippet, exactSecrets),
+		LastTurnSnippet:  transcript.ScrubText(s.LastTurnSnippet, exactSecrets),
+		MatchExcerpt:     transcript.ScrubText(sc.MatchExcerpt, exactSecrets),
+		UpdatedAt:        ts,
+	}
+}
+
+type conversationSearchResponse struct {
+	Matches              []conversationSearchHit `json:"matches"`
+	RemainingSearchCalls int                     `json:"remaining_search_calls"`
+	Note                 string                  `json:"note,omitempty"`
+}
+
 func (st *mcpServerState) handleSearchConversations(rawArgs json.RawMessage) any {
 	var args struct {
 		Query         string `json:"query"`
@@ -533,45 +586,55 @@ func (st *mcpServerState) handleSearchConversations(rawArgs json.RawMessage) any
 	if limit <= 0 || limit > 25 {
 		limit = 25
 	}
-	cfg, exactSecrets := st.snapshotCfg()
-	filtered := transcript.FilterSessions(cfg.Sessions, args.Query)
-	type hit struct {
-		Harness          string `json:"harness"`
-		SessionID        string `json:"session_id"`
-		Workspace        string `json:"workspace"`
-		Title            string `json:"title"`
-		FirstUserSnippet string `json:"first_user_snippet,omitempty"`
-		LastTurnSnippet  string `json:"last_turn_snippet,omitempty"`
-		UpdatedAt        string `json:"updated_at,omitempty"`
-	}
-	hits := make([]hit, 0, min(limit, len(filtered)))
+
+	st.mu.Lock()
+	cfg := st.cfg
+	exactSecrets := append([]string(nil), st.exactSecrets...)
+	readCap := maxReadCallsForRole(cfg.Role)
+	remaining := max(readCap-st.toolCalls, 0)
+	st.mu.Unlock()
+
 	hFilter := strings.ToLower(strings.TrimSpace(args.Harness))
 	pFilter := strings.ToLower(strings.TrimSpace(args.ProjectFilter))
-	for _, s := range filtered {
+	pool := make([]transcript.SessionEntry, 0, len(cfg.Sessions))
+	for _, s := range cfg.Sessions {
 		if hFilter != "" && strings.ToLower(s.Harness) != hFilter {
 			continue
 		}
 		if pFilter != "" && !strings.Contains(strings.ToLower(s.Workspace), pFilter) {
 			continue
 		}
-		ts := ""
-		if !s.UpdatedAt.IsZero() {
-			ts = s.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z")
-		}
-		hits = append(hits, hit{
-			Harness:          s.Harness,
-			SessionID:        s.SessionID,
-			Workspace:        s.Workspace,
-			Title:            transcript.ScrubText(s.Title, exactSecrets),
-			FirstUserSnippet: transcript.ScrubText(s.FirstUserSnippet, exactSecrets),
-			LastTurnSnippet:  transcript.ScrubText(s.LastTurnSnippet, exactSecrets),
-			UpdatedAt:        ts,
-		})
-		if len(hits) >= limit {
-			break
-		}
+		pool = append(pool, s)
 	}
-	return hits
+
+	scored := transcript.ScoreSessions(pool, args.Query)
+	if len(scored) > limit {
+		scored = scored[:limit]
+	}
+	hits := make([]conversationSearchHit, len(scored))
+	for i, sc := range scored {
+		hits[i] = formatSearchHit(sc, exactSecrets)
+	}
+	var note string
+	if remaining <= 1 {
+		note = readBudgetNearlyReachedNote
+	}
+	return conversationSearchResponse{
+		Matches:              hits,
+		RemainingSearchCalls: remaining,
+		Note:                 note,
+	}
+}
+
+type scrubbedTurn struct {
+	Role string `json:"role"`
+	Text string `json:"text"`
+}
+
+type conversationTurnsResponse struct {
+	Turns              []scrubbedTurn `json:"turns"`
+	RemainingReadCalls int            `json:"remaining_read_calls"`
+	Note               string         `json:"note,omitempty"`
 }
 
 func (st *mcpServerState) handleGetConversationTurns(ctx context.Context, rawArgs json.RawMessage) (any, *rpcError) {
@@ -584,7 +647,12 @@ func (st *mcpServerState) handleGetConversationTurns(ctx context.Context, rawArg
 		return nil, &rpcError{Code: -32602, Message: "invalid arguments"}
 	}
 	// Only permit reading conversations that belong to the active profile's scanned set.
-	cfg, exactSecrets := st.snapshotCfg()
+	st.mu.Lock()
+	cfg := st.cfg
+	exactSecrets := append([]string(nil), st.exactSecrets...)
+	readCap := maxReadCallsForRole(cfg.Role)
+	remaining := max(readCap-st.toolCalls, 0)
+	st.mu.Unlock()
 	allowed := false
 	for _, s := range cfg.Sessions {
 		if s.Harness == args.Harness && s.SessionID == args.SessionID {
@@ -618,10 +686,6 @@ func (st *mcpServerState) handleGetConversationTurns(ctx context.Context, rawArg
 	if len(turns) > maxTurns {
 		turns = turns[len(turns)-maxTurns:]
 	}
-	type scrubbedTurn struct {
-		Role string `json:"role"`
-		Text string `json:"text"`
-	}
 	out := make([]scrubbedTurn, 0, len(turns))
 	budget := MaxMCPResponseBytes - 1024
 	for _, t := range turns {
@@ -635,7 +699,15 @@ func (st *mcpServerState) handleGetConversationTurns(ctx context.Context, rawArg
 			break
 		}
 	}
-	return out, nil
+	var note string
+	if remaining <= 1 {
+		note = readBudgetNearlyReachedNote
+	}
+	return conversationTurnsResponse{
+		Turns:              out,
+		RemainingReadCalls: remaining,
+		Note:               note,
+	}, nil
 }
 
 func (st *mcpServerState) filterKnownMatches(matches []ConversationMatch) []ConversationMatch {

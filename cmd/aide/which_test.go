@@ -148,10 +148,13 @@ func TestWhichCmd_HumanCompactAndVerboseNoColor(t *testing.T) {
 	if strings.Contains(compactOut.String(), "\x1b[") {
 		t.Fatalf("which with NO_COLOR=1 emitted ANSI escape:\n%q", compactOut.String())
 	}
-	for _, want := range []string{"aide · work", "Matched", "Provider", "Sandbox", "Tools"} {
+	for _, want := range []string{"aide · work", "Matched", "Sandbox", "Tools"} {
 		if !strings.Contains(compactOut.String(), want) {
 			t.Errorf("which compact missing %q:\n%s", want, compactOut.String())
 		}
+	}
+	if strings.Contains(compactOut.String(), "Provider") {
+		t.Errorf("which compact should omit Provider when none configured:\n%s", compactOut.String())
 	}
 
 	// -v / --verbose emits full static status report.

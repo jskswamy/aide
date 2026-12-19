@@ -16,6 +16,7 @@ import (
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/transcript"
+	"github.com/jskswamy/aide/internal/tui/convsearch"
 	"github.com/jskswamy/aide/internal/usage"
 )
 
@@ -73,6 +74,10 @@ type DraftState struct {
 	HomeDir            string
 	ProjectRoot        string
 	RuntimeDir         string
+	// PendingResume holds a requested ResumeTarget awaiting explicit user
+	// confirmation to discard staged permission/runtime edits.
+	PendingResume       *session.ResumeTarget
+	PendingDiscardCount int
 }
 
 // DiagnoseResult captures the output path or error from a zero-restart
@@ -122,16 +127,32 @@ type UsageDeps struct {
 	StatSnapshot    func(cacheDir string, scope usage.Scope) (time.Time, int64, bool)
 }
 
-// SessionsDeps provides injectable discovery and peer inspection for Tab 4.
+// SessionsDeps provides injectable discovery, peer inspection, and Switch UI hooks for Tab 2.
 type SessionsDeps struct {
-	SelfPID          int
-	StateDir         string
-	Draft            *DraftState
-	Discover         func(stateDir string) ([]sessionctl.Meta, error)
-	InspectPeer      func(ctx context.Context, sockPath string) (sessionctl.InspectResponse, error)
-	LoadLocalHistory func(ctx context.Context) transcript.ListResult
-	LoadOpenCode     func(ctx context.Context) ([]transcript.SessionEntry, error)
-	RankerSession    func() *agentquery.Session
+	SelfPID            int
+	StateDir           string
+	Draft              *DraftState
+	AvailableHarnesses []string
+	DefaultHarness     string
+	CurrentSession     *convsearch.CurrentSessionEntry
+	Discover           func(stateDir string) ([]sessionctl.Meta, error)
+	InspectPeer        func(ctx context.Context, sockPath string) (sessionctl.InspectResponse, error)
+	LoadLocalHistory   func(ctx context.Context) transcript.ListResult
+	LoadOpenCode       func(ctx context.Context) ([]transcript.SessionEntry, error)
+	ValidateWorkspace  func(targetCWD string) (string, error)
+	RankerSession      func() *agentquery.Session
+	AskFunc            convsearch.AskFunc
+	WarmFunc           func(targetHarness string) tea.Cmd
+	LiveFunc           func() agentquery.LiveSnapshot
+	CloseRanker        func()
+}
+
+// HandoffSource identifies a prior conversation to transfer into a target
+// harness on cross-directory or cross-harness relaunch.
+type HandoffSource struct {
+	Harness   string
+	SessionID string
+	Workspace string
 }
 
 // RelaunchTarget describes a cross-directory conversation continuation request
@@ -141,6 +162,8 @@ type RelaunchTarget struct {
 	Harness          string
 	HarnessSessionID string
 	TargetCWD        string
+	FreshSession     bool
+	HandoffSource    *HandoffSource
 }
 
 // AgentQueryDeps provides injectable Permission Assistant hooks for Tab 1 (`?:ask agent`).

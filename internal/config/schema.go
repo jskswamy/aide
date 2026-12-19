@@ -862,6 +862,14 @@ const (
 	HarnessSwitchFresh    = "fresh"
 )
 
+// LaunchpadLayoutCentered, LaunchpadLayoutInline, and LaunchpadLayoutFullscreen
+// are the valid values for Preferences.LaunchpadLayout.
+const (
+	LaunchpadLayoutCentered   = "centered"
+	LaunchpadLayoutInline     = "inline"
+	LaunchpadLayoutFullscreen = "fullscreen"
+)
+
 // ShowInfoMode controls when the launch summary HUD/banner is displayed.
 type ShowInfoMode string
 
@@ -992,16 +1000,25 @@ func (m ShowInfoMode) MarshalJSON() ([]byte, error) {
 
 // Preferences holds global display/behavior settings.
 type Preferences struct {
-	ShowInfo      *ShowInfoMode `yaml:"show_info,omitempty"`
-	InfoStyle     string        `yaml:"info_style,omitempty"`
-	InfoDetail    string        `yaml:"info_detail,omitempty"`
-	Yolo          *bool         `yaml:"yolo,omitempty"`
-	PromptGateway *bool         `yaml:"prompt_gateway,omitempty"`
-	Prefix        string        `yaml:"prefix,omitempty"`
-	Bindings      *KeyBindings  `yaml:"bindings,omitempty"`
-	TUIKey        string        `yaml:"tui_key,omitempty"`
-	ReloadKey     string        `yaml:"reload_key,omitempty"`
-	HarnessSwitch string        `yaml:"harness_switch,omitempty"`
+	ShowInfo        *ShowInfoMode `yaml:"show_info,omitempty"`
+	InfoStyle       string        `yaml:"info_style,omitempty"`
+	InfoDetail      string        `yaml:"info_detail,omitempty"`
+	LaunchpadLayout string        `yaml:"launchpad_layout,omitempty"`
+	Yolo            *bool         `yaml:"yolo,omitempty"`
+	PromptGateway   *bool         `yaml:"prompt_gateway,omitempty"`
+	Prefix          string        `yaml:"prefix,omitempty"`
+	Bindings        *KeyBindings  `yaml:"bindings,omitempty"`
+	TUIKey          string        `yaml:"tui_key,omitempty"`
+	ReloadKey       string        `yaml:"reload_key,omitempty"`
+	HarnessSwitch   string        `yaml:"harness_switch,omitempty"`
+}
+
+// EffectiveLaunchpadLayout resolves a nil or empty LaunchpadLayout to LaunchpadLayoutCentered.
+func (p *Preferences) EffectiveLaunchpadLayout() string {
+	if p == nil || p.LaunchpadLayout == "" {
+		return LaunchpadLayoutCentered
+	}
+	return p.LaunchpadLayout
 }
 
 // ParsePrefixKey parses a leader prefix specification (e.g. "ctrl+b").
@@ -1210,6 +1227,11 @@ func (p *Preferences) Validate() error {
 	default:
 		return fmt.Errorf("invalid preferences.harness_switch %q (expected %q or %q)", p.HarnessSwitch, HarnessSwitchTransfer, HarnessSwitchFresh)
 	}
+	switch p.LaunchpadLayout {
+	case "", LaunchpadLayoutCentered, LaunchpadLayoutInline, LaunchpadLayoutFullscreen:
+	default:
+		return fmt.Errorf("invalid preferences.launchpad_layout %q (expected %q, %q, or %q)", p.LaunchpadLayout, LaunchpadLayoutCentered, LaunchpadLayoutInline, LaunchpadLayoutFullscreen)
+	}
 	return nil
 }
 
@@ -1360,14 +1382,15 @@ func mergeKeyBindings(base, top *KeyBindings) *KeyBindings {
 func ResolvePreferences(global, project *Preferences) Preferences {
 	defaultBindings := DefaultKeyBindings()
 	result := Preferences{
-		ShowInfo:      ShowInfoModePtr(ShowInfoAlways),
-		InfoStyle:     "compact",
-		InfoDetail:    "normal",
-		Prefix:        DefaultPrefixKey,
-		Bindings:      &defaultBindings,
-		TUIKey:        DefaultTUIKey,
-		ReloadKey:     DefaultReloadKey,
-		HarnessSwitch: HarnessSwitchTransfer,
+		ShowInfo:        ShowInfoModePtr(ShowInfoAlways),
+		InfoStyle:       "compact",
+		InfoDetail:      "normal",
+		LaunchpadLayout: LaunchpadLayoutCentered,
+		Prefix:          DefaultPrefixKey,
+		Bindings:        &defaultBindings,
+		TUIKey:          DefaultTUIKey,
+		ReloadKey:       DefaultReloadKey,
+		HarnessSwitch:   HarnessSwitchTransfer,
 	}
 	for _, p := range []*Preferences{global, project} {
 		if p == nil {
@@ -1382,6 +1405,9 @@ func ResolvePreferences(global, project *Preferences) Preferences {
 		}
 		if p.InfoDetail != "" {
 			result.InfoDetail = p.InfoDetail
+		}
+		if p.LaunchpadLayout != "" {
+			result.LaunchpadLayout = p.LaunchpadLayout
 		}
 		if p.PromptGateway != nil {
 			result.PromptGateway = p.PromptGateway

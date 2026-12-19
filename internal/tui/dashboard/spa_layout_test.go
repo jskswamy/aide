@@ -576,7 +576,7 @@ func TestSPAVerticalScrollingAndIndicators(t *testing.T) {
 		t.Fatalf("expected top locked rule visible again after PgUp:\n%s", afterPgUp)
 	}
 
-	// Overview at 80x24 scrolls via PgDn to reveal Quick Actions below Profile Summary.
+	// Overview at 80x24 fits without redundant Quick Actions; shorter viewport still scrolls cleanly.
 	var ovr tea.Model = dashboard.NewModel(dashboard.Config{
 		ConfigDir:    configDir,
 		CWD:          home,
@@ -589,13 +589,33 @@ func TestSPAVerticalScrollingAndIndicators(t *testing.T) {
 	})
 	ovr = runModelCmd(t, ovr, ovr.Init())
 	ovrInit := stripDashboardANSI(ovr.View().Content)
-	if !strings.Contains(ovrInit, "↓ ") {
-		t.Fatalf("expected scroll indicator on heavy Overview at 80x24:\n%s", ovrInit)
+	if strings.Contains(ovrInit, "Quick Actions") {
+		t.Fatalf("expected redundant Quick Actions removed from Overview:\n%s", ovrInit)
 	}
-	ovr = pressKey(t, ovr, tea.KeyPressMsg{Code: tea.KeyPgDown})
-	ovrDown := stripDashboardANSI(ovr.View().Content)
-	if !strings.Contains(ovrDown, "Quick Actions") {
-		t.Fatalf("expected Quick Actions revealed after PgDn on Overview at 80x24:\n%s", ovrDown)
+	if !strings.Contains(ovrInit, "24 folder rules") {
+		t.Fatalf("expected natural pluralization on Overview:\n%s", ovrInit)
+	}
+	var shortOvr tea.Model = dashboard.NewModel(dashboard.Config{
+		ConfigDir:    configDir,
+		CWD:          home,
+		HomeDir:      home,
+		Cols:         80,
+		Rows:         14,
+		InitialRoute: dashboard.RouteProfileOverview,
+		Output:       io.Discard,
+		Deps:         deps,
+	})
+	shortOvr = runModelCmd(t, shortOvr, shortOvr.Init())
+	shortInit := stripDashboardANSI(shortOvr.View().Content)
+	if !strings.Contains(shortInit, "↓ ") {
+		t.Fatalf("expected scroll indicator on heavy Overview at 80x14:\n%s", shortInit)
+	}
+	for range 5 {
+		shortOvr = pressKey(t, shortOvr, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	}
+	shortDown := stripDashboardANSI(shortOvr.View().Content)
+	if !strings.Contains(shortDown, "Tools & Integrations") {
+		t.Fatalf("expected Tools & Integrations revealed after PgDn on Overview at 80x14:\n%s", shortDown)
 	}
 }
 
@@ -788,7 +808,7 @@ func TestSPAVisualInvariantsAcrossThreeWidths(t *testing.T) {
 				hlth = pressKey(t, hlth, tea.KeyPressMsg{Code: ']', Text: "]"}) // Prefs
 				assertVisualInvariantsForView(t, modeLbl+" health-prefs "+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), mustDashboardModel(t, hlth), sz[0], sz[1], noColor)
 
-				// Overview: Quick Actions Y position stays stable on j/k across rows at wide sizes.
+				// Overview: bottom row Y position stays stable on j/k across rows at wide sizes.
 				if sz[0] >= 120 {
 					var ovr tea.Model = dashboard.NewModel(dashboard.Config{
 						ConfigDir: configDir, CWD: home, HomeDir: home, Cols: sz[0], Rows: sz[1],
@@ -796,13 +816,16 @@ func TestSPAVisualInvariantsAcrossThreeWidths(t *testing.T) {
 					})
 					ovr = runModelCmd(t, ovr, ovr.Init())
 					o0 := strings.Split(stripDashboardANSI(dashboard.RenderOnlyActiveCanvasForTest(mustDashboardModel(t, ovr))), "\n")
-					qa0 := findSubstrLineIndex(o0, "▎ Quick Actions", 0)
+					if findSubstrLineIndex(o0, "Quick Actions", 0) >= 0 {
+						t.Fatalf("%s overview %dx%d must not render Quick Actions", modeLbl, sz[0], sz[1])
+					}
+					lastRow0 := findSubstrLineIndex(o0, "Access & Isolation", 0)
 					for step := 1; step <= 5; step++ {
 						ovr = pressKey(t, ovr, tea.KeyPressMsg{Code: 'j', Text: "j"})
 						oN := strings.Split(stripDashboardANSI(dashboard.RenderOnlyActiveCanvasForTest(mustDashboardModel(t, ovr))), "\n")
-						qaN := findSubstrLineIndex(oN, "▎ Quick Actions", 0)
-						if qa0 < 0 || qaN != qa0 {
-							t.Fatalf("%s overview %dx%d Quick Actions shifted at j step %d (%d -> %d)", modeLbl, sz[0], sz[1], step, qa0, qaN)
+						lastRowN := findSubstrLineIndex(oN, "Access & Isolation", 0)
+						if lastRow0 < 0 || lastRowN != lastRow0 {
+							t.Fatalf("%s overview %dx%d Access & Isolation shifted at j step %d (%d -> %d)", modeLbl, sz[0], sz[1], step, lastRow0, lastRowN)
 						}
 					}
 				}

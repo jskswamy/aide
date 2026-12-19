@@ -214,6 +214,7 @@ func TestModalRun_InlineYubiKeyPINAndRestartPTY(t *testing.T) {
 func TestModalConfirm_EscDuringTouchWaitBlocksRetryUntilDone(t *testing.T) {
 	t.Parallel()
 	req := testModalRequest(t.TempDir())
+	req.InitialTab = "permissions"
 	req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
 
 	releaseTouch := make(chan struct{})
@@ -292,6 +293,7 @@ func TestModalConfirm_DeadlinePausesDuringInteractivePromptsAndTouches(t *testin
 	t.Run("PIN wait exceeding ValidateTimeout succeeds", func(t *testing.T) {
 		t.Parallel()
 		req := testModalRequest(t.TempDir())
+		req.InitialTab = "permissions"
 		req.ValidateTimeout = 250 * time.Millisecond
 		req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
 		req.ValidateApply = func(ctx context.Context, _ *modal.DraftState) error {
@@ -340,6 +342,7 @@ func TestModalConfirm_DeadlinePausesDuringInteractivePromptsAndTouches(t *testin
 	t.Run("touch wait exceeding ValidateTimeout succeeds", func(t *testing.T) {
 		t.Parallel()
 		req := testModalRequest(t.TempDir())
+		req.InitialTab = "permissions"
 		req.ValidateTimeout = 250 * time.Millisecond
 		req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
 		touchStarted := make(chan struct{})
@@ -385,6 +388,7 @@ func TestModalConfirm_DeadlinePausesDuringInteractivePromptsAndTouches(t *testin
 	t.Run("stuck non-interactive validation hits ValidateTimeout", func(t *testing.T) {
 		t.Parallel()
 		req := testModalRequest(t.TempDir())
+		req.InitialTab = "permissions"
 		req.ValidateTimeout = 150 * time.Millisecond
 		req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
 		req.ValidateApply = func(ctx context.Context, _ *modal.DraftState) error {

@@ -80,12 +80,13 @@ func (s *Session) Ask(ctx context.Context, prompt string) (AskResult, error) {
 		return AskResult{}, fmt.Errorf("agentquery: harness %q is not eligible for profile %q", cfg.Harness, cfg.ProfileName)
 	}
 
-	askCtx, cancel := context.WithTimeout(ctx, cfg.AskTimeout)
+	parentCtx := ctx
+	askCtx, cancel := context.WithTimeout(parentCtx, cfg.AskTimeout)
 	defer cancel()
 
 	// Tier 1: reuse an already-warm persistent worker if present.
 	if liveW != nil {
-		res, retryOneShot, err := s.askViaPersistentWorker(askCtx, liveW, cfg, historySnap, prompt)
+		res, retryOneShot, err := s.askViaPersistentWorker(parentCtx, askCtx, liveW, cfg, historySnap, prompt)
 		if err == nil || !retryOneShot {
 			return res, err
 		}
@@ -112,7 +113,7 @@ func (s *Session) Ask(ctx context.Context, prompt string) (AskResult, error) {
 			if prev != nil {
 				prev.Close()
 			}
-			res, retryOneShot, err := s.askViaPersistentWorker(askCtx, w, cfg, historySnap, prompt)
+			res, retryOneShot, err := s.askViaPersistentWorker(parentCtx, askCtx, w, cfg, historySnap, prompt)
 			if err == nil || !retryOneShot {
 				return res, err
 			}
@@ -132,7 +133,8 @@ func (s *Session) Ask(ctx context.Context, prompt string) (AskResult, error) {
 		return AskResult{}, err
 	}
 
-	fullPrompt := buildPromptEnvelope(cfg.Role, historySnap, prompt)
+	preSecrets := append(slices.Clone(cfg.ExactSecrets), token)
+	fullPrompt := buildRankerPromptEnvelope(cfg, historySnap, prompt, preSecrets)
 	spec, err := cfg.Spawner.Prepare(askCtx, SpawnRequest{
 		Role:            cfg.Role,
 		Harness:         cfg.Harness,
@@ -168,6 +170,17 @@ func (s *Session) Ask(ctx context.Context, prompt string) (AskResult, error) {
 	exactSecrets := slices.Clone(cfg.ExactSecrets)
 	exactSecrets = append(exactSecrets, spec.ExactSecrets...)
 	exactSecrets = append(exactSecrets, token)
+	if len(spec.ExactSecrets) > 0 {
+		scrubbedPrompt := transcript.ScrubText(fullPrompt, exactSecrets)
+		if scrubbedPrompt != fullPrompt {
+			for i := range spec.Cmd.Args {
+				if spec.Cmd.Args[i] == fullPrompt {
+					spec.Cmd.Args[i] = scrubbedPrompt
+				}
+			}
+			fullPrompt = scrubbedPrompt
+		}
+	}
 
 	srv, err := newMCPSocketServer(sockPath, token, cfg, exactSecrets)
 	if err != nil {
@@ -224,24 +237,36 @@ func (s *Session) Ask(ctx context.Context, prompt string) (AskResult, error) {
 		StderrTail: transcript.SanitizeControlChars(transcript.ScrubText(stderrBuf.String(), exactSecrets)),
 	}
 
+	timedOut := parentCtx.Err() == nil && errors.Is(askCtx.Err(), context.DeadlineExceeded)
+	committed := (cfg.Role == RoleConversationRanker && len(matches) > 0) ||
+		(cfg.Role == RolePermissionAdvisor && proposal != nil)
+	finalText := transcript.ScrubText(text, exactSecrets)
+	if runErr != nil && timedOut && committed {
+		finalText = transcript.ScrubText(cmp.Or(strings.TrimSpace(text), strings.TrimSpace(s.Live().Text)), exactSecrets)
+		runErr = nil
+	}
+
 	s.mu.Lock()
 	s.lastDiag = diag
 	if runErr == nil {
 		s.appendHistoryLocked(DialogueTurn{
 			User:      transcript.ScrubText(prompt, exactSecrets),
-			Assistant: transcript.ScrubText(text, exactSecrets),
+			Assistant: finalText,
 		})
 	}
 	s.mu.Unlock()
 
+	if runErr != nil {
+		return AskResult{Diag: diag}, runErr
+	}
 	return AskResult{
-		Text:            transcript.ScrubText(text, exactSecrets),
+		Text:            finalText,
 		Proposal:        proposal,
 		Validated:       validated,
 		OutOfScopeNotes: outOfScope,
 		Matches:         matches,
 		Diag:            diag,
-	}, runErr
+	}, nil
 }
 
 func runOneShotCLI(ctx context.Context, cmd *exec.Cmd, applyRes *sandbox.ApplyResult, srv *mcpSocketServer, onText func(string)) (string, int, error) {
@@ -413,13 +438,13 @@ func runSingleTurnACP(
 				}
 				// Capture streaming text updates.
 				if msg.Method == "session/update" {
-					if onProgress != nil && stage == 3 {
-						onProgress("streaming response...")
-					}
 					if txt := extractACPUpdateText(msg.Params); txt != "" {
 						chunks.WriteString(txt)
 						if onText != nil {
 							onText(txt)
+						}
+						if onProgress != nil && stage == 3 && strings.TrimSpace(chunks.String()) != "" {
+							onProgress("streaming response...")
 						}
 					}
 					continue
@@ -695,6 +720,12 @@ func totalDialogueBytes(turns []DialogueTurn) int {
 	return n
 }
 
+const (
+	rankerPreInjectTopCandidates = 15
+	rankerPreInjectCatalogCap    = 50
+	maxRankerCandidatesBytes     = 48 * 1024
+)
+
 func buildPromptEnvelope(role Role, history []DialogueTurn, prompt string) string {
 	var b strings.Builder
 	switch role {
@@ -705,7 +736,10 @@ func buildPromptEnvelope(role Role, history []DialogueTurn, prompt string) strin
 			"- In aide config, you may also propose active-profile match_rules or default_agent when asked.\n" +
 			"- Ask a brief clarifying question instead of guessing when path scope is ambiguous.\n")
 	case RoleConversationRanker:
-		b.WriteString("You are the aide conversation search assistant. Use search_conversations and get_conversation_turns to find matching conversations, then call select_conversations with ranked matches.\n")
+		b.WriteString("You are the aide conversation search assistant. Be fast and concise:\n" +
+			"- Pre-filtered candidate conversations from the active profile are included below. If the answer is clear from these candidates, call select_conversations IMMEDIATELY on Turn 1 without calling search_conversations! Only call search_conversations or get_conversation_turns if you need deeper turns.\n" +
+			"- Call get_conversation_turns ONLY when snippets are genuinely ambiguous (at most 1-2 sessions).\n" +
+			"- Call select_conversations as soon as you identify the matches (each reason <= 12 words), then reply in 1-2 short sentences.\n")
 	}
 	if len(history) > 0 {
 		b.WriteString("\nPrior conversation:\n")
@@ -714,6 +748,91 @@ func buildPromptEnvelope(role Role, history []DialogueTurn, prompt string) strin
 			b.WriteString(t.User)
 			b.WriteString("\nAssistant: ")
 			b.WriteString(t.Assistant)
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString("\nUser request:\n")
+	b.WriteString(prompt)
+	return b.String()
+}
+
+func buildRankerPromptEnvelope(cfg SessionConfig, history []DialogueTurn, prompt string, exactSecrets []string) string {
+	if cfg.Role != RoleConversationRanker {
+		return buildPromptEnvelope(cfg.Role, history, prompt)
+	}
+	var b strings.Builder
+	b.WriteString("You are the aide conversation search assistant. Be fast and concise:\n" +
+		"- Pre-filtered candidate conversations from the active profile are included below. If the answer is clear from these candidates, call select_conversations IMMEDIATELY on Turn 1 without calling search_conversations! Only call search_conversations or get_conversation_turns if you need deeper turns.\n" +
+		"- Call get_conversation_turns ONLY when snippets are genuinely ambiguous (at most 1-2 sessions).\n" +
+		"- Call select_conversations as soon as you identify the matches (each reason <= 12 words), then reply in 1-2 short sentences.\n")
+
+	if len(cfg.Sessions) > 0 {
+		scored := transcript.ScoreSessions(cfg.Sessions, prompt)
+		topCount := min(rankerPreInjectTopCandidates, len(scored))
+		seen := make(map[string]bool, topCount)
+		var candBuf strings.Builder
+
+		if topCount > 0 {
+			candBuf.WriteString("\nPre-filtered top candidate conversations:\n")
+			for i := range topCount {
+				sc := scored[i]
+				key := sc.Entry.Harness + "\x00" + sc.Entry.SessionID
+				seen[key] = true
+				hit := formatSearchHit(sc, exactSecrets)
+				raw, err := json.Marshal(hit)
+				if err != nil {
+					continue
+				}
+				if candBuf.Len()+len(raw)+2 > maxRankerCandidatesBytes {
+					break
+				}
+				candBuf.Write(raw)
+				candBuf.WriteByte('\n')
+			}
+		}
+
+		catalogCount := 0
+		wroteCatalogHeader := false
+		for _, s := range cfg.Sessions {
+			if catalogCount >= rankerPreInjectCatalogCap {
+				break
+			}
+			key := s.Harness + "\x00" + s.SessionID
+			if seen[key] {
+				continue
+			}
+			date := "unknown"
+			if !s.UpdatedAt.IsZero() {
+				date = s.UpdatedAt.UTC().Format("2006-01-02")
+			}
+			line := fmt.Sprintf("- [%s | %s | %s | %s] %s\n",
+				transcript.SanitizeControlChars(transcript.ScrubText(s.Harness, exactSecrets)),
+				transcript.SanitizeControlChars(transcript.ScrubText(s.SessionID, exactSecrets)),
+				transcript.SanitizeControlChars(transcript.ScrubText(s.Workspace, exactSecrets)),
+				date,
+				transcript.SanitizeTitle(transcript.ScrubText(s.Title, exactSecrets)),
+			)
+			if candBuf.Len()+len(line)+64 > maxRankerCandidatesBytes {
+				break
+			}
+			if !wroteCatalogHeader {
+				candBuf.WriteString("\nOther active-profile conversations:\n")
+				wroteCatalogHeader = true
+			}
+			candBuf.WriteString(line)
+			catalogCount++
+		}
+
+		b.WriteString(candBuf.String())
+	}
+
+	if len(history) > 0 {
+		b.WriteString("\nPrior conversation:\n")
+		for _, t := range history {
+			b.WriteString("User: ")
+			b.WriteString(transcript.ScrubText(t.User, exactSecrets))
+			b.WriteString("\nAssistant: ")
+			b.WriteString(transcript.ScrubText(t.Assistant, exactSecrets))
 			b.WriteString("\n")
 		}
 	}

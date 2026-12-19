@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jskswamy/aide/internal/harness"
@@ -25,12 +27,19 @@ const (
 	// DefaultMaxInputBytes is the trailing window size (32 MiB) used by
 	// ExtractTurns for large .jsonl transcripts.
 	DefaultMaxInputBytes int64 = 32 * 1024 * 1024
-	// MetaHeadTailBytes bounds each of the head and tail metadata reads (64 KiB).
+	// MetaHeadBytes bounds the head metadata read (256 KiB) so large preamble
+	// records (e.g., Claude Code v2.1+ attachment records) do not hide the
+	// first user message.
+	MetaHeadBytes int64 = 256 * 1024
+	// MetaHeadTailBytes bounds the tail metadata read (64 KiB) and header probes.
 	MetaHeadTailBytes int64 = 64 * 1024
 	// MaxIndexFileBytes caps Claude sessions-index.json and Agy history.jsonl reads.
 	MaxIndexFileBytes int64 = 8 * 1024 * 1024
 	// MaxSnippetRunes caps FirstUserSnippet and LastTurnSnippet lengths.
-	MaxSnippetRunes = 240
+	MaxSnippetRunes = 360
+	// MaxSearchBodyRunes bounds in-memory scrubbed turn text accumulated from
+	// head+tail metadata windows for zero-disk-read middle-turn search.
+	MaxSearchBodyRunes = 2048
 
 	maxJSONLLineBytes       = 1024 * 1024
 	defaultOpencodeListWait = 1500 * time.Millisecond
@@ -52,6 +61,8 @@ type SessionEntry struct {
 	Title            string
 	FirstUserSnippet string
 	LastTurnSnippet  string
+	LastTurnRole     string `json:"last_turn_role,omitempty"`
+	SearchBody       string `json:"-"`
 	UpdatedAt        time.Time
 }
 
@@ -198,18 +209,18 @@ func openJSONLWindow(f *os.File, size, maxBytes int64) io.Reader {
 	return br
 }
 
-// ReadHeadTail reads up to MetaHeadTailBytes from the start and (when the file
-// exceeds 2*MetaHeadTailBytes) from the end of f, skipping any partial leading
-// line in tail.
+// ReadHeadTail reads up to MetaHeadBytes from the start and (when the file
+// exceeds MetaHeadBytes+MetaHeadTailBytes) up to MetaHeadTailBytes from the
+// end of f, skipping any partial leading line in tail.
 func ReadHeadTail(f *os.File, size int64) (head, tail []byte, err error) {
 	if size <= 0 {
 		return nil, nil, nil
 	}
-	if size <= MetaHeadTailBytes*2 {
-		head, err = io.ReadAll(io.LimitReader(f, MetaHeadTailBytes*2))
+	if size <= MetaHeadBytes+MetaHeadTailBytes {
+		head, err = io.ReadAll(io.LimitReader(f, MetaHeadBytes+MetaHeadTailBytes))
 		return head, nil, err
 	}
-	head, err = io.ReadAll(io.LimitReader(f, MetaHeadTailBytes))
+	head, err = io.ReadAll(io.LimitReader(f, MetaHeadBytes))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1000,14 +1011,43 @@ func JSONLHeaderHasSessionID(ctx context.Context, r io.Reader, sessionID string)
 	return matched
 }
 
+type sessionTurnStats struct {
+	hasExplicitTitle   bool
+	userTurnCount      int
+	hasSubstantiveUser bool
+}
+
+func recordUserTurn(stats *sessionTurnStats, clean string) {
+	if clean == "" {
+		return
+	}
+	stats.userTurnCount++
+	if !isTrivialPingMessage(clean) {
+		stats.hasSubstantiveUser = true
+	}
+}
+
 // ParseClaudeJSONLMeta extracts workspace, title, and head/tail snippets from
 // bounded head and tail chunks of a Claude JSONL transcript, scrubbing secrets
 // before truncating to title/snippet rune limits.
 func ParseClaudeJSONLMeta(head, tail []byte, exactSecrets []string) SessionEntry {
-	var workspace, customTitle, summary, firstPrompt, slug, lastSnippet string
+	entry, _ := parseClaudeJSONLMetaWithStats(head, tail, exactSecrets)
+	return entry
+}
+
+func parseClaudeJSONLMetaWithStats(head, tail []byte, exactSecrets []string) (entry SessionEntry, stats sessionTurnStats) {
+	var workspace, customTitle, summary, firstPrompt, slug, lastSnippet, lastRole string
+	var body searchBodyBuilder
+	headCap := searchBodyHeadCap(tail)
 	parseLine := func(line []byte, isTail bool) bool {
+		capRunes := headCap
+		if isTail {
+			capRunes = MaxSearchBodyRunes
+		}
 		var rec struct {
 			Type        string `json:"type"`
+			IsMeta      bool   `json:"isMeta"`
+			IsSidechain bool   `json:"isSidechain"`
 			CWD         string `json:"cwd"`
 			CustomTitle string `json:"customTitle"`
 			Summary     string `json:"summary"`
@@ -1020,52 +1060,84 @@ func ParseClaudeJSONLMeta(head, tail []byte, exactSecrets []string) SessionEntry
 		if json.Unmarshal(line, &rec) != nil {
 			return true
 		}
-		if workspace == "" && strings.TrimSpace(rec.CWD) != "" {
-			workspace = strings.TrimSpace(rec.CWD)
+		if !rec.IsSidechain {
+			if workspace == "" && strings.TrimSpace(rec.CWD) != "" {
+				workspace = strings.TrimSpace(rec.CWD)
+			}
+			if rec.Type != "api-request-blob" {
+				if customTitle == "" && rec.CustomTitle != "" {
+					customTitle = SanitizeTitle(ScrubText(rec.CustomTitle, exactSecrets))
+				}
+				if summary == "" && rec.Summary != "" {
+					summary = SanitizeTitle(ScrubText(rec.Summary, exactSecrets))
+				}
+				if slug == "" && rec.Slug != "" {
+					slug = SanitizeTitle(ScrubText(rec.Slug, exactSecrets))
+				}
+			}
 		}
-		if customTitle == "" && rec.CustomTitle != "" {
-			customTitle = SanitizeTitle(ScrubText(rec.CustomTitle, exactSecrets))
+		if rec.IsMeta || rec.IsSidechain {
+			return true
 		}
-		if summary == "" && rec.Summary != "" {
-			summary = SanitizeTitle(ScrubText(rec.Summary, exactSecrets))
-		}
-		if slug == "" && rec.Slug != "" {
-			slug = SanitizeTitle(ScrubText(rec.Slug, exactSecrets))
-		}
-		if rec.Type == "user" || rec.Message.Role == "user" {
+		isUser := (rec.Type == "user" && (rec.Message.Role == "" || rec.Message.Role == "user")) ||
+			(rec.Type == "" && rec.Message.Role == "user")
+		isAssistant := (rec.Type == "assistant" && (rec.Message.Role == "" || rec.Message.Role == "assistant")) ||
+			(rec.Type == "" && rec.Message.Role == "assistant")
+		switch {
+		case isUser:
 			text, _ := parseContentBlocks(rec.Message.Content)
+			text = cleanTurnText(text)
 			if text != "" {
 				clean := SanitizeSnippet(ScrubText(text, exactSecrets), MaxSnippetRunes)
-				if !isTail && firstPrompt == "" {
+				recordUserTurn(&stats, clean)
+				if !isTail && shouldReplaceFirstPrompt(firstPrompt, clean) {
 					firstPrompt = clean
 				}
-				lastSnippet = clean
+				updateLastTurn(&lastSnippet, &lastRole, clean, "user")
+				body.appendTurn(clean, firstPrompt, capRunes)
 			}
-		} else if rec.Type == "assistant" || rec.Message.Role == "assistant" {
+		case isAssistant:
 			text, _ := parseContentBlocks(rec.Message.Content)
+			text = cleanTurnText(text)
 			if text != "" {
-				lastSnippet = SanitizeSnippet(ScrubText(text, exactSecrets), MaxSnippetRunes)
+				clean := SanitizeSnippet(ScrubText(text, exactSecrets), MaxSnippetRunes)
+				updateLastTurn(&lastSnippet, &lastRole, clean, "assistant")
+				body.appendTurn(clean, firstPrompt, capRunes)
 			}
 		}
 		return true
 	}
 	scanBoundedJSONLLines(head, func(line []byte) bool { return parseLine(line, false) })
 	scanBoundedJSONLLines(tail, func(line []byte) bool { return parseLine(line, true) })
+	stats.hasExplicitTitle = customTitle != "" || summary != ""
 	return SessionEntry{
 		Harness:          "claude",
 		Workspace:        SanitizePath(workspace),
 		Title:            firstNonEmptyTitle(customTitle, summary, firstPrompt, slug),
 		FirstUserSnippet: firstPrompt,
 		LastTurnSnippet:  lastSnippet,
-	}
+		LastTurnRole:     lastRole,
+		SearchBody:       body.String(),
+	}, stats
 }
 
 // ParsePiJSONLMeta extracts workspace, title, and head/tail snippets from
 // bounded head and tail chunks of a Pi or OMP JSONL transcript, scrubbing
 // secrets before truncating.
 func ParsePiJSONLMeta(harnessName string, head, tail []byte, exactSecrets []string) SessionEntry {
-	var sessionID, workspace, infoName, firstPrompt, lastSnippet string
+	entry, _ := parsePiJSONLMetaWithStats(harnessName, head, tail, exactSecrets)
+	return entry
+}
+
+func parsePiJSONLMetaWithStats(harnessName string, head, tail []byte, exactSecrets []string) (entry SessionEntry, stats sessionTurnStats) {
+	var sessionID, workspace, infoName, firstPrompt, lastSnippet, lastRole string
+	var body searchBodyBuilder
+	headCap := searchBodyHeadCap(tail)
 	parseLine := func(line []byte, isTail bool) bool {
+		capRunes := headCap
+		if isTail {
+			capRunes = MaxSearchBodyRunes
+		}
 		var rec struct {
 			Type    string `json:"type"`
 			ID      string `json:"id"`
@@ -1092,19 +1164,27 @@ func ParsePiJSONLMeta(harnessName string, head, tail []byte, exactSecrets []stri
 				infoName = SanitizeTitle(ScrubText(rec.Name, exactSecrets))
 			}
 		case "message":
-			text, _ := parseContentBlocks(rec.Message.Content)
-			if text != "" && (rec.Message.Role == "user" || rec.Message.Role == "assistant") {
-				clean := SanitizeSnippet(ScrubText(text, exactSecrets), MaxSnippetRunes)
-				if !isTail && firstPrompt == "" && rec.Message.Role == "user" {
-					firstPrompt = clean
+			if rec.Message.Role == "user" || rec.Message.Role == "assistant" {
+				text, _ := parseContentBlocks(rec.Message.Content)
+				text = cleanTurnText(text)
+				if text != "" {
+					clean := SanitizeSnippet(ScrubText(text, exactSecrets), MaxSnippetRunes)
+					if rec.Message.Role == "user" {
+						recordUserTurn(&stats, clean)
+						if !isTail && shouldReplaceFirstPrompt(firstPrompt, clean) {
+							firstPrompt = clean
+						}
+					}
+					updateLastTurn(&lastSnippet, &lastRole, clean, rec.Message.Role)
+					body.appendTurn(clean, firstPrompt, capRunes)
 				}
-				lastSnippet = clean
 			}
 		}
 		return true
 	}
 	scanBoundedJSONLLines(head, func(line []byte) bool { return parseLine(line, false) })
 	scanBoundedJSONLLines(tail, func(line []byte) bool { return parseLine(line, true) })
+	stats.hasExplicitTitle = infoName != ""
 	return SessionEntry{
 		Harness:          harnessName,
 		SessionID:        sessionID,
@@ -1112,15 +1192,28 @@ func ParsePiJSONLMeta(harnessName string, head, tail []byte, exactSecrets []stri
 		Title:            firstNonEmptyTitle(infoName, firstPrompt),
 		FirstUserSnippet: firstPrompt,
 		LastTurnSnippet:  lastSnippet,
-	}
+		LastTurnRole:     lastRole,
+		SearchBody:       body.String(),
+	}, stats
 }
 
 // ParseCodexJSONLMeta extracts workspace, title, and head/tail snippets from
 // bounded head and tail chunks of a Codex JSONL transcript, scrubbing secrets
 // before truncating.
 func ParseCodexJSONLMeta(head, tail []byte, exactSecrets []string) SessionEntry {
-	var sessionID, workspace, firstPrompt, lastSnippet string
+	entry, _ := parseCodexJSONLMetaWithStats(head, tail, exactSecrets)
+	return entry
+}
+
+func parseCodexJSONLMetaWithStats(head, tail []byte, exactSecrets []string) (entry SessionEntry, stats sessionTurnStats) {
+	var sessionID, workspace, firstPrompt, lastSnippet, lastRole string
+	var body searchBodyBuilder
+	headCap := searchBodyHeadCap(tail)
 	parseLine := func(line []byte, isTail bool) bool {
+		capRunes := headCap
+		if isTail {
+			capRunes = MaxSearchBodyRunes
+		}
 		var rec struct {
 			Type    string `json:"type"`
 			Payload struct {
@@ -1146,25 +1239,35 @@ func ParseCodexJSONLMeta(head, tail []byte, exactSecrets []string) SessionEntry 
 		case "event_msg":
 			switch rec.Payload.Type {
 			case "user_message":
-				if msg := SanitizeSnippet(ScrubText(rec.Payload.Message, exactSecrets), MaxSnippetRunes); msg != "" {
-					if !isTail && firstPrompt == "" {
+				text := cleanTurnText(rec.Payload.Message)
+				if msg := SanitizeSnippet(ScrubText(text, exactSecrets), MaxSnippetRunes); msg != "" {
+					recordUserTurn(&stats, msg)
+					if !isTail && shouldReplaceFirstPrompt(firstPrompt, msg) {
 						firstPrompt = msg
 					}
-					lastSnippet = msg
+					updateLastTurn(&lastSnippet, &lastRole, msg, "user")
+					body.appendTurn(msg, firstPrompt, capRunes)
 				}
 			case "agent_message":
-				if msg := SanitizeSnippet(ScrubText(rec.Payload.Message, exactSecrets), MaxSnippetRunes); msg != "" {
-					lastSnippet = msg
+				text := cleanTurnText(rec.Payload.Message)
+				if msg := SanitizeSnippet(ScrubText(text, exactSecrets), MaxSnippetRunes); msg != "" {
+					updateLastTurn(&lastSnippet, &lastRole, msg, "assistant")
+					body.appendTurn(msg, firstPrompt, capRunes)
 				}
 			}
 		case "response_item":
 			if rec.Payload.Role == "user" || rec.Payload.Role == "assistant" {
 				text, _ := parseContentBlocks(rec.Payload.Content)
+				text = cleanTurnText(text)
 				if msg := SanitizeSnippet(ScrubText(text, exactSecrets), MaxSnippetRunes); msg != "" {
-					if !isTail && firstPrompt == "" && rec.Payload.Role == "user" {
-						firstPrompt = msg
+					if rec.Payload.Role == "user" {
+						recordUserTurn(&stats, msg)
+						if !isTail && shouldReplaceFirstPrompt(firstPrompt, msg) {
+							firstPrompt = msg
+						}
 					}
-					lastSnippet = msg
+					updateLastTurn(&lastSnippet, &lastRole, msg, rec.Payload.Role)
+					body.appendTurn(msg, firstPrompt, capRunes)
 				}
 			}
 		}
@@ -1179,15 +1282,28 @@ func ParseCodexJSONLMeta(head, tail []byte, exactSecrets []string) SessionEntry 
 		Title:            firstNonEmptyTitle(firstPrompt),
 		FirstUserSnippet: firstPrompt,
 		LastTurnSnippet:  lastSnippet,
-	}
+		LastTurnRole:     lastRole,
+		SearchBody:       body.String(),
+	}, stats
 }
 
 // ParseAgyTranscriptMeta extracts head/tail snippets and workspace hints from an
 // Antigravity brain/<uuid>/.system_generated/logs/transcript.jsonl file,
 // scrubbing secrets before truncating.
 func ParseAgyTranscriptMeta(head, tail []byte, exactSecrets []string) SessionEntry {
-	var workspace, firstPrompt, lastSnippet string
+	entry, _ := parseAgyTranscriptMetaWithStats(head, tail, exactSecrets)
+	return entry
+}
+
+func parseAgyTranscriptMetaWithStats(head, tail []byte, exactSecrets []string) (entry SessionEntry, stats sessionTurnStats) {
+	var workspace, firstPrompt, lastSnippet, lastRole string
+	var body searchBodyBuilder
+	headCap := searchBodyHeadCap(tail)
 	parseLine := func(line []byte, isTail bool) bool {
+		capRunes := headCap
+		if isTail {
+			capRunes = MaxSearchBodyRunes
+		}
 		var rec struct {
 			Type      string `json:"type"`
 			Content   string `json:"content"`
@@ -1202,15 +1318,20 @@ func ParseAgyTranscriptMeta(head, tail []byte, exactSecrets []string) SessionEnt
 		}
 		switch rec.Type {
 		case "USER_INPUT":
-			if msg := SanitizeSnippet(ScrubText(rec.Content, exactSecrets), MaxSnippetRunes); msg != "" {
-				if !isTail && firstPrompt == "" {
+			text := cleanTurnText(rec.Content)
+			if msg := SanitizeSnippet(ScrubText(text, exactSecrets), MaxSnippetRunes); msg != "" {
+				recordUserTurn(&stats, msg)
+				if !isTail && shouldReplaceFirstPrompt(firstPrompt, msg) {
 					firstPrompt = msg
 				}
-				lastSnippet = msg
+				updateLastTurn(&lastSnippet, &lastRole, msg, "user")
+				body.appendTurn(msg, firstPrompt, capRunes)
 			}
 		case "PLANNER_RESPONSE":
-			if msg := SanitizeSnippet(ScrubText(rec.Content, exactSecrets), MaxSnippetRunes); msg != "" {
-				lastSnippet = msg
+			text := cleanTurnText(rec.Content)
+			if msg := SanitizeSnippet(ScrubText(text, exactSecrets), MaxSnippetRunes); msg != "" {
+				updateLastTurn(&lastSnippet, &lastRole, msg, "assistant")
+				body.appendTurn(msg, firstPrompt, capRunes)
 			}
 		}
 		return true
@@ -1223,7 +1344,9 @@ func ParseAgyTranscriptMeta(head, tail []byte, exactSecrets []string) SessionEnt
 		Title:            firstNonEmptyTitle(firstPrompt),
 		FirstUserSnippet: firstPrompt,
 		LastTurnSnippet:  lastSnippet,
-	}
+		LastTurnRole:     lastRole,
+		SearchBody:       body.String(),
+	}, stats
 }
 
 func parseContentBlocks(raw json.RawMessage) (string, []string) {
@@ -1265,6 +1388,316 @@ func parseContentBlocks(raw json.RawMessage) (string, []string) {
 		}
 	}
 	return strings.Join(parts, "\n"), tools
+}
+
+var (
+	piSkillBlockRE        = regexp.MustCompile(`(?is)<skill\b[^>]*\bname=["']([^"']+)["'][^>]*>[\s\S]*?(?:</skill>|$)`)
+	codexSkillBlockRE     = regexp.MustCompile(`(?is)<skill>\s*<name>([^<]+)</name>[\s\S]*?(?:</skill>|$)`)
+	agyUserRequestRE      = regexp.MustCompile(`(?is)<USER_REQUEST>([\s\S]*?)(?:</USER_REQUEST>|$)`)
+	agyAdditionalMetaRE   = regexp.MustCompile(`(?is)<ADDITIONAL_METADATA>[\s\S]*?(?:</ADDITIONAL_METADATA>|$)`)
+	agyUserSettingsRE     = regexp.MustCompile(`(?is)(?:The following is a <USER_SETTINGS_CHANGE>[^\n]*\s*)?<USER_SETTINGS_CHANGE>[\s\S]*?(?:</USER_SETTINGS_CHANGE>|$)`)
+	agyEphemeralMsgRE     = regexp.MustCompile(`(?is)(?:The following is an? <EPHEMERAL_MESSAGE>[^\n]*\s*)?<EPHEMERAL_MESSAGE>[\s\S]*?(?:</EPHEMERAL_MESSAGE>|$)`)
+	agySystemMessageRE    = regexp.MustCompile(`(?is)(?:The following is a <SYSTEM_MESSAGE>[^\n]*\s*)?<SYSTEM_MESSAGE>[\s\S]*?(?:</SYSTEM_MESSAGE>|$)`)
+	localCommandCaveatRE  = regexp.MustCompile(`(?is)<local-command-caveat\b[^>]*>[\s\S]*?(?:</local-command-caveat>|$)`)
+	systemReminderRE      = regexp.MustCompile(`(?is)<system-reminder\b[^>]*>[\s\S]*?(?:</system-reminder>|$)`)
+	taskNotificationRE    = regexp.MustCompile(`(?is)<task-notification\b[^>]*>[\s\S]*?(?:</task-notification>|$)`)
+	localCommandStdoutRE  = regexp.MustCompile(`(?is)<local-command-stdout\b[^>]*>[\s\S]*?(?:</local-command-stdout>|$)`)
+	localCommandStderrRE  = regexp.MustCompile(`(?is)<local-command-stderr\b[^>]*>[\s\S]*?(?:</local-command-stderr>|$)`)
+	environmentContextRE  = regexp.MustCompile(`(?is)<environment_context\b[^>]*>[\s\S]*?(?:</environment_context>|$)`)
+	userInstructionsRE    = regexp.MustCompile(`(?is)<user_instructions\b[^>]*>[\s\S]*?(?:</user_instructions>|$)`)
+	claudeSkillPreambleRE = regexp.MustCompile(`(?is)^\s*Base directory for this skill:\s+\S+[\s\S]*$`)
+	commandNameRE         = regexp.MustCompile(`(?is)<command-name\b[^>]*>([\s\S]*?)(?:</command-name>|$)`)
+	commandMessageRE      = regexp.MustCompile(`(?is)<command-message\b[^>]*>([\s\S]*?)(?:</command-message>|$)`)
+	commandArgsRE         = regexp.MustCompile(`(?is)<command-args\b[^>]*>([\s\S]*?)(?:</command-args>|$)`)
+)
+
+// cleanTurnText strips harness-injected system, skill, metadata, background, and
+// command wrapper blocks before ScrubText and SanitizeSnippet truncate snippets.
+func cleanTurnText(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if !strings.ContainsRune(raw, '<') {
+		if claudeSkillPreambleRE.MatchString(raw) {
+			return ""
+		}
+		return strings.TrimSpace(raw)
+	}
+
+	s := raw
+
+	// Pi / OMP <skill name="...">...</skill> (including unclosed <skill> at chunk boundary).
+	s = replaceSubmatch(piSkillBlockRE, s, func(sub string) string {
+		if name := strings.TrimSpace(sub); name != "" {
+			return " /skill:" + name + " "
+		}
+		return " "
+	})
+
+	// Codex <skill><name>...</name>...</skill> (including unclosed <skill>).
+	s = replaceSubmatch(codexSkillBlockRE, s, func(sub string) string {
+		if name := strings.TrimSpace(sub); name != "" {
+			return " $" + name + " "
+		}
+		return " "
+	})
+
+	// Antigravity (agy) metadata/system wrappers & <USER_REQUEST> unwrapping.
+	s = agySystemMessageRE.ReplaceAllString(s, " ")
+	s = agyAdditionalMetaRE.ReplaceAllString(s, " ")
+	s = agyUserSettingsRE.ReplaceAllString(s, " ")
+	s = agyEphemeralMsgRE.ReplaceAllString(s, " ")
+	s = replaceSubmatch(agyUserRequestRE, s, func(sub string) string {
+		return " " + sub + " "
+	})
+
+	// Claude / Codex background, caveat, stdout/stderr, and environment wrappers.
+	s = localCommandCaveatRE.ReplaceAllString(s, " ")
+	s = systemReminderRE.ReplaceAllString(s, " ")
+	s = taskNotificationRE.ReplaceAllString(s, " ")
+	s = localCommandStdoutRE.ReplaceAllString(s, " ")
+	s = localCommandStderrRE.ReplaceAllString(s, " ")
+	s = environmentContextRE.ReplaceAllString(s, " ")
+	s = userInstructionsRE.ReplaceAllString(s, " ")
+
+	// Normalize Claude <command-name>, <command-message>, <command-args> into "/x y".
+	s = normalizeCommandTags(s)
+
+	// Strip Claude skill body preamble ("Base directory for this skill: ...").
+	s = claudeSkillPreambleRE.ReplaceAllString(s, "")
+
+	return strings.TrimSpace(s)
+}
+
+func replaceSubmatch(re *regexp.Regexp, s string, repl func(sub string) string) string {
+	matches := re.FindAllStringSubmatchIndex(s, -1)
+	if len(matches) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, m := range matches {
+		b.WriteString(s[last:m[0]])
+		sub := ""
+		if len(m) >= 4 && m[2] >= 0 && m[3] >= 0 {
+			sub = s[m[2]:m[3]]
+		}
+		b.WriteString(repl(sub))
+		last = m[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func normalizeCommandTags(s string) string {
+	if !containsFoldASCII(s, "<command-") {
+		return s
+	}
+	nameMatches := commandNameRE.FindAllStringSubmatchIndex(s, -1)
+	msgMatches := commandMessageRE.FindAllStringSubmatchIndex(s, -1)
+	argMatches := commandArgsRE.FindAllStringSubmatchIndex(s, -1)
+	if len(nameMatches) == 0 && len(msgMatches) == 0 && len(argMatches) == 0 {
+		return s
+	}
+
+	firstSub := func(matches [][]int) string {
+		for _, m := range matches {
+			if len(m) >= 4 && m[2] >= 0 && m[3] >= 0 {
+				if v := strings.TrimSpace(s[m[2]:m[3]]); v != "" {
+					return v
+				}
+			}
+		}
+		return ""
+	}
+	cmd := firstSub(nameMatches)
+	if cmd == "" {
+		cmd = firstSub(msgMatches)
+	}
+	if cmd != "" && !strings.HasPrefix(cmd, "/") {
+		cmd = "/" + cmd
+	}
+	args := firstSub(argMatches)
+	var norm string
+	switch {
+	case cmd != "" && args != "":
+		norm = cmd + " " + args
+	case cmd != "":
+		norm = cmd
+	default:
+		norm = args
+	}
+
+	type span struct{ start, end int }
+	spans := make([]span, 0, len(nameMatches)+len(msgMatches)+len(argMatches))
+	for _, m := range nameMatches {
+		spans = append(spans, span{start: m[0], end: m[1]})
+	}
+	for _, m := range msgMatches {
+		spans = append(spans, span{start: m[0], end: m[1]})
+	}
+	for _, m := range argMatches {
+		spans = append(spans, span{start: m[0], end: m[1]})
+	}
+	slices.SortFunc(spans, func(a, b span) int {
+		return cmp.Compare(a.start, b.start)
+	})
+
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for i, sp := range spans {
+		if sp.start < last {
+			continue
+		}
+		b.WriteString(s[last:sp.start])
+		if i == 0 && norm != "" {
+			b.WriteByte(' ')
+			b.WriteString(norm)
+			b.WriteByte(' ')
+		} else {
+			b.WriteByte(' ')
+		}
+		last = sp.end
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func containsFoldASCII(s, lowerNeedle string) bool {
+	if len(lowerNeedle) == 0 || len(s) < len(lowerNeedle) {
+		return false
+	}
+	first := lowerNeedle[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	limit := len(s) - len(lowerNeedle)
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		if strings.EqualFold(s[i:i+len(lowerNeedle)], lowerNeedle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTrivialPingMessage(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	switch lower {
+	case "[request interrupted by user]",
+		"[request interrupted by user for tool use]",
+		"request interrupted by user":
+		return true
+	case "/bin/zsh", "/bin/bash", "/bin/sh",
+		"/usr/bin/zsh", "/usr/bin/bash", "/usr/bin/fish",
+		"/opt/homebrew/bin/zsh", "/opt/homebrew/bin/bash", "/opt/homebrew/bin/fish",
+		"/run/current-system/sw/bin/zsh", "/run/current-system/sw/bin/bash",
+		"zsh", "bash", "sh", "fish":
+		return true
+	case "/clear", "/model", "/compact", "/login", "/logout",
+		"/status", "/cost", "/doctor", "/help", "/exit":
+		return true
+	}
+	if strings.HasPrefix(trimmed, "/") {
+		return false
+	}
+	cleaned := strings.TrimFunc(trimmed, func(r rune) bool {
+		return unicode.IsPunct(r) || unicode.IsSpace(r)
+	})
+	switch strings.ToLower(cleaned) {
+	case "hi", "hello", "hey", "yo", "test", "ping":
+		return true
+	default:
+		return false
+	}
+}
+
+func shouldReplaceFirstPrompt(current, candidate string) bool {
+	if candidate == "" {
+		return false
+	}
+	if current == "" {
+		return true
+	}
+	return isTrivialPingMessage(current) && len(candidate) > 8 && !isTrivialPingMessage(candidate)
+}
+
+func updateLastTurn(lastSnippet, lastRole *string, candidate, role string) {
+	if candidate == "" {
+		return
+	}
+	if *lastSnippet == "" || !isTrivialPingMessage(candidate) {
+		*lastSnippet = candidate
+		*lastRole = role
+	}
+}
+
+type searchBodyBuilder struct {
+	buf   strings.Builder
+	runes int
+	last  string
+}
+
+func searchBodyHeadCap(tail []byte) int {
+	if len(tail) > 0 {
+		return MaxSearchBodyRunes * 3 / 4
+	}
+	return MaxSearchBodyRunes
+}
+
+func (b *searchBodyBuilder) appendTurn(clean, firstPrompt string, maxRunes int) {
+	if clean == "" || b.runes >= maxRunes || clean == firstPrompt || clean == b.last || isTrivialPingMessage(clean) {
+		return
+	}
+	sepRunes := 0
+	if b.runes > 0 {
+		sepRunes = 3
+	}
+	rem := maxRunes - b.runes - sepRunes
+	if rem <= 0 {
+		return
+	}
+	b.last = clean
+	if sepRunes > 0 {
+		b.buf.WriteString(" · ")
+		b.runes += sepRunes
+	}
+	if n := utf8.RuneCountInString(clean); n > rem {
+		chunk := truncateRunes(clean, rem)
+		b.buf.WriteString(chunk)
+		b.runes += utf8.RuneCountInString(chunk)
+		return
+	}
+	b.buf.WriteString(clean)
+	b.runes += utf8.RuneCountInString(clean)
+}
+
+func (b *searchBodyBuilder) String() string {
+	return b.buf.String()
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return strings.TrimSpace(s[:i])
+		}
+		count++
+	}
+	return s
 }
 
 func firstNonEmptyTitle(candidates ...string) string {

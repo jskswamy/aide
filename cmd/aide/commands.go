@@ -14,13 +14,25 @@ import (
 )
 
 func registerCommands(rootCmd *cobra.Command) {
+	rootCmd.AddGroup(&cobra.Group{ID: "start-here", Title: "Start Here:"})
+
+	resumeC := resumeCmd()
+	resumeC.GroupID = "start-here"
+	rootCmd.AddCommand(resumeC)
+
+	configC := configCmd()
+	configC.GroupID = "start-here"
+	rootCmd.AddCommand(configC)
+
+	doctorC := doctorCmd()
+	doctorC.GroupID = "start-here"
+	rootCmd.AddCommand(doctorC)
+
 	rootCmd.AddCommand(initCmd())
 	rootCmd.AddCommand(whichCmd())
 	rootCmd.AddCommand(validateCmd())
-	rootCmd.AddCommand(doctorCmd())
 	rootCmd.AddCommand(secretsCmd())
 	rootCmd.AddCommand(gatewayCmd())
-	rootCmd.AddCommand(configCmd())
 	rootCmd.AddCommand(agentsCmd())
 	rootCmd.AddCommand(profileCmd())
 	rootCmd.AddCommand(projectCmd())

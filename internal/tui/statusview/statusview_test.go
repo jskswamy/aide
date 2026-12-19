@@ -579,3 +579,59 @@ func TestStatusView_StandaloneLogoResponsiveAndEmbeddedHidden(t *testing.T) {
 		t.Fatalf("embedded statusview unexpectedly rendered logo:\n%s", out)
 	}
 }
+
+func TestStatusView_CompactAlertAndPostureClutterCleanup(t *testing.T) {
+	t.Parallel()
+	noColor := true
+	theme := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+
+	snap := &status.Snapshot{
+		MatchReason: "project override on top of path glob match: ~/src/*",
+		Capabilities: []ui.CapabilityDisplay{
+			{Name: "nix", Variants: []string{"nix"}},
+			{Name: "go", Variants: []string{"1.24"}},
+		},
+		PreLaunchNotices: []string{
+			"skipped: ~/.aws (not found)",
+			"skipped: ~/.kube (not found)",
+			"real launch notice",
+		},
+	}
+
+	posture := strings.Join(statusview.CompactPostureLines(snap, theme, 100), "\n")
+	if strings.Contains(posture, "Provider") || strings.Contains(posture, "none configured") {
+		t.Errorf("CompactPostureLines should omit Provider when none configured:\n%s", posture)
+	}
+	if !strings.Contains(posture, "This folder (+ ~/src/*)") {
+		t.Errorf("CompactPostureLines should shorten match reason:\n%s", posture)
+	}
+	if strings.Contains(posture, "nix (nix)") || !strings.Contains(posture, "nix") || !strings.Contains(posture, "go (1.24)") {
+		t.Errorf("CompactPostureLines should deduplicate nix (nix) while keeping go (1.24):\n%s", posture)
+	}
+
+	snapProf := &status.Snapshot{MatchReason: "project override on top of --profile work"}
+	postureProf := strings.Join(statusview.CompactPostureLines(snapProf, theme, 100), "\n")
+	if !strings.Contains(postureProf, "This folder (+ profile work)") {
+		t.Errorf("CompactPostureLines should shorten --profile override reason:\n%s", postureProf)
+	}
+
+	alerts := statusview.CompactAlertLines(snap, theme, 100)
+	joined := strings.Join(alerts, "\n")
+	if strings.Contains(joined, "skipped: ~/.aws") || strings.Contains(joined, "skipped: ~/.kube") {
+		t.Errorf("CompactAlertLines should collapse skipped: notices:\n%s", joined)
+	}
+	if !strings.Contains(joined, "⚠ real launch notice") {
+		t.Errorf("CompactAlertLines should keep real launch notice:\n%s", joined)
+	}
+	if !strings.Contains(joined, "○ 2 optional paths skipped (not found) — Shift+O › Health") {
+		t.Errorf("CompactAlertLines missing collapsed skipped summary:\n%s", joined)
+	}
+
+	// Single skipped path uses singular wording.
+	single := strings.Join(statusview.CompactAlertLines(&status.Snapshot{
+		PreLaunchNotices: []string{"skipped: ~/.aws (not found)"},
+	}, theme, 100), "\n")
+	if !strings.Contains(single, "○ 1 optional path skipped (not found)") {
+		t.Errorf("CompactAlertLines single skipped unexpected:\n%s", single)
+	}
+}

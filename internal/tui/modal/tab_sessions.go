@@ -114,18 +114,44 @@ func (m *SessionsModel) Cancel() {
 	if m.convSearch != nil {
 		m.convSearch.CloseSession()
 	}
+	if m.deps.CloseRanker != nil {
+		m.deps.CloseRanker()
+	}
 }
 
-// InHistorySection reports whether Tab 4 is currently displaying the History sub-tab.
+// SetError records an inline error message (e.g. failed workspace validation).
+func (m *SessionsModel) SetError(msg string) {
+	m.loadErr = msg
+}
+
+// InHistorySection reports whether Tab 2 is currently displaying the Switch/History sub-tab.
 func (m SessionsModel) InHistorySection() bool {
 	return m.section == sessionsSecHistory
 }
 
-// SelectSection switches between "active" and "history" sub-tabs, lazily loading
-// History on first activation.
+// EnsureHistory switches to the Switch/History sub-tab and lazily initializes
+// the embedded convsearch.Model on first activation.
+func (m *SessionsModel) EnsureHistory() tea.Cmd {
+	m.section = sessionsSecHistory
+	return m.ensureHistory()
+}
+
+// setSectionViewOnly updates the active section pill without triggering any
+// filesystem or helper initialization (safe to call from NewModel).
+func (m *SessionsModel) setSectionViewOnly(name string) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "history", "switch", "":
+		m.section = sessionsSecHistory
+	case "active":
+		m.section = sessionsSecActive
+	}
+}
+
+// SelectSection switches between "active" and "history"/"switch" sub-tabs, lazily loading
+// the Switch conversation list on first activation.
 func (m *SessionsModel) SelectSection(name string) tea.Cmd {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "history":
+	case "history", "switch":
 		m.section = sessionsSecHistory
 		return m.ensureHistory()
 	case "active":
@@ -156,26 +182,43 @@ func (m *SessionsModel) ensureHistory() tea.Cmd {
 		homeDir = m.deps.Draft.HomeDir
 		harnessName = m.deps.Draft.Baseline.Harness
 	}
+	if currentCWD == "" && m.deps.CurrentSession != nil {
+		currentCWD = m.deps.CurrentSession.Workspace
+	}
+	defHarness := strings.TrimSpace(m.deps.DefaultHarness)
+	if defHarness == "" {
+		defHarness = harnessName
+	}
 	w := max(m.lastW, 40)
-	h := max(m.lastH-2, 8)
+	h := max(m.lastH-1, 4)
 	var ranker *agentquery.Session
-	if m.deps.RankerSession != nil {
+	if m.deps.AskFunc == nil && m.deps.RankerSession != nil {
 		ranker = m.deps.RankerSession()
 	}
 	cs := convsearch.New(convsearch.Config{
-		Theme:         m.theme,
-		ProfileName:   profileName,
-		CurrentCWD:    currentCWD,
-		HomeDir:       homeDir,
-		StateDir:      m.deps.StateDir,
-		Harness:       harnessName,
-		Standalone:    false,
-		LoadLocal:     m.deps.LoadLocalHistory,
-		LoadOpenCode:  m.deps.LoadOpenCode,
-		DiscoverPeers: func() ([]sessionctl.Meta, error) { return m.deps.Discover(m.deps.StateDir) },
-		Session:       ranker,
-		Width:         w,
-		Height:        h,
+		Theme:              m.theme,
+		ProfileName:        profileName,
+		CurrentCWD:         currentCWD,
+		HomeDir:            homeDir,
+		StateDir:           m.deps.StateDir,
+		SelfPID:            m.deps.SelfPID,
+		Harness:            harnessName,
+		Standalone:         false,
+		Embedded:           true,
+		ShowNewRow:         true,
+		CurrentSession:     m.deps.CurrentSession,
+		AvailableHarnesses: m.deps.AvailableHarnesses,
+		DefaultHarness:     defHarness,
+		ValidateWorkspace:  m.deps.ValidateWorkspace,
+		LoadLocal:          m.deps.LoadLocalHistory,
+		LoadOpenCode:       m.deps.LoadOpenCode,
+		DiscoverPeers:      func() ([]sessionctl.Meta, error) { return m.deps.Discover(m.deps.StateDir) },
+		Session:            ranker,
+		AskFunc:            m.deps.AskFunc,
+		WarmFunc:           m.deps.WarmFunc,
+		LiveFunc:           m.deps.LiveFunc,
+		Width:              w,
+		Height:             h,
 	})
 	cmd := cs.EnsureLoaded()
 	m.convSearch = &cs
@@ -207,7 +250,7 @@ func (m SessionsModel) Update(msg tea.Msg) (SessionsModel, tea.Cmd) {
 		m.viewport.SetWidth(maxW)
 		m.viewport.SetHeight(max(maxH-2, 1))
 		if m.convSearch != nil {
-			m.convSearch.SetSize(maxW, max(maxH-2, 4))
+			m.convSearch.SetSize(maxW, max(maxH-1, 4))
 		}
 		m.scrollBy(0)
 		return m, nil
@@ -271,6 +314,13 @@ func (m SessionsModel) Update(msg tea.Msg) (SessionsModel, tea.Cmd) {
 		case tea.MouseWheelDown:
 			m.scrollBy(1)
 		default:
+		}
+		return m, nil
+	case tea.MouseClickMsg:
+		if m.section == sessionsSecHistory && m.convSearch != nil {
+			cs, cmd := m.convSearch.Update(msg)
+			m.convSearch = &cs
+			return m, cmd
 		}
 		return m, nil
 	default:
@@ -360,7 +410,7 @@ func (m SessionsModel) View(width, height int) string {
 	maxH := max(height, 4)
 
 	pills := tui.RenderSectionPills(m.theme, tui.SectionPillsSpec{
-		Names:  []string{"Active", "History"},
+		Names:  []string{"Active", "Switch"},
 		Active: int(m.section),
 		Hints:  []string{"([/])"},
 	}, maxW)
@@ -373,13 +423,13 @@ func (m SessionsModel) View(width, height int) string {
 			cs.SetSize(maxW, bodyH)
 			body = cs.View()
 		} else {
-			body = m.theme.Muted.Render("(loading conversation history...)")
+			body = m.theme.Muted.Render("(loading conversations...)")
 		}
 		return pills + "\n" + body
 	}
 
 	title := fmt.Sprintf("Active Sessions (%d)", len(m.entries))
-	footerLines := renderWrappedKeyHints(m.theme, "[/]:Active/History  r:refresh  j/k:scroll  pgup/pgdn:page", maxW)
+	footerLines := renderWrappedKeyHints(m.theme, "[/]:Active/Switch  r:refresh  j/k:scroll  pgup/pgdn:page", maxW)
 	rendered := splitRenderedLines(m.buildBodyLines(maxW))
 
 	headerRows := 2

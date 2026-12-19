@@ -11,6 +11,34 @@ config file, auto-detects agents on PATH and passes arguments through. With a
 config file, resolves the matching profile and applies environment, secrets, and
 sandbox policy.
 
+**Interactive Launchpad (bare `aide`):** On an interactive TTY without explicit
+`--agent`, `--resume`, `--resolve`, `--no-session-host`, `--format json`, or
+`-- <agent-args>`, bare `aide` opens the unified Launchpad (`convsearch`)
+showing the `aide` wordmark, a top **`Target Assistant (←/→)`** bar, a 1-line
+zero-SOPS launch summary banner (`Matched` · `Sandbox` · `Tools` · `Alerts`), a
+two-mode search bar (`/` local filter · `?` assistant-ranked search), and a
+split list/preview pane:
+
+- **Row 0 (`+ New conversation`)** is selected by default and shows the full
+  launch summary (live `Provider` for the chosen assistant, `Sandbox`, `Tools`,
+  fresh grants, alerts). Press `Enter` or `Esc` to launch immediately (`Ctrl+C`
+  quits), `←`/`→` + `Enter` to launch in another eligible assistant, or
+  `Shift+O` to open Chat-first `aide config`.
+- **Rows 1..N** list recent conversations for the active profile (`Folder (f)`
+  defaults to `[This folder]` and auto-widens to `[All]` if empty; `From (a)`
+  filters by source assistant). Pressing `Esc` on rows `1..N` or with an active
+  filter unwinds back to Row 0.
+- **`preferences.launchpad_layout`:** Defaults to `centered` (compact framed
+  card), and can be set to `inline` (non-alt-screen compact box preserving
+  scrollback) or `fullscreen` via `config.yaml`, `.aide.yaml`, or `Shift+O`
+  Settings.
+- **`preferences.show_info` matrix:** `always` opens the Launchpad; `warnings`
+  opens the Launchpad only when alerts/notices exist (clean launches start
+  directly); `off` starts directly with no pre-launch UI.
+- **Explicit bypasses:** Passing `--agent`, `--resume`, `--resolve`,
+  `--no-session-host`, `--format json`, `-- <agent-args>`, or running non-TTY
+  bypasses the Launchpad and keeps the inline pre-spawn Launch HUD behavior.
+
 **Persistent Flags** (available to all subcommands):
 
 | Flag | Default | Description |
@@ -70,6 +98,47 @@ to choose one: `aide gateway use <name|none> --agent <a>` or
 `--gateway <name|none>`), and when `aide session apply`, `aide restart`,
 or `--restart` runs non-interactively or from the target session's own
 TTY without `--ui-bridge-stdin`. Other failures exit `1`.
+
+---
+
+## aide resume
+
+```
+aide resume [id | latest | - | query...] [flags] [-- agent-args...]
+```
+
+Opens the unified Launchpad (`convsearch`) focused on recent conversations for
+the active profile, or resumes/hands off directly when given an explicit target.
+Selecting a different **`Target Assistant (←/→)`** than the conversation's
+source assistant transfers context via `internal/handoff.Build` (cross-assistant
+handoff).
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--profile <name>` | resolved from cwd | Profile to search |
+| `--agent <name>` | profile default | Target assistant (harness) to open or hand off into |
+| `--gateway <name\|none>` | saved choice | Gateway or plain `credentials:` binding to use for this run |
+| `--last`, `-l` | false | Directly resume the most recent conversation in this folder |
+| `--auto-approve` | false | Run agent without permission checks (sandbox still applies) |
+| `--no-auto-approve` | false | Override config: require permission checks |
+| `--with <caps>` | | Activate capabilities for this session (e.g., `--with k8s,docker`) |
+| `--without <caps>` | | Disable context capabilities for this session |
+
+**Positional precedence:**
+
+1. `--last` / `-l` / `latest` — headless direct launch of the most recent
+   conversation in `$PWD` (falling back to the profile's most recent entry if
+   none exist in `$PWD`).
+2. `-` — headless direct launch of the previous (2nd-most-recent) conversation.
+3. Exact match against a local transcript session ID or `aide` `session.Store`
+   ID — headless direct launch.
+4. Any other positional text (e.g., `aide resume auth-fix`) — opens the
+   Launchpad pre-filtered in `/` local mode with `<query>`.
+5. No arguments — opens the Launchpad on the most recent conversation (`Esc`
+   unwinds filters/matches, then quits).
+
+Cross-folder launches validate the destination workspace (fail-closed) and print
+a stderr reminder after exit: `aide: session in <target> ended; your shell is still in <cwd>.`
 
 ---
 
@@ -1744,25 +1813,34 @@ block agent startup.
 ## aide config
 
 ```
-aide config [section] [--section <name>] [--tab <name>] [--area <name>] [--profile <name>] [--agent <name>]
+aide config [section] [--section <name>] [--tab <name>] [--area <name>] [--profile <name>] [--agent <name>] [--manual]
 ```
 
-With no subcommand, opens the full-screen interactive settings UI and
-First-Run Setup flow (also reachable mid-session via `<prefix> u` - default
-`Ctrl+B u` - or uppercase `O` inside the Quick Menu). Requires a real interactive TTY on
-both stdin and stdout; exits `1` in non-TTY runs.
+With no section argument and no `--manual`, `aide config` opens directly into
+the full-width **Chat-first** configuration assistant (`RouteProfileChat`) with
+no left sidebar and lazy helper startup (zero eager spawn on open). Press
+`Shift+O` (`O`) from Chat to switch to the 9-route **Manual Settings**
+dashboard (`Overview`, `General & Auto-Switch`, `Tools & Integrations`, `AI
+Providers & Keys`, `Access & Isolation`, `Always Blocked`, `Isolation Presets`,
+`Health & Sync`, `Usage & Cost`), and press `?` from Manual Settings to return
+to Chat — both views share unsaved edits in `configStage`. Running `aide config`
+with `--manual`, a manual `[section]`, or from `Ctrl+]` `Shift+O` opens Manual
+Settings directly. Requires a real interactive TTY on both stdin and stdout;
+exits `1` in non-TTY runs.
 
 | Section / Flag | Description |
 |----------------|-------------|
-| `[section]` | Optional positional section: `overview` (`home`/`auto`, default), `chat` (`ask`/`assistant`), `setup` (`onboarding`/`onboard`/`init`/`1`), `general` (`profiles`/`profile`/`agents`/`2`), `tools` (`capabilities`/`cap`/`caps`/`3`), `providers` (`gateways`/`gateway`/`secrets`/`vault`), `access` (`sandbox`/`isolation`), `blocked` (`never-allow`), `presets` (`sandboxes`), `health` (`provision`/`provisioning`/`sync`/`doctor`/`keys`/`mux`/`preferences`/`4`), `usage` (`5`/`spend`/`cost`) |
+| `[section]` | Optional positional section: `chat` (`ask`/`assistant`, default), `overview` (`home`/`auto`), `setup` (`onboarding`/`onboard`/`init`/`1`), `general` (`profiles`/`profile`/`agents`/`2`), `tools` (`capabilities`/`cap`/`caps`/`3`), `providers` (`gateways`/`gateway`/`secrets`/`vault`), `access` (`sandbox`/`isolation`), `blocked` (`never-allow`), `presets` (`sandboxes`), `health` (`provision`/`provisioning`/`sync`/`doctor`/`keys`/`mux`/`preferences`/`4`), `usage` (`5`/`spend`/`cost`) |
 | `--section <name>` | Initial section (equivalent to positional `[section]`) |
 | `--tab <name>` | Alias for `--section` |
 | `--area <name>` | Alias for `--section` |
 | `--profile <name>` | Initial profile to focus |
-| `--agent <name>` | Override agent/harness used by **Ask Agent** chat |
+| `--agent <name>` | Override agent/harness used by Chat-first configuration assistant |
+| `--manual` | Open the 9-route Manual Settings dashboard directly (skip Chat-first landing; conflicts with `chat`/`ask`/`assistant`) |
 
 ```
 aide config
+aide config --manual
 aide config chat
 aide config general --profile work
 aide config --tab usage
@@ -1775,7 +1853,20 @@ aide config health
 aide config setup
 ```
 
-Open the profile-bound configuration chat from `aide config chat` (or click **[? Ask Agent]** in the top bar / **Ask Agent** in the sidebar, or press `?` anywhere) and from the in-session `Ctrl+]` modal via Tab `6` (**6 Ask Agent**) or global `?`. Inside chat, press `Ctrl+S` to cycle apply scope (`session`/`project`/`profile` when unlocked) and `Ctrl+D` to toggle redacted query details even while typing. Chat binds to the active profile's effective harness (or `--agent` / active session harness), pre-warms persistent ACP sessions (`agy acp`) while you type (reused across turns, tab switches, and `Esc`/reopen cycles up to a 5-minute idle TTL, torn down on profile switch, config edit/reload, or exit), and stages granular sandbox permissions (`readable`, `writable`, `deny`, `network_mode`, `allow_ports`, `env_allow`, `unguard`), additive new custom capabilities (staged until confirm/save in both `aide config` and `Ctrl+]`), and active-profile `match` rules / default `agent` (`aide config` only) through Go-side hard ceilings (`never_allow`, control-plane, `$HOME` root write).
+Chat-first mode is also reachable from `aide config chat` / `aide config ask`
+(forwarded to the default Chat-first route) and inside the in-session `Ctrl+]`
+modal as Tab `1` (**1 Ask**; Tab `2` is **2 Switch** — see
+[`aide session open`](#aide-session-open)). In Chat-first `aide config`, press
+`Ctrl+S` (or `s` when not typing) to cycle apply scope (`This folder` /
+profile; `This folder` is disabled in neutral directories such as `$HOME`, `/`,
+and `/tmp`), `Space` to toggle proposed grants (high-access grants start
+unchecked), `Enter` to send a prompt or save selected grants, `Tab` to switch
+between prompt and grant checklist, `Shift+O` (`O`) for Manual Settings, and
+`Esc` to cancel/unwind/quit. Chat binds to the active profile's effective
+harness (or `--agent` / active session harness), warms the helper lazily only
+when the user focuses the prompt, blocks raw secret pastes via
+`transcript.ScrubText`, and enforces Go-side hard ceilings (`never_allow`,
+control-plane, `$HOME` root write).
 
 ### aide config show
 
@@ -2066,38 +2157,45 @@ Clears any staged changes on the target session and emits `OSC 7501`
 aide session open [target-flags] [--tab <tab>] [--section <section>] [--format human|json]
 ```
 
-Opens the target session's in-pane 6-tab modal directly on a specific tab and
-optional sub-section via `POST /v1/open-modal` on the host-only `sessionctl`
-Unix socket (returns `opened: false` cleanly if the modal is already open or
-restarting).
+Opens the target session's in-pane 6-tab modal (`1 Ask · 2 Switch · 3 Tools ·
+4 Provider · 5 Usage · 6 Health`, plus `[Shift+O] Manual Settings`) directly on
+a specific tab and optional sub-section via `POST /v1/open-modal` on the
+host-only `sessionctl` Unix socket (returns `opened: false` cleanly if the
+modal is already open or restarting).
+
+Tab `1 Ask` opens in non-capturing browse/quick-fix mode (zero eager helper
+spawn) so `1–6`, `Shift+O`, `Tab` (EPERM quick-fix), and `Esc` (close modal)
+work immediately; press `?`, `i`, or `Enter` on the prompt to focus typing.
+Tab `2 Switch` embeds the shared Launchpad with `+ New conversation` (Row 0),
+the current active conversation (Row 1, handoffable via `←`/`→` + `Enter`), and
+past conversations.
 
 | Flag | Description |
 |------|-------------|
-| `--tab <tab>` | Modal tab to open: `permissions` (`tools`, `caps`, `sandbox`), `runtime` (`agent`, `provider`, `gateway`), `usage`, `sessions`, `status` (`posture`), `doctor` (`health`, which opens `status` on `health`), or `ask` (`chat`, `assistant`) |
+| `--tab <tab>` | Modal tab to open: `ask` (`chat`, `assistant`), `switch` (`sessions`, `session`, `history`), `permissions` (`tools`, `caps`, `sandbox`), `runtime` (`agent`, `provider`, `gateway`), `usage` (`cost`), `status` (`posture`), or `doctor` (`health`, which opens `status` on `health`) |
 | `--section <section>` | Sub-section within the target tab (e.g. `capabilities`, `paths`, `guards`, `network`, `harness`, `active`, `history`, `posture`, `health`, `diagnostics`) |
 
 Used by multiplexer integrations (`aide mux <name>`) and external scripts to
-jump directly to `5:Status › Posture & Live`, `5:Status › Health & Doctor`, or
-`4:Sessions › History` inside an active `aide` pane.
+jump directly to `6:Health › Posture & Live`, `6:Health › Health & Doctor`, or
+`2:Switch › History` inside an active `aide` pane.
 
-### aide session history
+### aide session history *(deprecated, hidden)*
+
+> **Deprecated:** use [`aide resume`](#aide-resume). `aide session history`
+> remains registered as a hidden compatibility alias.
 
 ```
 aide session history [--profile <name>] [--agent <name>]
 ```
 
-Opens the interactive profile-scoped cross-harness conversation search TUI
-(`convsearch`) across eligible harnesses (`claude`, `codex`, `pi`, `omp`,
-`opencode`, and `agy` on the built-in `default` profile). Press `/` for instant
-local multi-token filtering or `?` for agent-assisted natural-language search.
-Selecting a conversation re-anchors to its workspace directory (if different
-from the current working directory) and launches the conversation's harness
-resuming that session ID.
+Opens the profile-scoped cross-harness conversation picker (`convsearch`) and
+resumes or hands off the selected conversation in its validated workspace
+directory.
 
 | Flag | Description |
 |------|-------------|
 | `--profile <name>` | Profile to search (defaults to the resolved profile for the current directory) |
-| `--agent <name>` | Override agent/harness used for agent-assisted conversation search |
+| `--agent <name>` | Target assistant (harness) to open or hand off into |
 
 ---
 

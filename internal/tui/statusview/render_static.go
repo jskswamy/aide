@@ -101,11 +101,15 @@ func CompactPostureLines(snap *status.Snapshot, theme tui.Theme, maxW int) []str
 	matched := nonEmpty(snap.MatchReason, snap.ProfileSource)
 	if matched == "" {
 		matched = "default"
+	} else {
+		matched = shortenMatchReason(matched)
 	}
 	addKV("Matched", matched, theme.Text)
 
 	provText, provStyle := providerCompactSummary(snap, theme)
-	addKV("Provider", provText, provStyle)
+	if provText != "none configured" {
+		addKV("Provider", provText, provStyle)
+	}
 
 	sbText, sbStyle := sandboxCompactSummary(snap, theme)
 	addKV("Sandbox", sbText, sbStyle)
@@ -152,8 +156,14 @@ func CompactAlertLines(snap *status.Snapshot, theme tui.Theme, maxW int) []strin
 		}
 	}
 
+	var skippedCount int
 	for _, notice := range snap.PreLaunchNotices {
 		if seenMsg[notice] {
+			continue
+		}
+		seenMsg[notice] = true
+		if strings.HasPrefix(notice, "skipped:") {
+			skippedCount++
 			continue
 		}
 		for i, wl := range tui.WrapPathOrText(notice, max(maxW-2, 8), max(maxW-2, 8)) {
@@ -164,7 +174,30 @@ func CompactAlertLines(snap *status.Snapshot, theme tui.Theme, maxW int) []strin
 			}
 		}
 	}
+	if skippedCount == 1 {
+		lines = append(lines, tui.RenderWrappedPrefix(theme.Muted, "○ ", "1 optional path skipped (not found)", maxW)...)
+	} else if skippedCount > 1 {
+		msg := fmt.Sprintf("%d optional paths skipped (not found) — Shift+O › Health", skippedCount)
+		lines = append(lines, tui.RenderWrappedPrefix(theme.Muted, "○ ", msg, maxW)...)
+	}
 	return lines
+}
+
+func shortenMatchReason(s string) string {
+	const prefix = "project override on top of "
+	if rest, ok := strings.CutPrefix(s, prefix); ok {
+		if glob, ok := strings.CutPrefix(rest, "path glob match: "); ok {
+			return "This folder (+ " + glob + ")"
+		}
+		if prof, ok := strings.CutPrefix(rest, "--profile "); ok {
+			return "This folder (+ profile " + prof + ")"
+		}
+		if exact, ok := strings.CutPrefix(rest, "exact path match: "); ok {
+			return "This folder (+ " + exact + ")"
+		}
+		return "This folder (+ " + rest + ")"
+	}
+	return s
 }
 
 // RenderStatic writes the full TUI-styled status report to w.
@@ -258,7 +291,7 @@ func toolsCompactSummary(snap *status.Snapshot) string {
 	var parts []string
 	for _, c := range snap.Capabilities {
 		lbl := c.Name
-		if len(c.Variants) > 0 {
+		if len(c.Variants) > 1 || (len(c.Variants) == 1 && !strings.EqualFold(c.Variants[0], c.Name)) {
 			lbl += " (" + strings.Join(c.Variants, ", ") + ")"
 		}
 		if c.FreshGrant {

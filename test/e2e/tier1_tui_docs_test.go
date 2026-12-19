@@ -56,7 +56,7 @@ func TestTier1_F27_ModalOpensWithDimmedVTBackdrop(t *testing.T) {
 	}
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := stripANSI(sess.Snapshot())
-		return strings.Contains(plain, "Tools & Folders") || strings.Contains(plain, "Agent & Provider")
+		return strings.Contains(plain, "3 Tools") || strings.Contains(plain, "Active Tools & Integrations")
 	}) {
 		t.Errorf("modal content did not render over backdrop:\n%s", stripANSI(sess.Snapshot()))
 	}
@@ -242,11 +242,11 @@ func TestTier1_F28_Tab1RendersCapabilitiesScopePathsGuardsAndNetwork(t *testing.
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("1"))
+	_ = sess.WriteBytes([]byte("3"))
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return strings.Contains(plain, "tools & folders") &&
+		return strings.Contains(plain, "active tools & integrations") &&
 			(strings.Contains(plain, "caps") || strings.Contains(plain, "scope")) &&
 			strings.Contains(plain, "network")
 	}) {
@@ -273,7 +273,7 @@ func TestTier1_F28_Tab1ShowsActiveAndAvailableCapabilities(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("1"))
+	_ = sess.WriteBytes([]byte("3"))
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
@@ -398,7 +398,7 @@ func TestTier1_F28_Tab1ReflectsStagedOverridesAndRestartAppliesThem(t *testing.T
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("1"))
+	_ = sess.WriteBytes([]byte("3"))
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
 		return strings.Contains(plain, "k8s") && strings.Contains(plain, "staged")
@@ -456,11 +456,11 @@ gateway_choice:
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("2"))
+	_ = sess.WriteBytes([]byte("4"))
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
-		return strings.Contains(plain, "agent & provider") &&
+		return (strings.Contains(plain, "runtime overview") || strings.Contains(plain, "agent & provider")) &&
 			strings.Contains(plain, "gateway") &&
 			strings.Contains(plain, "gw-one")
 	}) {
@@ -499,7 +499,7 @@ gateway_choice:
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("2"))
+	_ = sess.WriteBytes([]byte("4"))
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := stripANSI(sess.Snapshot())
@@ -549,7 +549,7 @@ gateway_choice:
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
 	tab2Off := sess.SnapshotLen()
-	_ = sess.WriteBytes([]byte("2"))
+	_ = sess.WriteBytes([]byte("4"))
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()[tab2Off:]))
 		return strings.Contains(plain, "gw-beta") || strings.Contains(plain, "gateway")
@@ -609,7 +609,7 @@ func TestTier1_F29_Tab2DisplaysUntrustedProjectConfigNotice(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("2"))
+	_ = sess.WriteBytes([]byte("4"))
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
@@ -651,7 +651,7 @@ default_credentials: [work_key]
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("2"))
+	_ = sess.WriteBytes([]byte("4"))
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
@@ -698,7 +698,7 @@ func TestTier1_F30_Tab3DisplaysCCUsageJSONSummary(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := stripANSI(sess.Snapshot())
@@ -732,7 +732,7 @@ func TestTier1_F30_Tab3DegradesGracefullyWhenCCUsageMissing(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
@@ -762,7 +762,7 @@ func TestTier1_F30_Tab3ShowsLiveEffectivePolicyAndEnvInspector(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
@@ -807,7 +807,7 @@ default_credentials: [work_tok]
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 	time.Sleep(150 * time.Millisecond)
 	_ = sess.WriteBytes([]byte("d"))
 
@@ -848,7 +848,7 @@ func TestTier1_F30_Tab3ZeroRestartLeavesChildResponsiveAfterEsc(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 	time.Sleep(150 * time.Millisecond)
 	_ = sess.WriteBytes([]byte("d"))
 	_ = sess.WriteBytes([]byte{0x1B})
@@ -882,7 +882,9 @@ func TestTier1_F31_Tab4ListsCurrentSessionFromMetaJSON(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("4"))
+	_ = sess.WriteBytes([]byte("2"))
+	time.Sleep(100 * time.Millisecond)
+	_ = sess.WriteBytes([]byte("["))
 
 	pidStr := fmt.Sprintf("%d", sess.cmd.Process.Pid)
 	if !waitForCondition(5*time.Second, func() bool {
@@ -922,7 +924,9 @@ func TestTier1_F31_Tab4ListsConcurrentSecondSessionWithPaneIDs(t *testing.T) {
 
 	_ = sess1.WriteBytes([]byte{0x1D})
 	_, _ = sess1.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess1.WriteBytes([]byte("4"))
+	_ = sess1.WriteBytes([]byte("2"))
+	time.Sleep(100 * time.Millisecond)
+	_ = sess1.WriteBytes([]byte("["))
 
 	pid1 := fmt.Sprintf("%d", sess1.cmd.Process.Pid)
 	pid2 := fmt.Sprintf("%d", sess2.cmd.Process.Pid)
@@ -962,7 +966,9 @@ func TestTier1_F31_Tab4ShowsStagedChangeIndicator(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("4"))
+	_ = sess.WriteBytes([]byte("2"))
+	time.Sleep(100 * time.Millisecond)
+	_ = sess.WriteBytes([]byte("["))
 
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
@@ -1001,7 +1007,9 @@ func TestTier1_F31_Tab4IgnoresDeadPIDMetaJSON(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("4"))
+	_ = sess.WriteBytes([]byte("2"))
+	time.Sleep(100 * time.Millisecond)
+	_ = sess.WriteBytes([]byte("["))
 
 	pidStr := fmt.Sprintf("%d", sess.cmd.Process.Pid)
 	if !waitForCondition(5*time.Second, func() bool {
@@ -1035,7 +1043,7 @@ func TestTier1_F31_Tab4ReadOnlyViewRestoresCleanlyOnEsc(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("4"))
+	_ = sess.WriteBytes([]byte("2"))
 	time.Sleep(150 * time.Millisecond)
 	_ = sess.WriteBytes([]byte{0x1B})
 	if _, ok := sess.WaitForOutput("\x1b[?1049l", 5*time.Second); !ok {
@@ -1382,7 +1390,7 @@ func TestTier1_F33_AideConfigOpensFiveAreaDashboardAndQuitsOnQ(t *testing.T) {
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\n")
 
-	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "config")
+	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "config", "--manual")
 	if !waitForCondition(10*time.Second, func() bool {
 		plain := strings.ToLower(stripANSI(sess.Snapshot()))
 		return strings.Contains(plain, "overview") &&
@@ -1407,7 +1415,7 @@ func TestTier1_F33_AideConfigNavigatesAreasWithCCUsageAndQuitsOnCtrlC(t *testing
 	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\n")
 
-	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "config")
+	sess := startPTY(t, aideBin, env.envSlice(), env.Root, 32, 110, "config", "--manual")
 	if !waitForCondition(10*time.Second, func() bool {
 		return strings.Contains(strings.ToLower(stripANSI(sess.Snapshot())), "overview")
 	}) {
@@ -1583,7 +1591,9 @@ func TestTier1_F35_TUIDesignSystemCoversResponsiveAndLaunchHUD(t *testing.T) {
 		"statusview",
 		"doctorview",
 		"launchhud",
-		"5:status",
+		"1 ask",
+		"2 switch",
+		"6 health",
 		"altscreen",
 	} {
 		if !strings.Contains(lower, tok) {
@@ -1655,7 +1665,9 @@ func TestTier1_F35_DesignAndReadmeSyncedWithArchitectureAndCurrentCounts(t *test
 		"aide doctor",
 		"aide statusline",
 		"show_info",
-		"5:status",
+		"1 ask",
+		"2 switch",
+		"6 health",
 	} {
 		if !strings.Contains(readmeLower, tok) {
 			t.Errorf("README.md missing %q", tok)
@@ -1801,11 +1813,11 @@ func TestTier1_UnifiedStatus_ModalTab5StatusAndSessionOpen(t *testing.T) {
 		key   string
 		wants []string
 	}{
-		{"2", []string{"overview", "gateways"}},
-		{"3", []string{"all profiles", "breakdown", "diagnostics"}},
-		{"4", []string{"active sessions", "(this)", "history"}},
-		{"1", []string{"caps", "network", "tools & integrations"}},
-		{"5", []string{"posture & live", "health & doctor", "diagnostics", "default", "disabled"}},
+		{"4", []string{"overview", "gateways"}},
+		{"5", []string{"all profiles", "breakdown", "diagnostics"}},
+		{"2", []string{"new conversation", "current", "session"}},
+		{"3", []string{"caps", "network", "tools & integrations"}},
+		{"6", []string{"posture & live", "health & doctor", "diagnostics", "default", "disabled"}},
 	} {
 		offset := len(sess.Snapshot())
 		if err := sess.WriteBytes([]byte(tc.key)); err != nil {
@@ -1938,7 +1950,7 @@ func TestTier1_UnifiedStatus_ResponsiveModalWidths(t *testing.T) {
 			}
 
 			offset := len(sess.Snapshot())
-			if err := sess.WriteBytes([]byte("5")); err != nil {
+			if err := sess.WriteBytes([]byte("6")); err != nil {
 				t.Fatalf("write key '5' at %s: %v", sz.name, err)
 			}
 			if !waitForCondition(5*time.Second, func() bool {
@@ -1948,19 +1960,19 @@ func TestTier1_UnifiedStatus_ResponsiveModalWidths(t *testing.T) {
 				}
 				plain := strings.ToLower(stripANSI(snap[offset:]))
 				if sz.cols == 80 {
-					for _, tab := range []string{"1 tools", "2 agent", "3 usage", "4 sessions", "5 status"} {
+					for _, tab := range []string{"1 ask", "2 switch", "3 tools", "4 provider", "5 usage", "6 health"} {
 						if !strings.Contains(plain, tab) {
 							return false
 						}
 					}
 					for _, line := range strings.Split(plain, "\n") {
-						if strings.Contains(line, "1 tools") && strings.Contains(line, "5 status") && strings.Contains(line, "...") {
+						if strings.Contains(line, "1 ask") && strings.Contains(line, "6 health") && strings.Contains(line, "...") {
 							return false
 						}
 					}
 					return strings.Contains(plain, "posture & live")
 				}
-				return strings.Contains(plain, "status") && (strings.Contains(plain, "posture") || strings.Contains(plain, "post"))
+				return (strings.Contains(plain, "health") || strings.Contains(plain, "hlth") || strings.Contains(plain, "status")) && (strings.Contains(plain, "posture") || strings.Contains(plain, "post"))
 			}) {
 				t.Fatalf("Tab 5 did not render cleanly at %s:\n%s", sz.name, stripANSI(sess.Snapshot()[offset:]))
 			}
@@ -2269,7 +2281,7 @@ func TestTier1_UnifiedStatus_LivePTYWindowResizeReflow(t *testing.T) {
 		}
 
 		tab5Off := sess.SnapshotLen()
-		if err := sess.WriteBytes([]byte("5")); err != nil {
+		if err := sess.WriteBytes([]byte("6")); err != nil {
 			t.Fatalf("write '5': %v", err)
 		}
 		if !waitForCondition(5*time.Second, func() bool {
@@ -2294,7 +2306,7 @@ func TestTier1_UnifiedStatus_LivePTYWindowResizeReflow(t *testing.T) {
 				return false
 			}
 			delta := stripANSI(snap[resizeOff:])
-			return strings.Contains(delta, "│") && strings.Contains(delta, "Status & Health")
+			return strings.Contains(delta, "│") && (strings.Contains(delta, "6 Health") || strings.Contains(delta, "Posture & Live"))
 		}) {
 			t.Fatalf("modal Tab 5 did not redraw split-pane layout on live PTY SIGWINCH to 130x34:\n%s", stripANSI(sess.Snapshot()[resizeOff:]))
 		}

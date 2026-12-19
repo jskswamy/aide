@@ -172,7 +172,7 @@ func TestModalNoColorStripsAllSGRColors(t *testing.T) {
 	if modalSGRColorRE.MatchString(view) {
 		t.Fatalf("NO_COLOR=1 modal emitted SGR color codes:\n%q", view)
 	}
-	if !strings.Contains(view, "Tools & Folders") || !strings.Contains(view, "Agent") || !strings.Contains(view, "Status") || !strings.Contains(view, "0 staged") {
+	if !strings.Contains(view, "1 Ask") || !strings.Contains(view, "2 Switch") || !strings.Contains(view, "3 Tools") || !strings.Contains(view, "4 Provider") || !strings.Contains(view, "6 Health") || !strings.Contains(view, "0 staged") {
 		t.Fatalf("unexpected NO_COLOR view:\n%s", view)
 	}
 
@@ -239,7 +239,8 @@ func TestModalPreStagedFooterAndZeroChangeEnterNoRestart(t *testing.T) {
 		t.Fatal("Enter with 0 staged changes must not enter confirmation screen")
 	}
 
-	// Pre-staged ChangeSet shows count immediately and enters confirm on Enter.
+	// Pre-staged ChangeSet shows count immediately and enters confirm on 'A' (or Enter on Tools/Provider).
+	req.InitialTab = "permissions"
 	req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}, Gateway: "gw-b"}
 	mStaged := modal.NewModel(req)
 	if got := mStaged.Draft().ChangeCount(); got != 2 {
@@ -272,6 +273,7 @@ func TestModalPreStagedFooterAndZeroChangeEnterNoRestart(t *testing.T) {
 func TestModalConfirmValidationErrorKeepsOpenAndAppliesOnSuccess(t *testing.T) {
 	t.Parallel()
 	req := testModalRequest(t.TempDir())
+	req.InitialTab = "permissions"
 	req.Staged = &session.ChangeSet{Harness: "codex"}
 
 	var calls atomic.Int32
@@ -464,12 +466,13 @@ func TestModalOpenSettingsONilWiredDashboardAndGuards(t *testing.T) {
 func TestModalInnerSectionArrowsAndEscFilterClear(t *testing.T) {
 	t.Parallel()
 	req := testModalRequest(t.TempDir())
+	req.InitialTab = "permissions"
 	m := modal.NewModel(req)
 
-	// Left arrow on Tab 0 (Permissions) wraps inner section Caps -> Network without changing outer tab.
+	// Left arrow on Tab 3 (Permissions, idx 2) wraps inner section Caps -> Network without changing outer tab.
 	m1, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	mNet := mustModel(t, m1)
-	if mNet.ActiveTabIndex() != 0 {
+	if mNet.ActiveTabIndex() != 2 {
 		t.Fatalf("Left arrow in Permissions switched outer tab to %d", mNet.ActiveTabIndex())
 	}
 	if !strings.Contains(mNet.View().Content, "Outbound (filtered)") {
@@ -490,11 +493,11 @@ func TestModalInnerSectionArrowsAndEscFilterClear(t *testing.T) {
 		t.Fatalf("expected Right from Network to return to Caps section:\n%s", mCaps.View().Content)
 	}
 
-	// Switch to Tab 1 (Runtime) and verify Left/Right cycles inner sections (Overview -> Gateways).
-	mRT0, _ := mCaps.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	// Switch to Tab 4 (Provider/Runtime, idx 3) and verify Left/Right cycles inner sections (Overview -> Gateways).
+	mRT0, _ := mCaps.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 	mRT1, _ := mustModel(t, mRT0).Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	mGW := mustModel(t, mRT1)
-	if mGW.ActiveTabIndex() != 1 {
+	if mGW.ActiveTabIndex() != 3 {
 		t.Fatalf("Right arrow in Runtime switched outer tab to %d", mGW.ActiveTabIndex())
 	}
 	if !strings.Contains(mGW.View().Content, "select gateway") {
@@ -550,23 +553,14 @@ func TestModal_PrevTab_And_ConfirmKeyPaths(t *testing.T) {
 	req.Staged = &session.ChangeSet{WithCaps: []string{"k8s"}}
 	m := modal.NewModel(req)
 
-	// Shift+Tab from tab 0 wraps to tab 5 (Ask Agent); Esc returns to tab 0; '5' selects Status, then Left moves to tab 3 (Sessions).
+	// Shift+Tab from tab 0 (Ask) wraps to tab 5 (Health); Left moves to tab 4 (Usage); '6' selects Health.
 	m1, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 	if mustModel(t, m1).ActiveTabIndex() != 5 {
 		t.Fatalf("ShiftTab active tab = %d, want 5", mustModel(t, m1).ActiveTabIndex())
 	}
-	m1Back, cmdBack := m1.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	for range 3 {
-		if cmdBack == nil {
-			break
-		}
-		m1Back, cmdBack = m1Back.Update(cmdBack())
-	}
-	// Jump to Tab 5 (Status, index 4) and verify Left moves back to tab 3 (Sessions).
-	mStatus, _ := m1Back.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
-	m2, _ := mStatus.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
-	if mustModel(t, m2).ActiveTabIndex() != 3 {
-		t.Fatalf("Left active tab = %d, want 3", mustModel(t, m2).ActiveTabIndex())
+	m2, _ := m1.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	if mustModel(t, m2).ActiveTabIndex() != 4 {
+		t.Fatalf("Left active tab = %d, want 4", mustModel(t, m2).ActiveTabIndex())
 	}
 
 	// Enter confirmation screen, scroll with j/k/Up/Down, paste ignored, 'n' cancels, Ctrl+C closes.
@@ -604,10 +598,13 @@ func TestModalInitialTabAndSectionTargeting(t *testing.T) {
 		wantTabIdx     int
 		wantViewSubstr string
 	}{
-		{"capabilities", "permissions", "capabilities", 0, "space:toggle"},
-		{"paths", "permissions", "paths", 0, "a:read  w:write"},
-		{"runtime", "runtime", "", 1, "Auto-approve"},
-		{"usage", "usage", "", 2, "Usage"},
+		{"capabilities", "permissions", "capabilities", 2, "space:toggle"},
+		{"paths", "permissions", "paths", 2, "a:read  w:write"},
+		{"runtime", "runtime", "", 3, "Auto-approve"},
+		{"usage", "usage", "", 4, "Usage"},
+		{"switch", "switch", "", 1, "Switch"},
+		{"ask", "ask", "", 0, "Conversation"},
+		{"health", "status", "", 5, "Health"},
 	}
 
 	for _, tc := range cases {
@@ -702,6 +699,7 @@ func TestModalPathsLiveDirAutosuggestAndConfirmScopeCycle(t *testing.T) {
 func TestModalEnterBehavior_InteractiveTabsApplyKeysAndFooterClick(t *testing.T) {
 	home := t.TempDir()
 	req := testModalRequest(home)
+	req.InitialTab = "permissions"
 	m := modal.NewModel(req)
 
 	// 1. With 0 staged changes on TabPermissions > Caps, Enter toggles the highlighted cap (no "No staged changes" flash).
@@ -740,8 +738,8 @@ func TestModalEnterBehavior_InteractiveTabsApplyKeysAndFooterClick(t *testing.T)
 	}
 	tm, _ = tm.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 
-	// 4. On TabRuntime > Overview -> Enter jumps to Gateways; Enter on unselected gw-b selects it; Enter again confirms.
-	tm, _ = tm.Update(tea.KeyPressMsg{Code: '2', Text: "2"}) // Runtime tab (Overview)
+	// 4. On TabRuntime (4 Provider) > Overview -> Enter jumps to Gateways; Enter on unselected gw-b selects it; Enter again confirms.
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: '4', Text: "4"}) // Runtime tab (Overview)
 	tm, _ = tm.Update(tea.KeyPressMsg{Code: tea.KeyDown})                      // Row 1: Gateway
 	tm, _ = tm.Update(tea.KeyPressMsg{Code: tea.KeyEnter})                     // Jump to Gateways
 	if mustModel(t, tm).Confirming() || !strings.Contains(mustModel(t, tm).View().Content, "select gateway") {
@@ -869,12 +867,12 @@ func TestModalEPERMGuidedCard_PAndCAndCustomCapabilityCreator(t *testing.T) {
 		}
 	}
 
-	// Press 'C' -> switches to Tab 0 and shows pre-filled 2-field prompt.
+	// Press 'C' -> switches to Tab 3 (Tools/Permissions, idx 2) and shows pre-filled 2-field prompt.
 	var tm tea.Model = mPath
 	tm, _ = tm.Update(tea.KeyPressMsg{Code: 'C', Text: "C"})
 	mPrompt := mustModel(t, tm)
-	if mPrompt.ActiveTabIndex() != 0 {
-		t.Fatalf("ActiveTabIndex() = %d, want 0 after pressing C", mPrompt.ActiveTabIndex())
+	if mPrompt.ActiveTabIndex() != 2 {
+		t.Fatalf("ActiveTabIndex() = %d, want 2 after pressing C", mPrompt.ActiveTabIndex())
 	}
 	promptView := mPrompt.View().Content
 	if !strings.Contains(promptView, "Capability name:") || !strings.Contains(promptView, "Writable path:") {
@@ -961,6 +959,7 @@ func TestModalEPERMGuidedCard_PAndCAndCustomCapabilityCreator(t *testing.T) {
 
 func TestModalClickScopePillCyclesScope(t *testing.T) {
 	req := testModalRequest(t.TempDir())
+	req.InitialTab = "permissions"
 	m := modal.NewModel(req)
 	_ = m.View().Content
 
@@ -1024,8 +1023,9 @@ func TestModalCtrlOReloadStateRefreshesCapabilitiesAndGateways(t *testing.T) {
 	)
 	mDirect.ReloadFromDashboard(regUpdated, &inspUpdated)
 
-	// Filter for custom-db in Tab 1:Permissions > Caps and verify it is selectable.
+	// Filter for custom-db in Tab 3:Permissions > Caps and verify it is selectable.
 	var tm tea.Model = mDirect
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
 	tm, _ = tm.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	for _, r := range "custom-db" {
 		tm, _ = tm.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
@@ -1039,8 +1039,8 @@ func TestModalCtrlOReloadStateRefreshesCapabilitiesAndGateways(t *testing.T) {
 		t.Fatal("expected custom-db to be toggleable after ReloadFromDashboard")
 	}
 
-	// Switch to Tab 2:Runtime > Gateways, scroll/filter to gw-new, and verify gw-new appears.
-	tm, _ = tm.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	// Switch to Tab 4:Provider/Runtime > Gateways, scroll/filter to gw-new, and verify gw-new appears.
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 	tm, _ = tm.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
 	tm, _ = tm.Update(tea.KeyPressMsg{Code: 'G', Text: "G"})
 	if view := mustModel(t, tm).View().Content; !strings.Contains(view, "gw-new") {
@@ -1051,6 +1051,7 @@ func TestModalCtrlOReloadStateRefreshesCapabilitiesAndGateways(t *testing.T) {
 	inR, inW := io.Pipe()
 	var outBuf syncBuffer
 	reqRun := testModalRequest(home)
+	reqRun.InitialTab = "permissions"
 	reqRun.Input = inR
 	reqRun.Output = &outBuf
 
@@ -1203,7 +1204,7 @@ func TestModalOverhaul_GeometryTitleDividerAndConfirmPolish(t *testing.T) {
 	}
 
 	// Confirm gate uses RenderKeyHints style without bracketed prompt.
-	tm, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	tm, _ := m.Update(tea.KeyPressMsg{Code: 'A', Text: "A"})
 	confView := stripModalANSI(mustModel(t, tm).View().Content)
 	for _, want := range []string{"y/Enter:confirm", "s:scope", "n/Esc:back", "j/k:scroll"} {
 		if !strings.Contains(confView, want) {
@@ -1369,9 +1370,10 @@ func TestModalAlignedQuickMenuHighAccessScopeLabelsAndConfigUpdated(t *testing.T
 		"go":            capability.Builtins()["go"],
 	}
 
+	req.InitialTab = "permissions"
 	m := modal.NewModel(req)
 	initialPlain := stripModalANSI(m.View().Content)
-	for _, want := range []string{"Tools & Folders", "Agent & Provider", "Usage", "Sessions", "O:settings", "Scope (s): [this session only] · .aide.yaml · profile"} {
+	for _, want := range []string{"1 Ask", "2 Switch", "3 Tools", "4 Provider", "5 Usage", "6 Health", "Shift+O:settings", "Scope (s): [this session only] · .aide.yaml · profile"} {
 		if !strings.Contains(initialPlain, want) {
 			t.Fatalf("aligned Quick Menu missing %q:\n%s", want, initialPlain)
 		}
@@ -1465,6 +1467,7 @@ func TestModalAlignedQuickMenuHighAccessRedBadgeColor(t *testing.T) {
 		"aws": capability.Builtins()["aws"],
 	}
 	t.Setenv("NO_COLOR", "")
+	reqColor.InitialTab = "permissions"
 	mColor := modal.NewModel(reqColor)
 	noColorFalse := false
 	wantBadge := tui.NewTheme(tui.ThemeOptions{NoColor: &noColorFalse}).StatusErr.Render("[High Access]")
@@ -1483,6 +1486,7 @@ func TestModalAlignedQuickMenu_CustomizedBuiltinHighAccess(t *testing.T) {
 		"npm":    {Name: "npm", Writable: []string{"~/.cache/npm-safe"}},
 	})
 
+	req.InitialTab = "permissions"
 	m := modal.NewModel(req)
 	plain := stripModalANSI(m.View().Content)
 	for _, line := range strings.Split(plain, "\n") {
@@ -1683,7 +1687,7 @@ func TestModal_PermChatAndSessionsHistoryRelaunch(t *testing.T) {
 	insp := modal.NewInspectFromSessionState(st)
 	insp.Effective.SuggestedCaps = []sessionctl.CapabilitySummary{{Name: "go"}}
 
-	// 1. Tab 1 `?:ask agent` opens permchat and stages detected chip -> confirmation gate.
+	// 1. Tab 1 `Ask` starts unfocused with detected 'go' chip selected; check/confirm stages into DraftState.
 	req := modal.Request{
 		Cols:         120,
 		Rows:         34,
@@ -1694,9 +1698,8 @@ func TestModal_PermChatAndSessionsHistoryRelaunch(t *testing.T) {
 		},
 	}
 	var cur tea.Model = modal.NewModel(req)
-	cur, _ = cur.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
-	if !strings.Contains(stripModalANSI(cur.View().Content), "Ask Agent") {
-		t.Fatalf("expected Ask Agent overlay on Tab 1 '?'")
+	if !strings.Contains(stripModalANSI(cur.View().Content), "1 Ask") {
+		t.Fatalf("expected 1 Ask tab on initial open")
 	}
 	// Press Enter on zero-LLM detected 'go' chip -> emits permChatConfirmedMsg -> opens confirm gate.
 	var cmd tea.Cmd
@@ -1715,7 +1718,8 @@ func TestModal_PermChatAndSessionsHistoryRelaunch(t *testing.T) {
 		t.Fatal("expected permchat confirmation to stage changes into DraftState")
 	}
 
-	// 2. Tab 4 Sessions `[`/`]` switches to History lazily and cross-dir selection returns OutcomeRelaunchTarget.
+	// 2. Tab 2 Switch (`sessions` legacy alias) opens Switch lazily and cross-dir selection returns OutcomeRelaunchTarget.
+	repoB := t.TempDir()
 	req2 := modal.Request{
 		Cols:           120,
 		Rows:           34,
@@ -1733,7 +1737,7 @@ func TestModal_PermChatAndSessionsHistoryRelaunch(t *testing.T) {
 							{
 								Harness:   "codex",
 								SessionID: "sess-codex-77",
-								Workspace: "/work/repo-b",
+								Workspace: repoB,
 								Title:     "Cross-dir task",
 							},
 						},
@@ -1764,7 +1768,8 @@ func TestModal_PermChatAndSessionsHistoryRelaunch(t *testing.T) {
 	}
 	var cur2 tea.Model = modal.NewModel(req2)
 	cur2 = drainModalCmd(cur2, cur2.Init())
-	// Press Enter once -> confirm panel, Enter twice -> SelectMsg -> OutcomeRelaunchTarget.
+	// Move from Row 0 (+ New conversation) to Row 1 (codex:sess-codex-77), then Enter -> confirm -> Enter -> OutcomeRelaunchTarget.
+	cur2, _ = cur2.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	cur2, _ = cur2.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	cur2, cmd = cur2.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd != nil {
@@ -1778,7 +1783,7 @@ func TestModal_PermChatAndSessionsHistoryRelaunch(t *testing.T) {
 	if res.Outcome != modal.OutcomeRelaunchTarget || res.RelaunchTarget == nil {
 		t.Fatalf("expected OutcomeRelaunchTarget, got %+v", res)
 	}
-	if res.RelaunchTarget.Harness != "codex" || res.RelaunchTarget.HarnessSessionID != "sess-codex-77" || res.RelaunchTarget.TargetCWD != "/work/repo-b" {
+	if res.RelaunchTarget.Harness != "claude" || res.RelaunchTarget.HandoffSource == nil || res.RelaunchTarget.HandoffSource.Harness != "codex" || res.RelaunchTarget.HandoffSource.SessionID != "sess-codex-77" || res.RelaunchTarget.TargetCWD != repoB {
 		t.Fatalf("unexpected RelaunchTarget: %+v", res.RelaunchTarget)
 	}
 }

@@ -512,8 +512,9 @@ func ValidateContinuationWorkspace(cfg *config.Config, configDir, profileName, t
 	}
 
 	var rc *aidectx.ResolvedContext
+	var cleanCfg config.Config
 	if cfg != nil {
-		cleanCfg := *cfg
+		cleanCfg = *cfg
 		cleanCfg.ProjectOverride = nil
 		if len(cleanCfg.Contexts) > 0 {
 			if _, hasDefault := cleanCfg.Contexts[config.DefaultProfileName]; !hasDefault {
@@ -568,6 +569,13 @@ func ValidateContinuationWorkspace(cfg *config.Config, configDir, profileName, t
 	}
 	if rc != nil && profileName != "" && rc.Source == aidectx.SourceMatch && rc.Name != profileName {
 		return "", fmt.Errorf("workspace %q matches profile %q, refusing continuation under profile %q", resolvedCWD, rc.Name, profileName)
+	}
+	if cfg != nil && profileName != "" && !config.IsDefaultProfile(profileName) {
+		if pctx, ok := cleanCfg.Contexts[profileName]; ok && len(pctx.Match) > 0 {
+			if rc == nil || rc.Source != aidectx.SourceMatch || rc.Name != profileName {
+				return "", fmt.Errorf("workspace %q does not match profile %q", resolvedCWD, profileName)
+			}
+		}
 	}
 	return resolvedCWD, nil
 }

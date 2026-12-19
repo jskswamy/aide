@@ -10,10 +10,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/jskswamy/aide/internal/config"
-	aidectx "github.com/jskswamy/aide/internal/context"
-	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/mux"
 	"github.com/jskswamy/aide/internal/output"
@@ -21,7 +18,6 @@ import (
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/transcript"
 	"github.com/jskswamy/aide/internal/tui"
-	"github.com/jskswamy/aide/internal/tui/convsearch"
 	"github.com/spf13/cobra"
 )
 
@@ -177,7 +173,7 @@ func sessionOpenCmd() *cobra.Command {
 		},
 	}
 	tf.register(cmd)
-	cmd.Flags().StringVar(&tab, "tab", "", "Modal tab to open (permissions, runtime, usage, sessions, status, ask)")
+	cmd.Flags().StringVar(&tab, "tab", "", "Modal tab to open (ask, switch, permissions, runtime, usage, status)")
 	cmd.Flags().StringVar(&section, "section", "", "Modal sub-section to select within the target tab")
 	return cmd
 }
@@ -454,9 +450,36 @@ func warnGuardPaths(w io.Writer, cs session.ChangeSet, activeGuards []string, ho
 	}
 }
 
-// runSessionHistoryPicker is a test seam for verifying `aide session history`
-// profile resolution, directory re-anchoring, and Launcher.Launch wiring.
-var runSessionHistoryPicker = defaultSessionHistoryPicker
+// runSessionHistoryPicker is a legacy test seam retained for `aide session history`.
+var runSessionHistoryPicker = func(
+	cmd *cobra.Command,
+	cfg *config.Config,
+	cfgDir, homeDir, cwd, profileName string,
+	profileCtx config.Context,
+) (transcript.SessionEntry, bool, error) {
+	agentOverride, _ := cmd.Flags().GetString("agent")
+	action, picked, err := runLaunchpadPicker(cmd, launchpadOptions{
+		Config:             cfg,
+		ConfigDir:          cfgDir,
+		HomeDir:            homeDir,
+		CWD:                cwd,
+		ProfileName:        profileName,
+		ProfileCtx:         profileCtx,
+		DefaultHarness:     launcher.ResolveProfileHarness(cfg, profileName, agentOverride),
+		PinTargetHarness:   cmd.Flags().Changed("agent"),
+		ShowNewRow:         false,
+		InitialCursor:      0,
+		AllowEscLaunch:     false,
+	})
+	if err != nil || !picked {
+		return transcript.SessionEntry{}, false, err
+	}
+	return transcript.SessionEntry{
+		Harness:   action.TargetHarness,
+		SessionID: action.SessionID,
+		Workspace: action.Workspace,
+	}, true, nil
+}
 
 // runSessionHistoryLaunch is a test seam for verifying Launcher.Launch arguments.
 var runSessionHistoryLaunch = func(l *launcher.Launcher, cwd, agentOverride string) error {
@@ -469,6 +492,8 @@ func sessionHistoryCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "history",
 		Short:        "Search and continue conversations across harnesses in the active profile",
+		Hidden:       true,
+		Deprecated:   "use 'aide resume'",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -486,21 +511,9 @@ func sessionHistoryCmd() *cobra.Command {
 				return fmt.Errorf("loading config: %w", err)
 			}
 
-			profileName := strings.TrimSpace(profileFlag)
-			if profileName == "" {
-				if rc, rerr := aidectx.Resolve(cfg, cwd, aidectx.GitRemotes(cwd)); rerr == nil && rc != nil {
-					profileName = rc.Name
-				}
-			}
-			if profileName == "" {
-				profileName = cfg.DefaultContext
-			}
-			if profileName == "" {
-				profileName = config.DefaultProfileName
-			}
-			profileCtx, ok := cfg.Contexts[profileName]
-			if !ok {
-				return fmt.Errorf("unknown profile %q", profileName)
+			profileName, profileCtx, err := resolveResumeProfile(cfg, cwd, profileFlag)
+			if err != nil {
+				return err
 			}
 
 			selected, picked, err := runSessionHistoryPicker(cmd, cfg, cfgDir, homeDir, cwd, profileName, profileCtx)
@@ -510,138 +523,17 @@ func sessionHistoryCmd() *cobra.Command {
 			if !picked {
 				return nil
 			}
-			if !harness.IsValidSessionToken(selected.SessionID) {
-				return fmt.Errorf("invalid session ID %q", selected.SessionID)
-			}
-			if d, ok := harness.Lookup(selected.Harness); !ok || !d.EligibleForProfile(profileName) {
-				return fmt.Errorf("harness %q is not eligible for profile %q", selected.Harness, profileName)
-			}
-
-			targetCWD := cwd
-			if strings.TrimSpace(selected.Workspace) != "" {
-				resolvedWS, verr := launcher.ValidateContinuationWorkspace(cfg, cfgDir, profileName, selected.Workspace, homeDir)
-				if verr != nil {
-					return verr
-				}
-				targetCWD = resolvedWS
-				curClean := filepath.Clean(cwd)
-				if resolvedCur, cerr := filepath.EvalSymlinks(curClean); cerr == nil && resolvedCur != "" {
-					curClean = filepath.Clean(resolvedCur)
-				}
-				if curClean != targetCWD {
-					if err := os.Chdir(targetCWD); err != nil {
-						return fmt.Errorf("changing directory to %s: %w", targetCWD, err)
-					}
-					fmt.Fprintf(cmd.ErrOrStderr(), "Re-anchored to %s (note: your parent shell remains in %s after exit).\n", targetCWD, cwd)
-				}
-			}
-
 			l := newInteractiveLauncher(false)
 			l.ConfigDir = cfgDir
 			l.Profile = profileName
-			l.Resume = selected.SessionID
-			l.ResumeSet = true
-			return runSessionHistoryLaunch(l, targetCWD, selected.Harness)
+			action := buildLaunchActionForEntry(selected, selected.Harness, cwd)
+			runLaunch := func(ll *launcher.Launcher, launchCWD, agentOverride string, _ []string, _, _ bool, _, _ []string) error {
+				return runSessionHistoryLaunch(ll, launchCWD, agentOverride)
+			}
+			return executeLaunchAction(cmd, l, cfg, cfgDir, homeDir, cwd, profileName, action, nil, false, false, nil, nil, runLaunch)
 		},
 	}
 	cmd.Flags().StringVar(&profileFlag, "profile", "", "Profile to search (defaults to resolved profile for current directory)")
-	cmd.Flags().StringVar(&agentFlag, "agent", "", "Override agent/harness used for agent-assisted conversation search")
+	cmd.Flags().StringVar(&agentFlag, "agent", "", "Target assistant (harness) to open or hand off into")
 	return cmd
-}
-
-type standaloneConvSearchModel struct {
-	inner    convsearch.Model
-	selected *transcript.SessionEntry
-}
-
-func (m standaloneConvSearchModel) Init() tea.Cmd { return m.inner.Init() }
-
-func (m standaloneConvSearchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.KeyPressMsg:
-		if msg.String() == "ctrl+c" {
-			m.inner.CloseSession()
-			return m, tea.Quit
-		}
-	case convsearch.SelectMsg:
-		e := msg.Entry
-		m.selected = &e
-		m.inner.CloseSession()
-		return m, tea.Quit
-	case convsearch.CloseMsg:
-		m.inner.CloseSession()
-		return m, tea.Quit
-	}
-	var cmd tea.Cmd
-	m.inner, cmd = m.inner.Update(msg)
-	return m, cmd
-}
-
-func (m standaloneConvSearchModel) View() tea.View {
-	v := tea.NewView(m.inner.View())
-	v.AltScreen = true
-	return v
-}
-
-func defaultSessionHistoryPicker(
-	cmd *cobra.Command,
-	cfg *config.Config,
-	cfgDir, homeDir, cwd, profileName string,
-	profileCtx config.Context,
-) (transcript.SessionEntry, bool, error) {
-	inFile, inOK := cmd.InOrStdin().(*os.File)
-	outFile, outOK := cmd.OutOrStdout().(*os.File)
-	if !inOK || !outOK || !isInteractiveTerminal(inFile) || !isInteractiveTerminal(outFile) {
-		return transcript.SessionEntry{}, false, fmt.Errorf("%s requires an interactive terminal (TTY)", cmd.CommandPath())
-	}
-
-	agentOverride, _ := cmd.Flags().GetString("agent")
-	agentOverride = strings.TrimSpace(agentOverride)
-	harnessName := launcher.ResolveProfileHarness(cfg, profileName, agentOverride)
-	sess := launcher.NewConversationRankerSession(cfg, cfgDir, profileName, homeDir, cwd, nil, nil, agentOverride)
-	if sess != nil {
-		defer sess.Close()
-	}
-	ocOpts := launcher.ProfileOpenCodeListOptions(profileCtx, homeDir, nil)
-
-	csModel := convsearch.New(convsearch.Config{
-		Theme:       tui.NewTheme(tui.ThemeOptions{}),
-		ProfileName: profileName,
-		CurrentCWD:  cwd,
-		HomeDir:     homeDir,
-		StateDir:    sessionStateDir(),
-		Harness:     harnessName,
-		Standalone:  true,
-		Session:     sess,
-		LoadLocal: func(ctx context.Context) transcript.ListResult {
-			return transcript.ListProfileSessions(ctx, transcript.ListOptions{
-				Config:      cfg,
-				ProfileName: profileName,
-				Context:     profileCtx,
-				HomeDir:     homeDir,
-			})
-		},
-		LoadOpenCode: func(ctx context.Context) ([]transcript.SessionEntry, error) {
-			entries, lerr := transcript.ListOpenCodeSessions(ctx, ocOpts)
-			if lerr != nil {
-				return nil, lerr
-			}
-			return transcript.FilterProfileSessions(cfg, profileName, homeDir, entries), nil
-		},
-	})
-
-	p := tea.NewProgram(
-		standaloneConvSearchModel{inner: csModel},
-		tea.WithInput(inFile),
-		tea.WithOutput(outFile),
-		tea.WithContext(cmdContext(cmd)),
-	)
-	finalModel, err := p.Run()
-	if err != nil {
-		return transcript.SessionEntry{}, false, err
-	}
-	if sm, ok := finalModel.(standaloneConvSearchModel); ok && sm.selected != nil {
-		return *sm.selected, true, nil
-	}
-	return transcript.SessionEntry{}, false, nil
 }

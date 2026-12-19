@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -143,6 +144,25 @@ func (a *applySessionState) clear() {
 	a.mu.Unlock()
 }
 
+// Semantic modal tab identifiers (order-independent across all dispatch logic).
+const (
+	tabIDAsk         = "ask"
+	tabIDSwitch      = "switch"
+	tabIDPermissions = "permissions"
+	tabIDRuntime     = "runtime"
+	tabIDUsage       = "usage"
+	tabIDStatus      = "status"
+)
+
+func normalizeInitialTabID(id string) string {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "sessions", "session", "history":
+		return tabIDSwitch
+	default:
+		return strings.ToLower(strings.TrimSpace(id))
+	}
+}
+
 // Model is the top-level BubbleTea model for aide's mid-session centered modal.
 type Model struct {
 	req      Request
@@ -162,18 +182,19 @@ type Model struct {
 	width  int
 	height int
 
-	confirming    bool
-	applying      bool
-	applyState    *applySessionState
-	ykModal       yubikey.Modal
-	ykVisible     bool
-	configUpdated bool
-	confirmErr    string
-	infoMsg       string
-	diffView      tui.DiffView
-	resumePrev    ResumePreview
-	result        Result
-	zonePrefix    string
+	confirming      bool
+	applying        bool
+	applyState      *applySessionState
+	ykModal         yubikey.Modal
+	ykVisible       bool
+	configUpdated   bool
+	confirmErr      string
+	infoMsg         string
+	pendingRelaunch *RelaunchTarget
+	diffView        tui.DiffView
+	resumePrev      ResumePreview
+	result          Result
+	zonePrefix      string
 }
 
 var modalZoneSeq uint64
@@ -245,12 +266,12 @@ func NewModel(req Request) Model {
 	}
 
 	tabs := []tui.TabItem{
-		{ID: "permissions", Label: "Tools & Folders", Shortcut: "1"},
-		{ID: "runtime", Label: "Agent & Provider", Shortcut: "2"},
-		{ID: "usage", Label: "Usage", Shortcut: "3"},
-		{ID: "sessions", Label: "Sessions", Shortcut: "4"},
-		{ID: "status", Label: "Status & Health", Shortcut: "5"},
-		{ID: "ask", Label: "Ask Agent", Shortcut: "6"},
+		{ID: tabIDAsk, Label: "Ask", Shortcut: "1"},
+		{ID: tabIDSwitch, Label: "Switch", Shortcut: "2"},
+		{ID: tabIDPermissions, Label: "Tools", Shortcut: "3"},
+		{ID: tabIDRuntime, Label: "Provider", Shortcut: "4"},
+		{ID: tabIDUsage, Label: "Usage", Shortcut: "5"},
+		{ID: tabIDStatus, Label: "Health", Shortcut: "6"},
 	}
 
 	dv := tui.NewDiffView(theme, nil)
@@ -281,20 +302,25 @@ func NewModel(req Request) Model {
 		m.perm.SetCreateCapFunc(req.Deps.CreateCustomCapability)
 	}
 	if req.InitialTab != "" {
-		m.tabBar.SelectByID(req.InitialTab)
+		m.tabBar.SelectByID(normalizeInitialTabID(req.InitialTab))
 	}
-	_ = m.usage.SetActive(m.tabBar.ActiveIndex() == 2)
-	if m.tabBar.ActiveIndex() == 5 {
+	_ = m.usage.SetActive(m.activeTabID() == tabIDUsage)
+	if m.activeTabID() == tabIDAsk {
 		_ = m.ask.EnsureOpen()
 	}
+	if m.activeTabID() == tabIDSwitch {
+		m.sessions.setSectionViewOnly(req.InitialSection)
+	}
 	if req.InitialSection != "" {
-		switch m.tabBar.ActiveIndex() {
-		case 1:
+		switch m.activeTabID() {
+		case tabIDRuntime:
 			m.rt.SelectSection(req.InitialSection)
-		case 3:
-			// History is lazily initialized via sessionsInitHistoryMsg in Init().
-		case 4:
+		case tabIDSwitch:
+			// History/Switch view is initialized via sessionsInitHistoryMsg in Init().
+		case tabIDStatus:
 			m.status.SelectSection(req.InitialSection)
+		case tabIDPermissions:
+			m.perm.SelectSection(req.InitialSection)
 		default:
 			m.perm.SelectSection(req.InitialSection)
 		}
@@ -307,25 +333,37 @@ func buildModalTheme() tui.Theme {
 	return tui.DefaultTheme()
 }
 
-// Init kicks off asynchronous data loading across active tabs. Tab 3 (Usage)
-// loads lazily only when opened directly (e.g. InitialTab: "usage" / Ctrl+B d)
-// so opening Tab 1 via Ctrl+] never triggers background usage spawns.
+// Init kicks off asynchronous data loading across active tabs. Usage loads
+// lazily only when opened directly (e.g. InitialTab: "usage" / Ctrl+B d), and
+// Ask starts unfocused with zero eager helper WarmCmd().
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{
 		m.perm.Init(),
 		m.rt.Init(),
 		m.sessions.Init(),
 	}
-	if m.ActiveTabIndex() == 2 {
+	if m.activeTabID() == tabIDUsage {
 		cmds = append(cmds, m.usage.Init())
 	}
-	if m.ActiveTabIndex() == 3 && strings.EqualFold(strings.TrimSpace(m.req.InitialSection), "history") {
-		cmds = append(cmds, func() tea.Msg { return sessionsInitHistoryMsg{} })
-	}
-	if m.ActiveTabIndex() == 5 && m.ask.chat != nil {
-		cmds = append(cmds, m.ask.chat.WarmCmd())
+	if m.activeTabID() == tabIDSwitch {
+		sec := strings.ToLower(strings.TrimSpace(m.req.InitialSection))
+		if sec == "" || sec == "history" || sec == "switch" {
+			cmds = append(cmds, func() tea.Msg { return sessionsInitHistoryMsg{} })
+		}
 	}
 	return tea.Batch(cmds...)
+}
+
+// ActiveTabID returns the semantic identifier of the currently active tab.
+func (m Model) ActiveTabID() string {
+	return m.activeTabID()
+}
+
+func (m Model) activeTabID() string {
+	if it, ok := m.tabBar.ActiveItem(); ok {
+		return it.ID
+	}
+	return ""
 }
 
 // Draft returns the shared DraftState managed by the modal.
@@ -398,10 +436,10 @@ func (m Model) ScopeZoneID() string {
 	if m.confirming {
 		return m.zonePrefix + "scope-sel"
 	}
-	switch m.tabBar.ActiveIndex() {
-	case 1:
+	switch m.activeTabID() {
+	case tabIDRuntime:
 		return m.rt.ScopeZoneID()
-	case 4:
+	case tabIDStatus:
 		return m.status.ScopeZoneID()
 	default:
 		return m.perm.ScopeZoneID()
@@ -455,6 +493,9 @@ func (m *Model) ReloadFromDashboard(reg map[string]capability.Capability, insp *
 	m.perm.Refresh()
 	m.rt.Refresh()
 	m.status.Refresh()
+	if m.activeTabID() == tabIDAsk {
+		_ = m.ask.EnsureOpen()
+	}
 }
 
 func syncEffectiveFromReload(dst *sessionctl.InspectPolicy, src sessionctl.InspectPolicy) {
@@ -499,19 +540,19 @@ func syncEffectiveFromReload(dst *sessionctl.InspectPolicy, src sessionctl.Inspe
 }
 
 func (m Model) activeTabIsCapturing() bool {
-	switch m.tabBar.ActiveIndex() {
-	case 0:
-		return m.perm.IsCapturingInput()
-	case 1:
-		return m.rt.IsCapturingInput()
-	case 2:
-		return m.usage.IsCapturingInput()
-	case 3:
-		return m.sessions.IsCapturingInput()
-	case 4:
-		return m.status.IsCapturingInput()
-	case 5:
+	switch m.activeTabID() {
+	case tabIDAsk:
 		return m.ask.IsCapturingInput()
+	case tabIDSwitch:
+		return m.sessions.IsCapturingInput()
+	case tabIDPermissions:
+		return m.perm.IsCapturingInput()
+	case tabIDRuntime:
+		return m.rt.IsCapturingInput()
+	case tabIDUsage:
+		return m.usage.IsCapturingInput()
+	case tabIDStatus:
+		return m.status.IsCapturingInput()
 	default:
 		return false
 	}
@@ -676,10 +717,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.sessions.SelectSection("history")
 
 	case openAskTabMsg:
-		return m, m.selectTab(5)
+		return m, m.selectTabByID(tabIDAsk)
 
 	case askTabCloseMsg:
-		return m, m.selectTab(0)
+		m.cancelActiveQueries()
+		m.result = Result{Outcome: OutcomeClose}
+		return m, tea.Quit
 
 	case permChatConfirmedMsg:
 		m.perm.Refresh()
@@ -691,31 +734,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case convsearch.SelectMsg:
-		if msg.SameDir {
-			if m.draft != nil {
-				m.draft.SetResumeTarget(&session.ResumeTarget{
-					Harness:          msg.Entry.Harness,
-					HarnessSessionID: msg.Entry.SessionID,
-				})
-				m.enterConfirmation()
-			}
-			return m, nil
-		}
-		m.cancelActiveQueries()
-		profile := ""
-		if m.draft != nil {
-			profile = m.draft.Baseline.Profile
-		}
-		m.result = Result{
-			Outcome: OutcomeRelaunchTarget,
-			RelaunchTarget: &RelaunchTarget{
-				Profile:          profile,
-				Harness:          msg.Entry.Harness,
-				HarnessSessionID: msg.Entry.SessionID,
-				TargetCWD:        msg.Entry.Workspace,
-			},
-		}
-		return m, tea.Quit
+		return m.handleConvSearchSelect(msg)
 
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
@@ -757,7 +776,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.activeTabIsCapturing() {
-		if m.tabBar.ActiveIndex() == 5 && km.String() == "ctrl+c" {
+		if m.activeTabID() == tabIDAsk && km.String() == "ctrl+c" {
 			m.cancelActiveQueries()
 			m.result = Result{Outcome: OutcomeClose}
 			return m, tea.Quit
@@ -782,12 +801,6 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "O":
 		return m.triggerOpenSettings()
 
-	case "o":
-		if m.tabBar.ActiveIndex() == 2 && m.usage.SubMode() == UsageSubUsage && m.usage.IsSessionsView() {
-			return m.forwardToActiveTab(km)
-		}
-		return m.triggerOpenSettings()
-
 	case "tab":
 		if m.quickStageEPERMTab() {
 			return m, nil
@@ -798,8 +811,17 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.prevTab()
 
 	case "left", "right":
-		if idx := m.tabBar.ActiveIndex(); idx == 0 || idx == 1 || (idx == 2 && m.usage.SubMode() == UsageSubUsage) || (idx == 4 && m.status.activeSection() == statusSecDoctor) {
+		switch m.activeTabID() {
+		case tabIDPermissions, tabIDRuntime, tabIDSwitch:
 			return m.forwardToActiveTab(km)
+		case tabIDUsage:
+			if m.usage.SubMode() == UsageSubUsage {
+				return m.forwardToActiveTab(km)
+			}
+		case tabIDStatus:
+			if m.status.activeSection() == statusSecDoctor {
+				return m.forwardToActiveTab(km)
+			}
 		}
 		if km.String() == "left" {
 			return m, m.prevTab()
@@ -819,7 +841,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.infoMsg = ""
 			return m.forwardToActiveTab(km)
 		}
-		if idx := m.tabBar.ActiveIndex(); idx == 0 || idx == 1 {
+		if id := m.activeTabID(); id == tabIDPermissions || id == tabIDRuntime {
 			if m.draft == nil || !m.draft.HasPendingChanges() {
 				m.infoMsg = ""
 				return m.forwardToActiveTab(km)
@@ -852,7 +874,8 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.enterConfirmation()
 		return m, nil
 	case "h", "l":
-		if idx := m.tabBar.ActiveIndex(); idx == 3 || (idx == 2 && m.usage.SubMode() != UsageSubUsage) || (idx == 4 && m.status.activeSection() == statusSecDiag) {
+		id := m.activeTabID()
+		if (id == tabIDUsage && m.usage.SubMode() != UsageSubUsage) || (id == tabIDStatus && m.status.activeSection() == statusSecDiag) {
 			if km.String() == "h" {
 				return m, m.prevTab()
 			}
@@ -875,10 +898,10 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "6":
 		return m, m.selectTab(5)
 	case "?":
-		if m.tabBar.ActiveIndex() == 3 && m.sessions.InHistorySection() {
+		if m.activeTabID() == tabIDSwitch || m.activeTabID() == tabIDAsk {
 			return m.forwardToActiveTab(km)
 		}
-		return m, m.selectTab(5)
+		return m, m.selectTabByID(tabIDAsk)
 	}
 
 	m.infoMsg = ""
@@ -911,12 +934,17 @@ func (m Model) handleConfirmKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		m.confirming = false
 		m.confirmErr = ""
-		if m.draft != nil && m.draft.ChangeSet.ResumeTarget != nil {
-			m.draft.SetResumeTarget(nil)
+		m.pendingRelaunch = nil
+		if m.draft != nil {
+			if m.draft.PendingResume != nil {
+				m.draft.CancelPendingResume()
+			} else if m.draft.ChangeSet.ResumeTarget != nil {
+				m.draft.SetResumeTarget(nil)
+			}
 		}
 		return m, nil
 	case "enter":
-		return m.startApplyValidation()
+		return m.confirmPendingOrApply()
 	case "up", "down", "pgup", "pgdown":
 		var cmd tea.Cmd
 		m.diffView, cmd = m.diffView.Update(km)
@@ -924,13 +952,22 @@ func (m Model) handleConfirmKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "n", "N":
 		m.confirming = false
 		m.confirmErr = ""
-		if m.draft != nil && m.draft.ChangeSet.ResumeTarget != nil {
-			m.draft.SetResumeTarget(nil)
+		m.pendingRelaunch = nil
+		if m.draft != nil {
+			if m.draft.PendingResume != nil {
+				m.draft.CancelPendingResume()
+			} else if m.draft.ChangeSet.ResumeTarget != nil {
+				m.draft.SetResumeTarget(nil)
+			}
 		}
 		return m, nil
 	case "y", "Y":
-		return m.startApplyValidation()
+		return m.confirmPendingOrApply()
 	case "s":
+		if m.pendingRelaunch != nil || (m.draft != nil && m.draft.PendingResume != nil) {
+			m.infoMsg = "Conversation switch is always session-scoped"
+			return m, nil
+		}
 		m.cycleConfirmScope()
 		return m, nil
 	case "j":
@@ -965,6 +1002,142 @@ func (m *Model) cycleConfirmScope() {
 	m.status.Refresh()
 	m.diffView.SetLines(m.buildConfirmDiff())
 	m.syncConfirmDiffSize()
+}
+
+func (m Model) confirmPendingOrApply() (tea.Model, tea.Cmd) {
+	if m.pendingRelaunch != nil {
+		rel := m.pendingRelaunch
+		m.pendingRelaunch = nil
+		if m.draft != nil {
+			m.draft.Discard()
+		}
+		m.cancelActiveQueries()
+		m.result = Result{
+			Outcome:        OutcomeRelaunchTarget,
+			RelaunchTarget: rel,
+		}
+		return m, tea.Quit
+	}
+	if m.draft != nil && m.draft.PendingResume != nil {
+		m.draft.ConfirmPendingResume()
+	}
+	return m.startApplyValidation()
+}
+
+func (m Model) handleConvSearchSelect(msg convsearch.SelectMsg) (tea.Model, tea.Cmd) {
+	action := msg.Action
+	if action.Kind == convsearch.LaunchSettings {
+		return m.triggerOpenSettings()
+	}
+	// Backwards compatibility for callers that populate Entry without Action.
+	if action.TargetHarness == "" && msg.Entry.Harness != "" {
+		action.Kind = convsearch.LaunchResume
+		action.TargetHarness = msg.Entry.Harness
+		action.SourceHarness = msg.Entry.Harness
+		action.SessionID = msg.Entry.SessionID
+		action.Workspace = msg.Entry.Workspace
+	}
+	if action.Kind == convsearch.LaunchNew && action.TargetHarness == "" && m.draft != nil {
+		action.TargetHarness = m.draft.EffectiveHarness()
+	}
+	sameDir := msg.SameDir
+	if action.Kind == convsearch.LaunchNew {
+		sameDir = true
+	}
+
+	if sameDir {
+		if m.draft != nil {
+			var rt session.ResumeTarget
+			switch action.Kind {
+			case convsearch.LaunchNew:
+				rt = session.ResumeTarget{
+					Mode:    session.ResumeModeFresh,
+					Harness: action.TargetHarness,
+				}
+			case convsearch.LaunchHandoff:
+				rt = session.ResumeTarget{
+					Mode:             session.ResumeModeCrossHarnessHandoff,
+					Harness:          action.TargetHarness,
+					HarnessSessionID: action.SessionID,
+					SourceHarness:    action.SourceHarness,
+				}
+			default:
+				rt = session.ResumeTarget{
+					Mode:             session.ResumeModeNative,
+					Harness:          action.TargetHarness,
+					HarnessSessionID: action.SessionID,
+				}
+			}
+			m.draft.SetResumeTarget(&rt)
+			m.pendingRelaunch = nil
+			m.enterConfirmation()
+		}
+		return m, nil
+	}
+
+	// Cross-directory switch: validate target workspace BEFORE cancelling the active session.
+	targetWS := strings.TrimSpace(action.Workspace)
+	if targetWS == "" {
+		targetWS = strings.TrimSpace(msg.Entry.Workspace)
+	}
+	info, statErr := os.Stat(targetWS)
+	if statErr != nil || !info.IsDir() {
+		errText := fmt.Sprintf("Cannot switch: workspace folder unavailable (%s)", targetWS)
+		if statErr != nil {
+			errText = fmt.Sprintf("Cannot switch: %v", statErr)
+		}
+		m.infoMsg = errText
+		m.sessions.SetError(errText)
+		return m, nil
+	}
+	if m.req.Deps.Sessions.ValidateWorkspace != nil {
+		canonWS, verr := m.req.Deps.Sessions.ValidateWorkspace(targetWS)
+		if verr != nil {
+			errText := fmt.Sprintf("Cannot switch: %v", verr)
+			m.infoMsg = errText
+			m.sessions.SetError(errText)
+			return m, nil
+		}
+		if canonWS != "" {
+			targetWS = canonWS
+		}
+	}
+
+	profile := ""
+	if m.draft != nil {
+		profile = m.draft.Baseline.Profile
+	}
+	rel := &RelaunchTarget{
+		Profile:   profile,
+		Harness:   action.TargetHarness,
+		TargetCWD: targetWS,
+	}
+	switch action.Kind {
+	case convsearch.LaunchNew:
+		rel.FreshSession = true
+	case convsearch.LaunchHandoff:
+		rel.HandoffSource = &HandoffSource{
+			Harness:   action.SourceHarness,
+			SessionID: action.SessionID,
+			Workspace: targetWS,
+		}
+	default:
+		rel.HarnessSessionID = action.SessionID
+	}
+
+	if m.draft != nil && m.draft.HasPendingChanges() {
+		m.pendingRelaunch = rel
+		m.draft.CancelPendingResume()
+		m.enterConfirmation()
+		return m, nil
+	}
+
+	m.cancelActiveQueries()
+	m.result = Result{
+		Outcome:        OutcomeRelaunchTarget,
+		RelaunchTarget: rel,
+	}
+	return m, tea.Quit
 }
 
 func (m Model) canApply() bool {
@@ -1163,10 +1336,16 @@ func (m *Model) startCreateCapFromEPERM() tea.Cmd {
 	if m.eperm.Primary == nil {
 		return nil
 	}
-	tabCmd := m.selectTab(0)
+	tabCmd := m.selectTabByID(tabIDPermissions)
 	m.perm.SelectSection("caps")
 	capCmd := m.perm.StartCreateCapFromEPERM(*m.eperm.Primary)
 	return tea.Batch(tabCmd, capCmd)
+}
+
+func (m *Model) selectTabByID(id string) tea.Cmd {
+	m.tabBar.SelectByID(id)
+	m.infoMsg = ""
+	return m.refreshActiveTab()
 }
 
 func (m *Model) selectTab(idx int) tea.Cmd {
@@ -1188,55 +1367,58 @@ func (m *Model) prevTab() tea.Cmd {
 }
 
 func (m Model) activeTabCanConsumeEnter() bool {
-	switch m.tabBar.ActiveIndex() {
-	case 0:
-		return m.perm.CanConsumeEnter()
-	case 1:
-		return m.rt.CanConsumeEnter()
-	case 2:
-		return m.usage.CanConsumeEnter()
-	case 3:
-		return m.sessions.CanConsumeEnter()
-	case 4:
-		return m.status.CanConsumeEnter()
-	case 5:
+	switch m.activeTabID() {
+	case tabIDAsk:
 		return m.ask.CanConsumeEnter()
+	case tabIDSwitch:
+		return m.sessions.CanConsumeEnter()
+	case tabIDPermissions:
+		return m.perm.CanConsumeEnter()
+	case tabIDRuntime:
+		return m.rt.CanConsumeEnter()
+	case tabIDUsage:
+		return m.usage.CanConsumeEnter()
+	case tabIDStatus:
+		return m.status.CanConsumeEnter()
 	default:
 		return false
 	}
 }
 
 func (m *Model) clearActiveTabFilter() bool {
-	switch m.tabBar.ActiveIndex() {
-	case 0:
-		return m.perm.ClearActiveFilter()
-	case 1:
-		return m.rt.ClearActiveFilter()
-	case 2:
-		return m.usage.HandleEsc()
-	case 3:
-		return m.sessions.HandleEsc()
-	case 4:
-		return m.status.HandleEsc()
-	case 5:
+	switch m.activeTabID() {
+	case tabIDAsk:
 		return m.ask.HandleEsc()
+	case tabIDSwitch:
+		return m.sessions.HandleEsc()
+	case tabIDPermissions:
+		return m.perm.ClearActiveFilter()
+	case tabIDRuntime:
+		return m.rt.ClearActiveFilter()
+	case tabIDUsage:
+		return m.usage.HandleEsc()
+	case tabIDStatus:
+		return m.status.HandleEsc()
 	default:
 		return false
 	}
 }
 
 func (m *Model) refreshActiveTab() tea.Cmd {
-	usageCmd := m.usage.SetActive(m.tabBar.ActiveIndex() == 2)
+	id := m.activeTabID()
+	usageCmd := m.usage.SetActive(id == tabIDUsage)
 	var extraCmd tea.Cmd
-	switch m.tabBar.ActiveIndex() {
-	case 0:
-		m.perm.Refresh()
-	case 1:
-		m.rt.Refresh()
-	case 4:
-		m.status.Refresh()
-	case 5:
+	switch id {
+	case tabIDAsk:
 		extraCmd = m.ask.EnsureOpen()
+	case tabIDSwitch:
+		extraCmd = m.sessions.EnsureHistory()
+	case tabIDPermissions:
+		m.perm.Refresh()
+	case tabIDRuntime:
+		m.rt.Refresh()
+	case tabIDStatus:
+		m.status.Refresh()
 	default:
 	}
 	if usageCmd != nil && extraCmd != nil {
@@ -1250,16 +1432,18 @@ func (m *Model) refreshActiveTab() tea.Cmd {
 
 func (m Model) forwardToActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
-	switch m.tabBar.ActiveIndex() {
-	case 0:
-		m.perm, cmd = m.perm.Update(msg)
-	case 1:
-		m.rt, cmd = m.rt.Update(msg)
-	case 2:
-		m.usage, cmd = m.usage.Update(msg)
-	case 3:
+	switch m.activeTabID() {
+	case tabIDAsk:
+		m.ask, cmd = m.ask.Update(msg)
+	case tabIDSwitch:
 		m.sessions, cmd = m.sessions.Update(msg)
-	case 4:
+	case tabIDPermissions:
+		m.perm, cmd = m.perm.Update(msg)
+	case tabIDRuntime:
+		m.rt, cmd = m.rt.Update(msg)
+	case tabIDUsage:
+		m.usage, cmd = m.usage.Update(msg)
+	case tabIDStatus:
 		beforeChanges, beforeTrust := m.status.draftMutationFingerprint()
 		m.status, cmd = m.status.Update(msg)
 		afterChanges, afterTrust := m.status.draftMutationFingerprint()
@@ -1267,8 +1451,6 @@ func (m Model) forwardToActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.perm.Refresh()
 			m.rt.Refresh()
 		}
-	case 5:
-		m.ask, cmd = m.ask.Update(msg)
 	default:
 	}
 	return m, cmd
@@ -1400,7 +1582,10 @@ func (m Model) renderHeading(innerW int) []string {
 		agent = nonEmptyStr(m.draft.EffectiveHarness(), "agent")
 	}
 	left := tui.SanitizeText(fmt.Sprintf("aide · %s (%s)", profile, agent))
-	right := "[O] Full Settings"
+	right := "[Shift+O: Manual Settings]"
+	if innerW < 58 {
+		right = "[Shift+O: Settings]"
+	}
 	if m.width >= 80 && m.height >= 26 {
 		if logo := tui.RenderLogo(m.theme, innerW, m.height); len(logo) == tui.LogoHeight {
 			logoW := lipgloss.Width(logo[0])
@@ -1468,25 +1653,18 @@ func (m Model) renderNavRail(innerW int) []string {
 	permStaged, rtStaged, untrusted, epermAlert := m.navTabCounts()
 
 	type navEntry struct {
+		id    string
 		label string
 		badge string
 		alert bool
 	}
-	statusLabel := "5 Status"
-	if maxW >= 90 {
-		statusLabel = "5 Status & Health"
-	}
-	askLabel := "6 Ask"
-	if maxW >= 115 || activeIdx == 5 {
-		askLabel = "6 Ask Agent"
-	}
 	entries := []navEntry{
-		{label: "1 Tools & Folders"},
-		{label: "2 Agent & Provider"},
-		{label: "3 Usage"},
-		{label: "4 Sessions"},
-		{label: statusLabel},
-		{label: askLabel},
+		{id: tabIDAsk, label: "1 Ask"},
+		{id: tabIDSwitch, label: "2 Switch"},
+		{id: tabIDPermissions, label: "3 Tools"},
+		{id: tabIDRuntime, label: "4 Provider"},
+		{id: tabIDUsage, label: "5 Usage"},
+		{id: tabIDStatus, label: "6 Health"},
 	}
 
 	formatStatusBadge := func(alertCount, stagedCount int) (string, bool) {
@@ -1512,14 +1690,21 @@ func (m Model) renderNavRail(innerW int) []string {
 	if epermAlert {
 		permAlert = 1
 	}
-	entries[0].badge, entries[0].alert = formatStatusBadge(permAlert, permStaged)
-	entries[1].badge, entries[1].alert = formatStatusBadge(untrusted, rtStaged)
-
-	if n := len(m.sessions.entries); n > 0 {
-		entries[3].badge = fmt.Sprintf("(%d)", n)
-	}
-	if alertN := m.status.AlertCount(); alertN > 0 {
-		entries[4].badge, entries[4].alert = formatStatusBadge(alertN, 0)
+	for i := range entries {
+		switch entries[i].id {
+		case tabIDPermissions:
+			entries[i].badge, entries[i].alert = formatStatusBadge(permAlert, permStaged)
+		case tabIDRuntime:
+			entries[i].badge, entries[i].alert = formatStatusBadge(untrusted, rtStaged)
+		case tabIDSwitch:
+			if n := len(m.sessions.entries); n > 0 {
+				entries[i].badge = fmt.Sprintf("(%d)", n)
+			}
+		case tabIDStatus:
+			if alertN := m.status.AlertCount(); alertN > 0 {
+				entries[i].badge, entries[i].alert = formatStatusBadge(alertN, 0)
+			}
+		}
 	}
 
 	renderItem := func(idx int, ent navEntry) (rendered string, width int) {
@@ -1569,8 +1754,9 @@ func (m Model) renderNavRail(innerW int) []string {
 		return rendered, plainW
 	}
 
-	// Pick separator & optional compact inactive labels to stay on 1 sleek line down to 80 cols,
-	// and fall back to a compact numeric strip at < 64 cols (e.g. 40x12).
+	// Pick separator & optional compact inactive labels to stay on 1 sleek line
+	// across innerW >= 64 (including 72 cols), falling back to a single-line
+	// numeric rail below 64 cols (e.g. 40x12).
 	type renderedItem struct {
 		styled string
 		width  int
@@ -1579,50 +1765,26 @@ func (m Model) renderNavRail(innerW int) []string {
 	type labelMode int
 	const (
 		labelFull labelMode = iota
-		labelShortAsk
 		labelShortInactive
-		labelKeepSessions
-		labelTightInactive
 	)
 	buildItems := func(mode labelMode, sepWidth int) ([]renderedItem, int) {
-		shortLabel := func(idx int, full string) string {
-			if idx == activeIdx || mode == labelFull {
+		shortLabel := func(id, full string) string {
+			if mode == labelFull {
 				return full
 			}
-			switch idx {
-			case 0:
-				if mode == labelShortAsk {
-					return full
-				}
-				return "1 Tools"
-			case 1:
-				if mode == labelShortAsk {
-					return full
-				}
-				return "2 Agent"
-			case 2:
-				if mode == labelTightInactive {
-					return "3 Use"
-				}
-				return full
-			case 3:
-				if mode == labelTightInactive {
-					return "4 Sess"
-				}
-				return full
-			case 4:
-				if mode == labelShortAsk {
-					return full
-				}
-				if mode == labelTightInactive {
-					return "5 Stat"
-				}
-				return "5 Status"
-			case 5:
-				if mode == labelKeepSessions || mode == labelTightInactive {
-					return "6?"
-				}
-				return "6 Ask"
+			switch id {
+			case tabIDAsk:
+				return "1 Ask"
+			case tabIDSwitch:
+				return "2 Sw"
+			case tabIDPermissions:
+				return "3 Tool"
+			case tabIDRuntime:
+				return "4 Prov"
+			case tabIDUsage:
+				return "5 Use"
+			case tabIDStatus:
+				return "6 Hlth"
 			default:
 				return full
 			}
@@ -1631,7 +1793,9 @@ func (m Model) renderNavRail(innerW int) []string {
 		totalCompact := 0
 		for i, ent := range entries {
 			mod := ent
-			mod.label = shortLabel(i, ent.label)
+			if i != activeIdx {
+				mod.label = shortLabel(ent.id, ent.label)
+			}
 			st, w := renderItem(i, mod)
 			built[i] = renderedItem{styled: st, width: w, entry: mod}
 			totalCompact += w
@@ -1646,27 +1810,22 @@ func (m Model) renderNavRail(innerW int) []string {
 	totalWide := totalCompact + (len(entries)-1)*2 // "  ·  " vs " · "
 	sepText := "  ·  "
 	sepW := 5
-	fittedOneLine := totalWide <= maxW
+	fittedOneLine := maxW >= 90 && totalWide <= maxW
 	if !fittedOneLine {
 		sepText = " · "
 		sepW = 3
-		if totalCompact <= maxW {
+		if maxW >= 64 && totalCompact <= maxW {
 			fittedOneLine = true
-		} else {
+		} else if maxW >= 64 {
 			candidates := []struct {
 				mode labelMode
 				sep  string
 				sepW int
 			}{
-				{labelShortAsk, " · ", 3},
-				{labelShortAsk, "  ", 2},
+				{labelFull, "  ", 2},
 				{labelShortInactive, " · ", 3},
 				{labelShortInactive, "  ", 2},
-				{labelKeepSessions, " · ", 3},
-				{labelKeepSessions, "  ", 2},
-				{labelKeepSessions, " ", 1},
-				{labelTightInactive, " · ", 3},
-				{labelTightInactive, "  ", 2},
+				{labelShortInactive, " ", 1},
 			}
 			for _, c := range candidates {
 				if cand, candW := buildItems(c.mode, c.sepW); candW <= maxW {
@@ -1681,12 +1840,12 @@ func (m Model) renderNavRail(innerW int) []string {
 	}
 
 	if !fittedOneLine {
-		// Ultra-compact single-line numeric rail: "1 2 3 4 5 ▸ 6:Ask"
-		shortActive := []string{"1:Tools", "2:Agent", "3:Usage", "4:Sess", "5:Status", "6:Ask"}
+		// Ultra-compact single-line numeric rail: "▸ 1:Ask 2 3 4 5 6"
+		shortActive := []string{"1:Ask", "2:Sw", "3:Tools", "4:Prov", "5:Use", "6:Hlth"}
 		compactItems := make([]renderedItem, len(entries))
 		totalNumW := 0
 		for i, ent := range entries {
-			mod := navEntry{label: fmt.Sprintf("%d", i+1)}
+			mod := navEntry{id: ent.id, label: fmt.Sprintf("%d", i+1)}
 			if i == activeIdx {
 				mod.label = shortActive[i]
 				mod.badge = ent.badge
@@ -1706,7 +1865,6 @@ func (m Model) renderNavRail(innerW int) []string {
 			}
 			return []string{strings.Join(parts, " ")}
 		}
-		// Tighter than ~24 cols: render active item alone without ellipsis truncation.
 		act := compactItems[activeIdx]
 		if act.width <= maxW {
 			return []string{act.styled}
@@ -1846,19 +2004,19 @@ func (m Model) buildTabLines(innerW, innerH int) []string {
 	topLines, bottomLines, bodyH := m.tabLayoutBudget(innerW, innerH)
 
 	var body string
-	switch m.tabBar.ActiveIndex() {
-	case 0:
-		body = m.perm.View(innerW, bodyH)
-	case 1:
-		body = m.rt.View(innerW, bodyH)
-	case 2:
-		body = m.usage.View(innerW, bodyH)
-	case 3:
-		body = m.sessions.View(innerW, bodyH)
-	case 4:
-		body = m.status.View(innerW, bodyH)
-	case 5:
+	switch m.activeTabID() {
+	case tabIDAsk:
 		body = m.ask.View(innerW, bodyH)
+	case tabIDSwitch:
+		body = m.sessions.View(innerW, bodyH)
+	case tabIDPermissions:
+		body = m.perm.View(innerW, bodyH)
+	case tabIDRuntime:
+		body = m.rt.View(innerW, bodyH)
+	case tabIDUsage:
+		body = m.usage.View(innerW, bodyH)
+	case tabIDStatus:
+		body = m.status.View(innerW, bodyH)
 	default:
 	}
 
@@ -1902,6 +2060,28 @@ func (m Model) confirmLinesParts(innerW, innerH int) (topLines, bottomLines []st
 	}
 
 	var warnLines []string
+	if m.pendingRelaunch != nil && m.draft != nil && m.draft.HasPendingChanges() {
+		n := m.draft.ChangeCount()
+		msg := fmt.Sprintf("You have %d unapplied permission changes — press Enter/y to discard them and switch, or Esc to go back and apply them first.", n)
+		warn := tui.Banner{
+			Level:   tui.BannerWarn,
+			Prefix:  "!",
+			Message: msg,
+		}.Render(m.theme, innerW)
+		warnLines = append(warnLines, strings.Split(warn, "\n")...)
+	} else if m.draft != nil && m.draft.PendingResume != nil {
+		n := m.draft.PendingDiscardCount
+		if n <= 0 {
+			n = m.draft.ChangeCount()
+		}
+		msg := fmt.Sprintf("You have %d unapplied permission changes — press Enter/y to discard them and switch, or Esc to go back and apply them first.", n)
+		warn := tui.Banner{
+			Level:   tui.BannerWarn,
+			Prefix:  "!",
+			Message: msg,
+		}.Render(m.theme, innerW)
+		warnLines = append(warnLines, strings.Split(warn, "\n")...)
+	}
 	if highCaps := m.stagedHighAccessCaps(); len(highCaps) > 0 {
 		notice := tui.Banner{
 			Level:   tui.BannerWarn,
@@ -2111,11 +2291,11 @@ func (m Model) renderFooterLines(innerW int) []string {
 			{styled: stagedStyled, plain: stagedLabel, isRaw: true, width: lipgloss.Width(stagedLabel)},
 			{styled: markApply(applyText), plain: applyText, isRaw: true, width: lipgloss.Width(applyText)},
 		}
-		hint := "1-6:tabs  O:settings  Esc:close"
-		if maxW >= 80 {
-			hint = "1-6:tabs  ?:ask  O:settings  Esc:close"
-		} else if maxW < 48 {
+		hint := "1-6:tabs  Shift+O:settings  Esc:close"
+		if maxW < 54 {
 			hint = "1-6:tabs  Esc:close"
+		} else if maxW < 84 {
+			hint = "1-6:tabs  Shift+O:cfg  Esc:close"
 		}
 		segs = append(segs, buildHintSegs(hint)...)
 		return packSegs(segs)
@@ -2131,11 +2311,11 @@ func (m Model) renderFooterLines(innerW int) []string {
 			{styled: stagedStyled, plain: stagedLabel, width: lipgloss.Width(stagedLabel)},
 			{styled: markApply(restartText), plain: restartText, isRaw: true, width: lipgloss.Width(restartText)},
 		}
-		hint := "1-6:tabs  O:settings  Esc:close"
-		if maxW >= 80 {
-			hint = "1-6:tabs  ?:ask  O:settings  Esc:close"
-		} else if maxW < 48 {
+		hint := "1-6:tabs  Shift+O:settings  Esc:close"
+		if maxW < 54 {
 			hint = "1-6:tabs  Esc:close"
+		} else if maxW < 84 {
+			hint = "1-6:tabs  Shift+O:cfg  Esc:close"
 		}
 		segs = append(segs, buildHintSegs(hint)...)
 		return packSegs(segs)
@@ -2145,11 +2325,11 @@ func (m Model) renderFooterLines(innerW int) []string {
 	segs := []footerSeg{
 		{styled: stagedStyled, plain: stagedLabel, width: lipgloss.Width(stagedLabel)},
 	}
-	hint := "Enter:select  Tab:quick/next  1-6:tabs  O:settings  Esc:close"
-	if maxW >= 80 {
-		hint = "Enter:select  Tab:quick/next  1-6:tabs  ?:ask  O:settings  Esc:close"
-	} else if maxW < 48 {
+	hint := "Enter:select  Tab:quick/next  1-6:tabs  Shift+O:settings  Esc:close"
+	if maxW < 54 {
 		hint = "1-6:tabs  O:cfg  Esc:close"
+	} else if maxW < 84 {
+		hint = "Enter:select  Tab:quick/next  1-6:tabs  Shift+O:cfg  Esc:close"
 	}
 	segs = append(segs, buildHintSegs(hint)...)
 	return packSegs(segs)

@@ -89,6 +89,12 @@
           ],
           "default": "normal"
         },
+        "launchpad_layout": {
+          "type": "string",
+          "description": "Layout mode for the interactive Launchpad picker ('centered' rounded card in alt-screen, 'inline' bordered box in scrollback, or 'fullscreen' alt-screen).",
+          "enum": ["centered", "inline", "fullscreen"],
+          "default": "centered"
+        },
         "yolo": {
           "type": "boolean",
           "description": "Enable agent auto-approve / yolo mode by default.",

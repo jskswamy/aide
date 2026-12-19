@@ -85,11 +85,17 @@ func TestSPAProfileOverviewAndGeneralAutoSwitch(t *testing.T) {
 	for _, want := range []string{
 		"Overview › work",
 		"[▶ Test / Launch]",
-		"item(s) need attention",
+		"1 item needs attention",
+		"0 folder rules · 0 env rules",
 		"k8s",
 	} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("Overview missing %q:\n%s", want, cur.View().Content)
+		}
+	}
+	for _, unwanted := range []string{"[? Ask Agent]  [▶ Test / Launch]", "Quick Actions", "?:ask agent  Enter:open"} {
+		if strings.Contains(plain, unwanted) {
+			t.Fatalf("Overview must not contain redundant %q:\n%s", unwanted, plain)
 		}
 	}
 

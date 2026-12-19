@@ -231,7 +231,7 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 		cfg := &Config{
 			DefaultContext: "work",
 			Agents:         map[string]AgentDef{"claude": {Binary: "claude", Icon: "🤖"}},
-			Preferences:    &Preferences{ShowInfo: &showInfo, InfoStyle: "compact", InfoDetail: "normal", Yolo: &yolo, Prefix: "ctrl+b", Bindings: &KeyBindings{Menu: "m", Reload: "r"}, TUIKey: "ctrl+]"},
+			Preferences:    &Preferences{ShowInfo: &showInfo, InfoStyle: "compact", InfoDetail: "normal", LaunchpadLayout: LaunchpadLayoutCentered, Yolo: &yolo, Prefix: "ctrl+b", Bindings: &KeyBindings{Menu: "m", Reload: "r"}, TUIKey: "ctrl+]"},
 			Mux:            map[string]MuxIntegrationConfig{"rex": {Enabled: &enabled, Resume: &enabled, Actions: &enabled, Prefix: "ctrl+a>a", Keys: KeyBindings{Capabilities: "c"}}},
 			Statusline:     &StatuslineConfig{Order: []string{"sandbox", "network"}, Sandbox: &ModuleConfig{On: "on"}},
 			Usage:          &UsageConfig{RefreshInterval: "10m"},
@@ -373,6 +373,16 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 			kind: schemas.KindProject,
 			yaml: "preferences:\n  show_info: warnings\n  bindings:\n    info: i\nstatusline:\n  enabled: false\n",
 		},
+		{
+			name: "config launchpad_layout inline valid",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  launchpad_layout: inline\n",
+		},
+		{
+			name: "project launchpad_layout fullscreen valid",
+			kind: schemas.KindProject,
+			yaml: "preferences:\n  launchpad_layout: fullscreen\n",
+		},
 	}
 	for _, tc := range positiveCases {
 		t.Run("valid/"+tc.name, func(t *testing.T) {
@@ -392,6 +402,16 @@ func TestJSONSchemaDocumentValidation(t *testing.T) {
 			name: "config show_info wrong type string instead of bool",
 			kind: schemas.KindConfig,
 			yaml: "preferences:\n  show_info: \"yes\"\n",
+		},
+		{
+			name: "config launchpad_layout invalid enum",
+			kind: schemas.KindConfig,
+			yaml: "preferences:\n  launchpad_layout: floating\n",
+		},
+		{
+			name: "project launchpad_layout invalid enum",
+			kind: schemas.KindProject,
+			yaml: "preferences:\n  launchpad_layout: floating\n",
 		},
 		{
 			name: "config usage refresh_interval bool disallowed",

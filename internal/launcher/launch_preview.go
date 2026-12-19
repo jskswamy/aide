@@ -15,6 +15,7 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/sandbox"
+	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/ui"
 )
@@ -162,20 +163,26 @@ func (l *Launcher) BuildLaunchPreview(cwd string, targetHarness string) (*status
 	} else {
 		snap.SandboxDisabled = sbRes.Disabled
 		if !sbRes.Disabled {
-			pol, pathWarnings, polErr := sandbox.PolicyFromConfig(sbRes.Config, sandbox.Paths{
-				ProjectRoot:  projectRoot,
-				MainWorktree: aidectx.MainWorktree(cwd),
-				RuntimeDir:   "/tmp/aide-preview",
-				HomeDir:      homeDir,
-				TempDir:      os.TempDir(),
-				Env:          previewPolicyEnvSlice(rc.Context.Env, homeDir),
-			})
-			if polErr != nil {
-				snap.PolicyLoadErr = polErr.Error()
-				snap.SandboxResolveErr = polErr.Error()
-			} else if pol != nil {
-				populateSnapshotFromPolicy(snap, pol)
-				snap.PreLaunchNotices = append(snap.PreLaunchNotices, pathWarnings...)
+			customDefs, cgErr := config.CustomGuardDefs(cfg)
+			if cgErr != nil {
+				snap.PolicyLoadErr = cgErr.Error()
+				snap.SandboxResolveErr = cgErr.Error()
+			} else {
+				pol, pathWarnings, polErr := sandbox.PolicyFromConfigWithCustomGuards(sbRes.Config, sandbox.Paths{
+					ProjectRoot:  projectRoot,
+					MainWorktree: aidectx.MainWorktree(cwd),
+					RuntimeDir:   "/tmp/aide-preview",
+					HomeDir:      homeDir,
+					TempDir:      os.TempDir(),
+					Env:          previewPolicyEnvSlice(rc.Context.Env, homeDir),
+				}, customDefs)
+				if polErr != nil {
+					snap.PolicyLoadErr = polErr.Error()
+					snap.SandboxResolveErr = polErr.Error()
+				} else if pol != nil {
+					populatePreviewSnapshotFromPolicy(snap, pol, customDefs)
+					snap.PreLaunchNotices = append(snap.PreLaunchNotices, pathWarnings...)
+				}
 			}
 			if sbRes.Config != nil && len(sbRes.Config.EnvAllow) > 0 {
 				snap.CredentialWarnings = fsutil.Dedup(append(snap.CredentialWarnings, capability.CredentialWarnings(sbRes.Config.EnvAllow)...))
@@ -193,4 +200,40 @@ func (l *Launcher) BuildLaunchPreview(cwd string, targetHarness string) (*status
 	snap.PostureAlerts = buildPostureAlerts(snap)
 
 	return snap, nil
+}
+
+func populatePreviewSnapshotFromPolicy(snap *status.Snapshot, pol *sandbox.Policy, customDefs map[string]guards.CustomGuardConfig) {
+	if pol == nil {
+		return
+	}
+	tier := sandbox.PlatformIsolationTier(*pol)
+	snap.IsolationTier = &tier
+	snap.NetworkMode = string(pol.Network)
+	snap.AllowPorts = slices.Clone(pol.AllowPorts)
+	guardResults := sandbox.EvaluateGuardsWithCustomGuards(pol, customDefs)
+	snap.OptInGuardsOff = sandbox.AvailableGuardNames(pol.Guards)
+	for _, g := range guardResults {
+		snap.GuardHints = append(snap.GuardHints, g.Hints...)
+		if len(g.Rules) > 0 {
+			gd := ui.GuardDisplay{
+				Name:      g.Name,
+				Protected: g.Protected,
+				Allowed:   g.Allowed,
+				Readable:  g.Readable,
+			}
+			for _, o := range g.Overrides {
+				gd.Overrides = append(gd.Overrides, ui.GuardOverride{
+					EnvVar:      o.EnvVar,
+					Value:       o.Value,
+					DefaultPath: o.DefaultPath,
+				})
+			}
+			snap.ActiveGuards = append(snap.ActiveGuards, gd)
+		} else if len(g.Skipped) > 0 {
+			snap.SkippedGuards = append(snap.SkippedGuards, ui.GuardDisplay{
+				Name:   g.Name,
+				Reason: strings.Join(g.Skipped, "; "),
+			})
+		}
+	}
 }

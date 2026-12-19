@@ -1093,7 +1093,9 @@ func (m *Model) ensurePermChat() tea.Cmd {
 	defaultScope := session.ScopeProfile
 	if projectRoot != "" {
 		allowedScopes = []session.Scope{session.ScopeProject, session.ScopeProfile}
-		defaultScope = session.ScopeProject
+		if profileMatchesProjectRoot(cfg, m.activeProfile, projectRoot) {
+			defaultScope = session.ScopeProject
+		}
 	}
 
 	var posture agentquery.PostureSnapshot
@@ -1128,8 +1130,12 @@ func (m *Model) ensurePermChat() tea.Cmd {
 		}
 	}
 
+	enabledCaps := enabledCapabilitiesForScope(cfg, m.activeProfile, defaultScope)
 	var chips []permchat.SuggestionChip
 	for i, capName := range detected {
+		if enabledCaps[strings.TrimSpace(capName)] {
+			continue
+		}
 		chips = append(chips, permchat.SuggestionChip{
 			ID:     fmt.Sprintf("det-%d", i),
 			Kind:   session.ProposalKindCapability,
@@ -1192,6 +1198,39 @@ func (m *Model) ensurePermChat() tea.Cmd {
 	m.warmChatStageRev = curRev
 	// Zero eager WarmCmd on open: permchat warms lazily when the user focuses/submits a prompt.
 	return nil
+}
+
+func profileMatchesProjectRoot(cfg *config.Config, profileName, projectRoot string) bool {
+	if cfg == nil || profileName == "" || projectRoot == "" {
+		return false
+	}
+	rc, err := aidectx.Resolve(cfg, projectRoot, aidectx.GitRemotes(projectRoot))
+	return err == nil && rc != nil && rc.Name == profileName
+}
+
+func enabledCapabilitiesForScope(cfg *config.Config, profileName string, scope session.Scope) map[string]bool {
+	enabled := make(map[string]bool)
+	if cfg == nil {
+		return enabled
+	}
+	if ctx, ok := cfg.Contexts[profileName]; ok {
+		for _, c := range ctx.Capabilities {
+			if name := strings.TrimSpace(c); name != "" {
+				enabled[name] = true
+			}
+		}
+	}
+	if scope == session.ScopeProject && cfg.ProjectOverride != nil {
+		for _, c := range cfg.ProjectOverride.Capabilities {
+			if name := strings.TrimSpace(c); name != "" {
+				enabled[name] = true
+			}
+		}
+		for _, c := range cfg.ProjectOverride.DisabledCapabilities {
+			delete(enabled, strings.TrimSpace(c))
+		}
+	}
+	return enabled
 }
 
 func formatChatQueryError(err error) string {
@@ -1520,6 +1559,10 @@ func (m *Model) syncActiveProfileViews() tea.Cmd {
 }
 
 func (m *Model) reloadAll(status string) tea.Cmd {
+	return m.reloadAllWithActivate(status, true)
+}
+
+func (m *Model) reloadAllWithActivate(status string, reactivate bool) tea.Cmd {
 	m.closeWarmChatSession()
 	m.state.reload()
 	m.state.statusMsg = status
@@ -1529,10 +1572,11 @@ func (m *Model) reloadAll(status string) tea.Cmd {
 	m.health.docLoaded = false
 	m.setToast(status)
 	m.ensureValidActiveProfile("")
-	return batchCmds(
-		m.syncAllViews(),
-		m.activateRoute(m.route, m.focus == FocusCanvas),
-	)
+	cmds := []tea.Cmd{m.syncAllViews()}
+	if reactivate {
+		cmds = append(cmds, m.activateRoute(m.route, m.focus == FocusCanvas))
+	}
+	return batchCmds(cmds...)
 }
 
 func (m *Model) setToast(msg string) {
@@ -1730,7 +1774,7 @@ func (m Model) handleCommitDone(msg commitDoneMsg) (tea.Model, tea.Cmd) {
 	}
 
 	m.zeroPendingSecrets()
-	cmd := m.reloadAll("Saved configuration ✓ · Press Ctrl+] in any running session to reload.")
+	cmd := m.reloadAllWithActivate("Saved configuration ✓ · Press Ctrl+] in any running session to reload.", after != reviewAfterExit)
 	if savedCfg != nil && savedCfg.Statusline != nil && savedCfg.Statusline.Enabled != nil {
 		if rerr := claudeprov.ReconcileClaudeStatusline(savedCfg, homeDir); rerr != nil {
 			m.setToastErr(fmt.Sprintf("Saved, but statusline reconcile failed: %v", rerr))
@@ -1847,6 +1891,14 @@ func (m Model) renderChatHeader(maxW, maxH int) []string {
 	}
 
 	if logoHdr := tui.RenderLogoHeading(m.theme, "Config Assistant", subtitle, rightBadge, maxW, maxH); logoHdr != nil {
+		if zone.DefaultManager != nil && len(logoHdr) >= 2 {
+			if logo := tui.RenderLogo(m.theme, maxW, maxH); len(logo) == tui.LogoHeight {
+				prefix := logo[1] + "  "
+				if strings.HasPrefix(logoHdr[1], prefix) {
+					logoHdr[1] = prefix + zone.Mark("spa-profile", logoHdr[1][len(prefix):])
+				}
+			}
+		}
 		return logoHdr
 	}
 
@@ -1862,7 +1914,7 @@ func (m Model) renderChatHeader(maxW, maxH int) []string {
 }
 
 func (m Model) renderChatStatusBar(maxW int) string {
-	hints := "?:ask  space:toggle  enter:save  s:scope  p:profile  Shift+O:manual  q:quit"
+	hints := "?:ask  tab:grants  space:toggle  enter:save  s:scope  p:profile  q:quit"
 	if m.permChat != nil && m.permChat.IsCapturingInput() {
 		hints = "enter:ask  tab:grants  ctrl+s:scope  esc:back"
 	} else if maxW < 72 {

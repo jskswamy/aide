@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionhost"
 	"github.com/jskswamy/aide/internal/ui"
@@ -448,4 +449,85 @@ type execFunc func(binary string, args []string, env []string) error
 
 func (f execFunc) Exec(binary string, args []string, env []string) error {
 	return f(binary, args, env)
+}
+
+func TestBuildLaunchPreview_IncludesCustomGuardsWithoutGlobalRegistration(t *testing.T) {
+	t.Cleanup(func() { _ = guards.SetCustomGuards(nil) })
+	if err := guards.SetCustomGuards(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	proj := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "aide")
+	profDir := filepath.Join(cfgDir, "profiles")
+	if err := os.MkdirAll(profDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{
+		filepath.Join(home, ".config", "audit"),
+		filepath.Join(home, ".config", "team-vault"),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(
+		"default_profile: work\n"+
+			"agents:\n"+
+			"  claude:\n"+
+			"    binary: claude\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "sandbox.yaml"), []byte(
+		"custom_guards:\n"+
+			"  audit-logs:\n"+
+			"    type: default\n"+
+			"    paths: [\"~/.config/audit\"]\n"+
+			"  team-vault:\n"+
+			"    type: opt-in\n"+
+			"    paths: [\"~/.config/team-vault\"]\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profDir, "work.yaml"), []byte(
+		"agent: claude\n"+
+			"sandbox:\n"+
+			"  guards_extra: [team-vault]\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+
+	l := &Launcher{
+		ConfigDir: cfgDir,
+		LookPath:  func(name string) (string, error) { return "/usr/bin/" + name, nil },
+	}
+	snap, err := l.BuildLaunchPreview(proj, "")
+	if err != nil {
+		t.Fatalf("BuildLaunchPreview error: %v", err)
+	}
+	if snap.PolicyLoadErr != "" || snap.SandboxResolveErr != "" {
+		t.Fatalf("unexpected sandbox/policy error: policy=%q resolve=%q", snap.PolicyLoadErr, snap.SandboxResolveErr)
+	}
+	for _, notice := range snap.PreLaunchNotices {
+		if strings.Contains(strings.ToLower(notice), "unknown guard") {
+			t.Fatalf("unexpected unknown-guard warning in PreLaunchNotices: %v", snap.PreLaunchNotices)
+		}
+	}
+	hasGuard := func(name string) bool {
+		return slices.ContainsFunc(snap.ActiveGuards, func(g ui.GuardDisplay) bool { return g.Name == name })
+	}
+	if !hasGuard("audit-logs") {
+		t.Fatalf("expected default custom guard 'audit-logs' in ActiveGuards, got %+v", snap.ActiveGuards)
+	}
+	if !hasGuard("team-vault") {
+		t.Fatalf("expected guards_extra custom guard 'team-vault' in ActiveGuards, got %+v", snap.ActiveGuards)
+	}
 }

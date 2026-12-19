@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -1005,6 +1006,9 @@ func resolveHelperGatewayEnv(ctx config.Context, harnessName string, preResolved
 		})
 		val, err := ResolveStoreKey(load, fmt.Sprintf("gateway %q", gwName), gw.Store, gw.Key)
 		if err != nil {
+			if errors.Is(err, secrets.ErrNoTTYPrompt) {
+				return nil, nil, fmt.Errorf("gateway %q requires secret store %q (hardware key touch/PIN cannot prompt while TUI is active — use / to filter locally, or open from an active aide session): %w", gwName, gw.Store, err)
+			}
 			return nil, nil, fmt.Errorf("gateway %q requires secret store %q (open chat from an active aide session or unlock store first): %w", gwName, gw.Store, err)
 		}
 		if strings.TrimSpace(val) != "" {

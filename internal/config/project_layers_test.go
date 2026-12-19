@@ -223,9 +223,10 @@ func TestMergeProjectOverrides_PreferencesAndStatusline(t *testing.T) {
 	yes, no := boolPtr(true), boolPtr(false)
 	base := &ProjectOverride{
 		Preferences: &Preferences{
-			ShowInfo:      ShowInfoBool(true),
-			InfoStyle:     "compact",
-			Yolo:          yes,
+			ShowInfo:        ShowInfoBool(true),
+			InfoStyle:       "compact",
+			LaunchpadLayout: LaunchpadLayoutInline,
+			Yolo:            yes,
 			PromptGateway: yes,
 			Prefix:        "ctrl+a",
 			Bindings:      &KeyBindings{Menu: "p", Capabilities: "k", Sandbox: "x"},
@@ -236,9 +237,10 @@ func TestMergeProjectOverrides_PreferencesAndStatusline(t *testing.T) {
 	}
 	top := &ProjectOverride{
 		Preferences: &Preferences{
-			ShowInfo:      ShowInfoBool(false),
-			InfoDetail:    "full",
-			PromptGateway: no,
+			ShowInfo:        ShowInfoBool(false),
+			InfoDetail:      "full",
+			LaunchpadLayout: LaunchpadLayoutFullscreen,
+			PromptGateway:   no,
 			Prefix:        "ctrl+g",
 			Bindings:      &KeyBindings{Menu: "m", Reload: "ctrl+r"},
 			TUIKey:        "ctrl+\\",
@@ -248,15 +250,15 @@ func TestMergeProjectOverrides_PreferencesAndStatusline(t *testing.T) {
 	}
 	got := MergeProjectOverrides(base, top)
 	p := got.Preferences
-	if p.ShowInfo == nil || *p.ShowInfo != ShowInfoOff || p.InfoStyle != "compact" || p.InfoDetail != "full" || p.Yolo == nil || !*p.Yolo || p.PromptGateway == nil || *p.PromptGateway || p.Prefix != "ctrl+g" || p.TUIKey != "ctrl+\\" || p.ReloadKey != "ctrl+a>ctrl+r" {
+	if p.ShowInfo == nil || *p.ShowInfo != ShowInfoOff || p.InfoStyle != "compact" || p.InfoDetail != "full" || p.LaunchpadLayout != LaunchpadLayoutFullscreen || p.Yolo == nil || !*p.Yolo || p.PromptGateway == nil || *p.PromptGateway || p.Prefix != "ctrl+g" || p.TUIKey != "ctrl+\\" || p.ReloadKey != "ctrl+a>ctrl+r" {
 		t.Errorf("Preferences = %+v", p)
 	}
 	if p.Bindings == nil || p.Bindings.Menu != "m" || p.Bindings.Capabilities != "k" || p.Bindings.Sandbox != "x" || p.Bindings.Reload != "ctrl+r" {
 		t.Errorf("Preferences.Bindings = %+v", p.Bindings)
 	}
-	// When top omits prefix/bindings/tui_key/reload_key, inherited values are kept.
+	// When top omits prefix/bindings/tui_key/reload_key/launchpad_layout, inherited values are kept.
 	kept := MergeProjectOverrides(base, &ProjectOverride{Preferences: &Preferences{ShowInfo: ShowInfoBool(false)}})
-	if kept.Preferences.Prefix != "ctrl+a" || kept.Preferences.Bindings == nil || kept.Preferences.Bindings.Menu != "p" || kept.Preferences.TUIKey != "ctrl+k" || kept.Preferences.ReloadKey != "ctrl+]>r" {
+	if kept.Preferences.Prefix != "ctrl+a" || kept.Preferences.Bindings == nil || kept.Preferences.Bindings.Menu != "p" || kept.Preferences.TUIKey != "ctrl+k" || kept.Preferences.ReloadKey != "ctrl+]>r" || kept.Preferences.LaunchpadLayout != LaunchpadLayoutInline {
 		t.Errorf("kept Preferences = %+v", kept.Preferences)
 	}
 	if !reflect.DeepEqual(got.Statusline.Order, []string{"caps", "sandbox", "gateway"}) {

@@ -1217,9 +1217,14 @@ func TestNormalizeModalTarget_SessionsHistory(t *testing.T) {
 		tab, sec         string
 		wantTab, wantSec string
 	}{
-		{"sessions", "history", "sessions", "history"},
-		{"sessions", "active", "sessions", "active"},
-		{"", "history", "sessions", "history"},
+		{"switch", "", "switch", ""},
+		{"switch", "history", "switch", "history"},
+		{"switch", "active", "switch", "active"},
+		{"sessions", "history", "switch", "history"},
+		{"sessions", "active", "switch", "active"},
+		{"sessions", "", "switch", ""},
+		{"history", "", "switch", ""},
+		{"", "history", "switch", "history"},
 	} {
 		gotTab, gotSec, err := NormalizeModalTarget(tc.tab, tc.sec)
 		if err != nil || gotTab != tc.wantTab || gotSec != tc.wantSec {

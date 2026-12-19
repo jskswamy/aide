@@ -19,8 +19,18 @@ const (
 	// between the host MCP server and `aide __mcp-bridge`.
 	BridgeTokenEnvKey = "AIDE_MCP_BRIDGE_TOKEN"
 
-	// MaxToolCallsPerTurn caps MCP tool invocations within a single Ask() turn.
-	MaxToolCallsPerTurn = 6
+	// MaxToolCallsPerTurn caps read/search MCP tool invocations within a single Ask() turn
+	// for RolePermissionAdvisor.
+	MaxToolCallsPerTurn = 16
+
+	// MaxRankerReadCalls caps read/search MCP tool invocations (search_conversations,
+	// get_conversation_turns) within a single Ask() turn for RoleConversationRanker.
+	MaxRankerReadCalls = 5
+
+	// MaxCommitCallsGrace allows terminal commit tools (select_conversations,
+	// propose_sandbox_permissions) extra invocations after the role's read budget
+	// so a helper that exhausted its search budget can still commit its result.
+	MaxCommitCallsGrace = 2
 
 	// MaxMCPResponseBytes caps any single MCP tool response payload (32 KiB).
 	MaxMCPResponseBytes = 32 * 1024
@@ -32,7 +42,7 @@ const (
 	MaxDialogueBytes = 32 * 1024
 
 	// DefaultAskTimeout bounds a single headless Ask() turn (cancellable anytime via Esc).
-	DefaultAskTimeout = 90 * time.Second
+	DefaultAskTimeout = 120 * time.Second
 
 	// DefaultIdleTTL tears down an idle persistent helper after 5 minutes.
 	DefaultIdleTTL = 5 * time.Minute
@@ -77,6 +87,13 @@ const (
 	// search_conversations + get_conversation_turns + select_conversations.
 	RoleConversationRanker Role = "conversation_ranker"
 )
+
+func maxReadCallsForRole(role Role) int {
+	if role == RoleConversationRanker {
+		return MaxRankerReadCalls
+	}
+	return MaxToolCallsPerTurn
+}
 
 // PostureSnapshot is the secret-free, never_allow-free sandbox posture returned
 // by Role A's get_aide_posture MCP tool.

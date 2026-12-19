@@ -76,8 +76,13 @@ func TestPrepareGeneration_FreshAndHandoffSeedInsteadOfResumeOrContinue(t *testi
 	if specFresh.HandoffFile != "" {
 		t.Fatalf("fresh claude must not attach handoff file, got %q", specFresh.HandoffFile)
 	}
+	if p, _ := mem.get(); p != "" {
+		t.Fatalf("fresh ResumeTarget should clear handoff memory, got %q", p)
+	}
 
-	// 2. ResumeModeCrossHarnessHandoff onto codex (unseeded harness): empty HarnessSessionID, never resume/continue.
+	// 2. ResumeModeCrossHarnessHandoff onto codex (unseeded harness): empty HarnessSessionID, never resume/continue,
+	// and preserves handoffMemory so PrepareSwitch can read prior blocks on multi-hop handoffs.
+	mem.set("multi-hop-prior", "claude")
 	hoCS := &session.ChangeSet{ResumeTarget: &session.ResumeTarget{
 		Mode:             session.ResumeModeCrossHarnessHandoff,
 		Harness:          "codex",
@@ -98,6 +103,9 @@ func TestPrepareGeneration_FreshAndHandoffSeedInsteadOfResumeOrContinue(t *testi
 	}
 	if specHO.State.HarnessSessionID != "" {
 		t.Fatalf("handoff codex expected empty HarnessSessionID, got %q", specHO.State.HarnessSessionID)
+	}
+	if p, src := mem.get(); p != "multi-hop-prior" || src != "claude" {
+		t.Fatalf("cross-harness handoff must preserve handoffMemory across PrepareGeneration, got (%q, %q)", p, src)
 	}
 }
 

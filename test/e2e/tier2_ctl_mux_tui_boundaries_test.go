@@ -1042,7 +1042,7 @@ func TestTier2_F27_CleanOutputHasNoEPERMBanner(t *testing.T) {
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
-		return strings.Contains(plain, "tools & folders") || strings.Contains(plain, "scope:")
+		return strings.Contains(plain, "active tools & integrations") || strings.Contains(plain, "scope (") || strings.Contains(plain, "scope:")
 	}) {
 		t.Fatalf("modal content did not render:\n%s", stripANSI(sess.Snapshot()))
 	}
@@ -1177,7 +1177,7 @@ func TestTier2_F28_SmallPTY40x12RendersTab1WithoutPanic(t *testing.T) {
 	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
 		t.Fatalf("modal failed to open at 40x12")
 	}
-	_ = sess.WriteBytes([]byte("1"))
+	_ = sess.WriteBytes([]byte("3"))
 	time.Sleep(150 * time.Millisecond)
 	_ = sess.WriteBytes([]byte{0x1B})
 	_, _ = sess.WaitForOutput("\x1b[?1049l", 5*time.Second)
@@ -1558,7 +1558,7 @@ func TestTier2_F30_CCUsageStubNonZeroExitDegradesGracefully(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 	if !waitForCondition(5*time.Second, func() bool {
 		snap := sess.Snapshot()
 		idxAlt := strings.LastIndex(snap, "\x1b[?1049h")
@@ -1603,7 +1603,7 @@ func TestTier2_F30_CCUsageZeroTotalsHandledCleanly(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 	if !waitForCondition(5*time.Second, func() bool {
 		snap := sess.Snapshot()
 		idxAlt := strings.LastIndex(snap, "\x1b[?1049h")
@@ -1656,7 +1656,7 @@ default_credentials: [work_key]
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 	time.Sleep(150 * time.Millisecond)
 	_ = sess.WriteBytes([]byte("d"))
 
@@ -1692,7 +1692,7 @@ func TestTier2_F30_Tab3DiagnoseDirAndReportPermissions(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 	time.Sleep(150 * time.Millisecond)
 	_ = sess.WriteBytes([]byte("d"))
 
@@ -1727,7 +1727,7 @@ func TestTier2_F30_MultipleDKeypressesNeverRestartChild(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 	time.Sleep(150 * time.Millisecond)
 	_ = sess.WriteBytes([]byte("d"))
 	time.Sleep(150 * time.Millisecond)
@@ -1763,7 +1763,9 @@ func TestTier2_F31_Tab4SingleSelfSessionShownCleanly(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("4"))
+	_ = sess.WriteBytes([]byte("2"))
+	time.Sleep(100 * time.Millisecond)
+	_ = sess.WriteBytes([]byte("["))
 
 	pidStr := fmt.Sprintf("%d", sess.cmd.Process.Pid)
 	if !waitForCondition(5*time.Second, func() bool {
@@ -1800,7 +1802,9 @@ func TestTier2_F31_Tab4SkipsCorruptMetaJSONWithoutCrashing(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("4"))
+	_ = sess.WriteBytes([]byte("2"))
+	time.Sleep(100 * time.Millisecond)
+	_ = sess.WriteBytes([]byte("["))
 	pidStr := fmt.Sprintf("%d", sess.cmd.Process.Pid)
 	if !waitForCondition(5*time.Second, func() bool {
 		return strings.Contains(stripANSI(sess.Snapshot()), pidStr)
@@ -1839,7 +1843,9 @@ func TestTier2_F31_Tab4DropsPeerAfterPeerExits(t *testing.T) {
 
 	_ = s1.WriteBytes([]byte{0x1D})
 	_, _ = s1.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = s1.WriteBytes([]byte("4"))
+	_ = s1.WriteBytes([]byte("2"))
+	time.Sleep(100 * time.Millisecond)
+	_ = s1.WriteBytes([]byte("["))
 
 	if !waitForCondition(5*time.Second, func() bool {
 		snap := s1.Snapshot()
@@ -1880,7 +1886,9 @@ func TestTier2_F31_Tab4DisplaysMuxPaneIDs(t *testing.T) {
 
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("4"))
+	_ = sess.WriteBytes([]byte("2"))
+	time.Sleep(100 * time.Millisecond)
+	_ = sess.WriteBytes([]byte("["))
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := stripANSI(sess.Snapshot())
 		return strings.Contains(plain, "%33") || strings.Contains(plain, "hp-tab4")
@@ -1907,7 +1915,9 @@ func TestTier2_F31_Tab4SmallTerminal40x12RendersCleanly(t *testing.T) {
 	}
 	_ = sess.WriteBytes([]byte{0x1D})
 	_, _ = sess.WaitForOutput("\x1b[?1049h", 5*time.Second)
-	_ = sess.WriteBytes([]byte("4"))
+	_ = sess.WriteBytes([]byte("2"))
+	time.Sleep(100 * time.Millisecond)
+	_ = sess.WriteBytes([]byte("["))
 	time.Sleep(150 * time.Millisecond)
 	_ = sess.WriteBytes([]byte{0x1B})
 	_, _ = sess.WaitForOutput("\x1b[?1049l", 5*time.Second)
@@ -1946,7 +1956,7 @@ func TestTier2_F32_EnterWithZeroStagedChangesDoesNotRestart(t *testing.T) {
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
-		return strings.Contains(plain, "tools & folders") || strings.Contains(plain, "scope:")
+		return strings.Contains(plain, "active tools & integrations") || strings.Contains(plain, "scope (") || strings.Contains(plain, "scope:")
 	}) {
 		t.Fatalf("modal content did not render:\n%s", stripANSI(sess.Snapshot()))
 	}
@@ -1987,7 +1997,7 @@ func TestTier2_F32_NoColorStripsANSISGRColorsInModal(t *testing.T) {
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[idxAlt:]))
-		return strings.Contains(plain, "tools & folders") || strings.Contains(plain, "scope:") ||
+		return strings.Contains(plain, "active tools & integrations") || strings.Contains(plain, "scope (") || strings.Contains(plain, "scope:") ||
 			strings.Contains(plain, "staged") || strings.Contains(plain, "runtime")
 	}) {
 		t.Fatalf("modal content did not render under NO_COLOR=1:\n%s", stripANSI(sess.Snapshot()))
@@ -2147,7 +2157,7 @@ func TestTier2_F33_AideConfigWithoutConfigAutoSelectsOnboarding(t *testing.T) {
 			return false
 		}
 		plain := strings.ToLower(stripANSI(snap[escOff:]))
-		return strings.Contains(plain, "profile summary") && strings.Contains(plain, "quick actions")
+		return strings.Contains(plain, "profile summary")
 	}) {
 		t.Fatalf("Esc did not dismiss First-Run Setup to SPA:\n%s", stripANSI(sess.Snapshot()))
 	}

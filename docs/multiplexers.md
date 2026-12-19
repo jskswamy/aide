@@ -29,9 +29,9 @@ Rex then has these Command Palette actions, each acting on the session in
 the current pane:
 
 - **Aide: Session Menu...** (`aide_menu`) opens the in-session Quick Menu modal
-  (`1:Tools & Folders`) inside the active session pane via `aide session open`.
+  (`3:Tools` / `Tools & Folders`) inside the active session pane via `aide session open`.
 - **Aide: Session Status & Health...** (`aide_status`) opens the in-session
-  modal directly on `5:Status & Health` (`Posture & Live`) inside the active
+  modal directly on `6:Health` (`Posture & Live`) inside the active
   session pane via `aide session open`.
 - **Aide: Manage Capabilities...** turns capabilities on and off.
 - **Aide: Sandbox & Allow Directory...** grants read or write access to a
@@ -83,10 +83,10 @@ mux:
       menu: "alt+a"
 ```
 
-`menu` opens the in-session Quick Menu modal on `1:Tools & Folders`, and `info`
-opens `5:Status & Health › Posture & Live`. On `herdr`, `tmux`, `wezterm`,
+`menu` opens the in-session Quick Menu modal on `3:Tools` (`Tools & Folders`), and `info`
+opens `6:Health › Posture & Live`. On `herdr`, `tmux`, `wezterm`,
 `zellij`, and `kitty`, bindings for `menu`, `info`, `diagnostics`
-(`5:Status & Health › Health & Doctor`), `capabilities`, `sandbox`, and
+(`6:Health › Health & Doctor`), `capabilities`, `sandbox`, and
 `gateway` try `aide session open` first to open the in-pane modal at the
 matching tab/section, falling back to `aide config` (or `aide status` for
 `info`) in a popup/tab when no active aide session owns the pane. `config`

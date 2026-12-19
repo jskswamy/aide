@@ -282,6 +282,7 @@ func (m *healthModel) syncPrefsSheet() {
 		pref = *cfg.Preferences
 	}
 	showInfo := string(pref.ShowInfo.EffectiveMode())
+	launchpadLayout := pref.EffectiveLaunchpadLayout()
 	promptGW := pref.PromptGateway != nil && *pref.PromptGateway
 
 	var slOrder string
@@ -419,6 +420,19 @@ func (m *healthModel) syncPrefsSheet() {
 			OnCycle: func(val string) error {
 				return validatePrefChange(func(p *config.Preferences) {
 					p.ShowInfo = config.ShowInfoModePtr(config.ShowInfoMode(val))
+				})
+			},
+		},
+		{
+			ID:       "hl-launchpad-layout",
+			Kind:     tui.RowCycle,
+			Label:    "Launchpad Layout",
+			Value:    launchpadLayout,
+			Options:  []string{config.LaunchpadLayoutCentered, config.LaunchpadLayoutInline, config.LaunchpadLayoutFullscreen},
+			ReadOnly: ro,
+			OnCycle: func(val string) error {
+				return validatePrefChange(func(p *config.Preferences) {
+					p.LaunchpadLayout = val
 				})
 			},
 		},

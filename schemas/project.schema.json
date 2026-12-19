@@ -213,6 +213,11 @@
             { "type": "string" }
           ]
         },
+        "launchpad_layout": {
+          "type": "string",
+          "description": "Override the layout mode for the interactive Launchpad picker ('centered', 'inline', or 'fullscreen').",
+          "enum": ["centered", "inline", "fullscreen"]
+        },
         "yolo": {
           "type": "boolean",
           "description": "Enable agent auto-approve / yolo mode."

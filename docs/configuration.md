@@ -844,23 +844,24 @@ See [Sandbox](sandbox.md) for the three-tier precedence model, `PREFIX_*` env ma
 
 The top-level `preferences:` block controls the startup display and mid-session keybindings.
 
-- `show_info:` (`"always"` | `"warnings"` | `"off"`, default `"always"`; also accepts legacy YAML/JSON booleans `true` → `"always"`, `false` → `"off"`). Controls when the inline pre-spawn Launch HUD (`launchhud`) is displayed before launching an interactive `sessionhost` session (`Ctrl+W` cycles modes live inside the HUD, and `w` cycles inside modal `5:Status`):
+- `show_info:` (`"always"` | `"warnings"` | `"off"`, default `"always"`; also accepts legacy YAML/JSON booleans `true` → `"always"`, `false` → `"off"`). Controls when the inline pre-spawn Launch HUD (`launchhud`) is displayed before launching an interactive `sessionhost` session (`Ctrl+W` cycles modes live inside the HUD, and `w` cycles inside modal `6:Health`):
   - `"always"` (default): show the Launch HUD on every interactive session launch (auto-launches after `3s` unless paused with `↑`/`↓`/`Tab`, dismissed with `Enter`/`Esc`, or immediately forwarded on printable/paste type-ahead).
   - `"warnings"`: show the Launch HUD only when posture alerts, pre-launch notices, or fresh capability grants are active.
-  - `"off"`: skip the Launch HUD at startup (recall anytime mid-session via `Ctrl+]` Tab `5:Status` or `bindings.info`).
+  - `"off"`: skip the Launch HUD at startup (recall anytime mid-session via `Ctrl+]` Tab `6:Health` or `bindings.info`).
+- `launchpad_layout:` (`"centered"` | `"inline"` | `"fullscreen"`, default `"centered"`). Controls how the standalone `aide` Launchpad, `aide resume` picker, and Chat-first `aide config` render (`centered` frames a compact `≤132×30` centered card; `inline` renders a compact `≤132×22` bordered box inline without alt-screen to preserve scrollback in Launchpad/`aide resume`, while Chat-first `aide config` falls back to `centered` and still uses the alternate screen; `fullscreen` uses the full terminal viewport). Editable live in Manual Settings (`Shift+O` › `Health & Sync`).
 - `info_style:` (`compact` | `boxed` | `clean`, default `compact`). Legacy/deprecated compatibility field retained for config backward compatibility; interactive launches use the inline Launch HUD controlled by `preferences.show_info`, and static non-session output uses `statusview` controlled by `preferences.info_detail`.
 - `info_detail:` (`normal` | `detailed`, default `normal`). Static non-session `statusview` verbosity.
 - `yolo:` (bool, optional). Global default for yolo mode. Profile-level and project-level `yolo:` override this.
 - `prompt_gateway:` (bool, default `false`). Include the active harness's gateway choice (`⇄<gw>`, `⇄login`, or `⇄?` when unset; omitted on harnesses without gateway support) in `aide prompt`. Computed passively from config and repository preferences without decrypting secret stores or writing to disk.
 - `prefix:` (string, default `"ctrl+b"`). Leader prefix key for mid-session actions during interactive `sessionhost` launches. Accepts `ctrl+<key>` (matching `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$`) or `"none"` / `""` to disable prefix mode. Pressing the prefix twice in a row passes a single literal prefix key through to the child agent (for example, `Ctrl+B Ctrl+B` forwards `Ctrl+B`). **tmux collision guard:** when `$TMUX` is set and `preferences.prefix` is not explicitly configured in `config.yaml` or `.aide.yaml`, `aide` automatically disables the implicit `ctrl+b` prefix (keeping `tui_key` `Ctrl+]` active) so `Ctrl+B d` never detaches `tmux` and single `Ctrl+B` readline navigation stays intact.
 - `bindings:` (map). Maps mid-session actions to either a single printable ASCII key (combined with `prefix`) or a direct `ctrl+<key>` chord. Defaults:
-  - `menu:` `"m"` - open the mid-session Quick Menu (`1:Tools & Folders`)
+  - `menu:` `"m"` - open the mid-session Quick Menu (`3:Tools` / `Tools & Folders`)
   - `capabilities:` `"c"` - open `Tools & Folders` on capabilities
   - `sandbox:` `"s"` - open `Tools & Folders` on paths & `EPERM` repair
   - `gateway:` `"g"` - open `Agent & Provider` gateway switcher
   - `harness:` `"h"` - open the harness switcher directly (`Agent & Provider` -> Harness)
-  - `diagnostics:` `"d"` - open `5:Status` (`Health & Doctor` section)
-  - `info:` `"i"` - open `5:Status` (`Posture & Live` section; `bindings.info`)
+  - `diagnostics:` `"d"` - open `6:Health` (`Health & Doctor` section)
+  - `info:` `"i"` - open `6:Health` (`Posture & Live` section; `bindings.info`)
   - `reload:` `"r"` - trigger a silent hot-reload from disk
   - `config:` `"u"` - open the interactive `aide config` settings UI directly (also reachable via uppercase `O` inside the Quick Menu)
 - `tui_key:` (string, default `"ctrl+]"`). Direct single-key hotkey that opens the mid-session Quick Menu during interactive `sessionhost` launches. Must match `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$` with no surrounding whitespace (for example `"ctrl+]"`, `"ctrl+k"`, `"ctrl+a"`..`"ctrl+z"`, `"ctrl+["`, `"ctrl+\\"`, `"ctrl+^"`, `"ctrl+_"`), validated at config load/save.
@@ -1100,7 +1101,8 @@ aide sync                                               # write to agent config
 ## Viewing and Editing
 
 ```
-aide config                           # open interactive settings UI
+aide config                           # open Chat-first interactive config UI
+aide config --manual                  # open 9-route Manual Settings dashboard
 aide config setup                     # open interactive settings UI on First-Run Setup
 aide config show                      # print all global config files
 aide config edit                      # open $VISUAL / $EDITOR on config.yaml, validate after save (refuses inside AIDE_SANDBOX=on)
@@ -1111,7 +1113,9 @@ aide config schema stamp [flags]      # add yaml-language-server $schema headers
 
 ### Interactive Settings UI (`aide config`)
 
-`aide config` (also launched via `aide config setup`, `aide init --ui`, or `O` inside the mid-session Quick Menu) opens an interactive terminal settings UI organized into three sidebar groups:
+Standalone `aide config` lands by default on **Chat-first** mode (`RouteProfileChat`), framed according to `preferences.launchpad_layout` with zero eager helper spawn on open. Press `Shift+O` (`O`) from Chat-first mode to open the 9-route **Manual Settings** dashboard, or launch directly into it with `aide config --manual` (also opened by `aide config setup`, `aide init --ui`, or `Shift+O` inside the mid-session Quick Menu). Press `?` in Manual Settings to toggle back to Chat-first mode while preserving unsaved staged edits.
+
+The Manual Settings dashboard is organized into three sidebar groups:
 
 - **`PROFILE (<active>)`**: `Overview` (`profile/overview`), `General & Auto-Switch` (`profile/general`), `Tools & Integrations` (`profile/tools`, built-in/custom capabilities with `c` `+ New Custom`, `e` full-canvas capability drill-down editor / built-in overrides, and `R` reset), `AI Providers & Keys` (`profile/providers`, masked API token entry), and `Access & Isolation` (`profile/access`, mode selector `Standard | preset:<name> | Custom | Disabled` plus `[Folders] [Environment] [Protections]` sub-tabs).
 - **`ALL PROFILES`**: `Always Blocked` (`shared/blocked`, managing `never_allow` folders and `never_allow_env` env keys/wildcards) and `Isolation Presets` (`shared/presets`, shared `sandboxes:` with `Used by:` counts).

@@ -130,7 +130,9 @@ func (l *Launcher) makePrepareGenerationWithCache(
 		}
 		var opts prepareGenerationOpts
 		if cs != nil && cs.ResumeTarget != nil {
-			mem.clear()
+			if cs.ResumeTarget.Mode != session.ResumeModeCrossHarnessHandoff {
+				mem.clear()
+			}
 		} else if (cs == nil || cs.Harness == "") && mem != nil {
 			if prior, src := mem.get(); prior != "" {
 				opts.PriorBlock = prior

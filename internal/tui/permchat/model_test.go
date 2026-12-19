@@ -1024,7 +1024,7 @@ func TestPermchat_ConstantDetailHeightAndNoSubheadingWrap(t *testing.T) {
 		AllowProfileSettings: true,
 		DetectedSuggestions: []SuggestionChip{
 			{ID: "c1", Kind: session.ProposalKindCapability, Value: "go", Source: "detected"},
-			{ID: "c2", Kind: session.ProposalKindWritable, Value: "/very/long/nested/directory/output/path", Source: "eperm"},
+			{ID: "c2", Kind: session.ProposalKindWritable, Value: "/very/long/nested/directory/output/path", Source: "eperm", Reason: "build output denied"},
 			{ID: "c3", Kind: session.ProposalKindReadable, Value: "~/.ssh", Source: "eperm"},
 		},
 		Width:  120,
@@ -1041,16 +1041,27 @@ func TestPermchat_ConstantDetailHeightAndNoSubheadingWrap(t *testing.T) {
 		m.mode = modeChecklist
 		m.promptInput.Blur()
 		items := m.checklist.Items()
-		// Check detail box returns exact maxH across every navigated item.
+		// Check detail box returns nil for items without description/reason
+		// and exact maxH for items with description/reason.
 		for step := range len(items) {
 			got := m.renderSelectedGrantDetail(44, 4)
-			if len(got) != 4 {
+			sel, ok := m.checklist.SelectedItem()
+			hasDetail := false
+			if ok && !sel.NonSelectable {
+				if meta, isMeta := sel.Meta.(checklistItemMeta); isMeta {
+					hasDetail = formatItemDesc(meta.Item) != "" || m.reasonByKey[proposalItemKey(meta.Item.Kind, meta.Item.Value)] != ""
+				}
+			}
+			if hasDetail && len(got) != 4 {
 				t.Fatalf("at %dx%d step %d: detail height = %d, want constant 4", sz[0], sz[1], step, len(got))
+			}
+			if !hasDetail && len(got) != 0 {
+				t.Fatalf("at %dx%d step %d: expected empty detail box for item without desc/reason, got %d lines", sz[0], sz[1], step, len(got))
 			}
 			m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
 		}
 
-		// Verify divider Y-position in full rendered grants pane is invariant while navigating.
+		// Verify divider Y-position in full rendered grants pane is invariant across items that have detail text.
 		var prevDividerY = -1
 		for step := range len(items) {
 			pane := m.renderGrantsPane(44, 18)
@@ -1062,13 +1073,24 @@ func TestPermchat_ConstantDetailHeightAndNoSubheadingWrap(t *testing.T) {
 					break
 				}
 			}
-			if divY < 0 {
-				t.Fatalf("at %dx%d step %d: missing detail divider", sz[0], sz[1], step)
+			sel, ok := m.checklist.SelectedItem()
+			hasDetail := false
+			if ok && !sel.NonSelectable {
+				if meta, isMeta := sel.Meta.(checklistItemMeta); isMeta {
+					hasDetail = formatItemDesc(meta.Item) != "" || m.reasonByKey[proposalItemKey(meta.Item.Kind, meta.Item.Value)] != ""
+				}
 			}
-			if prevDividerY >= 0 && divY != prevDividerY {
-				t.Fatalf("at %dx%d step %d: detail divider shifted from row %d to %d", sz[0], sz[1], step, prevDividerY, divY)
+			if hasDetail {
+				if divY < 0 {
+					t.Fatalf("at %dx%d step %d: missing detail divider", sz[0], sz[1], step)
+				}
+				if prevDividerY >= 0 && divY != prevDividerY {
+					t.Fatalf("at %dx%d step %d: detail divider shifted from row %d to %d", sz[0], sz[1], step, prevDividerY, divY)
+				}
+				prevDividerY = divY
+			} else if divY >= 0 {
+				t.Fatalf("at %dx%d step %d: unexpected detail divider for item without desc/reason", sz[0], sz[1], step)
 			}
-			prevDividerY = divY
 			m, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
 		}
 	}
@@ -1142,5 +1164,119 @@ func TestPermchat_EmbeddedChromeAndScrollSyncThreeWidths(t *testing.T) {
 		if !strings.Contains(scrolled, "FIRST_PROMPT_SENTINEL") {
 			t.Errorf("at %dx%d embedded chat scroll did not reach top:\n%s", sz[0], sz[1], scrolled)
 		}
+	}
+}
+
+func TestPermchat_TopAnchoredPromptWhenEmptyVsBottomPinned(t *testing.T) {
+	m := New(Config{
+		Theme:   tui.DefaultTheme(),
+		Harness: "claude",
+		Width:   100,
+		Height:  30,
+	})
+	pane := m.renderChatPane(80, 20)
+	if len(pane) != 20 {
+		t.Fatalf("len(pane) = %d, want 20", len(pane))
+	}
+	introIdx, promptIdx := -1, -1
+	for i, ln := range pane {
+		plain := ansiAllRE.ReplaceAllString(ln, "")
+		if strings.Contains(plain, "Describe what tools or folders you need") {
+			introIdx = i
+		}
+		if strings.HasPrefix(plain, "? ") {
+			promptIdx = i
+		}
+	}
+	if introIdx != 1 {
+		t.Fatalf("introIdx = %d, want 1 (below header):\n%s", introIdx, strings.Join(pane, "\n"))
+	}
+	if promptIdx != introIdx+2 {
+		t.Fatalf("promptIdx = %d, want %d (1 blank line below intro when empty):\n%s", promptIdx, introIdx+2, strings.Join(pane, "\n"))
+	}
+	if plainBlank := strings.TrimSpace(ansiAllRE.ReplaceAllString(pane[introIdx+1], "")); plainBlank != "" {
+		t.Fatalf("expected blank separator line between intro and prompt, got %q", plainBlank)
+	}
+
+	// Once a conversation turn exists, prompt must be bottom-pinned.
+	m.turns = []chatTurn{{User: "hello", Assistant: "hi"}}
+	paneWithTurns := m.renderChatPane(80, 20)
+	if len(paneWithTurns) != 20 {
+		t.Fatalf("len(paneWithTurns) = %d, want 20", len(paneWithTurns))
+	}
+	lastPlain := ansiAllRE.ReplaceAllString(paneWithTurns[len(paneWithTurns)-1], "")
+	if !strings.HasPrefix(lastPlain, "? ") {
+		t.Fatalf("expected bottom-pinned prompt on last line when turns > 0, got %q", lastPlain)
+	}
+}
+
+func TestPermchat_EmbeddedOmitsDuplicateProfileAndShowsUpdatedIntro(t *testing.T) {
+	emb := New(Config{
+		Theme:       tui.DefaultTheme(),
+		ProfileName: "work",
+		Harness:     "claude",
+		Embedded:    true,
+		Width:       100,
+		Height:      24,
+	})
+	embPlain := ansiAllRE.ReplaceAllString(zone.Scan(emb.View()), "")
+	if strings.Contains(embPlain, "Profile:") {
+		t.Fatalf("embedded permchat must omit duplicate Profile:, got:\n%s", embPlain)
+	}
+	// Strip right-pane separator and collapse whitespace since intro wraps at 100-col split pane.
+	leftOnly := strings.Builder{}
+	for _, ln := range strings.Split(embPlain, "\n") {
+		if idx := strings.Index(ln, "│"); idx >= 0 {
+			ln = ln[:idx]
+		}
+		leftOnly.WriteString(ln)
+		leftOnly.WriteByte(' ')
+	}
+	normalized := strings.Join(strings.Fields(leftOnly.String()), " ")
+	if !strings.Contains(normalized, "Describe what tools or folders you need, or press Tab to review suggestions.") {
+		t.Fatalf("missing updated intro copy in embedded permchat:\n%s", embPlain)
+	}
+
+	standalone := New(Config{
+		Theme:       tui.DefaultTheme(),
+		ProfileName: "work",
+		Harness:     "claude",
+		Embedded:    false,
+		Width:       100,
+		Height:      24,
+	})
+	standalonePlain := ansiAllRE.ReplaceAllString(zone.Scan(standalone.View()), "")
+	if !strings.Contains(standalonePlain, "Profile: work") {
+		t.Fatalf("standalone permchat must show Profile: work, got:\n%s", standalonePlain)
+	}
+}
+
+func TestPermchat_DetailBoxUsesSuggestionChipReasonAndSkipsEmpty(t *testing.T) {
+	cfg := testConfig()
+	m := New(Config{
+		Theme:       tui.DefaultTheme(),
+		ProfileName: "work",
+		Harness:     "claude",
+		Config:      cfg,
+		PathVars:    session.PathVars{Home: "/home/alice", ProjectRoot: "/work/app"},
+		DetectedSuggestions: []SuggestionChip{
+			{ID: "c1", Kind: session.ProposalKindCapability, Value: "go", Source: "detected"},
+			{ID: "c2", Kind: session.ProposalKindCapability, Value: "docker", Source: "detected", Reason: "Found Dockerfile in repo"},
+		},
+		Width:  100,
+		Height: 24,
+	})
+	m.mode = modeChecklist
+	m.promptInput.Blur()
+	// First item ("go") has no description and no reason -> no detail box.
+	if got := m.renderSelectedGrantDetail(44, 4); len(got) != 0 {
+		t.Fatalf("expected nil detail box for item without desc/reason, got: %q", got)
+	}
+	// Advance to "docker" which has a SuggestionChip.Reason.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	got := m.renderSelectedGrantDetail(44, 4)
+	joined := ansiAllRE.ReplaceAllString(strings.Join(got, "\n"), "")
+	if !strings.Contains(joined, "Found Dockerfile in repo") {
+		t.Fatalf("expected SuggestionChip.Reason in detail box, got:\n%s", joined)
 	}
 }

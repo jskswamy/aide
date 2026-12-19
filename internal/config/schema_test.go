@@ -1767,6 +1767,43 @@ func TestShowInfoMode_BoolAndStringCompat(t *testing.T) {
 	}
 }
 
+func TestPreferences_LaunchpadLayoutValidationAndResolution(t *testing.T) {
+	t.Parallel()
+
+	var nilPrefs *config.Preferences
+	if got := nilPrefs.EffectiveLaunchpadLayout(); got != config.LaunchpadLayoutCentered {
+		t.Fatalf("nil.EffectiveLaunchpadLayout() = %q, want %q", got, config.LaunchpadLayoutCentered)
+	}
+	if got := (&config.Preferences{}).EffectiveLaunchpadLayout(); got != config.LaunchpadLayoutCentered {
+		t.Fatalf("empty.EffectiveLaunchpadLayout() = %q, want %q", got, config.LaunchpadLayoutCentered)
+	}
+
+	for _, layout := range []string{"", config.LaunchpadLayoutCentered, config.LaunchpadLayoutInline, config.LaunchpadLayoutFullscreen} {
+		if err := (&config.Preferences{LaunchpadLayout: layout}).Validate(); err != nil {
+			t.Fatalf("Validate(%q) unexpected error: %v", layout, err)
+		}
+	}
+	if err := (&config.Preferences{LaunchpadLayout: "floating"}).Validate(); err == nil {
+		t.Fatal("expected Validate error for invalid launchpad_layout")
+	}
+
+	def := config.ResolvePreferences(nil, nil)
+	if def.LaunchpadLayout != config.LaunchpadLayoutCentered {
+		t.Fatalf("default LaunchpadLayout = %q, want %q", def.LaunchpadLayout, config.LaunchpadLayoutCentered)
+	}
+	glob := &config.Preferences{LaunchpadLayout: config.LaunchpadLayoutInline}
+	if got := config.ResolvePreferences(glob, nil); got.LaunchpadLayout != config.LaunchpadLayoutInline {
+		t.Fatalf("global LaunchpadLayout = %q, want %q", got.LaunchpadLayout, config.LaunchpadLayoutInline)
+	}
+	proj := &config.Preferences{LaunchpadLayout: config.LaunchpadLayoutFullscreen}
+	if got := config.ResolvePreferences(glob, proj); got.LaunchpadLayout != config.LaunchpadLayoutFullscreen {
+		t.Fatalf("project override LaunchpadLayout = %q, want %q", got.LaunchpadLayout, config.LaunchpadLayoutFullscreen)
+	}
+	if got := config.ResolvePreferences(glob, &config.Preferences{}); got.LaunchpadLayout != config.LaunchpadLayoutInline {
+		t.Fatalf("empty project override dropped LaunchpadLayout: got %q, want %q", got.LaunchpadLayout, config.LaunchpadLayoutInline)
+	}
+}
+
 func TestDefaultKeyBindings_IncludesInfo(t *testing.T) {
 	t.Parallel()
 

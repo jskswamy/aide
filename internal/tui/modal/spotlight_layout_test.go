@@ -73,33 +73,36 @@ func TestSpotlightQuickMenu_HeadingRailSubheadingsAndColors(t *testing.T) {
 	for _, sz := range [][2]int{{80, 24}, {110, 34}} {
 		req.Cols = sz[0]
 		req.Rows = sz[1]
+		req.InitialTab = "permissions"
 		m := modal.NewModel(req)
 		if cmd := m.Init(); cmd != nil {
 			executeBatch(t, &m, cmd())
 		}
 
-		// Tab 1: HeadingBar, NavRail with badges, SubheadingBar, full long capability desc & path.
+		// Tab 3 (Tools/Permissions): HeadingBar, NavRail with badges, SubheadingBar, full long capability desc & path.
 		raw1 := m.View().Content
-		assertBalancedANSI(t, fmt.Sprintf("Tab1-%dx%d", sz[0], sz[1]), raw1)
-		assertBalancedZoneMarkers(t, fmt.Sprintf("Tab1-%dx%d", sz[0], sz[1]), raw1)
+		assertBalancedANSI(t, fmt.Sprintf("Tab3-%dx%d", sz[0], sz[1]), raw1)
+		assertBalancedZoneMarkers(t, fmt.Sprintf("Tab3-%dx%d", sz[0], sz[1]), raw1)
 		v1 := stripModalANSI(raw1)
 		for _, want := range []string{
 			"aide · work (claude)",
-			"[O] Full Settings",
-			"1 Tools & Folders",
+			"[Shift+O: Manual Settings]",
+			"1 Ask",
+			"2 Switch",
+			"3 Tools",
 			"!1",
 			"●1",
-			"2 Agent",
-			"3 Usage",
-			"4 Sessions",
+			"4 Provider",
+			"5 Usage",
+			"6 Health",
 			"Active Tools",
 		} {
 			if !strings.Contains(v1, want) {
-				t.Fatalf("%dx%d Tab 1 missing %q:\n%s", sz[0], sz[1], want, v1)
+				t.Fatalf("%dx%d Tab 3 missing %q:\n%s", sz[0], sz[1], want, v1)
 			}
 		}
-		if sz[0] >= 110 && !strings.Contains(v1, "2 Agent & Provider") {
-			t.Fatalf("110x34 Tab 1 missing full '2 Agent & Provider' rail item:\n%s", v1)
+		if sz[0] >= 110 && !strings.Contains(v1, "4 Provider") {
+			t.Fatalf("110x34 Tab 3 missing '4 Provider' rail item:\n%s", v1)
 		}
 		if strings.Contains(v1, "...") {
 			t.Fatalf("%dx%d Tab 1 unexpectedly truncated with '...':\n%s", sz[0], sz[1], v1)
@@ -130,8 +133,8 @@ func TestSpotlightQuickMenu_HeadingRailSubheadingsAndColors(t *testing.T) {
 			t.Fatalf("%dx%d Tab 1 Paths unexpectedly truncated with '...':\n%s", sz[0], sz[1], vPaths)
 		}
 
-		// Tab 2: Overview + Gateways wrap long URL cleanly without '...'.
-		tm, _ = tm.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+		// Tab 4 (Provider/Runtime): Overview + Gateways wrap long URL cleanly without '...'.
+		tm, _ = tm.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 		vRt := stripModalANSI(mustModel(t, tm).View().Content)
 		if !strings.Contains(vRt, "Runtime Overview") {
 			t.Fatalf("%dx%d Tab 2 missing SubheadingBar:\n%s", sz[0], sz[1], vRt)
@@ -150,8 +153,8 @@ func TestSpotlightQuickMenu_HeadingRailSubheadingsAndColors(t *testing.T) {
 			t.Fatalf("%dx%d Tab 2 Gateways unexpectedly truncated with '...':\n%s", sz[0], sz[1], vGW)
 		}
 
-		// Tab 3 Diagnostics: Policy & Runtime Environment SubheadingBars, long env vars wrapped without '...'.
-		tm, _ = tm.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+		// Tab 5 Usage Diagnostics: Policy & Runtime Environment SubheadingBars, long env vars wrapped without '...'.
+		tm, _ = tm.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
 		tm, _ = tm.Update(tea.KeyPressMsg{Code: 'D', Text: "D"})
 		vDiag := stripModalANSI(mustModel(t, tm).View().Content)
 		for _, want := range []string{
@@ -178,8 +181,9 @@ func TestSpotlightQuickMenu_HeadingRailSubheadingsAndColors(t *testing.T) {
 			}
 		}
 
-		// Tab 4 Sessions: SubheadingBar + wrapped long CWD without '...'.
-		tm, _ = tm.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
+		// Tab 2 Switch (Active peers sub-tab): SubheadingBar + wrapped long CWD without '...'.
+		tm, _ = tm.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+		tm, _ = tm.Update(tea.KeyPressMsg{Code: '[', Text: "["})
 		vSess := stripModalANSI(mustModel(t, tm).View().Content)
 		for _, want := range []string{"Active Sessions (1)", "payments-ledger-api-", "repository"} {
 			if !strings.Contains(vSess, want) {
@@ -221,8 +225,9 @@ func TestSpotlightQuickMenu_NoColorAndNarrowWrapping(t *testing.T) {
 	plain := stripModalANSI(out)
 	for _, want := range []string{
 		"aide · work (codex)",
-		"[O] Full Settings",
-		"[▸ 1 Tools & Folders !1]",
+		"[Shift+O: Manual Settings]",
+		"[▸ 1 Ask]",
+		"3 Tools !1",
 		"Sandbox Permission Denied",
 		"Also denied:",
 		"very-long-second-denial-folder/data.json",
@@ -236,7 +241,10 @@ func TestSpotlightQuickMenu_NoColorAndNarrowWrapping(t *testing.T) {
 	}
 
 	// Verify narrow 48x20 wraps heading/rail/footer cleanly without ellipsis clipping.
-	tm, _ := m.Update(tea.WindowSizeMsg{Width: 48, Height: 20})
+	reqNarrow := req
+	reqNarrow.InitialTab = "permissions"
+	mNarrow := modal.NewModel(reqNarrow)
+	tm, _ := mNarrow.Update(tea.WindowSizeMsg{Width: 48, Height: 20})
 	narrow := mustModel(t, tm).View().Content
 	assertBalancedANSI(t, "NoColor-48x20", narrow)
 	narrowPlain := stripModalANSI(narrow)
@@ -248,7 +256,7 @@ func TestSpotlightQuickMenu_NoColorAndNarrowWrapping(t *testing.T) {
 	if strings.Contains(narrowPlain, "...") {
 		t.Fatalf("48x20 narrow view unexpectedly truncated with '...':\n%s", narrowPlain)
 	}
-	for _, want := range []string{"aide · work (codex)", "[O] Full Settings", "Esc:close"} {
+	for _, want := range []string{"aide · work (codex)", "Esc:close"} {
 		if !strings.Contains(narrowPlain, want) {
 			t.Fatalf("48x20 narrow view missing %q:\n%s", want, narrowPlain)
 		}
@@ -279,16 +287,16 @@ func TestSpotlightQuickMenu_SettingsKeysAndClicksAndSessionsLowerO(t *testing.T)
 		return req
 	}
 
-	// 1. Both 'o' and 'O' open settings on Tabs 1 and 2.
-	for _, key := range []tea.KeyPressMsg{
-		{Code: 'o', Text: "o"},
-		{Code: 'O', Text: "O"},
-	} {
-		m := modal.NewModel(makeReq())
-		next, cmd := m.Update(key)
-		if cmd == nil || mustModel(t, next).Result().Outcome != modal.OutcomeOpenDashboard {
-			t.Fatalf("key %q on Tab 1 failed to open dashboard", key.String())
-		}
+	// 1. Only uppercase 'O' (Shift+O) opens Manual Settings; lowercase 'o' does NOT.
+	mLower := modal.NewModel(makeReq())
+	nextLower, _ := mLower.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+	if mustModel(t, nextLower).Result().Outcome == modal.OutcomeOpenDashboard {
+		t.Fatal("lowercase 'o' must NOT open manual settings dashboard")
+	}
+	mUpper := modal.NewModel(makeReq())
+	nextUpper, cmdUpper := mUpper.Update(tea.KeyPressMsg{Code: 'O', Text: "O"})
+	if cmdUpper == nil || mustModel(t, nextUpper).Result().Outcome != modal.OutcomeOpenDashboard {
+		t.Fatal("Shift+O ('O') on Tab 1 failed to open dashboard")
 	}
 
 	// 2. Clicking [O] Full Settings opens dashboard and clicking nav rail switches tabs.
@@ -318,14 +326,14 @@ func TestSpotlightQuickMenu_SettingsKeysAndClicksAndSessionsLowerO(t *testing.T)
 		t.Fatal("clicking [O] Full Settings badge did not trigger OutcomeOpenDashboard")
 	}
 
-	// 3. On Tab 3 Usage > Sessions, lowercase 'o' cycles sort (does NOT open settings), while uppercase 'O' opens settings.
+	// 3. On Tab 5 Usage > Sessions, lowercase 'o' cycles sort (does NOT open settings), while uppercase 'O' opens settings.
 	mUsage := modal.NewModel(makeReq())
 	if cmd := mUsage.Init(); cmd != nil {
 		executeBatch(t, &mUsage, cmd())
 	}
 	var tu tea.Model = mUsage
 	var lcmd tea.Cmd
-	tu, lcmd = tu.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+	tu, lcmd = tu.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
 	if lcmd != nil {
 		tu, _ = tu.Update(lcmd())
 	}
@@ -566,6 +574,7 @@ func TestSpotlight3WidthVisualAndScopeInvariants(t *testing.T) {
 
 					// 1. EPERM banner: zero nested rounded boxes, visible Scope (s):, zero Nav Rail desync.
 					req := buildReq(w, h, home, yamlPath, true)
+					req.InitialTab = "permissions"
 					m := modal.NewModel(req)
 					executeOneBatch(t, &m, m.Init())
 					rawTab1 := m.View().Content
@@ -618,14 +627,14 @@ func TestSpotlight3WidthVisualAndScopeInvariants(t *testing.T) {
 							t.Fatalf("Tab 1 Network missing %q:\n%s", want, plainNet)
 						}
 					}
-					// '3' inside Network must switch to Tab 3 (not hijacked by dead network key).
-					tmTab3Check, _ := tmNet.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
-					if mustModel(t, tmTab3Check).ActiveTabIndex() != 2 {
-						t.Fatalf("pressing '3' in Network did not switch to Tab 3 (got %d)", mustModel(t, tmTab3Check).ActiveTabIndex())
+					// '5' inside Network must switch to Tab 5 Usage (not hijacked by dead network key).
+					tmTab5Check, _ := tmNet.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
+					if mustModel(t, tmTab5Check).ActiveTabIndex() != 4 {
+						t.Fatalf("pressing '5' in Network did not switch to Tab 5 Usage (got %d)", mustModel(t, tmTab5Check).ActiveTabIndex())
 					}
 
-					// 2. Switch to Tab 2: shares Scope (.aide.yaml), 's' cycles to profile, does NOT open SOPS ref.
-					tm, _ = tm.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+					// 2. Switch to Tab 4 (Provider/Runtime): shares Scope (.aide.yaml), 's' cycles to profile, does NOT open SOPS ref.
+					tm, _ = tm.Update(tea.KeyPressMsg{Code: '4', Text: "4"})
 					rawTab2 := mustModel(t, tm).View().Content
 					assertModalVisualInvariants(t, "Tab2-Overview", rawTab2, expectNoColor)
 					plainTab2 := stripModalANSI(rawTab2)
@@ -714,8 +723,8 @@ func TestSpotlight3WidthVisualAndScopeInvariants(t *testing.T) {
 						}
 					}
 
-					// 3. Tab 3 Usage: HideHeader=true avoids duplicate "Usage & Spend"; By Agent data visible at 80x24 without EPERM and scrollable with EPERM.
-					tmTab3, cmd3 := tm.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+					// 3. Tab 5 Usage: HideHeader=true avoids duplicate "Usage & Spend"; By Agent data visible at 80x24 without EPERM and scrollable with EPERM.
+					tmTab3, cmd3 := tm.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
 					m3 := mustModel(t, tmTab3)
 					executeOneBatch(t, &m3, cmd3)
 					rawTab3 := m3.View().Content
@@ -747,9 +756,10 @@ func TestSpotlight3WidthVisualAndScopeInvariants(t *testing.T) {
 						t.Fatalf("Tab 3 clean Usage unexpected header or missing By Agent data:\n%s", plainTab3Clean)
 					}
 
-					// 4. Tab 4 Sessions: multi-part styling when staged + pgup/pgdn in footer.
+					// 4. Tab 2 Switch (Active peers section): multi-part styling when staged + pgup/pgdn in footer.
 					m4Req := buildReq(w, h, home, yamlPath, false)
 					m4Req.InitialTab = "sessions"
+					m4Req.InitialSection = "active"
 					m4Req.Staged = &session.ChangeSet{WithCaps: []string{"aws"}}
 					m4 := modal.NewModel(m4Req)
 					executeOneBatch(t, &m4, m4.Init())
@@ -846,11 +856,11 @@ func TestSpotlightFiveTabResponsiveBreakpointsAndDynamicHeights(t *testing.T) {
 		wantTab5Label string
 		wantMinOuterW int
 	}{
-		{40, 12, "5:Status", 36},
-		{64, 20, "5 Status", 60},
-		{80, 24, "5 Status", 76},
-		{120, 34, "5 Status & Health", 114},
-		{180, 45, "5 Status & Health", 150},
+		{40, 12, "6:Hlth", 36},
+		{64, 20, "6:Hlth", 60},
+		{80, 24, "6 Health", 76},
+		{120, 34, "6 Health", 114},
+		{180, 45, "6 Health", 150},
 	}
 
 	for _, tc := range sizes {
@@ -860,10 +870,10 @@ func TestSpotlightFiveTabResponsiveBreakpointsAndDynamicHeights(t *testing.T) {
 			req.Rows = tc.rows
 			m := modal.NewModel(req)
 			var tm tea.Model = m
-			tm, _ = tm.Update(tea.KeyPressMsg{Code: '5', Text: "5"})
+			tm, _ = tm.Update(tea.KeyPressMsg{Code: '6', Text: "6"})
 			m5 := mustModel(t, tm)
-			if m5.ActiveTabIndex() != 4 {
-				t.Fatalf("key '5' ActiveTabIndex = %d, want 4", m5.ActiveTabIndex())
+			if m5.ActiveTabIndex() != 5 {
+				t.Fatalf("key '6' ActiveTabIndex = %d, want 5", m5.ActiveTabIndex())
 			}
 
 			raw := m5.View().Content
@@ -950,7 +960,7 @@ func TestQuickMenu_LogoHeaderResponsiveAndNoColor(t *testing.T) {
 			if tc.noColor && strings.Contains(plain, "▄▀█") {
 				t.Fatalf("NO_COLOR emitted Unicode block logo:\n%s", plain)
 			}
-			if !strings.Contains(plain, "[O] Full Settings") || !strings.Contains(plain, "Esc:close") {
+			if !strings.Contains(plain, "[Shift+O: Manual Settings]") || !strings.Contains(plain, "Esc:close") {
 				t.Fatalf("%s pushed header/footer off card:\n%s", tc.name, plain)
 			}
 		})

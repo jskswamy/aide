@@ -347,7 +347,7 @@ func (m overviewModel) buildRows(activeProfile string) ([]overviewRow, []profile
 	healthVal := "Everything looks good"
 	healthStyle := m.theme.StatusOK
 	if len(issues) > 0 {
-		healthVal = fmt.Sprintf("%d item(s) need attention", len(issues))
+		healthVal = formatAttentionCount(len(issues))
 		healthStyle = m.theme.StatusErr
 	}
 	var healthStylePtr *lipgloss.Style
@@ -398,7 +398,7 @@ func (m overviewModel) buildRows(activeProfile string) ([]overviewRow, []profile
 		folderCnt = len(isoPol.Readable) + len(isoPol.ReadableExtra) + len(isoPol.Writable) + len(isoPol.WritableExtra) + len(isoPol.Denied) + len(isoPol.DeniedExtra)
 		envCnt = len(isoPol.EnvAllow) + len(isoPol.EnvDeny)
 	}
-	accessVal := fmt.Sprintf("%s · %d folder rule(s) · %d env rule(s)", isoMode, folderCnt, envCnt)
+	accessVal := fmt.Sprintf("%s · %s · %s", isoMode, pluralCount(folderCnt, "folder rule", "folder rules"), pluralCount(envCnt, "env rule", "env rules"))
 
 	rows := []overviewRow{
 		{label: "Health & Setup", value: healthVal, valueStyle: healthStylePtr, route: RouteSystemHealth, clickZone: m.zonePrefix + "row-0"},
@@ -495,7 +495,7 @@ func (m *overviewModel) runTestLaunch(activeProfile string, issues []profileHeal
 	}
 	issueSuffix := ""
 	if len(issues) > 0 {
-		issueSuffix = fmt.Sprintf(" — ! %d item(s) need attention (press f to fix)", len(issues))
+		issueSuffix = fmt.Sprintf(" — ! %s (press f to fix)", formatAttentionCount(len(issues)))
 	}
 	rc, err := aidectx.Resolve(cfg, m.state.cwd, aidectx.GitRemotes(m.state.cwd))
 	dirLabel := fsutil.Tilde(m.state.cwd, m.state.homeDir)
@@ -556,18 +556,6 @@ func (m overviewModel) Update(msg tea.Msg, activeProfile string, docRep *doctor.
 				}
 			}
 		}
-		if zone.Get(m.zonePrefix + "qa-profile").InBounds(mm) {
-			return m, func() tea.Msg { return openModalRequestMsg{kind: modalProfileSwitcher} }
-		}
-		if zone.Get(m.zonePrefix + "qa-tools").InBounds(mm) {
-			return m, func() tea.Msg { return navigateRouteMsg{route: RouteProfileTools, focus: FocusCanvas} }
-		}
-		if zone.Get(m.zonePrefix + "qa-access").InBounds(mm) {
-			return m, func() tea.Msg { return navigateRouteMsg{route: RouteProfileAccess, focus: FocusCanvas} }
-		}
-		if zone.Get(m.zonePrefix + "qa-save").InBounds(mm) {
-			return m, func() tea.Msg { return openReviewModalMsg{} }
-		}
 		return m, nil
 	}
 
@@ -624,27 +612,21 @@ func (m overviewModel) Update(msg tea.Msg, activeProfile string, docRep *doctor.
 	return m, nil
 }
 
-const overviewHints = "?:ask agent  Enter:open  i:tools  a:access  R:dry-run  f:fix  PgUp/PgDn:scroll"
+const overviewHints = "Enter:open  i:tools  a:access  R:dry-run  f:fix  PgUp/PgDn:scroll"
 
 func (m overviewModel) topHeaderBlocks(maxW, maxH int, activeProfile string, issues []profileHealthIssue) []bodyBlock {
 	var top []bodyBlock
 	top = append(top, bodyBlock{lines: renderHeadingBar(m.theme, "Overview › "+activeProfile, maxW)})
 
-	askBtn := m.theme.StatusInfo.Render("[? Ask Agent]")
-	if m.theme.NoColor {
-		askBtn = "[? Ask Agent]"
-	}
 	launchBtn := m.theme.StatusInfo.Render("[▶ Test / Launch]")
 	if m.theme.NoColor {
 		launchBtn = "[> Test / Launch]"
 	}
-	actions := askBtn + "  " + launchBtn
+	actions := launchBtn
 	if zone.DefaultManager != nil {
-		askBtn = zone.Mark("spa-ask-agent", askBtn)
-		launchBtn = zone.Mark(m.zonePrefix+"launch", launchBtn)
-		actions = askBtn + "  " + launchBtn
+		actions = zone.Mark(m.zonePrefix+"launch", launchBtn)
 	}
-	sub := "Summary for " + activeProfile + ". Press ? to configure with agent, or Enter on any row."
+	sub := "Summary for " + activeProfile + ". Press Enter on any row to edit."
 	if lipgloss.Width(sub)+2+lipgloss.Width(actions) <= maxW {
 		top = append(top, bodyBlock{lines: []string{joinLR(m.theme.Muted.Render(sub), actions, maxW)}})
 	} else {
@@ -675,7 +657,7 @@ func (m overviewModel) topHeaderBlocks(maxW, maxH int, activeProfile string, iss
 	if m.launchText != "" {
 		lvl := tui.BannerInfo
 		pfx := "i"
-		if strings.Contains(m.launchText, "need attention") {
+		if strings.Contains(m.launchText, "need attention") || strings.Contains(m.launchText, "needs attention") {
 			lvl = tui.BannerWarn
 			pfx = "!"
 		}
@@ -781,19 +763,18 @@ func (m overviewModel) renderSummaryRowBlocks(rows []overviewRow, w int) []bodyB
 	return blocks
 }
 
-func (m overviewModel) quickActionButtons() []struct {
-	id    string
-	label string
-} {
-	return []struct {
-		id    string
-		label string
-	}{
-		{"qa-profile", "[Profile (p)]"},
-		{"qa-tools", "[Tools (i)]"},
-		{"qa-access", "[Access (a)]"},
-		{"qa-save", "[Save (w)]"},
+func formatAttentionCount(n int) string {
+	if n == 1 {
+		return "1 item needs attention"
 	}
+	return fmt.Sprintf("%d items need attention", n)
+}
+
+func pluralCount(n int, singular, plural string) string {
+	if n == 1 {
+		return "1 " + singular
+	}
+	return fmt.Sprintf("%d %s", n, plural)
 }
 
 func (m overviewModel) layoutParts(activeProfile string, width, height int) (top []bodyBlock, scroll []bodyBlock, visH int) {
@@ -811,45 +792,6 @@ func (m overviewModel) layoutParts(activeProfile string, width, height int) (top
 
 	scroll = append(scroll, bodyBlock{lines: renderSubheadingBar(m.theme, "Profile Summary", maxW)})
 	scroll = append(scroll, m.renderSummaryRowBlocks(rows, maxW)...)
-	scroll = append(scroll, bodyBlock{lines: []string{""}})
-	var qaLines []string
-	qaLines = append(qaLines, renderSubheadingBar(m.theme, "Quick Actions", maxW)...)
-	var qaBtns []string
-	for _, qb := range m.quickActionButtons() {
-		btn := m.theme.KeyBadge.Render(qb.label)
-		if m.theme.NoColor {
-			btn = qb.label
-		}
-		if lipgloss.Width(btn) <= maxW {
-			if zone.DefaultManager != nil {
-				btn = zone.Mark(m.zonePrefix+qb.id, btn)
-			}
-			qaBtns = append(qaBtns, btn)
-		} else {
-			if len(qaBtns) > 0 {
-				qaLines = append(qaLines, wrapButtons(qaBtns, "  ", maxW)...)
-				qaBtns = nil
-			}
-			wrapped := wrapPathOrText(qb.label, maxW, maxW)
-			styled := make([]string, len(wrapped))
-			for i, wl := range wrapped {
-				if m.theme.NoColor {
-					styled[i] = wl
-				} else {
-					styled[i] = m.theme.KeyBadge.Render(wl)
-				}
-			}
-			if len(qaLines) > 0 {
-				scroll = append(scroll, bodyBlock{lines: qaLines})
-				qaLines = nil
-			}
-			scroll = append(scroll, bodyBlock{lines: styled, zoneID: m.zonePrefix + qb.id})
-		}
-	}
-	qaLines = append(qaLines, wrapButtons(qaBtns, "  ", maxW)...)
-	if len(qaLines) > 0 {
-		scroll = append(scroll, bodyBlock{lines: qaLines})
-	}
 	return top, scroll, availH
 }
 

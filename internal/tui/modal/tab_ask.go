@@ -13,7 +13,7 @@ import (
 type askTabCloseMsg struct{}
 type openAskTabMsg struct{}
 
-// AskModel is the BubbleTea sub-model for Tab 6 (Ask Agent).
+// AskModel is the BubbleTea sub-model for Tab 1 (Ask).
 // It hosts an embedded permchat.Model and preserves its warm helper session
 // across tab switches until the modal exits or restarts.
 type AskModel struct {
@@ -25,7 +25,7 @@ type AskModel struct {
 	height     int
 }
 
-// NewAskModel creates Tab 6's sub-model backed by draft and agentQuery deps.
+// NewAskModel creates Tab 1's sub-model backed by draft and agentQuery deps.
 func NewAskModel(draft *DraftState, deps AgentQueryDeps, theme tui.Theme) AskModel {
 	return AskModel{
 		draft:      draft,
@@ -114,6 +114,7 @@ func (m *AskModel) EnsureOpen() tea.Cmd {
 		PathVars:            m.draft.PathVars(),
 		DefaultScope:        scope,
 		LockScope:           false,
+		StartUnfocused:      true,
 		AllowPresetFork:     false,
 		Embedded:            true,
 		ActiveGuards:        activeGuards,
@@ -126,7 +127,8 @@ func (m *AskModel) EnsureOpen() tea.Cmd {
 		pm.SetError(initErr)
 	}
 	m.chat = &pm
-	return pm.WarmCmd()
+	// StartUnfocused keeps helper spawning lazy until the user focuses the prompt.
+	return nil
 }
 
 // CloseSession cancels any in-flight query and tears down the persistent helper.

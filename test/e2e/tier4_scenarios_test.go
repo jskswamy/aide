@@ -228,7 +228,7 @@ func TestTier4_Scenario03_NormalExitEmitsClear1ButPreservesSessionForNextDayResu
 	env.ExtraEnv["OSC7577_TOKEN"] = outerTok
 	logFile := filepath.Join(env.Root, "claude.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile, EmitStdout: "S3_GEN", KeepAlive: true, EchoStdin: true})
-	env.writeGlobalConfig(t, "default_profile: default\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: default\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	env.writeProfile(t, "work", "agent: claude\nsandbox: false\n")
 
@@ -901,7 +901,7 @@ func TestTier4_Scenario11_InvalidConfigOrMissingSecretAbortsRestartLeavingChildA
 	repoDir := env.initGitRepo(t, filepath.Join(env.Root, "repo"))
 	logFile := filepath.Join(env.Root, "claude.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile, EmitStdout: "S11_LIVE", KeepAlive: true, EchoStdin: true})
-	env.writeGlobalConfig(t, "default_profile: work\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	env.writeProfile(t, "work", `agent: claude
 sandbox: false
@@ -935,7 +935,12 @@ default_credentials: [api]
 	_ = sess.WriteBytes([]byte("\r"))
 	if !waitForCondition(5*time.Second, func() bool {
 		snap := sess.Snapshot()
-		return len(snap) > enterOff && strings.Contains(strings.ToLower(stripANSI(snap[enterOff:])), "k8s")
+		if len(snap) <= enterOff {
+			return false
+		}
+		plain := strings.ToLower(stripANSI(snap[enterOff:]))
+		hasConfirm := strings.Contains(plain, "confirm restart") || strings.Contains(plain, "n/esc:back")
+		return hasConfirm && strings.Contains(plain, "k8s")
 	}) {
 		t.Fatalf("confirmation gate did not display staged k8s:\n%s", stripANSI(sess.Snapshot()))
 	}
@@ -951,7 +956,7 @@ default_credentials: [api]
 		}
 		plain := strings.ToLower(stripANSI(snap[confirmOff:]))
 		hasErr := strings.Contains(plain, "error") || strings.Contains(plain, "invalid") || strings.Contains(plain, "yaml")
-		return hasErr && strings.Contains(plain, "n/esc:back")
+		return hasErr && strings.Contains(strings.ToLower(stripANSI(snap)), "n/esc:back")
 	}) {
 		t.Fatalf("confirmation did not report invalid .aide.yaml error:\n%s", stripANSI(sess.Snapshot()))
 	}
@@ -1015,7 +1020,7 @@ func TestTier4_Scenario12_GatewaySwitchResumesVsHarnessSwitchFreshConversation(t
 	codexLog := filepath.Join(env.Root, "codex.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: claudeLog, EmitStdout: "S12_CLAUDE", KeepAlive: true, EchoStdin: true})
 	env.installStub(t, stubSpec{Name: "codex", LogFile: codexLog, EmitStdout: "S12_CODEX", KeepAlive: true, EchoStdin: true})
-	env.writeGlobalConfig(t, "default_profile: work\nagents:\n  claude:\n    binary: claude\n  codex:\n    binary: codex\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n  codex:\n    binary: codex\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	env.writeProfile(t, "work", `agent: claude
 sandbox: false
@@ -1045,7 +1050,7 @@ gateway_choice:
 	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
 		t.Fatalf("modal did not open on Ctrl+]")
 	}
-	_ = sess.WriteBytes([]byte("2"))
+	_ = sess.WriteBytes([]byte("4"))
 	enterA := len(sess.Snapshot())
 	_ = sess.WriteBytes([]byte("\r"))
 	if !waitForCondition(5*time.Second, func() bool {
@@ -1130,7 +1135,7 @@ func TestTier4_Scenario13_ModalTab3ZeroRestartUsagePolicyAndDiagnose(t *testing.
 	seedSopsStore(t, env, "work", "secret_key", secretVal)
 	logFile := filepath.Join(env.Root, "claude.log")
 	env.installStub(t, stubSpec{Name: "claude", LogFile: logFile, EmitStdout: "S13_LIVE", KeepAlive: true, EchoStdin: true})
-	env.writeGlobalConfig(t, "default_profile: work\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	env.writeProfile(t, "work", `agent: claude
 sandbox: false
@@ -1155,7 +1160,7 @@ default_credentials: [api]
 	if _, ok := sess.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
 		t.Fatalf("modal did not open on Ctrl+]")
 	}
-	_ = sess.WriteBytes([]byte("3"))
+	_ = sess.WriteBytes([]byte("5"))
 	if !waitForCondition(5*time.Second, func() bool {
 		snap := sess.Snapshot()
 		idxAlt := strings.LastIndex(snap, "\x1b[?1049h")
@@ -1302,7 +1307,7 @@ func TestTier4_Scenario14_ModalCtrlOHandoffAndStandaloneOnboardingTUI(t *testing
 		t.Fatalf("aide config setup exited %d (err=%v)", code, err)
 	}
 
-	ui := startPTY(t, aideBin, envC.envSlice(), envC.Root, 32, 110, "config")
+	ui := startPTY(t, aideBin, envC.envSlice(), envC.Root, 32, 110, "config", "--manual")
 	if !waitForCondition(10*time.Second, func() bool {
 		return strings.Contains(strings.ToLower(stripANSI(ui.Snapshot())), "overview")
 	}) {
@@ -1725,7 +1730,9 @@ func TestTier4_Scenario18_MultiInstanceConcurrentSessionsAndDeadPIDPruning(t *te
 	if _, ok := s1.WaitForOutput("\x1b[?1049h", 5*time.Second); !ok {
 		t.Fatalf("s1 modal did not open on Ctrl+]")
 	}
-	_ = s1.WriteBytes([]byte("4"))
+	_ = s1.WriteBytes([]byte("2"))
+	time.Sleep(100 * time.Millisecond)
+	_ = s1.WriteBytes([]byte("["))
 	if !waitForCondition(5*time.Second, func() bool {
 		plain := stripANSI(s1.Snapshot())
 		return strings.Contains(plain, p1) && strings.Contains(plain, p2) && strings.Contains(plain, p3)
@@ -1807,7 +1814,7 @@ func TestTier4_Scenario20_DiagnoseMultiRestartLifecycleAndRedaction(t *testing.T
 		KeepAlive:  true,
 		EchoStdin:  true,
 	})
-	env.writeGlobalConfig(t, "default_profile: work\nagents:\n  claude:\n    binary: claude\n")
+	env.writeGlobalConfig(t, "preferences:\n  show_info: off\ndefault_profile: work\nagents:\n  claude:\n    binary: claude\n")
 	env.writeProfile(t, "default", "agent: claude\nsandbox: false\n")
 	env.writeProfile(t, "work", `agent: claude
 sandbox: false

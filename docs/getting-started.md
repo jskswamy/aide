@@ -5,12 +5,15 @@ Run `aide` in any project and it resolves which agent to launch and which secret
 
 ## Zero Config
 
-If one agent is on PATH, `aide` launches it sandboxed without a config file
-using the agent's own login (shell provider API keys are scrubbed by `envscrub`
-by default; use `aide gateway` or `aide config` to store and inject API keys).
+If one agent is on PATH, bare `aide` opens the interactive **Launchpad** (with
+`+ New conversation` on Row 0 and recent conversations below; press `Enter` to
+launch sandboxed, or `Esc`/`Ctrl+C` to quit) using the agent's own login (shell
+provider API keys are scrubbed by `envscrub` by default; use `aide gateway` or
+`aide config` to store and inject API keys). Explicit launch flags such as
+`--agent` skip the Launchpad and show the inline pre-spawn Launch HUD:
 
 ```
-$ aide
+$ aide --agent claude
 ▄▀█ █ █▀▄ █▀▀  aide · default (claude)
 █▀█ █ █▄▀ ██▄  /Users/you/projects/my-app
 ────────────────────────────────────────────────────────────────────────────
@@ -50,13 +53,14 @@ into Codex's separate `--sandbox` option. Pass native Codex options after
 
 ## First-Time Setup
 
-Run `aide config` (or `aide config setup`, or `aide init --ui`) to launch the interactive settings UI and guided 3-step First-Run Setup. It handles agent selection, age/YubiKey setup and initial API key encryption, profile match rules, tools & integrations (`c`/`e`/`R` for drill-down capability editing), folder/environment isolation rules, global Always Blocked ceilings and isolation presets, health & sync checks, and `ccusage` spend reporting using mux-safe single-key shortcuts (`p`, `:`, `w`, `Tab`/`h`/`l`, `j`/`k`, `[`/`]`, `a`/`A`/`x`/`e`/`d`/`u` for inline rule add/edit/remove/undo, `C` for clean-env defaults, `a`/`v` for `Always Blocked` folder/env blocks, `Esc`, and `b` for the narrow `<88`-column drawer).
+Run `aide config` to open the **Chat-first** configuration UI (press `Shift+O` to switch to the 9-route Manual Settings dashboard, and `?` to toggle back), or run `aide config --manual` (or `aide config setup`, or `aide init --ui`) to open Manual Settings / the guided 3-step First-Run Setup directly. It handles agent selection, age/YubiKey setup and initial API key encryption, profile match rules, tools & integrations (`c`/`e`/`R` for drill-down capability editing), folder/environment isolation rules, global Always Blocked ceilings and isolation presets, health & sync checks, and `ccusage` spend reporting using mux-safe single-key shortcuts (`p`, `:`, `w`, `Tab`/`h`/`l`, `j`/`k`, `[`/`]`, `a`/`A`/`x`/`e`/`d`/`u` for inline rule add/edit/remove/undo, `C` for clean-env defaults, `a`/`v` for `Always Blocked` folder/env blocks, `Esc`, and `b` for the narrow `<88`-column drawer).
 
-During an interactive agent session, press `Ctrl+B m` (configurable via `preferences.prefix` / `preferences.bindings`) or `Ctrl+]` (`preferences.tui_key`) to open the Mid-Session Quick Menu (or press `O` inside it to open full settings), or use `aide --resume` to resume a previous session.
+During an interactive agent session, press `Ctrl+B m` (configurable via `preferences.prefix` / `preferences.bindings`) or `Ctrl+]` (`preferences.tui_key`) to open the Mid-Session Quick Menu (or press `Shift+O` inside it to open Manual Settings), or use `aide resume` / `aide --resume` to resume a previous session.
 
 ```
 $ cd ~/work/myproject
-$ aide config            # interactive settings UI
+$ aide config            # Chat-first config UI (Shift+O for Manual Settings)
+$ aide config --manual   # 9-route Manual Settings dashboard
 $ aide init --ui         # open directly on the 3-step First-Run Setup modal
 ```
 
@@ -124,10 +128,12 @@ Add secrets, environment variables, gateways, and match rules by editing the pro
 
 When no profile's `match:` rules cover the current folder, aide uses the
 built-in `default` profile. It always exists and it uses each agent's own
-config directory (`~/.claude`, `~/.codex` and so on).
+config directory (`~/.claude`, `~/.codex` and so on). Bare `aide` opens the
+Launchpad with `Matched   default`; passing `--agent claude` launches directly
+with the inline Launch HUD:
 
 ```
-$ aide
+$ aide --agent claude
 ▄▀█ █ █▀▄ █▀▀  aide · default (claude)
 █▀█ █ █▄▀ ██▄  /Users/you/projects/my-app
 ────────────────────────────────────────────────────────────────────────────

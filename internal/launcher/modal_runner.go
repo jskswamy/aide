@@ -21,6 +21,7 @@ import (
 	"github.com/jskswamy/aide/internal/doctor"
 	"github.com/jskswamy/aide/internal/envscrub"
 	"github.com/jskswamy/aide/internal/fsutil"
+	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/provision"
 	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
@@ -31,6 +32,7 @@ import (
 	"github.com/jskswamy/aide/internal/transcript"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/convsearch"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
 	"github.com/jskswamy/aide/internal/tui/modal"
 )
@@ -333,13 +335,80 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 		initialShowInfo = config.ResolvePreferences(cfg.Preferences, projPrefs).ShowInfo.EffectiveMode()
 	}
 
+	rankerPool := NewRankerPool(RankerPoolOptions{
+		ResolveHarness: func(targetHarness string) string {
+			cfg, cerr := config.LoadQuiet(r.launcher.configDir(), "")
+			if cerr != nil || cfg == nil {
+				return strings.TrimSpace(targetHarness)
+			}
+			return ResolveProfileHarness(cfg, req.SessionState.Profile, targetHarness)
+		},
+		Build: func(targetHarness string) (*agentquery.Session, error) {
+			cfg, cerr := config.LoadQuiet(r.launcher.configDir(), "")
+			if cerr != nil || cfg == nil {
+				return nil, errors.New("config not loaded")
+			}
+			prof := req.SessionState.Profile
+			h := ResolveProfileHarness(cfg, prof, targetHarness)
+			rankerCfg := cfg
+			if req.SessionState.Harness == "" || cfg.HarnessOf(req.SessionState.Harness) == h {
+				rankerCfg = overlayConfigGateway(cfg, prof, h, req.SessionState.Gateway)
+			}
+			created := NewConversationRankerSessionWithEnv(
+				rankerCfg,
+				r.launcher.configDir(),
+				prof,
+				home,
+				r.cwd,
+				r.launcher.LookPath,
+				r.snapshotSecretValues(),
+				r.resolvedEnvFor(rankerCfg, prof, h),
+				h,
+			)
+			if created == nil {
+				return nil, fmt.Errorf("assistant search unavailable for %s", h)
+			}
+			return created, nil
+		},
+	})
+	defer rankerPool.Close()
+
+	var currentSess *convsearch.CurrentSessionEntry
+	if req.SessionState.HarnessSessionID != "" {
+		ws := r.cwd
+		if req.Inspect != nil && req.Inspect.Meta.CWD != "" {
+			ws = req.Inspect.Meta.CWD
+		}
+		currentSess = &convsearch.CurrentSessionEntry{
+			Harness:   req.SessionState.Harness,
+			SessionID: req.SessionState.HarnessSessionID,
+			Workspace: ws,
+			Title:     "Current conversation",
+		}
+	}
+	var availHarnesses []string
+	var defaultHarness string
+	if cfg, cerr := config.LoadQuiet(r.launcher.configDir(), ""); cerr == nil && cfg != nil {
+		prof := req.SessionState.Profile
+		availHarnesses = modalAvailableHarnesses(prof, req.Inspect, r.launcher.lookPath())
+		defaultHarness = req.SessionState.Harness
+		if defaultHarness == "" {
+			defaultHarness = ResolveProfileHarness(cfg, prof, "")
+		}
+	}
+
+	selfPID := req.HostPID
+	if selfPID <= 0 {
+		selfPID = os.Getpid()
+	}
+
 	deps := modal.Deps{
 		Inspect:    req.Inspect,
 		StateDir:   req.StateDir,
 		HomeDir:    home,
 		RuntimeDir: req.RuntimeDir,
 		ConfigDir:  r.launcher.configDir(),
-		HostPID:    req.HostPID,
+		HostPID:    selfPID,
 		Runtime: modal.RuntimeDeps{
 			ListTrustReviews: r.listTrustReviews,
 			ListSecretStores: r.listSecretStores,
@@ -352,9 +421,12 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 			RunDiagnose: modal.DefaultDiagnoseWriter(fsutil.DiagnoseDir(home), req.BuildDiagnose),
 		},
 		Sessions: modal.SessionsDeps{
-			SelfPID:  req.HostPID,
-			StateDir: req.StateDir,
-			Discover: sessionctl.Discover,
+			SelfPID:            selfPID,
+			StateDir:           req.StateDir,
+			AvailableHarnesses: availHarnesses,
+			DefaultHarness:     defaultHarness,
+			CurrentSession:     currentSess,
+			Discover:           sessionctl.Discover,
 			InspectPeer: func(pctx context.Context, sockPath string) (sessionctl.InspectResponse, error) {
 				return sessionctl.NewClient(sockPath).Inspect(pctx)
 			},
@@ -385,16 +457,17 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 				}
 				return transcript.FilterProfileSessions(cfg, prof, home, entries), nil
 			},
-			RankerSession: func() *agentquery.Session {
+			ValidateWorkspace: func(targetCWD string) (string, error) {
 				cfg, cerr := config.LoadQuiet(r.launcher.configDir(), "")
 				if cerr != nil || cfg == nil {
-					return nil
+					return "", fmt.Errorf("loading config for workspace validation: %w", cerr)
 				}
-				prof := req.SessionState.Profile
-				h := ResolveProfileHarness(cfg, prof, req.SessionState.Harness)
-				rankerCfg := overlayConfigGateway(cfg, prof, h, req.SessionState.Gateway)
-				return NewConversationRankerSessionWithEnv(rankerCfg, r.launcher.configDir(), prof, home, r.cwd, r.launcher.LookPath, r.snapshotSecretValues(), r.resolvedEnvFor(rankerCfg, prof, h), req.SessionState.Harness)
+				return ValidateContinuationWorkspace(cfg, r.launcher.configDir(), req.SessionState.Profile, targetCWD, home)
 			},
+			AskFunc:     rankerPool.Ask,
+			WarmFunc:    rankerPool.Warm,
+			LiveFunc:    rankerPool.Live,
+			CloseRanker: rankerPool.Close,
 		},
 		AgentQuery: func() modal.AgentQueryDeps {
 			cfg, _ := config.LoadQuiet(r.launcher.configDir(), "")
@@ -616,11 +689,21 @@ func (r *launcherModalRunner) RunWithAction(ctx context.Context, req sessionhost
 	case modal.OutcomeRelaunchTarget:
 		out.Outcome = sessionhost.ModalOutcomeRelaunchTarget
 		if res.RelaunchTarget != nil {
+			var hs *sessionhost.HandoffSource
+			if res.RelaunchTarget.HandoffSource != nil {
+				hs = &sessionhost.HandoffSource{
+					Harness:   res.RelaunchTarget.HandoffSource.Harness,
+					SessionID: res.RelaunchTarget.HandoffSource.SessionID,
+					Workspace: res.RelaunchTarget.HandoffSource.Workspace,
+				}
+			}
 			out.RelaunchTarget = &sessionhost.RelaunchTarget{
 				Profile:          res.RelaunchTarget.Profile,
 				Harness:          res.RelaunchTarget.Harness,
 				HarnessSessionID: res.RelaunchTarget.HarnessSessionID,
 				TargetCWD:        res.RelaunchTarget.TargetCWD,
+				FreshSession:     res.RelaunchTarget.FreshSession,
+				HandoffSource:    hs,
 			}
 		}
 	case modal.OutcomeRestart:
@@ -735,6 +818,39 @@ func (r *launcherModalRunner) reloadState(req sessionhost.ModalRequest) (map[str
 		inspCopy.Effective.ConfigDrift = true
 	}
 	return reg, &inspCopy
+}
+
+func modalAvailableHarnesses(profileName string, insp *sessionctl.InspectResponse, lookPath LookPathFunc) []string {
+	var candidates []string
+	if insp != nil && len(insp.Available.Harnesses) > 0 {
+		candidates = insp.Available.Harnesses
+	} else {
+		for _, d := range harness.All() {
+			if d.Launchable() && d.EligibleForProfile(profileName) {
+				candidates = append(candidates, d.Name)
+			}
+		}
+	}
+	var out []string
+	for _, name := range candidates {
+		d, ok := harness.Lookup(name)
+		if !ok || !d.Launchable() || !d.EligibleForProfile(profileName) {
+			continue
+		}
+		if lookPath != nil {
+			bin := d.Binary
+			if bin == "" {
+				bin = d.Name
+			}
+			if _, err := lookPath(bin); err != nil {
+				continue
+			}
+		}
+		if !slices.Contains(out, d.Name) {
+			out = append(out, d.Name)
+		}
+	}
+	return out
 }
 
 func modalTargetForAction(action sessionhost.HotkeyAction) (tab, section string) {

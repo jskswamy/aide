@@ -1160,7 +1160,7 @@ func TestComputeProfileHealth_ValidationErrorsConsistencyAndRouting(t *testing.T
 	}
 	sbxOvr := newOverviewModel(sbxState, theme)
 	sbxOvr.SyncFromState("default")
-	if view := sbxOvr.View(100, 30, "default", nil); strings.Contains(view, "Everything looks good") || !strings.Contains(view, "item(s) need attention") {
+	if view := sbxOvr.View(100, 30, "default", nil); strings.Contains(view, "Everything looks good") || !strings.Contains(view, "1 item needs attention") {
 		t.Fatalf("Overview showed green healthy state despite sandbox validation error:\n%s", view)
 	}
 

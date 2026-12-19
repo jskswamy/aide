@@ -165,7 +165,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 					}
 				}
 			}
-			if m.ActiveTabIndex() == 5 {
+			if m.ActiveTabID() == "ask" {
 				_ = m.ask.EnsureOpen()
 			}
 			m.result = Result{Outcome: OutcomeClose}

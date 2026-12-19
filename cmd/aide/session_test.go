@@ -1001,8 +1001,8 @@ func TestSessionHistoryCmd_ReanchorsAndLaunchesSelectedHarness(t *testing.T) {
 	if gotLauncher.Execer == nil || gotLauncher.ConsentStore == nil {
 		t.Fatalf("expected non-nil Execer and ConsentStore on Launcher, got Execer=%v ConsentStore=%v", gotLauncher.Execer, gotLauncher.ConsentStore)
 	}
-	if !strings.Contains(errBuf.String(), "Re-anchored to") {
-		t.Fatalf("expected shell-return re-anchor notice, got: %q", errBuf.String())
+	if !strings.Contains(errBuf.String(), "your shell is still in") {
+		t.Fatalf("expected post-exit shell CWD reminder, got: %q", errBuf.String())
 	}
 }
 

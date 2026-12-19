@@ -22,6 +22,8 @@ var (
 
 type launchRunner func(l *launcher.Launcher, cwd, agentOverride string, args []string, cleanEnv, resolve bool, withCaps, withoutCaps []string) error
 
+var rootLauncherFactory = newInteractiveLauncher
+
 func main() {
 	os.Exit(runMain(buildRootCmd(nil)))
 }
@@ -89,7 +91,7 @@ capture sandbox-deny events from the failed run.`,
 			format, ferr := output.FromCmd(cmd)
 			isJSON := ferr == nil && format == output.JSON
 
-			l := newInteractiveLauncher(isJSON)
+			l := rootLauncherFactory(isJSON)
 			l.Yolo = autoApprove
 			l.NoYolo = noAutoApprove
 			l.IgnoreProjectConfig = ignoreProjectConfig
@@ -104,6 +106,20 @@ capture sandbox-deny events from the failed run.`,
 			l.CredentialsSet = sel.CredentialsSet
 			l.Resume = resumeID
 			l.ResumeSet = resumeSet
+
+			bareInteractive := l.Interactive &&
+				!cmd.Flags().Changed("agent") &&
+				!resumeSet &&
+				cmd.ArgsLenAtDash() == -1 &&
+				len(args) == 0 &&
+				!resolve &&
+				!noSessionHost &&
+				!isJSON
+			if bareInteractive {
+				if handled, lerr := maybeRunBareLaunchpad(cmd, l, cwd, sf.profile, args, cleanEnv, resolve, withCaps, withoutCaps, runLaunch); handled {
+					return lerr
+				}
+			}
 
 			return runLaunch(l, cwd, sf.agent, args, cleanEnv, resolve, withCaps, withoutCaps)
 		},

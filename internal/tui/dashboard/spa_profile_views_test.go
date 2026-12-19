@@ -1362,24 +1362,25 @@ func TestProfileViews_AskAgentPermChatStagesIntoReviewModal(t *testing.T) {
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'G', Text: "G"})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 'g', Text: "g"})
 
-	// Press '?' to open Permission Assistant overlay.
+	// Press '?' to open Chat-first Permission Assistant.
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '?', Text: "?"})
 	plain := stripDashboardANSI(cur.View().Content)
-	if !strings.Contains(plain, "Ask Agent") || !strings.Contains(plain, "profile-locked") {
-		t.Fatalf("expected Ask Agent profile-locked overlay on RouteProfileTools:\n%s", plain)
+	if !strings.Contains(plain, "Config Assistant") || !strings.Contains(plain, "[project] · profile") {
+		t.Fatalf("expected Config Assistant with project/profile scopes from RouteProfileTools:\n%s", plain)
 	}
 	if !strings.Contains(plain, "tool: go") {
 		t.Fatalf("expected zero-LLM detected go capability chip:\n%s", plain)
 	}
 
-	// Press Enter to stage detected 'go' chip -> opens Review & Save modal.
+	// Switch scope to profile ('s') and press Enter to stage detected 'go' chip -> opens Review & Save modal.
+	cur = pressKey(t, cur, tea.KeyPressMsg{Code: 's', Text: "s"})
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: tea.KeyEnter})
 	plain = stripDashboardANSI(cur.View().Content)
 	if !strings.Contains(plain, "Review & Save") {
 		t.Fatalf("expected Review & Save modal after confirming permchat:\n%s", plain)
 	}
 
-	// Switch to RouteProfileAccess and verify '?' opens Ask Agent there too.
+	// Switch to RouteProfileAccess and verify '?' opens Config Assistant there too.
 	cur = dashboard.NewModel(dashboard.Config{
 		ConfigDir:    configDir,
 		CWD:          projectDir,
@@ -1393,7 +1394,7 @@ func TestProfileViews_AskAgentPermChatStagesIntoReviewModal(t *testing.T) {
 	cur = runModelCmd(t, cur, cur.Init())
 	cur = pressKey(t, cur, tea.KeyPressMsg{Code: '?', Text: "?"})
 	plain = stripDashboardANSI(cur.View().Content)
-	if !strings.Contains(plain, "Ask Agent") || !strings.Contains(plain, "profile-locked") {
-		t.Fatalf("expected Ask Agent overlay on RouteProfileAccess:\n%s", plain)
+	if !strings.Contains(plain, "Config Assistant") || !strings.Contains(plain, "[project] · profile") {
+		t.Fatalf("expected Config Assistant from RouteProfileAccess:\n%s", plain)
 	}
 }

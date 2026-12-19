@@ -224,7 +224,6 @@ func TestSPASidebarZeroTruncationAllRoutesAndBadges(t *testing.T) {
 		badge string
 	}{
 		{dashboard.RouteProfileOverview, "Overview", ""},
-		{dashboard.RouteProfileChat, "Ask Agent", "?"},
 		{dashboard.RouteProfileGeneral, "General & Auto-Switch", "5"},
 		{dashboard.RouteProfileTools, "Tools & Integrations", "13"},
 		{dashboard.RouteProfileProviders, "AI Providers & Keys", "1"},
@@ -281,6 +280,7 @@ func TestSPASidebarZeroTruncationAllRoutesAndBadges(t *testing.T) {
 		HomeDir:   home,
 		Cols:      80,
 		Rows:      24,
+		Manual:    true,
 		NoColor:   &noColor,
 		Output:    io.Discard,
 		Deps:      deps,

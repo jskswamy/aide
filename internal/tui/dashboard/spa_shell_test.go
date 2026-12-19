@@ -206,10 +206,10 @@ func TestSPARouteInitialAndEmbeddedNeverSetup(t *testing.T) {
 		t.Fatalf("embedded dashboard must NEVER hijack into First-Run Setup:\n%s", mEmbeddedMissing.View().Content)
 	}
 
-	// 3. Existing configDir -> profile/overview without Setup modal.
+	// 3. Existing configDir without Manual/InitialRoute -> Chat-first default (RouteProfileChat).
 	cfgDir := t.TempDir()
 	writeTestConfig(t, cfgDir)
-	mPresent := dashboard.NewModel(dashboard.Config{
+	mChat := dashboard.NewModel(dashboard.Config{
 		ConfigDir: cfgDir,
 		CWD:       cfgDir,
 		HomeDir:   cfgDir,
@@ -218,8 +218,23 @@ func TestSPARouteInitialAndEmbeddedNeverSetup(t *testing.T) {
 		Output:    io.Discard,
 		Deps:      testStubDeps(),
 	})
+	if mChat.ActiveRoute() != dashboard.RouteProfileChat {
+		t.Fatalf("existing config default route = %q, want %q", mChat.ActiveRoute(), dashboard.RouteProfileChat)
+	}
+
+	// 4. Existing configDir with Manual: true -> profile/overview without Setup modal.
+	mPresent := dashboard.NewModel(dashboard.Config{
+		ConfigDir: cfgDir,
+		CWD:       cfgDir,
+		HomeDir:   cfgDir,
+		Cols:      120,
+		Rows:      36,
+		Manual:    true,
+		Output:    io.Discard,
+		Deps:      testStubDeps(),
+	})
 	if mPresent.ActiveRoute() != dashboard.RouteProfileOverview {
-		t.Fatalf("existing config route = %q, want %q", mPresent.ActiveRoute(), dashboard.RouteProfileOverview)
+		t.Fatalf("existing config manual route = %q, want %q", mPresent.ActiveRoute(), dashboard.RouteProfileOverview)
 	}
 	view := stripDashboardANSI(mPresent.View().Content)
 	if strings.Contains(view, "First-Run Setup") || !strings.Contains(view, "Overview") {
@@ -243,6 +258,7 @@ func TestSPANavigationAll9RoutesDrawerAndFocusUnwind(t *testing.T) {
 		HomeDir:   cfgDir,
 		Cols:      120,
 		Rows:      36,
+		Manual:    true,
 		Output:    io.Discard,
 		Deps:      testStubDeps(),
 	})
@@ -268,8 +284,8 @@ func TestSPANavigationAll9RoutesDrawerAndFocusUnwind(t *testing.T) {
 
 	// Walk all 9 routes down via 'j' while FocusSidebar is active.
 	expectedRoutes := dashboard.AllRoutes()
-	if len(expectedRoutes) != 10 {
-		t.Fatalf("AllRoutes count = %d, want 10", len(expectedRoutes))
+	if len(expectedRoutes) != 9 {
+		t.Fatalf("AllRoutes count = %d, want 9", len(expectedRoutes))
 	}
 	for i, want := range expectedRoutes {
 		if got := mustDashboardModel(t, cur).ActiveRoute(); got != want {
@@ -402,6 +418,7 @@ func TestSPAProfileSwitcherNewSetDefaultDeleteFallbackAndCommandPalette(t *testi
 		HomeDir:   home,
 		Cols:      120,
 		Rows:      36,
+		Manual:    true,
 		Output:    io.Discard,
 		Deps:      testStubDeps(),
 	})
@@ -499,6 +516,7 @@ func TestSPAMouseTopBarDrawerAndSidebarClicks(t *testing.T) {
 		HomeDir:   cfgDir,
 		Cols:      120,
 		Rows:      36,
+		Manual:    true,
 		Output:    io.Discard,
 		Deps:      testStubDeps(),
 	})
@@ -557,6 +575,7 @@ func TestSPAViewFlagsAndPasteMsgRouting(t *testing.T) {
 		Cols:         100,
 		Rows:         30,
 		UseAltScreen: true,
+		Manual:       true,
 		Embedded:     false,
 		Output:       io.Discard,
 		Deps:         testStubDeps(),

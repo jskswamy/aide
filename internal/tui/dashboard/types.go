@@ -43,13 +43,15 @@ const (
 	AreaUsage Area = "usage"
 )
 
-// Route identifies one of the 9 SPA settings routes.
+// Route identifies one of the 9 manual SPA settings routes or the decoupled
+// Chat-first route (RouteProfileChat).
 type Route string
 
 const (
 	// RouteProfileOverview displays a plain-English property sheet for the active profile.
 	RouteProfileOverview Route = "profile/overview"
-	// RouteProfileChat hosts the profile-bound Ask Agent configuration chat full-canvas.
+	// RouteProfileChat hosts the full-width Chat-first configuration assistant
+	// (decoupled from the manual settings sidebar).
 	RouteProfileChat Route = "profile/chat"
 	// RouteProfileGeneral configures the active profile's agent, settings folder, default status, and auto-switch rules.
 	RouteProfileGeneral Route = "profile/general"
@@ -140,7 +142,6 @@ type routeSpec struct {
 
 var spaRoutes = []routeSpec{
 	{id: RouteProfileOverview, group: routeGroupProfile, label: "Overview"},
-	{id: RouteProfileChat, group: routeGroupProfile, label: "Ask Agent"},
 	{id: RouteProfileGeneral, group: routeGroupProfile, label: "General & Auto-Switch"},
 	{id: RouteProfileTools, group: routeGroupProfile, label: "Tools & Integrations"},
 	{id: RouteProfileProviders, group: routeGroupProfile, label: "AI Providers & Keys"},
@@ -151,7 +152,7 @@ var spaRoutes = []routeSpec{
 	{id: RouteSystemUsage, group: routeGroupSystem, label: "Usage & Cost"},
 }
 
-// AllRoutes returns all 9 SPA routes in sidebar display order.
+// AllRoutes returns all 9 manual SPA routes in sidebar display order.
 func AllRoutes() []Route {
 	out := make([]Route, len(spaRoutes))
 	for i, r := range spaRoutes {
@@ -160,8 +161,12 @@ func AllRoutes() []Route {
 	return out
 }
 
-// IsValid reports whether r is one of the 9 recognized SPA routes.
+// IsValid reports whether r is one of the recognized SPA routes (including the
+// decoupled Chat-first route RouteProfileChat).
 func (r Route) IsValid() bool {
+	if r == RouteProfileChat {
+		return true
+	}
 	for _, spec := range spaRoutes {
 		if spec.id == r {
 			return true
@@ -256,6 +261,7 @@ type Config struct {
 	OpenSetupModal bool
 	ForceOverwrite bool
 	ForceInit      bool // Legacy compatibility alias for ForceOverwrite.
+	Manual         bool // Open Manual Settings directly (skip Chat-first landing).
 	Embedded       bool
 	UseAltScreen   bool
 	NoColor        *bool // Optional explicit NO_COLOR override; nil reads os.Getenv("NO_COLOR").

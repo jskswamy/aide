@@ -39,6 +39,7 @@ func configCmd() *cobra.Command {
 	var areaFlag string
 	var profileFlag string
 	var agentFlag string
+	var manualFlag bool
 
 	cmd := &cobra.Command{
 		Use:          "config [section]",
@@ -50,11 +51,14 @@ func configCmd() *cobra.Command {
 			if len(args) > 0 {
 				positional = args[0]
 			}
+			if manualFlag && isChatSectionArg(positional, sectionFlag, tabFlag, areaFlag) {
+				return fmt.Errorf("--manual conflicts with chat section")
+			}
 			route, openSetup, err := resolveDashboardSectionFlags(positional, sectionFlag, tabFlag, areaFlag)
 			if err != nil {
 				return err
 			}
-			return runStandaloneDashboardWithAgent(cmd, route, openSetup, false, profileFlag, agentFlag)
+			return runStandaloneDashboardWithOptions(cmd, route, openSetup, false, manualFlag, profileFlag, agentFlag)
 		},
 	}
 
@@ -63,11 +67,22 @@ func configCmd() *cobra.Command {
 	cmd.Flags().StringVar(&areaFlag, "area", "", "Alias for --section")
 	cmd.Flags().StringVar(&profileFlag, "profile", "", "Initial profile to focus")
 	cmd.Flags().StringVar(&agentFlag, "agent", "", "Override agent/harness used by Ask Agent chat")
+	cmd.Flags().BoolVar(&manualFlag, "manual", false, "Open manual settings dashboard directly (skip chat-first mode)")
 
 	cmd.AddCommand(configShowCmd())
 	cmd.AddCommand(configEditCmd())
 	cmd.AddCommand(configSchemaCmd())
 	return cmd
+}
+
+func isChatSectionArg(vals ...string) bool {
+	for _, v := range vals {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "chat", "ask", "assistant", "profile/chat":
+			return true
+		}
+	}
+	return false
 }
 
 func resolveDashboardSectionFlags(positional, sectionFlag, tabFlag, areaFlag string) (dashboard.Route, bool, error) {
@@ -101,7 +116,7 @@ func resolveDashboardSectionFlags(positional, sectionFlag, tabFlag, areaFlag str
 	case "auto", "home", "overview", "profile/overview":
 		return dashboard.RouteProfileOverview, false, nil
 	case "chat", "ask", "assistant", "profile/chat":
-		return dashboard.RouteProfileChat, false, nil
+		return "", false, nil
 	case "1", "onboard", "onboarding", "init", "setup":
 		return dashboard.RouteProfileOverview, true, nil
 	case "2", "profile", "profiles", "agents", "general", "profile/general":
@@ -130,6 +145,10 @@ func runStandaloneDashboard(cmd *cobra.Command, initialRoute dashboard.Route, op
 }
 
 func runStandaloneDashboardWithAgent(cmd *cobra.Command, initialRoute dashboard.Route, openSetupModal, forceOverwrite bool, profileHint, agentOverride string) error {
+	return runStandaloneDashboardWithOptions(cmd, initialRoute, openSetupModal, forceOverwrite, false, profileHint, agentOverride)
+}
+
+func runStandaloneDashboardWithOptions(cmd *cobra.Command, initialRoute dashboard.Route, openSetupModal, forceOverwrite, manual bool, profileHint, agentOverride string) error {
 	inFile, inOK := cmd.InOrStdin().(*os.File)
 	outFile, outOK := cmd.OutOrStdout().(*os.File)
 	if !inOK || !outOK || !isInteractiveTerminal(inFile) || !isInteractiveTerminal(outFile) {
@@ -156,6 +175,7 @@ func runStandaloneDashboardWithAgent(cmd *cobra.Command, initialRoute dashboard.
 		OpenSetupModal: openSetupModal,
 		ForceOverwrite: forceOverwrite,
 		ForceInit:      forceOverwrite,
+		Manual:         manual,
 		Embedded:       false,
 		UseAltScreen:   true,
 		Input:          inFile,

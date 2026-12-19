@@ -20,8 +20,13 @@ import (
 	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/transcript"
 	"github.com/jskswamy/aide/internal/tui"
 )
+
+const secretPasteWarning = "Do not paste API keys in chat — press Shift+O → AI Providers & Keys to store credentials safely."
+
+var defaultAllowedScopes = []session.Scope{session.ScopeSession, session.ScopeProject, session.ScopeProfile}
 
 // SuggestionChip is a zero-LLM permission suggestion derived from project
 // marker detection (DetectProject) or observed sandbox EPERM denials.
@@ -64,7 +69,9 @@ type Config struct {
 	Config              *config.Config
 	PathVars            session.PathVars
 	DefaultScope         session.Scope
+	AllowedScopes        []session.Scope
 	LockScope            bool
+	StartUnfocused       bool
 	AllowPresetFork      bool
 	AllowProfileSettings bool
 	Embedded             bool
@@ -137,6 +144,7 @@ type Model struct {
 	width         int
 	height        int
 	inFlight      bool
+	warmArmed     bool
 	chatID        uint64
 	askSeq        uint64
 	askStarted    time.Time
@@ -166,13 +174,19 @@ var permchatZoneSeq uint64
 // New constructs a permchat.Model initialized with any zero-LLM suggestion chips.
 func New(cfg Config) Model {
 	tui.EnsureZoneManager()
+	allowed := normalizeAllowedScopes(cfg.AllowedScopes)
 	scope := cfg.DefaultScope
 	if scope == "" {
-		if cfg.LockScope {
+		switch {
+		case len(allowed) > 0:
+			scope = allowed[0]
+		case cfg.LockScope:
 			scope = session.ScopeProfile
-		} else {
+		default:
 			scope = session.ScopeSession
 		}
+	} else if len(allowed) > 0 && !slices.Contains(allowed, scope) {
+		scope = allowed[0]
 	}
 	w := cfg.Width
 	if w <= 0 {
@@ -202,13 +216,14 @@ func New(cfg Config) Model {
 		checklist:   fl,
 		width:       w,
 		height:      h,
+		warmArmed:   !cfg.StartUnfocused,
 		userToggles: make(map[string]bool),
 		sourceByKey: make(map[string]string),
 		chatID:      atomic.AddUint64(&permchatZoneSeq, 1),
 		zonePrefix:  fmt.Sprintf("permchat-%d-", atomic.AddUint64(&permchatZoneSeq, 1)),
 	}
 	m.rebuildProposal()
-	if !m.canAskLLM() && len(m.validated.Items) > 0 {
+	if cfg.StartUnfocused || (!m.canAskLLM() && len(m.validated.Items) > 0) {
 		m.mode = modeChecklist
 		m.promptInput.Blur()
 	}
@@ -229,7 +244,8 @@ func (m *Model) SetSize(w, h int) {
 	m.width = newW
 	m.height = newH
 	tui.FitTextInputWidth(&m.promptInput, m.width)
-	gw, gh := m.grantsPaneDims(m.width, max(m.height-5, 2))
+	bodyH := max(m.height-len(m.renderTopChrome(m.width))-len(m.renderFooterLines(m.width)), 2)
+	gw, gh := m.grantsPaneDims(m.width, bodyH)
 	listH := max(gh-5, 2)
 	m.checklist.SetSize(gw, listH)
 	if widthChanged && len(m.validated.Items) > 0 {
@@ -304,6 +320,7 @@ func (m *Model) Cancel() {
 	}
 	m.inFlight = false
 	m.pendingPrompt = ""
+	m.activeUser = ""
 }
 
 // HandleEsc unwinds one layer of state inside permchat. It returns true when
@@ -322,7 +339,14 @@ func (m *Model) HandleEsc() bool {
 		return true
 	}
 	if m.inFlight {
+		restored := m.pendingPrompt
 		m.Cancel()
+		if restored != "" {
+			m.mode = modePrompt
+			m.promptInput.SetValue(restored)
+			m.promptInput.CursorEnd()
+			m.promptInput.Focus()
+		}
 		m.infoMsg = "Query cancelled"
 		return true
 	}
@@ -358,13 +382,25 @@ func (m *Model) CloseSession() {
 // process in the background while the user types (no-op for Tier 2 CLIs).
 func (m Model) WarmCmd() tea.Cmd {
 	sess := m.cfg.Session
-	if sess == nil {
+	if sess == nil || !m.warmArmed {
 		return nil
 	}
 	return func() tea.Msg {
 		res, err := sess.Warm(context.Background())
 		return warmDoneMsg{res: res, err: err}
 	}
+}
+
+func (m *Model) focusPrompt() tea.Cmd {
+	m.mode = modePrompt
+	if !m.inFlight {
+		m.promptInput.Focus()
+	}
+	if !m.warmArmed {
+		m.warmArmed = true
+		return m.WarmCmd()
+	}
+	return nil
 }
 
 // SelectedItems returns all currently checked, non-blocked validated items.
@@ -527,11 +563,7 @@ func (m Model) handleMouseClick(mc tea.MouseClickMsg) (Model, tea.Cmd) {
 		return m, cmd
 	}
 	if zone.Get(m.zonePrefix + "chat-pane").InBounds(mc) {
-		m.mode = modePrompt
-		if !m.inFlight {
-			m.promptInput.Focus()
-		}
-		return m, nil
+		return m, m.focusPrompt()
 	}
 	return m, nil
 }
@@ -571,21 +603,28 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Global Ctrl+S (cycle scope) and Ctrl+D (toggle redacted query details)
+	// Global Ctrl+S (cycle scope) and Ctrl+O (toggle redacted query details)
 	// work in every mode—including while typing in modePrompt or inFlight.
+	// Ctrl+D is intentionally not intercepted in idle modePrompt so Readline
+	// forward-delete works natively inside textinput.
 	switch km.String() {
 	case "ctrl+s":
-		if !m.cfg.LockScope {
-			m.scope = nextScope(m.scope)
+		if !m.scopeLocked() {
+			m.scope = nextScope(m.scope, m.effectiveAllowedScopes())
 			m.rebuildProposal()
 			m.infoMsg = fmt.Sprintf("Target scope set to %s", m.scope)
 		}
 		return m, nil
-	case "ctrl+d":
+	case "ctrl+o":
 		if m.lastDiag != nil {
 			m.showDetails = !m.showDetails
 		}
 		return m, nil
+	case "ctrl+d":
+		if (m.mode != modePrompt || m.inFlight) && m.lastDiag != nil {
+			m.showDetails = !m.showDetails
+			return m, nil
+		}
 	}
 
 	if m.inFlight {
@@ -625,6 +664,12 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 				}
 				return m, nil
 			}
+			if transcript.ScrubText(prompt, nil) != prompt {
+				m.promptInput.SetValue("")
+				m.errMsg = secretPasteWarning
+				m.infoMsg = ""
+				return m, nil
+			}
 			if !m.canAskLLM() {
 				m.errMsg = "Agent query is unavailable in this mode; toggle detected suggestions below"
 				return m, nil
@@ -648,12 +693,10 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 
 	switch km.String() {
 	case "tab", "i", "?":
-		m.mode = modePrompt
-		m.promptInput.Focus()
-		return m, nil
+		return m, m.focusPrompt()
 	case "s":
-		if !m.cfg.LockScope {
-			m.scope = nextScope(m.scope)
+		if !m.scopeLocked() {
+			m.scope = nextScope(m.scope, m.effectiveAllowedScopes())
 			m.rebuildProposal()
 			m.infoMsg = fmt.Sprintf("Target scope set to %s", m.scope)
 		}
@@ -663,7 +706,10 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 			m.showDetails = !m.showDetails
 		}
 		return m, nil
-	case "enter", "a":
+	case "enter":
+		if m.visibleGrantCount() == 0 {
+			return m, m.focusPrompt()
+		}
 		selected := m.SelectedItems()
 		if len(selected) == 0 {
 			m.errMsg = "Select at least one permission item with Space before staging"
@@ -694,6 +740,7 @@ func (m *Model) recordToggle(toggled *tui.ListItem) {
 
 func (m Model) startAsk(prompt string) (Model, tea.Cmd) {
 	m.Cancel()
+	m.warmArmed = true
 	m.askSeq++
 	chatID := m.chatID
 	seq := m.askSeq
@@ -734,15 +781,40 @@ func spinTickCmd(chatID, seq uint64) tea.Cmd {
 	})
 }
 
-func nextScope(s session.Scope) session.Scope {
-	switch s {
-	case session.ScopeSession:
-		return session.ScopeProject
-	case session.ScopeProject:
-		return session.ScopeProfile
-	default:
-		return session.ScopeSession
+func normalizeAllowedScopes(in []session.Scope) []session.Scope {
+	if len(in) == 0 {
+		return nil
 	}
+	out := make([]session.Scope, 0, len(in))
+	for _, s := range in {
+		if s == "" || slices.Contains(out, s) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func (m Model) effectiveAllowedScopes() []session.Scope {
+	if allowed := normalizeAllowedScopes(m.cfg.AllowedScopes); len(allowed) > 0 {
+		return allowed
+	}
+	return defaultAllowedScopes
+}
+
+func (m Model) scopeLocked() bool {
+	return m.cfg.LockScope || len(m.effectiveAllowedScopes()) <= 1
+}
+
+func nextScope(s session.Scope, allowed []session.Scope) session.Scope {
+	if len(allowed) == 0 {
+		allowed = defaultAllowedScopes
+	}
+	idx := slices.Index(allowed, s)
+	if idx < 0 {
+		return allowed[0]
+	}
+	return allowed[(idx+1)%len(allowed)]
 }
 
 func anyRequiresPresetFork(items []session.ValidatedProposalItem) bool {
@@ -861,7 +933,7 @@ func (m *Model) rebuildProposal() {
 		badge := formatItemBadge(it, m.sourceByKey[key], grantsW)
 		desc := formatItemDesc(it)
 
-		selected := it.Status == session.SelectableChecked
+		selected := it.Status == session.SelectableChecked && !it.HighAccess
 		if prev, ok := m.userToggles[key]; ok && it.Status != session.Blocked {
 			selected = prev
 		}
@@ -1027,9 +1099,8 @@ func (m Model) View() string {
 
 	lines := m.renderTopChrome(w)
 
-	// Footer pinned to bottom
-	footer := m.renderFooter(w)
-	footerLines := strings.Split(footer, "\n")
+	// Footer pinned to bottom (suppressed when embedded inside a host chrome).
+	footerLines := m.renderFooterLines(w)
 
 	bodyH := max(h-len(lines)-len(footerLines), 2)
 	var bodyLines []string
@@ -1144,21 +1215,27 @@ func padLinesToBlock(lines []string, w, h int) string {
 func (m Model) renderTopChrome(w int) []string {
 	var lines []string
 
-	title := "Ask Agent · Permissions"
-	if m.cfg.Harness != "" && w >= 50 {
-		title += " (" + tui.SanitizeText(m.cfg.Harness) + ")"
+	if !m.cfg.Embedded {
+		title := "Ask Agent · Permissions"
+		if m.cfg.Harness != "" && w >= 50 {
+			title += " (" + tui.SanitizeText(m.cfg.Harness) + ")"
+		}
+		lines = append(lines, tui.RenderHeading(m.theme, title, w)...)
 	}
-	lines = append(lines, tui.RenderHeading(m.theme, title, w)...)
 
+	allowed := m.effectiveAllowedScopes()
 	var scopeText string
-	if m.cfg.LockScope {
+	switch {
+	case m.cfg.LockScope:
 		scopeText = fmt.Sprintf("Scope: %s (profile-locked)", m.scope)
-	} else {
+	case len(allowed) <= 1:
+		scopeText = fmt.Sprintf("Scope: %s", m.scope)
+	default:
 		scopeHint := "s"
 		if m.mode == modePrompt {
 			scopeHint = "Ctrl+S"
 		}
-		scopeText = fmt.Sprintf("Scope (%s): %s", scopeHint, formatScopeChoices(m.scope))
+		scopeText = fmt.Sprintf("Scope (%s): %s", scopeHint, formatScopeChoices(m.scope, allowed))
 	}
 	if m.cfg.ProfileName != "" {
 		scopeText += " · Profile: " + tui.SanitizeText(m.cfg.ProfileName)
@@ -1185,7 +1262,7 @@ func (m Model) renderTopChrome(w int) []string {
 	case m.errMsg != "":
 		hint := ""
 		if m.lastDiag != nil {
-			hint = "Ctrl+D:details"
+			hint = "Ctrl+O:details"
 			if m.mode == modeChecklist {
 				hint = "d:details"
 			}
@@ -1223,7 +1300,7 @@ func (m Model) chatPaneDims() (chatW, chatH, transcriptH int) {
 	w := max(m.width, 20)
 	h := max(m.height, 8)
 	topLines := m.renderTopChrome(w)
-	footerLines := strings.Split(m.renderFooter(w), "\n")
+	footerLines := m.renderFooterLines(w)
 	bodyH := max(h-len(topLines)-len(footerLines), 2)
 
 	switch {
@@ -1281,7 +1358,11 @@ func (m Model) renderChatPane(w, h int) []string {
 		} else if (m.mode == modePrompt || m.inFlight) && w >= 38 {
 			hint = "PgUp/PgDn"
 		}
-		out = append(out, tui.RenderSubheadingWithRight(m.theme, "Conversation", hint, w)...)
+		sub := tui.RenderSubheadingWithRight(m.theme, "Conversation", hint, w)
+		if len(sub) > 1 {
+			sub = sub[:1]
+		}
+		out = append(out, sub...)
 	}
 
 	// Build prompt input line (pinned at bottom of chat pane).
@@ -1415,16 +1496,27 @@ func (m Model) renderGrantsPane(w, h int) []string {
 	var out []string
 	visCount := m.visibleGrantCount()
 	if h >= 4 {
+		title := fmt.Sprintf("Proposed Grants (%d)", visCount)
 		hint := "Tab:focus"
 		if m.mode == modeChecklist {
 			hint = "Space:toggle"
 		}
-		if w < 32 {
+		// Gate visibility against the widest focus hint so toggling focus never
+		// wraps the subheading onto two lines at narrow widths.
+		if visCount == 0 || lipgloss.Width("▎ "+title)+2+lipgloss.Width("Space:toggle") > w {
 			hint = ""
 		}
-		out = append(out, tui.RenderSubheadingWithRight(m.theme, fmt.Sprintf("Proposed Grants (%d)", visCount), hint, w)...)
+		sub := tui.RenderSubheadingWithRight(m.theme, title, hint, w)
+		if len(sub) > 1 {
+			sub = sub[:1]
+		}
+		out = append(out, sub...)
 	}
-	detailLines := m.renderSelectedGrantDetail(w, min(4, max(h-len(out)-3, 0)))
+	detailH := min(4, max(h-len(out)-3, 0))
+	if detailH < 2 {
+		detailH = 0
+	}
+	detailLines := m.renderSelectedGrantDetail(w, detailH)
 	listH := max(h-len(out)-len(detailLines), 1)
 	cl := m.checklist
 	cl.SetSize(w, listH)
@@ -1451,45 +1543,50 @@ func (m Model) renderSelectedGrantDetail(w, maxH int) []string {
 	if maxH < 2 || m.visibleGrantCount() == 0 {
 		return nil
 	}
-	sel, ok := m.checklist.SelectedItem()
-	if !ok || sel.NonSelectable {
-		return nil
-	}
-	meta, ok := sel.Meta.(checklistItemMeta)
-	if !ok {
-		return nil
-	}
-	it := meta.Item
-	var out []string
+	out := make([]string, 0, maxH)
 	out = append(out, m.theme.Muted.Render(strings.Repeat("─", max(w, 1))))
 
-	var head string
-	switch it.Kind {
-	case session.ProposalKindNewCapability:
-		sc := string(m.scope)
-		if sc == "" {
-			sc = string(session.ScopeSession)
-		}
-		head = fmt.Sprintf("New tool %s (global + %s · High Access)", tui.SanitizeText(it.Value), sc)
-	default:
-		head = fmt.Sprintf("%s: %s", kindLabel(it.Kind), tui.SanitizeText(it.Value))
-	}
-	out = append(out, m.theme.Title.Render(tui.Truncate(head, w)))
-
-	desc := formatItemDesc(it)
-	if desc != "" && len(out) < maxH {
-		st := m.theme.StatusInfo
-		if it.Status == session.Blocked {
-			st = m.theme.StatusErr
-		} else if it.Warning != "" || it.RequiresPresetFork {
-			st = m.theme.StatusWarn
-		}
-		for _, wl := range tui.WrapPathOrText(desc, w, w) {
-			if len(out) >= maxH {
-				break
+	sel, ok := m.checklist.SelectedItem()
+	if ok && !sel.NonSelectable {
+		if meta, isMeta := sel.Meta.(checklistItemMeta); isMeta {
+			it := meta.Item
+			var head string
+			switch it.Kind {
+			case session.ProposalKindNewCapability:
+				sc := string(m.scope)
+				if sc == "" {
+					sc = string(session.ScopeSession)
+				}
+				head = fmt.Sprintf("New tool %s (global + %s · High Access)", tui.SanitizeText(it.Value), sc)
+			default:
+				head = fmt.Sprintf("%s: %s", kindLabel(it.Kind), tui.SanitizeText(it.Value))
 			}
-			out = append(out, st.Render(tui.Truncate(wl, w)))
+			out = append(out, m.theme.Title.Render(tui.Truncate(head, w)))
+
+			desc := formatItemDesc(it)
+			if desc != "" && len(out) < maxH {
+				st := m.theme.StatusInfo
+				if it.Status == session.Blocked {
+					st = m.theme.StatusErr
+				} else if it.Warning != "" || it.RequiresPresetFork {
+					st = m.theme.StatusWarn
+				}
+				for _, wl := range tui.WrapPathOrText(desc, w, w) {
+					if len(out) >= maxH {
+						break
+					}
+					out = append(out, st.Render(tui.Truncate(wl, w)))
+				}
+			}
 		}
+	}
+	// Lock detail box to exact maxH rows so moving across items never shifts
+	// the checklist height or bottom divider.
+	for len(out) < maxH {
+		out = append(out, "")
+	}
+	if len(out) > maxH {
+		out = out[:maxH]
 	}
 	return out
 }
@@ -1515,6 +1612,13 @@ func (m Model) renderDiagDrawer(w int) []string {
 	return out
 }
 
+func (m Model) renderFooterLines(w int) []string {
+	if m.cfg.Embedded {
+		return nil
+	}
+	return strings.Split(m.renderFooter(w), "\n")
+}
+
 func (m Model) renderFooter(w int) string {
 	var hints []string
 	narrow := w < 50
@@ -1524,7 +1628,7 @@ func (m Model) renderFooter(w int) string {
 	case m.inFlight:
 		hints = []string{"esc:cancel"}
 		if m.lastDiag != nil {
-			hints = append(hints, "ctrl+d:details")
+			hints = append(hints, "ctrl+o:details")
 		}
 	case m.mode == modePrompt:
 		if narrow {
@@ -1540,22 +1644,37 @@ func (m Model) renderFooter(w int) string {
 			if m.visibleGrantCount() > 0 {
 				hints = append(hints, "tab:checklist")
 			}
-			if !m.cfg.LockScope {
+			if !m.scopeLocked() {
 				hints = append(hints, "ctrl+s:scope")
+			}
+			if m.lastDiag != nil {
+				hints = append(hints, "ctrl+o:details")
 			}
 			if !m.cfg.Embedded {
 				hints = append(hints, "esc:back")
 			}
 		}
 	default:
-		if narrow {
+		switch {
+		case m.visibleGrantCount() == 0:
+			hints = []string{"?:ask", "tab:ask"}
+			if !m.scopeLocked() {
+				hints = append(hints, "s:scope")
+			}
+			if m.lastDiag != nil {
+				hints = append(hints, "d:details")
+			}
+			if !m.cfg.Embedded {
+				hints = append(hints, "esc:close")
+			}
+		case narrow:
 			hints = []string{"Spc:tog", "Ent:stage", "Tab:ask"}
 			if !m.cfg.Embedded {
 				hints = append(hints, "Esc:close")
 			}
-		} else {
+		default:
 			hints = []string{"space:toggle", "enter:stage"}
-			if !m.cfg.LockScope {
+			if !m.scopeLocked() {
 				hints = append(hints, "s:scope")
 			}
 			hints = append(hints, "/:filter", "tab:ask")
@@ -1570,8 +1689,11 @@ func (m Model) renderFooter(w int) string {
 	return tui.RenderKeyHints(m.theme, strings.Join(hints, "  "), w)
 }
 
-func formatScopeChoices(active session.Scope) string {
-	scopes := []session.Scope{session.ScopeSession, session.ScopeProject, session.ScopeProfile}
+func formatScopeChoices(active session.Scope, allowed []session.Scope) string {
+	scopes := allowed
+	if len(scopes) == 0 {
+		scopes = defaultAllowedScopes
+	}
 	parts := make([]string, len(scopes))
 	for i, s := range scopes {
 		if s == active {

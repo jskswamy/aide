@@ -676,3 +676,471 @@ func TestPermchat_ChatScrollReachesTopWithBannersAndDetailsDrawer(t *testing.T) 
 		t.Fatalf("could not scroll to beginning of transcript when banners + details drawer are visible:\n%s", plain)
 	}
 }
+
+func TestPermchat_StartUnfocusedAndDelayedWarm(t *testing.T) {
+	for _, trigger := range []struct {
+		name string
+		key  tea.KeyPressMsg
+	}{
+		{"question-mark", tea.KeyPressMsg{Code: '?', Text: "?"}},
+		{"i", tea.KeyPressMsg{Code: 'i', Text: "i"}},
+		{"enter", tea.KeyPressMsg{Code: tea.KeyEnter}},
+		{"tab", tea.KeyPressMsg{Code: tea.KeyTab}},
+	} {
+		t.Run(trigger.name, func(t *testing.T) {
+			sess := agentquery.NewSession(agentquery.SessionConfig{Harness: "claude"})
+			m := New(Config{
+				Theme:          tui.DefaultTheme(),
+				ProfileName:    "work",
+				Harness:        "claude",
+				Config:         testConfig(),
+				StartUnfocused: true,
+				Session:        sess,
+				Width:          100,
+				Height:         30,
+			})
+			if m.IsCapturingInput() {
+				t.Fatal("expected StartUnfocused model to boot non-capturing")
+			}
+			if m.promptInput.Focused() {
+				t.Fatal("expected promptInput blurred on StartUnfocused boot")
+			}
+			if cmd := m.WarmCmd(); cmd != nil {
+				t.Fatal("expected WarmCmd to be nil before user focuses prompt")
+			}
+			if m.HandleEsc() {
+				t.Fatal("expected Esc at unfocused root with no items to return false so parent can close")
+			}
+
+			m, cmd := m.Update(trigger.key)
+			if !m.IsCapturingInput() || !m.promptInput.Focused() {
+				t.Fatalf("expected %s to focus prompt and capture input", trigger.name)
+			}
+			if cmd == nil {
+				t.Fatalf("expected %s to trigger delayed WarmCmd", trigger.name)
+			}
+			if m.WarmCmd() == nil {
+				t.Fatalf("expected WarmCmd to be armed after %s focus", trigger.name)
+			}
+		})
+	}
+
+	// With detected chips present, StartUnfocused stays unfocused and allows
+	// checklist navigation without warming until explicitly focusing prompt.
+	sess := agentquery.NewSession(agentquery.SessionConfig{Harness: "claude"})
+	m := New(Config{
+		Theme:          tui.DefaultTheme(),
+		ProfileName:    "work",
+		Harness:        "claude",
+		Config:         testConfig(),
+		PathVars:       session.PathVars{Home: "/home/alice", ProjectRoot: "/work/app"},
+		StartUnfocused: true,
+		Session:        sess,
+		DetectedSuggestions: []SuggestionChip{
+			{ID: "c1", Kind: session.ProposalKindCapability, Value: "go", Source: "detected"},
+		},
+	})
+	if m.IsCapturingInput() || m.WarmCmd() != nil {
+		t.Fatal("expected unfocused and unarmed with detected chips")
+	}
+	m, cmd := m.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	if !m.IsCapturingInput() || cmd == nil {
+		t.Fatal("expected 'i' to focus prompt and emit delayed WarmCmd with chips present")
+	}
+}
+
+func TestPermchat_AllowedScopesCycling(t *testing.T) {
+	// Standalone aide config: [project, profile] — never cycles into session.
+	m := New(Config{
+		Theme:         tui.DefaultTheme(),
+		ProfileName:   "work",
+		Harness:       "claude",
+		Config:        testConfig(),
+		PathVars:      session.PathVars{Home: "/home/alice", ProjectRoot: "/work/app"},
+		DefaultScope:  session.ScopeSession, // Must be clamped to AllowedScopes[0]
+		AllowedScopes: []session.Scope{session.ScopeProject, session.ScopeProfile},
+		Width:         100,
+		Height:        30,
+	})
+	if m.Scope() != session.ScopeProject {
+		t.Fatalf("expected DefaultScope=session clamped to ScopeProject, got %s", m.Scope())
+	}
+	view := ansiAllRE.ReplaceAllString(zone.Scan(m.View()), "")
+	if !strings.Contains(view, "[project] · profile") || strings.Contains(view, "session") {
+		t.Fatalf("expected only project/profile scope choices in chrome:\n%s", view)
+	}
+
+	m, _ = m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	if m.Scope() != session.ScopeProfile {
+		t.Fatalf("expected ctrl+s to cycle to ScopeProfile, got %s", m.Scope())
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	if m.Scope() != session.ScopeProject {
+		t.Fatalf("expected ctrl+s to wrap to ScopeProject (skipping session), got %s", m.Scope())
+	}
+
+	// Neutral directory: [profile] only — locked and no cycle hint.
+	neutral := New(Config{
+		Theme:         tui.DefaultTheme(),
+		ProfileName:   "work",
+		Harness:       "claude",
+		Config:        testConfig(),
+		AllowedScopes: []session.Scope{session.ScopeProfile},
+		Width:         100,
+		Height:        30,
+	})
+	if neutral.Scope() != session.ScopeProfile {
+		t.Fatalf("expected neutral dir scope clamped to ScopeProfile, got %s", neutral.Scope())
+	}
+	neutral, _ = neutral.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	if neutral.Scope() != session.ScopeProfile {
+		t.Fatalf("expected ctrl+s to stay on ScopeProfile, got %s", neutral.Scope())
+	}
+	nView := ansiAllRE.ReplaceAllString(zone.Scan(neutral.View()), "")
+	if strings.Contains(nView, "ctrl+s:scope") || strings.Contains(nView, "Scope (Ctrl+S)") {
+		t.Fatalf("expected single-scope chrome to omit cycle hints:\n%s", nView)
+	}
+}
+
+func TestPermchat_HighAccessNeverPreCheckedAndNoAAlias(t *testing.T) {
+	m := New(Config{
+		Theme:       tui.DefaultTheme(),
+		ProfileName: "work",
+		Harness:     "claude",
+		Config:      testConfig(),
+		PathVars:    session.PathVars{Home: "/home/alice", ProjectRoot: "/work/app"},
+		DetectedSuggestions: []SuggestionChip{
+			{ID: "c1", Kind: session.ProposalKindCapability, Value: "go", Source: "detected"},
+			{ID: "c2", Kind: session.ProposalKindCapability, Value: "docker", Source: "detected"},
+			{ID: "c3", Kind: session.ProposalKindWritable, Value: "/tmp/out", Source: "eperm"},
+		},
+	})
+	// Only low-risk "go" should be pre-checked; HighAccess docker and writable start unchecked.
+	sel := m.SelectedItems()
+	if len(sel) != 1 || sel[0].Value != "go" {
+		t.Fatalf("expected only low-risk 'go' pre-checked, got %+v", sel)
+	}
+
+	// Pressing 'a' in modeChecklist must NOT approve/stage grants.
+	m, cmd := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	if cmd != nil {
+		if _, ok := cmd().(ConfirmMsg); ok {
+			t.Fatal("pressing 'a' in modeChecklist must not emit ConfirmMsg")
+		}
+	}
+
+	// Uncheck 'go' -> pressing Enter with 0 selected must NOT approve.
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if len(m.SelectedItems()) != 0 {
+		t.Fatalf("expected 0 selected items after Space, got %+v", m.SelectedItems())
+	}
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd != nil {
+		if _, ok := cmd().(ConfirmMsg); ok {
+			t.Fatal("pressing Enter with 0 selected items must not emit ConfirmMsg")
+		}
+	}
+	if m.errMsg == "" {
+		t.Fatal("expected error banner when pressing Enter with 0 selected items")
+	}
+
+	// Explicitly toggle 'docker' (HighAccess) and verify user toggle persists on rebuild.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	sel = m.SelectedItems()
+	if len(sel) != 1 || sel[0].Value != "docker" {
+		t.Fatalf("expected explicitly toggled 'docker' selected, got %+v", sel)
+	}
+	m.rebuildProposal()
+	sel = m.SelectedItems()
+	if len(sel) != 1 || sel[0].Value != "docker" {
+		t.Fatalf("expected explicit HighAccess toggle to persist across rebuild, got %+v", sel)
+	}
+
+	// Enter approves when >= 1 item is selected.
+	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected ConfirmMsg cmd on Enter with selected item")
+	}
+	if _, ok := cmd().(ConfirmMsg); !ok {
+		t.Fatalf("expected ConfirmMsg on Enter with selected item")
+	}
+}
+
+func TestPermchat_EscWhileInFlightRestoresPrompt(t *testing.T) {
+	started := make(chan context.Context, 1)
+	m := New(Config{
+		Theme:       tui.DefaultTheme(),
+		ProfileName: "work",
+		Harness:     "claude",
+		Config:      testConfig(),
+		AskFunc: func(ctx context.Context, _ string, _ session.Scope, _ bool) (agentquery.AskResult, error) {
+			started <- ctx
+			<-ctx.Done()
+			return agentquery.AskResult{}, ctx.Err()
+		},
+	})
+	const prompt = "allow reading /opt/data and docker"
+	m.promptInput.SetValue(prompt)
+	var cmd tea.Cmd
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.InFlight() || cmd == nil {
+		t.Fatal("expected query in flight")
+	}
+	if m.promptInput.Value() != "" {
+		t.Fatal("expected prompt cleared while in flight")
+	}
+
+	// Start the ask command in a goroutine so Esc cancels the live context.
+	if batch, ok := cmd().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c != nil {
+				go func(fn tea.Cmd) { _ = fn() }(c)
+			}
+		}
+	}
+	var capturedCtx context.Context
+	select {
+	case capturedCtx = <-started:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for AskFunc to start")
+	}
+
+	// Press Esc while in flight.
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.InFlight() {
+		t.Fatal("expected Esc to cancel in-flight query")
+	}
+	if m.mode != modePrompt || !m.promptInput.Focused() {
+		t.Fatalf("expected focus restored to modePrompt, got mode=%v focused=%v", m.mode, m.promptInput.Focused())
+	}
+	if m.promptInput.Value() != prompt {
+		t.Fatalf("expected restored prompt %q, got %q", prompt, m.promptInput.Value())
+	}
+	if got, want := m.promptInput.Position(), len([]rune(prompt)); got != want {
+		t.Fatalf("expected cursor at end (%d), got %d", want, got)
+	}
+	select {
+	case <-capturedCtx.Done():
+		if capturedCtx.Err() != context.Canceled {
+			t.Fatalf("expected context.Canceled, got %v", capturedCtx.Err())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected Esc to cancel the live AskFunc context")
+	}
+}
+
+func TestPermchat_CtrlDReadlineAndCtrlODetails(t *testing.T) {
+	m := New(Config{
+		Theme:       tui.DefaultTheme(),
+		ProfileName: "work",
+		Harness:     "claude",
+		Config:      testConfig(),
+		AskFunc: func(context.Context, string, session.Scope, bool) (agentquery.AskResult, error) {
+			return agentquery.AskResult{Text: "ok"}, nil
+		},
+	})
+	m.lastDiag = &agentquery.HelperDiag{
+		Harness:  "claude",
+		ExitCode: 0,
+		Duration: 50 * time.Millisecond,
+	}
+	m.promptInput.SetValue("abcd")
+	m.promptInput.SetCursor(0)
+
+	// Ctrl+D in idle modePrompt performs Readline forward-delete (does NOT toggle details).
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	if m.showDetails {
+		t.Fatal("ctrl+d must not toggle diagnostics details while typing in modePrompt")
+	}
+	if got := m.promptInput.Value(); got != "bcd" {
+		t.Fatalf("expected Readline forward-delete to produce 'bcd', got %q", got)
+	}
+
+	// Ctrl+O toggles diagnostics details in modePrompt.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	if !m.showDetails {
+		t.Fatal("expected ctrl+o to open diagnostics details drawer")
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	if m.showDetails {
+		t.Fatal("expected second ctrl+o to close diagnostics details drawer")
+	}
+
+	// 'd' toggles diagnostics details in modeChecklist.
+	m.mode = modeChecklist
+	m.promptInput.Blur()
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if !m.showDetails {
+		t.Fatal("expected 'd' to open diagnostics details drawer in modeChecklist")
+	}
+}
+
+func TestPermchat_SecretPasteBlockedAndCleared(t *testing.T) {
+	calls := 0
+	const secret = "sk-ant-api03-1234567890abcdefghijklmnop"
+	m := New(Config{
+		Theme:       tui.DefaultTheme(),
+		ProfileName: "work",
+		Harness:     "claude",
+		Config:      testConfig(),
+		Width:       100,
+		Height:      28,
+		AskFunc: func(context.Context, string, session.Scope, bool) (agentquery.AskResult, error) {
+			calls++
+			return agentquery.AskResult{Text: "should not run"}, nil
+		},
+	})
+	m.promptInput.SetValue("use key " + secret)
+	m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd != nil || calls != 0 || m.InFlight() {
+		t.Fatalf("expected secret paste blocked locally, got cmd=%v calls=%d inFlight=%v", cmd, calls, m.InFlight())
+	}
+	if m.promptInput.Value() != "" {
+		t.Fatalf("expected promptInput cleared after secret paste, got %q", m.promptInput.Value())
+	}
+	if len(m.turns) != 0 || m.activeUser != "" || m.pendingPrompt != "" {
+		t.Fatalf("secret must not enter chat history or pending state: turns=%d active=%q pending=%q", len(m.turns), m.activeUser, m.pendingPrompt)
+	}
+	if m.errMsg != secretPasteWarning {
+		t.Fatalf("unexpected warning: %q", m.errMsg)
+	}
+	view := ansiAllRE.ReplaceAllString(zone.Scan(m.View()), "")
+	if strings.Contains(view, secret) || strings.Contains(view, "sk-ant-") {
+		t.Fatalf("secret leaked into rendered view:\n%s", view)
+	}
+}
+
+func TestPermchat_ConstantDetailHeightAndNoSubheadingWrap(t *testing.T) {
+	cfg := testConfig()
+	m := New(Config{
+		Theme:                tui.DefaultTheme(),
+		ProfileName:          "work",
+		Harness:              "claude",
+		Config:               cfg,
+		PathVars:             session.PathVars{Home: "/home/alice", ProjectRoot: "/work/app"},
+		DefaultScope:         session.ScopeProfile,
+		AllowPresetFork:      true,
+		AllowProfileSettings: true,
+		DetectedSuggestions: []SuggestionChip{
+			{ID: "c1", Kind: session.ProposalKindCapability, Value: "go", Source: "detected"},
+			{ID: "c2", Kind: session.ProposalKindWritable, Value: "/very/long/nested/directory/output/path", Source: "eperm"},
+			{ID: "c3", Kind: session.ProposalKindReadable, Value: "~/.ssh", Source: "eperm"},
+		},
+		Width:  120,
+		Height: 40,
+	})
+	// Add a profile setting item so group headers appear as well.
+	m.lastProposal = &session.SandboxProposal{
+		DefaultAgent: "claude",
+	}
+	m.rebuildProposal()
+
+	for _, sz := range [][2]int{{80, 24}, {100, 30}, {120, 40}} {
+		m.SetSize(sz[0], sz[1])
+		m.mode = modeChecklist
+		m.promptInput.Blur()
+		items := m.checklist.Items()
+		// Check detail box returns exact maxH across every navigated item.
+		for step := range len(items) {
+			got := m.renderSelectedGrantDetail(44, 4)
+			if len(got) != 4 {
+				t.Fatalf("at %dx%d step %d: detail height = %d, want constant 4", sz[0], sz[1], step, len(got))
+			}
+			m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+		}
+
+		// Verify divider Y-position in full rendered grants pane is invariant while navigating.
+		var prevDividerY = -1
+		for step := range len(items) {
+			pane := m.renderGrantsPane(44, 18)
+			divY := -1
+			for y, line := range pane {
+				plain := ansiAllRE.ReplaceAllString(line, "")
+				if strings.HasPrefix(plain, "────") {
+					divY = y
+					break
+				}
+			}
+			if divY < 0 {
+				t.Fatalf("at %dx%d step %d: missing detail divider", sz[0], sz[1], step)
+			}
+			if prevDividerY >= 0 && divY != prevDividerY {
+				t.Fatalf("at %dx%d step %d: detail divider shifted from row %d to %d", sz[0], sz[1], step, prevDividerY, divY)
+			}
+			prevDividerY = divY
+			m, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+		}
+	}
+
+	// Narrow split widths must never wrap Proposed Grants subheading onto 2 lines on focus toggle.
+	for _, paneW := range []int{28, 32, 35, 36, 38, 40, 44} {
+		m.mode = modePrompt
+		promptLines := m.renderGrantsPane(paneW, 12)
+		m.mode = modeChecklist
+		checkLines := m.renderGrantsPane(paneW, 12)
+		promptHead := ansiAllRE.ReplaceAllString(promptLines[0], "")
+		checkHead := ansiAllRE.ReplaceAllString(checkLines[0], "")
+		if !strings.HasPrefix(promptHead, "▎ Proposed Grants") || !strings.HasPrefix(checkHead, "▎ Proposed Grants") {
+			t.Fatalf("width %d: unexpected subheading lines %q / %q", paneW, promptHead, checkHead)
+		}
+		if strings.HasPrefix(ansiAllRE.ReplaceAllString(promptLines[1], ""), "Tab:focus") ||
+			strings.HasPrefix(ansiAllRE.ReplaceAllString(checkLines[1], ""), "Space:toggle") {
+			t.Fatalf("width %d: subheading wrapped hint onto second line", paneW)
+		}
+		if len(promptLines) != 12 || len(checkLines) != 12 {
+			t.Fatalf("width %d: pane height changed across focus toggle: %d vs %d", paneW, len(promptLines), len(checkLines))
+		}
+	}
+}
+
+func TestPermchat_EmbeddedChromeAndScrollSyncThreeWidths(t *testing.T) {
+	for _, sz := range [][2]int{{80, 24}, {100, 30}, {120, 40}} {
+		m := New(Config{
+			Theme:       tui.DefaultTheme(),
+			ProfileName: "work",
+			Harness:     "claude",
+			Embedded:    true,
+			Width:       sz[0],
+			Height:      sz[1],
+		})
+		var sb strings.Builder
+		sb.WriteString("FIRST_REPLY_SENTINEL\n")
+		for i := range 28 {
+			fmt.Fprintf(&sb, "Reply line %d\n", i+2)
+		}
+		m.turns = []chatTurn{{User: "FIRST_PROMPT_SENTINEL", Assistant: sb.String()}}
+		m.errMsg = "helper warning"
+		m.lastDiag = &agentquery.HelperDiag{Harness: "claude", ExitCode: 1, Duration: 100 * time.Millisecond}
+		m.showDetails = true
+
+		view := zone.Scan(m.View())
+		plain := ansiAllRE.ReplaceAllString(view, "")
+		if strings.Contains(plain, "Ask Agent · Permissions") {
+			t.Errorf("at %dx%d embedded view must suppress standalone heading:\n%s", sz[0], sz[1], plain)
+		}
+		for _, hint := range []string{"enter:ask", "esc:back", "esc:close"} {
+			if strings.Contains(plain, hint) {
+				t.Errorf("at %dx%d embedded view must suppress standalone footer hint %q:\n%s", sz[0], sz[1], hint, plain)
+			}
+		}
+		lines := strings.Split(view, "\n")
+		if len(lines) > sz[1] {
+			t.Errorf("at %dx%d embedded view height overflow: %d > %d", sz[0], sz[1], len(lines), sz[1])
+		}
+		for i, l := range lines {
+			if lw := lipgloss.Width(l); lw > sz[0] {
+				t.Errorf("at %dx%d line %d width overflow: %d > %d", sz[0], sz[1], i, lw, sz[0])
+			}
+		}
+
+		// Verify scroll clamp uses the exact same embedded chrome height as View().
+		for range 40 {
+			m, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+		}
+		scrolled := ansiAllRE.ReplaceAllString(zone.Scan(m.View()), "")
+		if !strings.Contains(scrolled, "FIRST_PROMPT_SENTINEL") {
+			t.Errorf("at %dx%d embedded chat scroll did not reach top:\n%s", sz[0], sz[1], scrolled)
+		}
+	}
+}

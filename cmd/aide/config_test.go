@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/creack/pty"
 	"github.com/jskswamy/aide/internal/output"
+	"github.com/jskswamy/aide/internal/tui/dashboard"
 )
 
 func TestConfigShow_JSONFormat(t *testing.T) {
@@ -136,5 +139,65 @@ func TestCmdDashboardDeps_WiresQueryHooks(t *testing.T) {
 	}
 	if deps.PostureBuilder == nil {
 		t.Fatal("expected cmdDashboardDeps to wire non-nil PostureBuilder")
+	}
+}
+
+func TestConfigCmd_ManualChatAndSectionFlags(t *testing.T) {
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Skipf("pty.Open unavailable: %v", err)
+	}
+	defer func() {
+		_ = ptmx.Close()
+		_ = tty.Close()
+	}()
+
+	var captured dashboard.Config
+	origRun := runDashboard
+	runDashboard = func(_ context.Context, cfg dashboard.Config) error {
+		captured = cfg
+		return nil
+	}
+	t.Cleanup(func() { runDashboard = origRun })
+
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		wantRoute  dashboard.Route
+		wantManual bool
+		wantErr    bool
+	}{
+		{"bare chat-first", []string{}, "", false, false},
+		{"manual flag", []string{"--manual"}, "", true, false},
+		{"chat alias", []string{"chat"}, "", false, false},
+		{"ask alias", []string{"ask"}, "", false, false},
+		{"providers section", []string{"providers"}, dashboard.RouteProfileProviders, false, false},
+		{"tools section", []string{"tools"}, dashboard.RouteProfileTools, false, false},
+		{"access section", []string{"access"}, dashboard.RouteProfileAccess, false, false},
+		{"manual conflicts with chat", []string{"chat", "--manual"}, "", false, true},
+		{"manual conflicts with ask", []string{"ask", "--manual"}, "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captured = dashboard.Config{}
+			cmd := configCmd()
+			cmd.SetIn(tty)
+			cmd.SetOut(tty)
+			cmd.SetErr(tty)
+			cmd.SetArgs(tc.args)
+			err := cmd.Execute()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %v", tc.args)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("aide %v: %v", tc.args, err)
+			}
+			if captured.InitialRoute != tc.wantRoute || captured.Manual != tc.wantManual {
+				t.Fatalf("aide %v: got InitialRoute=%q Manual=%v, want %q %v",
+					tc.args, captured.InitialRoute, captured.Manual, tc.wantRoute, tc.wantManual)
+			}
+		})
 	}
 }

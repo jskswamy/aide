@@ -4,7 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 
 	"charm.land/bubbles/v2/textinput"
@@ -15,13 +18,17 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/doctor"
+	"github.com/jskswamy/aide/internal/fsutil"
 	claudeprov "github.com/jskswamy/aide/internal/provision/agents/claude"
 	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/doctorview"
 	"github.com/jskswamy/aide/internal/tui/permchat"
 	"github.com/jskswamy/aide/internal/tui/usageview"
 	"github.com/jskswamy/aide/internal/tui/yubikey"
+	"github.com/jskswamy/aide/internal/yamlnode"
+	"github.com/jskswamy/aide/schemas"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
 
@@ -76,6 +83,9 @@ func newDashboardState(cfg Config) *dashboardState {
 	projRoot := cfg.ProjectRoot
 	if projRoot == "" && cfg.CWD != "" {
 		projRoot = aidectx.ProjectRoot(cfg.CWD)
+	}
+	if isNeutralDir(projRoot, cfg.HomeDir) {
+		projRoot = ""
 	}
 	s := &dashboardState{
 		configDir:      cfg.ConfigDir,
@@ -247,9 +257,10 @@ type Model struct {
 	state         *dashboardState
 	width         int
 	height        int
-	activeProfile string
-	route         Route
-	focus         FocusPane
+	activeProfile   string
+	route           Route
+	lastManualRoute Route
+	focus           FocusPane
 	drawerOpen    bool
 	modalStack    []spaModalKind
 	toast         string
@@ -332,9 +343,10 @@ func NewModel(cfg Config) Model {
 		state:         state,
 		width:         cfg.Cols,
 		height:        cfg.Rows,
-		activeProfile: activeProf,
-		route:         initialRoute,
-		focus:         FocusCanvas,
+		activeProfile:   activeProf,
+		route:           initialRoute,
+		lastManualRoute: initialManualRoute(initialRoute),
+		focus:           FocusCanvas,
 		setup:         newSetupModal(state, cfg.Deps, theme, state.forceOverwrite),
 		overview:      newOverviewModel(state, theme),
 		general:       newGeneralModel(state, theme),
@@ -393,8 +405,18 @@ func resolveInitialActiveProfile(cfg *config.Config, hint, cwd string) string {
 	return "default"
 }
 
+func initialManualRoute(r Route) Route {
+	if r != "" && r != RouteProfileChat && r.IsValid() {
+		return r
+	}
+	return RouteProfileOverview
+}
+
 func resolveInitialRouteAndSetup(cfg Config, configExists, embedded bool) (Route, bool) {
 	openSetup := !embedded && (cfg.OpenSetupModal || cfg.InitialArea == AreaOnboarding)
+	if !embedded && !configExists && cfg.InitialRoute == "" && cfg.InitialArea == "" {
+		openSetup = true
+	}
 	var r Route
 	switch {
 	case cfg.InitialRoute.IsValid():
@@ -407,13 +429,16 @@ func resolveInitialRouteAndSetup(cfg Config, configExists, embedded bool) (Route
 		r = RouteSystemHealth
 	case cfg.InitialArea == AreaUsage:
 		r = RouteSystemUsage
-	case cfg.InitialArea == AreaHome, cfg.InitialArea == AreaOnboarding, cfg.InitialArea == AreaAuto:
+	case cfg.InitialArea == AreaHome, cfg.InitialArea == AreaOnboarding:
 		r = RouteProfileOverview
+	case cfg.InitialArea == AreaAuto:
+		if !embedded && !cfg.Manual && !openSetup {
+			r = RouteProfileChat
+		} else {
+			r = RouteProfileOverview
+		}
 	default:
 		r = RouteProfileOverview
-	}
-	if !embedded && !configExists && cfg.InitialRoute == "" && cfg.InitialArea == "" {
-		openSetup = true
 	}
 	return r, openSetup
 }
@@ -442,9 +467,7 @@ func (m Model) Init() tea.Cmd {
 	case RouteSystemUsage:
 		cmds = append(cmds, m.usage.Init())
 	case RouteProfileChat:
-		if m.permChat != nil {
-			cmds = append(cmds, m.permChat.WarmCmd())
-		}
+		// Zero eager WarmCmd on open: permchat warms lazily when the user focuses/submits.
 	case RouteProfileOverview, RouteProfileGeneral, RouteProfileTools,
 		RouteProfileProviders, RouteProfileAccess, RouteSharedBlocked, RouteSharedPresets:
 	}
@@ -687,15 +710,37 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleSPAMouse(mm)
 	}
 
-	// Permission Assistant (`RouteProfileChat` full-canvas route).
+	// Permission Assistant (`RouteProfileChat` full-width Chat-first route).
 	if m.route == RouteProfileChat && m.permChat != nil {
 		switch pmsg := msg.(type) {
 		case permchat.CloseMsg:
-			// Keep warmed helper alive across Esc; move focus to sidebar so user can navigate freely.
 			m.permChat.Cancel()
-			m.focus = FocusSidebar
-			return m, nil
+			if m.isStageDirty() {
+				m.review.Open(reviewModeExitDirty, m.state.stage, m.stageValidateDeps(), m.width, m.height)
+				return m, nil
+			}
+			m.closeWarmChatSession()
+			return m, tea.Quit
 		case permchat.ConfirmMsg:
+			if pmsg.Result.Scope == session.ScopeProject {
+				trusted, err := m.saveProjectProposal(pmsg.Result.Selected)
+				if err != nil {
+					m.permChat.SetError(err.Error())
+					return m, nil
+				}
+				var syncCmd tea.Cmd
+				if !m.isStageDirty() {
+					m.state.reload()
+					syncCmd = m.syncAllViews()
+				}
+				if trusted {
+					m.setToast("Saved to ./.aide.yaml. Press Ctrl+] in any running session to reload.")
+				} else {
+					m.setToast("Saved to ./.aide.yaml (run 'aide trust' to approve existing file). Press Ctrl+] in any running session to reload.")
+				}
+				m.permChat.SetError("")
+				return m, syncCmd
+			}
 			// Validate/stage BEFORE tearing down chat so staging errors keep conversation intact.
 			if err := m.state.stage.StageProposal(m.activeProfile, pmsg.Result.Selected, pmsg.Result.RequiresPresetFork); err != nil {
 				m.permChat.SetError(err.Error())
@@ -709,7 +754,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.focus == FocusCanvas {
 			if km, isKey := msg.(tea.KeyPressMsg); isKey && !m.permChat.IsCapturingInput() {
 				switch km.String() {
-				case "p", ":", "w", "q", "h", "left", "b":
+				case "O", "shift+o":
+					return m, m.switchToManualSettings()
+				case "p", ":", "w", "q":
 					// Fall through to SPA global shortcuts when not typing in prompt/filter.
 				default:
 					pm, cmd := m.permChat.Update(msg)
@@ -751,6 +798,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if km.String() == "esc" {
 		if m.handleCanvasEsc() {
 			return m, nil
+		}
+		if m.route == RouteProfileChat {
+			if m.isStageDirty() {
+				m.review.Open(reviewModeExitDirty, m.state.stage, m.stageValidateDeps(), m.width, m.height)
+				return m, nil
+			}
+			m.closeWarmChatSession()
+			return m, tea.Quit
 		}
 		if m.focus == FocusCanvas {
 			m.focus = FocusSidebar
@@ -885,6 +940,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) handleSPAMouse(mm tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if mc, isClick := mm.(tea.MouseClickMsg); isClick && mc.Button == tea.MouseLeft && zone.DefaultManager != nil {
+		if m.route == RouteProfileChat {
+			if zone.Get("spa-manual-settings").InBounds(mm) {
+				return m, m.switchToManualSettings()
+			}
+			if zone.Get("spa-profile").InBounds(mm) {
+				m.openProfileSwitcher()
+				return m, nil
+			}
+			if zone.Get("spa-save").InBounds(mm) {
+				m.review.Open(reviewModeSave, m.state.stage, m.stageValidateDeps(), m.width, m.height)
+				return m, nil
+			}
+			return m.updateActiveCanvas(mm)
+		}
 		if zone.Get("spa-drawer").InBounds(mm) && m.width < spaPinnedSidebarMinW {
 			m.drawerOpen = !m.drawerOpen
 			if m.drawerOpen {
@@ -996,20 +1065,35 @@ func (m *Model) openPermChat() tea.Cmd {
 	return m.ensurePermChat()
 }
 
+func (m *Model) switchToManualSettings() tea.Cmd {
+	target := m.lastManualRoute
+	if target == "" || target == RouteProfileChat || !target.IsValid() {
+		target = RouteProfileOverview
+	}
+	return m.activateRoute(target, true)
+}
+
 func (m *Model) ensurePermChat() tea.Cmd {
 	if m.state == nil || m.state.isReadOnly() {
 		return nil
 	}
 	curRev := m.state.stageRevision()
+	contentW, contentH := m.chatCanvasDims()
 	if m.permChat != nil && m.warmChatProfile == m.activeProfile && m.warmChatStageRev == curRev {
-		_, _, contentW, contentH := m.canvasDims()
 		m.permChat.SetSize(contentW, contentH)
 		return nil
 	}
 	cfg := m.state.draftConfig()
 	projectRoot := m.state.projectRoot
-	if projectRoot == "" {
-		projectRoot = m.state.cwd
+	if isNeutralDir(projectRoot, m.state.homeDir) {
+		projectRoot = ""
+	}
+
+	allowedScopes := []session.Scope{session.ScopeProfile}
+	defaultScope := session.ScopeProfile
+	if projectRoot != "" {
+		allowedScopes = []session.Scope{session.ScopeProject, session.ScopeProfile}
+		defaultScope = session.ScopeProject
 	}
 
 	var posture agentquery.PostureSnapshot
@@ -1020,8 +1104,10 @@ func (m *Model) ensurePermChat() tea.Cmd {
 	} else {
 		harnessName := ""
 		if cfg != nil {
-			if ctx, ok := cfg.Contexts[m.activeProfile]; ok {
-				harnessName = cfg.HarnessOf(ctx.Agent)
+			if ctx, ok := cfg.Contexts[m.activeProfile]; ok && strings.TrimSpace(ctx.Agent) != "" {
+				if h := cfg.HarnessOf(ctx.Agent); h != "." {
+					harnessName = h
+				}
 			}
 		}
 		if projectRoot != "" {
@@ -1053,19 +1139,22 @@ func (m *Model) ensurePermChat() tea.Cmd {
 	}
 
 	var sess *agentquery.Session
+	var initErr string
 	if m.warmChatSession != nil && m.warmChatProfile == m.activeProfile && m.warmChatStageRev == curRev {
 		sess = m.warmChatSession
-		sess.UpdateLiveContext(cfg, session.ScopeProfile, posture, session.ValidateOptions{
+		sess.UpdateLiveContext(cfg, defaultScope, posture, session.ValidateOptions{
 			AllowPresetFork:      true,
 			AllowProfileSettings: true,
 			ActiveGuards:         posture.ActiveGuards,
 		})
 	} else {
 		m.closeWarmChatSession()
-		if m.state.deps.AgentQuery != nil {
+		if strings.TrimSpace(posture.Harness) == "" || strings.TrimSpace(posture.Harness) == "." {
+			initErr = "No assistant configured — press Shift+O → AI Providers & Keys to set one up."
+		} else if m.state.deps.AgentQuery != nil {
 			s, err := m.state.deps.AgentQuery(cfg, m.activeProfile, projectRoot, m.state.homeDir, posture)
 			if err != nil {
-				m.setToastErr(err.Error())
+				initErr = formatChatQueryError(err)
 			} else {
 				sess = s
 				m.warmChatSession = s
@@ -1075,7 +1164,6 @@ func (m *Model) ensurePermChat() tea.Cmd {
 		}
 	}
 
-	_, _, contentW, contentH := m.canvasDims()
 	pm := permchat.New(permchat.Config{
 		Theme:                m.theme,
 		ProfileName:          m.activeProfile,
@@ -1084,8 +1172,10 @@ func (m *Model) ensurePermChat() tea.Cmd {
 		HomeDir:              m.state.homeDir,
 		Config:               cfg,
 		PathVars:             session.PathVars{Home: m.state.homeDir, ProjectRoot: projectRoot, ConfigDir: m.state.configDir},
-		DefaultScope:         session.ScopeProfile,
-		LockScope:            true,
+		DefaultScope:         defaultScope,
+		AllowedScopes:        allowedScopes,
+		LockScope:            len(allowedScopes) <= 1,
+		StartUnfocused:       true,
 		AllowPresetFork:      true,
 		AllowProfileSettings: true,
 		Embedded:             true,
@@ -1095,9 +1185,198 @@ func (m *Model) ensurePermChat() tea.Cmd {
 		Width:                contentW,
 		Height:               contentH,
 	})
+	if initErr != "" {
+		pm.SetError(initErr)
+	}
 	m.permChat = &pm
 	m.warmChatStageRev = curRev
-	return pm.WarmCmd()
+	// Zero eager WarmCmd on open: permchat warms lazily when the user focuses/submits a prompt.
+	return nil
+}
+
+func formatChatQueryError(err error) string {
+	msg := strings.TrimSpace(err.Error())
+	if !strings.Contains(msg, "Shift+O") {
+		return msg + " (press Shift+O → AI Providers & Keys)"
+	}
+	return msg
+}
+
+func (m *Model) saveProjectProposal(items []session.ValidatedProposalItem) (bool, error) {
+	if m.state == nil || m.state.isReadOnly() {
+		return false, fmt.Errorf("configuration is read-only")
+	}
+	projectRoot := m.state.projectRoot
+	if projectRoot == "" || isNeutralDir(projectRoot, m.state.homeDir) {
+		return false, fmt.Errorf("cannot save project settings in a neutral directory; switch scope to profile")
+	}
+	poPath, err := config.ProjectConfigWriteTarget(projectRoot, false)
+	if err != nil {
+		return false, err
+	}
+	if isNeutralDir(filepath.Dir(poPath), m.state.homeDir) {
+		return false, fmt.Errorf("refusing to write project config in neutral directory %s", filepath.Dir(poPath))
+	}
+	if info, lerr := os.Lstat(poPath); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return false, fmt.Errorf("refusing to modify symlinked project config %s", poPath)
+	}
+	po, err := config.LoadProjectOverrideFile(poPath)
+	if err != nil {
+		return false, fmt.Errorf("loading project config %s: %w", poPath, err)
+	}
+	if err := applyProposalToProjectOverride(po, items); err != nil {
+		return false, err
+	}
+	store := m.state.deps.TrustStore
+	if store == nil {
+		store = trust.DefaultStore()
+	}
+	_, checkErr := store.CheckFile(poPath)
+	isNew := errors.Is(checkErr, os.ErrNotExist)
+	if isNew {
+		data, err := yamlnode.Marshal(po)
+		if err != nil {
+			return false, fmt.Errorf("marshaling project override: %w", err)
+		}
+		data = schemas.EnsureModeline(data, schemas.DefaultURL(schemas.KindProject))
+		if err := fsutil.AtomicWriteNoFollow(poPath, data); err != nil {
+			return false, err
+		}
+		canonical, err := trust.CanonicalPath(poPath)
+		if err != nil {
+			return false, fmt.Errorf("resolving written project config %s: %w", poPath, err)
+		}
+		// Trust the exact approved bytes written above, never a later re-read
+		// from the editable checkout (TOCTOU guard).
+		if err := store.Trust(canonical, data); err != nil {
+			return false, fmt.Errorf("recording trust for %s: %w", poPath, err)
+		}
+		return true, nil
+	}
+	if err := config.WriteProjectOverrideWithTrust(poPath, po, store); err != nil {
+		return false, err
+	}
+	after, err := store.CheckFile(poPath)
+	return err == nil && after.Status == trust.Trusted, nil
+}
+
+func applyProposalToProjectOverride(po *config.ProjectOverride, items []session.ValidatedProposalItem) error {
+	appendUnique := func(dst *[]string, v string) {
+		if !slices.Contains(*dst, v) {
+			*dst = append(*dst, v)
+		}
+	}
+	ensureSandbox := func() *config.SandboxPolicy {
+		if po.Sandbox == nil {
+			po.Sandbox = &config.SandboxPolicy{}
+		}
+		return po.Sandbox
+	}
+	for _, it := range items {
+		if it.Status == session.Blocked {
+			continue
+		}
+		val := strings.TrimSpace(it.Value)
+		if val == "" {
+			continue
+		}
+		switch it.Kind {
+		case session.ProposalKindCapability:
+			appendUnique(&po.Capabilities, val)
+			po.DisabledCapabilities = slices.DeleteFunc(po.DisabledCapabilities, func(s string) bool {
+				return s == val
+			})
+		case session.ProposalKindReadable:
+			sb := ensureSandbox()
+			appendUnique(&sb.ReadableExtra, val)
+		case session.ProposalKindWritable:
+			sb := ensureSandbox()
+			appendUnique(&sb.WritableExtra, val)
+		case session.ProposalKindDeny:
+			sb := ensureSandbox()
+			appendUnique(&sb.DeniedExtra, val)
+		case session.ProposalKindEnvAllow:
+			sb := ensureSandbox()
+			appendUnique(&sb.EnvAllow, val)
+		case session.ProposalKindUnguard:
+			sb := ensureSandbox()
+			appendUnique(&sb.Unguard, val)
+		case session.ProposalKindNetworkMode:
+			sb := ensureSandbox()
+			if sb.Network == nil {
+				sb.Network = &config.NetworkPolicy{}
+			}
+			sb.Network.Mode = val
+		case session.ProposalKindAllowPort:
+			port, err := strconv.Atoi(val)
+			if err != nil || port <= 0 || port > 65535 {
+				return fmt.Errorf("invalid port %q", val)
+			}
+			sb := ensureSandbox()
+			if sb.Network == nil {
+				sb.Network = &config.NetworkPolicy{}
+			}
+			if !slices.Contains(sb.Network.AllowPorts, port) {
+				sb.Network.AllowPorts = append(sb.Network.AllowPorts, port)
+			}
+		case session.ProposalKindDefaultAgent:
+			po.Agent = val
+		case session.ProposalKindNewCapability, session.ProposalKindMatchRule:
+			return fmt.Errorf("%s cannot be saved to ./.aide.yaml; switch scope to profile", it.Kind)
+		}
+	}
+	return nil
+}
+
+// isNeutralDir mirrors launcher.IsNeutralDir without introducing an import cycle
+// between internal/tui/dashboard and internal/launcher.
+func isNeutralDir(dir, homeDir string) bool {
+	dirCands := canonicalNeutralCandidates(dir)
+	if len(dirCands) == 0 {
+		return false
+	}
+	for _, c := range dirCands {
+		if filepath.Dir(c) == c {
+			return true
+		}
+	}
+	var neutral []string
+	if strings.TrimSpace(homeDir) != "" {
+		homeCands := canonicalNeutralCandidates(homeDir)
+		neutral = append(neutral, homeCands...)
+		for _, hc := range homeCands {
+			if parent := filepath.Dir(hc); parent != hc {
+				neutral = append(neutral, canonicalNeutralCandidates(parent)...)
+			}
+		}
+	}
+	neutral = append(neutral, canonicalNeutralCandidates(os.TempDir())...)
+	neutral = append(neutral, canonicalNeutralCandidates("/tmp")...)
+	for _, c := range dirCands {
+		if slices.Contains(neutral, c) {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalNeutralCandidates(p string) []string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return nil
+	}
+	clean := filepath.Clean(p)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = filepath.Clean(abs)
+	}
+	out := []string{clean}
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		rc := filepath.Clean(resolved)
+		if rc != clean {
+			out = append(out, rc)
+		}
+	}
+	return out
 }
 
 func (m *Model) clearTransientBanners() {
@@ -1119,6 +1398,9 @@ func (m *Model) activateRoute(r Route, focusCanvas bool) tea.Cmd {
 	}
 	prevRoute := m.route
 	m.route = r
+	if r != RouteProfileChat {
+		m.lastManualRoute = r
+	}
 	if prevRoute != r {
 		m.clearTransientBanners()
 		m.state.clearUndo()
@@ -1448,7 +1730,7 @@ func (m Model) handleCommitDone(msg commitDoneMsg) (tea.Model, tea.Cmd) {
 	}
 
 	m.zeroPendingSecrets()
-	cmd := m.reloadAll("Saved configuration ✓")
+	cmd := m.reloadAll("Saved configuration ✓ · Press Ctrl+] in any running session to reload.")
 	if savedCfg != nil && savedCfg.Statusline != nil && savedCfg.Statusline.Enabled != nil {
 		if rerr := claudeprov.ReconcileClaudeStatusline(savedCfg, homeDir); rerr != nil {
 			m.setToastErr(fmt.Sprintf("Saved, but statusline reconcile failed: %v", rerr))
@@ -1480,7 +1762,8 @@ func (m *Model) propagateSize() {
 	m.usage.SetSize(contentW, bodyH)
 	m.review.SetSize(m.width, m.height)
 	if m.permChat != nil {
-		m.permChat.SetSize(contentW, bodyH)
+		cw, ch := m.chatCanvasDims()
+		m.permChat.SetSize(cw, ch)
 	}
 	m.yubikey.SetSize(m.width, m.height)
 	m.setup.SetSize(m.width, m.height)
@@ -1510,6 +1793,127 @@ func (m Model) bannerLines(maxW int) []string {
 		}
 	}
 	return out
+}
+
+func (m Model) chatCanvasDims() (contentW, contentH int) {
+	maxW := max(m.width, 16)
+	maxH := max(m.height, 8)
+	header := m.renderChatHeader(maxW, maxH)
+	banners := m.bannerLines(maxW)
+	// Header + Banners + StatusBar (1)
+	contentH = max(maxH-len(header)-len(banners)-1, 3)
+	if maxW >= 24 {
+		contentW = max(maxW-2, 16)
+	} else {
+		contentW = maxW
+	}
+	return contentW, contentH
+}
+
+func (m Model) renderChatHeader(maxW, maxH int) []string {
+	cfg := m.state.draftConfig()
+	isDefault := cfg != nil && cfg.DefaultContext == m.activeProfile
+	profDirty := dirtyCountForProfile(m.state.stage, cfg, m.activeProfile)
+	star := ""
+	if isDefault {
+		star = " ★"
+		if m.theme.NoColor {
+			star = " *"
+		}
+	}
+	dirtyBadge := ""
+	if profDirty > 0 {
+		dirtyBadge = fmt.Sprintf(" ●%d", profDirty)
+		if m.theme.NoColor {
+			dirtyBadge = fmt.Sprintf(" *%d", profDirty)
+		}
+	}
+	profName := nonEmpty(m.activeProfile, "default")
+	subtitle := fmt.Sprintf("Profile (p): %s%s%s", profName, star, dirtyBadge)
+	if m.state.isReadOnly() {
+		subtitle += " [Read-Only]"
+	}
+
+	rightText := "[Shift+O: Manual Settings]"
+	if maxW < 72 {
+		rightText = "[O: Settings]"
+	}
+	rightBadge := m.theme.KeyBadge.Render(rightText)
+	if m.theme.NoColor {
+		rightBadge = rightText
+	}
+	if zone.DefaultManager != nil {
+		rightBadge = zone.Mark("spa-manual-settings", rightBadge)
+	}
+
+	if logoHdr := tui.RenderLogoHeading(m.theme, "Config Assistant", subtitle, rightBadge, maxW, maxH); logoHdr != nil {
+		return logoHdr
+	}
+
+	leftText := fmt.Sprintf("aide · p:%s%s%s", profName, star, dirtyBadge)
+	left := m.theme.Header.Render(tui.Truncate(leftText, max(maxW-lipgloss.Width(rightText)-1, 8)))
+	if zone.DefaultManager != nil {
+		left = zone.Mark("spa-profile", left)
+	}
+	if lipgloss.Width(left)+1+lipgloss.Width(rightBadge) <= maxW {
+		return []string{joinLR(left, rightBadge, maxW)}
+	}
+	return []string{tui.Truncate(left, maxW)}
+}
+
+func (m Model) renderChatStatusBar(maxW int) string {
+	hints := "?:ask  space:toggle  enter:save  s:scope  p:profile  Shift+O:manual  q:quit"
+	if m.permChat != nil && m.permChat.IsCapturingInput() {
+		hints = "enter:ask  tab:grants  ctrl+s:scope  esc:back"
+	} else if maxW < 72 {
+		hints = "?:ask  O:manual  p:prof  q:quit"
+	}
+	if m.toast != "" {
+		toastStr := m.theme.StatusOK.Render(m.toast)
+		if m.toastIsErr {
+			toastStr = m.theme.StatusErr.Render(m.toast)
+		}
+		if m.theme.NoColor {
+			toastStr = m.toast
+		}
+		if maxW >= 96 {
+			tw := lipgloss.Width(toastStr)
+			leftW := max(maxW-tw-2, 16)
+			return joinLR(renderSingleLineHintsFit(m.theme, hints, leftW), toastStr, maxW)
+		}
+		return tui.Truncate(toastStr, maxW)
+	}
+	return renderSingleLineHintsFit(m.theme, hints, maxW)
+}
+
+func (m Model) renderChatShell(maxW, maxH int) string {
+	header := m.renderChatHeader(maxW, maxH)
+	banners := m.bannerLines(maxW)
+	statusBar := tui.Truncate(m.renderChatStatusBar(maxW), maxW)
+	contentW, contentH := m.chatCanvasDims()
+	body := clampLines(m.renderActiveCanvas(contentW, contentH), contentW, contentH)
+	var bodyLines []string
+	if maxW >= 24 {
+		for _, ln := range strings.Split(body, "\n") {
+			bodyLines = append(bodyLines, " "+ln)
+		}
+	} else {
+		bodyLines = strings.Split(body, "\n")
+	}
+	var lines []string
+	lines = append(lines, header...)
+	lines = append(lines, banners...)
+	lines = append(lines, bodyLines...)
+	lines = append(lines, statusBar)
+	for i := range lines {
+		if lipgloss.Width(lines[i]) > maxW {
+			lines[i] = tui.Truncate(lines[i], maxW)
+		}
+	}
+	if len(lines) > maxH {
+		lines = lines[:maxH]
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) canvasDims() (sbOuterW, cvOuterW, contentW, contentH int) {
@@ -1689,78 +2093,83 @@ func (m Model) View() tea.View {
 	maxW := max(m.width, 16)
 	maxH := max(m.height, 8)
 
-	topBar := tui.Truncate(m.renderTopBar(maxW), maxW)
-	banners := m.bannerLines(maxW)
-	statusBar := tui.Truncate(m.renderStatusBar(maxW), maxW)
+	var out string
+	if m.route == RouteProfileChat {
+		out = m.renderChatShell(maxW, maxH)
+	} else {
+		topBar := tui.Truncate(m.renderTopBar(maxW), maxW)
+		banners := m.bannerLines(maxW)
+		statusBar := tui.Truncate(m.renderStatusBar(maxW), maxW)
 
-	bodyH := max(maxH-2-len(banners), 3)
-	sbOuterW, cvOuterW, contentW, contentH := m.canvasDims()
+		bodyH := max(maxH-2-len(banners), 3)
+		sbOuterW, cvOuterW, contentW, contentH := m.canvasDims()
 
-	var bodyStr string
-	switch {
-	case maxW >= spaPinnedSidebarMinW:
-		sbInnerW := max(sbOuterW-4, 12)
-		sbInnerH := max(bodyH-2, 1)
-		sbContent := clampLines(m.renderSidebar(sbInnerW, sbInnerH), sbInnerW, sbInnerH)
-		cvContent := clampLines(m.renderActiveCanvas(contentW, contentH), contentW, contentH)
-		sbStyle := m.theme.Panel
-		if m.focus == FocusSidebar {
-			sbStyle = m.theme.PanelFocused
-		}
-		cvStyle := m.theme.Panel
-		if m.focus == FocusCanvas {
-			cvStyle = m.theme.PanelFocused
-		}
-		sbBox := sbStyle.Width(sbOuterW).Render(sbContent)
-		if zone.DefaultManager != nil {
-			sbBox = zone.Mark("spa-sidebar-box", sbBox)
-		}
-		cvBox := cvStyle.Width(cvOuterW).Render(cvContent)
-		bodyStr = lipgloss.JoinHorizontal(lipgloss.Top, sbBox, " ", cvBox)
-
-	case m.drawerOpen:
-		if maxW >= 24 && bodyH >= 5 {
-			sbInnerW := max(maxW-4, 12)
+		var bodyStr string
+		switch {
+		case maxW >= spaPinnedSidebarMinW:
+			sbInnerW := max(sbOuterW-4, 12)
 			sbInnerH := max(bodyH-2, 1)
 			sbContent := clampLines(m.renderSidebar(sbInnerW, sbInnerH), sbInnerW, sbInnerH)
-			sbStyle := m.theme.PanelFocused
-			bodyStr = sbStyle.Width(maxW).Render(sbContent)
-			if zone.DefaultManager != nil {
-				bodyStr = zone.Mark("spa-sidebar-box", bodyStr)
+			cvContent := clampLines(m.renderActiveCanvas(contentW, contentH), contentW, contentH)
+			sbStyle := m.theme.Panel
+			if m.focus == FocusSidebar {
+				sbStyle = m.theme.PanelFocused
 			}
-		} else {
-			bodyStr = clampLines(m.renderSidebar(maxW, bodyH), maxW, bodyH)
-		}
-
-	default:
-		cvContent := clampLines(m.renderActiveCanvas(contentW, contentH), contentW, contentH)
-		if maxW >= 24 && bodyH >= 5 {
 			cvStyle := m.theme.Panel
 			if m.focus == FocusCanvas {
 				cvStyle = m.theme.PanelFocused
 			}
-			bodyStr = cvStyle.Width(cvOuterW).Render(cvContent)
-		} else {
-			bodyStr = cvContent
+			sbBox := sbStyle.Width(sbOuterW).Render(sbContent)
+			if zone.DefaultManager != nil {
+				sbBox = zone.Mark("spa-sidebar-box", sbBox)
+			}
+			cvBox := cvStyle.Width(cvOuterW).Render(cvContent)
+			bodyStr = lipgloss.JoinHorizontal(lipgloss.Top, sbBox, " ", cvBox)
+
+		case m.drawerOpen:
+			if maxW >= 24 && bodyH >= 5 {
+				sbInnerW := max(maxW-4, 12)
+				sbInnerH := max(bodyH-2, 1)
+				sbContent := clampLines(m.renderSidebar(sbInnerW, sbInnerH), sbInnerW, sbInnerH)
+				sbStyle := m.theme.PanelFocused
+				bodyStr = sbStyle.Width(maxW).Render(sbContent)
+				if zone.DefaultManager != nil {
+					bodyStr = zone.Mark("spa-sidebar-box", bodyStr)
+				}
+			} else {
+				bodyStr = clampLines(m.renderSidebar(maxW, bodyH), maxW, bodyH)
+			}
+
+		default:
+			cvContent := clampLines(m.renderActiveCanvas(contentW, contentH), contentW, contentH)
+			if maxW >= 24 && bodyH >= 5 {
+				cvStyle := m.theme.Panel
+				if m.focus == FocusCanvas {
+					cvStyle = m.theme.PanelFocused
+				}
+				bodyStr = cvStyle.Width(cvOuterW).Render(cvContent)
+			} else {
+				bodyStr = cvContent
+			}
 		}
-	}
 
-	var lines []string
-	lines = append(lines, topBar)
-	lines = append(lines, banners...)
-	lines = append(lines, strings.Split(bodyStr, "\n")...)
-	lines = append(lines, statusBar)
+		var lines []string
+		lines = append(lines, topBar)
+		lines = append(lines, banners...)
+		lines = append(lines, strings.Split(bodyStr, "\n")...)
+		lines = append(lines, statusBar)
 
-	for i := range lines {
-		if lipgloss.Width(lines[i]) > maxW {
-			lines[i] = tui.Truncate(lines[i], maxW)
+		for i := range lines {
+			if lipgloss.Width(lines[i]) > maxW {
+				lines[i] = tui.Truncate(lines[i], maxW)
+			}
 		}
-	}
-	if len(lines) > maxH {
-		lines = lines[:maxH]
-	}
+		if len(lines) > maxH {
+			lines = lines[:maxH]
+		}
 
-	out := strings.Join(lines, "\n")
+		out = strings.Join(lines, "\n")
+	}
 	if zone.DefaultManager != nil {
 		out = zone.Scan(out)
 	}

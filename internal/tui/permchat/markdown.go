@@ -83,10 +83,15 @@ func renderAssistantMarkdown(theme tui.Theme, harnessLabel, raw string, w int, s
 			continue
 		}
 		indented := bodyIndent + line
-		if lipgloss.Width(indented) > maxW {
-			indented = tui.Truncate(indented, maxW)
+		if lipgloss.Width(indented) <= maxW {
+			out = append(out, indented)
+			continue
 		}
-		out = append(out, indented)
+		if isMarkdownTableLine(indented) {
+			out = append(out, tui.Truncate(indented, maxW))
+			continue
+		}
+		out = append(out, tui.WrapPreservingIndent(indented, maxW)...)
 	}
 	for len(out) > 1 && out[len(out)-1] == "" {
 		out = out[:len(out)-1]
@@ -131,6 +136,11 @@ func renderMarkdownGlamour(md string, width int, noColor bool) []string {
 		prevBlank = false
 	}
 	return out
+}
+
+func isMarkdownTableLine(s string) bool {
+	plain := tui.SanitizeText(s)
+	return strings.ContainsAny(plain, "│┼")
 }
 
 func fallbackPlainLines(md string, width int) []string {

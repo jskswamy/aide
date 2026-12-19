@@ -401,6 +401,23 @@ func TestTier1_F3_ReusableCIWorkflowsEnableZigAndCGo(t *testing.T) {
 	}
 }
 
+func TestTier1_F3_MacOSCIUsesSingleRunnerJob(t *testing.T) {
+	t.Parallel()
+	checks := mustReadFile(t, filepath.Join(repoRoot, ".github", "workflows", "checks.yml"))
+	for _, banned := range []string{"build-macos:", "test-e2e-macos:", "aide-bin-macos"} {
+		if strings.Contains(checks, banned) {
+			t.Errorf("checks.yml still fans out macOS runner jobs (%q present)", banned)
+		}
+	}
+	if got := strings.Count(checks, "macos-15"); got != 1 {
+		t.Errorf("checks.yml macos-15 count = %d, want 1", got)
+	}
+	reusable := mustReadFile(t, filepath.Join(repoRoot, ".github", "workflows", "_test.yml"))
+	if !strings.Contains(reusable, "run: make all") {
+		t.Errorf("_test.yml default full-suite step must run 'make all' so single-job macOS CI builds, vets, and reuses bin/aide")
+	}
+}
+
 // ============================================================================
 // F4: Nix flake & devcontainer
 // ============================================================================

@@ -9,9 +9,6 @@ on:
       coverage:
         type: boolean
         default: false
-      unit-only:
-        type: boolean
-        default: false
       e2e-run:
         type: string
         default: ""
@@ -57,13 +54,9 @@ jobs:
           name: ${{ inputs.e2e-bin-artifact }}
           path: bin
 
-      - name: Run tests
-        if: ${{ !inputs.integration && !inputs.coverage && !inputs.unit-only && inputs.e2e-run == '' }}
-        run: make test/unit
-
-      - name: Run unit tests (excluding e2e)
-        if: ${{ !inputs.integration && !inputs.coverage && inputs.unit-only && inputs.e2e-run == '' }}
-        run: make test/unit-only
+      - name: Build, vet, and run all tests
+        if: ${{ !inputs.integration && !inputs.coverage && inputs.e2e-run == '' }}
+        run: make all
 
       - name: Run E2E tests (prebuilt binary)
         if: ${{ !inputs.integration && inputs.e2e-run != '' && inputs.e2e-bin-artifact != '' }}

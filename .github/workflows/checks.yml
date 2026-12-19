@@ -63,28 +63,6 @@ jobs:
           path: bin/aide
           retention-days: 1
 
-  build-macos:
-    name: Build (macOS)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v7.0.1
-
-      - uses: ./.github/actions/setup-go-cache
-        with:
-          save-gocache: true
-          cache-scope: build
-
-      - uses: ./.github/actions/setup-libghostty
-
-      - run: make build
-
-      - name: Upload macOS aide binary for E2E shards
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: aide-bin-macos
-          path: bin/aide
-          retention-days: 1
-
   test:
     name: Test (Linux)
     uses: ./.github/workflows/_test.yml
@@ -111,29 +89,13 @@ jobs:
       e2e-run: ${{ matrix.run }}
       e2e-bin-artifact: aide-bin-linux
 
+  # Run macOS build, vet, unit, and E2E together on a single runner (`make all`)
+  # to avoid multi-VM arm64 runner queue timeouts while preserving the required check name.
   test-macos:
     name: Test (macOS)
     uses: ./.github/workflows/_test.yml
     with:
       runner: macos-15
-      unit-only: true
-
-  test-e2e-macos:
-    name: E2E (macOS, ${{ matrix.shard }})
-    needs: [build-macos]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - shard: tier1
-            run: "^TestTier1"
-          - shard: tier2-5
-            run: "^TestTier[2345]"
-    uses: ./.github/workflows/_test.yml
-    with:
-      runner: macos-15
-      e2e-run: ${{ matrix.run }}
-      e2e-bin-artifact: aide-bin-macos
 
   sandbox-integration:
     name: Sandbox Integration (${{ matrix.os }})

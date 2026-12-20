@@ -502,7 +502,7 @@ func (m Model) renderTopChromeWithMeta(w, h int) (lines []string, hasHeaderSetti
 		lines = append(lines, m.renderDiagDrawer(w)...)
 	}
 
-	if h >= 18 {
+	if h >= 14 {
 		lines = append(lines, "")
 	}
 

@@ -1787,3 +1787,86 @@ func TestModal_PermChatAndSessionsHistoryRelaunch(t *testing.T) {
 		t.Fatalf("unexpected RelaunchTarget: %+v", res.RelaunchTarget)
 	}
 }
+
+func TestModal_NoLeakedBubbleZoneMarkersAndAskAgentZoneClickable(t *testing.T) {
+	leakedZoneRE := regexp.MustCompile(`(?:\x1b)?\[\d+z`)
+
+	tabs := []struct {
+		name     string
+		tab      string
+		sections []string
+	}{
+		{name: "ask", tab: "ask", sections: []string{""}},
+		{name: "switch", tab: "sessions", sections: []string{""}},
+		{name: "tools", tab: "permissions", sections: []string{"capabilities", "paths", "network", "env", "guards"}},
+		{name: "runtime", tab: "runtime", sections: []string{""}},
+		{name: "status", tab: "status", sections: []string{""}},
+		{name: "usage", tab: "usage", sections: []string{""}},
+	}
+
+	for _, sz := range [][2]int{{40, 12}, {80, 24}, {120, 36}} {
+		for _, tc := range tabs {
+			for _, sec := range tc.sections {
+				req := testModalRequest(t.TempDir())
+				req.Cols = sz[0]
+				req.Rows = sz[1]
+				req.InitialTab = tc.tab
+				req.InitialSection = sec
+				m := modal.NewModel(req)
+				raw := m.View().Content
+				plain := stripModalANSI(raw)
+				if match := leakedZoneRE.FindString(raw); match != "" {
+					t.Errorf("%s/%s at %dx%d leaked raw bubblezone marker %q in View():\n%s", tc.name, sec, sz[0], sz[1], match, plain)
+				}
+				if match := leakedZoneRE.FindString(plain); match != "" {
+					t.Errorf("%s/%s at %dx%d leaked plain bubblezone marker %q in View():\n%s", tc.name, sec, sz[0], sz[1], match, plain)
+				}
+			}
+		}
+	}
+
+	// Verify [?: Ask Agent] on 3 Tools renders cleanly and its click zone switches to 1 Ask.
+	req := testModalRequest(t.TempDir())
+	req.Cols = 100
+	req.Rows = 28
+	req.InitialTab = "permissions"
+	m := modal.NewModel(req)
+	out := m.View().Content
+	plain := stripModalANSI(out)
+	if !strings.Contains(plain, "[?: Ask Agent]") {
+		t.Fatalf("expected [?: Ask Agent] badge on 3 Tools tab:\n%s", plain)
+	}
+	if match := leakedZoneRE.FindString(plain); match != "" {
+		t.Fatalf("leaked bubblezone marker %q on 3 Tools tab:\n%s", match, plain)
+	}
+
+	askZoneID := strings.TrimSuffix(m.ScopeZoneID(), "scope-sel") + "ask-agent"
+	deadline := time.Now().Add(500 * time.Millisecond)
+	var askZone *zone.ZoneInfo
+	for time.Now().Before(deadline) {
+		if z := zone.Get(askZoneID); !z.IsZero() {
+			askZone = z
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if askZone == nil || askZone.IsZero() {
+		t.Fatalf("expected registered bubblezone %q for [?: Ask Agent]", askZoneID)
+	}
+
+	var tm tea.Model = m
+	var cmd tea.Cmd
+	tm, cmd = tm.Update(tea.MouseClickMsg{
+		X:      askZone.StartX + 1,
+		Y:      askZone.StartY,
+		Button: tea.MouseLeft,
+	})
+	if cmd == nil {
+		t.Fatal("clicking [?: Ask Agent] did not emit openAskTabMsg cmd")
+	}
+	tm, _ = tm.Update(cmd())
+	afterPlain := stripModalANSI(tm.View().Content)
+	if !strings.Contains(afterPlain, "Conversation") {
+		t.Fatalf("clicking [?: Ask Agent] did not switch to 1 Ask tab:\n%s", afterPlain)
+	}
+}

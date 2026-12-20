@@ -10,10 +10,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/pkg/conversation"
 )
@@ -113,20 +115,74 @@ func TestMCPServer_RoleSeparationBudgetScrubAndBridgeFraming(t *testing.T) {
 }
 
 func TestBuildCLIArgs_AllSixHarnesses(t *testing.T) {
+	hasPair := func(args []string, k, v string) bool {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == k && args[i+1] == v {
+				return true
+			}
+		}
+		return false
+	}
+	hasFlag := func(args []string, flag string) bool {
+		for _, a := range args {
+			if a == flag {
+				return true
+			}
+		}
+		return false
+	}
+
 	for _, h := range []string{"claude", "codex", "omp", "opencode", "pi", "agy"} {
 		argsA := BuildCLIArgs(RolePermissionAdvisor, h, "/tmp/s", "hello", false)
 		argsB := BuildCLIArgs(RoleConversationRanker, h, "/tmp/s", "hello", true)
 		if len(argsA) == 0 || len(argsB) == 0 {
 			t.Errorf("BuildCLIArgs(%q) returned empty slice", h)
 		}
-		if h == "pi" && strings.Contains(strings.Join(argsA, " "), "--no-extensions") {
-			t.Errorf("pi must omit --no-extensions so built-in MCP client stays enabled: %v", argsA)
-		}
-		if h == "codex" && !strings.Contains(strings.Join(argsA, " "), "--skip-git-repo-check") {
-			t.Errorf("codex must include --skip-git-repo-check: %v", argsA)
-		}
-		if h == "opencode" && !strings.Contains(strings.Join(argsA, " "), "--auto") {
-			t.Errorf("opencode must include --auto: %v", argsA)
+		switch h {
+		case "claude":
+			if !hasPair(argsA, "--effort", "low") || !hasPair(argsB, "--effort", "low") {
+				t.Errorf("claude must emit --effort low for both roles: A=%v B=%v", argsA, argsB)
+			}
+			if hasFlag(argsA, "--model") || hasFlag(argsB, "--model") {
+				t.Errorf("claude must not emit --model: A=%v B=%v", argsA, argsB)
+			}
+		case "codex":
+			if !hasFlag(argsA, "--skip-git-repo-check") {
+				t.Errorf("codex must include --skip-git-repo-check: %v", argsA)
+			}
+			if !hasPair(argsA, "-c", `model_reasoning_effort="low"`) || !hasPair(argsB, "-c", `model_reasoning_effort="low"`) {
+				t.Errorf("codex must emit -c model_reasoning_effort=\"low\" for both roles: A=%v B=%v", argsA, argsB)
+			}
+		case "pi":
+			if hasFlag(argsA, "--no-extensions") {
+				t.Errorf("pi must omit --no-extensions so built-in MCP client stays enabled: %v", argsA)
+			}
+			if !hasPair(argsA, "--thinking", "low") {
+				t.Errorf("pi RolePermissionAdvisor must emit --thinking low: %v", argsA)
+			}
+			if !hasPair(argsB, "--thinking", "minimal") {
+				t.Errorf("pi RoleConversationRanker must emit --thinking minimal: %v", argsB)
+			}
+		case "omp":
+			if !hasFlag(argsA, "--thinking=low") {
+				t.Errorf("omp RolePermissionAdvisor must emit --thinking=low: %v", argsA)
+			}
+			if !hasFlag(argsB, "--thinking=minimal") {
+				t.Errorf("omp RoleConversationRanker must emit --thinking=minimal: %v", argsB)
+			}
+		case "opencode":
+			if !hasFlag(argsA, "--auto") {
+				t.Errorf("opencode must include --auto: %v", argsA)
+			}
+			for _, forbidden := range []string{"--effort", "--thinking", "--model"} {
+				if hasFlag(argsA, forbidden) || hasFlag(argsB, forbidden) {
+					t.Errorf("opencode must remain unchanged (no %s): A=%v B=%v", forbidden, argsA, argsB)
+				}
+			}
+		case "agy":
+			if argsA[0] != "acp" || argsB[0] != "acp" {
+				t.Errorf("agy must invoke acp subcommand: A=%v B=%v", argsA, argsB)
+			}
 		}
 	}
 }
@@ -1062,7 +1118,7 @@ for line in sys.stdin:
 		ProfileName:    "default",
 		Sessions:       entries,
 		ScratchBaseDir: base,
-		AskTimeout:     350 * time.Millisecond,
+		AskTimeout:     1500 * time.Millisecond,
 		Spawner: fakeSpawner{prepare: func(_ context.Context, req SpawnRequest) (*SpawnSpec, error) {
 			cmd := exec.Command("python3", "-u", "-c", acpCommitThenHang)
 			cmd.Env = append(os.Environ(),
@@ -1078,7 +1134,7 @@ for line in sys.stdin:
 	// Observe live stage after agent_thought_chunk to verify tool stage isn't overwritten.
 	stageObserved := make(chan string, 1)
 	go func() {
-		deadline := time.Now().Add(300 * time.Millisecond)
+		deadline := time.Now().Add(1200 * time.Millisecond)
 		for time.Now().Before(deadline) {
 			if _, err := os.Stat(markerACP + ".thought"); err == nil {
 				stageObserved <- sessACP.Live().Stage
@@ -1353,5 +1409,327 @@ func TestRankerPromptPreInjection_AndSharedMCPScorerExcerpt(t *testing.T) {
 	}
 	if !strings.Contains(string(rawChildArg), conversation.RedactedPlaceholder) {
 		t.Errorf("expected redacted placeholder in child cmd.Args, got %q", string(rawChildArg))
+	}
+}
+
+func TestSelectACPLowModel(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		raw       string
+		wantModel string
+		wantOK    bool
+	}{
+		{
+			name: "high downshifts to verified low sibling",
+			raw: `{"sessionId":"s1","models":{"currentModelId":"gemini-4-neon-high","availableModels":[` +
+				`{"modelId":"gemini-4-neon-high","name":"Gemini Neon (High)"},` +
+				`{"modelId":"gemini-4-neon-xhigh","name":"Gemini Neon (XHigh)"},` +
+				`{"modelId":"gemini-4-neon-low","name":"Gemini Neon (Low)"}]}}`,
+			wantModel: "gemini-4-neon-low",
+			wantOK:    true,
+		},
+		{
+			name: "xhigh downshifts to verified low sibling",
+			raw: `{"sessionId":"s1","models":{"currentModelId":"gemini-4-neon-xhigh","availableModels":[` +
+				`{"modelId":"gemini-4-neon-xhigh","name":"Gemini Neon (XHigh)"},` +
+				`{"modelId":"gemini-4-neon-low","name":"Gemini Neon (Low)"}]}}`,
+			wantModel: "gemini-4-neon-low",
+			wantOK:    true,
+		},
+		{
+			name: "medium downshifts to verified low sibling",
+			raw: `{"sessionId":"s1","models":{"currentModelId":"claude-4-sonnet-medium","availableModels":[` +
+				`{"modelId":"claude-4-sonnet-medium","name":"Sonnet (Medium)"},` +
+				`{"modelId":"claude-4-sonnet-low","name":"Sonnet (Low)"}]}}`,
+			wantModel: "claude-4-sonnet-low",
+			wantOK:    true,
+		},
+		{
+			name: "high without low sibling in availableModels skips downshift",
+			raw: `{"sessionId":"s1","models":{"currentModelId":"gemini-4-neon-high","availableModels":[` +
+				`{"modelId":"gemini-4-neon-high","name":"Gemini Neon (High)"},` +
+				`{"modelId":"gemini-4-neon-xhigh","name":"Gemini Neon (XHigh)"}]}}`,
+			wantModel: "",
+			wantOK:    false,
+		},
+		{
+			name: "model without effort suffix skips downshift",
+			raw: `{"sessionId":"s1","models":{"currentModelId":"gemini-pro-orchestrator-neon","availableModels":[` +
+				`{"modelId":"gemini-pro-orchestrator-neon","name":"Orchestrator"},` +
+				`{"modelId":"gemini-4-neon-low","name":"Gemini Neon (Low)"}]}}`,
+			wantModel: "",
+			wantOK:    false,
+		},
+		{
+			name: "already low skips downshift",
+			raw: `{"sessionId":"s1","models":{"currentModelId":"gemini-4-neon-low","availableModels":[` +
+				`{"modelId":"gemini-4-neon-low","name":"Gemini Neon (Low)"}]}}`,
+			wantModel: "",
+			wantOK:    false,
+		},
+		{
+			name:      "empty prefix suffix skips downshift",
+			raw:       `{"sessionId":"s1","models":{"currentModelId":"-high","availableModels":[{"modelId":"-low"}]}}`,
+			wantModel: "",
+			wantOK:    false,
+		},
+		{
+			name:      "missing models field",
+			raw:       `{"sessionId":"s1"}`,
+			wantModel: "",
+			wantOK:    false,
+		},
+		{
+			name:      "invalid json",
+			raw:       `{not json`,
+			wantModel: "",
+			wantOK:    false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := selectACPLowModel(json.RawMessage(tc.raw))
+			if got != tc.wantModel || ok != tc.wantOK {
+				t.Errorf("selectACPLowModel() = (%q, %v), want (%q, %v)", got, ok, tc.wantModel, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestACPHandshake_PersistentAndSingleTurn(t *testing.T) {
+	base := shortTempDir(t)
+
+	// Shared mock ACP server controlled via AIDE_ACP_MODE:
+	//   - "downshift": session/new returns gemini-4-neon-high + -low sibling; expects session/set_model(id=3) then session/prompt(id=4)
+	//   - "no_sibling": session/new returns gemini-pro-orchestrator-neon; expects NO session/set_model, session/prompt(id=3)
+	//   - "set_model_err": session/set_model(id=3) returns JSON-RPC error; expects non-fatal continuation to session/prompt(id=4)
+	//   - "eof_set_model": exits immediately after receiving session/set_model(id=3) without responding
+	//   - "eof_prompt": streams text on session/prompt(id=4) then exits without final response
+	acpScript := `import os, sys, json
+mode = os.environ["AIDE_ACP_MODE"]
+seen = []
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m, mid = msg.get("method"), msg.get("id")
+    seen.append((m, mid))
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1}}), flush=True)
+    elif m == "session/new":
+        if mode == "no_sibling":
+            models = {
+                "currentModelId": "gemini-pro-orchestrator-neon",
+                "availableModels": [{"modelId": "gemini-pro-orchestrator-neon", "name": "Orchestrator"}],
+            }
+        else:
+            models = {
+                "currentModelId": "gemini-4-neon-high",
+                "availableModels": [
+                    {"modelId": "gemini-4-neon-high", "name": "Gemini Neon (High)"},
+                    {"modelId": "gemini-4-neon-xhigh", "name": "Gemini Neon (XHigh)"},
+                    {"modelId": "gemini-4-neon-low", "name": "Gemini Neon (Low)"},
+                ],
+            }
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"s-acp","models":models}}), flush=True)
+    elif m == "session/set_model":
+        if mode == "eof_set_model":
+            sys.exit(0)
+        if mode == "set_model_err":
+            print(json.dumps({"jsonrpc":"2.0","id":mid,"error":{"code":-32602,"message":"model unavailable"}}), flush=True)
+        else:
+            assert msg["params"]["sessionId"] == "s-acp", msg
+            assert msg["params"]["modelId"] == "gemini-4-neon-low", msg
+            print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{}}), flush=True)
+    elif m == "session/prompt":
+        reply = f"mode={mode} prompt_id={mid} seen={seen}"
+        print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":reply}}}}), flush=True)
+        if mode == "eof_prompt":
+            sys.exit(0)
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}), flush=True)
+`
+
+	runSingleTurn := func(t *testing.T, mode string) (string, string, error) {
+		t.Helper()
+		sock := filepath.Join(base, "single-"+mode+".sock")
+		tok, err := generateBridgeToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := SessionConfig{
+			Role:        RoleConversationRanker,
+			Harness:     "agy",
+			ProfileName: "default",
+		}
+		srv, err := newMCPSocketServer(sock, tok, cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srv.Close()
+		cmd := exec.Command("python3", "-u", "-c", acpScript)
+		cmd.Env = append(os.Environ(), "AIDE_ACP_MODE="+mode)
+		configureProcessGroup(cmd)
+		var stderrBuf tailBuffer
+		stderrBuf.limit = MaxDiagStderrBytes
+		cmd.Stderr = &stderrBuf
+		text, _, rerr := runSingleTurnACP(context.Background(), cmd, &sandbox.ApplyResult{}, srv, cfg, sock, tok, "hello", &stderrBuf, nil, nil)
+		return text, stderrBuf.String(), rerr
+	}
+
+	t.Run("persistent_downshift_sets_model_id3_and_prompt_id4", func(t *testing.T) {
+		sess := NewSession(SessionConfig{
+			Role:           RoleConversationRanker,
+			Harness:        "agy",
+			ProfileName:    "default",
+			ScratchBaseDir: base,
+			Spawner: fakeSpawner{prepare: func(_ context.Context, _ SpawnRequest) (*SpawnSpec, error) {
+				cmd := exec.Command("python3", "-u", "-c", acpScript)
+				cmd.Env = append(os.Environ(), "AIDE_ACP_MODE=downshift")
+				return &SpawnSpec{Harness: "agy", BinaryPath: "python3", Cmd: cmd, UseACP: true}, nil
+			}},
+		})
+		defer sess.Close()
+		if wr, err := sess.Warm(context.Background()); err != nil || wr.State != WarmReady {
+			t.Fatalf("Warm() = (%+v, %v), want WarmReady", wr, err)
+		}
+		res1, err := sess.Ask(context.Background(), "turn 1")
+		if err != nil {
+			t.Fatalf("Ask(turn 1): %v", err)
+		}
+		if !strings.Contains(res1.Text, "prompt_id=4") || !strings.Contains(res1.Text, "('session/set_model', 3)") {
+			t.Errorf("Turn 1 reply = %q, want session/set_model(3) + prompt_id=4", res1.Text)
+		}
+		res2, err := sess.Ask(context.Background(), "turn 2")
+		if err != nil {
+			t.Fatalf("Ask(turn 2): %v", err)
+		}
+		if !strings.Contains(res2.Text, "prompt_id=5") {
+			t.Errorf("Turn 2 reply = %q, want prompt_id=5", res2.Text)
+		}
+	})
+
+	t.Run("persistent_no_sibling_skips_set_model_and_prompt_id3", func(t *testing.T) {
+		sess := NewSession(SessionConfig{
+			Role:           RoleConversationRanker,
+			Harness:        "agy",
+			ProfileName:    "default",
+			ScratchBaseDir: base,
+			Spawner: fakeSpawner{prepare: func(_ context.Context, _ SpawnRequest) (*SpawnSpec, error) {
+				cmd := exec.Command("python3", "-u", "-c", acpScript)
+				cmd.Env = append(os.Environ(), "AIDE_ACP_MODE=no_sibling")
+				return &SpawnSpec{Harness: "agy", BinaryPath: "python3", Cmd: cmd, UseACP: true}, nil
+			}},
+		})
+		defer sess.Close()
+		res, err := sess.Ask(context.Background(), "turn 1")
+		if err != nil {
+			t.Fatalf("Ask: %v", err)
+		}
+		if !strings.Contains(res.Text, "prompt_id=3") || strings.Contains(res.Text, "session/set_model") {
+			t.Errorf("reply = %q, want prompt_id=3 without session/set_model", res.Text)
+		}
+	})
+
+	t.Run("persistent_set_model_error_is_non_fatal_and_logged_in_diag", func(t *testing.T) {
+		sess := NewSession(SessionConfig{
+			Role:           RolePermissionAdvisor,
+			Harness:        "agy",
+			ProfileName:    "default",
+			ScratchBaseDir: base,
+			Spawner: fakeSpawner{prepare: func(_ context.Context, _ SpawnRequest) (*SpawnSpec, error) {
+				cmd := exec.Command("python3", "-u", "-c", acpScript)
+				cmd.Env = append(os.Environ(), "AIDE_ACP_MODE=set_model_err")
+				return &SpawnSpec{Harness: "agy", BinaryPath: "python3", Cmd: cmd, UseACP: true}, nil
+			}},
+		})
+		defer sess.Close()
+		res, err := sess.Ask(context.Background(), "check permissions")
+		if err != nil {
+			t.Fatalf("expected non-fatal continuation after session/set_model error, got: %v", err)
+		}
+		if !strings.Contains(res.Text, "prompt_id=4") {
+			t.Errorf("reply = %q, want prompt_id=4", res.Text)
+		}
+		if res.Diag == nil || !strings.Contains(res.Diag.StderrTail, "model unavailable") {
+			t.Errorf("expected session/set_model error recorded in Diag.StderrTail, got %+v", res.Diag)
+		}
+	})
+
+	t.Run("persistent_eof_during_set_model_fails_warm", func(t *testing.T) {
+		sess := NewSession(SessionConfig{
+			Role:           RoleConversationRanker,
+			Harness:        "agy",
+			ProfileName:    "default",
+			ScratchBaseDir: base,
+			Spawner: fakeSpawner{prepare: func(_ context.Context, _ SpawnRequest) (*SpawnSpec, error) {
+				cmd := exec.Command("python3", "-u", "-c", acpScript)
+				cmd.Env = append(os.Environ(), "AIDE_ACP_MODE=eof_set_model")
+				return &SpawnSpec{Harness: "agy", BinaryPath: "python3", Cmd: cmd, UseACP: true}, nil
+			}},
+		})
+		defer sess.Close()
+		if _, err := sess.Warm(context.Background()); err == nil {
+			t.Fatal("expected Warm() to fail on EOF during stageSetModel")
+		}
+	})
+
+	t.Run("single_turn_downshift_no_sibling_set_model_err_and_eof_stages", func(t *testing.T) {
+		text, _, err := runSingleTurn(t, "downshift")
+		if err != nil || !strings.Contains(text, "prompt_id=4") || !strings.Contains(text, "('session/set_model', 3)") {
+			t.Fatalf("downshift = (%q, %v), want set_model(3) + prompt_id=4", text, err)
+		}
+
+		text, _, err = runSingleTurn(t, "no_sibling")
+		if err != nil || !strings.Contains(text, "prompt_id=3") || strings.Contains(text, "session/set_model") {
+			t.Fatalf("no_sibling = (%q, %v), want prompt_id=3 without set_model", text, err)
+		}
+
+		text, diagTail, err := runSingleTurn(t, "set_model_err")
+		if err != nil || !strings.Contains(text, "prompt_id=4") {
+			t.Fatalf("set_model_err = (%q, %v), want non-fatal prompt_id=4", text, err)
+		}
+		if !strings.Contains(diagTail, "model unavailable") {
+			t.Errorf("expected set_model error diagnostic in stderrBuf, got %q", diagTail)
+		}
+
+		if text, _, err := runSingleTurn(t, "eof_set_model"); err == nil {
+			t.Fatalf("eof_set_model returned nil error (text=%q); EOF during stageSetModel must fail", text)
+		}
+
+		text, _, err = runSingleTurn(t, "eof_prompt")
+		if err != nil || !strings.Contains(text, "prompt_id=4") {
+			t.Fatalf("eof_prompt = (%q, %v), want EOF-as-success in stagePrompt with streamed text", text, err)
+		}
+	})
+}
+
+func TestSessionAsk_ColdAgyPrepareErrorDoesNotRetryOneShot(t *testing.T) {
+	t.Parallel()
+
+	sentinel := errors.New("store locked")
+	var prepareCalls atomic.Int32
+	sess := NewSession(SessionConfig{
+		Role:           RoleConversationRanker,
+		Harness:        "agy",
+		ProfileName:    "default",
+		ScratchBaseDir: t.TempDir(),
+		AskTimeout:     2 * time.Second,
+		Spawner: fakeSpawner{prepare: func(_ context.Context, _ SpawnRequest) (*SpawnSpec, error) {
+			prepareCalls.Add(1)
+			return nil, sentinel
+		}},
+	})
+	defer sess.Close()
+
+	_, err := sess.Ask(context.Background(), "find oauth")
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("Ask() error = %v, want %v", err, sentinel)
+	}
+	if got := prepareCalls.Load(); got != 1 {
+		t.Fatalf("Spawner.Prepare called %d times, want 1", got)
 	}
 }

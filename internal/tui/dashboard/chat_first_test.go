@@ -715,7 +715,7 @@ func TestChatFirstFiltersAlreadyEnabledCapabilities(t *testing.T) {
 }
 
 func TestChatFirstProfileSwitchNonMatchingDefaultsToScopeProfileAndWideZone(t *testing.T) {
-	t.Parallel()
+	// Not parallel: reads process-global bubblezone DefaultManager ("spa-profile").
 	noColor := true
 	home := t.TempDir()
 	cfgDir := filepath.Join(home, "cfg")
@@ -747,6 +747,7 @@ func TestChatFirstProfileSwitchNonMatchingDefaultsToScopeProfileAndWideZone(t *t
 		Output:      io.Discard,
 		Deps:        testStubDeps(),
 	})
+	zone.DefaultManager.Clear("spa-profile")
 	initPlain := stripDashboardANSI(cur.View().Content)
 	if !strings.Contains(initPlain, "[project] · profile") {
 		t.Fatalf("expected matching default profile to default to [project] · profile:\n%s", initPlain)

@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	zone "github.com/lrstanley/bubblezone/v2"
 	"github.com/jskswamy/aide/internal/config"
 	aidectx "github.com/jskswamy/aide/internal/context"
@@ -554,38 +553,8 @@ func (m standaloneConvSearchModel) effectiveLayout() string {
 	}
 }
 
-func (m standaloneConvSearchModel) cardStyle() lipgloss.Style {
-	if m.theme.ModalBox.GetBorderStyle() != (lipgloss.Border{}) {
-		return m.theme.ModalBox
-	}
-	return tui.NewTheme(tui.ThemeOptions{}).ModalBox
-}
-
 func launchpadInnerSize(layout string, termW, termH int) (int, int) {
-	switch layout {
-	case config.LaunchpadLayoutFullscreen:
-		return max(termW, 0), max(termH, 0)
-	case config.LaunchpadLayoutInline:
-		innerW := min(max(termW-4, 40), 132)
-		innerH := min(max(termH-4, 12), 22)
-		if termW > 0 && innerW > termW-4 {
-			innerW = max(termW-4, 1)
-		}
-		if termH > 0 && innerH > termH-2 {
-			innerH = max(termH-2, 1)
-		}
-		return innerW, innerH
-	default: // centered
-		innerW := min(max(termW-6, 40), 132)
-		innerH := min(max(termH-4, 14), 30)
-		if termW > 0 && innerW > termW-4 {
-			innerW = max(termW-4, 1)
-		}
-		if termH > 0 && innerH > termH-2 {
-			innerH = max(termH-2, 1)
-		}
-		return innerW, innerH
-	}
+	return tui.CardInnerSize(layout, termW, termH)
 }
 
 func (m standaloneConvSearchModel) Init() tea.Cmd {
@@ -631,28 +600,13 @@ func (m standaloneConvSearchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m standaloneConvSearchModel) View() tea.View {
-	out := m.inner.View()
-	var altScreen bool
-	switch m.effectiveLayout() {
-	case config.LaunchpadLayoutFullscreen:
-		altScreen = true
-	case config.LaunchpadLayoutInline:
-		out = m.cardStyle().Render(out)
-		altScreen = false
-	default: // centered
-		card := m.cardStyle().Render(out)
-		if m.termW > 0 && m.termH > 0 {
-			out = lipgloss.Place(m.termW, m.termH, lipgloss.Center, lipgloss.Center, card)
-		} else {
-			out = card
-		}
-		altScreen = true
-	}
+	layout := m.effectiveLayout()
+	out := tui.RenderCardFrame(m.theme, layout, m.inner.View(), m.termW, m.termH)
 	if zone.DefaultManager != nil {
 		out = zone.Scan(out)
 	}
 	v := tea.NewView(out)
-	v.AltScreen = altScreen
+	v.AltScreen = layout != tui.CardLayoutInline
 	v.MouseMode = tea.MouseModeCellMotion
 	return v
 }

@@ -146,13 +146,7 @@ func (w *acpPersistentWorker) Prompt(
 		}
 		trimmed := bytes.TrimSpace(w.sc.Bytes())
 		if len(trimmed) > 0 {
-			var msg struct {
-				ID     json.RawMessage `json:"id"`
-				Method string          `json:"method"`
-				Params json.RawMessage `json:"params"`
-				Result json.RawMessage `json:"result"`
-				Error  *rpcError       `json:"error"`
-			}
+			var msg acpMessage
 			if json.Unmarshal(trimmed, &msg) == nil {
 				if msg.Method != "" && len(msg.ID) > 0 && !bytes.Equal(msg.ID, []byte("null")) {
 					handleACPCallback(w.sendJSON, msg.ID, msg.Method, msg.Params, cfg)
@@ -344,115 +338,21 @@ func startPersistentACPWorker(
 		close(waitDone)
 	}()
 
-	// Complete ACP initialize (id=1) + session/new (id=2) handshake.
+	// Complete ACP initialize (id=1) + session/new (id=2) + optional session/set_model (id=3) handshake.
 	stopCancel := context.AfterFunc(ctx, func() {
 		w.Close()
 	})
 	defer stopCancel()
 
-	if err := w.sendJSON(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "initialize",
-		"params": map[string]any{
-			"protocolVersion": 1,
-			"clientCapabilities": map[string]any{
-				"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
-				"terminal": false,
-			},
-			"clientInfo": map[string]any{"name": "aide", "version": "1.0.0"},
-		},
-	}); err != nil {
+	hs, err := runACPHandshake(ctx, w.sc, w.sendJSON, cfg, sockPath, token, func(msg string) {
+		_, _ = w.stderrBuf.Write([]byte(msg))
+	})
+	if err != nil {
 		w.Close()
 		return nil, nil, err
 	}
-
-	aideBin := cfg.AideBinary
-	if aideBin == "" {
-		aideBin, _ = os.Executable()
-	}
-	if aideBin == "" {
-		aideBin = "aide"
-	}
-	acpCWD := cfg.ProjectRoot
-	if cfg.Role == RoleConversationRanker || acpCWD == "" {
-		acpCWD = scratchDir
-	}
-
-	stage := 1
-	for stage < 3 {
-		select {
-		case <-ctx.Done():
-			w.Close()
-			return nil, nil, ctx.Err()
-		default:
-		}
-		if !w.sc.Scan() {
-			rerr := w.sc.Err()
-			if rerr == nil {
-				rerr = io.EOF
-			}
-			w.Close()
-			if ctx.Err() != nil {
-				return nil, nil, ctx.Err()
-			}
-			return nil, nil, rerr
-		}
-		trimmed := bytes.TrimSpace(w.sc.Bytes())
-		if len(trimmed) > 0 {
-			var msg struct {
-				ID     json.RawMessage `json:"id"`
-				Method string          `json:"method"`
-				Params json.RawMessage `json:"params"`
-				Result json.RawMessage `json:"result"`
-				Error  *rpcError       `json:"error"`
-			}
-			if json.Unmarshal(trimmed, &msg) == nil {
-				if msg.Method != "" && len(msg.ID) > 0 && !bytes.Equal(msg.ID, []byte("null")) {
-					handleACPCallback(w.sendJSON, msg.ID, msg.Method, msg.Params, cfg)
-					continue
-				}
-				if msg.Error != nil && len(msg.ID) > 0 {
-					w.Close()
-					return nil, nil, fmt.Errorf("acp error %d: %s", msg.Error.Code, msg.Error.Message)
-				}
-				switch stage {
-				case 1:
-					if bytes.Equal(msg.ID, []byte("1")) {
-						stage = 2
-						if err := w.sendJSON(map[string]any{
-							"jsonrpc": "2.0",
-							"id":      2,
-							"method":  "session/new",
-							"params": map[string]any{
-								"cwd": acpCWD,
-								"mcpServers": []map[string]any{
-									{
-										"name":    "aide",
-										"command": aideBin,
-										"args":    []string{"__mcp-bridge", "--socket", sockPath},
-										"env":     []map[string]string{{"name": BridgeTokenEnvKey, "value": token}},
-									},
-								},
-							},
-						}); err != nil {
-							w.Close()
-							return nil, nil, err
-						}
-					}
-				case 2:
-					if bytes.Equal(msg.ID, []byte("2")) {
-						var nr struct {
-							SessionID string `json:"sessionId"`
-						}
-						_ = json.Unmarshal(msg.Result, &nr)
-						w.sessionID = nr.SessionID
-						stage = 3
-					}
-				}
-			}
-		}
-	}
+	w.sessionID = hs.SessionID
+	w.nextReqID = hs.PromptReqID
 
 	return w, spec, nil
 }

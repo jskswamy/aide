@@ -1167,7 +1167,7 @@ func TestPermchat_EmbeddedChromeAndScrollSyncThreeWidths(t *testing.T) {
 	}
 }
 
-func TestPermchat_TopAnchoredPromptWhenEmptyVsBottomPinned(t *testing.T) {
+func TestPermchat_BottomPinnedPromptWithGapThreshold(t *testing.T) {
 	m := New(Config{
 		Theme:   tui.DefaultTheme(),
 		Harness: "claude",
@@ -1191,22 +1191,44 @@ func TestPermchat_TopAnchoredPromptWhenEmptyVsBottomPinned(t *testing.T) {
 	if introIdx != 1 {
 		t.Fatalf("introIdx = %d, want 1 (below header):\n%s", introIdx, strings.Join(pane, "\n"))
 	}
-	if promptIdx != introIdx+2 {
-		t.Fatalf("promptIdx = %d, want %d (1 blank line below intro when empty):\n%s", promptIdx, introIdx+2, strings.Join(pane, "\n"))
+	if promptIdx != len(pane)-1 {
+		t.Fatalf("promptIdx = %d, want %d (bottom-pinned when empty):\n%s", promptIdx, len(pane)-1, strings.Join(pane, "\n"))
 	}
-	if plainBlank := strings.TrimSpace(ansiAllRE.ReplaceAllString(pane[introIdx+1], "")); plainBlank != "" {
-		t.Fatalf("expected blank separator line between intro and prompt, got %q", plainBlank)
+	if plainBlank := strings.TrimSpace(ansiAllRE.ReplaceAllString(pane[promptIdx-1], "")); plainBlank != "" {
+		t.Fatalf("expected blank gap line above prompt when chatH >= 6, got %q", plainBlank)
 	}
 
-	// Once a conversation turn exists, prompt must be bottom-pinned.
-	m.turns = []chatTurn{{User: "hello", Assistant: "hi"}}
-	paneWithTurns := m.renderChatPane(80, 20)
-	if len(paneWithTurns) != 20 {
-		t.Fatalf("len(paneWithTurns) = %d, want 20", len(paneWithTurns))
+	// With overflowing turns: chatH >= 6 keeps a 1-line blank gap above the bottom-pinned prompt.
+	for i := range 12 {
+		m.turns = append(m.turns, chatTurn{
+			User:      fmt.Sprintf("turn-%d", i),
+			Assistant: fmt.Sprintf("reply-%d", i),
+		})
 	}
-	lastPlain := ansiAllRE.ReplaceAllString(paneWithTurns[len(paneWithTurns)-1], "")
-	if !strings.HasPrefix(lastPlain, "? ") {
+	paneWithTurns := m.renderChatPane(80, 10)
+	if len(paneWithTurns) != 10 {
+		t.Fatalf("len(paneWithTurns) = %d, want 10", len(paneWithTurns))
+	}
+	if lastPlain := ansiAllRE.ReplaceAllString(paneWithTurns[9], ""); !strings.HasPrefix(lastPlain, "? ") {
 		t.Fatalf("expected bottom-pinned prompt on last line when turns > 0, got %q", lastPlain)
+	}
+	if gapPlain := strings.TrimSpace(ansiAllRE.ReplaceAllString(paneWithTurns[8], "")); gapPlain != "" {
+		t.Fatalf("expected blank gap line at index 8 when chatH == 10 (>= 6), got %q", gapPlain)
+	}
+
+	// When chatH < 6 (e.g. chatH == 5), gap collapses to 0 so all transcriptH lines are used.
+	compactPane := m.renderChatPane(80, 5)
+	if len(compactPane) != 5 {
+		t.Fatalf("len(compactPane) = %d, want 5", len(compactPane))
+	}
+	if lastPlain := ansiAllRE.ReplaceAllString(compactPane[4], ""); !strings.HasPrefix(lastPlain, "? ") {
+		t.Fatalf("expected bottom-pinned prompt at index 4 when chatH == 5, got %q", lastPlain)
+	}
+	if _, gapH, transcriptH := chatPaneLayout(5); gapH != 0 || transcriptH != 3 {
+		t.Fatalf("chatPaneLayout(5) = (gap=%d, transcript=%d), want (0, 3)", gapH, transcriptH)
+	}
+	if _, gapH, transcriptH := chatPaneLayout(6); gapH != 1 || transcriptH != 3 {
+		t.Fatalf("chatPaneLayout(6) = (gap=%d, transcript=%d), want (1, 3)", gapH, transcriptH)
 	}
 }
 
@@ -1278,5 +1300,140 @@ func TestPermchat_DetailBoxUsesSuggestionChipReasonAndSkipsEmpty(t *testing.T) {
 	joined := ansiAllRE.ReplaceAllString(strings.Join(got, "\n"), "")
 	if !strings.Contains(joined, "Found Dockerfile in repo") {
 		t.Fatalf("expected SuggestionChip.Reason in detail box, got:\n%s", joined)
+	}
+}
+
+func TestPermchat_ThreeWidthSpacingStackedSizingAndScrollSync(t *testing.T) {
+	// 1. Top-chrome blank spacer threshold: 1 blank line when h >= 14, 0 when h < 14.
+	mSpacer := New(Config{
+		Theme:       tui.DefaultTheme(),
+		ProfileName: "work",
+		Harness:     "claude",
+		Embedded:    true,
+		Width:       80,
+		Height:      14,
+	})
+	chrome14 := mSpacer.renderTopChrome(80, 14)
+	if len(chrome14) == 0 || chrome14[len(chrome14)-1] != "" {
+		t.Fatalf("expected trailing blank spacer in renderTopChrome at h=14, got %q", chrome14)
+	}
+	chrome13 := mSpacer.renderTopChrome(80, 13)
+	if len(chrome13) == 0 || chrome13[len(chrome13)-1] == "" {
+		t.Fatalf("expected no trailing blank spacer in renderTopChrome at h=13, got %q", chrome13)
+	}
+
+	// 2. Stacked mode (60 <= w < 96) dynamic grantsH sizing & chatH + grantsH == bodyH invariant.
+	makeWithChips := func(n int) Model {
+		chips := make([]SuggestionChip, 0, n)
+		for i := range n {
+			chips = append(chips, SuggestionChip{
+				ID:     fmt.Sprintf("r-%d", i),
+				Kind:   session.ProposalKindReadable,
+				Value:  fmt.Sprintf("/opt/dir-%d", i),
+				Source: "detected",
+			})
+		}
+		return New(Config{
+			Theme:               tui.DefaultTheme(),
+			ProfileName:         "work",
+			Harness:             "claude",
+			Config:              testConfig(),
+			PathVars:            session.PathVars{Home: "/home/alice", ProjectRoot: "/work/app"},
+			DetectedSuggestions: chips,
+			Width:               80,
+			Height:              24,
+		})
+	}
+
+	// Zero grants -> min 3 lines; 1 grant -> 3 lines; 2 grants -> 4 lines; 10 grants -> capped at 45% of bodyH.
+	const bodyH16 = 16
+	for _, tc := range []struct {
+		name      string
+		nGrants   int
+		wantGrant int
+	}{
+		{"0 grants", 0, 3},
+		{"1 grant", 1, 3},
+		{"2 grants", 2, 4},
+		{"10 grants capped at 45%", 10, bodyH16 * 45 / 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := makeWithChips(tc.nGrants)
+			chatH, grantsH := m.stackedPaneHeights(bodyH16)
+			if grantsH != tc.wantGrant {
+				t.Fatalf("stackedPaneHeights(%d) grantsH = %d, want %d", bodyH16, grantsH, tc.wantGrant)
+			}
+			if chatH+grantsH != bodyH16 {
+				t.Fatalf("chatH(%d) + grantsH(%d) != bodyH(%d)", chatH, grantsH, bodyH16)
+			}
+			// Proposed Grants heading must remain visible even at grantsH == 3.
+			gPane := ansiAllRE.ReplaceAllString(strings.Join(m.renderGrantsPane(80, grantsH), "\n"), "")
+			if !strings.Contains(gPane, "Proposed Grants") {
+				t.Fatalf("expected Proposed Grants heading at grantsH=%d, got:\n%s", grantsH, gPane)
+			}
+		})
+	}
+
+	// Small bodyH (4-5 lines): grantsH <= max(bodyH-3, 1) and chatH + grantsH == bodyH.
+	for _, smallBodyH := range []int{2, 3, 4, 5, 6} {
+		m := makeWithChips(10)
+		chatH, grantsH := m.stackedPaneHeights(smallBodyH)
+		if chatH+grantsH != smallBodyH {
+			t.Fatalf("bodyH=%d: chatH(%d) + grantsH(%d) != %d", smallBodyH, chatH, grantsH, smallBodyH)
+		}
+		if smallBodyH >= 4 && grantsH > max(smallBodyH-3, 1) {
+			t.Fatalf("bodyH=%d: grantsH=%d exceeds max(bodyH-3, 1)=%d", smallBodyH, grantsH, max(smallBodyH-3, 1))
+		}
+	}
+
+	// 3. 3-width (40x12, 80x24, 120x36) visual invariants & scroll-sync check.
+	for _, sz := range [][2]int{{40, 12}, {80, 24}, {120, 36}} {
+		m := makeWithChips(1)
+		m.mode = modePrompt
+		m.promptInput.Focus()
+		m.turns = append(m.turns, chatTurn{
+			User:      "TOP_SCROLL_SENTINEL",
+			Assistant: "first answer",
+		})
+		for i := range 16 {
+			m.turns = append(m.turns, chatTurn{
+				User:      fmt.Sprintf("follow-up %d", i),
+				Assistant: fmt.Sprintf("response line %d", i),
+			})
+		}
+		m.SetSize(sz[0], sz[1])
+
+		// Check top-chrome spacer matches h >= 14 contract.
+		topChrome := m.renderTopChrome(sz[0], sz[1])
+		hasSpacer := len(topChrome) > 0 && topChrome[len(topChrome)-1] == ""
+		if wantSpacer := sz[1] >= 14; hasSpacer != wantSpacer {
+			t.Errorf("at %dx%d topChrome trailing spacer = %v, want %v", sz[0], sz[1], hasSpacer, wantSpacer)
+		}
+
+		// Verify chatPaneDims transcriptH matches chatPaneLayout(chatH).
+		_, chatH, transcriptH := m.chatPaneDims()
+		_, _, layoutTranscriptH := chatPaneLayout(chatH)
+		if transcriptH != layoutTranscriptH {
+			t.Errorf("at %dx%d chatPaneDims transcriptH=%d != chatPaneLayout(%d)=%d", sz[0], sz[1], transcriptH, chatH, layoutTranscriptH)
+		}
+
+		// Verify View() fits strictly within w x h.
+		view := zone.Scan(m.View())
+		viewLines := strings.Split(view, "\n")
+		if len(viewLines) != sz[1] {
+			t.Errorf("at %dx%d len(viewLines) = %d, want %d", sz[0], sz[1], len(viewLines), sz[1])
+		}
+		for i, l := range viewLines {
+			if lw := lipgloss.Width(l); lw > sz[0] {
+				t.Errorf("at %dx%d line %d width overflow: %d > %d", sz[0], sz[1], i, lw, sz[0])
+			}
+		}
+
+		// Verify clampChatScroll reaches TOP_SCROLL_SENTINEL without clipping.
+		m.chatScroll = m.clampChatScroll(1000)
+		scrolled := ansiAllRE.ReplaceAllString(zone.Scan(m.View()), "")
+		if !strings.Contains(scrolled, "TOP_SCROLL_SENTINEL") {
+			t.Errorf("at %dx%d scrolled view missing TOP_SCROLL_SENTINEL:\n%s", sz[0], sz[1], scrolled)
+		}
 	}
 }

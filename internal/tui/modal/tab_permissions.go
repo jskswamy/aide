@@ -1113,11 +1113,11 @@ func (m PermissionsModel) View(width, height int) string {
 	if inputView == "" || maxH >= 10 {
 		headerLines = append(headerLines, m.renderSectionTabs(maxW))
 	}
-	askBadge := "[?: Ask Agent]"
-	if zone.DefaultManager != nil && m.zonePrefix != "" {
-		askBadge = zone.Mark(m.zonePrefix+"ask-agent", askBadge)
+	askZoneID := ""
+	if m.zonePrefix != "" {
+		askZoneID = m.zonePrefix + "ask-agent"
 	}
-	subHead := renderSubheadingBar(m.theme, m.sectionHeadingTitle(maxW, false), askBadge, maxW)
+	subHead := renderSubheadingBarWithRightZone(m.theme, m.sectionHeadingTitle(maxW, false), "[?: Ask Agent]", askZoneID, maxW)
 	headerLines = append(headerLines, splitAllLines([]string{subHead})...)
 	if inputView == "" || len(headerLines)+1+len(bottomLines) <= maxH {
 		headerLines = append(headerLines, splitAllLines([]string{scopeBar})...)

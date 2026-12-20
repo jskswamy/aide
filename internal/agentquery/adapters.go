@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,19 @@ import (
 
 // ErrQueryInFlight reports that another Ask() turn is already running on this Session.
 var ErrQueryInFlight = errors.New("agentquery: a query is already in flight")
+
+type capturePrepareErrSpawner struct {
+	inner  ReadOnlySpawner
+	errOut *error
+}
+
+func (c *capturePrepareErrSpawner) Prepare(ctx context.Context, req SpawnRequest) (*SpawnSpec, error) {
+	spec, err := c.inner.Prepare(ctx, req)
+	if err != nil {
+		*c.errOut = err
+	}
+	return spec, err
+}
 
 // Ask executes a single self-contained, OS-sandboxed headless query turn
 // against the configured harness over an ephemeral <scratch>/s MCP socket.
@@ -95,9 +109,15 @@ func (s *Session) Ask(ctx context.Context, prompt string) (AskResult, error) {
 	} else if cfg.Harness == "agy" {
 		// Cold Tier 1 ACP turn: start a persistent worker so Turn 2+ is warm.
 		s.setProgress("initializing ACP...")
-		w, spec, werr := startPersistentACPWorker(askCtx, cfg, s.setProgress, s.recordLiveTool)
+		var prepareErr error
+		prepCfg := cfg
+		prepCfg.Spawner = &capturePrepareErrSpawner{inner: cfg.Spawner, errOut: &prepareErr}
+		w, spec, werr := startPersistentACPWorker(askCtx, prepCfg, s.setProgress, s.recordLiveTool)
 		if werr != nil && askCtx.Err() != nil {
 			return AskResult{}, askCtx.Err()
+		}
+		if prepareErr != nil {
+			return AskResult{}, prepareErr
 		}
 		if werr == nil && spec != nil && spec.NeedsAirGapConsent {
 			return AskResult{
@@ -212,7 +232,7 @@ func (s *Session) Ask(ctx context.Context, prompt string) (AskResult, error) {
 	}
 	if spec.UseACP {
 		s.setProgress("initializing ACP...")
-		text, exitCode, runErr = runSingleTurnACP(askCtx, cmd, &spec.ApplyRes, srv, cfg, sockPath, token, fullPrompt, s.setProgress, onText)
+		text, exitCode, runErr = runSingleTurnACP(askCtx, cmd, &spec.ApplyRes, srv, cfg, sockPath, token, fullPrompt, &stderrBuf, s.setProgress, onText)
 	} else {
 		s.setProgress("running " + cfg.Harness + "...")
 		text, exitCode, runErr = runOneShotCLI(askCtx, cmd, &spec.ApplyRes, srv, onText)
@@ -324,6 +344,7 @@ func runSingleTurnACP(
 	srv *mcpSocketServer,
 	cfg SessionConfig,
 	sockPath, bridgeToken, prompt string,
+	stderrBuf *tailBuffer,
 	onProgress func(string),
 	onText func(string),
 ) (string, int, error) {
@@ -369,7 +390,8 @@ func runSingleTurnACP(
 		reapProcessGroup(cmd.Process.Pid, waitDone)
 	}()
 
-	br := bufio.NewReaderSize(stdoutPipe, 64*1024)
+	sc := bufio.NewScanner(stdoutPipe)
+	sc.Buffer(make([]byte, 0, 64*1024), MaxMCPFrameBytes)
 	sendJSON := func(v any) error {
 		b, merr := json.Marshal(v)
 		if merr != nil {
@@ -380,141 +402,93 @@ func runSingleTurnACP(
 		return werr
 	}
 
-	// 1. initialize (disable client-side fs and terminal so agy reads workspace
-	// files strictly through its own OS-sandboxed process).
+	var onDiag func(string)
+	if stderrBuf != nil {
+		onDiag = func(msg string) {
+			_, _ = stderrBuf.Write([]byte(msg))
+		}
+	}
+
+	hs, err := runACPHandshake(ctx, sc, sendJSON, cfg, sockPath, bridgeToken, onDiag)
+	if err != nil {
+		_ = stdinPipe.Close()
+		reapProcessGroup(cmd.Process.Pid, waitDone)
+		if ctx.Err() != nil {
+			return "", exitCodeFromErr(waitErr), ctx.Err()
+		}
+		return "", exitCodeFromErr(waitErr), err
+	}
+
+	stage := stagePrompt
+	promptReqIDBytes := []byte(strconv.Itoa(hs.PromptReqID))
 	if err := sendJSON(map[string]any{
 		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "initialize",
+		"id":      hs.PromptReqID,
+		"method":  "session/prompt",
 		"params": map[string]any{
-			"protocolVersion": 1,
-			"clientCapabilities": map[string]any{
-				"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
-				"terminal": false,
-			},
-			"clientInfo": map[string]any{"name": "aide", "version": "1.0.0"},
+			"sessionId": hs.SessionID,
+			"prompt":    []map[string]any{{"type": "text", "text": prompt}},
 		},
 	}); err != nil {
 		return "", -1, err
 	}
 
-	aideBin := cfg.AideBinary
-	if aideBin == "" {
-		aideBin, _ = os.Executable()
-	}
-	if aideBin == "" {
-		aideBin = "aide"
-	}
-	acpCWD := cfg.ProjectRoot
-	if cfg.Role == RoleConversationRanker || acpCWD == "" {
-		acpCWD = filepath.Dir(sockPath)
-	}
-
-	var sessionID string
 	var chunks strings.Builder
-	stage := 1 // 1=wait init, 2=wait session/new, 3=wait session/prompt
-
-	for {
+	for sc.Scan() {
 		select {
 		case <-ctx.Done():
 			return chunks.String(), -1, ctx.Err()
 		default:
 		}
-		line, rerr := br.ReadBytes('\n')
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) > 0 {
-			var msg struct {
-				ID     json.RawMessage `json:"id"`
-				Method string          `json:"method"`
-				Params json.RawMessage `json:"params"`
-				Result json.RawMessage `json:"result"`
-				Error  *rpcError       `json:"error"`
-			}
-			if json.Unmarshal(trimmed, &msg) == nil {
-				// Handle server -> client callback requests with strict lockdown.
-				if msg.Method != "" && len(msg.ID) > 0 && !bytes.Equal(msg.ID, []byte("null")) {
-					handleACPCallback(sendJSON, msg.ID, msg.Method, msg.Params, cfg)
-					continue
-				}
-				// Capture streaming text updates.
-				if msg.Method == "session/update" {
-					if txt := extractACPUpdateText(msg.Params); txt != "" {
-						chunks.WriteString(txt)
-						if onText != nil {
-							onText(txt)
-						}
-						if onProgress != nil && stage == 3 && strings.TrimSpace(chunks.String()) != "" {
-							onProgress("streaming response...")
-						}
-					}
-					continue
-				}
-				// Handle responses to our 3 sequential requests (id=1, 2, 3).
-				if msg.Error != nil && len(msg.ID) > 0 {
-					return chunks.String(), -1, fmt.Errorf("acp error %d: %s", msg.Error.Code, msg.Error.Message)
-				}
-				switch stage {
-				case 1:
-					if bytes.Equal(msg.ID, []byte("1")) {
-						stage = 2
-						if err := sendJSON(map[string]any{
-							"jsonrpc": "2.0",
-							"id":      2,
-							"method":  "session/new",
-							"params": map[string]any{
-								"cwd": acpCWD,
-								"mcpServers": []map[string]any{
-									{
-										"name":    "aide",
-										"command": aideBin,
-										"args":    []string{"__mcp-bridge", "--socket", sockPath},
-										"env":     []map[string]string{{"name": BridgeTokenEnvKey, "value": bridgeToken}},
-									},
-								},
-							},
-						}); err != nil {
-							return chunks.String(), -1, err
-						}
-					}
-				case 2:
-					if bytes.Equal(msg.ID, []byte("2")) {
-						var nr struct {
-							SessionID string `json:"sessionId"`
-						}
-						_ = json.Unmarshal(msg.Result, &nr)
-						sessionID = nr.SessionID
-						stage = 3
-						if err := sendJSON(map[string]any{
-							"jsonrpc": "2.0",
-							"id":      3,
-							"method":  "session/prompt",
-							"params": map[string]any{
-								"sessionId": sessionID,
-								"prompt":    []map[string]any{{"type": "text", "text": prompt}},
-							},
-						}); err != nil {
-							return chunks.String(), -1, err
-						}
-					}
-				case 3:
-					if bytes.Equal(msg.ID, []byte("3")) {
-						return strings.TrimSpace(chunks.String()), 0, nil
-					}
-				}
-			}
+		trimmed := bytes.TrimSpace(sc.Bytes())
+		if len(trimmed) == 0 {
+			continue
 		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) && stage == 3 {
-				return strings.TrimSpace(chunks.String()), 0, nil
+		var msg acpMessage
+		if json.Unmarshal(trimmed, &msg) != nil {
+			continue
+		}
+		// Handle server -> client callback requests with strict lockdown.
+		if msg.Method != "" && len(msg.ID) > 0 && !bytes.Equal(msg.ID, []byte("null")) {
+			handleACPCallback(sendJSON, msg.ID, msg.Method, msg.Params, cfg)
+			continue
+		}
+		// Capture streaming text updates.
+		if msg.Method == "session/update" {
+			if txt := extractACPUpdateText(msg.Params); txt != "" {
+				chunks.WriteString(txt)
+				if onText != nil {
+					onText(txt)
+				}
+				if onProgress != nil && stage == stagePrompt && strings.TrimSpace(chunks.String()) != "" {
+					onProgress("streaming response...")
+				}
 			}
-			_ = stdinPipe.Close()
-			reapProcessGroup(cmd.Process.Pid, waitDone)
-			if ctx.Err() != nil {
-				return strings.TrimSpace(chunks.String()), exitCodeFromErr(waitErr), ctx.Err()
-			}
-			return strings.TrimSpace(chunks.String()), exitCodeFromErr(waitErr), rerr
+			continue
+		}
+		if msg.Error != nil && len(msg.ID) > 0 {
+			return chunks.String(), -1, fmt.Errorf("acp error %d: %s", msg.Error.Code, msg.Error.Message)
+		}
+		if stage == stagePrompt && bytes.Equal(msg.ID, promptReqIDBytes) {
+			return strings.TrimSpace(chunks.String()), 0, nil
 		}
 	}
+
+	rerr := sc.Err()
+	if rerr == nil {
+		rerr = io.EOF
+	}
+	if ctx.Err() != nil {
+		_ = stdinPipe.Close()
+		reapProcessGroup(cmd.Process.Pid, waitDone)
+		return strings.TrimSpace(chunks.String()), exitCodeFromErr(waitErr), ctx.Err()
+	}
+	if errors.Is(rerr, io.EOF) && stage == stagePrompt {
+		return strings.TrimSpace(chunks.String()), 0, nil
+	}
+	_ = stdinPipe.Close()
+	reapProcessGroup(cmd.Process.Pid, waitDone)
+	return strings.TrimSpace(chunks.String()), exitCodeFromErr(waitErr), rerr
 }
 
 func handleACPCallback(send func(any) error, id json.RawMessage, method string, params json.RawMessage, cfg SessionConfig) {
@@ -627,6 +601,7 @@ func BuildCLIArgs(role Role, harnessName, scratchDir, prompt string, noSandbox b
 			"--mcp-config", filepath.Join(scratchDir, "mcp.json"),
 			"--tools", tools,
 			"--allowedTools", allowed,
+			"--effort", "low",
 			"--output-format", "json",
 			prompt,
 		}
@@ -638,6 +613,7 @@ func BuildCLIArgs(role Role, harnessName, scratchDir, prompt string, noSandbox b
 			"--ignore-rules",
 			"--json",
 			"-c", `approval_policy="never"`,
+			"-c", `model_reasoning_effort="low"`,
 		}
 		if noSandbox {
 			args = append(args, "--sandbox", "read-only")
@@ -648,8 +624,10 @@ func BuildCLIArgs(role Role, harnessName, scratchDir, prompt string, noSandbox b
 		return append(args, prompt)
 	case "omp":
 		tools := ""
+		thinking := "minimal"
 		if role == RolePermissionAdvisor {
 			tools = "read,grep,glob"
+			thinking = "low"
 		}
 		return []string{
 			"-p",
@@ -662,6 +640,7 @@ func BuildCLIArgs(role Role, harnessName, scratchDir, prompt string, noSandbox b
 			"--no-context-files",
 			"--no-lsp",
 			"--only-mcp=aide",
+			"--thinking=" + thinking,
 			"--tools=" + tools,
 			prompt,
 		}
@@ -675,8 +654,10 @@ func BuildCLIArgs(role Role, harnessName, scratchDir, prompt string, noSandbox b
 		}
 	case "pi":
 		tools := "mcp__aide__*"
+		thinking := "minimal"
 		if role == RolePermissionAdvisor {
 			tools = "read,grep,find,ls"
+			thinking = "low"
 		}
 		// Omit --no-extensions: Pi 1.10+ disables its built-in MCP client under
 		// --no-extensions, while <scratch>/pi-agent has zero user extensions.
@@ -686,6 +667,7 @@ func BuildCLIArgs(role Role, harnessName, scratchDir, prompt string, noSandbox b
 			"--no-session",
 			"--no-skills",
 			"--no-prompt-templates",
+			"--thinking", thinking,
 			"--tools", tools,
 			prompt,
 		}

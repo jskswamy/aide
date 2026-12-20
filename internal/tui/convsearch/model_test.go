@@ -2625,3 +2625,77 @@ func BenchmarkConvSearchScroll_200Sessions(b *testing.B) {
 		_ = m.View()
 	}
 }
+
+func TestConvSearch_ThreeWidthTopChromeSpacerAndScrollSync(t *testing.T) {
+	sessions := makeLargeSessionList(25)
+	newModel := func(w, h int, embedded bool) Model {
+		m := New(Config{
+			Theme:              tui.DefaultTheme(),
+			ProfileName:        "work",
+			CurrentCWD:         "/work/billing",
+			HomeDir:            "/work",
+			Standalone:         !embedded,
+			Embedded:           embedded,
+			ShowNewRow:         true,
+			AvailableHarnesses: []string{"claude", "codex"},
+			DefaultHarness:     "claude",
+			LaunchPreview: func(target string) *status.Snapshot {
+				return sampleSnapshot(target, nil)
+			},
+			Width:  w,
+			Height: h,
+			LoadSessions: func(_ context.Context) conversation.ListResult {
+				return conversation.ListResult{Sessions: sessions, ScannedProviders: 2}
+			},
+		})
+		return pumpCmd(m, m.EnsureLoaded())
+	}
+
+	// Verify h >= 14 threshold in both embedded (Ctrl+] -> 2 Switch) and standalone modes.
+	for _, embedded := range []bool{false, true} {
+		m14 := newModel(80, 14, embedded)
+		top14, _ := m14.renderTopChromeWithMeta(80, 14)
+		if len(top14) == 0 || top14[len(top14)-1] != "" {
+			t.Fatalf("embedded=%v: expected trailing blank spacer at h=14, got %q", embedded, top14)
+		}
+		m13 := newModel(80, 13, embedded)
+		top13, _ := m13.renderTopChromeWithMeta(80, 13)
+		if len(top13) == 0 || top13[len(top13)-1] == "" {
+			t.Fatalf("embedded=%v: expected no trailing blank spacer at h=13, got %q", embedded, top13)
+		}
+	}
+
+	// Verify 3-width (40x12, 80x24, 120x36) zero-overflow and scroll-sync invariants.
+	for _, sz := range [][2]int{{40, 12}, {80, 24}, {120, 36}} {
+		m := newModel(sz[0], sz[1], false)
+		topLines, _ := m.renderTopChromeWithMeta(sz[0], sz[1])
+		hasSpacer := len(topLines) > 0 && topLines[len(topLines)-1] == ""
+		if wantSpacer := sz[1] >= 14; hasSpacer != wantSpacer {
+			t.Errorf("at %dx%d topChrome trailing spacer = %v, want %v", sz[0], sz[1], hasSpacer, wantSpacer)
+		}
+
+		// Scroll down repeatedly and verify currentFeedGeom() stays synchronized with View().
+		for range 12 {
+			m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		}
+		fg := m.currentFeedGeom()
+		if fg == nil || fg.viewportH <= 0 {
+			t.Fatalf("at %dx%d invalid feedGeom: %+v", sz[0], sz[1], fg)
+		}
+		maxScroll := max(fg.totalLines-fg.viewportH, 0)
+		if m.scrollY < 0 || m.scrollY > maxScroll {
+			t.Errorf("at %dx%d scrollY=%d out of [0, %d]", sz[0], sz[1], m.scrollY, maxScroll)
+		}
+
+		view := zone.Scan(m.View())
+		lines := strings.Split(view, "\n")
+		if len(lines) != sz[1] {
+			t.Errorf("at %dx%d view height = %d, want %d", sz[0], sz[1], len(lines), sz[1])
+		}
+		for i, l := range lines {
+			if lw := lipgloss.Width(l); lw > sz[0] {
+				t.Errorf("at %dx%d line %d width overflow: %d > %d", sz[0], sz[1], i, lw, sz[0])
+			}
+		}
+	}
+}

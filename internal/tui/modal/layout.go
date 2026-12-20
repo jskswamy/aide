@@ -70,6 +70,25 @@ func renderSubheadingBar(theme tui.Theme, title, right string, width int) string
 	return strings.Join(lines, "\n")
 }
 
+// renderSubheadingBarWithRightZone renders a Design System subheading bar and
+// wraps the rendered right badge with a BubbleZone marker after sanitization so
+// ANSI zone markers are preserved for zone.Scan without leaking raw "[<id>z".
+func renderSubheadingBarWithRightZone(theme tui.Theme, title, right, rightZoneID string, width int) string {
+	if right == "" {
+		return renderSubheadingBar(theme, title, "", width)
+	}
+	cleanRight := tui.SanitizeText(right)
+	lines := tui.RenderSubheadingWithRight(theme, title, cleanRight, width)
+	if rightZoneID != "" && zone.DefaultManager != nil && len(lines) > 0 && cleanRight != "" {
+		styledRight := theme.Muted.Render(cleanRight)
+		last := len(lines) - 1
+		if prefix, ok := strings.CutSuffix(lines[last], styledRight); ok {
+			lines[last] = prefix + zone.Mark(rightZoneID, styledRight)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // renderScopeBar renders an explicit, clickable Scope persistence bar:
 // e.g. "Scope (s): [this session only] · .aide.yaml · profile".
 func renderScopeBar(theme tui.Theme, label string, active session.Scope, zoneID string, width int) string {

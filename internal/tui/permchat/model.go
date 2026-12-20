@@ -246,13 +246,24 @@ func (m *Model) SetSize(w, h int) {
 	m.width = newW
 	m.height = newH
 	tui.FitTextInputWidth(&m.promptInput, m.width)
-	bodyH := max(m.height-len(m.renderTopChrome(m.width))-len(m.renderFooterLines(m.width)), 2)
-	gw, gh := m.grantsPaneDims(m.width, bodyH)
-	listH := max(gh-5, 2)
-	m.checklist.SetSize(gw, listH)
+	m.syncChecklistSize()
 	if widthChanged && len(m.validated.Items) > 0 {
 		m.rebuildProposal()
 	}
+}
+
+func (m *Model) syncChecklistSize() {
+	_, _, bodyH := m.computeChrome(m.width, m.height)
+	gw, gh := m.grantsPaneDims(m.width, bodyH)
+	listH := max(gh-5, 2)
+	if gh < 7 {
+		headerH := 0
+		if gh >= 2 {
+			headerH = 1
+		}
+		listH = max(gh-headerH, 1)
+	}
+	m.checklist.SetSize(gw, listH)
 }
 
 // SetError displays an inline error banner without clearing chat or checklist state.
@@ -263,14 +274,33 @@ func (m *Model) SetError(msg string) {
 	}
 }
 
+func (m Model) stackedPaneHeights(bodyH int) (chatH, grantsH int) {
+	if bodyH <= 2 {
+		grantsH = min(1, bodyH)
+		return max(bodyH-grantsH, 1), grantsH
+	}
+	rows := max(len(m.checklist.Items()), m.visibleGrantCount())
+	// Header + visible grants + 1 spacer, minimum 3, capped at 45% of bodyH.
+	needed := max(1+rows+1, 3)
+	capH := max(bodyH*45/100, 3)
+	grantsH = min(needed, capH)
+	// Enforce chatH >= 3 when bodyH >= 4 and guarantee chatH + grantsH == bodyH.
+	maxAllowed := max(bodyH-3, 1)
+	if grantsH > maxAllowed {
+		grantsH = maxAllowed
+	}
+	chatH = bodyH - grantsH
+	return chatH, grantsH
+}
+
 func (m Model) grantsPaneDims(w, bodyH int) (int, int) {
 	switch {
 	case w >= 96:
 		leftW := max((w-3)*58/100, 32)
 		return max(w-3-leftW, 24), bodyH
 	case w >= 60:
-		chatH := max(bodyH*55/100, 3)
-		return w, max(bodyH-chatH, 2)
+		_, grantsH := m.stackedPaneHeights(bodyH)
+		return w, grantsH
 	default:
 		return w, max(bodyH-1, 1)
 	}
@@ -995,6 +1025,7 @@ func (m *Model) rebuildProposal() {
 	appendGroup("sandbox", "Sandbox & Paths", sandboxItems)
 	appendGroup("profile", "Profile Settings", profileItems)
 	m.checklist.SetItems(items)
+	m.syncChecklistSize()
 }
 
 func formatItemTitle(it session.ValidatedProposalItem, maxW int) string {
@@ -1103,12 +1134,7 @@ func (m Model) View() string {
 	w := max(m.width, 20)
 	h := max(m.height, 8)
 
-	lines := m.renderTopChrome(w)
-
-	// Footer pinned to bottom (suppressed when embedded inside a host chrome).
-	footerLines := m.renderFooterLines(w)
-
-	bodyH := max(h-len(lines)-len(footerLines), 2)
+	lines, footerLines, bodyH := m.computeChrome(w, h)
 	var bodyLines []string
 	switch {
 	case w >= 96:
@@ -1132,8 +1158,7 @@ func (m Model) View() string {
 		}
 	case w >= 60:
 		// Option A Medium: Clean Stacked (Conversation above, Proposed Grants below).
-		chatH := max(bodyH*55/100, 3)
-		grantsH := max(bodyH-chatH, 2)
+		chatH, grantsH := m.stackedPaneHeights(bodyH)
 		chatLines := m.renderChatPane(w, chatH)
 		grantLines := m.renderGrantsPane(w, grantsH)
 		if zone.DefaultManager != nil && m.zonePrefix != "" {
@@ -1218,7 +1243,14 @@ func padLinesToBlock(lines []string, w, h int) string {
 	return strings.Join(out, "\n")
 }
 
-func (m Model) renderTopChrome(w int) []string {
+func (m Model) computeChrome(w, h int) (topLines, footerLines []string, bodyH int) {
+	topLines = m.renderTopChrome(w, h)
+	footerLines = m.renderFooterLines(w)
+	bodyH = max(h-len(topLines)-len(footerLines), 2)
+	return topLines, footerLines, bodyH
+}
+
+func (m Model) renderTopChrome(w, h int) []string {
 	var lines []string
 
 	if !m.cfg.Embedded {
@@ -1299,15 +1331,29 @@ func (m Model) renderTopChrome(w int) []string {
 	if m.showDetails && m.lastDiag != nil {
 		lines = append(lines, m.renderDiagDrawer(w)...)
 	}
+	if h >= 14 {
+		lines = append(lines, "")
+	}
 	return lines
+}
+
+// chatPaneLayout computes the shared vertical line budget inside a chat pane of
+// height chatH so View(), chatPaneDims(), and renderChatPane() stay synchronized.
+func chatPaneLayout(chatH int) (headerH, gapH, transcriptH int) {
+	if chatH >= 4 {
+		headerH = 1
+	}
+	if chatH >= 6 {
+		gapH = 1
+	}
+	transcriptH = max(chatH-headerH-gapH-1, 0)
+	return headerH, gapH, transcriptH
 }
 
 func (m Model) chatPaneDims() (chatW, chatH, transcriptH int) {
 	w := max(m.width, 20)
 	h := max(m.height, 8)
-	topLines := m.renderTopChrome(w)
-	footerLines := m.renderFooterLines(w)
-	bodyH := max(h-len(topLines)-len(footerLines), 2)
+	_, _, bodyH := m.computeChrome(w, h)
 
 	switch {
 	case w >= 96:
@@ -1315,16 +1361,12 @@ func (m Model) chatPaneDims() (chatW, chatH, transcriptH int) {
 		chatH = bodyH
 	case w >= 60:
 		chatW = w
-		chatH = max(bodyH*55/100, 3)
+		chatH, _ = m.stackedPaneHeights(bodyH)
 	default:
 		chatW = w
 		chatH = max(bodyH-1, 1)
 	}
-	headerH := 0
-	if chatH >= 4 {
-		headerH = 1
-	}
-	transcriptH = max(chatH-headerH-1, 0)
+	_, _, transcriptH = chatPaneLayout(chatH)
 	return chatW, chatH, transcriptH
 }
 
@@ -1340,11 +1382,7 @@ func (m Model) clampChatScroll(target int) int {
 
 func (m Model) renderChatPane(w, h int) []string {
 	logLines := m.buildTranscriptLines(w)
-	headerH := 0
-	if h >= 4 {
-		headerH = 1
-	}
-	transcriptH := max(h-headerH-1, 0)
+	headerH, _, transcriptH := chatPaneLayout(h)
 
 	var out []string
 	if headerH > 0 {
@@ -1398,39 +1436,21 @@ func (m Model) renderChatPane(w, h int) []string {
 		}
 	}
 
-	if len(m.turns) == 0 && !m.inFlight {
-		if transcriptH > 0 {
-			if len(logLines) > transcriptH {
-				logLines = logLines[:transcriptH]
-			}
-			out = append(out, logLines...)
-			if len(logLines) > 0 && len(out) < h-1 {
-				out = append(out, "")
-			}
-		}
-		if len(out) < h {
-			out = append(out, inputLine)
-		}
-		for len(out) < h {
-			out = append(out, "")
-		}
-		if len(out) > h {
-			out = out[:h]
-		}
-		return out
-	}
-
 	if transcriptH > 0 {
 		if len(logLines) > transcriptH {
-			maxScroll := len(logLines) - transcriptH
-			scroll := min(max(m.chatScroll, 0), maxScroll)
-			start := maxScroll - scroll
-			logLines = logLines[start : start+transcriptH]
+			if len(m.turns) == 0 && !m.inFlight {
+				logLines = logLines[:transcriptH]
+			} else {
+				maxScroll := len(logLines) - transcriptH
+				scroll := min(max(m.chatScroll, 0), maxScroll)
+				start := maxScroll - scroll
+				logLines = logLines[start : start+transcriptH]
+			}
 		}
 		out = append(out, logLines...)
-		for len(out) < h-1 {
-			out = append(out, "")
-		}
+	}
+	for len(out) < h-1 {
+		out = append(out, "")
 	}
 	if len(out) < h {
 		out = append(out, inputLine)
@@ -1523,7 +1543,7 @@ func (m Model) buildTranscriptLines(w int) []string {
 func (m Model) renderGrantsPane(w, h int) []string {
 	var out []string
 	visCount := m.visibleGrantCount()
-	if h >= 4 {
+	if h >= 2 {
 		title := fmt.Sprintf("Proposed Grants (%d)", visCount)
 		hint := "Tab:focus"
 		if m.mode == modeChecklist {

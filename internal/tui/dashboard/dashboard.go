@@ -1062,7 +1062,9 @@ func (m *Model) openPermChat() tea.Cmd {
 	if m.width < spaPinnedSidebarMinW {
 		m.drawerOpen = false
 	}
-	return m.ensurePermChat()
+	cmd := m.ensurePermChat()
+	m.propagateSize()
+	return cmd
 }
 
 func (m *Model) switchToManualSettings() tea.Cmd {
@@ -1454,11 +1456,12 @@ func (m *Model) activateRoute(r Route, focusCanvas bool) tea.Cmd {
 	if prevRoute == RouteSystemUsage && r != RouteSystemUsage {
 		_ = m.usage.SetActive(false)
 	}
+	var cmd tea.Cmd
 	switch r {
 	case RouteProfileOverview:
 		m.overview.SyncWithDoctor(m.activeProfile, m.doctorReportPtr())
 	case RouteProfileChat:
-		return m.ensurePermChat()
+		cmd = m.ensurePermChat()
 	case RouteProfileGeneral:
 		m.general.SyncFromState(m.activeProfile)
 	case RouteProfileTools:
@@ -1474,14 +1477,15 @@ func (m *Model) activateRoute(r Route, focusCanvas bool) tea.Cmd {
 	case RouteSystemHealth:
 		cmd1 := m.health.SyncFromState(m.activeProfile)
 		cmd2 := m.health.EnsureLoaded(m.activeProfile)
-		return batchCmds(cmd1, cmd2)
+		cmd = batchCmds(cmd1, cmd2)
 	case RouteSystemUsage:
 		cmd1 := m.usage.SyncFromState(m.activeProfile)
 		cmd2 := m.usage.SetActive(true)
 		cmd3 := m.usage.EnsureLoaded()
-		return batchCmds(cmd1, cmd2, cmd3)
+		cmd = batchCmds(cmd1, cmd2, cmd3)
 	}
-	return nil
+	m.propagateSize()
+	return cmd
 }
 
 func (m *Model) switchActiveProfile(target, toast string) tea.Cmd {
@@ -1839,19 +1843,31 @@ func (m Model) bannerLines(maxW int) []string {
 	return out
 }
 
+func (m Model) effectiveChatLayout() string {
+	var layout string
+	if m.state != nil {
+		if cfg := m.state.draftConfig(); cfg != nil {
+			layout = cfg.Preferences.EffectiveLaunchpadLayout()
+		}
+	}
+	switch layout {
+	case tui.CardLayoutFullscreen:
+		return tui.CardLayoutFullscreen
+	default:
+		// Dashboard always runs in AltScreen, so inline maps to centered.
+		return tui.CardLayoutCentered
+	}
+}
+
 func (m Model) chatCanvasDims() (contentW, contentH int) {
 	maxW := max(m.width, 16)
 	maxH := max(m.height, 8)
-	header := m.renderChatHeader(maxW, maxH)
-	banners := m.bannerLines(maxW)
-	// Header + Banners + StatusBar (1)
-	contentH = max(maxH-len(header)-len(banners)-1, 3)
-	if maxW >= 24 {
-		contentW = max(maxW-2, 16)
-	} else {
-		contentW = maxW
-	}
-	return contentW, contentH
+	cardW, cardH := tui.CardInnerSize(m.effectiveChatLayout(), maxW, maxH)
+	header := m.renderChatHeader(cardW, cardH)
+	banners := m.bannerLines(cardW)
+	// Header + Banners + Bottom Divider (1) + StatusBar (1)
+	contentH = max(cardH-len(header)-len(banners)-2, 3)
+	return cardW, contentH
 }
 
 func (m Model) renderChatHeader(maxW, maxH int) []string {
@@ -1939,33 +1955,63 @@ func (m Model) renderChatStatusBar(maxW int) string {
 }
 
 func (m Model) renderChatShell(maxW, maxH int) string {
-	header := m.renderChatHeader(maxW, maxH)
-	banners := m.bannerLines(maxW)
-	statusBar := tui.Truncate(m.renderChatStatusBar(maxW), maxW)
-	contentW, contentH := m.chatCanvasDims()
-	body := clampLines(m.renderActiveCanvas(contentW, contentH), contentW, contentH)
+	layout := m.effectiveChatLayout()
+	cardW, cardH := tui.CardInnerSize(layout, maxW, maxH)
+	if cardW < 1 {
+		cardW = 1
+	}
+	if cardH < 1 {
+		cardH = 1
+	}
+	header := m.renderChatHeader(cardW, cardH)
+	banners := m.bannerLines(cardW)
+	divider := m.theme.Muted.Render(strings.Repeat("─", cardW))
+	if m.theme.NoColor {
+		divider = strings.Repeat("─", cardW)
+	}
+	statusBar := tui.Truncate(m.renderChatStatusBar(cardW), cardW)
+
+	footer := []string{divider, statusBar}
+	if cardH < len(footer) {
+		footer = footer[len(footer)-cardH:]
+	}
+	availTop := max(cardH-len(footer), 0)
+	var top []string
+	top = append(top, header...)
+	top = append(top, banners...)
+	if len(top) > availTop {
+		top = top[:availTop]
+	}
+
+	bodyH := max(availTop-len(top), 0)
 	var bodyLines []string
-	if maxW >= 24 {
-		for _, ln := range strings.Split(body, "\n") {
-			bodyLines = append(bodyLines, " "+ln)
-		}
-	} else {
+	if bodyH > 0 {
+		body := clampLines(m.renderActiveCanvas(cardW, bodyH), cardW, bodyH)
 		bodyLines = strings.Split(body, "\n")
 	}
-	var lines []string
-	lines = append(lines, header...)
-	lines = append(lines, banners...)
+
+	lines := make([]string, 0, cardH)
+	lines = append(lines, top...)
 	lines = append(lines, bodyLines...)
-	lines = append(lines, statusBar)
+	for len(lines) < cardH-len(footer) {
+		lines = append(lines, "")
+	}
+	lines = append(lines, footer...)
+
 	for i := range lines {
-		if lipgloss.Width(lines[i]) > maxW {
-			lines[i] = tui.Truncate(lines[i], maxW)
+		if lipgloss.Width(lines[i]) > cardW {
+			lines[i] = tui.Truncate(lines[i], cardW)
 		}
 	}
-	if len(lines) > maxH {
-		lines = lines[:maxH]
+	if len(lines) > cardH {
+		lines = lines[:cardH]
 	}
-	return strings.Join(lines, "\n")
+	for len(lines) < cardH {
+		lines = append(lines, "")
+	}
+
+	inner := strings.Join(lines, "\n")
+	return tui.RenderCardFrame(m.theme, layout, inner, maxW, maxH)
 }
 
 func (m Model) canvasDims() (sbOuterW, cvOuterW, contentW, contentH int) {

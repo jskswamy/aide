@@ -3,6 +3,7 @@
 #
 #   nix develop .#site --command hugo --source site --minify
 #   nix develop .#site --command site/check.sh [built-dir]
+#   nix develop .#site --command site/check.sh --dual site/public --base-url https://getaide.dev/
 #
 # The built directory defaults to site/public. The guides are mounted from
 # docs/ one file at a time (see site/hugo.toml); no copy step is in use.
@@ -12,7 +13,9 @@
 # the bottom. A check prints what is wrong and exits 1.
 set -eu
 
-OUT=${1:-site/public}
+MODE=standalone
+OUT=site/public
+BASE_URL=""
 DOCS_DATA=site/data/docs.yaml
 SCENES_DATA=site/data/scenes.yaml
 
@@ -21,6 +24,63 @@ fail() {
 	[ -z "${2:-}" ] || echo "$2" >&2
 	exit 1
 }
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--dual)
+		[ $# -ge 2 ] || fail setup "missing value for --dual"
+		MODE=dual
+		OUT="$2"
+		shift 2
+		;;
+	--base-url)
+		[ $# -ge 2 ] || fail setup "missing value for --base-url"
+		BASE_URL="$2"
+		shift 2
+		;;
+	-*)
+		fail setup "unknown flag: $1"
+		;;
+	*)
+		OUT="$1"
+		shift
+		;;
+	esac
+done
+
+BASE_ORIGIN=""
+BASE_PATH="/"
+if [ "$MODE" = dual ]; then
+	[ -n "$BASE_URL" ] || fail setup "--dual requires --base-url <url>"
+	case "$BASE_URL" in
+	*/) ;;
+	*) BASE_URL="${BASE_URL}/" ;;
+	esac
+	case "$BASE_URL" in
+	*://*)
+		_rest=${BASE_URL#*://}
+		_scheme=${BASE_URL%%://*}
+		case "$_rest" in
+		*/*)
+			_host=${_rest%%/*}
+			BASE_PATH="/${_rest#*/}"
+			;;
+		*)
+			_host=$_rest
+			BASE_PATH="/"
+			;;
+		esac
+		BASE_ORIGIN="${_scheme}://${_host}"
+		;;
+	/*)
+		BASE_ORIGIN=""
+		BASE_PATH="$BASE_URL"
+		;;
+	*)
+		fail setup "--base-url must be an absolute URL or root-relative path: $BASE_URL"
+		;;
+	esac
+fi
 
 # File names listed in docs.yaml, in order.
 listed_files() {
@@ -285,10 +345,232 @@ $last"
 	echo "ok   check_final_frames"
 }
 
+# Outputs every href value inside <nav class="ver-switch">...</nav> on page $1.
+ver_switch_links() {
+	tr '\n' ' ' <"$1" |
+		awk '{
+			s = $0
+			while (match(s, /<nav[^>]*class="?ver-switch[" >]/)) {
+				s = substr(s, RSTART)
+				end = index(s, "</nav>")
+				if (end == 0) { print s; break }
+				print substr(s, 1, end + 5)
+				s = substr(s, end + 6)
+			}
+		}' |
+		grep -oE 'href=("[^"]*"|[^" >]+)' |
+		sed -e 's/^href=//' -e 's/^"//' -e 's/"$//' || true
+}
+
+# Prints HTML of page $1 with every <nav class="ver-switch">...</nav> removed.
+strip_ver_switch() {
+	tr '\n' ' ' <"$1" |
+		awk '{
+			s = $0
+			while (match(s, /<nav[^>]*class="?ver-switch[" >]/)) {
+				printf "%s", substr(s, 1, RSTART - 1)
+				s = substr(s, RSTART)
+				end = index(s, "</nav>")
+				if (end == 0) { s = ""; break }
+				s = substr(s, end + 6)
+			}
+			print s
+		}'
+}
+
+# Prints every href/src value from HTML read on stdin, one per line.
+extract_targets() {
+	grep -oE '(href|src)=("[^"]*"|[^" >]+)' |
+		sed -e 's/^[a-z]*=//' -e 's/^"//' -e 's/"$//' || true
+}
+
+# Normalizes "." and ".." segments in a root-relative path.
+normalize_path() {
+	awk -v p="$1" 'BEGIN {
+		lead = (substr(p, 1, 1) == "/") ? "/" : ""
+		trail = (length(p) > 1 && substr(p, length(p), 1) == "/") ? "/" : ""
+		n = split(p, a, "/")
+		m = 0
+		for (i = 1; i <= n; i++) {
+			if (a[i] == "" || a[i] == ".") continue
+			if (a[i] == "..") {
+				if (m > 0) m--
+				continue
+			}
+			out[++m] = a[i]
+		}
+		res = lead
+		for (i = 1; i <= m; i++) {
+			if (i > 1) res = res "/"
+			res = res out[i]
+		}
+		if (m > 0 && trail == "/") res = res "/"
+		print res
+	}'
+}
+
+# Verifies required dual-version pages exist under both stable (/) and beta (/beta/).
+check_dual_pages() {
+	missing=""
+	for p in index.html features/index.html 404.html beta/index.html beta/features/index.html beta/404.html; do
+		[ -f "$OUT/$p" ] || missing="${missing}$p missing
+"
+	done
+	for f in $(published_files); do
+		slug=${f%.md}
+		for prefix in "docs" "beta/docs"; do
+			p="$prefix/$slug/index.html"
+			[ -f "$OUT/$p" ] || missing="${missing}$p missing
+"
+		done
+	done
+	[ -z "$missing" ] || fail check_dual_pages "$missing"
+	count=$(published_files | grep -c .)
+	echo "ok   check_dual_pages (core + $count docs pages in stable and beta)"
+}
+
+# Verifies one local URL $2 referenced from page $1 (relative dir $3).
+# If $4 is "beta-only", rejects links that escape ${BASE_PATH}beta/.
+# Prints error lines to stdout.
+check_one_dual_link() {
+	_src_page=$1
+	_raw=$2
+	_src_rel_dir=$3
+	_scope=$4
+	case "$_raw" in
+	"" | mailto:* | javascript:* | data:* | tel:* | //*) return 0 ;;
+	'#'*)
+		_frag=${_raw#\#}
+		[ -z "$_frag" ] || has_id "$_src_page" "$_frag" ||
+			echo "${_src_page#"$OUT/"}: $_raw: no id \"$_frag\" on the page"
+		return 0
+		;;
+	esac
+	_local=""
+	case "$_raw" in
+	http://* | https://*)
+		if [ -n "$BASE_ORIGIN" ]; then
+			case "$_raw" in
+			"$BASE_ORIGIN") _local="/" ;;
+			"$BASE_ORIGIN"/*) _local=${_raw#"$BASE_ORIGIN"} ;;
+			*) return 0 ;;
+			esac
+		else
+			return 0
+		fi
+		;;
+	/*)
+		_local=$_raw
+		;;
+	[a-zA-Z]*:*)
+		return 0
+		;;
+	*)
+		_local="${BASE_PATH}${_src_rel_dir}${_raw}"
+		;;
+	esac
+	_frag=""
+	case "$_local" in *'#'*) _frag=${_local#*#} ;; esac
+	_no_frag=${_local%%#*}
+	_path_only=${_no_frag%%\?*}
+	_path_only=$(normalize_path "$_path_only")
+	case "$_path_only" in
+	"$BASE_PATH"*) ;;
+	"${BASE_PATH%/}")
+		if [ "$BASE_PATH" = "/" ]; then
+			_path_only="/"
+		else
+			_path_only="$BASE_PATH"
+		fi
+		;;
+	*)
+		echo "${_src_page#"$OUT/"}: $_raw: outside base path $BASE_PATH"
+		return 0
+		;;
+	esac
+	if [ "$_scope" = beta-only ]; then
+		case "$_path_only" in
+		"${BASE_PATH}beta/"* | "${BASE_PATH}beta") ;;
+		*)
+			echo "${_src_page#"$OUT/"}: $_raw: beta link leaves ${BASE_PATH}beta/"
+			return 0
+			;;
+		esac
+	fi
+	_rel=${_path_only#"$BASE_PATH"}
+	case "$_rel" in
+	"" | */) _target="$OUT/${_rel}index.html" ;;
+	*)
+		if [ -f "$OUT/$_rel" ]; then
+			_target="$OUT/$_rel"
+		else
+			_target="$OUT/${_rel}/index.html"
+		fi
+		;;
+	esac
+	if [ ! -f "$_target" ]; then
+		echo "${_src_page#"$OUT/"}: $_raw: missing file ${_target#"$OUT/"}"
+	elif [ -n "$_frag" ] && ! has_id "$_target" "$_frag"; then
+		echo "${_src_page#"$OUT/"}: $_raw: no id \"$_frag\" on ${_target#"$OUT/"}"
+	fi
+}
+
+check_dual_links_all() {
+	find "$OUT" -name '*.html' | sort | while read -r src_page; do
+		rel_page=${src_page#"$OUT/"}
+		case "$rel_page" in
+		*/*) src_rel_dir="${rel_page%/*}/" ;;
+		*) src_rel_dir="" ;;
+		esac
+		case "$rel_page" in
+		beta/*) scope=beta-only ;;
+		*) scope=any ;;
+		esac
+		# Check switcher links separately (allowed to cross between stable and beta).
+		vlinks=$(ver_switch_links "$src_page")
+		if [ -z "$vlinks" ]; then
+			echo "$rel_page: missing .ver-switch links"
+		else
+			printf '%s\n' "$vlinks" | sort -u | while read -r href; do
+				[ -n "$href" ] || continue
+				check_one_dual_link "$src_page" "$href" "$src_rel_dir" any
+			done
+		fi
+		# Check all remaining href/src targets on the page.
+		strip_ver_switch "$src_page" | extract_targets | sort -u | while read -r target; do
+			[ -n "$target" ] || continue
+			check_one_dual_link "$src_page" "$target" "$src_rel_dir" "$scope"
+		done
+	done
+}
+
+# Verifies every local href/src and #fragment across the dual output resolves
+# inside $OUT, every beta page keeps non-switcher links inside ${BASE_PATH}beta/,
+# and every .ver-switch link in both stable and beta resolves to a built file.
+check_dual_links() {
+	errs=$(check_dual_links_all)
+	[ -z "$errs" ] || fail check_dual_links "$errs"
+	echo "ok   check_dual_links"
+}
+
+# Verifies the root 404.html carries the beta-aware recovery script.
+check_dual_404() {
+	[ -f "$OUT/404.html" ] || fail check_dual_404 "$OUT/404.html is not built"
+	grep -qF 'new URL' "$OUT/404.html" ||
+		fail check_dual_404 "$OUT/404.html is missing the beta-aware recovery script (new URL)"
+	echo "ok   check_dual_404"
+}
+
 [ -d "$OUT" ] || fail setup "$OUT does not exist; build the site first"
 
-check_page_set
-check_anchors
-check_base_paths
-check_titles
-check_final_frames
+if [ "$MODE" = dual ]; then
+	check_dual_pages
+	check_dual_links
+	check_dual_404
+else
+	check_page_set
+	check_anchors
+	check_base_paths
+	check_titles
+	check_final_frames
+fi

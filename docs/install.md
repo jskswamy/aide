@@ -35,11 +35,14 @@ curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VER
 
 > Upgrading from `v1`–`v3`? See [Upgrade](#upgrade) first for breaking config changes.
 
-Try the `v4` pre-release channel without affecting stable `aide` installs:
+Try the `v4` pre-release channel. Running the beta installer with the same `INSTALL_DIR` replaces any stable `aide` executable in that directory. To keep both side by side, install the beta into a separate directory (for example `INSTALL_DIR=./bin-beta`) and run `./bin-beta/aide`:
 
 ```bash
-# Latest beta via install script
+# Latest beta via install script (replaces ./bin/aide if present)
 curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh
+
+# Or keep stable alongside beta in a separate directory
+curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta INSTALL_DIR=./bin-beta sh
 
 # Or pin a specific beta tag
 curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=v4.0.0-beta.1 sh

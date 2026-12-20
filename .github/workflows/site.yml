@@ -42,10 +42,11 @@ jobs:
           nix develop .#site --command site/check.sh
 
       - name: Build dual-version site (Stable / + v4 Beta /beta/)
+        env:
+          BASE_URL: https://getaide.dev/
         run: |
-          nix develop .#site --command ./scripts/build-site.sh --out site/public --base-url https://getaide.dev/
-          test -f site/public/index.html && test -f site/public/beta/index.html
-          grep -q 'ver-switch' site/public/index.html && grep -q 'ver-switch' site/public/beta/index.html
+          nix develop .#site --command ./scripts/build-site.sh --out site/public --base-url "$BASE_URL"
+          nix develop .#site --command site/check.sh --dual site/public --base-url "$BASE_URL"
 
       - uses: actions/upload-pages-artifact@v5.0.0
         with:

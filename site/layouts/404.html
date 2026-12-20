@@ -9,6 +9,6 @@
   </section>
 </div>
 {{- with site.Params.betaURL }}
-<script>(function(){var b={{ printf "%s/" (strings.TrimSuffix "/" .) | jsonify }};if(location.pathname.indexOf(b)===0){var h=document.getElementById('nf-home'),d=document.getElementById('nf-docs');if(h){h.setAttribute('href',b);h.textContent='v4 beta homepage';}if(d)d.setAttribute('href',b+'docs/getting-started/');}})();</script>
+<script>(function(){var b={{ printf "%s/" (strings.TrimSuffix "/" .) }};var bp=new URL(b,location.origin).pathname;if(bp.slice(-1)!=='/')bp+='/';if(location.pathname===bp.slice(0,-1)||location.pathname.indexOf(bp)===0){var h=document.getElementById('nf-home'),d=document.getElementById('nf-docs');if(h){h.setAttribute('href',bp);h.textContent='v4 beta homepage';}if(d)d.setAttribute('href',bp+'docs/getting-started/');}})();</script>
 {{- end }}
 {{ end }}

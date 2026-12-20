@@ -73,7 +73,8 @@ gwWithout:
 
 gwWith:
   - { cap: 'Register once via stdin (e.g. 1Password CLI).' }
-  - { cmd: 'op read op://GW/k | aide gateway add corp --key-stdin', pause: 600 }
+  - { cmd: 'op read op://GW/k | aide gateway add corp \' }
+  - { out: '  --url https://llm.corp --key-stdin', pause: 600 }
   - { cap: 'Native config synced across 5 agents (abridged).' }
   - { cmd: 'aide gateway list' }
   - { out: 'PROFILE: work', pause: 200 }

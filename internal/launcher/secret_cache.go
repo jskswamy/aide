@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/jskswamy/aide/internal/secrets"
@@ -24,26 +25,72 @@ type secretCacheEntry struct {
 	values map[string][]byte
 }
 
-// sessionSecretCache holds decrypted secret stores for the lifetime of an
-// interactive launch/sessionhost supervision run so restarts (ValidateRestart ->
-// requestRestart) and hot reloads never double-decrypt unchanged stores. Calling
-// Close zeroes all cached byte buffers and disables further cache hits.
-type sessionSecretCache struct {
-	mu      sync.Mutex
-	closed  bool
-	entries map[string]secretCacheEntry
-	decrypt func(ctx context.Context, path string) (map[string]string, error)
+// SecretCache holds decrypted secret stores bound to one active profile for the
+// lifetime of an interactive TUI or launch/sessionhost supervision run so
+// repeated queries, restarts (ValidateRestart -> requestRestart), and hot
+// reloads never double-decrypt unchanged stores.
+//
+// ResetForProfile zeroes and clears all cached byte buffers, increments the
+// monotonic generation counter so stale in-flight decrypts are discarded, and
+// rebinds the cache to profile without closing it. Close is terminal: it zeroes
+// all cached bytes, increments generation, and disables further cache hits.
+type SecretCache struct {
+	mu         sync.Mutex
+	profile    string
+	generation uint64
+	closed     bool
+	entries    map[string]secretCacheEntry
+	decrypt    func(ctx context.Context, path string) (map[string]string, error)
 }
 
-func newSessionSecretCache() *sessionSecretCache {
-	return &sessionSecretCache{
+type sessionSecretCache = SecretCache
+
+// NewSecretCache returns an open profile-scoped SecretCache bound to profile.
+func NewSecretCache(profile string) *SecretCache {
+	return &SecretCache{
+		profile: strings.TrimSpace(profile),
 		entries: make(map[string]secretCacheEntry),
 	}
 }
 
-// Close zeroes all cached secret byte slices and disables cache hits. Subsequent
-// Loader calls bypass the cache directly.
-func (c *sessionSecretCache) Close() {
+// Profile returns the profile name this cache is currently bound to.
+func (c *SecretCache) Profile() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.profile
+}
+
+func (c *SecretCache) clearEntriesLocked() {
+	for _, entry := range c.entries {
+		secrets.ClearMapValues(entry.values)
+	}
+	clear(c.entries)
+}
+
+// ResetForProfile zeroes and clears all cached secret byte slices, increments
+// generation so in-flight decrypts from the prior generation are discarded, and
+// rebinds the cache to profile while keeping it open. ResetForProfile is a
+// no-op on a nil or already-closed cache.
+func (c *SecretCache) ResetForProfile(profile string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	c.clearEntriesLocked()
+	c.generation++
+	c.profile = strings.TrimSpace(profile)
+}
+
+// Close zeroes all cached secret byte slices, increments generation, and
+// disables cache hits permanently. Subsequent Loader calls bypass the cache.
+func (c *SecretCache) Close() {
 	if c == nil {
 		return
 	}
@@ -53,15 +100,13 @@ func (c *sessionSecretCache) Close() {
 		return
 	}
 	c.closed = true
-	for _, entry := range c.entries {
-		secrets.ClearMapValues(entry.values)
-	}
-	clear(c.entries)
+	c.generation++
+	c.clearEntriesLocked()
 }
 
 // Loader returns a StoreLoader bound to ctx and (if interactive is true) in/out
 // for initial TTY YubiKey prompting. Headless callers pass interactive=false.
-func (c *sessionSecretCache) Loader(ctx context.Context, interactive bool, in io.Reader, out io.Writer) StoreLoader {
+func (c *SecretCache) Loader(ctx context.Context, interactive bool, in io.Reader, out io.Writer) StoreLoader {
 	return func(path string) (map[string]string, error) {
 		if loadSecretStore != nil {
 			return loadSecretStore(path)
@@ -72,9 +117,11 @@ func (c *sessionSecretCache) Loader(ctx context.Context, interactive bool, in io
 			return nil, statErr
 		}
 
-		if c != nil && statErr == nil {
+		var gen uint64
+		if c != nil {
 			c.mu.Lock()
-			if !c.closed {
+			gen = c.generation
+			if !c.closed && statErr == nil {
 				if entry, ok := c.entries[cleanPath]; ok && entry.key == key {
 					hit := make(map[string]string, len(entry.values))
 					for k, v := range entry.values {
@@ -98,7 +145,7 @@ func (c *sessionSecretCache) Loader(ctx context.Context, interactive bool, in io
 				byteVals[k] = []byte(v)
 			}
 			c.mu.Lock()
-			if !c.closed {
+			if !c.closed && c.generation == gen {
 				if prev, existed := c.entries[cleanPath]; existed {
 					secrets.ClearMapValues(prev.values)
 				}
@@ -113,7 +160,7 @@ func (c *sessionSecretCache) Loader(ctx context.Context, interactive bool, in io
 	}
 }
 
-func (c *sessionSecretCache) decryptPath(ctx context.Context, path string, interactive bool, in io.Reader, out io.Writer) (map[string]string, error) {
+func (c *SecretCache) decryptPath(ctx context.Context, path string, interactive bool, in io.Reader, out io.Writer) (map[string]string, error) {
 	if c != nil && c.decrypt != nil {
 		return c.decrypt(ctx, path)
 	}

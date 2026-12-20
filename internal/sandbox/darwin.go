@@ -106,7 +106,12 @@ func generateSeatbeltProfile(policy Policy) (string, error) {
 		return "", fmt.Errorf("guard 'base' is required but not in Guards list")
 	}
 
-	activeGuards := guards.ResolveActiveGuards(policy.Guards)
+	var activeGuards []seatbelt.Guard
+	if len(policy.CustomGuards) > 0 {
+		activeGuards = newGuardCatalog(false, policy.CustomGuards).resolveActive(policy.Guards)
+	} else {
+		activeGuards = guards.ResolveActiveGuards(policy.Guards)
+	}
 
 	p := seatbelt.New(policy.HomeDir).
 		WithContext(func(c *seatbelt.Context) {

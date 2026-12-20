@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,12 +17,15 @@ import (
 	zone "github.com/lrstanley/bubblezone/v2"
 
 	"github.com/jskswamy/aide/internal/agentquery"
+	"github.com/jskswamy/aide/internal/mux"
 	"github.com/jskswamy/aide/internal/sandbox"
+	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/status"
-	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/yubikey"
 	"github.com/jskswamy/aide/internal/ui"
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 var (
@@ -387,7 +392,6 @@ func TestConvSearch_LaunchpadRowsCurrentHandoffAndInitialCursor(t *testing.T) {
 		InitialCursor:      0,
 		AvailableHarnesses: []string{"claude", "pi", "codex"},
 		DefaultHarness:     "claude",
-		AllowEscLaunch:     true,
 		Standalone:         true,
 		LoadSessions: func(_ context.Context) conversation.ListResult {
 			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
@@ -579,7 +583,7 @@ func TestConvSearch_ToggleZeroHorizontalShiftAndAutoWiden(t *testing.T) {
 
 func TestConvSearch_NonBlockingListDuringInFlightAskAndEscRestore(t *testing.T) {
 	started := make(chan string, 1)
-	var cancelled atomic.Bool
+	cancelledCh := make(chan struct{})
 	m := New(Config{
 		Theme:              tui.NewTheme(tui.ThemeOptions{}),
 		ProfileName:        "work",
@@ -595,7 +599,7 @@ func TestConvSearch_NonBlockingListDuringInFlightAskAndEscRestore(t *testing.T) 
 		AskFunc: func(ctx context.Context, targetHarness, _ string, _ []conversation.Session, _ bool) (agentquery.AskResult, error) {
 			started <- targetHarness
 			<-ctx.Done()
-			cancelled.Store(true)
+			close(cancelledCh)
 			return agentquery.AskResult{}, ctx.Err()
 		},
 	})
@@ -642,8 +646,9 @@ func TestConvSearch_NonBlockingListDuringInFlightAskAndEscRestore(t *testing.T) 
 	if m.askInput.Value() != "retry webhook loop" {
 		t.Fatalf("expected Esc to restore query text into askInput, got %q", m.askInput.Value())
 	}
-	time.Sleep(20 * time.Millisecond)
-	if !cancelled.Load() {
+	select {
+	case <-cancelledCh:
+	case <-time.After(time.Second):
 		t.Fatal("expected Esc to cancel in-flight AskFunc context")
 	}
 
@@ -754,7 +759,6 @@ func TestConvSearch_HappyPathSingleEnterAllowEscLaunchAndSettings(t *testing.T) 
 		InitialCursor:      0,
 		AvailableHarnesses: []string{"claude", "codex"},
 		DefaultHarness:     "claude",
-		AllowEscLaunch:     true,
 		Standalone:         true,
 		LoadSessions: func(_ context.Context) conversation.ListResult {
 			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 2}
@@ -864,7 +868,6 @@ func TestConvSearch_FourWidthVisualInvariantsAndNoColor(t *testing.T) {
 				HomeDir:            "/home/alice",
 				Standalone:         true,
 				ShowNewRow:         true,
-				AllowEscLaunch:     true,
 				AvailableHarnesses: []string{"claude", "codex"},
 				DefaultHarness:     "claude",
 				LaunchPreview: func(target string) *status.Snapshot {
@@ -954,7 +957,6 @@ func TestConvSearch_EmbeddedSuppressesStandaloneHeaderAndTogglesStatusDrawer(t *
 		Standalone:         true,
 		Embedded:           true,
 		ShowNewRow:         true,
-		AllowEscLaunch:     true,
 		AvailableHarnesses: []string{"claude", "pi"},
 		DefaultHarness:     "claude",
 		LaunchPreview: func(target string) *status.Snapshot {
@@ -1363,7 +1365,6 @@ func TestConvSearch_ClutterFreeChromeRowsAndCleaning(t *testing.T) {
 		HomeDir:            "/home/alice",
 		Standalone:         true,
 		ShowNewRow:         true,
-		AllowEscLaunch:     true,
 		AvailableHarnesses: []string{"claude", "pi"},
 		DefaultHarness:     "claude",
 		LaunchPreview: func(_ string) *status.Snapshot {
@@ -1515,18 +1516,23 @@ func TestConvSearch_WorktreeAwareSameWorkspaceAndCleanEllipsis(t *testing.T) {
 		t.Fatalf("truncateCleanEllipsis unchanged = %q, want %q", got, "Short title")
 	}
 
-	// 2. workspaceRepoRoot normalizes /.worktrees/<slug> (including nested subdirs) to parent repo.
+	// 2. workspaceRepoRoot normalizes /.worktrees/<slug> (including nested subdirs) to parent repo,
+	// and production sameWorkspaceCWD / sameDirCWD distinguish sibling worktrees from exact dir match.
 	if got := workspaceRepoRoot("/Users/alice/source/aide/.worktrees/feat-resume/internal/tui"); got != "/Users/alice/source/aide" {
 		t.Fatalf("workspaceRepoRoot = %q, want /Users/alice/source/aide", got)
 	}
-	if !sameWorkspace("/Users/alice/source/aide/.worktrees/feat-a", "/Users/alice/source/aide") {
-		t.Fatal("expected worktree and parent repo to match sameWorkspace")
+	wtCheck := New(Config{
+		Theme:      tui.NewTheme(tui.ThemeOptions{}),
+		CurrentCWD: "/Users/alice/source/aide/.worktrees/feat-a",
+	})
+	if !wtCheck.sameWorkspaceCWD("/Users/alice/source/aide") {
+		t.Fatal("expected worktree and parent repo to match sameWorkspaceCWD")
 	}
-	if !sameWorkspace("/Users/alice/source/aide/.worktrees/feat-a", "/Users/alice/source/aide/.worktrees/feat-b") {
-		t.Fatal("expected sibling worktrees to match sameWorkspace")
+	if !wtCheck.sameWorkspaceCWD("/Users/alice/source/aide/.worktrees/feat-b") {
+		t.Fatal("expected sibling worktrees to match sameWorkspaceCWD")
 	}
-	if exactSameDir("/Users/alice/source/aide/.worktrees/feat-a", "/Users/alice/source/aide") {
-		t.Fatal("exactSameDir must stay false across worktree and parent repo so SelectMsg.SameDir triggers chdir")
+	if wtCheck.sameDirCWD("/Users/alice/source/aide") {
+		t.Fatal("sameDirCWD must stay false across worktree and parent repo so SelectMsg.SameDir triggers chdir")
 	}
 
 	// 3. Inside a worktree, [This folder] includes parent repo + sibling worktrees (without auto-widening to [All]),
@@ -2550,8 +2556,8 @@ func TestConvSearch_ScrollLargeListFastAndConsistent(t *testing.T) {
 	if afterCalls := previewCalls.Load(); afterCalls != beforeScrollCalls {
 		t.Fatalf("expected 0 mid-scroll LaunchPreview calls (pre-warmed=%d), got %d", beforeScrollCalls, afterCalls)
 	}
-	// Even under -race on CI, 140 virtualized scroll+View frames should finish well under 2s (typically <30ms).
-	if elapsed > 3*time.Second {
+	// Under -race -cover on 2-core CI runners, 140 virtualized scroll+View frames can take ~7-8s (typically <30ms locally).
+	if elapsed > 20*time.Second {
 		t.Fatalf("140 scroll+View frames over 200 sessions took too long: %s", elapsed)
 	}
 	if m.scrollY <= 0 {
@@ -2697,5 +2703,705 @@ func TestConvSearch_ThreeWidthTopChromeSpacerAndScrollSync(t *testing.T) {
 				t.Errorf("at %dx%d line %d width overflow: %d > %d", sz[0], sz[1], i, lw, sz[0])
 			}
 		}
+	}
+}
+
+type fakePaneSwitcher struct {
+	name      string
+	listFn    func(ctx context.Context) (map[string]mux.PaneLocation, error)
+	focusFn   func(ctx context.Context, loc mux.PaneLocation) error
+	listCalls atomic.Int32
+	focusCnt  atomic.Int32
+}
+
+func (f *fakePaneSwitcher) Name() string { return f.name }
+func (f *fakePaneSwitcher) PaneID(panes sessionctl.Panes) string {
+	switch f.name {
+	case mux.MuxRex:
+		return panes.RexBlock
+	case mux.MuxTmux:
+		return panes.TmuxPane
+	case mux.MuxHerdr:
+		return panes.HerdrPane
+	default:
+		return ""
+	}
+}
+func (f *fakePaneSwitcher) ListLive(ctx context.Context) (map[string]mux.PaneLocation, error) {
+	f.listCalls.Add(1)
+	if f.listFn != nil {
+		return f.listFn(ctx)
+	}
+	return map[string]mux.PaneLocation{}, nil
+}
+func (f *fakePaneSwitcher) Focus(ctx context.Context, loc mux.PaneLocation) error {
+	f.focusCnt.Add(1)
+	if f.focusFn != nil {
+		return f.focusFn(ctx, loc)
+	}
+	return nil
+}
+
+func TestPaneSwitcher_ExactMatchVsWorkspaceCollisionAndTmuxTTY(t *testing.T) {
+	now := time.Now()
+	sessions := []conversation.Session{
+		{
+			Harness:          "claude",
+			SessionID:        "sess-live",
+			Workspace:        "/work/billing",
+			Title:            "Live conversation",
+			FirstUserSnippet: "live prompt",
+			UpdatedAt:        now,
+		},
+		{
+			Harness:          "claude",
+			SessionID:        "sess-hist",
+			Workspace:        "/work/billing",
+			Title:            "Historical conversation in same repo",
+			FirstUserSnippet: "old prompt",
+			UpdatedAt:        now.Add(-time.Hour),
+		},
+	}
+	peers := []sessionctl.Meta{
+		{
+			PID:              5001,
+			StartTime:        100,
+			Profile:          "work",
+			Harness:          "claude",
+			HarnessSessionID: "sess-live",
+			ProjectRoot:      "/work/billing",
+			TTY:              "/dev/ttys004",
+			Panes:            sessionctl.Panes{TmuxPane: "%11"},
+		},
+	}
+
+	sw := &fakePaneSwitcher{
+		name: mux.MuxTmux,
+		listFn: func(context.Context) (map[string]mux.PaneLocation, error) {
+			return map[string]mux.PaneLocation{
+				"%11": {Mux: mux.MuxTmux, PaneID: "%11", Session: "work", Tab: "@1", TTY: "/dev/ttys004"},
+			}, nil
+		},
+	}
+	m := New(Config{
+		Theme:              tui.DefaultTheme(),
+		ProfileName:        "work",
+		CurrentCWD:         "/work/billing",
+		Standalone:         true,
+		ShowNewRow:         false,
+		AvailableHarnesses: []string{"claude", "codex"},
+		DefaultHarness:     "claude",
+		Switcher:           sw,
+		LoadSessions: func(context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sessions, ScannedProviders: 1}
+		},
+		DiscoverPeers: func() ([]sessionctl.Meta, error) { return peers, nil },
+		Width:         100,
+		Height:        24,
+	})
+	m.verifyLiveFn = func(meta sessionctl.Meta) bool { return meta.PID == 5001 }
+
+	// Load local sessions + peers WITHOUT panesLoadedMsg yet: row must NOT badge Jump!
+	m, cmd := m.Update(initLoadMsg{})
+	var paneCmd tea.Cmd
+	if batch, ok := cmd().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c == nil {
+				continue
+			}
+			msg := c()
+			if _, isPanes := msg.(panesLoadedMsg); isPanes {
+				paneCmd = func() tea.Msg { return msg }
+				continue
+			}
+			m, _ = m.Update(msg)
+		}
+	}
+	if strings.Contains(tui.StripANSI(zone.Scan(m.View())), "Jump to tmux pane") {
+		t.Fatal("row must not display jump badge before ListLive completes")
+	}
+
+	// Now deliver panesLoadedMsg: exact match gets badge; historical sibling does NOT.
+	m = pumpCmd(m, paneCmd)
+	plainLive := tui.StripANSI(zone.Scan(m.View()))
+	if !strings.Contains(plainLive, "Jump to tmux pane") || !strings.Contains(plainLive, "[Enter ↵]") {
+		t.Fatalf("expected jump badge on exact live row:\n%s", plainLive)
+	}
+	if m.rows[0].jumpLoc == nil {
+		t.Fatal("expected row 0 jumpLoc to be populated")
+	}
+	if m.rows[1].jumpLoc != nil {
+		t.Fatal("workspace-only historical sibling must never receive jumpLoc")
+	}
+
+	// Switching target harness away hides jump badge and triggers handoff path.
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	if strings.Contains(tui.StripANSI(zone.Scan(m.View())), "Jump to tmux pane") {
+		t.Fatal("jump badge must not show when a different target harness is selected")
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+
+	// tmux TTY mismatch fails closed (no jump badge).
+	m.livePanes["%11"] = mux.PaneLocation{Mux: mux.MuxTmux, PaneID: "%11", Session: "work", Tab: "@1", TTY: "/dev/ttys999"}
+	m.rebuildList()
+	if m.rows[0].jumpLoc != nil {
+		t.Fatal("tmux TTY mismatch must fail closed and suppress jumpLoc")
+	}
+}
+
+func TestPaneSwitcher_JumpOutcomesAndDeadPeerEviction(t *testing.T) {
+	session := conversation.Session{
+		Harness:          "claude",
+		SessionID:        "sess-rex-1",
+		Workspace:        "/work/app",
+		Title:            "Rex live session",
+		FirstUserSnippet: "hello rex",
+		UpdatedAt:        time.Now(),
+	}
+	peer := sessionctl.Meta{
+		PID:              6001,
+		StartTime:        200,
+		Profile:          "work",
+		Harness:          "claude",
+		HarnessSessionID: "sess-rex-1",
+		ProjectRoot:      "/work/app",
+		Panes:            sessionctl.Panes{RexBlock: "block:abc-1"},
+	}
+
+	makeModel := func(focusErr error, verifyFn func(sessionctl.Meta) bool) (Model, *fakePaneSwitcher) {
+		sw := &fakePaneSwitcher{
+			name: mux.MuxRex,
+			listFn: func(context.Context) (map[string]mux.PaneLocation, error) {
+				return map[string]mux.PaneLocation{
+					"block:abc-1": {Mux: mux.MuxRex, PaneID: "block:abc-1", Session: "work", Tab: "1"},
+				}, nil
+			},
+			focusFn: func(context.Context, mux.PaneLocation) error { return focusErr },
+		}
+		m := New(Config{
+			Theme:              tui.DefaultTheme(),
+			ProfileName:        "work",
+			CurrentCWD:         "/work/app",
+			Standalone:         true,
+			AvailableHarnesses: []string{"claude"},
+			DefaultHarness:     "claude",
+			Switcher:           sw,
+			LoadSessions: func(context.Context) conversation.ListResult {
+				return conversation.ListResult{Sessions: []conversation.Session{session}, ScannedProviders: 1}
+			},
+			DiscoverPeers: func() ([]sessionctl.Meta, error) { return []sessionctl.Meta{peer}, nil },
+			Width:         100,
+			Height:        24,
+		})
+		m.verifyLiveFn = verifyFn
+		m = pumpCmd(m, m.EnsureLoaded())
+		return m, sw
+	}
+
+	// 1. Success emits JumpDoneMsg.
+	mOK, swOK := makeModel(nil, func(sessionctl.Meta) bool { return true })
+	var cmd tea.Cmd
+	mOK, cmd = mOK.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected focus cmd")
+	}
+	resMsg := cmd()
+	var doneCmd tea.Cmd
+	mOK, doneCmd = mOK.Update(resMsg)
+	if doneCmd == nil {
+		t.Fatal("expected JumpDoneMsg cmd on focus success")
+	}
+	if _, ok := doneCmd().(JumpDoneMsg); !ok {
+		t.Fatalf("expected JumpDoneMsg, got %T", doneCmd())
+	}
+	if swOK.focusCnt.Load() != 1 {
+		t.Fatalf("Focus calls = %d, want 1", swOK.focusCnt.Load())
+	}
+
+	// 2. Dead PID at Enter evicts from peers + livePanes, shows notice, does NOT call Focus.
+	alive := true
+	mDead, swDead := makeModel(nil, func(sessionctl.Meta) bool { return alive })
+	alive = false
+	mDead, _ = mDead.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if swDead.focusCnt.Load() != 0 {
+		t.Fatal("Focus must not run when VerifyLive fails at Enter")
+	}
+	if len(mDead.peers) != 0 || len(mDead.livePanes) != 0 {
+		t.Fatalf("expected dead peer evicted from peers & livePanes, got peers=%d panes=%d", len(mDead.peers), len(mDead.livePanes))
+	}
+	if !strings.Contains(mDead.infoMsg, "no longer running") {
+		t.Fatalf("unexpected dead-peer notice: %q", mDead.infoMsg)
+	}
+
+	// 3. ErrPaneNotFound evicts from livePanes, shows notice, falls back to modeConfirm/resume.
+	mGone, _ := makeModel(mux.ErrPaneNotFound, func(sessionctl.Meta) bool { return true })
+	var goneCmd tea.Cmd
+	mGone, goneCmd = mGone.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	mGone, _ = mGone.Update(goneCmd())
+	if _, stillThere := mGone.livePanes["block:abc-1"]; stillThere {
+		t.Fatal("stale pane must be evicted on ErrPaneNotFound")
+	}
+	if !strings.Contains(mGone.infoMsg, "no longer open") {
+		t.Fatalf("unexpected ErrPaneNotFound notice: %q", mGone.infoMsg)
+	}
+
+	// 4. ErrPartialFocus shows error notice and does NOT auto-resume.
+	mPart, _ := makeModel(mux.ErrPartialFocus, func(sessionctl.Meta) bool { return true })
+	var partCmd tea.Cmd
+	mPart, partCmd = mPart.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	var afterCmd tea.Cmd
+	mPart, afterCmd = mPart.Update(partCmd())
+	if afterCmd != nil {
+		t.Fatalf("ErrPartialFocus must not emit SelectMsg/auto-resume, got cmd=%v", afterCmd())
+	}
+	if !strings.Contains(mPart.errMsg, "partially") {
+		t.Fatalf("unexpected ErrPartialFocus message: %q", mPart.errMsg)
+	}
+
+	// 5. RefreshLivePeers refreshes Discover + ListLive without clearing loaded sessions.
+	beforeCalls := swOK.listCalls.Load()
+	mOK = pumpCmd(mOK, mOK.RefreshLivePeers())
+	if swOK.listCalls.Load() <= beforeCalls {
+		t.Fatal("RefreshLivePeers must invoke Switcher.ListLive")
+	}
+	if len(mOK.allSessions) != 1 {
+		t.Fatalf("RefreshLivePeers cleared sessions: %d", len(mOK.allSessions))
+	}
+}
+
+func TestPaneSwitcher_StaleJumpResultIgnoredOnNavAndEsc(t *testing.T) {
+	now := time.Now()
+	sessions := []conversation.Session{
+		{
+			Harness:          "claude",
+			SessionID:        "sess-rex-1",
+			Workspace:        "/work/app",
+			Title:            "Rex live session",
+			FirstUserSnippet: "hello rex",
+			UpdatedAt:        now,
+		},
+		{
+			Harness:          "claude",
+			SessionID:        "sess-other-2",
+			Workspace:        "/work/app",
+			Title:            "Second session",
+			FirstUserSnippet: "second",
+			UpdatedAt:        now.Add(-time.Minute),
+		},
+	}
+	peer := sessionctl.Meta{
+		PID:              6001,
+		StartTime:        200,
+		Profile:          "work",
+		Harness:          "claude",
+		HarnessSessionID: "sess-rex-1",
+		ProjectRoot:      "/work/app",
+		Panes:            sessionctl.Panes{RexBlock: "block:abc-1"},
+	}
+
+	makeModel := func(focusFn func(context.Context, mux.PaneLocation) error) Model {
+		sw := &fakePaneSwitcher{
+			name: mux.MuxRex,
+			listFn: func(context.Context) (map[string]mux.PaneLocation, error) {
+				return map[string]mux.PaneLocation{
+					"block:abc-1": {Mux: mux.MuxRex, PaneID: "block:abc-1", Session: "work", Tab: "1"},
+				}, nil
+			},
+			focusFn: focusFn,
+		}
+		m := New(Config{
+			Theme:              tui.DefaultTheme(),
+			ProfileName:        "work",
+			CurrentCWD:         "/work/app",
+			Standalone:         true,
+			AvailableHarnesses: []string{"claude"},
+			DefaultHarness:     "claude",
+			Switcher:           sw,
+			LoadSessions: func(context.Context) conversation.ListResult {
+				return conversation.ListResult{Sessions: sessions, ScannedProviders: 1}
+			},
+			DiscoverPeers: func() ([]sessionctl.Meta, error) { return []sessionctl.Meta{peer}, nil },
+			Width:         100,
+			Height:        24,
+		})
+		m.verifyLiveFn = func(sessionctl.Meta) bool { return true }
+		return pumpCmd(m, m.EnsureLoaded())
+	}
+
+	t.Run("navigate away cancels focus and ignores late success and fallback", func(t *testing.T) {
+		var gotCtx context.Context
+		m := makeModel(func(ctx context.Context, _ mux.PaneLocation) error {
+			gotCtx = ctx
+			return nil
+		})
+		var cmd tea.Cmd
+		m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if cmd == nil || !m.jumpPending {
+			t.Fatal("expected pending jump cmd")
+		}
+		// Move cursor to the second row while Focus is in flight.
+		m, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+		if m.jumpPending {
+			t.Fatal("expected navigation to clear jumpPending")
+		}
+		staleMsg := cmd()
+		if gotCtx == nil || !errors.Is(gotCtx.Err(), context.Canceled) {
+			t.Fatalf("expected Focus context to be cancelled on navigation, got err=%v", gotCtx.Err())
+		}
+
+		// Late success must be ignored (no JumpDoneMsg).
+		var after tea.Cmd
+		m, after = m.Update(staleMsg)
+		if after != nil {
+			t.Fatalf("stale jump success must not emit cmd, got %T", after())
+		}
+		if m.mode == modeConfirm {
+			t.Fatal("stale jump success must not open modeConfirm")
+		}
+
+		// Late error/fallback must also be ignored (no modeConfirm, no SelectMsg).
+		errMsg, ok := staleMsg.(jumpResultMsg)
+		if !ok {
+			t.Fatalf("expected jumpResultMsg, got %T", staleMsg)
+		}
+		errMsg.err = mux.ErrPaneNotFound
+		m, after = m.Update(errMsg)
+		if after != nil {
+			t.Fatalf("stale jump error must not emit cmd, got %T", after())
+		}
+		if m.mode == modeConfirm {
+			t.Fatal("stale jump error must not open modeConfirm")
+		}
+		if _, ok := m.livePanes["block:abc-1"]; !ok {
+			t.Fatal("stale jump error must not mutate livePanes")
+		}
+	})
+
+	t.Run("esc cancels focus and ignores late success and fallback", func(t *testing.T) {
+		var gotCtx context.Context
+		m := makeModel(func(ctx context.Context, _ mux.PaneLocation) error {
+			gotCtx = ctx
+			return mux.ErrPaneNotFound
+		})
+		var cmd tea.Cmd
+		m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if cmd == nil || !m.jumpPending {
+			t.Fatal("expected pending jump cmd")
+		}
+		var escCmd tea.Cmd
+		m, escCmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+		if escCmd != nil {
+			t.Fatalf("Esc while jump is pending should cancel internally, got cmd=%T", escCmd())
+		}
+		if m.jumpPending {
+			t.Fatal("expected Esc to clear jumpPending")
+		}
+		staleErr := cmd()
+		if gotCtx == nil || !errors.Is(gotCtx.Err(), context.Canceled) {
+			t.Fatalf("expected Focus context to be cancelled on Esc, got err=%v", gotCtx.Err())
+		}
+
+		// Late error/fallback must be ignored.
+		var after tea.Cmd
+		m, after = m.Update(staleErr)
+		if after != nil {
+			t.Fatalf("stale jump error after Esc must not emit cmd, got %T", after())
+		}
+		if m.mode == modeConfirm {
+			t.Fatal("stale jump error after Esc must not open modeConfirm")
+		}
+
+		// Late success must also be ignored.
+		okMsg, ok := staleErr.(jumpResultMsg)
+		if !ok {
+			t.Fatalf("expected jumpResultMsg, got %T", staleErr)
+		}
+		okMsg.err = nil
+		m, after = m.Update(okMsg)
+		if after != nil {
+			t.Fatalf("stale jump success after Esc must not emit cmd, got %T", after())
+		}
+	})
+}
+
+func TestInlineYubiKeyUnlock_RetryEscAndMaxOneAttemptPerStore(t *testing.T) {
+	if !IsAsyncMsg(yubikey.PromptMsg{}) || !IsAsyncMsg(yubikey.EventMsg{}) || !IsAsyncMsg(yubikey.DoneMsg{}) {
+		t.Fatal("IsAsyncMsg must recognize yubikey.{PromptMsg,EventMsg,DoneMsg}")
+	}
+
+	// 1. StoreLockedError triggers inline YubiKey modal once per store and delivers result.
+	var calls atomic.Int32
+	m := New(Config{
+		Theme:              tui.DefaultTheme(),
+		ProfileName:        "work",
+		CurrentCWD:         "/work/billing",
+		Standalone:         true,
+		AvailableHarnesses: []string{"claude"},
+		DefaultHarness:     "claude",
+		LoadSessions: func(context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 1}
+		},
+		AskFunc: func(ctx context.Context, _, _ string, _ []conversation.Session, _ bool) (agentquery.AskResult, error) {
+			n := calls.Add(1)
+			if n == 1 {
+				return agentquery.AskResult{}, fmt.Errorf(`secret store "gw" is locked: %w`, secrets.ErrNoTTYPrompt)
+			}
+			if ui, ok := secrets.ClientUIFromContext(ctx); !ok || ui == nil {
+				return agentquery.AskResult{}, errors.New("expected ClientUI in unlock ctx")
+			}
+			return agentquery.AskResult{Text: "unlocked ok"}, nil
+		},
+		Width:  100,
+		Height: 24,
+	})
+	m = pumpCmd(m, m.EnsureLoaded())
+	m, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'h', Text: "h"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	m, askCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	// Run askCmd (skipping spinTickMsg).
+	var doneMsg tea.Msg
+	if batch, ok := askCmd().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c == nil {
+				continue
+			}
+			if msg := c(); msg != nil {
+				if _, isAsk := msg.(askDoneMsg); isAsk {
+					doneMsg = msg
+				}
+			}
+		}
+	}
+	var ykCmd tea.Cmd
+	m, ykCmd = m.Update(doneMsg)
+	if !m.HasActiveYubiKeyModal() {
+		t.Fatal("expected inline YubiKey modal to activate on StoreLockedError")
+	}
+	ykDone := ykCmd()
+	var afterYK tea.Cmd
+	m, afterYK = m.Update(ykDone)
+	if m.HasActiveYubiKeyModal() {
+		t.Fatal("expected inline YubiKey modal to close after successful unlock")
+	}
+	m, _ = m.Update(afterYK())
+	if !strings.Contains(m.askNotes, "unlocked ok") {
+		t.Fatalf("expected ask result applied after unlock, got notes=%q err=%q", m.askNotes, m.errMsg)
+	}
+
+	// 2. Repeated locked error for the same store stops after 1 unlock attempt per submission.
+	var repeatCalls atomic.Int32
+	mCap := New(Config{
+		Theme:              tui.DefaultTheme(),
+		ProfileName:        "work",
+		CurrentCWD:         "/work/billing",
+		Standalone:         true,
+		AvailableHarnesses: []string{"claude"},
+		DefaultHarness:     "claude",
+		LoadSessions: func(context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 1}
+		},
+		AskFunc: func(context.Context, string, string, []conversation.Session, bool) (agentquery.AskResult, error) {
+			repeatCalls.Add(1)
+			return agentquery.AskResult{}, fmt.Errorf(`secret store "gw" is locked: %w`, secrets.ErrNoTTYPrompt)
+		},
+		Width:  100,
+		Height: 24,
+	})
+	mCap = pumpCmd(mCap, mCap.EnsureLoaded())
+	mCap, _ = mCap.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	mCap, _ = mCap.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	mCap, askCmd = mCap.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if batch, ok := askCmd().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c == nil {
+				continue
+			}
+			if msg := c(); msg != nil {
+				if _, isAsk := msg.(askDoneMsg); isAsk {
+					doneMsg = msg
+				}
+			}
+		}
+	}
+	mCap, ykCmd = mCap.Update(doneMsg)
+	mCap, afterYK = mCap.Update(ykCmd())
+	mCap, afterYK2 := mCap.Update(afterYK())
+	if afterYK2 != nil || mCap.HasActiveYubiKeyModal() {
+		t.Fatal("must not loop infinitely on repeated StoreLockedError for same store")
+	}
+	if repeatCalls.Load() != 2 {
+		t.Fatalf("expected 1 initial + 1 unlock attempt (2 total), got %d", repeatCalls.Load())
+	}
+
+	// 3. Unplugged error enters SetRetryError strictly after DoneMsg; r retries; Esc dismisses.
+	var unpCalls atomic.Int32
+	mUnp := New(Config{
+		Theme:              tui.DefaultTheme(),
+		ProfileName:        "work",
+		CurrentCWD:         "/work/billing",
+		Standalone:         true,
+		AvailableHarnesses: []string{"claude"},
+		DefaultHarness:     "claude",
+		LoadSessions: func(context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 1}
+		},
+		AskFunc: func(context.Context, string, string, []conversation.Session, bool) (agentquery.AskResult, error) {
+			n := unpCalls.Add(1)
+			if n <= 2 {
+				return agentquery.AskResult{}, errors.New("yubikey not found: please insert token")
+			}
+			return agentquery.AskResult{Text: "retried ok"}, nil
+		},
+		Width:  100,
+		Height: 24,
+	})
+	mUnp = pumpCmd(mUnp, mUnp.EnsureLoaded())
+	mUnp, _ = mUnp.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	mUnp, _ = mUnp.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	mUnp, askCmd = mUnp.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if batch, ok := askCmd().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c == nil {
+				continue
+			}
+			if msg := c(); msg != nil {
+				if _, isAsk := msg.(askDoneMsg); isAsk {
+					doneMsg = msg
+				}
+			}
+		}
+	}
+	mUnp, ykCmd = mUnp.Update(doneMsg)
+	mUnp, _ = mUnp.Update(ykCmd())
+	if !mUnp.HasActiveYubiKeyModal() || !mUnp.ykModal.HasRetryError() {
+		t.Fatal("expected modal retry error state after DoneMsg with unplugged error")
+	}
+	if !strings.Contains(tui.StripANSI(mUnp.View()), "r:retry") {
+		t.Fatalf("expected r:retry hint in modal view:\n%s", tui.StripANSI(mUnp.View()))
+	}
+	// Retry with 'r' succeeds.
+	mUnp, ykCmd = mUnp.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	mUnp, afterYK = mUnp.Update(ykCmd())
+	mUnp, _ = mUnp.Update(afterYK())
+	if mUnp.HasActiveYubiKeyModal() || !strings.Contains(mUnp.askNotes, "retried ok") {
+		t.Fatalf("expected retry success, modal=%v notes=%q err=%q", mUnp.HasActiveYubiKeyModal(), mUnp.askNotes, mUnp.errMsg)
+	}
+
+	// CancelAndDrainYubiKey safely clears active state.
+	mUnp.ykVisible = true
+	mUnp.CancelAndDrainYubiKey()
+	if mUnp.HasActiveYubiKeyModal() {
+		t.Fatal("CancelAndDrainYubiKey must clear active modal state")
+	}
+}
+
+func TestInlineYubiKeyUnlock_PreservesAirGapConsent(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		seenConsent []bool
+	)
+	m := New(Config{
+		Theme:              tui.DefaultTheme(),
+		ProfileName:        "work",
+		CurrentCWD:         "/work/billing",
+		Standalone:         true,
+		AvailableHarnesses: []string{"claude"},
+		DefaultHarness:     "claude",
+		LoadSessions: func(context.Context) conversation.ListResult {
+			return conversation.ListResult{Sessions: sampleSessions(), ScannedProviders: 1}
+		},
+		AskFunc: func(ctx context.Context, _, _ string, _ []conversation.Session, airGapConsented bool) (agentquery.AskResult, error) {
+			mu.Lock()
+			seenConsent = append(seenConsent, airGapConsented)
+			callNum := len(seenConsent)
+			mu.Unlock()
+			switch callNum {
+			case 1:
+				if airGapConsented {
+					return agentquery.AskResult{}, errors.New("expected first call without air-gap consent")
+				}
+				return agentquery.AskResult{
+					NeedsAirGapConsent: true,
+					AirGapTarget:       "api.anthropic.com",
+				}, nil
+			case 2:
+				if !airGapConsented {
+					return agentquery.AskResult{}, errors.New("expected second call with air-gap consent")
+				}
+				return agentquery.AskResult{}, fmt.Errorf(`secret store "gw" is locked: %w`, secrets.ErrNoTTYPrompt)
+			default:
+				if !airGapConsented {
+					return agentquery.AskResult{
+						NeedsAirGapConsent: true,
+						AirGapTarget:       "api.anthropic.com",
+					}, nil
+				}
+				if ui, ok := secrets.ClientUIFromContext(ctx); !ok || ui == nil {
+					return agentquery.AskResult{}, errors.New("expected ClientUI in unlock ctx")
+				}
+				return agentquery.AskResult{Text: "unlocked with consent"}, nil
+			}
+		},
+		Width:  100,
+		Height: 24,
+	})
+	m = pumpCmd(m, m.EnsureLoaded())
+
+	// 1. Submit query -> requests air-gap consent.
+	m, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	m.askInput.SetValue("billing")
+	m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = pumpAskCmd(m, cmd)
+	if m.mode != modeAirGapConfirm || m.airGapTarget != "api.anthropic.com" {
+		t.Fatalf("expected modeAirGapConfirm for api.anthropic.com, got mode=%v target=%q", m.mode, m.airGapTarget)
+	}
+
+	// 2. Grant one-shot network consent with 'y' -> AskFunc returns StoreLockedError.
+	m, askCmd := m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	var doneMsg tea.Msg
+	if batch, ok := askCmd().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c == nil {
+				continue
+			}
+			if msg := c(); msg != nil {
+				if _, isAsk := msg.(askDoneMsg); isAsk {
+					doneMsg = msg
+				}
+			}
+		}
+	}
+	var ykCmd tea.Cmd
+	m, ykCmd = m.Update(doneMsg)
+	if !m.HasActiveYubiKeyModal() {
+		t.Fatal("expected inline YubiKey modal to activate on StoreLockedError")
+	}
+
+	// 3. Complete unlock -> retried AskFunc must keep airGapConsented=true and succeed.
+	ykDone := ykCmd()
+	var afterYK tea.Cmd
+	m, afterYK = m.Update(ykDone)
+	if m.HasActiveYubiKeyModal() {
+		t.Fatal("expected inline YubiKey modal to close after successful unlock")
+	}
+	m, _ = m.Update(afterYK())
+	if m.mode == modeAirGapConfirm {
+		t.Fatal("expected no second air-gap consent prompt after unlock retry")
+	}
+	if !strings.Contains(m.askNotes, "unlocked with consent") {
+		t.Fatalf("expected ask result applied after unlock, got notes=%q err=%q", m.askNotes, m.errMsg)
+	}
+	if m.airGapConsent {
+		t.Fatal("expected airGapConsent cleared after submission completes")
+	}
+
+	mu.Lock()
+	got := slices.Clone(seenConsent)
+	mu.Unlock()
+	want := []bool{false, true, true}
+	if !slices.Equal(got, want) {
+		t.Fatalf("seenConsent = %v, want %v", got, want)
 	}
 }

@@ -17,17 +17,29 @@ sandbox policy.
 showing the `aide` wordmark, a top **`Target Assistant (←/→)`** bar, a 1-line
 zero-SOPS launch summary banner (`Matched` · `Sandbox` · `Tools` · `Alerts`), a
 two-mode search bar (`/` local filter · `?` assistant-ranked search), and a
-split list/preview pane:
+single-column scrollable card feed with an on-demand `i:status` launch preview
+drawer (merging the omnibox and toggles at width `>= 88`):
 
 - **Row 0 (`+ New conversation`)** is selected by default and shows the full
   launch summary (live `Provider` for the chosen assistant, `Sandbox`, `Tools`,
-  fresh grants, alerts). Press `Enter` or `Esc` to launch immediately (`Ctrl+C`
-  quits), `←`/`→` + `Enter` to launch in another eligible assistant, or
-  `Shift+O` to open Chat-first `aide config`.
+  fresh grants, alerts). Press `Enter` to launch immediately (`Esc`, after
+  unwinding filters/drawers, or `Ctrl+C` quits without launching), `←`/`→` +
+  `Enter` to launch in another eligible assistant, or `Shift+O` to open
+  Chat-first `aide config`.
 - **Rows 1..N** list recent conversations for the active profile (`Folder (f)`
   defaults to `[This folder]` and auto-widens to `[All]` if empty; `From (a)`
   filters by source assistant). Pressing `Esc` on rows `1..N` or with an active
-  filter unwinds back to Row 0.
+  filter/drawer unwinds back toward Row 0; pressing `Esc` at Row 0 quits
+  without launching. When an exact live session is running in Rex,
+  tmux, or Herdr (verified via `PID + StartTime` and live mux pane lookup),
+  the row displays `Jump to <mux> pane [Enter ↵]` — pressing `Enter` focuses
+  that pane and exits Launchpad cleanly (falling back to normal resume with a
+  brief notice if the pane closed or jumping is unsupported).
+- **Inline YubiKey unlock (`?`):** Startup stays zero-SOPS; pressing `?` and
+  submitting a query on a YubiKey-encrypted profile opens an inline unlock
+  modal (`r:retry` / `Esc:cancel` if unplugged) and reuses the unlocked
+  profile-scoped cache when launching a session in the same profile without a
+  second touch (reset on `Shift+O` Settings reload or profile switch).
 - **`preferences.launchpad_layout`:** Defaults to `centered` (compact framed
   card), and can be set to `inline` (non-alt-screen compact box preserving
   scrollback) or `fullscreen` via `config.yaml`, `.aide.yaml`, or `Shift+O`
@@ -139,6 +151,13 @@ handoff).
 
 Cross-folder launches validate the destination workspace (fail-closed) and print
 a stderr reminder after exit: `aide: session in <target> ended; your shell is still in <cwd>.`
+In the interactive Launchpad (and `Ctrl+]` Tab `2 Switch`), exact live sessions
+open in Rex, tmux, or Herdr show `Jump to <mux> pane [Enter ↵]` to focus the
+running pane directly instead of re-attaching in place (falling back to resume
+with a notice if the pane is gone or unsupported, and skipping auto-resume on
+partial multi-step focus in tmux/Herdr). Submitting a `?` query on a
+YubiKey-encrypted profile unlocks inline and shares the unlocked cache with the
+subsequent session launch.
 
 ---
 
@@ -1864,7 +1883,9 @@ unchecked), `Enter` to send a prompt or save selected grants, `Tab` to switch
 between prompt and grant checklist, `Shift+O` (`O`) for Manual Settings, and
 `Esc` to cancel/unwind/quit. Chat binds to the active profile's effective
 harness (or `--agent` / active session harness), warms the helper lazily only
-when the user focuses the prompt, blocks raw secret pastes via
+when the user focuses the prompt, unlocks YubiKey-encrypted gateway or
+`Context.Secret` stores inline on prompt submission (`r:retry` / `Esc:cancel`
+when unplugged, zeroed on profile switch or exit), blocks raw secret pastes via
 `conversation.ScrubText`, and enforces Go-side hard ceilings (`never_allow`,
 control-plane, `$HOME` root write).
 
@@ -2177,7 +2198,8 @@ past conversations.
 
 Used by multiplexer integrations (`aide mux <name>`) and external scripts to
 jump directly to `6:Health › Posture & Live`, `6:Health › Health & Doctor`, or
-`2:Switch › History` inside an active `aide` pane.
+`2:Switch › Switch` (`--section history` remains the CLI/protocol alias) inside
+an active `aide` pane.
 
 ### aide session history *(deprecated, hidden)*
 

@@ -18,6 +18,7 @@ import (
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/permchat"
 	"github.com/jskswamy/aide/internal/tui/statusview"
 	"github.com/jskswamy/aide/internal/tui/usageview"
 	"github.com/jskswamy/aide/internal/usage"
@@ -303,8 +304,11 @@ type Deps struct {
 	SetupUsage        func(cfg *config.Config, home string, in io.Reader, out io.Writer, force, interactive bool) error
 
 	// Permission Assistant (`?:ask agent`)
-	AgentQuery     func(cfg *config.Config, profileName, projectRoot, homeDir string, posture agentquery.PostureSnapshot) (*agentquery.Session, error)
-	PostureBuilder func(cfg *config.Config, profileName, projectRoot, homeDir string) agentquery.PostureSnapshot
+	AgentQuery         func(cfg *config.Config, profileName, projectRoot, homeDir string, posture agentquery.PostureSnapshot) (*agentquery.Session, error)
+	PostureBuilder     func(cfg *config.Config, profileName, projectRoot, homeDir string) agentquery.PostureSnapshot
+	OnProfileSwitch    func(profile string)
+	ExtractLockedStore func(err error) (permchat.LockedStoreInfo, bool)
+	UnlockStore        func(ctx context.Context, storePath string) error
 }
 
 type configReloadedMsg struct{}

@@ -16,7 +16,7 @@ import (
 	"github.com/jskswamy/aide/internal/output"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/pkg/conversation"
+	"github.com/jskswamy/aide/internal/tui/convsearch"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -456,29 +456,20 @@ var runSessionHistoryPicker = func(
 	cfg *config.Config,
 	cfgDir, homeDir, cwd, profileName string,
 	profileCtx config.Context,
-) (conversation.Session, bool, error) {
+) (convsearch.LaunchAction, bool, error) {
 	agentOverride, _ := cmd.Flags().GetString("agent")
-	action, picked, err := runLaunchpadPicker(cmd, launchpadOptions{
-		Config:             cfg,
-		ConfigDir:          cfgDir,
-		HomeDir:            homeDir,
-		CWD:                cwd,
-		ProfileName:        profileName,
-		ProfileCtx:         profileCtx,
-		DefaultHarness:     launcher.ResolveProfileHarness(cfg, profileName, agentOverride),
-		PinTargetHarness:   cmd.Flags().Changed("agent"),
-		ShowNewRow:         false,
-		InitialCursor:      0,
-		AllowEscLaunch:     false,
+	return runLaunchpadPicker(cmd, launchpadOptions{
+		Config:           cfg,
+		ConfigDir:        cfgDir,
+		HomeDir:          homeDir,
+		CWD:              cwd,
+		ProfileName:      profileName,
+		ProfileCtx:       profileCtx,
+		DefaultHarness:   launcher.ResolveProfileHarness(cfg, profileName, agentOverride),
+		PinTargetHarness: cmd.Flags().Changed("agent"),
+		ShowNewRow:       false,
+		InitialCursor:    0,
 	})
-	if err != nil || !picked {
-		return conversation.Session{}, false, err
-	}
-	return conversation.Session{
-		Harness:   action.TargetHarness,
-		SessionID: action.SessionID,
-		Workspace: action.Workspace,
-	}, true, nil
 }
 
 // runSessionHistoryLaunch is a test seam for verifying Launcher.Launch arguments.
@@ -516,21 +507,46 @@ func sessionHistoryCmd() *cobra.Command {
 				return err
 			}
 
-			selected, picked, err := runSessionHistoryPicker(cmd, cfg, cfgDir, homeDir, cwd, profileName, profileCtx)
-			if err != nil {
-				return err
-			}
-			if !picked {
-				return nil
-			}
 			l := newInteractiveLauncher(false)
 			l.ConfigDir = cfgDir
 			l.Profile = profileName
-			action := buildLaunchActionForEntry(selected, selected.Harness, cwd)
-			runLaunch := func(ll *launcher.Launcher, launchCWD, agentOverride string, _ []string, _, _ bool, _, _ []string) error {
-				return runSessionHistoryLaunch(ll, launchCWD, agentOverride)
+			resolveHistoryDefault := func() (string, string) {
+				if strings.TrimSpace(agentFlag) != "" {
+					name := strings.TrimSpace(agentFlag)
+					return launcher.ResolveProfileHarness(cfg, profileName, name), name
+				}
+				return resolveLaunchpadDefaultAgent(l, cfg, cwd, homeDir, profileName)
 			}
-			return executeLaunchAction(cmd, l, cfg, cfgDir, homeDir, cwd, profileName, action, nil, false, false, nil, nil, runLaunch)
+			targetHarness, defaultAgentName := resolveHistoryDefault()
+			for {
+				action, picked, err := runSessionHistoryPicker(cmd, cfg, cfgDir, homeDir, cwd, profileName, profileCtx)
+				if err != nil {
+					return err
+				}
+				if !picked {
+					return nil
+				}
+				if action.Kind == convsearch.LaunchSettings {
+					if serr := runLaunchpadSettings(cmd, profileName, agentFlag); serr != nil {
+						return serr
+					}
+					if reloaded, rerr := config.LoadQuiet(cfgDir, ""); rerr == nil && reloaded != nil {
+						cfg = reloaded
+						if np, nc, nerr := resolveResumeProfile(cfg, cwd, profileFlag); nerr == nil {
+							profileName = np
+							profileCtx = nc
+							l.Profile = profileName
+						}
+						targetHarness, defaultAgentName = resolveHistoryDefault()
+					}
+					continue
+				}
+				action = restoreConfiguredAgentName(action, targetHarness, defaultAgentName)
+				runLaunch := func(ll *launcher.Launcher, launchCWD, agentOverride string, _ []string, _, _ bool, _, _ []string) error {
+					return runSessionHistoryLaunch(ll, launchCWD, agentOverride)
+				}
+				return executeLaunchAction(cmd, l, cfg, cfgDir, homeDir, cwd, profileName, action, nil, false, false, nil, nil, runLaunch)
+			}
 		},
 	}
 	cmd.Flags().StringVar(&profileFlag, "profile", "", "Profile to search (defaults to resolved profile for current directory)")

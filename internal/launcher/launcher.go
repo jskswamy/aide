@@ -398,6 +398,12 @@ type Launcher struct {
 	LaunchHUDRunner          func(context.Context, launchhud.Request) (launchhud.Result, error)
 	PreLaunchDashboardRunner func(context.Context, dashboard.Config) error
 	skipLaunchHUD            bool
+
+	// SecretCache optionally hands an externally unlocked, profile-scoped
+	// *SecretCache (e.g. from Launchpad) into Launch. Launch adopts it when
+	// SecretCache.Profile() matches the launched profile, or closes it and
+	// allocates a fresh SecretCache on mismatch.
+	SecretCache *SecretCache
 }
 
 // stderr returns the effective stderr writer.
@@ -731,14 +737,33 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 		fmt.Fprintf(l.stderr(), "aide: note: %s has no credential for %s (%s: other harnesses only); %s uses its own login\n",
 			profileLabel(rc.Name), cfg.HarnessOf(agentName), strings.Join(credPlan.Skipped, ", "), cfg.HarnessOf(agentName))
 	}
-	var secretCache *sessionSecretCache
-	if ls != nil && ls.secretCache != nil && ls.secretProfile == rc.Name {
+	var secretCache *SecretCache
+	switch {
+	case ls != nil && ls.secretCache != nil && ls.secretProfile == rc.Name:
 		secretCache = ls.secretCache
-	} else {
+	case l.SecretCache != nil && (ls == nil || ls.secretCache == nil):
+		if l.SecretCache.Profile() == rc.Name {
+			secretCache = l.SecretCache
+		} else {
+			l.SecretCache.Close()
+			secretCache = NewSecretCache(rc.Name)
+		}
+		l.SecretCache = nil
+		if ls != nil {
+			ls.secretCache = secretCache
+			ls.secretProfile = rc.Name
+		} else {
+			defer secretCache.Close()
+		}
+	default:
 		if ls != nil && ls.secretCache != nil {
 			ls.secretCache.Close()
 		}
-		secretCache = newSessionSecretCache()
+		if l.SecretCache != nil && l.SecretCache != secretCache {
+			l.SecretCache.Close()
+			l.SecretCache = nil
+		}
+		secretCache = NewSecretCache(rc.Name)
 		if ls != nil {
 			ls.secretCache = secretCache
 			ls.secretProfile = rc.Name

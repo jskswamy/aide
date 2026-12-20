@@ -14,21 +14,26 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"filippo.io/age/plugin"
 	zone "github.com/lrstanley/bubblezone/v2"
 
 	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
+	"github.com/jskswamy/aide/internal/mux"
+	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/status"
-	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/yubikey"
+	"github.com/jskswamy/aide/pkg/conversation"
 )
 
 // LaunchKind classifies the user's chosen action from the Launchpad or Switch UI.
@@ -77,6 +82,10 @@ type SelectMsg struct {
 // CloseMsg is emitted when the user dismisses convsearch at the top level.
 type CloseMsg struct{}
 
+// JumpDoneMsg is emitted after Switcher.Focus succeeds while convsearch is
+// still mounted, signaling the host to exit (Launchpad) or close the overlay (Ctrl+]).
+type JumpDoneMsg struct{}
+
 // LoadSessionsFunc loads Gear 0 conversations across all eligible providers for
 // the active profile.
 type LoadSessionsFunc func(ctx context.Context) conversation.ListResult
@@ -104,9 +113,9 @@ type Config struct {
 	AvailableHarnesses []string
 	DefaultHarness     string
 	PinTargetHarness   bool
-	AllowEscLaunch     bool
 	LoadSessions       LoadSessionsFunc
 	DiscoverPeers      DiscoverPeersFunc
+	Switcher           mux.PaneSwitcher
 	Session            *agentquery.Session
 	AskFunc            AskFunc
 	WarmFunc           func(targetHarness string) tea.Cmd
@@ -148,6 +157,8 @@ type listRow struct {
 	zoneID           string
 	entry            conversation.Session
 	peer             *sessionctl.Meta
+	jumpLoc          *mux.PaneLocation
+	jumpMux          string
 	missing          bool
 	hName            string
 	crossDir         bool
@@ -181,11 +192,42 @@ type initLoadMsg struct{}
 // that must be routed back to convsearch even when its host tab is inactive.
 func IsAsyncMsg(msg tea.Msg) bool {
 	switch msg.(type) {
-	case initLoadMsg, localLoadedMsg, askDoneMsg, spinTickMsg, previewsWarmedMsg:
+	case initLoadMsg, localLoadedMsg, panesLoadedMsg, peersRefreshedMsg, jumpResultMsg,
+		askDoneMsg, spinTickMsg, previewsWarmedMsg,
+		yubikey.PromptMsg, yubikey.EventMsg, yubikey.DoneMsg:
 		return true
 	default:
 		return false
 	}
+}
+
+type panesLoadedMsg struct {
+	seq   uint64
+	panes map[string]mux.PaneLocation
+	err   error
+}
+
+type peersRefreshedMsg struct {
+	seq   uint64
+	peers []sessionctl.Meta
+}
+
+type jumpResultMsg struct {
+	seq     uint64
+	peerPID int
+	paneID  string
+	muxName string
+	action  LaunchAction
+	entry   conversation.Session
+	sameDir bool
+	err     error
+}
+
+type ykAskOutcome struct {
+	mu  sync.Mutex
+	res agentquery.AskResult
+	err error
+	ran bool
 }
 
 type previewsWarmedMsg struct {
@@ -226,6 +268,18 @@ type Model struct {
 	truncated      bool
 	peers          []sessionctl.Meta
 	wsExists       map[string]bool
+	livePanes      map[string]mux.PaneLocation
+	panesLoaded    bool
+	panesSeq       uint64
+	peersSeq       uint64
+	cancelPanesFn  context.CancelFunc
+	verifyLiveFn   func(sessionctl.Meta) bool
+
+	ykModal           yubikey.Modal
+	ykVisible         bool
+	ykSess            *yubikey.Session
+	ykResult          *ykAskOutcome
+	askUnlockedStores map[string]bool
 
 	availableHarnesses []string
 	defaultHarness     string
@@ -266,6 +320,9 @@ type Model struct {
 	spinFrame         int
 	cancelAskFn       context.CancelFunc
 	cancelLocalFn     context.CancelFunc
+	jumpSeq           uint64
+	jumpPending       bool
+	cancelJumpFn      context.CancelFunc
 	pendingPrompt     string
 	airGapTarget      string
 	airGapConsent     bool
@@ -344,14 +401,18 @@ func New(cfg Config) Model {
 		cardOverrideIdx = targetIdx
 	}
 
+	theme := tui.ResolveViewTheme(cfg.Theme)
 	m := Model{
 		cfg:                cfg,
-		theme:              tui.ResolveViewTheme(cfg.Theme),
+		theme:              theme,
 		mode:               modeList,
 		width:              w,
 		height:             h,
 		skippedHarness:     map[string]string{},
 		wsExists:           map[string]bool{},
+		livePanes:          map[string]mux.PaneLocation{},
+		verifyLiveFn:       sessionctl.VerifyLive,
+		ykModal:            yubikey.NewModal(theme, "Unlocking Secrets", yubikey.DefaultTouchWaitMsg),
 		availableHarnesses: avail,
 		defaultHarness:     defH,
 		newTargetIdx:       targetIdx,
@@ -472,6 +533,73 @@ func (m *Model) EnsureLoaded() tea.Cmd {
 		}
 	}
 
+	if paneCmd := m.startListLivePanes(); paneCmd != nil {
+		cmds = append(cmds, paneCmd)
+	}
+
+	switch len(cmds) {
+	case 0:
+		return nil
+	case 1:
+		return cmds[0]
+	default:
+		return tea.Batch(cmds...)
+	}
+}
+
+func (m *Model) startListLivePanes() tea.Cmd {
+	if m.cfg.Switcher == nil {
+		return nil
+	}
+	if m.cancelPanesFn != nil {
+		m.cancelPanesFn()
+		m.cancelPanesFn = nil
+	}
+	m.panesSeq++
+	seq := m.panesSeq
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelPanesFn = cancel
+	switcher := m.cfg.Switcher
+	return func() tea.Msg {
+		defer cancel()
+		panes, err := switcher.ListLive(ctx)
+		if ctx.Err() != nil {
+			return panesLoadedMsg{seq: seq, err: ctx.Err()}
+		}
+		return panesLoadedMsg{seq: seq, panes: panes, err: err}
+	}
+}
+
+// RefreshLivePeers triggers a fresh async sessionctl.Discover and
+// Switcher.ListLive pass without clearing loaded conversations (used when
+// re-entering Ctrl+] -> 2 Switch).
+func (m *Model) RefreshLivePeers() tea.Cmd {
+	if !m.loaded {
+		return m.EnsureLoaded()
+	}
+	var cmds []tea.Cmd
+	if m.cfg.DiscoverPeers != nil || m.cfg.StateDir != "" {
+		m.peersSeq++
+		seq := m.peersSeq
+		discoverPeers := m.cfg.DiscoverPeers
+		stateDir := m.cfg.StateDir
+		cmds = append(cmds, func() tea.Msg {
+			var peers []sessionctl.Meta
+			if discoverPeers != nil {
+				if p, err := discoverPeers(); err == nil {
+					peers = p
+				}
+			} else if stateDir != "" {
+				if p, err := sessionctl.Discover(stateDir); err == nil {
+					peers = p
+				}
+			}
+			return peersRefreshedMsg{seq: seq, peers: peers}
+		})
+	}
+	if paneCmd := m.startListLivePanes(); paneCmd != nil {
+		cmds = append(cmds, paneCmd)
+	}
 	switch len(cmds) {
 	case 0:
 		return nil
@@ -649,6 +777,7 @@ func (m *Model) setTargetIdx(idx int) {
 	if target == prevTarget {
 		return
 	}
+	m.cancelJump()
 	if m.inFlight && m.newTargetIdx != prevNewIdx && m.askTargetHarness != "" && m.askTargetHarness != m.searchHarness() {
 		m.cancelAsk(true)
 	}
@@ -664,10 +793,29 @@ func (m Model) currentPreview() *status.Snapshot {
 	return m.previewCache[target]
 }
 
+// HasActiveYubiKeyModal reports whether an inline YubiKey unlock modal is active.
+func (m Model) HasActiveYubiKeyModal() bool {
+	return m.ykVisible
+}
+
+// CancelAndDrainYubiKey cancels any active inline YubiKey session and waits up
+// to yubikey.DefaultDrainTimeout for its background goroutine to exit.
+func (m *Model) CancelAndDrainYubiKey() {
+	sess := m.ykSess
+	m.ykSess = nil
+	m.ykResult = nil
+	m.ykVisible = false
+	m.ykModal.Reset()
+	if sess != nil {
+		sess.Cancel()
+		sess.WaitDrain(yubikey.DefaultDrainTimeout)
+	}
+}
+
 // IsCapturingInput reports whether convsearch is actively consuming keystrokes
-// (filter input, assistant search prompt, air-gap consent, or continuation confirm).
+// (YubiKey modal, filter input, assistant search prompt, air-gap consent, or continuation confirm).
 func (m Model) IsCapturingInput() bool {
-	return m.mode != modeList
+	return m.ykVisible || m.mode != modeList
 }
 
 // CanConsumeEnter reports whether pressing Enter should be handled by convsearch.
@@ -678,19 +826,41 @@ func (m Model) CanConsumeEnter() bool {
 	return len(m.rows) > 0 && m.cursor >= 0 && m.cursor < len(m.rows)
 }
 
-// Cancel terminates any in-flight search, local discovery, and OpenCode hydration contexts.
+// Cancel terminates any in-flight jump, search, local discovery, and OpenCode hydration contexts.
 func (m *Model) Cancel() {
+	m.cancelJump()
 	m.cancelAsk(false)
 
 	if m.cancelLocalFn != nil {
 		m.cancelLocalFn()
 		m.cancelLocalFn = nil
 	}
+	if m.cancelPanesFn != nil {
+		m.cancelPanesFn()
+		m.cancelPanesFn = nil
+	}
 	if m.localPending {
 		m.localSeq++
 		m.loaded = false
 	}
 	m.localPending = false
+}
+
+// CancelJump cancels any in-flight multiplexer pane Focus call and invalidates
+// its pending result so a late jumpResultMsg cannot act after the user leaves.
+func (m *Model) CancelJump() {
+	m.cancelJump()
+}
+
+func (m *Model) cancelJump() {
+	if m.cancelJumpFn != nil {
+		m.cancelJumpFn()
+		m.cancelJumpFn = nil
+	}
+	if m.jumpPending {
+		m.jumpSeq++
+		m.jumpPending = false
+	}
 }
 
 func (m *Model) cancelAsk(restorePrompt bool) {
@@ -708,11 +878,15 @@ func (m *Model) cancelAsk(restorePrompt bool) {
 	m.askQueuedForLocal = false
 	m.pendingPrompt = ""
 	m.askTargetHarness = ""
+	m.askUnlockedStores = nil
+	m.airGapConsent = false
 }
 
-// CloseSession cancels in-flight queries and tears down any persistent helper
-// worker, MCP socket, and copied ephemeral scratch credentials.
+// CloseSession cancels in-flight queries, drains any active YubiKey session,
+// and tears down any persistent helper worker, MCP socket, and copied ephemeral
+// scratch credentials.
 func (m *Model) CloseSession() {
+	m.CancelAndDrainYubiKey()
 	m.Cancel()
 	if m.cfg.Session != nil {
 		m.cfg.Session.Close()
@@ -722,6 +896,23 @@ func (m *Model) CloseSession() {
 // HandleEsc unwinds one layer of state inside convsearch. Returns true when
 // Esc was consumed internally, false when the parent should close/unwind.
 func (m *Model) HandleEsc() bool {
+	if m.ykVisible {
+		if m.ykModal.HasRetryError() {
+			m.ykVisible = false
+			m.ykModal.Reset()
+			m.inFlight = false
+			m.pendingPrompt = ""
+			m.askUnlockedStores = nil
+			m.airGapConsent = false
+			m.infoMsg = "Unlock cancelled"
+			return true
+		}
+		if m.ykSess != nil {
+			m.ykModal, _ = m.ykModal.Update(tea.KeyPressMsg{Code: tea.KeyEsc}, m.ykSess)
+			return true
+		}
+		return true
+	}
 	if m.showDetails {
 		m.showDetails = false
 		return true
@@ -740,6 +931,11 @@ func (m *Model) HandleEsc() bool {
 		m.airGapTarget = ""
 		m.infoMsg = "Network override cancelled"
 		m.askInput.Focus()
+		return true
+	}
+	if m.jumpPending {
+		m.cancelJump()
+		m.infoMsg = "Jump cancelled"
 		return true
 	}
 	if m.inFlight {
@@ -839,6 +1035,133 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case panesLoadedMsg:
+		if msg.seq != m.panesSeq {
+			return m, nil
+		}
+		if m.cancelPanesFn != nil {
+			m.cancelPanesFn()
+			m.cancelPanesFn = nil
+		}
+		if msg.err == nil {
+			m.livePanes = msg.panes
+			if m.livePanes == nil {
+				m.livePanes = map[string]mux.PaneLocation{}
+			}
+		} else {
+			m.livePanes = map[string]mux.PaneLocation{}
+		}
+		m.panesLoaded = true
+		m.rebuildList()
+		return m, nil
+
+	case peersRefreshedMsg:
+		if msg.seq != m.peersSeq {
+			return m, nil
+		}
+		m.peers = msg.peers
+		m.rebuildList()
+		return m, nil
+
+	case jumpResultMsg:
+		if !m.jumpPending || msg.seq != m.jumpSeq {
+			return m, nil
+		}
+		if m.cancelJumpFn != nil {
+			m.cancelJumpFn()
+			m.cancelJumpFn = nil
+		}
+		m.jumpPending = false
+		if msg.err == nil {
+			m.cancelAsk(false)
+			return m, func() tea.Msg { return JumpDoneMsg{} }
+		}
+		if errors.Is(msg.err, mux.ErrPartialFocus) {
+			m.errMsg = fmt.Sprintf("Focus shifted partially in %s — check target pane before resuming", tui.SanitizeText(msg.muxName))
+			m.infoMsg = ""
+			return m, nil
+		}
+		if msg.paneID != "" {
+			delete(m.livePanes, msg.paneID)
+		}
+		m.rebuildList()
+		switch {
+		case errors.Is(msg.err, mux.ErrPaneNotFound):
+			m.infoMsg = "Pane is no longer open — resuming here"
+		case errors.Is(msg.err, mux.ErrUnsupportedMux):
+			m.infoMsg = fmt.Sprintf("Jump unavailable in %s — resuming here", tui.SanitizeText(msg.muxName))
+		default:
+			m.infoMsg = "Could not focus pane — resuming here"
+		}
+		m.errMsg = ""
+		return m.proceedAfterJumpFallback(msg.action, msg.entry, msg.sameDir)
+
+	case yubikey.PromptMsg:
+		if m.ykSess == nil || msg.Session != m.ykSess {
+			return m, nil
+		}
+		m.ykVisible = true
+		m.ykModal.SetSize(max(m.width-4, 16), max(m.height/2, 8))
+		cmd := m.ykModal.HandlePrompt(msg.Prompt)
+		return m, tea.Batch(cmd, msg.Session.WaitCmd())
+
+	case yubikey.EventMsg:
+		if m.ykSess == nil || msg.Session != m.ykSess {
+			return m, nil
+		}
+		m.ykVisible = true
+		m.ykModal.SetSize(max(m.width-4, 16), max(m.height/2, 8))
+		m.ykModal.HandleEvent(msg.Event)
+		return m, msg.Session.WaitCmd()
+
+	case yubikey.DoneMsg:
+		if m.ykSess == nil || msg.Session != m.ykSess {
+			return m, nil
+		}
+		wasCancelling := m.ykModal.Cancelling()
+		m.ykSess = nil
+		outcome := m.ykResult
+		m.ykResult = nil
+		var res agentquery.AskResult
+		var ran bool
+		if outcome != nil {
+			outcome.mu.Lock()
+			res = outcome.res
+			ran = outcome.ran
+			outcome.mu.Unlock()
+		}
+		if !wasCancelling && secrets.IsUnpluggedTokenError(msg.Err) {
+			m.inFlight = false
+			m.ykVisible = true
+			m.ykModal.SetSize(max(m.width-4, 16), max(m.height/2, 8))
+			m.ykModal.SetRetryError(msg.Err.Error())
+			return m, nil
+		}
+		m.ykVisible = false
+		m.ykModal.Reset()
+		if wasCancelling || errors.Is(msg.Err, yubikey.ErrCancelled) || errors.Is(msg.Err, context.Canceled) {
+			m.inFlight = false
+			m.pendingPrompt = ""
+			m.askTargetHarness = ""
+			m.askUnlockedStores = nil
+			m.airGapConsent = false
+			m.infoMsg = "Unlock cancelled"
+			return m, nil
+		}
+		if msg.Err != nil {
+			seq := m.askSeq
+			return m, func() tea.Msg { return askDoneMsg{seq: seq, res: res, err: msg.Err} }
+		}
+		if ran {
+			seq := m.askSeq
+			return m, func() tea.Msg { return askDoneMsg{seq: seq, res: res} }
+		}
+		if m.pendingPrompt != "" {
+			return m.startAsk(m.pendingPrompt)
+		}
+		m.inFlight = false
+		return m, nil
+
 	case previewsWarmedMsg:
 		if m.previewCache == nil {
 			m.previewCache = make(map[string]*status.Snapshot, len(msg.snaps))
@@ -868,7 +1191,6 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		usedTarget := cmp.Or(m.askTargetHarness, m.searchHarness(), "assistant")
 		m.inFlight = false
 		m.askTargetHarness = ""
-		m.airGapConsent = false
 		if msg.res.Diag != nil {
 			diagCopy := *msg.res.Diag
 			m.lastDiag = &diagCopy
@@ -878,6 +1200,17 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			}
 		}
 		if msg.err != nil {
+			if isStoreLockedErr(msg.err) {
+				storeKey := lockedStoreKey(msg.err)
+				if !m.askUnlockedStores[storeKey] && m.pendingPrompt != "" {
+					if m.askUnlockedStores == nil {
+						m.askUnlockedStores = make(map[string]bool)
+					}
+					m.askUnlockedStores[storeKey] = true
+					return m.startYubiKeyUnlock(m.pendingPrompt)
+				}
+			}
+			m.airGapConsent = false
 			if isDeadlineExceededErr(msg.err) {
 				errText := fmt.Sprintf("Search with %s timed out — try a shorter query or switch assistant with ←/→", usedTarget)
 				if m.lastDiag != nil {
@@ -896,6 +1229,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			m.askInput.Blur()
 			return m, nil
 		}
+		m.airGapConsent = false
 		if msg.res.NeedsAirGapConsent {
 			m.mode = modeAirGapConfirm
 			m.airGapTarget = msg.res.AirGapTarget
@@ -906,6 +1240,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		m.errMsg = ""
 		m.pendingPrompt = ""
+		m.askUnlockedStores = nil
 		m.mode = modeList
 		m.askInput.Blur()
 		m.askNotes = strings.TrimSpace(msg.res.Text)
@@ -933,6 +1268,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseWheelMsg:
+		if m.ykVisible {
+			return m, nil
+		}
 		if m.mode == modeConfirm || m.mode == modeAirGapConfirm {
 			return m, nil
 		}
@@ -954,10 +1292,20 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseClickMsg:
+		if m.ykVisible {
+			return m, nil
+		}
 		return m.handleMouseClick(msg)
 
 	case tea.KeyPressMsg:
+		if m.ykVisible {
+			return m.updateYubiKeyModal(msg)
+		}
 		return m.handleKey(msg)
+	}
+
+	if m.ykVisible {
+		return m.updateYubiKeyModal(msg)
 	}
 
 	switch m.mode {
@@ -980,6 +1328,7 @@ func (m *Model) applyFilterInputChange(prev string) {
 	if m.filterInput.Value() == prev {
 		return
 	}
+	m.cancelJump()
 	m.rebuildList()
 	if m.filterInput.Value() != "" && m.cursor == 0 && m.hasPinnedNewRow() {
 		for i := 1; i < len(m.rows); i++ {
@@ -1153,6 +1502,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 			}
 			m.lastAskQuery = prompt
 			m.askInput.SetValue("")
+			m.askUnlockedStores = nil
 			return m.startAsk(prompt)
 		}
 		var cmd tea.Cmd
@@ -1227,6 +1577,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 			return m, nil
 		case "O":
 			if !m.cfg.Embedded {
+				m.cancelJump()
 				m.cancelAsk(false)
 				action := LaunchAction{
 					Kind:          LaunchSettings,
@@ -1240,6 +1591,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 			}
 			return m, nil
 		case "/":
+			m.cancelJump()
 			m.showStatus = false
 			m.statusScrollY = 0
 			m.mode = modeFilter
@@ -1250,6 +1602,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 				m.errMsg = "Assistant search is unavailable here; use / to filter locally"
 				return m, nil
 			}
+			m.cancelJump()
 			m.showStatus = false
 			m.statusScrollY = 0
 			m.mode = modeAsk
@@ -1287,6 +1640,7 @@ func (m Model) emitLaunchNew() (Model, tea.Cmd) {
 }
 
 func (m Model) activateSelected() (Model, tea.Cmd) {
+	m.cancelJump()
 	if m.cursor < 0 || m.cursor >= len(m.rows) {
 		return m, nil
 	}
@@ -1357,7 +1711,6 @@ func (m Model) activateSelected() (Model, tea.Cmd) {
 		}
 		entry.Workspace = ws
 		sameDir := m.sameDirCWD(ws)
-		peer := m.findLivePeerCollision(entry)
 		kind := LaunchResume
 		if target != "" && target != entry.Harness {
 			kind = LaunchHandoff
@@ -1373,6 +1726,50 @@ func (m Model) activateSelected() (Model, tea.Cmd) {
 			SessionID:     entry.SessionID,
 			Workspace:     ws,
 			SameDir:       sameDir,
+		}
+		if kind == LaunchResume && row.jumpLoc != nil && row.peer != nil && m.cfg.Switcher != nil {
+			if !m.verifyLive(*row.peer) {
+				m.evictDeadPeer(row.peer.PID, m.cfg.Switcher.PaneID(row.peer.Panes))
+				m.infoMsg = "Session is no longer running — resuming here"
+				m.errMsg = ""
+				m.rebuildList()
+			} else if exactPeer, loc, canJump := m.findExactLivePeer(entry); canJump {
+				m.cancelJump()
+				jumpCtx, cancelJump := context.WithCancel(context.Background())
+				m.jumpSeq++
+				seq := m.jumpSeq
+				m.jumpPending = true
+				m.cancelJumpFn = cancelJump
+				switcher := m.cfg.Switcher
+				paneID := loc.PaneID
+				peerPID := exactPeer.PID
+				muxName := switcher.Name()
+				m.errMsg = ""
+				m.infoMsg = ""
+				return m, func() tea.Msg {
+					err := switcher.Focus(jumpCtx, loc)
+					return jumpResultMsg{
+						seq:     seq,
+						peerPID: peerPID,
+						paneID:  paneID,
+						muxName: muxName,
+						action:  action,
+						entry:   entry,
+						sameDir: sameDir,
+						err:     err,
+					}
+				}
+			}
+		}
+		exactPeer, _, canJump := m.findExactLivePeer(entry)
+		if kind == LaunchResume && exactPeer != nil && !canJump && m.cfg.Switcher == nil {
+			if unsupported := unsupportedMuxName(exactPeer.Panes); unsupported != "" {
+				m.infoMsg = fmt.Sprintf("Jump unavailable in %s — resuming here", unsupported)
+			}
+		}
+		peer := m.findWorkspacePeerCollision(entry)
+		if exactPeer != nil {
+			peer = exactPeer
 		}
 		// Happy-path single-Enter launch (standalone native resume with no peer collision),
 		// or embedded in-session same-dir Switch where modal.go renders its own single confirmation screen.
@@ -1395,10 +1792,46 @@ func (m Model) activateSelected() (Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) proceedAfterJumpFallback(action LaunchAction, entry conversation.Session, sameDir bool) (Model, tea.Cmd) {
+	exactPeer, _, _ := m.findExactLivePeer(entry)
+	peer := m.findWorkspacePeerCollision(entry)
+	if exactPeer != nil {
+		peer = exactPeer
+	}
+	if (sameDir && m.cfg.Embedded) || (action.Kind == LaunchResume && peer == nil && m.cfg.Standalone) {
+		m.cancelAsk(false)
+		return m, func() tea.Msg {
+			return SelectMsg{Action: action, Entry: entry, SameDir: sameDir}
+		}
+	}
+	m.confirmAction = action
+	m.confirmEntry = entry
+	m.confirmSame = sameDir
+	m.confirmPeer = peer
+	m.showStatus = false
+	m.statusScrollY = 0
+	m.mode = modeConfirm
+	return m, nil
+}
+
+func unsupportedMuxName(p sessionctl.Panes) string {
+	switch {
+	case p.ZellijPane != "":
+		return mux.MuxZellij
+	case p.WeztermPane != "":
+		return mux.MuxWezterm
+	case p.KittyWindow != "":
+		return mux.MuxKitty
+	default:
+		return ""
+	}
+}
+
 func (m *Model) toggleFolder() {
 	if strings.TrimSpace(m.cfg.CurrentCWD) == "" {
 		return
 	}
+	m.cancelJump()
 	m.folderUserToggled = true
 	if m.folderScope == folderThis {
 		m.folderScope = folderAll
@@ -1458,6 +1891,7 @@ func (m *Model) cycleFilterHarness() {
 	if len(choices) == 0 {
 		return
 	}
+	m.cancelJump()
 	if m.filterHarness == "" {
 		m.filterHarness = choices[0]
 		m.lastFilterHarness = choices[0]
@@ -1539,6 +1973,7 @@ func (m *Model) setCursor(idx int) {
 	clamped := min(max(idx, 0), len(m.rows)-1)
 	changed := clamped != m.cursor
 	if changed {
+		m.cancelJump()
 		m.userMovedCursor = true
 	}
 	m.cursor = clamped
@@ -1566,6 +2001,7 @@ func (m *Model) moveCursor(delta int) {
 				return
 			}
 		} else if delta < 0 {
+			m.cancelJump()
 			m.scrollY = 0
 			return
 		}
@@ -1585,6 +2021,7 @@ func (m *Model) toggleStatusDrawer() {
 	if m.cfg.LaunchPreview == nil {
 		return
 	}
+	m.cancelJump()
 	m.showStatus = !m.showStatus
 	m.statusScrollY = 0
 }
@@ -1651,6 +2088,9 @@ func (m *Model) scrollFeedLines(delta int) {
 	}
 	prevOff := min(max(m.scrollY, 0), maxScroll)
 	m.scrollY = min(max(prevOff+delta, 0), maxScroll)
+	if m.scrollY != prevOff {
+		m.cancelJump()
+	}
 }
 
 func (m *Model) pageFeed(dir int) {
@@ -1680,6 +2120,7 @@ func (m *Model) pageFeed(dir int) {
 		}
 		return
 	}
+	m.cancelJump()
 	m.scrollY = nextOff
 	m.syncCursorToScrollWindow(fg, nextOff, dir > 0)
 }
@@ -1814,6 +2255,120 @@ func (m Model) startAsk(prompt string) (Model, tea.Cmd) {
 		return askDoneMsg{seq: seq, res: res, err: err}
 	}
 	return m, tea.Batch(askCmd, spinTickCmd(seq))
+}
+
+func (m Model) updateYubiKeyModal(msg tea.Msg) (Model, tea.Cmd) {
+	var (
+		doRetry   bool
+		doDismiss bool
+		cmd       tea.Cmd
+	)
+	m.ykModal, cmd = m.ykModal.UpdateWithRetry(
+		msg,
+		m.ykSess,
+		func() tea.Cmd {
+			doRetry = true
+			return nil
+		},
+		func() {
+			doDismiss = true
+		},
+	)
+	if doRetry {
+		return m.startYubiKeyUnlock(m.pendingPrompt)
+	}
+	if doDismiss {
+		m.ykVisible = false
+		m.ykModal.Reset()
+		m.inFlight = false
+		m.pendingPrompt = ""
+		m.askTargetHarness = ""
+		m.askUnlockedStores = nil
+		m.airGapConsent = false
+		m.infoMsg = "Unlock cancelled"
+		return m, nil
+	}
+	return m, cmd
+}
+
+func (m Model) startYubiKeyUnlock(prompt string) (Model, tea.Cmd) {
+	m.CancelAndDrainYubiKey()
+	if m.cancelAskFn != nil {
+		m.cancelAskFn()
+		m.cancelAskFn = nil
+	}
+	m.askSeq++
+	m.inFlight = true
+	m.pendingPrompt = prompt
+	m.askStarted = time.Now()
+	m.askTargetHarness = m.searchHarness()
+	m.errMsg = ""
+	m.infoMsg = ""
+	m.ykVisible = true
+	m.ykModal.Reset()
+	m.ykModal.SetSize(max(m.width-4, 16), max(m.height/2, 8))
+
+	target := m.askTargetHarness
+	airGap := m.airGapConsent
+	askFn := m.cfg.AskFunc
+	sess := m.cfg.Session
+	snapshot := slices.Clone(m.allSessions)
+	outcome := &ykAskOutcome{}
+	m.ykResult = outcome
+
+	ykSess := yubikey.Start(context.Background(), func(sctx context.Context, ui *plugin.ClientUI) error {
+		ctx := secrets.WithClientUI(sctx, ui)
+		var (
+			res agentquery.AskResult
+			err error
+		)
+		if askFn != nil {
+			res, err = askFn(ctx, target, prompt, snapshot, airGap)
+		} else {
+			sess.SetSessions(snapshot)
+			sess.SetAirGapConsented(airGap)
+			res, err = sess.Ask(ctx, prompt)
+		}
+		outcome.mu.Lock()
+		outcome.res = res
+		outcome.err = err
+		outcome.ran = true
+		outcome.mu.Unlock()
+		return err
+	})
+	m.ykSess = ykSess
+	return m, ykSess.WaitCmd()
+}
+
+func isStoreLockedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, secrets.ErrNoTTYPrompt) {
+		return true
+	}
+	if secrets.IsPermanentStoreError(err) {
+		return false
+	}
+	return secrets.IsUnpluggedTokenError(err)
+}
+
+func lockedStoreKey(err error) string {
+	if err == nil {
+		return ""
+	}
+	const prefix = `secret store "`
+	msg := err.Error()
+	if idx := strings.Index(msg, prefix); idx >= 0 {
+		rest := msg[idx+len(prefix):]
+		if end := strings.IndexByte(rest, '"'); end > 0 {
+			return rest[:end]
+		}
+	}
+	return "__default__"
 }
 
 func isDeadlineExceededErr(err error) bool {
@@ -1985,7 +2540,7 @@ func (m *Model) rebuildList() {
 			}
 		}
 		id := "current\x00" + cs.Harness + "\x00" + cs.SessionID
-		rows = append(rows, m.buildConfiguredRow(len(rows), rowCurrent, id, curEntry, nil))
+		rows = append(rows, m.buildConfiguredRow(len(rows), rowCurrent, id, curEntry, nil, nil, ""))
 	}
 
 	for _, e := range filtered {
@@ -1995,8 +2550,15 @@ func (m *Model) rebuildList() {
 			continue
 		}
 		key := sessionKey(e.Harness, e.SessionID)
-		peer := m.findLivePeerCollision(e)
-		rows = append(rows, m.buildConfiguredRow(len(rows), rowSession, key, e, peer))
+		exactPeer, loc, canJump := m.findExactLivePeer(e)
+		var jumpLoc *mux.PaneLocation
+		var jumpMux string
+		if canJump && m.cfg.Switcher != nil {
+			locCopy := loc
+			jumpLoc = &locCopy
+			jumpMux = m.cfg.Switcher.Name()
+		}
+		rows = append(rows, m.buildConfiguredRow(len(rows), rowSession, key, e, exactPeer, jumpLoc, jumpMux))
 	}
 
 	m.rows = rows
@@ -2028,7 +2590,7 @@ func (m *Model) rebuildList() {
 	m.ensureCursorVisible()
 }
 
-func (m *Model) buildConfiguredRow(rowIdx int, kind rowKind, id string, entry conversation.Session, peer *sessionctl.Meta) listRow {
+func (m *Model) buildConfiguredRow(rowIdx int, kind rowKind, id string, entry conversation.Session, peer *sessionctl.Meta, jumpLoc *mux.PaneLocation, jumpMux string) listRow {
 	hName := tui.SanitizeText(cmp.Or(strings.TrimSpace(entry.Harness), "assistant"))
 	rawWS := strings.TrimSpace(entry.Workspace)
 	sameAsCWD := rawWS != "" && m.canonCurrentCWD != "" && m.sameDirCWD(rawWS)
@@ -2079,6 +2641,8 @@ func (m *Model) buildConfiguredRow(rowIdx int, kind rowKind, id string, entry co
 		zoneID:           rowZoneID(rowIdx),
 		entry:            entry,
 		peer:             peer,
+		jumpLoc:          jumpLoc,
+		jumpMux:          jumpMux,
 		missing:          missing,
 		hName:            hName,
 		crossDir:         crossDir,
@@ -2168,17 +2732,66 @@ func (m *Model) computeFolderTag(entryWS string, sameAsCWD bool) string {
 	return ""
 }
 
-func (m *Model) findLivePeerCollision(entry conversation.Session) *sessionctl.Meta {
+func (m Model) verifyLive(meta sessionctl.Meta) bool {
+	if m.verifyLiveFn != nil {
+		return m.verifyLiveFn(meta)
+	}
+	return sessionctl.VerifyLive(meta)
+}
+
+func (m *Model) evictDeadPeer(pid int, paneID string) {
+	if pid > 0 {
+		m.peers = slices.DeleteFunc(m.peers, func(p sessionctl.Meta) bool {
+			return p.PID == pid
+		})
+	}
+	if paneID != "" && m.livePanes != nil {
+		delete(m.livePanes, paneID)
+	}
+}
+
+func (m *Model) findExactLivePeer(entry conversation.Session) (*sessionctl.Meta, mux.PaneLocation, bool) {
+	if entry.SessionID == "" {
+		return nil, mux.PaneLocation{}, false
+	}
 	for i := range m.peers {
 		p := m.peers[i]
 		if m.cfg.SelfPID > 0 && p.PID == m.cfg.SelfPID {
 			continue
 		}
-		if entry.SessionID != "" && p.HarnessSessionID == entry.SessionID && p.Harness == entry.Harness {
-			cp := p
-			return &cp
+		if p.HarnessSessionID != entry.SessionID || !strings.EqualFold(p.Harness, entry.Harness) {
+			continue
 		}
-		if p.Profile == m.cfg.ProfileName && p.Harness == entry.Harness && m.sameDirPaths(p.ProjectRoot, entry.Workspace) {
+		if !m.verifyLive(p) {
+			continue
+		}
+		cp := p
+		if m.cfg.Switcher == nil || !m.panesLoaded {
+			return &cp, mux.PaneLocation{}, false
+		}
+		paneID := m.cfg.Switcher.PaneID(p.Panes)
+		if paneID == "" {
+			return &cp, mux.PaneLocation{}, false
+		}
+		loc, ok := m.livePanes[paneID]
+		if !ok {
+			return &cp, mux.PaneLocation{}, false
+		}
+		if m.cfg.Switcher.Name() == mux.MuxTmux && !mux.MatchesTTY(p.TTY, loc.TTY) {
+			return &cp, mux.PaneLocation{}, false
+		}
+		return &cp, loc, true
+	}
+	return nil, mux.PaneLocation{}, false
+}
+
+func (m *Model) findWorkspacePeerCollision(entry conversation.Session) *sessionctl.Meta {
+	for i := range m.peers {
+		p := m.peers[i]
+		if m.cfg.SelfPID > 0 && p.PID == m.cfg.SelfPID {
+			continue
+		}
+		if p.Profile == m.cfg.ProfileName && strings.EqualFold(p.Harness, entry.Harness) && m.sameDirPaths(p.ProjectRoot, entry.Workspace) {
 			cp := p
 			return &cp
 		}
@@ -2272,18 +2885,6 @@ func (m *Model) sameWorkspaceCWD(ws string) bool {
 	return canonDirEqual(m.canonCurrentRepoRoot, m.canonRepoRoot(ws))
 }
 
-func exactSameDir(a, b string) bool {
-	a = strings.TrimSpace(a)
-	b = strings.TrimSpace(b)
-	if a == "" || b == "" {
-		return false
-	}
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	return fsutil.SameDir(a, b)
-}
-
 func workspaceRepoRoot(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
@@ -2296,18 +2897,6 @@ func workspaceRepoRoot(p string) string {
 		clean = strings.TrimSuffix(clean, "/.worktrees")
 	}
 	return filepath.FromSlash(clean)
-}
-
-func sameWorkspace(a, b string) bool {
-	if exactSameDir(a, b) {
-		return true
-	}
-	ra := workspaceRepoRoot(a)
-	rb := workspaceRepoRoot(b)
-	if ra == "" || rb == "" {
-		return false
-	}
-	return exactSameDir(ra, rb)
 }
 
 var precomputedTargetZones = [16]string{

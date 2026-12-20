@@ -1,6 +1,7 @@
 package sessionctl
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -79,5 +80,109 @@ func TestSessionctlEntrypoints_FailClosedOnEmptyOrRelativeStateDir(t *testing.T)
 				t.Fatalf("unexpected files created in CWD %q: %v", cwd, entries)
 			}
 		})
+	}
+}
+
+func TestVerifyLiveWithOptions(t *testing.T) {
+	t.Parallel()
+
+	errLookup := errors.New("start time lookup failed")
+	tests := []struct {
+		name string
+		meta Meta
+		opts DiscoverOptions
+		want bool
+	}{
+		{
+			name: "live match",
+			meta: Meta{PID: 4242, StartTime: 1700000000},
+			opts: DiscoverOptions{
+				IsAlive:   func(int) bool { return true },
+				StartTime: func(int) (int64, error) { return 1700000000, nil },
+			},
+			want: true,
+		},
+		{
+			name: "zero PID fails closed",
+			meta: Meta{PID: 0, StartTime: 1700000000},
+			opts: DiscoverOptions{
+				IsAlive:   func(int) bool { return true },
+				StartTime: func(int) (int64, error) { return 1700000000, nil },
+			},
+			want: false,
+		},
+		{
+			name: "negative PID fails closed",
+			meta: Meta{PID: -1, StartTime: 1700000000},
+			opts: DiscoverOptions{
+				IsAlive:   func(int) bool { return true },
+				StartTime: func(int) (int64, error) { return 1700000000, nil },
+			},
+			want: false,
+		},
+		{
+			name: "zero StartTime fails closed",
+			meta: Meta{PID: 4242, StartTime: 0},
+			opts: DiscoverOptions{
+				IsAlive:   func(int) bool { return true },
+				StartTime: func(int) (int64, error) { return 0, nil },
+			},
+			want: false,
+		},
+		{
+			name: "dead PID returns false",
+			meta: Meta{PID: 4242, StartTime: 1700000000},
+			opts: DiscoverOptions{
+				IsAlive: func(int) bool { return false },
+				StartTime: func(int) (int64, error) {
+					t.Fatal("StartTime must not be called for dead PID")
+					return 0, nil
+				},
+			},
+			want: false,
+		},
+		{
+			name: "PID reuse mismatched StartTime returns false",
+			meta: Meta{PID: 4242, StartTime: 1700000000},
+			opts: DiscoverOptions{
+				IsAlive:   func(int) bool { return true },
+				StartTime: func(int) (int64, error) { return 1700000999, nil },
+			},
+			want: false,
+		},
+		{
+			name: "ProcessStartTime error fails closed",
+			meta: Meta{PID: 4242, StartTime: 1700000000},
+			opts: DiscoverOptions{
+				IsAlive:   func(int) bool { return true },
+				StartTime: func(int) (int64, error) { return 1700000000, errLookup },
+			},
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := VerifyLiveWithOptions(tc.meta, tc.opts); got != tc.want {
+				t.Fatalf("VerifyLiveWithOptions(%+v) = %v, want %v", tc.meta, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVerifyLive_CurrentProcess(t *testing.T) {
+	t.Parallel()
+
+	pid := os.Getpid()
+	start, err := ProcessStartTime(pid)
+	if err != nil {
+		t.Fatalf("ProcessStartTime(%d): %v", pid, err)
+	}
+	if !VerifyLive(Meta{PID: pid, StartTime: start}) {
+		t.Fatalf("VerifyLive(self pid=%d start=%d) = false, want true", pid, start)
+	}
+	if VerifyLive(Meta{PID: pid, StartTime: start + 1}) {
+		t.Fatalf("VerifyLive(self with wrong StartTime) = true, want false")
 	}
 }

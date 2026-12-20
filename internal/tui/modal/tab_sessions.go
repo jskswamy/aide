@@ -33,6 +33,8 @@ type sessionsLoadedMsg struct {
 	err     error
 }
 
+var detectMuxSwitcher = mux.DetectSwitcher
+
 // SessionsModel is the BubbleTea sub-model for Tab 4 (Sessions: Active & History).
 type SessionsModel struct {
 	deps           SessionsDeps
@@ -84,8 +86,25 @@ func (m *SessionsModel) SetTheme(theme tui.Theme) {
 	m.theme.ApplyViewportStyles(&m.viewport)
 }
 
+// HasActiveYubiKeyModal reports whether the embedded Switch/History view has an
+// active inline YubiKey unlock modal.
+func (m SessionsModel) HasActiveYubiKeyModal() bool {
+	return m.convSearch != nil && m.convSearch.HasActiveYubiKeyModal()
+}
+
+// CancelAndDrainYubiKey cancels any active inline YubiKey session in Switch and
+// waits for its background goroutine to exit.
+func (m *SessionsModel) CancelAndDrainYubiKey() {
+	if m.convSearch != nil {
+		m.convSearch.CancelAndDrainYubiKey()
+	}
+}
+
 // IsCapturingInput reports whether the History sub-tab is actively capturing input.
 func (m SessionsModel) IsCapturingInput() bool {
+	if m.HasActiveYubiKeyModal() {
+		return true
+	}
 	if m.section == sessionsSecHistory && m.convSearch != nil {
 		return m.convSearch.IsCapturingInput()
 	}
@@ -106,6 +125,13 @@ func (m *SessionsModel) HandleEsc() bool {
 		return m.convSearch.HandleEsc()
 	}
 	return false
+}
+
+// CancelJump cancels any in-flight pane jump when leaving Switch/History.
+func (m *SessionsModel) CancelJump() {
+	if m.convSearch != nil {
+		m.convSearch.CancelJump()
+	}
 }
 
 // Cancel cancels any in-flight Gear 1 conversation search or OpenCode hydration
@@ -143,6 +169,7 @@ func (m *SessionsModel) setSectionViewOnly(name string) {
 	case "history", "switch", "":
 		m.section = sessionsSecHistory
 	case "active":
+		m.CancelJump()
 		m.section = sessionsSecActive
 	}
 }
@@ -155,6 +182,7 @@ func (m *SessionsModel) SelectSection(name string) tea.Cmd {
 		m.section = sessionsSecHistory
 		return m.ensureHistory()
 	case "active":
+		m.CancelJump()
 		m.section = sessionsSecActive
 	}
 	return nil
@@ -162,7 +190,7 @@ func (m *SessionsModel) SelectSection(name string) tea.Cmd {
 
 func (m *SessionsModel) ensureHistory() tea.Cmd {
 	if m.convSearch != nil {
-		return nil
+		return m.convSearch.RefreshLivePeers()
 	}
 	var profileName, currentCWD, homeDir, harnessName string
 	if m.deps.Draft != nil {
@@ -212,6 +240,7 @@ func (m *SessionsModel) ensureHistory() tea.Cmd {
 		ValidateWorkspace:  m.deps.ValidateWorkspace,
 		LoadSessions:       m.deps.LoadSessions,
 		DiscoverPeers:      func() ([]sessionctl.Meta, error) { return m.deps.Discover(m.deps.StateDir) },
+		Switcher:           detectMuxSwitcher(nil),
 		Session:            ranker,
 		AskFunc:            m.deps.AskFunc,
 		WarmFunc:           m.deps.WarmFunc,
@@ -264,6 +293,11 @@ func (m SessionsModel) Update(msg tea.Msg) (SessionsModel, tea.Cmd) {
 		m.scrollBy(0)
 		return m, nil
 	case tea.KeyPressMsg:
+		if m.HasActiveYubiKeyModal() {
+			cs, cmd := m.convSearch.Update(msg)
+			m.convSearch = &cs
+			return m, cmd
+		}
 		if !m.IsCapturingInput() {
 			switch msg.String() {
 			case "[":

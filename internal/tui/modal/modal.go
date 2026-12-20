@@ -578,7 +578,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case yubikey.PromptMsg:
 		if m.applyState == nil || msg.Session != m.applyState.session() {
-			return m, nil
+			return m.routeUnmatchedYubiKeyMsg(msg)
 		}
 		m.ykVisible = true
 		_, _, innerW, innerH := m.boxGeometry()
@@ -588,7 +588,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case yubikey.EventMsg:
 		if m.applyState == nil || msg.Session != m.applyState.session() {
-			return m, nil
+			return m.routeUnmatchedYubiKeyMsg(msg)
 		}
 		m.ykVisible = true
 		_, _, innerW, innerH := m.boxGeometry()
@@ -598,7 +598,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case yubikey.DoneMsg:
 		if m.applyState == nil || msg.Session != m.applyState.session() {
-			return m, nil
+			return m.routeUnmatchedYubiKeyMsg(msg)
 		}
 		timedOut := false
 		if dl := m.applyState.deadlinePtr(); dl != nil {
@@ -656,6 +656,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case tea.MouseMsg:
+		if m.activeChildHasYubiKeyModal() {
+			return m, nil
+		}
 		if m.confirming {
 			if m.applying && m.ykVisible {
 				var cmd tea.Cmd
@@ -700,6 +703,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.forwardToActiveTab(msg)
 
 	case tea.PasteMsg:
+		if m.activeChildHasYubiKeyModal() {
+			var cmd tea.Cmd
+			if m.sessions.HasActiveYubiKeyModal() {
+				m.sessions, cmd = m.sessions.Update(msg)
+			} else {
+				m.ask, cmd = m.ask.Update(msg)
+			}
+			return m, cmd
+		}
 		if m.confirming {
 			if m.applying && m.ykVisible {
 				var cmd tea.Cmd
@@ -733,6 +745,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case convsearch.JumpDoneMsg:
+		m.cancelActiveQueries()
+		m.result = Result{Outcome: OutcomeClose}
+		return m, tea.Quit
+
 	case convsearch.SelectMsg:
 		return m.handleConvSearchSelect(msg)
 
@@ -741,13 +758,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	if convsearch.IsAsyncMsg(msg) {
+		wasActive := m.sessions.HasActiveYubiKeyModal()
 		var cmd tea.Cmd
 		m.sessions, cmd = m.sessions.Update(msg)
+		if !wasActive && m.sessions.HasActiveYubiKeyModal() {
+			m.tabBar.SelectByID(tabIDSwitch)
+			m.sessions.section = sessionsSecHistory
+		}
 		return m, cmd
 	}
 	if permchat.IsAsyncMsg(msg) {
+		wasActive := m.ask.chat != nil && m.ask.chat.HasActiveYubiKeyModal()
 		var cmd tea.Cmd
 		m.ask, cmd = m.ask.Update(msg)
+		if !wasActive && m.ask.chat != nil && m.ask.chat.HasActiveYubiKeyModal() {
+			m.tabBar.SelectByID(tabIDAsk)
+		}
 		return m, cmd
 	}
 
@@ -760,7 +786,61 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m.forwardToActiveTab(msg)
 }
 
+func (m Model) activeChildHasYubiKeyModal() bool {
+	return m.sessions.HasActiveYubiKeyModal() || (m.ask.chat != nil && m.ask.chat.HasActiveYubiKeyModal())
+}
+
+func (m Model) routeUnmatchedYubiKeyMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+	if m.sessions.convSearch != nil {
+		wasActive := m.sessions.HasActiveYubiKeyModal()
+		var cmd tea.Cmd
+		m.sessions, cmd = m.sessions.Update(msg)
+		if !wasActive && m.sessions.HasActiveYubiKeyModal() {
+			m.tabBar.SelectByID(tabIDSwitch)
+			m.sessions.section = sessionsSecHistory
+		}
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	if m.ask.chat != nil {
+		wasActive := m.ask.chat.HasActiveYubiKeyModal()
+		var cmd tea.Cmd
+		m.ask, cmd = m.ask.Update(msg)
+		if !wasActive && m.ask.chat != nil && m.ask.chat.HasActiveYubiKeyModal() {
+			m.tabBar.SelectByID(tabIDAsk)
+		}
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	switch len(cmds) {
+	case 0:
+		return m, nil
+	case 1:
+		return m, cmds[0]
+	default:
+		return m, tea.Batch(cmds...)
+	}
+}
+
 func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.activeChildHasYubiKeyModal() {
+		if km.String() == "ctrl+c" {
+			m.cancelActiveQueries()
+			m.result = Result{Outcome: OutcomeClose}
+			return m, tea.Quit
+		}
+		var cmd tea.Cmd
+		if m.sessions.HasActiveYubiKeyModal() {
+			m.sessions, cmd = m.sessions.Update(km)
+		} else {
+			m.ask, cmd = m.ask.Update(km)
+		}
+		return m, cmd
+	}
+
 	// Never treat Esc (0x1b) as a forwarded hotkey when tui_key is "ctrl+[".
 	if m.req.Hotkey != 0 && m.req.Hotkey != 0x1b && tui.MatchesControlByte(km, m.req.Hotkey) {
 		m.cancelApplyAndDrain()
@@ -1238,7 +1318,11 @@ func (m Model) finishApplyValidation(err error) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) cancelActiveQueries() {
+	if m.ask.chat != nil {
+		m.ask.chat.CancelAndDrainYubiKey()
+	}
 	m.ask.CloseSession()
+	m.sessions.CancelAndDrainYubiKey()
 	m.sessions.Cancel()
 }
 
@@ -1406,6 +1490,9 @@ func (m *Model) clearActiveTabFilter() bool {
 
 func (m *Model) refreshActiveTab() tea.Cmd {
 	id := m.activeTabID()
+	if id != tabIDSwitch {
+		m.sessions.CancelJump()
+	}
 	usageCmd := m.usage.SetActive(id == tabIDUsage)
 	var extraCmd tea.Cmd
 	switch id {

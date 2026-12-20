@@ -2,9 +2,11 @@ package permchat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/yubikey"
 )
 
 var (
@@ -1436,4 +1439,219 @@ func TestPermchat_ThreeWidthSpacingStackedSizingAndScrollSync(t *testing.T) {
 			t.Errorf("at %dx%d scrolled view missing TOP_SCROLL_SENTINEL:\n%s", sz[0], sz[1], scrolled)
 		}
 	}
+}
+
+func TestModel_InlineYubiKeyUnlockRetryAutoRunAndMaxOnce(t *testing.T) {
+	if !IsAsyncMsg(yubikey.PromptMsg{}) || !IsAsyncMsg(yubikey.EventMsg{}) || !IsAsyncMsg(yubikey.DoneMsg{}) {
+		t.Fatal("expected IsAsyncMsg to include yubikey PromptMsg/EventMsg/DoneMsg")
+	}
+
+	errLocked := errors.New("store locked")
+	var askCalls atomic.Int32
+	var unlockCalls atomic.Int32
+	var seenPrompts []string
+
+	noColor := true
+	m := New(Config{
+		Theme:       tui.NewTheme(tui.ThemeOptions{NoColor: &noColor}),
+		ProfileName: "work",
+		Harness:     "claude",
+		Config:      testConfig(),
+		Width:       80,
+		Height:      24,
+		AskFunc: func(_ context.Context, prompt string, _ session.Scope, _ bool) (agentquery.AskResult, error) {
+			seenPrompts = append(seenPrompts, prompt)
+			n := askCalls.Add(1)
+			if n == 1 {
+				return agentquery.AskResult{}, errLocked
+			}
+			return agentquery.AskResult{Text: "docker allowed"}, nil
+		},
+		ExtractLockedStore: func(err error) (LockedStoreInfo, bool) {
+			if errors.Is(err, errLocked) {
+				return LockedStoreInfo{StoreName: "work", StorePath: "/cfg/secrets/work.enc.yaml", Unplugged: true, Err: err}, true
+			}
+			return LockedStoreInfo{}, false
+		},
+		UnlockStore: func(_ context.Context, _ string) error {
+			if unlockCalls.Add(1) == 1 {
+				return errors.New("age-plugin-yubikey: no YubiKey found")
+			}
+			return nil
+		},
+	})
+
+	// Submit prompt -> Ask returns errLocked -> modal activates.
+	m.promptInput.SetValue("allow docker")
+	m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected ask command")
+	}
+	doneMsg := runUntilAskDone(cmd)
+	m, ykCmd := m.Update(doneMsg)
+	if !m.HasActiveYubiKeyModal() || !m.IsCapturingInput() {
+		t.Fatal("expected inline YubiKey modal to be active and capturing input")
+	}
+	if ykCmd == nil {
+		t.Fatal("expected WaitCmd for active YubiKey session")
+	}
+
+	// Render check across 3 widths while YubiKey modal is active.
+	for _, sz := range [][2]int{{40, 12}, {80, 24}, {120, 36}} {
+		m.SetSize(sz[0], sz[1])
+		out := ansiAllRE.ReplaceAllString(m.View(), "")
+		for i, line := range strings.Split(out, "\n") {
+			if lw := lipgloss.Width(line); lw > sz[0] {
+				t.Errorf("YubiKey modal at %dx%d line %d overflow: %d > %d", sz[0], sz[1], i, lw, sz[0])
+			}
+		}
+	}
+
+	// First unlock attempt fails unplugged -> modal enters retry state strictly after DoneMsg.
+	ykMsg := ykCmd()
+	m, _ = m.Update(ykMsg)
+	if !m.HasActiveYubiKeyModal() || !m.ykModal.HasRetryError() {
+		t.Fatalf("expected modal to enter retry-error state after unplugged DoneMsg; active=%v retry=%v", m.HasActiveYubiKeyModal(), m.ykModal.HasRetryError())
+	}
+
+	// Press 'r' -> second unlock succeeds -> pending prompt auto-runs without retyping.
+	m, retryCmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	if retryCmd == nil {
+		t.Fatal("expected retry WaitCmd")
+	}
+	ykDone2 := retryCmd()
+	m, autoAskCmd := m.Update(ykDone2)
+	if m.HasActiveYubiKeyModal() {
+		t.Fatal("expected modal to close after successful unlock")
+	}
+	if autoAskCmd == nil {
+		t.Fatal("expected auto-run Ask command after unlock")
+	}
+	autoRes := runUntilAskDone(autoAskCmd)
+	m, _ = m.Update(autoRes)
+	if askCalls.Load() != 2 || len(seenPrompts) != 2 || seenPrompts[1] != "allow docker" {
+		t.Fatalf("expected pending prompt auto-run once, calls=%d prompts=%v", askCalls.Load(), seenPrompts)
+	}
+	if !strings.Contains(m.View(), "docker allowed") {
+		t.Fatalf("expected assistant response in view after auto-run, got:\n%s", m.View())
+	}
+
+	// Max-1-attempt-per-store guard: persistent errLocked must NOT loop.
+	var loopUnlockCalls atomic.Int32
+	m2 := New(Config{
+		Theme:       tui.NewTheme(tui.ThemeOptions{NoColor: &noColor}),
+		ProfileName: "work",
+		Harness:     "claude",
+		Config:      testConfig(),
+		Width:       80,
+		Height:      24,
+		AskFunc: func(_ context.Context, _ string, _ session.Scope, _ bool) (agentquery.AskResult, error) {
+			return agentquery.AskResult{}, errLocked
+		},
+		ExtractLockedStore: func(err error) (LockedStoreInfo, bool) {
+			if errors.Is(err, errLocked) {
+				return LockedStoreInfo{StoreName: "work", StorePath: "/cfg/secrets/work.enc.yaml", Err: err}, true
+			}
+			return LockedStoreInfo{}, false
+		},
+		UnlockStore: func(_ context.Context, _ string) error {
+			loopUnlockCalls.Add(1)
+			return nil
+		},
+	})
+	m2.promptInput.SetValue("loop test")
+	m2, cmd2 := m2.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m2, ykCmd2 := m2.Update(runUntilAskDone(cmd2))
+	m2, autoCmd2 := m2.Update(ykCmd2())
+	m2, _ = m2.Update(runUntilAskDone(autoCmd2))
+	if m2.HasActiveYubiKeyModal() {
+		t.Fatal("expected max-1-attempt-per-store guard to stop second unlock modal")
+	}
+	if loopUnlockCalls.Load() != 1 {
+		t.Fatalf("unlockCalls = %d, want 1", loopUnlockCalls.Load())
+	}
+	if !strings.Contains(m2.errMsg, "store locked") {
+		t.Fatalf("expected locked error surfaced after guard triggered, got %q", m2.errMsg)
+	}
+}
+
+func TestModel_YubiKeyModalCapturesPasteInsteadOfPromptInput(t *testing.T) {
+	noColor := true
+	errLocked := errors.New("store locked")
+	release := make(chan struct{})
+	defer close(release)
+
+	m := New(Config{
+		Theme:       tui.NewTheme(tui.ThemeOptions{NoColor: &noColor}),
+		ProfileName: "work",
+		Harness:     "claude",
+		Config:      testConfig(),
+		Width:       80,
+		Height:      24,
+		AskFunc: func(_ context.Context, _ string, _ session.Scope, _ bool) (agentquery.AskResult, error) {
+			return agentquery.AskResult{}, errLocked
+		},
+		ExtractLockedStore: func(err error) (LockedStoreInfo, bool) {
+			if errors.Is(err, errLocked) {
+				return LockedStoreInfo{StoreName: "work", StorePath: "/cfg/secrets/work.enc.yaml", Err: err}, true
+			}
+			return LockedStoreInfo{}, false
+		},
+		UnlockStore: func(ctx context.Context, _ string) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-release:
+				return nil
+			}
+		},
+	})
+
+	// Activate inline YubiKey modal via locked Ask response.
+	m.promptInput.SetValue("allow docker")
+	m, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = m.Update(runUntilAskDone(cmd))
+	if !m.HasActiveYubiKeyModal() {
+		t.Fatal("expected inline YubiKey modal to be active")
+	}
+	defer m.CancelAndDrainYubiKey()
+
+	// Deliver a secret PIN prompt to the active modal.
+	m, _ = m.Update(yubikey.PromptMsg{
+		Session: m.ykSess,
+		Prompt: yubikey.Prompt{
+			Kind:       yubikey.PromptRequestValue,
+			PluginName: "yubikey",
+			Prompt:     "Enter PIN",
+			Secret:     true,
+		},
+	})
+
+	// Pasting a PIN must populate ykModal.KVInput() and leave promptInput empty.
+	m, _ = m.Update(tea.PasteMsg{Content: "123456"})
+	if got := m.ykModal.KVInput().Value(); got != "123456" {
+		t.Fatalf("ykModal.KVInput().Value() = %q, want %q", got, "123456")
+	}
+	if got := m.promptInput.Value(); got != "" {
+		t.Fatalf("promptInput.Value() = %q, want empty (PIN must not leak into cleartext prompt)", got)
+	}
+}
+
+func runUntilAskDone(cmd tea.Cmd) tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, sub := range batch {
+			if sub == nil {
+				continue
+			}
+			sm := sub()
+			if ad, isDone := sm.(askDoneMsg); isDone {
+				return ad
+			}
+		}
+	}
+	return msg
 }

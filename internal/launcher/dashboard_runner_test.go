@@ -412,8 +412,15 @@ func TestStandaloneRankerPool_GatewaySecretResolutionAndNoTTYError(t *testing.T)
 	}
 
 	// 1. Software-age store + CLI `--gateway corp` + custom Launcher.LookPath:
-	// resolves gateway secret + Context.Env secret template, records ExactSecrets, and forwards LookPath.
+	// air-gap consent is checked BEFORE decrypting secrets; once consented,
+	// ReadOnlySpawner.Prepare resolves gateway secret + Context.Env secret template,
+	// records ExactSecrets via OnExactSecrets, and forwards LookPath.
+	fakeClaude := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\necho '{\"ranked\":[]}'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	var lookPathCalls atomic.Int32
+	var loadCalls atomic.Int32
 	l := &Launcher{
 		ConfigDir:      cfgDir,
 		Profile:        "work",
@@ -421,16 +428,21 @@ func TestStandaloneRankerPool_GatewaySecretResolutionAndNoTTYError(t *testing.T)
 		CredentialsSet: true,
 		LookPath: func(bin string) (string, error) {
 			lookPathCalls.Add(1)
+			if bin == "claude" {
+				return fakeClaude, nil
+			}
 			return "/opt/custom-bin/" + bin, nil
 		},
 	}
 	loadSecretStore = func(_ string) (map[string]string, error) {
+		loadCalls.Add(1)
 		return map[string]string{
 			"api_token": "gw-secret-value-123",
 			"proxy_tok": "proxy-secret-value-456",
 		}, nil
 	}
 
+	sharedCache := NewSecretCache("work")
 	pool := NewStandaloneRankerPool(StandaloneRankerOptions{
 		Config:      cfg,
 		ConfigDir:   cfgDir,
@@ -439,20 +451,30 @@ func TestStandaloneRankerPool_GatewaySecretResolutionAndNoTTYError(t *testing.T)
 		HomeDir:     home,
 		CWD:         proj,
 		Launcher:    l,
+		SecretCache: sharedCache,
 	})
-	defer pool.Close()
 
 	// Network mode "none" returns NeedsAirGapConsent from ReadOnlySpawner.Prepare
-	// after LookPath and gateway endpoint resolution succeed without spawning a binary.
+	// BEFORE decrypting any secrets (no premature YubiKey prompt).
 	res, err := pool.Ask(context.Background(), "claude", "find webhook", nil, false)
 	if err != nil {
-		t.Fatalf("StandaloneRankerPool.Ask(software age gateway) unexpected error: %v", err)
+		t.Fatalf("StandaloneRankerPool.Ask(air-gap check) unexpected error: %v", err)
 	}
 	if !res.NeedsAirGapConsent || res.AirGapTarget != "gw.work.example:443" {
 		t.Fatalf("expected gateway endpoint gw.work.example:443 resolved from --gateway corp, got %+v", res)
 	}
 	if lookPathCalls.Load() == 0 {
 		t.Fatal("expected Launcher.LookPath forwarded into standalone ranker spawner")
+	}
+	if loadCalls.Load() != 0 {
+		t.Fatalf("expected zero secret decryption before air-gap consent, got %d", loadCalls.Load())
+	}
+
+	// Once air-gap consent is granted, ReadOnlySpawner.Prepare resolves both gateway
+	// and Context.Secret template values and records them in pool.ExactSecrets().
+	_, _ = pool.Ask(context.Background(), "claude", "find webhook", nil, true)
+	if loadCalls.Load() == 0 {
+		t.Fatal("expected ReadOnlySpawner.Prepare to decrypt secrets after air-gap consent")
 	}
 	gotSecrets := pool.ExactSecrets()
 	var hasGWSecret, hasProxySecret bool
@@ -468,8 +490,19 @@ func TestStandaloneRankerPool_GatewaySecretResolutionAndNoTTYError(t *testing.T)
 		t.Fatalf("expected decrypted gateway & template secrets recorded in ExactSecrets, got %v", gotSecrets)
 	}
 
+	// Closing a pool with an injected SecretCache must NOT close the caller's cache.
+	pool.Close()
+	sharedCache.mu.Lock()
+	sharedClosed := sharedCache.closed
+	sharedCache.mu.Unlock()
+	if sharedClosed {
+		t.Fatal("expected injected SecretCache to remain open after RankerPool.Close()")
+	}
+	sharedCache.Close()
+
 	// 2. Interactive YubiKey store (`secrets.ErrNoTTYPrompt`):
-	// Warm fails silently in background, while Ask surfaces an actionable error wrapping ErrNoTTYPrompt.
+	// Warm stays strictly NonTTYClientUI and fails silently in background, while
+	// Ask surfaces *StoreLockedError wrapping ErrNoTTYPrompt with TUI guidance.
 	loadSecretStore = func(_ string) (map[string]string, error) {
 		return nil, secrets.ErrNoTTYPrompt
 	}
@@ -487,8 +520,12 @@ func TestStandaloneRankerPool_GatewaySecretResolutionAndNoTTYError(t *testing.T)
 	if msg := ykPool.Warm("claude")(); msg != nil {
 		t.Fatalf("expected Warm on YubiKey-gated store to fail silently with nil msg, got %v", msg)
 	}
-	_, ykErr := ykPool.Ask(context.Background(), "claude", "find webhook", nil, false)
-	if ykErr == nil || !errors.Is(ykErr, secrets.ErrNoTTYPrompt) {
+	_, ykErr := ykPool.Ask(context.Background(), "claude", "find webhook", nil, true)
+	var lockedErr *StoreLockedError
+	if ykErr == nil || !errors.As(ykErr, &lockedErr) {
+		t.Fatalf("expected Ask error wrapping *StoreLockedError, got %v", ykErr)
+	}
+	if !errors.Is(ykErr, secrets.ErrNoTTYPrompt) {
 		t.Fatalf("expected Ask error wrapping secrets.ErrNoTTYPrompt, got %v", ykErr)
 	}
 	if !strings.Contains(ykErr.Error(), `gateway "corp" requires secret store "work"`) || !strings.Contains(ykErr.Error(), "use / to filter locally") {

@@ -102,23 +102,30 @@ func (r *launcherModalRunner) loadDoctorForDashboard(_ context.Context, cwd, con
 }
 
 // DashboardQueryDeps returns AgentQuery and PostureBuilder callbacks for
-// dashboard.Deps backed by ReadOnlySpawner.
+// dashboard.Deps backed by ReadOnlySpawner. When an optional *SecretCache is
+// supplied, ReadOnlySpawner.Prepare reuses it across queries while callers
+// retain ownership of ResetForProfile and Close.
 func DashboardQueryDeps(
 	configDir, defaultHome string,
 	lookPath func(string) (string, error),
 	exactSecrets []string,
+	secretCache ...*SecretCache,
 ) (
 	agentQuery func(cfg *config.Config, profileName, projectRoot, homeDir string, posture agentquery.PostureSnapshot) (*agentquery.Session, error),
 	postureBuilder func(cfg *config.Config, profileName, projectRoot, homeDir string) agentquery.PostureSnapshot,
 ) {
-	return dashboardQueryDepsWithResolver(configDir, defaultHome, lookPath, func() []string { return exactSecrets }, nil, nil)
+	var cache *SecretCache
+	if len(secretCache) > 0 {
+		cache = secretCache[0]
+	}
+	return dashboardQueryDepsWithResolver(configDir, defaultHome, lookPath, func() []string { return exactSecrets }, nil, nil, cache)
 }
 
 func (r *launcherModalRunner) dashboardQueryDeps(defaultHome string) (
 	agentQuery func(cfg *config.Config, profileName, projectRoot, homeDir string, posture agentquery.PostureSnapshot) (*agentquery.Session, error),
 	postureBuilder func(cfg *config.Config, profileName, projectRoot, homeDir string) agentquery.PostureSnapshot,
 ) {
-	return dashboardQueryDepsWithResolver(r.launcher.configDir(), defaultHome, r.launcher.LookPath, r.snapshotSecretValues, r.resolvedEnvFor, nil)
+	return dashboardQueryDepsWithResolver(r.launcher.configDir(), defaultHome, r.launcher.LookPath, r.snapshotSecretValues, r.resolvedEnvFor, nil, nil)
 }
 
 func (r *launcherModalRunner) dashboardQueryDepsWithLiveSession(defaultHome, liveProfile, liveHarness, liveGateway string) (
@@ -152,7 +159,7 @@ func (r *launcherModalRunner) dashboardQueryDepsWithLiveSession(defaultHome, liv
 		}
 		return overlayConfigGateway(cfg, profileName, harnessName, liveGateway)
 	}
-	return dashboardQueryDepsWithResolver(r.launcher.configDir(), defaultHome, r.launcher.LookPath, r.snapshotSecretValues, r.resolvedEnvFor, prepareCfg)
+	return dashboardQueryDepsWithResolver(r.launcher.configDir(), defaultHome, r.launcher.LookPath, r.snapshotSecretValues, r.resolvedEnvFor, prepareCfg, nil)
 }
 
 func dashboardQueryDepsWithResolver(
@@ -161,6 +168,7 @@ func dashboardQueryDepsWithResolver(
 	getExactSecrets func() []string,
 	resolveEnv func(cfg *config.Config, profileName, harnessName string) map[string]string,
 	prepareCfg func(cfg *config.Config, profileName, harnessName string) *config.Config,
+	secretCache *SecretCache,
 ) (
 	agentQuery func(cfg *config.Config, profileName, projectRoot, homeDir string, posture agentquery.PostureSnapshot) (*agentquery.Session, error),
 	postureBuilder func(cfg *config.Config, profileName, projectRoot, homeDir string) agentquery.PostureSnapshot,
@@ -259,6 +267,7 @@ func dashboardQueryDepsWithResolver(
 			GatewayPort:        gwPort,
 			ResolvedProfileEnv: preResolved,
 			ExactSecrets:       exactSecrets,
+			SecretCache:        secretCache,
 		})
 		return agentquery.NewSession(agentquery.SessionConfig{
 			Role:           agentquery.RolePermissionAdvisor,
@@ -276,20 +285,6 @@ func dashboardQueryDepsWithResolver(
 		}), nil
 	}
 	return agentQuery, postureBuilder
-}
-
-// NewConversationRankerSession constructs a Role B (conversation_ranker)
-// agentquery.Session backed by ReadOnlySpawner with the profile's sandbox
-// policy and gateway endpoint. Returns nil if the profile's harness is not
-// eligible for profileName.
-func NewConversationRankerSession(
-	cfg *config.Config,
-	configDir, profileName, homeDir, cwd string,
-	lookPath func(string) (string, error),
-	exactSecrets []string,
-	harnessOverride ...string,
-) *agentquery.Session {
-	return NewConversationRankerSessionWithEnv(cfg, configDir, profileName, homeDir, cwd, lookPath, exactSecrets, nil, harnessOverride...)
 }
 
 // NewConversationRankerSessionWithEnv constructs a Role B (conversation_ranker)
@@ -526,29 +521,36 @@ func ValidateContinuationWorkspace(cfg *config.Config, configDir, profileName, t
 	return resolvedCWD, nil
 }
 
-func validateWorkspaceSandbox(
-	cleanCfg *config.Config,
-	resolvedCWD string,
-	remotes aidectx.RemoteLookup,
-	profileName string,
-	pathVars session.PathVars,
-) error {
-	targetRC, err := aidectx.ResolveSelected(cleanCfg, resolvedCWD, remotes, profileName)
-	if err != nil {
-		return fmt.Errorf("resolving profile %q for continuation workspace %q: %w", profileName, resolvedCWD, err)
+type sandboxPathCheckOptions struct {
+	TargetPath            string
+	ResolveDir            string
+	ProjectRoot           string
+	Remotes               aidectx.RemoteLookup
+	ProfileName           string
+	PathVars              session.PathVars
+	UnguardProjectSecrets bool
+	Subject               string
+}
+
+func checkPathAgainstProfileSandbox(cleanCfg *config.Config, opts sandboxPathCheckOptions) error {
+	if opts.Remotes == nil {
+		opts.Remotes = aidectx.RemoteLookup(func(string) string { return "" })
 	}
-	projRoot := aidectx.ProjectRoot(resolvedCWD)
-	envLookup := PreviewGetenv(targetRC.Context.Env, pathVars.Home)
+	targetRC, err := aidectx.ResolveSelected(cleanCfg, opts.ResolveDir, opts.Remotes, opts.ProfileName)
+	if err != nil {
+		return fmt.Errorf("resolving profile %q for %s %q: %w", opts.ProfileName, opts.Subject, opts.TargetPath, err)
+	}
+	envLookup := PreviewGetenv(targetRC.Context.Env, opts.PathVars.Home)
 	sbRes, err := ResolveSandbox(cleanCfg, targetRC, SandboxInputs{
-		ProjectRoot: projRoot,
-		HomeDir:     pathVars.Home,
+		ProjectRoot: opts.ProjectRoot,
+		HomeDir:     opts.PathVars.Home,
 		Getenv:      envLookup,
 		Variants: sandbox.VariantSelectionOptions{
 			EnvLookup: envLookup,
 		},
 	})
 	if err != nil {
-		return fmt.Errorf("resolving sandbox for continuation workspace %q: %w", resolvedCWD, err)
+		return fmt.Errorf("resolving sandbox for %s %q: %w", opts.Subject, opts.TargetPath, err)
 	}
 	if sbRes.Disabled {
 		return nil
@@ -561,47 +563,66 @@ func validateWorkspaceSandbox(
 	} else {
 		sbCfg = &config.SandboxPolicy{}
 	}
-	if !slices.Contains(sbCfg.Unguard, "project-secrets") {
+	if opts.UnguardProjectSecrets && !slices.Contains(sbCfg.Unguard, "project-secrets") {
 		sbCfg.Unguard = append(sbCfg.Unguard, "project-secrets")
 	}
 
 	customDefs, err := config.CustomGuardDefs(cleanCfg)
 	if err != nil {
-		return fmt.Errorf("continuation workspace %q custom guards: %w", resolvedCWD, err)
+		return fmt.Errorf("%s %q custom guards: %w", opts.Subject, opts.TargetPath, err)
 	}
 
 	placeholderRuntimeDir := filepath.Join(os.TempDir(), "aide-workspace-check")
 	policy, _, err := sandbox.PolicyFromConfigWithCustomGuards(sbCfg, sandbox.Paths{
-		ProjectRoot: projRoot,
+		ProjectRoot: opts.ProjectRoot,
 		RuntimeDir:  placeholderRuntimeDir,
-		HomeDir:     pathVars.Home,
+		HomeDir:     opts.PathVars.Home,
 		TempDir:     os.TempDir(),
-		Env:         previewEnvSlice(targetRC.Context.Env, pathVars.Home),
+		Env:         previewEnvSlice(targetRC.Context.Env, opts.PathVars.Home),
 	}, customDefs)
 	if err != nil {
-		return fmt.Errorf("continuation workspace %q sandbox policy: %w", resolvedCWD, err)
+		return fmt.Errorf("%s %q sandbox policy: %w", opts.Subject, opts.TargetPath, err)
 	}
 
-	guardPathVars := pathVars
-	guardPathVars.ProjectRoot = projRoot
+	guardPathVars := opts.PathVars
+	guardPathVars.ProjectRoot = opts.ProjectRoot
 	guardPathVars.RuntimeDir = placeholderRuntimeDir
-	if len(policy.ExtraDenied) > 0 && session.MatchesPathContainedWithVars(resolvedCWD, policy.ExtraDenied, guardPathVars) {
-		return fmt.Errorf("continuation workspace %q is blocked by sandbox.denied", resolvedCWD)
+	if len(policy.ExtraDenied) > 0 && session.MatchesPathContainedWithVars(opts.TargetPath, policy.ExtraDenied, guardPathVars) {
+		return fmt.Errorf("%s %q is blocked by sandbox.denied", opts.Subject, opts.TargetPath)
 	}
 
 	for _, gr := range sandbox.EvaluateGuardsWithCustomGuards(policy, customDefs) {
 		if len(gr.Protected) == 0 {
 			continue
 		}
-		if !session.MatchesPathContainedWithVars(resolvedCWD, gr.Protected, guardPathVars) {
+		if !session.MatchesPathContainedWithVars(opts.TargetPath, gr.Protected, guardPathVars) {
 			continue
 		}
-		if isAllowedByGuard(resolvedCWD, gr.Allowed) {
+		if isAllowedByGuard(opts.TargetPath, gr.Allowed) {
 			continue
 		}
-		return fmt.Errorf("continuation workspace %q is blocked by guard %q", resolvedCWD, gr.Name)
+		return fmt.Errorf("%s %q is blocked by guard %q", opts.Subject, opts.TargetPath, gr.Name)
 	}
 	return nil
+}
+
+func validateWorkspaceSandbox(
+	cleanCfg *config.Config,
+	resolvedCWD string,
+	remotes aidectx.RemoteLookup,
+	profileName string,
+	pathVars session.PathVars,
+) error {
+	return checkPathAgainstProfileSandbox(cleanCfg, sandboxPathCheckOptions{
+		TargetPath:            resolvedCWD,
+		ResolveDir:            resolvedCWD,
+		ProjectRoot:           aidectx.ProjectRoot(resolvedCWD),
+		Remotes:               remotes,
+		ProfileName:           profileName,
+		PathVars:              pathVars,
+		UnguardProjectSecrets: true,
+		Subject:               "continuation workspace",
+	})
 }
 
 func previewEnvSlice(profileEnv map[string]string, home string) []string {

@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/dashboard"
+	"github.com/jskswamy/aide/internal/tui/permchat"
 )
 
 // runDashboard is a test seam for verifying CLI dashboard dispatch without
@@ -165,6 +167,9 @@ func runStandaloneDashboardWithOptions(cmd *cobra.Command, initialRoute dashboar
 		ctx = context.Background()
 	}
 
+	secretCache := launcher.NewSecretCache(profileHint)
+	defer secretCache.Close()
+
 	return runDashboard(ctx, dashboard.Config{
 		ConfigDir:      config.Dir(),
 		StateDir:       fsutil.StateDir(homeDir),
@@ -182,14 +187,14 @@ func runStandaloneDashboardWithOptions(cmd *cobra.Command, initialRoute dashboar
 		Output:         outFile,
 		ProfileHint:    profileHint,
 		AgentOverride:  strings.TrimSpace(agentOverride),
-		Deps:           cmdDashboardDeps(profileHint),
+		Deps:           cmdDashboardDepsWithCache(profileHint, secretCache),
 	})
 }
 
-func cmdDashboardDeps(profileHint string) dashboard.Deps {
+func cmdDashboardDepsWithCache(profileHint string, secretCache *launcher.SecretCache) dashboard.Deps {
 	homeDir, _ := os.UserHomeDir()
-	agentQueryFn, postureFn := launcher.DashboardQueryDeps(config.Dir(), homeDir, nil, nil)
-	return dashboard.Deps{
+	agentQueryFn, postureFn := launcher.DashboardQueryDeps(config.Dir(), homeDir, nil, nil, secretCache)
+	deps := dashboard.Deps{
 		LoadDoctor: func(_ context.Context, cwd, configDir, homeDir string) (doctor.Report, error) {
 			if configDir == "" {
 				configDir = config.Dir()
@@ -214,6 +219,28 @@ func cmdDashboardDeps(profileHint string) dashboard.Deps {
 		AgentQuery:     agentQueryFn,
 		PostureBuilder: postureFn,
 	}
+	if secretCache != nil {
+		deps.OnProfileSwitch = func(profile string) {
+			secretCache.ResetForProfile(profile)
+		}
+		deps.ExtractLockedStore = func(err error) (permchat.LockedStoreInfo, bool) {
+			var locked *launcher.StoreLockedError
+			if !errors.As(err, &locked) || locked == nil {
+				return permchat.LockedStoreInfo{}, false
+			}
+			return permchat.LockedStoreInfo{
+				StoreName: locked.StoreName,
+				StorePath: locked.StorePath,
+				Unplugged: locked.Unplugged,
+				Err:       locked.Err,
+			}, true
+		}
+		deps.UnlockStore = func(ctx context.Context, storePath string) error {
+			_, err := secretCache.Loader(ctx, false, nil, nil)(storePath)
+			return err
+		}
+	}
+	return deps
 }
 
 func configShowCmd() *cobra.Command {

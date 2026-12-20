@@ -84,7 +84,7 @@ func newDashboardState(cfg Config) *dashboardState {
 	if projRoot == "" && cfg.CWD != "" {
 		projRoot = aidectx.ProjectRoot(cfg.CWD)
 	}
-	if isNeutralDir(projRoot, cfg.HomeDir) {
+	if fsutil.IsNeutralProjectDir(projRoot, cfg.HomeDir) {
 		projRoot = ""
 	}
 	s := &dashboardState{
@@ -619,6 +619,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.health, cmd = m.health.Update(msg, m.activeProfile)
 			return m, cmd
 		}
+		if m.permChat != nil && m.permChat.HasActiveYubiKeyModal() {
+			pm, cmd := m.permChat.Update(msg)
+			m.permChat = &pm
+			return m, cmd
+		}
 		return m, nil
 	}
 
@@ -678,6 +683,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
+	// Inline YubiKey unlock modal inside Ask Agent chat captures all input.
+	if m.permChat != nil && m.permChat.HasActiveYubiKeyModal() {
+		if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
+			m.permChat.CancelAndDrainYubiKey()
+			m.closeWarmChatSession()
+			m.cancelCommitAndDrain()
+			return m, tea.Quit
+		}
+		if _, isMouse := msg.(tea.MouseMsg); isMouse {
+			return m, nil
+		}
+		switch msg.(type) {
+		case tea.KeyPressMsg, tea.PasteMsg:
+			pm, cmd := m.permChat.Update(msg)
+			m.permChat = &pm
+			return m, cmd
+		}
+	}
+
 	// Emergency exit on Ctrl+C across all modals & views.
 	if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
 		m.closeWarmChatSession()
@@ -687,8 +711,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// Route background permchat async events (pre-warm / streaming / spinner) even when another route is active.
 	if permchat.IsAsyncMsg(msg) && m.permChat != nil {
+		wasActive := m.permChat.HasActiveYubiKeyModal()
 		pm, cmd := m.permChat.Update(msg)
 		m.permChat = &pm
+		if !wasActive && m.permChat.HasActiveYubiKeyModal() && m.route != RouteProfileChat {
+			m.route = RouteProfileChat
+			m.focus = FocusCanvas
+			m.drawerOpen = false
+		}
 		return m, cmd
 	}
 
@@ -1087,7 +1117,7 @@ func (m *Model) ensurePermChat() tea.Cmd {
 	}
 	cfg := m.state.draftConfig()
 	projectRoot := m.state.projectRoot
-	if isNeutralDir(projectRoot, m.state.homeDir) {
+	if fsutil.IsNeutralProjectDir(projectRoot, m.state.homeDir) {
 		projectRoot = ""
 	}
 
@@ -1190,6 +1220,8 @@ func (m *Model) ensurePermChat() tea.Cmd {
 		ActiveGuards:         posture.ActiveGuards,
 		DetectedSuggestions:  chips,
 		Session:              sess,
+		ExtractLockedStore:   m.state.deps.ExtractLockedStore,
+		UnlockStore:          m.state.deps.UnlockStore,
 		Width:                contentW,
 		Height:               contentH,
 	})
@@ -1248,14 +1280,14 @@ func (m *Model) saveProjectProposal(items []session.ValidatedProposalItem) (bool
 		return false, fmt.Errorf("configuration is read-only")
 	}
 	projectRoot := m.state.projectRoot
-	if projectRoot == "" || isNeutralDir(projectRoot, m.state.homeDir) {
+	if projectRoot == "" || fsutil.IsNeutralProjectDir(projectRoot, m.state.homeDir) {
 		return false, fmt.Errorf("cannot save project settings in a neutral directory; switch scope to profile")
 	}
 	poPath, err := config.ProjectConfigWriteTarget(projectRoot, false)
 	if err != nil {
 		return false, err
 	}
-	if isNeutralDir(filepath.Dir(poPath), m.state.homeDir) {
+	if fsutil.IsNeutralProjectDir(filepath.Dir(poPath), m.state.homeDir) {
 		return false, fmt.Errorf("refusing to write project config in neutral directory %s", filepath.Dir(poPath))
 	}
 	if info, lerr := os.Lstat(poPath); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -1369,57 +1401,6 @@ func applyProposalToProjectOverride(po *config.ProjectOverride, items []session.
 	return nil
 }
 
-// isNeutralDir mirrors launcher.IsNeutralDir without introducing an import cycle
-// between internal/tui/dashboard and internal/launcher.
-func isNeutralDir(dir, homeDir string) bool {
-	dirCands := canonicalNeutralCandidates(dir)
-	if len(dirCands) == 0 {
-		return false
-	}
-	for _, c := range dirCands {
-		if filepath.Dir(c) == c {
-			return true
-		}
-	}
-	var neutral []string
-	if strings.TrimSpace(homeDir) != "" {
-		homeCands := canonicalNeutralCandidates(homeDir)
-		neutral = append(neutral, homeCands...)
-		for _, hc := range homeCands {
-			if parent := filepath.Dir(hc); parent != hc {
-				neutral = append(neutral, canonicalNeutralCandidates(parent)...)
-			}
-		}
-	}
-	neutral = append(neutral, canonicalNeutralCandidates(os.TempDir())...)
-	neutral = append(neutral, canonicalNeutralCandidates("/tmp")...)
-	for _, c := range dirCands {
-		if slices.Contains(neutral, c) {
-			return true
-		}
-	}
-	return false
-}
-
-func canonicalNeutralCandidates(p string) []string {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return nil
-	}
-	clean := filepath.Clean(p)
-	if abs, err := filepath.Abs(clean); err == nil {
-		clean = filepath.Clean(abs)
-	}
-	out := []string{clean}
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
-		rc := filepath.Clean(resolved)
-		if rc != clean {
-			out = append(out, rc)
-		}
-	}
-	return out
-}
-
 func (m *Model) clearTransientBanners() {
 	m.toast = ""
 	m.toastIsErr = false
@@ -1489,7 +1470,7 @@ func (m *Model) activateRoute(r Route, focusCanvas bool) tea.Cmd {
 }
 
 func (m *Model) switchActiveProfile(target, toast string) tea.Cmd {
-	if m.saving || target == "" {
+	if m.saving || target == "" || (m.permChat != nil && m.permChat.HasActiveYubiKeyModal()) {
 		return nil
 	}
 	cfg := m.state.draftConfig()
@@ -1501,6 +1482,9 @@ func (m *Model) switchActiveProfile(target, toast string) tea.Cmd {
 	m.closeWarmChatSession()
 	m.activeProfile = target
 	m.ensureValidActiveProfile(target)
+	if m.state != nil && m.state.deps.OnProfileSwitch != nil {
+		m.state.deps.OnProfileSwitch(m.activeProfile)
+	}
 	m.state.clearUndo()
 	if toast != "" {
 		m.setToast(toast)
@@ -2192,7 +2176,7 @@ func (m Model) View() tea.View {
 	maxH := max(m.height, 8)
 
 	var out string
-	if m.route == RouteProfileChat {
+	if m.route == RouteProfileChat || (m.permChat != nil && m.permChat.HasActiveYubiKeyModal()) {
 		out = m.renderChatShell(maxW, maxH)
 	} else {
 		topBar := tui.Truncate(m.renderTopBar(maxW), maxW)
@@ -2280,6 +2264,9 @@ func (m Model) View() tea.View {
 		modalView = m.setup.ykModal.View(maxW, maxH)
 	case m.health.ykVisible:
 		modalView = m.health.ykModal.View(maxW, maxH)
+	case m.permChat != nil && m.permChat.HasActiveYubiKeyModal():
+		// permChat's YubiKey unlock modal is already rendered inside renderChatShell();
+		// suppress review and modalStack overlays so the unlock prompt stays on top.
 	case m.review.Active():
 		modalView = m.review.View(maxW, maxH)
 	default:
@@ -2615,6 +2602,11 @@ func (m Model) sidebarBadge(cfg *config.Config, r Route) string {
 }
 
 func (m Model) renderActiveCanvas(contentW, contentH int) string {
+	if m.permChat != nil && m.permChat.HasActiveYubiKeyModal() {
+		pm := *m.permChat
+		pm.SetSize(contentW, contentH)
+		return pm.View()
+	}
 	docPtr := m.doctorReportPtr()
 	if m.focus != FocusCanvas {
 		m.overview.hideCursor = true

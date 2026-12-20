@@ -280,28 +280,28 @@ func (l *Launcher) makePrepareSwitchWithCache(
 }
 
 func (l *Launcher) sourceStoreForHandoff(cwd, homeDir, projectRoot, profileName, sourceHarness string, sourceArgs []string, envLookup func(string) string) conversation.Store {
-	var cfg *config.Config
+	loaded, err := config.Load(l.configDir(), cwd)
+	if err != nil || loaded == nil {
+		return conversation.Store{}
+	}
+	l2 := *l
+	l2.Interactive = false
+	l2.promptProjectTrust = false
+	l2.Prompter = nil
+	if l2.IgnoreProjectConfig {
+		loaded.DropProjectConfig()
+	} else if _, gerr := l2.applyTrustGate(loaded); gerr != nil {
+		loaded.DropProjectConfig()
+	}
 	var profileCtx config.Context
-	if loaded, err := config.Load(l.configDir(), cwd); err == nil {
-		l2 := *l
-		l2.Interactive = false
-		l2.promptProjectTrust = false
-		l2.Prompter = nil
-		if l2.IgnoreProjectConfig {
-			loaded.DropProjectConfig()
-		} else if _, gerr := l2.applyTrustGate(loaded); gerr != nil {
-			loaded.DropProjectConfig()
-		}
-		cfg = loaded
-		if ctxCfg, ok := cfg.Contexts[profileName]; ok {
+	if ctxCfg, ok := loaded.Contexts[profileName]; ok {
+		profileCtx = ctxCfg
+	} else if loaded.DefaultContext != "" {
+		if ctxCfg, ok := loaded.Contexts[loaded.DefaultContext]; ok {
 			profileCtx = ctxCfg
-		} else if cfg.DefaultContext != "" {
-			if ctxCfg, ok := cfg.Contexts[cfg.DefaultContext]; ok {
-				profileCtx = ctxCfg
-			}
 		}
 	}
-	return ProfileStoreForHarness(cfg, l.configDir(), profileName, profileCtx, sourceHarness, projectRoot, homeDir, sourceArgs, envLookup)
+	return ProfileStoreForHarness(loaded, l.configDir(), profileName, profileCtx, sourceHarness, projectRoot, homeDir, sourceArgs, envLookup)
 }
 
 func (l *Launcher) resolveDefaultHarnessSwitch(cwd string) string {

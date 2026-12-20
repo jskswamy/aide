@@ -10,10 +10,8 @@ import (
 	"sync"
 
 	"github.com/jskswamy/aide/internal/config"
-	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
-	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/pkg/conversation"
 )
@@ -248,6 +246,9 @@ func parseAiderHistoryArg(args []string) string {
 }
 
 func isAiderHistoryPathAllowed(cfg *config.Config, configDir, profileName, projectRoot, targetPath, homeDir string) bool {
+	if cfg == nil {
+		return false
+	}
 	resolvedHome := homeDir
 	if resolvedHome != "" {
 		if rh, err := filepath.EvalSymlinks(resolvedHome); err == nil && rh != "" {
@@ -262,65 +263,19 @@ func isAiderHistoryPathAllowed(cfg *config.Config, configDir, profileName, proje
 	if err := session.NewControlPlaneChecker(pathVars).Check(targetPath, false); err != nil {
 		return false
 	}
-	if cfg == nil {
-		return true
-	}
 	if len(cfg.NeverAllow) > 0 && session.MatchesNeverAllowWithVars(targetPath, cfg.NeverAllow, pathVars) {
 		return false
 	}
 	cleanCfg := *cfg
 	cleanCfg.ProjectOverride = nil
-	remotes := aidectx.RemoteLookup(func(string) string { return "" })
-	targetRC, err := aidectx.ResolveSelected(&cleanCfg, projectRoot, remotes, profileName)
-	if err != nil {
-		return false
-	}
-	envLookup := PreviewGetenv(targetRC.Context.Env, pathVars.Home)
-	sbRes, err := ResolveSandbox(&cleanCfg, targetRC, SandboxInputs{
+	return checkPathAgainstProfileSandbox(&cleanCfg, sandboxPathCheckOptions{
+		TargetPath:  targetPath,
+		ResolveDir:  projectRoot,
 		ProjectRoot: projectRoot,
-		HomeDir:     pathVars.Home,
-		Getenv:      envLookup,
-		Variants:    sandbox.VariantSelectionOptions{EnvLookup: envLookup},
-	})
-	if err != nil {
-		return false
-	}
-	if sbRes.Disabled {
-		return true
-	}
-	var sbCfg *config.SandboxPolicy
-	if sbRes.Config != nil {
-		cp := sbRes.Config.Clone()
-		sbCfg = &cp
-	} else {
-		sbCfg = &config.SandboxPolicy{}
-	}
-	customDefs, err := config.CustomGuardDefs(&cleanCfg)
-	if err != nil {
-		return false
-	}
-	placeholderRuntimeDir := filepath.Join(os.TempDir(), "aide-workspace-check")
-	policy, _, err := sandbox.PolicyFromConfigWithCustomGuards(sbCfg, sandbox.Paths{
-		ProjectRoot: projectRoot,
-		RuntimeDir:  placeholderRuntimeDir,
-		HomeDir:     pathVars.Home,
-		TempDir:     os.TempDir(),
-		Env:         previewEnvSlice(targetRC.Context.Env, pathVars.Home),
-	}, customDefs)
-	if err != nil {
-		return false
-	}
-	guardVars := pathVars
-	guardVars.RuntimeDir = placeholderRuntimeDir
-	if len(policy.ExtraDenied) > 0 && session.MatchesPathContainedWithVars(targetPath, policy.ExtraDenied, guardVars) {
-		return false
-	}
-	for _, gr := range sandbox.EvaluateGuardsWithCustomGuards(policy, customDefs) {
-		if len(gr.Protected) > 0 && session.MatchesPathContainedWithVars(targetPath, gr.Protected, guardVars) && !isAllowedByGuard(targetPath, gr.Allowed) {
-			return false
-		}
-	}
-	return true
+		ProfileName: profileName,
+		PathVars:    pathVars,
+		Subject:     "aider chat history",
+	}) == nil
 }
 
 // NewProfileWorkspaceFilter returns a goroutine-safe WorkspaceFilter that

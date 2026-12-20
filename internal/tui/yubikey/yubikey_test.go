@@ -572,3 +572,87 @@ func TestModal_HandlePromptConciseFieldPrompt(t *testing.T) {
 		t.Fatalf("expected concise Value: field prompt inside KVInput, got %q", got)
 	}
 }
+
+func TestModal_RetryErrorState(t *testing.T) {
+	noColor := true
+	theme := tui.NewTheme(tui.ThemeOptions{NoColor: &noColor})
+	m := NewModal(theme, "Unlocking Secrets", DefaultTouchWaitMsg)
+	m.SetSize(70, 14)
+
+	m.HandlePrompt(Prompt{Kind: PromptRequestValue, Prompt: "PIN", Secret: true})
+	m.cancelling = true
+	m.SetRetryError("no YubiKey found \x1b[31m(unplugged)\x1b[0m")
+
+	if !m.HasRetryError() {
+		t.Fatal("expected HasRetryError() == true after SetRetryError")
+	}
+	if m.Cancelling() {
+		t.Fatal("expected SetRetryError to clear cancelling state")
+	}
+	if m.Prompt().Kind != PromptNone {
+		t.Fatalf("expected SetRetryError to clear active prompt, got %v", m.Prompt().Kind)
+	}
+	if strings.Contains(m.RetryError(), "\x1b[") {
+		t.Fatalf("expected RetryError to sanitize ANSI escapes, got %q", m.RetryError())
+	}
+
+	view := m.View(70, 14)
+	if !strings.Contains(view, "no YubiKey found") || !strings.Contains(view, "r:retry  esc:cancel") {
+		t.Fatalf("expected View to render retry error and hint, got:\n%s", view)
+	}
+
+	// Mouse click swallowed in retry state.
+	var retried, dismissed int
+	m, cmd := m.UpdateWithRetry(
+		tea.MouseClickMsg{X: 1, Y: 1, Button: tea.MouseLeft},
+		nil,
+		func() tea.Cmd { retried++; return nil },
+		func() { dismissed++ },
+	)
+	if cmd != nil || retried != 0 || dismissed != 0 || !m.HasRetryError() {
+		t.Fatalf("mouse event should be swallowed in retry state")
+	}
+
+	// 'r' clears retry error and invokes onRetry.
+	sentinel := func() tea.Msg { return "retried" }
+	m, cmd = m.UpdateWithRetry(
+		tea.KeyPressMsg{Code: 'r', Text: "r"},
+		nil,
+		func() tea.Cmd { retried++; return sentinel },
+		func() { dismissed++ },
+	)
+	if m.HasRetryError() || retried != 1 || cmd == nil || cmd() != "retried" {
+		t.Fatalf("expected 'r' to clear retryErr and invoke onRetry; hasRetry=%v retried=%d", m.HasRetryError(), retried)
+	}
+
+	// Enter also triggers retry.
+	m.SetRetryError("PC/SC reader busy")
+	m, cmd = m.UpdateWithRetry(
+		tea.KeyPressMsg{Code: tea.KeyEnter},
+		nil,
+		func() tea.Cmd { retried++; return sentinel },
+		func() { dismissed++ },
+	)
+	if m.HasRetryError() || retried != 2 || cmd == nil {
+		t.Fatalf("expected Enter to clear retryErr and invoke onRetry; hasRetry=%v retried=%d", m.HasRetryError(), retried)
+	}
+
+	// Esc clears retry error and invokes onDismiss.
+	m.SetRetryError("no reader")
+	m, _ = m.UpdateWithRetry(
+		tea.KeyPressMsg{Code: tea.KeyEsc},
+		nil,
+		func() tea.Cmd { retried++; return nil },
+		func() { dismissed++ },
+	)
+	if m.HasRetryError() || dismissed != 1 {
+		t.Fatalf("expected Esc to clear retryErr and invoke onDismiss; hasRetry=%v dismissed=%d", m.HasRetryError(), dismissed)
+	}
+
+	// Reset clears retry error.
+	m.SetRetryError("unplugged")
+	m.Reset()
+	if m.HasRetryError() || m.RetryError() != "" {
+		t.Fatalf("expected Reset to clear retryErr, got %q", m.RetryError())
+	}
+}

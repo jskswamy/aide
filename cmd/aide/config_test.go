@@ -133,7 +133,7 @@ func TestConfigEdit_RefusesInsideSandbox(t *testing.T) {
 }
 
 func TestCmdDashboardDeps_WiresQueryHooks(t *testing.T) {
-	deps := cmdDashboardDeps("default")
+	deps := cmdDashboardDepsWithCache("default", nil)
 	if deps.AgentQuery == nil {
 		t.Fatal("expected cmdDashboardDeps to wire non-nil AgentQuery")
 	}

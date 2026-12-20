@@ -21,7 +21,7 @@ import (
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/pkg/conversation"
+	"github.com/jskswamy/aide/internal/tui/convsearch"
 	"github.com/spf13/cobra"
 )
 
@@ -961,12 +961,14 @@ func TestSessionHistoryCmd_ReanchorsAndLaunchesSelectedHarness(t *testing.T) {
 	})
 
 	var pickedProfile string
-	runSessionHistoryPicker = func(_ *cobra.Command, _ *config.Config, _, _, _, profileName string, _ config.Context) (conversation.Session, bool, error) {
+	runSessionHistoryPicker = func(_ *cobra.Command, _ *config.Config, _, _, _, profileName string, _ config.Context) (convsearch.LaunchAction, bool, error) {
 		pickedProfile = profileName
-		return conversation.Session{
-			Harness:   "codex",
-			SessionID: "sess-codex-99",
-			Workspace: targetDir,
+		return convsearch.LaunchAction{
+			Kind:          convsearch.LaunchResume,
+			TargetHarness: "codex",
+			SourceHarness: "codex",
+			SessionID:     "sess-codex-99",
+			Workspace:     targetDir,
 		}, true, nil
 	}
 
@@ -1064,11 +1066,13 @@ func TestSessionHistoryCmd_RejectsCrossProfileAndHomeWorkspace(t *testing.T) {
 	}
 
 	for _, badWS := range []string{home, filepath.Dir(home), cfgDir, corpDir, symlinkToCorp, symlinkToRoot} {
-		runSessionHistoryPicker = func(*cobra.Command, *config.Config, string, string, string, string, config.Context) (conversation.Session, bool, error) {
-			return conversation.Session{
-				Harness:   "claude",
-				SessionID: "sess-claude-1",
-				Workspace: badWS,
+		runSessionHistoryPicker = func(*cobra.Command, *config.Config, string, string, string, string, config.Context) (convsearch.LaunchAction, bool, error) {
+			return convsearch.LaunchAction{
+				Kind:          convsearch.LaunchResume,
+				TargetHarness: "claude",
+				SourceHarness: "claude",
+				SessionID:     "sess-claude-1",
+				Workspace:     badWS,
 			}, true, nil
 		}
 		cmd := sessionHistoryCmd()
@@ -1143,9 +1147,9 @@ func TestSessionHistoryCmd_ResolvesIncludedGitRemoteSameAsLaunch(t *testing.T) {
 	t.Cleanup(func() { runSessionHistoryPicker = origPicker })
 
 	var pickedProfile string
-	runSessionHistoryPicker = func(_ *cobra.Command, _ *config.Config, _, _, _, profileName string, _ config.Context) (conversation.Session, bool, error) {
+	runSessionHistoryPicker = func(_ *cobra.Command, _ *config.Config, _, _, _, profileName string, _ config.Context) (convsearch.LaunchAction, bool, error) {
 		pickedProfile = profileName
-		return conversation.Session{}, false, nil
+		return convsearch.LaunchAction{}, false, nil
 	}
 
 	cmd := sessionHistoryCmd()
@@ -1155,6 +1159,114 @@ func TestSessionHistoryCmd_ResolvesIncludedGitRemoteSameAsLaunch(t *testing.T) {
 	if pickedProfile != "work" {
 		t.Fatalf("pickedProfile = %q, want work (must resolve included git remote identically to launch)", pickedProfile)
 	}
+}
+
+func TestSessionHistoryCmd_PreservesHandoffAndSettings(t *testing.T) {
+	home := t.TempDir()
+	xdg := filepath.Join(home, ".config")
+	cfgDir := filepath.Join(xdg, "aide")
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: default\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoDir := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := os.Chdir(repoDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+
+	origLaunchpad := runLaunchpadPicker
+	origSettings := runLaunchpadSettings
+	origLaunch := runSessionHistoryLaunch
+	t.Cleanup(func() {
+		runLaunchpadPicker = origLaunchpad
+		runLaunchpadSettings = origSettings
+		runSessionHistoryLaunch = origLaunch
+	})
+
+	t.Run("preserves LaunchHandoff across harnesses", func(t *testing.T) {
+		runLaunchpadPicker = func(_ *cobra.Command, opts launchpadOptions) (convsearch.LaunchAction, bool, error) {
+			if !opts.PinTargetHarness || opts.DefaultHarness != "codex" {
+				t.Fatalf("unexpected opts: PinTargetHarness=%v DefaultHarness=%q", opts.PinTargetHarness, opts.DefaultHarness)
+			}
+			return convsearch.LaunchAction{
+				Kind:          convsearch.LaunchHandoff,
+				TargetHarness: "codex",
+				SourceHarness: "claude",
+				SessionID:     "sess-claude-42",
+				Workspace:     repoDir,
+			}, true, nil
+		}
+
+		var gotL *launcher.Launcher
+		var gotAgent string
+		runSessionHistoryLaunch = func(l *launcher.Launcher, _ string, agentOverride string) error {
+			gotL = l
+			gotAgent = agentOverride
+			return nil
+		}
+
+		cmd := sessionHistoryCmd()
+		cmd.SetArgs([]string{"--agent", "codex"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("sessionHistoryCmd handoff failed: %v", err)
+		}
+		if gotAgent != "codex" {
+			t.Fatalf("agentOverride = %q, want codex", gotAgent)
+		}
+		if gotL == nil || gotL.ResumeSet || gotL.HandoffSource == nil {
+			t.Fatalf("expected HandoffSource and ResumeSet=false, got launcher=%+v", gotL)
+		}
+		if gotL.HandoffSource.Harness != "claude" || gotL.HandoffSource.SessionID != "sess-claude-42" {
+			t.Fatalf("unexpected HandoffSource: %+v", gotL.HandoffSource)
+		}
+	})
+
+	t.Run("handles LaunchSettings without failing on empty session ID", func(t *testing.T) {
+		pickerCalls := 0
+		settingsCalls := 0
+		runLaunchpadPicker = func(_ *cobra.Command, _ launchpadOptions) (convsearch.LaunchAction, bool, error) {
+			pickerCalls++
+			if pickerCalls == 1 {
+				return convsearch.LaunchAction{Kind: convsearch.LaunchSettings}, true, nil
+			}
+			return convsearch.LaunchAction{}, false, nil
+		}
+		runLaunchpadSettings = func(_ *cobra.Command, profileName, agentOverride string) error {
+			settingsCalls++
+			if profileName != "default" || agentOverride != "codex" {
+				t.Errorf("settings args = (%q, %q), want (default, codex)", profileName, agentOverride)
+			}
+			return nil
+		}
+		runSessionHistoryLaunch = func(*launcher.Launcher, string, string) error {
+			t.Fatal("runSessionHistoryLaunch must not run when LaunchSettings is followed by cancel")
+			return nil
+		}
+
+		cmd := sessionHistoryCmd()
+		cmd.SetArgs([]string{"--agent", "codex"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("sessionHistoryCmd settings failed: %v", err)
+		}
+		if settingsCalls != 1 || pickerCalls != 2 {
+			t.Fatalf("settingsCalls=%d pickerCalls=%d, want 1 and 2", settingsCalls, pickerCalls)
+		}
+	})
 }
 
 func TestNewInteractiveLauncher_SetsSharedRuntimeDeps(t *testing.T) {

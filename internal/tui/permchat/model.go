@@ -19,9 +19,13 @@ import (
 
 	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
-	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/yubikey"
+	"github.com/jskswamy/aide/pkg/conversation"
+
+	"filippo.io/age/plugin"
 )
 
 const secretPasteWarning = "Do not paste API keys in chat — press Shift+O → AI Providers & Keys to store credentials safely."
@@ -59,6 +63,15 @@ type CloseMsg struct{}
 // back to Config.Session.
 type AskFunc func(ctx context.Context, prompt string, scope session.Scope, airGapConsented bool) (agentquery.AskResult, error)
 
+// LockedStoreInfo carries recoverable hardware-key lock metadata extracted from
+// an Ask error without coupling permchat to internal/launcher.
+type LockedStoreInfo struct {
+	StoreName string
+	StorePath string
+	Unplugged bool
+	Err       error
+}
+
 // Config configures a permchat.Model instance.
 type Config struct {
 	Theme               tui.Theme
@@ -79,8 +92,12 @@ type Config struct {
 	DetectedSuggestions []SuggestionChip
 	Session             *agentquery.Session
 	AskFunc             AskFunc
-	Width               int
-	Height              int
+	// ExtractLockedStore classifies an Ask error as a recoverable store lock.
+	ExtractLockedStore func(err error) (LockedStoreInfo, bool)
+	// UnlockStore decrypts storePath using the ClientUI attached to ctx.
+	UnlockStore func(ctx context.Context, storePath string) error
+	Width       int
+	Height      int
 }
 
 type focusMode int
@@ -109,11 +126,12 @@ type warmDoneMsg struct {
 }
 
 // IsAsyncMsg reports whether msg is an internal permchat async message
-// (pre-warm completion, query completion, or spinner tick) that should be
-// routed back to the permchat model even when another tab/route is active.
+// (pre-warm completion, query completion, spinner tick, or inline YubiKey
+// session message) that should be routed back to the permchat model even when
+// another tab/route is active.
 func IsAsyncMsg(msg tea.Msg) bool {
 	switch msg.(type) {
-	case warmDoneMsg, askDoneMsg, spinTickMsg:
+	case warmDoneMsg, askDoneMsg, spinTickMsg, yubikey.PromptMsg, yubikey.EventMsg, yubikey.DoneMsg:
 		return true
 	default:
 		return false
@@ -168,6 +186,14 @@ type Model struct {
 	errMsg       string
 	infoMsg      string
 	zonePrefix   string
+
+	ykActive    bool
+	ykModal     yubikey.Modal
+	ykSess      *yubikey.Session
+	ykStoreName string
+	ykStorePath string
+	ykPending   string
+	ykAttempted map[string]bool
 }
 
 var permchatZoneSeq uint64
@@ -223,6 +249,7 @@ func New(cfg Config) Model {
 		reasonByKey: make(map[string]string),
 		chatID:      atomic.AddUint64(&permchatZoneSeq, 1),
 		zonePrefix:  fmt.Sprintf("permchat-%d-", atomic.AddUint64(&permchatZoneSeq, 1)),
+		ykModal:     yubikey.NewModal(cfg.Theme, "Unlocking Secrets", yubikey.DefaultTouchWaitMsg),
 	}
 	m.rebuildProposal()
 	if cfg.StartUnfocused || (!m.canAskLLM() && len(m.validated.Items) > 0) {
@@ -245,6 +272,7 @@ func (m *Model) SetSize(w, h int) {
 	widthChanged := newW != m.width
 	m.width = newW
 	m.height = newH
+	m.ykModal.SetSize(m.width, m.height)
 	tui.FitTextInputWidth(&m.promptInput, m.width)
 	m.syncChecklistSize()
 	if widthChanged && len(m.validated.Items) > 0 {
@@ -331,10 +359,31 @@ func (m Model) Validated() session.ValidatedProposal {
 	return m.validated
 }
 
+// HasActiveYubiKeyModal reports whether an inline YubiKey unlock modal is active.
+func (m Model) HasActiveYubiKeyModal() bool {
+	return m.ykActive
+}
+
+// CancelAndDrainYubiKey cancels any active inline YubiKey session and waits up
+// to yubikey.DefaultDrainTimeout for its goroutine to release PC/SC handles.
+func (m *Model) CancelAndDrainYubiKey() {
+	if m.ykSess != nil {
+		m.ykSess.Cancel()
+		m.ykSess.WaitDrain(yubikey.DefaultDrainTimeout)
+		m.ykSess = nil
+	}
+	m.ykActive = false
+	m.ykStoreName = ""
+	m.ykStorePath = ""
+	m.ykPending = ""
+	m.ykAttempted = nil
+	m.ykModal.Reset()
+}
+
 // IsCapturingInput reports whether the sub-model is actively consuming text
 // input or a modal confirmation prompt (suppressing parent global hotkeys).
 func (m Model) IsCapturingInput() bool {
-	if m.mode == modePrompt || m.mode == modeAirGapConfirm {
+	if m.ykActive || m.mode == modePrompt || m.mode == modeAirGapConfirm {
 		return true
 	}
 	return m.checklist.IsFiltering()
@@ -358,6 +407,18 @@ func (m *Model) Cancel() {
 // HandleEsc unwinds one layer of state inside permchat. It returns true when
 // Esc was consumed internally and false when the parent should close permchat.
 func (m *Model) HandleEsc() bool {
+	if m.ykActive {
+		if m.ykModal.HasRetryError() {
+			m.dismissYubiKeyModal("Unlock cancelled")
+			return true
+		}
+		if m.ykSess != nil && !m.ykModal.Cancelling() {
+			var cmd tea.Cmd
+			m.ykModal, cmd = m.ykModal.Update(tea.KeyPressMsg{Code: tea.KeyEsc}, m.ykSess)
+			_ = cmd
+		}
+		return true
+	}
 	if m.showDetails {
 		m.showDetails = false
 		return true
@@ -403,6 +464,7 @@ func (m *Model) HandleEsc() bool {
 // CloseSession cancels any in-flight Ask() and tears down the persistent
 // helper process, MCP socket, and scratch directories.
 func (m *Model) CloseSession() {
+	m.CancelAndDrainYubiKey()
 	m.Cancel()
 	m.airGapConsent = false
 	if m.cfg.Session != nil {
@@ -460,6 +522,64 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.SetSize(msg.Width, msg.Height)
 		return m, nil
 
+	case yubikey.PromptMsg:
+		if !m.ykActive || m.ykSess == nil || msg.Session != m.ykSess {
+			return m, nil
+		}
+		return m, tea.Batch(m.ykModal.HandlePrompt(msg.Prompt), m.ykSess.WaitCmd())
+
+	case yubikey.EventMsg:
+		if !m.ykActive || m.ykSess == nil || msg.Session != m.ykSess {
+			return m, nil
+		}
+		m.ykModal.HandleEvent(msg.Event)
+		return m, m.ykSess.WaitCmd()
+
+	case yubikey.DoneMsg:
+		if !m.ykActive || m.ykSess == nil || msg.Session != m.ykSess {
+			return m, nil
+		}
+		cancelling := m.ykModal.Cancelling()
+		m.ykSess = nil
+		if msg.Err == nil {
+			prompt := m.ykPending
+			m.ykPending = ""
+			m.ykActive = false
+			m.ykStoreName = ""
+			m.ykStorePath = ""
+			m.ykModal.Reset()
+			if strings.TrimSpace(prompt) != "" {
+				return m.startAsk(prompt)
+			}
+			m.mode = modePrompt
+			m.promptInput.Focus()
+			return m, nil
+		}
+		if cancelling {
+			m.dismissYubiKeyModal("Unlock cancelled")
+			return m, nil
+		}
+		if secrets.IsUnpluggedTokenError(msg.Err) || (m.cfg.ExtractLockedStore != nil && func() bool {
+			info, ok := m.cfg.ExtractLockedStore(msg.Err)
+			return ok && info.Unplugged
+		}()) {
+			m.ykModal.SetRetryError(msg.Err.Error())
+			return m, nil
+		}
+		pending := m.ykPending
+		m.ykPending = ""
+		m.ykActive = false
+		m.ykStoreName = ""
+		m.ykStorePath = ""
+		m.ykModal.Reset()
+		if pending != "" {
+			m.turns = append(m.turns, chatTurn{User: pending, Err: msg.Err.Error()})
+			m.chatScroll = 0
+		}
+		m.errMsg = msg.Err.Error()
+		m.infoMsg = ""
+		return m, nil
+
 	case spinTickMsg:
 		if !m.inFlight || msg.chatID != m.chatID || msg.seq != m.askSeq {
 			return m, nil
@@ -491,6 +611,19 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			turnTools = slices.Clone(msg.res.Diag.ToolCalls)
 		}
 		if msg.err != nil {
+			if m.cfg.ExtractLockedStore != nil && m.cfg.UnlockStore != nil {
+				if info, ok := m.cfg.ExtractLockedStore(msg.err); ok && info.StorePath != "" {
+					if m.ykAttempted == nil {
+						m.ykAttempted = make(map[string]bool)
+					}
+					if !m.ykAttempted[info.StorePath] {
+						m.ykAttempted[info.StorePath] = true
+						m.ykPending = m.activeUser
+						m.activeUser = ""
+						return m.startYubiKeyUnlock(info.StoreName, info.StorePath)
+					}
+				}
+			}
 			if m.activeUser != "" {
 				m.turns = append(m.turns, chatTurn{User: m.activeUser, Tools: turnTools, Err: msg.err.Error()})
 				m.activeUser = ""
@@ -543,21 +676,57 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseWheelMsg:
+		if m.ykActive {
+			return m, nil
+		}
 		return m.handleMouseWheel(msg)
 
 	case tea.MouseClickMsg:
+		if m.ykActive {
+			return m, nil
+		}
 		return m.handleMouseClick(msg)
 
 	case tea.KeyPressMsg:
+		if m.ykActive {
+			return m.updateYubiKeyModal(msg)
+		}
 		return m.handleKey(msg)
 	}
 
+	if m.ykActive {
+		return m.updateYubiKeyModal(msg)
+	}
 	if m.mode == modePrompt {
 		var cmd tea.Cmd
 		m.promptInput, cmd = m.promptInput.Update(msg)
 		return m, cmd
 	}
 	return m, nil
+}
+
+func (m Model) updateYubiKeyModal(msg tea.Msg) (Model, tea.Cmd) {
+	var retried, dismissed bool
+	var cmd tea.Cmd
+	m.ykModal, cmd = m.ykModal.UpdateWithRetry(
+		msg,
+		m.ykSess,
+		func() tea.Cmd {
+			retried = true
+			return nil
+		},
+		func() {
+			dismissed = true
+		},
+	)
+	if retried {
+		return m.startYubiKeyUnlock(m.ykStoreName, m.ykStorePath)
+	}
+	if dismissed {
+		m.dismissYubiKeyModal("Unlock cancelled")
+		return m, nil
+	}
+	return m, cmd
 }
 
 func (m Model) handleMouseWheel(mw tea.MouseWheelMsg) (Model, tea.Cmd) {
@@ -707,6 +876,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 				return m, nil
 			}
 			m.promptInput.SetValue("")
+			m.ykAttempted = nil
 			return m.startAsk(prompt)
 		}
 		var cmd tea.Cmd
@@ -1129,10 +1299,56 @@ func formatItemDesc(it session.ValidatedProposalItem) string {
 	return strings.Join(out, " | ")
 }
 
+func (m *Model) startYubiKeyUnlock(storeName, storePath string) (Model, tea.Cmd) {
+	unlockFn := m.cfg.UnlockStore
+	if unlockFn == nil || strings.TrimSpace(storePath) == "" {
+		return *m, nil
+	}
+	title := "Unlocking Secrets"
+	if strings.TrimSpace(storeName) != "" {
+		title = "Unlocking " + tui.SanitizeText(storeName)
+	}
+	m.ykStoreName = storeName
+	m.ykStorePath = storePath
+	m.ykActive = true
+	m.errMsg = ""
+	m.infoMsg = ""
+	m.ykModal = yubikey.NewModal(m.theme, title, yubikey.DefaultTouchWaitMsg)
+	m.ykModal.SetSize(m.width, m.height)
+	m.ykSess = yubikey.Start(context.Background(), func(ctx context.Context, ui *plugin.ClientUI) error {
+		return unlockFn(secrets.WithClientUI(ctx, ui), storePath)
+	})
+	return *m, m.ykSess.WaitCmd()
+}
+
+func (m *Model) dismissYubiKeyModal(infoMsg string) {
+	restored := m.ykPending
+	m.ykPending = ""
+	m.ykActive = false
+	m.ykSess = nil
+	m.ykStoreName = ""
+	m.ykStorePath = ""
+	m.ykModal.Reset()
+	if restored != "" {
+		m.mode = modePrompt
+		m.promptInput.SetValue(restored)
+		m.promptInput.CursorEnd()
+		m.promptInput.Focus()
+	}
+	if infoMsg != "" {
+		m.infoMsg = infoMsg
+	}
+}
+
 // View renders the permission assistant cleanly within width x height.
 func (m Model) View() string {
 	w := max(m.width, 20)
 	h := max(m.height, 8)
+	if m.ykActive {
+		modal := m.ykModal
+		modal.SetSize(w, h)
+		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal.View(w, h))
+	}
 
 	lines, footerLines, bodyH := m.computeChrome(w, h)
 	var bodyLines []string

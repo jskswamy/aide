@@ -412,7 +412,47 @@ func (m Model) View() string {
 			lines[i] = tui.Truncate(l, w)
 		}
 	}
-	return tui.StripANSIIfNoColor(m.theme, strings.Join(lines, "\n"))
+	base := strings.Join(lines, "\n")
+	if m.ykVisible {
+		yk := m.ykModal
+		yk.SetSize(max(w-4, 16), max(h/2, 8))
+		base = overlayCentered(base, yk.View(w, h), w, h)
+	}
+	return tui.StripANSIIfNoColor(m.theme, base)
+}
+
+func overlayCentered(base, overlay string, w, h int) string {
+	if strings.TrimSpace(overlay) == "" {
+		return base
+	}
+	baseLines := strings.Split(base, "\n")
+	for len(baseLines) < h {
+		baseLines = append(baseLines, "")
+	}
+	if len(baseLines) > h {
+		baseLines = baseLines[:h]
+	}
+	ovLines := strings.Split(overlay, "\n")
+	ovH := len(ovLines)
+	if ovH > h {
+		ovLines = ovLines[:h]
+		ovH = h
+	}
+	startY := max((h-ovH)/2, 0)
+	for i, ol := range ovLines {
+		rowIdx := startY + i
+		if rowIdx < 0 || rowIdx >= h {
+			continue
+		}
+		lineW := lipgloss.Width(ol)
+		if lineW > w {
+			ol = tui.Truncate(ol, w)
+			lineW = lipgloss.Width(ol)
+		}
+		leftPad := max((w-lineW)/2, 0)
+		baseLines[rowIdx] = strings.Repeat(" ", leftPad) + ol
+	}
+	return strings.Join(baseLines, "\n")
 }
 
 func (m Model) renderTopChromeWithMeta(w, h int) (lines []string, hasHeaderSettings bool) {
@@ -1438,6 +1478,19 @@ func (m Model) renderSelectedCardAction(r listRow, hName string, remW int) strin
 	crossDir := r.crossDir
 	tildeWS := r.tildeWS
 	shortDir := r.shortDir
+
+	if r.jumpLoc != nil && effTarget == hName {
+		muxLabel := cmp.Or(tui.SanitizeText(r.jumpMux), tui.SanitizeText(r.jumpLoc.Mux), "mux")
+		leadText := fmt.Sprintf("Jump to %s pane ", muxLabel)
+		if fullW := lipgloss.Width(leadText) + badgeW; fullW <= maxActionW {
+			return strings.Repeat(" ", remW-fullW) + m.theme.StatusOK.Render(leadText) + m.theme.KeyBadge.Render(enterBadge)
+		}
+		shortLead := fmt.Sprintf("Jump %s ", muxLabel)
+		if fullW := lipgloss.Width(shortLead) + badgeW; fullW <= maxActionW {
+			return strings.Repeat(" ", remW-fullW) + m.theme.StatusOK.Render(shortLead) + m.theme.KeyBadge.Render(enterBadge)
+		}
+		return strings.Repeat(" ", remW-badgeW) + m.theme.KeyBadge.Render(enterBadge)
+	}
 
 	if effTarget != "" && effTarget != hName {
 		if crossDir && tildeWS != "" {

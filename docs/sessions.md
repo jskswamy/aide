@@ -16,17 +16,18 @@ To run the agent directly, without the session host, pass
 
 Press `Ctrl+B` then `m`, or `Ctrl+]`, while the agent is running. A Quick Menu
 opens over the dimmed terminal. Press `1` to `6` to switch tabs (`1 Ask`,
-`2 Switch`, `3 Tools`, `4 Provider`, `5 Usage`, `6 Health`; or `?` from any tab
-to jump to `1 Ask`) and `Esc` to close it. You can also jump directly with
+`2 Switch`, `3 Tools`, `4 Provider`, `5 Usage`, `6 Health`; or `?` from
+`3 Tools`/`4 Provider`/`5 Usage`/`6 Health` to jump to `1 Ask`, and on
+`2 Switch` to start assistant conversation search) and `Esc` to close it. You can also jump directly with
 `Ctrl+B` then `i` (`6 Health › Posture & Live`) or `Ctrl+B` then `d`
 (`6 Health › Health & Doctor`). When `$TMUX` is set, the implicit `Ctrl+B`
 leader is automatically left to tmux unless `preferences.prefix` is explicitly
 configured; `Ctrl+]` always works.
 
-- **`1 Ask`** (`Ask Agent`, also reachable via global `?` or `aide session open --tab ask`) hosts the streaming, profile-bound configuration chat bound to the active session's harness. Press `Tab` to switch between the conversation prompt and the grouped **Proposed Grants** checklist (with a selected-grant detail panel), `Ctrl+S` to cycle apply scope (`session`/`project`/`profile`), and `Ctrl+D` to toggle redacted query details while typing or in flight. Confirmed grants (including additive custom capabilities) stage into the Confirm Gate before restart.
+- **`1 Ask`** (`Ask Agent`, also reachable via global `?` or `aide session open --tab ask`) hosts the streaming, profile-bound configuration chat bound to the active session's harness. Press `Tab` to switch between the conversation prompt and the grouped **Proposed Grants** checklist (with a selected-grant detail panel), `Ctrl+S` to cycle apply scope (`session`/`project`/`profile`), and `Ctrl+O` to toggle redacted query details in any mode (`Ctrl+D` also toggles details when not in idle prompt input, where it remains Readline forward-delete). Confirmed grants (including additive custom capabilities) stage into the Confirm Gate before restart.
 - **`2 Switch`** (`Sessions`) has two sub-tabs (`[`/`]` to switch):
   - `Active`: lists the aide sessions running on this machine (press `r` to refresh).
-  - `History`: lazily scans past conversations across eligible harnesses in the active profile (`/` local multi-token filter, `?` agent-assisted search). Selecting a same-directory conversation restarts in place resuming that session; selecting a conversation from another directory re-anchors the session to that directory and launches its harness. You can also open this standalone with `aide resume` or jump straight to it via `aide session open --section history`.
+  - `Switch`: lazily scans past conversations across eligible harnesses in the active profile (`/` local multi-token filter, `?` agent-assisted search). Selecting a same-directory conversation restarts in place resuming that session; selecting a conversation from another directory re-anchors the session to that directory and launches its harness. You can also open this standalone with `aide resume` or jump straight to it via `aide session open --section history` (`history` remains accepted as the CLI/protocol alias).
 - **`3 Tools`** (`Tools & Folders`) has four sections (`←`/`→` to switch): capabilities (with red `[High Access]` risk badges on elevated built-in and custom tools), paths, guards and network. Press `s` (`s:scope`) directly on this tab (or on Confirm) to cycle where staged grants apply (`this session only`, `.aide.yaml`, or `profile`), or press `?` (`?:ask agent`) to open the Permission Assistant for zero-LLM project/EPERM chips and agent-proposed sandbox grants validated against `aide`'s hard ceilings.
 - **`4 Provider`** (`Agent & Provider`) has five sections (`←`/`→` or `[`/`]` to switch) and shares `s:scope` directly on the tab (and on Confirm):
   - `Overview`: `y:yolo` toggles auto-approve, `g:gw` jumps to Gateways, `H:harn` jumps to Harnesses, `t:trust` jumps to Trust, and `e:env` jumps to Env/SOPS.

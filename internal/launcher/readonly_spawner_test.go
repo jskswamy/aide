@@ -2,6 +2,8 @@ package launcher
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,11 +11,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"filippo.io/age/plugin"
 	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/sandbox"
+	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
 )
 
@@ -1387,4 +1392,231 @@ func TestReadOnlySpawner_NeutralDirClearsProjectRoot(t *testing.T) {
 			t.Errorf("Prepare(%q): cmd.Dir = %q, want scratch %q", dir, spec.Cmd.Dir, scratch)
 		}
 	}
+}
+
+func TestClassifyStoreLockedError(t *testing.T) {
+	tests := []struct {
+		name          string
+		err           error
+		wantLocked    bool
+		wantUnplugged bool
+	}{
+		{
+			name:          "non-tty prompt locked",
+			err:           fmt.Errorf("failed to decrypt data key: %w", secrets.ErrNoTTYPrompt),
+			wantLocked:    true,
+			wantUnplugged: false,
+		},
+		{
+			name:          "non-tty prompt requesting yubikey insert",
+			err:           fmt.Errorf("yubikey: Please insert YubiKey: %w", secrets.ErrNoTTYPrompt),
+			wantLocked:    true,
+			wantUnplugged: true,
+		},
+		{
+			name:          "no yubikey found",
+			err:           errors.New("failed to decrypt data key: age-plugin-yubikey: no YubiKey found"),
+			wantLocked:    true,
+			wantUnplugged: true,
+		},
+		{
+			name:          "pcsc sharing violation",
+			err:           errors.New("failed to decrypt data key: PC/SC sharing violation"),
+			wantLocked:    true,
+			wantUnplugged: true,
+		},
+		{
+			name:       "missing store file is permanent",
+			err:        fmt.Errorf("stat store: %w", os.ErrNotExist),
+			wantLocked: false,
+		},
+		{
+			name:       "context canceled is permanent",
+			err:        context.Canceled,
+			wantLocked: false,
+		},
+		{
+			name:       "deadline exceeded is permanent",
+			err:        context.DeadlineExceeded,
+			wantLocked: false,
+		},
+		{
+			name:       "missing key in decrypted store is permanent",
+			err:        fmt.Errorf("gateway: %w", ErrCredentialKeyMissing),
+			wantLocked: false,
+		},
+		{
+			name:       "corrupt sops file is permanent",
+			err:        errors.New("failed to load encrypted secrets file: yaml: invalid"),
+			wantLocked: false,
+		},
+		{
+			name:       "mac mismatch is permanent",
+			err:        errors.New("failed to verify secrets data integrity: MAC mismatch"),
+			wantLocked: false,
+		},
+		{
+			name:       "wrong recipient / no identity matched is permanent",
+			err:        errors.New("failed to decrypt sops data key with age: no identity matched any of the recipients"),
+			wantLocked: false,
+		},
+		{
+			name:       "no age identities available is permanent",
+			err:        errors.New("no age identities available for decryption"),
+			wantLocked: false,
+		},
+		{
+			name:       "symlink rejected is permanent",
+			err:        errors.New(`secret store "/tmp/x" must not be a symlink`),
+			wantLocked: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyStoreLockedError("work", "corp", "/cfg/secrets/corp.enc.yaml", tc.err)
+			if tc.wantLocked {
+				if got == nil {
+					t.Fatalf("classifyStoreLockedError(%v) = nil, want *StoreLockedError", tc.err)
+				}
+				if got.ProfileName != "work" || got.StoreName != "corp" || got.StorePath != "/cfg/secrets/corp.enc.yaml" {
+					t.Errorf("unexpected StoreLockedError metadata: %+v", got)
+				}
+				if got.Unplugged != tc.wantUnplugged {
+					t.Errorf("Unplugged = %v, want %v", got.Unplugged, tc.wantUnplugged)
+				}
+				if !errors.Is(got, tc.err) {
+					t.Errorf("StoreLockedError does not unwrap original error %v", tc.err)
+				}
+			} else if got != nil {
+				t.Fatalf("classifyStoreLockedError(%v) = %+v, want nil", tc.err, got)
+			}
+		})
+	}
+}
+
+func TestReadOnlySpawner_ContextSecretResolutionViaSecretCache(t *testing.T) {
+	home := t.TempDir()
+	cfgDir := t.TempDir()
+	scratch := t.TempDir()
+	proj := t.TempDir()
+	secretsDir := filepath.Join(cfgDir, "secrets")
+	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(secretsDir, "work.enc.yaml")
+	if err := os.WriteFile(storePath, []byte("dummy: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeBin := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var decryptCalls atomic.Int32
+	var sawUI atomic.Bool
+	cache := NewSecretCache("work")
+	cache.decrypt = func(ctx context.Context, _ string) (map[string]string, error) {
+		decryptCalls.Add(1)
+		if _, ok := secrets.ClientUIFromContext(ctx); ok {
+			sawUI.Store(true)
+			return map[string]string{"api_tok": "sk-ctx-secret-999"}, nil
+		}
+		return nil, secrets.ErrNoTTYPrompt
+	}
+
+	workCtx := config.Context{
+		Name:   "work",
+		Agent:  "claude",
+		Secret: "work",
+		Env: map[string]string{
+			"CORP_API_KEY": "{{ .secrets.api_tok }}",
+		},
+	}
+	cfg := &config.Config{
+		DefaultContext: "work",
+		Contexts:       map[string]config.Context{"work": workCtx},
+	}
+
+	var recorded []string
+	capSB := &captureSandbox{}
+	sp := NewReadOnlySpawner(ReadOnlySpawnerOptions{
+		Config:      cfg,
+		ConfigDir:   cfgDir,
+		ProfileName: "work",
+		Context:     workCtx,
+		HomeDir:     home,
+		ProjectRoot: proj,
+		Sandbox:     capSB,
+		LookPath:    func(string) (string, error) { return fakeBin, nil },
+		SecretCache: cache,
+		OnExactSecrets: func(vals []string) {
+			recorded = append(recorded, vals...)
+		},
+	})
+
+	req := agentquery.SpawnRequest{
+		Role:        agentquery.RolePermissionAdvisor,
+		Harness:     "claude",
+		ProfileName: "work",
+		ProjectRoot: proj,
+		ScratchDir:  scratch,
+		SocketPath:  filepath.Join(scratch, "s"),
+		BridgeToken: "tok",
+		AideBinary:  fakeBin,
+		Prompt:      "hi",
+	}
+
+	// 1. Without ClientUI in ctx, Prepare returns typed *StoreLockedError.
+	_, err := sp.Prepare(context.Background(), req)
+	var locked *StoreLockedError
+	if !errors.As(err, &locked) {
+		t.Fatalf("Prepare without UI error = %v, want *StoreLockedError", err)
+	}
+	if locked.ProfileName != "work" || locked.StoreName != "work" || locked.StorePath != storePath {
+		t.Fatalf("unexpected StoreLockedError fields: %+v", locked)
+	}
+
+	// 2. With ClientUI in ctx, Prepare decrypts via SecretCache, injects env, and records ExactSecrets.
+	ui := &plugin.ClientUI{}
+	spec, err := sp.Prepare(secrets.WithClientUI(context.Background(), ui), req)
+	if err != nil {
+		t.Fatalf("Prepare with UI error = %v", err)
+	}
+	for _, p := range spec.CleanupPaths {
+		_ = os.RemoveAll(p)
+	}
+	if !sawUI.Load() {
+		t.Fatal("expected ClientUI from ctx threaded into SecretCache.decrypt")
+	}
+	if got, ok := envValue(spec.Cmd.Env, "CORP_API_KEY"); !ok || got != "sk-ctx-secret-999" {
+		t.Fatalf("CORP_API_KEY = (%q, %v), want sk-ctx-secret-999", got, ok)
+	}
+	if !slices.Contains(spec.ExactSecrets, "sk-ctx-secret-999") {
+		t.Fatalf("spec.ExactSecrets missing decrypted value: %v", spec.ExactSecrets)
+	}
+	if !slices.Contains(recorded, "sk-ctx-secret-999") {
+		t.Fatalf("OnExactSecrets missing decrypted value: %v", recorded)
+	}
+
+	// 3. Second Prepare WITHOUT ClientUI hits the warmed SecretCache with no re-decrypt.
+	callsBefore := decryptCalls.Load()
+	spec2, err := sp.Prepare(context.Background(), req)
+	if err != nil {
+		t.Fatalf("second Prepare (cache hit) error = %v", err)
+	}
+	for _, p := range spec2.CleanupPaths {
+		_ = os.RemoveAll(p)
+	}
+	if decryptCalls.Load() != callsBefore {
+		t.Fatalf("expected cache hit on second Prepare, decrypt calls went from %d to %d", callsBefore, decryptCalls.Load())
+	}
+
+	// 4. DashboardQueryDeps threads optional *SecretCache into ReadOnlySpawner.Prepare.
+	agentQueryFn, postureFn := DashboardQueryDeps(cfgDir, home, func(string) (string, error) { return fakeBin, nil }, nil, cache)
+	sess, err := agentQueryFn(cfg, "work", proj, home, postureFn(cfg, "work", proj, home))
+	if err != nil || sess == nil {
+		t.Fatalf("DashboardQueryDeps agentQuery = (%v, %v)", sess, err)
+	}
+	sess.Close()
 }

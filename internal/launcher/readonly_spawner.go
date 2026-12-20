@@ -49,6 +49,44 @@ type ReadOnlySpawnerOptions struct {
 	ResolvedProfileEnv map[string]string
 	ExactSecrets       []string
 	BaseEnv            []string
+	// SecretCache is an optional profile-scoped cache reused by Prepare for
+	// gateway and Context.Secret resolution.
+	SecretCache *SecretCache
+	// OnExactSecrets, when set, receives decrypted secret values resolved
+	// during Prepare so callers (such as RankerPool) can redact output.
+	OnExactSecrets func([]string)
+}
+
+// StoreLockedError reports that decrypting a secret store requires interactive
+// hardware-key unlock (PIN/touch) or retrying after a recoverable PC/SC or
+// unplugged-token error. Permanent errors (corrupt file, wrong recipient,
+// missing file, symlink rejection, missing key) are returned directly instead.
+type StoreLockedError struct {
+	ProfileName string
+	StoreName   string
+	StorePath   string
+	Unplugged   bool
+	Err         error
+}
+
+// Error implements error with actionable guidance.
+func (e *StoreLockedError) Error() string {
+	if e == nil {
+		return ""
+	}
+	store := cmp.Or(strings.TrimSpace(e.StoreName), filepath.Base(e.StorePath))
+	if e.Unplugged {
+		return fmt.Sprintf("secret store %q requires a hardware key (insert key and retry): %v", store, e.Err)
+	}
+	return fmt.Sprintf("secret store %q is locked (hardware key touch/PIN required): %v", store, e.Err)
+}
+
+// Unwrap returns the underlying decryption error.
+func (e *StoreLockedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
 }
 
 type readOnlySpawner struct {
@@ -176,8 +214,20 @@ func (s *readOnlySpawner) Prepare(ctx context.Context, req agentquery.SpawnReque
 	if opts.ConfigDir != "" {
 		secretsDir = filepath.Join(opts.ConfigDir, "secrets")
 	}
-	preResolved := scopedPreResolvedEnv(opts.ProfileName, opts.ResolvedProfileEnv)
-	gwEnv, gwSecrets, gwErr := resolveHelperGatewayEnv(opts.Context, d.Name, preResolved, secretsDir)
+	var baseLoader StoreLoader
+	if opts.SecretCache != nil {
+		baseLoader = opts.SecretCache.Loader(ctx, false, nil, nil)
+	} else {
+		baseLoader = func(path string) (map[string]string, error) {
+			if ui, ok := secrets.ClientUIFromContext(ctx); ok {
+				return secrets.LoadSecretsMapWithUI(path, ui)
+			}
+			return secrets.LoadSecretsMapWithUI(path, secrets.NonTTYClientUI())
+		}
+	}
+	loadStore := CachingStoreLoader(loadStoreFromWith(secretsDir, baseLoader))
+	preResolved := scopedPreResolvedEnv(profileName, opts.ResolvedProfileEnv)
+	gwEnv, gwSecrets, gwErr := resolveHelperGatewayEnv(profileName, opts.Context, d.Name, preResolved, secretsDir, loadStore)
 	if gwErr != nil {
 		return nil, gwErr
 	}
@@ -192,15 +242,53 @@ func (s *readOnlySpawner) Prepare(ctx context.Context, req agentquery.SpawnReque
 	for _, s := range gwSecrets {
 		exactSecrets = appendUniquePath(exactSecrets, s)
 	}
+	var pendingSecretTpls map[string]string
 	for k, rawV := range opts.Context.Env {
-		if isSecretTemplate(rawV) {
-			if resolvedV, ok := preResolved[k]; ok {
-				injectProfileEnv(k, resolvedV)
-				if strings.TrimSpace(resolvedV) != "" {
-					exactSecrets = appendUniquePath(exactSecrets, resolvedV)
-				}
+		if !isSecretTemplate(rawV) {
+			continue
+		}
+		if resolvedV, ok := preResolved[k]; ok && strings.TrimSpace(resolvedV) != "" {
+			injectProfileEnv(k, resolvedV)
+			exactSecrets = appendUniquePath(exactSecrets, resolvedV)
+			continue
+		}
+		if opts.Context.Secret != "" {
+			if pendingSecretTpls == nil {
+				pendingSecretTpls = make(map[string]string)
+			}
+			pendingSecretTpls[k] = rawV
+		}
+	}
+	if len(pendingSecretTpls) > 0 && opts.Context.Secret != "" {
+		storePath := resolveStoreAbsPath(secretsDir, opts.Context.Secret)
+		secretsMap, serr := loadStore(config.ResolveSecretPath(opts.Context.Secret))
+		if serr != nil {
+			if locked := classifyStoreLockedError(profileName, opts.Context.Secret, storePath, serr); locked != nil {
+				return nil, fmt.Errorf("profile %q requires secret store %q (hardware key touch/PIN cannot prompt while TUI is active): %w", profileName, opts.Context.Secret, locked)
+			}
+			return nil, fmt.Errorf("profile %q secret store %q: %w", profileName, opts.Context.Secret, serr)
+		}
+		for _, sv := range secretsMap {
+			if strings.TrimSpace(sv) != "" {
+				exactSecrets = appendUniquePath(exactSecrets, sv)
 			}
 		}
+		tplResolved, terr := config.ResolveTemplates(pendingSecretTpls, &config.TemplateData{
+			Secrets:     secretsMap,
+			ProjectRoot: cmp.Or(req.ProjectRoot, opts.ProjectRoot),
+		})
+		if terr != nil {
+			return nil, fmt.Errorf("profile %q resolving secret templates: %w", profileName, terr)
+		}
+		for k, v := range tplResolved {
+			injectProfileEnv(k, v)
+			if strings.TrimSpace(v) != "" {
+				exactSecrets = appendUniquePath(exactSecrets, v)
+			}
+		}
+	}
+	if opts.OnExactSecrets != nil && len(exactSecrets) > 0 {
+		opts.OnExactSecrets(slices.Clone(exactSecrets))
 	}
 	for k, v := range gwEnv {
 		injectProfileEnv(k, v)
@@ -231,9 +319,20 @@ func (s *readOnlySpawner) Prepare(ctx context.Context, req agentquery.SpawnReque
 	}
 	useACP := false
 
+	polGuards := guards.DefaultGuardNames()
+	polCustomGuards := guards.CustomGuardConfigs()
+	if opts.Config != nil {
+		customDefs, cgErr := config.CustomGuardDefs(opts.Config)
+		if cgErr != nil {
+			return nil, fmt.Errorf("readonly spawner: custom guards: %w", cgErr)
+		}
+		polGuards = sandbox.DefaultGuardsWithCustom(customDefs)
+		polCustomGuards = customDefs
+	}
+
 	pol := sandbox.Policy{
-		Guards:            guards.DefaultGuardNames(),
-		CustomGuards:      guards.CustomGuardConfigs(),
+		Guards:            polGuards,
+		CustomGuards:      polCustomGuards,
 		HomeDir:           opts.HomeDir,
 		ProjectRoot:       actualProjectRoot,
 		TempDir:           tmpDir,
@@ -594,58 +693,11 @@ func isLoopbackHost(host string) bool {
 	return h == "127.0.0.1" || h == "::1" || h == "localhost"
 }
 
-// IsNeutralDir reports whether dir resolves (after filepath.Clean and
-// filepath.EvalSymlinks) to a neutral directory that must never be granted as
-// a read-only helper ProjectRoot: filesystem root (/), homeDir ($HOME), the
-// parent of homeDir (e.g. /Users), os.TempDir(), or /tmp (handling macOS
-// /tmp -> /private/tmp).
+// IsNeutralDir reports whether dir resolves to a neutral directory that must
+// never be granted as a read-only helper ProjectRoot. It delegates to
+// fsutil.IsNeutralProjectDir.
 func IsNeutralDir(dir, homeDir string) bool {
-	dirCands := canonicalNeutralCandidates(dir)
-	if len(dirCands) == 0 {
-		return false
-	}
-	for _, c := range dirCands {
-		if filepath.Dir(c) == c {
-			return true
-		}
-	}
-	var neutral []string
-	if strings.TrimSpace(homeDir) != "" {
-		homeCands := canonicalNeutralCandidates(homeDir)
-		neutral = append(neutral, homeCands...)
-		for _, hc := range homeCands {
-			if parent := filepath.Dir(hc); parent != hc {
-				neutral = append(neutral, canonicalNeutralCandidates(parent)...)
-			}
-		}
-	}
-	neutral = append(neutral, canonicalNeutralCandidates(os.TempDir())...)
-	neutral = append(neutral, canonicalNeutralCandidates("/tmp")...)
-	for _, c := range dirCands {
-		if slices.Contains(neutral, c) {
-			return true
-		}
-	}
-	return false
-}
-
-func canonicalNeutralCandidates(p string) []string {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return nil
-	}
-	clean := filepath.Clean(p)
-	if abs, err := filepath.Abs(clean); err == nil {
-		clean = filepath.Clean(abs)
-	}
-	out := []string{clean}
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
-		rc := filepath.Clean(resolved)
-		if rc != clean {
-			out = append(out, rc)
-		}
-	}
-	return out
+	return fsutil.IsNeutralProjectDir(dir, homeDir)
 }
 
 func createHeadlessSBDir(homeDir string) (string, error) {
@@ -954,12 +1006,70 @@ func scopedPreResolvedEnv(profileName string, preResolved map[string]string) map
 	return preResolved
 }
 
+func resolveStoreAbsPath(secretsDir, store string) string {
+	target := config.ResolveSecretPath(store)
+	if secretsDir != "" {
+		base := filepath.Base(store)
+		if !strings.HasSuffix(base, ".enc.yaml") {
+			base += ".enc.yaml"
+		}
+		candidate := filepath.Join(secretsDir, base)
+		if _, err := os.Stat(candidate); err == nil {
+			target = candidate
+		}
+	}
+	return target
+}
+
+func classifyStoreLockedError(profileName, storeName, storePath string, err error) *StoreLockedError {
+	if err == nil {
+		return nil
+	}
+	var existing *StoreLockedError
+	if errors.As(err, &existing) {
+		return existing
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrCredentialKeyMissing) {
+		return nil
+	}
+	if errors.Is(err, secrets.ErrNoTTYPrompt) {
+		return &StoreLockedError{
+			ProfileName: profileName,
+			StoreName:   storeName,
+			StorePath:   storePath,
+			Unplugged:   secrets.IsUnpluggedTokenError(err),
+			Err:         err,
+		}
+	}
+	if secrets.IsPermanentStoreError(err) {
+		return nil
+	}
+	if secrets.IsUnpluggedTokenError(err) {
+		return &StoreLockedError{
+			ProfileName: profileName,
+			StoreName:   storeName,
+			StorePath:   storePath,
+			Unplugged:   true,
+			Err:         err,
+		}
+	}
+	return nil
+}
+
 // resolveHelperGatewayEnv resolves gateway environment variables for the active
 // profile's chosen gateway. When the gateway requires a secret store, it reuses
 // already-unlocked credentials from preResolved when available, and otherwise
-// attempts non-interactive decryption via NonTTYClientUI (so hardware/YubiKey
-// prompts never block the TUI).
-func resolveHelperGatewayEnv(ctx config.Context, harnessName string, preResolved map[string]string, secretsDir string) (map[string]string, []string, error) {
+// decrypts through load (bound to the caller's context ClientUI and SecretCache).
+// Recoverable hardware-key/PC/SC failures wrap *StoreLockedError.
+func resolveHelperGatewayEnv(
+	profileName string,
+	ctx config.Context,
+	harnessName string,
+	preResolved map[string]string,
+	secretsDir string,
+	load StoreLoader,
+) (map[string]string, []string, error) {
 	gwName, gw, ok := selectedHelperGateway(ctx, harnessName)
 	if !ok {
 		return nil, nil, nil
@@ -997,13 +1107,11 @@ func resolveHelperGatewayEnv(ctx config.Context, harnessName string, preResolved
 		if gw.Key == "" {
 			return nil, nil, fmt.Errorf("gateway %q requires secret store %q (open chat from an active aide session or unlock store first)", gwName, gw.Store)
 		}
-		load := loadStoreFromWith(secretsDir, func(path string) (map[string]string, error) {
-			return secrets.LoadSecretsMapWithUI(path, nil)
-		})
 		val, err := ResolveStoreKey(load, fmt.Sprintf("gateway %q", gwName), gw.Store, gw.Key)
 		if err != nil {
-			if errors.Is(err, secrets.ErrNoTTYPrompt) {
-				return nil, nil, fmt.Errorf("gateway %q requires secret store %q (hardware key touch/PIN cannot prompt while TUI is active — use / to filter locally, or open from an active aide session): %w", gwName, gw.Store, err)
+			storePath := resolveStoreAbsPath(secretsDir, gw.Store)
+			if locked := classifyStoreLockedError(profileName, gw.Store, storePath, err); locked != nil {
+				return nil, nil, fmt.Errorf("gateway %q requires secret store %q (hardware key touch/PIN cannot prompt while TUI is active — use / to filter locally, or open from an active aide session): %w", gwName, gw.Store, locked)
 			}
 			return nil, nil, fmt.Errorf("gateway %q requires secret store %q (open chat from an active aide session or unlock store first): %w", gwName, gw.Store, err)
 		}

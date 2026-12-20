@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/launcher"
 	"github.com/jskswamy/aide/internal/session"
+	"github.com/jskswamy/aide/internal/trust"
 	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/convsearch"
 	"github.com/jskswamy/aide/internal/tui/launchhud"
@@ -107,9 +109,9 @@ func TestBareAide_ShowInfoMatrix(t *testing.T) {
 		if pickerCalls != 1 {
 			t.Fatalf("pickerCalls = %d, want 1", pickerCalls)
 		}
-		if !gotOpts.ShowNewRow || gotOpts.InitialCursor != 0 || gotOpts.AllowEscLaunch {
-			t.Fatalf("unexpected bare Launchpad opts: ShowNewRow=%v InitialCursor=%d AllowEscLaunch=%v",
-				gotOpts.ShowNewRow, gotOpts.InitialCursor, gotOpts.AllowEscLaunch)
+		if !gotOpts.ShowNewRow || gotOpts.InitialCursor != 0 {
+			t.Fatalf("unexpected bare Launchpad opts: ShowNewRow=%v InitialCursor=%d",
+				gotOpts.ShowNewRow, gotOpts.InitialCursor)
 		}
 		if gotAgent != "pi" {
 			t.Fatalf("agent = %q, want pi", gotAgent)
@@ -342,7 +344,7 @@ func TestResumeCmd_PositionalPrecedenceAndHandoff(t *testing.T) {
 		t.Fatalf("expected store ID lookup to resolve sess-older, got launcher=%+v", gotL)
 	}
 
-	// 5. Free-text query opens Launchpad with ShowNewRow=false, AllowEscLaunch=false, InitialQuery="auth fix", DefaultHarness="codex".
+	// 5. Free-text query opens Launchpad with ShowNewRow=false, InitialQuery="auth fix", DefaultHarness="codex".
 	var gotOpts launchpadOptions
 	runLaunchpadPicker = func(_ *cobra.Command, opts launchpadOptions) (convsearch.LaunchAction, bool, error) {
 		gotOpts = opts
@@ -353,9 +355,9 @@ func TestResumeCmd_PositionalPrecedenceAndHandoff(t *testing.T) {
 	if err := cmdQuery.Execute(); err != nil {
 		t.Fatalf("aide resume query failed: %v", err)
 	}
-	if gotOpts.ShowNewRow || gotOpts.AllowEscLaunch || gotOpts.InitialCursor != 0 || gotOpts.InitialQuery != "auth fix" || gotOpts.DefaultHarness != "codex" || !gotOpts.PinTargetHarness {
-		t.Fatalf("unexpected query Launchpad opts: ShowNewRow=%v AllowEscLaunch=%v InitialCursor=%d InitialQuery=%q DefaultHarness=%q PinTargetHarness=%v",
-			gotOpts.ShowNewRow, gotOpts.AllowEscLaunch, gotOpts.InitialCursor, gotOpts.InitialQuery, gotOpts.DefaultHarness, gotOpts.PinTargetHarness)
+	if gotOpts.ShowNewRow || gotOpts.InitialCursor != 0 || gotOpts.InitialQuery != "auth fix" || gotOpts.DefaultHarness != "codex" || !gotOpts.PinTargetHarness {
+		t.Fatalf("unexpected query Launchpad opts: ShowNewRow=%v InitialCursor=%d InitialQuery=%q DefaultHarness=%q PinTargetHarness=%v",
+			gotOpts.ShowNewRow, gotOpts.InitialCursor, gotOpts.InitialQuery, gotOpts.DefaultHarness, gotOpts.PinTargetHarness)
 	}
 
 	// 6. Without --agent, PinTargetHarness stays false so interactive cards resume natively in their own harness.
@@ -628,4 +630,321 @@ func TestMaybeRunBareLaunchpad_RespectsIgnoreProjectConfig(t *testing.T) {
 	if !handled || !launched {
 		t.Fatalf("expected handled=true launched=true, got handled=%v launched=%v", handled, launched)
 	}
+}
+
+func TestStandaloneConvSearchModel_JumpDoneMsgExitsCleanly(t *testing.T) {
+	inner := convsearch.New(convsearch.Config{
+		Theme:      tui.DefaultTheme(),
+		Standalone: true,
+		Width:      80,
+		Height:     24,
+	})
+	sm := standaloneConvSearchModel{inner: inner, layout: config.LaunchpadLayoutCentered, theme: tui.DefaultTheme()}
+	updated, cmd := sm.Update(convsearch.JumpDoneMsg{})
+	if cmd == nil {
+		t.Fatal("expected tea.Quit cmd on JumpDoneMsg")
+	}
+	got, ok := updated.(standaloneConvSearchModel)
+	if !ok {
+		t.Fatalf("unexpected model type %T", updated)
+	}
+	if !got.jumped || got.selected != nil {
+		t.Fatalf("expected jumped=true selected=nil, got jumped=%v selected=%v", got.jumped, got.selected)
+	}
+}
+
+func TestResumeAndBareLaunchpad_HoistedSecretCacheAndUnconditionalReset(t *testing.T) {
+	_, cfgDir, repoDir := setupResumeTestEnv(t, "always")
+
+	origPicker := runLaunchpadPicker
+	origSettings := runLaunchpadSettings
+	t.Cleanup(func() {
+		runLaunchpadPicker = origPicker
+		runLaunchpadSettings = origSettings
+	})
+
+	var seenCaches []*launcher.SecretCache
+	call := 0
+	runLaunchpadPicker = func(_ *cobra.Command, opts launchpadOptions) (convsearch.LaunchAction, bool, error) {
+		call++
+		if opts.SecretCache == nil {
+			t.Fatal("expected hoisted SecretCache in launchpadOptions")
+		}
+		if opts.Launcher == nil || opts.Launcher.SecretCache != opts.SecretCache {
+			t.Fatal("expected Launcher.SecretCache to share hoisted SecretCache")
+		}
+		seenCaches = append(seenCaches, opts.SecretCache)
+		if call == 1 {
+			return convsearch.LaunchAction{Kind: convsearch.LaunchSettings}, true, nil
+		}
+		return convsearch.LaunchAction{}, false, nil
+	}
+	runLaunchpadSettings = func(*cobra.Command, string, string) error {
+		return nil
+	}
+
+	l := newInteractiveLauncher(false)
+	l.Interactive = true
+	l.ConfigDir = cfgDir
+
+	handled, err := maybeRunBareLaunchpad(&cobra.Command{}, l, repoDir, "", nil, false, false, nil, nil,
+		func(*launcher.Launcher, string, string, []string, bool, bool, []string, []string) error {
+			t.Fatal("runLaunch must not run when picker cancels")
+			return nil
+		},
+	)
+	if err != nil || !handled {
+		t.Fatalf("maybeRunBareLaunchpad = (%v, %v), want (true, nil)", handled, err)
+	}
+	if len(seenCaches) != 2 || seenCaches[0] != seenCaches[1] {
+		t.Fatalf("expected same hoisted SecretCache reused across Shift+O loop, got %v", seenCaches)
+	}
+}
+
+func TestBareLaunchpad_HonorsTrustedProjectAgentAndReload(t *testing.T) {
+	home, cfgDir, repoDir := setupResumeTestEnv(t, "always")
+	projFile := filepath.Join(repoDir, ".aide.yaml")
+	projContents := []byte("agent: codex\n")
+	if err := os.WriteFile(projFile, projContents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	canonProjFile, err := trust.CanonicalPath(projFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := trust.DefaultStore().Trust(canonProjFile, projContents); err != nil {
+		t.Fatal(err)
+	}
+
+	origPicker := runLaunchpadPicker
+	origSettings := runLaunchpadSettings
+	t.Cleanup(func() {
+		runLaunchpadPicker = origPicker
+		runLaunchpadSettings = origSettings
+	})
+
+	var seenDefaults []string
+	call := 0
+	runLaunchpadPicker = func(_ *cobra.Command, opts launchpadOptions) (convsearch.LaunchAction, bool, error) {
+		call++
+		seenDefaults = append(seenDefaults, opts.DefaultHarness)
+		if call == 1 {
+			return convsearch.LaunchAction{Kind: convsearch.LaunchSettings}, true, nil
+		}
+		return convsearch.LaunchAction{Kind: convsearch.LaunchNew, TargetHarness: opts.DefaultHarness}, true, nil
+	}
+	runLaunchpadSettings = func(*cobra.Command, string, string) error {
+		return nil
+	}
+
+	l := newInteractiveLauncher(false)
+	l.Interactive = true
+	l.ConfigDir = cfgDir
+
+	var launchedAgent string
+	handled, err := maybeRunBareLaunchpad(&cobra.Command{}, l, repoDir, "", nil, false, false, nil, nil,
+		func(_ *launcher.Launcher, _ string, agentOverride string, _ []string, _, _ bool, _, _ []string) error {
+			launchedAgent = agentOverride
+			return nil
+		},
+	)
+	if err != nil || !handled {
+		t.Fatalf("maybeRunBareLaunchpad = (%v, %v), want (true, nil)", handled, err)
+	}
+	if len(seenDefaults) != 2 || seenDefaults[0] != "codex" || seenDefaults[1] != "codex" {
+		t.Fatalf("seenDefaults = %v, want [codex codex]", seenDefaults)
+	}
+	if launchedAgent != "codex" {
+		t.Fatalf("launchedAgent = %q, want codex", launchedAgent)
+	}
+}
+
+func TestBareLaunchpad_PreservesConfiguredCustomAgentBinary(t *testing.T) {
+	_, cfgDir, repoDir := setupResumeTestEnv(t, "always")
+	cfgYAML := "default_profile: default\npreferences:\n  show_info: always\nagents:\n  my-claude:\n    harness: claude\n    binary: /opt/company/bin/claude\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: my-claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origPicker := runLaunchpadPicker
+	t.Cleanup(func() { runLaunchpadPicker = origPicker })
+
+	t.Run("keeps configured agent name on LaunchNew with default harness", func(t *testing.T) {
+		var gotDefault string
+		runLaunchpadPicker = func(_ *cobra.Command, opts launchpadOptions) (convsearch.LaunchAction, bool, error) {
+			gotDefault = opts.DefaultHarness
+			return convsearch.LaunchAction{Kind: convsearch.LaunchNew, TargetHarness: opts.DefaultHarness}, true, nil
+		}
+
+		l := newInteractiveLauncher(false)
+		l.Interactive = true
+		l.ConfigDir = cfgDir
+
+		var launchedAgent string
+		handled, err := maybeRunBareLaunchpad(&cobra.Command{}, l, repoDir, "", nil, false, false, nil, nil,
+			func(_ *launcher.Launcher, _ string, agentOverride string, _ []string, _, _ bool, _, _ []string) error {
+				launchedAgent = agentOverride
+				return nil
+			},
+		)
+		if err != nil || !handled {
+			t.Fatalf("maybeRunBareLaunchpad = (%v, %v), want (true, nil)", handled, err)
+		}
+		if gotDefault != "claude" {
+			t.Fatalf("DefaultHarness = %q, want claude", gotDefault)
+		}
+		if launchedAgent != "my-claude" {
+			t.Fatalf("launchedAgent = %q, want my-claude", launchedAgent)
+		}
+	})
+
+	t.Run("overrides when user switches to a different harness", func(t *testing.T) {
+		runLaunchpadPicker = func(_ *cobra.Command, _ launchpadOptions) (convsearch.LaunchAction, bool, error) {
+			return convsearch.LaunchAction{Kind: convsearch.LaunchNew, TargetHarness: "codex"}, true, nil
+		}
+
+		l := newInteractiveLauncher(false)
+		l.Interactive = true
+		l.ConfigDir = cfgDir
+
+		var launchedAgent string
+		handled, err := maybeRunBareLaunchpad(&cobra.Command{}, l, repoDir, "", nil, false, false, nil, nil,
+			func(_ *launcher.Launcher, _ string, agentOverride string, _ []string, _, _ bool, _, _ []string) error {
+				launchedAgent = agentOverride
+				return nil
+			},
+		)
+		if err != nil || !handled {
+			t.Fatalf("maybeRunBareLaunchpad = (%v, %v), want (true, nil)", handled, err)
+		}
+		if launchedAgent != "codex" {
+			t.Fatalf("launchedAgent = %q, want codex", launchedAgent)
+		}
+	})
+
+	t.Run("preserves custom agent on LaunchResume and LaunchHandoff", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			action convsearch.LaunchAction
+		}{
+			{
+				name: "resume",
+				action: convsearch.LaunchAction{
+					Kind:          convsearch.LaunchResume,
+					TargetHarness: "claude",
+					SourceHarness: "claude",
+					SessionID:     "sess-123",
+					Workspace:     repoDir,
+					SameDir:       true,
+				},
+			},
+			{
+				name: "handoff",
+				action: convsearch.LaunchAction{
+					Kind:          convsearch.LaunchHandoff,
+					TargetHarness: "claude",
+					SourceHarness: "codex",
+					SessionID:     "sess-456",
+					Workspace:     repoDir,
+					SameDir:       true,
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				runLaunchpadPicker = func(_ *cobra.Command, _ launchpadOptions) (convsearch.LaunchAction, bool, error) {
+					return tc.action, true, nil
+				}
+				l := newInteractiveLauncher(false)
+				l.Interactive = true
+				l.ConfigDir = cfgDir
+
+				var launchedAgent string
+				handled, err := maybeRunBareLaunchpad(&cobra.Command{}, l, repoDir, "", nil, false, false, nil, nil,
+					func(_ *launcher.Launcher, _ string, agentOverride string, _ []string, _, _ bool, _, _ []string) error {
+						launchedAgent = agentOverride
+						return nil
+					},
+				)
+				if err != nil || !handled {
+					t.Fatalf("maybeRunBareLaunchpad = (%v, %v), want (true, nil)", handled, err)
+				}
+				if launchedAgent != "my-claude" {
+					t.Fatalf("launchedAgent = %q, want my-claude", launchedAgent)
+				}
+			})
+		}
+	})
+}
+
+func TestResolveDirectResumeAction_BeyondDefaultCap(t *testing.T) {
+	home, _, repoDir := setupResumeTestEnv(t, "always")
+	otherDir := filepath.Join(home, "other-repo")
+	if err := os.MkdirAll(otherDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTranscript := func(ws, id, text string, mtime time.Time) {
+		t.Helper()
+		encoded := strings.ReplaceAll(ws, "/", "-")
+		projDir := filepath.Join(home, ".claude", "projects", encoded)
+		if err := os.MkdirAll(projDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(projDir, id+".jsonl")
+		line := `{"type":"user","cwd":"` + ws + `","sessionId":"` + id + `","message":{"role":"user","content":"` + text + `"}}` + "\n"
+		if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	now := time.Now().Truncate(time.Second)
+	// Seed an older session in repoDir beyond the default 400-session cap.
+	writeTranscript(repoDir, "sess-old-local", "old local conversation", now.Add(-10*time.Hour))
+	// Seed 405 newer sessions in otherDir.
+	for i := range 405 {
+		writeTranscript(otherDir, fmt.Sprintf("sess-other-%03d", i), "other repo work", now.Add(-time.Duration(i)*time.Second))
+	}
+
+	cfgDir := filepath.Join(home, ".config", "aide")
+	cfg, err := config.LoadQuiet(cfgDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileCtx := cfg.Contexts["default"]
+
+	t.Run("latest finds current-folder session past 400 newer foreign sessions", func(t *testing.T) {
+		action, matched, err := resolveDirectResumeAction(context.Background(), cfg, cfgDir, home, repoDir, "default", profileCtx, "latest", "")
+		if err != nil {
+			t.Fatalf("resolveDirectResumeAction(latest) failed: %v", err)
+		}
+		if !matched {
+			t.Fatal("expected latest to match")
+		}
+		if action.SessionID != "sess-old-local" {
+			t.Fatalf("SessionID = %q, want sess-old-local", action.SessionID)
+		}
+		if !action.SameDir {
+			t.Fatal("expected SameDir=true for current-folder session")
+		}
+	})
+
+	t.Run("exact session ID finds older session past 400 newest sessions", func(t *testing.T) {
+		action, matched, err := resolveDirectResumeAction(context.Background(), cfg, cfgDir, home, otherDir, "default", profileCtx, "sess-old-local", "")
+		if err != nil {
+			t.Fatalf("resolveDirectResumeAction(sess-old-local) failed: %v", err)
+		}
+		if !matched {
+			t.Fatal("expected exact session ID to match beyond default 400 cap")
+		}
+		if action.SessionID != "sess-old-local" {
+			t.Fatalf("SessionID = %q, want sess-old-local", action.SessionID)
+		}
+	})
 }

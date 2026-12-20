@@ -16,6 +16,7 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/launcher"
+	"github.com/jskswamy/aide/internal/mux"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/status"
 	"github.com/jskswamy/aide/pkg/conversation"
@@ -37,10 +38,10 @@ type launchpadOptions struct {
 	PinTargetHarness   bool
 	ShowNewRow         bool
 	InitialCursor      int
-	AllowEscLaunch     bool
 	InitialQuery       string
 	Layout             string
 	Launcher           *launcher.Launcher
+	SecretCache        *launcher.SecretCache
 }
 
 // runLaunchpadPicker is a test seam for verifying bare `aide` and `aide resume`
@@ -109,7 +110,13 @@ func resumeCmd() *cobra.Command {
 			l.Credentials = sel.Credentials
 			l.CredentialsSet = sel.CredentialsSet
 
-			targetHarness := launcher.ResolveProfileHarness(cfg, profileName, sf.agent)
+			var targetHarness, defaultAgentName string
+			if strings.TrimSpace(sf.agent) != "" {
+				defaultAgentName = strings.TrimSpace(sf.agent)
+				targetHarness = launcher.ResolveProfileHarness(cfg, profileName, defaultAgentName)
+			} else {
+				targetHarness, defaultAgentName = resolveLaunchpadDefaultAgent(l, cfg, cwd, homeDir, profileName)
+			}
 			availHarnesses := eligibleLaunchHarnesses(profileName, exec.LookPath)
 			agentPinned := cmd.Flags().Changed("agent")
 			directTarget := ""
@@ -132,12 +139,17 @@ func resumeCmd() *cobra.Command {
 				if lastFlag {
 					token = "latest"
 				}
-				if action, matched, derr := resolveDirectResumeAction(cmdContext(cmd), cfg, homeDir, cwd, profileName, profileCtx, token, directTarget); derr != nil {
+				if action, matched, derr := resolveDirectResumeAction(cmdContext(cmd), cfg, cfgDir, homeDir, cwd, profileName, profileCtx, token, directTarget); derr != nil {
 					return derr
 				} else if matched {
+					action = restoreConfiguredAgentName(action, targetHarness, defaultAgentName)
 					return executeLaunchAction(cmd, l, cfg, cfgDir, homeDir, cwd, profileName, action, agentArgs, false, false, withCaps, withoutCaps, runLaunch)
 				}
 			}
+
+			secretCache := launcher.NewSecretCache(profileName)
+			defer secretCache.Close()
+			l.SecretCache = secretCache
 
 			resolvedPrefs := resolveLaunchpadPreferences(cfg)
 			layout := resolvedPrefs.EffectiveLaunchpadLayout()
@@ -154,10 +166,10 @@ func resumeCmd() *cobra.Command {
 					PinTargetHarness:   agentPinned,
 					ShowNewRow:         false,
 					InitialCursor:      0,
-					AllowEscLaunch:     false,
 					InitialQuery:       queryText,
 					Layout:             layout,
 					Launcher:           l,
+					SecretCache:        secretCache,
 				})
 				if perr != nil {
 					return perr
@@ -176,13 +188,23 @@ func resumeCmd() *cobra.Command {
 							profileCtx = nc
 							l.Profile = profileName
 						}
-						targetHarness = launcher.ResolveProfileHarness(cfg, profileName, sf.agent)
+						if strings.TrimSpace(sf.agent) != "" {
+							defaultAgentName = strings.TrimSpace(sf.agent)
+							targetHarness = launcher.ResolveProfileHarness(cfg, profileName, defaultAgentName)
+						} else {
+							targetHarness, defaultAgentName = resolveLaunchpadDefaultAgent(l, cfg, cwd, homeDir, profileName)
+						}
 						availHarnesses = eligibleLaunchHarnesses(profileName, exec.LookPath)
 						resolvedPrefs = resolveLaunchpadPreferences(cfg)
 						layout = resolvedPrefs.EffectiveLaunchpadLayout()
 					}
+					// Always zero and rebind the shared SecretCache after Settings returns.
+					secretCache.ResetForProfile(profileName)
+					l.SecretCache = secretCache
 					continue
 				}
+				action = restoreConfiguredAgentName(action, targetHarness, defaultAgentName)
+				l.SecretCache = secretCache
 				return executeLaunchAction(cmd, l, cfg, cfgDir, homeDir, cwd, profileName, action, agentArgs, false, false, withCaps, withoutCaps, runLaunch)
 			}
 		},
@@ -217,32 +239,49 @@ func resolveResumeProfile(cfg *config.Config, cwd, profileFlag string) (string, 
 	return profileName, profileCtx, nil
 }
 
+const (
+	directResumeMaxSessions      = 100_000
+	directResumeMaxRawCandidates = 100_000
+)
+
 func resolveDirectResumeAction(
 	ctx context.Context,
 	cfg *config.Config,
-	homeDir, cwd, profileName string,
+	cfgDir, homeDir, cwd, profileName string,
 	profileCtx config.Context,
 	token, targetHarness string,
 ) (convsearch.LaunchAction, bool, error) {
 	if token == "" {
 		return convsearch.LaunchAction{}, false, nil
 	}
-	listRes := launcher.ListProfileConversations(ctx, launcher.ProfileConversationsOptions{
-		Config:      cfg,
-		ProfileName: profileName,
-		Context:     profileCtx,
-		HomeDir:     homeDir,
-	})
-	entries := listRes.Sessions
 
 	if token == "latest" || token == "-" {
-		local := filterEntriesInDir(entries, cwd)
-		if len(local) == 0 {
-			local = entries
-		}
 		idx := 0
 		if token == "-" {
 			idx = 1
+		}
+		stores, skipped := launcher.ProfileConversationStores(cfg, profileName, profileCtx, homeDir)
+		profileFilter := launcher.NewProfileWorkspaceFilter(cfg, cfgDir, profileName, homeDir)
+		curDir := canonicalCleanDir(cwd)
+		localRes := conversation.DefaultCatalog().List(ctx, conversation.ListRequest{
+			Stores:           stores,
+			Skipped:          skipped,
+			MaxSessions:      idx + 1,
+			MaxRawCandidates: directResumeMaxRawCandidates,
+			WorkspaceFilter: func(ws string) bool {
+				return strings.TrimSpace(ws) != "" && canonicalCleanDir(ws) == curDir && profileFilter(ws)
+			},
+		})
+		local := localRes.Sessions
+		if len(local) == 0 {
+			fallbackRes := conversation.DefaultCatalog().List(ctx, conversation.ListRequest{
+				Stores:           stores,
+				Skipped:          skipped,
+				MaxSessions:      idx + 1,
+				MaxRawCandidates: directResumeMaxRawCandidates,
+				WorkspaceFilter:  profileFilter,
+			})
+			local = fallbackRes.Sessions
 		}
 		if idx >= len(local) {
 			if token == "-" {
@@ -253,8 +292,17 @@ func resolveDirectResumeAction(
 		return buildLaunchActionForEntry(local[idx], targetHarness, cwd), true, nil
 	}
 
+	listRes := launcher.ListProfileConversations(ctx, launcher.ProfileConversationsOptions{
+		Config:           cfg,
+		ConfigDir:        cfgDir,
+		ProfileName:      profileName,
+		Context:          profileCtx,
+		HomeDir:          homeDir,
+		MaxSessions:      directResumeMaxSessions,
+		MaxRawCandidates: directResumeMaxRawCandidates,
+	})
 	// Exact match against a local transcript session ID.
-	for _, e := range entries {
+	for _, e := range listRes.Sessions {
 		if e.SessionID == token {
 			return buildLaunchActionForEntry(e, targetHarness, cwd), true, nil
 		}
@@ -280,17 +328,6 @@ func resolveDirectResumeAction(
 		}
 	}
 	return convsearch.LaunchAction{}, false, nil
-}
-
-func filterEntriesInDir(entries []conversation.Session, cwd string) []conversation.Session {
-	cur := canonicalCleanDir(cwd)
-	var out []conversation.Session
-	for _, e := range entries {
-		if strings.TrimSpace(e.Workspace) != "" && canonicalCleanDir(e.Workspace) == cur {
-			out = append(out, e)
-		}
-	}
-	return out
 }
 
 func canonicalCleanDir(p string) string {
@@ -343,9 +380,15 @@ func executeLaunchAction(
 		return runLaunch(l, origCWD, action.TargetHarness, args, cleanEnv, resolve, withCaps, withoutCaps)
 	}
 
-	targetHarness := strings.TrimSpace(action.TargetHarness)
-	if targetHarness == "" {
-		targetHarness = action.SourceHarness
+	targetAgent := strings.TrimSpace(action.TargetHarness)
+	if targetAgent == "" {
+		targetAgent = action.SourceHarness
+	}
+	targetHarness := targetAgent
+	if cfg != nil {
+		if h := strings.TrimSpace(cfg.HarnessOf(targetAgent)); h != "" {
+			targetHarness = h
+		}
 	}
 	if !harness.IsValidSessionToken(action.SessionID) {
 		return fmt.Errorf("invalid session ID %q", action.SessionID)
@@ -392,7 +435,7 @@ func executeLaunchAction(
 		l.ResumeSet = true
 	}
 
-	err := runLaunch(l, targetCWD, targetHarness, args, cleanEnv, resolve, withCaps, withoutCaps)
+	err := runLaunch(l, targetCWD, targetAgent, args, cleanEnv, resolve, withCaps, withoutCaps)
 	if changedDir {
 		fmt.Fprintf(cmd.ErrOrStderr(), "aide: session in %s ended; your shell is still in %s.\n", targetCWD, origCWD)
 	}
@@ -419,6 +462,37 @@ func eligibleLaunchHarnesses(profileName string, lookPath func(string) (string, 
 		}
 	}
 	return out
+}
+
+func restoreConfiguredAgentName(action convsearch.LaunchAction, defaultHarness, defaultAgentName string) convsearch.LaunchAction {
+	if action.Kind == convsearch.LaunchSettings || defaultAgentName == "" {
+		return action
+	}
+	target := strings.TrimSpace(action.TargetHarness)
+	if target == "" || target == defaultHarness {
+		action.TargetHarness = defaultAgentName
+	}
+	return action
+}
+
+func resolveLaunchpadDefaultAgent(l *launcher.Launcher, cfg *config.Config, cwd, homeDir, profileName string) (defaultHarness, defaultAgentName string) {
+	if l != nil && cfg != nil {
+		selL := *l
+		selL.Interactive = false
+		selL.Prompter = nil
+		selL.Profile = profileName
+		if selRes, err := selL.ResolveSelection(cfg.Clone(), cwd, homeDir, launcher.SelectionInputs{}); err == nil && selRes.RC != nil {
+			agentName := strings.TrimSpace(selRes.RC.Context.Agent)
+			if h := strings.TrimSpace(cfg.HarnessOf(agentName)); h != "" {
+				return h, agentName
+			}
+		}
+	}
+	var agentName string
+	if cfg != nil {
+		agentName = strings.TrimSpace(cfg.Contexts[profileName].Agent)
+	}
+	return launcher.ResolveProfileHarness(cfg, profileName, ""), agentName
 }
 
 func resolveLaunchpadPreferences(cfg *config.Config) config.Preferences {
@@ -481,8 +555,12 @@ func maybeRunBareLaunchpad(
 	if rerr != nil {
 		return false, nil
 	}
-	defaultHarness := launcher.ResolveProfileHarness(cfg, profileName, "")
+	defaultHarness, defaultAgentName := resolveLaunchpadDefaultAgent(l, cfg, cwd, homeDir, profileName)
 	availHarnesses := eligibleLaunchHarnesses(profileName, exec.LookPath)
+
+	secretCache := launcher.NewSecretCache(profileName)
+	defer secretCache.Close()
+	l.SecretCache = secretCache
 
 	resolvedPrefs := resolveLaunchpadPreferences(cfg)
 	layout := resolvedPrefs.EffectiveLaunchpadLayout()
@@ -498,9 +576,9 @@ func maybeRunBareLaunchpad(
 			DefaultHarness:     defaultHarness,
 			ShowNewRow:         true,
 			InitialCursor:      0,
-			AllowEscLaunch:     false,
 			Layout:             layout,
 			Launcher:           l,
+			SecretCache:        secretCache,
 		})
 		if perr != nil {
 			return true, perr
@@ -516,6 +594,8 @@ func maybeRunBareLaunchpad(
 				if l.IgnoreProjectConfig {
 					reloaded.DropProjectConfig()
 				} else if _, gerr := launcher.GateProjectConfig(reloaded); gerr != nil {
+					secretCache.ResetForProfile(profileName)
+					l.SecretCache = secretCache
 					continue
 				}
 				cfg = reloaded
@@ -523,13 +603,18 @@ func maybeRunBareLaunchpad(
 					profileName = np
 					profileCtx = nc
 				}
-				defaultHarness = launcher.ResolveProfileHarness(cfg, profileName, "")
+				defaultHarness, defaultAgentName = resolveLaunchpadDefaultAgent(l, cfg, cwd, homeDir, profileName)
 				availHarnesses = eligibleLaunchHarnesses(profileName, exec.LookPath)
 				resolvedPrefs = resolveLaunchpadPreferences(cfg)
 				layout = resolvedPrefs.EffectiveLaunchpadLayout()
 			}
+			// Always zero and rebind the shared SecretCache after Settings returns.
+			secretCache.ResetForProfile(profileName)
+			l.SecretCache = secretCache
 			continue
 		}
+		action = restoreConfiguredAgentName(action, defaultHarness, defaultAgentName)
+		l.SecretCache = secretCache
 		return true, executeLaunchAction(cmd, l, cfg, cfgDir, homeDir, cwd, profileName, action, args, cleanEnv, resolve, withCaps, withoutCaps, runLaunch)
 	}
 }
@@ -541,7 +626,7 @@ type standaloneConvSearchModel struct {
 	termW    int
 	termH    int
 	selected *convsearch.LaunchAction
-	entry    *conversation.Session
+	jumped   bool
 }
 
 func (m standaloneConvSearchModel) effectiveLayout() string {
@@ -571,10 +656,24 @@ func (m standaloneConvSearchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.inner, cmd = m.inner.Update(tea.WindowSizeMsg{Width: innerW, Height: innerH})
 		return m, cmd
 	case tea.KeyPressMsg:
+		if m.inner.HasActiveYubiKeyModal() {
+			if msg.String() == "ctrl+c" {
+				m.inner.CancelAndDrainYubiKey()
+				m.inner.CloseSession()
+				return m, tea.Quit
+			}
+			var cmd tea.Cmd
+			m.inner, cmd = m.inner.Update(msg)
+			return m, cmd
+		}
 		if msg.String() == "ctrl+c" {
 			m.inner.CloseSession()
 			return m, tea.Quit
 		}
+	case convsearch.JumpDoneMsg:
+		m.jumped = true
+		m.inner.CloseSession()
+		return m, tea.Quit
 	case convsearch.SelectMsg:
 		a := msg.Action
 		e := msg.Entry
@@ -587,7 +686,6 @@ func (m standaloneConvSearchModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.SameDir = msg.SameDir
 		}
 		m.selected = &a
-		m.entry = &e
 		m.inner.CloseSession()
 		return m, tea.Quit
 	case convsearch.CloseMsg:
@@ -618,6 +716,11 @@ func defaultLaunchpadPicker(cmd *cobra.Command, opts launchpadOptions) (convsear
 		return convsearch.LaunchAction{}, false, fmt.Errorf("%s requires an interactive terminal (TTY)", cmd.CommandPath())
 	}
 
+	secretCache := opts.SecretCache
+	if secretCache == nil {
+		secretCache = launcher.NewSecretCache(opts.ProfileName)
+		defer secretCache.Close()
+	}
 	rankerPool := launcher.NewStandaloneRankerPool(launcher.StandaloneRankerOptions{
 		Config:      opts.Config,
 		ConfigDir:   opts.ConfigDir,
@@ -626,6 +729,7 @@ func defaultLaunchpadPicker(cmd *cobra.Command, opts launchpadOptions) (convsear
 		HomeDir:     opts.HomeDir,
 		CWD:         opts.CWD,
 		Launcher:    opts.Launcher,
+		SecretCache: secretCache,
 	})
 	defer rankerPool.Close()
 
@@ -653,7 +757,6 @@ func defaultLaunchpadPicker(cmd *cobra.Command, opts launchpadOptions) (convsear
 		Standalone:         true,
 		ShowNewRow:         opts.ShowNewRow,
 		InitialCursor:      opts.InitialCursor,
-		AllowEscLaunch:     opts.AllowEscLaunch,
 		AvailableHarnesses: opts.AvailableHarnesses,
 		DefaultHarness:     opts.DefaultHarness,
 		PinTargetHarness:   opts.PinTargetHarness,
@@ -671,6 +774,7 @@ func defaultLaunchpadPicker(cmd *cobra.Command, opts launchpadOptions) (convsear
 				ExactSecrets: rankerPool.ExactSecrets(),
 			})
 		},
+		Switcher: mux.DetectSwitcher(nil),
 		AskFunc:  rankerPool.Ask,
 		WarmFunc: rankerPool.Warm,
 		LiveFunc: rankerPool.Live,
@@ -696,11 +800,20 @@ func defaultLaunchpadPicker(cmd *cobra.Command, opts launchpadOptions) (convsear
 		tea.WithContext(cmdContext(cmd)),
 	)
 	finalModel, err := p.Run()
+	sm, ok := finalModel.(standaloneConvSearchModel)
+	if ok {
+		sm.inner.CloseSession()
+	}
 	if err != nil {
 		return convsearch.LaunchAction{}, false, err
 	}
-	if sm, ok := finalModel.(standaloneConvSearchModel); ok && sm.selected != nil {
-		return *sm.selected, true, nil
+	if ok {
+		if sm.jumped {
+			return convsearch.LaunchAction{}, false, nil
+		}
+		if sm.selected != nil {
+			return *sm.selected, true, nil
+		}
 	}
 	return convsearch.LaunchAction{}, false, nil
 }

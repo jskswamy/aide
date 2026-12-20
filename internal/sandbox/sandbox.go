@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -935,19 +936,15 @@ func newGuardCatalog(useGlobal bool, customDefs map[string]guards.CustomGuardCon
 	return guardCatalog{all: all, byName: byName}
 }
 
+var customGuardType = reflect.TypeOf(guards.NewCustomGuard("", guards.CustomGuardConfig{}))
+
 // builtinGuardsSnapshot returns only the built-in seatbelt guards, excluding
-// any custom guards currently registered in the process-global registry.
+// any custom guards registered in the process-global registry.
 func builtinGuardsSnapshot() []seatbelt.Guard {
-	before := guards.CustomGuardConfigs()
 	all := guards.AllGuards()
-	after := guards.CustomGuardConfigs()
 	out := make([]seatbelt.Guard, 0, len(all))
 	for _, g := range all {
-		name := g.Name()
-		if _, ok := before[name]; ok {
-			continue
-		}
-		if _, ok := after[name]; ok {
+		if reflect.TypeOf(g) == customGuardType {
 			continue
 		}
 		out = append(out, g)
@@ -1030,7 +1027,17 @@ func (c guardCatalog) resolveActive(names []string) []seatbelt.Guard {
 // EvaluateGuards runs all guards from the policy and returns their diagnostics
 // without rendering a full profile. Used by the banner layer to show guard status.
 func EvaluateGuards(policy *Policy) []seatbelt.GuardResult {
+	if policy != nil && len(policy.CustomGuards) > 0 {
+		return evaluateGuards(policy, newGuardCatalog(false, policy.CustomGuards))
+	}
 	return evaluateGuards(policy, newGuardCatalog(true, nil))
+}
+
+// DefaultGuardsWithCustom returns the built-in always/default guard names plus
+// any custom guards in customDefs with type "always" or "default", without
+// reading or mutating the process-global guard registry.
+func DefaultGuardsWithCustom(customDefs map[string]guards.CustomGuardConfig) []string {
+	return newGuardCatalog(false, customDefs).defaultNames()
 }
 
 // EvaluateGuardsWithCustomGuards runs all guards from policy against built-in

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -137,4 +138,40 @@ func TestPolicyFromConfigWithCustomGuards_IsolatedFromGlobalRegistry(t *testing.
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestDefaultGuardsWithCustom_EnforcedWithoutGlobalRegistration(t *testing.T) {
+	t.Cleanup(func() { _ = guards.SetCustomGuards(nil) })
+	if err := guards.SetCustomGuards(nil); err != nil {
+		t.Fatalf("clear global custom guards: %v", err)
+	}
+	defs := map[string]guards.CustomGuardConfig{
+		"repo-secret-subtree": {Type: "default", Paths: []string{"~/protected-subtree"}},
+	}
+	names := DefaultGuardsWithCustom(defs)
+	found := false
+	for _, n := range names {
+		if n == "repo-secret-subtree" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected repo-secret-subtree in DefaultGuardsWithCustom, got %v", names)
+	}
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "protected-subtree"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pol := Policy{
+		Guards:       names,
+		CustomGuards: defs,
+		HomeDir:      home,
+		ProjectRoot:  t.TempDir(),
+	}
+	if profile, err := NewSandbox().GenerateProfile(pol); err == nil && profile != "" {
+		if !strings.Contains(profile, "protected-subtree") {
+			t.Fatalf("expected generated profile to include unregistered custom guard path, got:\n%s", profile)
+		}
+	}
 }

@@ -5,9 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +16,7 @@ import (
 	aidectx "github.com/jskswamy/aide/internal/context"
 	"github.com/jskswamy/aide/internal/harness"
 	"github.com/jskswamy/aide/internal/prefs"
+	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/pkg/conversation"
 )
@@ -164,7 +163,9 @@ func (p *RankerPool) Warm(targetHarness string) tea.Cmd {
 		if err != nil || sess == nil || wctx == nil || wctx.Err() != nil {
 			return nil
 		}
-		_, _ = sess.Warm(wctx)
+		// Keep background Warm strictly NonTTYClientUI so it fails silently on
+		// StoreLockedError without ever prompting while the user is typing.
+		_, _ = sess.Warm(secrets.WithClientUI(wctx, secrets.NonTTYClientUI()))
 		return nil
 	}
 }
@@ -249,47 +250,51 @@ type StandaloneRankerOptions struct {
 	CWD         string
 	Launcher    *Launcher
 	LookPath    func(string) (string, error)
+	// SecretCache optionally injects an externally owned profile-scoped cache.
+	// When non-nil, RankerPool reuses it without closing it in Close.
+	SecretCache *SecretCache
 }
 
 // NewStandaloneRankerPool returns a RankerPool for standalone Launchpad/resume
-// that resolves CLI/repo gateway choices, non-interactively unlocks software-age
-// gateway & profile secrets (failing with an actionable message if a hardware
-// YubiKey touch/PIN is required while Bubble Tea owns the TTY), and forwards
-// LookPath, ExactSecrets, and ResolvedProfileEnv into ReadOnlySpawner.
+// that resolves CLI/repo gateway choices and forwards LookPath, SecretCache,
+// OnExactSecrets, and ambient profile-scoped ResolvedProfileEnv into
+// ReadOnlySpawner (the single secret-resolution seam).
 func NewStandaloneRankerPool(opts StandaloneRankerOptions) *RankerPool {
-	secretCache := newSessionSecretCache()
+	secretCache := opts.SecretCache
+	var onClose func()
+	if secretCache == nil {
+		secretCache = NewSecretCache(opts.ProfileName)
+		onClose = secretCache.Close
+	}
 	var pool *RankerPool
 	pool = NewRankerPool(RankerPoolOptions{
 		ResolveHarness: func(targetHarness string) string {
 			return ResolveProfileHarness(opts.Config, opts.ProfileName, targetHarness)
 		},
 		Build: func(targetHarness string) (*agentquery.Session, error) {
-			sess, secretsFound, err := buildStandaloneRankerSession(opts, secretCache, targetHarness)
-			if len(secretsFound) > 0 {
-				pool.RecordExactSecrets(secretsFound)
-			}
-			return sess, err
+			return buildStandaloneRankerSession(opts, secretCache, pool.RecordExactSecrets, targetHarness)
 		},
-		OnClose: secretCache.Close,
+		OnClose: onClose,
 	})
 	return pool
 }
 
 func buildStandaloneRankerSession(
 	opts StandaloneRankerOptions,
-	secretCache *sessionSecretCache,
+	secretCache *SecretCache,
+	onExactSecrets func([]string),
 	targetHarness string,
-) (*agentquery.Session, []string, error) {
+) (*agentquery.Session, error) {
 	if opts.Config == nil {
-		return nil, nil, errors.New("config not loaded")
+		return nil, errors.New("config not loaded")
 	}
 	h := ResolveProfileHarness(opts.Config, opts.ProfileName, targetHarness)
 	d, ok := harness.Lookup(h)
 	if !ok || !d.EligibleForProfile(opts.ProfileName) {
-		return nil, nil, fmt.Errorf("assistant search unavailable for %s", cmp.Or(h, strings.TrimSpace(targetHarness), "assistant"))
+		return nil, fmt.Errorf("assistant search unavailable for %s", cmp.Or(h, strings.TrimSpace(targetHarness), "assistant"))
 	}
 	if _, hasProf := opts.Config.Contexts[opts.ProfileName]; !hasProf {
-		return nil, nil, fmt.Errorf("unknown profile %q", opts.ProfileName)
+		return nil, fmt.Errorf("unknown profile %q", opts.ProfileName)
 	}
 
 	lookPath := opts.LookPath
@@ -317,101 +322,46 @@ func buildStandaloneRankerSession(
 	profileCtx := rankerCfg.Contexts[opts.ProfileName]
 	choice, _, choiceErr := ResolveChoice(opts.ProfileName, profileCtx, h, selIn, nil)
 	if choiceErr != nil {
-		return nil, nil, choiceErr
+		return nil, choiceErr
 	}
 	if choice.Value != "" {
 		rankerCfg = overlayConfigGateway(rankerCfg, opts.ProfileName, h, choice.Value)
 		profileCtx = rankerCfg.Contexts[opts.ProfileName]
 	}
 
-	secretsDir := ""
-	if opts.ConfigDir != "" {
-		secretsDir = filepath.Join(opts.ConfigDir, "secrets")
-	}
 	ambientEnv := ambientProfileScopedEnv(opts.ProfileName)
-	resolvedEnv := map[string]string{}
-	var exactSecrets []string
-
-	// 1. Pre-resolve selected gateway credentials (reusing profile-scoped ambient
-	// tokens when running inside an already-unlocked aide session, or decrypting
-	// non-interactively via NonTTYClientUI so YubiKey prompts fail fast with a
-	// clear message instead of touching /dev/tty under Bubble Tea).
-	gwEnv, gwSecrets, gwErr := resolveHelperGatewayEnvWithCache(profileCtx, h, ambientEnv, secretsDir, secretCache)
-	if gwErr != nil {
-		return nil, nil, gwErr
-	}
-	maps.Copy(resolvedEnv, gwEnv)
-	for _, s := range gwSecrets {
-		exactSecrets = appendUniquePath(exactSecrets, s)
-	}
-
-	// 2. Best-effort resolve declared {{ .secrets.* }} templates in Context.Env
-	// when Context.Secret is already in profile-scoped ambient env or unlockable
-	// non-interactively (software age key). A YubiKey-locked Context.Secret does
-	// not block native-login assistants unless a gateway above required it.
-	var pendingTpls map[string]string
-	for k, rawV := range profileCtx.Env {
-		if !isSecretTemplate(rawV) {
-			continue
-		}
-		if v, ok := ambientEnv[k]; ok && strings.TrimSpace(v) != "" {
-			resolvedEnv[k] = v
-			exactSecrets = appendUniquePath(exactSecrets, v)
-			continue
-		}
-		if profileCtx.Secret != "" {
-			if pendingTpls == nil {
-				pendingTpls = make(map[string]string)
-			}
-			pendingTpls[k] = rawV
-		}
-	}
-	if len(pendingTpls) > 0 && profileCtx.Secret != "" {
-		loadStore := CachingStoreLoader(loadStoreFromWith(
-			secretsDir,
-			secretCache.Loader(context.Background(), false, nil, nil),
-		))
-		if secretsMap, serr := loadStore(profileCtx.Secret); serr == nil {
-			for _, sv := range secretsMap {
-				if strings.TrimSpace(sv) != "" {
-					exactSecrets = appendUniquePath(exactSecrets, sv)
-				}
-			}
-			if tplResolved, terr := config.ResolveTemplates(pendingTpls, &config.TemplateData{
-				Secrets:     secretsMap,
-				ProjectRoot: opts.CWD,
-			}); terr == nil {
-				for k, v := range tplResolved {
-					resolvedEnv[k] = v
-					if strings.TrimSpace(v) != "" {
-						exactSecrets = appendUniquePath(exactSecrets, v)
-					}
-				}
-			}
-		}
-	}
-
-	if len(resolvedEnv) > 0 {
-		resolvedEnv["AIDE_PROFILE"] = opts.ProfileName
-	} else {
-		resolvedEnv = nil
-	}
-
-	sess := NewConversationRankerSessionWithEnv(
-		rankerCfg,
-		opts.ConfigDir,
-		opts.ProfileName,
-		opts.HomeDir,
-		opts.CWD,
-		lookPath,
-		exactSecrets,
-		resolvedEnv,
-		h,
-	)
+	sbCfg := resolveProfileSandboxPolicy(rankerCfg, opts.ProfileName)
+	gwHost, gwPort := resolveGatewayEndpoint(profileCtx, h)
+	spawner := NewReadOnlySpawner(ReadOnlySpawnerOptions{
+		Config:             rankerCfg,
+		ConfigDir:          opts.ConfigDir,
+		ProfileName:        opts.ProfileName,
+		Context:            profileCtx,
+		HomeDir:            opts.HomeDir,
+		ProjectRoot:        opts.CWD,
+		SandboxConfig:      sbCfg,
+		Sandbox:            sandbox.NewSandbox(),
+		LookPath:           lookPath,
+		GatewayHost:        gwHost,
+		GatewayPort:        gwPort,
+		ResolvedProfileEnv: scopedPreResolvedEnv(opts.ProfileName, ambientEnv),
+		SecretCache:        secretCache,
+		OnExactSecrets:     onExactSecrets,
+	})
+	stores, _ := ProfileConversationStores(rankerCfg, opts.ProfileName, profileCtx, opts.HomeDir)
+	sess := agentquery.NewSession(agentquery.SessionConfig{
+		Role:           agentquery.RoleConversationRanker,
+		Harness:        h,
+		ProfileName:    opts.ProfileName,
+		Config:         rankerCfg,
+		Stores:         stores,
+		ScratchBaseDir: HeadlessQueryBaseDir(opts.HomeDir),
+		Spawner:        spawner,
+	})
 	if sess == nil {
-		return nil, exactSecrets, fmt.Errorf("assistant search unavailable for %s", h)
+		return nil, fmt.Errorf("assistant search unavailable for %s", h)
 	}
-	return sess, exactSecrets, nil
+	return sess, nil
 }
 
 func ambientProfileScopedEnv(profileName string) map[string]string {
@@ -430,68 +380,4 @@ func ambientProfileScopedEnv(profileName string) map[string]string {
 		}
 	}
 	return out
-}
-
-func resolveHelperGatewayEnvWithCache(
-	ctx config.Context,
-	harnessName string,
-	preResolved map[string]string,
-	secretsDir string,
-	secretCache *sessionSecretCache,
-) (map[string]string, []string, error) {
-	if secretCache == nil {
-		return resolveHelperGatewayEnv(ctx, harnessName, preResolved, secretsDir)
-	}
-	gwName, gw, ok := selectedHelperGateway(ctx, harnessName)
-	if !ok {
-		return nil, nil, nil
-	}
-	if gw.NoAuth || gw.Store == "" || hasPreResolvedGatewayCheck(ctx, harnessName, preResolved) {
-		return resolveHelperGatewayEnv(ctx, harnessName, preResolved, secretsDir)
-	}
-	if gw.Key == "" {
-		return resolveHelperGatewayEnv(ctx, harnessName, preResolved, secretsDir)
-	}
-	if err := config.ValidateGatewayTarget(gwName, gw); err != nil {
-		return nil, nil, err
-	}
-	binding := config.GatewayBinding(gwName, gw)
-	route, hasRoute := binding.Route(gwName, harnessName)
-	if !hasRoute {
-		return nil, nil, fmt.Errorf("gateway %q does not support harness %q", gwName, harnessName)
-	}
-	// If Switch endpoint (e.g. Vertex/Bedrock keyless switch), delegate directly.
-	if len(route.Env) == 0 {
-		return resolveHelperGatewayEnv(ctx, harnessName, preResolved, secretsDir)
-	}
-	load := loadStoreFromWith(secretsDir, secretCache.Loader(context.Background(), false, nil, nil))
-	val, err := ResolveStoreKey(load, fmt.Sprintf("gateway %q", gwName), gw.Store, gw.Key)
-	if err != nil {
-		if errors.Is(err, secrets.ErrNoTTYPrompt) {
-			return nil, nil, fmt.Errorf("gateway %q requires secret store %q (hardware key touch/PIN cannot prompt while TUI is active — use / to filter locally, or open from an active aide session): %w", gwName, gw.Store, err)
-		}
-		return nil, nil, fmt.Errorf("gateway %q requires secret store %q (open chat from an active aide session or unlock store first): %w", gwName, gw.Store, err)
-	}
-	seeded := make(map[string]string, len(route.Set)+len(route.Env)+1)
-	maps.Copy(seeded, route.Set)
-	for _, envKey := range route.Env {
-		seeded[envKey] = val
-	}
-	return resolveHelperGatewayEnv(ctx, harnessName, seeded, secretsDir)
-}
-
-func hasPreResolvedGatewayCheck(ctx config.Context, harnessName string, preResolved map[string]string) bool {
-	if len(preResolved) == 0 {
-		return false
-	}
-	gwName, gw, ok := selectedHelperGateway(ctx, harnessName)
-	if !ok {
-		return false
-	}
-	binding := config.GatewayBinding(gwName, gw)
-	route, hasRoute := binding.Route(gwName, harnessName)
-	if !hasRoute {
-		return false
-	}
-	return hasPreResolvedGatewayTokens(route.Env, route.Set, preResolved)
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -18,12 +19,16 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/capability"
+	"github.com/jskswamy/aide/internal/secrets"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
-	"github.com/jskswamy/aide/pkg/conversation"
 	"github.com/jskswamy/aide/internal/tui"
+	"github.com/jskswamy/aide/internal/tui/convsearch"
 	"github.com/jskswamy/aide/internal/tui/modal"
+	"github.com/jskswamy/aide/internal/tui/yubikey"
+	"github.com/jskswamy/aide/pkg/conversation"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
 
@@ -1868,5 +1873,186 @@ func TestModal_NoLeakedBubbleZoneMarkersAndAskAgentZoneClickable(t *testing.T) {
 	afterPlain := stripModalANSI(tm.View().Content)
 	if !strings.Contains(afterPlain, "Conversation") {
 		t.Fatalf("clicking [?: Ask Agent] did not switch to 1 Ask tab:\n%s", afterPlain)
+	}
+}
+
+func TestModal_JumpDoneMsgAndSwitchReEntryRefresh(t *testing.T) {
+	var discoverCalls atomic.Int32
+	req := testModalRequest(t.TempDir())
+	req.InitialTab = "switch"
+	req.InitialSection = "history"
+	req.Deps.Sessions.StateDir = t.TempDir()
+	req.Deps.Sessions.Discover = func(string) ([]sessionctl.Meta, error) {
+		discoverCalls.Add(1)
+		return nil, nil
+	}
+
+	m := modal.NewModel(req)
+	drainCmd := func(tm tea.Model, cmd tea.Cmd) tea.Model {
+		if cmd == nil {
+			return tm
+		}
+		msg := cmd()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range batch {
+				if c != nil {
+					tm, _ = tm.Update(c())
+				}
+			}
+			return tm
+		}
+		tm, _ = tm.Update(msg)
+		return tm
+	}
+
+	var tm tea.Model = m
+	initCmd := m.Init()
+	if batch, ok := initCmd().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c == nil {
+				continue
+			}
+			msg := c()
+			var nextCmd tea.Cmd
+			tm, nextCmd = tm.Update(msg)
+			tm = drainCmd(tm, nextCmd)
+		}
+	}
+	firstDiscover := discoverCalls.Load()
+	if firstDiscover == 0 {
+		t.Fatal("expected initial Discover call on entering 2 Switch")
+	}
+
+	// Leave 2 Switch -> 3 Tools -> re-enter 2 Switch: must refresh Discover.
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+	var reenterCmd tea.Cmd
+	tm, reenterCmd = tm.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	tm = drainCmd(tm, reenterCmd)
+	if discoverCalls.Load() <= firstDiscover {
+		t.Fatalf("expected Discover refresh on Switch re-entry: before=%d after=%d", firstDiscover, discoverCalls.Load())
+	}
+
+	// convsearch.JumpDoneMsg closes the modal cleanly with OutcomeClose.
+	tm, quitCmd := tm.Update(convsearch.JumpDoneMsg{})
+	if quitCmd == nil {
+		t.Fatal("expected tea.Quit on JumpDoneMsg")
+	}
+	gotModel, ok := tm.(modal.Model)
+	if !ok {
+		t.Fatalf("unexpected model type %T", tm)
+	}
+	if res := gotModel.Result(); res.Outcome != modal.OutcomeClose {
+		t.Fatalf("Result.Outcome = %v, want OutcomeClose", res.Outcome)
+	}
+}
+
+func TestModal_RoutesUnmatchedYubiKeyMsgsAndBlocksHotkeys(t *testing.T) {
+	gate := make(chan struct{})
+	defer func() {
+		select {
+		case <-gate:
+		default:
+			close(gate)
+		}
+	}()
+	var calls atomic.Int32
+
+	req := testModalRequest(t.TempDir())
+	req.InitialTab = "switch"
+	req.InitialSection = "history"
+	req.Deps.Sessions.StateDir = t.TempDir()
+	req.Deps.Sessions.Discover = func(string) ([]sessionctl.Meta, error) { return nil, nil }
+	req.Deps.Sessions.AskFunc = func(ctx context.Context, _, _ string, _ []conversation.Session, _ bool) (agentquery.AskResult, error) {
+		if calls.Add(1) == 1 {
+			return agentquery.AskResult{}, fmt.Errorf(`secret store "gw" locked: %w`, secrets.ErrNoTTYPrompt)
+		}
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return agentquery.AskResult{}, ctx.Err()
+		}
+		return agentquery.AskResult{Text: "done"}, nil
+	}
+
+	m := modal.NewModel(req)
+	var tm tea.Model = m
+	initCmd := m.Init()
+	if batch, ok := initCmd().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c == nil {
+				continue
+			}
+			msg := c()
+			var nextCmd tea.Cmd
+			tm, nextCmd = tm.Update(msg)
+			if nextCmd != nil {
+				if nb, ok := nextCmd().(tea.BatchMsg); ok {
+					for _, nc := range nb {
+						if nc != nil {
+							tm, _ = tm.Update(nc())
+						}
+					}
+				} else {
+					tm, _ = tm.Update(nextCmd())
+				}
+			}
+		}
+	}
+
+	// Unmatched yubikey.DoneMsg (not belonging to applyState) must route cleanly without panic.
+	tm, _ = tm.Update(yubikey.DoneMsg{Session: &yubikey.Session{}, Err: errors.New("other")})
+
+	// Activate inline YubiKey modal in Switch via '?' ask returning StoreLockedError.
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	var askCmd tea.Cmd
+	tm, askCmd = tm.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if askCmd != nil {
+		if batch, ok := askCmd().(tea.BatchMsg); ok {
+			for _, c := range batch {
+				if c == nil {
+					continue
+				}
+				if msg := c(); msg != nil {
+					tm, _ = tm.Update(msg)
+				}
+			}
+		}
+	}
+
+	// Ensure modal overlay is shown while the unlock goroutine waits on gate.
+	plain := stripModalANSI(tm.View().Content)
+	if !strings.Contains(plain, "Unlocking Secrets") {
+		t.Fatalf("expected inline YubiKey modal in Switch view:\n%s", plain)
+	}
+
+	// Verify tab hotkeys and Shift+O are blocked while child YubiKey modal is active.
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+	gotAfterTab, ok := tm.(modal.Model)
+	if !ok {
+		t.Fatalf("unexpected model type %T", tm)
+	}
+	if gotAfterTab.ActiveTabID() != "switch" {
+		t.Fatalf("tab hotkey switched away while YubiKey modal active: got %s", gotAfterTab.ActiveTabID())
+	}
+	tm, _ = tm.Update(tea.KeyPressMsg{Code: 'O', Text: "O"})
+	gotAfterO, ok := tm.(modal.Model)
+	if !ok {
+		t.Fatalf("unexpected model type %T", tm)
+	}
+	if gotAfterO.Result().Outcome == modal.OutcomeOpenDashboard {
+		t.Fatal("Shift+O must be blocked while YubiKey modal active")
+	}
+
+	// Ctrl+C cancels, drains, and closes cleanly.
+	close(gate)
+	var quitCmd tea.Cmd
+	tm, quitCmd = tm.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	gotFinal, ok := tm.(modal.Model)
+	if !ok {
+		t.Fatalf("unexpected model type %T", tm)
+	}
+	if quitCmd == nil || gotFinal.Result().Outcome != modal.OutcomeClose {
+		t.Fatal("Ctrl+C must cancel+drain and close modal while YubiKey modal active")
 	}
 }

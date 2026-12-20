@@ -19,6 +19,7 @@ type Modal struct {
 	statusMsg  string
 	prompt     Prompt
 	cancelling bool
+	retryErr   string
 	kvInput    tui.KeyValueInput
 	width      int
 	height     int
@@ -41,12 +42,36 @@ func NewModal(theme tui.Theme, idleTitle, idleStatus string) Modal {
 	}
 }
 
-// Reset clears active prompts, cancelling state, and input focus back to idle.
+// Reset clears active prompts, cancelling state, retry errors, and input focus back to idle.
 func (m *Modal) Reset() {
 	m.statusMsg = m.idleStatus
 	m.prompt = Prompt{}
 	m.cancelling = false
+	m.retryErr = ""
 	m.kvInput.Blur()
+}
+
+// SetRetryError transitions the modal into a retryable-error state (entered
+// strictly after yubikey.DoneMsg confirms the prior unlock goroutine exited).
+func (m *Modal) SetRetryError(msg string) {
+	cleaned := strings.TrimSpace(tui.SanitizeText(msg))
+	if cleaned == "" {
+		cleaned = "Hardware key not detected — insert it and retry."
+	}
+	m.retryErr = cleaned
+	m.prompt = Prompt{}
+	m.cancelling = false
+	m.kvInput.Blur()
+}
+
+// HasRetryError reports whether the modal is displaying a retryable-error state.
+func (m Modal) HasRetryError() bool {
+	return m.retryErr != ""
+}
+
+// RetryError returns the sanitized retryable-error message, if any.
+func (m Modal) RetryError() string {
+	return m.retryErr
 }
 
 // SetSize adjusts the Modal's viewport bounds and input field width.
@@ -131,6 +156,40 @@ func (m Modal) Update(msg tea.Msg, sess *Session) (Modal, tea.Cmd) {
 		func() { sess.Cancel() },
 		func(r Reply) { sess.SendReply(r) },
 	)
+}
+
+// UpdateWithRetry handles keyboard input for both active Session prompts and
+// the post-DoneMsg retryable-error state. When HasRetryError is true, r or
+// Enter clears retryErr and invokes onRetry, and Esc clears retryErr and
+// invokes onDismiss; otherwise it delegates to Update.
+func (m Modal) UpdateWithRetry(msg tea.Msg, sess *Session, onRetry func() tea.Cmd, onDismiss func()) (Modal, tea.Cmd) {
+	if !m.HasRetryError() {
+		return m.Update(msg, sess)
+	}
+	if _, isMouse := msg.(tea.MouseMsg); isMouse {
+		return m, nil
+	}
+	km, ok := msg.(tea.KeyPressMsg)
+	if !ok {
+		return m, nil
+	}
+	switch strings.ToLower(km.String()) {
+	case "r", "enter":
+		m.retryErr = ""
+		m.statusMsg = m.idleStatus
+		if onRetry != nil {
+			return m, onRetry()
+		}
+		return m, nil
+	case "esc":
+		m.retryErr = ""
+		m.statusMsg = m.idleStatus
+		if onDismiss != nil {
+			onDismiss()
+		}
+		return m, nil
+	}
+	return m, nil
 }
 
 // UpdateWithHandlers handles keyboard input using explicit cancel and reply
@@ -221,9 +280,12 @@ func (m Modal) ViewLines(innerW, innerH int) []string {
 	innerH = max(innerH, 3)
 
 	title := nonEmpty(m.idleTitle, "Unlocking Secrets")
-	if m.cancelling {
+	switch {
+	case m.retryErr != "":
+		title = "Hardware Key Required"
+	case m.cancelling:
 		title = "Cancelling Hardware Prompt"
-	} else if m.prompt.Kind != PromptNone {
+	case m.prompt.Kind != PromptNone:
 		title = "YubiKey / Age Prompt"
 		if m.prompt.PluginName != "" {
 			title = "Age Plugin (" + m.prompt.PluginName + ")"
@@ -232,6 +294,14 @@ func (m Modal) ViewLines(innerW, innerH int) []string {
 
 	var lines []string
 	lines = append(lines, m.theme.Title.Render(tui.Truncate(title, innerW)))
+
+	if m.retryErr != "" {
+		for _, w := range tui.WrapText(m.retryErr, innerW) {
+			lines = append(lines, m.theme.StatusWarn.Render(tui.Truncate(w, innerW)))
+		}
+		lines = append(lines, tui.RenderKeyHints(m.theme, "r:retry  esc:cancel", innerW))
+		return lines
+	}
 
 	switch m.prompt.Kind {
 	case PromptRequestValue:

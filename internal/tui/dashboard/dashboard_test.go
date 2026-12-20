@@ -1,6 +1,8 @@
 package dashboard_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/jskswamy/aide/internal/agentquery"
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/tui"
@@ -353,4 +356,147 @@ func TestChatCardBubblezoneManualSettingsClickHit(t *testing.T) {
 	if got := mustDashboardModel(t, cur).ActiveRoute(); got != dashboard.RouteProfileOverview {
 		t.Fatalf("clicking [Shift+O: Manual Settings] inside centered card routed to %q, want %q", got, dashboard.RouteProfileOverview)
 	}
+}
+
+func TestDashboard_PermChatYubiKeyForwardingCaptureAndProfileReset(t *testing.T) {
+	cfgDir := t.TempDir()
+	home := t.TempDir()
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cfgDir, "profiles"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("default_profile: work\nagents:\n  claude:\n    binary: claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"work", "personal"} {
+		if err := os.WriteFile(filepath.Join(cfgDir, "profiles", p+".yaml"), []byte("agent: claude\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var resetProfiles []string
+	unlockStarted := make(chan struct{}, 1)
+	unlockRelease := make(chan struct{})
+	errLocked := errors.New("locked")
+
+	deps := testStubDeps()
+	deps.OnProfileSwitch = func(profile string) {
+		resetProfiles = append(resetProfiles, profile)
+	}
+	deps.ExtractLockedStore = func(err error) (permchat.LockedStoreInfo, bool) {
+		if errors.Is(err, errLocked) {
+			return permchat.LockedStoreInfo{StoreName: "work", StorePath: filepath.Join(cfgDir, "secrets", "work.enc.yaml"), Unplugged: true, Err: err}, true
+		}
+		return permchat.LockedStoreInfo{}, false
+	}
+	deps.UnlockStore = func(ctx context.Context, _ string) error {
+		select {
+		case unlockStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-unlockRelease:
+			return errors.New("no YubiKey found")
+		}
+	}
+	scratchBase := t.TempDir()
+	deps.AgentQuery = func(_ *config.Config, profileName, projectRoot, _ string, posture agentquery.PostureSnapshot) (*agentquery.Session, error) {
+		return agentquery.NewSession(agentquery.SessionConfig{
+			Role:           agentquery.RolePermissionAdvisor,
+			Harness:        posture.Harness,
+			ProfileName:    profileName,
+			ProjectRoot:    projectRoot,
+			ScratchBaseDir: scratchBase,
+			Spawner:        stubLockedSpawner{err: errLocked},
+		}), nil
+	}
+
+	noColor := true
+	m := dashboard.NewModel(dashboard.Config{
+		ConfigDir:   cfgDir,
+		HomeDir:     home,
+		CWD:         proj,
+		ProjectRoot: proj,
+		Cols:        100,
+		Rows:        30,
+		NoColor:     &noColor,
+		Output:      io.Discard,
+		Deps:        deps,
+	})
+	var cur tea.Model = m
+
+	// 1. Trigger profile switch via dashboard shortcut 'p' -> Up/Enter switches from "work" to "personal"
+	// and calls OnProfileSwitch; switch back to "work" for the chat unlock check.
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(resetProfiles) == 0 || resetProfiles[0] != "personal" {
+		t.Fatalf("expected OnProfileSwitch(personal) on profile switch, got %v", resetProfiles)
+	}
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if resetProfiles[len(resetProfiles)-1] != "work" {
+		t.Fatalf("expected OnProfileSwitch(work), got %v", resetProfiles)
+	}
+
+	// Focus chat prompt and submit a query returning errLocked.
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
+	for _, r := range "allow docker" {
+		cur, _ = cur.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	cur, askCmd := cur.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if askCmd == nil {
+		t.Fatal("expected ask command from dashboard chat")
+	}
+	var ykWaitCmd tea.Cmd
+	if batch, ok := askCmd().(tea.BatchMsg); ok {
+		for _, sub := range batch {
+			if sub == nil {
+				continue
+			}
+			msg := sub()
+			if permchat.IsAsyncMsg(msg) {
+				var next tea.Cmd
+				cur, next = cur.Update(msg)
+				if next != nil {
+					ykWaitCmd = next
+				}
+			}
+		}
+	}
+	if ykWaitCmd == nil {
+		t.Fatalf("expected inline YubiKey unlock WaitCmd; view=%s", cur.View().Content)
+	}
+	<-unlockStarted
+
+	// While inline YubiKey modal is active, Shift+O must NOT leave chat route.
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'O', Text: "O", Mod: tea.ModShift})
+	if got := mustDashboardModel(t, cur).ActiveRoute(); got != dashboard.RouteProfileChat {
+		t.Fatalf("Shift+O bypassed active YubiKey modal and routed to %q", got)
+	}
+
+	// Unmatched yubikey.DoneMsg routes to permChat and enters retry state.
+	close(unlockRelease)
+	ykDone := ykWaitCmd()
+	cur, _ = cur.Update(ykDone)
+	if !strings.Contains(cur.View().Content, "no YubiKey found") {
+		t.Fatalf("expected dashboard to forward DoneMsg to permChat and render retry error, got:\n%s", cur.View().Content)
+	}
+
+	// Dismiss retry state with Esc stays on RouteProfileChat.
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if got := mustDashboardModel(t, cur).ActiveRoute(); got != dashboard.RouteProfileChat {
+		t.Fatalf("Esc dismissing retry state should keep RouteProfileChat, got %q", got)
+	}
+}
+
+type stubLockedSpawner struct {
+	err error
+}
+
+func (s stubLockedSpawner) Prepare(context.Context, agentquery.SpawnRequest) (*agentquery.SpawnSpec, error) {
+	return nil, s.err
 }

@@ -201,7 +201,7 @@ func TestSessionSecretCache_HitInvalidationAndClose(t *testing.T) {
 	}
 
 	var decryptCalls atomic.Int32
-	cache := newSessionSecretCache()
+	cache := NewSecretCache("")
 	cache.decrypt = func(_ context.Context, path string) (map[string]string, error) {
 		decryptCalls.Add(1)
 		return secrets.LoadSecretsMapWithUI(path, secrets.NonTTYClientUI())
@@ -524,5 +524,244 @@ default_profile: work
 	}
 	if strings.Contains(nonTTYErrBuf.String(), "\x1b[") {
 		t.Fatalf("ForceNonTTYSecrets emitted ANSI escapes: %q", nonTTYErrBuf.String())
+	}
+}
+
+func TestSecretCache_ResetForProfileAndStaleGenerationDiscard(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "work.enc.yaml")
+
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SOPS_AGE_KEY", id.String())
+	t.Setenv("SOPS_AGE_KEY_FILE", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	enc, _, _, err := secrets.PrepareKeysWithUI(storePath, map[string][]byte{"tok": []byte("v1")}, []string{id.Recipient().String()}, secrets.NonTTYClientUI())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storePath, enc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := NewSecretCache("work")
+	if got := cache.Profile(); got != "work" {
+		t.Fatalf("Profile() = %q, want work", got)
+	}
+
+	var calls atomic.Int32
+	inFlightStarted := make(chan struct{})
+	releaseInFlight := make(chan struct{})
+	cache.decrypt = func(_ context.Context, _ string) (map[string]string, error) {
+		n := calls.Add(1)
+		switch n {
+		case 1:
+			return map[string]string{"tok": "work-val"}, nil
+		case 2:
+			close(inFlightStarted)
+			<-releaseInFlight
+			return map[string]string{"tok": "stale-work-val"}, nil
+		default:
+			return map[string]string{"tok": fmt.Sprintf("fresh-%d", n)}, nil
+		}
+	}
+
+	load := cache.Loader(context.Background(), false, nil, nil)
+	got1, err := load(storePath)
+	if err != nil || got1["tok"] != "work-val" {
+		t.Fatalf("initial load = (%v, %v), want work-val", got1, err)
+	}
+	oldBuf := cache.entries[filepath.Clean(storePath)].values["tok"]
+
+	// Rotate ciphertext on disk so the second load misses and blocks inside decryptPath.
+	enc2, _, _, err := secrets.PrepareKeysWithUI(storePath, map[string][]byte{"tok": []byte("v2")}, []string{id.Recipient().String()}, secrets.NonTTYClientUI())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storePath, enc2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, lerr := load(storePath)
+		done <- lerr
+	}()
+
+	select {
+	case <-inFlightStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for in-flight decrypt")
+	}
+
+	// Switch profile while the stale decrypt is still in flight.
+	cache.ResetForProfile("personal")
+	if got := cache.Profile(); got != "personal" {
+		t.Fatalf("Profile() after ResetForProfile = %q, want personal", got)
+	}
+	for i, b := range oldBuf {
+		if b != 0 {
+			t.Fatalf("oldBuf[%d] not zeroed on ResetForProfile: %d", i, b)
+		}
+	}
+
+	// Let the stale decrypt complete; it must NOT populate the new generation.
+	close(releaseInFlight)
+	if lerr := <-done; lerr != nil {
+		t.Fatalf("in-flight load error = %v", lerr)
+	}
+	if len(cache.entries) != 0 {
+		t.Fatalf("stale in-flight decrypt populated cache entries: %v", cache.entries)
+	}
+
+	// Cache must remain open after ResetForProfile and cache subsequent loads.
+	got3, err := load(storePath)
+	if err != nil || got3["tok"] != "fresh-3" {
+		t.Fatalf("post-reset load = (%v, %v), want fresh-3", got3, err)
+	}
+	got4, err := load(storePath)
+	if err != nil || got4["tok"] != "fresh-3" {
+		t.Fatalf("post-reset cache hit = (%v, %v), want fresh-3", got4, err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("decrypt calls = %d, want 3 (no extra decrypt on cache hit)", calls.Load())
+	}
+
+	// Close is terminal: ResetForProfile after Close is a no-op and stays closed.
+	personalBuf := cache.entries[filepath.Clean(storePath)].values["tok"]
+	cache.Close()
+	for i, b := range personalBuf {
+		if b != 0 {
+			t.Fatalf("personalBuf[%d] not zeroed on Close: %d", i, b)
+		}
+	}
+	cache.ResetForProfile("other")
+	if got := cache.Profile(); got != "personal" {
+		t.Fatalf("ResetForProfile after Close mutated profile to %q, want personal", got)
+	}
+	if _, err := load(storePath); err != nil {
+		t.Fatalf("post-close load error = %v", err)
+	}
+	if len(cache.entries) != 0 {
+		t.Fatalf("post-close load populated cache entries: %v", cache.entries)
+	}
+}
+
+func TestLauncher_SecretCacheAdoptionAndMismatch(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("SOPS_AGE_KEY_FILE", "")
+
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SOPS_AGE_KEY", id.String())
+
+	configDir := filepath.Join(home, ".config", "aide")
+	storePath := filepath.Join(configDir, "secrets", "work.enc.yaml")
+	if err := os.MkdirAll(filepath.Dir(storePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	enc, _, _, err := secrets.PrepareKeysWithUI(storePath, map[string][]byte{"api_tok": []byte("sk-shared-123")}, []string{id.Recipient().String()}, secrets.NonTTYClientUI())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storePath, enc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cwd := t.TempDir()
+	writeMinimalConfig(t, configDir, fmt.Sprintf(`
+agents:
+  my-agent:
+    binary: /usr/local/bin/my-agent
+profiles:
+  work:
+    agent: my-agent
+    sandbox: false
+    secret: %s
+    env:
+      MY_TOKEN: "{{ .secrets.api_tok }}"
+  personal:
+    agent: my-agent
+    sandbox: false
+default_profile: work
+`, storePath))
+
+	runLaunch := func(cache *SecretCache) []string {
+		t.Helper()
+		ctrl := gomock.NewController(t)
+		var capturedEnv []string
+		mockExec := mocks.NewMockExecer(ctrl)
+		mockExec.EXPECT().
+			Exec(gomock.Any(), gomock.Any(), gomock.Any()).
+			DoAndReturn(func(_ string, _ []string, env []string) error {
+				capturedEnv = slices.Clone(env)
+				return nil
+			})
+		l := &Launcher{
+			Execer:        mockExec,
+			ConfigDir:     configDir,
+			NoSessionHost: true,
+			SecretCache:   cache,
+			LookPath:      func(_ string) (string, error) { return "/usr/local/bin/my-agent", nil },
+		}
+		if err := l.Launch(cwd, "", nil, false, false, nil, nil); err != nil {
+			t.Fatalf("Launch() error = %v", err)
+		}
+		return capturedEnv
+	}
+
+	// 1. Matching profile: Launcher adopts cache without re-decrypting, then closes it on exit.
+	var matchDecrypts atomic.Int32
+	matchCache := NewSecretCache("work")
+	matchCache.decrypt = func(_ context.Context, path string) (map[string]string, error) {
+		matchDecrypts.Add(1)
+		return secrets.LoadSecretsMapWithUI(path, secrets.NonTTYClientUI())
+	}
+	if _, err := matchCache.Loader(context.Background(), false, nil, nil)(storePath); err != nil {
+		t.Fatalf("seed matchCache: %v", err)
+	}
+	matchBuf := matchCache.entries[filepath.Clean(storePath)].values["api_tok"]
+	env := runLaunch(matchCache)
+	if got, ok := envValue(env, "MY_TOKEN"); !ok || got != "sk-shared-123" {
+		t.Fatalf("match Launch MY_TOKEN = (%q, %v), want sk-shared-123", got, ok)
+	}
+	if matchDecrypts.Load() != 1 {
+		t.Fatalf("match Launch decrypt count = %d, want 1 (cache should be adopted)", matchDecrypts.Load())
+	}
+	for i, b := range matchBuf {
+		if b != 0 {
+			t.Fatalf("matchBuf[%d] not zeroed after Launch exit: %d", i, b)
+		}
+	}
+
+	// 2. Mismatched profile: Launcher closes mismatched cache (zeroing entries) and allocates fresh cache.
+	mismatchCache := NewSecretCache("personal")
+	if _, err := mismatchCache.Loader(context.Background(), false, nil, nil)(storePath); err != nil {
+		t.Fatalf("seed mismatchCache: %v", err)
+	}
+	mismatchBuf := mismatchCache.entries[filepath.Clean(storePath)].values["api_tok"]
+	env2 := runLaunch(mismatchCache)
+	if got, ok := envValue(env2, "MY_TOKEN"); !ok || got != "sk-shared-123" {
+		t.Fatalf("mismatch Launch MY_TOKEN = (%q, %v), want sk-shared-123", got, ok)
+	}
+	for i, b := range mismatchBuf {
+		if b != 0 {
+			t.Fatalf("mismatchBuf[%d] not zeroed on profile mismatch: %d", i, b)
+		}
+	}
+	mismatchCache.mu.Lock()
+	closed := mismatchCache.closed
+	mismatchCache.mu.Unlock()
+	if !closed {
+		t.Fatal("expected mismatched SecretCache to be terminally closed")
 	}
 }

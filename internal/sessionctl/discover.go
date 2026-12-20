@@ -22,6 +22,38 @@ type DiscoverOptions struct {
 	Grace     time.Duration
 }
 
+// VerifyLive reports whether meta refers to a live process with matching
+// StartTime. Fails closed on invalid PID/StartTime, dead PID, StartTime lookup
+// errors, or PID reuse.
+func VerifyLive(meta Meta) bool {
+	return VerifyLiveWithOptions(meta, DiscoverOptions{})
+}
+
+// VerifyLiveWithOptions behaves like VerifyLive using custom liveness hooks.
+// Fails closed on invalid PID/StartTime, dead PID, StartTime lookup errors,
+// or PID reuse.
+func VerifyLiveWithOptions(meta Meta, opts DiscoverOptions) bool {
+	if meta.PID <= 0 || meta.StartTime <= 0 {
+		return false
+	}
+	isAlive := opts.IsAlive
+	if isAlive == nil {
+		isAlive = IsProcessAlive
+	}
+	startTimeFn := opts.StartTime
+	if startTimeFn == nil {
+		startTimeFn = ProcessStartTime
+	}
+	if !isAlive(meta.PID) {
+		return false
+	}
+	actualStart, err := startTimeFn(meta.PID)
+	if err != nil {
+		return false
+	}
+	return actualStart == meta.StartTime
+}
+
 // Discover scans <stateDir>/ctl/*/meta.json, prunes stale dead-PID and
 // PID-reused entries, and returns live Meta records sorted newest StartTime first,
 // then PID ascending.

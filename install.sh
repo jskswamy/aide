@@ -5,7 +5,8 @@ set -e
 # Usage:
 #   curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | sh
 #   curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | sudo INSTALL_DIR=/usr/local/bin sh
-#   curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=v0.2.0 sh
+#   curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh
+#   curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=v4.0.0-beta.1 sh
 
 REPO="jskswamy/aide"
 BINARY="aide"
@@ -29,12 +30,75 @@ case "$ARCH" in
     *) fail "unsupported architecture: $ARCH" ;;
 esac
 
+# Return the first non-draft prerelease tag_name from GitHub releases JSON on stdin.
+parse_beta_tag() {
+    if command -v jq >/dev/null 2>&1; then
+        jq -r 'map(select((.draft | not) and .prerelease and ((.tag_name // "") != ""))) | .[0].tag_name // empty'
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import json,sys; print(next((r.get("tag_name","") for r in json.load(sys.stdin) if not r.get("draft") and r.get("prerelease") and r.get("tag_name")), ""))'
+    else
+        awk '
+            function reset() { tag = ""; draft = 0; prerelease = 0 }
+            function flush() {
+                if (prerelease && !draft && tag != "") {
+                    print tag
+                    exit
+                }
+                reset()
+            }
+            BEGIN { depth = 0; in_str = 0; esc = 0; obj = ""; reset() }
+            {
+                line = $0
+                n = length(line)
+                for (i = 1; i <= n; i++) {
+                    c = substr(line, i, 1)
+                    if (in_str) {
+                        if (esc) { esc = 0 }
+                        else if (c == "\\") { esc = 1 }
+                        else if (c == "\"") { in_str = 0 }
+                        if (depth == 1) obj = obj c
+                    } else {
+                        if (c == "\"") {
+                            in_str = 1
+                            if (depth == 1) obj = obj c
+                        } else if (c == "{") {
+                            depth++
+                            if (depth == 1) { obj = ""; reset() }
+                        } else if (c == "}") {
+                            if (depth == 1) {
+                                if (match(obj, /"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+                                    t = substr(obj, RSTART, RLENGTH)
+                                    sub(/.*"tag_name"[[:space:]]*:[[:space:]]*"/, "", t)
+                                    sub(/".*/, "", t)
+                                    tag = t
+                                }
+                                if (obj ~ /"draft"[[:space:]]*:[[:space:]]*true([^A-Za-z0-9_]|$)/) draft = 1
+                                if (obj ~ /"prerelease"[[:space:]]*:[[:space:]]*true([^A-Za-z0-9_]|$)/) prerelease = 1
+                                flush()
+                            }
+                            depth--
+                        } else if (depth == 1) {
+                            obj = obj c
+                        }
+                    }
+                }
+            }
+        '
+    fi
+}
+
 # Determine version
 if [ -z "$VERSION" ]; then
     log "fetching latest version..."
     VERSION=$(curl -sSfL "https://api.github.com/repos/${REPO}/releases/latest" | grep '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
     if [ -z "$VERSION" ]; then
         fail "could not determine latest version"
+    fi
+elif [ "$VERSION" = "beta" ]; then
+    log "fetching latest beta version..."
+    VERSION=$(curl -sSfL "https://api.github.com/repos/${REPO}/releases" | parse_beta_tag)
+    if [ -z "$VERSION" ]; then
+        fail "could not find a beta pre-release"
     fi
 fi
 log "version: $VERSION"

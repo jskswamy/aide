@@ -1,6 +1,14 @@
-## v4.0.0 (2026-12-17)
+## v4.0.0-beta.1 (2026-12-20)
 
-`v4.0.0` is a major cleanup release that sunsets `v1`–`v3` legacy configuration schemas, hidden migration commands, and deprecated CLI flags behind fail-closed validation, while trimming four single-purpose direct dependencies, six single-file wrapper packages, and unreferenced pre-TUI subsystems.
+> **Pre-release (`beta.1`):** This is the first beta release of `v4.0.0`, focused on the chat-based conversation selector (Launchpad & `aide resume`) and chat-first configuration (`aide config`), alongside inline YubiKey unlock, live multiplexer pane switching, and the `v1`–`v3` legacy config/CLI sunset. Install via `curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh` or `brew install jskswamy/tap/aide-beta` (the stable `aide` Homebrew cask is untouched by `-beta.*` tags).
+
+### 🚀 What's New in `v4.0`
+
+- **Unified Launchpad & `aide resume`:** Running bare `aide` in an interactive terminal opens the Launchpad picker to start a new conversation or filter, search, and resume past conversations across your active profile's harnesses with zero-SOPS fast launch preview, single-Enter resume, cross-folder re-anchoring, cross-harness handoff (`←`/`→` + `Enter`), and `Shift+O` settings access. Direct CLI shortcuts: `aide resume -l` (`latest`), `aide resume <id>`, and `aide resume <query>`.
+- **Chat-first `aide config` & Ask Agent (`Ctrl+B m` → `1 Ask`):** Interactive `aide config` now opens in chat-first mode (with Manual Settings one keypress away via `Shift+O` or `aide config --manual`), featuring grouped Proposed Grants checklists, Confirm Gate diff review, and `Ctrl+O` redacted query details (`Ctrl+D` remains Readline forward-delete while typing). Helper queries automatically downshift reasoning effort across supported harnesses.
+- **Inline YubiKey unlock & live multiplexer pane switching:** Locked SOPS/YubiKey secret stores now unlock inline inside Launchpad search and `aide config` chat and reuse decrypted credentials for the launched session without a second touch. Selecting a live conversation in Launchpad or `2 Switch` jumps directly to its running **Rex** (including cross-session GUI focus), **tmux**, or **Herdr** pane after fail-closed PID + start-time verification.
+- **Shared `pkg/conversation` library:** Replaced `internal/transcript` with a standalone, root-confined Go library covering Claude, Codex, Pi, OMP, OpenCode, Antigravity (`agy`), Gemini, and Aider with in-place read-only SQLite VFS locking and uniform secret scrubbing.
+- **3-mode resume handoff & 6-tab Quick Menu:** Mid-session Quick Menu (`Ctrl+B m` / `Ctrl+]`) exposes `1 Ask`, `2 Switch` (`Active` / `Switch`), `3 Tools`, `4 Provider`, `5 Usage`, and `6 Health`, with explicit resume, fresh-start, and cross-harness handoff modes.
 
 ### ⚠️ Breaking Changes
 

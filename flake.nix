@@ -1,5 +1,5 @@
 {
-  description = "aide — Universal Coding Agent Context Manager";
+  description = "aide — Launchpad, chat-first config, and OS sandbox for coding agents";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -138,7 +138,7 @@
             version = self.shortRev or self.dirtyShortRev or "dev";
             src = self;
             subPackages = [ "cmd/aide" ];
-            vendorHash = "sha256-Zxqan5spzQx3LnTAgWq/EaoQCncfre921los6oHcF1k=";
+            vendorHash = "sha256-xDa79Aae47RSlG8Mwb5+POj7PIJpCaQaHxPuzFSegjo=";
 
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [ libghostty-vt ];
@@ -156,8 +156,8 @@
             ];
 
             meta = {
-              description = "aide — Universal Coding Agent Context Manager";
-              homepage = "https://github.com/jskswamy/aide";
+              description = "aide — Launchpad, chat-first config, and OS sandbox for coding agents";
+              homepage = "https://getaide.dev/";
               mainProgram = "aide";
             };
           };

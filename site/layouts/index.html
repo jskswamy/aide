@@ -1,37 +1,39 @@
 {{- /*
-  The homepage. Designed for a fast 10-second scan above the fold, with deeper
-  walkthroughs on /features/ and /docs/. Terminal text lives in data/scenes.yaml.
+  The homepage. Centered on the v4 Launchpad, chat-based conversation selector,
+  and chat-first configuration—backed by an OS-enforced sandbox and per-account
+  isolation. Terminal text lives in data/scenes.yaml.
 */ -}}
-{{ define "title" }}{{ site.Title }} · OS sandbox and profile launcher for coding agents{{ end }}
+{{ define "title" }}{{ site.Title }} · One workspace for every coding agent, sandboxed by default{{ end }}
 {{ define "main" }}
 {{ partial "topbar.html" . }}
 <div class="wrap">
   <section class="hero">
-    <div class="eyebrow">OS sandbox &amp; profile launcher for coding agents / macOS and Linux</div>
-    <h1>Let coding agents run freely. <em>Keep your machine safe.</em></h1>
-    <p class="lede">aide launches your coding agent inside a deny-by-default OS sandbox, isolated per project and account. Your code stays open; SSH keys, cloud credentials, browser data, and other accounts are blocked by the kernel.</p>
-    <div class="install"><span class="p">$</span><code id="cmd">{{ site.Params.installCommand }}</code><button id="copy" type="button" hidden>copy</button></div>
-    <p class="agents" style="margin-top:10px">Zero config to start · Or install via <a href="{{ "docs/install/" | relURL }}" style="color:var(--accent)">Homebrew, Nix, or binaries →</a></p>
-    {{ partial "terminal.html" (dict "id" "hero" "page" . "title" "~/work/api" "auto" true "rows" "18em") }}
-    <div class="agents">works with <b>claude</b> / <b>codex</b> / <b>gemini</b> / <b>copilot</b> / <a href="{{ "docs/getting-started/" | relURL }}" style="color:var(--accent)">and 8 more</a></div>
-    <div class="pillars">
-      <div><strong>OS-enforced sandbox</strong>Kernel blocks <code>~/.ssh</code>, <code>~/.aws</code>, browser data, and other panes—even under <code>--auto-approve</code>.</div>
-      <div><strong>Per-repo account isolation</strong>Work and personal profiles get separate agent homes, keys, and MCP servers automatically.</div>
-      <div><strong>On-demand tool access</strong>Grant <code>docker</code>, <code>aws</code>, or <code>k8s</code> for one run or mid-session without exposing everything else.</div>
+    <div class="eyebrow">macOS and Linux · 12 coding agents</div>
+    <h1>One workspace for every coding agent. <em>Safe to auto-approve.</em></h1>
+    <p class="lede">Search and resume chats across agents by asking, hand off between harnesses, jump to live tmux, Rex, or Herdr panes, or configure policies in plain English—all inside a per-account OS sandbox.</p>
+    {{ partial "install.html" . }}
+    {{ partial "showcase.html" . }}
+    <div class="agents">works with <b>claude</b> / <b>codex</b> / <b>pi</b> / <b>opencode</b> / <a href="{{ "docs/getting-started/#supported-agents" | relURL }}" style="color:var(--accent)">and 8 more</a></div>
+  </section>
+
+  <section class="feature" id="launchpad">
+    <div class="reveal"><div class="eyebrow">Every workflow in one place</div>
+    <h2>Start fresh, find any chat, or update policy on the fly</h2>
+    <p class="lede">Bare <code>aide</code> opens the Launchpad; <code>aide config</code> opens the plain-English settings assistant; the 6-tab Quick Menu works inside any running session.</p></div>
+
+    <div class="moves reveal">
+      <div>Find any past chat across harnesses</div><div><code>aide</code> (ask with <code>?</code> or filter with <code>/</code>)</div>
+      <div>Resume or hand off a conversation</div><div><code>aide resume -l</code> · <code>aide resume "auth fix"</code></div>
+      <div>Configure policies in plain English</div><div><code>aide config</code> (forms UI one keypress away)</div>
+      <div>Grant tools or switch sessions mid-run</div><div><span class="key">Ctrl+B</span> <span class="key">m</span> (or <span class="key">Ctrl+]</span> inside tmux)</div>
     </div>
+    <a class="cta-link reveal" href="{{ "features/#launchpad" | relURL }}">Walk through Launchpad, handoff, live pane jump &amp; chat config →</a>
   </section>
 
   <section class="feature" id="risks">
-    <div class="reveal"><div class="eyebrow">Why sandbox &amp; isolate</div>
-    <h2>Without OS isolation, your coding agent has your full user privileges</h2>
-    <p class="lede">Every shell command, file read, and MCP tool runs as you—and shares one agent home across every repo.</p></div>
-
-    <div class="cards two reveal">
-      <div class="card"><h3>Credential leaks</h3><p>Debugging a deploy can send <code>~/.aws/credentials</code>, <code>~/.kube/config</code>, <code>~/.ssh</code>, or <code>.env</code> straight into model context and logs.</p></div>
-      <div class="card"><h3>Prompt injection &amp; repo tampering</h3><p>Untrusted code, dependencies, or MCP (Model Context Protocol) output can exfiltrate files or modify <code>.git/hooks</code> to run code on your next commit.</p></div>
-      <div class="card"><h3>Approval fatigue</h3><p>Clicking "Allow" 200 times leads to rubber-stamping prompts or running <code>--dangerously-skip-permissions</code> with zero guardrails.</p></div>
-      <div class="card"><h3>Cross-account bleed</h3><p>One shared <code>~/.claude/</code> leaks work MCP servers, history, and API keys into personal projects—and vice versa.</p></div>
-    </div>
+    <div class="reveal"><div class="eyebrow">Built-in OS isolation</div>
+    <h2>Every session stays inside kernel-enforced boundaries</h2>
+    <p class="lede">Run <code>aide --auto-approve</code> without approval fatigue or leaking <code>~/.ssh</code>, <code>~/.aws</code>, <code>.env</code>, or another account—aide isolates your active profile home and enforces every deny rule in the OS kernel.</p></div>
 
     <div class="leak reveal">
       <div class="col good"><h3>Allowed by default</h3>
@@ -39,18 +41,18 @@
         <p>Starts with zero config without touching your existing setup, or auto-matches a profile by git remote or folder. <a href="{{ "docs/profiles/" | relURL }}">Profiles guide →</a></p></div>
       <div class="col bad"><h3>Blocked by the OS</h3>
         <dl class="kv no"><dt>other profile homes</dt><dd>~/.claude-personal, unused accounts</dd><dt>SSH keys</dt><dd>~/.ssh</dd><dt>cloud credentials</dt><dd>~/.aws, gcloud, ~/.kube</dd><dt>.env files</dt><dd>and writes to .git/hooks *</dd><dt>browser data</dt><dd>cookies, profiles, tokens</dd><dt>other panes &amp; aide config</dt><dd>agent cannot escape or edit its rules</dd></dl>
-        <p>13 default guards (out of 14 built-in) are active on macOS Seatbelt and Linux Landlock/bubblewrap—covering the agent and every subprocess, MCP server, and hook. *Project-local <code>.env</code> and <code>.git/hooks</code> blocks require macOS or Linux bubblewrap. <a href="{{ "docs/sandbox/#platform-details" | relURL }}">Platform details →</a></p></div>
+        <p>13 default OS guards are active on macOS Seatbelt and Linux Landlock/bubblewrap—covering the agent and every subprocess, MCP server, and hook. *Project-local <code>.env</code> and <code>.git/hooks</code> blocks require macOS or Linux bubblewrap. <a href="{{ "docs/sandbox/#platform-details" | relURL }}">Platform details →</a></p></div>
     </div>
   </section>
 
   <section class="feature" id="capabilities">
-    <div class="reveal"><div class="eyebrow">Capabilities</div>
+    <div class="reveal"><div class="eyebrow">On-demand capabilities</div>
     <h2>Grant one tool at a time—not your whole machine</h2>
-    <p class="lede">Declare what a task needs instead of approving every command. Each capability opens only that tool's paths and environment variables.</p></div>
+    <p class="lede">Ask in <code>aide config</code> or <code>Ctrl+B m</code> → <code>1 Ask</code>, or declare what a task needs at launch. Each capability opens only that tool's paths and environment variables.</p></div>
 
     <div class="moves reveal">
       <div>Grant tools for one run</div><div><code>aide --with docker,aws</code></div>
-      <div>Toggle mid-session (any terminal; no tmux needed)</div><div><span class="key">Ctrl+B</span> <span class="key">m</span> (or <span class="key">Ctrl+]</span> if tmux uses <code>Ctrl+B</code>)</div>
+      <div>Ask or toggle mid-session (any terminal)</div><div><span class="key">Ctrl+B</span> <span class="key">m</span> (or <span class="key">Ctrl+]</span>), then pick session, <code>.aide.yaml</code>, or profile</div>
       <div>Block a path permanently, even if a tool is on</div><div><code>aide cap never-allow ~/.kube/prod-config</code></div>
     </div>
 
@@ -60,36 +62,39 @@
       <dt>Containers &amp; infra</dt>
       <dd><code>docker</code><code>k8s</code><code>helm</code><code>terraform</code><code>vault</code><code>ssh</code></dd>
       <dt>Runtimes &amp; packages</dt>
-      <dd><code>go</code><code>rust</code><code>python</code><code>ruby</code><code>java</code><code>npm</code></dd>
+      <dd><code>go</code><code>rust</code><code>python</code><code>ruby</code><code>java</code><code>npm</code><code>nix</code></dd>
       <dt>Dev &amp; system</dt>
       <dd><code>github</code><code>gpg</code><code>gpu</code><code>clipboard</code><code>local-services</code><code>skillshare</code><code>terminal-browser</code></dd>
-      <dt>Multiplexers</dt>
+      <dt>Multiplexers (blocked by default)</dt>
       <dd><code>tmux</code><code>wezterm</code><code>zellij</code><code>kitty</code><code>rex</code><code>herdr</code></dd>
     </dl>
-    <a class="cta-link reveal" href="{{ "docs/capabilities/" | relURL }}">Browse all 36 built-in capabilities (35 active) and custom rules →</a>
+    <a class="cta-link reveal" href="{{ "docs/capabilities/" | relURL }}">Browse all 36 built-in capabilities and custom rules →</a>
   </section>
 
   <section class="feature" id="features">
-    <div class="reveal"><div class="eyebrow">Beyond the sandbox</div>
-    <h2>One launcher for gateways, encrypted config, and diagnostics</h2>
-    <p class="lede">aide wraps your existing agent CLI without replacing it, and keeps your setup consistent across machines and teams.</p></div>
+    <div class="reveal"><div class="eyebrow">Complete agent workspace</div>
+    <h2>One control plane across 12 agents, accounts, and machines</h2>
+    <p class="lede">aide wraps your existing agent CLIs without replacing them, and keeps your profiles, gateways, secrets, and sandbox rules portable across laptops, containers, and teams.</p></div>
 
     <div class="cards reveal">
-      <div class="card"><h3>Gateways</h3><p>Configure a corporate proxy, OpenRouter, or Ollama once, or switch Claude to Bedrock or Vertex. aide encrypts the key and syncs config across supported agents.</p><a class="more" href="{{ "docs/gateways/" | relURL }}">Gateways guide →</a></div>
-      <div class="card"><h3>Portable, encrypted config</h3><p>Commit profiles, sandbox rules, and secrets encrypted with <code>age</code> or YubiKey to git so a new laptop, container, or CI job gets the exact same boundaries.</p><a class="more" href="{{ "docs/secrets/" | relURL }}">Secrets &amp; config →</a></div>
-      <div class="card"><h3>Settings UI &amp; Quick Menu</h3><p>Interactive terminal settings (<code>aide config</code>) with staged saves and inline YubiKey prompts, a mid-session Quick Menu to grant tools for one session or permanently, <code>aide doctor --fix</code>, and usage tracking.</p><a class="more" href="{{ "features/#settings" | relURL }}">Explore Settings UI &amp; Quick Menu →</a></div>
+      <div class="card"><h3>Per-repo profiles &amp; 12 agents</h3><p>Auto-match work and personal profiles by git remote or path with isolated agent homes, plugins, and MCP servers—and launch any of 12 agents inside any profile.</p><a class="more" href="{{ "docs/profiles/" | relURL }}">Profiles guide →</a></div>
+      <div class="card"><h3>One LLM gateway, 5 agents synced</h3><p>Configure a corporate proxy, OpenRouter, or Ollama once (plus Bedrock/Vertex for Claude); aide encrypts the key and syncs native config and model lists across Claude, Codex, Pi, OMP, and OpenCode.</p><a class="more" href="{{ "docs/gateways/" | relURL }}">Gateways guide →</a></div>
+      <div class="card"><h3>Live multiplexer pane switching</h3><p>Jump straight to an active conversation pane in tmux, Rex (including across GUI sessions), or Herdr—aide verifies the live process before focusing so you never hit stale panes or duplicate sessions.</p><a class="more" href="{{ "docs/multiplexers/" | relURL }}">Multiplexers guide →</a></div>
+      <div class="card"><h3>Portable config &amp; encrypted secrets</h3><p>Commit your profiles, plugins, MCPs &amp; hooks (<code>aide sync</code>), and encrypted secrets safely to git—API keys stay encrypted at rest and decrypt only in memory at launch.</p><a class="more" href="{{ "docs/secrets/" | relURL }}">Secrets &amp; config →</a></div>
+      <div class="card"><h3>Usage &amp; spend dashboard</h3><p>Track token usage and cost across profiles, models, and agents in <code>aide usage</code> or Quick Menu <code>5 Usage</code> with instant cached startup.</p><a class="more" href="{{ "docs/cli-reference/#aide-usage" | relURL }}">Usage reference →</a></div>
+      <div class="card"><h3>Doctor, statusline &amp; diagnostics</h3><p>Verify sandbox posture with <code>aide doctor --fix</code>, show live profile/sandbox state in your statusline, and capture secret-redacted <code>--diagnose</code> bundles.</p><a class="more" href="{{ "features/#more" | relURL }}">All integrations →</a></div>
     </div>
   </section>
 
   <footer>
     <h2>Get started</h2>
-    <div class="install"><span class="p">$</span><code>{{ site.Params.installCommand }}</code></div>
+    {{ partial "install.html" . }}
     <div class="steps reveal" style="text-align:left">
-      <div><strong>Install</strong>Run the install script, or choose <a href="{{ "docs/install/" | relURL }}">Homebrew, Nix, or release binaries</a>.</div>
-      <div><strong>Run</strong>Open any repo and run <code>aide --auto-approve</code> (or <code>aide --agent codex</code> to pick an agent). Plain <code>aide</code> applies the same sandbox while keeping the agent's own prompts.</div>
+      <div><strong>Install</strong>Install via the script, Homebrew, Nix, or release binaries{{ if and site.Params.stableURL site.Params.betaURL }} (switch between <strong>v4 beta</strong> and <strong>v3</strong> in the top bar or install guide){{ end }}.</div>
+      <div><strong>Launch or resume</strong>Open any repo and run <code>aide</code> to open the Launchpad—start fresh, press <code>?</code> to search past chats, or run <code>aide config</code> to adjust policies by asking.</div>
       <div><strong>Opt out anytime</strong>Your existing agent config stays untouched. Run <code>claude</code>, <code>codex</code>, or any agent directly whenever you want.</div>
     </div>
-    <div class="links"><a href="{{ "features/" | relURL }}">Features</a><a href="{{ "docs/getting-started/" | relURL }}">Getting started</a><a href="{{ "docs/sandbox/" | relURL }}">Sandbox</a><a href="{{ "docs/capabilities/" | relURL }}">Capabilities</a><a href="{{ site.Params.repo }}">GitHub</a><a href="{{ site.Params.repo }}/releases">Releases</a><span>MIT licensed</span></div>
+    <div class="links"><a href="{{ "features/" | relURL }}">Features</a>{{ if eq (site.Params.siteChannel | default "beta") "beta" }}<a href="{{ "docs/install/#install-the-beta-v4" | relURL }}">v4 beta</a>{{ end }}<a href="{{ "docs/getting-started/" | relURL }}">Getting started</a><a href="{{ "docs/sessions/" | relURL }}">Sessions</a><a href="{{ "docs/sandbox/" | relURL }}">Sandbox</a><a href="{{ site.Params.repo }}">GitHub</a><span>MIT licensed</span></div>
   </footer>
 </div>
 {{ with resources.Get "js/scenes.js" | minify | fingerprint }}<script defer src="{{ .RelPermalink }}"></script>{{ end }}

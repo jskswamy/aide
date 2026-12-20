@@ -92,11 +92,51 @@ anchor_errors() {
 }
 
 # Every link between published guides, and from the README to one, lands on
-# a built page and, when it has a fragment, on an id that exists there. No
-# built docs page links to a .md file, except on GitHub.
+# a built page and, when it has a fragment, on an id that exists there. Every
+# internal link with a #fragment in the built HTML also lands on an existing
+# id on its target page. No built docs page links to a .md file, except on GitHub.
+html_fragment_errors() {
+	find "$OUT" -name '*.html' | sort | while read -r src_page; do
+		src_dir=${src_page#"$OUT"}
+		src_dir=${src_dir%index.html}
+		grep -oE 'href=("[^"]*#[^"]*"|[^" >]*#[^" >]*)' "$src_page" |
+			sed -e 's/^href=//' -e 's/^"//' -e 's/"$//' | sort -u | while read -r href; do
+			case $href in
+			http://* | https://* | //* | mailto:* | javascript:*) continue ;;
+			'#'*)
+				frag=${href#\#}
+				[ -z "$frag" ] || has_id "$src_page" "$frag" ||
+					echo "${src_page#"$OUT/"}: $href: no id \"$frag\" on the page"
+				;;
+			*)
+				path=${href%%#*}
+				frag=${href#*#}
+				[ -z "$frag" ] && continue
+				case $path in
+				/*) rel=${path#/} ;;
+				*) rel="${src_dir#/}$path" ;;
+				esac
+				case $rel in
+				'' | */) target="$OUT/${rel}index.html" ;;
+				*.html) target="$OUT/$rel" ;;
+				*) target="$OUT/$rel/index.html" ;;
+				esac
+				if [ ! -f "$target" ]; then
+					echo "${src_page#"$OUT/"}: $href: target page not built ($target)"
+				elif ! has_id "$target" "$frag"; then
+					echo "${src_page#"$OUT/"}: $href: no id \"$frag\" on ${target#"$OUT/"}"
+				fi
+				;;
+			esac
+		done
+	done
+}
+
 check_anchors() {
 	bad=$(anchor_errors)
 	[ -z "$bad" ] || fail check_anchors "$bad"
+	hbad=$(html_fragment_errors)
+	[ -z "$hbad" ] || fail check_anchors "$hbad"
 	raw=$(link_targets "$OUT/docs" | grep -E '\.md($|#)' | grep -v '^https://github\.com/' | sort -u || true)
 	[ -z "$raw" ] || fail check_anchors "links to .md files left in the built docs pages:
 $raw"
@@ -129,7 +169,7 @@ base_path_errors() {
 }
 
 # The site works under /aide/ (GitHub Pages) and under / (a custom domain),
-# driven by baseURL alone.
+# driven by baseURL alone, and builds cleanly for both beta and stable channels.
 check_base_paths() {
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/aide-site.XXXXXX")
 	for base in /aide/ /; do
@@ -145,7 +185,17 @@ check_base_paths() {
 $bad"
 		fi
 	done
+	if ! HUGO_PARAMS_SITECHANNEL="stable" \
+		hugo --source site --minify --quiet --baseURL "https://example.org/" --destination "$tmp/stable"; then
+		rm -rf "$tmp"
+		fail check_base_paths "build failed for siteChannel=stable"
+	fi
+	bad=$(base_path_errors "$tmp/stable" "/")
 	rm -rf "$tmp"
+	if [ -n "$bad" ]; then
+		fail check_base_paths "with siteChannel=stable:
+$bad"
+	fi
 	echo "ok   check_base_paths"
 }
 

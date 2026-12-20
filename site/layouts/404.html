@@ -5,7 +5,10 @@
   <section class="hero">
     <div class="eyebrow">404</div>
     <h1>Page <em>not found.</em></h1>
-    <p class="lede">Nothing lives at this address. Go to the <a href="{{ "" | relURL }}">homepage</a> or read <a href="{{ "docs/getting-started/" | relURL }}">Getting started</a>.</p>
+    <p class="lede">Nothing lives at this address. Go to the <a id="nf-home" href="{{ "" | relURL }}">homepage</a> or read <a id="nf-docs" href="{{ "docs/getting-started/" | relURL }}">Getting started</a>.</p>
   </section>
 </div>
+{{- with site.Params.betaURL }}
+<script>(function(){var b={{ printf "%s/" (strings.TrimSuffix "/" .) | jsonify }};if(location.pathname.indexOf(b)===0){var h=document.getElementById('nf-home'),d=document.getElementById('nf-docs');if(h){h.setAttribute('href',b);h.textContent='v4 beta homepage';}if(d)d.setAttribute('href',b+'docs/getting-started/');}})();</script>
+{{- end }}
 {{ end }}

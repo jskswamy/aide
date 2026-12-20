@@ -4,7 +4,7 @@
 {{ partial "head.html" . }}
 <title>{{ block "title" . }}{{ site.Title }}{{ end }}</title>
 </head>
-<body class="{{ .Kind }}">
+<body class="{{ if eq .Kind "404" }}page-404{{ else }}{{ .Kind }}{{ end }}">
 {{ block "main" . }}{{ end }}
 </body>
 </html>

@@ -5,12 +5,22 @@
   var root = document.documentElement;
 
   var toggle = document.getElementById('theme');
-  if (toggle) toggle.onclick = function () {
-    var theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
-    root.dataset.theme = theme;
-    // Storage can be blocked; the toggle still works for this page view.
-    try { localStorage.setItem('aide-theme', theme); } catch (e) {}
-  };
+  function syncThemeToggle() {
+    if (!toggle) return;
+    var isDark = root.dataset.theme === 'dark';
+    toggle.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+    toggle.setAttribute('aria-label', 'Toggle color theme (current: ' + (isDark ? 'dark' : 'light') + ')');
+  }
+  if (toggle) {
+    syncThemeToggle();
+    toggle.onclick = function () {
+      var theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+      root.dataset.theme = theme;
+      syncThemeToggle();
+      // Storage can be blocked; the toggle still works for this page view.
+      try { localStorage.setItem('aide-theme', theme); } catch (e) {}
+    };
+  }
 
   document.querySelectorAll('article pre').forEach(function (pre) {
     var box = document.createElement('div');
@@ -33,7 +43,7 @@
       navigator.clipboard.writeText(pre.textContent).then(function () {
         button.textContent = 'copied';
         setTimeout(function () { button.textContent = 'copy'; }, 1400);
-      });
+      }).catch(function () {});
     };
     box.appendChild(button);
   });
@@ -49,9 +59,11 @@
   });
 
   // Highlights the "on this page" entry for the heading nearest the top.
-  var links = {};
+  var links = Object.create(null);
   document.querySelectorAll('.toc a').forEach(function (a) {
-    links[decodeURIComponent(a.hash.slice(1))] = a;
+    var id = a.hash.slice(1);
+    try { id = decodeURIComponent(id); } catch (e) {}
+    if (id) links[id] = a;
   });
   if (!('IntersectionObserver' in window)) return;
   var spy = new IntersectionObserver(function (entries) {

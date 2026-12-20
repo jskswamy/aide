@@ -6,6 +6,13 @@ disableKinds = ["taxonomy", "term", "RSS", "section"]
 [params]
 repo = "https://github.com/jskswamy/aide"
 installCommand = "curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | sh"
+betaInstallCommand = "curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh"
+siteChannel = "beta"
+stableLabel = "v3"
+betaLabel = "v4 beta"
+# Populated by scripts/build-site.sh during dual-version builds.
+stableURL = ""
+betaURL = ""
 
 [markup.goldmark.parser]
 # GitHub-style heading IDs, so the other.md#anchor links in the guides resolve.

@@ -4,16 +4,57 @@
 // player clears a terminal and retypes it once it is on screen. Nothing here
 // is global.
 (function () {
-  // The clipboard API exists only on https and localhost.
-  var copy = document.getElementById('copy');
-  if (copy && navigator.clipboard) {
-    copy.hidden = false;
-    copy.onclick = function () {
-      navigator.clipboard.writeText(document.getElementById('cmd').textContent).then(function () {
-        copy.textContent = 'copied';
-        setTimeout(function () { copy.textContent = 'copy'; }, 1400);
+  // Interactive 4-tab TUI showcase switcher.
+  document.querySelectorAll('[data-showcase]').forEach(function (sc) {
+    var tabs = Array.prototype.slice.call(sc.querySelectorAll('[data-sc-tab]'));
+    var panels = Array.prototype.slice.call(sc.querySelectorAll('[data-sc-panel]'));
+    function activate(idx, moveFocus) {
+      tabs.forEach(function (t, i) {
+        var on = i === idx;
+        t.classList.toggle('on', on);
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.setAttribute('tabindex', on ? '0' : '-1');
       });
-    };
+      panels.forEach(function (p, i) {
+        var on = i === idx;
+        p.classList.toggle('on', on);
+        p.hidden = !on;
+      });
+      if (moveFocus && tabs[idx]) tabs[idx].focus();
+    }
+    var initial = 0;
+    tabs.forEach(function (t, i) {
+      if (t.classList.contains('on')) initial = i;
+      t.onclick = function () { activate(i, false); };
+      t.onkeydown = function (e) {
+        var next = -1;
+        if (e.key === 'ArrowRight') next = (i + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabs.length - 1;
+        if (next >= 0) {
+          e.preventDefault();
+          activate(next, true);
+        }
+      };
+    });
+    if (tabs.length) activate(initial, false);
+  });
+
+  // The clipboard API exists only on https and localhost.
+  if (navigator.clipboard) {
+    document.querySelectorAll('.copy-btn, #copy').forEach(function (btn) {
+      btn.hidden = false;
+      btn.onclick = function () {
+        var box = btn.closest('.install');
+        var code = box ? box.querySelector('code') : document.getElementById('cmd');
+        if (!code) return;
+        navigator.clipboard.writeText(code.textContent).then(function () {
+          btn.textContent = 'copied';
+          setTimeout(function () { btn.textContent = 'copy'; }, 1400);
+        }).catch(function () {});
+      };
+    });
   }
 
   // Without the observer the page keeps its finished terminals and visible
@@ -50,11 +91,12 @@
         d.removeChild(c);
       } else if (s.cap) {
         if (i > 0) await sleep(450);
+        if (tok.id !== id) return false;
         line(screen, 'capl').textContent = s.cap;
         await sleep(s.pause || 650);
       } else if (s.key) {
         var k = document.createElement('span'); k.className = 'key'; k.textContent = s.key; line(screen).appendChild(k);
-        await sleep(s.pause);
+        await sleep(s.pause || 350);
       } else {
         line(screen, s.cls).textContent = s.out;
         await sleep(s.pause || 110);
@@ -65,11 +107,13 @@
     return true;
   }
 
-  // Resolves once the whole terminal is on screen (or 90% of the window, if it is taller than that).
-  function whenVisible(el) {
+  // Resolves true once the whole terminal is on screen (or 90% of the window, if it is taller than that).
+  // Optional cancels array collects a disconnect hook so replay can abort pending observers.
+  function whenVisible(el, cancels) {
     return new Promise(function (res) {
       var th = Math.min(1, (window.innerHeight * 0.9) / (el.offsetHeight || 1)) * 0.97;
-      var ob = new IntersectionObserver(function (es) { if (es[0].isIntersecting && es[0].intersectionRatio >= th) { ob.disconnect(); res(); } }, { threshold: th });
+      var ob = new IntersectionObserver(function (es) { if (es[0].isIntersecting && es[0].intersectionRatio >= th) { ob.disconnect(); res(true); } }, { threshold: th });
+      if (cancels) cancels.push(function () { ob.disconnect(); res(false); });
       ob.observe(el);
     });
   }
@@ -91,12 +135,14 @@
   // In a section every terminal plays at the same time, each once it is on
   // screen. Until then it shows its finished text.
   document.querySelectorAll('section.story').forEach(function (sec) {
-    var terms = sec.querySelectorAll('.term[data-scene]'), tok = { id: 0 };
+    var terms = sec.querySelectorAll('.term[data-scene]'), tok = { id: 0 }, cancels = [];
     function story() {
+      cancels.forEach(function (fn) { fn(); });
+      cancels = [];
       var id = ++tok.id;
       terms.forEach(function (t) {
         reset(t, false); fill(t);
-        whenVisible(t).then(function () { if (tok.id === id) play(t, tok, id); });
+        whenVisible(t, cancels).then(function (ok) { if (ok && tok.id === id) play(t, tok, id); });
       });
     }
     story();

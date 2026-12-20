@@ -1,0 +1,14 @@
+{{- /*
+  Channel-aware install box. The topbar switches the entire site between Stable
+  (v3) and v4 beta (/beta/), so this box cleanly shows the command for the
+  active channel without redundant inline tabs or horizontal clipping.
+*/ -}}
+{{- $isBeta := eq (site.Params.siteChannel | default "beta") "beta" -}}
+{{- $hasSwitch := and site.Params.stableURL site.Params.betaURL -}}
+{{- $cmd := cond $isBeta site.Params.betaInstallCommand site.Params.installCommand -}}
+{{- $brew := cond $isBeta "brew install jskswamy/tap/aide-beta" "brew install jskswamy/tap/aide" -}}
+{{- $guide := cond $isBeta "docs/install/#install-the-beta-v4" "docs/install/" -}}
+<div class="install-box">
+  <div class="install"><span class="p">$</span><code class="install-cmd">{{ $cmd }}</code><button class="copy-btn" type="button" hidden>copy</button></div>
+  <p class="install-alt">{{ if $isBeta }}<span>{{ if $hasSwitch }}v4 beta · switch to v3 in top bar{{ else }}v4 beta{{ end }}</span> · {{ end }}Or Homebrew: <code>{{ $brew }}</code> · <a href="{{ $guide | relURL }}" style="color:var(--accent)">{{ if $isBeta }}v4 beta guide, Nix &amp; binaries{{ else }}Install guide, Nix &amp; binaries{{ end }} →</a></p>
+</div>

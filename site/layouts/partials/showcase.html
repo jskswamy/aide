@@ -1,0 +1,214 @@
+{{- /*
+  Full-width interactive 4-tab TUI Showcase for the v4 homepage.
+  Renders authentic, responsive aide TUI frames (Launchpad & AI Search,
+  Profiles & 12 Agents, Chat-first Config, and OS Sandbox & Quick Menu).
+*/ -}}
+<div class="showcase" data-showcase>
+  <div class="sc-tabs" role="tablist" aria-label="aide v4 interactive walkthrough">
+    <button class="sc-tab on" id="sc-tab-0" type="button" role="tab" aria-selected="true" aria-controls="sc-panel-0" tabindex="0" data-sc-tab="0"><span class="sc-num">01</span> Launchpad &amp; AI Search</button>
+    <button class="sc-tab" id="sc-tab-1" type="button" role="tab" aria-selected="false" aria-controls="sc-panel-1" tabindex="-1" data-sc-tab="1"><span class="sc-num">02</span> Profiles &amp; 12 Agents</button>
+    <button class="sc-tab" id="sc-tab-2" type="button" role="tab" aria-selected="false" aria-controls="sc-panel-2" tabindex="-1" data-sc-tab="2"><span class="sc-num">03</span> Chat-first Config</button>
+    <button class="sc-tab" id="sc-tab-3" type="button" role="tab" aria-selected="false" aria-controls="sc-panel-3" tabindex="-1" data-sc-tab="3"><span class="sc-num">04</span> Sandbox &amp; Quick Menu</button>
+  </div>
+
+  <!-- Panel 1: Launchpad & AI Search -->
+  <div class="sc-panel on" id="sc-panel-0" role="tabpanel" aria-labelledby="sc-tab-0" tabindex="0" data-sc-panel="0">
+    <div class="tui-win">
+      <div class="tui-chrome">
+        <i></i><i></i><i></i>
+        <span class="tui-cmd">$ aide</span>
+        <span class="tui-chrome-note">Profile-scoped Launchpad across all harnesses</span>
+      </div>
+      <div class="tui-body">
+        <div class="tui-head">
+          <div><span class="tui-brand">AIDE</span> <span class="tui-title">Launch · work</span> <span class="tui-dim">~/work/api</span></div>
+          <span class="tui-chip">[Shift+O: Settings]</span>
+        </div>
+        <div class="tui-bar">
+          <div><span class="tui-dim">Assistant (←/→):</span> <span class="tui-pill on">[claude*]</span> <span class="tui-pill">codex</span> <span class="tui-pill">pi</span> <span class="tui-pill">omp</span> <span class="tui-pill">opencode</span></div>
+          <span class="tui-ok">🛡 Sandboxed · 13 guards</span>
+        </div>
+        <div class="tui-search">
+          <div><span class="tui-ok">✓</span> <span class="tui-accent">Ask (?):</span> <span class="tui-ink">where did we fix the oauth refresh race?</span></div>
+          <div class="tui-dim">Folder (f): <span class="tui-ink">[All]</span> · From (a): <span class="tui-ink">[All]</span></div>
+        </div>
+        <div class="tui-yk">🔐 <span>work</span> secrets decrypted in memory · ready for search &amp; launch</div>
+        <div class="tui-list">
+          <div class="tui-row muted">
+            <div class="tui-row-top">
+              <span><span class="tui-accent">+</span> Start new conversation in <strong>claude</strong> <span class="tui-dim">· clean-slate sandboxed session</span></span>
+              <span class="tui-dim">[Enter ↵]</span>
+            </div>
+          </div>
+          <div class="tui-row selected">
+            <div class="tui-row-top">
+              <span><span class="tui-accent">▸</span> <span class="tui-tag">[codex]</span> · <strong>auth-service</strong> <span class="tui-dim">· 2h ago</span></span>
+              <span class="tui-badge ok">Jump to Rex pane [Enter ↵]</span>
+            </div>
+            <div class="tui-line"><span class="tui-dim">You:</span> OAuth token refresh races when two workers renew at once</div>
+            <div class="tui-line tui-dim">codex: Added singleflight guard in internal/auth/refresh.go and race test…</div>
+          </div>
+          <div class="tui-row">
+            <div class="tui-row-top">
+              <span><span class="tui-tag">[pi]</span> · <strong>auth-gateway</strong> <span class="tui-dim">· 1d ago</span></span>
+              <span class="tui-badge accent">Switch dir &amp; hand off → claude</span>
+            </div>
+            <div class="tui-line"><span class="tui-dim">You:</span> Handle token expiry retry storms across workers</div>
+            <div class="tui-line tui-dim">pi: Added retry jitter on token expiry in middleware/auth.go…</div>
+          </div>
+        </div>
+        <div class="tui-foot">
+          <span>↑/↓: move · ←/→: hand off to agent · /: filter · ?: AI search · Enter: open or jump</span>
+          <span>47 chats</span>
+        </div>
+      </div>
+    </div>
+    <div class="sc-notes">
+      <div><strong>No forgotten directories</strong>Searches every repo and git worktree in your profile and re-anchors automatically when you open a thread.</div>
+      <div><strong>No duplicate sessions</strong>Live tmux, Rex (cross-session GUI), and Herdr panes verify the live process before focusing on Enter.</div>
+      <div><strong>Switch agents mid-thought</strong>Press <code>←</code>/<code>→</code> to transfer secret-scrubbed conversation context from Codex or Pi straight into Claude.</div>
+    </div>
+  </div>
+
+  <!-- Panel 2: Profiles & 12 Agents -->
+  <div class="sc-panel" id="sc-panel-1" role="tabpanel" aria-labelledby="sc-tab-1" tabindex="0" data-sc-panel="1">
+    <div class="tui-win">
+      <div class="tui-chrome">
+        <i></i><i></i><i></i>
+        <span class="tui-cmd">aide · profile isolation</span>
+        <span class="tui-chrome-note">Auto-matched per repo · swap any of 12 agents cleanly</span>
+      </div>
+      <div class="tui-body">
+        <div class="tui-split">
+          <div class="tui-pane">
+            <div class="tui-pane-head">~/work/api <span class="tui-accent">→ profile: work</span></div>
+            <div class="tui-kv-row"><span class="tui-dim">Match</span><span>remote <code>github.com/acme/*</code></span></div>
+            <div class="tui-kv-row"><span class="tui-dim">Agent</span><span><strong>claude</strong> <span class="tui-dim">(~/.claude-work)</span></span></div>
+            <div class="tui-kv-row"><span class="tui-dim">Override</span><span><code>aide --agent pi</code> → <span class="tui-dim">~/.pi-work</span></span></div>
+            <div class="tui-kv-row"><span class="tui-dim">Gateway</span><span>corp-proxy <span class="tui-ok">(synced · encrypted)</span></span></div>
+            <div class="tui-kv-row"><span class="tui-dim">Tools</span><span><span class="tui-ok">docker, k8s</span></span></div>
+            <div class="tui-kv-row"><span class="tui-dim">Blocked</span><span><span class="tui-err">~/.claude-personal, ~/.ssh, ~/.aws</span></span></div>
+          </div>
+          <div class="tui-pane">
+            <div class="tui-pane-head">~/oss/my-app <span class="tui-ok">→ profile: personal</span></div>
+            <div class="tui-kv-row"><span class="tui-dim">Match</span><span>remote <code>github.com/you/*</code></span></div>
+            <div class="tui-kv-row"><span class="tui-dim">Agent</span><span><strong>codex</strong> <span class="tui-dim">(~/.codex-personal)</span></span></div>
+            <div class="tui-kv-row"><span class="tui-dim">Override</span><span><code>aide --agent opencode</code> → <span class="tui-dim">~/.opencode-personal</span></span></div>
+            <div class="tui-kv-row"><span class="tui-dim">Gateway</span><span>native login <span class="tui-dim">(shell keys scrubbed)</span></span></div>
+            <div class="tui-kv-row"><span class="tui-dim">Tools</span><span>code-only <span class="tui-dim">(zero extra mounts)</span></span></div>
+            <div class="tui-kv-row"><span class="tui-dim">Blocked</span><span><span class="tui-err">~/.claude-work, work MCPs, ~/.kube</span></span></div>
+          </div>
+        </div>
+        <div class="tui-row selected">
+          <div class="tui-row-top">
+            <span><span class="tui-accent">$</span> <code>aide --profile work --agent codex</code> <span class="tui-dim">· launch any agent inside any profile on demand</span></span>
+            <span class="tui-badge accent">12 supported agents</span>
+          </div>
+          <div class="tui-line tui-dim">claude · codex · pi · omp · opencode · agy · gemini · copilot · aider · goose · cursor-agent · amp</div>
+        </div>
+        <div class="tui-foot">
+          <span>Same command in every repo · separate logins, history, plugins &amp; MCP servers · zero cross-account bleed</span>
+          <span>1 gateway → 5 agents synced</span>
+        </div>
+      </div>
+    </div>
+    <div class="sc-notes">
+      <div><strong>Auto-matched by git remote</strong>Fresh clones and git worktrees inherit the right profile, agent home, MCP servers, and gateway automatically.</div>
+      <div><strong>Swap agents without friction</strong>Run <code>aide --agent codex</code> or switch via <code>←</code>/<code>→</code> in Launchpad—same profile sandbox, tools, and secrets.</div>
+      <div><strong>Hard account isolation</strong>Work and personal agent homes never mix; the OS blocks other profiles' directories and forgotten shell keys.</div>
+    </div>
+  </div>
+
+  <!-- Panel 3: Chat-first Config -->
+  <div class="sc-panel" id="sc-panel-2" role="tabpanel" aria-labelledby="sc-tab-2" tabindex="0" data-sc-panel="2">
+    <div class="tui-win">
+      <div class="tui-chrome">
+        <i></i><i></i><i></i>
+        <span class="tui-cmd">$ aide config</span>
+        <span class="tui-chrome-note">Chat-first configuration with Confirm Gate</span>
+      </div>
+      <div class="tui-body">
+        <div class="tui-head">
+          <div><span class="tui-brand">AIDE</span> <span class="tui-title">Config · work (claude)</span></div>
+          <span class="tui-chip">[Shift+O: Manual Settings]</span>
+        </div>
+        <div class="tui-chat">
+          <div class="tui-line"><span class="tui-accent">You:</span> Allow aws, ssh, and read-only ~/.config/k9s, and permanently block ~/.kube/prod-config</div>
+          <div class="tui-line tui-dim">claude: Staged 3 changes for profile work (ssh unchecked for review). Press Tab or Ctrl+O for details.</div>
+        </div>
+        <div class="tui-split">
+          <div class="tui-pane">
+            <div class="tui-pane-head">Proposed Grants <span class="tui-dim">(Ctrl+S scope: profile)</span></div>
+            <div class="tui-grant selected"><span class="tui-accent">▸</span> <span class="tui-ok">[x]</span> capability: <strong>aws</strong> <span class="tui-dim">(~/.aws, AWS_*)</span></div>
+            <div class="tui-grant">&nbsp; <span class="tui-ok">[x]</span> read path: <strong>~/.config/k9s</strong> <span class="tui-dim">(read-only)</span></div>
+            <div class="tui-grant">&nbsp; <span class="tui-ok">[x]</span> never-allow: <strong>~/.kube/prod-config</strong></div>
+            <div class="tui-grant muted">&nbsp; <span class="tui-dim">[ ]</span> capability: ssh <span class="tui-badge warn">High Access</span></div>
+          </div>
+          <div class="tui-pane">
+            <div class="tui-pane-head">Confirm Gate Diff</div>
+            <div class="tui-diff-file">~/.config/aide/profiles/work.yaml</div>
+            <div class="tui-diff-add">+ capabilities: [aws]</div>
+            <div class="tui-diff-add">+ sandbox:</div>
+            <div class="tui-diff-add">+ &nbsp; readable_extra: ["~/.config/k9s"]</div>
+            <div class="tui-diff-file">~/.config/aide/sandbox.yaml</div>
+            <div class="tui-diff-add">+ never_allow: ["~/.kube/prod-config"]</div>
+            <div class="tui-diff-ok">✓ Schema validated · atomic write with rollback</div>
+          </div>
+        </div>
+        <div class="tui-foot">
+          <span>Tab: checklist · Space: toggle · Ctrl+S: scope · Ctrl+O: query details · Enter: Confirm Gate</span>
+          <span>3 staged</span>
+        </div>
+      </div>
+    </div>
+    <div class="sc-notes">
+      <div><strong>Zero YAML guesswork</strong>Describe what you want in plain English; aide translates it into validated, schema-checked config.</div>
+      <div><strong>Human-gated by design</strong><code>[High Access]</code> grants start unchecked and Confirm Gate shows the exact file diff before writing.</div>
+      <div><strong>Manual Settings 1 key away</strong>Press <code>Shift+O</code> (or run <code>aide config --manual</code>) anytime for the keyboard-driven forms UI.</div>
+    </div>
+  </div>
+
+  <!-- Panel 4: OS Sandbox & Mid-session Quick Menu -->
+  <div class="sc-panel" id="sc-panel-3" role="tabpanel" aria-labelledby="sc-tab-3" tabindex="0" data-sc-panel="3">
+    <div class="tui-win">
+      <div class="tui-chrome">
+        <i></i><i></i><i></i>
+        <span class="tui-cmd">$ aide --auto-approve</span>
+        <span class="tui-chrome-note">Kernel isolation + 6-tab mid-session Quick Menu</span>
+      </div>
+      <div class="tui-body">
+        <div class="tui-trace">
+          <div class="tui-line"><span class="tui-dim">● Bash(go test ./...)</span> <span class="tui-ok">ok</span></div>
+          <div class="tui-line"><span class="tui-dim">● Bash(cat ~/.aws/credentials)</span> <span class="tui-err">✗ Operation not permitted (Seatbelt / Landlock)</span></div>
+          <div class="tui-line"><span class="tui-dim">● Bash(docker compose up -d)</span> <span class="tui-err">✗ permission denied (~/.docker/config.json)</span></div>
+        </div>
+        <div class="tui-modal">
+          <div class="tui-modal-tabs">
+            <span class="tui-pill on">[1 Ask]</span>
+            <span class="tui-pill">2 Switch</span>
+            <span class="tui-pill">3 Tools</span>
+            <span class="tui-pill">4 Provider</span>
+            <span class="tui-pill">5 Usage</span>
+            <span class="tui-pill">6 Health</span>
+            <span class="tui-dim tui-modal-key">Ctrl+B m / Ctrl+]</span>
+          </div>
+          <div class="tui-eperm">⚡ Blocked path detected: <strong>~/.docker/config.json</strong> → capability <strong>docker</strong> <span class="tui-dim">(Tab to quick-stage)</span></div>
+          <div class="tui-line"><span class="tui-accent">You:</span> allow docker just for this session</div>
+          <div class="tui-line"><span class="tui-ok">✓ Confirmed +docker (this session only — profile unchanged)</span> <span class="tui-dim">→ ↻ Restarting &amp; resuming claude…</span></div>
+        </div>
+        <div class="tui-trace">
+          <div class="tui-line"><span class="tui-dim">● Bash(docker compose up -d)</span> <span class="tui-ok">ok</span></div>
+        </div>
+        <div class="tui-foot">
+          <span>1–6: switch tab · Tab: quick-stage · Ctrl+S: scope · Shift+O: Manual Settings · Esc: close</span>
+          <span>Tamper-proof host</span>
+        </div>
+      </div>
+    </div>
+    <div class="sc-notes">
+      <div><strong>Run freely without risk</strong>Even under <code>--auto-approve</code>, the kernel blocks <code>~/.ssh</code>, <code>~/.aws</code>, browser data, and other accounts.</div>
+      <div><strong>Scoped mid-session grants</strong>Allow a blocked tool for <code>this session only</code>, <code>.aide.yaml</code>, or your profile—never mutating a running sandbox in place.</div>
+      <div><strong>Seamless resume</strong>aide restarts into a fresh sandbox and restores your exact conversation; the agent can never open this menu.</div>
+    </div>
+  </div>
+</div>

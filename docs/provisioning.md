@@ -50,7 +50,7 @@ config_dir_name: work
 and the driver does the rest: derives `~/.claude-work`, sets
 `CLAUDE_CONFIG_DIR` at launch, propagates the env through
 `aide sync` / `aide adopt` / `aide plugin list` so they all
-target the right directory, and emits the seatbelt rule
+target the right directory, and emits the sandbox rule
 that grants read/write access to the profile dir. Switch profile
 and a different config dir takes over.
 
@@ -61,10 +61,11 @@ happens to use this week.
 
 ## What gets managed
 
-Two global blocks in `~/.config/aide/provisioning.yaml`:
+Three global blocks in `~/.config/aide/provisioning.yaml`:
 
 - **`plugins:`** - agent plugins or marketplaces (one shape per entry)
 - **`mcp_servers:`** - MCP server definitions
+- **`hooks:`** - lifecycle hooks (see [Hooks](configuration.md#hooks))
 
 Profiles under `~/.config/aide/profiles/<name>.yaml` inherit the global set and opt in or out of specific entries via overrides.
 
@@ -223,7 +224,7 @@ value stays out of version-controlled config.
 
 ## CLI commands
 
-Four commands drive the workflow (also available interactively in `aide config health` under the **Health & Sync** route, which combines `aide sync` plan/apply with `aide doctor [--fix]` and `Preferences & Mux`):
+Five commands drive the workflow (`aide sync`, `aide adopt`, `aide plugin`, `aide mcp`, and `aide hook`; also available interactively in `aide config health` under the **Health & Sync** route, which combines `aide sync` plan/apply with `aide doctor [--fix]` and `Preferences & Mux`):
 
 ### `aide sync`
 
@@ -394,7 +395,7 @@ See [Profiles](profiles.md) for the `config_dir_name` field details.
 
 ### Claude statusline reconciliation and empty profiles
 
-`statusline.enabled` in global `config.yaml` reconciles Claude Code's `statusLine.command` across configured Claude profiles during `aide sync` and global config saves, backing up and restoring any pre-existing non-aide `statusLine.command`. Profiles with zero configured skills, MCP servers, or hooks report no provisioning drift.
+`statusline.enabled` in global `config.yaml` reconciles Claude Code's `statusLine.command` across configured Claude profiles during `aide sync` and global config saves, backing up and restoring any pre-existing non-aide `statusLine.command`. Profiles with zero configured plugins, MCP servers, or hooks report no provisioning drift.
 
 ## Trust boundary
 

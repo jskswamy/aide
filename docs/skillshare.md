@@ -78,11 +78,13 @@ If a removed target is still listed elsewhere (for example in
 
 Each is listed in the output with the reason:
 
-- **No config dir of its own**: a profile without `config_dir_name:`,
-  `config_dir:` or `config_dirs:` runs every harness from its default
-  dir (`~/.claude`, `~/.codex`, `~/.omp/agent`, `~/.pi/agent`). Skillshare forbids
-  account targets at a harness's default dir; its plain `claude`,
-  `codex`, `omp` and `pi` targets cover it.
+- **No isolated config dir**: the built-in `default` profile (always
+  unisolated) and profiles whose agent does not support per-profile dirs run
+  from the harness's default dir (`~/.claude`, `~/.codex`, `~/.omp/agent`,
+  `~/.pi/agent`). Skillshare forbids account targets at a harness's default
+  dir; its plain `claude`, `codex`, `omp` and `pi` targets cover it. (Custom
+  profiles automatically derive `~/.<harness>-<name>` unless overridden and do
+  receive `aide-<profile>-<harness>` targets.)
 - **A dir set through `env:`**: a profile without those keys that sets
   `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `PI_CODING_AGENT_DIR` in `env:`
   is reported for that harness; move the dir to `config_dirs:` to get a

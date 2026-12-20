@@ -246,7 +246,7 @@
       "type": "object",
       "description": "Custom guard type definition.",
       "additionalProperties": false,
-      "required": ["behavior", "description"],
+      "required": ["behavior"],
       "properties": {
         "behavior": {
           "type": "string",

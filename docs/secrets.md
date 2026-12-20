@@ -133,7 +133,9 @@ launch, and matches the current directory. To attach this directory to an
 existing profile instead, run `aide profile bind <name>`.
 
 If you forget which fields exist in your secret, run `aide env set
-GITHUB_TOKEN --pick --global` and aide presents an interactive picker.
+GITHUB_TOKEN --pick --global` and aide presents an interactive picker. Secret
+references require `--global`: they write to the user-level profile file
+(`~/.config/aide/profiles/<name>.yaml`), never to the project's `.aide.yaml`.
 
 **Advanced: edit the profile file directly.** The gateway and env commands
 above write into `~/.config/aide/profiles/personal.yaml`. If you prefer
@@ -168,28 +170,10 @@ The plaintext API key never lands on disk: aide decrypts in-memory and
 exposes it only to the agent process's environment for the lifetime of
 that launch.
 
-### Other secrets in env
-
-Keys that are not provider credentials, such as a `GITHUB_TOKEN`, reach the agent through `env:`. Store the value in the profile's secret store, then reference it:
-
-```sh
-aide env set GITHUB_TOKEN --secret-key github_token --global
-```
-
-Secret references require `--global`: they write to the user-level profile file
-(`~/.config/aide/profiles/<name>.yaml`), never to the project's `.aide.yaml`. Run `aide env set GITHUB_TOKEN --pick --global` to choose from the store's keys interactively. The resulting profile entry is:
-
-```yaml
-env:
-  GITHUB_TOKEN: "{{ .secrets.github_token }}"
-```
-
-The `{{ .secrets.<key> }}` Go-template syntax injects the decrypted
-value into `GITHUB_TOKEN` for the agent process only.
-
 > **Tip - multiple accounts.** To keep separate Claude Code states for
 > personal and work API keys (separate auth, MCP servers, history),
-> pair this Quick Start with a per-profile `CLAUDE_CONFIG_DIR`. See
+> pair this Quick Start with a per-profile `config_dir_name` (which sets
+> `CLAUDE_CONFIG_DIR` automatically). See
 > [Multi-Account Setups](profiles.md#multi-account-setups) in the
 > profiles doc for the worked example.
 

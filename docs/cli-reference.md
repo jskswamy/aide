@@ -14,18 +14,19 @@ sandbox policy.
 **Interactive Launchpad (bare `aide`):** On an interactive TTY without explicit
 `--agent`, `--resume`, `--resolve`, `--no-session-host`, `--format json`, or
 `-- <agent-args>`, bare `aide` opens the unified Launchpad (`convsearch`)
-showing the `aide` wordmark, a top **`Target Assistant (←/→)`** bar, a 1-line
-zero-SOPS launch summary banner (`Matched` · `Sandbox` · `Tools` · `Alerts`), a
-two-mode search bar (`/` local filter · `?` assistant-ranked search), and a
-single-column scrollable card feed with an on-demand `i:status` launch preview
-drawer (merging the omnibox and toggles at width `>= 88`):
+showing the `aide` wordmark, a top **`Assistant (←/→)`** bar (`To (←/→)` on
+narrow terminals), a 1-line zero-SOPS posture bar (sandbox state, tool count,
+alert count, and `i:status` toggle), a two-mode search bar (`/` local filter ·
+`?` assistant-ranked search), and a single-column scrollable card feed with an
+on-demand `i:status` launch preview drawer (merging the omnibox and toggles at
+width `>= 88`):
 
-- **Row 0 (`+ New conversation`)** is selected by default and shows the full
-  launch summary (live `Provider` for the chosen assistant, `Sandbox`, `Tools`,
-  fresh grants, alerts). Press `Enter` to launch immediately (`Esc`, after
-  unwinding filters/drawers, or `Ctrl+C` quits without launching), `←`/`→` +
-  `Enter` to launch in another eligible assistant, or `Shift+O` to open
-  Chat-first `aide config`.
+- **Row 0 (`+ Start new conversation in <assistant>`)** is selected by default
+  (press `i` anytime to open the `i:status` launch preview drawer showing
+  `Matched`, `Provider`, `Sandbox`, `Tools`, fresh grants, and alerts). Press
+  `Enter` to launch immediately (`Esc`, after unwinding filters/drawers, or
+  `Ctrl+C` quits without launching), `←`/`→` + `Enter` to launch in another
+  eligible assistant, or `Shift+O` to open Chat-first `aide config`.
 - **Rows 1..N** list recent conversations for the active profile (`Folder (f)`
   defaults to `[This folder]` and auto-widens to `[All]` if empty; `From (a)`
   filters by source assistant). Pressing `Esc` on rows `1..N` or with an active
@@ -121,7 +122,7 @@ aide resume [id | latest | - | query...] [flags] [-- agent-args...]
 
 Opens the unified Launchpad (`convsearch`) focused on recent conversations for
 the active profile, or resumes/hands off directly when given an explicit target.
-Selecting a different **`Target Assistant (←/→)`** than the conversation's
+Selecting a different **`Assistant (←/→)`** than the conversation's
 source assistant transfers context via `internal/handoff.Build` (cross-assistant
 handoff).
 
@@ -134,7 +135,7 @@ handoff).
 | `--auto-approve` | false | Run agent without permission checks (sandbox still applies) |
 | `--no-auto-approve` | false | Override config: require permission checks |
 | `--with <caps>` | | Activate capabilities for this session (e.g., `--with k8s,docker`) |
-| `--without <caps>` | | Disable context capabilities for this session |
+| `--without <caps>` | | Disable profile capabilities for this session |
 
 **Positional precedence:**
 
@@ -1880,8 +1881,9 @@ modal as Tab `1` (**1 Ask**; Tab `2` is **2 Switch** — see
 profile; `This folder` is disabled in neutral directories such as `$HOME`, `/`,
 and `/tmp`), `Space` to toggle proposed grants (high-access grants start
 unchecked), `Enter` to send a prompt or save selected grants, `Tab` to switch
-between prompt and grant checklist, `Shift+O` (`O`) for Manual Settings, and
-`Esc` to cancel/unwind/quit. Chat binds to the active profile's effective
+between prompt and grant checklist, `Ctrl+O` to toggle redacted query details
+in any mode (`Ctrl+D` stays Readline forward-delete while typing), `Shift+O`
+(`O`) for Manual Settings, and `Esc` to cancel/unwind/quit. Chat binds to the active profile's effective
 harness (or `--agent` / active session harness), warms the helper lazily only
 when the user focuses the prompt, unlocks YubiKey-encrypted gateway or
 `Context.Secret` stores inline on prompt submission (`r:retry` / `Esc:cancel`
@@ -2187,7 +2189,7 @@ modal is already open or restarting).
 Tab `1 Ask` opens in non-capturing browse/quick-fix mode (zero eager helper
 spawn) so `1–6`, `Shift+O`, `Tab` (EPERM quick-fix), and `Esc` (close modal)
 work immediately; press `?`, `i`, or `Enter` on the prompt to focus typing.
-Tab `2 Switch` embeds the shared Launchpad with `+ New conversation` (Row 0),
+Tab `2 Switch` embeds the shared Launchpad with `+ Start new conversation` (Row 0),
 the current active conversation (Row 1, handoffable via `←`/`→` + `Enter`), and
 past conversations.
 

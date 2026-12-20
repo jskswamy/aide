@@ -12,14 +12,21 @@
 [![Security](https://github.com/jskswamy/aide/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/jskswamy/aide/actions/workflows/security.yml)
 [![Release](https://img.shields.io/github/v/release/jskswamy/aide)](https://github.com/jskswamy/aide/releases/latest)
 
-**OS-native sandbox and profile launcher for coding agents on macOS and Linux.**
+**Launchpad, chat-first config, and OS-native sandbox for coding agents on macOS and Linux.**
 
-- **Sandbox** - Kernel-enforced filesystem and network boundaries with zero config.
-- **Capabilities** - Grant scoped tool access (`docker`, `aws`, `k8s`, `ssh`, and 30+ more) only when a task needs it.
-- **Profiles** - Isolate work and personal agent accounts, history, plugins, and MCP servers per repository.
-- **Gateways** - Configure corporate proxies, OpenRouter, or local models once across agents, and Bedrock or Vertex for Claude.
+- **Launchpad & Resume** - Run bare `aide` or `aide resume` to search past conversations across harnesses (`/` filter, `?` AI search), hand off between agents, or jump straight to a live Rex, tmux, or Herdr pane.
+- **Chat-first Config & Quick Menu** - Run `aide config` or `Ctrl+B m` → `1 Ask` to grant tools, folders, or providers in plain English with Confirm Gate diffs and inline YubiKey unlock (or press `Shift+O` for Manual Settings).
+- **Sandbox & Capabilities** - Kernel-enforced filesystem and network boundaries with zero config; grant scoped tool access (`docker`, `aws`, `k8s`, `ssh`, and 30+ more) only when needed.
+- **Profiles & Gateways** - Isolate work and personal agent accounts, history, plugins, MCP servers, and corporate/OpenRouter/Bedrock/Vertex/Ollama gateways per repository.
 
-Website and documentation: [getaide.dev](https://getaide.dev/) · [Features](https://getaide.dev/features/) · [Capabilities](docs/capabilities.md) · [Quick Start](#quick-start)
+Website and documentation: [getaide.dev](https://getaide.dev/) · [Features](https://getaide.dev/features/) · [v4 beta Install](docs/install.md#install-the-beta-v4) · [Capabilities](docs/capabilities.md) · [Quick Start](#quick-start)
+
+```bash
+curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh   # v4 beta
+brew install jskswamy/tap/aide-beta                                                         # v4 beta (Homebrew)
+curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | sh                # v3 stable
+brew install jskswamy/tap/aide                                                              # v3 stable (Homebrew)
+```
 
 ---
 
@@ -56,7 +63,7 @@ Launching in 3s…  Startup HUD: always · Enter/Esc launch · Ctrl+] config · 
 
 On Linux the tier reads `primary (Landlock ABI N)`.
 
-In default code-only mode, your agent can read and edit your project, run tests, and make outbound network requests, while 13 default guards (out of 14 built-in) enforce the policy and block access to SSH keys, cloud credentials, browser data, `.env` files, `.git/hooks` writes, other terminal panes, and `aide`'s own config. (On Linux, project-local exclusions such as `.env` and `.git/hooks` inside writable directories require bubblewrap rather than Landlock; see [Platform details](docs/sandbox.md#platform-details) for the full guard list and kernel matrix.)
+In default code-only mode, your agent can read and edit your project, run tests, and make outbound network requests, while 13 default guards (out of 15 built-in) enforce the policy and block access to SSH keys, cloud credentials, browser data, `.env` files, `.git/hooks` writes, other terminal panes, and `aide`'s own config. (On Linux, project-local exclusions such as `.env` and `.git/hooks` inside writable directories require bubblewrap rather than Landlock; see [Platform details](docs/sandbox.md#platform-details) for the full guard list and kernel matrix.)
 
 **Need cloud or container tools for a task?** Enable named [capabilities](docs/capabilities.md):
 
@@ -155,7 +162,7 @@ aide cap create k8s-dev --extends k8s --deny ~/.kube/prod-config
 aide --with k8s-dev,docker    # dev clusters only, production blocked
 ```
 
-36 built-in capabilities (35 active): `aws`, `gcp`, `azure`, `docker`, `k8s`, `helm`, `terraform`, `vault`, `ssh`, `npm`, `go`, `rust`, `python`, `ruby`, `java`, `github`, `gpg`, `gpu`, `local-services`, `terminal-browser`, 6 opt-in multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`), and more. Or define your own.
+37 built-in capabilities (36 active): `aws`, `gcp`, `azure`, `docker`, `k8s`, `helm`, `terraform`, `vault`, `ssh`, `npm`, `go`, `rust`, `python`, `ruby`, `java`, `nix`, `github`, `gpg`, `gpu`, `local-services`, `terminal-browser`, 6 opt-in multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`), and more. Or define your own.
 
 ### Unified launcher - one command, any agent
 
@@ -180,7 +187,7 @@ Same command everywhere. aide resolves the right agent, credentials, and sandbox
 
 ### Session visibility - Launchpad, `aide status` / `aide which` / `aide doctor`, and `aide statusline`
 
-- **Interactive Launchpad (bare `aide`) & `aide resume`:** On an interactive TTY without explicit `--agent`, `--resume`, or `-- <args>`, bare `aide` opens the unified Launchpad (`preferences.show_info: always | warnings | off`) with a top `Target Assistant (←/→)` bar, a 1-line zero-SOPS launch summary (`Matched`, `Sandbox`, `Tools`, `Alerts`), `/` local filter and `?` assistant search, `+ New conversation` (Row 0, press `Enter` to start immediately, `Esc` after unwinding filters/drawers or `Ctrl+C` to quit), and recent conversations across the active profile. Run `aide resume [id|latest|-|query]` to jump straight into recent conversations, hand off context into another assistant with `←`/`→`, or resume headless (`aide resume -l`, `aide resume -`). Explicit launch flags retain the inline pre-spawn Launch HUD (`Ctrl+W` to cycle) with type-ahead forwarding.
+- **Interactive Launchpad (bare `aide`) & `aide resume`:** Run bare `aide` in any repo to open the Launchpad—search past conversations (`/` filter, `?` AI search), start a new session from Row 0, hand off across harnesses (`←`/`→`), or jump straight to a live Rex, tmux, or Herdr pane. See [docs/sessions.md](docs/sessions.md) for Launchpad shortcuts, `aide resume [id|latest|-|query]`, and inline Launch HUD controls.
 - **Unified inspection & diagnostics:** Run `aide status` for the interactive split-pane status TUI (`--no-ui` or `--compact` for static output), `aide which` (`-v/--verbose` for full detail) for a fast compact profile summary, and `aide doctor` for the interactive diagnostic fixer (`--no-ui` or `--fix` for scripts; under `AIDE_SANDBOX=on`, defaults to non-blocking static output unless `-i`/`--ui` or `--format json` is passed).
 - **Live terminal statusline (`aide statusline`):** Renders across all supported harnesses (with first-class `statusline.enabled` toggle in Preferences & `.aide.yaml`, plus `--module issues` for active doctor issue counts):
 
@@ -202,7 +209,7 @@ aide work │ sandboxed · outbound │ bedrock │ k8s,docker │ ! 1 issues (C
 
 On interactive terminals, `aide` runs a lightweight supervisor around the agent (pass `--no-session-host` to disable):
 
-- **Press `Ctrl+]`** (or `Ctrl+B m` outside `$TMUX`; `Ctrl+B i` opens `6:Health` directly) to open the responsive 6-tab Quick Menu (`1 Ask`, `2 Switch`, `3 Tools`, `4 Provider`, `5 Usage`, `6 Health`) with browse-first `1 Ask` (zero eager helper spawn), unified `2 Switch` (`+ New conversation`, current active session handoff, and past conversations), `[High Access]` risk badges, explicit per-grant scope labels, embedded `Posture & Live` / `Health & Doctor` / `Diagnostics` sections, and `Shift+O` handoff to Manual Settings. Inside `$TMUX`, `aide` automatically disables its implicit `Ctrl+B` prefix unless explicitly configured so `Ctrl+B d` never detaches tmux.
+- **Press `Ctrl+]`** (or `Ctrl+B m` outside `$TMUX`; `Ctrl+B i` opens `6:Health` directly) to open the responsive 6-tab Quick Menu (`1 Ask`, `2 Switch`, `3 Tools`, `4 Provider`, `5 Usage`, `6 Health`) with browse-first `1 Ask` (zero eager helper spawn), unified `2 Switch` (`Active` and `Switch` sub-tabs with `+ Start new conversation`, current active session handoff, and past conversations), `[High Access]` risk badges, explicit per-grant scope labels, embedded `Posture & Live` / `Health & Doctor` / `Diagnostics` sections, and `Shift+O` handoff to Manual Settings. Inside `$TMUX`, `aide` automatically disables its implicit `Ctrl+B` prefix unless explicitly configured so `Ctrl+B d` never detaches tmux.
 - **Quick-stage denied paths**: `aide` tracks permission denials across the entire generation and lets you press `Tab` to stage the matching capability or path grant.
 - **Human-confirmed restart**: Running sandboxes are never weakened in place. Applying staged changes validates the policy (routing any YubiKey PIN/touch prompt inline inside the modal), asks for keyboard confirmation, and restarts the agent into a fresh sandbox via `aide --resume` across all 12 supported agents (`libghostty-vt` terminal shadow restores child output cleanly).
 
@@ -214,7 +221,7 @@ Run bare `aide usage` on an interactive terminal to open the 4-view usage dashbo
 
 ### Multiplexer control and integrations (`aide session`, `aide restart`, `aide mux`)
 
-Inspect, stage, apply, open tabs (`aide session open --tab status --section health`), or restart a running session from another pane with `aide session` and `aide restart`. Install native keybindings for Rex, herdr, tmux, WezTerm, Zellij, or kitty with `aide mux <tool> install`. Control sockets are isolated from the sandboxed agent and its subprocesses, and applying permission changes always requires human confirmation. See [docs/multiplexers.md](docs/multiplexers.md) and [DESIGN.md](DESIGN.md) for protocol and security details.
+Inspect, stage, apply, open tabs (`aide session open --tab status --section health`), or restart a running session from another pane with `aide session` and `aide restart`. Install native keybindings for Rex, Herdr, tmux, WezTerm, Zellij, or kitty with `aide mux <tool> install`. Control sockets are isolated from the sandboxed agent and its subprocesses, and applying permission changes always requires human confirmation. See [docs/multiplexers.md](docs/multiplexers.md) and [DESIGN.md](DESIGN.md) for protocol and security details.
 
 ### Reproducibility - secrets that don't leak
 
@@ -238,14 +245,29 @@ Config and encrypted secrets live in git. Clone your config on a new machine and
 
 ## Quick Start
 
+Install the **v4 beta** (Launchpad, chat-based conversation search, chat-first `aide config`, inline YubiKey unlock, live multiplexer pane jump):
+
 ```bash
-curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | sh
+# Install script (latest beta)
+curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh
+
+# Or Homebrew (separate beta cask)
+brew install jskswamy/tap/aide-beta
 ```
 
-Then run `aide` in any repository (or `aide --agent codex` to select a specific agent):
+Or install the **stable (v3)** release:
 
 ```bash
-cd your-project && aide
+curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | sh
+# or: brew install jskswamy/tap/aide
+```
+
+Then run `aide` in any repository to open the Launchpad, or `aide config` to configure policies by asking:
+
+```bash
+cd your-project && aide          # Launchpad: start new, search (?), resume, hand off, or jump live
+aide resume -l                   # Jump straight to your latest conversation
+aide config                      # Chat-first settings (Shift+O or --manual for forms)
 ```
 
 Other install methods (Homebrew, Nix, release binaries, source), verifying the install, first commands, and upgrading are in [docs/install.md](docs/install.md).
@@ -280,7 +302,7 @@ This works with any agent - aide resolves profile and sandbox, then execs the ag
 3. It resolves the profile: agent, credentials, capabilities, and sandbox policy.
 4. Secrets decrypt in-process via [sops](https://github.com/getsops/sops) (Mozilla's secrets-encryption tool) using [age](https://github.com/FiloSottile/age) keys. Secrets are never written to disk.
 5. Capabilities translate to sandbox rules - each `--with` flag unlocks specific tool access while keeping everything else locked.
-6. aide applies the sandbox via the platform-native enforcer - macOS Seatbelt, or Linux Landlock + seccomp (kernel ≥ 5.13, with full network port enforcement on kernel ≥ 6.7) - and execs the agent inside it. When Landlock is unavailable, bubblewrap provides filesystem-only isolation. **If neither Landlock nor bubblewrap is available, aide logs a warning and launches the agent without OS-level isolation rather than refusing to run** - run `aide sandbox show` to confirm your active tier before trusting it. See [Supported Linux tier](docs/sandbox.md#supported-linux-tier-minimum-system-requirements) for details.
+6. aide applies the sandbox via the platform-native enforcer - macOS Seatbelt, or Linux Landlock + seccomp (kernel ≥ 5.13, with full network port enforcement on kernel ≥ 6.7) - and execs the agent inside it. When Landlock is unavailable, bubblewrap provides filesystem isolation, `network: none` enforcement, and project-local `.env`/`.git/hooks` blocks. **If neither Landlock nor bubblewrap is available, aide logs a warning and launches the agent without OS-level isolation rather than refusing to run** - run `aide sandbox show` to confirm your active tier before trusting it. See [Supported Linux tier](docs/sandbox.md#supported-linux-tier-minimum-system-requirements) for details.
 
 No config file? aide detects your agent on PATH and launches it directly.
 
@@ -562,7 +584,7 @@ Whichever limit is reached first wins.
 
 ### Note
 
-`--diagnose` switches the exec strategy from `syscall.Exec` (process replacement) to fork+exec so aide can stay alive to gather post-mortem data. Default runs are unaffected. `--diagnose-trace` is macOS-only in v1.
+`--diagnose` switches the exec strategy from `syscall.Exec` (process replacement) to fork+exec so aide can stay alive to gather post-mortem data. Default runs are unaffected. `--diagnose-trace` is macOS-only.
 
 ## Supported Agents
 

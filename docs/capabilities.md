@@ -129,7 +129,8 @@ memory and semaphores (`ipc-sysv-shm`, `ipc-sysv-sem`, `ipc-posix-shm*`,
 `/private/var/folders` (multiplexer and `aide-control` socket denies still take
 precedence). Because SysV/POSIX shared memory is UID-scoped on macOS, `aide`
 never enables it automatically; projects with `postgresql` in `devbox.json`
-surface a dim `○ local-services` hint in the launch banner. If a local service
+surface a `+ local-services` suggestion in `aide status` / `aide which -v` (and
+`suggested: local-services` on the compact `Tools` line). If a local service
 also needs to listen on a TCP port (such as `localhost:5432`), combine it with
 `--with network`. On Linux, Landlock does not restrict SysV/POSIX IPC or temp
 Unix-socket binds, so these rules are inert.
@@ -435,10 +436,11 @@ aide cap consent list --project <dir>
 aide cap consent revoke python          # forget python consents here
 ```
 
-The banner shows the chosen variants after the capability name, such as
-`python[uv]`. A capability that aide detects in the project but you have not
-enabled appears as a dim `○` row with an `aide --with <name>` hint beside
-`detected evidence: uv.lock`.
+The status output shows chosen variants after the capability name (`python [uv]`
+in detailed status, or `python (uv)` in compact output). A capability that aide
+detects in the project but you have not enabled appears as a
+`+ <name> (detected: uv.lock — aide --with <name>)` row in detailed status (and
+`· suggested: <name>` on the compact `Tools` line).
 
 ## Protection
 
@@ -643,7 +645,6 @@ Compact Launch HUD (`aide` or `aide which`):
 aide · infra (claude → /usr/local/bin/claude · ~/.claude-infra)
 ────────────────────────────────────────────────────────────────────────────
 Matched   remote match: github.com/acme/infra
-Provider  native login (no API keys)
 Sandbox   primary (Seatbelt), network outbound only
 Tools     k8s-dev, aws, docker
 ```

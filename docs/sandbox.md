@@ -344,7 +344,7 @@ When neither is available, aide logs `aide: warning: OS-level sandboxing unavail
 
 ## Control API and Restart Security
 
-Interactive `sessionhost` runs expose a daemonless per-instance control endpoint at `$XDG_STATE_HOME/aide/ctl/<pid>/{meta.json,api.sock}` (`0600` files in a `0700` directory) protected by three independent layers:
+Interactive `sessionhost` runs expose a daemonless per-instance control endpoint at `$XDG_STATE_HOME/aide/ctl/<pid>/{meta.json,api.sock}` (`0600` files in a `0700` directory) protected by four independent layers:
 
 1. **`aide-control` guard**: always-on, non-unguardable read+write deny on `$XDG_STATE_HOME/aide` (covering `ctl/<pid>/`, `runtime/`, `ui-bridge.key`, `sessions/`, `preferences.json`) and write-deny on aide config/trust/`.aide.yaml` paths.
 2. **Kernel peer-PID ancestry rejection**: every `api.sock` connection verifies `peerUID == os.Getuid()` and walks the OS parent-PID chain via `LOCAL_PEERPID`/`LOCAL_PEERCRED` (macOS) or `SO_PEERCRED` + `/proc/<pid>/stat` (Linux), returning `403 Forbidden` if `peerPID == aidePID`, `aidePID` is an ancestor, or PID lookup fails (enforced even with `sandbox: false`).

@@ -693,7 +693,7 @@ Agent config files name the variable, never the key.
 It no longer writes OpenCode's top-level `model` or Codex's
 `model_provider`: the choice reaches the launched process instead
 (`-c model_provider=aide-<name>` for Codex; `--provider`/`--model` for
-Pi and omp; `OPENCODE_CONFIG_CONTENT` for OpenCode, which yields to a
+Pi; `--model aide-<name>/<model>` for omp; `OPENCODE_CONFIG_CONTENT` for OpenCode, which yields to a
 value you set yourself unless `--gateway` is passed). Comments in
 `opencode.jsonc` and `config.toml` are not preserved on rewrite.
 
@@ -801,6 +801,7 @@ Each file in `~/.config/aide/profiles/<name>.yaml` defines one profile (the file
 - `secret:`: secret file name resolved under `~/.config/aide/secrets/`.
 - `env:`: environment variables passed to the agent; supports Go template syntax for secret injection.
 - `credentials:`: plain environment-variable secret bindings, each injected into the harnesses it serves. See [Credential bindings](#credential-bindings).
+- `default_credentials:` (list, optional): credential binding names from `credentials:` injected by default when no explicit `--gateway` selection overrides them.
 - `gateways:` (map, optional): LLM gateways and the harnesses they serve. Manage them with `aide gateway`; see [Gateways](#gateways).
 - `gateway_choice:` (map, optional): per harness, the gateway a launch uses, or `none` for the harness's own login. Set with `aide gateway use`; see [Choosing a gateway](#choosing-a-gateway-no-silent-billing-changes).
 - `icon:` (string, optional): Unicode symbol displayed alongside the profile name in the banner and `aide prompt` output.
@@ -844,10 +845,10 @@ See [Sandbox](sandbox.md) for the three-tier precedence model, `PREFIX_*` env ma
 
 The top-level `preferences:` block controls the startup display and mid-session keybindings.
 
-- `show_info:` (`"always"` | `"warnings"` | `"off"`, default `"always"`; also accepts legacy YAML/JSON booleans `true` → `"always"`, `false` → `"off"`). Controls when the inline pre-spawn Launch HUD (`launchhud`) is displayed before launching an interactive `sessionhost` session (`Ctrl+W` cycles modes live inside the HUD, and `w` cycles inside modal `6:Health`):
-  - `"always"` (default): show the Launch HUD on every interactive session launch (auto-launches after `3s` unless paused with `↑`/`↓`/`Tab`, dismissed with `Enter`/`Esc`, or immediately forwarded on printable/paste type-ahead).
-  - `"warnings"`: show the Launch HUD only when posture alerts, pre-launch notices, or fresh capability grants are active.
-  - `"off"`: skip the Launch HUD at startup (recall anytime mid-session via `Ctrl+]` Tab `6:Health` or `bindings.info`).
+- `show_info:` (`"always"` | `"warnings"` | `"off"`, default `"always"`; also accepts legacy YAML/JSON booleans `true` → `"always"`, `false` → `"off"`). Controls both the unified interactive Launchpad (`convsearch`) on bare `aide` and the inline pre-spawn Launch HUD (`launchhud`) when explicit flags (`--agent`, `--resume`, `--resolve`, `-- <args>`, etc.) bypass the Launchpad (`Ctrl+W` cycles modes live inside the HUD, and `w` cycles inside modal `6:Health`):
+  - `"always"` (default): open the Launchpad on bare `aide`, or show the 3s auto-launch inline Launch HUD on explicit launches (auto-launches after `3s` unless paused with `↑`/`↓`/`Tab`, dismissed with `Enter`/`Esc`, or immediately forwarded on printable/paste type-ahead).
+  - `"warnings"`: open the Launchpad / show the Launch HUD only when posture alerts, pre-launch notices, or fresh capability grants are active (clean launches start directly).
+  - `"off"`: skip both the Launchpad and Launch HUD at startup and launch directly (recall anytime mid-session via `Ctrl+]` Tab `6:Health` or `bindings.info`).
 - `launchpad_layout:` (`"centered"` | `"inline"` | `"fullscreen"`, default `"centered"`). Controls how the standalone `aide` Launchpad, `aide resume` picker, and Chat-first `aide config` render (`centered` frames a compact `≤132×30` centered card; `inline` renders a compact `≤132×22` bordered box inline without alt-screen to preserve scrollback in Launchpad/`aide resume`, while Chat-first `aide config` falls back to `centered` and still uses the alternate screen; `fullscreen` uses the full terminal viewport). Editable live in Manual Settings (`Shift+O` › `Health & Sync`).
 - `info_style:` (`compact` | `boxed` | `clean`, default `compact`). Legacy/deprecated compatibility field retained for config backward compatibility; interactive launches use the inline Launch HUD controlled by `preferences.show_info`, and static non-session output uses `statusview` controlled by `preferences.info_detail`.
 - `info_detail:` (`normal` | `detailed`, default `normal`). Static non-session `statusview` verbosity.

@@ -1,16 +1,41 @@
 # Getting Started with aide
 
-aide picks the right AI coding agent and credentials for each project directory.
-Run `aide` in any project and it resolves which agent to launch and which secrets to use.
+`aide` gives every coding agent one **Launchpad** for starting, searching, and
+resuming conversations, a **chat-first settings UI** for managing profiles and
+permissions in plain English, and a **deny-by-default OS sandbox** underneath.
 
-## Zero Config
+## Zero Config: Open the Launchpad
 
-If one agent is on PATH, bare `aide` opens the interactive **Launchpad** (with
-`+ New conversation` on Row 0 and recent conversations below; press `Enter` to
-launch sandboxed, or `Esc`/`Ctrl+C` to quit) using the agent's own login (shell
-provider API keys are scrubbed by `envscrub` by default; use `aide gateway` or
-`aide config` to store and inject API keys). Explicit launch flags such as
-`--agent` skip the Launchpad and show the inline pre-spawn Launch HUD:
+If an agent is on `PATH`, run bare `aide` in any project directory to open the
+**Launchpad** (using your agent's own login; shell provider API keys are
+scrubbed by `envscrub` by default—configure API keys via `aide config` or
+`aide gateway`):
+
+```bash
+cd ~/projects/my-app
+aide
+```
+
+Inside the Launchpad:
+- **Row 0 (`+ Start new conversation`)**: press `Enter` to launch a clean-slate
+  sandboxed session immediately.
+- **Filter or ask to find past chats**: press `/` for instant local filtering
+  or `?` for AI-assisted semantic search across every eligible harness in your
+  active profile (with inline YubiKey unlock if a profile secret store is
+  locked).
+- **Cross-harness handoff & folder re-anchoring**: use `←`/`→` to pick a
+  different target assistant and press `Enter` to transfer scrubbed passive
+  context—even if the original chat lived in another directory or worktree.
+- **Live multiplexer pane jump**: conversations already running inside **Rex**
+  (including across GUI sessions), **tmux**, or **Herdr** display a
+  `Jump to <mux> pane` badge; press `Enter` to focus the running pane instead
+  of opening a duplicate session.
+- **Direct resume shortcuts**: run `aide resume -l` (latest),
+  `aide resume <id>`, or `aide resume "auth fix"` without opening the empty
+  picker first.
+
+Passing explicit launch flags (such as `--agent`, `--resume`, `--resolve`, `--no-session-host`, or `-- <agent-args>`) skips the
+Launchpad and shows the inline pre-spawn Launch HUD:
 
 ```
 $ aide --agent claude
@@ -36,6 +61,12 @@ without asking. To choose for a single launch, use `--agent`:
 $ aide --agent codex
 ```
 
+### Supported agents
+
+aide launches 12 coding agents inside the OS sandbox: `claude`, `codex`, `pi`,
+`omp`, `opencode`, `agy`, `gemini`, `copilot`, `aider`, `goose`,
+`cursor-agent`, and `amp` (plus any binary on `PATH`).
+
 To skip the agent's built-in permission prompts while keeping the OS sandbox active, add `--auto-approve`:
 
 ```
@@ -53,7 +84,8 @@ into Codex's separate `--sandbox` option. Pass native Codex options after
 
 ## First-Time Setup
 
-Run `aide config` to open the **Chat-first** configuration UI (press `Shift+O` to switch to the 9-route Manual Settings dashboard, and `?` to toggle back), or run `aide config --manual` (or `aide config setup`, or `aide init --ui`) to open Manual Settings / the guided 3-step First-Run Setup directly. It handles agent selection, age/YubiKey setup and initial API key encryption, profile match rules, tools & integrations (`c`/`e`/`R` for drill-down capability editing), folder/environment isolation rules, global Always Blocked ceilings and isolation presets, health & sync checks, and `ccusage` spend reporting using mux-safe single-key shortcuts (`p`, `:`, `w`, `Tab`/`h`/`l`, `j`/`k`, `[`/`]`, `a`/`A`/`x`/`e`/`d`/`u` for inline rule add/edit/remove/undo, `C` for clean-env defaults, `a`/`v` for `Always Blocked` folder/env blocks, `Esc`, and `b` for the narrow `<88`-column drawer).
+Run `aide config` to open the **Chat-first** configuration UI (`Shift+O` switches to the 9-route Manual Settings dashboard; `?` returns to Chat), or run `aide config --manual` / `aide init --ui` directly.
+It covers agent selection, secrets/YubiKey setup, match rules, capabilities, isolation presets, Always Blocked rules, health/sync, and usage—see [Configuration](configuration.md) for the full shortcut and settings reference.
 
 During an interactive agent session, press `Ctrl+B m` (configurable via `preferences.prefix` / `preferences.bindings`) or `Ctrl+]` (`preferences.tui_key`) to open the Mid-Session Quick Menu (or press `Shift+O` inside it to open Manual Settings), or use `aide resume` / `aide --resume` to resume a previous session.
 
@@ -85,6 +117,8 @@ capabilities: [docker, k8s, aws]
 See [Capabilities](capabilities.md) for details on built-in and custom capabilities.
 
 ## Creating Config Manually
+
+Use `aide init` when you want minimal starter YAML files on disk without opening the UI; for everyday setup, zero-config `aide` or chat-first `aide config` is faster.
 
 `aide init` creates a minimal modular config without the full wizard:
 
@@ -129,8 +163,9 @@ Add secrets, environment variables, gateways, and match rules by editing the pro
 When no profile's `match:` rules cover the current folder, aide uses the
 built-in `default` profile. It always exists and it uses each agent's own
 config directory (`~/.claude`, `~/.codex` and so on). Bare `aide` opens the
-Launchpad with `Matched   default`; passing `--agent claude` launches directly
-with the inline Launch HUD:
+Launchpad under the `default` profile (`Launch · default`; press `i` for the
+full preview showing `Matched   default`), while passing `--agent claude`
+launches directly with the inline Launch HUD:
 
 ```
 $ aide --agent claude

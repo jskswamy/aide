@@ -28,8 +28,58 @@ curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | sud
 Set `VERSION` to a release tag:
 
 ```bash
-curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=v3.8.0 sh
+curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=v3.9.3 sh
 ```
+
+## Install the beta (v4)
+
+> Upgrading from `v1`–`v3`? See [Upgrade](#upgrade) first for breaking config changes.
+
+Try the `v4` pre-release channel without affecting stable `aide` installs:
+
+```bash
+# Latest beta via install script
+curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh
+
+# Or pin a specific beta tag
+curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=v4.0.0-beta.1 sh
+```
+
+### Homebrew (beta)
+
+```bash
+brew install jskswamy/tap/aide-beta
+```
+
+`aide-beta` tracks `v4` pre-releases separately from the stable `aide` cask
+(`brew upgrade jskswamy/tap/aide-beta`). Because both install the `aide`
+binary, uninstall the stable cask first (`brew uninstall jskswamy/tap/aide`) if
+you already have it installed.
+
+### Nix (beta)
+
+```bash
+nix profile install github:jskswamy/aide/v4.0.0-beta.1
+```
+
+### What to try in the v4 beta
+
+The `v4` beta centers on two new interactive workflows:
+
+- **Chat-based conversation selector (Launchpad & `aide resume`):** Run bare
+  `aide` (or `aide resume`) in any repo to browse past conversations across
+  your active profile's harnesses. Press `/` for instant local filtering or `?`
+  for AI-assisted conversation search across transcripts (with inline YubiKey
+  unlock if a secret store is locked). Use `←`/`→` + `Enter` to hand off a
+  conversation to another assistant, or press `Enter` on a live session to jump
+  straight to its active Rex, tmux, or Herdr pane. Direct shortcuts:
+  `aide resume -l` (latest), `aide resume <id>`, and `aide resume <query>`.
+- **Chat-first configuration (`aide config` & `Ctrl+B m` → `1 Ask`):** Run
+  `aide config` to describe profile, tool, folder, or provider changes in plain
+  English. Review the grouped **Proposed Grants** checklist and Confirm Gate
+  diff before anything is written, press `Ctrl+O` for redacted query details,
+  or switch to Manual Settings (`Shift+O` or `aide config --manual`) anytime. The same
+  assistant is available mid-session on `Ctrl+B m` → `1 Ask`.
 
 ## Install with Homebrew
 
@@ -50,7 +100,7 @@ nix profile install github:jskswamy/aide   # Install into your profile
 nix run github:jskswamy/aide               # Run once without installing
 ```
 
-Pin a release by adding its tag: `github:jskswamy/aide/v3.8.0`.
+Pin a release by adding its tag: `github:jskswamy/aide/v3.9.3`.
 
 ## Download a release binary
 
@@ -61,7 +111,7 @@ archive per platform, named `aide_<version>_<os>_<arch>.tar.gz`, and a
 
 ```bash
 shasum -a 256 -c sha256sums.txt --ignore-missing
-tar -xzf aide_3.8.0_darwin_arm64.tar.gz
+tar -xzf aide_3.9.3_darwin_arm64.tar.gz
 sudo install aide /usr/local/bin/aide
 ```
 
@@ -90,7 +140,7 @@ aide doctor
 ```
 
 `aide doctor` reports the profile, sandbox and trust state for the directory
-and lists any problem with a fix. It changes nothing and never decrypts
+and lists any problem with a fix. It changes nothing until you confirm a fix and never decrypts
 secrets. See [aide doctor](cli-reference.md#aide-doctor).
 
 ## First commands
@@ -100,9 +150,10 @@ sandboxed using the agent's own login (shell provider API keys are scrubbed by
 `envscrub` by default; configure API keys via `aide gateway` or `aide config`).
 
 ```bash
-aide                        # Resolve profile and launch the agent (sandboxed)
-aide config                 # Open the interactive settings UI
-aide --resume               # Resume the latest session for this directory
+aide                        # Open Launchpad to start or resume a conversation
+aide --auto-approve         # Skip agent permission prompts while keeping the OS sandbox
+aide resume -l              # Resume the latest session for this directory
+aide config                 # Open chat-first interactive settings (--manual for forms)
 aide --with k8s,docker      # Enable capabilities for this session
 aide cap list               # See all available capabilities
 ```

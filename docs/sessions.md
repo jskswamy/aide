@@ -24,11 +24,11 @@ opens over the dimmed terminal. Press `1` to `6` to switch tabs (`1 Ask`,
 leader is automatically left to tmux unless `preferences.prefix` is explicitly
 configured; `Ctrl+]` always works.
 
-- **`1 Ask`** (`Ask Agent`, also reachable via global `?` or `aide session open --tab ask`) hosts the streaming, profile-bound configuration chat bound to the active session's harness. Press `Tab` to switch between the conversation prompt and the grouped **Proposed Grants** checklist (with a selected-grant detail panel), `Ctrl+S` to cycle apply scope (`session`/`project`/`profile`), and `Ctrl+O` to toggle redacted query details in any mode (`Ctrl+D` also toggles details when not in idle prompt input, where it remains Readline forward-delete). Confirmed grants (including additive custom capabilities) stage into the Confirm Gate before restart.
+- **`1 Ask`** (`Ask Agent`, also reachable via `?` from Tabs 3–6 or `aide session open --tab ask`) hosts the streaming, profile-bound configuration chat bound to the active session's harness. Press `Tab` to switch between the conversation prompt and the grouped **Proposed Grants** checklist (with a selected-grant detail panel), `Ctrl+S` to cycle apply scope (`session`/`project`/`profile`), and `Ctrl+O` to toggle redacted query details in any mode (`Ctrl+D` also toggles details when not in idle prompt input, where it remains Readline forward-delete). Confirmed grants (including additive custom capabilities) stage into the Confirm Gate before restart.
 - **`2 Switch`** (`Sessions`) has two sub-tabs (`[`/`]` to switch):
   - `Active`: lists the aide sessions running on this machine (press `r` to refresh).
-  - `Switch`: lazily scans past conversations across eligible harnesses in the active profile (`/` local multi-token filter, `?` agent-assisted search). Selecting a same-directory conversation restarts in place resuming that session; selecting a conversation from another directory re-anchors the session to that directory and launches its harness. You can also open this standalone with `aide resume` or jump straight to it via `aide session open --section history` (`history` remains accepted as the CLI/protocol alias).
-- **`3 Tools`** (`Tools & Folders`) has four sections (`←`/`→` to switch): capabilities (with red `[High Access]` risk badges on elevated built-in and custom tools), paths, guards and network. Press `s` (`s:scope`) directly on this tab (or on Confirm) to cycle where staged grants apply (`this session only`, `.aide.yaml`, or `profile`), or press `?` (`?:ask agent`) to open the Permission Assistant for zero-LLM project/EPERM chips and agent-proposed sandbox grants validated against `aide`'s hard ceilings.
+  - `Switch`: embeds the Launchpad with Row 0 (`+ Start new conversation`), Row 1 (current active conversation, handoffable via `←`/`→` + `Enter`), and lazily scanned past conversations across eligible harnesses in the active profile (`/` local multi-token filter, `?` agent-assisted search). Selecting a live conversation in Rex, tmux, or Herdr focuses its pane (`Jump to <mux> pane`); selecting a same-directory conversation restarts in place resuming it; selecting a conversation from another directory re-anchors the session to that directory (or transfers context to a different target assistant via `←`/`→`). You can also open this standalone with `aide resume` or jump straight to it via `aide session open --section history` (`history` remains accepted as the CLI/protocol alias).
+- **`3 Tools`** (`Tools & Folders`) has four sections (`←`/`→` to switch): capabilities (with red `[High Access]` risk badges on elevated built-in and custom tools), paths, guards and network. Press `s` (`s:scope`) directly on this tab (or on Confirm) to cycle where staged grants apply (`this session only`, `.aide.yaml`, or `profile`), or press `?` (`?:ask agent`) to jump to `1 Ask` (`Ask Agent`) for zero-LLM project/EPERM chips and agent-proposed sandbox grants validated against `aide`'s hard ceilings.
 - **`4 Provider`** (`Agent & Provider`) has five sections (`←`/`→` or `[`/`]` to switch) and shares `s:scope` directly on the tab (and on Confirm):
   - `Overview`: `y:yolo` toggles auto-approve, `g:gw` jumps to Gateways, `H:harn` jumps to Harnesses, `t:trust` jumps to Trust, and `e:env` jumps to Env/SOPS.
   - `Gateways`: select a gateway with `space` (resumes conversation).
@@ -41,7 +41,7 @@ configured; `Ctrl+]` always works.
   - `Health & Doctor`: canonical doctor findings for the session; `Enter` opens `aide config` on the owning settings page (falling back to `Health & Sync`), `f` stages an individual session/project/profile fix (or opens `aide config` when the fix is disk-only), `F` batch-stages safe non-widening fixes with `s:scope`, and `A` applies & restarts (`$EDITOR` jumps apply in standalone `aide doctor` / `aide config`).
   - `Diagnostics`: runtime policy, guard overrides, inherited grants, redacted env/SOPS inventory, and non-restarting `d:diagnose` bundle capture.
 
-Press uppercase `O` (when not typing in an input or confirming) to open the full interactive `aide config` settings UI directly from the Quick Menu. When returning from `O` after saving changes on disk, the Quick Menu surfaces a `"Config updated"` restart banner and `[ A: Restart ]` action so you can apply disk edits immediately even with zero session-staged changes.
+Press uppercase `O` (when not typing in an input or confirming) to open the full Manual Settings dashboard (`aide config --manual`) directly from the Quick Menu. When returning from `O` after saving changes on disk, the Quick Menu surfaces a `"Config updated"` restart banner and `[ A: Restart ]` action so you can apply disk edits immediately even with zero session-staged changes.
 
 Pressing `Ctrl+B` twice sends one `Ctrl+B` to the agent. All of these keys
 can be changed or turned off; see
@@ -129,12 +129,23 @@ cannot reach the control socket at all. See
 ## Resume a session
 
 ```bash
-aide --resume
+aide resume            # open the Launchpad focused on recent conversations
+aide resume -l         # directly resume the latest conversation in this folder
+aide resume <id>       # resume a specific conversation ID
+aide resume "auth fix" # open the Launchpad pre-filtered by query
 ```
 
-This resumes the latest session for the current directory. To resume a
-specific one, pass its ID: `aide --resume <id>`. The flag is described under
-[aide](cli-reference.md#aide) in the CLI reference.
+Use `←`/`→` in the Launchpad (or `--agent <name>`) to hand off a conversation
+to a different assistant. See [aide resume](cli-reference.md#aide-resume) for
+all flags.
 
-`aide --resume` is aide's own flag. Arguments after `--` go to the agent
-unchanged, so `aide -- --resume` passes the agent's `--resume` flag instead.
+You can also resume directly via the root flag:
+
+```bash
+aide --resume          # resume the latest session for this directory
+aide --resume <id>     # resume a specific session ID
+```
+
+`aide --resume` is aide's own flag (see [aide](cli-reference.md#aide)).
+Arguments after `--` go to the agent unchanged, so `aide -- --resume` passes
+the agent's own `--resume` flag instead.

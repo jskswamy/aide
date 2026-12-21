@@ -1692,7 +1692,7 @@ func (m Model) buildTranscriptLines(w int) []string {
 		return lines
 	}
 
-	for _, t := range m.turns {
+	for i, t := range m.turns {
 		userPrefix := "You: "
 		for i, wl := range tui.WrapPathOrText(tui.SanitizeText(t.User), max(w-len(userPrefix), 8), w) {
 			if i == 0 {
@@ -1717,7 +1717,9 @@ func (m Model) buildTranscriptLines(w int) []string {
 		} else if t.Assistant != "" {
 			lines = append(lines, renderAssistantMarkdown(m.theme, harnessLabel, t.Assistant, w, false)...)
 		}
-		lines = append(lines, "")
+		if i < len(m.turns)-1 || m.inFlight {
+			lines = append(lines, "")
+		}
 	}
 
 	// Render live streaming turn when inFlight.

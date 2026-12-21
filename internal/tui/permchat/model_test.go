@@ -1235,6 +1235,41 @@ func TestPermchat_BottomPinnedPromptWithGapThreshold(t *testing.T) {
 	}
 }
 
+func TestPermchat_NoTrailingBlankLineAfterLastTurn(t *testing.T) {
+	m := New(Config{
+		Theme:   tui.DefaultTheme(),
+		Harness: "claude",
+		Width:   80,
+		Height:  24,
+	})
+	m.turns = []chatTurn{
+		{User: "I need ~/.kube", Assistant: "Added read access to ~/.kube."},
+	}
+	lines := m.buildTranscriptLines(80)
+	if len(lines) == 0 {
+		t.Fatal("expected transcript lines")
+	}
+	last := strings.TrimSpace(ansiAllRE.ReplaceAllString(lines[len(lines)-1], ""))
+	if last == "" {
+		t.Fatalf("expected no trailing blank line after final completed turn, got %d lines ending blank", len(lines))
+	}
+
+	// Separator blank line should still appear when another turn is in flight.
+	m.inFlight = true
+	m.activeUser = "follow-up"
+	lines = m.buildTranscriptLines(80)
+	foundSep := false
+	for _, ln := range lines {
+		if strings.TrimSpace(ansiAllRE.ReplaceAllString(ln, "")) == "" {
+			foundSep = true
+			break
+		}
+	}
+	if !foundSep {
+		t.Fatal("expected blank separator line between completed turn and in-flight turn")
+	}
+}
+
 func TestPermchat_EmbeddedOmitsDuplicateProfileAndShowsUpdatedIntro(t *testing.T) {
 	emb := New(Config{
 		Theme:       tui.DefaultTheme(),

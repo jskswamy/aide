@@ -364,6 +364,11 @@ func (m Model) HasActiveYubiKeyModal() bool {
 	return m.ykActive
 }
 
+// YubiKeyStatusHint returns concise footer key hints for the active YubiKey modal.
+func (m Model) YubiKeyStatusHint() string {
+	return m.ykModal.StatusHint()
+}
+
 // CancelAndDrainYubiKey cancels any active inline YubiKey session and waits up
 // to yubikey.DefaultDrainTimeout for its goroutine to release PC/SC handles.
 func (m *Model) CancelAndDrainYubiKey() {

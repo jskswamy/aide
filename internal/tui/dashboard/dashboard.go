@@ -1953,7 +1953,12 @@ func (m Model) renderChatShell(maxW, maxH int) string {
 	if m.theme.NoColor {
 		divider = strings.Repeat("─", cardW)
 	}
-	statusBar := tui.Truncate(m.renderChatStatusBar(cardW), cardW)
+	var statusBar string
+	if m.permChat != nil && m.permChat.HasActiveYubiKeyModal() {
+		statusBar = tui.RenderKeyHints(m.theme, m.permChat.YubiKeyStatusHint(), cardW)
+	} else {
+		statusBar = tui.Truncate(m.renderChatStatusBar(cardW), cardW)
+	}
 
 	footer := []string{divider, statusBar}
 	if cardH < len(footer) {

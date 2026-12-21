@@ -74,6 +74,24 @@ func (m Modal) RetryError() string {
 	return m.retryErr
 }
 
+// StatusHint returns concise footer key hints matching the modal's active state.
+func (m Modal) StatusHint() string {
+	if m.retryErr != "" {
+		return "r:retry  esc:cancel"
+	}
+	if m.cancelling {
+		return "waiting for hardware timeout..."
+	}
+	switch m.prompt.Kind {
+	case PromptRequestValue:
+		return "enter:submit  esc:cancel"
+	case PromptConfirm:
+		return "y:confirm  n:skip  esc:cancel"
+	default:
+		return "esc:cancel"
+	}
+}
+
 // SetSize adjusts the Modal's viewport bounds and input field width.
 func (m *Modal) SetSize(w, h int) {
 	m.width = max(w, 16)

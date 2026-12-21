@@ -26,16 +26,21 @@ width `>= 88`):
   `Matched`, `Provider`, `Sandbox`, `Tools`, fresh grants, and alerts). Press
   `Enter` to launch immediately (`Esc`, after unwinding filters/drawers, or
   `Ctrl+C` quits without launching), `←`/`→` + `Enter` to launch in another
-  eligible assistant, or `Shift+O` to open Chat-first `aide config`.
-- **Rows 1..N** list recent conversations for the active profile (`Folder (f)`
-  defaults to `[This folder]` and auto-widens to `[All]` if empty; `From (a)`
-  filters by source assistant). Pressing `Esc` on rows `1..N` or with an active
-  filter/drawer unwinds back toward Row 0; pressing `Esc` at Row 0 quits
-  without launching. When an exact live session is running in Rex,
-  tmux, or Herdr (verified via `PID + StartTime` and live mux pane lookup),
-  the row displays `Jump to <mux> pane [Enter ↵]` — pressing `Enter` focuses
-  that pane and exits Launchpad cleanly (falling back to normal resume with a
-  brief notice if the pane closed or jumping is unsupported).
+  eligible assistant, `?` to turn this slot into a full-width auto-wrapping
+  assistant search prompt and live progress view, or `Shift+O` to open
+  Chat-first `aide config`.
+- **Rows 1..N** list recent conversations for the active profile under
+  `─ Recent conversations ─` with a directly attached filter strip (`/` local
+  text filter; `Folder (f)` defaults to `[This folder]` and auto-widens to
+  `[All]` if empty; `From (a)` filters by source assistant; `When (t)` cycles
+  local calendar-day buckets `Any`/`Today`/`Yesterday`/`7d`/`30d`; `Live (s)`
+  filters to active peer PIDs; `c` clears active narrowing filters). Pressing
+  `Esc` on rows `1..N` or with an active filter/drawer unwinds back toward Row
+  0; pressing `Esc` at Row 0 quits without launching. When an exact live session
+  is running in Rex, tmux, or Herdr (verified via `PID + StartTime` and live mux
+  pane lookup), the row displays `Jump to <mux> pane [Enter ↵]` — pressing
+  `Enter` focuses that pane and exits Launchpad cleanly (falling back to normal
+  resume with a brief notice if the pane closed or jumping is unsupported).
 - **Inline YubiKey unlock (`?`):** Startup stays zero-SOPS; pressing `?` and
   submitting a query on a YubiKey-encrypted profile opens an inline unlock
   modal (`r:retry` / `Esc:cancel` if unplugged) and reuses the unlocked

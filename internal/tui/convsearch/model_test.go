@@ -1410,8 +1410,8 @@ func TestConvSearch_ClutterFreeChromeRowsAndCleaning(t *testing.T) {
 		if divIdx == 0 || strings.TrimSpace(lines[divIdx-1]) != "" {
 			t.Fatalf("expected 1 blank breathing row ABOVE Recent divider at 120x34:\n%s", loadingPlain)
 		}
-		if divIdx+2 >= len(lines) || strings.TrimSpace(lines[divIdx+1]) != "" || !strings.Contains(lines[divIdx+2], "Loading recent chats…") {
-			t.Fatalf("expected 1 blank breathing row BELOW Recent divider followed by inline loading row:\n%s", loadingPlain)
+		if divIdx+3 >= len(lines) || !strings.Contains(lines[divIdx+1], "Folder (f):") || strings.TrimSpace(lines[divIdx+2]) != "" || !strings.Contains(lines[divIdx+3], "Loading recent chats…") {
+			t.Fatalf("expected attached filter strip and blank breathing row BELOW Recent divider followed by inline loading row:\n%s", loadingPlain)
 		}
 	}
 
@@ -2303,14 +2303,11 @@ func TestConvSearch_LiveProgressDecoupledSearchHarnessAndFriendlyTimeout(t *test
 	}
 	m.SetSize(120, 28)
 	plain120 := tui.StripANSI(zone.Scan(m.View()))
-	if !strings.Contains(plain120, "Searching with agy") || !strings.Contains(plain120, "Reading candidate turns (2)…") {
-		t.Fatalf("expected omnibox live step headline in view:\n%s", plain120)
-	}
-	if !strings.Contains(plain120, `Searching for "oauth pkce migration" with agy`) {
-		t.Fatalf("expected feed progress card headline in view:\n%s", plain120)
+	if !strings.Contains(plain120, `Searching for "oauth pkce migration" with agy`) || !strings.Contains(plain120, "Esc:cancel") {
+		t.Fatalf("expected unified full-width progress headline with Esc:cancel in view:\n%s", plain120)
 	}
 	if !strings.Contains(plain120, "✓ Scanned conversations  ·  ⟳ Reading candidate turns (2)…") {
-		t.Fatalf("expected feed progress step checklist in view:\n%s", plain120)
+		t.Fatalf("expected progress step checklist in view:\n%s", plain120)
 	}
 	if !strings.Contains(plain120, "Checking OAuth and Stripe retry transcripts...") {
 		t.Fatalf("expected cleaned 1-line live text preview in view:\n%s", plain120)
@@ -3413,5 +3410,145 @@ func TestInlineYubiKeyUnlock_PreservesAirGapConsent(t *testing.T) {
 	want := []bool{false, true, true}
 	if !slices.Equal(got, want) {
 		t.Fatalf("seenConsent = %v, want %v", got, want)
+	}
+}
+
+func TestConvSearch_WhenLiveAndClearFilters(t *testing.T) {
+	loc := time.FixedZone("UTC+8", 8*3600)
+	now := time.Date(2026, 12, 21, 15, 0, 0, 0, loc)
+	todayTime := time.Date(2026, 12, 21, 9, 0, 0, 0, loc)
+	yestTime := time.Date(2026, 12, 20, 23, 0, 0, 0, loc)
+	weekTime := time.Date(2026, 12, 16, 10, 0, 0, 0, loc)
+	monthTime := time.Date(2026, 12, 1, 10, 0, 0, 0, loc)
+	oldTime := time.Date(2026, 10, 1, 10, 0, 0, 0, loc)
+
+	if !matchesWhenFilter(todayTime, now, whenToday) || matchesWhenFilter(yestTime, now, whenToday) {
+		t.Fatal("whenToday calendar bucket mismatch")
+	}
+	if !matchesWhenFilter(yestTime, now, whenYesterday) || matchesWhenFilter(todayTime, now, whenYesterday) {
+		t.Fatal("whenYesterday calendar bucket mismatch")
+	}
+	if !matchesWhenFilter(weekTime, now, whenWeek) || matchesWhenFilter(monthTime, now, whenWeek) {
+		t.Fatal("whenWeek calendar bucket mismatch")
+	}
+	if !matchesWhenFilter(monthTime, now, whenMonth) || matchesWhenFilter(oldTime, now, whenMonth) {
+		t.Fatal("whenMonth calendar bucket mismatch")
+	}
+	if matchesWhenFilter(time.Time{}, now, whenToday) {
+		t.Fatal("zero UpdatedAt should not match whenToday")
+	}
+
+	realNow := time.Now()
+	todayStart := time.Date(realNow.Year(), realNow.Month(), realNow.Day(), 0, 0, 0, 0, realNow.Location())
+	m := New(Config{
+		Theme:       tui.NewTheme(tui.ThemeOptions{}),
+		ProfileName: "default",
+		CurrentCWD:  "/work/app",
+		Width:       100,
+		Height:      24,
+		LoadSessions: func(_ context.Context) conversation.ListResult {
+			return conversation.ListResult{
+				Sessions: []conversation.Session{
+					{Harness: "claude", SessionID: "s-today", Workspace: "/work/app", Title: "Today live chat", UpdatedAt: todayStart.Add(time.Minute)},
+					{Harness: "agy", SessionID: "s-yest", Workspace: "/work/app", Title: "Yesterday chat", UpdatedAt: todayStart.Add(-time.Hour)},
+				},
+				ScannedProviders: 1,
+			}
+		},
+		DiscoverPeers: func() ([]sessionctl.Meta, error) {
+			return []sessionctl.Meta{
+				{PID: 4242, Profile: "default", Harness: "claude", ProjectRoot: "/work/app", HarnessSessionID: "s-today"},
+			}, nil
+		},
+	})
+	m, initCmd := m.Update(m.Init()())
+	if initCmd != nil {
+		m, _ = m.Update(initCmd())
+	}
+
+	// Toggle 's' for live-only.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	if !m.liveOnly || m.filteredSessionCount != 1 {
+		t.Fatalf("expected liveOnly=true and 1 matching chat, got liveOnly=%v count=%d", m.liveOnly, m.filteredSessionCount)
+	}
+	plainLive := tui.StripANSI(zone.Scan(m.View()))
+	if !strings.Contains(plainLive, "Filtered conversations") || !strings.Contains(plainLive, "● Live") || !strings.Contains(plainLive, "c:clear") {
+		t.Fatalf("expected Filtered conversations header, ● Live tag, and c:clear hint:\n%s", plainLive)
+	}
+
+	// Clear with 'c'.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
+	if m.liveOnly || m.whenFilter != whenAny || m.filteredSessionCount != 2 {
+		t.Fatalf("expected 'c' to clear filters and restore 2 chats, got liveOnly=%v when=%v count=%d", m.liveOnly, m.whenFilter, m.filteredSessionCount)
+	}
+
+	// Cycle 't' -> Today -> Yesterday.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	if m.whenFilter != whenToday || m.filteredSessionCount != 1 {
+		t.Fatalf("expected whenToday with 1 chat, got when=%v count=%d", m.whenFilter, m.filteredSessionCount)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	if m.whenFilter != whenYesterday || m.filteredSessionCount != 1 {
+		t.Fatalf("expected whenYesterday with 1 chat, got when=%v count=%d", m.whenFilter, m.filteredSessionCount)
+	}
+	plainYest := tui.StripANSI(zone.Scan(m.View()))
+	if !strings.Contains(plainYest, "Yesterday") {
+		t.Fatalf("expected Yesterday tag in filtered view:\n%s", plainYest)
+	}
+
+	// Verify '?' modeAsk auto-wraps long user question across full width while keeping
+	// Recent conversations + attached filter strip cleanly underneath at all 4 tiers.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
+	m.cfg.ShowNewRow = true
+	m.cfg.AskFunc = func(_ context.Context, _, _ string, _ []conversation.Session, _ bool) (agentquery.AskResult, error) {
+		return agentquery.AskResult{}, nil
+	}
+	m.rebuildList()
+	m, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	m.askInput.SetValue("where did we discuss fixing the permchat blank line and yubikey modal footer hint across profiles?")
+	for _, sz := range [][2]int{{40, 12}, {80, 24}, {120, 34}, {180, 45}} {
+		m.SetSize(sz[0], sz[1])
+		plain := tui.StripANSI(zone.Scan(m.View()))
+		lines := strings.Split(plain, "\n")
+		if len(lines) > sz[1] {
+			t.Fatalf("modeAsk at %dx%d overflowed height: %d > %d", sz[0], sz[1], len(lines), sz[1])
+		}
+		for ln, l := range lines {
+			if lipgloss.Width(l) > sz[0] {
+				t.Fatalf("modeAsk at %dx%d line %d overflowed width (%d > %d): %q", sz[0], sz[1], ln, lipgloss.Width(l), sz[0], l)
+			}
+		}
+		if strings.Contains(plain, "+ Start new conversation") {
+			t.Fatalf("modeAsk at %dx%d must hide '+ Start new conversation':\n%s", sz[0], sz[1], plain)
+		}
+		if strings.Contains(plain, "│ ╭─") {
+			t.Fatalf("modeAsk at %dx%d must not emit nested rounded borders:\n%s", sz[0], sz[1], plain)
+		}
+		divIdx, _ := findLineContaining(plain, "─ Recent")
+		if divIdx < 0 {
+			t.Fatalf("modeAsk at %dx%d must keep '─ Recent' divider visible:\n%s", sz[0], sz[1], plain)
+		}
+		if sz[0] >= 80 && (!strings.Contains(plain, "yubikey modal") || !strings.Contains(plain, "footer hint across profiles?")) {
+			t.Fatalf("modeAsk at %dx%d expected wrapped full-width prompt text:\n%s", sz[0], sz[1], plain)
+		}
+	}
+
+	// Verify native textarea cursor tracks ←, Backspace, and Delete in modeAsk.
+	m.SetSize(80, 24)
+	m.askInput.SetValue("abcdef")
+	m.askInput.CursorEnd()
+	for range 3 {
+		m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	}
+	if col := m.askInput.Column(); col != 3 {
+		t.Fatalf("expected textarea cursor column 3 after 3x Left, got %d", col)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	if got := m.askInput.Value(); got != "abdef" || m.askInput.Column() != 2 {
+		t.Fatalf("expected value 'abdef' col 2 after Backspace, got %q col %d", got, m.askInput.Column())
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDelete})
+	if got := m.askInput.Value(); got != "abef" || m.askInput.Column() != 2 {
+		t.Fatalf("expected value 'abef' col 2 after Delete, got %q col %d", got, m.askInput.Column())
 	}
 }

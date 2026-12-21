@@ -326,35 +326,15 @@ func (m Model) hasPinnedNewRow() bool {
 	return len(m.rows) > 0 && m.rows[0].kind == rowNew
 }
 
-func (m Model) pinnedHeaderLineCount(bodyBudget int) int {
-	if m.hasPinnedNewRow() {
-		n := 1 // Row 0 (+ Start new conversation)
-		if bodyBudget >= 11 {
-			n++ // 1 blank row ABOVE Recent divider
-		}
-		if bodyBudget >= n+2 {
-			n++ // "─ Recent conversations ───" divider
-		}
-		if bodyBudget >= 14 {
-			n++ // 1 blank row BELOW Recent divider
-		}
-		return n
-	}
-	n := 0
-	if bodyBudget >= 2 {
-		n++ // "─ Recent conversations ───" divider
-	}
-	if bodyBudget >= 12 {
-		n++ // 1 blank row BELOW Recent divider
-	}
-	return n
+func (m Model) pinnedHeaderLineCount(w, bodyBudget int) int {
+	return len(m.renderPinnedHeader(w, bodyBudget, ""))
 }
 
 func (m Model) currentFeedGeom() *feedGeom {
 	w := max(m.width, 20)
 	h := max(m.height, 8)
 	_, _, bodyBudget := m.computeChrome(w, h)
-	viewportH := max(bodyBudget-m.pinnedHeaderLineCount(bodyBudget), 1)
+	viewportH := max(bodyBudget-m.pinnedHeaderLineCount(w, bodyBudget), 1)
 	return m.feedGeomFor(w, viewportH)
 }
 
@@ -388,7 +368,7 @@ func (m Model) View() string {
 		lines = append(lines, m.renderStatusDrawer(w, bodyBudget)...)
 
 	default:
-		pinnedH := m.pinnedHeaderLineCount(bodyBudget)
+		pinnedH := m.pinnedHeaderLineCount(w, bodyBudget)
 		viewportH := max(bodyBudget-pinnedH, 1)
 		fg := m.feedGeomFor(w, viewportH)
 		maxScroll := max(fg.totalLines-fg.viewportH, 0)
@@ -497,25 +477,6 @@ func (m Model) renderTopChromeWithMeta(w, h int) (lines []string, hasHeaderSetti
 		}
 	} else if m.cfg.LaunchPreview != nil {
 		lines = append(lines, tui.Truncate(m.renderPostureSummary(w), w))
-	}
-
-	togglesRight := m.renderToggleBar(w)
-	if w >= wideChromeBreakpoint {
-		if omniW := w - lipgloss.Width(togglesRight) - 3; omniW >= 16 {
-			omniLeft := m.renderOmnibox(omniW)
-			if joined := joinLR(omniLeft, togglesRight, w); joined != "" {
-				lines = append(lines, joined)
-			} else {
-				lines = append(lines, togglesRight)
-				lines = append(lines, m.renderOmnibox(w))
-			}
-		} else {
-			lines = append(lines, togglesRight)
-			lines = append(lines, m.renderOmnibox(w))
-		}
-	} else {
-		lines = append(lines, togglesRight)
-		lines = append(lines, m.renderOmnibox(w))
 	}
 
 	switch {
@@ -778,7 +739,255 @@ func (m Model) renderToggleBar(w int) string {
 		gap = "  "
 	}
 	combined := folderRendered + gap + filterRendered
+
+	// Append When (t) and Live (s) pills after From (a) without disturbing
+	// Folder/From constant-width positions. Use plain labels on wide screens
+	// (w >= 116) and compact labels on medium screens (72..115).
+	buildExtras := func(longLabels bool) []string {
+		var ex []string
+		whenPrefix, livePrefix := "t:", "s:"
+		if longLabels {
+			whenPrefix, livePrefix = "When (t): ", "Live (s): "
+		}
+		if m.whenFilter != whenAny {
+			ex = append(ex, m.theme.Muted.Render(whenPrefix)+m.theme.KeyBadge.Render("["+m.whenFilter.label()+"]"))
+		} else if w >= 72 {
+			ex = append(ex, m.theme.Muted.Render(whenPrefix+"Any"))
+		}
+		if m.liveOnly {
+			ex = append(ex, m.theme.Muted.Render(livePrefix)+m.theme.StatusOK.Render("[● Live]"))
+		} else if w >= 76 {
+			ex = append(ex, m.theme.Muted.Render(livePrefix+"Off"))
+		}
+		return ex
+	}
+	extraGap := "  "
+	if w >= wideChromeBreakpoint {
+		extraGap = "   "
+	}
+	maxToggleW := w
+	if w >= wideChromeBreakpoint {
+		maxToggleW = w - 25
+	}
+	if w >= 116 {
+		if ex := buildExtras(true); len(ex) > 0 {
+			cand := combined + extraGap + strings.Join(ex, "  ")
+			if lipgloss.Width(cand) <= maxToggleW {
+				return tui.Truncate(cand, w)
+			}
+		}
+	}
+	if ex := buildExtras(false); len(ex) > 0 {
+		cand := combined + extraGap + strings.Join(ex, "  ")
+		fallbackMax := w
+		if w >= wideChromeBreakpoint {
+			fallbackMax = w - 19
+		}
+		if lipgloss.Width(cand) <= fallbackMax {
+			combined = cand
+		}
+	}
 	return tui.Truncate(combined, w)
+}
+
+func (m Model) renderFilterInputLine(w int) string {
+	switch {
+	case m.mode == modeFilter:
+		fi := m.filterInput
+		tui.FitTextInputWidth(&fi, w)
+		return tui.Truncate(fi.View(), w)
+	case m.filterInput.Value() != "":
+		txt := "/ " + tui.SanitizeText(m.filterInput.Value())
+		if m.canAskLLM() && w >= narrowBreakpoint {
+			cand := txt + "  ·  ? ask " + cmp.Or(m.searchHarness(), "assistant")
+			if lipgloss.Width(cand) <= w {
+				txt = cand
+			}
+		}
+		return m.theme.Text.Render(truncateCleanEllipsis(txt, w))
+	default:
+		hint := "/ filter"
+		if m.canAskLLM() && m.mode != modeAsk && !m.inFlight {
+			target := cmp.Or(m.searchHarness(), "assistant")
+			longHint := fmt.Sprintf("/ filter  ·  ? ask %s to find a conversation", target)
+			medHint := fmt.Sprintf("/ filter  ·  ? ask %s", target)
+			shortHint := "/ filter  ·  ? search"
+			switch {
+			case w >= narrowBreakpoint && lipgloss.Width(longHint) <= w:
+				hint = longHint
+			case lipgloss.Width(medHint) <= w:
+				hint = medHint
+			case lipgloss.Width(shortHint) <= w:
+				hint = shortHint
+			}
+		}
+		return m.theme.Muted.Render(truncateCleanEllipsis(hint, w))
+	}
+}
+
+func (m Model) renderFilterStrip(w int) []string {
+	if w < narrowBreakpoint {
+		// Ultra-compact (<64 cols, e.g. 40x12): keep filter strip to 1 crisp line
+		// so conversation cards still get vertical space.
+		if m.mode == modeFilter || m.filterInput.Value() != "" {
+			return []string{m.renderFilterInputLine(w)}
+		}
+		toggles := m.renderToggleBar(w)
+		const shortFilter = "/ filter"
+		if joined := joinLR(toggles, m.theme.Muted.Render(shortFilter), w); joined != "" {
+			return []string{joined}
+		}
+		return []string{toggles}
+	}
+
+	togglesRight := m.renderToggleBar(w)
+	if w >= wideChromeBreakpoint {
+		if omniW := w - lipgloss.Width(togglesRight) - 3; omniW >= 16 {
+			filterLeft := m.renderFilterInputLine(omniW)
+			if joined := joinLR(filterLeft, togglesRight, w); joined != "" {
+				return []string{joined}
+			}
+		}
+	}
+	return []string{
+		togglesRight,
+		m.renderFilterInputLine(w),
+	}
+}
+
+func (m Model) renderPrimarySlot(w, bodyBudget int) []string {
+	lead := m.cardLead(true)
+	const leadW = 2
+	innerW := max(w-leadW, 10)
+
+	switch {
+	case m.inFlight:
+		live := m.liveSnapshot()
+		spin := spinFrames[m.spinFrame%len(spinFrames)]
+		elapsed := max(int(time.Since(m.askStarted).Seconds()), 0)
+		target := tui.SanitizeText(cmp.Or(m.askTargetHarness, m.searchHarness(), "assistant"))
+		headline, stepLine := humanizeLiveProgress(target, live)
+
+		var headRaw string
+		if q := tui.SanitizeText(strings.TrimSpace(m.pendingPrompt)); q != "" {
+			headRaw = fmt.Sprintf("%s Searching for %q with %s (%ds)", spin, q, target, elapsed)
+		} else {
+			headRaw = fmt.Sprintf("%s Searching with %s (%ds)", spin, target, elapsed)
+		}
+		if headline != "" && lipgloss.Width(headRaw)+3+lipgloss.Width(headline)+12 <= innerW {
+			headRaw += " — " + headline
+		} else {
+			headRaw += "…"
+		}
+		const cancelHint = "Esc:cancel"
+		cancelW := lipgloss.Width(cancelHint)
+		var line1 string
+		if lipgloss.Width(headRaw)+2+cancelW <= innerW {
+			pad := strings.Repeat(" ", innerW-lipgloss.Width(headRaw)-cancelW)
+			line1 = lead + m.theme.StatusInfo.Render(headRaw) + pad + m.theme.Muted.Render(cancelHint)
+		} else if availW := innerW - 2 - cancelW; availW >= 16 {
+			trunc := truncateCleanEllipsis(headRaw, availW)
+			pad := strings.Repeat(" ", innerW-lipgloss.Width(trunc)-cancelW)
+			line1 = lead + m.theme.StatusInfo.Render(trunc) + pad + m.theme.Muted.Render(cancelHint)
+		} else {
+			line1 = lead + m.theme.StatusInfo.Render(truncateCleanEllipsis(headRaw, innerW))
+		}
+
+		out := []string{line1}
+		if bodyBudget >= 7 && stepLine != "" {
+			stepW := max(innerW-2, 8)
+			out = append(out, lead+"  "+m.theme.Muted.Render(truncateCleanEllipsis(stepLine, stepW)))
+		}
+		if bodyBudget >= 10 && strings.TrimSpace(live.Text) != "" {
+			if preview := cleanConversationText(live.Text); preview != "" {
+				stepW := max(innerW-2, 8)
+				out = append(out, lead+"  "+m.theme.Muted.Render(truncateCleanEllipsis(preview, stepW)))
+			}
+		}
+		return out
+
+	case m.mode == modeAsk:
+		ai := m.askInput
+		maxH := 3
+		if bodyBudget < 10 {
+			maxH = 1
+		}
+		ai.MaxHeight = maxH
+		ai.SetWidth(innerW)
+		viewLines := strings.Split(ai.View(), "\n")
+		for len(viewLines) > 1 && strings.TrimSpace(tui.StripANSI(viewLines[len(viewLines)-1])) == "" {
+			viewLines = viewLines[:len(viewLines)-1]
+		}
+		out := make([]string, 0, len(viewLines))
+		for _, vl := range viewLines {
+			out = append(out, lead+tui.Truncate(vl, innerW))
+		}
+		return out
+
+	case m.hasPinnedNewRow():
+		isCur := m.isRowActive(0)
+		rowLead := m.cardLead(isCur)
+		target := tui.SanitizeText(cmp.Or(m.newTargetHarness(), "assistant"))
+		titleText := "+ Start new conversation in " + target
+		if w < 48 {
+			titleText = "+ Start new conversation"
+		}
+		const cleanSuffix = " · clean-slate session"
+		const badgeText = "[Enter ↵]"
+		titleStyle := m.theme.Title
+		if isCur {
+			titleStyle = m.theme.Cursor
+		}
+
+		badgeW := lipgloss.Width(badgeText)
+		showCleanSuffix := w >= 72 && leadW+lipgloss.Width(titleText)+lipgloss.Width(cleanSuffix)+2+badgeW <= w
+
+		var row0 string
+		switch {
+		case showCleanSuffix:
+			leftW := lipgloss.Width(titleText) + lipgloss.Width(cleanSuffix)
+			leftRendered := titleStyle.Render(titleText) + m.theme.Muted.Render(cleanSuffix)
+			if isCur {
+				gap := w - leadW - leftW - badgeW
+				row0 = rowLead + leftRendered + strings.Repeat(" ", gap) + m.theme.KeyBadge.Render(badgeText)
+			} else {
+				row0 = rowLead + leftRendered
+			}
+		case isCur && leadW+lipgloss.Width(titleText)+2+badgeW <= w:
+			gap := w - leadW - lipgloss.Width(titleText) - badgeW
+			row0 = rowLead + titleStyle.Render(titleText) + strings.Repeat(" ", gap) + m.theme.KeyBadge.Render(badgeText)
+		case isCur && w-leadW-2-badgeW >= 12:
+			truncTitle := truncateCleanEllipsis(titleText, w-leadW-2-badgeW)
+			gap := w - leadW - lipgloss.Width(truncTitle) - badgeW
+			row0 = rowLead + titleStyle.Render(truncTitle) + strings.Repeat(" ", gap) + m.theme.KeyBadge.Render(badgeText)
+		default:
+			row0 = rowLead + titleStyle.Render(truncateCleanEllipsis(titleText, max(w-leadW, 1)))
+		}
+
+		if d := w - lipgloss.Width(row0); d > 0 {
+			row0 += strings.Repeat(" ", d)
+		}
+		if zone.DefaultManager != nil {
+			row0 = zone.Mark(rowZoneID(0), row0)
+		}
+		return []string{row0}
+
+	case m.lastAskQuery != "" && (len(m.rankedMatches) > 0 || m.askNotes != ""):
+		word := "matches"
+		if len(m.rankedMatches) == 1 {
+			word = "match"
+		}
+		txt := fmt.Sprintf("? %s  (%d %s)", tui.SanitizeText(m.lastAskQuery), len(m.rankedMatches), word)
+		const hint = "Esc:clear"
+		if lipgloss.Width(txt)+2+lipgloss.Width(hint) <= w {
+			pad := strings.Repeat(" ", w-lipgloss.Width(txt)-lipgloss.Width(hint))
+			return []string{m.theme.StatusInfo.Render(txt) + pad + m.theme.Muted.Render(hint)}
+		}
+		return []string{m.theme.StatusInfo.Render(truncateCleanEllipsis(txt, w))}
+
+	default:
+		return nil
+	}
 }
 
 func humanizeLiveProgress(target string, live agentquery.LiveSnapshot) (headline, stepLine string) {
@@ -853,78 +1062,6 @@ func humanizeLiveProgress(target string, live agentquery.LiveSnapshot) (headline
 	return headline, strings.Join(steps, "  ·  ")
 }
 
-func (m Model) renderOmnibox(w int) string {
-	switch {
-	case m.inFlight:
-		spin := spinFrames[m.spinFrame%len(spinFrames)]
-		elapsed := max(int(time.Since(m.askStarted).Seconds()), 0)
-		target := tui.SanitizeText(cmp.Or(m.askTargetHarness, m.searchHarness(), "assistant"))
-		headline, _ := humanizeLiveProgress(target, m.liveSnapshot())
-		base := fmt.Sprintf("%s Searching with %s (%ds)", spin, target, elapsed)
-		wait := base
-		if headline != "" {
-			wait = fmt.Sprintf("%s — %s", base, headline)
-		}
-		const hint = "Esc:cancel"
-		hintW := lipgloss.Width(hint)
-		if lipgloss.Width(wait)+2+hintW <= w {
-			pad := strings.Repeat(" ", w-lipgloss.Width(wait)-hintW)
-			return m.theme.StatusInfo.Render(wait) + pad + m.theme.Muted.Render(hint)
-		}
-		if availWaitW := w - 2 - hintW; availWaitW >= lipgloss.Width(base)+6 {
-			truncWait := truncateCleanEllipsis(wait, availWaitW)
-			pad := strings.Repeat(" ", w-lipgloss.Width(truncWait)-hintW)
-			return m.theme.StatusInfo.Render(truncWait) + pad + m.theme.Muted.Render(hint)
-		}
-		if lipgloss.Width(base+"…")+2+hintW <= w {
-			shortBase := base + "…"
-			pad := strings.Repeat(" ", w-lipgloss.Width(shortBase)-hintW)
-			return m.theme.StatusInfo.Render(shortBase) + pad + m.theme.Muted.Render(hint)
-		}
-		return m.theme.StatusInfo.Render(truncateCleanEllipsis(wait, w))
-	case m.mode == modeAsk:
-		ai := m.askInput
-		tui.FitTextInputWidth(&ai, w)
-		return m.theme.Cursor.Render(tui.Truncate(ai.View(), w))
-	case m.mode == modeFilter:
-		fi := m.filterInput
-		tui.FitTextInputWidth(&fi, w)
-		return m.theme.Cursor.Render(tui.Truncate(fi.View(), w))
-	case m.filterInput.Value() != "":
-		txt := "/ " + tui.SanitizeText(m.filterInput.Value())
-		if m.canAskLLM() && w >= narrowBreakpoint {
-			cand := txt + "   ·   ? ask " + cmp.Or(m.searchHarness(), "assistant")
-			if lipgloss.Width(cand) <= w {
-				txt = cand
-			}
-		}
-		return m.theme.Text.Render(truncateCleanEllipsis(txt, w))
-	case m.lastAskQuery != "" && (len(m.rankedMatches) > 0 || m.askNotes != ""):
-		txt := fmt.Sprintf("? %s  (%d match)", tui.SanitizeText(m.lastAskQuery), len(m.rankedMatches))
-		if len(m.rankedMatches) != 1 {
-			txt = fmt.Sprintf("? %s  (%d matches)", tui.SanitizeText(m.lastAskQuery), len(m.rankedMatches))
-		}
-		return m.theme.StatusInfo.Render(truncateCleanEllipsis(txt, w))
-	default:
-		hint := "/ filter"
-		if m.canAskLLM() {
-			target := cmp.Or(m.searchHarness(), "assistant")
-			longHint := fmt.Sprintf("/ filter  ·  ? ask %s to find a conversation", target)
-			medHint := fmt.Sprintf("/ filter  ·  ? ask %s", target)
-			shortHint := "/ filter  ·  ? search"
-			switch {
-			case w >= narrowBreakpoint && lipgloss.Width(longHint) <= w:
-				hint = longHint
-			case lipgloss.Width(medHint) <= w:
-				hint = medHint
-			case lipgloss.Width(shortHint) <= w:
-				hint = shortHint
-			}
-		}
-		return m.theme.Muted.Render(truncateCleanEllipsis(hint, w))
-	}
-}
-
 func (m Model) formatPositionBadge(scrollY, maxScroll int) string {
 	startIdx := 0
 	if m.hasPinnedNewRow() {
@@ -957,79 +1094,55 @@ func (m Model) formatPositionBadge(scrollY, maxScroll int) string {
 
 func (m Model) renderPinnedHeader(w, bodyBudget int, posBadge string) []string {
 	var out []string
-	if m.hasPinnedNewRow() {
-		isCur := m.isRowActive(0)
-		lead := m.cardLead(isCur)
-		target := tui.SanitizeText(cmp.Or(m.newTargetHarness(), "assistant"))
-		titleText := "+ Start new conversation in " + target
-		if w < 48 {
-			titleText = "+ Start new conversation"
-		}
-		const cleanSuffix = " · clean-slate session"
-		const badgeText = "[Enter ↵]"
-		titleStyle := m.theme.Title
-		if isCur {
-			titleStyle = m.theme.Cursor
-		}
 
-		const leadW = 2
-		badgeW := lipgloss.Width(badgeText)
-		showCleanSuffix := w >= 72 && leadW+lipgloss.Width(titleText)+lipgloss.Width(cleanSuffix)+2+badgeW <= w
-
-		var row0 string
-		switch {
-		case showCleanSuffix:
-			leftW := lipgloss.Width(titleText) + lipgloss.Width(cleanSuffix)
-			leftRendered := titleStyle.Render(titleText) + m.theme.Muted.Render(cleanSuffix)
-			if isCur {
-				gap := w - leadW - leftW - badgeW
-				row0 = lead + leftRendered + strings.Repeat(" ", gap) + m.theme.KeyBadge.Render(badgeText)
-			} else {
-				row0 = lead + leftRendered
-			}
-		case isCur && leadW+lipgloss.Width(titleText)+2+badgeW <= w:
-			gap := w - leadW - lipgloss.Width(titleText) - badgeW
-			row0 = lead + titleStyle.Render(titleText) + strings.Repeat(" ", gap) + m.theme.KeyBadge.Render(badgeText)
-		case isCur && w-leadW-2-badgeW >= 12:
-			truncTitle := truncateCleanEllipsis(titleText, w-leadW-2-badgeW)
-			gap := w - leadW - lipgloss.Width(truncTitle) - badgeW
-			row0 = lead + titleStyle.Render(truncTitle) + strings.Repeat(" ", gap) + m.theme.KeyBadge.Render(badgeText)
-		default:
-			row0 = lead + titleStyle.Render(truncateCleanEllipsis(titleText, max(w-leadW, 1)))
-		}
-
-		if d := w - lipgloss.Width(row0); d > 0 {
-			row0 += strings.Repeat(" ", d)
-		}
-		if zone.DefaultManager != nil {
-			row0 = zone.Mark(rowZoneID(0), row0)
-		}
-		out = append(out, row0)
-
-		if bodyBudget >= 11 {
-			out = append(out, "")
-		}
-		if bodyBudget >= len(out)+2 {
-			out = append(out, m.renderRecentDivider(w, posBadge))
-		}
-		if bodyBudget >= 14 {
-			out = append(out, "")
-		}
-		return out
+	// 1. Primary Action / Full-Width Ask & Progress Slot (above Recent conversations).
+	primary := m.renderPrimarySlot(w, bodyBudget)
+	out = append(out, primary...)
+	if len(primary) > 0 && bodyBudget >= 11 {
+		out = append(out, "")
 	}
 
-	if bodyBudget >= 2 {
+	// 2. Conversations Section Divider.
+	if bodyBudget >= len(out)+2 {
 		out = append(out, m.renderRecentDivider(w, posBadge))
 	}
-	if bodyBudget >= 12 {
+
+	// 3. Directly Attached Filter Strip (Folder, Source, When, Live, / filter).
+	filterLines := m.renderFilterStrip(w)
+	if bodyBudget >= len(out)+len(filterLines)+1 {
+		out = append(out, filterLines...)
+	}
+
+	// 4. Breathing row between filter strip and conversation cards on roomy viewports.
+	if bodyBudget >= 15 {
 		out = append(out, "")
 	}
 	return out
 }
 
 func (m Model) renderRecentDivider(w int, posBadge string) string {
-	const prefix = "─ Recent conversations "
-	const shortPrefix = "─ Recent "
+	prefix := "─ Recent conversations "
+	shortPrefix := "─ Recent "
+	if m.hasNarrowFilters() {
+		prefix = "─ Filtered conversations "
+		shortPrefix = "─ Filtered "
+		var tags []string
+		if m.filterHarness != "" {
+			tags = append(tags, m.filterHarness)
+		}
+		if m.liveOnly {
+			tags = append(tags, "● Live")
+		}
+		if m.whenFilter != whenAny {
+			tags = append(tags, m.whenFilter.label())
+		}
+		if len(tags) > 0 {
+			withTags := prefix + "· " + strings.Join(tags, " · ") + " "
+			if lipgloss.Width(withTags)+lipgloss.Width(posBadge)+4 <= w {
+				prefix = withTags
+			}
+		}
+	}
 	if posBadge != "" {
 		suffix := " " + posBadge
 		suffixW := lipgloss.Width(suffix)
@@ -1139,13 +1252,13 @@ func (m Model) feedGeomFor(w, viewportH int) *feedGeom {
 		m.geomCache.mu.Unlock()
 	}
 
-	fg := m.buildFeedGeom(w, viewportH, false, 0, live)
+	fg := m.buildFeedGeom(w, viewportH, false, 0)
 	if fg.totalLines > viewportH && w >= 24 {
 		gap := 1
 		if w >= 36 {
 			gap = 2
 		}
-		fg = m.buildFeedGeom(w-(gap+1), viewportH, true, gap, live)
+		fg = m.buildFeedGeom(w-(gap+1), viewportH, true, gap)
 	}
 
 	if m.geomCache != nil {
@@ -1157,7 +1270,7 @@ func (m Model) feedGeomFor(w, viewportH int) *feedGeom {
 	return fg
 }
 
-func (m Model) buildFeedGeom(feedW, viewportH int, hasScrollbar bool, scrollbarGap int, live agentquery.LiveSnapshot) *feedGeom {
+func (m Model) buildFeedGeom(feedW, viewportH int, hasScrollbar bool, scrollbarGap int) *feedGeom {
 	feedW = max(feedW, 12)
 	viewportH = max(viewportH, 1)
 	cardTextW := max(feedW-2, 10)
@@ -1199,30 +1312,6 @@ func (m Model) buildFeedGeom(feedW, viewportH int, hasScrollbar bool, scrollbarG
 			}
 		}
 		return lines
-	}
-
-	if m.inFlight {
-		spin := spinFrames[m.spinFrame%len(spinFrames)]
-		elapsed := max(int(time.Since(m.askStarted).Seconds()), 0)
-		target := tui.SanitizeText(cmp.Or(m.askTargetHarness, m.searchHarness(), "assistant"))
-		_, stepLine := humanizeLiveProgress(target, live)
-
-		headRaw := truncateCleanEllipsis(
-			fmt.Sprintf("%s Searching for %q with %s (%ds)…", spin, tui.SanitizeText(m.pendingPrompt), target, elapsed),
-			cardTextW,
-		)
-		stepIndentW := max(cardTextW-2, 8)
-		progressLines := []string{
-			"  " + m.theme.StatusInfo.Render(headRaw),
-			"    " + m.theme.Muted.Render(truncateCleanEllipsis(stepLine, stepIndentW)),
-		}
-		if strings.TrimSpace(live.Text) != "" {
-			if preview := cleanConversationText(live.Text); preview != "" {
-				progressLines = append(progressLines, "    "+m.theme.Muted.Render(truncateCleanEllipsis(preview, stepIndentW)))
-			}
-		}
-		appendStatic(progressLines)
-		appendStatic([]string{""})
 	}
 
 	lastRankedIdx := m.lastRankedRowIndex()
@@ -1878,7 +1967,10 @@ func (m Model) footerHintsForCursor(w int, hasHeaderSettings bool, cursor int) [
 				if m.canAskLLM() {
 					hints = append(hints, "?:search")
 				}
-				hints = append(hints, "f:folder", "a:from")
+				hints = append(hints, "f:folder", "a:from", "s:live", "t:when")
+				if m.hasNarrowFilters() {
+					hints = append(hints, "c:clear")
+				}
 				if m.cfg.LaunchPreview != nil {
 					hints = append(hints, "i:status")
 				}

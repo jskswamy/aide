@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -142,6 +143,57 @@ const (
 	folderThis folderScope = iota
 	folderAll
 )
+
+type whenFilter int
+
+const (
+	whenAny whenFilter = iota
+	whenToday
+	whenYesterday
+	whenWeek
+	whenMonth
+)
+
+func (wf whenFilter) label() string {
+	switch wf {
+	case whenToday:
+		return "Today"
+	case whenYesterday:
+		return "Yesterday"
+	case whenWeek:
+		return "7d"
+	case whenMonth:
+		return "30d"
+	default:
+		return "Any"
+	}
+}
+
+func matchesWhenFilter(updatedAt, now time.Time, wf whenFilter) bool {
+	if wf == whenAny {
+		return true
+	}
+	if updatedAt.IsZero() {
+		return false
+	}
+	loc := now.Location()
+	n := now.In(loc)
+	u := updatedAt.In(loc)
+	todayStart := time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, loc)
+	switch wf {
+	case whenToday:
+		return !u.Before(todayStart)
+	case whenYesterday:
+		yStart := todayStart.AddDate(0, 0, -1)
+		return !u.Before(yStart) && u.Before(todayStart)
+	case whenWeek:
+		return !u.Before(todayStart.AddDate(0, 0, -6))
+	case whenMonth:
+		return !u.Before(todayStart.AddDate(0, 0, -29))
+	default:
+		return true
+	}
+}
 
 type rowKind int
 
@@ -288,13 +340,15 @@ type Model struct {
 	previewCache       map[string]*status.Snapshot
 
 	folderScope          folderScope
+	liveOnly             bool
+	whenFilter           whenFilter
 	folderUserToggled    bool
 	filterHarness        string // "" means All
 	lastFilterHarness    string // remembered for constant-width toggle display
 	filteredSessionCount int
 
 	filterInput textinput.Model
-	askInput    textinput.Model
+	askInput    textarea.Model
 	rows        []listRow
 	cursor      int
 	scrollY     int
@@ -369,10 +423,22 @@ func New(cfg Config) Model {
 	fi.Placeholder = "filter conversations..."
 	cfg.Theme.ApplyTextInputStyles(&fi)
 
-	ai := textinput.New()
-	ai.Prompt = "? "
-	ai.Placeholder = "describe a conversation to find..."
-	cfg.Theme.ApplyTextInputStyles(&ai)
+	ai := textarea.New()
+	ai.ShowLineNumbers = false
+	ai.EndOfBufferCharacter = ' '
+	ai.DynamicHeight = true
+	ai.MinHeight = 1
+	ai.MaxHeight = 3
+	ai.CharLimit = 0
+	ai.KeyMap.InsertNewline.SetEnabled(false)
+	ai.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+		if info.LineNumber == 0 {
+			return "? "
+		}
+		return "  "
+	})
+	ai.Placeholder = "describe a conversation to find…"
+	cfg.Theme.ApplyTextAreaStyles(&ai)
 
 	avail := normalizeHarnesses(cfg.AvailableHarnesses)
 	defH := strings.TrimSpace(cfg.DefaultHarness)
@@ -633,9 +699,8 @@ func (m *Model) SetSize(w, h int) {
 }
 
 func (m *Model) syncInputWidths() {
-	omniW := m.omniboxInputWidth(m.width)
-	tui.FitTextInputWidth(&m.filterInput, omniW)
-	tui.FitTextInputWidth(&m.askInput, omniW)
+	tui.FitTextInputWidth(&m.filterInput, m.omniboxInputWidth(m.width))
+	m.askInput.SetWidth(max(m.width-2, 12))
 }
 
 // Loaded reports whether Gear 0 discovery has run.
@@ -1581,6 +1646,24 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 			m.statusScrollY = 0
 			m.cycleFilterHarness()
 			return m, nil
+		case "s":
+			m.showStatus = false
+			m.statusScrollY = 0
+			m.toggleLiveOnly()
+			return m, nil
+		case "t":
+			m.showStatus = false
+			m.statusScrollY = 0
+			m.cycleWhenFilter()
+			return m, nil
+		case "c":
+			if m.hasNarrowFilters() {
+				m.showStatus = false
+				m.statusScrollY = 0
+				m.clearNarrowFilters()
+				return m, nil
+			}
+			return m, nil
 		case "O":
 			if !m.cfg.Embedded {
 				m.cancelJump()
@@ -1846,6 +1929,42 @@ func (m *Model) toggleFolder() {
 	} else {
 		m.folderScope = folderThis
 	}
+	m.rebuildList()
+}
+
+func (m Model) hasNarrowFilters() bool {
+	return m.filterHarness != "" || m.liveOnly || m.whenFilter != whenAny || strings.TrimSpace(m.filterInput.Value()) != ""
+}
+
+func (m *Model) toggleLiveOnly() {
+	m.cancelJump()
+	m.liveOnly = !m.liveOnly
+	m.rebuildList()
+}
+
+func (m *Model) cycleWhenFilter() {
+	m.cancelJump()
+	switch m.whenFilter {
+	case whenAny:
+		m.whenFilter = whenToday
+	case whenToday:
+		m.whenFilter = whenYesterday
+	case whenYesterday:
+		m.whenFilter = whenWeek
+	case whenWeek:
+		m.whenFilter = whenMonth
+	default:
+		m.whenFilter = whenAny
+	}
+	m.rebuildList()
+}
+
+func (m *Model) clearNarrowFilters() {
+	m.cancelJump()
+	m.filterHarness = ""
+	m.liveOnly = false
+	m.whenFilter = whenAny
+	m.filterInput.SetValue("")
 	m.rebuildList()
 }
 
@@ -2465,6 +2584,20 @@ func (m *Model) rebuildList() {
 			if strings.EqualFold(e.Harness, m.filterHarness) {
 				scoped = append(scoped, e)
 			}
+		}
+		filtered = scoped
+	}
+	if m.liveOnly || m.whenFilter != whenAny {
+		now := time.Now()
+		scoped := make([]conversation.Session, 0, len(filtered))
+		for _, e := range filtered {
+			if m.liveOnly && m.findWorkspacePeerCollision(e) == nil {
+				continue
+			}
+			if !matchesWhenFilter(e.UpdatedAt, now, m.whenFilter) {
+				continue
+			}
+			scoped = append(scoped, e)
 		}
 		filtered = scoped
 	}

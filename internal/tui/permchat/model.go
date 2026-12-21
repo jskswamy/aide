@@ -1651,7 +1651,7 @@ func (m Model) renderChatPane(w, h int) []string {
 		tui.FitTextInputWidth(&pi, w)
 		pv := tui.Truncate(pi.View(), w)
 		if m.mode == modePrompt {
-			inputLine = m.theme.Cursor.Render(pv)
+			inputLine = pv
 		} else {
 			inputLine = m.theme.Muted.Render(pv)
 		}

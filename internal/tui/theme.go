@@ -6,6 +6,7 @@ package tui
 import (
 	"os"
 
+	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	"charm.land/lipgloss/v2"
@@ -241,6 +242,34 @@ func (t Theme) ApplyTextInputStyles(m *textinput.Model) {
 	styles := m.Styles()
 	styles.Focused = state
 	styles.Blurred = state
+	if t.NoColor {
+		styles.Cursor.Color = lipgloss.NoColor{}
+	} else {
+		styles.Cursor.Color = lipgloss.ANSIColor(6)
+	}
+	m.SetStyles(styles)
+}
+
+// ApplyTextAreaStyles updates a bubbles/v2/textarea.Model to inherit the
+// theme's NO_COLOR profile and adaptive zero-background palette with a visible
+// virtual cursor.
+func (t Theme) ApplyTextAreaStyles(m *textarea.Model) {
+	if m == nil {
+		return
+	}
+	m.SetVirtualCursor(true)
+	state := textarea.StyleState{
+		Base:        lipgloss.NewStyle(),
+		Text:        t.Text,
+		Placeholder: t.Muted,
+		Prompt:      t.KeyBadge,
+		CursorLine:  lipgloss.NewStyle(),
+		EndOfBuffer: lipgloss.NewStyle(),
+	}
+	styles := m.Styles()
+	styles.Focused = state
+	styles.Blurred = state
+	styles.Cursor.Blink = false
 	if t.NoColor {
 		styles.Cursor.Color = lipgloss.NoColor{}
 	} else {

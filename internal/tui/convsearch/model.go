@@ -315,6 +315,7 @@ type Model struct {
 	askQueuedForLocal bool
 	askSeq            uint64
 	askStarted        time.Time
+	askFromNewRow     bool
 	askTargetHarness  string
 	localSeq          uint64
 	spinFrame         int
@@ -951,6 +952,11 @@ func (m *Model) HandleEsc() bool {
 	if m.mode == modeAsk {
 		m.mode = modeList
 		m.askInput.Blur()
+		m.rebuildList()
+		if m.askFromNewRow && m.hasPinnedNewRow() {
+			m.cursor = 0
+		}
+		m.askFromNewRow = false
 		return true
 	}
 	if m.mode == modeFilter {
@@ -1605,9 +1611,11 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 			m.cancelJump()
 			m.showStatus = false
 			m.statusScrollY = 0
+			m.askFromNewRow = m.hasPinnedNewRow() && m.cursor == 0
 			m.mode = modeAsk
 			m.errMsg = ""
 			m.askInput.Focus()
+			m.rebuildList()
 			return m, m.warmCmd()
 		case "d":
 			if m.lastDiag != nil {
@@ -2228,6 +2236,11 @@ func (m Model) startAsk(prompt string) (Model, tea.Cmd) {
 	// Immediately return focus to the list so navigation & launching stay live.
 	m.mode = modeList
 	m.askInput.Blur()
+	m.rebuildList()
+	if m.askFromNewRow && m.hasPinnedNewRow() {
+		m.cursor = 0
+	}
+	m.askFromNewRow = false
 	if m.localPending {
 		m.askQueuedForLocal = true
 		return m, spinTickCmd(seq)
@@ -2493,7 +2506,7 @@ func (m *Model) rebuildList() {
 
 	rows := make([]listRow, 0, len(filtered)+2)
 
-	if m.cfg.ShowNewRow {
+	if m.cfg.ShowNewRow && m.mode != modeAsk {
 		rows = append(rows, listRow{
 			kind:   rowNew,
 			id:     "new\x00",

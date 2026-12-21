@@ -2462,11 +2462,21 @@ func TestConvSearch_SlashAutoWidenOneEnterCrossFolderResumeAndWarmOnQuestionMark
 	if m.mode != modeAsk {
 		t.Fatalf("expected modeAsk after '?', got %v", m.mode)
 	}
+	if m.hasPinnedNewRow() {
+		t.Fatal("expected '+ Start new conversation' row hidden in modeAsk")
+	}
 	if warmedTarget != "agy" || warmCmd == nil {
 		t.Fatalf("expected WarmFunc invoked with searchHarness 'agy' and non-nil cmd, got target=%q cmd=%v", warmedTarget, warmCmd != nil)
 	}
 	if msg := warmCmd(); msg != nil || !warmRan.Load() {
 		t.Fatalf("expected WarmFunc cmd to run silently and return nil msg, got msg=%v ran=%v", msg, warmRan.Load())
+	}
+	// Exiting modeAsk with Esc restores '+ Start new conversation'.
+	if !m.HandleEsc() {
+		t.Fatal("expected HandleEsc to exit modeAsk")
+	}
+	if !m.hasPinnedNewRow() {
+		t.Fatal("expected '+ Start new conversation' row restored after exiting modeAsk")
 	}
 }
 

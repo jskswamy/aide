@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -834,6 +837,355 @@ func TestAgyProcessSessionTrackingAndHistoryFallback(t *testing.T) {
 	// Preserve user-supplied --log-file across StripConflictingArgs.
 	if got := agy.Resume.StripConflictingArgs([]string{"--log-file", "/tmp/custom.log", "--conversation", convOld}); !slices.Equal(got, []string{"--log-file", "/tmp/custom.log"}) {
 		t.Errorf("agy StripConflictingArgs = %v, want [--log-file /tmp/custom.log]", got)
+	}
+}
+
+func TestExtractLogFileArg(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		args      []string
+		wantPath  string
+		wantFound bool
+	}{
+		{name: "absent", args: []string{"--model", "x"}, wantPath: "", wantFound: false},
+		{name: "separate flag", args: []string{"--log-file", "/tmp/a.log", "--model", "x"}, wantPath: "/tmp/a.log", wantFound: true},
+		{name: "equals flag", args: []string{"--log-file=/tmp/b.log"}, wantPath: "/tmp/b.log", wantFound: true},
+		{name: "repeated last wins", args: []string{"--log-file", "/tmp/first.log", "--log-file=/tmp/second.log", "--log-file", "/tmp/third.log"}, wantPath: "/tmp/third.log", wantFound: true},
+		{name: "stops at double dash", args: []string{"--model", "x", "--", "--log-file", "/tmp/ignored.log"}, wantPath: "", wantFound: false},
+		{name: "flag before double dash kept", args: []string{"--log-file=/tmp/kept.log", "--", "--log-file=/tmp/ignored.log"}, wantPath: "/tmp/kept.log", wantFound: true},
+		{name: "empty equals value", args: []string{"--log-file="}, wantPath: "", wantFound: true},
+		{name: "trailing flag without value", args: []string{"--log-file", "/tmp/prev.log", "--log-file"}, wantPath: "", wantFound: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotPath, gotFound := ExtractLogFileArg(tc.args)
+			if gotPath != tc.wantPath || gotFound != tc.wantFound {
+				t.Errorf("ExtractLogFileArg(%v) = (%q, %v), want (%q, %v)", tc.args, gotPath, gotFound, tc.wantPath, tc.wantFound)
+			}
+		})
+	}
+}
+
+func TestPrepareAgyLogFile(t *testing.T) {
+	t.Parallel()
+	home := filepath.Join(t.TempDir(), "home")
+	cwd := filepath.Join(t.TempDir(), "repo")
+	fixedNow := time.Date(2026, 12, 22, 8, 47, 8, 0, time.UTC)
+
+	t.Run("managed unique paths across session pid generation", func(t *testing.T) {
+		orig := []string{"--model", "pro"}
+		origCopy := slices.Clone(orig)
+
+		a1, p1, m1 := PrepareAgyLogFile(home, cwd, "AIDE-1234-abcd", 101, 1, fixedNow, orig)
+		a2, p2, m2 := PrepareAgyLogFile(home, cwd, "AIDE-1234-abcd", 101, 2, fixedNow, orig)
+		a3, p3, m3 := PrepareAgyLogFile(home, cwd, "AIDE-1234-abcd", 102, 1, fixedNow, orig)
+		a4, p4, m4 := PrepareAgyLogFile(home, cwd, "ZZZZ-9999-xxxx", 101, 1, fixedNow, orig)
+
+		if !slices.Equal(orig, origCopy) {
+			t.Fatalf("input args mutated: %v -> %v", origCopy, orig)
+		}
+		for i, managed := range []bool{m1, m2, m3, m4} {
+			if !managed {
+				t.Fatalf("case %d: managed = false, want true", i+1)
+			}
+		}
+		wantDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
+		wantP1 := filepath.Join(wantDir, "cli-20261222_084708-aide1234-p101-g1.log")
+		if p1 != wantP1 {
+			t.Fatalf("p1 = %q, want %q", p1, wantP1)
+		}
+		if !slices.Equal(a1, []string{"--log-file", p1, "--model", "pro"}) {
+			t.Fatalf("a1 = %v", a1)
+		}
+		if p1 == p2 || p1 == p3 || p1 == p4 || p2 == p3 || p2 == p4 || p3 == p4 {
+			t.Fatalf("expected all generated log paths to be unique: %q %q %q %q", p1, p2, p3, p4)
+		}
+		_ = a2
+		_ = a3
+		_ = a4
+	})
+
+	t.Run("empty session id generates 8 hex char random token", func(t *testing.T) {
+		_, p1, m1 := PrepareAgyLogFile(home, cwd, "---", 0, 0, time.Time{}, nil)
+		if !m1 {
+			t.Fatal("expected managed=true")
+		}
+		base := filepath.Base(p1)
+		re := regexp.MustCompile(`^cli-\d{8}_\d{6}-[0-9a-f]{8}-p\d+-g1\.log$`)
+		if !re.MatchString(base) {
+			t.Fatalf("unexpected generated filename %q", base)
+		}
+	})
+
+	t.Run("user log file preserved and expanded", func(t *testing.T) {
+		tildeArgs := []string{"--log-file", "~/logs/../logs/agy.log"}
+		gotArgs, gotPath, managed := PrepareAgyLogFile(home, cwd, "sess", 1, 1, fixedNow, tildeArgs)
+		wantTilde := filepath.Join(home, "logs", "agy.log")
+		if managed || gotPath != wantTilde || !slices.Equal(gotArgs, tildeArgs) {
+			t.Fatalf("tilde: got (%v, %q, %v), want path %q managed=false", gotArgs, gotPath, managed, wantTilde)
+		}
+
+		relArgs := []string{"--log-file=sub/../out.log"}
+		gotArgs, gotPath, managed = PrepareAgyLogFile(home, cwd, "sess", 1, 1, fixedNow, relArgs)
+		wantRel := filepath.Join(cwd, "out.log")
+		if managed || gotPath != wantRel || !slices.Equal(gotArgs, relArgs) {
+			t.Fatalf("relative: got (%v, %q, %v), want path %q managed=false", gotArgs, gotPath, managed, wantRel)
+		}
+
+		emptyArgs := []string{"--log-file="}
+		gotArgs, gotPath, managed = PrepareAgyLogFile(home, cwd, "sess", 1, 1, fixedNow, emptyArgs)
+		if managed || gotPath != "" || !slices.Equal(gotArgs, emptyArgs) {
+			t.Fatalf("empty: got (%v, %q, %v), want empty path managed=false", gotArgs, gotPath, managed)
+		}
+
+		noHomeTilde := []string{"--log-file", "~/agy.log"}
+		gotArgs, gotPath, managed = PrepareAgyLogFile("", cwd, "sess", 1, 1, fixedNow, noHomeTilde)
+		if managed || gotPath != "" || !slices.Equal(gotArgs, noHomeTilde) {
+			t.Fatalf("tilde without home: got (%v, %q, %v), want empty path managed=false", gotArgs, gotPath, managed)
+		}
+	})
+
+	t.Run("subcommands skipped", func(t *testing.T) {
+		for _, sub := range []string{
+			"acp", "agent", "agents", "agentview", "changelog", "conversations",
+			"help", "install", "login", "logout", "mcp", "mic-serve", "models",
+			"plugin", "plugins", "remote-control", "server", "update", "usage",
+		} {
+			args := []string{sub, "--verbose"}
+			gotArgs, gotPath, managed := PrepareAgyLogFile(home, cwd, "sess", 1, 1, fixedNow, args)
+			if managed || gotPath != "" || !slices.Equal(gotArgs, args) {
+				t.Errorf("subcommand %q: got (%v, %q, %v), want unchanged", sub, gotArgs, gotPath, managed)
+			}
+		}
+	})
+}
+
+func TestPrepareAgyLogFile_EmptyHomeReturnsUnchanged(t *testing.T) {
+	t.Setenv("HOME", "/ambient/home")
+	args := []string{"--model", "pro"}
+	now := time.Date(2026, 12, 22, 8, 47, 8, 0, time.UTC)
+	for _, badHome := range []string{"", "   ", "relative/home"} {
+		gotArgs, gotPath, managed := PrepareAgyLogFile(badHome, "/repo", "sess", 1, 1, now, args)
+		if managed || gotPath != "" || !slices.Equal(gotArgs, args) {
+			t.Errorf("homeDir=%q: got (%v, %q, %v), want unchanged with empty path and managed=false", badHome, gotArgs, gotPath, managed)
+		}
+	}
+}
+
+func TestTrackAgyProcessSessionID_ExplicitLogFile(t *testing.T) {
+	t.Parallel()
+	agy, ok := Lookup("agy")
+	if !ok {
+		t.Fatal("agy descriptor missing")
+	}
+
+	home := t.TempDir()
+	logDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		convExplicit = "11111111-2222-3333-4444-555555555555"
+		convFallback = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	)
+
+	// Decoy cli-*.log matching the same PID inside AgyLogDir; must NEVER be used when explicit log is set.
+	decoy := filepath.Join(logDir, "cli-20261222_084708.log")
+	if err := os.WriteFile(decoy, []byte(
+		"Starting language server process with pid 7777\n"+
+			"Streaming conversation "+convFallback+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	explicitDir := t.TempDir()
+	explicitPath := filepath.Join(explicitDir, "custom-name.txt")
+	if err := os.WriteFile(explicitPath, []byte(
+		"Starting language server process with pid 7777\n"+
+			"Streaming conversation "+convExplicit+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Make explicit log older than since to confirm explicit mode does not filter by modTime.
+	oldTime := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(explicitPath, oldTime, oldTime)
+
+	since := time.Now().Add(-10 * time.Second)
+	env := map[string]string{
+		"HOME":               home,
+		AgyTrackedLogFileEnv: explicitPath,
+	}
+	if got := agy.Resume.TrackProcessSessionID(context.Background(), env, 7777, since); got != convExplicit {
+		t.Fatalf("explicit log tracking = %q, want %q", got, convExplicit)
+	}
+
+	// Missing explicit file must NOT fall back to decoy cli-*.log.
+	envMissing := map[string]string{
+		"HOME":               home,
+		AgyTrackedLogFileEnv: filepath.Join(explicitDir, "missing.log"),
+	}
+	if got := agy.Resume.TrackProcessSessionID(context.Background(), envMissing, 7777, since); got != "" {
+		t.Fatalf("missing explicit log fell back to %q, want empty", got)
+	}
+
+	// Relative explicit path must return "" without falling back.
+	envRel := map[string]string{
+		"HOME":               home,
+		AgyTrackedLogFileEnv: "relative/agy.log",
+	}
+	if got := agy.Resume.TrackProcessSessionID(context.Background(), envRel, 7777, since); got != "" {
+		t.Fatalf("relative explicit log returned %q, want empty", got)
+	}
+
+	// Symlink explicit file must be ignored without falling back.
+	symPath := filepath.Join(explicitDir, "link.log")
+	if err := os.Symlink(explicitPath, symPath); err != nil {
+		t.Fatal(err)
+	}
+	envSym := map[string]string{
+		"HOME":               home,
+		AgyTrackedLogFileEnv: symPath,
+	}
+	if got := agy.Resume.TrackProcessSessionID(context.Background(), envSym, 7777, since); got != "" {
+		t.Fatalf("symlink explicit log returned %q, want empty", got)
+	}
+
+	// FIFO explicit file must be ignored without blocking or falling back.
+	if runtime.GOOS != "windows" {
+		if mkfifo, err := exec.LookPath("mkfifo"); err == nil {
+			fifoPath := filepath.Join(explicitDir, "pipe.log")
+			if err := exec.Command(mkfifo, fifoPath).Run(); err != nil {
+				t.Fatalf("mkfifo: %v", err)
+			}
+			envFIFO := map[string]string{
+				"HOME":               home,
+				AgyTrackedLogFileEnv: fifoPath,
+			}
+			done := make(chan string, 1)
+			go func() {
+				done <- agy.Resume.TrackProcessSessionID(context.Background(), envFIFO, 7777, since)
+			}()
+			select {
+			case got := <-done:
+				if got != "" {
+					t.Fatalf("FIFO explicit log returned %q, want empty", got)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("FIFO explicit log tracking blocked")
+			}
+		}
+	}
+}
+
+func TestScanAgyLogForPID_ContaminationAndResume(t *testing.T) {
+	t.Parallel()
+	const (
+		convInitial = "12345678-1111-2222-3333-444444444444"
+		convResumed = "87654321-5555-6666-7777-888888888888"
+	)
+
+	tests := []struct {
+		name        string
+		content     string
+		pid         string
+		wantID      string
+		wantMatched bool
+	}{
+		{
+			name: "clean single process with /resume switch",
+			content: "Starting language server process with pid 5001\n" +
+				"Launching CLI mode\n" +
+				"Starting CLI program\n" +
+				"Resuming conversation " + convInitial + "\n" +
+				"Streaming conversation " + convInitial + "\n" +
+				"Streaming conversation " + convResumed + "\n",
+			pid:         "5001",
+			wantID:      convResumed,
+			wantMatched: true,
+		},
+		{
+			name: "duplicate PID header fails closed",
+			content: "Starting language server process with pid 5001\n" +
+				"Streaming conversation " + convInitial + "\n" +
+				"Starting language server process with pid 5002\n" +
+				"Streaming conversation " + convResumed + "\n",
+			pid:         "5001",
+			wantID:      "",
+			wantMatched: true,
+		},
+		{
+			name: "duplicate Starting CLI program fails closed",
+			content: "Starting language server process with pid 5001\n" +
+				"Starting CLI program\n" +
+				"Streaming conversation " + convInitial + "\n" +
+				"Starting CLI program\n" +
+				"Streaming conversation " + convResumed + "\n",
+			pid:         "5001",
+			wantID:      "",
+			wantMatched: true,
+		},
+		{
+			name: "duplicate Resuming conversation fails closed (cli-20261222_084708 pattern)",
+			content: "Starting language server process with pid 5001\n" +
+				"Launching CLI mode\n" +
+				"Starting CLI program\n" +
+				"Resuming conversation " + convInitial + "\n" +
+				"Streaming conversation " + convInitial + "\n" +
+				"Resuming conversation " + convResumed + "\n" +
+				"Streaming conversation " + convResumed + "\n",
+			pid:         "5001",
+			wantID:      "",
+			wantMatched: true,
+		},
+		{
+			name: "duplicate Launching CLI mode fails closed",
+			content: "Starting language server process with pid 5001\n" +
+				"Launching CLI mode\n" +
+				"Streaming conversation " + convInitial + "\n" +
+				"Launching CLI mode\n" +
+				"Streaming conversation " + convResumed + "\n",
+			pid:         "5001",
+			wantID:      "",
+			wantMatched: true,
+		},
+		{
+			name: "duplicate marker on same line fails closed",
+			content: "Starting language server process with pid 5001 Starting language server process with pid 5002\n" +
+				"Streaming conversation " + convInitial + "\n",
+			pid:         "5001",
+			wantID:      "",
+			wantMatched: true,
+		},
+		{
+			name: "PID header after line 15 not matched",
+			content: "l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\n" +
+				"Starting language server process with pid 5001\n" +
+				"Streaming conversation " + convInitial + "\n",
+			pid:         "5001",
+			wantID:      "",
+			wantMatched: false,
+		},
+	}
+
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			name := "case-" + strconv.Itoa(i) + ".log"
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			gotID, gotMatched := scanAgyLogForPID(context.Background(), root, name, tc.pid)
+			if gotID != tc.wantID || gotMatched != tc.wantMatched {
+				t.Fatalf("scanAgyLogForPID = (%q, %v), want (%q, %v)", gotID, gotMatched, tc.wantID, tc.wantMatched)
+			}
+		})
 	}
 }
 

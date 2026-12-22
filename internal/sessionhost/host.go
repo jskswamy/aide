@@ -78,8 +78,10 @@ type GenerationSpec struct {
 	DiagPre          diag.PreInput
 	SecretValues     []string // memory-only decrypted secret values for handoff scrubbing; never persisted
 	RuntimeDirDenied bool     // true when sandbox deny rules block $AIDE_RUNTIME_DIR
-	HandoffFile      string   // ephemeral handoff-*.md owned by this generation (if any); never persisted
-	InitialInput     []byte   // optional type-ahead bytes written once to Gen 1 ptmx; cleared before Gen 2+
+	HandoffFile           string // ephemeral handoff-*.md owned by this generation (if any); never persisted
+	TrackedLogFile        string // optional per-generation agy --log-file path for host-side PID tracking (never injected into child env)
+	TrackedLogFileManaged bool   // true when aide synthesized an isolated per-generation TrackedLogFile
+	InitialInput          []byte // optional type-ahead bytes written once to Gen 1 ptmx; cleared before Gen 2+
 }
 
 // SwitchRequest carries post-exit context for a mid-session harness switch.
@@ -1308,13 +1310,41 @@ func (h *Host) syncTrackedSessionIDOnExit(finalGen *genHandle) {
 	h.syncDiscoveredSessionID(discoverCtx, finalGen, true)
 }
 
+func (h *Host) isPeerOwnedSessionID(id string) bool {
+	if id == "" || h.cfg.StateDir == "" {
+		return false
+	}
+	peers, err := sessionctl.Discover(h.cfg.StateDir)
+	if err != nil {
+		return false
+	}
+	for _, m := range peers {
+		if m.PID != h.hostPID && m.HarnessSessionID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Host) trackProcessSessionID(ctx context.Context, spec *GenerationSpec, gen *genHandle) string {
 	if spec == nil || !spec.HasHarnessDesc || gen == nil || gen.pid <= 0 || !spec.HarnessDesc.Resume.HasProcessTracking() {
 		return ""
 	}
-	id := spec.HarnessDesc.Resume.TrackProcessSessionID(ctx, envSliceToMap(spec.Env), gen.pid, gen.started)
+	envMap := envSliceToMap(spec.Env)
+	if spec.TrackedLogFile != "" {
+		envMap[harness.AgyTrackedLogFileEnv] = spec.TrackedLogFile
+	}
+	id := spec.HarnessDesc.Resume.TrackProcessSessionID(ctx, envMap, gen.pid, gen.started)
 	if !isValidTrackedSessionID(id) {
 		return ""
+	}
+	if !spec.TrackedLogFileManaged {
+		h.stateMu.Lock()
+		curID := h.sessionState.HarnessSessionID
+		h.stateMu.Unlock()
+		if curID != "" && id != curID && h.isPeerOwnedSessionID(id) {
+			return ""
+		}
 	}
 	return id
 }

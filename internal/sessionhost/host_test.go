@@ -3,6 +3,7 @@ package sessionhost
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -3267,5 +3269,190 @@ func TestRelaunchTargetError_Formatting(t *testing.T) {
 		if bad.Validate() == nil {
 			t.Errorf("expected Validate() error for %+v", bad)
 		}
+	}
+}
+
+func TestHost_TrackProcessSessionID_ExplicitTrackedLogFile(t *testing.T) {
+	t.Parallel()
+	agy, ok := harness.Lookup("agy")
+	if !ok {
+		t.Fatal("agy harness descriptor missing")
+	}
+
+	home := t.TempDir()
+	logDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		convExplicit = "11111111-aaaa-4444-8888-222222222222"
+		convDecoy    = "99999999-bbbb-4444-8888-333333333333"
+		childPID     = 4242
+	)
+	if err := os.WriteFile(filepath.Join(logDir, "cli-20261222_084708.log"), []byte(
+		"Starting language server process with pid "+strconv.Itoa(childPID)+"\n"+
+			"Streaming conversation "+convDecoy+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	explicitLog := filepath.Join(t.TempDir(), "custom-agy.log")
+	if err := os.WriteFile(explicitLog, []byte(
+		"Starting language server process with pid "+strconv.Itoa(childPID)+"\n"+
+			"Streaming conversation "+convExplicit+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st := testSessionState(t)
+	st.Harness = "agy"
+	spec := &GenerationSpec{
+		Env:                   []string{"HOME=" + home},
+		State:                 st,
+		HarnessDesc:           agy,
+		HasHarnessDesc:        true,
+		TrackedLogFile:        explicitLog,
+		TrackedLogFileManaged: true,
+	}
+	h, err := NewHost(Config{
+		HomeDir:     home,
+		OuterStdin:  os.Stdin,
+		OuterStdout: os.Stdout,
+		Stderr:      io.Discard,
+		Initial:     spec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := &genHandle{pid: childPID, started: time.Now().Add(-5 * time.Second)}
+
+	got := h.trackProcessSessionID(context.Background(), spec, gen)
+	if got != convExplicit {
+		t.Fatalf("trackProcessSessionID = %q, want %q", got, convExplicit)
+	}
+	for _, kv := range spec.Env {
+		if strings.HasPrefix(kv, harness.AgyTrackedLogFileEnv+"=") {
+			t.Fatalf("host-only env key %s leaked into child spec.Env: %v", harness.AgyTrackedLogFileEnv, spec.Env)
+		}
+	}
+
+	// Missing explicit log must never fall back to decoy cli-*.log.
+	specMissing := *spec
+	specMissing.TrackedLogFile = filepath.Join(t.TempDir(), "does-not-exist.log")
+	if got := h.trackProcessSessionID(context.Background(), &specMissing, gen); got != "" {
+		t.Fatalf("missing TrackedLogFile fell back to %q, want empty", got)
+	}
+}
+
+func TestHost_TrackProcessSessionID_PeerOwnedDefense(t *testing.T) {
+	t.Parallel()
+	agy, ok := harness.Lookup("agy")
+	if !ok {
+		t.Fatal("agy harness descriptor missing")
+	}
+
+	home := t.TempDir()
+	stateDir := t.TempDir()
+	peerPID := os.Getpid()
+	peerStart, err := sessionctl.ProcessStartTime(peerPID)
+	if err != nil || peerStart <= 0 {
+		t.Fatalf("ProcessStartTime(%d) = (%d, %v)", peerPID, peerStart, err)
+	}
+
+	const (
+		myConvID     = "aaaaaaaa-1111-4444-8888-000000000001"
+		peerConvID   = "bbbbbbbb-2222-4444-8888-000000000002"
+		otherConvID  = "cccccccc-3333-4444-8888-000000000003"
+		childPID     = 5151
+		trackedLogFn = "tracked.log"
+	)
+
+	peerDir := filepath.Join(sessionctl.CtlDir(stateDir), strconv.Itoa(peerPID))
+	if err := os.MkdirAll(peerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	peerMeta := sessionctl.Meta{
+		SchemaVersion:    sessionctl.SchemaVersion,
+		PID:              peerPID,
+		StartTime:        peerStart,
+		AideSessionID:    "peer-aide-id",
+		Harness:          "agy",
+		HarnessSessionID: peerConvID,
+	}
+	metaBytes, err := json.Marshal(peerMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(peerDir, sessionctl.MetaFileName), metaBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	logPath := filepath.Join(t.TempDir(), trackedLogFn)
+	writeLog := func(convID string) {
+		t.Helper()
+		content := "Starting language server process with pid " + strconv.Itoa(childPID) + "\n" +
+			"Streaming conversation " + convID + "\n"
+		if err := os.WriteFile(logPath, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st := testSessionState(t)
+	st.Harness = "agy"
+	st.HarnessSessionID = myConvID
+	spec := &GenerationSpec{
+		Env:                   []string{"HOME=" + home},
+		State:                 st,
+		HarnessDesc:           agy,
+		HasHarnessDesc:        true,
+		TrackedLogFile:        logPath,
+		TrackedLogFileManaged: false,
+	}
+	h, err := NewHost(Config{
+		HomeDir:     home,
+		StateDir:    stateDir,
+		HostPID:     peerPID + 1,
+		OuterStdin:  os.Stdin,
+		OuterStdout: os.Stdout,
+		Stderr:      io.Discard,
+		Initial:     spec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := &genHandle{pid: childPID, started: time.Now().Add(-5 * time.Second)}
+
+	// Unisolated log must refuse overwriting known myConvID with peerConvID.
+	writeLog(peerConvID)
+	if got := h.trackProcessSessionID(context.Background(), spec, gen); got != "" {
+		t.Fatalf("unisolated log overwrote known ID with peer-owned %q, want empty", got)
+	}
+
+	// Unisolated log may still update to an unowned conversation ID.
+	writeLog(otherConvID)
+	if got := h.trackProcessSessionID(context.Background(), spec, gen); got != otherConvID {
+		t.Fatalf("unisolated log unowned ID = %q, want %q", got, otherConvID)
+	}
+
+	// Unisolated log still reports our own existing ID.
+	writeLog(myConvID)
+	if got := h.trackProcessSessionID(context.Background(), spec, gen); got != myConvID {
+		t.Fatalf("unisolated log own ID = %q, want %q", got, myConvID)
+	}
+
+	// Managed isolated log allows intentional /resume to a peer-owned conversation.
+	writeLog(peerConvID)
+	specManaged := *spec
+	specManaged.TrackedLogFileManaged = true
+	if got := h.trackProcessSessionID(context.Background(), &specManaged, gen); got != peerConvID {
+		t.Fatalf("managed log peer-owned ID = %q, want %q", got, peerConvID)
+	}
+
+	// Empty current ID is still allowed to adopt peerConvID on first capture.
+	h.stateMu.Lock()
+	h.sessionState.HarnessSessionID = ""
+	h.stateMu.Unlock()
+	if got := h.trackProcessSessionID(context.Background(), spec, gen); got != peerConvID {
+		t.Fatalf("unisolated log with empty curID = %q, want %q", got, peerConvID)
 	}
 }

@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -1082,11 +1084,131 @@ func snapshotAgySessionIDs(ctx context.Context, env map[string]string) []string 
 }
 
 const (
+	// AgyTrackedLogFileEnv is a host-side env map key specifying the exact
+	// per-generation agy --log-file path for PID-bound process tracking.
+	// It is never injected into the child process environment.
+	AgyTrackedLogFileEnv = "AIDE_AGY_LOG_FILE"
+
 	agyPIDLogMarker       = "Starting language server process with pid "
+	agyLaunchCLIMarker    = "Launching CLI mode"
+	agyStartProgramMarker = "Starting CLI program"
+	agyResumingConvMarker = "Resuming conversation "
 	agyStreamingLogMarker = "Streaming conversation "
 	agyMaxLogReadBytes    = 64 << 20 // 64 MiB safety cap when scanning a CLI log
 	agyMaxHistReadBytes   = 32 << 20 // 32 MiB safety cap when scanning history.jsonl
 )
+
+var agySubcommands = map[string]bool{
+	"acp":            true,
+	"agent":          true,
+	"agents":         true,
+	"agentview":      true,
+	"changelog":      true,
+	"conversations":  true,
+	"help":           true,
+	"install":        true,
+	"login":          true,
+	"logout":         true,
+	"mcp":            true,
+	"mic-serve":      true,
+	"models":         true,
+	"plugin":         true,
+	"plugins":        true,
+	"remote-control": true,
+	"server":         true,
+	"update":         true,
+	"usage":          true,
+}
+
+// ExtractLogFileArg scans args up to "--" for --log-file <val> or
+// --log-file=<val>. When repeated, the last occurrence wins (Go flag semantics).
+func ExtractLogFileArg(args []string) (path string, found bool) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if arg == "--log-file" {
+			found = true
+			if i+1 < len(args) {
+				path = args[i+1]
+				i++
+			} else {
+				path = ""
+			}
+			continue
+		}
+		if val, ok := strings.CutPrefix(arg, "--log-file="); ok {
+			found = true
+			path = val
+		}
+	}
+	return path, found
+}
+
+// PrepareAgyLogFile resolves or synthesizes an isolated per-generation
+// --log-file path for agy. Subcommands and user-supplied --log-file flags are
+// left untouched (returning managed=false). The input args slice is never mutated.
+func PrepareAgyLogFile(homeDir, cwd, aideSessionID string, hostPID, genNum int, now time.Time, args []string) (updatedArgs []string, logPath string, managed bool) {
+	if len(args) > 0 && agySubcommands[args[0]] {
+		return args, "", false
+	}
+	if raw, found := ExtractLogFileArg(args); found {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return args, "", false
+		}
+		resolved := raw
+		if strings.HasPrefix(resolved, "~/") {
+			if homeDir == "" {
+				return args, "", false
+			}
+			resolved = filepath.Join(homeDir, resolved[2:])
+		}
+		if !filepath.IsAbs(resolved) && cwd != "" {
+			resolved = filepath.Join(cwd, resolved)
+		}
+		return args, filepath.Clean(resolved), false
+	}
+	homeDir = strings.TrimSpace(homeDir)
+	if homeDir == "" || !filepath.IsAbs(homeDir) {
+		return args, "", false
+	}
+	logDir := filepath.Join(AgyDataDir(homeDir), "log")
+	token := safeAgyLogToken(aideSessionID)
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if hostPID <= 0 {
+		hostPID = os.Getpid()
+	}
+	if genNum <= 0 {
+		genNum = 1
+	}
+	filename := fmt.Sprintf("cli-%s-%s-p%d-g%d.log", now.Format("20060102_150405"), token, hostPID, genNum)
+	logPath = filepath.Join(logDir, filename)
+	return slices.Concat([]string{"--log-file", logPath}, args), logPath, true
+}
+
+func safeAgyLogToken(aideSessionID string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(aideSessionID) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			if b.Len() == 8 {
+				break
+			}
+		}
+	}
+	if b.Len() > 0 {
+		return b.String()
+	}
+	var raw [4]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "00000000"
+	}
+	return hex.EncodeToString(raw[:])
+}
 
 // trackAgyProcessSessionID finds the native ~/.gemini/antigravity-cli/log/cli-*.log
 // file owned by child process pid (verified via the PID header on its initial lines)
@@ -1095,6 +1217,19 @@ const (
 func trackAgyProcessSessionID(ctx context.Context, env map[string]string, pid int, since time.Time) string {
 	if (ctx != nil && ctx.Err() != nil) || pid <= 0 {
 		return ""
+	}
+	if explicitLog := strings.TrimSpace(lookupEnv(env, AgyTrackedLogFileEnv)); explicitLog != "" {
+		if !filepath.IsAbs(explicitLog) {
+			return ""
+		}
+		clean := filepath.Clean(explicitLog)
+		root, err := os.OpenRoot(filepath.Dir(clean))
+		if err != nil {
+			return ""
+		}
+		defer func() { _ = root.Close() }()
+		id, _ := scanAgyLogForPID(ctx, root, filepath.Base(clean), strconv.Itoa(pid))
+		return id
 	}
 	logDir := AgyLogDir(env)
 	if logDir == "" {
@@ -1172,21 +1307,31 @@ func scanAgyLogForPID(ctx context.Context, root *os.Root, name, pidToken string)
 
 	reader := bufio.NewReaderSize(io.LimitReader(f, agyMaxLogReadBytes), 32*1024)
 	var lastID string
+	var pidHeaders, launchCLIs, startPrograms, resumingConvs int
 	for lineNum := 0; ; lineNum++ {
 		if ctx != nil && ctx.Err() != nil {
 			return "", false
 		}
 		line, rerr := reader.ReadString('\n')
 		if len(line) > 0 {
+			pidHeaders += strings.Count(line, agyPIDLogMarker)
+			launchCLIs += strings.Count(line, agyLaunchCLIMarker)
+			startPrograms += strings.Count(line, agyStartProgramMarker)
+			resumingConvs += strings.Count(line, agyResumingConvMarker)
 			if !pidMatched {
-				if agyLogMatchesPID(line, pidToken) {
-					pidMatched = true
-				} else if lineNum >= 16 {
+				if lineNum >= 16 {
 					// PID header is always on line 1 (allow small margin); not our process.
 					return "", false
 				}
+				if agyLogMatchesPID(line, pidToken) {
+					pidMatched = true
+				}
 			}
 			if pidMatched {
+				if pidHeaders > 1 || launchCLIs > 1 || startPrograms > 1 || resumingConvs > 1 {
+					// Multi-process / same-second collided log: fail closed.
+					return "", true
+				}
 				if id := extractAgyStreamingUUID(line); id != "" {
 					lastID = id
 				}

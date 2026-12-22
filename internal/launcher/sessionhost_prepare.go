@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 
@@ -124,7 +125,7 @@ func (l *Launcher) makePrepareGenerationWithCache(
 	secretCache *sessionSecretCache,
 ) sessionhost.PrepareGenerationFunc {
 	secretArgs := slices.Clone(ephemeralSecretArgs)
-	return func(ctx context.Context, candidate session.State, cs *session.ChangeSet, _ int) (*sessionhost.GenerationSpec, error) {
+	return func(ctx context.Context, candidate session.State, cs *session.ChangeSet, genNum int) (*sessionhost.GenerationSpec, error) {
 		if ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -139,7 +140,7 @@ func (l *Launcher) makePrepareGenerationWithCache(
 				opts.SourceHarness = src
 			}
 		}
-		return l.prepareGenerationWithOpts(ctx, cwd, homeDir, projectRoot, rtDirPath, sbDirPath, cleanEnv, origProfile, origAgentOverride, origHarness, keptCLIArgs, secretArgs, candidate, cs, opts, secretCache)
+		return l.prepareGenerationWithOpts(ctx, cwd, homeDir, projectRoot, rtDirPath, sbDirPath, cleanEnv, origProfile, origAgentOverride, origHarness, keptCLIArgs, secretArgs, candidate, cs, genNum, opts, secretCache)
 	}
 }
 
@@ -151,6 +152,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 	keptCLIArgs, ephemeralSecretArgs []string,
 	candidate session.State,
 	cs *session.ChangeSet,
+	genNum int,
 	opts prepareGenerationOpts,
 	secretCache *sessionSecretCache,
 ) (*sessionhost.GenerationSpec, error) {
@@ -329,6 +331,9 @@ func (l *Launcher) prepareGenerationWithOpts(
 				if harnessDesc.Resume.HasDirDiscovery() {
 					return nil, fmt.Errorf("cannot restart %s without a verified conversation ID (send a message first, close concurrent %s sessions in this directory, or switch harness)", harnessName, harnessName)
 				}
+				if hasLiveSiblingSession(sessionctl.DefaultStateDir(homeDir), os.Getpid(), candidate.AideSessionID, harnessName, cwd, projectRoot) {
+					return nil, fmt.Errorf("cannot restart %s without a verified conversation ID while another %s session is active in this directory (send a message first, close the other session, or switch harness)", harnessName, harnessName)
+				}
 				resumeArgs = harnessDesc.Resume.ContinueArgs()
 			}
 			if sameHarness && len(ephemeralSecretArgs) > 0 {
@@ -347,6 +352,11 @@ func (l *Launcher) prepareGenerationWithOpts(
 
 	extraArgs, choiceEnv := l2.applyGatewayChoice(rc.Name, harnessName, rc.Context, sel.Gateway, homeDir, extraArgs)
 	extraArgs = ApplyLaunchArgs(harnessName, extraArgs)
+	var trackedLogFile string
+	var trackedLogFileManaged bool
+	if harnessName == "agy" {
+		extraArgs, trackedLogFile, trackedLogFileManaged = prepareAgyLogFile(homeDir, cwd, candidate.AideSessionID, genNum, extraArgs)
+	}
 	if effectiveYolo {
 		extraArgs, err = ApplyYoloArgs(agentName, extraArgs)
 		if err != nil {
@@ -642,9 +652,53 @@ func (l *Launcher) prepareGenerationWithOpts(
 		KeptCLIArgs:      keptCLIArgs,
 		DiagPre:          l2.buildDiagPreInput(binary, args, env, dc),
 		SecretValues:     collectSecretValues(credEnv, sessionSecretEnv, secretsMap),
-		RuntimeDirDenied: runtimeDirDenied,
-		HandoffFile:      handoffFile,
+		RuntimeDirDenied:      runtimeDirDenied,
+		HandoffFile:           handoffFile,
+		TrackedLogFile:        trackedLogFile,
+		TrackedLogFileManaged: trackedLogFileManaged,
 	}, nil
+}
+
+func prepareAgyLogFile(homeDir, cwd, aideSID string, genNum int, extraArgs []string) ([]string, string, bool) {
+	updatedArgs, logPath, managed := harness.PrepareAgyLogFile(homeDir, cwd, aideSID, os.Getpid(), genNum, time.Now(), extraArgs)
+	if managed && logPath != "" {
+		_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
+	}
+	return updatedArgs, logPath, managed
+}
+
+func hasLiveSiblingSession(stateDir string, selfPID int, selfSessionID, harnessName, cwd, projectRoot string) bool {
+	if stateDir == "" {
+		return false
+	}
+	peers, err := sessionctl.Discover(stateDir)
+	if err != nil {
+		return false
+	}
+	norm := func(p string) string {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return ""
+		}
+		return fsutil.ResolveOrSelf(filepath.Clean(p))
+	}
+	targetCWD := norm(cwd)
+	targetRoot := norm(projectRoot)
+	for _, m := range peers {
+		if m.PID == selfPID || (selfSessionID != "" && m.AideSessionID == selfSessionID) {
+			continue
+		}
+		if m.Harness != harnessName {
+			continue
+		}
+		peerCWD := norm(m.CWD)
+		peerRoot := norm(m.ProjectRoot)
+		if (targetCWD != "" && (peerCWD == targetCWD || peerRoot == targetCWD)) ||
+			(targetRoot != "" && (peerCWD == targetRoot || peerRoot == targetRoot)) {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveSessionKeys(prefs config.Preferences) (byte, []byte) {

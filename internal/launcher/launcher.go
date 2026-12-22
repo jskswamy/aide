@@ -813,6 +813,15 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 
 	extraArgs, choiceEnv := l.applyGatewayChoice(rc.Name, harnessName, rc.Context, sel.Gateway, homeDir, extraArgs)
 	extraArgs = ApplyLaunchArgs(harnessName, extraArgs)
+	var trackedLogFile string
+	var trackedLogFileManaged bool
+	if useSessionHost && harnessName == "agy" {
+		var aideSID string
+		if activeState != nil {
+			aideSID = activeState.AideSessionID
+		}
+		extraArgs, trackedLogFile, trackedLogFileManaged = prepareAgyLogFile(homeDir, cwd, aideSID, 1, extraArgs)
+	}
 	if effectiveYolo {
 		var err error
 		extraArgs, err = ApplyYoloArgs(agentName, extraArgs)
@@ -1334,9 +1343,11 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 			KeptCLIArgs:      keptCLIArgs,
 			DiagPre:          l.buildDiagPreInput(binary, args, env, dc),
 			SecretValues:     secretValues,
-			RuntimeDirDenied: runtimeDirDenied,
-			HandoffFile:      standaloneHandoffFile,
-			InitialInput:     hudTypeAhead,
+			RuntimeDirDenied:      runtimeDirDenied,
+			HandoffFile:           standaloneHandoffFile,
+			InitialInput:          hudTypeAhead,
+			TrackedLogFile:        trackedLogFile,
+			TrackedLogFileManaged: trackedLogFileManaged,
 		}
 		// Transfer ApplyRes ownership to sessionhost so Launch's defer does not close it early.
 		applyRes = sandbox.ApplyResult{}

@@ -252,7 +252,7 @@ func (l *Launcher) makePrepareSwitchWithCache(
 		rebuilt, rerr := l.prepareGenerationWithOpts(
 			ctx, cwd, homeDir, projectRoot, rtDirPath, sbDirPath,
 			cleanEnv, origProfile, origAgentOverride, origHarness,
-			keptCLIArgs, secretArgs, req.Candidate, req.ChangeSet,
+			keptCLIArgs, secretArgs, req.Candidate, req.ChangeSet, req.GenNum,
 			prepareGenerationOpts{
 				HandoffPath:   res.HandoffFile,
 				SourceHarness: srcHarness,

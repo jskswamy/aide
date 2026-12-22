@@ -1158,6 +1158,7 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 	}
 
 	// 13. Render static startup status (!useSessionHost) or run inline Launch HUD (useSessionHost).
+	yubikeyPrompted := secretCache != nil && secretCache.InteractivePrompted()
 	prefs := rc.Preferences
 	if resolve {
 		prefs.ShowInfo = config.ShowInfoModePtr(config.ShowInfoAlways)
@@ -1216,7 +1217,8 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 		bufferedStdin := l.drainBufferedStdin()
 		tuiKey, _ := resolveSessionKeys(prefs)
 		positional := hasPositionalArgs(harnessDesc, hasHarnessDesc, origExtraArgs)
-		if !l.skipLaunchHUD &&
+		skipHUD := l.skipLaunchHUD || ((l.ResumeSet || yubikeyPrompted) && !resolve)
+		if !skipHUD &&
 			(l.LaunchHUDRunner != nil || (isTerminalFile(os.Stdin) && isTerminalFile(os.Stdout))) &&
 			launchhud.ShouldShow(mode, snap, positional) {
 			outW := l.hudOutputWriter()

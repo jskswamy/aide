@@ -55,7 +55,10 @@ width `>= 88`):
   directly); `off` starts directly with no pre-launch UI.
 - **Explicit bypasses:** Passing `--agent`, `--resume`, `--resolve`,
   `--no-session-host`, `--format json`, `-- <agent-args>`, or running non-TTY
-  bypasses the Launchpad and keeps the inline pre-spawn Launch HUD behavior.
+  bypasses the Launchpad and keeps the inline pre-spawn Launch HUD behavior —
+  except that `--resume` and launches that just completed an interactive YubiKey
+  unlock skip the 3-second Launch HUD and launch immediately (unless `--resolve`
+  is passed).
 
 **Persistent Flags** (available to all subcommands):
 
@@ -163,7 +166,9 @@ running pane directly instead of re-attaching in place (falling back to resume
 with a notice if the pane is gone or unsupported, and skipping auto-resume on
 partial multi-step focus in tmux/Herdr). Submitting a `?` query on a
 YubiKey-encrypted profile unlocks inline and shares the unlocked cache with the
-subsequent session launch.
+subsequent session launch. Resumed launches and launches that just completed an
+interactive YubiKey unlock skip the 3-second Launch HUD and start immediately
+(use `aide --resume <id> --resolve` to display startup info).
 
 ---
 

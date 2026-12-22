@@ -40,11 +40,20 @@ func IsInteractiveTerminal(in io.Reader, out io.Writer) bool {
 // CLI commands and creack/pty tests). Fails fast with ErrNotTTY (emitting zero
 // ANSI) when either stream is not an interactive terminal.
 func RunActionWithIO(ctx context.Context, in io.Reader, out io.Writer, title string, fn func(ui *plugin.ClientUI) error) error {
+	_, err := RunActionWithIOResult(ctx, in, out, title, fn)
+	return err
+}
+
+// RunActionWithIOResult behaves like RunActionWithIO and also reports whether
+// the interactive BubbleTea overlay was launched (prompted == true). Fast-path
+// completions within fastPathDelay and early errors (ErrNotTTY, nil fn) return
+// prompted == false.
+func RunActionWithIOResult(ctx context.Context, in io.Reader, out io.Writer, title string, fn func(ui *plugin.ClientUI) error) (prompted bool, err error) {
 	if !IsInteractiveTerminal(in, out) {
-		return ErrNotTTY
+		return false, ErrNotTTY
 	}
 	if fn == nil {
-		return errors.New("yubikey action function cannot be nil")
+		return false, errors.New("yubikey action function cannot be nil")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -64,18 +73,18 @@ func RunActionWithIO(ctx context.Context, in io.Reader, out io.Writer, title str
 	select {
 	case err := <-sess.errCh:
 		if sess.IsCancelled() && err == nil {
-			return ErrCancelled
+			return false, ErrCancelled
 		}
-		return err
+		return false, err
 	case p := <-sess.promptCh:
 		firstPrompt = &p
 	case ev := <-sess.eventCh:
 		select {
 		case err := <-sess.errCh:
 			if sess.IsCancelled() && err == nil {
-				return ErrCancelled
+				return false, ErrCancelled
 			}
-			return err
+			return false, err
 		default:
 		}
 		firstEvent = &ev
@@ -110,9 +119,9 @@ func RunActionWithIO(ctx context.Context, in io.Reader, out io.Writer, title str
 
 	if fm.done {
 		if sess.IsCancelled() && fm.doneErr == nil {
-			return ErrCancelled
+			return true, ErrCancelled
 		}
-		return fm.doneErr
+		return true, fm.doneErr
 	}
 
 	// Program aborted early (e.g. Ctrl+C or context cancellation): signal
@@ -120,21 +129,28 @@ func RunActionWithIO(ctx context.Context, in io.Reader, out io.Writer, title str
 	sess.Cancel()
 	sess.WaitDrain(DefaultDrainTimeout)
 	if err := sess.Err(); err != nil {
-		return err
+		return true, err
 	}
 	if runErr != nil {
 		if errors.Is(runErr, tea.ErrProgramKilled) || errors.Is(runErr, tea.ErrInterrupted) {
-			return ErrCancelled
+			return true, ErrCancelled
 		}
-		return runErr
+		return true, runErr
 	}
-	return ErrCancelled
+	return true, ErrCancelled
 }
 
 // RunDecryptWithIO decrypts storePath interactively via RunActionWithIO.
 func RunDecryptWithIO(ctx context.Context, in io.Reader, out io.Writer, storePath string) (map[string]string, error) {
+	values, _, err := RunDecryptWithIOResult(ctx, in, out, storePath)
+	return values, err
+}
+
+// RunDecryptWithIOResult decrypts storePath interactively via
+// RunActionWithIOResult and reports whether the BubbleTea overlay was shown.
+func RunDecryptWithIOResult(ctx context.Context, in io.Reader, out io.Writer, storePath string) (values map[string]string, prompted bool, err error) {
 	var result map[string]string
-	err := RunActionWithIO(ctx, in, out, "Unlocking Secrets", func(ui *plugin.ClientUI) error {
+	prompted, err = RunActionWithIOResult(ctx, in, out, "Unlocking Secrets", func(ui *plugin.ClientUI) error {
 		loaded, decErr := secrets.LoadSecretsMapWithUI(storePath, ui)
 		if decErr != nil {
 			return decErr
@@ -144,9 +160,9 @@ func RunDecryptWithIO(ctx context.Context, in io.Reader, out io.Writer, storePat
 	})
 	if err != nil {
 		clear(result)
-		return nil, err
+		return nil, prompted, err
 	}
-	return result, nil
+	return result, prompted, nil
 }
 
 type runnerModel struct {

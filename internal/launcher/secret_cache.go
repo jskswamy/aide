@@ -35,12 +35,13 @@ type secretCacheEntry struct {
 // rebinds the cache to profile without closing it. Close is terminal: it zeroes
 // all cached bytes, increments generation, and disables further cache hits.
 type SecretCache struct {
-	mu         sync.Mutex
-	profile    string
-	generation uint64
-	closed     bool
-	entries    map[string]secretCacheEntry
-	decrypt    func(ctx context.Context, path string) (map[string]string, error)
+	mu                  sync.Mutex
+	profile             string
+	generation          uint64
+	closed              bool
+	interactivePrompted bool
+	entries             map[string]secretCacheEntry
+	decrypt             func(ctx context.Context, path string) (map[string]string, error)
 }
 
 type sessionSecretCache = SecretCache
@@ -61,6 +62,32 @@ func (c *SecretCache) Profile() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.profile
+}
+
+// InteractivePrompted reports whether an interactive hardware prompt overlay
+// was displayed for the active profile generation. Returns false on a nil cache.
+func (c *SecretCache) InteractivePrompted() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.interactivePrompted
+}
+
+// MarkInteractivePrompted records that an interactive hardware prompt overlay
+// was displayed for the active profile generation. It is a no-op on a nil or
+// already-closed cache.
+func (c *SecretCache) MarkInteractivePrompted() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	c.interactivePrompted = true
 }
 
 func (c *SecretCache) clearEntriesLocked() {
@@ -84,6 +111,7 @@ func (c *SecretCache) ResetForProfile(profile string) {
 		return
 	}
 	c.clearEntriesLocked()
+	c.interactivePrompted = false
 	c.generation++
 	c.profile = strings.TrimSpace(profile)
 }
@@ -100,6 +128,7 @@ func (c *SecretCache) Close() {
 		return
 	}
 	c.closed = true
+	c.interactivePrompted = false
 	c.generation++
 	c.clearEntriesLocked()
 }
@@ -134,23 +163,31 @@ func (c *SecretCache) Loader(ctx context.Context, interactive bool, in io.Reader
 			c.mu.Unlock()
 		}
 
-		loaded, decErr := c.decryptPath(ctx, cleanPath, interactive, in, out)
+		loaded, prompted, decErr := c.decryptPath(ctx, cleanPath, interactive, in, out)
 		if decErr != nil {
 			return nil, decErr
 		}
 
-		if c != nil && statErr == nil {
-			byteVals := make(map[string][]byte, len(loaded))
-			for k, v := range loaded {
-				byteVals[k] = []byte(v)
+		if c != nil {
+			var byteVals map[string][]byte
+			if statErr == nil {
+				byteVals = make(map[string][]byte, len(loaded))
+				for k, v := range loaded {
+					byteVals[k] = []byte(v)
+				}
 			}
 			c.mu.Lock()
 			if !c.closed && c.generation == gen {
-				if prev, existed := c.entries[cleanPath]; existed {
-					secrets.ClearMapValues(prev.values)
+				if prompted {
+					c.interactivePrompted = true
 				}
-				c.entries[cleanPath] = secretCacheEntry{key: key, values: byteVals}
-			} else {
+				if statErr == nil {
+					if prev, existed := c.entries[cleanPath]; existed {
+						secrets.ClearMapValues(prev.values)
+					}
+					c.entries[cleanPath] = secretCacheEntry{key: key, values: byteVals}
+				}
+			} else if byteVals != nil {
 				secrets.ClearMapValues(byteVals)
 			}
 			c.mu.Unlock()
@@ -160,17 +197,20 @@ func (c *SecretCache) Loader(ctx context.Context, interactive bool, in io.Reader
 	}
 }
 
-func (c *SecretCache) decryptPath(ctx context.Context, path string, interactive bool, in io.Reader, out io.Writer) (map[string]string, error) {
+func (c *SecretCache) decryptPath(ctx context.Context, path string, interactive bool, in io.Reader, out io.Writer) (map[string]string, bool, error) {
 	if c != nil && c.decrypt != nil {
-		return c.decrypt(ctx, path)
+		loaded, err := c.decrypt(ctx, path)
+		return loaded, false, err
 	}
 	if ui, ok := secrets.ClientUIFromContext(ctx); ok {
-		return secrets.LoadSecretsMapWithUI(path, ui)
+		loaded, err := secrets.LoadSecretsMapWithUI(path, ui)
+		return loaded, false, err
 	}
 	if interactive && yubikey.IsInteractiveTerminal(in, out) {
-		return yubikey.RunDecryptWithIO(ctx, in, out, path)
+		return yubikey.RunDecryptWithIOResult(ctx, in, out, path)
 	}
-	return secrets.LoadSecretsMapWithUI(path, secrets.NonTTYClientUI())
+	loaded, err := secrets.LoadSecretsMapWithUI(path, secrets.NonTTYClientUI())
+	return loaded, false, err
 }
 
 func statAndHashRegularFile(path string) (secretCacheKey, error) {

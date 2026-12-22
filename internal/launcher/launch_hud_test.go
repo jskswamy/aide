@@ -507,3 +507,181 @@ default_profile: work
 		t.Fatalf("expected ActiveGuards populated for default sandbox policy")
 	}
 }
+
+func TestLauncher_LaunchHUD_SkipOnResumeAndInteractiveYubiKeyUnlock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	configDir := t.TempDir()
+	cwd := t.TempDir()
+	writeMinimalConfig(t, configDir, `
+agents:
+  claude:
+    binary: /usr/local/bin/claude
+profiles:
+  work:
+    agent: claude
+    sandbox: false
+default_profile: work
+`)
+
+	newPipeWithBuffered := func(t *testing.T, l *Launcher, pre, buffered string) (*os.File, func()) {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		if _, err := w.Write([]byte(pre + buffered)); err != nil {
+			_ = r.Close()
+			_ = w.Close()
+			t.Fatalf("pipe write: %v", err)
+		}
+		l.Stdin = r
+		line, err := l.stdinReader().ReadString('\n')
+		if err != nil || line != pre {
+			_ = r.Close()
+			_ = w.Close()
+			t.Fatalf("pre-HUD ReadString = %q, %v (want %q)", line, err, pre)
+		}
+		return r, func() { _ = r.Close(); _ = w.Close() }
+	}
+
+	t.Run("ResumeSkipsHUDAndForwardsTypeAhead", func(t *testing.T) {
+		var gotSpec *sessionhost.GenerationSpec
+		l := &Launcher{
+			Interactive: true,
+			ConfigDir:   configDir,
+			Resume:      "11111111-1111-4111-8111-111111111111",
+			ResumeSet:   true,
+			LaunchHUDRunner: func(context.Context, launchhud.Request) (launchhud.Result, error) {
+				t.Fatal("LaunchHUDRunner must be skipped on --resume without --resolve")
+				return launchhud.Result{}, nil
+			},
+			SessionHostRunner: func(cfg sessionhost.Config) error {
+				gotSpec = cfg.Initial
+				if cfg.Initial != nil {
+					_ = cfg.Initial.ApplyRes.Close()
+				}
+				return nil
+			},
+		}
+		_, cleanup := newPipeWithBuffered(t, l, "prompt\n", "resume_ahead\n")
+		defer cleanup()
+
+		if err := l.Launch(cwd, "", nil, false, false, nil, nil); err != nil {
+			t.Fatalf("Launch: %v", err)
+		}
+		if gotSpec == nil || string(gotSpec.InitialInput) != "resume_ahead\n" {
+			t.Fatalf("InitialInput = %q, want %q", gotSpec.InitialInput, "resume_ahead\n")
+		}
+	})
+
+	t.Run("ResumeWithResolveStillRunsHUD", func(t *testing.T) {
+		calledHUD := false
+		l := &Launcher{
+			Interactive: true,
+			ConfigDir:   configDir,
+			Resume:      "11111111-1111-4111-8111-111111111111",
+			ResumeSet:   true,
+			LaunchHUDRunner: func(_ context.Context, req launchhud.Request) (launchhud.Result, error) {
+				calledHUD = true
+				return launchhud.Result{Outcome: launchhud.OutcomeLaunch, Mode: req.Mode}, nil
+			},
+			SessionHostRunner: func(cfg sessionhost.Config) error {
+				if cfg.Initial != nil {
+					_ = cfg.Initial.ApplyRes.Close()
+				}
+				return nil
+			},
+		}
+		if err := l.Launch(cwd, "", nil, false, true, nil, nil); err != nil {
+			t.Fatalf("Launch: %v", err)
+		}
+		if !calledHUD {
+			t.Fatal("expected LaunchHUDRunner to run when --resume is paired with --resolve")
+		}
+	})
+
+	t.Run("InteractiveYubiKeyPromptSkipsHUDAndForwardsTypeAhead", func(t *testing.T) {
+		sc := NewSecretCache("work")
+		sc.MarkInteractivePrompted()
+		var gotSpec *sessionhost.GenerationSpec
+		l := &Launcher{
+			Interactive: true,
+			ConfigDir:   configDir,
+			SecretCache: sc,
+			LaunchHUDRunner: func(context.Context, launchhud.Request) (launchhud.Result, error) {
+				t.Fatal("LaunchHUDRunner must be skipped right after interactive YubiKey unlock")
+				return launchhud.Result{}, nil
+			},
+			SessionHostRunner: func(cfg sessionhost.Config) error {
+				gotSpec = cfg.Initial
+				if cfg.Initial != nil {
+					_ = cfg.Initial.ApplyRes.Close()
+				}
+				return nil
+			},
+		}
+		_, cleanup := newPipeWithBuffered(t, l, "prompt\n", "after_yk\n")
+		defer cleanup()
+
+		if err := l.Launch(cwd, "", nil, false, false, nil, nil); err != nil {
+			t.Fatalf("Launch: %v", err)
+		}
+		if gotSpec == nil || string(gotSpec.InitialInput) != "after_yk\n" {
+			t.Fatalf("InitialInput = %q, want %q", gotSpec.InitialInput, "after_yk\n")
+		}
+	})
+
+	t.Run("InteractiveYubiKeyPromptWithResolveStillRunsHUD", func(t *testing.T) {
+		sc := NewSecretCache("work")
+		sc.MarkInteractivePrompted()
+		calledHUD := false
+		l := &Launcher{
+			Interactive: true,
+			ConfigDir:   configDir,
+			SecretCache: sc,
+			LaunchHUDRunner: func(_ context.Context, req launchhud.Request) (launchhud.Result, error) {
+				calledHUD = true
+				return launchhud.Result{Outcome: launchhud.OutcomeLaunch, Mode: req.Mode}, nil
+			},
+			SessionHostRunner: func(cfg sessionhost.Config) error {
+				if cfg.Initial != nil {
+					_ = cfg.Initial.ApplyRes.Close()
+				}
+				return nil
+			},
+		}
+		if err := l.Launch(cwd, "", nil, false, true, nil, nil); err != nil {
+			t.Fatalf("Launch: %v", err)
+		}
+		if !calledHUD {
+			t.Fatal("expected LaunchHUDRunner to run when interactive YubiKey unlock is paired with --resolve")
+		}
+	})
+
+	t.Run("UnpromptedSecretCacheStillRunsHUD", func(t *testing.T) {
+		sc := NewSecretCache("work")
+		calledHUD := false
+		l := &Launcher{
+			Interactive: true,
+			ConfigDir:   configDir,
+			SecretCache: sc,
+			LaunchHUDRunner: func(_ context.Context, req launchhud.Request) (launchhud.Result, error) {
+				calledHUD = true
+				return launchhud.Result{Outcome: launchhud.OutcomeLaunch, Mode: req.Mode}, nil
+			},
+			SessionHostRunner: func(cfg sessionhost.Config) error {
+				if cfg.Initial != nil {
+					_ = cfg.Initial.ApplyRes.Close()
+				}
+				return nil
+			},
+		}
+		if err := l.Launch(cwd, "", nil, false, false, nil, nil); err != nil {
+			t.Fatalf("Launch: %v", err)
+		}
+		if !calledHUD {
+			t.Fatal("expected LaunchHUDRunner to run normally when SecretCache was not interactively prompted")
+		}
+	})
+}

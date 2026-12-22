@@ -656,3 +656,206 @@ func TestModal_RetryErrorState(t *testing.T) {
 		t.Fatalf("expected Reset to clear retryErr, got %q", m.RetryError())
 	}
 }
+
+func TestRunActionAndDecryptWithIOResult_PromptedFlag(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creack/pty requires POSIX PTY")
+	}
+
+	// Non-TTY returns prompted=false, ErrNotTTY.
+	var nonTTYIn, nonTTYOut bytes.Buffer
+	if prompted, err := RunActionWithIOResult(context.Background(), &nonTTYIn, &nonTTYOut, "Unlock", func(_ *plugin.ClientUI) error {
+		t.Fatal("callback must not execute on non-TTY")
+		return nil
+	}); prompted || !errors.Is(err, ErrNotTTY) {
+		t.Fatalf("non-TTY RunActionWithIOResult = (%v, %v), want (false, ErrNotTTY)", prompted, err)
+	}
+	if _, prompted, err := RunDecryptWithIOResult(context.Background(), &nonTTYIn, &nonTTYOut, "/nonexistent"); prompted || !errors.Is(err, ErrNotTTY) {
+		t.Fatalf("non-TTY RunDecryptWithIOResult = (%v, %v), want (false, ErrNotTTY)", prompted, err)
+	}
+
+	openPTY := func(t *testing.T) (*os.File, *os.File) {
+		t.Helper()
+		m, s, err := pty.Open()
+		if err != nil {
+			t.Fatalf("pty.Open: %v", err)
+		}
+		_ = pty.Setsize(m, &pty.Winsize{Cols: 80, Rows: 24})
+		t.Cleanup(func() {
+			_ = m.Close()
+			_ = s.Close()
+		})
+		return m, s
+	}
+
+	t.Run("nil fn returns prompted=false", func(t *testing.T) {
+		_, slave := openPTY(t)
+		prompted, err := RunActionWithIOResult(context.Background(), slave, slave, "Unlock", nil)
+		if prompted || err == nil {
+			t.Fatalf("nil fn = (%v, %v), want (false, non-nil err)", prompted, err)
+		}
+	})
+
+	t.Run("fast path action returns prompted=false", func(t *testing.T) {
+		master, slave := openPTY(t)
+		var drained bytes.Buffer
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = io.Copy(&drained, master)
+		}()
+
+		prompted, err := RunActionWithIOResult(context.Background(), slave, slave, "Unlock", func(_ *plugin.ClientUI) error {
+			return nil
+		})
+		_ = slave.Close()
+		<-done
+		if prompted || err != nil {
+			t.Fatalf("fast-path action = (%v, %v), want (false, nil)", prompted, err)
+		}
+		if strings.Contains(drained.String(), "\x1b[?1049h") {
+			t.Fatalf("fast-path action flashed AltScreen: %q", drained.String())
+		}
+	})
+
+	t.Run("fast path decrypt returns prompted=false", func(t *testing.T) {
+		master, slave := openPTY(t)
+		id, err := age.GenerateX25519Identity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", "")
+		t.Setenv("SOPS_AGE_KEY", id.String())
+		t.Setenv("SOPS_AGE_KEY_FILE", "")
+
+		storePath := filepath.Join(t.TempDir(), "soft.enc.yaml")
+		prepared, _, _, err := secrets.PrepareKeysWithUI(
+			storePath,
+			map[string][]byte{"k": []byte("v-fast")},
+			[]string{id.Recipient().String()},
+			secrets.NonTTYClientUI(),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(storePath, prepared, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = io.Copy(io.Discard, master)
+		}()
+
+		got, prompted, err := RunDecryptWithIOResult(context.Background(), slave, slave, storePath)
+		_ = slave.Close()
+		<-done
+		if prompted || err != nil || got["k"] != "v-fast" {
+			t.Fatalf("fast-path decrypt = (%v, %v, %v), want (k=v-fast, false, nil)", got, prompted, err)
+		}
+	})
+
+	t.Run("DisplayMessage event returns prompted=true", func(t *testing.T) {
+		master, slave := openPTY(t)
+		rendered := make(chan struct{})
+		release := make(chan struct{})
+		go func() {
+			buf := make([]byte, 4096)
+			var accum string
+			var once bool
+			for {
+				n, rerr := master.Read(buf)
+				if n > 0 && !once {
+					accum += string(buf[:n])
+					if strings.Contains(accum, "Touch test token") {
+						once = true
+						close(rendered)
+						close(release)
+					}
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		prompted, err := RunActionWithIOResult(ctx, slave, slave, "Unlock", func(ui *plugin.ClientUI) error {
+			if derr := ui.DisplayMessage("yubikey", "Touch test token"); derr != nil {
+				return derr
+			}
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		if !prompted || err != nil {
+			t.Fatalf("DisplayMessage action = (%v, %v), want (true, nil)", prompted, err)
+		}
+		select {
+		case <-rendered:
+		default:
+			t.Fatal("expected overlay to render DisplayMessage")
+		}
+	})
+
+	t.Run("RequestValue prompt returns prompted=true", func(t *testing.T) {
+		master, slave := openPTY(t)
+		var once atomic.Bool
+		go func() {
+			buf := make([]byte, 4096)
+			var accum string
+			for {
+				n, rerr := master.Read(buf)
+				if n > 0 && !once.Load() {
+					accum += string(buf[:n])
+					if strings.Contains(accum, "enter PIN now") {
+						if once.CompareAndSwap(false, true) {
+							_, _ = master.Write([]byte("4242\r"))
+						}
+					}
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		var gotPIN string
+		prompted, err := RunActionWithIOResult(ctx, slave, slave, "Unlock", func(ui *plugin.ClientUI) error {
+			pin, perr := ui.RequestValue("yubikey", "enter PIN now", true)
+			gotPIN = pin
+			return perr
+		})
+		if !prompted || err != nil || gotPIN != "4242" {
+			t.Fatalf("RequestValue action = (prompted=%v err=%v pin=%q), want (true, nil, 4242)", prompted, err, gotPIN)
+		}
+	})
+
+	t.Run("wait past fastPathDelay returns prompted=true", func(t *testing.T) {
+		master, slave := openPTY(t)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = io.Copy(io.Discard, master)
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		prompted, err := RunActionWithIOResult(ctx, slave, slave, "Unlock", func(_ *plugin.ClientUI) error {
+			time.Sleep(fastPathDelay + 60*time.Millisecond)
+			return nil
+		})
+		_ = slave.Close()
+		<-done
+		if !prompted || err != nil {
+			t.Fatalf("slow action = (%v, %v), want (true, nil)", prompted, err)
+		}
+	})
+}

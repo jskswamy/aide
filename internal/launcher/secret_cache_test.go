@@ -765,3 +765,96 @@ default_profile: work
 		t.Fatal("expected mismatched SecretCache to be terminally closed")
 	}
 }
+
+func TestSecretCache_InteractivePrompted(t *testing.T) {
+	// Nil-safe.
+	var nilCache *SecretCache
+	if nilCache.InteractivePrompted() {
+		t.Fatal("nil SecretCache.InteractivePrompted() = true, want false")
+	}
+	nilCache.MarkInteractivePrompted()
+
+	cache := NewSecretCache("work")
+	if cache.InteractivePrompted() {
+		t.Fatal("new SecretCache.InteractivePrompted() = true, want false")
+	}
+
+	cache.MarkInteractivePrompted()
+	if !cache.InteractivePrompted() {
+		t.Fatal("expected InteractivePrompted() == true after MarkInteractivePrompted()")
+	}
+
+	cache.ResetForProfile("personal")
+	if cache.InteractivePrompted() {
+		t.Fatal("expected ResetForProfile to clear InteractivePrompted()")
+	}
+
+	cache.MarkInteractivePrompted()
+	if !cache.InteractivePrompted() {
+		t.Fatal("expected InteractivePrompted() == true after re-marking post-reset")
+	}
+
+	cache.Close()
+	if cache.InteractivePrompted() {
+		t.Fatal("expected Close to clear InteractivePrompted()")
+	}
+
+	cache.MarkInteractivePrompted()
+	if cache.InteractivePrompted() {
+		t.Fatal("expected MarkInteractivePrompted() after Close to be a no-op")
+	}
+}
+
+func TestSecretCache_InteractivePromptedFromPTYDecrypt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY test requires POSIX")
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("SOPS_AGE_KEY_FILE", "")
+	t.Setenv("PATH", installLauncherMockPlugin(t, "testmock")+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	storePath := filepath.Join(home, "hw.enc.yaml")
+	_, id := writePluginStore(t, storePath, map[string][]byte{"tok": []byte("sk-hw")})
+	t.Setenv("SOPS_AGE_KEY", id)
+
+	ptmx, pts, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open: %v", err)
+	}
+	defer func() { _ = ptmx.Close(); _ = pts.Close() }()
+	_ = pty.Setsize(ptmx, &pty.Winsize{Rows: 24, Cols: 80})
+
+	var once atomic.Bool
+	go func() {
+		buf := make([]byte, 4096)
+		var accum string
+		for {
+			n, rerr := ptmx.Read(buf)
+			if n > 0 && !once.Load() {
+				accum += string(buf[:n])
+				if strings.Contains(accum, "enter launcher PIN") {
+					if once.CompareAndSwap(false, true) {
+						_, _ = ptmx.Write([]byte("123456\r"))
+					}
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	cache := NewSecretCache("work")
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	got, err := cache.Loader(ctx, true, pts, pts)(storePath)
+	if err != nil || got["tok"] != "sk-hw" {
+		t.Fatalf("PTY Loader = (%v, %v), want tok=sk-hw", got, err)
+	}
+	if !cache.InteractivePrompted() {
+		t.Fatal("expected SecretCache.InteractivePrompted() == true after PTY YubiKey decrypt")
+	}
+}

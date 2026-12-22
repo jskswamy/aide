@@ -970,24 +970,35 @@ func (m Model) renderPrimarySlot(w, bodyBudget int) []string {
 		if zone.DefaultManager != nil {
 			row0 = zone.Mark(rowZoneID(0), row0)
 		}
-		return []string{row0}
-
-	case m.lastAskQuery != "" && (len(m.rankedMatches) > 0 || m.askNotes != ""):
-		word := "matches"
-		if len(m.rankedMatches) == 1 {
-			word = "match"
+		out := []string{row0}
+		if summary := m.renderCompletedAskSummary(w); summary != "" {
+			out = append(out, summary)
 		}
-		txt := fmt.Sprintf("? %s  (%d %s)", tui.SanitizeText(m.lastAskQuery), len(m.rankedMatches), word)
-		const hint = "Esc:clear"
-		if lipgloss.Width(txt)+2+lipgloss.Width(hint) <= w {
-			pad := strings.Repeat(" ", w-lipgloss.Width(txt)-lipgloss.Width(hint))
-			return []string{m.theme.StatusInfo.Render(txt) + pad + m.theme.Muted.Render(hint)}
-		}
-		return []string{m.theme.StatusInfo.Render(truncateCleanEllipsis(txt, w))}
+		return out
 
 	default:
+		if summary := m.renderCompletedAskSummary(w); summary != "" {
+			return []string{summary}
+		}
 		return nil
 	}
+}
+
+func (m Model) renderCompletedAskSummary(w int) string {
+	if m.lastAskQuery == "" || (len(m.rankedMatches) == 0 && m.askNotes == "") {
+		return ""
+	}
+	word := "matches"
+	if len(m.rankedMatches) == 1 {
+		word = "match"
+	}
+	txt := fmt.Sprintf("? %s  (%d %s)", tui.SanitizeText(m.lastAskQuery), len(m.rankedMatches), word)
+	const hint = "Esc:clear"
+	if lipgloss.Width(txt)+2+lipgloss.Width(hint) <= w {
+		pad := strings.Repeat(" ", w-lipgloss.Width(txt)-lipgloss.Width(hint))
+		return m.theme.StatusInfo.Render(txt) + pad + m.theme.Muted.Render(hint)
+	}
+	return m.theme.StatusInfo.Render(truncateCleanEllipsis(txt, w))
 }
 
 func humanizeLiveProgress(target string, live agentquery.LiveSnapshot) (headline, stepLine string) {

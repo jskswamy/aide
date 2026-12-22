@@ -3444,12 +3444,15 @@ func TestConvSearch_WhenLiveAndClearFilters(t *testing.T) {
 		Theme:       tui.NewTheme(tui.ThemeOptions{}),
 		ProfileName: "default",
 		CurrentCWD:  "/work/app",
+		Standalone:  true,
 		Width:       100,
 		Height:      24,
 		LoadSessions: func(_ context.Context) conversation.ListResult {
 			return conversation.ListResult{
 				Sessions: []conversation.Session{
 					{Harness: "claude", SessionID: "s-today", Workspace: "/work/app", Title: "Today live chat", UpdatedAt: todayStart.Add(time.Minute)},
+					{Harness: "claude", SessionID: "s-closed-same-folder", Workspace: "/work/app", Title: "Closed same-folder claude chat", UpdatedAt: todayStart.Add(-2 * time.Hour)},
+					{Harness: "claude", SessionID: "s-dead-peer", Workspace: "/work/app", Title: "Dead PID claude chat", UpdatedAt: todayStart.Add(-3 * time.Hour)},
 					{Harness: "agy", SessionID: "s-yest", Workspace: "/work/app", Title: "Yesterday chat", UpdatedAt: todayStart.Add(-time.Hour)},
 				},
 				ScannedProviders: 1,
@@ -3458,28 +3461,31 @@ func TestConvSearch_WhenLiveAndClearFilters(t *testing.T) {
 		DiscoverPeers: func() ([]sessionctl.Meta, error) {
 			return []sessionctl.Meta{
 				{PID: 4242, Profile: "default", Harness: "claude", ProjectRoot: "/work/app", HarnessSessionID: "s-today"},
+				{PID: 9999, Profile: "default", Harness: "claude", ProjectRoot: "/work/app", HarnessSessionID: "s-dead-peer"},
 			}, nil
 		},
 	})
+	m.verifyLiveFn = func(meta sessionctl.Meta) bool { return meta.PID == 4242 }
 	m, initCmd := m.Update(m.Init()())
 	if initCmd != nil {
 		m, _ = m.Update(initCmd())
 	}
 
-	// Toggle 's' for live-only.
+	// Toggle 's' for live-only: must keep ONLY exact live session s-today,
+	// excluding closed same-folder/same-harness chat and dead-PID peer.
 	m, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	if !m.liveOnly || m.filteredSessionCount != 1 {
-		t.Fatalf("expected liveOnly=true and 1 matching chat, got liveOnly=%v count=%d", m.liveOnly, m.filteredSessionCount)
+	if !m.liveOnly || m.filteredSessionCount != 1 || m.rows[0].entry.SessionID != "s-today" {
+		t.Fatalf("expected liveOnly=true and only exact live chat s-today, got liveOnly=%v count=%d rows=%+v", m.liveOnly, m.filteredSessionCount, m.rows)
 	}
 	plainLive := tui.StripANSI(zone.Scan(m.View()))
 	if !strings.Contains(plainLive, "Filtered conversations") || !strings.Contains(plainLive, "● Live") || !strings.Contains(plainLive, "c:clear") {
 		t.Fatalf("expected Filtered conversations header, ● Live tag, and c:clear hint:\n%s", plainLive)
 	}
 
-	// Clear with 'c'.
-	m, _ = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
-	if m.liveOnly || m.whenFilter != whenAny || m.filteredSessionCount != 2 {
-		t.Fatalf("expected 'c' to clear filters and restore 2 chats, got liveOnly=%v when=%v count=%d", m.liveOnly, m.whenFilter, m.filteredSessionCount)
+	// Pressing Esc while Live filter is active must clear it instead of closing standalone Launchpad.
+	m, escCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if escCmd != nil || m.liveOnly || m.filteredSessionCount != 4 {
+		t.Fatalf("expected Esc to clear liveOnly without closing, got cmd=%v liveOnly=%v count=%d", escCmd != nil, m.liveOnly, m.filteredSessionCount)
 	}
 
 	// Cycle 't' -> Today -> Yesterday.
@@ -3488,22 +3494,56 @@ func TestConvSearch_WhenLiveAndClearFilters(t *testing.T) {
 		t.Fatalf("expected whenToday with 1 chat, got when=%v count=%d", m.whenFilter, m.filteredSessionCount)
 	}
 	m, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
-	if m.whenFilter != whenYesterday || m.filteredSessionCount != 1 {
-		t.Fatalf("expected whenYesterday with 1 chat, got when=%v count=%d", m.whenFilter, m.filteredSessionCount)
+	if m.whenFilter != whenYesterday || m.filteredSessionCount != 3 {
+		t.Fatalf("expected whenYesterday with 3 chats, got when=%v count=%d", m.whenFilter, m.filteredSessionCount)
 	}
 	plainYest := tui.StripANSI(zone.Scan(m.View()))
 	if !strings.Contains(plainYest, "Yesterday") {
 		t.Fatalf("expected Yesterday tag in filtered view:\n%s", plainYest)
 	}
 
+	// Pressing Esc while When filter is active must clear it before closing.
+	m, escWhenCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if escWhenCmd != nil || m.whenFilter != whenAny || m.filteredSessionCount != 4 {
+		t.Fatalf("expected Esc to clear whenFilter without closing, got cmd=%v when=%v count=%d", escWhenCmd != nil, m.whenFilter, m.filteredSessionCount)
+	}
+	// A subsequent Esc with no active filters closes cleanly.
+	_, closeCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if closeCmd == nil {
+		t.Fatal("expected Esc with no active filters to emit CloseMsg")
+	}
+
+	// Clear with 'c' works too.
+	m, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
+	if m.liveOnly || m.whenFilter != whenAny || m.filteredSessionCount != 4 {
+		t.Fatalf("expected 'c' to clear filters and restore 4 chats, got liveOnly=%v when=%v count=%d", m.liveOnly, m.whenFilter, m.filteredSessionCount)
+	}
+
 	// Verify '?' modeAsk auto-wraps long user question across full width while keeping
 	// Recent conversations + attached filter strip cleanly underneath at all 4 tiers.
-	m, _ = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
 	m.cfg.ShowNewRow = true
 	m.cfg.AskFunc = func(_ context.Context, _, _ string, _ []conversation.Session, _ bool) (agentquery.AskResult, error) {
-		return agentquery.AskResult{}, nil
+		return agentquery.AskResult{
+			Matches: []agentquery.ConversationMatch{{Harness: "claude", SessionID: "s-today", Reason: "matched live chat"}},
+		}, nil
 	}
 	m.rebuildList()
+	m.setCursor(0)
+	if !m.hasPinnedNewRow() || m.cursor != 0 {
+		t.Fatalf("expected Row 0 active before ?, hasPinned=%v cursor=%d", m.hasPinnedNewRow(), m.cursor)
+	}
+
+	// Submitting empty '?' prompt must restore Row 0 (+ Start new conversation) and cursor 0!
+	m, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	if m.hasPinnedNewRow() {
+		t.Fatal("expected Row 0 hidden in modeAsk")
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.mode != modeList || !m.hasPinnedNewRow() || m.cursor != 0 {
+		t.Fatalf("expected empty Enter in modeAsk to restore Row 0 and cursor=0, got mode=%v hasPinned=%v cursor=%d", m.mode, m.hasPinnedNewRow(), m.cursor)
+	}
+
 	m, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	m.askInput.SetValue("where did we discuss fixing the permchat blank line and yubikey modal footer hint across profiles?")
 	for _, sz := range [][2]int{{40, 12}, {80, 24}, {120, 34}, {180, 45}} {
@@ -3550,5 +3590,20 @@ func TestConvSearch_WhenLiveAndClearFilters(t *testing.T) {
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDelete})
 	if got := m.askInput.Value(); got != "abef" || m.askInput.Column() != 2 {
 		t.Fatalf("expected value 'abef' col 2 after Delete, got %q col %d", got, m.askInput.Column())
+	}
+
+	// Verify completed '?' search summary remains visible alongside '+ Start new conversation'.
+	m.askInput.SetValue("live chat query")
+	m, askCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if askCmd == nil {
+		t.Fatal("expected AskFunc cmd on non-empty Enter")
+	}
+	m = pumpCmd(m, askCmd)
+	plainDone := tui.StripANSI(zone.Scan(m.View()))
+	if !strings.Contains(plainDone, "+ Start new conversation") {
+		t.Fatalf("expected '+ Start new conversation' restored after search completion:\n%s", plainDone)
+	}
+	if !strings.Contains(plainDone, "? live chat query  (1 match)") || !strings.Contains(plainDone, "Esc:clear") {
+		t.Fatalf("expected completed search summary and Esc:clear visible alongside Row 0:\n%s", plainDone)
 	}
 }

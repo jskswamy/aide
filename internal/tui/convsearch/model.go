@@ -1015,13 +1015,7 @@ func (m *Model) HandleEsc() bool {
 		return true
 	}
 	if m.mode == modeAsk {
-		m.mode = modeList
-		m.askInput.Blur()
-		m.rebuildList()
-		if m.askFromNewRow && m.hasPinnedNewRow() {
-			m.cursor = 0
-		}
-		m.askFromNewRow = false
+		m.exitAskMode()
 		return true
 	}
 	if m.mode == modeFilter {
@@ -1031,6 +1025,12 @@ func (m *Model) HandleEsc() bool {
 	}
 	if m.filterInput.Value() != "" {
 		m.filterInput.SetValue("")
+		m.rebuildList()
+		return true
+	}
+	if m.liveOnly || m.whenFilter != whenAny {
+		m.liveOnly = false
+		m.whenFilter = whenAny
 		m.rebuildList()
 		return true
 	}
@@ -1561,14 +1561,12 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 		case "enter":
 			prompt := strings.TrimSpace(m.askInput.Value())
 			if prompt == "" {
-				m.mode = modeList
-				m.askInput.Blur()
+				m.exitAskMode()
 				return m, nil
 			}
 			if !m.canAskLLM() {
 				m.errMsg = "Assistant search is unavailable here; use / to filter locally"
-				m.mode = modeList
-				m.askInput.Blur()
+				m.exitAskMode()
 				return m, nil
 			}
 			m.lastAskQuery = prompt
@@ -1916,6 +1914,16 @@ func unsupportedMuxName(p sessionctl.Panes) string {
 	default:
 		return ""
 	}
+}
+
+func (m *Model) exitAskMode() {
+	m.mode = modeList
+	m.askInput.Blur()
+	m.rebuildList()
+	if m.askFromNewRow && m.hasPinnedNewRow() {
+		m.cursor = 0
+	}
+	m.askFromNewRow = false
 }
 
 func (m *Model) toggleFolder() {
@@ -2353,13 +2361,7 @@ func (m Model) startAsk(prompt string) (Model, tea.Cmd) {
 	m.spinFrame = 0
 	m.scrollY = 0
 	// Immediately return focus to the list so navigation & launching stay live.
-	m.mode = modeList
-	m.askInput.Blur()
-	m.rebuildList()
-	if m.askFromNewRow && m.hasPinnedNewRow() {
-		m.cursor = 0
-	}
-	m.askFromNewRow = false
+	m.exitAskMode()
 	if m.localPending {
 		m.askQueuedForLocal = true
 		return m, spinTickCmd(seq)
@@ -2591,8 +2593,10 @@ func (m *Model) rebuildList() {
 		now := time.Now()
 		scoped := make([]conversation.Session, 0, len(filtered))
 		for _, e := range filtered {
-			if m.liveOnly && m.findWorkspacePeerCollision(e) == nil {
-				continue
+			if m.liveOnly {
+				if exactPeer, _, _ := m.findExactLivePeer(e); exactPeer == nil {
+					continue
+				}
 			}
 			if !matchesWhenFilter(e.UpdatedAt, now, m.whenFilter) {
 				continue

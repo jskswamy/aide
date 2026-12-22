@@ -475,56 +475,115 @@ func TestHasLiveSiblingSession_StoreIsolation(t *testing.T) {
 
 func TestResolveConversationStore(t *testing.T) {
 	home := fsutil.ResolveOrSelf(t.TempDir())
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	defaultOCDB := fsutil.ResolveNearest(filepath.Join(home, ".local", "share", "opencode", "opencode.db"))
+	workOCDB := fsutil.ResolveNearest(filepath.Join(home, ".opencode-work", "opencode.db"))
+	inheritedOCDB := fsutil.ResolveNearest(filepath.Join(home, "shared-inherited", "opencode.db"))
 
-	workCtx := config.Context{Profile: "work"}
-	sharedCtx := config.Context{}
-	sharedCustomEnvCtx := config.Context{Env: map[string]string{"OPENCODE_DB": filepath.Join(home, "custom.db")}}
-	defaultOCDB := fsutil.ResolveOrSelf(filepath.Join(home, ".local", "share", "opencode", "opencode.db"))
-	workOCDB := fsutil.ResolveOrSelf(filepath.Join(home, ".opencode-work", "opencode.db"))
-
-	// OpenCode pre-env vs post-env consistency.
-	if got := resolveConversationStore("opencode", workCtx, home, nil, nil); got != workOCDB {
-		t.Errorf("opencode isolated pre-env = %q, want %q", got, workOCDB)
+	// OpenCode resolves strictly from assembled childEnv + unwrapped harnessArgs.
+	if got := resolveConversationStore("opencode", home, []string{"OPENCODE_DB=" + workOCDB}, []string{"--standalone"}); got != workOCDB {
+		t.Errorf("opencode isolated = %q, want %q", got, workOCDB)
 	}
-	if got := resolveConversationStore("opencode", workCtx, home, []string{"OPENCODE_DB=" + workOCDB}, []string{"--standalone"}); got != workOCDB {
-		t.Errorf("opencode isolated post-env = %q, want %q", got, workOCDB)
+	if got := resolveConversationStore("opencode", home, []string{"OPENCODE_DB=" + inheritedOCDB}, []string{"--standalone"}); got != inheritedOCDB {
+		t.Errorf("opencode inherited OPENCODE_DB = %q, want %q", got, inheritedOCDB)
 	}
-	if got := resolveConversationStore("opencode", sharedCtx, home, nil, nil); got != defaultOCDB {
-		t.Errorf("opencode shared pre-env = %q, want %q", got, defaultOCDB)
+	if got := resolveConversationStore("opencode", home, []string{"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share")}, []string{"--standalone"}); got != defaultOCDB {
+		t.Errorf("opencode default XDG = %q, want %q", got, defaultOCDB)
 	}
-	if got := resolveConversationStore("opencode", sharedCtx, home, []string{"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share")}, []string{"--standalone"}); got != defaultOCDB {
-		t.Errorf("opencode shared post-env = %q, want %q", got, defaultOCDB)
+	customXDG := filepath.Join(home, "custom-xdg")
+	wantCustomXDG := fsutil.ResolveNearest(filepath.Join(customXDG, "opencode", "opencode.db"))
+	if got := resolveConversationStore("opencode", home, []string{"XDG_DATA_HOME=" + customXDG}, []string{"--standalone"}); got != wantCustomXDG {
+		t.Errorf("opencode custom XDG_DATA_HOME = %q, want %q", got, wantCustomXDG)
 	}
-	if got := resolveConversationStore("opencode", sharedCustomEnvCtx, home, nil, nil); got != fsutil.ResolveOrSelf(filepath.Join(home, "custom.db")) {
-		t.Errorf("opencode shared custom OPENCODE_DB pre-env = %q", got)
+	if got := resolveConversationStore("opencode", home, []string{"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share")}, []string{"--server", "http://127.0.0.1:4096"}); got != "" {
+		t.Errorf("opencode --server = %q, want empty (fail closed)", got)
 	}
-	if got := resolveConversationStore("opencode", workCtx, home, nil, []string{"--server", "http://127.0.0.1:4096"}); got != "" {
-		t.Errorf("opencode --server pre-env = %q, want empty (fail closed)", got)
-	}
-	if got := resolveConversationStore("opencode", workCtx, home, []string{"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share")}, []string{"--server", "http://127.0.0.1:4096"}); got != "" {
-		t.Errorf("opencode --server post-env = %q, want empty (fail closed)", got)
-	}
-	if got := resolveConversationStore("opencode", workCtx, home, []string{"OPENCODE_DB=relative.db"}, []string{"--standalone"}); got != "" {
+	if got := resolveConversationStore("opencode", home, []string{"OPENCODE_DB=relative.db"}, []string{"--standalone"}); got != "" {
 		t.Errorf("opencode relative OPENCODE_DB = %q, want empty (fail closed)", got)
 	}
 
-	// OpenCode profile with config_dirs pointing to custom dir isolates cleanly.
-	customWorkCtx := config.Context{Profile: "work", ConfigDirs: map[string]string{"opencode": filepath.Join(home, "oc-a")}}
-	customPersonalCtx := config.Context{Profile: "personal", ConfigDirs: map[string]string{"opencode": filepath.Join(home, "oc-b")}}
-	if a, b := resolveConversationStore("opencode", customWorkCtx, home, nil, nil), resolveConversationStore("opencode", customPersonalCtx, home, nil, nil); a == "" || b == "" || a == b {
-		t.Errorf("expected distinct non-empty opencode stores, got %q and %q", a, b)
+	// Claude uses CLAUDE_CONFIG_DIR from childEnv, falling back to ~/.claude when unset/stripped.
+	claudeWork := fsutil.ResolveNearest(filepath.Join(home, ".claude-work"))
+	if got := resolveConversationStore("claude", home, []string{"CLAUDE_CONFIG_DIR=" + claudeWork}, nil); got != claudeWork {
+		t.Errorf("claude isolated = %q, want %q", got, claudeWork)
+	}
+	wantClaudeDefault := fsutil.ResolveNearest(filepath.Join(home, ".claude"))
+	if got := resolveConversationStore("claude", home, nil, nil); got != wantClaudeDefault {
+		t.Errorf("claude unset/stripped = %q, want %q", got, wantClaudeDefault)
 	}
 
 	// OMP honors PI_CODING_AGENT_SESSION_DIR override.
-	ompSessDir := fsutil.ResolveOrSelf(filepath.Join(home, "omp-sessions"))
-	if got := resolveConversationStore("omp", workCtx, home, []string{"PI_CODING_AGENT_SESSION_DIR=" + ompSessDir}, nil); got != ompSessDir {
+	ompSessDir := fsutil.ResolveNearest(filepath.Join(home, "omp-sessions"))
+	if got := resolveConversationStore("omp", home, []string{"PI_CODING_AGENT_SESSION_DIR=" + ompSessDir}, nil); got != ompSessDir {
 		t.Errorf("omp session dir override = %q, want %q", got, ompSessDir)
 	}
 
 	// Aider has no global store dir and fails closed.
-	if got := resolveConversationStore("aider", sharedCtx, home, nil, nil); got != "" {
+	if got := resolveConversationStore("aider", home, nil, nil); got != "" {
 		t.Errorf("aider store = %q, want empty (fail closed)", got)
+	}
+}
+
+func TestPrepareGeneration_BlocksSharedInheritedOpenCodeDB(t *testing.T) {
+	home, proj, cfgDir, rtDir, sbDir, stateDir := setupPrepareTestEnv(t, "opencode")
+	t.Setenv("XDG_STATE_HOME", filepath.Dir(stateDir))
+	sharedDB := fsutil.ResolveNearest(filepath.Join(home, "shared-opencode", "opencode.db"))
+	if err := os.MkdirAll(filepath.Dir(sharedDB), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENCODE_DB", sharedDB)
+
+	// Allow OPENCODE_DB through envscrub so default-profile launch inherits it.
+	if err := os.WriteFile(filepath.Join(cfgDir, "profiles", "default.yaml"), []byte("agent: opencode\nsandbox:\n  profile: none\n  env_allow:\n    - OPENCODE_DB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defaultDB := fsutil.ResolveNearest(filepath.Join(home, ".local", "share", "opencode", "opencode.db"))
+	// Peer on the default XDG DB must NOT block when childEnv inherits a different OPENCODE_DB.
+	defaultStateDir := filepath.Join(t.TempDir(), "aide-default")
+	t.Setenv("XDG_STATE_HOME", filepath.Dir(defaultStateDir))
+	spawnLivePeerMeta(t, defaultStateDir, sessionctl.Meta{
+		AideSessionID:     "eeee6666-6666-4666-8666-666666666666",
+		CWD:               proj,
+		ProjectRoot:       proj,
+		Profile:           "default",
+		Harness:           "opencode",
+		ConversationStore: defaultDB,
+	})
+	l := &Launcher{ConfigDir: cfgDir}
+	prep := l.makePrepareGeneration(proj, home, proj, rtDir, sbDir, false, "default", "opencode", "opencode", nil, nil, nil)
+	cand := session.State{
+		AideSessionID: "12345678-1234-4234-8234-123456789012",
+		CWD:           proj,
+		ProjectRoot:   proj,
+		Profile:       "default",
+		Agent:         "opencode",
+		Harness:       "opencode",
+	}
+	spec, err := prep(context.Background(), cand, nil, 2)
+	if err != nil {
+		t.Fatalf("expected inherited OPENCODE_DB=%s to isolate from default DB peer %s: %v", sharedDB, defaultDB, err)
+	}
+	if spec.ConversationStore != sharedDB {
+		_ = spec.ApplyRes.Close()
+		t.Fatalf("spec.ConversationStore = %q, want inherited %q", spec.ConversationStore, sharedDB)
+	}
+	_ = spec.ApplyRes.Close()
+
+	// Peer on the SAME inherited OPENCODE_DB must block.
+	t.Setenv("XDG_STATE_HOME", filepath.Dir(stateDir))
+	spawnLivePeerMeta(t, stateDir, sessionctl.Meta{
+		AideSessionID:     "ffff6666-6666-4666-8666-666666666666",
+		CWD:               proj,
+		ProjectRoot:       proj,
+		Profile:           "default",
+		Harness:           "opencode",
+		ConversationStore: sharedDB,
+	})
+	_, err = prep(context.Background(), cand, nil, 3)
+	if err == nil {
+		t.Fatal("expected restart to fail closed when default-profile launch inherits the same OPENCODE_DB as a live peer")
+	}
+	if !strings.Contains(err.Error(), "while another opencode session is active in this directory") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 

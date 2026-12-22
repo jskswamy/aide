@@ -803,13 +803,13 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 	effectiveYolo := l.resolveEffectiveYolo(prefYolo, rc.Context.Yolo, sessionYolo)
 
 	var userArgsToSave []string
+	var needsSiblingCheck bool
 	if sessionActive && activeState != nil {
-		siblingActive := rr.Mode == session.ResumeModeSession && !switchedHarness && hasHarnessDesc &&
+		needsSiblingCheck = rr.Mode == session.ResumeModeSession && !switchedHarness && hasHarnessDesc &&
 			!harnessDesc.Resume.HasDirDiscovery() &&
-			len(harnessDesc.Resume.ResumeIDArgs(activeState.HarnessSessionID)) == 0 &&
-			hasLiveSiblingSession(sessionctl.DefaultStateDir(homeDir), os.Getpid(), harnessName, cwd, projectRoot, resolveConversationStore(harnessName, rc.Context, homeDir, nil, extraArgs))
+			len(harnessDesc.Resume.ResumeIDArgs(activeState.HarnessSessionID)) == 0
 		var rerr error
-		extraArgs, userArgsToSave, rerr = applySessionResumeArgs(harnessDesc, hasHarnessDesc, rr, switchedHarness, siblingActive, activeState, extraArgs)
+		extraArgs, userArgsToSave, rerr = applySessionResumeArgs(harnessDesc, hasHarnessDesc, rr, switchedHarness, false, activeState, extraArgs)
 		if rerr != nil {
 			return rerr
 		}
@@ -1028,6 +1028,7 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 	// runDiagnose uses cmd.Start which closes everything outside
 	// stdin/stdout/stderr + ExtraFiles.
 	var sandboxExtraFiles []*os.File
+	harnessArgs := extraArgs
 	var applyRes sandbox.ApplyResult
 	var runtimeDirDenied bool
 	secretValues := collectSecretValues(credEnv, sessionSecretEnv, secretsMap)
@@ -1150,6 +1151,14 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 	}
 	if openCodeDB != "" {
 		env = mergeEnv(env, map[string]string{"OPENCODE_DB": openCodeDB})
+	}
+	conversationStore := resolveConversationStore(harnessName, homeDir, env, harnessArgs)
+	if needsSiblingCheck && hasLiveSiblingSession(sessionctl.DefaultStateDir(homeDir), os.Getpid(), harnessName, cwd, projectRoot, conversationStore) {
+		if standaloneHandoffFile != "" {
+			_ = os.Remove(standaloneHandoffFile)
+		}
+		cleanup()
+		return fmt.Errorf("cannot resume saved %s session %s without a verified conversation ID while another %s session is active in this directory (close the other session or pass the native session ID directly with `aide --resume <native-session-id>`)", harnessDesc.Name, activeState.AideSessionID, harnessDesc.Name)
 	}
 	if ompConfigRoot != "" {
 		env = mergeEnv(env, map[string]string{"PI_CONFIG_DIR": ompConfigRoot})
@@ -1363,7 +1372,7 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 			TrackedLogFile:        trackedLogFile,
 			TrackedLogFileManaged: trackedLogFileManaged,
 			TrackedLogDisabled:    trackedLogDisabled,
-			ConversationStore:     resolveConversationStore(harnessName, rc.Context, homeDir, env, extraArgs),
+			ConversationStore:     conversationStore,
 		}
 		// Transfer ApplyRes ownership to sessionhost so Launch's defer does not close it early.
 		applyRes = sandbox.ApplyResult{}

@@ -306,6 +306,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 		candidate.HarnessSessionID = ""
 	}
 	var extraArgs []string
+	var needsSiblingCheck bool
 	freshStart := switchingHarness ||
 		(cs != nil && cs.ResumeTarget != nil &&
 			(cs.ResumeTarget.Mode == session.ResumeModeFresh || cs.ResumeTarget.Mode == session.ResumeModeCrossHarnessHandoff))
@@ -331,10 +332,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 				if harnessDesc.Resume.HasDirDiscovery() {
 					return nil, fmt.Errorf("cannot restart %s without a verified conversation ID (send a message first, close concurrent %s sessions in this directory, or switch harness)", harnessName, harnessName)
 				}
-				targetStore := resolveConversationStore(harnessName, rc.Context, homeDir, nil, userArgs)
-				if hasLiveSiblingSession(sessionctl.DefaultStateDir(homeDir), os.Getpid(), harnessName, cwd, projectRoot, targetStore) {
-					return nil, fmt.Errorf("cannot restart %s without a verified conversation ID while another %s session is active in this directory (send a message first, close the other session, or switch harness)", harnessName, harnessName)
-				}
+				needsSiblingCheck = true
 				resumeArgs = harnessDesc.Resume.ContinueArgs()
 			}
 			if sameHarness && len(ephemeralSecretArgs) > 0 {
@@ -517,6 +515,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 	var diagSandbox diag.SandboxInfo
 	var applyRes sandbox.ApplyResult
 	var runtimeDirDenied bool
+	harnessArgs := extraArgs
 	dryRun := sessionhost.IsDryRun(ctx)
 	if sbDisabled {
 		diagSandbox.Disabled = true
@@ -599,6 +598,11 @@ func (l *Launcher) prepareGenerationWithOpts(
 	if openCodeDB != "" {
 		env = mergeEnv(env, map[string]string{"OPENCODE_DB": openCodeDB})
 	}
+	conversationStore := resolveConversationStore(harnessName, homeDir, env, harnessArgs)
+	if needsSiblingCheck && hasLiveSiblingSession(sessionctl.DefaultStateDir(homeDir), os.Getpid(), harnessName, cwd, projectRoot, conversationStore) {
+		_ = applyRes.Close()
+		return nil, fmt.Errorf("cannot restart %s without a verified conversation ID while another %s session is active in this directory (send a message first, close the other session, or switch harness)", harnessName, harnessName)
+	}
 	if ompConfigRoot != "" {
 		env = mergeEnv(env, map[string]string{"PI_CONFIG_DIR": ompConfigRoot})
 	}
@@ -663,7 +667,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 		TrackedLogFile:        trackedLogFile,
 		TrackedLogFileManaged: trackedLogFileManaged,
 		TrackedLogDisabled:    trackedLogDisabled,
-		ConversationStore:     resolveConversationStore(harnessName, rc.Context, homeDir, env, extraArgs),
+		ConversationStore:     conversationStore,
 	}, nil
 }
 
@@ -721,13 +725,11 @@ func isOpenCodeRemoteArg(a string) bool {
 }
 
 // resolveConversationStore returns the canonical effective conversation store
-// path for harnessName so hasLiveSiblingSession can distinguish isolated
-// profile stores while still blocking profiles that share a store.
-// When childEnv is non-nil it must be the final assembled child environment
-// (after envscrub and OPENCODE_DB injection); when nil, the store is derived
-// from profileCtx, homeDir, and args prior to env assembly.
-// Returns "" when the store cannot be determined safely (callers fail closed).
-func resolveConversationStore(harnessName string, profileCtx config.Context, homeDir string, childEnv []string, args []string) string {
+// path for harnessName from the assembled child environment (after envscrub,
+// agent-module env overrides, and OPENCODE_DB injection) and the harness's
+// unwrapped args. Returns "" when the store cannot be determined safely so
+// callers fail closed.
+func resolveConversationStore(harnessName, homeDir string, childEnv, harnessArgs []string) string {
 	normAbs := func(p string) string {
 		p = strings.TrimSpace(p)
 		if p == "" || !filepath.IsAbs(p) {
@@ -749,33 +751,16 @@ func resolveConversationStore(harnessName string, profileCtx config.Context, hom
 	}
 
 	if harnessName == "opencode" {
-		if childEnv != nil {
-			if v, ok := envVal("OPENCODE_DB"); ok && strings.TrimSpace(v) != "" {
-				return normAbs(v)
-			}
-			if !opensOpenCodeProfileDB(args) && slices.ContainsFunc(args, isOpenCodeRemoteArg) {
-				return ""
-			}
-			if homeDir == "" || homeDir == string(filepath.Separator) {
-				return ""
-			}
-			xdgData, _ := envVal("XDG_DATA_HOME")
-			return normAbs(filepath.Join(fsutil.XDG(xdgData, homeDir, ".local/share"), "opencode", "opencode.db"))
+		if v, ok := envVal("OPENCODE_DB"); ok && strings.TrimSpace(v) != "" {
+			return normAbs(v)
 		}
-		launchArgs := ApplyLaunchArgs(harnessName, args)
-		xdgData := cmp.Or(strings.TrimSpace(profileCtx.Env["XDG_DATA_HOME"]), os.Getenv("XDG_DATA_HOME"))
-		if opensOpenCodeProfileDB(launchArgs) && profileCtx.SelectsConfigDir() {
-			return normAbs(ResolveOpenCodeDBPath(profileCtx, homeDir, xdgData))
-		}
-		if !opensOpenCodeProfileDB(launchArgs) && slices.ContainsFunc(launchArgs, isOpenCodeRemoteArg) {
+		if !opensOpenCodeProfileDB(harnessArgs) && slices.ContainsFunc(harnessArgs, isOpenCodeRemoteArg) {
 			return ""
-		}
-		if v := strings.TrimSpace(profileCtx.Env["OPENCODE_DB"]); v != "" {
-			return normAbs(fsutil.ExpandHome(v, homeDir))
 		}
 		if homeDir == "" || homeDir == string(filepath.Separator) {
 			return ""
 		}
+		xdgData, _ := envVal("XDG_DATA_HOME")
 		return normAbs(filepath.Join(fsutil.XDG(xdgData, homeDir, ".local/share"), "opencode", "opencode.db"))
 	}
 
@@ -784,30 +769,21 @@ func resolveConversationStore(harnessName string, profileCtx config.Context, hom
 		return ""
 	}
 	if harnessName == "pi" || harnessName == "omp" {
-		if childEnv != nil {
-			if v, ok := envVal("PI_CODING_AGENT_SESSION_DIR"); ok && strings.TrimSpace(v) != "" {
-				return normAbs(v)
-			}
-		} else if v := strings.TrimSpace(profileCtx.Env["PI_CODING_AGENT_SESSION_DIR"]); v != "" {
-			return normAbs(fsutil.ExpandHome(v, homeDir))
+		if v, ok := envVal("PI_CODING_AGENT_SESSION_DIR"); ok && strings.TrimSpace(v) != "" {
+			return normAbs(v)
 		}
 	}
 	key := d.ProfileEnvKey
 	if key == "" && len(d.ConfigEnvKeys) > 0 {
 		key = d.ConfigEnvKeys[0]
 	}
-	if childEnv != nil && key != "" {
+	if key != "" {
 		if v, ok := envVal(key); ok && strings.TrimSpace(v) != "" {
 			return normAbs(v)
 		}
 	}
-	if dir := profileCtx.LaunchConfigDir(harnessName, homeDir, nil); dir != "" {
-		return normAbs(dir)
-	}
-	if key != "" {
-		if v := strings.TrimSpace(profileCtx.Env[key]); v != "" {
-			return normAbs(fsutil.ExpandHome(v, homeDir))
-		}
+	if d.DefaultConfigDir != "" && homeDir != "" {
+		return normAbs(d.DefaultDir(homeDir))
 	}
 	return ""
 }

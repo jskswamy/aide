@@ -331,7 +331,8 @@ func (l *Launcher) prepareGenerationWithOpts(
 				if harnessDesc.Resume.HasDirDiscovery() {
 					return nil, fmt.Errorf("cannot restart %s without a verified conversation ID (send a message first, close concurrent %s sessions in this directory, or switch harness)", harnessName, harnessName)
 				}
-				if hasLiveSiblingSession(sessionctl.DefaultStateDir(homeDir), os.Getpid(), harnessName, cwd, projectRoot) {
+				targetStore := resolveConversationStore(harnessName, rc.Context, homeDir, nil, userArgs)
+				if hasLiveSiblingSession(sessionctl.DefaultStateDir(homeDir), os.Getpid(), harnessName, cwd, projectRoot, targetStore) {
 					return nil, fmt.Errorf("cannot restart %s without a verified conversation ID while another %s session is active in this directory (send a message first, close the other session, or switch harness)", harnessName, harnessName)
 				}
 				resumeArgs = harnessDesc.Resume.ContinueArgs()
@@ -662,6 +663,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 		TrackedLogFile:        trackedLogFile,
 		TrackedLogFileManaged: trackedLogFileManaged,
 		TrackedLogDisabled:    trackedLogDisabled,
+		ConversationStore:     resolveConversationStore(harnessName, rc.Context, homeDir, env, extraArgs),
 	}, nil
 }
 
@@ -713,7 +715,104 @@ func prepareAgyLogFile(homeDir, cwd, projectRoot, rtDirPath, aideSID string, gen
 	return extraArgs, trackedPath, false, false
 }
 
-func hasLiveSiblingSession(stateDir string, selfPID int, harnessName, cwd, projectRoot string) bool {
+func isOpenCodeRemoteArg(a string) bool {
+	name, _, _ := strings.Cut(a, "=")
+	return name == "--server" || name == "--attach" || a == "attach"
+}
+
+// resolveConversationStore returns the canonical effective conversation store
+// path for harnessName so hasLiveSiblingSession can distinguish isolated
+// profile stores while still blocking profiles that share a store.
+// When childEnv is non-nil it must be the final assembled child environment
+// (after envscrub and OPENCODE_DB injection); when nil, the store is derived
+// from profileCtx, homeDir, and args prior to env assembly.
+// Returns "" when the store cannot be determined safely (callers fail closed).
+func resolveConversationStore(harnessName string, profileCtx config.Context, homeDir string, childEnv []string, args []string) string {
+	normAbs := func(p string) string {
+		p = strings.TrimSpace(p)
+		if p == "" || !filepath.IsAbs(p) {
+			return ""
+		}
+		return fsutil.ResolveNearest(filepath.Clean(p))
+	}
+	envVal := func(key string) (string, bool) {
+		prefix := key + "="
+		var val string
+		var found bool
+		for _, kv := range childEnv {
+			if v, ok := strings.CutPrefix(kv, prefix); ok {
+				val = v
+				found = true
+			}
+		}
+		return val, found
+	}
+
+	if harnessName == "opencode" {
+		if childEnv != nil {
+			if v, ok := envVal("OPENCODE_DB"); ok && strings.TrimSpace(v) != "" {
+				return normAbs(v)
+			}
+			if !opensOpenCodeProfileDB(args) && slices.ContainsFunc(args, isOpenCodeRemoteArg) {
+				return ""
+			}
+			if homeDir == "" || homeDir == string(filepath.Separator) {
+				return ""
+			}
+			xdgData, _ := envVal("XDG_DATA_HOME")
+			return normAbs(filepath.Join(fsutil.XDG(xdgData, homeDir, ".local/share"), "opencode", "opencode.db"))
+		}
+		launchArgs := ApplyLaunchArgs(harnessName, args)
+		xdgData := cmp.Or(strings.TrimSpace(profileCtx.Env["XDG_DATA_HOME"]), os.Getenv("XDG_DATA_HOME"))
+		if opensOpenCodeProfileDB(launchArgs) && profileCtx.SelectsConfigDir() {
+			return normAbs(ResolveOpenCodeDBPath(profileCtx, homeDir, xdgData))
+		}
+		if !opensOpenCodeProfileDB(launchArgs) && slices.ContainsFunc(launchArgs, isOpenCodeRemoteArg) {
+			return ""
+		}
+		if v := strings.TrimSpace(profileCtx.Env["OPENCODE_DB"]); v != "" {
+			return normAbs(fsutil.ExpandHome(v, homeDir))
+		}
+		if homeDir == "" || homeDir == string(filepath.Separator) {
+			return ""
+		}
+		return normAbs(filepath.Join(fsutil.XDG(xdgData, homeDir, ".local/share"), "opencode", "opencode.db"))
+	}
+
+	d, ok := harness.Lookup(harnessName)
+	if !ok {
+		return ""
+	}
+	if harnessName == "pi" || harnessName == "omp" {
+		if childEnv != nil {
+			if v, ok := envVal("PI_CODING_AGENT_SESSION_DIR"); ok && strings.TrimSpace(v) != "" {
+				return normAbs(v)
+			}
+		} else if v := strings.TrimSpace(profileCtx.Env["PI_CODING_AGENT_SESSION_DIR"]); v != "" {
+			return normAbs(fsutil.ExpandHome(v, homeDir))
+		}
+	}
+	key := d.ProfileEnvKey
+	if key == "" && len(d.ConfigEnvKeys) > 0 {
+		key = d.ConfigEnvKeys[0]
+	}
+	if childEnv != nil && key != "" {
+		if v, ok := envVal(key); ok && strings.TrimSpace(v) != "" {
+			return normAbs(v)
+		}
+	}
+	if dir := profileCtx.LaunchConfigDir(harnessName, homeDir, nil); dir != "" {
+		return normAbs(dir)
+	}
+	if key != "" {
+		if v := strings.TrimSpace(profileCtx.Env[key]); v != "" {
+			return normAbs(fsutil.ExpandHome(v, homeDir))
+		}
+	}
+	return ""
+}
+
+func hasLiveSiblingSession(stateDir string, selfPID int, harnessName, cwd, projectRoot, targetStore string) bool {
 	if stateDir == "" {
 		return false
 	}
@@ -730,6 +829,14 @@ func hasLiveSiblingSession(stateDir string, selfPID int, harnessName, cwd, proje
 	}
 	targetCWD := norm(cwd)
 	targetRoot := norm(projectRoot)
+	normStore := func(p string) string {
+		p = strings.TrimSpace(p)
+		if p == "" || !filepath.IsAbs(p) {
+			return ""
+		}
+		return fsutil.ResolveNearest(filepath.Clean(p))
+	}
+	targetStoreNorm := normStore(targetStore)
 	for _, m := range peers {
 		if m.PID == selfPID {
 			continue
@@ -739,10 +846,16 @@ func hasLiveSiblingSession(stateDir string, selfPID int, harnessName, cwd, proje
 		}
 		peerCWD := norm(m.CWD)
 		peerRoot := norm(m.ProjectRoot)
-		if (targetCWD != "" && (peerCWD == targetCWD || peerRoot == targetCWD)) ||
-			(targetRoot != "" && (peerCWD == targetRoot || peerRoot == targetRoot)) {
-			return true
+		sameProject := (targetCWD != "" && (peerCWD == targetCWD || peerRoot == targetCWD)) ||
+			(targetRoot != "" && (peerCWD == targetRoot || peerRoot == targetRoot))
+		if !sameProject {
+			continue
 		}
+		peerStoreNorm := normStore(m.ConversationStore)
+		if targetStoreNorm != "" && peerStoreNorm != "" && targetStoreNorm != peerStoreNorm {
+			continue
+		}
+		return true
 	}
 	return false
 }

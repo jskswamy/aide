@@ -97,10 +97,11 @@ type Meta struct {
 	CWD              string `json:"cwd"`
 	ProjectRoot      string `json:"project_root"`
 	Profile          string `json:"profile,omitempty"`
-	Harness          string `json:"harness"`
-	HarnessSessionID string `json:"harness_session_id,omitempty"`
-	TTY              string `json:"tty,omitempty"`
-	Panes            Panes  `json:"panes"`
+	Harness           string `json:"harness"`
+	HarnessSessionID  string `json:"harness_session_id,omitempty"`
+	ConversationStore string `json:"conversation_store,omitempty"`
+	TTY               string `json:"tty,omitempty"`
+	Panes             Panes  `json:"panes"`
 }
 
 // CapabilitySummary describes an active, suggested, or available capability without secrets.

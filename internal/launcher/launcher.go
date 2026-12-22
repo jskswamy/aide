@@ -807,7 +807,7 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 		siblingActive := rr.Mode == session.ResumeModeSession && !switchedHarness && hasHarnessDesc &&
 			!harnessDesc.Resume.HasDirDiscovery() &&
 			len(harnessDesc.Resume.ResumeIDArgs(activeState.HarnessSessionID)) == 0 &&
-			hasLiveSiblingSession(sessionctl.DefaultStateDir(homeDir), os.Getpid(), harnessName, cwd, projectRoot)
+			hasLiveSiblingSession(sessionctl.DefaultStateDir(homeDir), os.Getpid(), harnessName, cwd, projectRoot, resolveConversationStore(harnessName, rc.Context, homeDir, nil, extraArgs))
 		var rerr error
 		extraArgs, userArgsToSave, rerr = applySessionResumeArgs(harnessDesc, hasHarnessDesc, rr, switchedHarness, siblingActive, activeState, extraArgs)
 		if rerr != nil {
@@ -1363,6 +1363,7 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 			TrackedLogFile:        trackedLogFile,
 			TrackedLogFileManaged: trackedLogFileManaged,
 			TrackedLogDisabled:    trackedLogDisabled,
+			ConversationStore:     resolveConversationStore(harnessName, rc.Context, homeDir, env, extraArgs),
 		}
 		// Transfer ApplyRes ownership to sessionhost so Launch's defer does not close it early.
 		applyRes = sandbox.ApplyResult{}

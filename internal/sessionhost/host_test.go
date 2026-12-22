@@ -3651,3 +3651,39 @@ func TestHost_TrackedLogFileBlocksHistoryFallbackAndScrubsAmbientKeys(t *testing
 		t.Fatalf("TrackedLogDisabled allowed ValidateRestart fallback: HarnessSessionID = %q", seenCandidate.HarnessSessionID)
 	}
 }
+
+func TestHost_BuildMetaIncludesConversationStore(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "opencode-work", "opencode.db")
+	h, err := NewHost(Config{
+		Initial: &GenerationSpec{
+			Binary:            "/bin/sh",
+			Args:              []string{"/bin/sh"},
+			ConversationStore: storePath,
+			State: session.State{
+				Version:       1,
+				AideSessionID: "11111111-1111-4111-8111-111111111111",
+				Harness:       "opencode",
+				Profile:       "work",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewHost: %v", err)
+	}
+
+	h.stateMu.Lock()
+	meta := h.buildMetaLocked()
+	h.stateMu.Unlock()
+	if meta.ConversationStore != storePath {
+		t.Fatalf("meta.ConversationStore = %q, want %q", meta.ConversationStore, storePath)
+	}
+
+	// Nil activeSpec leaves ConversationStore empty without panicking.
+	h.stateMu.Lock()
+	h.activeSpec = nil
+	metaNil := h.buildMetaLocked()
+	h.stateMu.Unlock()
+	if metaNil.ConversationStore != "" {
+		t.Fatalf("nil activeSpec meta.ConversationStore = %q, want empty", metaNil.ConversationStore)
+	}
+}

@@ -81,18 +81,23 @@ func (h *Host) buildMetaLocked() sessionctl.Meta {
 	if h.cfg.StateDir != "" {
 		sock = sessionctl.SocketPath(h.cfg.StateDir, h.hostPID)
 	}
+	var convStore string
+	if h.activeSpec != nil {
+		convStore = h.activeSpec.ConversationStore
+	}
 	return sessionctl.Meta{
-		SchemaVersion:    sessionctl.SchemaVersion,
-		PID:              h.hostPID,
-		AideSessionID:    st.AideSessionID,
-		Socket:           sock,
-		CWD:              st.CWD,
-		ProjectRoot:      st.ProjectRoot,
-		Profile:          st.Profile,
-		Harness:          st.Harness,
-		HarnessSessionID: st.HarnessSessionID,
-		TTY:              h.ttyPath,
-		Panes:            h.cfg.Panes,
+		SchemaVersion:     sessionctl.SchemaVersion,
+		PID:               h.hostPID,
+		AideSessionID:     st.AideSessionID,
+		Socket:            sock,
+		CWD:               st.CWD,
+		ProjectRoot:       st.ProjectRoot,
+		Profile:           st.Profile,
+		Harness:           st.Harness,
+		HarnessSessionID:  st.HarnessSessionID,
+		ConversationStore: convStore,
+		TTY:               h.ttyPath,
+		Panes:             h.cfg.Panes,
 	}
 }
 
@@ -120,6 +125,7 @@ func (h *Host) syncControlMeta() {
 		m.Profile = meta.Profile
 		m.Harness = meta.Harness
 		m.HarnessSessionID = meta.HarnessSessionID
+		m.ConversationStore = meta.ConversationStore
 		if meta.TTY != "" {
 			m.TTY = meta.TTY
 		}

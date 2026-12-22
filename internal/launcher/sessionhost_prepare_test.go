@@ -349,10 +349,10 @@ func TestHasLiveSiblingSession(t *testing.T) {
 	proj := t.TempDir()
 	otherProj := t.TempDir()
 
-	if hasLiveSiblingSession("", os.Getpid(), "opencode", proj, proj) {
+	if hasLiveSiblingSession("", os.Getpid(), "opencode", proj, proj, "") {
 		t.Fatal("empty stateDir must return false")
 	}
-	if hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", proj, proj) {
+	if hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", proj, proj, "") {
 		t.Fatal("missing ctl dir must return false")
 	}
 
@@ -364,23 +364,23 @@ func TestHasLiveSiblingSession(t *testing.T) {
 	})
 
 	// Self PID skipped.
-	if hasLiveSiblingSession(stateDir, peerPID, "opencode", proj, proj) {
+	if hasLiveSiblingSession(stateDir, peerPID, "opencode", proj, proj, "") {
 		t.Fatal("matching selfPID must be skipped")
 	}
 	// Different PID sharing AideSessionID must NOT be skipped (blocks concurrent aide --resume <active-id>).
-	if !hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", proj, proj) {
+	if !hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", proj, proj, "") {
 		t.Fatal("different PID sharing AideSessionID must still be detected as live sibling")
 	}
 	// ProjectRoot match across different cwd inside same repo.
-	if !hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", filepath.Join(proj, "other-sub"), proj) {
+	if !hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", filepath.Join(proj, "other-sub"), proj, "") {
 		t.Fatal("expected match via shared projectRoot")
 	}
 	// Different project and cwd.
-	if hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", otherProj, otherProj) {
+	if hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", otherProj, otherProj, "") {
 		t.Fatal("unrelated directory must not match")
 	}
 	// Different harness.
-	if hasLiveSiblingSession(stateDir, os.Getpid(), "claude", proj, proj) {
+	if hasLiveSiblingSession(stateDir, os.Getpid(), "claude", proj, proj, "") {
 		t.Fatal("different harness must not match")
 	}
 	// Empty target paths must not match empty peer paths.
@@ -390,12 +390,141 @@ func TestHasLiveSiblingSession(t *testing.T) {
 		ProjectRoot:   "",
 		Harness:       "claude",
 	})
-	if hasLiveSiblingSession(stateDir, os.Getpid(), "claude", "", "") {
+	if hasLiveSiblingSession(stateDir, os.Getpid(), "claude", "", "", "") {
 		t.Fatal("empty paths must be ignored")
 	}
 	// Discover error (relative stateDir) must fail closed (return true).
-	if !hasLiveSiblingSession("relative/state", os.Getpid(), "opencode", proj, proj) {
+	if !hasLiveSiblingSession("relative/state", os.Getpid(), "opencode", proj, proj, "") {
 		t.Fatal("relative stateDir causing Discover error must fail closed (return true)")
+	}
+}
+
+func TestHasLiveSiblingSession_StoreIsolation(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "aide")
+	proj := t.TempDir()
+	dbWork := filepath.Join(t.TempDir(), "work", "opencode.db")
+	dbPersonal := filepath.Join(t.TempDir(), "personal", "opencode.db")
+	if err := os.MkdirAll(filepath.Dir(dbWork), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dbPersonal), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	symlinkWorkDir := filepath.Join(t.TempDir(), "work-link")
+	if err := os.Symlink(filepath.Dir(dbWork), symlinkWorkDir); err != nil {
+		t.Fatal(err)
+	}
+	dbWorkSymlink := filepath.Join(symlinkWorkDir, "opencode.db")
+
+	spawnLivePeerMeta(t, stateDir, sessionctl.Meta{
+		AideSessionID:     "cccc3333-3333-4333-8333-333333333333",
+		CWD:               proj,
+		ProjectRoot:       proj,
+		Profile:           "work",
+		Harness:           "opencode",
+		ConversationStore: dbWork,
+	})
+
+	// Distinct OPENCODE_DB stores do not block each other.
+	if hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", proj, proj, dbPersonal) {
+		t.Fatal("distinct opencode DB stores must not block resume")
+	}
+	// Same OPENCODE_DB store blocks even for a differently named profile.
+	if !hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", proj, proj, dbWork) {
+		t.Fatal("shared opencode DB store must block resume")
+	}
+	// Symlink resolving to the same OPENCODE_DB store blocks.
+	if !hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", proj, proj, dbWorkSymlink) {
+		t.Fatal("symlinked alias to same opencode DB store must block resume")
+	}
+	// Unknown caller store fails closed.
+	if !hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", proj, proj, "") {
+		t.Fatal("empty target store must fail closed")
+	}
+
+	// Peer with missing ConversationStore (e.g. older aide meta.json) fails closed.
+	claudeStateDir := filepath.Join(t.TempDir(), "aide-claude")
+	claudeWork := filepath.Join(t.TempDir(), "claude-work")
+	claudePersonal := filepath.Join(t.TempDir(), "claude-personal")
+	spawnLivePeerMeta(t, claudeStateDir, sessionctl.Meta{
+		AideSessionID:     "dddd4444-4444-4444-8444-444444444444",
+		CWD:               proj,
+		ProjectRoot:       proj,
+		Profile:           "work",
+		Harness:           "claude",
+		ConversationStore: claudeWork,
+	})
+	if hasLiveSiblingSession(claudeStateDir, os.Getpid(), "claude", proj, proj, claudePersonal) {
+		t.Fatal("distinct CLAUDE_CONFIG_DIR stores must not block resume")
+	}
+	if !hasLiveSiblingSession(claudeStateDir, os.Getpid(), "claude", proj, proj, claudeWork) {
+		t.Fatal("shared CLAUDE_CONFIG_DIR store must block resume")
+	}
+	spawnLivePeerMeta(t, claudeStateDir, sessionctl.Meta{
+		AideSessionID: "eeee5555-5555-4555-8555-555555555555",
+		CWD:           proj,
+		ProjectRoot:   proj,
+		Profile:       "legacy",
+		Harness:       "claude",
+	})
+	if !hasLiveSiblingSession(claudeStateDir, os.Getpid(), "claude", proj, proj, claudePersonal) {
+		t.Fatal("peer missing ConversationStore must fail closed")
+	}
+}
+
+func TestResolveConversationStore(t *testing.T) {
+	home := fsutil.ResolveOrSelf(t.TempDir())
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+
+	workCtx := config.Context{Profile: "work"}
+	sharedCtx := config.Context{}
+	sharedCustomEnvCtx := config.Context{Env: map[string]string{"OPENCODE_DB": filepath.Join(home, "custom.db")}}
+	defaultOCDB := fsutil.ResolveOrSelf(filepath.Join(home, ".local", "share", "opencode", "opencode.db"))
+	workOCDB := fsutil.ResolveOrSelf(filepath.Join(home, ".opencode-work", "opencode.db"))
+
+	// OpenCode pre-env vs post-env consistency.
+	if got := resolveConversationStore("opencode", workCtx, home, nil, nil); got != workOCDB {
+		t.Errorf("opencode isolated pre-env = %q, want %q", got, workOCDB)
+	}
+	if got := resolveConversationStore("opencode", workCtx, home, []string{"OPENCODE_DB=" + workOCDB}, []string{"--standalone"}); got != workOCDB {
+		t.Errorf("opencode isolated post-env = %q, want %q", got, workOCDB)
+	}
+	if got := resolveConversationStore("opencode", sharedCtx, home, nil, nil); got != defaultOCDB {
+		t.Errorf("opencode shared pre-env = %q, want %q", got, defaultOCDB)
+	}
+	if got := resolveConversationStore("opencode", sharedCtx, home, []string{"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share")}, []string{"--standalone"}); got != defaultOCDB {
+		t.Errorf("opencode shared post-env = %q, want %q", got, defaultOCDB)
+	}
+	if got := resolveConversationStore("opencode", sharedCustomEnvCtx, home, nil, nil); got != fsutil.ResolveOrSelf(filepath.Join(home, "custom.db")) {
+		t.Errorf("opencode shared custom OPENCODE_DB pre-env = %q", got)
+	}
+	if got := resolveConversationStore("opencode", workCtx, home, nil, []string{"--server", "http://127.0.0.1:4096"}); got != "" {
+		t.Errorf("opencode --server pre-env = %q, want empty (fail closed)", got)
+	}
+	if got := resolveConversationStore("opencode", workCtx, home, []string{"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share")}, []string{"--server", "http://127.0.0.1:4096"}); got != "" {
+		t.Errorf("opencode --server post-env = %q, want empty (fail closed)", got)
+	}
+	if got := resolveConversationStore("opencode", workCtx, home, []string{"OPENCODE_DB=relative.db"}, []string{"--standalone"}); got != "" {
+		t.Errorf("opencode relative OPENCODE_DB = %q, want empty (fail closed)", got)
+	}
+
+	// OpenCode profile with config_dirs pointing to custom dir isolates cleanly.
+	customWorkCtx := config.Context{Profile: "work", ConfigDirs: map[string]string{"opencode": filepath.Join(home, "oc-a")}}
+	customPersonalCtx := config.Context{Profile: "personal", ConfigDirs: map[string]string{"opencode": filepath.Join(home, "oc-b")}}
+	if a, b := resolveConversationStore("opencode", customWorkCtx, home, nil, nil), resolveConversationStore("opencode", customPersonalCtx, home, nil, nil); a == "" || b == "" || a == b {
+		t.Errorf("expected distinct non-empty opencode stores, got %q and %q", a, b)
+	}
+
+	// OMP honors PI_CODING_AGENT_SESSION_DIR override.
+	ompSessDir := fsutil.ResolveOrSelf(filepath.Join(home, "omp-sessions"))
+	if got := resolveConversationStore("omp", workCtx, home, []string{"PI_CODING_AGENT_SESSION_DIR=" + ompSessDir}, nil); got != ompSessDir {
+		t.Errorf("omp session dir override = %q, want %q", got, ompSessDir)
+	}
+
+	// Aider has no global store dir and fails closed.
+	if got := resolveConversationStore("aider", sharedCtx, home, nil, nil); got != "" {
+		t.Errorf("aider store = %q, want empty (fail closed)", got)
 	}
 }
 

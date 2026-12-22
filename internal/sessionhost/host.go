@@ -82,6 +82,7 @@ type GenerationSpec struct {
 	TrackedLogFile        string // optional per-generation agy --log-file path for host-side PID tracking (never injected into child env)
 	TrackedLogFileManaged bool   // true when aide synthesized an isolated per-generation TrackedLogFile
 	TrackedLogDisabled    bool   // true when prepareAgyLogFile blocked/rejected log tracking; disables fallback host discovery
+	ConversationStore     string // canonical effective conversation store path for sibling-session isolation (meta.json only; never session.State)
 	InitialInput          []byte // optional type-ahead bytes written once to Gen 1 ptmx; cleared before Gen 2+
 }
 

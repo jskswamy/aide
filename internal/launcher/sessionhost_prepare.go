@@ -331,7 +331,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 				if harnessDesc.Resume.HasDirDiscovery() {
 					return nil, fmt.Errorf("cannot restart %s without a verified conversation ID (send a message first, close concurrent %s sessions in this directory, or switch harness)", harnessName, harnessName)
 				}
-				if hasLiveSiblingSession(sessionctl.DefaultStateDir(homeDir), os.Getpid(), candidate.AideSessionID, harnessName, cwd, projectRoot) {
+				if hasLiveSiblingSession(sessionctl.DefaultStateDir(homeDir), os.Getpid(), harnessName, cwd, projectRoot) {
 					return nil, fmt.Errorf("cannot restart %s without a verified conversation ID while another %s session is active in this directory (send a message first, close the other session, or switch harness)", harnessName, harnessName)
 				}
 				resumeArgs = harnessDesc.Resume.ContinueArgs()
@@ -352,11 +352,6 @@ func (l *Launcher) prepareGenerationWithOpts(
 
 	extraArgs, choiceEnv := l2.applyGatewayChoice(rc.Name, harnessName, rc.Context, sel.Gateway, homeDir, extraArgs)
 	extraArgs = ApplyLaunchArgs(harnessName, extraArgs)
-	var trackedLogFile string
-	var trackedLogFileManaged bool
-	if harnessName == "agy" {
-		extraArgs, trackedLogFile, trackedLogFileManaged = prepareAgyLogFile(homeDir, cwd, candidate.AideSessionID, genNum, extraArgs)
-	}
 	if effectiveYolo {
 		extraArgs, err = ApplyYoloArgs(agentName, extraArgs)
 		if err != nil {
@@ -405,7 +400,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 		return nil, wrapTemplateError(err, rc.Name, rc.Context.Secret)
 	}
 	for k, v := range resolvedEnv {
-		if envscrub.IsProtocolSecretName(k) {
+		if envscrub.IsProtocolSecretName(k) || envscrub.IsInternalTrackingName(k) {
 			delete(resolvedEnv, k)
 			continue
 		}
@@ -413,7 +408,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 	}
 
 	for k, v := range candidate.SessionEnv {
-		if envscrub.IsProtocolSecretName(k) || envscrub.IsSecretMaterialName(k) ||
+		if envscrub.IsProtocolSecretName(k) || envscrub.IsInternalTrackingName(k) || envscrub.IsSecretMaterialName(k) ||
 			envscrub.IsProviderSecretName(k) || envscrub.IsProviderEndpointName(k) ||
 			strings.HasPrefix(k, "AIDE_") {
 			continue
@@ -515,11 +510,18 @@ func (l *Launcher) prepareGenerationWithOpts(
 		}
 	}
 
+	var trackedLogFile string
+	var trackedLogFileManaged bool
+	var trackedLogDisabled bool
 	var diagSandbox diag.SandboxInfo
 	var applyRes sandbox.ApplyResult
 	var runtimeDirDenied bool
+	dryRun := sessionhost.IsDryRun(ctx)
 	if sbDisabled {
 		diagSandbox.Disabled = true
+		if harnessName == "agy" {
+			extraArgs, trackedLogFile, trackedLogFileManaged, trackedLogDisabled = prepareAgyLogFile(homeDir, cwd, projectRoot, rtDirPath, candidate.AideSessionID, genNum, extraArgs, cfg.NeverAllow, sandboxCfg, nil, dryRun)
+		}
 	} else {
 		tempDir := os.TempDir()
 		mainWorktree := aidectx.MainWorktree(cwd)
@@ -564,6 +566,9 @@ func (l *Launcher) prepareGenerationWithOpts(
 			policy.Env = env
 			if err := PrepareAgentSandbox(policy, cfg, harnessName, binary); err != nil {
 				return nil, err
+			}
+			if harnessName == "agy" {
+				extraArgs, trackedLogFile, trackedLogFileManaged, trackedLogDisabled = prepareAgyLogFile(homeDir, cwd, projectRoot, rtDirPath, candidate.AideSessionID, genNum, extraArgs, cfg.NeverAllow, sandboxCfg, policy, dryRun)
 			}
 
 			cmd := &exec.Cmd{
@@ -656,24 +661,65 @@ func (l *Launcher) prepareGenerationWithOpts(
 		HandoffFile:           handoffFile,
 		TrackedLogFile:        trackedLogFile,
 		TrackedLogFileManaged: trackedLogFileManaged,
+		TrackedLogDisabled:    trackedLogDisabled,
 	}, nil
 }
 
-func prepareAgyLogFile(homeDir, cwd, aideSID string, genNum int, extraArgs []string) ([]string, string, bool) {
-	updatedArgs, logPath, managed := harness.PrepareAgyLogFile(homeDir, cwd, aideSID, os.Getpid(), genNum, time.Now(), extraArgs)
-	if managed && logPath != "" {
-		_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
+func prepareAgyLogFile(homeDir, cwd, projectRoot, rtDirPath, aideSID string, genNum int, extraArgs []string, neverAllow []string, sandboxCfg *config.SandboxPolicy, policy *sandbox.Policy, dryRun bool) (updatedArgs []string, logPath string, managed bool, disabled bool) {
+	updatedArgs, logPath, managed = harness.PrepareAgyLogFile(homeDir, cwd, aideSID, os.Getpid(), genNum, time.Now(), extraArgs)
+	if logPath == "" {
+		return extraArgs, "", false, false
 	}
-	return updatedArgs, logPath, managed
+	pathVars := session.PathVars{
+		Home:        homeDir,
+		ConfigDir:   xdgConfigDir(homeDir),
+		ProjectRoot: projectRoot,
+		RuntimeDir:  rtDirPath,
+	}
+	cpChecker := session.NewControlPlaneChecker(pathVars)
+	var combinedDenied []string
+	if sandboxCfg != nil {
+		combinedDenied = append(combinedDenied, sandboxCfg.Denied...)
+		combinedDenied = append(combinedDenied, sandboxCfg.DeniedExtra...)
+	}
+	if policy != nil {
+		combinedDenied = append(combinedDenied, policy.ExtraDenied...)
+	}
+	isBlocked := func(p string) bool {
+		return session.MatchesNeverAllowWithVars(p, neverAllow, pathVars) ||
+			session.MatchesPathContainedWithVars(p, combinedDenied, pathVars) ||
+			cpChecker.Check(p, true) != nil
+	}
+	if isBlocked(logPath) {
+		return extraArgs, "", false, true
+	}
+	if managed {
+		if dryRun {
+			if harness.CheckSafeAgyLogDir(homeDir) != nil {
+				return extraArgs, "", false, true
+			}
+		} else {
+			if _, err := harness.EnsureSafeAgyLogDir(homeDir); err != nil {
+				return extraArgs, "", false, true
+			}
+		}
+		return updatedArgs, logPath, true, false
+	}
+	resolvedDir := fsutil.ResolveNearest(filepath.Dir(logPath))
+	trackedPath := filepath.Join(resolvedDir, filepath.Base(logPath))
+	if isBlocked(trackedPath) {
+		return extraArgs, "", false, true
+	}
+	return extraArgs, trackedPath, false, false
 }
 
-func hasLiveSiblingSession(stateDir string, selfPID int, selfSessionID, harnessName, cwd, projectRoot string) bool {
+func hasLiveSiblingSession(stateDir string, selfPID int, harnessName, cwd, projectRoot string) bool {
 	if stateDir == "" {
 		return false
 	}
 	peers, err := sessionctl.Discover(stateDir)
 	if err != nil {
-		return false
+		return true
 	}
 	norm := func(p string) string {
 		p = strings.TrimSpace(p)
@@ -685,7 +731,7 @@ func hasLiveSiblingSession(stateDir string, selfPID int, selfSessionID, harnessN
 	targetCWD := norm(cwd)
 	targetRoot := norm(projectRoot)
 	for _, m := range peers {
-		if m.PID == selfPID || (selfSessionID != "" && m.AideSessionID == selfSessionID) {
+		if m.PID == selfPID {
 			continue
 		}
 		if m.Harness != harnessName {

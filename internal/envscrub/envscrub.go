@@ -331,6 +331,13 @@ var protocolSecretNames = []string{
 	"OSC7577_TOKEN",
 }
 
+// internalTrackingNames are host-side session-tracking control keys that must
+// never leak into child processes or be re-admitted by env_allow.
+var internalTrackingNames = []string{
+	"AIDE_AGY_LOG_FILE",
+	"AIDE_CHILD_PID",
+}
+
 // multiplexerNames are terminal multiplexer control variables scrubbed by
 // default during launch unless the matching opt-in capability (rex, herdr,
 // tmux, wezterm, zellij, kitty) re-admits them via Permit.
@@ -485,6 +492,7 @@ func init() {
 	staticPinnedNames = nameSet{}.
 		with(secretMaterialNames...).
 		with(protocolSecretNames...).
+		with(internalTrackingNames...).
 		with(gatewayKeyNames...).
 		with(providerSelectorNames...).
 		with(providerEndpointNames...).
@@ -493,9 +501,17 @@ func init() {
 	staticWildcardPermittableNames = nameSet{}.with(cloudNames...).with(multiplexerNames...)
 }
 
+// IsInternalTrackingName reports whether name is a host-side session-tracking
+// control variable (such as AIDE_AGY_LOG_FILE or AIDE_CHILD_PID) that must
+// never leak into child processes or be re-admitted by env_allow.
+func IsInternalTrackingName(name string) bool {
+	return slices.Contains(internalTrackingNames, name)
+}
+
 // IsPinnedEnvKey reports whether key belongs to any inviolable pinned category
-// (provider selectors/endpoints, SOPS_AGE_KEY*, OSC7577_TOKEN,
-// AIDE_GW_*, or harness ConfigDirRedirects).
+// (provider selectors/endpoints, SOPS_AGE_KEY*, OSC7577_TOKEN, internal
+// host-tracking keys AIDE_AGY_LOG_FILE and AIDE_CHILD_PID, AIDE_GW_*, or
+// harness ConfigDirRedirects).
 func IsPinnedEnvKey(key string) bool {
 	if key == "" {
 		return false
@@ -546,13 +562,14 @@ type Registry struct {
 func New(names ...string) Registry { return Registry{}.With(names...) }
 
 // Credentials returns the registry for a configured launch: provider
-// keys and tokens, federation and cloud selectors, protocol secrets, and
+// keys and tokens, federation and cloud selectors, protocol secrets,
+// internal host-tracking keys (AIDE_AGY_LOG_FILE, AIDE_CHILD_PID), and
 // secret material. Cloud names (and multiplexer names when layered with
 // With(MultiplexerNames()...)) can be exempted with Permit via exact names
 // or PREFIX_* wildcards; providerSecretNames can be exempted with Permit
 // via exact variable names only.
 func Credentials() Registry {
-	return Registry{}.Pin(secretMaterialNames...).Pin(protocolSecretNames...).Pin(gatewayKeyNames...).Pin(providerSelectorNames...).Pin(providerEndpointNames...).With(providerSecretNames...).With(cloudNames...)
+	return Registry{}.Pin(secretMaterialNames...).Pin(protocolSecretNames...).Pin(internalTrackingNames...).Pin(gatewayKeyNames...).Pin(providerSelectorNames...).Pin(providerEndpointNames...).With(providerSecretNames...).With(cloudNames...)
 }
 
 // ConfigDirRedirects returns, sorted, every harness config-dir redirect
@@ -591,9 +608,10 @@ func (r Registry) Pin(names ...string) Registry {
 //   - providerSecretNames (e.g. GEMINI_API_KEY) support exact variable names
 //     only — wildcards like AWS_* or GEMINI_* never re-admit provider secrets.
 //
-// Pinned names (SOPS_AGE_KEY*, OSC7577_TOKEN, AIDE_GW_*, provider selectors
-// and endpoints, ConfigDirRedirects, and user scrub_env) stay matched
-// whenever they were pinned.
+// Pinned names (SOPS_AGE_KEY*, OSC7577_TOKEN, internal host-tracking keys
+// AIDE_AGY_LOG_FILE and AIDE_CHILD_PID, AIDE_GW_*, provider selectors and
+// endpoints, ConfigDirRedirects, and user scrub_env) stay matched whenever
+// they were pinned.
 func (r Registry) Permit(patterns ...string) Registry {
 	permitted := r.permitted
 	for _, p := range patterns {

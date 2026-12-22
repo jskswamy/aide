@@ -139,6 +139,10 @@ In addition, every launch scrubs:
   protocol token. It cannot be re-admitted by any capability, `env:`,
   `credentials:`, or `clean_env: false`. When `sessionhost` runs, the child
   receives a fresh per-run `innerToken` instead of the outer multiplexer token.
+- Internal host-tracking keys (`AIDE_AGY_LOG_FILE`, `AIDE_CHILD_PID`): pinned
+  unconditionally so ambient shell values, `.aide.yaml`, profile `env:`,
+  `SessionEnv`, `env_allow`, capabilities, or `clean_env: false` can never
+  inject or override host-side session tracking.
 - Multiplexer control variables (`REX_*`, `HERDR_*`, `TMUX*`, `WEZTERM_*`,
   `ZELLIJ*`, `KITTY_*`): scrubbed by default so sandboxed agents cannot reach
   parent terminal multiplexer sockets. Re-admitted only when the matching
@@ -174,7 +178,7 @@ aide sandbox deny --env 'MY_TOOL_SECRET' --global
 - `sandbox.env_allow` (and capability `env_allow`) permits matching host variables
   when `clean_env: true` is active and re-admits cloud/multiplexer variables or
   exact-named provider secrets (it cannot admit `never_allow_env`, `scrub_env`, or
-  pinned secret material, protocol tokens, gateway keys, provider endpoints, or
+  pinned secret material, protocol tokens, internal host-tracking keys, gateway keys, provider endpoints, or
   config-dir redirects).
 - `sandbox.env_deny` strips matching inherited host variables even when `clean_env` is
   `false`, and overrides `env_allow`. Explicit profile `env:`, `credentials:`, and

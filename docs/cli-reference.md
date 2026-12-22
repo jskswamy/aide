@@ -55,10 +55,13 @@ width `>= 88`):
   directly); `off` starts directly with no pre-launch UI.
 - **Explicit bypasses:** Passing `--agent`, `--resume`, `--resolve`,
   `--no-session-host`, `--format json`, `-- <agent-args>`, or running non-TTY
-  bypasses the Launchpad and keeps the inline pre-spawn Launch HUD behavior —
-  except that `--resume` and launches that just completed an interactive YubiKey
-  unlock skip the 3-second Launch HUD and launch immediately (unless `--resolve`
-  is passed).
+  bypasses the Launchpad. Interactive `sessionhost` launches with explicit flags
+  (`--agent`, `--resolve`, or interactive `-- <agent-args>`) show the inline
+  pre-spawn Launch HUD; `--resume` and launches that just completed an
+  interactive YubiKey unlock skip the 3-second Launch HUD and start immediately
+  unless `--resolve` is passed; `--no-session-host`, `--format json`, and
+  non-TTY runs print static startup info without `sessionhost` or inline Launch
+  HUD.
 
 **Persistent Flags** (available to all subcommands):
 

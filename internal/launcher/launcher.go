@@ -215,7 +215,7 @@ func assembleLaunchEnv(in launchEnvSpec) (launchEnvResult, error) {
 	var explicitKeys []string
 	addExplicit := func(m map[string]string) {
 		for k := range m {
-			if !envscrub.MatchAnyEnvPattern(blockedVars, k) && !envscrub.IsProtocolSecretName(k) && !slices.Contains(explicitKeys, k) {
+			if !envscrub.MatchAnyEnvPattern(blockedVars, k) && !envscrub.IsProtocolSecretName(k) && !envscrub.IsInternalTrackingName(k) && !slices.Contains(explicitKeys, k) {
 				explicitKeys = append(explicitKeys, k)
 			}
 		}
@@ -247,7 +247,7 @@ func assembleLaunchEnv(in launchEnvSpec) (launchEnvResult, error) {
 	addExplicit(in.ChoiceEnv)
 	env = slices.DeleteFunc(env, func(e string) bool {
 		k, _, _ := strings.Cut(e, "=")
-		return envscrub.IsProtocolSecretName(k)
+		return envscrub.IsProtocolSecretName(k) || envscrub.IsInternalTrackingName(k)
 	})
 
 	return launchEnvResult{
@@ -804,8 +804,12 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 
 	var userArgsToSave []string
 	if sessionActive && activeState != nil {
+		siblingActive := rr.Mode == session.ResumeModeSession && !switchedHarness && hasHarnessDesc &&
+			!harnessDesc.Resume.HasDirDiscovery() &&
+			len(harnessDesc.Resume.ResumeIDArgs(activeState.HarnessSessionID)) == 0 &&
+			hasLiveSiblingSession(sessionctl.DefaultStateDir(homeDir), os.Getpid(), harnessName, cwd, projectRoot)
 		var rerr error
-		extraArgs, userArgsToSave, rerr = applySessionResumeArgs(harnessDesc, hasHarnessDesc, rr, switchedHarness, activeState, extraArgs)
+		extraArgs, userArgsToSave, rerr = applySessionResumeArgs(harnessDesc, hasHarnessDesc, rr, switchedHarness, siblingActive, activeState, extraArgs)
 		if rerr != nil {
 			return rerr
 		}
@@ -813,15 +817,6 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 
 	extraArgs, choiceEnv := l.applyGatewayChoice(rc.Name, harnessName, rc.Context, sel.Gateway, homeDir, extraArgs)
 	extraArgs = ApplyLaunchArgs(harnessName, extraArgs)
-	var trackedLogFile string
-	var trackedLogFileManaged bool
-	if useSessionHost && harnessName == "agy" {
-		var aideSID string
-		if activeState != nil {
-			aideSID = activeState.AideSessionID
-		}
-		extraArgs, trackedLogFile, trackedLogFileManaged = prepareAgyLogFile(homeDir, cwd, aideSID, 1, extraArgs)
-	}
 	if effectiveYolo {
 		var err error
 		extraArgs, err = ApplyYoloArgs(agentName, extraArgs)
@@ -883,7 +878,7 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 	// absolute paths. Agents (e.g. claude reading CLAUDE_CONFIG_DIR) don't
 	// expand "~" themselves, so an unexpanded value reads the wrong dir.
 	for k, v := range resolvedEnv {
-		if envscrub.IsProtocolSecretName(k) {
+		if envscrub.IsProtocolSecretName(k) || envscrub.IsInternalTrackingName(k) {
 			delete(resolvedEnv, k)
 			continue
 		}
@@ -893,7 +888,7 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 	var sessionSecretEnv map[string]string
 	if sessionActive && activeState != nil {
 		for k, v := range activeState.SessionEnv {
-			if envscrub.IsProtocolSecretName(k) || envscrub.IsSecretMaterialName(k) ||
+			if envscrub.IsProtocolSecretName(k) || envscrub.IsInternalTrackingName(k) || envscrub.IsSecretMaterialName(k) ||
 				envscrub.IsProviderSecretName(k) || envscrub.IsProviderEndpointName(k) ||
 				strings.HasPrefix(k, "AIDE_") {
 				continue
@@ -1040,6 +1035,9 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 	var standalonePriorBlock string
 	var standaloneSrcHarness string
 	defer func() { _ = applyRes.Close() }()
+	var trackedLogFile string
+	var trackedLogFileManaged bool
+	var trackedLogDisabled bool
 	var policy *sandbox.Policy
 	if sbDisabled {
 		diagSandbox.Disabled = true
@@ -1053,6 +1051,13 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 				cleanup()
 				return herr
 			}
+		}
+		if useSessionHost && harnessName == "agy" {
+			var aideSID string
+			if activeState != nil {
+				aideSID = activeState.AideSessionID
+			}
+			extraArgs, trackedLogFile, trackedLogFileManaged, trackedLogDisabled = prepareAgyLogFile(homeDir, cwd, projectRoot, rtDir.Path(), aideSID, 1, extraArgs, cfg.NeverAllow, sandboxCfg, nil, false)
 		}
 	}
 	if !sbDisabled {
@@ -1105,6 +1110,13 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 			if err := PrepareAgentSandbox(policy, cfg, cfg.HarnessOf(agentName), binary); err != nil {
 				cleanup()
 				return err
+			}
+			if useSessionHost && harnessName == "agy" {
+				var aideSID string
+				if activeState != nil {
+					aideSID = activeState.AideSessionID
+				}
+				extraArgs, trackedLogFile, trackedLogFileManaged, trackedLogDisabled = prepareAgyLogFile(homeDir, cwd, projectRoot, rtDir.Path(), aideSID, 1, extraArgs, cfg.NeverAllow, sandboxCfg, policy, false)
 			}
 
 			cmd := &exec.Cmd{
@@ -1350,6 +1362,7 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 			InitialInput:          hudTypeAhead,
 			TrackedLogFile:        trackedLogFile,
 			TrackedLogFileManaged: trackedLogFileManaged,
+			TrackedLogDisabled:    trackedLogDisabled,
 		}
 		// Transfer ApplyRes ownership to sessionhost so Launch's defer does not close it early.
 		applyRes = sandbox.ApplyResult{}
@@ -1410,7 +1423,7 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 			basePrepGen := shCfg.PrepareGeneration
 			shCfg.PrepareGeneration = func(pctx context.Context, candidate session.State, cs *session.ChangeSet, gen int) (*sessionhost.GenerationSpec, error) {
 				spec, perr := basePrepGen(pctx, candidate, cs, gen)
-				if perr == nil && spec != nil {
+				if perr == nil && spec != nil && !sessionhost.IsDryRun(pctx) {
 					mr.refreshFromGenerationSpec(spec)
 				}
 				return spec, perr
@@ -2096,7 +2109,7 @@ func cloneVariantsMap(in map[string][]string) map[string][]string {
 	return out
 }
 
-func applySessionResumeArgs(desc harness.Descriptor, hasDesc bool, rr session.ResumeResolution, switchedHarness bool, activeState *session.State, extraArgs []string) (launchArgs []string, userArgsToSave []string, err error) {
+func applySessionResumeArgs(desc harness.Descriptor, hasDesc bool, rr session.ResumeResolution, switchedHarness, siblingActive bool, activeState *session.State, extraArgs []string) (launchArgs []string, userArgsToSave []string, err error) {
 	if !hasDesc {
 		if rr.Mode == session.ResumeModeSession {
 			userArgsToSave = harness.StripSecretArgs(slices.Concat(activeState.UserArgs, extraArgs))
@@ -2125,6 +2138,9 @@ func applySessionResumeArgs(desc harness.Descriptor, hasDesc bool, rr session.Re
 		if len(resumeArgs) == 0 {
 			if desc.Resume.HasDirDiscovery() {
 				return nil, nil, fmt.Errorf("cannot resume saved %s session %s: no native conversation ID was captured (pass the native session ID directly with `aide --resume <native-session-id>`)", desc.Name, activeState.AideSessionID)
+			}
+			if siblingActive {
+				return nil, nil, fmt.Errorf("cannot resume saved %s session %s without a verified conversation ID while another %s session is active in this directory (close the other session or pass the native session ID directly with `aide --resume <native-session-id>`)", desc.Name, activeState.AideSessionID, desc.Name)
 			}
 			resumeArgs = desc.Resume.ContinueArgs()
 		}

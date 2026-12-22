@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -328,10 +329,44 @@ func TestRunActionAndDecrypt_NonTTYFailsFastZeroANSI(t *testing.T) {
 	}
 }
 
+func setFastPathDelayForTest(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := fastPathDelay
+	fastPathDelay = d
+	t.Cleanup(func() { fastPathDelay = prev })
+}
+
+func writeSoftwareStoreFixture(t *testing.T, filename, key, value string) string {
+	t.Helper()
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "")
+	t.Setenv("SOPS_AGE_KEY", id.String())
+	t.Setenv("SOPS_AGE_KEY_FILE", "")
+
+	storePath := filepath.Join(t.TempDir(), filename)
+	prepared, _, _, err := secrets.PrepareKeysWithUI(
+		storePath,
+		map[string][]byte{key: []byte(value)},
+		[]string{id.Recipient().String()},
+		secrets.NonTTYClientUI(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storePath, prepared, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return storePath
+}
+
 func TestRunActionWithIO_SoftwareKeyFastPathSkipsAltScreenFlash(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creack/pty requires POSIX PTY")
 	}
+	setFastPathDelayForTest(t, 500*time.Millisecond)
 
 	ptyMaster, ptySlave, err := pty.Open()
 	if err != nil {
@@ -343,27 +378,7 @@ func TestRunActionWithIO_SoftwareKeyFastPathSkipsAltScreenFlash(t *testing.T) {
 	}()
 	_ = pty.Setsize(ptyMaster, &pty.Winsize{Cols: 80, Rows: 24})
 
-	id, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", "")
-	t.Setenv("SOPS_AGE_KEY", id.String())
-	t.Setenv("SOPS_AGE_KEY_FILE", "")
-
-	storePath := filepath.Join(t.TempDir(), "soft.enc.yaml")
-	prepared, _, _, err := secrets.PrepareKeysWithUI(
-		storePath,
-		map[string][]byte{"api_key": []byte("sk-soft-fast")},
-		[]string{id.Recipient().String()},
-		secrets.NonTTYClientUI(),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(storePath, prepared, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	storePath := writeSoftwareStoreFixture(t, "soft.enc.yaml", "api_key", "sk-soft-fast")
 
 	var drained bytes.Buffer
 	drainDone := make(chan struct{})
@@ -697,6 +712,7 @@ func TestRunActionAndDecryptWithIOResult_PromptedFlag(t *testing.T) {
 	})
 
 	t.Run("fast path action returns prompted=false", func(t *testing.T) {
+		setFastPathDelayForTest(t, 500*time.Millisecond)
 		master, slave := openPTY(t)
 		var drained bytes.Buffer
 		done := make(chan struct{})
@@ -719,28 +735,9 @@ func TestRunActionAndDecryptWithIOResult_PromptedFlag(t *testing.T) {
 	})
 
 	t.Run("fast path decrypt returns prompted=false", func(t *testing.T) {
+		setFastPathDelayForTest(t, 500*time.Millisecond)
 		master, slave := openPTY(t)
-		id, err := age.GenerateX25519Identity()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("PATH", "")
-		t.Setenv("SOPS_AGE_KEY", id.String())
-		t.Setenv("SOPS_AGE_KEY_FILE", "")
-
-		storePath := filepath.Join(t.TempDir(), "soft.enc.yaml")
-		prepared, _, _, err := secrets.PrepareKeysWithUI(
-			storePath,
-			map[string][]byte{"k": []byte("v-fast")},
-			[]string{id.Recipient().String()},
-			secrets.NonTTYClientUI(),
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(storePath, prepared, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		storePath := writeSoftwareStoreFixture(t, "soft.enc.yaml", "k", "v-fast")
 
 		done := make(chan struct{})
 		go func() {
@@ -760,24 +757,32 @@ func TestRunActionAndDecryptWithIOResult_PromptedFlag(t *testing.T) {
 		master, slave := openPTY(t)
 		rendered := make(chan struct{})
 		release := make(chan struct{})
+		readerDone := make(chan struct{})
+		var once sync.Once
 		go func() {
+			defer close(readerDone)
 			buf := make([]byte, 4096)
 			var accum string
-			var once bool
 			for {
 				n, rerr := master.Read(buf)
-				if n > 0 && !once {
+				if n > 0 {
 					accum += string(buf[:n])
 					if strings.Contains(accum, "Touch test token") {
-						once = true
-						close(rendered)
-						close(release)
+						once.Do(func() {
+							close(rendered)
+							close(release)
+						})
 					}
 				}
 				if rerr != nil {
 					return
 				}
 			}
+		}()
+		defer func() {
+			_ = slave.Close()
+			_ = master.Close()
+			<-readerDone
 		}()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -805,8 +810,10 @@ func TestRunActionAndDecryptWithIOResult_PromptedFlag(t *testing.T) {
 
 	t.Run("RequestValue prompt returns prompted=true", func(t *testing.T) {
 		master, slave := openPTY(t)
+		readerDone := make(chan struct{})
 		var once atomic.Bool
 		go func() {
+			defer close(readerDone)
 			buf := make([]byte, 4096)
 			var accum string
 			for {
@@ -824,6 +831,11 @@ func TestRunActionAndDecryptWithIOResult_PromptedFlag(t *testing.T) {
 				}
 			}
 		}()
+		defer func() {
+			_ = slave.Close()
+			_ = master.Close()
+			<-readerDone
+		}()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
@@ -840,20 +852,46 @@ func TestRunActionAndDecryptWithIOResult_PromptedFlag(t *testing.T) {
 
 	t.Run("wait past fastPathDelay returns prompted=true", func(t *testing.T) {
 		master, slave := openPTY(t)
-		done := make(chan struct{})
+		release := make(chan struct{})
+		readerDone := make(chan struct{})
+		var once sync.Once
 		go func() {
-			defer close(done)
-			_, _ = io.Copy(io.Discard, master)
+			defer close(readerDone)
+			buf := make([]byte, 4096)
+			var accum string
+			for {
+				n, rerr := master.Read(buf)
+				if n > 0 {
+					accum += string(buf[:n])
+					if strings.Contains(accum, "\x1b[?1049h") ||
+						strings.Contains(accum, "Unlock") ||
+						strings.Contains(accum, "Touch your YubiKey") {
+						once.Do(func() {
+							close(release)
+						})
+					}
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}()
+		defer func() {
+			_ = slave.Close()
+			_ = master.Close()
+			<-readerDone
 		}()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		prompted, err := RunActionWithIOResult(ctx, slave, slave, "Unlock", func(_ *plugin.ClientUI) error {
-			time.Sleep(fastPathDelay + 60*time.Millisecond)
-			return nil
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		})
-		_ = slave.Close()
-		<-done
 		if !prompted || err != nil {
 			t.Fatalf("slow action = (%v, %v), want (true, nil)", prompted, err)
 		}

@@ -121,7 +121,7 @@ sandbox:
 | `writable`, `writable_extra` | Read+write directories/files (supports trailing `/**` subtree rules) |
 | `readable`, `readable_extra` | Read-only directories/files (supports trailing `/**` subtree rules) |
 | `denied`, `denied_extra` | Explicit path denies (overrides allow rules within Tier 2; supports `/**`) |
-| `env_allow` | Permit matching host environment variables (`NAME` or `PREFIX_*`; cannot override pinned or `never_allow_env` keys) |
+| `env_allow` | Permit matching host environment variables (`NAME` or `PREFIX_*`; cannot override pinned secret/protocol/internal host-tracking keys or `never_allow_env`) |
 | `env_deny` | Strip matching inherited host environment variables (`NAME` or `PREFIX_*`) |
 | `clean_env` | Inherit only minimal base env plus aide-injected, explicit `env:`, credential bindings, and permitted `env_allow` keys |
 | `network` | `outbound` (default), `none`, or `unrestricted`, with optional `allow_ports` / `deny_ports` |
@@ -134,7 +134,7 @@ sandbox:
 
 When resolving filesystem and environment policies across launches and hot restarts:
 
-1. **Tier 1 (hard ceilings):** `never_allow`, `never_allow_env` (`NAME` / `PREFIX_*`), non-unguardable `aide-control`, `envscrub` pinned keys (`SOPS_AGE_KEY*`, `OSC7577_TOKEN`, `AIDE_GW_*`, provider endpoints/selectors, harness config-dir redirects), and top-level `scrub_env:` always block.
+1. **Tier 1 (hard ceilings):** `never_allow`, `never_allow_env` (`NAME` / `PREFIX_*`), non-unguardable `aide-control`, `envscrub` pinned keys (`SOPS_AGE_KEY*`, `OSC7577_TOKEN`, `AIDE_GW_*`, internal host-tracking keys `AIDE_AGY_LOG_FILE` and `AIDE_CHILD_PID`, provider endpoints/selectors, harness config-dir redirects), and top-level `scrub_env:` always block.
 2. **Tier 2 (profile / preset / project policy):** Profile or named-preset `denied`/`denied_extra`, `env_deny` (`NAME` / `PREFIX_*`), `clean_env`, explicit `network`, and active guards override lower-tier grants. Within a tier, Deny beats Allow. In user-level `env_allow`, exact variable names may also re-admit scrubbed provider secrets (e.g. `GEMINI_API_KEY`; wildcards never re-admit provider secrets). In trusted `.aide.yaml` files, `env_deny` merges additively (union), `clean_env: true` cannot be downgraded back to `false`, and `sandbox.env_allow` cannot admit pinned, cloud, multiplexer, or provider credentials.
 3. **Tier 3 (capabilities):** Active capabilities add path grants and `env_allow` entries subject to Tier 1 and Tier 2 denials. Explicit profile `env:` and `credentials:`/`gateways:` bindings remain exempt from `env_deny` and `clean_env`, while Tier 1 (`never_allow_env`) still strips them.
 

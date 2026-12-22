@@ -18,7 +18,7 @@ import (
 	"github.com/jskswamy/aide/internal/tui"
 )
 
-const fastPathDelay = 80 * time.Millisecond
+var fastPathDelay = 80 * time.Millisecond
 
 // IsInteractiveTerminal reports whether both in and out are OS files attached
 // to interactive terminals (TTY). Non-TTY callers must fail fast without ANSI.

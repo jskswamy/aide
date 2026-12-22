@@ -372,6 +372,38 @@ func TestOSC7577TokenIsUnconditionallyPinned(t *testing.T) {
 	}
 }
 
+func TestInternalTrackingEnvKeysArePinnedAndScrubbed(t *testing.T) {
+	for _, key := range []string{"AIDE_AGY_LOG_FILE", "AIDE_CHILD_PID"} {
+		if !envscrub.IsInternalTrackingName(key) {
+			t.Errorf("IsInternalTrackingName(%q) = false, want true", key)
+		}
+		if !envscrub.IsPinnedEnvKey(key) {
+			t.Errorf("IsPinnedEnvKey(%q) = false, want true", key)
+		}
+		if err := envscrub.ValidateEnvAllowPattern(key, false); err == nil {
+			t.Errorf("ValidateEnvAllowPattern(%q, false) = nil, want error", key)
+		}
+	}
+	if envscrub.IsInternalTrackingName("OSC7577_TOKEN") || envscrub.IsInternalTrackingName("PATH") {
+		t.Error("IsInternalTrackingName misclassified non-tracking variable")
+	}
+	if err := envscrub.ValidateEnvAllowPattern("AIDE_*", false); err == nil {
+		t.Error("ValidateEnvAllowPattern(AIDE_*, false) = nil, want error")
+	}
+	reg := envscrub.Credentials().Permit("AIDE_AGY_LOG_FILE", "AIDE_CHILD_PID", "AIDE_*")
+	env := []string{
+		"PATH=/bin",
+		"AIDE_AGY_LOG_FILE=/tmp/attacker.log",
+		"AIDE_CHILD_PID=12345",
+		"AIDE_KEEP_TEST=ok",
+	}
+	got := names(envscrub.ScrubCredentials(env, reg, nil))
+	want := []string{"PATH", "AIDE_KEEP_TEST"}
+	if !slices.Equal(got, want) {
+		t.Errorf("scrubbed env = %v, want %v", got, want)
+	}
+}
+
 func TestMultiplexerNamesScrubbedByDefaultAndPermittable(t *testing.T) {
 	muxVars := []string{
 		"REX_SERVER=unix:///tmp/rex.sock",

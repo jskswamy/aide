@@ -1141,16 +1141,55 @@ func ExtractLogFileArg(args []string) (path string, found bool) {
 		if val, ok := strings.CutPrefix(arg, "--log-file="); ok {
 			found = true
 			path = val
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && arg != "-" {
+			name, _, hasEq := strings.Cut(arg, "=")
+			if !hasEq && (preserveValueFlags[name] || conflictValueFlags[name] || agyLeadingValueFlags[name]) {
+				if i+1 < len(args) {
+					i++
+				}
+			}
 		}
 	}
 	return path, found
+}
+
+var agyLeadingValueFlags = map[string]bool{
+	"-i":          true,
+	"-r":          true,
+	"-p":          true,
+	"--prompt":    true,
+	"--log-file":  true,
+	"--log-level": true,
+	"--model":     true,
+}
+
+func hasAgySubcommand(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return false
+		}
+		if strings.HasPrefix(arg, "-") && arg != "-" {
+			name, _, hasEq := strings.Cut(arg, "=")
+			if !hasEq && (preserveValueFlags[name] || conflictValueFlags[name] || agyLeadingValueFlags[name]) {
+				if i+1 < len(args) {
+					i++
+				}
+			}
+			continue
+		}
+		return agySubcommands[arg]
+	}
+	return false
 }
 
 // PrepareAgyLogFile resolves or synthesizes an isolated per-generation
 // --log-file path for agy. Subcommands and user-supplied --log-file flags are
 // left untouched (returning managed=false). The input args slice is never mutated.
 func PrepareAgyLogFile(homeDir, cwd, aideSessionID string, hostPID, genNum int, now time.Time, args []string) (updatedArgs []string, logPath string, managed bool) {
-	if len(args) > 0 && agySubcommands[args[0]] {
+	if hasAgySubcommand(args) {
 		return args, "", false
 	}
 	if raw, found := ExtractLogFileArg(args); found {
@@ -1210,6 +1249,89 @@ func safeAgyLogToken(aideSessionID string) string {
 	return hex.EncodeToString(raw[:])
 }
 
+func walkSafeAgyLogDir(homeDir string, create bool) (string, error) {
+	homeDir = strings.TrimSpace(homeDir)
+	if homeDir == "" || !filepath.IsAbs(homeDir) {
+		return "", fmt.Errorf("agy log dir requires absolute home dir, got %q", homeDir)
+	}
+	cur, err := os.OpenRoot(homeDir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = cur.Close() }()
+
+	// Step one segment at a time and pin each directory fd via OpenRoot so a
+	// concurrent intra-$HOME symlink swap can never redirect Mkdir/Lstat.
+	for _, seg := range []string{".gemini", "antigravity-cli", "log"} {
+		info, serr := cur.Lstat(seg)
+		if errors.Is(serr, os.ErrNotExist) {
+			if !create {
+				return "", nil
+			}
+			if mkErr := cur.Mkdir(seg, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+				return "", mkErr
+			}
+			info, serr = cur.Lstat(seg)
+		}
+		if serr != nil {
+			return "", serr
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("agy log path component %q is not a real directory", seg)
+		}
+		next, oerr := cur.OpenRoot(seg)
+		if oerr != nil {
+			return "", oerr
+		}
+		_ = cur.Close()
+		cur = next
+	}
+	return filepath.Join(homeDir, ".gemini", "antigravity-cli", "log"), nil
+}
+
+// CheckSafeAgyLogDir validates existing components of
+// $homeDir/.gemini/antigravity-cli/log using os.OpenRoot and Lstat without
+// creating any directories. Missing components are ignored; any existing
+// symlink or non-directory fails closed.
+func CheckSafeAgyLogDir(homeDir string) error {
+	_, err := walkSafeAgyLogDir(homeDir, false)
+	return err
+}
+
+// EnsureSafeAgyLogDir creates $homeDir/.gemini/antigravity-cli/log with 0o700
+// permissions using os.OpenRoot and Lstat at every path component, failing
+// closed if any component is a symlink or non-directory.
+func EnsureSafeAgyLogDir(homeDir string) (string, error) {
+	return walkSafeAgyLogDir(homeDir, true)
+}
+
+func openNoSymlinkDirRoot(baseDir string, relSegments []string) (*os.Root, error) {
+	cur, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, seg := range relSegments {
+		if seg == "" || seg == "." {
+			continue
+		}
+		info, serr := cur.Lstat(seg)
+		if serr != nil || !info.IsDir() {
+			_ = cur.Close()
+			if serr != nil {
+				return nil, serr
+			}
+			return nil, fmt.Errorf("path component %q is not a real directory", seg)
+		}
+		next, oerr := cur.OpenRoot(seg)
+		_ = cur.Close()
+		if oerr != nil {
+			return nil, oerr
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
 // trackAgyProcessSessionID finds the native ~/.gemini/antigravity-cli/log/cli-*.log
 // file owned by child process pid (verified via the PID header on its initial lines)
 // and returns the latest top-level conversation UUID from "Streaming conversation <uuid>".
@@ -1219,23 +1341,55 @@ func trackAgyProcessSessionID(ctx context.Context, env map[string]string, pid in
 		return ""
 	}
 	if explicitLog := strings.TrimSpace(lookupEnv(env, AgyTrackedLogFileEnv)); explicitLog != "" {
-		if !filepath.IsAbs(explicitLog) {
+		clean := filepath.Clean(explicitLog)
+		if !filepath.IsAbs(clean) {
 			return ""
 		}
-		clean := filepath.Clean(explicitLog)
-		root, err := os.OpenRoot(filepath.Dir(clean))
-		if err != nil {
-			return ""
+		dir := filepath.Dir(clean)
+		base := filepath.Base(clean)
+		var root *os.Root
+		var err error
+		if home := strings.TrimSpace(resolveHome(env)); home != "" && filepath.IsAbs(home) {
+			cleanHome := filepath.Clean(home)
+			if dir == filepath.Join(cleanHome, ".gemini", "antigravity-cli", "log") {
+				root, err = openNoSymlinkDirRoot(cleanHome, []string{".gemini", "antigravity-cli", "log"})
+				if err != nil {
+					return ""
+				}
+			}
+		}
+		if root == nil {
+			rootPrefix := filepath.VolumeName(dir) + string(filepath.Separator)
+			rest := strings.TrimPrefix(dir, rootPrefix)
+			rawSegs := strings.Split(rest, string(filepath.Separator))
+			segs := make([]string, 0, len(rawSegs))
+			for _, s := range rawSegs {
+				if s != "" && s != "." {
+					segs = append(segs, s)
+				}
+			}
+			root, err = openNoSymlinkDirRoot(rootPrefix, segs)
+			if err != nil {
+				return ""
+			}
 		}
 		defer func() { _ = root.Close() }()
-		id, _ := scanAgyLogForPID(ctx, root, filepath.Base(clean), strconv.Itoa(pid))
+		if fi, lerr := root.Lstat(base); lerr != nil || !fi.Mode().IsRegular() {
+			return ""
+		}
+		id, _ := scanAgyLogForPID(ctx, root, base, strconv.Itoa(pid))
 		return id
 	}
-	logDir := AgyLogDir(env)
-	if logDir == "" {
+	home := strings.TrimSpace(resolveHome(env))
+	if home == "" || !filepath.IsAbs(home) {
 		return ""
 	}
-	entries, err := os.ReadDir(logDir)
+	root, err := openNoSymlinkDirRoot(filepath.Clean(home), []string{".gemini", "antigravity-cli", "log"})
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = root.Close() }()
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return ""
 	}
@@ -1278,12 +1432,6 @@ func trackAgyProcessSessionID(ctx context.Context, env map[string]string, pid in
 		}
 		return strings.Compare(b.name, a.name)
 	})
-
-	root, err := os.OpenRoot(logDir)
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = root.Close() }()
 
 	pidToken := strconv.Itoa(pid)
 	for _, c := range cands {
@@ -1389,8 +1537,11 @@ func extractAgyStreamingUUID(line string) string {
 }
 
 func discoverAgySessionIDFromHistory(ctx context.Context, home string, since time.Time, scope discoveryScope) string {
-	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
-	root, err := os.OpenRoot(cliDir)
+	home = strings.TrimSpace(home)
+	if home == "" || !filepath.IsAbs(home) {
+		return ""
+	}
+	root, err := openNoSymlinkDirRoot(filepath.Clean(home), []string{".gemini", "antigravity-cli"})
 	if err != nil {
 		return ""
 	}

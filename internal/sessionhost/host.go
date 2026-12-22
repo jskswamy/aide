@@ -81,6 +81,7 @@ type GenerationSpec struct {
 	HandoffFile           string // ephemeral handoff-*.md owned by this generation (if any); never persisted
 	TrackedLogFile        string // optional per-generation agy --log-file path for host-side PID tracking (never injected into child env)
 	TrackedLogFileManaged bool   // true when aide synthesized an isolated per-generation TrackedLogFile
+	TrackedLogDisabled    bool   // true when prepareAgyLogFile blocked/rejected log tracking; disables fallback host discovery
 	InitialInput          []byte // optional type-ahead bytes written once to Gen 1 ptmx; cleared before Gen 2+
 }
 
@@ -754,7 +755,7 @@ func (h *Host) requestRestart(
 		if trackedID := h.latestTrackedSessionID(ctx, prevSpec, prevGen); trackedID != "" {
 			prevState.HarnessSessionID = trackedID
 		}
-		if prevState.HarnessSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc {
+		if prevState.HarnessSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc && prevSpec.TrackedLogFile == "" && !prevSpec.TrackedLogDisabled {
 			if discovered, derr := h.discoverSessionIDForGen(ctx, prevSpec, prevGen.started); derr == nil && discovered != "" {
 				prevState.HarnessSessionID = discovered
 			}
@@ -890,7 +891,7 @@ func (h *Host) requestRestart(
 		h.stateMu.Unlock()
 		trackedID := h.latestTrackedSessionID(transferCtx, prevSpec, prevGen)
 		srcSessionID := cmp.Or(trackedID, liveSessionID, prevState.HarnessSessionID)
-		if srcSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc {
+		if srcSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc && prevSpec.TrackedLogFile == "" && !prevSpec.TrackedLogDisabled {
 			if discovered, derr := h.discoverSessionIDForGen(transferCtx, prevSpec, prevGen.started); derr == nil && discovered != "" {
 				srcSessionID = discovered
 			}
@@ -961,7 +962,7 @@ func (h *Host) requestRestart(
 	}
 
 	// If no harness session ID was captured while running, attempt post-exit discovery.
-	if !resumeTarget && !switchingHarness && nextSpec.State.HarnessSessionID == "" && nextSpec.HasHarnessDesc {
+	if !resumeTarget && !switchingHarness && nextSpec.State.HarnessSessionID == "" && nextSpec.HasHarnessDesc && (prevSpec == nil || (prevSpec.TrackedLogFile == "" && !prevSpec.TrackedLogDisabled)) && !nextSpec.TrackedLogDisabled {
 		if discovered, derr := h.discoverSessionIDForGen(ctx, nextSpec, prevGen.started); derr == nil && discovered != "" {
 			candidate = nextSpec.State.Clone()
 			candidate.HarnessSessionID = discovered
@@ -1316,7 +1317,8 @@ func (h *Host) isPeerOwnedSessionID(id string) bool {
 	}
 	peers, err := sessionctl.Discover(h.cfg.StateDir)
 	if err != nil {
-		return false
+		// Fail closed: if peer discovery fails, assume the ID could belong to a live peer.
+		return true
 	}
 	for _, m := range peers {
 		if m.PID != h.hostPID && m.HarnessSessionID == id {
@@ -1327,12 +1329,14 @@ func (h *Host) isPeerOwnedSessionID(id string) bool {
 }
 
 func (h *Host) trackProcessSessionID(ctx context.Context, spec *GenerationSpec, gen *genHandle) string {
-	if spec == nil || !spec.HasHarnessDesc || gen == nil || gen.pid <= 0 || !spec.HarnessDesc.Resume.HasProcessTracking() {
+	if spec == nil || spec.TrackedLogDisabled || !spec.HasHarnessDesc || gen == nil || gen.pid <= 0 || !spec.HarnessDesc.Resume.HasProcessTracking() {
 		return ""
 	}
 	envMap := envSliceToMap(spec.Env)
 	if spec.TrackedLogFile != "" {
 		envMap[harness.AgyTrackedLogFileEnv] = spec.TrackedLogFile
+	} else {
+		delete(envMap, harness.AgyTrackedLogFileEnv)
 	}
 	id := spec.HarnessDesc.Resume.TrackProcessSessionID(ctx, envMap, gen.pid, gen.started)
 	if !isValidTrackedSessionID(id) {
@@ -1342,7 +1346,7 @@ func (h *Host) trackProcessSessionID(ctx context.Context, spec *GenerationSpec, 
 		h.stateMu.Lock()
 		curID := h.sessionState.HarnessSessionID
 		h.stateMu.Unlock()
-		if curID != "" && id != curID && h.isPeerOwnedSessionID(id) {
+		if id != curID && h.isPeerOwnedSessionID(id) {
 			return ""
 		}
 	}
@@ -1397,6 +1401,9 @@ func (h *Host) syncDiscoveredSessionID(ctx context.Context, gen *genHandle, emit
 			}
 			return
 		}
+		if spec.TrackedLogFile != "" || spec.TrackedLogDisabled {
+			return
+		}
 	}
 
 	if curID != "" {
@@ -1436,6 +1443,8 @@ func (h *Host) discoverSessionIDForGen(ctx context.Context, spec *GenerationSpec
 		return "", nil
 	}
 	envMap := envSliceToMap(spec.Env)
+	delete(envMap, harness.AgyTrackedLogFileEnv)
+	delete(envMap, "AIDE_CHILD_PID")
 	h.stateMu.Lock()
 	cwd := spec.State.CWD
 	if cwd == "" {
@@ -1890,6 +1899,22 @@ func cleanStaleHandoffFiles(runtimeDir, keepPath string) {
 	}
 }
 
+type dryRunContextKey struct{}
+
+func withDryRun(ctx context.Context) context.Context {
+	return context.WithValue(ctx, dryRunContextKey{}, true)
+}
+
+// IsDryRun reports whether ctx originates from Host.ValidateRestart dry-run
+// generation preparation so callbacks can skip side effects such as mkdir.
+func IsDryRun(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(dryRunContextKey{}).(bool)
+	return v
+}
+
 // ValidateRestart performs a dry-run generation preparation for cs without
 // signaling the running child or mutating Host state. It uses a non-blocking
 // restartMu.TryLock so concurrent external restarts never race with modal
@@ -1927,7 +1952,7 @@ func (h *Host) ValidateRestart(ctx context.Context, cs *session.ChangeSet) error
 		if trackedID := h.latestTrackedSessionID(ctx, prevSpec, prevGen); trackedID != "" {
 			prevState.HarnessSessionID = trackedID
 		}
-		if prevState.HarnessSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc {
+		if prevState.HarnessSessionID == "" && prevSpec != nil && prevSpec.HasHarnessDesc && prevSpec.TrackedLogFile == "" && !prevSpec.TrackedLogDisabled {
 			if discovered, derr := h.discoverSessionIDForGen(ctx, prevSpec, prevGen.started); derr == nil && discovered != "" {
 				prevState.HarnessSessionID = discovered
 			}
@@ -1943,7 +1968,7 @@ func (h *Host) ValidateRestart(ctx context.Context, cs *session.ChangeSet) error
 		}
 	}
 
-	spec, err := h.cfg.PrepareGeneration(ctx, candidate, csForPrep, prevGenNum+1)
+	spec, err := h.cfg.PrepareGeneration(withDryRun(ctx), candidate, csForPrep, prevGenNum+1)
 	if err != nil {
 		return err
 	}

@@ -3296,7 +3296,11 @@ func TestHost_TrackProcessSessionID_ExplicitTrackedLogFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	explicitLog := filepath.Join(t.TempDir(), "custom-agy.log")
+	explicitDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicitLog := filepath.Join(explicitDir, "custom-agy.log")
 	if err := os.WriteFile(explicitLog, []byte(
 		"Starting language server process with pid "+strconv.Itoa(childPID)+"\n"+
 			"Streaming conversation "+convExplicit+"\n",
@@ -3338,7 +3342,7 @@ func TestHost_TrackProcessSessionID_ExplicitTrackedLogFile(t *testing.T) {
 
 	// Missing explicit log must never fall back to decoy cli-*.log.
 	specMissing := *spec
-	specMissing.TrackedLogFile = filepath.Join(t.TempDir(), "does-not-exist.log")
+	specMissing.TrackedLogFile = filepath.Join(explicitDir, "does-not-exist.log")
 	if got := h.trackProcessSessionID(context.Background(), &specMissing, gen); got != "" {
 		t.Fatalf("missing TrackedLogFile fell back to %q, want empty", got)
 	}
@@ -3387,7 +3391,11 @@ func TestHost_TrackProcessSessionID_PeerOwnedDefense(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	logPath := filepath.Join(t.TempDir(), trackedLogFn)
+	logDirTmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(logDirTmp, trackedLogFn)
 	writeLog := func(convID string) {
 		t.Helper()
 		content := "Starting language server process with pid " + strconv.Itoa(childPID) + "\n" +
@@ -3448,11 +3456,198 @@ func TestHost_TrackProcessSessionID_PeerOwnedDefense(t *testing.T) {
 		t.Fatalf("managed log peer-owned ID = %q, want %q", got, peerConvID)
 	}
 
-	// Empty current ID is still allowed to adopt peerConvID on first capture.
+	// Fresh unmanaged session (curID == "") must ALSO refuse latching onto peerConvID.
 	h.stateMu.Lock()
 	h.sessionState.HarnessSessionID = ""
 	h.stateMu.Unlock()
+	if got := h.trackProcessSessionID(context.Background(), spec, gen); got != "" {
+		t.Fatalf("fresh unisolated log latched onto peer-owned %q, want empty", got)
+	}
+
+	// Unmanaged session explicitly resumed to peerConvID (curID == peerConvID) still reports it.
+	h.stateMu.Lock()
+	h.sessionState.HarnessSessionID = peerConvID
+	h.stateMu.Unlock()
 	if got := h.trackProcessSessionID(context.Background(), spec, gen); got != peerConvID {
-		t.Fatalf("unisolated log with empty curID = %q, want %q", got, peerConvID)
+		t.Fatalf("unisolated log with matching curID = %q, want %q", got, peerConvID)
+	}
+}
+
+func TestHost_TrackedLogFileBlocksHistoryFallbackAndScrubsAmbientKeys(t *testing.T) {
+	t.Parallel()
+	agy, ok := harness.Lookup("agy")
+	if !ok {
+		t.Fatal("agy harness descriptor missing")
+	}
+
+	home := t.TempDir()
+	workDir := filepath.Join(home, "repo")
+	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	logDir := filepath.Join(cliDir, "log")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		convHistory = "dddddddd-1111-4444-8888-000000000001"
+		convDecoy   = "eeeeeeee-2222-4444-8888-000000000002"
+		childPID    = 6262
+	)
+
+	// Shared history.jsonl has a matching conversation in workDir.
+	nowMS := time.Now().UnixMilli()
+	histLine := `{"display":"hi","timestamp":` + strconv.FormatInt(nowMS, 10) + `,"workspace":` + strconv.Quote(workDir) + `,"conversationId":"` + convHistory + `"}` + "\n"
+	if err := os.WriteFile(filepath.Join(cliDir, "history.jsonl"), []byte(histLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Decoy log matching childPID inside logDir.
+	decoyLog := filepath.Join(logDir, "cli-20261222_084708.log")
+	if err := os.WriteFile(decoyLog, []byte(
+		"Starting language server process with pid "+strconv.Itoa(childPID)+"\n"+
+			"Streaming conversation "+convDecoy+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Managed explicit log exists but has no Streaming conversation yet (e.g. fresh/collided).
+	managedLog := filepath.Join(logDir, "cli-20261222_084708-test-p1-g1.log")
+	if err := os.WriteFile(managedLog, []byte(
+		"Starting language server process with pid "+strconv.Itoa(childPID)+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st := testSessionState(t)
+	st.Harness = "agy"
+	st.CWD = workDir
+	st.ProjectRoot = workDir
+	spec := &GenerationSpec{
+		Env: []string{
+			"HOME=" + home,
+			// Attempted ambient spoofing in spec.Env:
+			harness.AgyTrackedLogFileEnv + "=" + decoyLog,
+			"AIDE_CHILD_PID=" + strconv.Itoa(childPID),
+		},
+		State:                 st,
+		HarnessDesc:           agy,
+		HasHarnessDesc:        true,
+		TrackedLogFile:        managedLog,
+		TrackedLogFileManaged: true,
+	}
+	h, err := NewHost(Config{
+		HomeDir:     home,
+		OuterStdin:  os.Stdin,
+		OuterStdout: os.Stdout,
+		Stderr:      io.Discard,
+		Initial:     spec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := &genHandle{pid: childPID, started: time.Now().Add(-5 * time.Second)}
+	h.stateMu.Lock()
+	h.activeSpec = spec
+	h.curGen = gen
+	h.stateMu.Unlock()
+
+	// 1. syncDiscoveredSessionID must NOT fall through to shared history.jsonl when TrackedLogFile is set.
+	h.syncDiscoveredSessionID(context.Background(), gen, false)
+	if got := h.State().HarnessSessionID; got != "" {
+		t.Fatalf("syncDiscoveredSessionID fell through to %q when TrackedLogFile is set", got)
+	}
+
+	// 2. Ambient AIDE_AGY_LOG_FILE and AIDE_CHILD_PID in spec.Env are ignored by trackProcessSessionID (when TrackedLogFile == "").
+	spoofDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoofLog := filepath.Join(spoofDir, "spoofed.log")
+	if err := os.WriteFile(spoofLog, []byte(
+		"Starting language server process with pid 99999\n"+
+			"Streaming conversation "+convDecoy+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specAmbient := *spec
+	specAmbient.TrackedLogFile = ""
+	specAmbient.TrackedLogFileManaged = false
+	specAmbient.Env = []string{
+		"HOME=" + home,
+		harness.AgyTrackedLogFileEnv + "=" + spoofLog,
+		"AIDE_CHILD_PID=" + strconv.Itoa(childPID),
+	}
+	if got := h.trackProcessSessionID(context.Background(), &specAmbient, &genHandle{pid: 99999, started: gen.started}); got != "" {
+		t.Fatalf("trackProcessSessionID honored ambient AIDE_AGY_LOG_FILE: got %q", got)
+	}
+	// Verify discoverSessionIDForGen ignores ambient AIDE_CHILD_PID / AIDE_AGY_LOG_FILE.
+	if err := os.Remove(filepath.Join(cliDir, "history.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if got, derr := h.discoverSessionIDForGen(context.Background(), &specAmbient, gen.started); derr != nil || got != "" {
+		t.Fatalf("discoverSessionIDForGen honored ambient AIDE_CHILD_PID/AIDE_AGY_LOG_FILE: got (%q, %v)", got, derr)
+	}
+
+	// 3. isPeerOwnedSessionID fails closed (true) when StateDir triggers a sessionctl.Discover error.
+	hRel, err := NewHost(Config{
+		HomeDir:     home,
+		StateDir:    "relative/state",
+		OuterStdin:  os.Stdin,
+		OuterStdout: os.Stdout,
+		Stderr:      io.Discard,
+		Initial:     spec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hRel.isPeerOwnedSessionID(convDecoy) {
+		t.Fatal("isPeerOwnedSessionID returned false on invalid StateDir, want true (fail closed)")
+	}
+
+	// 3. ValidateRestart must NOT fall through to history.jsonl when TrackedLogFile is set.
+	if err := os.WriteFile(filepath.Join(cliDir, "history.jsonl"), []byte(histLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var seenCandidate session.State
+	var seenDryRun bool
+	h.cfg.PrepareGeneration = func(ctx context.Context, cand session.State, _ *session.ChangeSet, _ int) (*GenerationSpec, error) {
+		seenCandidate = cand
+		seenDryRun = IsDryRun(ctx)
+		return &GenerationSpec{State: cand}, nil
+	}
+	if IsDryRun(context.Background()) || IsDryRun(nil) { //nolint:staticcheck // verifying nil safety
+		t.Fatal("IsDryRun should be false for background/nil context")
+	}
+	if err := h.ValidateRestart(context.Background(), &session.ChangeSet{WithCaps: []string{"github"}}); err != nil {
+		t.Fatalf("ValidateRestart: %v", err)
+	}
+	if !seenDryRun {
+		t.Fatal("ValidateRestart did not mark PrepareGeneration ctx with IsDryRun")
+	}
+	if seenCandidate.HarnessSessionID != "" {
+		t.Fatalf("ValidateRestart fell through to history.jsonl: HarnessSessionID = %q", seenCandidate.HarnessSessionID)
+	}
+
+	// 4. TrackedLogDisabled must block both trackProcessSessionID and ValidateRestart fallback to history.jsonl.
+	specDisabled := *spec
+	specDisabled.TrackedLogFile = ""
+	specDisabled.TrackedLogFileManaged = false
+	specDisabled.TrackedLogDisabled = true
+	h.stateMu.Lock()
+	h.activeSpec = &specDisabled
+	h.stateMu.Unlock()
+	if got := h.trackProcessSessionID(context.Background(), &specDisabled, gen); got != "" {
+		t.Fatalf("TrackedLogDisabled allowed trackProcessSessionID: got %q", got)
+	}
+	h.syncDiscoveredSessionID(context.Background(), gen, false)
+	if got := h.State().HarnessSessionID; got != "" {
+		t.Fatalf("TrackedLogDisabled allowed syncDiscoveredSessionID fallback: got %q", got)
+	}
+	seenCandidate = session.State{}
+	if err := h.ValidateRestart(context.Background(), &session.ChangeSet{WithCaps: []string{"github"}}); err != nil {
+		t.Fatalf("ValidateRestart (disabled): %v", err)
+	}
+	if seenCandidate.HarnessSessionID != "" {
+		t.Fatalf("TrackedLogDisabled allowed ValidateRestart fallback: HarnessSessionID = %q", seenCandidate.HarnessSessionID)
 	}
 }

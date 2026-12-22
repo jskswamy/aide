@@ -34,8 +34,11 @@ Inside the Launchpad:
   `aide resume <id>`, or `aide resume "auth fix"` without opening the empty
   picker first.
 
-Passing explicit launch flags (such as `--agent`, `--resume`, `--resolve`, `--no-session-host`, or `-- <agent-args>`) skips the
-Launchpad and shows the inline pre-spawn Launch HUD:
+Passing explicit launch flags (such as `--agent`, `--resolve`, or `-- <agent-args>`) skips the
+Launchpad and shows the inline pre-spawn Launch HUD. `--resume` and launches
+immediately following an interactive YubiKey unlock skip the 3-second Launch HUD
+and start immediately unless `--resolve` is passed; `--no-session-host` prints
+static startup info without the session host:
 
 ```
 $ aide --agent claude

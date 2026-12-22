@@ -75,21 +75,6 @@ func (c *SecretCache) InteractivePrompted() bool {
 	return c.interactivePrompted
 }
 
-// MarkInteractivePrompted records that an interactive hardware prompt overlay
-// was displayed for the active profile generation. It is a no-op on a nil or
-// already-closed cache.
-func (c *SecretCache) MarkInteractivePrompted() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return
-	}
-	c.interactivePrompted = true
-}
-
 func (c *SecretCache) clearEntriesLocked() {
 	for _, entry := range c.entries {
 		secrets.ClearMapValues(entry.values)

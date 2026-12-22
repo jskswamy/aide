@@ -10,9 +10,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jskswamy/aide/internal/config"
+	"github.com/jskswamy/aide/internal/envscrub"
+	"github.com/jskswamy/aide/internal/fsutil"
 	"github.com/jskswamy/aide/internal/harness"
+	"github.com/jskswamy/aide/internal/sandbox"
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/internal/sessionhost"
@@ -89,9 +93,8 @@ func spawnLivePeerMeta(t *testing.T, stateDir string, meta sessionctl.Meta) int 
 }
 
 func TestAgyTrackedLogFile_Gen1AndGen2AndUserSupplied(t *testing.T) {
-	home, proj, cfgDir, rtDir, sbDir, _ := setupPrepareTestEnv(t, "agy")
-
 	t.Run("ManagedGen1ViaLaunchDoesNotPersistInUserArgs", func(t *testing.T) {
+		_, proj, cfgDir, _, _, _ := setupPrepareTestEnv(t, "agy")
 		var gotSpec *sessionhost.GenerationSpec
 		l := &Launcher{
 			Interactive:   true,
@@ -133,6 +136,7 @@ func TestAgyTrackedLogFile_Gen1AndGen2AndUserSupplied(t *testing.T) {
 	})
 
 	t.Run("ManagedGen2ViaPrepareGeneration", func(t *testing.T) {
+		home, proj, cfgDir, rtDir, sbDir, _ := setupPrepareTestEnv(t, "agy")
 		l := &Launcher{ConfigDir: cfgDir}
 		prep := l.makePrepareGeneration(proj, home, proj, rtDir, sbDir, false, "default", "agy", "agy", nil, nil, nil)
 		cand := session.State{
@@ -167,7 +171,8 @@ func TestAgyTrackedLogFile_Gen1AndGen2AndUserSupplied(t *testing.T) {
 	})
 
 	t.Run("UserSuppliedLogFilePreservedNotManaged", func(t *testing.T) {
-		customLog := filepath.Join(t.TempDir(), "custom-agy.log")
+		home, proj, cfgDir, rtDir, sbDir, _ := setupPrepareTestEnv(t, "agy")
+		customLog := filepath.Join(fsutil.ResolveNearest(t.TempDir()), "custom-agy.log")
 		var gotSpec *sessionhost.GenerationSpec
 		l := &Launcher{
 			Interactive:   true,
@@ -212,6 +217,7 @@ func TestAgyTrackedLogFile_Gen1AndGen2AndUserSupplied(t *testing.T) {
 	})
 
 	t.Run("PrepareSwitchPassesReqGenNumForAgy", func(t *testing.T) {
+		home, proj, cfgDir, rtDir, sbDir, _ := setupPrepareTestEnv(t, "agy")
 		l := &Launcher{ConfigDir: cfgDir}
 		agyDesc, _ := harness.Lookup("agy")
 		mem := &handoffMemory{}
@@ -343,10 +349,10 @@ func TestHasLiveSiblingSession(t *testing.T) {
 	proj := t.TempDir()
 	otherProj := t.TempDir()
 
-	if hasLiveSiblingSession("", os.Getpid(), "self", "opencode", proj, proj) {
+	if hasLiveSiblingSession("", os.Getpid(), "opencode", proj, proj) {
 		t.Fatal("empty stateDir must return false")
 	}
-	if hasLiveSiblingSession(stateDir, os.Getpid(), "self", "opencode", proj, proj) {
+	if hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", proj, proj) {
 		t.Fatal("missing ctl dir must return false")
 	}
 
@@ -358,23 +364,23 @@ func TestHasLiveSiblingSession(t *testing.T) {
 	})
 
 	// Self PID skipped.
-	if hasLiveSiblingSession(stateDir, peerPID, "other", "opencode", proj, proj) {
+	if hasLiveSiblingSession(stateDir, peerPID, "opencode", proj, proj) {
 		t.Fatal("matching selfPID must be skipped")
 	}
-	// Self session ID skipped.
-	if hasLiveSiblingSession(stateDir, os.Getpid(), "aaaa1111-1111-4111-8111-111111111111", "opencode", proj, proj) {
-		t.Fatal("matching selfSessionID must be skipped")
+	// Different PID sharing AideSessionID must NOT be skipped (blocks concurrent aide --resume <active-id>).
+	if !hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", proj, proj) {
+		t.Fatal("different PID sharing AideSessionID must still be detected as live sibling")
 	}
 	// ProjectRoot match across different cwd inside same repo.
-	if !hasLiveSiblingSession(stateDir, os.Getpid(), "other", "opencode", filepath.Join(proj, "other-sub"), proj) {
+	if !hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", filepath.Join(proj, "other-sub"), proj) {
 		t.Fatal("expected match via shared projectRoot")
 	}
 	// Different project and cwd.
-	if hasLiveSiblingSession(stateDir, os.Getpid(), "other", "opencode", otherProj, otherProj) {
+	if hasLiveSiblingSession(stateDir, os.Getpid(), "opencode", otherProj, otherProj) {
 		t.Fatal("unrelated directory must not match")
 	}
 	// Different harness.
-	if hasLiveSiblingSession(stateDir, os.Getpid(), "other", "claude", proj, proj) {
+	if hasLiveSiblingSession(stateDir, os.Getpid(), "claude", proj, proj) {
 		t.Fatal("different harness must not match")
 	}
 	// Empty target paths must not match empty peer paths.
@@ -384,7 +390,245 @@ func TestHasLiveSiblingSession(t *testing.T) {
 		ProjectRoot:   "",
 		Harness:       "claude",
 	})
-	if hasLiveSiblingSession(stateDir, os.Getpid(), "other", "claude", "", "") {
+	if hasLiveSiblingSession(stateDir, os.Getpid(), "claude", "", "") {
 		t.Fatal("empty paths must be ignored")
+	}
+	// Discover error (relative stateDir) must fail closed (return true).
+	if !hasLiveSiblingSession("relative/state", os.Getpid(), "opencode", proj, proj) {
+		t.Fatal("relative stateDir causing Discover error must fail closed (return true)")
+	}
+}
+
+func TestPrepareAgyLogFile_PolicyAndSymlinkAndDryRunGuards(t *testing.T) {
+	t.Run("DeniedOrNeverAllowSkipsInjectionAndCreatesNoDir", func(t *testing.T) {
+		home := t.TempDir()
+		proj := t.TempDir()
+		rtDir := t.TempDir()
+		logDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
+		pol := &sandbox.Policy{ExtraDenied: []string{logDir}}
+
+		args, logPath, managed, disabled := prepareAgyLogFile(home, proj, proj, rtDir, "11111111-1111-4111-8111-111111111111", 1, []string{"--model", "flash"}, nil, nil, pol, false)
+		if managed || !disabled || logPath != "" || !slices.Equal(args, []string{"--model", "flash"}) {
+			t.Fatalf("expected denied logDir to disable tracking, got args=%v logPath=%q managed=%v disabled=%v", args, logPath, managed, disabled)
+		}
+		if _, err := os.Stat(logDir); !os.IsNotExist(err) {
+			t.Fatalf("expected logDir not created when denied, stat err=%v", err)
+		}
+
+		// User-supplied --log-file targeting denied path keeps args unchanged and disables fallback tracking.
+		deniedFile := filepath.Join(logDir, "user.log")
+		userArgs := []string{"--log-file", deniedFile}
+		args, logPath, managed, disabled = prepareAgyLogFile(home, proj, proj, rtDir, "11111111-1111-4111-8111-111111111111", 1, userArgs, nil, nil, pol, false)
+		if managed || !disabled || logPath != "" || !slices.Equal(args, userArgs) {
+			t.Fatalf("expected denied user log-file withheld and disabled, got args=%v logPath=%q managed=%v disabled=%v", args, logPath, managed, disabled)
+		}
+
+		// Control-plane user-supplied --log-file (~/.config/aide/config.yaml) withheld and disabled.
+		cpFile := filepath.Join(home, ".config", "aide", "config.yaml")
+		cpArgs := []string{"--log-file", cpFile}
+		args, logPath, managed, disabled = prepareAgyLogFile(home, proj, proj, rtDir, "11111111-1111-4111-8111-111111111111", 1, cpArgs, nil, nil, nil, false)
+		if managed || !disabled || logPath != "" || !slices.Equal(args, cpArgs) {
+			t.Fatalf("expected control-plane user log-file withheld and disabled, got args=%v logPath=%q managed=%v disabled=%v", args, logPath, managed, disabled)
+		}
+
+		// /** glob in neverAllow blocks managed injection even with policy == nil (sbDisabled).
+		neverAllow := []string{"~/.gemini/antigravity-cli/**"}
+		args, logPath, managed, disabled = prepareAgyLogFile(home, proj, proj, rtDir, "11111111-1111-4111-8111-111111111111", 1, nil, neverAllow, nil, nil, false)
+		if managed || !disabled || logPath != "" || len(args) != 0 {
+			t.Fatalf("expected neverAllow /** with policy=nil to disable tracking, got args=%v logPath=%q managed=%v disabled=%v", args, logPath, managed, disabled)
+		}
+		if _, err := os.Stat(logDir); !os.IsNotExist(err) {
+			t.Fatalf("expected logDir not created when blocked by neverAllow, stat err=%v", err)
+		}
+
+		// Pre-filtered nonexistent literal sandboxCfg.Denied blocks managed injection even with policy == nil.
+		sbCfg := &config.SandboxPolicy{Denied: []string{logDir}}
+		args, logPath, managed, disabled = prepareAgyLogFile(home, proj, proj, rtDir, "11111111-1111-4111-8111-111111111111", 1, nil, nil, sbCfg, nil, false)
+		if managed || !disabled || logPath != "" || len(args) != 0 {
+			t.Fatalf("expected sandboxCfg.Denied to disable tracking with policy=nil, got args=%v logPath=%q managed=%v disabled=%v", args, logPath, managed, disabled)
+		}
+		if _, err := os.Stat(logDir); !os.IsNotExist(err) {
+			t.Fatalf("expected logDir not created when blocked by sandboxCfg.Denied, stat err=%v", err)
+		}
+
+		// Unmanaged --log-file under symlinked parent pointing to allowed dir canonicalizes TrackedLogFile.
+		realAllowed := fsutil.ResolveNearest(t.TempDir())
+		symAllowed := filepath.Join(t.TempDir(), "allowed-link")
+		if err := os.Symlink(realAllowed, symAllowed); err != nil {
+			t.Fatal(err)
+		}
+		symAllowedLog := filepath.Join(symAllowed, "user.log")
+		wantResolved := filepath.Join(realAllowed, "user.log")
+		args, logPath, managed, disabled = prepareAgyLogFile(home, proj, proj, rtDir, "11111111-1111-4111-8111-111111111111", 1, []string{"--log-file", symAllowedLog}, nil, nil, nil, false)
+		if managed || disabled || logPath != wantResolved || !slices.Equal(args, []string{"--log-file", symAllowedLog}) {
+			t.Fatalf("expected allowed symlink parent to canonicalize to %q, got args=%v logPath=%q managed=%v disabled=%v", wantResolved, args, logPath, managed, disabled)
+		}
+
+		// Unmanaged --log-file under symlinked parent pointing into neverAllow / control plane is blocked.
+		cpDir := filepath.Join(home, ".config", "aide")
+		if err := os.MkdirAll(cpDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		symCP := filepath.Join(t.TempDir(), "cp-link")
+		if err := os.Symlink(cpDir, symCP); err != nil {
+			t.Fatal(err)
+		}
+		symCPLog := filepath.Join(symCP, "config.yaml")
+		args, logPath, managed, disabled = prepareAgyLogFile(home, proj, proj, rtDir, "11111111-1111-4111-8111-111111111111", 1, []string{"--log-file", symCPLog}, nil, nil, nil, false)
+		if managed || !disabled || logPath != "" || !slices.Equal(args, []string{"--log-file", symCPLog}) {
+			t.Fatalf("expected symlink parent into control plane to be disabled, got args=%v logPath=%q managed=%v disabled=%v", args, logPath, managed, disabled)
+		}
+		if err := os.MkdirAll(logDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		symDeniedDir := filepath.Join(t.TempDir(), "denied-link")
+		if err := os.Symlink(logDir, symDeniedDir); err != nil {
+			t.Fatal(err)
+		}
+		symDeniedLog := filepath.Join(symDeniedDir, "evil.log")
+		args, logPath, managed, disabled = prepareAgyLogFile(home, proj, proj, rtDir, "11111111-1111-4111-8111-111111111111", 1, []string{"--log-file", symDeniedLog}, neverAllow, nil, nil, false)
+		if managed || !disabled || logPath != "" || !slices.Equal(args, []string{"--log-file", symDeniedLog}) {
+			t.Fatalf("expected symlink parent into neverAllow to be disabled, got args=%v logPath=%q managed=%v disabled=%v", args, logPath, managed, disabled)
+		}
+	})
+
+	t.Run("SymlinkedGeminiSubdirFailsClosedWithoutOutsideMkdir", func(t *testing.T) {
+		home := t.TempDir()
+		outside := t.TempDir()
+		proj := t.TempDir()
+		rtDir := t.TempDir()
+		geminiDir := filepath.Join(home, ".gemini")
+		if err := os.MkdirAll(geminiDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(geminiDir, "antigravity-cli")); err != nil {
+			t.Fatal(err)
+		}
+
+		args, logPath, managed, disabled := prepareAgyLogFile(home, proj, proj, rtDir, "22222222-2222-4222-8222-222222222222", 1, nil, nil, nil, nil, false)
+		if managed || !disabled || logPath != "" || len(args) != 0 {
+			t.Fatalf("expected symlinked antigravity-cli to disable tracking, got args=%v logPath=%q managed=%v disabled=%v", args, logPath, managed, disabled)
+		}
+		if _, err := os.Stat(filepath.Join(outside, "log")); !os.IsNotExist(err) {
+			t.Fatalf("expected no log dir created outside home, stat err=%v", err)
+		}
+	})
+
+	t.Run("DryRunDoesNotCreateLogDir", func(t *testing.T) {
+		home := t.TempDir()
+		proj := t.TempDir()
+		rtDir := t.TempDir()
+		logDir := filepath.Join(home, ".gemini", "antigravity-cli", "log")
+
+		args, logPath, managed, disabled := prepareAgyLogFile(home, proj, proj, rtDir, "33333333-3333-4333-8333-333333333333", 2, nil, nil, nil, nil, true)
+		if !managed || disabled || logPath == "" || !slices.Contains(args, "--log-file") {
+			t.Fatalf("expected dry-run to still compute managed log file when safe, got args=%v logPath=%q managed=%v disabled=%v", args, logPath, managed, disabled)
+		}
+		if _, err := os.Stat(logDir); !os.IsNotExist(err) {
+			t.Fatalf("dry-run must not create logDir, stat err=%v", err)
+		}
+	})
+
+	t.Run("ProfileEnvStripsInternalTrackingKeys", func(t *testing.T) {
+		home, proj, cfgDir, rtDir, sbDir, _ := setupPrepareTestEnv(t, "agy")
+		profPath := filepath.Join(cfgDir, "profiles", "default.yaml")
+		profYAML := "agent: agy\nsandbox: false\nenv:\n  AIDE_AGY_LOG_FILE: /tmp/spoof.log\n  AIDE_CHILD_PID: \"99999\"\n  SAFE_KEY: ok\n"
+		if err := os.WriteFile(profPath, []byte(profYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		l := &Launcher{ConfigDir: cfgDir}
+		prep := l.makePrepareGeneration(proj, home, proj, rtDir, sbDir, false, "default", "agy", "agy", nil, nil, nil)
+		spec, err := prep(context.Background(), session.State{
+			AideSessionID:    "44444444-4444-4444-8444-444444444444",
+			HarnessSessionID: "55555555-5555-4555-8555-555555555555",
+			CWD:              proj,
+			ProjectRoot:      proj,
+			Profile:          "default",
+			Agent:            "agy",
+			Harness:          "agy",
+		}, nil, 2)
+		if err != nil {
+			t.Fatalf("prepareGeneration: %v", err)
+		}
+		defer func() { _ = spec.ApplyRes.Close() }()
+		for _, kv := range spec.Env {
+			k, _, _ := strings.Cut(kv, "=")
+			if envscrub.IsInternalTrackingName(k) {
+				t.Fatalf("internal tracking key %q leaked into child spec.Env", k)
+			}
+		}
+
+		// Also verify assembleLaunchEnv directly strips internal tracking keys even from ResolvedEnv.
+		res, err := assembleLaunchEnv(launchEnvSpec{
+			Context: config.Context{Env: map[string]string{"AIDE_AGY_LOG_FILE": "/tmp/spoof.log", "AIDE_CHILD_PID": "99999"}},
+			ResolvedEnv: map[string]string{
+				"AIDE_AGY_LOG_FILE": "/tmp/spoof.log",
+				"AIDE_CHILD_PID":    "99999",
+				"KEEP_ME":           "1",
+			},
+			HomeDir: home,
+		})
+		if err != nil {
+			t.Fatalf("assembleLaunchEnv: %v", err)
+		}
+		for _, kv := range res.Env {
+			k, _, _ := strings.Cut(kv, "=")
+			if envscrub.IsInternalTrackingName(k) {
+				t.Fatalf("internal tracking key %q leaked out of assembleLaunchEnv", k)
+			}
+		}
+		for _, k := range res.ExplicitKeys {
+			if envscrub.IsInternalTrackingName(k) {
+				t.Fatalf("internal tracking key %q leaked into ExplicitKeys", k)
+			}
+		}
+	})
+}
+
+func TestApplySessionResumeArgs_NonDirDiscoverySiblingGuard(t *testing.T) {
+	home, proj, cfgDir, _, _, stateDir := setupPrepareTestEnv(t, "opencode")
+	store := session.NewStore(session.DefaultSessionsDir(home))
+	st, err := session.NewState(time.Now())
+	if err != nil {
+		t.Fatalf("session.NewState: %v", err)
+	}
+	savedID := st.AideSessionID
+	st.CWD = proj
+	st.ProjectRoot = proj
+	st.Profile = "default"
+	st.Agent = "opencode"
+	st.Harness = "opencode"
+	if err := store.Save(st); err != nil {
+		t.Fatalf("store.Save: %v", err)
+	}
+
+	spawnLivePeerMeta(t, stateDir, sessionctl.Meta{
+		AideSessionID: "fedcba98-7654-4321-8765-432109876543",
+		CWD:           proj,
+		ProjectRoot:   proj,
+		Harness:       "opencode",
+	})
+
+	l := &Launcher{
+		Interactive:   true,
+		ConfigDir:     cfgDir,
+		Resume:        savedID,
+		ResumeSet:     true,
+		SessionStore:  store,
+		skipLaunchHUD: true,
+		SessionHostRunner: func(cfg sessionhost.Config) error {
+			if cfg.Initial != nil {
+				_ = cfg.Initial.ApplyRes.Close()
+			}
+			t.Fatal("SessionHostRunner must not run when sibling blocks ResumeModeSession")
+			return nil
+		},
+	}
+	launchErr := l.Launch(proj, "opencode", nil, false, false, nil, nil)
+	if launchErr == nil {
+		t.Fatal("expected Launch --resume to fail closed when live opencode sibling is active")
+	}
+	if !strings.Contains(launchErr.Error(), "while another opencode session is active in this directory") {
+		t.Fatalf("unexpected error: %v", launchErr)
 	}
 }

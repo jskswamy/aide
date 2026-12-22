@@ -570,7 +570,10 @@ default_profile: work
 		if err := l.Launch(cwd, "", nil, false, false, nil, nil); err != nil {
 			t.Fatalf("Launch: %v", err)
 		}
-		if gotSpec == nil || string(gotSpec.InitialInput) != "resume_ahead\n" {
+		if gotSpec == nil {
+			t.Fatal("expected non-nil GenerationSpec")
+		}
+		if string(gotSpec.InitialInput) != "resume_ahead\n" {
 			t.Fatalf("InitialInput = %q, want %q", gotSpec.InitialInput, "resume_ahead\n")
 		}
 	})
@@ -603,7 +606,7 @@ default_profile: work
 
 	t.Run("InteractiveYubiKeyPromptSkipsHUDAndForwardsTypeAhead", func(t *testing.T) {
 		sc := NewSecretCache("work")
-		sc.MarkInteractivePrompted()
+		markInteractivePromptedForTest(sc)
 		var gotSpec *sessionhost.GenerationSpec
 		l := &Launcher{
 			Interactive: true,
@@ -627,14 +630,17 @@ default_profile: work
 		if err := l.Launch(cwd, "", nil, false, false, nil, nil); err != nil {
 			t.Fatalf("Launch: %v", err)
 		}
-		if gotSpec == nil || string(gotSpec.InitialInput) != "after_yk\n" {
+		if gotSpec == nil {
+			t.Fatal("expected non-nil GenerationSpec")
+		}
+		if string(gotSpec.InitialInput) != "after_yk\n" {
 			t.Fatalf("InitialInput = %q, want %q", gotSpec.InitialInput, "after_yk\n")
 		}
 	})
 
 	t.Run("InteractiveYubiKeyPromptWithResolveStillRunsHUD", func(t *testing.T) {
 		sc := NewSecretCache("work")
-		sc.MarkInteractivePrompted()
+		markInteractivePromptedForTest(sc)
 		calledHUD := false
 		l := &Launcher{
 			Interactive: true,

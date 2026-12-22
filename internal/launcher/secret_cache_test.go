@@ -766,22 +766,34 @@ default_profile: work
 	}
 }
 
+func markInteractivePromptedForTest(c *SecretCache) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	c.interactivePrompted = true
+}
+
 func TestSecretCache_InteractivePrompted(t *testing.T) {
 	// Nil-safe.
 	var nilCache *SecretCache
 	if nilCache.InteractivePrompted() {
 		t.Fatal("nil SecretCache.InteractivePrompted() = true, want false")
 	}
-	nilCache.MarkInteractivePrompted()
+	markInteractivePromptedForTest(nilCache)
 
 	cache := NewSecretCache("work")
 	if cache.InteractivePrompted() {
 		t.Fatal("new SecretCache.InteractivePrompted() = true, want false")
 	}
 
-	cache.MarkInteractivePrompted()
+	markInteractivePromptedForTest(cache)
 	if !cache.InteractivePrompted() {
-		t.Fatal("expected InteractivePrompted() == true after MarkInteractivePrompted()")
+		t.Fatal("expected InteractivePrompted() == true after markInteractivePromptedForTest()")
 	}
 
 	cache.ResetForProfile("personal")
@@ -789,7 +801,7 @@ func TestSecretCache_InteractivePrompted(t *testing.T) {
 		t.Fatal("expected ResetForProfile to clear InteractivePrompted()")
 	}
 
-	cache.MarkInteractivePrompted()
+	markInteractivePromptedForTest(cache)
 	if !cache.InteractivePrompted() {
 		t.Fatal("expected InteractivePrompted() == true after re-marking post-reset")
 	}
@@ -799,9 +811,51 @@ func TestSecretCache_InteractivePrompted(t *testing.T) {
 		t.Fatal("expected Close to clear InteractivePrompted()")
 	}
 
-	cache.MarkInteractivePrompted()
+	markInteractivePromptedForTest(cache)
 	if cache.InteractivePrompted() {
-		t.Fatal("expected MarkInteractivePrompted() after Close to be a no-op")
+		t.Fatal("expected markInteractivePromptedForTest() after Close to be a no-op")
+	}
+}
+
+func openTestPTY(t *testing.T) (*os.File, *os.File) {
+	t.Helper()
+	ptmx, pts, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open: %v", err)
+	}
+	_ = pty.Setsize(ptmx, &pty.Winsize{Rows: 24, Cols: 80})
+	return ptmx, pts
+}
+
+func runTestPINResponder(ptmx, pts *os.File, onPrompt func()) func() {
+	var once atomic.Bool
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		buf := make([]byte, 4096)
+		var accum string
+		for {
+			n, rerr := ptmx.Read(buf)
+			if n > 0 && !once.Load() {
+				accum += string(buf[:n])
+				if strings.Contains(accum, "enter launcher PIN") {
+					if once.CompareAndSwap(false, true) {
+						if onPrompt != nil {
+							onPrompt()
+						}
+						_, _ = ptmx.Write([]byte("123456\r"))
+					}
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+	return func() {
+		_ = pts.Close()
+		_ = ptmx.Close()
+		<-readerDone
 	}
 }
 
@@ -820,32 +874,8 @@ func TestSecretCache_InteractivePromptedFromPTYDecrypt(t *testing.T) {
 	_, id := writePluginStore(t, storePath, map[string][]byte{"tok": []byte("sk-hw")})
 	t.Setenv("SOPS_AGE_KEY", id)
 
-	ptmx, pts, err := pty.Open()
-	if err != nil {
-		t.Fatalf("pty.Open: %v", err)
-	}
-	defer func() { _ = ptmx.Close(); _ = pts.Close() }()
-	_ = pty.Setsize(ptmx, &pty.Winsize{Rows: 24, Cols: 80})
-
-	var once atomic.Bool
-	go func() {
-		buf := make([]byte, 4096)
-		var accum string
-		for {
-			n, rerr := ptmx.Read(buf)
-			if n > 0 && !once.Load() {
-				accum += string(buf[:n])
-				if strings.Contains(accum, "enter launcher PIN") {
-					if once.CompareAndSwap(false, true) {
-						_, _ = ptmx.Write([]byte("123456\r"))
-					}
-				}
-			}
-			if rerr != nil {
-				return
-			}
-		}
-	}()
+	ptmx, pts := openTestPTY(t)
+	defer runTestPINResponder(ptmx, pts, nil)()
 
 	cache := NewSecretCache("work")
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -857,4 +887,94 @@ func TestSecretCache_InteractivePromptedFromPTYDecrypt(t *testing.T) {
 	if !cache.InteractivePrompted() {
 		t.Fatal("expected SecretCache.InteractivePrompted() == true after PTY YubiKey decrypt")
 	}
+}
+
+func TestSecretCache_InteractivePromptedLoaderStaysFalse(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY test requires POSIX")
+	}
+
+	t.Run("non-prompted decrypt leaves InteractivePrompted false", func(t *testing.T) {
+		home := t.TempDir()
+		storePath := filepath.Join(home, "soft.enc.yaml")
+		if err := os.WriteFile(storePath, []byte("stub: true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		cache := NewSecretCache("work")
+		cache.decrypt = func(_ context.Context, _ string) (map[string]string, error) {
+			return map[string]string{"tok": "sk-soft"}, nil
+		}
+		got, err := cache.Loader(context.Background(), true, nil, nil)(storePath)
+		if err != nil || got["tok"] != "sk-soft" {
+			t.Fatalf("Loader = (%v, %v), want tok=sk-soft", got, err)
+		}
+		if cache.InteractivePrompted() {
+			t.Fatal("expected InteractivePrompted() == false after non-prompted decrypt")
+		}
+	})
+
+	t.Run("closed cache ignores interactive prompt", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		t.Setenv("SOPS_AGE_KEY_FILE", "")
+		t.Setenv("PATH", installLauncherMockPlugin(t, "testmock")+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		storePath := filepath.Join(home, "hw.enc.yaml")
+		_, id := writePluginStore(t, storePath, map[string][]byte{"tok": []byte("sk-closed")})
+		t.Setenv("SOPS_AGE_KEY", id)
+
+		ptmx, pts := openTestPTY(t)
+		defer runTestPINResponder(ptmx, pts, nil)()
+
+		cache := NewSecretCache("work")
+		cache.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		got, err := cache.Loader(ctx, true, pts, pts)(storePath)
+		if err != nil || got["tok"] != "sk-closed" {
+			t.Fatalf("closed PTY Loader = (%v, %v), want tok=sk-closed", got, err)
+		}
+		if cache.InteractivePrompted() {
+			t.Fatal("expected InteractivePrompted() == false when Loader completes on closed cache")
+		}
+	})
+
+	t.Run("in-flight prompt invalidated by ResetForProfile", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		t.Setenv("SOPS_AGE_KEY_FILE", "")
+		t.Setenv("PATH", installLauncherMockPlugin(t, "testmock")+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		storePath := filepath.Join(home, "hw.enc.yaml")
+		_, id := writePluginStore(t, storePath, map[string][]byte{"tok": []byte("sk-stale")})
+		t.Setenv("SOPS_AGE_KEY", id)
+
+		cache := NewSecretCache("work")
+		ptmx, pts := openTestPTY(t)
+		defer runTestPINResponder(ptmx, pts, func() {
+			cache.ResetForProfile("personal")
+		})()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		got, err := cache.Loader(ctx, true, pts, pts)(storePath)
+		if err != nil || got["tok"] != "sk-stale" {
+			t.Fatalf("stale-gen PTY Loader = (%v, %v), want tok=sk-stale", got, err)
+		}
+		if cache.Profile() != "personal" {
+			t.Fatalf("Profile() = %q, want personal", cache.Profile())
+		}
+		if cache.InteractivePrompted() {
+			t.Fatal("expected InteractivePrompted() == false after ResetForProfile invalidated in-flight decrypt")
+		}
+		cache.mu.Lock()
+		entryCount := len(cache.entries)
+		cache.mu.Unlock()
+		if entryCount != 0 {
+			t.Fatalf("expected stale in-flight decrypt not to populate cache entries, got %d", entryCount)
+		}
+	})
 }

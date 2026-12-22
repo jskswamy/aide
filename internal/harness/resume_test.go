@@ -856,6 +856,9 @@ func TestExtractLogFileArg(t *testing.T) {
 		{name: "flag before double dash kept", args: []string{"--log-file=/tmp/kept.log", "--", "--log-file=/tmp/ignored.log"}, wantPath: "/tmp/kept.log", wantFound: true},
 		{name: "empty equals value", args: []string{"--log-file="}, wantPath: "", wantFound: true},
 		{name: "trailing flag without value", args: []string{"--log-file", "/tmp/prev.log", "--log-file"}, wantPath: "", wantFound: true},
+		{name: "value of preceding -i flag ignored", args: []string{"-i", "--log-file=/tmp/not-a-log"}, wantPath: "", wantFound: false},
+		{name: "value of preceding --prompt flag ignored", args: []string{"--prompt", "--log-file"}, wantPath: "", wantFound: false},
+		{name: "real --log-file after value flag still found", args: []string{"-i", "hello", "--log-file", "/tmp/real.log"}, wantPath: "/tmp/real.log", wantFound: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -958,6 +961,29 @@ func TestPrepareAgyLogFile(t *testing.T) {
 				t.Errorf("subcommand %q: got (%v, %q, %v), want unchanged", sub, gotArgs, gotPath, managed)
 			}
 		}
+		for _, args := range [][]string{
+			{"--dangerously-skip-permissions", "models"},
+			{"--model", "pro", "login"},
+			{"--model=pro", "mcp"},
+			{"--log-level", "debug", "usage"},
+		} {
+			gotArgs, gotPath, managed := PrepareAgyLogFile(home, cwd, "sess", 1, 1, fixedNow, args)
+			if managed || gotPath != "" || !slices.Equal(gotArgs, args) {
+				t.Errorf("subcommand after flags %v: got (%v, %q, %v), want unchanged", args, gotArgs, gotPath, managed)
+			}
+		}
+		// Value of value-taking flag matching a subcommand name must NOT skip injection.
+		promptArgs := []string{"--prompt", "login"}
+		_, gotPath, managed := PrepareAgyLogFile(home, cwd, "sess", 1, 1, fixedNow, promptArgs)
+		if !managed || gotPath == "" {
+			t.Errorf("flag value 'login' falsely treated as subcommand: path=%q managed=%v", gotPath, managed)
+		}
+		// Token after "--" matching a subcommand name must NOT skip injection.
+		ddArgs := []string{"--", "models"}
+		_, gotPath, managed = PrepareAgyLogFile(home, cwd, "sess", 1, 1, fixedNow, ddArgs)
+		if !managed || gotPath == "" {
+			t.Errorf("token after '--' falsely treated as subcommand: path=%q managed=%v", gotPath, managed)
+		}
 	})
 }
 
@@ -971,6 +997,257 @@ func TestPrepareAgyLogFile_EmptyHomeReturnsUnchanged(t *testing.T) {
 			t.Errorf("homeDir=%q: got (%v, %q, %v), want unchanged with empty path and managed=false", badHome, gotArgs, gotPath, managed)
 		}
 	}
+}
+
+func TestEnsureSafeAgyLogDir_AndSymlinkRejection(t *testing.T) {
+	t.Parallel()
+
+	t.Run("creates nested dirs with 0700", func(t *testing.T) {
+		home := t.TempDir()
+		got, err := EnsureSafeAgyLogDir(home)
+		if err != nil {
+			t.Fatalf("EnsureSafeAgyLogDir: %v", err)
+		}
+		want := filepath.Join(home, ".gemini", "antigravity-cli", "log")
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		for _, rel := range []string{
+			".gemini",
+			filepath.Join(".gemini", "antigravity-cli"),
+			filepath.Join(".gemini", "antigravity-cli", "log"),
+		} {
+			info, serr := os.Lstat(filepath.Join(home, rel))
+			if serr != nil {
+				t.Fatalf("Lstat(%q): %v", rel, serr)
+			}
+			if !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Errorf("%q mode = %v, want dir 0700", rel, info.Mode())
+			}
+		}
+		// Idempotent on second call.
+		if _, err := EnsureSafeAgyLogDir(home); err != nil {
+			t.Fatalf("second EnsureSafeAgyLogDir: %v", err)
+		}
+		// CheckSafeAgyLogDir succeeds on existing real dirs and missing dirs without creating them.
+		if err := CheckSafeAgyLogDir(home); err != nil {
+			t.Fatalf("CheckSafeAgyLogDir(existing): %v", err)
+		}
+		fresh := t.TempDir()
+		if err := CheckSafeAgyLogDir(fresh); err != nil {
+			t.Fatalf("CheckSafeAgyLogDir(missing): %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(fresh, ".gemini")); !os.IsNotExist(err) {
+			t.Fatal("CheckSafeAgyLogDir created .gemini")
+		}
+	})
+
+	t.Run("rejects empty and relative homeDir", func(t *testing.T) {
+		for _, bad := range []string{"", "   ", "relative/home"} {
+			if _, err := EnsureSafeAgyLogDir(bad); err == nil {
+				t.Errorf("EnsureSafeAgyLogDir(%q) = nil, want error", bad)
+			}
+			if err := CheckSafeAgyLogDir(bad); err == nil {
+				t.Errorf("CheckSafeAgyLogDir(%q) = nil, want error", bad)
+			}
+		}
+	})
+
+	t.Run("fails closed when any component is a symlink", func(t *testing.T) {
+		// Case 1: .gemini is a symlink.
+		home1 := t.TempDir()
+		outside1 := t.TempDir()
+		if err := os.Symlink(outside1, filepath.Join(home1, ".gemini")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EnsureSafeAgyLogDir(home1); err == nil {
+			t.Error("expected error when .gemini is a symlink")
+		}
+		if err := CheckSafeAgyLogDir(home1); err == nil {
+			t.Error("expected CheckSafeAgyLogDir error when .gemini is a symlink")
+		}
+		if _, err := os.Lstat(filepath.Join(outside1, "antigravity-cli")); !os.IsNotExist(err) {
+			t.Error("EnsureSafeAgyLogDir created antigravity-cli through symlinked .gemini")
+		}
+
+		// Case 2: .gemini/antigravity-cli is a symlink.
+		home2 := t.TempDir()
+		outside2 := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home2, ".gemini"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside2, filepath.Join(home2, ".gemini", "antigravity-cli")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EnsureSafeAgyLogDir(home2); err == nil {
+			t.Error("expected error when .gemini/antigravity-cli is a symlink")
+		}
+		if err := CheckSafeAgyLogDir(home2); err == nil {
+			t.Error("expected CheckSafeAgyLogDir error when .gemini/antigravity-cli is a symlink")
+		}
+		if _, err := os.Lstat(filepath.Join(outside2, "log")); !os.IsNotExist(err) {
+			t.Error("EnsureSafeAgyLogDir created log through symlinked antigravity-cli")
+		}
+
+		// Case 3: .gemini/antigravity-cli/log is a symlink.
+		home3 := t.TempDir()
+		outside3 := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home3, ".gemini", "antigravity-cli"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside3, filepath.Join(home3, ".gemini", "antigravity-cli", "log")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EnsureSafeAgyLogDir(home3); err == nil {
+			t.Error("expected error when .gemini/antigravity-cli/log is a symlink")
+		}
+		if err := CheckSafeAgyLogDir(home3); err == nil {
+			t.Error("expected CheckSafeAgyLogDir error when .gemini/antigravity-cli/log is a symlink")
+		}
+	})
+
+	t.Run("trackAgyProcessSessionID rejects symlinked agy log ancestor and user log parent", func(t *testing.T) {
+		agy, ok := Lookup("agy")
+		if !ok {
+			t.Fatal("agy descriptor missing")
+		}
+		const convID = "44444444-5555-6666-7777-888888888888"
+		since := time.Now().Add(-10 * time.Second)
+		canonTemp := func(t *testing.T) string {
+			t.Helper()
+			dir := t.TempDir()
+			resolved, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				t.Fatalf("EvalSymlinks(%q): %v", dir, err)
+			}
+			return resolved
+		}
+
+		// Positive control: canonicalized non-symlinked dir returns convID.
+		cleanDir := canonTemp(t)
+		cleanLog := filepath.Join(cleanDir, "clean.log")
+		if err := os.WriteFile(cleanLog, []byte(
+			"Starting language server process with pid 8181\n"+
+				"Streaming conversation "+convID+"\n",
+		), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		envClean := map[string]string{
+			"HOME":               cleanDir,
+			AgyTrackedLogFileEnv: cleanLog,
+		}
+		if got := agy.Resume.TrackProcessSessionID(context.Background(), envClean, 8181, since); got != convID {
+			t.Fatalf("positive control returned %q, want %q", got, convID)
+		}
+
+		// Symlinked .gemini/antigravity-cli under HOME.
+		home := canonTemp(t)
+		outsideCLI := canonTemp(t)
+		outsideLogDir := filepath.Join(outsideCLI, "log")
+		if err := os.MkdirAll(outsideLogDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		logName := "cli-20261222_084708-test-p1-g1.log"
+		if err := os.WriteFile(filepath.Join(outsideLogDir, logName), []byte(
+			"Starting language server process with pid 8181\n"+
+				"Streaming conversation "+convID+"\n",
+		), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideCLI, filepath.Join(home, ".gemini", "antigravity-cli")); err != nil {
+			t.Fatal(err)
+		}
+		envManaged := map[string]string{
+			"HOME":               home,
+			AgyTrackedLogFileEnv: filepath.Join(home, ".gemini", "antigravity-cli", "log", logName),
+		}
+		if got := agy.Resume.TrackProcessSessionID(context.Background(), envManaged, 8181, since); got != "" {
+			t.Fatalf("symlinked .gemini/antigravity-cli returned %q, want empty", got)
+		}
+		// Fallback scan (no explicit log env) must also reject the symlinked ancestor.
+		envFallback := map[string]string{"HOME": home}
+		if got := agy.Resume.TrackProcessSessionID(context.Background(), envFallback, 8181, since); got != "" {
+			t.Fatalf("fallback scan followed symlinked .gemini/antigravity-cli and returned %q", got)
+		}
+
+		// Symlinked parent dir for explicit user --log-file outside AgyLogDir.
+		realDir := canonTemp(t)
+		userLog := filepath.Join(realDir, "user.log")
+		if err := os.WriteFile(userLog, []byte(
+			"Starting language server process with pid 8181\n"+
+				"Streaming conversation "+convID+"\n",
+		), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		symParent := filepath.Join(canonTemp(t), "sym-parent")
+		if err := os.Symlink(realDir, symParent); err != nil {
+			t.Fatal(err)
+		}
+		envUser := map[string]string{
+			"HOME":               canonTemp(t),
+			AgyTrackedLogFileEnv: filepath.Join(symParent, "user.log"),
+		}
+		if got := agy.Resume.TrackProcessSessionID(context.Background(), envUser, 8181, since); got != "" {
+			t.Fatalf("symlinked user log parent returned %q, want empty", got)
+		}
+
+		// Intra-$HOME symlink: ~/.gemini/antigravity-cli/log -> ../../.config/aide/secrets
+		intraHome := canonTemp(t)
+		secretsDir := filepath.Join(intraHome, ".config", "aide", "secrets")
+		if err := os.MkdirAll(secretsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(secretsDir, logName), []byte(
+			"Starting language server process with pid 8181\n"+
+				"Streaming conversation "+convID+"\n",
+		), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(intraHome, ".gemini", "antigravity-cli"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..", "..", ".config", "aide", "secrets"), filepath.Join(intraHome, ".gemini", "antigravity-cli", "log")); err != nil {
+			t.Fatal(err)
+		}
+		envIntra := map[string]string{
+			"HOME":               intraHome,
+			AgyTrackedLogFileEnv: filepath.Join(intraHome, ".gemini", "antigravity-cli", "log", logName),
+		}
+		if got := agy.Resume.TrackProcessSessionID(context.Background(), envIntra, 8181, since); got != "" {
+			t.Fatalf("intra-$HOME symlinked log dir returned %q, want empty", got)
+		}
+		// Fallback scan must also reject intra-$HOME symlinked log dir.
+		if got := agy.Resume.TrackProcessSessionID(context.Background(), map[string]string{"HOME": intraHome}, 8181, since); got != "" {
+			t.Fatalf("fallback scan followed intra-$HOME symlinked log dir and returned %q", got)
+		}
+
+		// Intermediate symlink: <dir>/logs/sub/agy.log where logs -> outside.
+		outsideNested := canonTemp(t)
+		subDir := filepath.Join(outsideNested, "sub")
+		if err := os.MkdirAll(subDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(subDir, "agy.log"), []byte(
+			"Starting language server process with pid 8181\n"+
+				"Streaming conversation "+convID+"\n",
+		), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		projDir := canonTemp(t)
+		if err := os.Symlink(outsideNested, filepath.Join(projDir, "logs")); err != nil {
+			t.Fatal(err)
+		}
+		envInter := map[string]string{
+			"HOME":               canonTemp(t),
+			AgyTrackedLogFileEnv: filepath.Join(projDir, "logs", "sub", "agy.log"),
+		}
+		if got := agy.Resume.TrackProcessSessionID(context.Background(), envInter, 8181, since); got != "" {
+			t.Fatalf("intermediate symlinked user log dir returned %q, want empty", got)
+		}
+	})
 }
 
 func TestTrackAgyProcessSessionID_ExplicitLogFile(t *testing.T) {
@@ -999,7 +1276,10 @@ func TestTrackAgyProcessSessionID_ExplicitLogFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	explicitDir := t.TempDir()
+	explicitDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	explicitPath := filepath.Join(explicitDir, "custom-name.txt")
 	if err := os.WriteFile(explicitPath, []byte(
 		"Starting language server process with pid 7777\n"+

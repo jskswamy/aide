@@ -809,7 +809,7 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 			!harnessDesc.Resume.HasDirDiscovery() &&
 			len(harnessDesc.Resume.ResumeIDArgs(activeState.HarnessSessionID)) == 0
 		var rerr error
-		extraArgs, userArgsToSave, rerr = applySessionResumeArgs(harnessDesc, hasHarnessDesc, rr, switchedHarness, false, activeState, extraArgs)
+		extraArgs, userArgsToSave, rerr = applySessionResumeArgs(harnessDesc, hasHarnessDesc, rr, switchedHarness, activeState, extraArgs)
 		if rerr != nil {
 			return rerr
 		}
@@ -2119,7 +2119,7 @@ func cloneVariantsMap(in map[string][]string) map[string][]string {
 	return out
 }
 
-func applySessionResumeArgs(desc harness.Descriptor, hasDesc bool, rr session.ResumeResolution, switchedHarness, siblingActive bool, activeState *session.State, extraArgs []string) (launchArgs []string, userArgsToSave []string, err error) {
+func applySessionResumeArgs(desc harness.Descriptor, hasDesc bool, rr session.ResumeResolution, switchedHarness bool, activeState *session.State, extraArgs []string) (launchArgs []string, userArgsToSave []string, err error) {
 	if !hasDesc {
 		if rr.Mode == session.ResumeModeSession {
 			userArgsToSave = harness.StripSecretArgs(slices.Concat(activeState.UserArgs, extraArgs))
@@ -2148,9 +2148,6 @@ func applySessionResumeArgs(desc harness.Descriptor, hasDesc bool, rr session.Re
 		if len(resumeArgs) == 0 {
 			if desc.Resume.HasDirDiscovery() {
 				return nil, nil, fmt.Errorf("cannot resume saved %s session %s: no native conversation ID was captured (pass the native session ID directly with `aide --resume <native-session-id>`)", desc.Name, activeState.AideSessionID)
-			}
-			if siblingActive {
-				return nil, nil, fmt.Errorf("cannot resume saved %s session %s without a verified conversation ID while another %s session is active in this directory (close the other session or pass the native session ID directly with `aide --resume <native-session-id>`)", desc.Name, activeState.AideSessionID, desc.Name)
 			}
 			resumeArgs = desc.Resume.ContinueArgs()
 		}

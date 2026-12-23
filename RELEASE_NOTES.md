@@ -1,6 +1,19 @@
+## v4.0.0-beta.2 (2026-12-23)
+
+> **Pre-release (`beta.2`):** Follow-up beta release for `v4.0.0` with Launchpad filter/input polish, isolated per-generation `agy` log tracking, store-scoped live sibling guards, and instant resume/post-YubiKey launches. Install via `curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh` or `brew install jskswamy/tap/aide-beta` (the stable `aide` Homebrew cask is untouched by `-beta.*` tags).
+
+### What's New Since `v4.0.0-beta.1`
+
+- **Isolated `agy` resume log tracking (PR #80):** Managed interactive `agy` launches now inject a unique per-generation `--log-file` under `~/.gemini/antigravity-cli/log/` (without persisting it to `UserArgs`) so concurrent same-second restarts cannot interleave logs or attach to another session's conversation ID. User-supplied `--log-file` paths are preserved and tracked; `AIDE_AGY_LOG_FILE` and `AIDE_CHILD_PID` are pinned/scrubbed; symlinked ancestors, `never_allow`, denied paths, and `aide-control` fail closed with `TrackedLogDisabled`.
+- **Store-scoped live sibling guard (PR #80):** `sessionctl.Meta` now records the canonical effective `conversation_store` path (synced from `sessionhost.GenerationSpec` using the assembled child environment and unwrapped harness args). `hasLiveSiblingSession` compares effective stores via `fsutil.ResolveNearest`, so isolated profiles (e.g., separate `OPENCODE_DB` or `CLAUDE_CONFIG_DIR`) no longer block each other, differently named profiles sharing a store still block, and unknown/legacy/remote stores fail closed.
+- **Instant Launch HUD bypass on resume & YubiKey unlock (PR #80):** `aide --resume` launches and launches that just completed an interactive YubiKey unlock skip the 3-second Pre-Spawn Launch HUD wait (preserving explicit `--resolve` and buffered type-ahead forwarding).
+- **Launchpad filters & `?` textarea polish (PR #79):** Attached the conversation filter strip (`Folder`, `From`, `When` calendar-day buckets, `Live`, and `/ filter`) directly under `Recent conversations`, wrapped `?` AI search prompts in a styled textarea using shared `ApplyTextAreaStyles` cursor behavior, hid `+ Start new conversation` while composing `?`, fixed `Esc` filter clearing and empty-`?` exit, tightened `Live` matching to exact live peers, surfaced YubiKey modal hints in the chat shell footer, and removed a duplicate trailing blank line in `permchat` transcripts.
+
+---
+
 ## v4.0.0-beta.1 (2026-12-20)
 
-> **Pre-release (`beta.1`):** This is the first beta release of `v4.0.0`, focused on the chat-based conversation selector (Launchpad & `aide resume`) and chat-first configuration (`aide config`), alongside inline YubiKey unlock, live multiplexer pane switching, and the `v1`–`v3` legacy config/CLI sunset. Install via `curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh` or `brew install jskswamy/tap/aide-beta` (the stable `aide` Homebrew cask is untouched by `-beta.*` tags).
+> **Pre-release (`beta.1`):** This is the first beta release of `v4.0.0`, focused on the chat-based conversation selector (Launchpad & `aide resume`) and chat-first configuration (`aide config`), alongside inline YubiKey unlock, live multiplexer pane switching, and the `v1`–`v3` legacy config/CLI sunset.
 
 ### 🚀 What's New in `v4.0`
 

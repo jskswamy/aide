@@ -1499,7 +1499,7 @@ func (m Model) renderStyledCard(rowIdx int, r listRow, item feedItem, cardTextW 
 		if rightSeg := m.renderSelectedCardAction(r, hName, cardTextW-lipgloss.Width(leftPlain)); rightSeg != "" {
 			line1 = leftStyled + rightSeg
 		}
-	case r.kind == rowCurrent:
+	case r.kind == rowCurrent && len(m.availableHarnesses) > 1:
 		const hint = "←/→:handoff"
 		remW := cardTextW - lipgloss.Width(leftPlain)
 		if remW >= lipgloss.Width(hint)+2 {
@@ -1573,6 +1573,9 @@ func (m Model) renderSelectedCardAction(r listRow, hName string, remW int) strin
 			}
 			short := truncateCleanEllipsis(fmt.Sprintf("⇄ %s → %s", hName, target), maxActionW)
 			return strings.Repeat(" ", remW-lipgloss.Width(short)) + m.theme.StatusInfo.Render(short)
+		}
+		if len(m.availableHarnesses) <= 1 {
+			return ""
 		}
 		const hint = "←/→ to hand off"
 		if lipgloss.Width(hint) <= maxActionW {

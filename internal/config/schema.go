@@ -1271,6 +1271,7 @@ func (c *Config) ValidateMux() error {
 			val   string
 		}{
 			{"menu", m.Keys.Menu},
+			{"ask", m.Keys.Ask},
 			{"capabilities", m.Keys.Capabilities},
 			{"sandbox", m.Keys.Sandbox},
 			{"gateway", m.Keys.Gateway},

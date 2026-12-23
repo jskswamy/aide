@@ -1819,6 +1819,28 @@ func TestDefaultKeyBindings_IncludesInfo(t *testing.T) {
 	}
 }
 
+func TestDefaultKeyBindings_IncludesAsk(t *testing.T) {
+	t.Parallel()
+
+	if got := config.DefaultKeyBindings().Ask; got != "a" {
+		t.Errorf("DefaultKeyBindings().Ask = %q, want %q", got, "a")
+	}
+	def := config.ResolvePreferences(nil, nil)
+	if def.Bindings == nil || def.Bindings.Ask != "a" {
+		t.Errorf("ResolvePreferences default Bindings.Ask = %v, want %q", def.Bindings, "a")
+	}
+	merged := config.ResolvePreferences(
+		&config.Preferences{Bindings: &config.KeyBindings{Ask: "q"}},
+		&config.Preferences{Bindings: &config.KeyBindings{Sandbox: "x"}},
+	)
+	if merged.Bindings == nil || merged.Bindings.Ask != "q" {
+		t.Errorf("ResolvePreferences merged Bindings.Ask = %v, want %q", merged.Bindings, "q")
+	}
+	if err := (&config.Preferences{Bindings: &config.KeyBindings{Ask: "bad key"}}).Validate(); err == nil {
+		t.Error("expected Validate() error for invalid bindings.ask")
+	}
+}
+
 func TestResolveStatusline_EnabledOverride(t *testing.T) {
 	t.Parallel()
 
@@ -1872,6 +1894,16 @@ func TestValidateMux_RejectsForbiddenCharacters(t *testing.T) {
 			}
 			if err := cfg.ValidateMux(); err == nil {
 				t.Fatalf("expected ValidateMux error for keys.menu %q", tc.val)
+			}
+		})
+		t.Run("ask_"+tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				Mux: map[string]config.MuxIntegrationConfig{
+					"tmux": {Prefix: "ctrl+a", Keys: config.KeyBindings{Ask: tc.val}},
+				},
+			}
+			if err := cfg.ValidateMux(); err == nil {
+				t.Fatalf("expected ValidateMux error for keys.ask %q", tc.val)
 			}
 		})
 	}

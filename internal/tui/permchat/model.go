@@ -508,7 +508,7 @@ func (m *Model) focusPrompt() tea.Cmd {
 	if !m.inFlight {
 		m.promptInput.Focus()
 	}
-	if !m.warmArmed {
+	if !m.warmArmed && !m.cfg.LazyWarm {
 		m.warmArmed = true
 		return m.WarmCmd()
 	}

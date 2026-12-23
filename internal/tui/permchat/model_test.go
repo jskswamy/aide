@@ -1731,11 +1731,20 @@ func TestPermchat_PromptWrapsAcrossThreeWidthsAndDownNavigation(t *testing.T) {
 	if m.mode != modePrompt {
 		t.Fatalf("expected Down on first visual row to stay in modePrompt, got mode=%v", m.mode)
 	}
+	if got := m.promptInput.LineInfo().RowOffset; got <= li0.RowOffset {
+		t.Fatalf("expected Down on first visual row to advance RowOffset beyond %d, got %d", li0.RowOffset, got)
+	}
 	// Move to last visual row and verify Down now focuses Proposed Grants.
 	m.promptInput.CursorEnd()
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if m.mode != modeChecklist {
 		t.Fatalf("expected Down on last visual row to move to modeChecklist, got mode=%v", m.mode)
+	}
+	// Returning to prompt via Tab under LazyWarm must keep warmArmed false and return nil cmd.
+	var cmd tea.Cmd
+	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if m.mode != modePrompt || m.warmArmed || cmd != nil {
+		t.Fatalf("LazyWarm Tab back to prompt = (mode=%v, warmArmed=%v, cmd=%v), want (modePrompt, false, nil)", m.mode, m.warmArmed, cmd)
 	}
 }
 

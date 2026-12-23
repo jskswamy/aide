@@ -65,6 +65,7 @@ preferences:
   prefix: "ctrl+b"
   bindings:
     menu: "m"
+    ask: "a"
     capabilities: "c"
     sandbox: "s"
     gateway: "g"
@@ -913,7 +914,7 @@ mux:
 - `resume:` (bool, optional, default `true`). Registers `OSC 7577` auto-resume trust rules for the multiplexer.
 - `actions:` (bool, optional, default `true`). Registers Command Palette / menu actions for the multiplexer.
 - `prefix:` (string, optional). Multiplexer prefix or 2-level sub-table sequence (for example `"ctrl+a>a"`, or `"none"` / `""` for no prefix). Joined with each non-empty `keys.*` entry as `<prefix>><key>` unless that key already contains `>` or an `alt+`/`cmd+`/`super+` modifier. When `prefix` is empty or `"none"`, `keys.*` entries must already be chords or use a modifier (`ctrl+`, `alt+`, etc.).
-- `keys:` (map, optional). Binds `menu` (`aide_menu`), `info` (`aide_status`), `capabilities`, `sandbox`, `gateway`, `harness` (`rex` only; for other multiplexers use `preferences.bindings.harness`), `diagnostics`, `reload`, and/or `config` (`herdr`, `tmux`, `wezterm`, `zellij`, and `kitty` only; not `rex`) in the generated multiplexer config. **Zero keybindings are bound by default** so `aide` never collides with existing multiplexer shortcuts; Command Palette actions (`aide_menu`, `aide_status`, etc.) and `OSC 7577` resume trust still work out of the box. For Rex, configured bindings are checked pre-flight against Rex's built-in `ctrl+a` bindings and `~/.config/rex/init.lua` `rex.bind(...)` calls (pass `--force` to override). For `tmux` and other popup/tab multiplexers, keybindings first invoke `aide session open` (`POST /v1/open-modal`) inside active `aide` panes and fall back to opening `aide config` when no `aide` session owns the pane.
+- `keys:` (map, optional). Binds `menu` (`aide_menu`), `info` (`aide_status`), `capabilities`, `sandbox`, `gateway`, `harness` (`rex` only; for other multiplexers use `preferences.bindings.harness`), `diagnostics`, `reload`, and/or `config` (`herdr`, `tmux`, `wezterm`, `zellij`, and `kitty` only; not `rex`) in the generated multiplexer config (`ask` is accepted/validated by the shared `KeyBindings` schema for `preferences.bindings.ask`, though not yet wired into mux installers). **Zero keybindings are bound by default** so `aide` never collides with existing multiplexer shortcuts; Command Palette actions (`aide_menu`, `aide_status`, etc.) and `OSC 7577` resume trust still work out of the box. For Rex, configured bindings are checked pre-flight against Rex's built-in `ctrl+a` bindings and `~/.config/rex/init.lua` `rex.bind(...)` calls (pass `--force` to override). For `tmux` and other popup/tab multiplexers, keybindings first invoke `aide session open` (`POST /v1/open-modal`) inside active `aide` panes and fall back to opening `aide config` when no `aide` session owns the pane.
 
 ---
 

@@ -1565,7 +1565,6 @@ func resolvePrefixConfig(cfg *config.Config, prefs config.Preferences) sessionho
 			action sessionhost.HotkeyAction
 		}{
 			{prefs.Bindings.Menu, sessionhost.HotkeyModal},
-			{prefs.Bindings.Ask, sessionhost.HotkeyAsk},
 			{prefs.Bindings.Capabilities, sessionhost.HotkeyCapabilities},
 			{prefs.Bindings.Sandbox, sessionhost.HotkeySandbox},
 			{prefs.Bindings.Gateway, sessionhost.HotkeyGateway},
@@ -1574,15 +1573,20 @@ func resolvePrefixConfig(cfg *config.Config, prefs config.Preferences) sessionho
 			{prefs.Bindings.Info, sessionhost.HotkeyStatus},
 			{prefs.Bindings.Reload, sessionhost.HotkeyReload},
 			{prefs.Bindings.Config, sessionhost.HotkeyConfig},
+			// Keep Ask last so existing custom bindings (e.g. sandbox: "a")
+			// keep priority over the new default Ask: "a" binding.
+			{prefs.Bindings.Ask, sessionhost.HotkeyAsk},
 		}
+		seen := make(map[config.ActionBinding]bool, len(entries))
 		for _, e := range entries {
 			if e.raw == "" {
 				continue
 			}
 			b, berr := config.ParseActionBinding(e.raw, "preferences.bindings")
-			if berr != nil {
+			if berr != nil || seen[b] {
 				continue
 			}
+			seen[b] = true
 			bindings = append(bindings, sessionhost.ActionBindingSpec{
 				Action:        e.action,
 				Key:           b.Key,

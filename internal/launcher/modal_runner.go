@@ -858,9 +858,9 @@ func modalTargetForAction(action sessionhost.HotkeyAction) (tab, section string)
 	case sessionhost.HotkeyAsk:
 		return "ask", "prompt"
 	case sessionhost.HotkeyModal, sessionhost.HotkeyNone, sessionhost.HotkeyReload, sessionhost.HotkeyConfig:
-		return "ask", ""
+		return "permissions", ""
 	default:
-		return "ask", ""
+		return "permissions", ""
 	}
 }
 

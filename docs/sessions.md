@@ -15,10 +15,10 @@ To run the agent directly, without the session host, pass
 ## The in-session Quick Menu
 
 Press `Ctrl+B` then `m`, or `Ctrl+]`, while the agent is running. A Quick Menu
-opens over the dimmed terminal on `1 Ask` (unfocused on initial open so
-quick-fix shortcuts like `Tab`, `P`, `C`, `Shift+O`, `H`, and single `Esc`
-stay active). Press `1` to `6` to browse tabs (`1 Ask`, `2 Switch`, `3 Tools`,
-`4 Provider`, `5 Usage`, `6 Health`; `?` from `3 Tools`/`4 Provider`/`5 Usage`/`6 Health`
+opens over the dimmed terminal on `3 Tools` (`Tools & Folders`, keeping quick
+fix shortcuts like `Tab`, `P`, `C`, `Shift+O`, `H`, and `Enter` to confirm
+staged changes active). Press `1` to `6` to browse tabs (`1 Ask`, `2 Switch`,
+`3 Tools`, `4 Provider`, `5 Usage`, `6 Health`; `?` from `3 Tools`/`4 Provider`/`5 Usage`/`6 Health`
 jumps to a focused `1 Ask` prompt while keeping helper spawning lazy until
 `Enter`, and on `2 Switch` starts assistant conversation search; uppercase `H`
 from any unfocused tab jumps to `4 Provider › Harnesses`) and `Esc` to close

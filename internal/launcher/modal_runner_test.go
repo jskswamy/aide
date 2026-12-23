@@ -934,6 +934,22 @@ func TestResolvePrefixConfig_TMUXCollisionGuardAndInfoBinding(t *testing.T) {
 	if !pcOutside.Enabled || pcOutside.PrefixKey != 0x02 {
 		t.Fatalf("expected prefix enabled outside $TMUX, got %+v", pcOutside)
 	}
+
+	// 5. Existing custom binding on "a" (e.g. sandbox: "a") wins over default Ask: "a".
+	prefsCustomA := config.ResolvePreferences(
+		&config.Preferences{Bindings: &config.KeyBindings{Sandbox: "a"}},
+		nil,
+	)
+	pcCustomA := resolvePrefixConfig(implicitCfg, prefsCustomA)
+	var aActions []sessionhost.HotkeyAction
+	for _, spec := range pcCustomA.Bindings {
+		if !spec.IsDirectChord && spec.Key == 'a' {
+			aActions = append(aActions, spec.Action)
+		}
+	}
+	if len(aActions) != 1 || aActions[0] != sessionhost.HotkeySandbox {
+		t.Fatalf("custom sandbox:'a' bindings = %v, want [%v]", aActions, sessionhost.HotkeySandbox)
+	}
 }
 
 func TestSnapshotModalDiskConfig_DetectsProjectTrustAndProvisionState(t *testing.T) {

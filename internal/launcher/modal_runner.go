@@ -855,10 +855,12 @@ func modalTargetForAction(action sessionhost.HotkeyAction) (tab, section string)
 		return "status", "posture"
 	case sessionhost.HotkeyDiagnostics:
 		return "status", "health"
+	case sessionhost.HotkeyAsk:
+		return "ask", "prompt"
 	case sessionhost.HotkeyModal, sessionhost.HotkeyNone, sessionhost.HotkeyReload, sessionhost.HotkeyConfig:
-		return "permissions", ""
+		return "ask", ""
 	default:
-		return "permissions", ""
+		return "ask", ""
 	}
 }
 

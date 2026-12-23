@@ -814,6 +814,7 @@ const DefaultReloadKey = "ctrl+\\"
 // (relative to Preferences.Prefix) or direct ctrl+<key> chords.
 type KeyBindings struct {
 	Menu         string `yaml:"menu,omitempty" json:"menu,omitempty"`
+	Ask          string `yaml:"ask,omitempty" json:"ask,omitempty"`
 	Capabilities string `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
 	Sandbox      string `yaml:"sandbox,omitempty" json:"sandbox,omitempty"`
 	Gateway      string `yaml:"gateway,omitempty" json:"gateway,omitempty"`
@@ -828,6 +829,7 @@ type KeyBindings struct {
 func DefaultKeyBindings() KeyBindings {
 	return KeyBindings{
 		Menu:         "m",
+		Ask:          "a",
 		Capabilities: "c",
 		Sandbox:      "s",
 		Gateway:      "g",
@@ -1176,6 +1178,7 @@ func (p *Preferences) Validate() error {
 			val  string
 		}{
 			{"menu", p.Bindings.Menu},
+			{"ask", p.Bindings.Ask},
 			{"capabilities", p.Bindings.Capabilities},
 			{"sandbox", p.Bindings.Sandbox},
 			{"gateway", p.Bindings.Gateway},
@@ -1365,6 +1368,7 @@ func mergeKeyBindings(base, top *KeyBindings) *KeyBindings {
 			continue
 		}
 		out.Menu = firstNonEmpty(src.Menu, out.Menu)
+		out.Ask = firstNonEmpty(src.Ask, out.Ask)
 		out.Capabilities = firstNonEmpty(src.Capabilities, out.Capabilities)
 		out.Sandbox = firstNonEmpty(src.Sandbox, out.Sandbox)
 		out.Gateway = firstNonEmpty(src.Gateway, out.Gateway)

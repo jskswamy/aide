@@ -146,6 +146,11 @@
           "description": "Key to open the mid-session control menu.",
           "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
         },
+        "ask": {
+          "type": "string",
+          "description": "Key to open the mid-session Ask tab with the prompt focused.",
+          "pattern": "^([!-~]|[Cc][Tt][Rr][Ll]\\+[A-Za-z\\[\\\\\\]\\^_])$"
+        },
         "capabilities": {
           "type": "string",
           "description": "Key to open the capabilities screen.",
@@ -223,6 +228,10 @@
         "menu": {
           "type": "string",
           "description": "Key sequence to open the mid-session control menu."
+        },
+        "ask": {
+          "type": "string",
+          "description": "Key sequence to open the mid-session Ask tab with the prompt focused."
         },
         "capabilities": {
           "type": "string",

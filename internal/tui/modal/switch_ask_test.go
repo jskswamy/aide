@@ -12,6 +12,7 @@ import (
 	"github.com/jskswamy/aide/internal/session"
 	"github.com/jskswamy/aide/internal/sessionctl"
 	"github.com/jskswamy/aide/pkg/conversation"
+	"github.com/jskswamy/aide/internal/tui"
 	"github.com/jskswamy/aide/internal/tui/convsearch"
 	"github.com/jskswamy/aide/internal/tui/modal"
 )
@@ -85,6 +86,40 @@ func TestModalTab1Ask_UnfocusedBootQuickFixShiftOAndSingleEscClose(t *testing.T)
 		if got := mustModel(t, cur).ActiveTabID(); got != wantID {
 			t.Fatalf("key %c -> ActiveTabID() = %q, want %q", r, got, wantID)
 		}
+	}
+
+	// Uppercase 'H' jumps straight to 4 Provider > Harnesses from another tab.
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: 'H', Text: "H"})
+	mh := mustModel(t, cur)
+	if mh.ActiveTabID() != "runtime" {
+		t.Fatalf("key 'H' -> ActiveTabID() = %q, want %q", mh.ActiveTabID(), "runtime")
+	}
+	if !strings.Contains(tui.StripANSI(mh.View().Content), "[Harness]") {
+		t.Fatalf("expected Harness section selected after 'H':\n%s", tui.StripANSI(mh.View().Content))
+	}
+
+	// '?' from another tab jumps to 1 Ask with the prompt focused (key '2' types into prompt).
+	cur, _ = cur.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	mAsk := mustModel(t, cur)
+	if mAsk.ActiveTabID() != "ask" {
+		t.Fatalf("key '?' -> ActiveTabID()=%q, want ask", mAsk.ActiveTabID())
+	}
+	afterTwo, _ := mAsk.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	if got := mustModel(t, afterTwo).ActiveTabID(); got != "ask" {
+		t.Fatalf("expected focused Ask prompt after '?' to capture '2', got tab=%q", got)
+	}
+
+	// InitialTab='ask' + InitialSection='prompt' (Ctrl+B a) boots directly focused.
+	reqAsk := testModalRequest(home)
+	reqAsk.InitialTab = "ask"
+	reqAsk.InitialSection = "prompt"
+	mDirect := modal.NewModel(reqAsk)
+	if mDirect.ActiveTabID() != "ask" {
+		t.Fatalf("Ctrl+B a boot -> ActiveTabID()=%q, want ask", mDirect.ActiveTabID())
+	}
+	afterDirectTwo, _ := mDirect.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
+	if got := mustModel(t, afterDirectTwo).ActiveTabID(); got != "ask" {
+		t.Fatalf("expected Ctrl+B a boot prompt to capture '2', got tab=%q", got)
 	}
 }
 

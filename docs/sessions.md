@@ -15,16 +15,21 @@ To run the agent directly, without the session host, pass
 ## The in-session Quick Menu
 
 Press `Ctrl+B` then `m`, or `Ctrl+]`, while the agent is running. A Quick Menu
-opens over the dimmed terminal. Press `1` to `6` to switch tabs (`1 Ask`,
-`2 Switch`, `3 Tools`, `4 Provider`, `5 Usage`, `6 Health`; or `?` from
-`3 Tools`/`4 Provider`/`5 Usage`/`6 Health` to jump to `1 Ask`, and on
-`2 Switch` to start assistant conversation search) and `Esc` to close it. You can also jump directly with
-`Ctrl+B` then `i` (`6 Health › Posture & Live`) or `Ctrl+B` then `d`
+opens over the dimmed terminal on `1 Ask` (unfocused on initial open so
+quick-fix shortcuts like `Tab`, `P`, `C`, `Shift+O`, `H`, and single `Esc`
+stay active). Press `1` to `6` to browse tabs (`1 Ask`, `2 Switch`, `3 Tools`,
+`4 Provider`, `5 Usage`, `6 Health`; `?` from `3 Tools`/`4 Provider`/`5 Usage`/`6 Health`
+jumps to a focused `1 Ask` prompt while keeping helper spawning lazy until
+`Enter`, and on `2 Switch` starts assistant conversation search; uppercase `H`
+from any unfocused tab jumps to `4 Provider › Harnesses`) and `Esc` to close
+it. You can also jump directly with `Ctrl+B` then `a` (`1 Ask`, prompt focused),
+`Ctrl+B` then `h` (`4 Provider › Harnesses`), `Ctrl+B` then `i`
+(`6 Health › Posture & Live`), or `Ctrl+B` then `d`
 (`6 Health › Health & Doctor`). When `$TMUX` is set, the implicit `Ctrl+B`
 leader is automatically left to tmux unless `preferences.prefix` is explicitly
 configured; `Ctrl+]` always works.
 
-- **`1 Ask`** (`Ask Agent`, also reachable via `?` from Tabs 3–6 or `aide session open --tab ask`) hosts the streaming, profile-bound configuration chat bound to the active session's harness. Press `Tab` to switch between the conversation prompt and the grouped **Proposed Grants** checklist (with a selected-grant detail panel), `Ctrl+S` to cycle apply scope (`session`/`project`/`profile`), and `Ctrl+O` to toggle redacted query details in any mode (`Ctrl+D` also toggles details when not in idle prompt input, where it remains Readline forward-delete). Confirmed grants (including additive custom capabilities) stage into the Confirm Gate before restart.
+- **`1 Ask`** (`Ask Agent`, also reachable via `Ctrl+B a`, `?` from Tabs 3–6, or `aide session open --tab ask`) hosts the streaming, profile-bound configuration chat bound to the active session's harness. The prompt wraps long inputs across multiple lines and starts focused when entered via `Ctrl+B a` or `?` (or by clicking / pressing `Enter` on `1 Ask`; helper startup stays lazy until `Enter`). Press `Tab` to switch between the conversation prompt and the grouped **Proposed Grants** checklist (with a selected-grant detail panel), `Ctrl+S` to cycle apply scope (`session`/`project`/`profile`), and `Ctrl+O` to toggle redacted query details in any mode (`Ctrl+D` also toggles details when not in idle prompt input, where it remains Readline forward-delete). Confirmed grants (including additive custom capabilities) stage into the Confirm Gate before restart.
 - **`2 Switch`** (`Sessions`) has two sub-tabs (`[`/`]` to switch):
   - `Active`: lists the aide sessions running on this machine (press `r` to refresh).
   - `Switch`: embeds the Launchpad with Row 0 (`+ Start new conversation`), Row 1 (current active conversation, handoffable via `←`/`→` + `Enter`), and lazily scanned past conversations across eligible harnesses in the active profile (`/` local multi-token filter, `?` agent-assisted search). Selecting a live conversation in Rex, tmux, or Herdr focuses its pane (`Jump to <mux> pane`); selecting a same-directory conversation restarts in place resuming it; selecting a conversation from another directory re-anchors the session to that directory (or transfers context to a different target assistant via `←`/`→`). You can also open this standalone with `aide resume` or jump straight to it via `aide session open --section history` (`history` remains accepted as the CLI/protocol alias).

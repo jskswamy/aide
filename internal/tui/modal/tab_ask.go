@@ -115,6 +115,7 @@ func (m *AskModel) EnsureOpen() tea.Cmd {
 		DefaultScope:        scope,
 		LockScope:           false,
 		StartUnfocused:      true,
+		LazyWarm:            true,
 		AllowPresetFork:     false,
 		Embedded:            true,
 		ActiveGuards:        activeGuards,
@@ -127,8 +128,16 @@ func (m *AskModel) EnsureOpen() tea.Cmd {
 		pm.SetError(initErr)
 	}
 	m.chat = &pm
-	// StartUnfocused keeps helper spawning lazy until the user focuses the prompt.
+	// LazyWarm keeps helper spawning deferred until the user submits a prompt.
 	return nil
+}
+
+// FocusPromptLazy focuses the embedded permchat prompt without eagerly
+// spawning the helper process.
+func (m *AskModel) FocusPromptLazy() {
+	if m.chat != nil {
+		m.chat.FocusPromptLazy()
+	}
 }
 
 // CloseSession cancels any in-flight query and tears down the persistent helper.

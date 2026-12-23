@@ -568,6 +568,8 @@ func (h *Host) OpenModalControl(_ context.Context, req sessionctl.OpenModalReque
 
 func actionForModalTarget(tab, section string) HotkeyAction {
 	switch tab {
+	case "ask":
+		return HotkeyAsk
 	case "status":
 		if section == "health" {
 			return HotkeyDiagnostics

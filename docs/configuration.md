@@ -856,7 +856,8 @@ The top-level `preferences:` block controls the startup display and mid-session 
 - `prompt_gateway:` (bool, default `false`). Include the active harness's gateway choice (`⇄<gw>`, `⇄login`, or `⇄?` when unset; omitted on harnesses without gateway support) in `aide prompt`. Computed passively from config and repository preferences without decrypting secret stores or writing to disk.
 - `prefix:` (string, default `"ctrl+b"`). Leader prefix key for mid-session actions during interactive `sessionhost` launches. Accepts `ctrl+<key>` (matching `^[Cc][Tt][Rr][Ll]\+([A-Za-z\[\\\]\^_])$`) or `"none"` / `""` to disable prefix mode. Pressing the prefix twice in a row passes a single literal prefix key through to the child agent (for example, `Ctrl+B Ctrl+B` forwards `Ctrl+B`). **tmux collision guard:** when `$TMUX` is set and `preferences.prefix` is not explicitly configured in `config.yaml` or `.aide.yaml`, `aide` automatically disables the implicit `ctrl+b` prefix (keeping `tui_key` `Ctrl+]` active) so `Ctrl+B d` never detaches `tmux` and single `Ctrl+B` readline navigation stays intact.
 - `bindings:` (map). Maps mid-session actions to either a single printable ASCII key (combined with `prefix`) or a direct `ctrl+<key>` chord. Defaults:
-  - `menu:` `"m"` - open the mid-session Quick Menu (`3:Tools` / `Tools & Folders`)
+  - `menu:` `"m"` - open the mid-session Quick Menu (`1:Ask`, unfocused so quick-fix shortcuts stay active)
+  - `ask:` `"a"` - open `1:Ask` directly with the prompt focused (helper startup stays lazy until `Enter`)
   - `capabilities:` `"c"` - open `Tools & Folders` on capabilities
   - `sandbox:` `"s"` - open `Tools & Folders` on paths & `EPERM` repair
   - `gateway:` `"g"` - open `Agent & Provider` gateway switcher

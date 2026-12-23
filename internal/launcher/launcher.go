@@ -1565,6 +1565,7 @@ func resolvePrefixConfig(cfg *config.Config, prefs config.Preferences) sessionho
 			action sessionhost.HotkeyAction
 		}{
 			{prefs.Bindings.Menu, sessionhost.HotkeyModal},
+			{prefs.Bindings.Ask, sessionhost.HotkeyAsk},
 			{prefs.Bindings.Capabilities, sessionhost.HotkeyCapabilities},
 			{prefs.Bindings.Sandbox, sessionhost.HotkeySandbox},
 			{prefs.Bindings.Gateway, sessionhost.HotkeyGateway},

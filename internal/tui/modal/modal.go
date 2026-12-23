@@ -307,6 +307,9 @@ func NewModel(req Request) Model {
 	_ = m.usage.SetActive(m.activeTabID() == tabIDUsage)
 	if m.activeTabID() == tabIDAsk {
 		_ = m.ask.EnsureOpen()
+		if strings.EqualFold(strings.TrimSpace(req.InitialSection), "prompt") {
+			m.ask.FocusPromptLazy()
+		}
 	}
 	if m.activeTabID() == tabIDSwitch {
 		m.sessions.setSectionViewOnly(req.InitialSection)
@@ -729,7 +732,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.sessions.SelectSection("history")
 
 	case openAskTabMsg:
-		return m, m.selectTabByID(tabIDAsk)
+		cmd := m.selectTabByID(tabIDAsk)
+		m.ask.FocusPromptLazy()
+		return m, cmd
 
 	case askTabCloseMsg:
 		m.cancelActiveQueries()
@@ -977,11 +982,17 @@ func (m Model) handleKey(km tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.selectTab(4)
 	case "6":
 		return m, m.selectTab(5)
+	case "H":
+		m.infoMsg = ""
+		m.rt.SelectSection("harnesses")
+		return m, m.selectTabByID(tabIDRuntime)
 	case "?":
 		if m.activeTabID() == tabIDSwitch || m.activeTabID() == tabIDAsk {
 			return m.forwardToActiveTab(km)
 		}
-		return m, m.selectTabByID(tabIDAsk)
+		cmd := m.selectTabByID(tabIDAsk)
+		m.ask.FocusPromptLazy()
+		return m, cmd
 	}
 
 	m.infoMsg = ""

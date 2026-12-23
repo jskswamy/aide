@@ -38,11 +38,13 @@ const (
 	HotkeyConfig
 	// HotkeyStatus indicates the mid-session status/health tab binding was pressed.
 	HotkeyStatus
+	// HotkeyAsk indicates the mid-session Ask tab binding was pressed.
+	HotkeyAsk
 )
 
 func (a HotkeyAction) isModalAction() bool {
 	switch a {
-	case HotkeyModal, HotkeyCapabilities, HotkeySandbox, HotkeyGateway, HotkeyHarness, HotkeyDiagnostics, HotkeyConfig, HotkeyStatus:
+	case HotkeyModal, HotkeyAsk, HotkeyCapabilities, HotkeySandbox, HotkeyGateway, HotkeyHarness, HotkeyDiagnostics, HotkeyConfig, HotkeyStatus:
 		return true
 	default:
 		return false

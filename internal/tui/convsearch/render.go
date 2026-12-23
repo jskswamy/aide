@@ -1492,11 +1492,18 @@ func (m Model) renderStyledCard(rowIdx int, r listRow, item feedItem, cardTextW 
 	leftStyled := strings.Join(leftStyledParts, " ")
 
 	line1 := leftStyled
-	if lipgloss.Width(leftPlain) > cardTextW {
+	switch {
+	case lipgloss.Width(leftPlain) > cardTextW:
 		line1 = tui.Truncate(leftStyled, cardTextW)
-	} else if isCur {
+	case isCur:
 		if rightSeg := m.renderSelectedCardAction(r, hName, cardTextW-lipgloss.Width(leftPlain)); rightSeg != "" {
 			line1 = leftStyled + rightSeg
+		}
+	case r.kind == rowCurrent:
+		const hint = "←/→:handoff"
+		remW := cardTextW - lipgloss.Width(leftPlain)
+		if remW >= lipgloss.Width(hint)+2 {
+			line1 = leftStyled + strings.Repeat(" ", remW-lipgloss.Width(hint)) + m.theme.Muted.Render(hint)
 		}
 	}
 
@@ -1569,7 +1576,7 @@ func (m Model) renderSelectedCardAction(r listRow, hName string, remW int) strin
 		}
 		const hint = "←/→ to hand off"
 		if lipgloss.Width(hint) <= maxActionW {
-			return strings.Repeat(" ", remW-lipgloss.Width(hint)) + m.theme.Muted.Render(hint)
+			return strings.Repeat(" ", remW-lipgloss.Width(hint)) + m.theme.StatusInfo.Render(hint)
 		}
 		return ""
 	}

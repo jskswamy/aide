@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	zone "github.com/lrstanley/bubblezone/v2"
@@ -85,6 +85,7 @@ type Config struct {
 	AllowedScopes        []session.Scope
 	LockScope            bool
 	StartUnfocused       bool
+	LazyWarm             bool
 	AllowPresetFork      bool
 	AllowProfileSettings bool
 	Embedded             bool
@@ -157,7 +158,7 @@ type Model struct {
 	theme         tui.Theme
 	scope         session.Scope
 	mode          focusMode
-	promptInput   textinput.Model
+	promptInput   textarea.Model
 	checklist     tui.FilterList
 	width         int
 	height        int
@@ -224,11 +225,23 @@ func New(cfg Config) Model {
 		h = 20
 	}
 
-	ti := textinput.New()
-	ti.Prompt = "? "
-	ti.Placeholder = "Describe what you need (e.g. \"run docker and read ~/.kube\")"
-	cfg.Theme.ApplyTextInputStyles(&ti)
-	ti.Focus()
+	ta := textarea.New()
+	ta.ShowLineNumbers = false
+	ta.EndOfBufferCharacter = ' '
+	ta.DynamicHeight = true
+	ta.MinHeight = 1
+	ta.MaxHeight = 4
+	ta.CharLimit = 0
+	ta.KeyMap.InsertNewline.SetEnabled(false)
+	ta.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+		if info.LineNumber == 0 {
+			return "? "
+		}
+		return "  "
+	})
+	ta.Placeholder = "Describe what you need (e.g. \"run docker and read ~/.kube\")"
+	cfg.Theme.ApplyTextAreaStyles(&ta)
+	ta.Focus()
 
 	fl := tui.NewFilterList(cfg.Theme, nil)
 	fl.HideDescription = true
@@ -239,11 +252,11 @@ func New(cfg Config) Model {
 		theme:       cfg.Theme,
 		scope:       scope,
 		mode:        modePrompt,
-		promptInput: ti,
+		promptInput: ta,
 		checklist:   fl,
 		width:       w,
 		height:      h,
-		warmArmed:   !cfg.StartUnfocused,
+		warmArmed:   !cfg.StartUnfocused && !cfg.LazyWarm,
 		userToggles: make(map[string]bool),
 		sourceByKey: make(map[string]string),
 		reasonByKey: make(map[string]string),
@@ -273,7 +286,7 @@ func (m *Model) SetSize(w, h int) {
 	m.width = newW
 	m.height = newH
 	m.ykModal.SetSize(m.width, m.height)
-	tui.FitTextInputWidth(&m.promptInput, m.width)
+	m.syncPromptSize()
 	m.syncChecklistSize()
 	if widthChanged && len(m.validated.Items) > 0 {
 		m.rebuildProposal()
@@ -500,6 +513,18 @@ func (m *Model) focusPrompt() tea.Cmd {
 		return m.WarmCmd()
 	}
 	return nil
+}
+
+// FocusPromptLazy moves focus back to the prompt input without eagerly
+// spawning the helper process (warming remains deferred until Enter).
+func (m *Model) FocusPromptLazy() {
+	if m.ykActive || m.mode == modeAirGapConfirm {
+		return
+	}
+	m.mode = modePrompt
+	if !m.inFlight {
+		m.promptInput.Focus()
+	}
 }
 
 // SelectedItems returns all currently checked, non-blocked validated items.
@@ -812,7 +837,7 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 	// Global Ctrl+S (cycle scope) and Ctrl+O (toggle redacted query details)
 	// work in every mode—including while typing in modePrompt or inFlight.
 	// Ctrl+D is intentionally not intercepted in idle modePrompt so Readline
-	// forward-delete works natively inside textinput.
+	// forward-delete works natively inside textarea.
 	switch km.String() {
 	case "ctrl+s":
 		if !m.scopeLocked() {
@@ -855,12 +880,18 @@ func (m Model) handleKey(km tea.KeyPressMsg) (Model, tea.Cmd) {
 		case tea.KeyPgDown:
 			m.chatScroll = max(m.chatScroll-4, 0)
 			return m, nil
-		case tea.KeyTab, tea.KeyDown:
+		case tea.KeyTab:
 			if m.visibleGrantCount() > 0 {
 				m.mode = modeChecklist
 				m.promptInput.Blur()
 			}
 			return m, nil
+		case tea.KeyDown:
+			if m.visibleGrantCount() > 0 && (m.promptInput.Value() == "" || isOnLastVisualLine(m.promptInput)) {
+				m.mode = modeChecklist
+				m.promptInput.Blur()
+				return m, nil
+			}
 		case tea.KeyEnter:
 			prompt := strings.TrimSpace(m.promptInput.Value())
 			if prompt == "" {
@@ -1558,24 +1589,33 @@ func (m Model) renderTopChrome(w, h int) []string {
 	return lines
 }
 
-// chatPaneLayout computes the shared vertical line budget inside a chat pane of
-// height chatH so View(), chatPaneDims(), and renderChatPane() stay synchronized.
-func chatPaneLayout(chatH int) (headerH, gapH, transcriptH int) {
-	if chatH >= 4 {
-		headerH = 1
+func promptMaxHeight(chatH int) int {
+	switch {
+	case chatH < 8:
+		return 1
+	case chatH < 14:
+		return 3
+	default:
+		return 4
 	}
-	if chatH >= 6 {
-		gapH = 1
-	}
-	transcriptH = max(chatH-headerH-gapH-1, 0)
-	return headerH, gapH, transcriptH
 }
 
-func (m Model) chatPaneDims() (chatW, chatH, transcriptH int) {
-	w := max(m.width, 20)
-	h := max(m.height, 8)
-	_, _, bodyH := m.computeChrome(w, h)
+func isOnLastVisualLine(ta textarea.Model) bool {
+	if ta.Line() < ta.LineCount()-1 {
+		return false
+	}
+	li := ta.LineInfo()
+	return li.RowOffset >= li.Height-1
+}
 
+func (m *Model) syncPromptSize() {
+	chatW, chatH := m.chatPaneBounds(max(m.width, 20), max(m.height, 8))
+	m.promptInput.MaxHeight = promptMaxHeight(chatH)
+	m.promptInput.SetWidth(max(chatW, 12))
+}
+
+func (m Model) chatPaneBounds(w, h int) (chatW, chatH int) {
+	_, _, bodyH := m.computeChrome(w, h)
 	switch {
 	case w >= 96:
 		chatW = max((w-3)*58/100, 32)
@@ -1587,7 +1627,68 @@ func (m Model) chatPaneDims() (chatW, chatH, transcriptH int) {
 		chatW = w
 		chatH = max(bodyH-1, 1)
 	}
-	_, _, transcriptH = chatPaneLayout(chatH)
+	return chatW, chatH
+}
+
+func (m Model) buildPromptLines(w, h int) []string {
+	if m.inFlight {
+		spin := spinFrames[m.spinFrame%len(spinFrames)]
+		elapsed := max(int(time.Since(m.askStarted).Seconds()), 0)
+		stage := ""
+		if m.cfg.Session != nil {
+			stage = m.cfg.Session.Live().Stage
+		}
+		waitLine := fmt.Sprintf("%s Asking %s (%ds)", spin, tui.SanitizeText(m.cfg.Harness), elapsed)
+		if stage != "" {
+			waitLine += " — " + tui.SanitizeText(stage)
+		} else {
+			waitLine += "..."
+		}
+		return []string{m.theme.StatusInfo.Render(tui.Truncate(waitLine, w))}
+	}
+	pi := m.promptInput
+	pi.MaxHeight = promptMaxHeight(h)
+	pi.SetWidth(max(w, 12))
+	rawLines := strings.Split(pi.View(), "\n")
+	for len(rawLines) > 1 && strings.TrimSpace(tui.StripANSI(rawLines[len(rawLines)-1])) == "" {
+		rawLines = rawLines[:len(rawLines)-1]
+	}
+	lines := make([]string, 0, len(rawLines))
+	for _, rl := range rawLines {
+		pv := tui.Truncate(rl, w)
+		if m.mode == modePrompt {
+			lines = append(lines, pv)
+		} else {
+			lines = append(lines, m.theme.Muted.Render(pv))
+		}
+	}
+	if len(lines) == 0 {
+		return []string{""}
+	}
+	return lines
+}
+
+// chatPaneLayoutWithInput computes the shared vertical line budget inside a
+// chat pane of height chatH for an input block of inputH lines so View(),
+// chatPaneDims(), and renderChatPane() stay synchronized.
+func chatPaneLayoutWithInput(chatH, inputH int) (headerH, gapH, transcriptH int) {
+	if chatH >= 4 {
+		headerH = 1
+	}
+	if chatH >= 6 {
+		gapH = 1
+	}
+	inputH = max(inputH, 1)
+	transcriptH = max(chatH-headerH-gapH-inputH, 0)
+	return headerH, gapH, transcriptH
+}
+
+func (m Model) chatPaneDims() (chatW, chatH, transcriptH int) {
+	w := max(m.width, 20)
+	h := max(m.height, 8)
+	chatW, chatH = m.chatPaneBounds(w, h)
+	inputLines := m.buildPromptLines(chatW, chatH)
+	_, _, transcriptH = chatPaneLayoutWithInput(chatH, len(inputLines))
 	return chatW, chatH, transcriptH
 }
 
@@ -1603,7 +1704,8 @@ func (m Model) clampChatScroll(target int) int {
 
 func (m Model) renderChatPane(w, h int) []string {
 	logLines := m.buildTranscriptLines(w)
-	headerH, _, transcriptH := chatPaneLayout(h)
+	inputLines := m.buildPromptLines(w, h)
+	headerH, _, transcriptH := chatPaneLayoutWithInput(h, len(inputLines))
 
 	var out []string
 	if headerH > 0 {
@@ -1630,33 +1732,6 @@ func (m Model) renderChatPane(w, h int) []string {
 		out = append(out, sub...)
 	}
 
-	// Build prompt input line (pinned at bottom of chat pane).
-	var inputLine string
-	if m.inFlight {
-		spin := spinFrames[m.spinFrame%len(spinFrames)]
-		elapsed := max(int(time.Since(m.askStarted).Seconds()), 0)
-		stage := ""
-		if m.cfg.Session != nil {
-			stage = m.cfg.Session.Live().Stage
-		}
-		waitLine := fmt.Sprintf("%s Asking %s (%ds)", spin, tui.SanitizeText(m.cfg.Harness), elapsed)
-		if stage != "" {
-			waitLine += " — " + tui.SanitizeText(stage)
-		} else {
-			waitLine += "..."
-		}
-		inputLine = m.theme.StatusInfo.Render(tui.Truncate(waitLine, w))
-	} else {
-		pi := m.promptInput
-		tui.FitTextInputWidth(&pi, w)
-		pv := tui.Truncate(pi.View(), w)
-		if m.mode == modePrompt {
-			inputLine = pv
-		} else {
-			inputLine = m.theme.Muted.Render(pv)
-		}
-	}
-
 	if transcriptH > 0 {
 		if len(logLines) > transcriptH {
 			if len(m.turns) == 0 && !m.inFlight {
@@ -1670,12 +1745,11 @@ func (m Model) renderChatPane(w, h int) []string {
 		}
 		out = append(out, logLines...)
 	}
-	for len(out) < h-1 {
+	targetBeforeInput := max(h-len(inputLines), len(out))
+	for len(out) < targetBeforeInput {
 		out = append(out, "")
 	}
-	if len(out) < h {
-		out = append(out, inputLine)
-	}
+	out = append(out, inputLines...)
 	if len(out) > h {
 		out = out[:h]
 	}

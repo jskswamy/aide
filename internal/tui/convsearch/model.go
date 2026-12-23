@@ -700,6 +700,12 @@ func (m *Model) SetSize(w, h int) {
 
 func (m *Model) syncInputWidths() {
 	tui.FitTextInputWidth(&m.filterInput, m.omniboxInputWidth(m.width))
+	_, _, bodyBudget := m.computeChrome(max(m.width, 20), max(m.height, 8))
+	maxH := 3
+	if bodyBudget < 10 {
+		maxH = 1
+	}
+	m.askInput.MaxHeight = maxH
 	m.askInput.SetWidth(max(m.width-2, 12))
 }
 

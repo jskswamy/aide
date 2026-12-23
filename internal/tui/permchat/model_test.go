@@ -920,7 +920,7 @@ func TestPermchat_EscWhileInFlightRestoresPrompt(t *testing.T) {
 	if m.promptInput.Value() != prompt {
 		t.Fatalf("expected restored prompt %q, got %q", prompt, m.promptInput.Value())
 	}
-	if got, want := m.promptInput.Position(), len([]rune(prompt)); got != want {
+	if got, want := m.promptInput.Column(), len([]rune(prompt)); got != want {
 		t.Fatalf("expected cursor at end (%d), got %d", want, got)
 	}
 	select {
@@ -949,7 +949,7 @@ func TestPermchat_CtrlDReadlineAndCtrlODetails(t *testing.T) {
 		Duration: 50 * time.Millisecond,
 	}
 	m.promptInput.SetValue("abcd")
-	m.promptInput.SetCursor(0)
+	m.promptInput.SetCursorColumn(0)
 
 	// Ctrl+D in idle modePrompt performs Readline forward-delete (does NOT toggle details).
 	m, _ = m.Update(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
@@ -1227,11 +1227,11 @@ func TestPermchat_BottomPinnedPromptWithGapThreshold(t *testing.T) {
 	if lastPlain := ansiAllRE.ReplaceAllString(compactPane[4], ""); !strings.HasPrefix(lastPlain, "? ") {
 		t.Fatalf("expected bottom-pinned prompt at index 4 when chatH == 5, got %q", lastPlain)
 	}
-	if _, gapH, transcriptH := chatPaneLayout(5); gapH != 0 || transcriptH != 3 {
-		t.Fatalf("chatPaneLayout(5) = (gap=%d, transcript=%d), want (0, 3)", gapH, transcriptH)
+	if _, gapH, transcriptH := chatPaneLayoutWithInput(5, 1); gapH != 0 || transcriptH != 3 {
+		t.Fatalf("chatPaneLayoutWithInput(5, 1) = (gap=%d, transcript=%d), want (0, 3)", gapH, transcriptH)
 	}
-	if _, gapH, transcriptH := chatPaneLayout(6); gapH != 1 || transcriptH != 3 {
-		t.Fatalf("chatPaneLayout(6) = (gap=%d, transcript=%d), want (1, 3)", gapH, transcriptH)
+	if _, gapH, transcriptH := chatPaneLayoutWithInput(6, 1); gapH != 1 || transcriptH != 3 {
+		t.Fatalf("chatPaneLayoutWithInput(6, 1) = (gap=%d, transcript=%d), want (1, 3)", gapH, transcriptH)
 	}
 }
 
@@ -1448,11 +1448,12 @@ func TestPermchat_ThreeWidthSpacingStackedSizingAndScrollSync(t *testing.T) {
 			t.Errorf("at %dx%d topChrome trailing spacer = %v, want %v", sz[0], sz[1], hasSpacer, wantSpacer)
 		}
 
-		// Verify chatPaneDims transcriptH matches chatPaneLayout(chatH).
-		_, chatH, transcriptH := m.chatPaneDims()
-		_, _, layoutTranscriptH := chatPaneLayout(chatH)
+		// Verify chatPaneDims transcriptH matches chatPaneLayoutWithInput(chatH, inputH).
+		chatW, chatH, transcriptH := m.chatPaneDims()
+		inputH := len(m.buildPromptLines(chatW, chatH))
+		_, _, layoutTranscriptH := chatPaneLayoutWithInput(chatH, inputH)
 		if transcriptH != layoutTranscriptH {
-			t.Errorf("at %dx%d chatPaneDims transcriptH=%d != chatPaneLayout(%d)=%d", sz[0], sz[1], transcriptH, chatH, layoutTranscriptH)
+			t.Errorf("at %dx%d chatPaneDims transcriptH=%d != chatPaneLayoutWithInput(%d, %d)=%d", sz[0], sz[1], transcriptH, chatH, inputH, layoutTranscriptH)
 		}
 
 		// Verify View() fits strictly within w x h.
@@ -1669,6 +1670,72 @@ func TestModel_YubiKeyModalCapturesPasteInsteadOfPromptInput(t *testing.T) {
 	}
 	if got := m.promptInput.Value(); got != "" {
 		t.Fatalf("promptInput.Value() = %q, want empty (PIN must not leak into cleartext prompt)", got)
+	}
+}
+
+func TestPermchat_PromptWrapsAcrossThreeWidthsAndDownNavigation(t *testing.T) {
+	m := New(Config{
+		Theme:       tui.DefaultTheme(),
+		ProfileName: "work",
+		Harness:     "claude",
+		Config:      testConfig(),
+		LazyWarm:    true,
+		DetectedSuggestions: []SuggestionChip{
+			{ID: "sug-1", Kind: session.ProposalKindCapability, Value: "docker", Source: "detected"},
+		},
+		AskFunc: func(context.Context, string, session.Scope, bool) (agentquery.AskResult, error) {
+			return agentquery.AskResult{Text: "ok"}, nil
+		},
+	})
+	if m.mode != modePrompt || !m.promptInput.Focused() {
+		t.Fatalf("LazyWarm must boot focused in modePrompt, got mode=%v focused=%v", m.mode, m.promptInput.Focused())
+	}
+	if m.warmArmed {
+		t.Fatal("LazyWarm must defer warmArmed until user submits or explicitly focuses")
+	}
+
+	longPrompt := "please grant docker access for building integration images and read-only ~/.kube/config for staging checks"
+	m.promptInput.SetValue(longPrompt)
+	m.promptInput.CursorEnd()
+
+	for _, sz := range [][2]int{{40, 12}, {80, 24}, {120, 34}} {
+		m.SetSize(sz[0], sz[1])
+		plain := tui.StripANSI(zone.Scan(m.View()))
+		lines := strings.Split(plain, "\n")
+		if len(lines) > sz[1] {
+			t.Fatalf("at %dx%d view overflowed height: %d > %d", sz[0], sz[1], len(lines), sz[1])
+		}
+		for ln, l := range lines {
+			if lipgloss.Width(l) > sz[0] {
+				t.Fatalf("at %dx%d line %d overflowed width (%d > %d): %q", sz[0], sz[1], ln, lipgloss.Width(l), sz[0], l)
+			}
+		}
+		if sz[0] >= 80 {
+			if !strings.Contains(plain, "integration images") || !strings.Contains(plain, "staging checks") {
+				t.Fatalf("at %dx%d expected wrapped prompt to reveal full text:\n%s", sz[0], sz[1], plain)
+			}
+			if strings.Contains(plain, "staging checks...") || strings.Contains(plain, "staging...") {
+				t.Fatalf("at %dx%d prompt must wrap instead of truncating with ellipsis:\n%s", sz[0], sz[1], plain)
+			}
+		}
+	}
+
+	// Verify Down moves inside wrapped visual rows before moving focus to Proposed Grants.
+	m.SetSize(80, 24)
+	m.promptInput.SetCursorColumn(0)
+	li0 := m.promptInput.LineInfo()
+	if li0.Height < 2 {
+		t.Fatalf("expected long prompt to wrap onto >=2 visual lines at 80x24, got Height=%d", li0.Height)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if m.mode != modePrompt {
+		t.Fatalf("expected Down on first visual row to stay in modePrompt, got mode=%v", m.mode)
+	}
+	// Move to last visual row and verify Down now focuses Proposed Grants.
+	m.promptInput.CursorEnd()
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if m.mode != modeChecklist {
+		t.Fatalf("expected Down on last visual row to move to modeChecklist, got mode=%v", m.mode)
 	}
 }
 

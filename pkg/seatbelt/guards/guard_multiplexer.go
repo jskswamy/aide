@@ -156,8 +156,16 @@ func (g *multiplexerGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 				ctx.HomePath(".local/state/herdr"),
 			}
 			wpSeen := make(map[string]bool)
+			clientSockSeen := make(map[string]bool)
 			for _, hd := range herdrDirs {
 				clientDir := filepath.Join(hd, "client")
+				// Never opt out a leaf symlink (matches project-secrets,
+				// dev-credentials, and custom_guards): keep herdr and the
+				// symlink target denied.
+				if isLeafSymlink(clientDir) {
+					denyDirAndSocket(hd)
+					continue
+				}
 				switch hasGrantInContext(ctx, clientDir) {
 				case optOutReadWrite:
 					denyHerdrExceptClient(hd, clientDir, &result, dirRuleSeen, addProtected)
@@ -165,6 +173,10 @@ func (g *multiplexerGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 					denyHerdrExceptClient(hd, clientDir, &result, dirRuleSeen, addProtected)
 					addWriteProtected(&result, wpSeen, clientDir, true)
 					for _, v := range pathVariants(clientDir) {
+						if clientSockSeen[v] {
+							continue
+						}
+						clientSockSeen[v] = true
 						result.Rules = append(result.Rules,
 							seatbelt.DenyRule(fmt.Sprintf(`(deny network-outbound (remote unix-socket (subpath %q)))`, v)),
 							seatbelt.DenyRule(fmt.Sprintf(`(deny network-bind (local unix-socket (subpath %q)))`, v)),

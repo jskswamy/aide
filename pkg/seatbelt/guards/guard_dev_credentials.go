@@ -54,12 +54,8 @@ func (g *devCredentialsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 			exists = dirExists(fullPath)
 		}
 		// Never opt out a leaf symlink (matches custom_guards and project-secrets):
-		// keep both the symlink and its resolved target denied.
+		// keep both the symlink and any resolved target denied, even when dangling.
 		if isLeafSymlink(fullPath) {
-			if !exists {
-				result.Skipped = append(result.Skipped, fmt.Sprintf("%s not found", fullPath))
-				continue
-			}
 			addProtected(&result, seenProtected, fullPath, cred.isDir)
 			continue
 		}
@@ -70,6 +66,9 @@ func (g *devCredentialsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 			continue
 		}
 		if !exists {
+			if lvl == optOutReadOnly {
+				addWriteProtected(&result, seenWriteProtected, fullPath, cred.isDir)
+			}
 			result.Skipped = append(result.Skipped, fmt.Sprintf("%s not found", fullPath))
 			continue
 		}

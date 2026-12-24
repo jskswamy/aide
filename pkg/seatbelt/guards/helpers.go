@@ -115,7 +115,10 @@ func canonicalizeOptOutPath(p string) string {
 		return ""
 	}
 	clean := filepath.Clean(p)
-	if clean == "." || filepath.Dir(clean) == clean {
+	if !filepath.IsAbs(clean) {
+		return ""
+	}
+	if filepath.Dir(clean) == clean {
 		return clean
 	}
 	return filepath.Join(seatbelt.ResolveNearest(filepath.Dir(clean)), filepath.Base(clean))
@@ -152,10 +155,15 @@ func (m *optOutMatcher) addAll(paths []string, lvl optOutLevel) {
 			continue
 		}
 		if base, isSubtree := seatbelt.SplitSubtreePath(raw); isSubtree {
-			setMaxOptOut(m.dirs, canonicalizeOptOutPath(base), lvl)
+			if canon := canonicalizeOptOutPath(base); canon != "" {
+				setMaxOptOut(m.dirs, canon, lvl)
+			}
 			continue
 		}
 		canon := canonicalizeOptOutPath(raw)
+		if canon == "" {
+			continue
+		}
 		if m.files == nil {
 			m.files = make(map[string]optOutLevel, len(paths))
 		}
@@ -172,6 +180,9 @@ func setMaxOptOut(dst map[string]optOutLevel, key string, lvl optOutLevel) {
 
 func (m optOutMatcher) match(path string, isDir bool) optOutLevel {
 	canon := canonicalizeOptOutPath(path)
+	if canon == "" {
+		return optOutNone
+	}
 	if isDir {
 		return m.dirs[canon]
 	}
@@ -204,7 +215,7 @@ func addProtected(result *seatbelt.GuardResult, seen map[string]bool, p string, 
 		}
 		seen[v] = true
 		result.Protected = append(result.Protected, v)
-		if isDir {
+		if isDir || dirExists(v) {
 			result.Rules = append(result.Rules, DenyDir(v)...)
 		} else {
 			result.Rules = append(result.Rules, DenyFile(v)...)

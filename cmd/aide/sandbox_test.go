@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -366,13 +367,28 @@ func TestSandboxTestAndShow_ApplyNeverAllow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sandbox test: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "(deny file-read-data (literal \""+secretPath+"\"))") &&
-		!strings.Contains(out, "(deny file-read-data (literal \""+seatbelt.ResolveOrSelf(secretPath)+"\"))") {
-		t.Errorf("sandbox test missing never_allow read deny for %q:\n%s", secretPath, out)
-	}
-	if !strings.Contains(out, "(deny file-write* (literal \""+secretPath+"\"))") &&
-		!strings.Contains(out, "(deny file-write* (literal \""+seatbelt.ResolveOrSelf(secretPath)+"\"))") {
-		t.Errorf("sandbox test missing never_allow write deny for %q:\n%s", secretPath, out)
+	resolvedSecret := seatbelt.ResolveOrSelf(secretPath)
+	switch runtime.GOOS {
+	case "darwin":
+		if !strings.Contains(out, "(deny file-read-data (literal \""+secretPath+"\"))") &&
+			!strings.Contains(out, "(deny file-read-data (literal \""+resolvedSecret+"\"))") {
+			t.Errorf("sandbox test missing never_allow read deny for %q:\n%s", secretPath, out)
+		}
+		if !strings.Contains(out, "(deny file-write* (literal \""+secretPath+"\"))") &&
+			!strings.Contains(out, "(deny file-write* (literal \""+resolvedSecret+"\"))") {
+			t.Errorf("sandbox test missing never_allow write deny for %q:\n%s", secretPath, out)
+		}
+	case "linux":
+		_, deniedSection, ok := strings.Cut(out, "## Denied paths")
+		if !ok {
+			t.Fatalf("sandbox test missing Denied paths section:\n%s", out)
+		}
+		if next, _, found := strings.Cut(deniedSection, "\n## "); found {
+			deniedSection = next
+		}
+		if !strings.Contains(deniedSection, secretPath) && !strings.Contains(deniedSection, resolvedSecret) {
+			t.Errorf("sandbox test Denied paths missing never_allow entry %q:\n%s", secretPath, deniedSection)
+		}
 	}
 
 	showOut, err := runSandboxCmdFormat(t, "show", "--format", "json")
@@ -384,7 +400,6 @@ func TestSandboxTestAndShow_ApplyNeverAllow(t *testing.T) {
 		t.Fatalf("unmarshal sandbox show: %v\n%s", err, showOut)
 	}
 	found := false
-	resolvedSecret := seatbelt.ResolveOrSelf(secretPath)
 	for _, e := range got.Denied {
 		if e.Path == secretPath || e.Path == resolvedSecret {
 			found = true

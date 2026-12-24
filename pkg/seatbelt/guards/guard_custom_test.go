@@ -330,7 +330,7 @@ func TestSetCustomGuards_RejectsInvalidAndKeepsPreviousSet(t *testing.T) {
 }
 
 func TestGuard_Custom_HonorsExtraReadableAndWritable(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := testutil.CanonicalTempDir(t)
 	realHome := filepath.Join(tmp, "real-home")
 	linkHome := filepath.Join(tmp, "link-home")
 	sshDir := filepath.Join(realHome, ".ssh")

@@ -1341,6 +1341,11 @@ aide sandbox show [--profile name] [--with <caps>] [--without <caps>]
 Shows the effective sandbox policy (isolation tier, backend, port filtering,
 active guards, writable/readable/denied paths, effective merged `env_allow` and
 `env_deny` patterns, and network mode) for the current or named profile.
+Global `never_allow` entries are applied before rendering (matching launch
+enforcement), `WriteProtected` read-only opt-out denials appear under `Denied`
+with origin `[<guard>:write-denied]`, and policy-build warnings (such as
+non-`/**` glob opt-outs) print to stderr so stdout (including `--format json`)
+stays parseable.
 
 | Flag | Description |
 |------|-------------|

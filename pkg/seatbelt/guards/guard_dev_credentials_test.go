@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jskswamy/aide/internal/testutil"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -240,7 +241,7 @@ func TestDevCredentials_SymlinkedHomeDeniesResolvedTarget(t *testing.T) {
 }
 
 func TestDevCredentials_OptOutCanonicalParentAndSubtree(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := testutil.CanonicalTempDir(t)
 	realHome := filepath.Join(tmp, "real-home")
 	linkHome := filepath.Join(tmp, "link-home")
 	ghDir := filepath.Join(realHome, ".config", "gh")
@@ -308,5 +309,47 @@ func TestDevCredentials_RefusesOptOutOnLeafSymlinkEntry(t *testing.T) {
 		if !slices.Contains(result.Protected, want) {
 			t.Errorf("Protected missing %q; got %v", want, result.Protected)
 		}
+	}
+}
+
+func TestDevCredentials_DanglingSymlinkAndMissingReadOnlyAndRelativeOptOut(t *testing.T) {
+	tmp := testutil.CanonicalTempDir(t)
+	home := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(filepath.Join(home, ".config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	danglingTarget := filepath.Join(tmp, "future-creds")
+	danglingLink := filepath.Join(home, ".git-credentials")
+	if err := os.Symlink(danglingTarget, danglingLink); err != nil {
+		t.Fatal(err)
+	}
+	missingGH := filepath.Join(home, ".config", "gh")
+
+	// Relative ".pypirc" must not anchor to cwd via ResolveNearest(".").
+	t.Chdir(home)
+	pypirc := filepath.Join(home, ".pypirc")
+	if err := os.WriteFile(pypirc, []byte("token=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.DevCredentialsGuard().Rules(&seatbelt.Context{
+		HomeDir:       home,
+		ExtraReadable: []string{missingGH, danglingLink},
+		ExtraWritable: []string{".pypirc"},
+	})
+	if !slices.Contains(result.Protected, danglingLink) {
+		t.Errorf("dangling leaf symlink %q must stay in Protected; got %v", danglingLink, result.Protected)
+	}
+	if slices.Contains(result.Allowed, danglingLink) {
+		t.Errorf("dangling leaf symlink %q must not appear in Allowed; got %v", danglingLink, result.Allowed)
+	}
+	if !slices.Contains(result.WriteProtected, missingGH) {
+		t.Errorf("absent readable_extra target %q must be recorded in WriteProtected; got %v", missingGH, result.WriteProtected)
+	}
+	if slices.Contains(result.Allowed, missingGH) {
+		t.Errorf("absent readable_extra target %q must not appear in Allowed; got %v", missingGH, result.Allowed)
+	}
+	if slices.Contains(result.Allowed, pypirc) || !slices.Contains(result.Protected, pypirc) {
+		t.Errorf("relative opt-out .pypirc must not match %q; Allowed=%v Protected=%v", pypirc, result.Allowed, result.Protected)
 	}
 }

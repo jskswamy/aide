@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jskswamy/aide/internal/testutil"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -301,7 +302,7 @@ func TestProjectSecrets_ExemptsRegularSingleLinkTemplates(t *testing.T) {
 }
 
 func TestProjectSecrets_OptOutParentCanonicalizationAndNoLeafWidening(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := testutil.CanonicalTempDir(t)
 	realRepo := filepath.Join(tmp, "real-repo")
 	linkRepo := filepath.Join(tmp, "link-repo")
 	if err := os.MkdirAll(realRepo, 0o755); err != nil {
@@ -443,5 +444,39 @@ func TestProjectSecrets_RefusesOptOutOnLeafSymlinkOrHardLink(t *testing.T) {
 	}
 	if !slices.Contains(result.Protected, seatbelt.ResolveOrSelf(target)) {
 		t.Errorf("resolved symlink target %q must remain in Protected; got %v", target, result.Protected)
+	}
+}
+
+func TestProjectSecrets_SymlinkToDirTargetUsesSubpathDeny(t *testing.T) {
+	tmp := testutil.CanonicalTempDir(t)
+	projectDir := filepath.Join(tmp, "repo")
+	secretDir := filepath.Join(tmp, "secret-dir")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(secretDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretDir, "api_key"), []byte("KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symEnv := filepath.Join(projectDir, ".env.example")
+	if err := os.Symlink(secretDir, symEnv); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.ProjectSecretsGuard().Rules(&seatbelt.Context{
+		HomeDir:     "/Users/testuser",
+		ProjectRoot: projectDir,
+	})
+	var rules []string
+	for _, r := range result.Rules {
+		rules = append(rules, r.String())
+	}
+	joined := strings.Join(rules, "\n")
+	wantRead := `(deny file-read-data (subpath "` + secretDir + `"))`
+	wantWrite := `(deny file-write* (subpath "` + secretDir + `"))`
+	if !strings.Contains(joined, wantRead) || !strings.Contains(joined, wantWrite) {
+		t.Errorf("symlink-to-dir target must emit subpath denies (%q, %q), got:\n%s", wantRead, wantWrite, joined)
 	}
 }

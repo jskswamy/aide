@@ -1055,12 +1055,12 @@ func TestPolicyFromConfig_WarnsOnOptOutGlobsNotSubtrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, litWarnings, err := PolicyFromConfig(&config.SandboxPolicy{
-		ReadableExtra: []string{literalBracket},
+		ReadableExtra: []string{literalBracket, filepath.Dir(literalBracket) + "/**"},
 	}, Paths{HomeDir: home, ProjectRoot: proj, RuntimeDir: "/runtime", TempDir: "/tmp"})
 	if err != nil {
 		t.Fatalf("PolicyFromConfig (literal bracket): %v", err)
 	}
 	if len(litWarnings) != 0 {
-		t.Errorf("existing literal path with [id] should not warn, got: %v", litWarnings)
+		t.Errorf("existing literal path with [id] (exact or /**) should not warn, got: %v", litWarnings)
 	}
 }

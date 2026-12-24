@@ -1,12 +1,14 @@
 package guards_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jskswamy/aide/internal/testutil"
 	"github.com/jskswamy/aide/pkg/seatbelt"
 	"github.com/jskswamy/aide/pkg/seatbelt/guards"
 )
@@ -325,5 +327,66 @@ func TestMultiplexerGuard_KittyAlwaysExposedInProtectedWithoutSocketsOnDisk(t *t
 	wantXDG := filepath.Join(ctx.Env[0][len("XDG_RUNTIME_DIR="):], "kitty")
 	if !slices.Contains(res.Protected, wantXDG) {
 		t.Errorf("Protected = %v, want %q entry", res.Protected, wantXDG)
+	}
+}
+
+func TestMultiplexerGuard_RefusesLeafSymlinkHerdrClientAndDedupesSockets(t *testing.T) {
+	tmp := testutil.CanonicalTempDir(t)
+	home := filepath.Join(tmp, "home")
+	herdrDir := filepath.Join(home, ".local", "state", "herdr")
+	otherDir := filepath.Join(tmp, "other-target")
+	if err := os.MkdirAll(herdrDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(otherDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clientLink := filepath.Join(herdrDir, "client")
+	if err := os.Symlink(otherDir, clientLink); err != nil {
+		t.Fatal(err)
+	}
+
+	resLink := guards.MultiplexerGuard().Rules(&seatbelt.Context{
+		HomeDir:       home,
+		ExtraWritable: []string{clientLink},
+		ExtraReadable: []string{clientLink},
+	})
+	if slices.Contains(resLink.Allowed, clientLink) {
+		t.Errorf("leaf symlink herdr/client %q must not appear in Allowed; got %v", clientLink, resLink.Allowed)
+	}
+	if !slices.Contains(resLink.Protected, herdrDir) {
+		t.Errorf("herdr dir %q must remain in Protected when client is a leaf symlink; got %v", herdrDir, resLink.Protected)
+	}
+	outLink := strings.Join(func() []string {
+		s := make([]string, len(resLink.Rules))
+		for i, r := range resLink.Rules {
+			s[i] = r.String()
+		}
+		return s
+	}(), "\n")
+	if strings.Contains(outLink, "require-not") {
+		t.Errorf("leaf symlink herdr/client must not emit require-not carve-out:\n%s", outLink)
+	}
+
+	// Real client dir with XDG_STATE_HOME unset checks duplicate herdrDirs do not
+	// emit duplicate unix-socket deny rules under ExtraReadable.
+	realHome := filepath.Join(tmp, "real-home")
+	realClient := filepath.Join(realHome, ".local", "state", "herdr", "client")
+	if err := os.MkdirAll(realClient, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resRO := guards.MultiplexerGuard().Rules(&seatbelt.Context{
+		HomeDir:       realHome,
+		ExtraReadable: []string{realClient},
+	})
+	wantSock := fmt.Sprintf(`(deny network-outbound (remote unix-socket (subpath %q)))`, realClient)
+	count := 0
+	for _, r := range resRO.Rules {
+		if r.String() == wantSock {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("expected exactly 1 unix-socket deny rule for %q, got %d", realClient, count)
 	}
 }

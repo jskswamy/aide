@@ -295,16 +295,19 @@ func resolveGuardsWithCatalog(cfg *config.SandboxPolicy, catalog guardCatalog) (
 // exact-path opt-outs.
 func warnOnGuardOptOutGlobs(paths []string, field string, warnings *[]string) {
 	for _, p := range paths {
+		statPath := p
 		if base, isSubtree := seatbelt.SplitSubtreePath(p); isSubtree {
 			if !isGlobPattern(base) {
 				continue
 			}
+			statPath = base
 		} else if !isGlobPattern(p) {
 			continue
 		}
 		// Existing literal paths containing "[" or "{" (for example Next.js
-		// routes like /app/[id]/.env) match exact-path optOutMatcher lookups.
-		if _, err := os.Lstat(p); err == nil {
+		// routes like /app/[id]/.env or /app/[id]/**) match exact-path
+		// optOutMatcher lookups.
+		if _, err := os.Lstat(statPath); err == nil {
 			continue
 		}
 		*warnings = append(*warnings, fmt.Sprintf(

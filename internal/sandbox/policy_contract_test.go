@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,19 +163,32 @@ func TestContract_ReadableExtraOptOutsDeny(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateProfile (writable_extra) failed: %v", err)
 	}
-	hasWritableRef := false
+	hasWritableAllow := false
+	inRWBlock := false
+	parenDepth := 0
+	litTarget := fmt.Sprintf(`(literal %q)`, envFile)
+	subTarget := fmt.Sprintf(`(subpath %q)`, envFile)
 	for _, line := range strings.Split(wProfile, "\n") {
-		if !strings.Contains(line, envFile) {
-			continue
+		trimmed := strings.TrimSpace(line)
+		if !inRWBlock && strings.HasPrefix(trimmed, "(allow file-read* file-write*") {
+			inRWBlock = true
+			parenDepth = 0
 		}
-		if strings.Contains(line, "deny") {
-			t.Errorf("writable_extra path %q should emit no deny rules, found: %s", envFile, strings.TrimSpace(line))
-		} else {
-			hasWritableRef = true
+		if inRWBlock {
+			if strings.Contains(trimmed, litTarget) || strings.Contains(trimmed, subTarget) {
+				hasWritableAllow = true
+			}
+			parenDepth += strings.Count(trimmed, "(") - strings.Count(trimmed, ")")
+			if parenDepth <= 0 {
+				inRWBlock = false
+			}
+		}
+		if strings.Contains(line, envFile) && strings.Contains(line, "deny") {
+			t.Errorf("writable_extra path %q should emit no deny rules, found: %s", envFile, trimmed)
 		}
 	}
-	if !hasWritableRef {
-		t.Errorf("writable_extra path %q should appear on a non-deny allow rule", envFile)
+	if !hasWritableAllow {
+		t.Errorf("writable_extra path %q should appear as (literal)/(subpath) inside an (allow file-read* file-write* ...) rule", envFile)
 	}
 }
 

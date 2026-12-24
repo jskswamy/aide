@@ -21,7 +21,7 @@ jobs:
     name: Test (macOS)
     uses: ./.github/workflows/_test.yml
     with:
-      runner: macos-15
+      runner: macos-26
       coverage: false
 
   gosec:
@@ -35,7 +35,7 @@ jobs:
   goreleaser:
     name: Release
     needs: [test, test-macos, gosec, govulncheck]
-    runs-on: macos-15
+    runs-on: macos-26
     permissions:
       contents: write
     steps:

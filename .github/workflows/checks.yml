@@ -95,7 +95,7 @@ jobs:
     name: Test (macOS)
     uses: ./.github/workflows/_test.yml
     with:
-      runner: macos-15
+      runner: macos-26
 
   sandbox-integration:
     name: Sandbox Integration (${{ matrix.os }})

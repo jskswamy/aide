@@ -1,3 +1,16 @@
+## v3.9.4 (2026-12-24)
+
+> Security patch release for the `3.x` series backporting fail-closed secret-guard fixes from `v4.0` (PR #83) without changing `readable_extra` writability or `.env` template behavior.
+
+### Security Fixes
+
+- **`project-secrets`:** Emit deny rules for both literal and canonical symlink targets (`pathVariants`), use `DenyDir` (`subpath`) when a symlinked `.env*` points at a directory, refuse leaf-symlink opt-outs, and case-fold `isEnvFile` so standalone uppercase `.ENV*`/`.ENVRC` files are denied.
+- **`dev-credentials`:** Emit deny rules on both literal and canonical path variants so guards do not fail open under symlinked `HOME`, and keep leaf symlinks (including dangling links) denied even when listed in `ExtraReadable`/`ExtraWritable`.
+- **`multiplexer`:** Refuse leaf-symlink opt-outs on `~/.local/state/herdr/client` and deny the resolved target (guarded by `!IsBroadMuxDir`) so symlinked `client` entries cannot carve out `herdr` state or sibling sockets.
+- **`custom_guards`:** Use `os.Lstat` on cleaned paths so dangling leaf symlinks stay denied instead of being skipped as missing.
+
+---
+
 ## v3.9.3 (2026-12-16)
 
 ### 🐛 Bug Fixes

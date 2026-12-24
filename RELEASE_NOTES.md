@@ -1,3 +1,16 @@
+## v4.0.0-beta.3 (2026-12-24)
+
+> **Pre-release (`beta.3`):** Follow-up beta release for `v4.0.0` with `.env` template exemptions, unified parent-only secret-guard opt-out matching, read-only `readable`/`readable_extra` enforcement, Ask prompt wrapping and shortcuts, and aligned navigation bars. Install via `curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh` or `brew install jskswamy/tap/aide-beta` (the stable `aide` Homebrew cask is untouched by `-beta.*` tags).
+
+### What's New Since `v4.0.0-beta.2`
+
+- **`.env` template exemptions & unified opt-out matching (PR #83):** Exact lowercase regular single-link placeholder files (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`) are now exempt from `project-secrets` denies and listed under `Skipped` (`(env template)`), while symlinks and hardlinks (`Nlink > 1` on Unix) stay blocked along with their resolved targets. `project-secrets`, `dev-credentials`, `custom_guards`, and `multiplexer` now share a parent-only canonical `optOutMatcher` that rejects relative cwd anchoring, refuses leaf-symlink opt-outs (and denies `herdr/client` symlink targets), and keeps trailing `/` / `/**` directory patterns scoped to directories.
+- **Read-only `readable`/`readable_extra` enforcement & guard hardening (PR #83):** Entries listed only in `readable`/`readable_extra` now emit `file-write*` denies (`WriteProtected`) on macOS Seatbelt and Linux bubblewrap (scoping `agentVouchedWritable` strictly to `aide-control`, so use `writable`/`writable_extra` when edits are needed). Also fixes `dev-credentials` denies under symlinked `HOME` and dangling leaf symlinks, `project-secrets` `DenyDir` handling on symlink-to-directory targets, case-folded `isEnvFile` matching, non-`/**` glob opt-out warnings (ignoring existing literal `[`/`{` paths), and `never_allow` / stderr warning parity in `aide sandbox show` and `aide sandbox test`.
+- **Ask prompt wrapping, direct shortcuts, and handoff polish (PR #82):** Long prompts in `permchat` now wrap cleanly with synced `convsearch` viewport height; adds `Ctrl+B a` (`preferences.bindings.ask`, with customized-over-default precedence in both directions), `H` jump to `4 Provider > Harnesses`, focused `?` jump to `1 Ask`, highlighted handoff hints on active `2 Switch` rows, validated mux Ask bindings, and `LazyWarm` enforcement while keeping `Ctrl+]` defaulting to `3 Tools`.
+- **Aligned navigation rail and section pills (PR #82):** Reserves cursor width on inactive `renderNavRail` items (`2` cols in color mode, `3` leading + `1` trailing in `NO_COLOR`) and bracket width on inactive `tui.RenderSectionPills` items so switching tabs or sections no longer shifts neighboring labels horizontally (falling back to unpadded/compact labels on narrow terminals such as `80x24`).
+
+---
+
 ## v4.0.0-beta.2 (2026-12-23)
 
 > **Pre-release (`beta.2`):** Follow-up beta release for `v4.0.0` with Launchpad filter/input polish, isolated per-generation `agy` log tracking, store-scoped live sibling guards, and instant resume/post-YubiKey launches. Install via `curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh` or `brew install jskswamy/tap/aide-beta` (the stable `aide` Homebrew cask is untouched by `-beta.*` tags).

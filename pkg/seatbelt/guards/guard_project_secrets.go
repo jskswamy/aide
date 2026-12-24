@@ -6,12 +6,22 @@
 package guards
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/jskswamy/aide/pkg/seatbelt"
 )
+
+// Exact lowercase placeholder template filenames exempt from project-secrets
+// denies when they are regular single-link files.
+var envTemplateNames = map[string]bool{
+	".env.example":  true,
+	".env.sample":   true,
+	".env.template": true,
+	".env.dist":     true,
+}
 
 // Directories to always skip during project scanning.
 var skipDirs = map[string]bool{
@@ -41,20 +51,17 @@ func (g *projectSecretsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 		return result
 	}
 
-	// Build opt-out set from ExtraReadable + ExtraWritable
-	optOut := make(map[string]bool)
-	for _, p := range ctx.ExtraReadable {
-		optOut[p] = true
-	}
-	for _, p := range ctx.ExtraWritable {
-		optOut[p] = true
-	}
+	optOut := newOptOutMatcher(ctx)
 
 	// Scan for .env* and .envrc files
 	seenProtected := make(map[string]bool)
 	envFiles := scanEnvFiles(ctx.ProjectRoot)
 	for _, f := range envFiles {
-		if optOut[f] {
+		if isEnvTemplateFile(filepath.Base(f)) && isRegularSingleLink(f) {
+			result.Skipped = append(result.Skipped, fmt.Sprintf("%s (env template)", f))
+			continue
+		}
+		if optOut.match(f, false) != optOutNone {
 			result.Allowed = append(result.Allowed, f)
 			continue
 		}
@@ -104,6 +111,10 @@ func scanEnvFiles(root string) []string {
 		return nil
 	})
 	return found
+}
+
+func isEnvTemplateFile(name string) bool {
+	return envTemplateNames[name]
 }
 
 func isEnvFile(name string) bool {

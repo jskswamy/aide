@@ -193,6 +193,32 @@ func TestMultiplexerGuard_BivouacReconcilesHerdrClient(t *testing.T) {
 	if !strings.Contains(out, `(require-not (subpath "`+clientDir+`"))`) {
 		t.Errorf("expected Seatbelt require-not exclusion for %q in:\n%s", clientDir, out)
 	}
+
+	// Trailing /** with symlinked parent matches herdr/client.
+	linkHome := filepath.Join(base, "link-home")
+	if err := os.Symlink(home, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	resSub := guards.MultiplexerGuard().Rules(&seatbelt.Context{
+		HomeDir:       home,
+		ExtraReadable: []string{filepath.Join(linkHome, ".local", "state", "herdr", "client") + "/**"},
+	})
+	if !slices.Contains(resSub.Allowed, clientDir) {
+		t.Errorf("expected symlinked-parent /** grant to allow %q, got %v", clientDir, resSub.Allowed)
+	}
+
+	// Leaf symlink pointing to herdr/client must NOT bypass multiplexer guard.
+	leaf := filepath.Join(base, "leaf-client")
+	if err := os.Symlink(clientDir, leaf); err != nil {
+		t.Fatal(err)
+	}
+	resLeaf := guards.MultiplexerGuard().Rules(&seatbelt.Context{
+		HomeDir:       home,
+		ExtraWritable: []string{leaf},
+	})
+	if slices.Contains(resLeaf.Allowed, clientDir) {
+		t.Errorf("leaf symlink %q must NOT opt out %q; Allowed=%v", leaf, clientDir, resLeaf.Allowed)
+	}
 }
 
 func TestMultiplexerGuard_MuxDeniedFromPreScrub(t *testing.T) {

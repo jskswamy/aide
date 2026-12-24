@@ -97,6 +97,87 @@ func pathVariants(p string) []string {
 	return out
 }
 
+type optOutLevel uint8
+
+const (
+	optOutNone optOutLevel = iota
+	optOutReadOnly
+	optOutReadWrite
+)
+
+// canonicalizeOptOutPath cleans p and resolves symlinked ancestors of
+// filepath.Dir(clean) without following a leaf symlink. This lets symlinked
+// parent paths (such as /tmp vs /private/tmp on macOS) match symmetrically
+// without allowing a leaf symlink in ExtraReadable/ExtraWritable to opt out
+// an unrelated resolved target.
+func canonicalizeOptOutPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	clean := filepath.Clean(p)
+	if clean == "." || filepath.Dir(clean) == clean {
+		return clean
+	}
+	return filepath.Join(seatbelt.ResolveNearest(filepath.Dir(clean)), filepath.Base(clean))
+}
+
+// optOutMatcher tracks parent-canonicalized ExtraReadable and ExtraWritable
+// entries using two exact-match maps (files and dirs). Subtree patterns
+// (trailing "/" or "/**") are stripped before canonicalization and recorded
+// only in dirs so ".env/" cannot opt out a regular ".env" file.
+type optOutMatcher struct {
+	files map[string]optOutLevel
+	dirs  map[string]optOutLevel
+}
+
+func newOptOutMatcher(ctx *seatbelt.Context) optOutMatcher {
+	m := optOutMatcher{}
+	if ctx == nil {
+		return m
+	}
+	m.addAll(ctx.ExtraReadable, optOutReadOnly)
+	m.addAll(ctx.ExtraWritable, optOutReadWrite)
+	return m
+}
+
+func (m *optOutMatcher) addAll(paths []string, lvl optOutLevel) {
+	if len(paths) == 0 {
+		return
+	}
+	if m.dirs == nil {
+		m.dirs = make(map[string]optOutLevel, len(paths))
+	}
+	for _, raw := range paths {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if base, isSubtree := seatbelt.SplitSubtreePath(raw); isSubtree {
+			setMaxOptOut(m.dirs, canonicalizeOptOutPath(base), lvl)
+			continue
+		}
+		canon := canonicalizeOptOutPath(raw)
+		if m.files == nil {
+			m.files = make(map[string]optOutLevel, len(paths))
+		}
+		setMaxOptOut(m.files, canon, lvl)
+		setMaxOptOut(m.dirs, canon, lvl)
+	}
+}
+
+func setMaxOptOut(dst map[string]optOutLevel, key string, lvl optOutLevel) {
+	if lvl > dst[key] {
+		dst[key] = lvl
+	}
+}
+
+func (m optOutMatcher) match(path string, isDir bool) optOutLevel {
+	canon := canonicalizeOptOutPath(path)
+	if isDir {
+		return m.dirs[canon]
+	}
+	return m.files[canon]
+}
+
 // isBrokenSymlink reports whether path is a symlink whose target cannot be
 // resolved (dangling or symlink loop).
 func isBrokenSymlink(path string) bool {

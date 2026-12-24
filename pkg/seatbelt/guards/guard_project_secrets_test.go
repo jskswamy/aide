@@ -240,3 +240,124 @@ func TestProjectSecrets_CaseInsensitiveEnvMatching(t *testing.T) {
 		t.Errorf("leading-space filename should not be matched via TrimSpace, got:\n%s", output)
 	}
 }
+
+func TestProjectSecrets_ExemptsRegularSingleLinkTemplates(t *testing.T) {
+	projectDir := t.TempDir()
+	templates := []string{".env.example", ".env.sample", ".env.template", ".env.dist"}
+	denied := []string{".env", ".env.local", ".env.example.local", ".env.local.example", ".env.dist.bak"}
+	for _, name := range append(slices.Clone(templates), denied...) {
+		if err := os.WriteFile(filepath.Join(projectDir, name), []byte("X=1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Put .ENV.EXAMPLE in its own subdir so case-insensitive APFS does not
+	// overwrite the lowercase .env.example entry above.
+	upperDir := filepath.Join(projectDir, "upper")
+	if err := os.MkdirAll(upperDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	upperTemplate := filepath.Join(upperDir, ".ENV.EXAMPLE")
+	if err := os.WriteFile(upperTemplate, []byte("X=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hardDir := filepath.Join(projectDir, "hard")
+	if err := os.MkdirAll(hardDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hardLink := filepath.Join(hardDir, ".env.example")
+	if err := os.Link(filepath.Join(projectDir, ".env"), hardLink); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.ProjectSecretsGuard().Rules(&seatbelt.Context{
+		HomeDir:     "/Users/testuser",
+		ProjectRoot: projectDir,
+	})
+	output := renderTestRules(result.Rules)
+
+	for _, name := range templates {
+		full := filepath.Join(projectDir, name)
+		if slices.Contains(result.Protected, full) {
+			t.Errorf("template %q must not be in Protected: %v", name, result.Protected)
+		}
+		if slices.Contains(result.Allowed, full) {
+			t.Errorf("template %q must not be in Allowed: %v", name, result.Allowed)
+		}
+		if !slices.Contains(result.Skipped, full+" (env template)") {
+			t.Errorf("template %q missing from Skipped: %v", name, result.Skipped)
+		}
+	}
+	if !slices.Contains(result.Protected, hardLink) {
+		t.Errorf("hard-linked template %q must remain in Protected: %v", hardLink, result.Protected)
+	}
+	if !strings.Contains(output, upperTemplate+`"`) {
+		t.Errorf("expected uppercase %q to remain denied, got:\n%s", upperTemplate, output)
+	}
+	for _, name := range denied {
+		if !strings.Contains(output, filepath.Join(projectDir, name)+`"`) {
+			t.Errorf("expected %q to remain denied, got:\n%s", name, output)
+		}
+	}
+}
+
+func TestProjectSecrets_OptOutParentCanonicalizationAndNoLeafWidening(t *testing.T) {
+	tmp := t.TempDir()
+	realRepo := filepath.Join(tmp, "real-repo")
+	linkRepo := filepath.Join(tmp, "link-repo")
+	if err := os.MkdirAll(realRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realRepo, linkRepo); err != nil {
+		t.Fatal(err)
+	}
+	envLocal := filepath.Join(realRepo, ".env.local")
+	envSecret := filepath.Join(realRepo, ".env")
+	leafLink := filepath.Join(realRepo, "safe-link")
+	for _, p := range []string{envLocal, envSecret} {
+		if err := os.WriteFile(p, []byte("S=1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(envSecret, leafLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlinked parent in ExtraReadable opts out canonical ProjectRoot file,
+	// while leaf symlink and parent dir grant must NOT opt out .env.
+	result := guards.ProjectSecretsGuard().Rules(&seatbelt.Context{
+		HomeDir:       "/Users/testuser",
+		ProjectRoot:   realRepo,
+		ExtraReadable: []string{filepath.Join(linkRepo, ".env.local"), leafLink, realRepo + "/"},
+	})
+	if !slices.Contains(result.Allowed, envLocal) {
+		t.Errorf("expected symlinked-parent opt-out to allow %q; Allowed=%v", envLocal, result.Allowed)
+	}
+	if !slices.Contains(result.Protected, envSecret) {
+		t.Errorf("leaf symlink or dir grant must NOT opt out %q; Protected=%v", envSecret, result.Protected)
+	}
+
+	// Reverse direction: canonical path in ExtraReadable opts out a repo
+	// accessed through a symlinked parent directory (matching /tmp/repo).
+	realParent := filepath.Join(tmp, "real-parent")
+	linkParent := filepath.Join(tmp, "link-parent")
+	realNested := filepath.Join(realParent, "repo")
+	linkNested := filepath.Join(linkParent, "repo")
+	if err := os.MkdirAll(realNested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realParent, linkParent); err != nil {
+		t.Fatal(err)
+	}
+	nestedRealEnv := filepath.Join(realNested, ".env.local")
+	if err := os.WriteFile(nestedRealEnv, []byte("S=2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resRev := guards.ProjectSecretsGuard().Rules(&seatbelt.Context{
+		HomeDir:       "/Users/testuser",
+		ProjectRoot:   linkNested,
+		ExtraReadable: []string{nestedRealEnv},
+	})
+	if !slices.Contains(resRev.Allowed, filepath.Join(linkNested, ".env.local")) {
+		t.Errorf("expected canonical opt-out to match symlinked-parent ProjectRoot; Allowed=%v", resRev.Allowed)
+	}
+}

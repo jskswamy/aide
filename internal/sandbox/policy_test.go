@@ -1020,3 +1020,29 @@ func TestReadOnlyWorkspace_DeriveGrantedPathSetAndContext(t *testing.T) {
 		t.Errorf("ScratchDir must remain Writable despite ~/.local/run/aide deny: %v", gps.Writable)
 	}
 }
+
+func TestPolicyFromConfig_WarnsOnOptOutGlobsNotSubtrees(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, "repo")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, warnings, err := PolicyFromConfig(&config.SandboxPolicy{
+		ReadableExtra: []string{"{{ .project_root }}/.env.*", "{{ .home }}/future-ro/**"},
+		WritableExtra: []string{"{{ .home }}/configs/*.yaml"},
+	}, Paths{HomeDir: home, ProjectRoot: proj, RuntimeDir: "/runtime", TempDir: "/tmp"})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig: %v", err)
+	}
+	joined := strings.Join(warnings, "\n")
+	if !strings.Contains(joined, "readable_extra") || !strings.Contains(joined, ".env.*") {
+		t.Errorf("expected glob warning for readable_extra .env.*, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "writable_extra") || !strings.Contains(joined, "*.yaml") {
+		t.Errorf("expected glob warning for writable_extra *.yaml, got:\n%s", joined)
+	}
+	if strings.Contains(joined, "future-ro/**") {
+		t.Errorf("valid /** subtree pattern must not emit glob warning, got:\n%s", joined)
+	}
+}

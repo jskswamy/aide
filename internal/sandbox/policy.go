@@ -138,13 +138,16 @@ func policyFromConfig(
 			return nil, nil, err
 		}
 		policy.ExtraWritable = validateAndFilterPaths(w, &warnings)
+		warnOnGuardOptOutGlobs(policy.ExtraWritable, "writable", &warnings)
 	}
 	if len(cfg.WritableExtra) > 0 {
 		extra, err := ResolvePaths(cfg.WritableExtra, templateVars)
 		if err != nil {
 			return nil, nil, err
 		}
-		policy.ExtraWritable = fsutil.Dedup(append(policy.ExtraWritable, validateAndFilterPaths(extra, &warnings)...))
+		filtered := validateAndFilterPaths(extra, &warnings)
+		warnOnGuardOptOutGlobs(filtered, "writable_extra", &warnings)
+		policy.ExtraWritable = fsutil.Dedup(append(policy.ExtraWritable, filtered...))
 	}
 
 	// --- ExtraReadable from readable + readable_extra ---
@@ -154,13 +157,16 @@ func policyFromConfig(
 			return nil, nil, err
 		}
 		policy.ExtraReadable = validateAndFilterPaths(r, &warnings)
+		warnOnGuardOptOutGlobs(policy.ExtraReadable, "readable", &warnings)
 	}
 	if len(cfg.ReadableExtra) > 0 {
 		extra, err := ResolvePaths(cfg.ReadableExtra, templateVars)
 		if err != nil {
 			return nil, nil, err
 		}
-		policy.ExtraReadable = fsutil.Dedup(append(policy.ExtraReadable, validateAndFilterPaths(extra, &warnings)...))
+		filtered := validateAndFilterPaths(extra, &warnings)
+		warnOnGuardOptOutGlobs(filtered, "readable_extra", &warnings)
+		policy.ExtraReadable = fsutil.Dedup(append(policy.ExtraReadable, filtered...))
 	}
 
 	if cfg.Network != nil && cfg.Network.Mode != "" {
@@ -284,6 +290,25 @@ func resolveGuardsWithCatalog(cfg *config.SandboxPolicy, catalog guardCatalog) (
 	return guardNames, warnings, nil
 }
 
+// warnOnGuardOptOutGlobs reports glob patterns (excluding trailing "/" and "/**"
+// subtree patterns) that pass path validation without matching secret guard
+// exact-path opt-outs.
+func warnOnGuardOptOutGlobs(paths []string, field string, warnings *[]string) {
+	for _, p := range paths {
+		if base, isSubtree := seatbelt.SplitSubtreePath(p); isSubtree {
+			if !isGlobPattern(base) {
+				continue
+			}
+		} else if !isGlobPattern(p) {
+			continue
+		}
+		*warnings = append(*warnings, fmt.Sprintf(
+			"sandbox: glob pattern %q in %s does not opt out guards (project-secrets, dev-credentials, multiplexer); list explicit paths instead",
+			p, field,
+		))
+	}
+}
+
 // isGlobPattern reports whether path contains any glob metacharacters.
 func isGlobPattern(path string) bool {
 	return strings.ContainsAny(path, "*?[{")
@@ -345,10 +370,8 @@ func resolvePathTemplate(tmplStr string, vars map[string]string) (string, error)
 // ValidateSandboxConfigDetailed validates a SandboxPolicy configuration,
 // returning both errors and warnings.
 //
-// Note: writable, readable, writable_extra, and readable_extra fields on
-// SandboxPolicy are retained for backward compatibility with existing configs
-// that predate the guard system. They are validated here but are not used in
-// guard-based profile generation (guards handle path access control instead).
+// writable, readable, writable_extra, and readable_extra are consumed by the
+// filesystem, project-secrets, dev-credentials, and multiplexer guards.
 func ValidateSandboxConfigDetailed(cfg *config.SandboxPolicy) *seatbelt.ValidationResult {
 	result := &seatbelt.ValidationResult{}
 	if cfg == nil {

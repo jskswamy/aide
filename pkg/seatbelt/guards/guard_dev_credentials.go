@@ -42,20 +42,13 @@ func (g *devCredentialsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 	}
 	result := seatbelt.GuardResult{}
 
-	// Build opt-out set from ExtraReadable and ExtraWritable
-	optOut := make(map[string]bool)
-	for _, p := range ctx.ExtraReadable {
-		optOut[p] = true
-	}
-	for _, p := range ctx.ExtraWritable {
-		optOut[p] = true
-	}
+	optOut := newOptOutMatcher(ctx)
 
 	seenProtected := make(map[string]bool)
 	for _, cred := range credentialPaths {
 		fullPath := filepath.Join(ctx.HomeDir, cred.rel)
 
-		if optOut[fullPath] {
+		if optOut.match(fullPath, cred.isDir) != optOutNone {
 			result.Allowed = append(result.Allowed, fullPath)
 			continue
 		}

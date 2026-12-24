@@ -320,18 +320,7 @@ func ParseKittySocketPath(val string) string {
 }
 
 func hasGrantInContext(ctx *seatbelt.Context, target string) bool {
-	targets := pathVariants(target)
-	check := func(list []string) bool {
-		for _, p := range list {
-			for _, pv := range pathVariants(p) {
-				if slices.Contains(targets, pv) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return check(ctx.ExtraWritable) || check(ctx.ExtraReadable)
+	return newOptOutMatcher(ctx).match(target, true) != optOutNone
 }
 
 func denyHerdrExceptClient(herdrDir, clientDir string, result *seatbelt.GuardResult, dirRuleSeen map[string]bool, addProtected func(string)) {

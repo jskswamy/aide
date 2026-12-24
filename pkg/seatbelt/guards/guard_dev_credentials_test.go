@@ -230,3 +230,46 @@ func TestDevCredentials_SymlinkedHomeDeniesResolvedTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestDevCredentials_OptOutCanonicalParentAndSubtree(t *testing.T) {
+	tmp := t.TempDir()
+	realHome := filepath.Join(tmp, "real-home")
+	linkHome := filepath.Join(tmp, "link-home")
+	ghDir := filepath.Join(realHome, ".config", "gh")
+	glabDir := filepath.Join(realHome, ".config", "glab-cli")
+	pypirc := filepath.Join(realHome, ".pypirc")
+	leafToGlab := filepath.Join(tmp, "leaf-to-glab")
+	for _, d := range []string{ghDir, glabDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(pypirc, []byte("token=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(glabDir, leafToGlab); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.DevCredentialsGuard().Rules(&seatbelt.Context{
+		HomeDir: realHome,
+		ExtraReadable: []string{
+			filepath.Join(linkHome, ".config", "gh") + "/",
+			filepath.Join(linkHome, ".pypirc"),
+			leafToGlab + "/**",
+			filepath.Join(realHome, ".config") + "/",
+		},
+	})
+	if !slices.Contains(result.Allowed, ghDir) {
+		t.Errorf("expected trailing-slash symlinked-parent opt-out to allow %q; Allowed=%v", ghDir, result.Allowed)
+	}
+	if !slices.Contains(result.Allowed, pypirc) {
+		t.Errorf("expected symlinked-parent opt-out to allow %q; Allowed=%v", pypirc, result.Allowed)
+	}
+	if !slices.Contains(result.Protected, glabDir) {
+		t.Errorf("leaf symlink subtree or parent dir grant must NOT opt out %q; Protected=%v", glabDir, result.Protected)
+	}
+}

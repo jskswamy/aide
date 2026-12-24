@@ -361,3 +361,41 @@ func TestProjectSecrets_OptOutParentCanonicalizationAndNoLeafWidening(t *testing
 		t.Errorf("expected canonical opt-out to match symlinked-parent ProjectRoot; Allowed=%v", resRev.Allowed)
 	}
 }
+
+func TestProjectSecrets_ReadableExtraIsReadOnlyAndOverridesTemplate(t *testing.T) {
+	projectDir := t.TempDir()
+	envSecret := filepath.Join(projectDir, ".env")
+	envExample := filepath.Join(projectDir, ".env.example")
+	for _, p := range []string{envSecret, envExample} {
+		if err := os.WriteFile(p, []byte("X=1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Control-char non-template file opted in RO must stay in WriteProtected.
+	crEnv := filepath.Join(projectDir, ".env.\revil")
+	if err := os.WriteFile(crEnv, []byte("X=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.ProjectSecretsGuard().Rules(&seatbelt.Context{
+		HomeDir:       "/Users/testuser",
+		ProjectRoot:   projectDir,
+		ExtraReadable: []string{envSecret, envExample, crEnv},
+	})
+	output := renderTestRules(result.Rules)
+
+	for _, p := range []string{envSecret, envExample} {
+		if !slices.Contains(result.Allowed, p) || !slices.Contains(result.WriteProtected, p) {
+			t.Errorf("expected %q in Allowed and WriteProtected; Allowed=%v WriteProtected=%v", p, result.Allowed, result.WriteProtected)
+		}
+		if strings.Contains(output, `deny file-read-data (literal "`+p+`")`) {
+			t.Errorf("%q must not emit read deny:\n%s", p, output)
+		}
+		if !strings.Contains(output, `deny file-write* (literal "`+p+`")`) {
+			t.Errorf("%q must emit write deny:\n%s", p, output)
+		}
+	}
+	if !slices.Contains(result.WriteProtected, crEnv) {
+		t.Errorf("control-char path %q must stay in WriteProtected so validation fails closed; got %v", crEnv, result.WriteProtected)
+	}
+}

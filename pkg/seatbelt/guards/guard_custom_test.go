@@ -328,3 +328,70 @@ func TestSetCustomGuards_RejectsInvalidAndKeepsPreviousSet(t *testing.T) {
 		t.Error("a rejected set replaced the previous custom guards")
 	}
 }
+
+func TestGuard_Custom_HonorsExtraReadableAndWritable(t *testing.T) {
+	tmp := t.TempDir()
+	realHome := filepath.Join(tmp, "real-home")
+	linkHome := filepath.Join(tmp, "link-home")
+	sshDir := filepath.Join(realHome, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	prodRO := filepath.Join(realHome, ".ssh", "prod_ro")
+	prodRW := filepath.Join(realHome, ".ssh", "prod_rw")
+	secretTarget := filepath.Join(tmp, "real_secret")
+	prodLink := filepath.Join(realHome, ".ssh", "prod_link")
+	for _, f := range []string{prodRO, prodRW, secretTarget} {
+		if err := os.WriteFile(f, []byte("key"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(secretTarget, prodLink); err != nil {
+		t.Fatal(err)
+	}
+
+	g := guards.NewCustomGuard("prod-ssh", guards.CustomGuardConfig{
+		Type:  "default",
+		Paths: []string{"~/.ssh/prod_*"},
+	})
+	res := g.Rules(&seatbelt.Context{
+		HomeDir:       linkHome,
+		ExtraReadable: []string{prodRO, prodLink},
+		ExtraWritable: []string{prodRW},
+	})
+	out := renderTestRules(res.Rules)
+
+	linkRO := filepath.Join(linkHome, ".ssh", "prod_ro")
+	linkRW := filepath.Join(linkHome, ".ssh", "prod_rw")
+	linkSym := filepath.Join(linkHome, ".ssh", "prod_link")
+
+	// Symlinked-parent regular file with ExtraReadable -> RO (not re-denied via resolved != p).
+	if !slices.Contains(res.Allowed, linkRO) || !slices.Contains(res.WriteProtected, seatbelt.ResolveOrSelf(prodRO)) {
+		t.Errorf("expected %q RO; Allowed=%v WriteProtected=%v", linkRO, res.Allowed, res.WriteProtected)
+	}
+	if strings.Contains(out, `deny file-read-data (subpath "`+seatbelt.ResolveOrSelf(prodRO)+`")`) {
+		t.Errorf("symlinked-parent RO opt-out must not be re-denied:\n%s", out)
+	}
+	if !strings.Contains(out, `deny file-write* (literal "`+seatbelt.ResolveOrSelf(prodRO)+`")`) {
+		t.Errorf("expected write-only deny for RO opt-out:\n%s", out)
+	}
+
+	// ExtraWritable -> full skip (neither literal nor resolved denied).
+	if !slices.Contains(res.Allowed, linkRW) {
+		t.Errorf("expected %q in Allowed; got %v", linkRW, res.Allowed)
+	}
+	if strings.Contains(out, seatbelt.ResolveOrSelf(prodRW)) {
+		t.Errorf("symlinked-parent RW opt-out must not be denied:\n%s", out)
+	}
+
+	// Leaf symlink must NOT be placed in Allowed while its target remains denied.
+	if slices.Contains(res.Allowed, linkSym) {
+		t.Errorf("leaf symlink %q must not appear in Allowed; got %v", linkSym, res.Allowed)
+	}
+	if !slices.Contains(res.Protected, seatbelt.ResolveOrSelf(secretTarget)) {
+		t.Errorf("leaf symlink target %q must stay in Protected; got %v", secretTarget, res.Protected)
+	}
+}

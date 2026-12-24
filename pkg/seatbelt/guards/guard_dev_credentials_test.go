@@ -106,14 +106,22 @@ func TestDevCredentials_OptOutReadable(t *testing.T) {
 	}
 	result := g.Rules(ctx)
 
-	// gh dir should be in Allowed, not Protected
+	// gh dir should be in Allowed and WriteProtected (read-only), not Protected.
 	if !slices.Contains(result.Allowed, ghDir) {
 		t.Errorf("expected %s in Allowed, got Allowed=%v", ghDir, result.Allowed)
 	}
-	// Should NOT have deny rules for gh dir
+	if !slices.Contains(result.WriteProtected, ghDir) {
+		t.Errorf("expected %s in WriteProtected, got WriteProtected=%v", ghDir, result.WriteProtected)
+	}
+	if slices.Contains(result.Protected, ghDir) {
+		t.Errorf("opt-out path %s should not appear in Protected", ghDir)
+	}
 	output := renderTestRules(result.Rules)
-	if strings.Contains(output, ghDir) {
-		t.Errorf("opt-out path %s should not appear in deny rules", ghDir)
+	if strings.Contains(output, `deny file-read-data (subpath "`+ghDir+`")`) {
+		t.Errorf("readable opt-out path %s should not emit read deny:\n%s", ghDir, output)
+	}
+	if !strings.Contains(output, `deny file-write* (subpath "`+ghDir+`")`) {
+		t.Errorf("readable opt-out path %s should emit write deny:\n%s", ghDir, output)
 	}
 }
 

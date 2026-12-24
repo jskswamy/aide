@@ -178,6 +178,16 @@ func (m optOutMatcher) match(path string, isDir bool) optOutLevel {
 	return m.files[canon]
 }
 
+// writeOnlyDenyRule returns a Seatbelt file-write* deny rule (subpath for dirs,
+// literal for files). Callers must still record path in WriteProtected so
+// validateSeatbeltDenyTargets fails closed when QuoteSBPL returns an empty Rule.
+func writeOnlyDenyRule(path string, isDir bool) seatbelt.Rule {
+	if isDir {
+		return seatbelt.DenySubpath(path, "file-write*")
+	}
+	return seatbelt.DenyLiteral(path, "file-write*")
+}
+
 // isBrokenSymlink reports whether path is a symlink whose target cannot be
 // resolved (dangling or symlink loop).
 func isBrokenSymlink(path string) bool {

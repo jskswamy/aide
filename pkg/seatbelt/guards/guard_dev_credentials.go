@@ -45,10 +45,12 @@ func (g *devCredentialsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 	optOut := newOptOutMatcher(ctx)
 
 	seenProtected := make(map[string]bool)
+	seenWriteProtected := make(map[string]bool)
 	for _, cred := range credentialPaths {
 		fullPath := filepath.Join(ctx.HomeDir, cred.rel)
 
-		if optOut.match(fullPath, cred.isDir) != optOutNone {
+		lvl := optOut.match(fullPath, cred.isDir)
+		if lvl == optOutReadWrite {
 			result.Allowed = append(result.Allowed, fullPath)
 			continue
 		}
@@ -57,6 +59,20 @@ func (g *devCredentialsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 			if !dirExists(fullPath) {
 				result.Skipped = append(result.Skipped,
 					fmt.Sprintf("%s not found", fullPath))
+				continue
+			}
+			if lvl == optOutReadOnly {
+				result.Allowed = append(result.Allowed, fullPath)
+				for _, v := range pathVariants(fullPath) {
+					if seenWriteProtected[v] {
+						continue
+					}
+					seenWriteProtected[v] = true
+					result.WriteProtected = append(result.WriteProtected, v)
+					if rule := writeOnlyDenyRule(v, true); rule.String() != "" {
+						result.Rules = append(result.Rules, rule)
+					}
+				}
 				continue
 			}
 			for _, v := range pathVariants(fullPath) {
@@ -71,6 +87,20 @@ func (g *devCredentialsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 			if !pathExists(fullPath) {
 				result.Skipped = append(result.Skipped,
 					fmt.Sprintf("%s not found", fullPath))
+				continue
+			}
+			if lvl == optOutReadOnly {
+				result.Allowed = append(result.Allowed, fullPath)
+				for _, v := range pathVariants(fullPath) {
+					if seenWriteProtected[v] {
+						continue
+					}
+					seenWriteProtected[v] = true
+					result.WriteProtected = append(result.WriteProtected, v)
+					if rule := writeOnlyDenyRule(v, false); rule.String() != "" {
+						result.Rules = append(result.Rules, rule)
+					}
+				}
 				continue
 			}
 			for _, v := range pathVariants(fullPath) {

@@ -55,14 +55,38 @@ func (g *projectSecretsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 
 	// Scan for .env* and .envrc files
 	seenProtected := make(map[string]bool)
+	seenWriteProtected := make(map[string]bool)
+	denyWriteOnly := func(p string) {
+		result.Allowed = append(result.Allowed, p)
+		for _, v := range pathVariants(p) {
+			if seenWriteProtected[v] {
+				continue
+			}
+			seenWriteProtected[v] = true
+			result.WriteProtected = append(result.WriteProtected, v)
+			if rule := writeOnlyDenyRule(v, false); rule.String() != "" {
+				result.Rules = append(result.Rules, rule)
+			}
+		}
+	}
 	envFiles := scanEnvFiles(ctx.ProjectRoot)
 	for _, f := range envFiles {
+		lvl := optOut.match(f, false)
 		if isEnvTemplateFile(filepath.Base(f)) && isRegularSingleLink(f) {
+			if lvl == optOutReadOnly {
+				denyWriteOnly(f)
+				continue
+			}
 			result.Skipped = append(result.Skipped, fmt.Sprintf("%s (env template)", f))
 			continue
 		}
-		if optOut.match(f, false) != optOutNone {
+		switch lvl {
+		case optOutNone:
+		case optOutReadWrite:
 			result.Allowed = append(result.Allowed, f)
+			continue
+		case optOutReadOnly:
+			denyWriteOnly(f)
 			continue
 		}
 		for _, v := range pathVariants(f) {

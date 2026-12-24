@@ -126,15 +126,39 @@ func TestContract_ReadableExtraOptOutsDeny(t *testing.T) {
 		t.Fatalf("GenerateProfile failed: %v", err)
 	}
 
-	// The .env file should appear as an allow (readable_extra), not a deny.
-	// Check each line: no deny line should reference the env file.
+	// readable_extra should allow reading (no deny file-read-data) while
+	// keeping writes denied (deny file-write*) on envFile.
+	hasWriteDeny := false
 	for _, line := range strings.Split(profile, "\n") {
-		if strings.Contains(line, "deny") && strings.Contains(line, envFile) {
-			t.Errorf("readable_extra path %q should opt out of deny rules, but found: %s", envFile, strings.TrimSpace(line))
+		if strings.Contains(line, envFile) && strings.Contains(line, "deny file-read-data") {
+			t.Errorf("readable_extra path %q should not emit read deny, found: %s", envFile, strings.TrimSpace(line))
 		}
+		if strings.Contains(line, envFile) && strings.Contains(line, "deny file-write*") {
+			hasWriteDeny = true
+		}
+	}
+	if !hasWriteDeny {
+		t.Errorf("readable_extra path %q should emit deny file-write* (read-only)", envFile)
 	}
 	if !strings.Contains(profile, envFile) {
 		t.Errorf("readable_extra path %q should appear in profile as an allow rule", envFile)
+	}
+
+	// writable_extra should emit no deny rule on envFile.
+	wPolicy, _, err := PolicyFromConfig(&config.SandboxPolicy{
+		WritableExtra: []string{envFile},
+	}, Paths{ProjectRoot: projectDir, RuntimeDir: "/runtime", HomeDir: home, TempDir: "/tmp"})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig (writable_extra) failed: %v", err)
+	}
+	wProfile, err := sb.GenerateProfile(*wPolicy)
+	if err != nil {
+		t.Fatalf("GenerateProfile (writable_extra) failed: %v", err)
+	}
+	for _, line := range strings.Split(wProfile, "\n") {
+		if strings.Contains(line, "deny") && strings.Contains(line, envFile) {
+			t.Errorf("writable_extra path %q should emit no deny rules, found: %s", envFile, strings.TrimSpace(line))
+		}
 	}
 }
 

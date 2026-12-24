@@ -303,7 +303,7 @@ func warnOnGuardOptOutGlobs(paths []string, field string, warnings *[]string) {
 			continue
 		}
 		*warnings = append(*warnings, fmt.Sprintf(
-			"sandbox: glob pattern %q in %s does not opt out guards (project-secrets, dev-credentials, multiplexer); list explicit paths instead",
+			"sandbox: glob pattern %q in %s does not opt out guards (project-secrets, dev-credentials, custom_guards, multiplexer); list explicit paths instead",
 			p, field,
 		))
 	}
@@ -371,7 +371,8 @@ func resolvePathTemplate(tmplStr string, vars map[string]string) (string, error)
 // returning both errors and warnings.
 //
 // writable, readable, writable_extra, and readable_extra are consumed by the
-// filesystem, project-secrets, dev-credentials, and multiplexer guards.
+// filesystem, project-secrets, dev-credentials, custom_guards, and multiplexer
+// guards.
 func ValidateSandboxConfigDetailed(cfg *config.SandboxPolicy) *seatbelt.ValidationResult {
 	result := &seatbelt.ValidationResult{}
 	if cfg == nil {

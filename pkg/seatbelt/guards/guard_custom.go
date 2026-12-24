@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -83,11 +84,13 @@ func (g *customGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 	}
 
 	paths := g.resolvePaths(ctx)
+	optOut := newOptOutMatcher(ctx)
 
 	// Deny rules for each path, with existence check and symlink resolution.
 	// macOS Seatbelt checks file-read* against the kernel-resolved target, so
 	// a symlinked key must also have its resolved target denied.
 	seen := make(map[string]bool, len(paths)*2)
+	seenWP := make(map[string]bool, len(paths)*2)
 	protect := func(target string) {
 		if !seen[target] && !allowedSet[target] {
 			seen[target] = true
@@ -100,13 +103,39 @@ func (g *customGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		if allowedSet[p] || allowedSet[resolved] {
 			continue
 		}
-		if pathExists(p) {
-			protect(p)
-			if resolved != p {
-				protect(resolved)
-			}
-		} else {
+		linfo, lerr := os.Lstat(p)
+		if lerr != nil {
 			result.Skipped = append(result.Skipped, fmt.Sprintf("%s not found", p))
+			continue
+		}
+		isDir := linfo.IsDir()
+		isLeafSymlink := linfo.Mode()&os.ModeSymlink != 0 && resolved != canonicalizeOptOutPath(p)
+		// Do not honor an opt-out on a leaf symlink while its resolved target
+		// remains denied (avoids dead opt-outs and conflicting OriginGuard).
+		if !isLeafSymlink {
+			switch optOut.match(p, isDir) {
+			case optOutNone:
+			case optOutReadWrite:
+				result.Allowed = append(result.Allowed, p)
+				continue
+			case optOutReadOnly:
+				result.Allowed = append(result.Allowed, p)
+				for _, v := range pathVariants(p) {
+					if seenWP[v] {
+						continue
+					}
+					seenWP[v] = true
+					result.WriteProtected = append(result.WriteProtected, v)
+					if rule := writeOnlyDenyRule(v, isDir); rule.String() != "" {
+						result.Rules = append(result.Rules, rule)
+					}
+				}
+				continue
+			}
+		}
+		protect(p)
+		if resolved != p {
+			protect(resolved)
 		}
 	}
 

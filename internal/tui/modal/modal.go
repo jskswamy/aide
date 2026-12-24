@@ -1805,7 +1805,7 @@ func (m Model) renderNavRail(innerW int) []string {
 		}
 	}
 
-	renderItem := func(idx int, ent navEntry) (rendered string, width int) {
+	renderItem := func(idx int, ent navEntry, padInactive bool) (rendered string, width int) {
 		active := idx == activeIdx
 		badgePart := ""
 		badgePlain := ""
@@ -1823,10 +1823,15 @@ func (m Model) renderNavRail(innerW int) []string {
 
 		if m.theme.NoColor {
 			var plain string
-			if active {
+			switch {
+			case active:
 				plain = "[" + tui.CursorGlyph + ent.label + badgePlain + "]"
 				rendered = m.theme.Title.Render(plain)
-			} else {
+			case padInactive:
+				// Match active "[▸ <label>]" width so tabs stay aligned.
+				plain = "   " + ent.label + badgePlain + " "
+				rendered = m.theme.Muted.Render(plain)
+			default:
 				plain = ent.label + badgePlain
 				rendered = m.theme.Muted.Render(plain)
 			}
@@ -1843,8 +1848,13 @@ func (m Model) renderNavRail(innerW int) []string {
 			rendered = lead + lbl + badgePart
 			plainW = lipgloss.Width(tui.CursorGlyph + ent.label + badgePlain)
 		} else {
-			rendered = m.theme.Muted.Render(ent.label) + badgePart
-			plainW = lipgloss.Width(ent.label + badgePlain)
+			lead := ""
+			if padInactive {
+				// Reserve CursorGlyph width so inactive tabs don't shift on switch.
+				lead = strings.Repeat(" ", lipgloss.Width(tui.CursorGlyph))
+			}
+			rendered = lead + m.theme.Muted.Render(ent.label) + badgePart
+			plainW = lipgloss.Width(lead + ent.label + badgePlain)
 		}
 		if zone.DefaultManager != nil && m.zonePrefix != "" && maxW >= 24 {
 			rendered = zone.Mark(m.NavZoneID(idx), rendered)
@@ -1865,7 +1875,7 @@ func (m Model) renderNavRail(innerW int) []string {
 		labelFull labelMode = iota
 		labelShortInactive
 	)
-	buildItems := func(mode labelMode, sepWidth int) ([]renderedItem, int) {
+	buildItems := func(mode labelMode, padInactive bool, sepWidth int) ([]renderedItem, int) {
 		shortLabel := func(id, full string) string {
 			if mode == labelFull {
 				return full
@@ -1894,7 +1904,7 @@ func (m Model) renderNavRail(innerW int) []string {
 			if i != activeIdx {
 				mod.label = shortLabel(ent.id, ent.label)
 			}
-			st, w := renderItem(i, mod)
+			st, w := renderItem(i, mod, padInactive)
 			built[i] = renderedItem{styled: st, width: w, entry: mod}
 			totalCompact += w
 			if i > 0 {
@@ -1904,7 +1914,7 @@ func (m Model) renderNavRail(innerW int) []string {
 		return built, totalCompact
 	}
 
-	items, totalCompact := buildItems(labelFull, 3)
+	items, totalCompact := buildItems(labelFull, true, 3)
 	totalWide := totalCompact + (len(entries)-1)*2 // "  ·  " vs " · "
 	sepText := "  ·  "
 	sepW := 5
@@ -1916,17 +1926,21 @@ func (m Model) renderNavRail(innerW int) []string {
 			fittedOneLine = true
 		} else if maxW >= 64 {
 			candidates := []struct {
-				mode labelMode
-				sep  string
-				sepW int
+				mode        labelMode
+				padInactive bool
+				sep         string
+				sepW        int
 			}{
-				{labelFull, "  ", 2},
-				{labelShortInactive, " · ", 3},
-				{labelShortInactive, "  ", 2},
-				{labelShortInactive, " ", 1},
+				{labelFull, true, "  ", 2},
+				{labelFull, true, " ", 1},
+				{labelFull, false, " · ", 3},
+				{labelFull, false, "  ", 2},
+				{labelShortInactive, false, " · ", 3},
+				{labelShortInactive, false, "  ", 2},
+				{labelShortInactive, false, " ", 1},
 			}
 			for _, c := range candidates {
-				if cand, candW := buildItems(c.mode, c.sepW); candW <= maxW {
+				if cand, candW := buildItems(c.mode, c.padInactive, c.sepW); candW <= maxW {
 					items = cand
 					sepText = c.sep
 					sepW = c.sepW
@@ -1949,7 +1963,7 @@ func (m Model) renderNavRail(innerW int) []string {
 				mod.badge = ent.badge
 				mod.alert = ent.alert
 			}
-			st, w := renderItem(i, mod)
+			st, w := renderItem(i, mod, false)
 			compactItems[i] = renderedItem{styled: st, width: w, entry: mod}
 			totalNumW += w
 			if i > 0 {

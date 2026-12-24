@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -962,6 +963,77 @@ func TestQuickMenu_LogoHeaderResponsiveAndNoColor(t *testing.T) {
 			}
 			if !strings.Contains(plain, "[Shift+O: Manual Settings]") || !strings.Contains(plain, "Esc:close") {
 				t.Fatalf("%s pushed header/footer off card:\n%s", tc.name, plain)
+			}
+		})
+	}
+}
+
+func TestNavRail_StableColumnPositionsAcrossTabs(t *testing.T) {
+	labels := []string{"1 Ask", "2 Switch", "3 Tools", "4 Provider", "5 Usage", "6 Health"}
+	cases := []struct {
+		name    string
+		cols    int
+		rows    int
+		noColor bool
+	}{
+		{"color_100x34", 100, 34, false},
+		{"color_120x34", 120, 34, false},
+		{"nocolor_120x34", 120, 34, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.noColor {
+				t.Setenv("NO_COLOR", "1")
+			} else {
+				t.Setenv("NO_COLOR", "")
+			}
+			req := testModalRequest(t.TempDir())
+			req.Cols = tc.cols
+			req.Rows = tc.rows
+			req.InitialTab = "ask"
+			var tm tea.Model = modal.NewModel(req)
+			if cmd := tm.Init(); cmd != nil {
+				m := mustModel(t, tm)
+				executeBatch(t, &m, cmd())
+				tm = m
+			}
+
+			findRailLine := func(plain string) string {
+				for _, line := range strings.Split(plain, "\n") {
+					if strings.Contains(line, "1 Ask") && strings.Contains(line, "6 Health") {
+						return line
+					}
+				}
+				return ""
+			}
+
+			var baseline []int
+			var baselineLine string
+			for tab := 1; tab <= 6; tab++ {
+				key := rune('0' + tab)
+				tm, _ = tm.Update(tea.KeyPressMsg{Code: key, Text: string(key)})
+				rail := findRailLine(stripModalANSI(mustModel(t, tm).View().Content))
+				if rail == "" {
+					t.Fatalf("%s tab %d: nav rail line not found", tc.name, tab)
+				}
+				cols := make([]int, len(labels))
+				for i, lbl := range labels {
+					idx := strings.Index(rail, lbl)
+					if idx < 0 {
+						t.Fatalf("%s tab %d: missing %q in %q", tc.name, tab, lbl, rail)
+					}
+					cols[i] = lipgloss.Width(rail[:idx])
+				}
+				t.Logf("tab %d: %s", tab, rail)
+				if tab == 1 {
+					baseline = cols
+					baselineLine = rail
+					continue
+				}
+				if !slices.Equal(cols, baseline) {
+					t.Errorf("%s tab %d shifted columns:\n  tab 1 (%v): %s\n  tab %d (%v): %s", tc.name, tab, baseline, baselineLine, tab, cols, rail)
+				}
 			}
 		})
 	}

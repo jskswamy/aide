@@ -2044,19 +2044,24 @@ type SectionPillsSpec struct {
 // RenderSectionPills renders a sub-tab section pill bar with structural [active]
 // bracket delimiters, bubblezone click targets, and responsive hint fallbacks.
 func RenderSectionPills(theme Theme, spec SectionPillsSpec, maxW int) string {
-	renderNames := func(labels []string, activeStyle, inactiveStyle lipgloss.Style, sep string, mark bool) string {
+	renderNames := func(labels []string, activeStyle, inactiveStyle lipgloss.Style, sep string, padInactive, mark bool) string {
 		parts := make([]string, len(labels))
 		for i, name := range labels {
+			text := name
+			if i == spec.Active {
+				text = "[" + name + "]"
+			} else if padInactive {
+				// Reserve bracket width so section pills do not shift horizontally on switch.
+				text = " " + name + " "
+			}
 			var rendered string
 			switch {
-			case theme.NoColor && i == spec.Active:
-				rendered = "[" + name + "]"
 			case theme.NoColor:
-				rendered = name
+				rendered = text
 			case i == spec.Active:
-				rendered = activeStyle.Render("[" + name + "]")
+				rendered = activeStyle.Render(text)
 			default:
-				rendered = inactiveStyle.Render(name)
+				rendered = inactiveStyle.Render(text)
 			}
 			if mark && zone.DefaultManager != nil && spec.ZonePrefix != "" {
 				rendered = zone.Mark(spec.ZonePrefix+"sec-"+strconv.Itoa(i), rendered)
@@ -2073,33 +2078,44 @@ func RenderSectionPills(theme Theme, spec SectionPillsSpec, maxW int) string {
 	if spec.MinPrefixW <= 0 || maxW >= spec.MinPrefixW {
 		secLabel = theme.Muted.Render("Section: ")
 	}
-	for _, sep := range []string{"  ", " "} {
-		full := secLabel + renderNames(spec.Names, actNoPad, inactNoPad, sep, true)
+	for _, attempt := range []struct {
+		sep         string
+		padInactive bool
+	}{
+		{"", true},
+		{"  ", false},
+		{" ", false},
+	} {
+		full := secLabel + renderNames(spec.Names, actNoPad, inactNoPad, attempt.sep, attempt.padInactive, true)
 		fullW := lipgloss.Width(full)
 		for _, h := range spec.Hints {
 			if h == "" {
 				continue
 			}
 			hint := "  " + theme.Muted.Render(strings.TrimSpace(h))
-			if sep == " " {
+			if attempt.sep == " " {
 				hint = " " + theme.Muted.Render(strings.TrimSpace(h))
 			}
 			if fullW+lipgloss.Width(hint) <= maxW {
 				return full + hint
 			}
 		}
-		if sep == " " && fullW <= maxW {
+		if attempt.sep == " " && fullW <= maxW {
 			return full
 		}
 	}
 	if secLabel != "" {
-		rawFull := renderNames(spec.Names, actNoPad, inactNoPad, " ", true)
+		rawFull := renderNames(spec.Names, actNoPad, inactNoPad, "", true, true)
 		if lipgloss.Width(rawFull) <= maxW {
 			return rawFull
 		}
+		rawFullCompact := renderNames(spec.Names, actNoPad, inactNoPad, " ", false, true)
+		if lipgloss.Width(rawFullCompact) <= maxW {
+			return rawFullCompact
+		}
 	}
 	if len(spec.CompactNames) > 0 {
-		compact := renderNames(spec.CompactNames, actNoPad, inactNoPad, " ", true)
+		compact := renderNames(spec.CompactNames, actNoPad, inactNoPad, " ", false, true)
 		if lipgloss.Width(compact) <= maxW {
 			return compact
 		}
@@ -2108,7 +2124,7 @@ func RenderSectionPills(theme Theme, spec SectionPillsSpec, maxW int) string {
 	if len(tightLabels) == 0 {
 		tightLabels = spec.Names
 	}
-	tightMarked := renderNames(tightLabels, actNoPad, inactNoPad, " ", true)
+	tightMarked := renderNames(tightLabels, actNoPad, inactNoPad, " ", false, true)
 	if lipgloss.Width(tightMarked) <= maxW {
 		return tightMarked
 	}
@@ -2116,7 +2132,7 @@ func RenderSectionPills(theme Theme, spec SectionPillsSpec, maxW int) string {
 	if spec.MinPrefixW <= 0 {
 		unmarkedPrefix = "Section: "
 	}
-	tight := unmarkedPrefix + renderNames(tightLabels, actNoPad, inactNoPad, " ", false)
+	tight := unmarkedPrefix + renderNames(tightLabels, actNoPad, inactNoPad, " ", false, false)
 	return Truncate(tight, maxW)
 }
 

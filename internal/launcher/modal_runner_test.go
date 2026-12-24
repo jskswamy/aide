@@ -950,6 +950,31 @@ func TestResolvePrefixConfig_TMUXCollisionGuardAndInfoBinding(t *testing.T) {
 	if len(aActions) != 1 || aActions[0] != sessionhost.HotkeySandbox {
 		t.Fatalf("custom sandbox:'a' bindings = %v, want [%v]", aActions, sessionhost.HotkeySandbox)
 	}
+
+	// 6. Custom ask:"c" wins over default capabilities:"c" (and ask:"m" over menu:"m").
+	for _, tc := range []struct {
+		key  byte
+		raw  string
+		want sessionhost.HotkeyAction
+	}{
+		{key: 'c', raw: "c", want: sessionhost.HotkeyAsk},
+		{key: 'm', raw: "m", want: sessionhost.HotkeyAsk},
+	} {
+		prefsCustomAsk := config.ResolvePreferences(
+			&config.Preferences{Bindings: &config.KeyBindings{Ask: tc.raw}},
+			nil,
+		)
+		pcCustomAsk := resolvePrefixConfig(implicitCfg, prefsCustomAsk)
+		var actions []sessionhost.HotkeyAction
+		for _, spec := range pcCustomAsk.Bindings {
+			if !spec.IsDirectChord && spec.Key == tc.key {
+				actions = append(actions, spec.Action)
+			}
+		}
+		if len(actions) != 1 || actions[0] != tc.want {
+			t.Fatalf("custom ask:%q bindings on %q = %v, want [%v]", tc.raw, tc.key, actions, tc.want)
+		}
+	}
 }
 
 func TestSnapshotModalDiskConfig_DetectsProjectTrustAndProvisionState(t *testing.T) {

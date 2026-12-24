@@ -1560,38 +1560,60 @@ func resolvePrefixConfig(cfg *config.Config, prefs config.Preferences) sessionho
 	}
 	var bindings []sessionhost.ActionBindingSpec
 	if prefs.Bindings != nil {
+		defaults := config.DefaultKeyBindings()
 		entries := []struct {
 			raw    string
+			def    string
 			action sessionhost.HotkeyAction
 		}{
-			{prefs.Bindings.Menu, sessionhost.HotkeyModal},
-			{prefs.Bindings.Capabilities, sessionhost.HotkeyCapabilities},
-			{prefs.Bindings.Sandbox, sessionhost.HotkeySandbox},
-			{prefs.Bindings.Gateway, sessionhost.HotkeyGateway},
-			{prefs.Bindings.Harness, sessionhost.HotkeyHarness},
-			{prefs.Bindings.Diagnostics, sessionhost.HotkeyDiagnostics},
-			{prefs.Bindings.Info, sessionhost.HotkeyStatus},
-			{prefs.Bindings.Reload, sessionhost.HotkeyReload},
-			{prefs.Bindings.Config, sessionhost.HotkeyConfig},
-			// Keep Ask last so existing custom bindings (e.g. sandbox: "a")
-			// keep priority over the new default Ask: "a" binding.
-			{prefs.Bindings.Ask, sessionhost.HotkeyAsk},
+			{prefs.Bindings.Menu, defaults.Menu, sessionhost.HotkeyModal},
+			{prefs.Bindings.Capabilities, defaults.Capabilities, sessionhost.HotkeyCapabilities},
+			{prefs.Bindings.Sandbox, defaults.Sandbox, sessionhost.HotkeySandbox},
+			{prefs.Bindings.Gateway, defaults.Gateway, sessionhost.HotkeyGateway},
+			{prefs.Bindings.Harness, defaults.Harness, sessionhost.HotkeyHarness},
+			{prefs.Bindings.Diagnostics, defaults.Diagnostics, sessionhost.HotkeyDiagnostics},
+			{prefs.Bindings.Info, defaults.Info, sessionhost.HotkeyStatus},
+			{prefs.Bindings.Reload, defaults.Reload, sessionhost.HotkeyReload},
+			{prefs.Bindings.Config, defaults.Config, sessionhost.HotkeyConfig},
+			{prefs.Bindings.Ask, defaults.Ask, sessionhost.HotkeyAsk},
 		}
-		seen := make(map[config.ActionBinding]bool, len(entries))
+		type parsedEntry struct {
+			binding   config.ActionBinding
+			action    sessionhost.HotkeyAction
+			isDefault bool
+		}
+		var parsed []parsedEntry
 		for _, e := range entries {
 			if e.raw == "" {
 				continue
 			}
 			b, berr := config.ParseActionBinding(e.raw, "preferences.bindings")
-			if berr != nil || seen[b] {
+			if berr != nil {
 				continue
 			}
-			seen[b] = true
-			bindings = append(bindings, sessionhost.ActionBindingSpec{
-				Action:        e.action,
-				Key:           b.Key,
-				IsDirectChord: b.IsDirectChord,
+			db, derr := config.ParseActionBinding(e.def, "preferences.bindings")
+			parsed = append(parsed, parsedEntry{
+				binding:   b,
+				action:    e.action,
+				isDefault: derr == nil && b == db,
 			})
+		}
+		// Give customized bindings priority over defaults in both directions
+		// so e.g. both sandbox:"a" (over default ask:"a") and ask:"c" (over
+		// default capabilities:"c") win their configured key.
+		seen := make(map[config.ActionBinding]bool, len(parsed))
+		for _, wantDefault := range []bool{false, true} {
+			for _, p := range parsed {
+				if p.isDefault != wantDefault || seen[p.binding] {
+					continue
+				}
+				seen[p.binding] = true
+				bindings = append(bindings, sessionhost.ActionBindingSpec{
+					Action:        p.action,
+					Key:           p.binding.Key,
+					IsDirectChord: p.binding.IsDirectChord,
+				})
+			}
 		}
 	}
 	if tuiKey != 0 && (!enabled || tuiKey != prefixKey) {

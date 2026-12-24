@@ -478,8 +478,9 @@ ones out. Three consequences:
 - A `never_allow`, `denied`, `aide-control`, or `aide-secrets` path inside a
   **writable** grant cannot be enforced by Landlock without breaking writes, so
   aide fails closed and refuses to launch until you narrow the writable grant
-  or use bubblewrap. Project-local `project-secrets` (`.env`, `.git/hooks`) and
-  `WriteDenied` (`.aide.yaml`) paths inside a writable directory remain
+  or use bubblewrap. Project-local `project-secrets` (`.env`, `.git/hooks`),
+  `WriteDenied` (`.aide.yaml`), and `WriteProtected` read-only opt-outs inside
+  writable ancestors (such as `ProjectRoot` or a writable `~/.config`) remain
   unenforced under Landlock and are marked `# not enforced` by
   `aide sandbox test`.
 

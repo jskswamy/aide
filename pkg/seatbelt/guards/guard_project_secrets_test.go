@@ -399,3 +399,49 @@ func TestProjectSecrets_ReadableExtraIsReadOnlyAndOverridesTemplate(t *testing.T
 		t.Errorf("control-char path %q must stay in WriteProtected so validation fails closed; got %v", crEnv, result.WriteProtected)
 	}
 }
+
+func TestProjectSecrets_RefusesOptOutOnLeafSymlinkOrHardLink(t *testing.T) {
+	tmp := t.TempDir()
+	projectDir := filepath.Join(tmp, "repo")
+	outsideDir := filepath.Join(tmp, "outside")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(target, []byte("TOPSECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symEx := filepath.Join(projectDir, ".env.example")
+	if err := os.Symlink(target, symEx); err != nil {
+		t.Fatal(err)
+	}
+	hardDir := filepath.Join(projectDir, "hard")
+	if err := os.MkdirAll(hardDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hardEx := filepath.Join(hardDir, ".env.example")
+	if err := os.Link(target, hardEx); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.ProjectSecretsGuard().Rules(&seatbelt.Context{
+		HomeDir:       "/Users/testuser",
+		ProjectRoot:   projectDir,
+		ExtraReadable: []string{symEx},
+		ExtraWritable: []string{hardEx},
+	})
+	for _, p := range []string{symEx, hardEx} {
+		if slices.Contains(result.Allowed, p) {
+			t.Errorf("leaf symlink or hard-linked %q must not appear in Allowed; got %v", p, result.Allowed)
+		}
+		if !slices.Contains(result.Protected, p) {
+			t.Errorf("leaf symlink or hard-linked %q must remain in Protected; got %v", p, result.Protected)
+		}
+	}
+	if !slices.Contains(result.Protected, seatbelt.ResolveOrSelf(target)) {
+		t.Errorf("resolved symlink target %q must remain in Protected; got %v", target, result.Protected)
+	}
+}

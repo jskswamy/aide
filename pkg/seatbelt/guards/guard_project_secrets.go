@@ -56,25 +56,20 @@ func (g *projectSecretsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 	// Scan for .env* and .envrc files
 	seenProtected := make(map[string]bool)
 	seenWriteProtected := make(map[string]bool)
-	denyWriteOnly := func(p string) {
-		result.Allowed = append(result.Allowed, p)
-		for _, v := range pathVariants(p) {
-			if seenWriteProtected[v] {
-				continue
-			}
-			seenWriteProtected[v] = true
-			result.WriteProtected = append(result.WriteProtected, v)
-			if rule := writeOnlyDenyRule(v, false); rule.String() != "" {
-				result.Rules = append(result.Rules, rule)
-			}
-		}
-	}
 	envFiles := scanEnvFiles(ctx.ProjectRoot)
 	for _, f := range envFiles {
+		// Symlinks and hard-linked files (including .env.example pointing to
+		// another file or sharing an inode with .env) must never be exempted or
+		// opted out, so both link and resolved target stay read+write denied.
+		if !isRegularSingleLink(f) {
+			addProtected(&result, seenProtected, f, false)
+			continue
+		}
 		lvl := optOut.match(f, false)
-		if isEnvTemplateFile(filepath.Base(f)) && isRegularSingleLink(f) {
+		if isEnvTemplateFile(filepath.Base(f)) {
 			if lvl == optOutReadOnly {
-				denyWriteOnly(f)
+				result.Allowed = append(result.Allowed, f)
+				addWriteProtected(&result, seenWriteProtected, f, false)
 				continue
 			}
 			result.Skipped = append(result.Skipped, fmt.Sprintf("%s (env template)", f))
@@ -82,24 +77,12 @@ func (g *projectSecretsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 		}
 		switch lvl {
 		case optOutNone:
+			addProtected(&result, seenProtected, f, false)
 		case optOutReadWrite:
 			result.Allowed = append(result.Allowed, f)
-			continue
 		case optOutReadOnly:
-			denyWriteOnly(f)
-			continue
-		}
-		for _, v := range pathVariants(f) {
-			if seenProtected[v] {
-				continue
-			}
-			seenProtected[v] = true
-			result.Protected = append(result.Protected, v)
-			rules := DenyFile(v)
-			if len(rules) == 0 {
-				continue
-			}
-			result.Rules = append(result.Rules, rules...)
+			result.Allowed = append(result.Allowed, f)
+			addWriteProtected(&result, seenWriteProtected, f, false)
 		}
 	}
 

@@ -206,6 +206,16 @@ func TestMultiplexerGuard_BivouacReconcilesHerdrClient(t *testing.T) {
 	if !slices.Contains(resSub.Allowed, clientDir) {
 		t.Errorf("expected symlinked-parent /** grant to allow %q, got %v", clientDir, resSub.Allowed)
 	}
+	resSubOut := renderTestRules(resSub.Rules)
+	if !slices.Contains(resSub.WriteProtected, clientDir) {
+		t.Errorf("expected ExtraReadable herdr/client in WriteProtected, got %v", resSub.WriteProtected)
+	}
+	if !strings.Contains(resSubOut, `(deny file-write* (subpath "`+clientDir+`"))`) {
+		t.Errorf("expected write deny on ExtraReadable herdr/client:\n%s", resSubOut)
+	}
+	if !strings.Contains(resSubOut, `(deny network-outbound (remote unix-socket (subpath "`+clientDir+`")))`) {
+		t.Errorf("expected unix-socket deny on ExtraReadable herdr/client:\n%s", resSubOut)
+	}
 
 	// Leaf symlink pointing to herdr/client must NOT bypass multiplexer guard.
 	leaf := filepath.Join(base, "leaf-client")

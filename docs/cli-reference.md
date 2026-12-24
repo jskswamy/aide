@@ -1360,7 +1360,10 @@ aide sandbox test [--profile name] [--with <caps>] [--without <caps>]
 ```
 
 Generates and prints the platform-specific sandbox profile without launching the
-agent. Useful for auditing what the OS sandbox will enforce.
+agent. Useful for auditing what the OS sandbox will enforce. Policy-build
+warnings (such as non-`/**` glob opt-out warnings) are written to stderr so
+stdout remains valid SBPL (and `aide sandbox show --format json` keeps valid JSON
+on stdout). Both `show` and `test` apply global `never_allow` entries.
 
 | Flag | Description |
 |------|-------------|
@@ -1456,7 +1459,9 @@ applies to user config). Allowing cloud, multiplexer, or provider credential
 variables (such as `GEMINI_API_KEY`) requires `--global` (or a user capability).
 When adding a path and the profile's agent supports it (currently Claude), the
 path is also granted in the agent's own permission store; pass `--no-agent-grant`
-to skip this.
+to skip this. Omitting `--write` keeps opted-out secret or template files
+read-only (`WriteProtected`) on macOS Seatbelt and Linux bubblewrap; non-`/**`
+globs emit a policy-build warning and do not opt out secret guards.
 
 | Flag | Description |
 |------|-------------|

@@ -103,16 +103,18 @@ func (g *customGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		if allowedSet[p] || allowedSet[resolved] {
 			continue
 		}
-		linfo, lerr := os.Lstat(p)
+		// Clean trailing "/" before Lstat so POSIX never dereferences a leaf symlink.
+		linfo, lerr := os.Lstat(filepath.Clean(p))
 		if lerr != nil {
 			result.Skipped = append(result.Skipped, fmt.Sprintf("%s not found", p))
 			continue
 		}
 		isDir := linfo.IsDir()
-		isLeafSymlink := linfo.Mode()&os.ModeSymlink != 0 && resolved != canonicalizeOptOutPath(p)
+		leafSym := linfo.Mode()&os.ModeSymlink != 0
 		// Do not honor an opt-out on a leaf symlink while its resolved target
-		// remains denied (avoids dead opt-outs and conflicting OriginGuard).
-		if !isLeafSymlink {
+		// remains denied (avoids dead opt-outs, dangling-link bypass, and
+		// conflicting OriginGuard).
+		if !leafSym {
 			switch optOut.match(p, isDir) {
 			case optOutNone:
 			case optOutReadWrite:
@@ -120,16 +122,7 @@ func (g *customGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 				continue
 			case optOutReadOnly:
 				result.Allowed = append(result.Allowed, p)
-				for _, v := range pathVariants(p) {
-					if seenWP[v] {
-						continue
-					}
-					seenWP[v] = true
-					result.WriteProtected = append(result.WriteProtected, v)
-					if rule := writeOnlyDenyRule(v, isDir); rule.String() != "" {
-						result.Rules = append(result.Rules, rule)
-					}
-				}
+				addWriteProtected(&result, seenWP, p, isDir)
 				continue
 			}
 		}

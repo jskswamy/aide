@@ -368,7 +368,11 @@ func TestSandboxTestAndShow_ApplyNeverAllow(t *testing.T) {
 	}
 	if !strings.Contains(out, "(deny file-read-data (literal \""+secretPath+"\"))") &&
 		!strings.Contains(out, "(deny file-read-data (literal \""+seatbelt.ResolveOrSelf(secretPath)+"\"))") {
-		t.Errorf("sandbox test missing never_allow deny for %q:\n%s", secretPath, out)
+		t.Errorf("sandbox test missing never_allow read deny for %q:\n%s", secretPath, out)
+	}
+	if !strings.Contains(out, "(deny file-write* (literal \""+secretPath+"\"))") &&
+		!strings.Contains(out, "(deny file-write* (literal \""+seatbelt.ResolveOrSelf(secretPath)+"\"))") {
+		t.Errorf("sandbox test missing never_allow write deny for %q:\n%s", secretPath, out)
 	}
 
 	showOut, err := runSandboxCmdFormat(t, "show", "--format", "json")

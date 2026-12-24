@@ -1045,4 +1045,22 @@ func TestPolicyFromConfig_WarnsOnOptOutGlobsNotSubtrees(t *testing.T) {
 	if strings.Contains(joined, "future-ro/**") {
 		t.Errorf("valid /** subtree pattern must not emit glob warning, got:\n%s", joined)
 	}
+
+	// Existing literal path containing "[" must not emit a glob warning.
+	literalBracket := filepath.Join(proj, "app", "[id]", ".env")
+	if err := os.MkdirAll(filepath.Dir(literalBracket), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(literalBracket, []byte("X=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, litWarnings, err := PolicyFromConfig(&config.SandboxPolicy{
+		ReadableExtra: []string{literalBracket},
+	}, Paths{HomeDir: home, ProjectRoot: proj, RuntimeDir: "/runtime", TempDir: "/tmp"})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig (literal bracket): %v", err)
+	}
+	if len(litWarnings) != 0 {
+		t.Errorf("existing literal path with [id] should not warn, got: %v", litWarnings)
+	}
 }

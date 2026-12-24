@@ -188,6 +188,45 @@ func writeOnlyDenyRule(path string, isDir bool) seatbelt.Rule {
 	return seatbelt.DenyLiteral(path, "file-write*")
 }
 
+// isLeafSymlink reports whether path itself (with any trailing slash stripped
+// so POSIX lstat does not dereference the leaf) is a symlink.
+func isLeafSymlink(path string) bool {
+	info, err := os.Lstat(filepath.Clean(path))
+	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
+// addProtected records pathVariants(p) in result.Protected and emits
+// corresponding DenyDir or DenyFile rules once per unique variant.
+func addProtected(result *seatbelt.GuardResult, seen map[string]bool, p string, isDir bool) {
+	for _, v := range pathVariants(p) {
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		result.Protected = append(result.Protected, v)
+		if isDir {
+			result.Rules = append(result.Rules, DenyDir(v)...)
+		} else {
+			result.Rules = append(result.Rules, DenyFile(v)...)
+		}
+	}
+}
+
+// addWriteProtected records pathVariants(p) in result.WriteProtected and emits
+// corresponding file-write* deny rules once per unique variant.
+func addWriteProtected(result *seatbelt.GuardResult, seen map[string]bool, p string, isDir bool) {
+	for _, v := range pathVariants(p) {
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		result.WriteProtected = append(result.WriteProtected, v)
+		if rule := writeOnlyDenyRule(v, isDir); rule.String() != "" {
+			result.Rules = append(result.Rules, rule)
+		}
+	}
+}
+
 // isBrokenSymlink reports whether path is a symlink whose target cannot be
 // resolved (dangling or symlink loop).
 func isBrokenSymlink(path string) bool {

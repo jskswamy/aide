@@ -155,11 +155,22 @@ func (g *multiplexerGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 				filepath.Join(xdgBase(ctx, "XDG_STATE_HOME", ".local/state"), "herdr"),
 				ctx.HomePath(".local/state/herdr"),
 			}
+			wpSeen := make(map[string]bool)
 			for _, hd := range herdrDirs {
 				clientDir := filepath.Join(hd, "client")
-				if hasGrantInContext(ctx, clientDir) {
+				switch hasGrantInContext(ctx, clientDir) {
+				case optOutReadWrite:
 					denyHerdrExceptClient(hd, clientDir, &result, dirRuleSeen, addProtected)
-				} else {
+				case optOutReadOnly:
+					denyHerdrExceptClient(hd, clientDir, &result, dirRuleSeen, addProtected)
+					addWriteProtected(&result, wpSeen, clientDir, true)
+					for _, v := range pathVariants(clientDir) {
+						result.Rules = append(result.Rules,
+							seatbelt.DenyRule(fmt.Sprintf(`(deny network-outbound (remote unix-socket (subpath %q)))`, v)),
+							seatbelt.DenyRule(fmt.Sprintf(`(deny network-bind (local unix-socket (subpath %q)))`, v)),
+						)
+					}
+				case optOutNone:
 					denyDirAndSocket(hd)
 				}
 			}
@@ -319,8 +330,8 @@ func ParseKittySocketPath(val string) string {
 	return ""
 }
 
-func hasGrantInContext(ctx *seatbelt.Context, target string) bool {
-	return newOptOutMatcher(ctx).match(target, true) != optOutNone
+func hasGrantInContext(ctx *seatbelt.Context, target string) optOutLevel {
+	return newOptOutMatcher(ctx).match(target, true)
 }
 
 func denyHerdrExceptClient(herdrDir, clientDir string, result *seatbelt.GuardResult, dirRuleSeen map[string]bool, addProtected func(string)) {

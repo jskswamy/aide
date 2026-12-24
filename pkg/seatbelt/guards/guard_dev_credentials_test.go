@@ -281,3 +281,32 @@ func TestDevCredentials_OptOutCanonicalParentAndSubtree(t *testing.T) {
 		t.Errorf("leaf symlink subtree or parent dir grant must NOT opt out %q; Protected=%v", glabDir, result.Protected)
 	}
 }
+
+func TestDevCredentials_RefusesOptOutOnLeafSymlinkEntry(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	otherSecret := filepath.Join(tmp, "other-secret")
+	if err := os.MkdirAll(filepath.Join(home, ".config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(otherSecret, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ghLink := filepath.Join(home, ".config", "gh")
+	if err := os.Symlink(otherSecret, ghLink); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.DevCredentialsGuard().Rules(&seatbelt.Context{
+		HomeDir:       home,
+		ExtraWritable: []string{ghLink},
+	})
+	if slices.Contains(result.Allowed, ghLink) {
+		t.Errorf("leaf symlink credential %q must not appear in Allowed; got %v", ghLink, result.Allowed)
+	}
+	for _, want := range []string{ghLink, seatbelt.ResolveOrSelf(otherSecret)} {
+		if !slices.Contains(result.Protected, want) {
+			t.Errorf("Protected missing %q; got %v", want, result.Protected)
+		}
+	}
+}

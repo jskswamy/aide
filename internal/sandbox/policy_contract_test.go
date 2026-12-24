@@ -126,25 +126,32 @@ func TestContract_ReadableExtraOptOutsDeny(t *testing.T) {
 		t.Fatalf("GenerateProfile failed: %v", err)
 	}
 
-	// readable_extra should allow reading (no deny file-read-data) while
-	// keeping writes denied (deny file-write*) on envFile.
+	// readable_extra should emit a read allow line (no deny file-read-data)
+	// while keeping writes denied (deny file-write*) on envFile.
+	hasReadAllow := false
 	hasWriteDeny := false
 	for _, line := range strings.Split(profile, "\n") {
-		if strings.Contains(line, envFile) && strings.Contains(line, "deny file-read-data") {
+		if !strings.Contains(line, envFile) {
+			continue
+		}
+		if strings.Contains(line, "deny file-read-data") {
 			t.Errorf("readable_extra path %q should not emit read deny, found: %s", envFile, strings.TrimSpace(line))
 		}
-		if strings.Contains(line, envFile) && strings.Contains(line, "deny file-write*") {
+		if strings.Contains(line, "deny file-write*") {
 			hasWriteDeny = true
 		}
+		if strings.Contains(line, "allow file-read") {
+			hasReadAllow = true
+		}
+	}
+	if !hasReadAllow {
+		t.Errorf("readable_extra path %q should emit an allow file-read rule", envFile)
 	}
 	if !hasWriteDeny {
 		t.Errorf("readable_extra path %q should emit deny file-write* (read-only)", envFile)
 	}
-	if !strings.Contains(profile, envFile) {
-		t.Errorf("readable_extra path %q should appear in profile as an allow rule", envFile)
-	}
 
-	// writable_extra should emit no deny rule on envFile.
+	// writable_extra should emit an allow rule and no deny rule on envFile.
 	wPolicy, _, err := PolicyFromConfig(&config.SandboxPolicy{
 		WritableExtra: []string{envFile},
 	}, Paths{ProjectRoot: projectDir, RuntimeDir: "/runtime", HomeDir: home, TempDir: "/tmp"})
@@ -155,10 +162,19 @@ func TestContract_ReadableExtraOptOutsDeny(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateProfile (writable_extra) failed: %v", err)
 	}
+	hasWritableRef := false
 	for _, line := range strings.Split(wProfile, "\n") {
-		if strings.Contains(line, "deny") && strings.Contains(line, envFile) {
-			t.Errorf("writable_extra path %q should emit no deny rules, found: %s", envFile, strings.TrimSpace(line))
+		if !strings.Contains(line, envFile) {
+			continue
 		}
+		if strings.Contains(line, "deny") {
+			t.Errorf("writable_extra path %q should emit no deny rules, found: %s", envFile, strings.TrimSpace(line))
+		} else {
+			hasWritableRef = true
+		}
+	}
+	if !hasWritableRef {
+		t.Errorf("writable_extra path %q should appear on a non-deny allow rule", envFile)
 	}
 }
 

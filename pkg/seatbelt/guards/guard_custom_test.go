@@ -395,3 +395,40 @@ func TestGuard_Custom_HonorsExtraReadableAndWritable(t *testing.T) {
 		t.Errorf("leaf symlink target %q must stay in Protected; got %v", secretTarget, res.Protected)
 	}
 }
+
+func TestGuard_Custom_TrailingSlashSymlinkAndDanglingSymlinkStayDenied(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	realDir := filepath.Join(tmp, "real-secrets")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	symDir := filepath.Join(home, "symdir")
+	if err := os.Symlink(realDir, symDir); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(home, "dangling")
+	if err := os.Symlink(filepath.Join(tmp, "does-not-exist"), dangling); err != nil {
+		t.Fatal(err)
+	}
+
+	g := guards.NewCustomGuard("sym-guard", guards.CustomGuardConfig{
+		Type:  "default",
+		Paths: []string{"~/symdir/", "~/dangling"},
+	})
+	res := g.Rules(&seatbelt.Context{
+		HomeDir:       home,
+		ExtraWritable: []string{symDir, symDir + "/", dangling},
+	})
+	for _, p := range []string{symDir + "/", dangling} {
+		if slices.Contains(res.Allowed, p) {
+			t.Errorf("symlink %q must not appear in Allowed; got %v", p, res.Allowed)
+		}
+	}
+	if !slices.Contains(res.Protected, seatbelt.ResolveOrSelf(realDir)) {
+		t.Errorf("trailing-slash symlink target %q must stay in Protected; got %v", realDir, res.Protected)
+	}
+}

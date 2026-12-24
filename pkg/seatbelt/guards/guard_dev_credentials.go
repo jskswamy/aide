@@ -49,69 +49,36 @@ func (g *devCredentialsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 	for _, cred := range credentialPaths {
 		fullPath := filepath.Join(ctx.HomeDir, cred.rel)
 
+		exists := pathExists(fullPath)
+		if cred.isDir {
+			exists = dirExists(fullPath)
+		}
+		// Never opt out a leaf symlink (matches custom_guards and project-secrets):
+		// keep both the symlink and its resolved target denied.
+		if isLeafSymlink(fullPath) {
+			if !exists {
+				result.Skipped = append(result.Skipped, fmt.Sprintf("%s not found", fullPath))
+				continue
+			}
+			addProtected(&result, seenProtected, fullPath, cred.isDir)
+			continue
+		}
+
 		lvl := optOut.match(fullPath, cred.isDir)
 		if lvl == optOutReadWrite {
 			result.Allowed = append(result.Allowed, fullPath)
 			continue
 		}
-
-		if cred.isDir {
-			if !dirExists(fullPath) {
-				result.Skipped = append(result.Skipped,
-					fmt.Sprintf("%s not found", fullPath))
-				continue
-			}
-			if lvl == optOutReadOnly {
-				result.Allowed = append(result.Allowed, fullPath)
-				for _, v := range pathVariants(fullPath) {
-					if seenWriteProtected[v] {
-						continue
-					}
-					seenWriteProtected[v] = true
-					result.WriteProtected = append(result.WriteProtected, v)
-					if rule := writeOnlyDenyRule(v, true); rule.String() != "" {
-						result.Rules = append(result.Rules, rule)
-					}
-				}
-				continue
-			}
-			for _, v := range pathVariants(fullPath) {
-				if seenProtected[v] {
-					continue
-				}
-				seenProtected[v] = true
-				result.Rules = append(result.Rules, DenyDir(v)...)
-				result.Protected = append(result.Protected, v)
-			}
-		} else {
-			if !pathExists(fullPath) {
-				result.Skipped = append(result.Skipped,
-					fmt.Sprintf("%s not found", fullPath))
-				continue
-			}
-			if lvl == optOutReadOnly {
-				result.Allowed = append(result.Allowed, fullPath)
-				for _, v := range pathVariants(fullPath) {
-					if seenWriteProtected[v] {
-						continue
-					}
-					seenWriteProtected[v] = true
-					result.WriteProtected = append(result.WriteProtected, v)
-					if rule := writeOnlyDenyRule(v, false); rule.String() != "" {
-						result.Rules = append(result.Rules, rule)
-					}
-				}
-				continue
-			}
-			for _, v := range pathVariants(fullPath) {
-				if seenProtected[v] {
-					continue
-				}
-				seenProtected[v] = true
-				result.Rules = append(result.Rules, DenyFile(v)...)
-				result.Protected = append(result.Protected, v)
-			}
+		if !exists {
+			result.Skipped = append(result.Skipped, fmt.Sprintf("%s not found", fullPath))
+			continue
 		}
+		if lvl == optOutReadOnly {
+			result.Allowed = append(result.Allowed, fullPath)
+			addWriteProtected(&result, seenWriteProtected, fullPath, cred.isDir)
+			continue
+		}
+		addProtected(&result, seenProtected, fullPath, cred.isDir)
 	}
 
 	return result

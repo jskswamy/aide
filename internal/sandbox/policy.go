@@ -302,6 +302,11 @@ func warnOnGuardOptOutGlobs(paths []string, field string, warnings *[]string) {
 		} else if !isGlobPattern(p) {
 			continue
 		}
+		// Existing literal paths containing "[" or "{" (for example Next.js
+		// routes like /app/[id]/.env) match exact-path optOutMatcher lookups.
+		if _, err := os.Lstat(p); err == nil {
+			continue
+		}
 		*warnings = append(*warnings, fmt.Sprintf(
 			"sandbox: glob pattern %q in %s does not opt out guards (project-secrets, dev-credentials, custom_guards, multiplexer); list explicit paths instead",
 			p, field,

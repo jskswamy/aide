@@ -1342,10 +1342,11 @@ Shows the effective sandbox policy (isolation tier, backend, port filtering,
 active guards, writable/readable/denied paths, effective merged `env_allow` and
 `env_deny` patterns, and network mode) for the current or named profile.
 Global `never_allow` entries are applied before rendering (matching launch
-enforcement), `WriteProtected` read-only opt-out denials appear under `Denied`
-with origin `[<guard>:write-denied]`, and policy-build warnings (such as
-non-`/**` glob opt-outs) print to stderr so stdout (including `--format json`)
-stays parseable.
+enforcement), and policy-build warnings (such as non-`/**` glob opt-outs) print
+to stderr so stdout (including `--format json`) stays parseable. Use
+`aide sandbox test` to inspect `WriteProtected` read-only opt-out denials
+(`(deny file-write* ...)` on macOS, `## Write-denied paths` on Linux);
+`aide sandbox show` does not include a separate `WriteDenied` section.
 
 | Flag | Description |
 |------|-------------|
@@ -1367,8 +1368,8 @@ aide sandbox test [--profile name] [--with <caps>] [--without <caps>]
 Generates and prints the platform-specific sandbox profile without launching the
 agent. Useful for auditing what the OS sandbox will enforce. Policy-build
 warnings (such as non-`/**` glob opt-out warnings) are written to stderr so
-stdout remains valid SBPL (and `aide sandbox show --format json` keeps valid JSON
-on stdout). Both `show` and `test` apply global `never_allow` entries.
+stdout remains clean profile output (valid SBPL on macOS; `aide sandbox show --format json`
+keeps valid JSON on stdout). Both `show` and `test` apply global `never_allow` entries.
 
 | Flag | Description |
 |------|-------------|

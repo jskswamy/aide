@@ -469,11 +469,7 @@ func TestProjectSecrets_SymlinkToDirTargetUsesSubpathDeny(t *testing.T) {
 		HomeDir:     "/Users/testuser",
 		ProjectRoot: projectDir,
 	})
-	var rules []string
-	for _, r := range result.Rules {
-		rules = append(rules, r.String())
-	}
-	joined := strings.Join(rules, "\n")
+	joined := renderTestRules(result.Rules)
 	wantRead := `(deny file-read-data (subpath "` + secretDir + `"))`
 	wantWrite := `(deny file-write* (subpath "` + secretDir + `"))`
 	if !strings.Contains(joined, wantRead) || !strings.Contains(joined, wantWrite) {

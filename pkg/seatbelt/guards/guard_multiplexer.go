@@ -164,6 +164,13 @@ func (g *multiplexerGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 				// symlink target denied.
 				if isLeafSymlink(clientDir) {
 					denyDirAndSocket(hd)
+					if resolved := seatbelt.ResolveOrSelf(clientDir); resolved != clientDir && !IsBroadMuxDir(resolved, ctx.HomeDir) {
+						if dirExists(resolved) {
+							denyDirAndSocket(resolved)
+						} else {
+							denyFileAndSocket(resolved)
+						}
+					}
 					continue
 				}
 				switch hasGrantInContext(ctx, clientDir) {

@@ -357,15 +357,18 @@ func TestMultiplexerGuard_RefusesLeafSymlinkHerdrClientAndDedupesSockets(t *test
 	if !slices.Contains(resLink.Protected, herdrDir) {
 		t.Errorf("herdr dir %q must remain in Protected when client is a leaf symlink; got %v", herdrDir, resLink.Protected)
 	}
-	outLink := strings.Join(func() []string {
-		s := make([]string, len(resLink.Rules))
-		for i, r := range resLink.Rules {
-			s[i] = r.String()
-		}
-		return s
-	}(), "\n")
+	if !slices.Contains(resLink.Protected, otherDir) {
+		t.Errorf("leaf symlink target %q must remain in Protected; got %v", otherDir, resLink.Protected)
+	}
+	outLink := renderTestRules(resLink.Rules)
 	if strings.Contains(outLink, "require-not") {
 		t.Errorf("leaf symlink herdr/client must not emit require-not carve-out:\n%s", outLink)
+	}
+	if !strings.Contains(outLink, `(deny file-read-data (subpath "`+otherDir+`"))`) {
+		t.Errorf("leaf symlink target %q must have read deny rule:\n%s", otherDir, outLink)
+	}
+	if !strings.Contains(outLink, `(deny file-write* (subpath "`+otherDir+`"))`) {
+		t.Errorf("leaf symlink target %q must have write deny rule:\n%s", otherDir, outLink)
 	}
 
 	// Real client dir with XDG_STATE_HOME unset checks duplicate herdrDirs do not

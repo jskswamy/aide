@@ -369,13 +369,17 @@ func TestGuard_Custom_HonorsExtraReadableAndWritable(t *testing.T) {
 	linkSym := filepath.Join(linkHome, ".ssh", "prod_link")
 
 	// Symlinked-parent regular file with ExtraReadable -> RO (not re-denied via resolved != p).
-	if !slices.Contains(res.Allowed, linkRO) || !slices.Contains(res.WriteProtected, seatbelt.ResolveOrSelf(prodRO)) {
+	resolvedRO := seatbelt.ResolveOrSelf(prodRO)
+	resolvedRW := seatbelt.ResolveOrSelf(prodRW)
+	if !slices.Contains(res.Allowed, linkRO) || !slices.Contains(res.WriteProtected, resolvedRO) {
 		t.Errorf("expected %q RO; Allowed=%v WriteProtected=%v", linkRO, res.Allowed, res.WriteProtected)
 	}
-	if strings.Contains(out, `deny file-read-data (subpath "`+seatbelt.ResolveOrSelf(prodRO)+`")`) {
-		t.Errorf("symlinked-parent RO opt-out must not be re-denied:\n%s", out)
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "deny file-read-data") && (strings.Contains(line, linkRO) || strings.Contains(line, resolvedRO)) {
+			t.Errorf("symlinked-parent RO opt-out must not be read-denied: %s", line)
+		}
 	}
-	if !strings.Contains(out, `deny file-write* (literal "`+seatbelt.ResolveOrSelf(prodRO)+`")`) {
+	if !strings.Contains(out, `deny file-write* (literal "`+resolvedRO+`")`) {
 		t.Errorf("expected write-only deny for RO opt-out:\n%s", out)
 	}
 
@@ -383,7 +387,7 @@ func TestGuard_Custom_HonorsExtraReadableAndWritable(t *testing.T) {
 	if !slices.Contains(res.Allowed, linkRW) {
 		t.Errorf("expected %q in Allowed; got %v", linkRW, res.Allowed)
 	}
-	if strings.Contains(out, seatbelt.ResolveOrSelf(prodRW)) {
+	if strings.Contains(out, linkRW) || strings.Contains(out, resolvedRW) {
 		t.Errorf("symlinked-parent RW opt-out must not be denied:\n%s", out)
 	}
 
@@ -423,10 +427,13 @@ func TestGuard_Custom_TrailingSlashSymlinkAndDanglingSymlinkStayDenied(t *testin
 		HomeDir:       home,
 		ExtraWritable: []string{symDir, symDir + "/", dangling},
 	})
-	for _, p := range []string{symDir + "/", dangling} {
+	for _, p := range []string{symDir, symDir + "/", dangling} {
 		if slices.Contains(res.Allowed, p) {
 			t.Errorf("symlink %q must not appear in Allowed; got %v", p, res.Allowed)
 		}
+	}
+	if !slices.Contains(res.Protected, dangling) {
+		t.Errorf("dangling symlink %q must stay in Protected; got %v", dangling, res.Protected)
 	}
 	if !slices.Contains(res.Protected, seatbelt.ResolveOrSelf(realDir)) {
 		t.Errorf("trailing-slash symlink target %q must stay in Protected; got %v", realDir, res.Protected)

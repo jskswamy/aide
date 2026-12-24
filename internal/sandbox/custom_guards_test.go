@@ -175,3 +175,46 @@ func TestDefaultGuardsWithCustom_EnforcedWithoutGlobalRegistration(t *testing.T)
 		}
 	}
 }
+
+func TestDeriveGrantedPathSet_CustomGuardReadOnlyStripsAgentVouchedChild(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	proj := filepath.Join(base, "repo")
+	privateDir := filepath.Join(proj, "private")
+	privateClaude := filepath.Join(privateDir, "claude")
+	aideClaude := filepath.Join(home, ".config", "aide", "claude")
+	for _, d := range []string{privateClaude, aideClaude} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	defs := map[string]guards.CustomGuardConfig{
+		"private-dir": {Type: "default", Paths: []string{privateDir}},
+	}
+	policy := Policy{
+		Guards:        []string{"aide-control", "private-dir"},
+		CustomGuards:  defs,
+		HomeDir:       home,
+		ProjectRoot:   proj,
+		ExtraReadable: []string{privateDir},
+		agentWritable: []string{privateClaude, aideClaude},
+	}
+
+	gps := DeriveGrantedPathSet(policy)
+	if containsPath(gps.Writable, privateClaude) {
+		t.Errorf("agent-vouched child %q inside read-only custom guard must NOT stay Writable: %v", privateClaude, gps.Writable)
+	}
+	if !containsPath(gps.Readable, privateDir) {
+		t.Errorf("read-only custom guard %q must stay Readable: %v", privateDir, gps.Readable)
+	}
+	if !containsPath(gps.WriteDenied, privateDir) {
+		t.Errorf("read-only custom guard %q must be in WriteDenied: %v", privateDir, gps.WriteDenied)
+	}
+	if !containsPath(gps.Writable, aideClaude) {
+		t.Errorf("aide-control agent-vouched child %q must stay Writable: %v", aideClaude, gps.Writable)
+	}
+}

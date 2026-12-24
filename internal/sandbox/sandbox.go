@@ -456,6 +456,7 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 	// a deny entry could allow a later writable grant to bypass deny-wins.
 	deniedSet := make(map[string]bool)
 	writeDeniedSet := make(map[string]bool)
+	optOutWriteDeniedSet := make(map[string]bool)
 	guardResults := EvaluateGuards(&policy)
 	for _, gr := range guardResults {
 		for _, p := range gr.Protected {
@@ -469,6 +470,9 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 		for _, p := range gr.WriteProtected {
 			for _, candidate := range denyPathVariants(p) {
 				writeDeniedSet[candidate] = true
+				if gr.Name != "aide-control" {
+					optOutWriteDeniedSet[candidate] = true
+				}
 				if origin[candidate] == "" {
 					origin[candidate] = gr.Name + ":write-denied"
 				}
@@ -643,7 +647,11 @@ func DeriveGrantedPathSet(policy Policy) GrantedPathSet {
 			delete(writableSet, w)
 			continue
 		}
-		if writeDeniedSet[w] || (isUnderDeniedTree(w, writeDeniedSet) && !agentVouchedWritable[w]) {
+		// aide-control's WriteProtected dirs (~/.config/aide, ~/.local/share/aide)
+		// allow agent-vouched writable subdirs (such as ~/.config/aide/claude).
+		// Read-only opt-outs from other guards must stay read-only even for
+		// agent-vouched children so bubblewrap matches macOS Seatbelt.
+		if writeDeniedSet[w] || isUnderDeniedTree(w, optOutWriteDeniedSet) || (isUnderDeniedTree(w, writeDeniedSet) && !agentVouchedWritable[w]) {
 			delete(writableSet, w)
 		}
 	}

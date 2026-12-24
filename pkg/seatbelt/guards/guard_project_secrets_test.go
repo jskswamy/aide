@@ -3,6 +3,7 @@ package guards_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -179,5 +180,57 @@ func TestProjectSecrets_PreservesControlCharPathsInProtected(t *testing.T) {
 		if !protected[want] {
 			t.Errorf("Protected must include %q so Seatbelt profile generation fails closed; got %v", want, result.Protected)
 		}
+	}
+}
+
+func TestProjectSecrets_CaseFoldedAndSymlinkTargets(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(base, "repo")
+	secretDir := filepath.Join(base, "secret-dir")
+	secretFile := filepath.Join(base, "secret.txt")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(secretDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretFile, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	upperEnv := filepath.Join(proj, ".ENV.UNIQUE")
+	upperEnvrc := filepath.Join(proj, ".ENVRC")
+	for _, p := range []string{upperEnv, upperEnvrc} {
+		if err := os.WriteFile(p, []byte("S=1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symFile := filepath.Join(proj, ".env.link")
+	if err := os.Symlink(secretFile, symFile); err != nil {
+		t.Fatal(err)
+	}
+	symDir := filepath.Join(proj, ".env.dirlink")
+	if err := os.Symlink(secretDir, symDir); err != nil {
+		t.Fatal(err)
+	}
+
+	res := guards.ProjectSecretsGuard().Rules(&seatbelt.Context{
+		HomeDir:       "/Users/testuser",
+		ProjectRoot:   proj,
+		ExtraWritable: []string{symFile},
+	})
+	for _, want := range []string{upperEnv, upperEnvrc, symFile, secretFile, symDir, secretDir} {
+		if !slices.Contains(res.Protected, want) {
+			t.Errorf("Protected missing %q; got %v", want, res.Protected)
+		}
+	}
+	if slices.Contains(res.Allowed, symFile) {
+		t.Errorf("leaf symlink %q must not appear in Allowed; got %v", symFile, res.Allowed)
+	}
+	out := renderTestRules(res.Rules)
+	if !strings.Contains(out, `(deny file-read-data (subpath "`+secretDir+`"))`) {
+		t.Errorf("symlink-to-dir target must emit subpath deny:\n%s", out)
 	}
 }

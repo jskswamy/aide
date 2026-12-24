@@ -51,18 +51,14 @@ func (g *projectSecretsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 	}
 
 	// Scan for .env* and .envrc files
+	seenProtected := make(map[string]bool)
 	envFiles := scanEnvFiles(ctx.ProjectRoot)
 	for _, f := range envFiles {
-		if optOut[f] {
+		if !isLeafSymlink(f) && optOut[f] {
 			result.Allowed = append(result.Allowed, f)
 			continue
 		}
-		result.Protected = append(result.Protected, f)
-		rules := DenyFile(f)
-		if len(rules) == 0 {
-			continue
-		}
-		result.Rules = append(result.Rules, rules...)
+		addProtected(&result, seenProtected, f, false)
 	}
 
 	// Deny writes to .git/hooks/
@@ -100,11 +96,9 @@ func scanEnvFiles(root string) []string {
 }
 
 func isEnvFile(name string) bool {
-	if name == ".envrc" {
+	lower := strings.ToLower(name)
+	if lower == ".envrc" {
 		return true
 	}
-	if name == ".env" || strings.HasPrefix(name, ".env.") {
-		return true
-	}
-	return false
+	return lower == ".env" || strings.HasPrefix(lower, ".env.")
 }

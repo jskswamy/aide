@@ -157,6 +157,19 @@ func (g *multiplexerGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 			}
 			for _, hd := range herdrDirs {
 				clientDir := filepath.Join(hd, "client")
+				// Never opt out a leaf symlink: keep herdr and its resolved
+				// target denied.
+				if isLeafSymlink(clientDir) {
+					denyDirAndSocket(hd)
+					if resolved := seatbelt.ResolveOrSelf(clientDir); resolved != clientDir && !IsBroadMuxDir(resolved, ctx.HomeDir) {
+						if dirExists(resolved) {
+							denyDirAndSocket(resolved)
+						} else {
+							denyFileAndSocket(resolved)
+						}
+					}
+					continue
+				}
 				if hasGrantInContext(ctx, clientDir) {
 					denyHerdrExceptClient(hd, clientDir, &result, dirRuleSeen, addProtected)
 				} else {

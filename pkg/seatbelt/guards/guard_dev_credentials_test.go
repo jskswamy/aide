@@ -199,3 +199,55 @@ func TestDevCredentials_NameAndDescription(t *testing.T) {
 		t.Error("expected non-empty Description()")
 	}
 }
+
+func TestDevCredentials_SymlinkedHomeAndLeafSymlinks(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	target := filepath.Join(base, "other-secret")
+	if err := os.MkdirAll(filepath.Join(realHome, ".config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	pypirc := filepath.Join(realHome, ".pypirc")
+	if err := os.WriteFile(pypirc, []byte("token=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ghLink := filepath.Join(realHome, ".config", "gh")
+	if err := os.Symlink(target, ghLink); err != nil {
+		t.Fatal(err)
+	}
+	danglingLink := filepath.Join(realHome, ".git-credentials")
+	if err := os.Symlink(filepath.Join(base, "missing"), danglingLink); err != nil {
+		t.Fatal(err)
+	}
+
+	res := guards.DevCredentialsGuard().Rules(&seatbelt.Context{
+		HomeDir:       linkHome,
+		ExtraWritable: []string{filepath.Join(linkHome, ".config", "gh"), filepath.Join(linkHome, ".git-credentials")},
+	})
+	for _, want := range []string{
+		filepath.Join(linkHome, ".pypirc"),
+		pypirc,
+		target,
+		filepath.Join(linkHome, ".git-credentials"),
+		danglingLink,
+	} {
+		if !slices.Contains(res.Protected, want) {
+			t.Errorf("Protected missing %q; got %v", want, res.Protected)
+		}
+	}
+	for _, bad := range []string{filepath.Join(linkHome, ".config", "gh"), filepath.Join(linkHome, ".git-credentials")} {
+		if slices.Contains(res.Allowed, bad) {
+			t.Errorf("leaf symlink %q must not appear in Allowed; got %v", bad, res.Allowed)
+		}
+	}
+}

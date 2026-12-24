@@ -328,3 +328,27 @@ func TestSetCustomGuards_RejectsInvalidAndKeepsPreviousSet(t *testing.T) {
 		t.Error("a rejected set replaced the previous custom guards")
 	}
 }
+
+func TestGuard_Custom_DeniesDanglingLeafSymlink(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(home, "dangling")
+	if err := os.Symlink(filepath.Join(base, "does-not-exist"), dangling); err != nil {
+		t.Fatal(err)
+	}
+
+	g := guards.NewCustomGuard("sym-guard", guards.CustomGuardConfig{
+		Type:  "default",
+		Paths: []string{"~/dangling"},
+	})
+	res := g.Rules(&seatbelt.Context{HomeDir: home})
+	if !slices.Contains(res.Protected, dangling) {
+		t.Errorf("dangling symlink %q must be in Protected; got %v", dangling, res.Protected)
+	}
+}

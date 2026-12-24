@@ -51,30 +51,32 @@ func (g *devCredentialsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 		optOut[p] = true
 	}
 
+	seenProtected := make(map[string]bool)
 	for _, cred := range credentialPaths {
 		fullPath := filepath.Join(ctx.HomeDir, cred.rel)
+
+		// Never opt out a leaf symlink; keep both the symlink and any
+		// resolved target denied, even when dangling.
+		if isLeafSymlink(fullPath) {
+			addProtected(&result, seenProtected, fullPath, cred.isDir)
+			continue
+		}
 
 		if optOut[fullPath] {
 			result.Allowed = append(result.Allowed, fullPath)
 			continue
 		}
 
+		exists := pathExists(fullPath)
 		if cred.isDir {
-			if !dirExists(fullPath) {
-				result.Skipped = append(result.Skipped,
-					fmt.Sprintf("%s not found", fullPath))
-				continue
-			}
-			result.Rules = append(result.Rules, DenyDir(fullPath)...)
-		} else {
-			if !pathExists(fullPath) {
-				result.Skipped = append(result.Skipped,
-					fmt.Sprintf("%s not found", fullPath))
-				continue
-			}
-			result.Rules = append(result.Rules, DenyFile(fullPath)...)
+			exists = dirExists(fullPath)
 		}
-		result.Protected = append(result.Protected, fullPath)
+		if !exists {
+			result.Skipped = append(result.Skipped,
+				fmt.Sprintf("%s not found", fullPath))
+			continue
+		}
+		addProtected(&result, seenProtected, fullPath, cred.isDir)
 	}
 
 	return result

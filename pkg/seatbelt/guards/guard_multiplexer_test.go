@@ -291,3 +291,41 @@ func TestMultiplexerGuard_KittyAlwaysExposedInProtectedWithoutSocketsOnDisk(t *t
 		t.Errorf("Protected = %v, want %q entry", res.Protected, wantXDG)
 	}
 }
+
+func TestMultiplexerGuard_RefusesLeafSymlinkHerdrClient(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	herdrDir := filepath.Join(home, ".local", "state", "herdr")
+	otherDir := filepath.Join(base, "other-target")
+	if err := os.MkdirAll(herdrDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(otherDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clientLink := filepath.Join(herdrDir, "client")
+	if err := os.Symlink(otherDir, clientLink); err != nil {
+		t.Fatal(err)
+	}
+
+	res := guards.MultiplexerGuard().Rules(&seatbelt.Context{
+		HomeDir:       home,
+		ExtraWritable: []string{clientLink},
+		ExtraReadable: []string{clientLink},
+	})
+	if slices.Contains(res.Allowed, clientLink) {
+		t.Errorf("leaf symlink herdr/client %q must not appear in Allowed; got %v", clientLink, res.Allowed)
+	}
+	for _, want := range []string{herdrDir, otherDir} {
+		if !slices.Contains(res.Protected, want) {
+			t.Errorf("Protected missing %q; got %v", want, res.Protected)
+		}
+	}
+	out := renderTestRules(res.Rules)
+	if strings.Contains(out, "require-not") {
+		t.Errorf("leaf symlink herdr/client must not emit require-not carve-out:\n%s", out)
+	}
+}

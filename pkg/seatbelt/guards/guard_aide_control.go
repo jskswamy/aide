@@ -122,20 +122,3 @@ func xdgBase(ctx *seatbelt.Context, envKey, relDefault string) string {
 	}
 	return ctx.HomePath(relDefault)
 }
-
-func pathVariants(p string) []string {
-	if p == "" {
-		return nil
-	}
-	clean := filepath.Clean(p)
-	nearest := seatbelt.ResolveNearest(clean)
-	resolved := seatbelt.ResolveOrSelf(clean)
-	out := []string{clean}
-	if nearest != clean {
-		out = append(out, nearest)
-	}
-	if resolved != clean && resolved != nearest {
-		out = append(out, resolved)
-	}
-	return out
-}

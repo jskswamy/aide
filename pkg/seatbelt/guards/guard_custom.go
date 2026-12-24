@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -100,7 +101,9 @@ func (g *customGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 		if allowedSet[p] || allowedSet[resolved] {
 			continue
 		}
-		if pathExists(p) {
+		// Use Lstat on cleaned path so dangling leaf symlinks are denied
+		// rather than skipped as missing.
+		if _, err := os.Lstat(filepath.Clean(p)); err == nil {
 			protect(p)
 			if resolved != p {
 				protect(resolved)

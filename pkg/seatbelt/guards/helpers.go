@@ -76,6 +76,27 @@ func isWithinBase(base, target string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// pathVariants returns the cleaned path plus its nearest-ancestor and
+// symlink-resolved variants so deny rules cover both literal and
+// kernel-resolved paths (including symlinked parent directories and leaf
+// symlink targets).
+func pathVariants(p string) []string {
+	if p == "" {
+		return nil
+	}
+	clean := filepath.Clean(p)
+	nearest := seatbelt.ResolveNearest(clean)
+	resolved := seatbelt.ResolveOrSelf(clean)
+	out := []string{clean}
+	if nearest != clean {
+		out = append(out, nearest)
+	}
+	if resolved != clean && resolved != nearest {
+		out = append(out, resolved)
+	}
+	return out
+}
+
 // isBrokenSymlink reports whether path is a symlink whose target cannot be
 // resolved (dangling or symlink loop).
 func isBrokenSymlink(path string) bool {

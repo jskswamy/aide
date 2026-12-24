@@ -199,3 +199,34 @@ func TestDevCredentials_NameAndDescription(t *testing.T) {
 		t.Error("expected non-empty Description()")
 	}
 }
+
+func TestDevCredentials_SymlinkedHomeDeniesResolvedTarget(t *testing.T) {
+	tmp := t.TempDir()
+	realHome := filepath.Join(tmp, "real-home")
+	linkHome := filepath.Join(tmp, "link-home")
+	ghDir := filepath.Join(realHome, ".config", "gh")
+	pypirc := filepath.Join(realHome, ".pypirc")
+	if err := os.MkdirAll(ghDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pypirc, []byte("token=secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.DevCredentialsGuard().Rules(&seatbelt.Context{HomeDir: linkHome})
+	output := renderTestRules(result.Rules)
+
+	wantGhReal := seatbelt.ResolveOrSelf(ghDir)
+	wantPyReal := seatbelt.ResolveOrSelf(pypirc)
+	for _, want := range []string{filepath.Join(linkHome, ".config", "gh"), wantGhReal, filepath.Join(linkHome, ".pypirc"), wantPyReal} {
+		if !slices.Contains(result.Protected, want) {
+			t.Errorf("Protected missing %q; got %v", want, result.Protected)
+		}
+		if !strings.Contains(output, want) {
+			t.Errorf("rules missing %q; got:\n%s", want, output)
+		}
+	}
+}

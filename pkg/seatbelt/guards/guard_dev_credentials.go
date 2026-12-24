@@ -51,6 +51,7 @@ func (g *devCredentialsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 		optOut[p] = true
 	}
 
+	seenProtected := make(map[string]bool)
 	for _, cred := range credentialPaths {
 		fullPath := filepath.Join(ctx.HomeDir, cred.rel)
 
@@ -65,16 +66,29 @@ func (g *devCredentialsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult 
 					fmt.Sprintf("%s not found", fullPath))
 				continue
 			}
-			result.Rules = append(result.Rules, DenyDir(fullPath)...)
+			for _, v := range pathVariants(fullPath) {
+				if seenProtected[v] {
+					continue
+				}
+				seenProtected[v] = true
+				result.Rules = append(result.Rules, DenyDir(v)...)
+				result.Protected = append(result.Protected, v)
+			}
 		} else {
 			if !pathExists(fullPath) {
 				result.Skipped = append(result.Skipped,
 					fmt.Sprintf("%s not found", fullPath))
 				continue
 			}
-			result.Rules = append(result.Rules, DenyFile(fullPath)...)
+			for _, v := range pathVariants(fullPath) {
+				if seenProtected[v] {
+					continue
+				}
+				seenProtected[v] = true
+				result.Rules = append(result.Rules, DenyFile(v)...)
+				result.Protected = append(result.Protected, v)
+			}
 		}
-		result.Protected = append(result.Protected, fullPath)
 	}
 
 	return result

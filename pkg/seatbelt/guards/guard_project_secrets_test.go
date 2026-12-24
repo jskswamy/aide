@@ -3,6 +3,7 @@ package guards_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -179,5 +180,63 @@ func TestProjectSecrets_PreservesControlCharPathsInProtected(t *testing.T) {
 		if !protected[want] {
 			t.Errorf("Protected must include %q so Seatbelt profile generation fails closed; got %v", want, result.Protected)
 		}
+	}
+}
+
+func TestProjectSecrets_DeniesSymlinkTarget(t *testing.T) {
+	tmp := t.TempDir()
+	projectDir := filepath.Join(tmp, "repo")
+	outsideDir := filepath.Join(tmp, "outside")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideSecret := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideSecret, []byte("TOPSECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(projectDir, ".env.example")
+	if err := os.Symlink(outsideSecret, link); err != nil {
+		t.Fatal(err)
+	}
+
+	result := guards.ProjectSecretsGuard().Rules(&seatbelt.Context{
+		HomeDir:     "/Users/testuser",
+		ProjectRoot: projectDir,
+	})
+	output := renderTestRules(result.Rules)
+	resolvedTarget := seatbelt.ResolveOrSelf(outsideSecret)
+
+	if !slices.Contains(result.Protected, link) || !slices.Contains(result.Protected, resolvedTarget) {
+		t.Errorf("Protected = %v, want both symlink %q and target %q", result.Protected, link, resolvedTarget)
+	}
+	if !strings.Contains(output, `(literal "`+resolvedTarget+`")`) {
+		t.Errorf("expected deny rule for resolved symlink target %q, got:\n%s", resolvedTarget, output)
+	}
+}
+
+func TestProjectSecrets_CaseInsensitiveEnvMatching(t *testing.T) {
+	projectDir := t.TempDir()
+	for _, name := range []string{".ENV", ".ENV.UNIQUE", ".Env.local", ".ENVRC", " .env"} {
+		if err := os.WriteFile(filepath.Join(projectDir, name), []byte("SECRET=1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result := guards.ProjectSecretsGuard().Rules(&seatbelt.Context{
+		HomeDir:     "/Users/testuser",
+		ProjectRoot: projectDir,
+	})
+	output := renderTestRules(result.Rules)
+
+	for _, name := range []string{".ENV", ".ENV.UNIQUE", ".Env.local", ".ENVRC"} {
+		if !strings.Contains(output, name+`"`) {
+			t.Errorf("expected %q to be denied, got:\n%s", name, output)
+		}
+	}
+	if strings.Contains(output, `" .env"`) || strings.Contains(output, `/ .env"`) {
+		t.Errorf("leading-space filename should not be matched via TrimSpace, got:\n%s", output)
 	}
 }

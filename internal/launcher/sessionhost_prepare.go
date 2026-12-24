@@ -536,7 +536,7 @@ func (l *Launcher) prepareGenerationWithOpts(
 			return nil, fmt.Errorf("building sandbox policy: %w", perr)
 		}
 		if policy != nil {
-			applyNeverAllowToPolicy(policy, cfg.NeverAllow, homeDir, projectRoot, rtDirPath)
+			ApplyNeverAllowToPolicy(policy, cfg.NeverAllow, homeDir, projectRoot, rtDirPath)
 			runtimeDirDenied = isPathDenied(rtDirPath, policy.ExtraDenied)
 			if handoffFile != "" && (runtimeDirDenied || isPathDenied(handoffFile, policy.ExtraDenied)) {
 				_ = os.Remove(handoffFile)

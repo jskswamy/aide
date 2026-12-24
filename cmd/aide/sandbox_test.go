@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jskswamy/aide/internal/output"
+	"github.com/jskswamy/aide/pkg/seatbelt"
 )
 
 func runSandboxCmd(t *testing.T, args ...string) (string, error) {
@@ -25,14 +26,17 @@ func runSandboxCmd(t *testing.T, args ...string) (string, error) {
 
 func runSandboxCmdFormat(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	var buf bytes.Buffer
+	var stdout, stderr bytes.Buffer
 	cmd := sandboxCmd()
 	output.RegisterFlag(cmd)
-	cmd.SetOut(&buf)
-	cmd.SetErr(&buf)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
 	cmd.SetArgs(args)
 	err := cmd.Execute()
-	return buf.String(), err
+	if err != nil {
+		return stdout.String() + stderr.String(), err
+	}
+	return stdout.String(), nil
 }
 
 func TestSandboxList_JSONFormat(t *testing.T) {
@@ -338,6 +342,53 @@ func TestSandboxTestAndShow_ProtectBothXDGAndDefaultHomeAideDirs(t *testing.T) {
 		if !deniedSet[want] {
 			t.Errorf("sandbox show denied missing %q; got %+v", want, got.Denied)
 		}
+	}
+}
+
+func TestSandboxTestAndShow_ApplyNeverAllow(t *testing.T) {
+	dir := isolatedConfigDir(t)
+	writeClaudeAgentConfig(t, dir, "claude")
+
+	secretPath := filepath.Join(dir, "never-secret.txt")
+	if err := os.WriteFile(secretPath, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aideDir := filepath.Join(dir, "xdg", "aide")
+	if err := os.MkdirAll(aideDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sandboxYAML := "never_allow:\n  - " + secretPath + "\n"
+	if err := os.WriteFile(filepath.Join(aideDir, "sandbox.yaml"), []byte(sandboxYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runSandboxCmd(t, "test")
+	if err != nil {
+		t.Fatalf("sandbox test: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "(deny file-read-data (literal \""+secretPath+"\"))") &&
+		!strings.Contains(out, "(deny file-read-data (literal \""+seatbelt.ResolveOrSelf(secretPath)+"\"))") {
+		t.Errorf("sandbox test missing never_allow deny for %q:\n%s", secretPath, out)
+	}
+
+	showOut, err := runSandboxCmdFormat(t, "show", "--format", "json")
+	if err != nil {
+		t.Fatalf("sandbox show: %v\n%s", err, showOut)
+	}
+	var got sandboxShowResult
+	if err := json.Unmarshal([]byte(showOut), &got); err != nil {
+		t.Fatalf("unmarshal sandbox show: %v\n%s", err, showOut)
+	}
+	found := false
+	resolvedSecret := seatbelt.ResolveOrSelf(secretPath)
+	for _, e := range got.Denied {
+		if e.Path == secretPath || e.Path == resolvedSecret {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("sandbox show denied missing never_allow path %q; got %+v", secretPath, got.Denied)
 	}
 }
 

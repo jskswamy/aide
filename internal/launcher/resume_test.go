@@ -911,7 +911,7 @@ func TestApplyNeverAllowToPolicy_OmitsEmptyConfigDirAndSkipsEmptyEntries(t *test
 		ExtraWritable: []string{keepRead, projSecret},
 	}
 
-	applyNeverAllowToPolicy(
+	ApplyNeverAllowToPolicy(
 		pol,
 		[]string{"{{ .config_dir }}/secrets", "{{ .runtime_dir }}", "", "   ", "{{ .project_root }}/secret"},
 		"",

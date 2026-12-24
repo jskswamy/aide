@@ -69,10 +69,10 @@ func xdgConfigDir(homeDir string) string {
 	return filepath.Join(cfgBase, "aide")
 }
 
-// applyNeverAllowToPolicy resolves neverAllow template paths and adds them to
+// ApplyNeverAllowToPolicy resolves neverAllow template paths and adds them to
 // policy.ExtraDenied and policy.NeverAllow while filtering matching entries out
 // of policy.ExtraReadable and policy.ExtraWritable.
-func applyNeverAllowToPolicy(policy *sandbox.Policy, neverAllow []string, homeDir, projectRoot, rtDirPath string) {
+func ApplyNeverAllowToPolicy(policy *sandbox.Policy, neverAllow []string, homeDir, projectRoot, rtDirPath string) {
 	if policy == nil || len(neverAllow) == 0 {
 		return
 	}
@@ -1072,7 +1072,7 @@ func (l *Launcher) launchOnce(cwd string, agentOverride string, extraArgs []stri
 			return fmt.Errorf("building sandbox policy: %w", err)
 		}
 		if policy != nil {
-			applyNeverAllowToPolicy(policy, cfg.NeverAllow, homeDir, projectRoot, rtDir.Path())
+			ApplyNeverAllowToPolicy(policy, cfg.NeverAllow, homeDir, projectRoot, rtDir.Path())
 			runtimeDirDenied = isPathDenied(rtDir.Path(), policy.ExtraDenied)
 			if l.HandoffSource != nil {
 				var herr error

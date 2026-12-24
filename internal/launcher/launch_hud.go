@@ -140,7 +140,7 @@ func (l *Launcher) buildLaunchSnapshot(in launchSnapshotInput) *status.Snapshot 
 				Env:          mergeEnv(os.Environ(), in.ResolvedEnv),
 			})
 			if pol != nil && in.Config != nil {
-				applyNeverAllowToPolicy(pol, in.Config.NeverAllow, in.HomeDir, in.ProjectRoot, in.RuntimeDirPath)
+				ApplyNeverAllowToPolicy(pol, in.Config.NeverAllow, in.HomeDir, in.ProjectRoot, in.RuntimeDirPath)
 			}
 		}
 		populateSnapshotFromPolicy(snap, pol)

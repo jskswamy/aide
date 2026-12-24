@@ -191,9 +191,12 @@ func sandboxShowCmd() *cobra.Command {
 			tempDir := os.TempDir()
 			projectRoot := aidectx.ProjectRoot(cwd)
 
-			policy, _, err := sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: aidectx.MainWorktree(cwd), RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: tempDir, Env: previewPolicyEnv(rc.Context.Env, homeDir)})
+			policy, sbWarnings, err := sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: aidectx.MainWorktree(cwd), RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: tempDir, Env: previewPolicyEnv(rc.Context.Env, homeDir)})
 			if err != nil {
 				return fmt.Errorf("building sandbox policy: %w", err)
+			}
+			for _, w := range sbWarnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 			}
 			if policy == nil {
 				result := sandboxShowResult{Context: rc.Name, Disabled: true}
@@ -202,6 +205,7 @@ func sandboxShowCmd() *cobra.Command {
 					return nil
 				})
 			}
+			launcher.ApplyNeverAllowToPolicy(policy, cfg.NeverAllow, homeDir, projectRoot, "/tmp/aide-preview")
 
 			source := "default"
 			if rc.Context.Sandbox != nil {
@@ -347,14 +351,18 @@ func sandboxTestCmd() *cobra.Command {
 			tempDir := os.TempDir()
 			projectRoot := aidectx.ProjectRoot(cwd)
 
-			policy, _, err := sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: aidectx.MainWorktree(cwd), RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: tempDir, Env: previewPolicyEnv(rc.Context.Env, homeDir)})
+			policy, sbWarnings, err := sandbox.PolicyFromConfig(sandboxCfg, sandbox.Paths{ProjectRoot: projectRoot, MainWorktree: aidectx.MainWorktree(cwd), RuntimeDir: "/tmp/aide-preview", HomeDir: homeDir, TempDir: tempDir, Env: previewPolicyEnv(rc.Context.Env, homeDir)})
 			if err != nil {
 				return fmt.Errorf("building sandbox policy: %w", err)
+			}
+			for _, w := range sbWarnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 			}
 			if policy == nil {
 				fmt.Fprintf(out, "Sandbox: disabled (context %q)\n", rc.Name)
 				return nil
 			}
+			launcher.ApplyNeverAllowToPolicy(policy, cfg.NeverAllow, homeDir, projectRoot, "/tmp/aide-preview")
 
 			// Wire the agent-specific seatbelt module so the printed
 			// profile reflects what the launched agent will actually

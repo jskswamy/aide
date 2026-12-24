@@ -626,7 +626,7 @@ func (s *readOnlySpawner) Prepare(ctx context.Context, req agentquery.SpawnReque
 	pol.ExtraReadable = extraReadable
 	pol.ExtraDenied = extraDenied
 	if opts.Config != nil && len(opts.Config.NeverAllow) > 0 {
-		applyNeverAllowToPolicy(&pol, opts.Config.NeverAllow, opts.HomeDir, pol.ProjectRoot, "")
+		ApplyNeverAllowToPolicy(&pol, opts.Config.NeverAllow, opts.HomeDir, pol.ProjectRoot, "")
 	}
 	pol.ExplicitEnv = explicitEnv
 

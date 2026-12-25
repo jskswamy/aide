@@ -93,8 +93,8 @@ func TestTier3_Pair_02_F3_F4_GoReleaserWorkflowAndNixFlakeParity(t *testing.T) {
 		t.Fatalf("Ghostty commit mismatch between script (%v) and flake.nix (%v)", mScript, mFlake)
 	}
 
-	if !strings.Contains(flake, `env.CGO_ENABLED = "1"`) || !strings.Contains(relWF, "macos-15") {
-		t.Errorf("expected CGO_ENABLED=1 in flake.nix and macos-15 in release.yml")
+	if !strings.Contains(flake, `env.CGO_ENABLED = "1"`) || !strings.Contains(relWF, "macos-26") {
+		t.Errorf("expected CGO_ENABLED=1 in flake.nix and macos-26 in release.yml")
 	}
 
 	seenTargets := make(map[string]bool)

@@ -366,8 +366,8 @@ func TestTier1_F3_ReleaseWorkflowRunsOnMacOS15WithZig(t *testing.T) {
 	if !ok {
 		t.Fatal("release.yml missing goreleaser job")
 	}
-	if job.RunsOn != "macos-15" {
-		t.Errorf("goreleaser runs-on = %q, want macos-15", job.RunsOn)
+	if job.RunsOn != "macos-26" {
+		t.Errorf("goreleaser runs-on = %q, want macos-26", job.RunsOn)
 	}
 	if !strings.Contains(raw, "./scripts/build-libghostty-vt.sh --all") {
 		t.Errorf("release.yml missing ./scripts/build-libghostty-vt.sh --all")
@@ -409,8 +409,8 @@ func TestTier1_F3_MacOSCIUsesSingleRunnerJob(t *testing.T) {
 			t.Errorf("checks.yml still fans out macOS runner jobs (%q present)", banned)
 		}
 	}
-	if got := strings.Count(checks, "macos-15"); got != 1 {
-		t.Errorf("checks.yml macos-15 count = %d, want 1", got)
+	if got := strings.Count(checks, "macos-26"); got != 1 {
+		t.Errorf("checks.yml macos-26 count = %d, want 1", got)
 	}
 	reusable := mustReadFile(t, filepath.Join(repoRoot, ".github", "workflows", "_test.yml"))
 	if !strings.Contains(reusable, "run: make all") {

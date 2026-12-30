@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -114,6 +115,10 @@ const (
 // commonManagementArgs are the invocations every gateway harness
 // treats as management.
 var commonManagementArgs = []string{"login", "logout", "auth", "mcp", "completion", "help", "--help", "--version"}
+
+// agyManagementArgs derives agy's non-session invocations from agySubcommands
+// (single source of truth) plus --help and --version.
+var agyManagementArgs = append(slices.Sorted(maps.Keys(agySubcommands)), "--help", "--version")
 
 // claudeManagementArgs are the Claude Code invocations that do not start
 // an interactive or print session and should not receive gateway flags.
@@ -314,43 +319,61 @@ var opencodeStandaloneLeaves = map[string][]string{
 // leaf whose own help lists it ('auth list --standalone'), is omitted
 // for other subcommands, and is prepended for root invocations. An
 // explicit --standalone or --server wins.
+//
+// Antigravity (agy 1.6+) similarly supports a shared local CLI server
+// (Shared Server: attach|auto-start in settings.json). Root interactive
+// launches prepend '--no-server' so aide's per-session sandbox, env, and
+// --log-file PID tracking cannot be bypassed by attaching to a shared
+// server. Explicit --server, --no-server, and subcommands are left alone.
 func (d Descriptor) ApplyLaunchArgs(args []string) []string {
-	if d.Name != "opencode" || slices.Contains(args, "--standalone") || hasServerFlag(args) {
-		return args
-	}
-	if len(args) == 0 || !opencodeSubcommands[args[0]] {
-		return append([]string{"--standalone"}, args...)
-	}
-	children, ok := opencodeStandaloneLeaves[args[0]]
-	if !ok {
-		return args
-	}
-	leaf := 1
-	if children != nil {
-		if len(args) < 2 || !slices.Contains(children, args[1]) {
+	switch d.Name {
+	case "agy":
+		if slices.Contains(args, "--no-server") || hasServerFlag(args) || hasAgySubcommand(args) || d.IsManagementInvocation(args) {
 			return args
 		}
-		leaf = 2
+		return append([]string{"--no-server"}, args...)
+	case "opencode":
+		if slices.Contains(args, "--standalone") || hasServerFlag(args) {
+			return args
+		}
+		if len(args) == 0 || !opencodeSubcommands[args[0]] {
+			return append([]string{"--standalone"}, args...)
+		}
+		children, ok := opencodeStandaloneLeaves[args[0]]
+		if !ok {
+			return args
+		}
+		leaf := 1
+		if children != nil {
+			if len(args) < 2 || !slices.Contains(children, args[1]) {
+				return args
+			}
+			leaf = 2
+		}
+		out := make([]string, 0, len(args)+1)
+		out = append(out, args[:leaf]...)
+		out = append(out, "--standalone")
+		return append(out, args[leaf:]...)
+	default:
+		return args
 	}
-	out := make([]string, 0, len(args)+1)
-	out = append(out, args[:leaf]...)
-	out = append(out, "--standalone")
-	return append(out, args[leaf:]...)
 }
 
 // descriptors is the harness table, kept in name order.
 var descriptors = []Descriptor{
 	{
-		Name:          "agy",
-		Aliases:       []string{"antigravity"},
-		Binary:        "agy",
-		Sandbox:       modules.AntigravityAgent,
-		YoloSupported: true,
-		YoloFlag:      "--dangerously-skip-permissions",
-		Icon:          "🛸",
+		Name:           "agy",
+		Aliases:        []string{"antigravity"},
+		Binary:         "agy",
+		Sandbox:        modules.AntigravityAgent,
+		YoloSupported:  true,
+		YoloFlag:       "--dangerously-skip-permissions",
+		Icon:           "🛸",
+		ManagementArgs: agyManagementArgs,
 		Resume: ResumeSpec{
 			CaptureMode:             CaptureDirScan,
-			extraValueFlags:         map[string]bool{"--log-file": true},
+			overrideBoolFlags:       agyBoolFlags,
+			extraValueFlags:         map[string]bool{"--log-file": true, "--hub-port": true},
 			extraConflictValueFlags: map[string]bool{"-i": true},
 			resumeIDArgs:            func(id string) []string { return []string{"--conversation", id} },
 			continueArgs:            func() []string { return []string{"--continue"} },

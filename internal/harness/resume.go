@@ -51,6 +51,7 @@ type ResumeSpec struct {
 	// rather than stripping -c as shorthand for --continue.
 	PreserveShortC bool
 
+	overrideBoolFlags       map[string]bool
 	extraValueFlags         map[string]bool
 	extraConflictValueFlags map[string]bool
 
@@ -561,7 +562,7 @@ func (r ResumeSpec) StripConflictingArgs(userArgs []string) []string {
 			continue
 		}
 
-		if preserveValueFlags[name] || r.extraValueFlags[name] {
+		if !r.overrideBoolFlags[name] && (preserveValueFlags[name] || r.extraValueFlags[name]) {
 			out = append(out, arg)
 			if !hasEq && i+1 < len(userArgs) && !strings.HasPrefix(userArgs[i+1], "-") {
 				out = append(out, userArgs[i+1])
@@ -1058,12 +1059,16 @@ func isHex64(s string) bool {
 }
 
 func snapshotAgySessionIDs(ctx context.Context, env map[string]string) []string {
-	home := resolveHome(env)
-	if home == "" {
+	home := strings.TrimSpace(resolveHome(env))
+	if home == "" || !filepath.IsAbs(home) {
 		return nil
 	}
-	brainDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
-	entries, err := os.ReadDir(brainDir)
+	brainRoot, err := openNoSymlinkDirRoot(filepath.Clean(home), []string{".gemini", "antigravity-cli", "brain"})
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = brainRoot.Close() }()
+	entries, err := fs.ReadDir(brainRoot.FS(), ".")
 	if err != nil {
 		return nil
 	}
@@ -1072,13 +1077,17 @@ func snapshotAgySessionIDs(ctx context.Context, env map[string]string) []string 
 		if ctx != nil && ctx.Err() != nil {
 			return ids
 		}
-		if !entry.IsDir() {
+		if entry.Type() != 0 && !entry.Type().IsDir() {
 			continue
 		}
 		name := entry.Name()
-		if uuidFindRE.FindString(name) == name {
-			ids = append(ids, name)
+		if uuidFindRE.FindString(name) != name {
+			continue
 		}
+		if info, lerr := brainRoot.Lstat(name); lerr != nil || !info.IsDir() {
+			continue
+		}
+		ids = append(ids, name)
 	}
 	return ids
 }
@@ -1120,6 +1129,20 @@ var agySubcommands = map[string]bool{
 	"usage":          true,
 }
 
+// agyBoolFlags are flags that are boolean in agy even though they take a value
+// in other harnesses (listed in the shared preserveValueFlags table).
+var agyBoolFlags = map[string]bool{
+	"--server":  true,
+	"--sandbox": true,
+}
+
+func agyFlagTakesValue(name string) bool {
+	if agyBoolFlags[name] {
+		return false
+	}
+	return preserveValueFlags[name] || conflictValueFlags[name] || agyLeadingValueFlags[name]
+}
+
 // ExtractLogFileArg scans args up to "--" for --log-file <val> or
 // --log-file=<val>. When repeated, the last occurrence wins (Go flag semantics).
 func ExtractLogFileArg(args []string) (path string, found bool) {
@@ -1145,7 +1168,7 @@ func ExtractLogFileArg(args []string) (path string, found bool) {
 		}
 		if strings.HasPrefix(arg, "-") && arg != "-" {
 			name, _, hasEq := strings.Cut(arg, "=")
-			if !hasEq && (preserveValueFlags[name] || conflictValueFlags[name] || agyLeadingValueFlags[name]) {
+			if !hasEq && agyFlagTakesValue(name) {
 				if i+1 < len(args) {
 					i++
 				}
@@ -1163,6 +1186,7 @@ var agyLeadingValueFlags = map[string]bool{
 	"--log-file":  true,
 	"--log-level": true,
 	"--model":     true,
+	"--hub-port":  true,
 }
 
 func hasAgySubcommand(args []string) bool {
@@ -1173,7 +1197,7 @@ func hasAgySubcommand(args []string) bool {
 		}
 		if strings.HasPrefix(arg, "-") && arg != "-" {
 			name, _, hasEq := strings.Cut(arg, "=")
-			if !hasEq && (preserveValueFlags[name] || conflictValueFlags[name] || agyLeadingValueFlags[name]) {
+			if !hasEq && agyFlagTakesValue(name) {
 				if i+1 < len(args) {
 					i++
 				}
@@ -1306,28 +1330,43 @@ func EnsureSafeAgyLogDir(homeDir string) (string, error) {
 }
 
 func openNoSymlinkDirRoot(baseDir string, relSegments []string) (*os.Root, error) {
-	cur, err := os.OpenRoot(baseDir)
+	base, err := os.OpenRoot(baseDir)
 	if err != nil {
 		return nil, err
 	}
+	sub, err := openNoSymlinkSubRoot(base, relSegments)
+	if err != nil || sub != base {
+		_ = base.Close()
+	}
+	return sub, err
+}
+
+func openNoSymlinkSubRoot(base *os.Root, relSegments []string) (*os.Root, error) {
+	cur := base
+	owned := false
 	for _, seg := range relSegments {
 		if seg == "" || seg == "." {
 			continue
 		}
 		info, serr := cur.Lstat(seg)
 		if serr != nil || !info.IsDir() {
-			_ = cur.Close()
+			if owned {
+				_ = cur.Close()
+			}
 			if serr != nil {
 				return nil, serr
 			}
 			return nil, fmt.Errorf("path component %q is not a real directory", seg)
 		}
 		next, oerr := cur.OpenRoot(seg)
-		_ = cur.Close()
+		if owned {
+			_ = cur.Close()
+		}
 		if oerr != nil {
 			return nil, oerr
 		}
 		cur = next
+		owned = true
 	}
 	return cur, nil
 }
@@ -1613,8 +1652,16 @@ func discoverAgySessionID(ctx context.Context, env map[string]string, since time
 	if id := discoverAgySessionIDFromHistory(ctx, home, since, scope); id != "" {
 		return id, nil
 	}
-	brainDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
-	entries, err := os.ReadDir(brainDir)
+	home = strings.TrimSpace(home)
+	if !filepath.IsAbs(home) {
+		return "", nil
+	}
+	brainRoot, err := openNoSymlinkDirRoot(filepath.Clean(home), []string{".gemini", "antigravity-cli", "brain"})
+	if err != nil {
+		return "", nil
+	}
+	defer func() { _ = brainRoot.Close() }()
+	entries, err := fs.ReadDir(brainRoot.FS(), ".")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", nil
@@ -1629,26 +1676,31 @@ func discoverAgySessionID(ctx context.Context, env map[string]string, since time
 		if ctx != nil && ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		if !entry.IsDir() {
+		if entry.Type() != 0 && !entry.Type().IsDir() {
 			continue
 		}
 		name := entry.Name()
 		if uuidFindRE.FindString(name) != name || scope.isExcluded(name) {
 			continue
 		}
-		convDir := filepath.Join(brainDir, name)
-		modTime := time.Time{}
-		if tInfo, terr := os.Stat(filepath.Join(convDir, ".system_generated", "logs", "transcript.jsonl")); terr == nil {
-			modTime = tInfo.ModTime()
-		} else if info, ierr := entry.Info(); ierr == nil {
-			modTime = info.ModTime()
-		} else {
+		dirInfo, lerr := brainRoot.Lstat(name)
+		if lerr != nil || !dirInfo.IsDir() {
 			continue
+		}
+		tf, terr := openAgyBrainTranscript(brainRoot, name)
+		if terr != nil {
+			continue
+		}
+		modTime := dirInfo.ModTime()
+		if tInfo, serr := tf.Stat(); serr == nil {
+			modTime = tInfo.ModTime()
 		}
 		if !since.IsZero() && modTime.Before(cutoff) {
+			_ = tf.Close()
 			continue
 		}
-		cwd, createdAt := extractAgySessionMeta(convDir)
+		cwd, createdAt := extractAgySessionMetaFromReader(tf)
+		_ = tf.Close()
 		if !since.IsZero() && !createdAt.IsZero() && createdAt.Before(createCutoff) {
 			continue
 		}
@@ -1664,15 +1716,19 @@ func discoverAgySessionID(ctx context.Context, env map[string]string, since time
 	return matchedID, nil
 }
 
-func extractAgySessionMeta(convDir string) (cwd string, createdAt time.Time) {
-	transcript := filepath.Join(convDir, ".system_generated", "logs", "transcript.jsonl")
-	f, err := os.Open(transcript)
-	if err != nil {
-		return "", time.Time{}
-	}
-	defer func() { _ = f.Close() }()
+const agyMaxTranscriptMetaReadBytes = 8 << 20 // 8 MiB safety cap when scanning transcript header
 
-	scanner := bufio.NewScanner(f)
+func openAgyBrainTranscript(brainRoot *os.Root, convID string) (*os.File, error) {
+	logsRoot, err := openNoSymlinkSubRoot(brainRoot, []string{convID, ".system_generated", "logs"})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = logsRoot.Close() }()
+	return openRootRegularNonBlocking(logsRoot, "transcript.jsonl")
+}
+
+func extractAgySessionMetaFromReader(r io.Reader) (cwd string, createdAt time.Time) {
+	scanner := bufio.NewScanner(io.LimitReader(r, agyMaxTranscriptMetaReadBytes))
 	scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
 	for i := 0; i < 8 && scanner.Scan(); i++ {
 		var line struct {

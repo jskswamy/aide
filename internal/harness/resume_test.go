@@ -236,6 +236,12 @@ func TestStripConflictingArgs_GooseOrderAndHarnessValueFlags(t *testing.T) {
 			want: []string{"--project", "my-proj", "--mode", "auto"},
 		},
 		{
+			name: "agy treats --server and --sandbox as bool and preserves --hub-port value",
+			spec: agy.Resume,
+			in:   []string{"--server", "--conversation", "conv-1", "--sandbox", "--hub-port", "4400", "--remote-control", "hi"},
+			want: []string{"--server", "--sandbox", "--hub-port", "4400", "--remote-control"},
+		},
+		{
 			name: "copilot allow-tool and log-dir flags",
 			spec: copilot.Resume,
 			in:   []string{"--allow-tool", "shell(git)", "--log-dir", "/logs", "--resume", "cop-1", "prompt"},
@@ -356,6 +362,104 @@ func TestDiscoverSessionID(t *testing.T) {
 		id, err := d.Resume.DiscoverSessionID(context.Background(), map[string]string{"HOME": home, "AIDE_SESSION_CWD": projDir}, since)
 		if err != nil || id != uuidDir {
 			t.Errorf("agy DiscoverSessionID = (%q, %v), want (%q, nil)", id, err, uuidDir)
+		}
+	})
+
+	t.Run("agy brain dir scan and snapshot reject symlinks", func(t *testing.T) {
+		d, _ := Lookup("agy")
+		projDir := t.TempDir()
+		const (
+			uuidReal = "11111111-2222-3333-4444-555555555551"
+			uuidLink = "11111111-2222-3333-4444-555555555552"
+			uuidLog  = "11111111-2222-3333-4444-555555555553"
+			uuidFile = "11111111-2222-3333-4444-555555555554"
+		)
+		writeTranscript := func(dir string) {
+			t.Helper()
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(`{"cwd":`+jsonQuote(projDir)+`}`+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Outside target dir that symlinks attempt to reach.
+		outside := t.TempDir()
+		writeTranscript(filepath.Join(outside, "conv", ".system_generated", "logs"))
+		writeTranscript(filepath.Join(outside, "logs"))
+		outsideFile := filepath.Join(outside, "transcript.jsonl")
+		if err := os.WriteFile(outsideFile, []byte(`{"cwd":`+jsonQuote(projDir)+`}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Case 1: mixed brain dir with real conv, symlinked conv dir, symlinked logs dir, and symlinked transcript file.
+		home := t.TempDir()
+		brain := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
+		writeTranscript(filepath.Join(brain, uuidReal, ".system_generated", "logs"))
+		if err := os.Symlink(filepath.Join(outside, "conv"), filepath.Join(brain, uuidLink)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(brain, uuidLog, ".system_generated"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, "logs"), filepath.Join(brain, uuidLog, ".system_generated", "logs")); err != nil {
+			t.Fatal(err)
+		}
+		fileLogs := filepath.Join(brain, uuidFile, ".system_generated", "logs")
+		if err := os.MkdirAll(fileLogs, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideFile, filepath.Join(fileLogs, "transcript.jsonl")); err != nil {
+			t.Fatal(err)
+		}
+
+		env := map[string]string{"HOME": home, "AIDE_SESSION_CWD": projDir}
+		if id, err := d.Resume.DiscoverSessionID(context.Background(), env, since); err != nil || id != uuidReal {
+			t.Errorf("mixed brain DiscoverSessionID = (%q, %v), want (%q, nil)", id, err, uuidReal)
+		}
+		snaps := d.Resume.SnapshotSessionIDs(context.Background(), env)
+		if slices.Contains(snaps, uuidLink) {
+			t.Errorf("SnapshotSessionIDs included symlinked dir %q: %v", uuidLink, snaps)
+		}
+		if !slices.Contains(snaps, uuidReal) {
+			t.Errorf("SnapshotSessionIDs missing real dir %q: %v", uuidReal, snaps)
+		}
+
+		// Case 2: symlinked brain/ directory itself.
+		homeSymBrain := t.TempDir()
+		outsideBrain := filepath.Join(outside, "brain")
+		writeTranscript(filepath.Join(outsideBrain, uuidReal, ".system_generated", "logs"))
+		if err := os.MkdirAll(filepath.Join(homeSymBrain, ".gemini", "antigravity-cli"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideBrain, filepath.Join(homeSymBrain, ".gemini", "antigravity-cli", "brain")); err != nil {
+			t.Fatal(err)
+		}
+		envSymBrain := map[string]string{"HOME": homeSymBrain, "AIDE_SESSION_CWD": projDir}
+		if id, err := d.Resume.DiscoverSessionID(context.Background(), envSymBrain, since); err != nil || id != "" {
+			t.Errorf("symlinked brain DiscoverSessionID = (%q, %v), want (\"\", nil)", id, err)
+		}
+		if snaps := d.Resume.SnapshotSessionIDs(context.Background(), envSymBrain); len(snaps) != 0 {
+			t.Errorf("symlinked brain SnapshotSessionIDs = %v, want empty", snaps)
+		}
+
+		// Case 3: symlinked .gemini/antigravity-cli ancestor.
+		homeSymCLI := t.TempDir()
+		outsideCLI := filepath.Join(outside, "cli")
+		writeTranscript(filepath.Join(outsideCLI, "brain", uuidReal, ".system_generated", "logs"))
+		if err := os.MkdirAll(filepath.Join(homeSymCLI, ".gemini"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideCLI, filepath.Join(homeSymCLI, ".gemini", "antigravity-cli")); err != nil {
+			t.Fatal(err)
+		}
+		envSymCLI := map[string]string{"HOME": homeSymCLI, "AIDE_SESSION_CWD": projDir}
+		if id, err := d.Resume.DiscoverSessionID(context.Background(), envSymCLI, since); err != nil || id != "" {
+			t.Errorf("symlinked ancestor DiscoverSessionID = (%q, %v), want (\"\", nil)", id, err)
+		}
+		if snaps := d.Resume.SnapshotSessionIDs(context.Background(), envSymCLI); len(snaps) != 0 {
+			t.Errorf("symlinked ancestor SnapshotSessionIDs = %v, want empty", snaps)
 		}
 	})
 

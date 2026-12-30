@@ -218,6 +218,18 @@ func TestApplyLaunchArgs(t *testing.T) {
 		{"opencode", []string{"export"}, []string{"export"}},
 		{"opencode", []string{"import"}, []string{"import"}},
 		{"opencode", []string{"web"}, []string{"web"}},
+		{"agy", nil, []string{"--no-server"}},
+		{"agy", []string{"--model", "gemini"}, []string{"--no-server", "--model", "gemini"}},
+		{"agy", []string{"--no-server", "--remote-control"}, []string{"--no-server", "--remote-control"}},
+		{"agy", []string{"--server"}, []string{"--server"}},
+		{"agy", []string{"--server", "agentview"}, []string{"--server", "agentview"}},
+		{"agy", []string{"--sandbox", "server", "run"}, []string{"--sandbox", "server", "run"}},
+		{"agy", []string{"--hub-port", "4400", "usage"}, []string{"--hub-port", "4400", "usage"}},
+		{"agy", []string{"server", "run"}, []string{"server", "run"}},
+		{"agy", []string{"agentview"}, []string{"agentview"}},
+		{"agy", []string{"usage"}, []string{"usage"}},
+		{"agy", []string{"--help"}, []string{"--help"}},
+		{"agy", []string{"--version"}, []string{"--version"}},
 		{"claude", []string{"--model", "opus"}, []string{"--model", "opus"}},
 	}
 	for _, tc := range tests {
@@ -227,6 +239,41 @@ func TestApplyLaunchArgs(t *testing.T) {
 		}
 		if got := d.ApplyLaunchArgs(tc.input); !slices.Equal(got, tc.expected) {
 			t.Errorf("%s with %v: ApplyLaunchArgs() = %v, want %v", tc.name, tc.input, got, tc.expected)
+		}
+	}
+}
+
+func TestAgyManagementArgs(t *testing.T) {
+	agy, ok := harness.Lookup("agy")
+	if !ok {
+		t.Fatal("agy descriptor missing")
+	}
+	for _, args := range [][]string{
+		{"acp"},
+		{"agentview"},
+		{"changelog"},
+		{"conversations", "list"},
+		{"login"},
+		{"logout"},
+		{"models"},
+		{"plugin", "list"},
+		{"remote-control", "status"},
+		{"server", "status"},
+		{"usage"},
+		{"--help"},
+		{"--version"},
+	} {
+		if !agy.IsManagementInvocation(args) {
+			t.Errorf("agy.IsManagementInvocation(%v) = false, want true", args)
+		}
+	}
+	for _, args := range [][]string{
+		nil,
+		{"--model", "gemini"},
+		{"--remote-control"},
+	} {
+		if agy.IsManagementInvocation(args) {
+			t.Errorf("agy.IsManagementInvocation(%v) = true, want false", args)
 		}
 	}
 }

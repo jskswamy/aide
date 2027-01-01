@@ -61,8 +61,10 @@ func TestAtomicWriteCreatesParentDir(t *testing.T) {
 		t.Fatalf("stat parent: %v", err)
 	}
 	if runtime.GOOS != "windows" {
-		if perm := info.Mode().Perm(); perm != 0o750 {
-			t.Errorf("parent perm = %o, want 0o750", perm)
+		perm := info.Mode().Perm()
+		// MkdirAll(0o750) is masked by the caller's umask (e.g. 0o700 under umask 077).
+		if perm&0o700 != 0o700 || perm&^0o750 != 0 {
+			t.Errorf("parent perm = %o, want subset of 0o750 with 0o700 set", perm)
 		}
 	}
 }

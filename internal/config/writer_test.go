@@ -978,6 +978,11 @@ func TestWriteConfigWithRollback_PreservesCommentsModelinesMtimeAndRestores(t *t
 		if err := os.WriteFile(f.path, f.data, f.mode); err != nil {
 			t.Fatalf("WriteFile(%s): %v", f.path, err)
 		}
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(f.path, f.mode); err != nil {
+				t.Fatalf("Chmod(%s): %v", f.path, err)
+			}
+		}
 	}
 
 	// Set an older mtime on keep.yaml to verify unchanged files are not rewritten.

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -207,8 +208,8 @@ func linuxLandlockGrantedPaths(policy Policy) GrantedPathSet {
 		}
 		splitOther, listOther := splitAroundDenied(otherReadable, gps.Denied, gps.OriginGuard)
 		splitScratch, listScratch := splitAroundDenied(scratchReadable, nonRunDenied, gps.OriginGuard)
-		gps.Readable = append(splitOther, splitScratch...)
-		gps.ListableDirs = append(listOther, listScratch...)
+		gps.Readable = slices.Concat(splitOther, splitScratch)
+		gps.ListableDirs = slices.Concat(listOther, listScratch)
 	}
 	return gps
 }

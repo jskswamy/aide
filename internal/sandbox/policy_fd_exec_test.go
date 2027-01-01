@@ -147,6 +147,10 @@ func TestPolicyFD_SurvivesSyscallExec(t *testing.T) {
 // number from the resulting --seccomp argument, capture the expected BPF bytes,
 // then syscall.Exec into the reader so we can prove the fd survives.
 func runSeccompFDExecHelper() {
+	os.Exit(seccompFDExecHelper())
+}
+
+func seccompFDExecHelper() int {
 	s := &LinuxSandbox{}
 	cmd := exec.Command("/bin/echo", "hello")
 	policy := Policy{
@@ -158,31 +162,31 @@ func runSeccompFDExecHelper() {
 	}
 	// bwrap binary path is a placeholder — applyBwrap only writes it into argv,
 	// it does not exec or stat it.
-	if res, err := s.applyBwrap(cmd, policy, "/usr/bin/bwrap"); err != nil {
+	res, err := s.applyBwrap(cmd, policy, "/usr/bin/bwrap")
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "applyBwrap: %v\n", err)
-		os.Exit(2)
-	} else {
-		defer func() { _ = res.Close() }()
+		return 2
 	}
+	defer func() { _ = res.Close() }()
 
 	fdNum, ok := extractSeccompFD(cmd.Args)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "no --seccomp <fd> in args: %v\n", cmd.Args)
-		os.Exit(3)
+		return 3
 	}
 
 	if len(cmd.ExtraFiles) == 0 {
 		fmt.Fprintln(os.Stderr, "cmd.ExtraFiles empty; expected seccomp memfd")
-		os.Exit(4)
+		return 4
 	}
 	expectedBytes, err := io.ReadAll(cmd.ExtraFiles[0])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "capture expected BPF bytes: %v\n", err)
-		os.Exit(5)
+		return 5
 	}
 	if _, err := cmd.ExtraFiles[0].Seek(0, io.SeekStart); err != nil {
 		fmt.Fprintf(os.Stderr, "rewind memfd for reader: %v\n", err)
-		os.Exit(6)
+		return 6
 	}
 
 	args := []string{os.Args[0], "-test.run=TestSeccompFD_SurvivesSyscallExec"}
@@ -193,8 +197,9 @@ func runSeccompFDExecHelper() {
 	})
 	if err := syscall.Exec(os.Args[0], args, envv); err != nil {
 		fmt.Fprintf(os.Stderr, "syscall.Exec: %v\n", err)
-		os.Exit(7)
+		return 7
 	}
+	return 0
 }
 
 // runSeccompFDReaderHelper runs in the exec'd-into image. It reads the fd
@@ -264,6 +269,10 @@ func extractSeccompFD(args []string) (int, bool) {
 //
 // Without the finalizer-disable fix, the reader sees EBADF or empty data.
 func runPolicyFDExecAfterGCHelper() {
+	os.Exit(policyFDExecAfterGCHelper())
+}
+
+func policyFDExecAfterGCHelper() int {
 	payload := []byte(os.Getenv("AIDE_TEST_POLICY_FD_PAYLOAD"))
 
 	cmd := exec.Command("/bin/true")
@@ -274,13 +283,13 @@ func runPolicyFDExecAfterGCHelper() {
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "policyToJSON: %v\n", err)
-		os.Exit(2)
+		return 2
 	}
 	_ = policyJSON
 	memFile, err := writePolicyToMemfd(payload)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "memfd: %v\n", err)
-		os.Exit(3)
+		return 3
 	}
 	policyFDNum := int(memFile.Fd())
 	cmd.ExtraFiles = []*os.File{memFile}
@@ -316,8 +325,9 @@ func runPolicyFDExecAfterGCHelper() {
 	runtime.KeepAlive(applyRes)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "syscall.Exec: %v\n", err)
-		os.Exit(4)
+		return 4
 	}
+	return 0
 }
 
 // TestPolicyFD_SurvivesSyscallExec_AfterGC pins the GC race observed in

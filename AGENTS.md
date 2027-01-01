@@ -20,7 +20,7 @@ make security/vuln    # Run govulncheck for known CVEs
 
 1. **Local `/gate:check` and branch hygiene**:
    - Run `/gate:check` locally before pushing to vet changes against the 5-Boundary Sandbox Threat-Model Sweep, Ponytail review, refactoring scan, and doc-sync audit (`.greptile/`).
-   - Use short-lived feature branches (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, `docs/<slug>`) for larger changes; small targeted fixes may be pushed directly to `main` after local verification.
+   - Use short-lived feature branches (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, `docs/<slug>`) for all changes; direct pushes to `main` are blocked by the `main` ruleset.
 2. **Keep documentation synchronized in the same change**:
    - CLI command/flag changes in `cmd/aide/` must update `docs/cli-reference.md` (and `README.md` if top-level UX changed).
    - Config schema or profile changes in `internal/config/` must update `docs/configuration.md` or `docs/profiles.md`.

@@ -32,25 +32,34 @@ repos:
         types: [markdown]
         pass_filenames: false
 
-  - repo: https://github.com/golangci/golangci-lint
-    rev: v2.12.2
+  - repo: local
     hooks:
       - id: golangci-lint
-        args: [./...]
+        name: golangci-lint
+        entry: sh -c 'command -v golangci-lint >/dev/null 2>&1 || { echo "golangci-lint not found on PATH" >&2; exit 1; }; exec make lint'
+        language: system
+        types: [go]
+        pass_filenames: false
         stages: [pre-push]
 
-  # Go build verification
-  - repo: https://github.com/dnephin/pre-commit-golang
-    rev: v0.5.1
+  # Go build verification (local hook: dnephin go-build passes `go list ./...`
+  # explicitly, which fails on test-only packages like ./test; make build/all
+  # sets CGO_ENV and depends on LIBGHOSTTY_CACHE)
+  - repo: local
     hooks:
       - id: go-build
+        name: go build
+        entry: make build/all
+        language: system
+        types: [go]
+        pass_filenames: false
 
   # Security scan (pre-push only — reads exclusions from .gosec.yaml)
   - repo: local
     hooks:
       - id: gosec
         name: gosec security scan
-        entry: make security/gosec
+        entry: sh -c 'command -v gosec >/dev/null 2>&1 || { echo "gosec not found on PATH (run inside nix develop or install gosec)" >&2; exit 1; }; exec make security/gosec'
         language: system
         types: [go]
         pass_filenames: false
@@ -63,13 +72,15 @@ repos:
       - id: gitleaks
         stages: [pre-push]
 
-  # Go tests (pre-push only — too slow for every commit)
-  - repo: https://github.com/dnephin/pre-commit-golang
-    rev: v0.5.1
+  # Go tests (pre-push only — too slow for every commit; local hook uses
+  # make test/unit-only to pass CGO_ENV and avoid dnephin's 30s timeout)
+  - repo: local
     hooks:
       - id: go-unit-tests
-        # The script already runs ./...; one batch per changed-file chunk
-        # would run the suite in parallel and blow its 30s timeout.
+        name: go unit tests
+        entry: make test/unit-only
+        language: system
+        types: [go]
         pass_filenames: false
         require_serial: true
         stages: [pre-push]

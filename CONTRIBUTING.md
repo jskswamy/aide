@@ -13,8 +13,9 @@ nix develop
 This provides: Go (1.26), Zig (0.17.1), pkg-config, GNU Make, golangci-lint, gosec, govulncheck, gitleaks, yq-go, and pre-commit.
 
 On shell entry, the devshell automatically:
+- Exports `LIBGHOSTTY_PREFIX` and `PKG_CONFIG_PATH` pointing to the Nix-built `libghostty-vt` so build, test, lint, security, and `install-dev` Make targets skip rebuilding it (`make install` still populates `.cache/libghostty-vt/` for GoReleaser)
 - Sets `GOBIN` to a project-local `.gobin/` so Go-installed tools match the devshell Go version
-- Installs git hooks (pre-commit and pre-push) via pre-commit
+- Installs git hooks (pre-commit and pre-push) via pre-commit (skipped when `CI` is set)
 
 ### Without Nix
 
@@ -26,8 +27,9 @@ Install the following manually:
 | Zig | 0.17.1 (for static `libghostty-vt` / `CGO_ENABLED=1`) |
 | C compiler | `clang` (macOS Xcode SDK) or `zig cc` (Linux musl) |
 | GNU Make | any |
-| pkg-config | optional (Makefile falls back to direct `CGO_CFLAGS`/`CGO_LDFLAGS`) |
+| pkg-config | optional (Makefile falls back to `scripts/pkg-config-libghostty.sh`) |
 | golangci-lint | 2.x |
+| gosec | 2.x (plus `yq` for `.gosec.yaml` exclusions) |
 | pre-commit | any |
 | gitleaks | 8.x |
 
@@ -45,6 +47,7 @@ pre-commit install --hook-type pre-push
 | `all` | `make all` | Build, vet, and run all tests with `-race` (reusing `bin/aide`) |
 | `libghostty-vt` | `make libghostty-vt` | Build static `libghostty-vt` archive via Zig 0.17.1 (`scripts/build-libghostty-vt.sh`) |
 | `build` | `make build` | Compile binary to `bin/aide` (`CGO_ENABLED=1`) |
+| `build/all` | `make build/all` | Compile all non-test Go packages with `CGO_ENV` |
 | `install` | `make install` | Install via goreleaser (matches release binary exactly) |
 | `install-dev` | `make install-dev` | Install quickly without goreleaser (dev iteration) |
 | `test/unit` | `make test/unit` | Run all tests (including E2E) with race detector |
@@ -93,7 +96,6 @@ Zero tolerance policy: `max-issues-per-linter: 0`, `max-same-issues: 0`. Fix all
 
 | Hook | Source |
 |------|--------|
-| no-commit-to-branch | pre-commit-hooks (blocks direct commits to `main`) |
 | trailing-whitespace | pre-commit-hooks |
 | end-of-file-fixer | pre-commit-hooks |
 | check-yaml | pre-commit-hooks |
@@ -101,17 +103,17 @@ Zero tolerance policy: `max-issues-per-linter: 0`, `max-same-issues: 0`. Fix all
 | detect-private-key | pre-commit-hooks |
 | actionlint | rhysd/actionlint |
 | doc-slop-check | local (`scripts/check-doc-slop.sh`) |
-| go-build | dnephin/pre-commit-golang |
+| go-build | local (`make build/all`) |
 | bd-pre-commit | local (`bd hooks run pre-commit` when `bd` is installed) |
 
 **On push:**
 
 | Hook | Source |
 |------|--------|
-| golangci-lint | golangci/golangci-lint |
-| gosec | local (`make security/gosec`) |
+| golangci-lint | local (`make lint`, required on `PATH`) |
+| gosec | local (`make security/gosec`, required on `PATH`) |
 | gitleaks | gitleaks/gitleaks |
-| go-unit-tests | dnephin/pre-commit-golang |
+| go-unit-tests | local (`make test/unit-only`) |
 | bd-pre-push | local (`bd hooks run pre-push` when `bd` is installed) |
 
 ## Commit Message Convention
@@ -145,7 +147,7 @@ Heuristic: if commit B starts with "Fix", "Update", or "Correct" and shares a ke
 ## Pull Requests
 
 - `main` only moves by fast-forward, so it keeps a linear history where every commit stands on its own and keeps its author's signature. Do not use GitHub's merge buttons: "Rebase and merge" rewrites the commits and drops their signatures, and squash and merge commits are disabled.
-- Branch from `main` using short-lived branches (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, `docs/<slug>`). Direct commits to `main` are blocked.
+- Branch from `main` using short-lived branches (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, `docs/<slug>`). Direct pushes to `main` are blocked by the `main` ruleset.
 - Keep the branch rebased onto `main`: `git fetch origin && git rebase origin/main && git push --force-with-lease`. The "Rebased on main" check fails while the branch is behind `main` or contains merge commits. Rebase your own branch, so your own key signs it; outside contributors must sign their commits.
 - To merge, a maintainer comments `/merge` on the PR. `.github/workflows/merge.yml` checks that the commenter has maintain or admin access and pushes the PR's head commit to `main`. On failure it comments with a link to the run.
 - The `main` ruleset does the checking: it accepts that push only when the commit is the head of a PR that passes the required checks, has every review thread resolved and fast-forwards `main`. GitHub then marks the PR merged and deletes the branch. Without the workflow, a maintainer can push the same way by hand: `git push origin <head-sha>:main`.

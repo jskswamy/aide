@@ -38,6 +38,7 @@ func TestDevCredentials_DeniesKnownCredFiles(t *testing.T) {
 		".cargo/credentials",
 		".gradle/gradle.properties",
 		".m2/settings.xml",
+		".local/state/tangled",
 	}
 	for _, p := range credPaths {
 		if !strings.Contains(combined, p) {
@@ -351,5 +352,44 @@ func TestDevCredentials_DanglingSymlinkAndMissingReadOnlyAndRelativeOptOut(t *te
 	}
 	if slices.Contains(result.Allowed, pypirc) || !slices.Contains(result.Protected, pypirc) {
 		t.Errorf("relative opt-out .pypirc must not match %q; Allowed=%v Protected=%v", pypirc, result.Allowed, result.Protected)
+	}
+}
+
+func TestDevCredentials_TangledStateDenyAndOptOut(t *testing.T) {
+	home := testutil.CanonicalTempDir(t)
+	tangledStateDir := filepath.Join(home, ".local", "state", "tangled")
+	if err := os.MkdirAll(tangledStateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secretsFile := filepath.Join(tangledStateDir, "secrets.json")
+	if err := os.WriteFile(secretsFile, []byte(`{"token":"secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	g := guards.DevCredentialsGuard()
+
+	// Default context denies ~/.local/state/tangled.
+	defaultRes := g.Rules(&seatbelt.Context{HomeDir: home})
+	if !slices.Contains(defaultRes.Protected, tangledStateDir) {
+		t.Errorf("expected %q in Protected, got Protected=%v", tangledStateDir, defaultRes.Protected)
+	}
+	output := renderTestRules(defaultRes.Rules)
+	if !strings.Contains(output, `deny file-read-data (subpath "`+tangledStateDir+`")`) {
+		t.Errorf("expected deny file-read-data for %q, got:\n%s", tangledStateDir, output)
+	}
+	if !strings.Contains(output, `deny file-write* (subpath "`+tangledStateDir+`")`) {
+		t.Errorf("expected deny file-write* for %q, got:\n%s", tangledStateDir, output)
+	}
+
+	// ExtraWritable opt-out allows ~/.local/state/tangled.
+	optOutRes := g.Rules(&seatbelt.Context{
+		HomeDir:       home,
+		ExtraWritable: []string{tangledStateDir},
+	})
+	if !slices.Contains(optOutRes.Allowed, tangledStateDir) {
+		t.Errorf("expected %q in Allowed, got Allowed=%v", tangledStateDir, optOutRes.Allowed)
+	}
+	if slices.Contains(optOutRes.Protected, tangledStateDir) {
+		t.Errorf("opt-out path %q should not appear in Protected, got Protected=%v", tangledStateDir, optOutRes.Protected)
 	}
 }

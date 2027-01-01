@@ -34,6 +34,7 @@ var credentialPaths = []struct {
 	{".pypirc", false},                   // PyPI upload credentials
 	{".gem/credentials", false},          // RubyGems push token
 	{".git-credentials", false},          // Git plaintext credential store
+	{".local/state/tangled", true},       // Tangled CLI OAuth/session secrets
 }
 
 func (g *devCredentialsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {

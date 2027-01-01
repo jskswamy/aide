@@ -52,6 +52,7 @@ var sensitiveHomeDirs = []string{
 	".docker",
 	".netrc",
 	".git-credentials",
+	".local/state/tangled",
 }
 
 // SensitiveHomeDirs returns the home-relative, slash-separated paths

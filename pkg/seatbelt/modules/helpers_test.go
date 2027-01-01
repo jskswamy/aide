@@ -349,6 +349,7 @@ func TestConfigDirRules_RefusesProtectedSymlinkTargets(t *testing.T) {
 		"other profile subdir (.claude-personal/sub)": {targetRel: ".claude-personal/sub"},
 		"other harness profile (.codex-work)":         {targetRel: ".codex-work"},
 		"gh credentials (.config/gh)":                 {targetRel: ".config/gh"},
+		"tangled credentials (.local/state/tangled)":  {targetRel: ".local/state/tangled"},
 	}
 
 	for name, tc := range cases {

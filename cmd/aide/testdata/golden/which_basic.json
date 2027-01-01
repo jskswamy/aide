@@ -169,7 +169,7 @@
     "skipped": [
       {
         "name": "dev-credentials",
-        "reason": "$HOME/.config/gh not found; $HOME/.cargo/credentials.toml not found; $HOME/.gradle/gradle.properties not found; $HOME/.m2/settings.xml not found; $HOME/.config/hub not found; $HOME/.config/glab-cli not found; $HOME/.pypirc not found; $HOME/.gem/credentials not found; $HOME/.git-credentials not found"
+        "reason": "$HOME/.config/gh not found; $HOME/.cargo/credentials.toml not found; $HOME/.gradle/gradle.properties not found; $HOME/.m2/settings.xml not found; $HOME/.config/hub not found; $HOME/.config/glab-cli not found; $HOME/.pypirc not found; $HOME/.gem/credentials not found; $HOME/.git-credentials not found; $HOME/.local/state/tangled not found"
       },
       {
         "name": "aide-secrets",

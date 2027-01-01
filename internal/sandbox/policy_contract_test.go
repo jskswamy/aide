@@ -350,3 +350,247 @@ func TestContract_NixCapability_ActivatesGuardAndPreservesFirstRunDirs(t *testin
 		t.Errorf("ancestor %q must not appear as subpath in profile", anc)
 	}
 }
+
+func resolveAndCompileTangledProfile(t *testing.T, home, projectRoot, runtimeDir string, envLookup func(string) string) (*Policy, []string, string) {
+	t.Helper()
+	_, overrides, _, err := ResolveCapabilitiesWithVariants(
+		[]string{"tangled"},
+		&config.Config{},
+		VariantSelectionOptions{ProjectRoot: projectRoot, EnvLookup: envLookup},
+	)
+	if err != nil {
+		t.Fatalf("ResolveCapabilitiesWithVariants(tangled): %v", err)
+	}
+	var sbCfg *config.SandboxPolicy
+	ApplyOverrides(&sbCfg, overrides)
+	policy, warnings, err := PolicyFromConfig(sbCfg, Paths{
+		ProjectRoot: projectRoot,
+		RuntimeDir:  runtimeDir,
+		HomeDir:     home,
+		TempDir:     os.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig: %v", err)
+	}
+	sb := &darwinSandbox{}
+	profile, err := sb.GenerateProfile(*policy)
+	if err != nil {
+		t.Fatalf("GenerateProfile: %v", err)
+	}
+	assertSBPLCompiles(t, profile)
+	return policy, warnings, profile
+}
+
+func TestContract_TangledCapability_FirstRunAndOptOut(t *testing.T) {
+	freshHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectRoot := filepath.Join(freshHome, "source", "org", "repo")
+	if err := os.MkdirAll(projectRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runtimeDir := t.TempDir()
+
+	t.Setenv("HOME", freshHome)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("TANGLED_CONFIG", "")
+	t.Setenv("TANGLED_CONFIG_DIR", "")
+	t.Setenv("TANGLED_STATE_DIR", "")
+	t.Setenv("TANGLED_CACHE_DIR", "")
+
+	// 1. Uncreated default XDG dirs must survive validateAndFilterPaths with zero
+	// "skipped: ... (not found)" warnings and emit Seatbelt RO/RW subpath rules.
+	policy, warnings, profile := resolveAndCompileTangledProfile(t, freshHome, projectRoot, runtimeDir, nil)
+	for _, w := range warnings {
+		if strings.Contains(w, "tangled") && strings.Contains(w, "not found") {
+			t.Errorf("unexpected not-found warning for uncreated tangled dir: %q", w)
+		}
+	}
+
+	cfgDir := filepath.Join(freshHome, ".config", "tangled")
+	stateDir := filepath.Join(freshHome, ".local", "state", "tangled")
+	cacheDir := filepath.Join(freshHome, ".cache", "tangled")
+	for _, dir := range []string{cfgDir, stateDir, cacheDir} {
+		if !strings.Contains(profile, `(subpath "`+dir+`")`) {
+			t.Errorf("expected subpath rule for %q in profile", dir)
+		}
+	}
+
+	gps := DeriveGrantedPathSet(*policy)
+	if !containsPath(gps.Readable, cfgDir) {
+		t.Errorf("Readable missing %q: %v", cfgDir, gps.Readable)
+	}
+	if containsPath(gps.Writable, cfgDir) {
+		t.Errorf("config dir %q must be Readable only, not Writable: %v", cfgDir, gps.Writable)
+	}
+	for _, w := range []string{stateDir, cacheDir} {
+		if !containsPath(gps.Writable, w) {
+			t.Errorf("Writable missing %q: %v", w, gps.Writable)
+		}
+	}
+
+	// 2. Existing ~/.local/state/tangled/secrets.json is denied when tangled is NOT
+	// enabled, and opted out as writable when tangled IS enabled.
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secretsFile := filepath.Join(stateDir, "secrets.json")
+	if err := os.WriteFile(secretsFile, []byte(`{"token":"secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sb := &darwinSandbox{}
+	noTangledPolicy, _, err := PolicyFromConfig(&config.SandboxPolicy{}, Paths{
+		ProjectRoot: projectRoot,
+		RuntimeDir:  runtimeDir,
+		HomeDir:     freshHome,
+		TempDir:     os.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig(without tangled): %v", err)
+	}
+	noTangledProfile, err := sb.GenerateProfile(*noTangledPolicy)
+	if err != nil {
+		t.Fatalf("GenerateProfile(without tangled): %v", err)
+	}
+	assertSBPLCompiles(t, noTangledProfile)
+	if !strings.Contains(noTangledProfile, `deny file-read-data (subpath "`+stateDir+`")`) {
+		t.Errorf("expected dev-credentials read deny for %q when tangled is disabled", stateDir)
+	}
+	if !strings.Contains(noTangledProfile, `deny file-write* (subpath "`+stateDir+`")`) {
+		t.Errorf("expected dev-credentials write deny for %q when tangled is disabled", stateDir)
+	}
+	noTangledGPS := DeriveGrantedPathSet(*noTangledPolicy)
+	if !containsPath(noTangledGPS.Denied, stateDir) {
+		t.Errorf("Denied missing %q when tangled is disabled: %v", stateDir, noTangledGPS.Denied)
+	}
+	if containsPath(noTangledGPS.Writable, stateDir) || containsPath(noTangledGPS.Readable, stateDir) {
+		t.Errorf("%q must not be Readable or Writable when tangled is disabled", stateDir)
+	}
+
+	withTangledProfile, err := sb.GenerateProfile(*policy)
+	if err != nil {
+		t.Fatalf("GenerateProfile(with tangled): %v", err)
+	}
+	assertSBPLCompiles(t, withTangledProfile)
+	if strings.Contains(withTangledProfile, `deny file-read-data (subpath "`+stateDir+`")`) ||
+		strings.Contains(withTangledProfile, `deny file-write* (subpath "`+stateDir+`")`) {
+		t.Errorf("dev-credentials must opt out %q when tangled is enabled", stateDir)
+	}
+	withTangledGPS := DeriveGrantedPathSet(*policy)
+	if containsPath(withTangledGPS.Denied, stateDir) {
+		t.Errorf("Denied must not contain %q when tangled is enabled: %v", stateDir, withTangledGPS.Denied)
+	}
+	if !containsPath(withTangledGPS.Writable, stateDir) {
+		t.Errorf("Writable missing opted-out %q: %v", stateDir, withTangledGPS.Writable)
+	}
+}
+
+func TestContract_TangledCapability_CustomOverridesAndHijackRejections(t *testing.T) {
+	freshHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectRoot := filepath.Join(freshHome, "project")
+	customCfgDir := filepath.Join(freshHome, "custom-tangled-cfg")
+	customStateDir := filepath.Join(freshHome, "custom-tangled-state")
+	customCacheDir := filepath.Join(freshHome, "custom-tangled-cache")
+	glabDir := filepath.Join(freshHome, ".config", "glab-cli")
+	aideShareDir := filepath.Join(freshHome, ".local", "share", "aide")
+	for _, d := range []string{projectRoot, customCfgDir, customStateDir, customCacheDir, glabDir, aideShareDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	customCfgFile := filepath.Join(freshHome, "tangled-override.toml")
+	projectEnv := filepath.Join(projectRoot, ".env")
+	for _, f := range []string{customCfgFile, projectEnv} {
+		if err := os.WriteFile(f, []byte("SECRET=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtimeDir := t.TempDir()
+
+	t.Setenv("HOME", freshHome)
+
+	// 1. Valid custom XDG/TANGLED_* overrides are granted end-to-end.
+	validEnv := func(k string) string {
+		switch k {
+		case "TANGLED_CONFIG_DIR":
+			return customCfgDir
+		case "TANGLED_CONFIG":
+			return customCfgFile
+		case "TANGLED_STATE_DIR":
+			return customStateDir
+		case "TANGLED_CACHE_DIR":
+			return customCacheDir
+		}
+		return ""
+	}
+	validPolicy, _, validProfile := resolveAndCompileTangledProfile(t, freshHome, projectRoot, runtimeDir, validEnv)
+
+	for _, p := range []string{customCfgDir, customCfgFile, customStateDir, customCacheDir} {
+		if !strings.Contains(validProfile, p) {
+			t.Errorf("valid override %q missing from Seatbelt profile", p)
+		}
+	}
+	validGPS := DeriveGrantedPathSet(*validPolicy)
+	for _, r := range []string{customCfgDir, customCfgFile} {
+		if !containsPath(validGPS.Readable, r) {
+			t.Errorf("Readable missing custom override %q: %v", r, validGPS.Readable)
+		}
+	}
+	for _, w := range []string{customStateDir, customCacheDir} {
+		if !containsPath(validGPS.Writable, w) {
+			t.Errorf("Writable missing custom override %q: %v", w, validGPS.Writable)
+		}
+	}
+
+	// 2. Hijacked overrides must be rejected and remain protected end-to-end.
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+	}{
+		{
+			name: "TANGLED_CONFIG hijacked to project .env",
+			env:  map[string]string{"TANGLED_CONFIG": projectEnv},
+		},
+		{
+			name: "TANGLED_STATE_DIR hijacked to ~/.config/glab-cli",
+			env:  map[string]string{"TANGLED_STATE_DIR": glabDir},
+		},
+		{
+			name: "TANGLED_STATE_DIR hijacked to $HOME/.local/share",
+			env:  map[string]string{"TANGLED_STATE_DIR": filepath.Join(freshHome, ".local", "share")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			getenv := func(k string) string { return tc.env[k] }
+			policy, _, profile := resolveAndCompileTangledProfile(t, freshHome, projectRoot, runtimeDir, getenv)
+
+			gps := DeriveGrantedPathSet(*policy)
+			// .env must stay denied by project-secrets.
+			if !containsPath(gps.Denied, projectEnv) || containsPath(gps.Readable, projectEnv) || containsPath(gps.Writable, projectEnv) {
+				t.Errorf(".env %q must remain denied and ungranted; Denied=%v Readable=%v Writable=%v", projectEnv, gps.Denied, gps.Readable, gps.Writable)
+			}
+			if !strings.Contains(profile, `deny file-read-data (literal "`+projectEnv+`")`) {
+				t.Errorf("Seatbelt profile must still deny .env %q", projectEnv)
+			}
+			// ~/.config/glab-cli must stay denied by dev-credentials.
+			if !containsPath(gps.Denied, glabDir) || containsPath(gps.Writable, glabDir) || containsPath(gps.Readable, glabDir) {
+				t.Errorf("glab-cli %q must remain denied and ungranted; Denied=%v Readable=%v Writable=%v", glabDir, gps.Denied, gps.Readable, gps.Writable)
+			}
+			// $HOME/.local/share and $HOME/.local/share/aide must not be granted.
+			localShare := filepath.Join(freshHome, ".local", "share")
+			if containsPath(gps.Writable, localShare) || containsPath(gps.Readable, localShare) {
+				t.Errorf("$HOME/.local/share must not be granted; Readable=%v Writable=%v", gps.Readable, gps.Writable)
+			}
+			if !containsPath(gps.WriteDenied, aideShareDir) {
+				t.Errorf("aide-control %q must remain WriteDenied: %v", aideShareDir, gps.WriteDenied)
+			}
+		})
+	}
+}

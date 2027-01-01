@@ -42,7 +42,7 @@ func resolveTangledGrants(cfg *config.Config, home string, getenv func(string) s
 		}
 		if home != "" {
 			defaultDir := filepath.Clean(filepath.Join(home, filepath.FromSlash(defaultRel), "tangled"))
-			if candidate == defaultDir {
+			if fsutil.ResolveNearest(candidate) == fsutil.ResolveNearest(defaultDir) {
 				return ""
 			}
 		}

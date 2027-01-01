@@ -37,6 +37,16 @@ var credentialPaths = []struct {
 	{".local/state/tangled", true},       // Tangled CLI OAuth/session secrets
 }
 
+// DevCredentialRelPaths returns the home-relative, slash-separated paths
+// guarded by dev-credentials.
+func DevCredentialRelPaths() []string {
+	out := make([]string, len(credentialPaths))
+	for i, cred := range credentialPaths {
+		out[i] = cred.rel
+	}
+	return out
+}
+
 func (g *devCredentialsGuard) Rules(ctx *seatbelt.Context) seatbelt.GuardResult {
 	if ctx == nil || ctx.HomeDir == "" {
 		return seatbelt.GuardResult{}

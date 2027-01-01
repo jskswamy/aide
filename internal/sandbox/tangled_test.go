@@ -43,6 +43,34 @@ func TestResolveTangledGrants_DefaultXDGSkipped(t *testing.T) {
 	if len(gExplicit.Readable) != 0 || len(gExplicit.Writable) != 0 {
 		t.Errorf("expected empty grants when overrides match defaults, got %+v", gExplicit)
 	}
+
+	// Symlinked $HOME whose override points to the canonical default path must also skip.
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	for _, rel := range []string{".config/tangled", ".local/state/tangled", ".cache/tangled"} {
+		if err := os.MkdirAll(filepath.Join(realHome, filepath.FromSlash(rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	realEnv := func(k string) string {
+		switch k {
+		case "TANGLED_CONFIG_DIR":
+			return filepath.Join(realHome, ".config", "tangled")
+		case "TANGLED_STATE_DIR":
+			return filepath.Join(realHome, ".local", "state", "tangled")
+		case "TANGLED_CACHE_DIR":
+			return filepath.Join(realHome, ".cache", "tangled")
+		}
+		return ""
+	}
+	gSymHome := resolveTangledGrants(nil, linkHome, realEnv, "darwin")
+	if len(gSymHome.Readable) != 0 || len(gSymHome.Writable) != 0 {
+		t.Errorf("expected empty grants for symlinked $HOME default match, got %+v", gSymHome)
+	}
 }
 
 func TestResolveTangledGrants_CustomXDG(t *testing.T) {
@@ -221,7 +249,6 @@ func TestResolveTangledGrants_SafetyRejections(t *testing.T) {
 	cases := []struct {
 		name string
 		env  map[string]string
-		goos string
 	}{
 		{
 			name: "relative TANGLED_*_DIR and TANGLED_CONFIG",
@@ -233,14 +260,12 @@ func TestResolveTangledGrants_SafetyRejections(t *testing.T) {
 				// Even with valid XDG_STATE_HOME, relative TANGLED_STATE_DIR must not fall back.
 				"XDG_STATE_HOME": validXDGState,
 			},
-			goos: "darwin",
 		},
 		{
 			name: "relative XDG_STATE_HOME",
 			env: map[string]string{
 				"XDG_STATE_HOME": "rel/xdg-state",
 			},
-			goos: "darwin",
 		},
 		{
 			name: "symlinks into ~/.ssh, ~/.config/gh, ~/.local/state/tangled",
@@ -250,27 +275,22 @@ func TestResolveTangledGrants_SafetyRejections(t *testing.T) {
 				"TANGLED_CACHE_DIR":  linkToTangledState,
 				"TANGLED_CONFIG":     linkToTangledSecrets,
 			},
-			goos: "darwin",
 		},
 		{
 			name: "TANGLED_CONFIG pointing to directory",
 			env:  map[string]string{"TANGLED_CONFIG": validXDGState},
-			goos: "darwin",
 		},
 		{
 			name: "TANGLED_CONFIG pointing to /dev/null",
 			env:  map[string]string{"TANGLED_CONFIG": "/dev/null"},
-			goos: "darwin",
 		},
 		{
 			name: "TANGLED_CONFIG pointing to ~/.aws/credentials",
 			env:  map[string]string{"TANGLED_CONFIG": awsCreds},
-			goos: "darwin",
 		},
 		{
 			name: "TANGLED_CONFIG pointing to /etc/hosts",
 			env:  map[string]string{"TANGLED_CONFIG": "/etc/hosts"},
-			goos: "darwin",
 		},
 		{
 			name: "system roots /etc and /tmp in state and cache dirs",
@@ -278,7 +298,6 @@ func TestResolveTangledGrants_SafetyRejections(t *testing.T) {
 				"TANGLED_STATE_DIR": "/etc",
 				"TANGLED_CACHE_DIR": "/tmp",
 			},
-			goos: "darwin",
 		},
 		{
 			name: "seatbelt-unsafe quote on darwin",
@@ -288,7 +307,6 @@ func TestResolveTangledGrants_SafetyRejections(t *testing.T) {
 				"TANGLED_CACHE_DIR":  quoteDir,
 				"TANGLED_CONFIG":     quoteFile,
 			},
-			goos: "darwin",
 		},
 		{
 			name: "seatbelt-unsafe parens on darwin",
@@ -297,18 +315,153 @@ func TestResolveTangledGrants_SafetyRejections(t *testing.T) {
 				"TANGLED_STATE_DIR":  parenDir,
 				"TANGLED_CACHE_DIR":  parenDir,
 			},
-			goos: "darwin",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			getenv := func(k string) string { return tc.env[k] }
-			g := resolveTangledGrants(nil, home, getenv, tc.goos)
+			g := resolveTangledGrants(nil, home, getenv, "darwin")
 			if len(g.Readable) != 0 || len(g.Writable) != 0 {
 				t.Errorf("expected empty grants for %s, got %+v", tc.name, g)
 			}
 		})
+	}
+}
+
+func TestResolveTangledGrants_Linux(t *testing.T) {
+	home := t.TempDir()
+	xdgCfg := filepath.Join(home, "xdg-cfg", "tangled")
+	xdgState := filepath.Join(home, "xdg-state", "tangled")
+	xdgCache := filepath.Join(home, "xdg-cache", "tangled")
+	parenDir := filepath.Join(home, "dir(linux)")
+	globStarDir := filepath.Join(home, "**")
+	neverAllowDir := filepath.Join(home, "work", "blocked")
+	for _, d := range []string{xdgCfg, xdgState, xdgCache, parenDir, globStarDir, neverAllowDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfgFile := filepath.Join(parenDir, "tangled.toml")
+	if err := os.WriteFile(cfgFile, []byte("k = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid custom XDG + paren path (allowed on Linux since Seatbelt quoting is darwin-only).
+	env := map[string]string{
+		"XDG_CONFIG_HOME": filepath.Dir(xdgCfg),
+		"XDG_STATE_HOME":  filepath.Dir(xdgState),
+		"XDG_CACHE_HOME":  filepath.Dir(xdgCache),
+		"TANGLED_CONFIG":  cfgFile,
+	}
+	g := resolveTangledGrants(nil, home, func(k string) string { return env[k] }, "linux")
+	for _, want := range []string{xdgCfg, cfgFile} {
+		resolved, _ := filepath.EvalSymlinks(want)
+		if !slices.Contains(g.Readable, resolved) {
+			t.Errorf("linux Readable missing %q; got %v", resolved, g.Readable)
+		}
+	}
+	for _, want := range []string{xdgState, xdgCache} {
+		resolved, _ := filepath.EvalSymlinks(want)
+		if !slices.Contains(g.Writable, resolved) {
+			t.Errorf("linux Writable missing %q; got %v", resolved, g.Writable)
+		}
+	}
+
+	// Safety rejections on Linux: glob metacharacters, never_allow, arbitrary host dir.
+	cfg := &config.Config{NeverAllow: []string{"~/work/blocked"}}
+	for _, bad := range []map[string]string{
+		{"TANGLED_CONFIG_DIR": globStarDir, "TANGLED_STATE_DIR": globStarDir},
+		{"TANGLED_STATE_DIR": filepath.Join(home, "work")},
+		{"TANGLED_CONFIG_DIR": "/var/log"},
+	} {
+		gBad := resolveTangledGrants(cfg, home, func(k string) string { return bad[k] }, "linux")
+		if len(gBad.Readable) != 0 || len(gBad.Writable) != 0 {
+			t.Errorf("linux expected empty grants for %v, got %+v", bad, gBad)
+		}
+	}
+}
+
+func TestResolveTangledGrants_HardenedSafetyRegressions(t *testing.T) {
+	home := t.TempDir()
+	projectRoot := filepath.Join(home, "src", "repo")
+	glabDir := filepath.Join(home, ".config", "glab-cli")
+	cargoDir := filepath.Join(home, ".cargo")
+	aideStateDir := filepath.Join(home, ".local", "state", "aide")
+	aideShareDir := filepath.Join(home, ".local", "share", "aide")
+	customGuardDir := filepath.Join(home, "corp-secrets")
+	for _, d := range []string{projectRoot, glabDir, cargoDir, aideStateDir, aideShareDir, customGuardDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	envFile := filepath.Join(projectRoot, ".env")
+	envLocal := filepath.Join(projectRoot, ".env.local")
+	envrc := filepath.Join(projectRoot, ".envrc")
+	pypirc := filepath.Join(home, ".pypirc")
+	cargoCreds := filepath.Join(cargoDir, "credentials.toml")
+	npmrc := filepath.Join(home, ".npmrc")
+	vaultToken := filepath.Join(home, ".vault-token")
+	customSecret := filepath.Join(customGuardDir, "tangled.toml")
+	for _, f := range []string{envFile, envLocal, envrc, pypirc, cargoCreds, npmrc, vaultToken, customSecret} {
+		if err := os.WriteFile(f, []byte("SECRET=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linkToEnv := filepath.Join(home, "tangled-alias.toml")
+	if err := os.Symlink(envFile, linkToEnv); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		CustomGuards: map[string]config.CustomGuard{
+			"corp": {Paths: []string{"~/corp-secrets/**"}},
+		},
+	}
+
+	cases := []struct {
+		name string
+		env  map[string]string
+	}{
+		{name: "TANGLED_CONFIG=.env", env: map[string]string{"TANGLED_CONFIG": envFile}},
+		{name: "TANGLED_CONFIG=.env.local", env: map[string]string{"TANGLED_CONFIG": envLocal}},
+		{name: "TANGLED_CONFIG=.envrc", env: map[string]string{"TANGLED_CONFIG": envrc}},
+		{name: "TANGLED_CONFIG=symlink->.env", env: map[string]string{"TANGLED_CONFIG": linkToEnv}},
+		{name: "TANGLED_CONFIG=~/.pypirc", env: map[string]string{"TANGLED_CONFIG": pypirc}},
+		{name: "TANGLED_CONFIG=~/.cargo/credentials.toml", env: map[string]string{"TANGLED_CONFIG": cargoCreds}},
+		{name: "TANGLED_CONFIG=~/.npmrc", env: map[string]string{"TANGLED_CONFIG": npmrc}},
+		{name: "TANGLED_CONFIG=~/.vault-token", env: map[string]string{"TANGLED_CONFIG": vaultToken}},
+		{name: "TANGLED_STATE_DIR=~/.config/glab-cli", env: map[string]string{"TANGLED_STATE_DIR": glabDir}},
+		{name: "TANGLED_STATE_DIR=$HOME/.local/share", env: map[string]string{"TANGLED_STATE_DIR": filepath.Join(home, ".local", "share")}},
+		{name: "TANGLED_STATE_DIR=$HOME/.local/state", env: map[string]string{"TANGLED_STATE_DIR": filepath.Join(home, ".local", "state")}},
+		{name: "TANGLED_CONFIG=custom_guard_file", env: map[string]string{"TANGLED_CONFIG": customSecret}},
+		{name: "TANGLED_STATE_DIR=custom_guard_dir", env: map[string]string{"TANGLED_STATE_DIR": customGuardDir}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			getenv := func(k string) string { return tc.env[k] }
+			g := resolveTangledGrants(cfg, home, getenv, "darwin")
+			if len(g.Readable) != 0 || len(g.Writable) != 0 {
+				t.Errorf("expected empty grants for %s, got %+v", tc.name, g)
+			}
+		})
+	}
+
+	// Non-$HOME host files outside writableRoots and /nix/store must be rejected.
+	for _, hostFile := range []string{"/usr/bin/true", "/var/log/system.log", "/System/Library/CoreServices/SystemVersion.plist"} {
+		if info, err := os.Stat(hostFile); err == nil && info.Mode().IsRegular() {
+			g := resolveTangledGrants(cfg, home, func(k string) string {
+				if k == "TANGLED_CONFIG" {
+					return hostFile
+				}
+				return ""
+			}, "darwin")
+			if len(g.Readable) != 0 || len(g.Writable) != 0 {
+				t.Errorf("expected empty grants for host file %q, got %+v", hostFile, g)
+			}
+		}
 	}
 }
 

@@ -65,3 +65,35 @@ func TestSuggestForPath_IncludesWritablePaths(t *testing.T) {
 		t.Errorf("expected [mytools], got %v", suggestions)
 	}
 }
+
+func TestSuggestForPath_TrailingSlashBoundary(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	registry := map[string]Capability{
+		"tangled": {
+			Name:     "tangled",
+			Readable: []string{"~/.config/tangled/"},
+			Writable: []string{"~/.local/state/tangled/", "~/.cache/tangled/"},
+		},
+	}
+
+	for _, match := range []string{
+		filepath.Join(home, ".config", "tangled"),
+		filepath.Join(home, ".config", "tangled", "config.toml"),
+		filepath.Join(home, ".local", "state", "tangled"),
+		filepath.Join(home, ".local", "state", "tangled", "secrets.json"),
+	} {
+		if got := SuggestForPath(match, registry); len(got) != 1 || got[0] != "tangled" {
+			t.Errorf("SuggestForPath(%q) = %v, want [tangled]", match, got)
+		}
+	}
+
+	for _, nonMatch := range []string{
+		filepath.Join(home, ".local", "state", "tangled-other"),
+		filepath.Join(home, ".local", "state", "tangled-other", "secrets.json"),
+		filepath.Join(home, ".config", "tangled2", "config.toml"),
+	} {
+		if got := SuggestForPath(nonMatch, registry); len(got) != 0 {
+			t.Errorf("SuggestForPath(%q) = %v, want empty (no sibling prefix leak)", nonMatch, got)
+		}
+	}
+}

@@ -800,10 +800,10 @@ func TestBuiltin_Tangled_Definition(t *testing.T) {
 	if !ok {
 		t.Fatal("missing built-in capability 'tangled'")
 	}
-	if want := []string{"~/.config/tangled"}; !reflect.DeepEqual(c.Readable, want) {
+	if want := []string{"~/.config/tangled/"}; !reflect.DeepEqual(c.Readable, want) {
 		t.Errorf("Readable = %v, want %v", c.Readable, want)
 	}
-	wantWritable := []string{"~/.local/state/tangled", "~/.cache/tangled"}
+	wantWritable := []string{"~/.local/state/tangled/", "~/.cache/tangled/"}
 	if !reflect.DeepEqual(c.Writable, wantWritable) {
 		t.Errorf("Writable = %v, want %v", c.Writable, wantWritable)
 	}
@@ -831,9 +831,15 @@ func TestBuiltin_Tangled_Definition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.UserHomeDir: %v", err)
 	}
-	suggestions := SuggestForPath(filepath.Join(home, ".local/state/tangled/secrets.json"), Builtins())
-	if !slices.Contains(suggestions, "tangled") {
-		t.Errorf("SuggestForPath(.local/state/tangled/secrets.json) = %v, want tangled", suggestions)
+	for _, target := range []string{
+		filepath.Join(home, ".config/tangled"),
+		filepath.Join(home, ".local/state/tangled"),
+		filepath.Join(home, ".local/state/tangled/secrets.json"),
+	} {
+		suggestions := SuggestForPath(target, Builtins())
+		if !slices.Contains(suggestions, "tangled") {
+			t.Errorf("SuggestForPath(%q) = %v, want tangled", target, suggestions)
+		}
 	}
 
 	wantEnv := []string{

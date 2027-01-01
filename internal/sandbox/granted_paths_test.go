@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jskswamy/aide/internal/config"
 )
 
 // TestDeriveGrantedPathSet_ProjectRootIsWritable verifies the project root is writable.
@@ -494,5 +496,145 @@ func TestDeriveGrantedPathSet_SymlinkedAideYAMLPreservesLiteralAndTarget(t *test
 	}
 	if !foundTarget {
 		t.Errorf("WriteDenied missing symlink target %q; got %v", outside, gps.WriteDenied)
+	}
+}
+
+func TestDeriveGrantedPathSet_TangledCapabilityContract(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectRoot := filepath.Join(home, "repo")
+	if err := os.MkdirAll(projectRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runtimeDir := t.TempDir()
+
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("TANGLED_CONFIG", "")
+	t.Setenv("TANGLED_CONFIG_DIR", "")
+	t.Setenv("TANGLED_STATE_DIR", "")
+	t.Setenv("TANGLED_CACHE_DIR", "")
+
+	// 1. Uncreated default XDG dirs survive validateAndFilterPaths and populate GrantedPathSet.
+	_, overrides, _, err := ResolveCapabilitiesWithVariants(
+		[]string{"tangled"},
+		&config.Config{},
+		VariantSelectionOptions{ProjectRoot: projectRoot},
+	)
+	if err != nil {
+		t.Fatalf("ResolveCapabilitiesWithVariants(tangled): %v", err)
+	}
+	var sbCfg *config.SandboxPolicy
+	ApplyOverrides(&sbCfg, overrides)
+	policy, warnings, err := PolicyFromConfig(sbCfg, Paths{
+		ProjectRoot: projectRoot,
+		RuntimeDir:  runtimeDir,
+		HomeDir:     home,
+		TempDir:     os.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig: %v", err)
+	}
+	for _, w := range warnings {
+		if strings.Contains(w, "tangled") && strings.Contains(w, "not found") {
+			t.Errorf("unexpected not-found warning for uncreated tangled dir: %q", w)
+		}
+	}
+
+	cfgDir := filepath.Join(home, ".config", "tangled")
+	stateDir := filepath.Join(home, ".local", "state", "tangled")
+	cacheDir := filepath.Join(home, ".cache", "tangled")
+	gps := DeriveGrantedPathSet(*policy)
+	if !containsPath(gps.Readable, cfgDir) || containsPath(gps.Writable, cfgDir) {
+		t.Errorf("expected %q in Readable only; Readable=%v Writable=%v", cfgDir, gps.Readable, gps.Writable)
+	}
+	for _, w := range []string{stateDir, cacheDir} {
+		if !containsPath(gps.Writable, w) {
+			t.Errorf("Writable missing %q: %v", w, gps.Writable)
+		}
+	}
+
+	// 2. Existing ~/.local/state/tangled/secrets.json is denied without tangled and opted out with tangled.
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "secrets.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	noTangledPolicy, _, err := PolicyFromConfig(&config.SandboxPolicy{}, Paths{
+		ProjectRoot: projectRoot,
+		RuntimeDir:  runtimeDir,
+		HomeDir:     home,
+		TempDir:     os.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig(without tangled): %v", err)
+	}
+	noTangledGPS := DeriveGrantedPathSet(*noTangledPolicy)
+	if !containsPath(noTangledGPS.Denied, stateDir) {
+		t.Errorf("Denied missing %q when tangled is disabled: %v", stateDir, noTangledGPS.Denied)
+	}
+
+	withTangledGPS := DeriveGrantedPathSet(*policy)
+	if containsPath(withTangledGPS.Denied, stateDir) || !containsPath(withTangledGPS.Writable, stateDir) {
+		t.Errorf("expected %q opted out and writable; Denied=%v Writable=%v", stateDir, withTangledGPS.Denied, withTangledGPS.Writable)
+	}
+
+	// 3. Hijacked env vars are rejected and keep targets protected.
+	projectEnv := filepath.Join(projectRoot, ".env")
+	if err := os.WriteFile(projectEnv, []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	glabDir := filepath.Join(home, ".config", "glab-cli")
+	aideShare := filepath.Join(home, ".local", "share", "aide")
+	for _, d := range []string{glabDir, aideShare} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hijackEnv := func(k string) string {
+		switch k {
+		case "TANGLED_CONFIG":
+			return projectEnv
+		case "TANGLED_STATE_DIR":
+			return glabDir
+		case "TANGLED_CACHE_DIR":
+			return filepath.Join(home, ".local", "share")
+		}
+		return ""
+	}
+	_, hijackOverrides, _, err := ResolveCapabilitiesWithVariants(
+		[]string{"tangled"},
+		&config.Config{},
+		VariantSelectionOptions{ProjectRoot: projectRoot, EnvLookup: hijackEnv},
+	)
+	if err != nil {
+		t.Fatalf("ResolveCapabilitiesWithVariants(hijack): %v", err)
+	}
+	var hijackSbCfg *config.SandboxPolicy
+	ApplyOverrides(&hijackSbCfg, hijackOverrides)
+	hijackPolicy, _, err := PolicyFromConfig(hijackSbCfg, Paths{
+		ProjectRoot: projectRoot,
+		RuntimeDir:  runtimeDir,
+		HomeDir:     home,
+		TempDir:     os.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("PolicyFromConfig(hijack): %v", err)
+	}
+	hijackGPS := DeriveGrantedPathSet(*hijackPolicy)
+	if !containsPath(hijackGPS.Denied, projectEnv) || containsPath(hijackGPS.Readable, projectEnv) {
+		t.Errorf(".env %q must stay Denied; Denied=%v Readable=%v", projectEnv, hijackGPS.Denied, hijackGPS.Readable)
+	}
+	if !containsPath(hijackGPS.Denied, glabDir) || containsPath(hijackGPS.Writable, glabDir) {
+		t.Errorf("glab-cli %q must stay Denied; Denied=%v Writable=%v", glabDir, hijackGPS.Denied, hijackGPS.Writable)
+	}
+	localShare := filepath.Join(home, ".local", "share")
+	if containsPath(hijackGPS.Writable, localShare) || !containsPath(hijackGPS.WriteDenied, aideShare) {
+		t.Errorf("$HOME/.local/share must stay ungranted and aide-control WriteDenied; Writable=%v WriteDenied=%v", hijackGPS.Writable, hijackGPS.WriteDenied)
 	}
 }

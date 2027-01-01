@@ -4,6 +4,7 @@ import (
 	"runtime"
 
 	"github.com/jskswamy/aide/internal/fsutil"
+	"github.com/jskswamy/aide/pkg/seatbelt/modules"
 )
 
 // builtins holds all built-in capability definitions.
@@ -55,13 +56,13 @@ func init() {
 		"digitalocean": {
 			Name:        "digitalocean",
 			Description: "DigitalOcean CLI credentials",
-			Writable:    []string{"~/.config/doctl"},
+			Writable:    modules.CapabilityCredentialTildePaths("digitalocean"),
 			EnvAllow:    []string{"DIGITALOCEAN_ACCESS_TOKEN"},
 		},
 		"oci": {
 			Name:        "oci",
 			Description: "Oracle Cloud CLI credentials",
-			Writable:    []string{"~/.oci"},
+			Writable:    modules.CapabilityCredentialTildePaths("oci"),
 			EnvAllow:    []string{"OCI_CLI_CONFIG_FILE"},
 		},
 
@@ -120,7 +121,7 @@ func init() {
 			Name:        "vault",
 			Description: "HashiCorp Vault access",
 			Markers:     []Marker{{File: ".vault-token"}},
-			Writable:    []string{"~/.vault-token"},
+			Writable:    modules.CapabilityCredentialTildePaths("vault"),
 			EnvAllow:    []string{"VAULT_ADDR", "VAULT_TOKEN", "VAULT_TOKEN_FILE"},
 		},
 
@@ -138,7 +139,7 @@ func init() {
 			Name:        "npm",
 			Description: "npm and yarn registry credentials",
 			Markers:     []Marker{{File: "package.json"}},
-			Writable:    []string{"~/.npmrc", "~/.yarnrc"},
+			Writable:    modules.CapabilityCredentialTildePaths("npm"),
 			EnvAllow:    []string{"NPM_TOKEN", "NODE_AUTH_TOKEN"},
 		},
 
@@ -257,8 +258,8 @@ func init() {
 				{Contains: ContainsSpec{File: ".git/config", Pattern: "tangled.org"}},
 				{Contains: ContainsSpec{File: ".git/config", Pattern: "tangled.sh"}},
 			},
-			Readable: []string{"~/.config/tangled"},
-			Writable: []string{"~/.local/state/tangled", "~/.cache/tangled"},
+			Readable: []string{"~/.config/tangled/"},
+			Writable: []string{"~/.local/state/tangled/", "~/.cache/tangled/"},
 			EnvAllow: []string{
 				"TANGLED_REPO",
 				"TANGLED_USER",

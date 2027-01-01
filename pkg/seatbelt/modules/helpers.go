@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -59,6 +60,39 @@ var sensitiveHomeDirs = []string{
 // that hold credentials or private keys and must never be granted
 // through a config-dir override or a tool's source path.
 func SensitiveHomeDirs() []string { return slices.Clone(sensitiveHomeDirs) }
+
+// capabilityCredentialRelPaths maps capability names whose home-relative
+// credential paths are not already in SensitiveHomeDirs() or
+// guards.DevCredentialRelPaths() to those home-relative paths. Both
+// internal/capability (for capability Writable grants) and internal/pathguard
+// (for dynamic grant protection) consume this single source of truth.
+var capabilityCredentialRelPaths = map[string][]string{
+	"digitalocean": {".config/doctl"},
+	"npm":          {".npmrc", ".yarnrc"},
+	"oci":          {".oci"},
+	"vault":        {".vault-token"},
+}
+
+// CapabilityCredentialTildePaths returns "~/"-prefixed paths for the named
+// capability's credential locations.
+func CapabilityCredentialTildePaths(name string) []string {
+	rels := capabilityCredentialRelPaths[name]
+	out := make([]string, len(rels))
+	for i, r := range rels {
+		out[i] = "~/" + r
+	}
+	return out
+}
+
+// AllCapabilityCredentialRelPaths returns all home-relative, slash-separated
+// credential paths from capabilityCredentialRelPaths in deterministic order.
+func AllCapabilityCredentialRelPaths() []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(capabilityCredentialRelPaths)) {
+		out = append(out, capabilityCredentialRelPaths[name]...)
+	}
+	return out
+}
 
 // protectedSymlinkHomeDirs are home-relative paths that symlink widening
 // inside an agent's config dir must never grant write access to (nor to any

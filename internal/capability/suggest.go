@@ -20,9 +20,18 @@ func SuggestForPath(path string, registry map[string]Capability) []string {
 }
 
 func matchesAnyPath(path string, paths []string, home string) bool {
+	if path == "" {
+		return false
+	}
 	for _, p := range paths {
 		expanded := fsutil.ExpandHome(p, home)
-		if strings.HasPrefix(path, expanded) {
+		if expanded == "" {
+			continue
+		}
+		if len(expanded) > 1 {
+			expanded = strings.TrimRight(expanded, "/")
+		}
+		if fsutil.IsUnderDir(path, expanded) {
 			return true
 		}
 	}

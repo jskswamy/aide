@@ -136,8 +136,9 @@ func ResolveCapabilitiesWithVariants(capNames []string, cfg *config.Config, opts
 }
 
 // AddDynamicPaths fills in runtime-computed paths and rules for every
-// capability in caps that is or extends a dynamic built-in ("skillshare" or
-// "terminal-browser"), reading overrides from os.Getenv.
+// capability in caps that is or extends a dynamic built-in ("skillshare",
+// "rtk", "terminal-browser", "tangled", or a known multiplexer), reading
+// overrides from os.Getenv.
 func AddDynamicPaths(caps []capability.ResolvedCapability, cfg *config.Config) {
 	// Inspection commands have no session profile; an AIDE_PROFILE
 	// inherited from the aide session running them is not theirs.

@@ -1,6 +1,6 @@
 # Built-in `tangled` capability
 
-Status: proposed
+Status: implemented
 
 ## Intent
 
@@ -87,8 +87,8 @@ modeled on `github`:
 		{Contains: ContainsSpec{File: ".git/config", Pattern: "tangled.org"}},
 		{Contains: ContainsSpec{File: ".git/config", Pattern: "tangled.sh"}},
 	},
-	Readable: []string{"~/.config/tangled"},
-	Writable: []string{"~/.local/state/tangled", "~/.cache/tangled"},
+	Readable: []string{"~/.config/tangled/"},
+	Writable: []string{"~/.local/state/tangled/", "~/.cache/tangled/"},
 	EnvAllow: []string{
 		"TANGLED_REPO",
 		"TANGLED_USER",

@@ -1376,8 +1376,19 @@ func TestSPADashboard_UntrustedProjectOverrideGatedAndEmbeddedDisablesExecEditor
 	if follow != nil {
 		t.Fatalf("expected no ExecProcess follow-up cmd when Embedded:true, got %v", follow)
 	}
-	if !strings.Contains(stripDashboardANSI(cur.View().Content), "then press r to recheck") {
-		t.Fatalf("expected embedded editor guidance banner, got:\n%s", stripDashboardANSI(cur.View().Content))
+	// Extract right-pane text (sidebar sits in the left box on the same rows)
+	// and collapse line wraps because TMPDIR length (e.g. /tmp/nix-shell.*)
+	// can shift where the guidance banner wraps.
+	view := stripDashboardANSI(cur.View().Content)
+	var rightLines []string
+	for _, line := range strings.Split(view, "\n") {
+		if parts := strings.Split(line, "│"); len(parts) >= 4 {
+			rightLines = append(rightLines, parts[3])
+		}
+	}
+	collapsed := strings.Join(strings.Fields(strings.Join(rightLines, " ")), " ")
+	if !strings.Contains(collapsed, "outside the active session, then press r to recheck") {
+		t.Fatalf("expected embedded editor guidance banner, got:\n%s", view)
 	}
 }
 

@@ -81,18 +81,38 @@ exit "${FAKE_EXIT:-0}"
 }
 
 // captureEnv splits capture-file lines ("VAR=value", plus the fake's
-// leading argv line) on the first "=" into a map.
+// leading argv line) on the first "=" into a map. Multiline environment
+// values (such as Nix shellHook exports) are folded onto the preceding key.
 func captureEnv(t *testing.T, data string) map[string]string {
 	t.Helper()
 	out := make(map[string]string)
+	var lastKey string
 	for _, line := range strings.Split(strings.TrimRight(data, "\n"), "\n") {
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
+		if k, v, ok := strings.Cut(line, "="); ok && isCaptureEnvKey(k) {
+			out[k] = v
+			lastKey = k
+			continue
+		}
+		if lastKey == "" {
 			t.Fatalf("capture line %q has no '='", line)
 		}
-		out[k] = v
+		out[lastKey] += "\n" + line
 	}
 	return out
+}
+
+func isCaptureEnvKey(k string) bool {
+	if k == "" {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (i > 0 && c >= '0' && c <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func TestUsageCmd_Registered(t *testing.T) {

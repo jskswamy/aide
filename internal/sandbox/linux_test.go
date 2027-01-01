@@ -1481,7 +1481,13 @@ func TestLinuxSandbox_ApplyBwrap_SymlinkedAideYAML(t *testing.T) {
 }
 
 func TestBuildLandlockFSRules_HandlesNonDirWritableSocket(t *testing.T) {
-	sockDir := t.TempDir()
+	// Use /tmp directly so the Unix socket path stays below Linux's 108-byte
+	// sun_path limit even when TMPDIR is long (e.g. inside nix develop).
+	sockDir, err := os.MkdirTemp("/tmp", "aide-sock-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 	sockPath := filepath.Join(sockDir, "mux.sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {

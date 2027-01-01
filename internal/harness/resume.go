@@ -537,7 +537,7 @@ func (r ResumeSpec) StripConflictingArgs(userArgs []string) []string {
 
 		// Handle -r (short resume flag on non-codex harnesses).
 		if name == "-r" && !r.PreserveShortC {
-			if !hasEq && i+1 < len(userArgs) && !strings.HasPrefix(userArgs[i+1], "-") {
+			if !hasEq && i+1 < len(userArgs) && (r.extraConflictValueFlags[name] || !strings.HasPrefix(userArgs[i+1], "-")) {
 				i++
 			}
 			continue
@@ -556,7 +556,8 @@ func (r ResumeSpec) StripConflictingArgs(userArgs []string) []string {
 		}
 
 		if conflictValueFlags[name] || r.extraConflictValueFlags[name] {
-			if !hasEq && i+1 < len(userArgs) && !strings.HasPrefix(userArgs[i+1], "-") {
+			mandatory := name != "--resume" || r.extraConflictValueFlags[name]
+			if !hasEq && i+1 < len(userArgs) && (mandatory || !strings.HasPrefix(userArgs[i+1], "-")) {
 				i++
 			}
 			continue

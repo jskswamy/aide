@@ -182,7 +182,35 @@ func opencodeChoiceEnv(args []string, entry, model string) map[string]string {
 
 // hasServerFlag reports --server or --server=URL in args.
 func hasServerFlag(args []string) bool {
-	return slices.ContainsFunc(args, func(a string) bool { name, _, _ := strings.Cut(a, "="); return name == "--server" })
+	return hasActiveFlag(args, opencodeFlagTakesValue, "--server")
+}
+
+var opencodeExtraConflictValueFlags = map[string]bool{"-s": true}
+
+func opencodeFlagTakesValue(name string) bool {
+	return opencodeExtraConflictValueFlags[name] || preserveValueFlags[name] || conflictValueFlags[name]
+}
+
+// hasActiveFlag reports whether any flag in names appears before "--" outside
+// the value position of a known value-taking flag.
+func hasActiveFlag(args []string, takesValue func(string) bool, names ...string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return false
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			continue
+		}
+		name, _, hasEq := strings.Cut(arg, "=")
+		if slices.Contains(names, name) {
+			return true
+		}
+		if !hasEq && takesValue != nil && takesValue(name) && i+1 < len(args) {
+			i++
+		}
+	}
+	return false
 }
 
 // userChoiceFlag returns the first model or provider flag in args,
@@ -321,19 +349,19 @@ var opencodeStandaloneLeaves = map[string][]string{
 // explicit --standalone or --server wins.
 //
 // Antigravity (agy 1.6+) similarly supports a shared local CLI server
-// (Shared Server: attach|auto-start in settings.json). Root interactive
-// launches prepend '--no-server' so aide's per-session sandbox, env, and
+// (Shared Server: attach|auto-start in settings.json). Root launches
+// prepend '--no-server' so aide's per-session sandbox, env, and
 // --log-file PID tracking cannot be bypassed by attaching to a shared
 // server. Explicit --server, --no-server, and subcommands are left alone.
 func (d Descriptor) ApplyLaunchArgs(args []string) []string {
 	switch d.Name {
 	case "agy":
-		if slices.Contains(args, "--no-server") || hasServerFlag(args) || hasAgySubcommand(args) || d.IsManagementInvocation(args) {
+		if hasActiveFlag(args, agyFlagTakesValue, "--no-server", "--server") || hasAgySubcommand(args) || d.IsManagementInvocation(args) {
 			return args
 		}
 		return append([]string{"--no-server"}, args...)
 	case "opencode":
-		if slices.Contains(args, "--standalone") || hasServerFlag(args) {
+		if hasActiveFlag(args, opencodeFlagTakesValue, "--standalone", "--server") {
 			return args
 		}
 		if len(args) == 0 || !opencodeSubcommands[args[0]] {
@@ -374,7 +402,7 @@ var descriptors = []Descriptor{
 			CaptureMode:             CaptureDirScan,
 			overrideBoolFlags:       agyBoolFlags,
 			extraValueFlags:         map[string]bool{"--log-file": true, "--hub-port": true},
-			extraConflictValueFlags: map[string]bool{"-i": true},
+			extraConflictValueFlags: map[string]bool{"-i": true, "-r": true},
 			resumeIDArgs:            func(id string) []string { return []string{"--conversation", id} },
 			continueArgs:            func() []string { return []string{"--continue"} },
 			discover:                discoverAgySessionID,
@@ -606,7 +634,7 @@ var descriptors = []Descriptor{
 		ChoiceEnv:      opencodeChoiceEnv,
 		Resume: ResumeSpec{
 			CaptureMode:             CaptureHookScan,
-			extraConflictValueFlags: map[string]bool{"-s": true},
+			extraConflictValueFlags: opencodeExtraConflictValueFlags,
 			resumeIDArgs:            func(id string) []string { return []string{"--session", id} },
 			continueArgs:            func() []string { return []string{"--continue"} },
 			discover: func(_ context.Context, env map[string]string, _ time.Time) (string, error) {

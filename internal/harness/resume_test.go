@@ -238,8 +238,26 @@ func TestStripConflictingArgs_GooseOrderAndHarnessValueFlags(t *testing.T) {
 		{
 			name: "agy treats --server and --sandbox as bool and preserves --hub-port value",
 			spec: agy.Resume,
-			in:   []string{"--server", "--conversation", "conv-1", "--sandbox", "--hub-port", "4400", "--remote-control", "hi"},
+			in:   []string{"--server", "prompt1", "--sandbox", "prompt2", "--conversation", "conv-1", "--hub-port", "4400", "--remote-control"},
 			want: []string{"--server", "--sandbox", "--hub-port", "4400", "--remote-control"},
+		},
+		{
+			name: "agy consumes flag-shaped operands of --prompt, -i, -r, and --conversation",
+			spec: agy.Resume,
+			in:   []string{"--prompt", "--server", "-i", "--no-server", "-r", "--server", "--conversation", "--server", "--mode", "auto"},
+			want: []string{"--mode", "auto"},
+		},
+		{
+			name: "opencode consumes flag-shaped operands of -s and --session",
+			spec: opencode.Resume,
+			in:   []string{"-s", "--server", "--session", "--server", "--session-id", "--server", "--prompt", "--standalone", "--auto"},
+			want: []string{"--auto"},
+		},
+		{
+			name: "goose keeps --model after bare --resume",
+			spec: goose.Resume,
+			in:   []string{"session", "--resume", "--model", "gpt"},
+			want: []string{"--model", "gpt"},
 		},
 		{
 			name: "copilot allow-tool and log-dir flags",
@@ -366,6 +384,9 @@ func TestDiscoverSessionID(t *testing.T) {
 	})
 
 	t.Run("agy brain dir scan and snapshot reject symlinks", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlinks require elevated privileges on windows")
+		}
 		d, _ := Lookup("agy")
 		projDir := t.TempDir()
 		const (

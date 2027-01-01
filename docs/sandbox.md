@@ -60,6 +60,8 @@ aide auto-detects known agent config directories and adds them to the writable l
 | OMP          | `PI_CODING_AGENT_DIR` | `~/.omp` (`~/.omp/natives`, `~/.omp/logs`, `~/.omp/run` stay writable on profile launches; on Linux, aide creates the granted directories before Landlock or bubblewrap applies) |
 | Pi           | `PI_CODING_AGENT_DIR` | `~/.pi`                             |
 
+To preserve per-session sandbox, env, and `--log-file` PID-tracking isolation, root `agy` launches prepend `--no-server` unless you explicitly pass `--no-server` or `--server` before `--`, invoke a subcommand, or pass `--help`/`--version` as the first argument. To preserve per-session sandbox and env isolation for `opencode`, `aide` adds `--standalone` (prepended for root launches, and inserted after supported leaf subcommands: `run`, `mini`, `api`, `models`, `stats`, `reload`, `auth {list,login,logout,export,import,switch}`, and `session {list,delete,export,import}`) unless you explicitly pass `--standalone` or `--server` before `--`.
+
 With the env override set (every profile launch sets it to the
 profile's own dir), only that dir is granted, on macOS and Linux: not
 the default dir, Pi's `~/.pi` parent, or another profile's dir. A Pi

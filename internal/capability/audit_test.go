@@ -35,6 +35,13 @@ func TestCredentialWarnings_Nil(t *testing.T) {
 	}
 }
 
+func TestCredentialWarnings_TangledPassword(t *testing.T) {
+	warnings := CredentialWarnings([]string{"TANGLED_USER", "TANGLED_PASSWORD"})
+	if len(warnings) != 1 || warnings[0] != "TANGLED_PASSWORD" {
+		t.Errorf("CredentialWarnings = %v, want [TANGLED_PASSWORD]", warnings)
+	}
+}
+
 func TestCompositionWarnings_NoWarningsWithoutNetworkUnguards(t *testing.T) {
 	// With redundant guards removed, networkUnguards is empty.
 	// Composition warnings require both credentials and network-capable unguards.

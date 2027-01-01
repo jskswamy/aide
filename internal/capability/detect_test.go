@@ -222,6 +222,44 @@ func TestDetect_GitHubProject(t *testing.T) {
 	assertContains(t, suggestions, "github", "expected github for .github/workflows/")
 }
 
+func TestDetect_TangledProject(t *testing.T) {
+	t.Run("spindle workflows dir", func(t *testing.T) {
+		dir := t.TempDir()
+		mustMkdirAll(t, filepath.Join(dir, ".tangled", "workflows"))
+		suggestions := DetectProject(os.DirFS(dir))
+		assertContains(t, suggestions, "tangled", "expected tangled for .tangled/workflows/")
+	})
+
+	t.Run("git remote tangled.org", func(t *testing.T) {
+		dir := t.TempDir()
+		mustMkdirAll(t, filepath.Join(dir, ".git"))
+		mustWriteFile(t, filepath.Join(dir, ".git", "config"),
+			[]byte("[remote \"origin\"]\n\turl = git@tangled.org:alice/repo\n"))
+		suggestions := DetectProject(os.DirFS(dir))
+		assertContains(t, suggestions, "tangled", "expected tangled for tangled.org remote")
+	})
+
+	t.Run("git remote tangled.sh", func(t *testing.T) {
+		dir := t.TempDir()
+		mustMkdirAll(t, filepath.Join(dir, ".git"))
+		mustWriteFile(t, filepath.Join(dir, ".git", "config"),
+			[]byte("[remote \"origin\"]\n\turl = https://knot1.tangled.sh/alice/repo\n"))
+		suggestions := DetectProject(os.DirFS(dir))
+		assertContains(t, suggestions, "tangled", "expected tangled for tangled.sh remote")
+	})
+
+	t.Run("git remote github.com only", func(t *testing.T) {
+		dir := t.TempDir()
+		mustMkdirAll(t, filepath.Join(dir, ".git"))
+		mustWriteFile(t, filepath.Join(dir, ".git", "config"),
+			[]byte("[remote \"origin\"]\n\turl = git@github.com:alice/repo.git\n"))
+		suggestions := DetectProject(os.DirFS(dir))
+		if slices.Contains(suggestions, "tangled") {
+			t.Errorf("should NOT suggest tangled for github.com remote, got %v", suggestions)
+		}
+	})
+}
+
 func TestDetect_HelmProject(t *testing.T) {
 	dir := t.TempDir()
 	mustWriteFile(t, filepath.Join(dir, "Chart.yaml"), []byte("apiVersion: v2\nname: test"))

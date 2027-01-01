@@ -15,6 +15,7 @@ var credentialEnvVars = map[string]bool{
 	"NPM_TOKEN":                      true,
 	"NODE_AUTH_TOKEN":                true,
 	"GOOGLE_APPLICATION_CREDENTIALS": true,
+	"TANGLED_PASSWORD":               true,
 }
 
 // networkUnguards lists unguard values that imply network/egress access.

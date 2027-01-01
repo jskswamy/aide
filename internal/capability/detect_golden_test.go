@@ -50,6 +50,10 @@ func TestDetectProject_Golden(t *testing.T) {
 		{"java only", map[string]string{"pom.xml": ""}, []string{"java"}},
 		{"k8s dir only", map[string]string{"k8s/": ""}, []string{"k8s"}},
 		{"github only", map[string]string{".github/workflows/": ""}, []string{"github"}},
+		{"tangled workflows only", map[string]string{".tangled/workflows/": ""}, []string{"tangled"}},
+		{"tangled remote only", map[string]string{
+			".git/config": "[remote \"origin\"]\n\turl = git@tangled.org:alice/repo\n",
+		}, []string{"tangled"}},
 		{"helm only", map[string]string{"Chart.yaml": ""}, []string{"helm"}},
 		{"npm only", map[string]string{"package.json": "{}"}, []string{"npm"}},
 		{"vault only", map[string]string{".vault-token": "xxx"}, []string{"vault"}},

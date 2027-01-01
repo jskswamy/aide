@@ -3,6 +3,8 @@ package capability
 import (
 	"encoding/json"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -28,8 +30,8 @@ func TestBuiltins_AllPresent(t *testing.T) {
 }
 
 func TestBuiltins_Count(t *testing.T) {
-	if len(Builtins()) != 37 {
-		t.Errorf("expected 37 built-in capabilities, got %d", len(Builtins()))
+	if len(Builtins()) != 38 {
+		t.Errorf("expected 38 built-in capabilities, got %d", len(Builtins()))
 	}
 }
 
@@ -327,8 +329,8 @@ func TestBuiltins_AllCapabilitiesDetectableByDetectProject_HaveMarkers(t *testin
 	detectable := map[string]bool{
 		"docker": true, "terraform": true, "go": true, "rust": true,
 		"python": true, "ruby": true, "java": true, "k8s": true,
-		"github": true, "helm": true, "aws": true, "gcp": true,
-		"npm": true, "vault": true,
+		"github": true, "tangled": true, "helm": true, "aws": true,
+		"gcp": true, "npm": true, "vault": true,
 	}
 	b := Builtins()
 	for name := range detectable {
@@ -790,5 +792,76 @@ func TestBuiltin_Nix_DetectionAndVariants(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBuiltin_Tangled_Definition(t *testing.T) {
+	c, ok := Builtins()["tangled"]
+	if !ok {
+		t.Fatal("missing built-in capability 'tangled'")
+	}
+	if want := []string{"~/.config/tangled"}; !reflect.DeepEqual(c.Readable, want) {
+		t.Errorf("Readable = %v, want %v", c.Readable, want)
+	}
+	wantWritable := []string{"~/.local/state/tangled", "~/.cache/tangled"}
+	if !reflect.DeepEqual(c.Writable, wantWritable) {
+		t.Errorf("Writable = %v, want %v", c.Writable, wantWritable)
+	}
+	if IsHighAccess(c, false) {
+		t.Error("tangled must not be classified as high-access")
+	}
+	populatedHome := t.TempDir()
+	for _, d := range []string{
+		filepath.Join(populatedHome, ".config", "tangled"),
+		filepath.Join(populatedHome, ".local", "state", "tangled"),
+		filepath.Join(populatedHome, ".cache", "tangled"),
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(populatedHome, ".local", "state", "tangled", "secrets.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := AutoInclude(nil, nil, populatedHome, noEnv); slices.Contains(got, "tangled") {
+		t.Errorf("AutoInclude must never auto-include tangled, got %v", got)
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("os.UserHomeDir: %v", err)
+	}
+	suggestions := SuggestForPath(filepath.Join(home, ".local/state/tangled/secrets.json"), Builtins())
+	if !slices.Contains(suggestions, "tangled") {
+		t.Errorf("SuggestForPath(.local/state/tangled/secrets.json) = %v, want tangled", suggestions)
+	}
+
+	wantEnv := []string{
+		"TANGLED_REPO",
+		"TANGLED_USER",
+		"TANGLED_APPVIEW",
+		"TANGLED_WEB",
+		"TANGLED_HOSTS",
+		"TANGLED_CONFIG",
+		"TANGLED_CONFIG_DIR",
+		"TANGLED_STATE_DIR",
+		"TANGLED_CACHE_DIR",
+		"TANGLED_INTERACTIVE",
+		"TANGLED_PAGER",
+		"TANGLED_DIFF_PAGER",
+		"TANGLED_TEMPLATE",
+		"TANGLED_QUIET",
+		"TANGLED_LOG",
+		"TANGLED_PASSWORD",
+		"XDG_STATE_HOME",
+		"XDG_CACHE_HOME",
+	}
+	for _, env := range wantEnv {
+		if !slices.Contains(c.EnvAllow, env) {
+			t.Errorf("EnvAllow = %v, missing %q", c.EnvAllow, env)
+		}
+	}
+	if len(c.EnvAllow) != len(wantEnv) {
+		t.Errorf("len(EnvAllow) = %d, want %d (%v)", len(c.EnvAllow), len(wantEnv), c.EnvAllow)
 	}
 }

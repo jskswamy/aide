@@ -249,6 +249,37 @@ func init() {
 			Writable:    []string{"~/.config/gh"},
 			EnvAllow:    []string{"GITHUB_TOKEN", "GH_TOKEN"},
 		},
+		"tangled": {
+			Name:        "tangled",
+			Description: "Tangled CLI and credentials",
+			Markers: []Marker{
+				{DirExists: ".tangled/workflows"},
+				{Contains: ContainsSpec{File: ".git/config", Pattern: "tangled.org"}},
+				{Contains: ContainsSpec{File: ".git/config", Pattern: "tangled.sh"}},
+			},
+			Readable: []string{"~/.config/tangled"},
+			Writable: []string{"~/.local/state/tangled", "~/.cache/tangled"},
+			EnvAllow: []string{
+				"TANGLED_REPO",
+				"TANGLED_USER",
+				"TANGLED_APPVIEW",
+				"TANGLED_WEB",
+				"TANGLED_HOSTS",
+				"TANGLED_CONFIG",
+				"TANGLED_CONFIG_DIR",
+				"TANGLED_STATE_DIR",
+				"TANGLED_CACHE_DIR",
+				"TANGLED_INTERACTIVE",
+				"TANGLED_PAGER",
+				"TANGLED_DIFF_PAGER",
+				"TANGLED_TEMPLATE",
+				"TANGLED_QUIET",
+				"TANGLED_LOG",
+				"TANGLED_PASSWORD",
+				"XDG_STATE_HOME",
+				"XDG_CACHE_HOME",
+			},
+		},
 		// Retired: it only re-allowed outbound HTTPS, which the network
 		// rules already decide, so it never gated git remotes. Kept as a
 		// no-op so configs that list it still load.

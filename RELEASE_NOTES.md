@@ -1,3 +1,15 @@
+## v4.0.0-beta.4 (2027-01-01)
+
+> **Pre-release (`beta.4`):** Follow-up beta release for `v4.0.0` adding the built-in `tangled` capability, `pathguard` dynamic-grant hardening, `agy 1.6+` launch isolation and `brain/` symlink hardening, and unified Nix devshell CI workflows. Install via `curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh` or `brew install jskswamy/tap/aide-beta` (the stable `aide` Homebrew cask is untouched by `-beta.*` tags).
+
+### What's New Since `v4.0.0-beta.3`
+
+- **Built-in `tangled` capability & `pathguard` hardening (PR #88):** Adds an explicit opt-in `tangled` capability (`--with tangled` or `capabilities: [tangled]`) that auto-suggests for repositories with `.tangled/workflows/` or `.git/config` references to `tangled.org`/`tangled.sh`. Grants `~/.config/tangled/` read-only, `~/.local/state/tangled/` and `~/.cache/tangled/` read/write, and dynamically resolves existing custom `XDG_*_HOME`, `TANGLED_*_DIR`, and `TANGLED_CONFIG` overrides through `pathguard`. Protects `~/.local/state/tangled` in the default `dev-credentials` guard when `tangled` is inactive, and hardens `pathguard.Checker` to guard all `dev-credentials`, shared capability credential paths (`npm`, `vault`, `digitalocean`, `oci`), SOPS age key locations, `never_allow`, custom guards, `.env*` files, globs, and host system roots.
+- **`agy 1.6+` launch isolation, flag parsing, and `brain/` scan hardening (PR #86):** Prepends `--no-server` for interactive `agy` launches (and refines `--standalone` detection for `opencode`) unless explicitly overridden before `--` so shared-server attach/auto-start cannot bypass per-session sandbox or log isolation. Hardens `StripConflictingArgs` for bool/value/mandatory-operand flags (`--server`, `--sandbox`, `--hub-port`, `--log-file`) and switches `agy` `brain/` session discovery to `os.Root` + `O_NOFOLLOW` to reject intra-root and leaf symlinks.
+- **Unified Nix devshells & CI workflows (PR #87):** Standardizes local `nix develop`, pre-commit hooks, and CI check/security/site workflows on a single flake-pinned toolchain (prebuilt `nixpkgs` Go 1.26, Nix-built static `libghostty-vt`, `golangci-lint`, `gosec`, `govulncheck`) while GoReleaser release builds continue to use `actions/setup-go`, `mlugg/setup-zig`, and `scripts/build-libghostty-vt.sh --all`; also makes file-mode, usage, dashboard, and Landlock socket tests portable across umasks and Nix shells.
+
+---
+
 ## v4.0.0-beta.3 (2026-12-24)
 
 > **Pre-release (`beta.3`):** Follow-up beta release for `v4.0.0` with `.env` template exemptions, unified parent-only secret-guard opt-out matching, read-only guard opt-outs (`readable`/`readable_extra`), Ask prompt wrapping and shortcuts, and aligned navigation bars. Install via `curl -sSfL https://raw.githubusercontent.com/jskswamy/aide/main/install.sh | VERSION=beta sh` or `brew install jskswamy/tap/aide-beta` (the stable `aide` Homebrew cask is untouched by `-beta.*` tags).

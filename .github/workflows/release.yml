@@ -23,6 +23,7 @@ jobs:
     with:
       runner: macos-26
       coverage: false
+      timeout-minutes: 30
 
   gosec:
     name: Security Scan (gosec)

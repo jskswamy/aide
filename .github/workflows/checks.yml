@@ -96,6 +96,7 @@ jobs:
     uses: ./.github/workflows/_test.yml
     with:
       runner: macos-26
+      timeout-minutes: 30
 
   sandbox-integration:
     name: Sandbox Integration (${{ matrix.os }})

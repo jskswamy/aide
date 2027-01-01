@@ -593,9 +593,8 @@ Launchable harnesses (12): Agy (Antigravity), Aider, Amp, Claude, Codex, Copilot
 ## Development
 
 ```bash
-nix develop                 # Full dev environment (Go 1.26, Zig 0.17.1, pkg-config, linters)
-make libghostty-vt          # Build static libghostty-vt with Zig 0.17.1
-make build                  # Build ./bin/aide (CGO_ENABLED=1 against libghostty-vt)
+nix develop                 # Full dev environment (Go 1.26, Zig 0.17.1, prebuilt libghostty-vt, linters)
+make build                  # Build ./bin/aide (reuses Nix libghostty-vt; run `make libghostty-vt` outside Nix)
 make test/unit              # Run tests
 make lint                   # Run golangci-lint
 ```

@@ -141,7 +141,10 @@ func cgoBuildEnv(base []string) []string {
 	}
 
 	if envMap["CGO_LDFLAGS"] == "" {
-		prefix := filepath.Join(repoRoot, ".cache", "libghostty-vt", runtime.GOOS+"-"+runtime.GOARCH)
+		prefix := envMap["LIBGHOSTTY_PREFIX"]
+		if prefix == "" {
+			prefix = filepath.Join(repoRoot, ".cache", "libghostty-vt", runtime.GOOS+"-"+runtime.GOARCH)
+		}
 		pcDir := filepath.Join(prefix, "lib", "pkgconfig")
 		set("CGO_ENABLED", "1")
 		if _, err := exec.LookPath("pkg-config"); err == nil {
@@ -157,9 +160,10 @@ func cgoBuildEnv(base []string) []string {
 			prependPath("PKG_CONFIG_PATH")
 			prependPath("PKG_CONFIG_PATH_FOR_TARGET")
 		} else {
+			set("LIBGHOSTTY_PREFIX", prefix)
 			set("PKG_CONFIG", filepath.Join(repoRoot, "scripts", "pkg-config-libghostty.sh"))
 		}
-		if runtime.GOOS == "darwin" && envMap["SDKROOT"] == "" {
+		if runtime.GOOS == "darwin" && envMap["IN_NIX_SHELL"] == "" && envMap["SDKROOT"] == "" {
 			if _, err := os.Stat("/usr/bin/clang"); err == nil {
 				set("CC", "/usr/bin/clang")
 			}

@@ -1,4 +1,4 @@
-.PHONY: all build install install-dev vet generate lint clean devcontainer-build help \
+.PHONY: all build build/all install install-dev vet generate lint clean devcontainer-build help \
 	libghostty-vt \
 	test/unit test/unit-only test/e2e test/race test/coverage test/sandbox test/integration test/linux test/all \
 	security/gosec security/vuln \
@@ -22,7 +22,7 @@ GOSEC_SARIF   := $(if $(filter 1,$(SARIF)),-fmt sarif -out gosec-results.sarif)
 # CGo + static libghostty-vt configuration
 HOST_GOOS         := $(shell go env GOOS)
 HOST_GOARCH       := $(shell go env GOARCH)
-LIBGHOSTTY_PREFIX := $(CURDIR)/.cache/libghostty-vt/$(HOST_GOOS)-$(HOST_GOARCH)
+LIBGHOSTTY_PREFIX ?= $(CURDIR)/.cache/libghostty-vt/$(HOST_GOOS)-$(HOST_GOARCH)
 LIBGHOSTTY_LIB    := $(LIBGHOSTTY_PREFIX)/lib/libghostty-vt.a
 LIBGHOSTTY_HDR    := $(LIBGHOSTTY_PREFIX)/include/ghostty/vt.h
 LIBGHOSTTY_PC     := $(LIBGHOSTTY_PREFIX)/lib/pkgconfig/libghostty-vt-static.pc
@@ -33,13 +33,15 @@ ifeq ($(shell command -v pkg-config >/dev/null 2>&1 && echo yes),yes)
 CGO_PKG_ENV := PKG_CONFIG_PATH=$(PKG_CONFIG_DIRS)$(if $(PKG_CONFIG_PATH),:$(PKG_CONFIG_PATH)) \
                PKG_CONFIG_PATH_FOR_TARGET=$(PKG_CONFIG_DIRS)$(if $(PKG_CONFIG_PATH_FOR_TARGET),:$(PKG_CONFIG_PATH_FOR_TARGET))
 else
-CGO_PKG_ENV := PKG_CONFIG=$(CURDIR)/scripts/pkg-config-libghostty.sh
+CGO_PKG_ENV := LIBGHOSTTY_PREFIX=$(LIBGHOSTTY_PREFIX) PKG_CONFIG=$(CURDIR)/scripts/pkg-config-libghostty.sh
 endif
 
 ifeq ($(HOST_GOOS),darwin)
+ifeq ($(IN_NIX_SHELL),)
 ifeq ($(SDKROOT),)
 ifneq ($(wildcard /usr/bin/clang),)
 CGO_CC_ENV := CC=/usr/bin/clang
+endif
 endif
 endif
 endif
@@ -71,6 +73,9 @@ all: build vet ## Build, vet, and test
 build: $(LIBGHOSTTY_CACHE) ## Build the aide binary to bin/aide
 	$(CGO_ENV) go build -ldflags "$(LDFLAGS)" -o bin/aide ./cmd/aide
 
+build/all: $(LIBGHOSTTY_CACHE) ## Compile all non-test Go packages with CGO_ENV
+	$(CGO_ENV) go build ./...
+
 # Install via goreleaser so the binary matches release artifacts. Refuses to
 # run on a dirty tree (use `make install-dev` for uncommitted iteration), and
 # uses `--snapshot` automatically when HEAD is not on an exact release tag.
@@ -93,8 +98,7 @@ install: libghostty-vt ## Install via goreleaser (matches release binary exactly
 	install -m 0755 bin/aide $(GOPATH_BIN)/aide
 	@echo "installed: $(GOBIN)/aide, $(GOPATH_BIN)/aide"
 
-install-dev: libghostty-vt ## Install quickly without goreleaser (dev iteration)
-	$(CGO_ENV) go build -ldflags "$(LDFLAGS)" -o bin/aide ./cmd/aide
+install-dev: build ## Install quickly without goreleaser (dev iteration)
 	@mkdir -p $(GOBIN) $(GOPATH_BIN)
 	install -m 0755 bin/aide $(GOBIN)/aide
 	install -m 0755 bin/aide $(GOPATH_BIN)/aide
@@ -169,14 +173,18 @@ security/gosec: $(LIBGHOSTTY_CACHE) ## Run gosec scan (SARIF=1 for CI output)
 		echo "gosec not installed, skipping security scan"; \
 	elif [ -z "$(GOSEC_EXCLUDE)" ]; then \
 		echo "warning: could not read .gosec.yaml (is yq installed?), running gosec without exclusions"; \
-		$(CGO_ENV) gosec $(GOSEC_SARIF) ./...; \
+		$(CGO_ENV) gosec -exclude-dir=.worktrees $(GOSEC_SARIF) ./...; \
 	else \
-		$(CGO_ENV) gosec -exclude=$(GOSEC_EXCLUDE) $(GOSEC_SARIF) ./...; \
+		$(CGO_ENV) gosec -exclude-dir=.worktrees -exclude=$(GOSEC_EXCLUDE) $(GOSEC_SARIF) ./...; \
 	fi
 
 security/vuln: $(LIBGHOSTTY_CACHE) ## Run govulncheck for known CVEs
-	@test -x $(GOBIN)/govulncheck || GOBIN=$(GOBIN) go install golang.org/x/vuln/cmd/govulncheck@latest
-	$(CGO_ENV) $(GOBIN)/govulncheck ./...
+	@if command -v govulncheck >/dev/null 2>&1; then \
+		$(CGO_ENV) govulncheck ./...; \
+	else \
+		test -x $(GOBIN)/govulncheck || GOBIN=$(GOBIN) go install golang.org/x/vuln/cmd/govulncheck@latest; \
+		$(CGO_ENV) $(GOBIN)/govulncheck ./...; \
+	fi
 
 # ── Site ──────────────────────────────────────────────────────────────────────
 

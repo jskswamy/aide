@@ -306,7 +306,7 @@ func TestTier2_F4_FlakeLockPinsAllInputs(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &lock); err != nil {
 		t.Fatalf("unmarshal flake.lock: %v", err)
 	}
-	for _, input := range []string{"nixpkgs", "nixpkgs-stable", "flake-utils", "zig-overlay"} {
+	for _, input := range []string{"nixpkgs", "flake-utils", "zig-overlay"} {
 		n, ok := lock.Nodes[input]
 		if !ok || n.Locked.NarHash == "" || n.Locked.Rev == "" {
 			t.Errorf("flake.lock node %q missing locked rev/narHash: %+v", input, n)

@@ -9,7 +9,7 @@ repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd)
 
 goos=${GOOS:-$(go env GOOS)}
 goarch=${GOARCH:-$(go env GOARCH)}
-prefix="$repo_root/.cache/libghostty-vt/${goos}-${goarch}"
+prefix="${LIBGHOSTTY_PREFIX:-$repo_root/.cache/libghostty-vt/${goos}-${goarch}}"
 
 want_cflags=0
 want_libs=0

@@ -3,7 +3,6 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-24.11";
     flake-utils.url = "github:numtide/flake-utils";
     zig-overlay = {
       url = "github:mitchellh/zig-overlay";
@@ -15,7 +14,6 @@
     {
       self,
       nixpkgs,
-      nixpkgs-stable,
       flake-utils,
       zig-overlay,
     }:
@@ -23,19 +21,8 @@
       system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
-        stable = nixpkgs-stable.legacyPackages.${system};
         zig = zig-overlay.packages.${system}."0.17.1";
-
-        # ponytail: pinned to 1.26.10 for the crypto/x509 CVE;
-        # nixpkgs is still on 1.26.8. Drop this override once pkgs.go_1_26
-        # reaches 1.26.10.
-        go = pkgs.go_1_26.overrideAttrs (_: rec {
-          version = "1.26.10";
-          src = pkgs.fetchurl {
-            url = "https://go.dev/dl/go${version}.src.tar.gz";
-            hash = "sha256-/WPog7ovK/ypPBZGsx6+9j4rHk0rMXyXidl2po2B828=";
-          };
-        });
+        go = pkgs.go_1_26;
 
         ghosttyCommit = "74d1983f27eb004ef442c8353bd703eba19c93b6";
 
@@ -93,6 +80,13 @@
           '') zigDepPackages}
         '';
 
+        zigTarget =
+          {
+            "x86_64-linux" = "x86_64-linux-musl";
+            "aarch64-linux" = "aarch64-linux-musl";
+          }
+          .${system} or null;
+
         libghostty-vt = pkgs.stdenv.mkDerivation {
           pname = "libghostty-vt";
           version = "1.0.2-dev+${builtins.substring 0 7 ghosttyCommit}";
@@ -115,7 +109,7 @@
                 -Dcpu=baseline \
                 -Doptimize=ReleaseFast \
                 -Demit-lib-vt=true \
-                -Demit-xcframework=false \
+                -Demit-xcframework=false${pkgs.lib.optionalString (zigTarget != null) " \\\n                -Dtarget=${zigTarget}"} \
                 --prefix "$out"
             )
             runHook postBuild
@@ -129,6 +123,31 @@
             runHook postInstall
           '';
         };
+
+        ciBuildInputs = [
+          go
+          libghostty-vt
+          pkgs.pkg-config
+          pkgs.gnumake
+          pkgs.golangci-lint
+          pkgs.gosec
+          pkgs.govulncheck
+          pkgs.gitleaks
+          pkgs.yq-go
+          pkgs.pre-commit
+        ];
+
+        ciShellHook = ''
+          # Export GOROOT so Go works outside the devshell (e.g. Claude Code sandbox)
+          export GOROOT="${go}/share/go"
+          export CGO_ENABLED=1
+          export LIBGHOSTTY_PREFIX="${libghostty-vt}"
+          export PKG_CONFIG_PATH="${libghostty-vt}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          export PKG_CONFIG_PATH_FOR_TARGET="${libghostty-vt}/lib/pkgconfig''${PKG_CONFIG_PATH_FOR_TARGET:+:$PKG_CONFIG_PATH_FOR_TARGET}"
+          # Use project-local GOBIN so Go-installed tools match the devshell Go version
+          export GOBIN="$PWD/.gobin"
+          export PATH="$GOBIN:$PATH"
+        '';
       in
       {
         packages = {
@@ -166,42 +185,38 @@
         # Hugo only, so the website workflow does not build Go or Zig.
         devShells.site = pkgs.mkShell { buildInputs = [ pkgs.hugo ]; };
 
+        # Shared Go, CGo, lint, and security toolchain used by both CI and local dev.
+        # libghostty-vt is built once by Nix and exposed via LIBGHOSTTY_PREFIX and
+        # PKG_CONFIG_PATH so Make targets reuse the Nix store artifact directly.
+        devShells.ci = pkgs.mkShell {
+          buildInputs = ciBuildInputs;
+          shellHook = ciShellHook;
+        };
+
         devShells.default = pkgs.mkShell {
-          buildInputs = [
-            go
+          buildInputs = ciBuildInputs ++ [
             zig
-            pkgs.pkg-config
-            pkgs.gnumake
-            pkgs.golangci-lint
-            pkgs.gosec
-            pkgs.govulncheck
-            pkgs.gitleaks
-            pkgs.yq-go
-            stable.pre-commit
             pkgs.hugo
           ];
 
-          shellHook = ''
-            # Export GOROOT so Go works outside the devshell (e.g. Claude Code sandbox)
-            export GOROOT="${go}/share/go"
-
-            # Use project-local GOBIN so Go-installed tools match the devshell Go version
-            export GOBIN="$PWD/.gobin"
-            export PATH="$GOBIN:$PATH"
-
-            # Install all git hook stages declared in .pre-commit-config.yaml
-            # (including Beads lifecycle hooks and no-commit-to-branch).
-            if [ -f .pre-commit-config.yaml ]; then
-              git config --local --unset core.hooksPath 2>/dev/null || true
-              _sentinel=".git/hooks/.pre-commit-installed-v2"
-              if [ ! -f "$_sentinel" ]; then
-                pre-commit install -q 2>/dev/null && \
-                touch "$_sentinel" 2>/dev/null || true
+          shellHook =
+            ciShellHook
+            + ''
+              # Install all git hook stages declared in .pre-commit-config.yaml
+              # (including Beads lifecycle hooks).
+              if [ -z "''${CI:-}" ] && [ -f .pre-commit-config.yaml ]; then
+                git config --local --unset core.hooksPath 2>/dev/null || true
+                _sentinel=".git/hooks/.pre-commit-installed-v2"
+                if [ ! -f "$_sentinel" ]; then
+                  pre-commit install -q 2>/dev/null && \
+                  touch "$_sentinel" 2>/dev/null || true
+                fi
               fi
-            fi
 
-            echo "aide dev environment ready (Go $(go version | awk '{print $3}' | sed 's/go//'), Zig $(zig version))"
-          '';
+              if [ -z "''${CI:-}" ] && [ -t 1 ]; then
+                echo "aide dev environment ready (Go $(go version | awk '{print $3}' | sed 's/go//'), Zig $(zig version))"
+              fi
+            '';
         };
       }
     );

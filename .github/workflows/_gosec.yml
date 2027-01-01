@@ -8,38 +8,21 @@ jobs:
     name: gosec
     runs-on: ubuntu-26.04
     timeout-minutes: 15
-    env:
-      GOSEC_VERSION: v2.30.0
-      YQ_VERSION: v4.55.1
     permissions:
       contents: read
       security-events: write
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-go@v7.0.0
+      - uses: ./.github/actions/setup-nix
         with:
-          go-version-file: go.mod
-
-      - name: Install pkg-config
-        run: sudo apt-get update -q && sudo apt-get install -y pkg-config
-
-      - uses: ./.github/actions/setup-libghostty
-
-      - uses: actions/cache@v6.1.0
-        with:
-          path: .gobin
-          key: gobin-gosec-${{ runner.os }}-${{ runner.arch }}-${{ env.GOSEC_VERSION }}-${{ env.YQ_VERSION }}
-
-      - name: Install tools
-        run: |
-          mkdir -p .gobin
-          test -x .gobin/gosec || GOBIN="$PWD/.gobin" go install "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}"
-          test -x .gobin/yq || GOBIN="$PWD/.gobin" go install "github.com/mikefarah/yq/v4@${YQ_VERSION}"
-          echo "$PWD/.gobin" >> "$GITHUB_PATH"
+          shell: ci
+          save: "false"
+          go-cache: "true"
+          go-cache-scope: gosec
 
       - name: Run gosec
-        run: make security/gosec SARIF=1
+        run: nix develop .#ci --command make security/gosec SARIF=1
 
       - name: Upload SARIF
         uses: github/codeql-action/upload-sarif@v4.39.1

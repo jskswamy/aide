@@ -30,16 +30,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: ./.github/actions/setup-go-cache
+      - uses: ./.github/actions/setup-nix
         with:
+          shell: ci
+          save: ${{ !inputs.integration && inputs.e2e-run == '' }}
+          go-cache: "true"
           save-gocache: ${{ !inputs.integration && inputs.e2e-run == '' }}
-          cache-scope: ${{ inputs.integration && 'sandbox' || (inputs.e2e-run != '' && 'e2e' || 'unit') }}
+          go-cache-scope: ${{ inputs.integration && 'sandbox' || (inputs.e2e-run != '' && 'e2e' || 'unit') }}
 
-      - name: Install Linux packages
+      # Install OS bubblewrap on Linux so Ubuntu's AppArmor user-namespace
+      # profile permits unprivileged bwrap in sandbox tests.
+      - name: Install Linux bubblewrap
         if: startsWith(inputs.runner, 'ubuntu')
-        run: sudo apt-get update -q && sudo apt-get install -y bubblewrap pkg-config
-
-      - uses: ./.github/actions/setup-libghostty
+        run: sudo apt-get update -q && sudo apt-get install -y bubblewrap
 
       - uses: actions/cache@v6.1.0
         if: ${{ !inputs.integration && inputs.coverage }}
@@ -56,7 +59,7 @@ jobs:
 
       - name: Build, vet, and run all tests
         if: ${{ !inputs.integration && !inputs.coverage && inputs.e2e-run == '' }}
-        run: make all
+        run: nix develop .#ci --command make all
 
       - name: Run E2E tests (prebuilt binary)
         if: ${{ !inputs.integration && inputs.e2e-run != '' && inputs.e2e-bin-artifact != '' }}
@@ -64,28 +67,30 @@ jobs:
           E2E_RUN: ${{ inputs.e2e-run }}
         run: |
           chmod +x bin/aide
-          AIDE_E2E_BIN="$PWD/bin/aide" go test -race ./test/e2e -run "$E2E_RUN"
+          nix develop .#ci --command env AIDE_E2E_BIN="$PWD/bin/aide" go test -race ./test/e2e -run "$E2E_RUN"
 
       - name: Run E2E tests
         if: ${{ !inputs.integration && inputs.e2e-run != '' && inputs.e2e-bin-artifact == '' }}
         env:
           E2E_RUN: ${{ inputs.e2e-run }}
-        run: make test/e2e
+        run: nix develop .#ci --command make test/e2e
 
       - name: Run tests with coverage
         if: ${{ !inputs.integration && inputs.coverage }}
-        run: make test/coverage
+        run: nix develop .#ci --command make test/coverage
 
       - name: Check generated mocks are up to date
         if: ${{ !inputs.integration && inputs.coverage }}
         run: |
+          nix develop .#ci --command bash -eu <<'EOF'
           test -x .gobin/mockgen || GOBIN="$PWD/.gobin" go install go.uber.org/mock/mockgen@v0.6.0
           PATH="$PWD/.gobin:$PATH" make generate
-          if ! git diff --quiet -- '*/mocks/'; then
+          if ! git diff --quiet -- "*/mocks/"; then
             echo "::error::Generated mocks are out of date. Run 'make generate' and commit."
-            git diff -- '*/mocks/'
+            git diff -- "*/mocks/"
             exit 1
           fi
+          EOF
 
       - name: Upload coverage
         if: ${{ !inputs.integration && inputs.coverage }}
@@ -97,8 +102,8 @@ jobs:
 
       - name: Run sandbox unit tests
         if: ${{ inputs.integration }}
-        run: make test/sandbox
+        run: nix develop .#ci --command make test/sandbox
 
       - name: Run integration tests
         if: ${{ inputs.integration }}
-        run: make test/integration
+        run: nix develop .#ci --command make test/integration

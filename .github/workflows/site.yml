@@ -10,6 +10,7 @@ on:
       - internal/harness/harness.go
       - flake.nix
       - flake.lock
+      - .github/actions/setup-nix/action.yml
       - .github/workflows/site.yml
   workflow_dispatch:
   # enable at launch
@@ -33,7 +34,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: cachix/install-nix-action@v32.1.0
+      - uses: ./.github/actions/setup-nix
+        with:
+          shell: site
+          save: "true"
 
       # Hugo comes from the flake, so flake.lock is the only version pin.
       - name: Build and check current (v4 beta) site

@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   lint:
@@ -17,26 +16,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-python@v7.1.0
+      - uses: ./.github/actions/setup-nix
         with:
-          python-version: "3.x"
+          shell: ci
+          save: "false"
+          go-cache: "true"
+          go-cache-scope: lint
 
       - uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.cache/golangci-lint
             ~/.cache/pre-commit
-          key: lint-tools-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml', '.golangci.yml') }}
+          key: lint-tools-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml', '.golangci.yml', 'flake.lock') }}
 
-      # Direct run instead of pre-commit/action: its latest release still
-      # calls actions/cache@v4 (Node 20) internally, which trips the runner's
-      # Node.js 20 deprecation notice.
-      - run: pipx install pre-commit
-
-      # Skip go-build here: Build and Test already compile all packages, and
-      # pre-commit's go-build hook batches all Go files into redundant parallel
-      # builds (~6m).
-      - run: SKIP=no-commit-to-branch,go-build pre-commit run --all-files
+      # Skip go-build here (Build and Test compile all packages), and run
+      # make lint using the flake-pinned golangci-lint and cached libghostty-vt.
+      - name: Run pre-commit hooks and golangci-lint
+        run: nix develop .#ci --command bash -e -c 'SKIP=go-build pre-commit run --all-files && make lint'
 
   build:
     name: Build
@@ -44,17 +41,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: ./.github/actions/setup-go-cache
+      - uses: ./.github/actions/setup-nix
         with:
-          save-gocache: true
-          cache-scope: build
+          shell: ci
+          save: "true"
+          go-cache: "true"
+          save-gocache: "true"
+          go-cache-scope: build
 
-      - name: Install pkg-config
-        run: sudo apt-get update -q && sudo apt-get install -y pkg-config
-
-      - uses: ./.github/actions/setup-libghostty
-
-      - run: make build
+      - run: nix develop .#ci --command make build
 
       - name: Upload Linux aide binary for E2E shards
         uses: actions/upload-artifact@v7.0.2
@@ -115,6 +110,9 @@ jobs:
 
   gosec:
     name: Security Scan (gosec)
+    permissions:
+      contents: read
+      security-events: write
     uses: ./.github/workflows/_gosec.yml
 
   # main only takes fast-forward pushes of commits that already ran CI, so

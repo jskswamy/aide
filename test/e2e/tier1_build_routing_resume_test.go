@@ -79,9 +79,12 @@ func TestTier1_F1_CachedFastPathWithMatchingZig(t *testing.T) {
 
 func TestTier1_F1_CachedArtifactsComplete(t *testing.T) {
 	t.Parallel()
-	prefix := filepath.Join(repoRoot, ".cache", "libghostty-vt", runtime.GOOS+"-"+runtime.GOARCH)
+	prefix := os.Getenv("LIBGHOSTTY_PREFIX")
+	if prefix == "" {
+		prefix = filepath.Join(repoRoot, ".cache", "libghostty-vt", runtime.GOOS+"-"+runtime.GOARCH)
+	}
 	if _, err := os.Stat(prefix); err != nil {
-		t.Skipf("cached libghostty-vt prefix %q missing; run make libghostty-vt first", prefix)
+		t.Skipf("libghostty-vt prefix %q missing; enter nix develop or run make libghostty-vt first", prefix)
 	}
 	for _, rel := range []string{
 		filepath.Join("lib", "libghostty-vt.a"),
@@ -379,24 +382,17 @@ func TestTier1_F3_ReleaseWorkflowRunsOnMacOS15WithZig(t *testing.T) {
 
 func TestTier1_F3_ReusableCIWorkflowsEnableZigAndCGo(t *testing.T) {
 	t.Parallel()
-	action := mustReadFile(t, filepath.Join(repoRoot, ".github", "actions", "setup-libghostty", "action.yml"))
-	if !strings.Contains(action, "mlugg/setup-zig") {
-		t.Errorf("setup-libghostty/action.yml missing mlugg/setup-zig")
-	}
-	if !strings.Contains(action, "0.17.1") {
-		t.Errorf("setup-libghostty/action.yml missing zig version 0.17.1")
+	action := mustReadFile(t, filepath.Join(repoRoot, ".github", "actions", "setup-nix", "action.yml"))
+	for _, want := range []string{"cachix/install-nix-action", "nix-community/cache-nix-action"} {
+		if !strings.Contains(action, want) {
+			t.Errorf("setup-nix/action.yml missing %q", want)
+		}
 	}
 
-	for _, name := range []string{"_test.yml", "checks.yml", "_gosec.yml", "_govulncheck.yml"} {
+	for _, name := range []string{"_test.yml", "checks.yml", "_gosec.yml", "_govulncheck.yml", "security.yml", "site.yml"} {
 		raw := mustReadFile(t, filepath.Join(repoRoot, ".github", "workflows", name))
-		if strings.Contains(raw, "./.github/actions/setup-libghostty") {
-			continue
-		}
-		if !strings.Contains(raw, "mlugg/setup-zig") {
-			t.Errorf("%s missing mlugg/setup-zig or ./.github/actions/setup-libghostty", name)
-		}
-		if !strings.Contains(raw, "0.17.1") {
-			t.Errorf("%s missing zig version 0.17.1", name)
+		if !strings.Contains(raw, "./.github/actions/setup-nix") {
+			t.Errorf("%s missing ./.github/actions/setup-nix", name)
 		}
 	}
 }
@@ -413,7 +409,7 @@ func TestTier1_F3_MacOSCIUsesSingleRunnerJob(t *testing.T) {
 		t.Errorf("checks.yml macos-26 count = %d, want 1", got)
 	}
 	reusable := mustReadFile(t, filepath.Join(repoRoot, ".github", "workflows", "_test.yml"))
-	if !strings.Contains(reusable, "run: make all") {
+	if !strings.Contains(reusable, "make all") {
 		t.Errorf("_test.yml default full-suite step must run 'make all' so single-job macOS CI builds, vets, and reuses bin/aide")
 	}
 }

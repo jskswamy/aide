@@ -1,0 +1,86 @@
+name: Setup Nix devshell with GitHub Actions cache
+description: Installs Nix, restores/saves the Nix store via nix-community/cache-nix-action, pins the devshell closure as a GC root, and optionally caches Go modules and rolling GOCACHE.
+
+inputs:
+  shell:
+    description: Flake devShell name to realize and cache (ci, site, default)
+    required: false
+    default: ci
+  save:
+    description: Whether to save the Nix store cache on primary-key miss
+    required: false
+    default: "true"
+  go-cache:
+    description: Whether to restore/save GOMODCACHE and rolling GOCACHE
+    required: false
+    default: "false"
+  save-gocache:
+    description: Whether to save updated GOCACHE at job completion
+    required: false
+    default: "false"
+  go-cache-scope:
+    description: Scope prefix for GOCACHE key (e.g. unit, build, lint, gosec, vuln)
+    required: false
+    default: default
+
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+
+    - name: Cache Nix store
+      uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+      with:
+        primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ inputs.shell }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+        restore-prefixes-first-match: |
+          nix-${{ runner.os }}-${{ runner.arch }}-${{ inputs.shell }}-
+        save: ${{ inputs.save }}
+        gc-max-store-size-linux: 4G
+        gc-max-store-size-macos: 4G
+
+    - name: Realize devshell and pin GC root
+      shell: bash
+      env:
+        NIX_SHELL: ${{ inputs.shell }}
+      run: nix develop ".#${NIX_SHELL}" --profile "${RUNNER_TEMP}/nix-devshell-${NIX_SHELL}" --command true
+
+    - name: Resolve Go cache paths
+      if: inputs.go-cache == 'true'
+      id: go-env
+      shell: bash
+      env:
+        NIX_SHELL: ${{ inputs.shell }}
+      run: |
+        {
+          echo "gomodcache=$(nix develop ".#${NIX_SHELL}" --command go env GOMODCACHE)"
+          echo "gocache=$(nix develop ".#${NIX_SHELL}" --command go env GOCACHE)"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Cache Go modules (GOMODCACHE)
+      if: inputs.go-cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.go-env.outputs.gomodcache }}
+        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+        restore-keys: |
+          gomod-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Cache Go build/test cache (rolling read-write)
+      if: inputs.go-cache == 'true' && inputs.save-gocache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.go-env.outputs.gocache }}
+        key: gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.go-cache-scope }}-${{ github.sha }}
+        restore-keys: |
+          gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.go-cache-scope }}-
+          gocache-v1-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Restore Go build/test cache (read-only)
+      if: inputs.go-cache == 'true' && inputs.save-gocache != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.go-env.outputs.gocache }}
+        key: gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.go-cache-scope }}-${{ github.sha }}
+        restore-keys: |
+          gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.go-cache-scope }}-
+          gocache-v1-${{ runner.os }}-${{ runner.arch }}-

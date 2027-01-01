@@ -28,7 +28,7 @@ The sandbox remains deny-default. Capabilities punch precise holes in it.
 
 ## Built-in Capabilities
 
-aide ships with 37 built-in capabilities (36 active plus the retired `git-remote`) covering cloud providers, containers,
+aide ships with 38 built-in capabilities (37 active plus the retired `git-remote`) covering cloud providers, containers,
 orchestration, infrastructure tools, language runtimes, developer tools,
 terminal multiplexers, and network access.
 
@@ -79,6 +79,7 @@ one warns that this grants the whole capability.
 | Capability | What it unlocks | Paths | Key env vars |
 |------------|----------------|-------|-------------|
 | `github` | GitHub CLI and credentials | `~/.config/gh/` | `GITHUB_TOKEN`, `GH_TOKEN` |
+| `tangled` | Tangled CLI and credentials | `~/.config/tangled/` (ro), `~/.local/state/tangled/`, `~/.cache/tangled/` (+ custom `XDG_*_HOME` / `TANGLED_*_DIR` / `TANGLED_CONFIG`) | `TANGLED_REPO`, `TANGLED_USER`, `TANGLED_APPVIEW`, `TANGLED_WEB`, `TANGLED_HOSTS`, `TANGLED_CONFIG`, `TANGLED_CONFIG_DIR`, `TANGLED_STATE_DIR`, `TANGLED_CACHE_DIR`, `TANGLED_INTERACTIVE`, `TANGLED_PAGER`, `TANGLED_DIFF_PAGER`, `TANGLED_TEMPLATE`, `TANGLED_QUIET`, `TANGLED_LOG`, `TANGLED_PASSWORD`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` |
 | `git-remote` | Retired: grants nothing. Git remotes follow the sandbox's network rules (outbound by default; with `aide sandbox ports`, include 443 for HTTPS). Kept so configs that list it still load; remove it with `aide cap disable git-remote` | - | - |
 | `gpg` | GPG keys and signing | `~/.gnupg/` | `GNUPGHOME` |
 | `clipboard` | Read/write access to the system clipboard (macOS only) | - | - |
@@ -114,9 +115,12 @@ under `network: none` or `allow_ports`). Because macOS Seatbelt cannot scope
 never enables it automatically. It resolves concrete existing
 `terminal-browser-(dev-)?<8-hex>` directories in Go so grants work identically
 on macOS Seatbelt and Linux Landlock, keeps its config directory read-only,
-validates env-derived overrides against sensitive and system directories
-(requiring writable overrides to stay strictly inside `$HOME`,
-`/run/user/<uid>`, or the user's temp directory), and emits scoped macOS
+validates env-derived overrides against sensitive, `never_allow`,
+`custom_guards`, glob, and system directories (requiring writable overrides
+to stay strictly inside `$HOME`, `/run/user/<uid>`, or the user's temp
+directory, and read-only config overrides to reside under `$HOME`,
+`/run/user/<uid>`, the user's temp directory, or `/nix/store`), and emits
+scoped macOS
 `network-outbound` and `network-bind` Unix-socket rules for hashed state,
 runtime, and interop directories. On Linux `bwrap` with `network: none`
 (`--unshare-net`), filesystem-backed Unix sockets work via bind mounts, whereas
@@ -142,6 +146,28 @@ state, its backups (`~/.local/share/skillshare`) or its cache. A `sources:`
 path is refused when it is relative, `$HOME`, `/`, outside `$HOME`, or
 overlaps a sensitive dir (`~/.ssh`, `~/.aws`, ...), a harness's default
 config dir, any profile's config dir, or aide's config dir.
+
+`tangled` is **explicit opt-in** (`aide --with tangled` or
+`capabilities: [tangled]`): projects with `.tangled/workflows/` or a
+`.git/config` referencing `tangled.org` or `tangled.sh` surface a
+`tangled` suggestion in `aide cap list`, `aide status`, `aide which -v`,
+and startup hints. It keeps `~/.config/tangled` read-only while granting
+read/write access to `~/.local/state/tangled` and `~/.cache/tangled`,
+and dynamically resolves existing custom `XDG_CONFIG_HOME` /
+`XDG_STATE_HOME` / `XDG_CACHE_HOME` and `TANGLED_CONFIG` /
+`TANGLED_CONFIG_DIR` / `TANGLED_STATE_DIR` / `TANGLED_CACHE_DIR`
+overrides through `pathguard` validation (custom env-derived overrides
+must already exist on disk; writable state/cache overrides stay strictly
+inside `$HOME`, `/run/user/<uid>`, or the user's temp directory;
+`$TANGLED_CONFIG` and read-only config overrides must reside under
+`$HOME`, `/run/user/<uid>`, the user's temp directory, or `/nix/store`,
+with `$TANGLED_CONFIG` restricted to regular non-`.env*` files; and
+protected, `never_allow`, `custom_guards`, glob, and system paths are
+rejected). By default, the `dev-credentials` guard denies
+`~/.local/state/tangled` when `tangled` is not active; SSH operations
+remain behind `--with ssh`. On Linux (Landlock and bubblewrap), grants apply
+only to directories that already exist on disk, so run `tangled auth login`
+on the host before first sandboxed use (matching `github` and `gitlab`).
 
 ### Nix (`devenv` and `devbox`)
 
@@ -556,8 +582,9 @@ carries a `⚠ credential` marker:
 ```
 
 The known set is `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `VAULT_TOKEN`,
-`DIGITALOCEAN_ACCESS_TOKEN`, `NPM_TOKEN`, `NODE_AUTH_TOKEN` and
-`GOOGLE_APPLICATION_CREDENTIALS`. To strip one, add it to `never_allow_env`.
+`DIGITALOCEAN_ACCESS_TOKEN`, `NPM_TOKEN`, `NODE_AUTH_TOKEN`,
+`GOOGLE_APPLICATION_CREDENTIALS`, and `TANGLED_PASSWORD`. To strip one, add
+it to `never_allow_env`.
 
 Multiplexer capabilities (`rex`, `herdr`, `tmux`, `wezterm`, `zellij`, `kitty`)
 emit out-of-sandbox execution warnings, `local-services` emits a macOS same-UID

@@ -34,38 +34,18 @@ func resolveMultiplexerGrants(mux string, cfg *config.Config, home string, geten
 	uid := muxCurrentUID()
 	var out multiplexerGrants
 
-	addUnique := func(dst *[]string, items ...string) {
-		for _, p := range items {
-			if p != "" && !slices.Contains(*dst, p) {
-				*dst = append(*dst, p)
-			}
-		}
-	}
-
-	seatbeltSafe := func(paths []string) bool {
-		if goos != "darwin" {
-			return true
-		}
-		for _, p := range paths {
-			if !pathguard.SafeSeatbeltPath(p) {
-				return false
-			}
-		}
-		return true
-	}
-
 	addDir := func(dir string) {
 		granted := checker.GrantDir(dir, true)
 		if len(granted) == 0 {
 			granted = grantTempMuxPath(dir, uid, true)
 		}
-		if len(granted) == 0 || !seatbeltSafe(granted) {
+		if len(granted) == 0 || !allSeatbeltSafe(granted, goos) {
 			return
 		}
-		addUnique(&out.Writable, granted...)
+		appendUnique(&out.Writable, granted...)
 		if goos == "darwin" {
 			for _, g := range granted {
-				addUnique(&out.Allow,
+				appendUnique(&out.Allow,
 					fmt.Sprintf(`network-outbound (remote unix-socket (subpath %q))`, g),
 					fmt.Sprintf(`network-bind (local unix-socket (subpath %q))`, g),
 				)
@@ -81,13 +61,13 @@ func resolveMultiplexerGrants(mux string, cfg *config.Config, home string, geten
 		if len(granted) == 0 {
 			granted = grantTempMuxPath(sock, uid, false)
 		}
-		if len(granted) == 0 || !seatbeltSafe(granted) {
+		if len(granted) == 0 || !allSeatbeltSafe(granted, goos) {
 			return
 		}
-		addUnique(&out.Writable, granted...)
+		appendUnique(&out.Writable, granted...)
 		if goos == "darwin" {
 			for _, g := range granted {
-				addUnique(&out.Allow,
+				appendUnique(&out.Allow,
 					fmt.Sprintf(`network-outbound (remote unix-socket (path-literal %q))`, g),
 					fmt.Sprintf(`network-bind (local unix-socket (path-literal %q))`, g),
 				)

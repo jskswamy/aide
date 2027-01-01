@@ -18,6 +18,7 @@ import (
 	"github.com/jskswamy/aide/internal/config"
 	"github.com/jskswamy/aide/internal/consent"
 	"github.com/jskswamy/aide/internal/fsutil"
+	"github.com/jskswamy/aide/internal/pathguard"
 	"github.com/jskswamy/aide/internal/provision/skillshare"
 	"github.com/jskswamy/aide/internal/rtk"
 )
@@ -178,6 +179,11 @@ func AddDynamicPathsWithEnv(caps []capability.ResolvedCapability, cfg *config.Co
 			rc.Writable = fsutil.Dedup(append(rc.Writable, g.Writable...))
 			rc.Allow = fsutil.Dedup(append(rc.Allow, g.Allow...))
 		}
+		if slices.Contains(rc.Sources, "tangled") {
+			g := resolveTangledGrants(cfg, home, getenv, runtime.GOOS)
+			rc.Readable = fsutil.Dedup(append(rc.Readable, g.Readable...))
+			rc.Writable = fsutil.Dedup(append(rc.Writable, g.Writable...))
+		}
 		for _, mux := range knownMultiplexers {
 			if slices.Contains(rc.Sources, mux) {
 				rc.AllowedMultiplexers = fsutil.Dedup(append(rc.AllowedMultiplexers, mux))
@@ -196,4 +202,27 @@ func AddDynamicPathsWithEnv(caps []capability.ResolvedCapability, cfg *config.Co
 func ResolveCapabilities(capNames []string, cfg *config.Config) (*capability.Set, config.SandboxOverrides, error) {
 	set, overrides, _, err := ResolveCapabilitiesWithVariants(capNames, cfg, VariantSelectionOptions{})
 	return set, overrides, err
+}
+
+// appendUnique appends non-empty items not already present in *dst.
+func appendUnique(dst *[]string, items ...string) {
+	for _, p := range items {
+		if p != "" && !slices.Contains(*dst, p) {
+			*dst = append(*dst, p)
+		}
+	}
+}
+
+// allSeatbeltSafe reports whether every path in paths is safe for macOS
+// Seatbelt S-expression interpolation (always true on non-darwin OSes).
+func allSeatbeltSafe(paths []string, goos string) bool {
+	if goos != "darwin" {
+		return true
+	}
+	for _, p := range paths {
+		if !pathguard.SafeSeatbeltPath(p) {
+			return false
+		}
+	}
+	return true
 }

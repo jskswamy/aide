@@ -3,7 +3,6 @@ package sandbox
 import (
 	"fmt"
 	"path/filepath"
-	"slices"
 
 	"github.com/jskswamy/aide/internal/capability"
 	"github.com/jskswamy/aide/internal/config"
@@ -29,35 +28,15 @@ func resolveTerminalBrowserGrants(cfg *config.Config, home string, getenv func(s
 	var out terminalBrowserGrants
 	var socketDirs []string
 
-	addUnique := func(dst *[]string, items ...string) {
-		for _, p := range items {
-			if !slices.Contains(*dst, p) {
-				*dst = append(*dst, p)
-			}
-		}
-	}
-
-	seatbeltSafe := func(paths []string) bool {
-		if goos != "darwin" {
-			return true
-		}
-		for _, p := range paths {
-			if !pathguard.SafeSeatbeltPath(p) {
-				return false
-			}
-		}
-		return true
-	}
-
 	addWritable := func(dir string, hasSockets bool) {
 		granted := checker.GrantDir(dir, true)
-		if len(granted) == 0 || !seatbeltSafe(granted) {
+		if len(granted) == 0 || !allSeatbeltSafe(granted, goos) {
 			return
 		}
-		addUnique(&out.Writable, granted...)
+		appendUnique(&out.Writable, granted...)
 		if hasSockets {
 			// granted[0] is always the symlink-resolved path.
-			addUnique(&socketDirs, granted[0])
+			appendUnique(&socketDirs, granted[0])
 		}
 	}
 
@@ -96,8 +75,8 @@ func resolveTerminalBrowserGrants(cfg *config.Config, home string, getenv func(s
 		configDir = override
 	}
 	if configDir != "" {
-		if cfgGranted := checker.GrantDir(configDir, false); len(cfgGranted) > 0 && seatbeltSafe(cfgGranted) {
-			addUnique(&out.Readable, cfgGranted...)
+		if cfgGranted := checker.GrantDir(configDir, false); len(cfgGranted) > 0 && allSeatbeltSafe(cfgGranted, goos) {
+			appendUnique(&out.Readable, cfgGranted...)
 		}
 	}
 
@@ -109,7 +88,7 @@ func resolveTerminalBrowserGrants(cfg *config.Config, home string, getenv func(s
 	if goos == "darwin" {
 		for _, dir := range socketDirs {
 			if pathguard.SafeSeatbeltPath(dir) {
-				addUnique(&out.Allow,
+				appendUnique(&out.Allow,
 					fmt.Sprintf(`network-outbound (remote unix-socket (subpath "%s"))`, dir),
 					fmt.Sprintf(`network-bind (local unix-socket (subpath "%s"))`, dir),
 				)

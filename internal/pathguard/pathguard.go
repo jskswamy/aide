@@ -82,12 +82,24 @@ func (c Checker) Grant(literal string, underHome bool) []string {
 // /run/user/<uid>, or the current user's os.TempDir() tree) and must not fall
 // under any system root.
 func (c Checker) GrantDir(literal string, requireWritableRoot bool) []string {
+	return c.grantChecked(literal, os.FileInfo.IsDir, requireWritableRoot)
+}
+
+// GrantFile is like GrantDir but requires the resolved target to be an
+// existing regular file outside protected directories and system roots.
+func (c Checker) GrantFile(literal string) []string {
+	return c.grantChecked(literal, func(info os.FileInfo) bool {
+		return info.Mode().IsRegular()
+	}, false)
+}
+
+func (c Checker) grantChecked(literal string, modeOK func(os.FileInfo) bool, requireWritableRoot bool) []string {
 	resolved, clean, ok := c.resolve(literal)
 	if !ok {
 		return nil
 	}
 	info, err := os.Stat(resolved)
-	if err != nil || !info.IsDir() {
+	if err != nil || !modeOK(info) {
 		return nil
 	}
 	if !c.allowed(resolved, false) {

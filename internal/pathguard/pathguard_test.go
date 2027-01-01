@@ -109,3 +109,87 @@ func TestChecker_GrantDir(t *testing.T) {
 		}
 	}
 }
+
+func TestChecker_GrantFile(t *testing.T) {
+	home := t.TempDir()
+	c := NewChecker(nil, home, noEnv)
+
+	// Regular file under $HOME is granted.
+	cfgDir := filepath.Join(home, "custom-tangled")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	regFile := filepath.Join(cfgDir, "config.toml")
+	if err := os.WriteFile(regFile, []byte("key = \"val\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolvedReg, err := filepath.EvalSymlinks(regFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.GrantFile(regFile)
+	if len(got) == 0 || got[0] != resolvedReg {
+		t.Errorf("GrantFile(%q) = %v, want [%q ...]", regFile, got, resolvedReg)
+	}
+
+	// Symlink to regular file under $HOME is granted with both resolved and clean when distinct.
+	linkFile := filepath.Join(home, "tangled-link.toml")
+	if err := os.Symlink(regFile, linkFile); err != nil {
+		t.Fatal(err)
+	}
+	cleanLink := filepath.Clean(linkFile)
+	gotLink := c.GrantFile(linkFile)
+	if len(gotLink) != 2 || gotLink[0] != resolvedReg || gotLink[1] != cleanLink {
+		t.Errorf("GrantFile(symlink) = %v, want [%q %q]", gotLink, resolvedReg, cleanLink)
+	}
+
+	// Directory must be rejected.
+	if got := c.GrantFile(cfgDir); len(got) != 0 {
+		t.Errorf("GrantFile(dir) = %v, want nil", got)
+	}
+
+	// Non-existent file must be rejected.
+	if got := c.GrantFile(filepath.Join(cfgDir, "missing.toml")); len(got) != 0 {
+		t.Errorf("GrantFile(non-existent) = %v, want nil", got)
+	}
+
+	// Relative path must be rejected.
+	if got := c.GrantFile("custom-tangled/config.toml"); len(got) != 0 {
+		t.Errorf("GrantFile(relative) = %v, want nil", got)
+	}
+
+	// /dev/null (character device) must be rejected.
+	if got := c.GrantFile("/dev/null"); len(got) != 0 {
+		t.Errorf("GrantFile(/dev/null) = %v, want nil", got)
+	}
+
+	// Files inside protected dirs (~/.ssh, ~/.local/state/tangled) must be rejected.
+	sshKey := filepath.Join(home, ".ssh", "id_ed25519")
+	if err := os.MkdirAll(filepath.Dir(sshKey), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sshKey, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.GrantFile(sshKey); len(got) != 0 {
+		t.Errorf("GrantFile(~/.ssh/id_ed25519) = %v, want nil", got)
+	}
+
+	tangledSecrets := filepath.Join(home, ".local", "state", "tangled", "secrets.json")
+	if err := os.MkdirAll(filepath.Dir(tangledSecrets), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tangledSecrets, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.GrantFile(tangledSecrets); len(got) != 0 {
+		t.Errorf("GrantFile(~/.local/state/tangled/secrets.json) = %v, want nil", got)
+	}
+
+	// System-root file (/etc/hosts) must be rejected.
+	if _, err := os.Stat("/etc/hosts"); err == nil {
+		if got := c.GrantFile("/etc/hosts"); len(got) != 0 {
+			t.Errorf("GrantFile(/etc/hosts) = %v, want nil", got)
+		}
+	}
+}

@@ -49,6 +49,7 @@ func fileInodeKey(info os.FileInfo) (inodeKey, bool) {
 	if !ok {
 		return inodeKey{}, false
 	}
+	// #nosec G115 -- Stat_t.Dev is int32 on darwin and uint64 on linux; bit pattern is an opaque map key.
 	return inodeKey{dev: uint64(st.Dev), ino: uint64(st.Ino)}, true
 }
 

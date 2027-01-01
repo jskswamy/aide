@@ -482,6 +482,49 @@ func TestDiscoverSessionID(t *testing.T) {
 		if snaps := d.Resume.SnapshotSessionIDs(context.Background(), envSymCLI); len(snaps) != 0 {
 			t.Errorf("symlinked ancestor SnapshotSessionIDs = %v, want empty", snaps)
 		}
+
+		// Case 4: intra-root relative leaf symlink (target stays inside logsRoot,
+		// so os.Root alone would allow it without O_NOFOLLOW / Lstat+SameFile).
+		homeLeaf := t.TempDir()
+		leafLogs := filepath.Join(homeLeaf, ".gemini", "antigravity-cli", "brain", uuidReal, ".system_generated", "logs")
+		if err := os.MkdirAll(leafLogs, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(leafLogs, "real.jsonl"), []byte(`{"cwd":`+jsonQuote(projDir)+`}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("real.jsonl", filepath.Join(leafLogs, "transcript.jsonl")); err != nil {
+			t.Fatal(err)
+		}
+		envLeaf := map[string]string{"HOME": homeLeaf, "AIDE_SESSION_CWD": projDir}
+		if id, err := d.Resume.DiscoverSessionID(context.Background(), envLeaf, since); err != nil || id != "" {
+			t.Errorf("intra-root leaf symlink DiscoverSessionID = (%q, %v), want (\"\", nil)", id, err)
+		}
+		// Direct openRootRegularNonBlocking check: reject intra-root link, accept regular control.
+		leafRoot, err := os.OpenRoot(leafLogs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = leafRoot.Close() }()
+		if f, err := openRootRegularNonBlocking(leafRoot, "transcript.jsonl"); err == nil {
+			_ = f.Close()
+			t.Fatal("openRootRegularNonBlocking followed intra-root symlink transcript.jsonl")
+		}
+		if f, err := openRootRegularNonBlocking(leafRoot, "real.jsonl"); err != nil {
+			t.Fatalf("openRootRegularNonBlocking rejected regular file control: %v", err)
+		} else {
+			_ = f.Close()
+		}
+		// Regular-file control via DiscoverSessionID in the same directory.
+		if err := os.Remove(filepath.Join(leafLogs, "transcript.jsonl")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(leafLogs, "transcript.jsonl"), []byte(`{"cwd":`+jsonQuote(projDir)+`}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := d.Resume.DiscoverSessionID(context.Background(), envLeaf, since); err != nil || id != uuidReal {
+			t.Errorf("regular-file control DiscoverSessionID = (%q, %v), want (%q, nil)", id, err, uuidReal)
+		}
 	})
 
 	t.Run("cancelled context returns error", func(t *testing.T) {

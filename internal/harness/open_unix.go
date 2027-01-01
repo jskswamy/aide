@@ -9,10 +9,19 @@ import (
 )
 
 // openRootRegularNonBlocking opens name inside root with O_NONBLOCK and
-// O_NOFOLLOW, and verifies via fstat on the open descriptor that it is a
-// regular file. This prevents a compromised agent from swapping a log or
-// history file for a symlink or FIFO and hanging or redirecting the host.
+// verifies via Lstat, fstat, and os.SameFile that it is a non-symlink regular
+// file. os.Root.OpenFile resolves in-root symlinks before openat and ignores
+// platform-specific O_NOFOLLOW, so the Lstat + SameFile check is required to
+// reject intra-root symlinks while O_NONBLOCK prevents FIFO stalls on TOCTOU
+// swaps.
 func openRootRegularNonBlocking(root *os.Root, name string) (*os.File, error) {
+	linfo, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !linfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file: %s", name)
+	}
 	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
@@ -22,7 +31,7 @@ func openRootRegularNonBlocking(root *os.Root, name string) (*os.File, error) {
 		_ = f.Close()
 		return nil, err
 	}
-	if !info.Mode().IsRegular() {
+	if !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
 		_ = f.Close()
 		return nil, fmt.Errorf("not a regular file: %s", name)
 	}
